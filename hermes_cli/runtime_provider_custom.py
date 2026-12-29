@@ -911,7 +911,8 @@ def _entry_credential(rp, entry: dict[str, Any], name: str) -> Any:
     return next((c for c in candidates if rp.has_usable_secret(c)), "")
 
 
-def _custom_pool_pick(rp, base_url: str, provider_name: Any, *, probe: bool = False) -> Optional[tuple[str, Any, str]]:
+def _custom_pool_pick(rp, base_url: str, provider_name: Any, *, probe: bool = False,
+                      entry: Optional[dict[str, Any]] = None) -> Optional[tuple[str, Any, str]]:
     """``(pool_key, pool, key)`` from the first credential pool that owns this custom endpoint, else
     None. A pool the owning entry shares with a same-named built-in yields only the entry's rows,
     and only those bound to this endpoint's origin (entry_scoped_pool). ``probe`` takes the row the
@@ -922,6 +923,11 @@ def _custom_pool_pick(rp, base_url: str, provider_name: Any, *, probe: bool = Fa
         scope = {} if frozen is None else {"config": frozen}
         raw_keys = list(rp.custom_provider_pool_key_candidates(base_url, provider_name, **scope))
         owner = _owning_entry(rp, base_url, provider_name)
+        if entry is not None and raw_keys:
+            # The entry resolution chose owns the request: its pools and its rows, not those of whichever entry the
+            # name or the address finds first in the list.
+            from agent.credential_pool import _normalize_custom_pool_name, _pool_keys_for_custom_entry
+            raw_keys, owner = _pool_keys_for_custom_entry(_normalize_custom_pool_name(str(entry.get("name") or "")), entry), entry
     except Exception:  # health: allow BLE001 -- preserve config fallback; tracebacks can repeat endpoint secrets
         logger.debug("Custom pool lookup failed")
         raw_keys, owner = [], None
@@ -951,11 +957,12 @@ def _named_entry_key(rp, entry: dict[str, Any], base_url: str, name: str) -> Any
 
 def _try_resolve_from_custom_pool(
     base_url: str, provider_label: str, api_mode_override: Optional[str] = None, provider_name: Optional[str] = None,
+    entry: Optional[dict[str, Any]] = None,
 ) -> Optional[dict[str, Any]]:
     """Runtime dict from the first credential pool that owns this custom endpoint (see
     :func:`_custom_pool_pick`), else None."""
     rp = _rp()
-    picked = _custom_pool_pick(rp, base_url, provider_name)
+    picked = _custom_pool_pick(rp, base_url, provider_name, entry=entry)
     if picked is None:
         return None
     pool_key, pool, pool_api_key = picked
@@ -1173,7 +1180,7 @@ def _resolve_named_custom_runtime(*, requested_provider: str, explicit_api_key: 
     # that names its own credential never borrows a same-named built-in's env-seeded pool rows.
     pool_result = None if rp.has_usable_secret(explicit_key) else rp._try_resolve_from_custom_pool(
         base_url, "custom", custom_provider.get("api_mode"),
-        provider_name=custom_provider.get("provider_key") or custom_provider.get("name"),
+        provider_name=custom_provider.get("provider_key") or custom_provider.get("name"), entry=custom_provider,
     )
     if pool_result:
         # The pool doesn't know the custom_providers fields — propagate them here too, and the route's

@@ -45,9 +45,10 @@ def entry_scoped_pool(pool: Any, pool_key: str, entry: Optional[dict[str, Any]],
 
     Ownership: a pool the entry shares with a same-named built-in yields only the entry's rows when
     the entry declares a credential. Origin binding: a row is kept only when it is one the entry
-    re-seeds from its current config (``env:<its key_env>``, ``config:<its name>``,
-    ``model_config``) or it recorded the same origin (scheme/host/port) as ``base_url``, so no key
-    entered for one host, nor a built-in's seeded account, follows the entry to another host. A
+    re-seeds from its current config (``env:<its key_env>``, the ``config:`` row seeded from it or
+    holding its key, ``model_config`` on the model block's address) or it recorded the same origin
+    (scheme/host/port) as ``base_url``, so no key entered for one host, nor a built-in's seeded account,
+    nor the key another entry declares under a shared name, follows the entry (#148352). A
     manual row that recorded no address is bound to the entry's current one first when the pool is
     the entry's alone (see ``bind_unrecorded_rows``); in a built-in's pool it keeps the built-in's
     own address (``recorded_address``); any other row without one is dropped.
@@ -64,7 +65,7 @@ def entry_scoped_pool(pool: Any, pool_key: str, entry: Optional[dict[str, Any]],
     own = _own_seeded_sources(entry)
     rows = pool.entries()
     kept = [row for row in rows if (whole or row_owned_by_entry(row, entry))
-            and _row_serves(row, own, target, pool.provider)]
+            and _row_serves(row, own, target, pool.provider, entry)]
     if len(kept) == len(rows):
         return pool
     if not kept:
@@ -109,15 +110,30 @@ def _warn_withheld_builtin_key(pool_key: str, entry: dict[str, Any], rows: list[
 
 
 def _own_seeded_sources(entry: dict[str, Any]) -> set[str]:
-    """Sources ``load_pool`` re-seeds from the entry's current config: they carry whatever key the
-    entry holds now (an origin move strips it), never one recorded for an earlier address."""
-    envs = {f"env:{name}" for name in (str(entry.get(k) or "").strip() for k in ("key_env", "api_key_env")) if name}
-    return envs | {f"config:{str(entry.get('name') or '').strip()}", "model_config"}
+    """Env sources ``load_pool`` re-seeds from the entry's current config: they carry whatever key the
+    entry holds now (an origin move strips it), never one recorded for an earlier address. Rows seeded
+    from config.yaml itself (``config:<name>``, ``model_config``) are judged in ``_row_serves``."""
+    return {f"env:{name}" for name in (str(entry.get(k) or "").strip() for k in ("key_env", "api_key_env")) if name}
 
 
-def _row_serves(row: Any, own_sources: set[str], target: str, pool_key: str) -> bool:
+def _row_serves(row: Any, own_sources: set[str], target: str, pool_key: str, entry: dict[str, Any]) -> bool:
+    from agent.credential_pool import _get_custom_provider_config, _norm_url, _normalize_custom_pool_name as norm
     from utils import same_base_url_origin
-    if str(getattr(row, "source", "") or "").strip() in own_sources:
+    source = str(getattr(row, "source", "") or "").strip()
+    if source == "model_config":  # the ``model:`` block's key, for that block's address only
+        return _norm_url(getattr(row, "base_url", "")) == _norm_url(target)
+    if source.startswith("config:"):
+        # Pools are shared by NAME, so the source does not say which entry declared the key. It serves the entry
+        # it was seeded from and entries declaring that same key (one account listed once per model); an entry
+        # naming another credential never takes it, and a key-less one only on the key's own origin (below).
+        def ident(e: dict[str, Any]) -> Any:  # the config key, else (legacy list entries) name and address
+            return norm(str(e.get("provider_key") or "")) or (norm(str(e.get("name") or "")), _norm_url(e.get("base_url")))
+        if ident(_get_custom_provider_config(pool_key) or {}) == ident(entry) or (
+                getattr(row, "access_token", None) == (str(entry.get("api_key") or "").strip() or None)):
+            return True
+        if entry_declares_credential(entry):
+            return False
+    elif source in own_sources:
         return True
     url = recorded_address(row, pool_key)
     return bool(url and target) and same_base_url_origin(url, target)

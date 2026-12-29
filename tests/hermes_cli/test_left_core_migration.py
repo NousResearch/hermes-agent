@@ -690,6 +690,12 @@ def test_unattended_update_under_lock_refusal_does_not_abort_sibling_profile(tmp
         lambda home, **_kw: lambda name: installed.append(home) or {"ok": True},
     )
     said: list[str] = []
-    assert lcm.migrate_all_homes(say=said.append) == ["homeassistant"]
+
+    def say(line):
+        said.append(line)
+        if "allow_lazy_installs is off" in line:  # turned back on at once: the refusal is still one home's own
+            (first / "config.yaml").write_text((second / "config.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+
+    assert lcm.migrate_all_homes(say=say) == ["homeassistant"]
     assert installed == [second]
     assert not any("was not installed for" in line for line in said), said

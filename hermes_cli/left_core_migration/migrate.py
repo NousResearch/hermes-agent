@@ -467,12 +467,13 @@ def _lazy_installs_off_line(home: Path, feature: LeftCoreFeature, *, process_env
 
 def _install_one(home: Path, feature: LeftCoreFeature, *, install: Callable[[str], dict],
                  say: Callable[[str], None], process_env: bool = False, wait: float = 900.0,
-                 gated: bool = False) -> bool:
+                 gated: bool = False) -> Optional[bool]:
     """Install *feature*'s plugin into *home* under the installer lock (:func:`default_plugins.installer_lock`).
     True when the plugin is in *home* afterwards, also when another installer placed it while this one waited
     (recorded, nothing reported: that installer reports its own outcome). A *gated* install (an unattended one,
     which ``security.allow_lazy_installs`` permits) reads that permission again under the lock: it may have
-    been turned off while this one waited, and the policy at install time is the one that counts."""
+    been turned off while this one waited, and the policy at install time is the one that counts. ``None``:
+    refused for that reason, which says nothing about another home."""
     from hermes_cli.default_plugins import installer_lock
     try:
         with installer_lock(wait):
@@ -492,7 +493,7 @@ def _install_one(home: Path, feature: LeftCoreFeature, *, install: Callable[[str
                 return False
             if gated and not _home_allows_lazy_installs(home):
                 say(_lazy_installs_off_line(home, feature, process_env=process_env))
-                return False
+                return None
             return _install_locked(home, feature, install=install, say=say, process_env=process_env)
     except TimeoutError:  # never stamped a failure: nothing was tried
         from hermes_cli.default_plugins import installing_in_background
@@ -598,14 +599,13 @@ def migrate_all_homes(*, say: Callable[[str], None] = print) -> list[str]:
                     f"questions apply to all of them.")
             with shared_dependency_answers():
                 for index, home in enumerate(homes):
-                    gated = not _interactive()
-                    if _install_one(home, feature, install=_install_into(home), say=labelled(home),
-                                    process_env=launched(home), gated=gated):
+                    placed = _install_one(home, feature, install=_install_into(home), say=labelled(home),
+                                          process_env=launched(home), gated=not _interactive())
+                    if placed:
                         installed.append(feature.plugin)
                         continue
-                    if _marked(_read_config(home), _DEFAULT_INSTALLED_KEY, feature) or (
-                            gated and not _home_allows_lazy_installs(home)):
-                        continue  # removed after default install, or this home's own lazy-install opt-out
+                    if placed is None or _marked(_read_config(home), _DEFAULT_INSTALLED_KEY, feature):
+                        continue  # refused by this home's policy, or removed since the default installer placed it
                     rest = homes[index + 1:]
                     if rest:
                         say(f"  ⚠ The '{feature.plugin}' plugin was not installed for "

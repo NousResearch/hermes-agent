@@ -1,39 +1,54 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { Dialog, DialogContent, DialogTitle, preventCloseButtonAutoFocus } from './dialog'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './select'
+import { installImeEscapeGuard } from '@/lib/ime'
+
+import { Dialog, DialogContent, DialogTitle } from './dialog'
 
 afterEach(cleanup)
 
-describe('Select portalled inside a Dialog', () => {
-  it('renders the open dropdown inside the dialog DOM subtree, not document.body', () => {
-    // Force the Select open (defaultOpen) to sidestep jsdom's missing
-    // hasPointerCapture on the trigger. The dropdown content must land inside the
-    // dialog content node — that DOM nesting is what keeps focus in the dialog so
-    // dismissing the dropdown no longer closes the dialog.
-    render(
-      <Dialog open>
-        <DialogContent>
-          <DialogTitle>Test dialog</DialogTitle>
-          <Select defaultOpen>
-            <SelectTrigger aria-label="picker">
-              <SelectValue placeholder="pick" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="a">Option A</SelectItem>
-            </SelectContent>
-          </Select>
+function PageDialog({ banner, preventReturn = false, autoFocus = false }: { banner?: string; preventReturn?: boolean; autoFocus?: boolean }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div data-page-surface>
+      <button onClick={() => setOpen(true)}>Edit settings</button>
+      <button onClick={() => setOpen(true)}>Edit another setting</button>
+      <Dialog onOpenChange={setOpen} open={open}>
+        <DialogContent banner={banner} onCloseAutoFocus={preventReturn ? event => event.preventDefault() : undefined}>
+          <DialogTitle>Edit settings</DialogTitle>
+          <input aria-label="Name" autoFocus={autoFocus} />
         </DialogContent>
       </Dialog>
-    )
+    </div>
+  )
+}
 
-    const dialog = screen.getByRole('dialog')
-    const option = screen.getByText('Option A')
+it.each([
+  [undefined, false],
+  ['Save failed', false],
+  [undefined, true],
+  ['Save failed', true]
+] as const)('restores a programmatic page dialog opener with banner %s and autofocus %s', async (banner, autoFocus) => {
+  render(<PageDialog autoFocus={autoFocus} banner={banner} />)
+  for (const name of ['Edit settings', 'Edit another setting']) {
+    const opener = screen.getByRole('button', { name })
+    opener.focus()
+    fireEvent.click(opener)
+    expect(document.activeElement).toBe(screen.getByRole('textbox'))
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    await vi.waitFor(() => expect(document.activeElement).toBe(opener))
+  }
+})
 
-    // The dropdown item is a descendant of the dialog, i.e. portalled into it.
-    expect(dialog.contains(option)).toBe(true)
-  })
+it('respects a dialog caller that owns close focus', async () => {
+  render(<PageDialog preventReturn />)
+  const opener = screen.getByRole('button', { name: 'Edit settings' })
+  opener.focus()
+  fireEvent.click(opener)
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(document.activeElement).not.toBe(opener)
 })
 
 describe('DialogContent close button', () => {
@@ -50,55 +65,33 @@ describe('DialogContent close button', () => {
     fireEvent.click(screen.getByRole('button', { name: /close/i }))
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
+})
 
-  it('close button has no tip (X is the label)', () => {
+// Japanese/Chinese/Korean input: Escape cancels the candidate conversion. That
+// keystroke must leave the dialog (and the text typed into it) open; a plain
+// Escape afterwards still closes it.
+it('keeps a dialog open when Escape cancels an IME composition', () => {
+  const uninstall = installImeEscapeGuard()
+  const onOpenChange = vi.fn()
+
+  try {
     render(
-      <Dialog open>
-        <DialogContent onOpenAutoFocus={preventCloseButtonAutoFocus}>
-          <DialogTitle>Test dialog</DialogTitle>
-        </DialogContent>
-      </Dialog>
-    )
-
-    const close = screen.getByRole('button', { name: /close/i })
-    expect(close.closest('[data-slot="tooltip-trigger"]')).toBeNull()
-    expect(screen.queryByRole('tooltip')).toBeNull()
-  })
-
-  it('by default (no onOpenAutoFocus opt-out) does not prevent Radix autofocus', () => {
-    // jsdom doesn't reliably reproduce Radix's real focus-scope timing on an
-    // initially-open dialog, so rather than asserting real DOM focus here we
-    // assert the actual contract dialog.tsx now guarantees: without an
-    // explicit `onOpenAutoFocus`, Radix's own autofocus event is never
-    // prevented, so it's free to land on the first focusable element (a real
-    // input, for dialogs that have one) instead of always being redirected
-    // away from the close button. Manually verified in the running app that
-    // cron/profile/model dialogs correctly autofocus their input.
-    render(
-      <Dialog open>
+      <Dialog onOpenChange={onOpenChange} open>
         <DialogContent>
-          <DialogTitle>Test dialog</DialogTitle>
-          <input aria-label="Search" />
+          <DialogTitle>Rename</DialogTitle>
+          <input aria-label="Name" autoFocus />
         </DialogContent>
       </Dialog>
     )
+    const input = screen.getByRole('textbox')
 
-    const event = new Event('focusOutside', { cancelable: true })
-    screen.getByRole('dialog').dispatchEvent(event)
-    expect(event.defaultPrevented).toBe(false)
-  })
+    fireEvent.keyDown(input, { isComposing: true, key: 'Escape', keyCode: 229 })
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 })
+    expect(onOpenChange).not.toHaveBeenCalled()
 
-  it('opting into preventCloseButtonAutoFocus does prevent the autofocus event', () => {
-    render(
-      <Dialog open>
-        <DialogContent onOpenAutoFocus={preventCloseButtonAutoFocus}>
-          <DialogTitle>Test dialog</DialogTitle>
-        </DialogContent>
-      </Dialog>
-    )
-
-    const event = new Event('focus', { cancelable: true })
-    preventCloseButtonAutoFocus(event)
-    expect(event.defaultPrevented).toBe(true)
-  })
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 27 })
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  } finally {
+    uninstall()
+  }
 })

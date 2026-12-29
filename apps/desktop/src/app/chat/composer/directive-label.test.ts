@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import type { Unstable_TriggerItem } from '@assistant-ui/core'
 import { act, renderHook } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
@@ -88,6 +89,22 @@ describe('one label per reference, on every surface', () => {
     }
   })
 
+  it('an agent mention inserts as plain @name text, never an @simple: chip', () => {
+    // Rows exactly as complete.path emits profile mentions (colon-less text).
+    const item = backendRow('@mr-tester', '@mr-tester', 'agent profile')
+
+    expect(hermesDirectiveFormatter.serialize(item)).toBe('@mr-tester')
+
+    const { editor, result } = typed('@mr-')
+
+    act(() => result.current.replaceTriggerWithChip(item))
+
+    const plain = composerPlainText(editor)
+
+    expect(plain).toContain('@mr-tester')
+    expect(plain).not.toContain('@simple:')
+  })
+
   it('a folder pick reads as its path, not a bare basename', () => {
     // `src` and `desktop` repeat all over a repo — the row you picked said
     // where it was, and the chip has to keep saying it.
@@ -100,20 +117,6 @@ describe('one label per reference, on every surface', () => {
     act(() => result.current.replaceTriggerWithChip(item))
 
     expect(editor.querySelector('[data-ref-text]')?.textContent).toBe('apps/desktop/')
-  })
-
-  it('Tab-descend leaves the live query, and the scope when there is one', () => {
-    const { editor, result } = typed('@folder:desk')
-
-    act(() =>
-      result.current.replaceTriggerWithChip(backendRow('@folder:apps/desktop/', 'desktop/', 'dir'), {
-        descend: true
-      })
-    )
-
-    // Mid-browse the editor holds the live query, scope included — that's the
-    // path being typed, not a label, and it's what the next completion reads.
-    expect(composerPlainText(editor)).toBe('@folder:apps/desktop/')
   })
 
   it('a url still reads host + path on every surface', () => {

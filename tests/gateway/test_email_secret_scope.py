@@ -76,10 +76,10 @@ class TestEmailAdapterSecretScope(unittest.TestCase):
         self.assertEqual(adapter._smtp_host, "smtp.default.com")
 
     @patch.dict(os.environ, {
-        "EMAIL_ADDRESS": "alpha@test.invalid",
-        "EMAIL_PASSWORD": "default-pw",
-        "EMAIL_IMAP_HOST": "imap.default.com",
-        "EMAIL_SMTP_HOST": "smtp.default.com",
+        "EMAIL_ADDRESS": "",
+        "EMAIL_PASSWORD": "",
+        "EMAIL_IMAP_HOST": "",
+        "EMAIL_SMTP_HOST": "",
     }, clear=False)
     def test_check_email_requirements_uses_scope(self):
         """check_email_requirements must also honor the secret scope so that
@@ -149,10 +149,13 @@ class TestEmailAdapterSecretScope(unittest.TestCase):
         ss.set_multiplex_active(True)
         token = ss.set_secret_scope(scoped)
         try:
-            # _allowlist_in_effect reads EMAIL_ALLOWED_USERS — verify it
-            # sees the scoped value, not the environ value
+            # The dispatch gate must match the scoped list, not the environ one.
+            from gateway.config import PlatformConfig
             from plugins.platforms.email.adapter import EmailAdapter
-            self.assertTrue(EmailAdapter._allowlist_in_effect())
+            adapter = EmailAdapter(PlatformConfig(enabled=True))
+            authenticated = {"sender_authenticated": True}
+            self.assertTrue(adapter._sender_accepted("epsilon@test.invalid", authenticated))
+            self.assertFalse(adapter._sender_accepted("gamma@test.invalid", authenticated))
         finally:
             ss.reset_secret_scope(token)
 

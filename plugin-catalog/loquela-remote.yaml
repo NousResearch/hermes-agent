@@ -1,0 +1,21 @@
+name: loquela-remote
+title: Loquela Remote
+repo: https://github.com/Loquela-Public/loquela-remote-mcp
+sha: f8e20f1e58863f3e1f95dc954cd9502d3b4c1fec
+description: "Private speech-to-text for audio links, uploaded files and short clips: English plus 24 European languages, with optional speaker labels and word timestamps. Portable Agent Plugins v1 package (plugin.json, Streamable HTTP mcp.json), submitted by Loquela (Praxis Dynamics LLC), which runs the service. Disclosure — no local executable code; every tool call goes to the hosted MCP server at https://api.getloquela.com/mcp and needs a Loquela Remote account with a paid plan or prepaid minutes (currently for US customers). Sign-in is Hermes native MCP OAuth through a `mcp_servers.loquela-remote` entry with `auth: oauth`, and Hermes stores and refreshes the tokens. Audio sent to the service is processed in memory, not stored and not used for training; transcripts returned by the tools reach the user's model provider. transcribe_url, transcribe_audio and transcribe_upload use the account's minutes; get_usage only reads. For a local file, create_upload_link returns a one-time HTTPS link the agent uploads to (for example with curl), then transcribe_upload transcribes it. The remote tool list can change without a new pin of this package. No telemetry, no background process, no self-update."
+maintainer: Loquela
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://docs.getloquela.com/remote/mcp
+version: "1.1.1"
+readme: true
+platforms: []
+known_issues:
+  - "The portable mcp.json cannot complete OAuth. Add mcp_servers.loquela-remote with url https://api.getloquela.com/mcp and auth: oauth to config.yaml, then run hermes mcp login loquela-remote and hermes mcp test loquela-remote."
+  - "Transcription uses the account's paid minutes (there is no free tier), and the service is currently for US customers."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

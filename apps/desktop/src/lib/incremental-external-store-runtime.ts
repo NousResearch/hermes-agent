@@ -13,7 +13,8 @@ import {
   type ThreadMessage,
   useRuntimeAdapters
 } from '@assistant-ui/react'
-import { useEffect, useMemo, useState } from 'react'
+import { flushTapSync } from '@assistant-ui/tap'
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react'
 
 const EMPTY_ARRAY = Object.freeze([])
 
@@ -146,19 +147,32 @@ class IncrementalExternalStoreThreadRuntimeCore extends ExternalStoreThreadRunti
     }
 
     const isRunning = store.isRunning ?? false
-    this.isDisabled = store.isDisabled ?? false
+    const newDisabled = store.isDisabled ?? false
+    const disabledChanged = this.isDisabled !== newDisabled
+    this.isDisabled = newDisabled
 
     const oldStore = self._store
     self._store = store
 
+    // Track whether anything OBSERVABLE changed. ChatRuntimeBoundary passes a
+    // fresh adapter literal on every render, so identity churn of the adapter
+    // object itself is NOT a change — notifying on it lets a subscriber whose
+    // notification re-renders the boundary drive an unbounded feedback loop
+    // (render -> new literal -> setAdapter -> notify -> render), which React
+    // kills with "Maximum update depth exceeded" and takes the session tile
+    // down with its error boundary.
+    let changed = disabledChanged
+
     if (this.extras !== store.extras) {
       this.extras = store.extras
+      changed = true
     }
 
     const newSuggestions = store.suggestions ?? EMPTY_ARRAY
 
     if (!shallowEqual(this.suggestions, newSuggestions)) {
       this.suggestions = newSuggestions
+      changed = true
     }
 
     const newCapabilities = {
@@ -178,10 +192,16 @@ class IncrementalExternalStoreThreadRuntimeCore extends ExternalStoreThreadRunti
 
     if (!shallowEqual(self._capabilities, newCapabilities)) {
       self._capabilities = newCapabilities
+      changed = true
     }
 
     if (oldStore && oldStore.isRunning === store.isRunning && oldStore.messageRepository === store.messageRepository) {
-      self._notifySubscribers()
+      // Same transcript, same run state: notify only if extras/suggestions/
+      // capabilities actually moved. A silent no-op swap here is what breaks
+      // the render feedback loop — see the render-loop guard test.
+      if (changed) {
+        self._notifySubscribers()
+      }
 
       return
     }
@@ -220,7 +240,7 @@ class IncrementalExternalStoreThreadRuntimeCore extends ExternalStoreThreadRunti
   }
 }
 
-class IncrementalExternalStoreRuntimeCore extends BaseAssistantRuntimeCore {
+export class IncrementalExternalStoreRuntimeCore extends BaseAssistantRuntimeCore {
   threads: ExternalStoreThreadListRuntimeCore
 
   constructor(adapter: ExternalStoreAdapter) {
@@ -247,8 +267,22 @@ export function useIncrementalExternalStoreRuntime<T extends ThreadMessage>(
   // on EVERY render of the chat surface. `__internal_setAdapter` early-exits
   // when the store is unchanged, so gating on [runtime, store] is behavior-
   // preserving while skipping the per-render call entirely.
-  useEffect(() => {
-    runtime.setAdapter(store as ExternalStoreAdapter)
+  // A layout effect: the chat shell reads "has messages" from the store in this same commit and drops its loading
+  // placeholder, so a passive hand-off painted one frame (longer on a busy thread) with neither placeholder nor rows.
+  // assistant-ui re-renders its own store from a queued task, which is the same gap again, so a transcript that starts
+  // on a different message (opened, switched, cleared) is flushed: the frame never shows the outgoing chat's rows.
+  // Streaming never moves the first message, so it keeps the batched path.
+  useLayoutEffect(() => {
+    const sync = () => runtime.setAdapter(store as ExternalStoreAdapter)
+
+    const shown = runtime.threads.getMainThreadRuntimeCore().messages[0]?.id
+    const next = store.messageRepository ? store.messageRepository.messages[0]?.message.id : store.messages?.[0]?.id
+
+    if (shown !== next) {
+      flushTapSync(sync)
+    } else {
+      sync()
+    }
   }, [runtime, store])
 
   const { modelContext } = useRuntimeAdapters() ?? {}

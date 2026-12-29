@@ -25,6 +25,7 @@ def _prepare(monkeypatch):
 
     monkeypatch.setattr(gateway_cli, "_guard_official_docker_root_gateway", lambda: None)
     monkeypatch.setattr(gateway_cli, "_guard_named_profile_under_multiplexer", lambda force=False: None)
+    monkeypatch.setattr(gateway_cli, "_attach_to_host_gateway_or_guard", lambda **kwargs: None)
     monkeypatch.setattr(gateway_cli, "_guard_supervised_gateway_conflict", lambda force=False: None)
     monkeypatch.setattr(gateway_cli, "_guard_existing_gateway_process_conflict", lambda replace=False: None)
     monkeypatch.setattr(gateway_cli, "supports_systemd_services", lambda: False)
@@ -75,3 +76,28 @@ def test_run_gateway_hard_exits_after_keyboard_interrupt(monkeypatch):
         gateway_cli.run_gateway()
 
     assert excinfo.value.code == 0
+
+
+def test_run_gateway_exit_is_bounded_when_a_worker_outlives_teardown(monkeypatch):
+    """``hermes gateway run`` must not linger in asyncio.run's executor join after teardown (#165416)."""
+    import threading
+
+    import gateway.run as gateway_run
+    import gateway.run_exit_backstop as backstop
+
+    gateway_cli = _prepare(monkeypatch)
+    release, codes = threading.Event(), []
+
+    async def _start_gateway(*args, **kwargs):
+        gateway_cli.asyncio.get_running_loop().run_in_executor(None, release.wait)
+        return True
+
+    monkeypatch.setattr(backstop, "POST_TEARDOWN_EXIT_GRACE_S", 0.0)
+    monkeypatch.setattr(gateway_run, "start_gateway", _start_gateway)
+    monkeypatch.setattr(gateway_run, "_exit_after_graceful_shutdown", lambda code: (codes.append(code), release.set()))
+    run = threading.Thread(target=gateway_cli.run_gateway, daemon=True)
+    run.start()
+    run.join(timeout=10)
+
+    assert not run.is_alive()
+    assert codes[0] == 0

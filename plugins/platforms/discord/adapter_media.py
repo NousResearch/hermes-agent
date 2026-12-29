@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from agent.i18n import t
 from gateway.platforms.base import SendResult
+from gateway.platforms.helpers import _sender_may_use_bot
 
 logger = logging.getLogger("plugins.platforms.discord.adapter")
 
@@ -32,6 +33,12 @@ def files_not_the_senders(message: Any, replied_to: Any, snapshot_files: list, r
     forwarded one (a snapshot names no author). They are cached with a path note, never inlined."""
     replied_author_id = getattr(getattr(replied_to, "author", None), "id", None)
     return snapshot_files + ([] if replied_author_id == message.author.id else replied_files)
+
+
+async def files_to_fetch(adapter: Any, source: Any, files: list) -> list:
+    """*files*, or none for a sender the gateway will refuse: a fetch spends the bot's token and disk on
+    files a stranger chose. The message still dispatches, so the runner applies its denial or pairing."""
+    return files if files and await _sender_may_use_bot(adapter, source) else []
 
 
 def replied_files_for_turn(client: Any, replied_to: Any) -> tuple[list, bool]:

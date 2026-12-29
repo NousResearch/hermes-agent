@@ -79,6 +79,7 @@ var permissionRoutes = []route{
 	{"GET /v1/tools", api.OpListTools, decode[api.Empty], encode(200)},
 	{"PUT /v1/tools/{id}/policy", api.OpSetToolPolicy, decode[api.ToolPolicyRequest], encode(200)},
 	{"DELETE /v1/tools/{id}/policy", api.OpDropToolPolicy, decode[api.ToolPolicyRequest], encode(204)},
+	{"GET /v1/audit", api.OpAuditLog, decode[api.AuditRequest], encode(200)},
 	{"GET /v1/approvals", api.OpListApprovals, decode[api.ListApprovalsRequest], encode(200)},
 	{"POST /v1/approvals/{id}", api.OpDecideApproval, decode[api.DecideApprovalRequest], encode(200)},
 }

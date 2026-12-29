@@ -22,7 +22,13 @@ func scanGateway(row pgx.CollectableRow) (devices.Gateway, error) {
 
 // CreateGateway implements devices.Store.
 func (s *Store) CreateGateway(ctx context.Context, n devices.Gateway, hash []byte) (devices.Gateway, error) {
-	g, err := one(ctx, s.pool, "gateway", scanGateway, `INSERT INTO gateways AS g (id, user_id, name, token_hash) VALUES ($1, $2, $3, $4) RETURNING `+gatewayCols, n.ID, n.UserID, clean(n.Name), hash)
+	var g devices.Gateway
+	err := s.tx(ctx, func(tx pgx.Tx) (err error) {
+		if g, err = one(ctx, tx, "gateway", scanGateway, `INSERT INTO gateways AS g (id, user_id, name, token_hash) VALUES ($1, $2, $3, $4) RETURNING `+gatewayCols, n.ID, n.UserID, clean(n.Name), hash); err != nil {
+			return err
+		}
+		return audit(ctx, tx, n.UserID, "user", "gateway_created", g.ID.String(), map[string]any{"name": g.Name})
+	})
 	if err != nil && violates(err, "gateways_name") {
 		return g, apperr.Conflictf("there is already a gateway named %q", n.Name)
 	}
@@ -41,8 +47,10 @@ func (s *Store) RevokeGateway(ctx context.Context, user, id uuid.UUID) error {
 		if err := mustAffect(tag, err, apperr.NotFoundf("gateway not found")); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `DELETE FROM devices WHERE gateway_id = $1`, id)
-		return err
+		if _, err = tx.Exec(ctx, `DELETE FROM devices WHERE gateway_id = $1`, id); err != nil {
+			return err
+		}
+		return audit(ctx, tx, user, "user", "gateway_revoked", id.String(), nil)
 	})
 }
 

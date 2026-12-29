@@ -64,6 +64,9 @@ func (s *Store) AddSkillVersion(ctx context.Context, user uuid.UUID, v skills.Ve
 			if err := activate(ctx, tx, id, number); err != nil {
 				return err
 			}
+			if err := audit(ctx, tx, user, "user", "skill_active", v.Name, map[string]any{"version": number}); err != nil {
+				return err
+			}
 		}
 		out, err = one(ctx, tx, "skill version", scanSkill, `SELECT `+skillCols+skillFrom+`WHERE k.id = $1 AND v.version = $2`, id, number)
 		return err
@@ -104,6 +107,9 @@ func (s *Store) DecideSkillVersion(ctx context.Context, user, skill uuid.UUID, v
 			_, err = tx.Exec(ctx, `UPDATE skill_versions SET status = $3, decided_at = now() WHERE skill_id = $1 AND version = $2`, skill, version, to)
 		}
 		if err != nil {
+			return err
+		}
+		if err := audit(ctx, tx, user, "user", "skill_"+string(to), v.Name, map[string]any{"version": version}); err != nil {
 			return err
 		}
 		out, err = one(ctx, tx, "skill version", scanSkill, `SELECT `+skillCols+skillFrom+`WHERE k.id = $1 AND v.version = $2`, skill, version)

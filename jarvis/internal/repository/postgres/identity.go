@@ -2,13 +2,13 @@ package postgres
 
 import (
 	"context"
-	"encoding/json"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/apperr"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/identity"
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/permissions"
 )
 
 const userColumns = `u.id, u.name, u.permissions, u.preferences, u.created_at`
@@ -94,14 +94,11 @@ func scopeStrings(in []identity.Scope) []string {
 	return out
 }
 
-// AuditEntry is one line of the audit log.
-type AuditEntry struct {
-	ID        int64           `json:"id"`
-	Actor     string          `json:"actor"`
-	Action    string          `json:"action"`
-	Target    string          `json:"target"`
-	Detail    json.RawMessage `json:"detail"`
-	CreatedAt string          `json:"created_at"`
+// AuditLog lists what happened on behalf of a user, newest first. before pages by ID; zero starts at
+// the end.
+func (s *Store) AuditLog(ctx context.Context, user uuid.UUID, before int64, limit int) ([]permissions.AuditEntry, error) {
+	return many(ctx, s.pool, "audit log", pgx.RowToStructByPos[permissions.AuditEntry], `SELECT id, actor, action, target, detail, created_at FROM audit_log
+		WHERE user_id = $1 AND ($2 = 0 OR id < $2) ORDER BY id DESC LIMIT $3`, user, before, limit)
 }
 
 // Audit appends to the audit log. A nil user means the system itself.

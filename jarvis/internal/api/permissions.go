@@ -15,6 +15,7 @@ const (
 	OpListTools      Operation = "list_tools"
 	OpSetToolPolicy  Operation = "set_tool_policy"
 	OpDropToolPolicy Operation = "drop_tool_policy"
+	OpAuditLog       Operation = "audit_log"
 	OpListApprovals  Operation = "list_approvals"
 	OpDecideApproval Operation = "decide_approval"
 )
@@ -24,6 +25,7 @@ func (s *Service) permissionOperations() map[Operation]binding {
 		OpListTools:      {identity.ScopeAgent, operation(s.listTools)},
 		OpSetToolPolicy:  {identity.ScopeManage, operation(s.setToolPolicy)},
 		OpDropToolPolicy: {identity.ScopeManage, operation(s.dropToolPolicy)},
+		OpAuditLog:       {identity.ScopeManage, operation(s.auditLog)},
 		OpListApprovals:  {identity.ScopeApprovals, operation(s.listApprovals)},
 		OpDecideApproval: {identity.ScopeApprovals, operation(s.decideApproval)},
 	}
@@ -83,6 +85,16 @@ func (s *Service) setToolPolicy(ctx context.Context, c identity.Caller, r ToolPo
 
 func (s *Service) dropToolPolicy(ctx context.Context, c identity.Caller, r ToolPolicyRequest) (Empty, error) {
 	return Empty{}, s.Permissions.DeleteRule(ctx, c.User.ID, r.Tool)
+}
+
+// AuditRequest pages the audit log backwards.
+type AuditRequest struct {
+	Before int64 `query:"before" json:"-"`
+	Limit  int   `query:"limit" json:"-"`
+}
+
+func (s *Service) auditLog(ctx context.Context, c identity.Caller, r AuditRequest) (List[permissions.AuditEntry], error) {
+	return list(s.Permissions.AuditLog(ctx, c.User.ID, r.Before, limitOr(r.Limit, 50, 200)))
 }
 
 // ListApprovalsRequest filters approvals by status; empty lists all.

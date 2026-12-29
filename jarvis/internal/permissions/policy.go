@@ -136,6 +136,7 @@ type Rule struct {
 
 // Store persists rules and decisions.
 type Store interface {
+	AuditLog(ctx context.Context, user uuid.UUID, before int64, limit int) ([]AuditEntry, error)
 	SetRule(ctx context.Context, user uuid.UUID, r Rule) error
 	DeleteRule(ctx context.Context, user uuid.UUID, tool string) error
 	Rules(ctx context.Context, user uuid.UUID) ([]Rule, error)
@@ -151,4 +152,14 @@ func ParseVerdict(s string) (Verdict, error) {
 		return "", apperr.Invalidf("verdict must be allow, ask or deny")
 	}
 	return v, nil
+}
+
+// AuditEntry records something that was done, asked or refused.
+type AuditEntry struct {
+	ID        int64           `json:"id"`
+	Actor     string          `json:"actor"` // user, agent, system or operator
+	Action    string          `json:"action"`
+	Target    string          `json:"target"`
+	Detail    json.RawMessage `json:"detail"`
+	CreatedAt time.Time       `json:"created_at"`
 }

@@ -347,7 +347,7 @@ def write_loop_heartbeat(
     if extra:
         payload.update(extra)
     try:
-        atomic_json_write(path, payload, indent=None)
+        atomic_json_write(path, payload, indent=None, fsync=False)
     except Exception:
         logger.debug("Failed to write gateway loop heartbeat", exc_info=True)
     return path

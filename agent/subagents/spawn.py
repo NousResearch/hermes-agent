@@ -13,6 +13,7 @@ tool calls or reasoning.
 
 import logging
 import time
+import uuid
 import weakref
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -596,6 +597,12 @@ def _build_children(
     from agent.subagents.live_log import wrap_progress_callback
     from agent.subagents.output_schema import append_output_contract
     children = []
+    # The board batch id is minted at dispatch, independent of optional live-transcript
+    # recording (which is best-effort): the live batch id when transcripts exist, else a
+    # fresh one. The shared board home is the parent-owned profile home, the same handle
+    # the live transcripts use, so a routed child's own HERMES_HOME does not split the board.
+    board_batch_id = live_deleg_id or f"deleg_{uuid.uuid4().hex[:8]}"
+    board_home = _parent_live_home(parent_agent)
     base_prompts: dict[tuple, str] = {}  # this fan-out only: the next one reads the context files afresh
     for i, t in enumerate(task_list):
         route = routes[i]
@@ -637,6 +644,9 @@ def _build_children(
                 child._live_transcript_path = str(_writer.path)
             if route.report() is not None:
                 child._delegate_route = route.report()
+            child._delegation_board_id = board_batch_id
+            if board_home is not None:
+                child._delegation_board_home = str(board_home)
             if live_deleg_id:
                 child._delegation_id = live_deleg_id
                 _ident_ref = getattr(child, "_progress_identity_ref", None)

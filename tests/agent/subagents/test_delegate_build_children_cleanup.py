@@ -94,3 +94,39 @@ def test_a_post_build_failure_closes_the_child_it_was_setting_up(monkeypatch, fa
     assert len(built) == 1, "the child was never built, so the cleanup path is untested"
     assert detached == built, "the child whose post-build setup failed was not detached"
     assert [child for child, _ in closed] == built
+
+
+def test_build_children_mints_a_shared_board_id_when_live_transcripts_are_missing(monkeypatch, tmp_path):
+    """The board batch id must not depend on optional transcript recording, and the board
+    home is the parent-owned profile home pinned on every child."""
+    built = []
+
+    def build(*, task_index, **_kwargs):
+        child = SimpleNamespace(name=f"child-{task_index}")
+        built.append(child)
+        return child
+
+    monkeypatch.setattr(spawn, "_build_child_preserving_parent_tools", build)
+    monkeypatch.setattr(spawn, "pin_child_service_tier", lambda child, creds: None)
+    parent = SimpleNamespace(
+        session_id="parent",
+        persistence=SimpleNamespace(scope=SimpleNamespace(profile_dir=tmp_path)),
+    )
+    task_list = [{"goal": "first"}, {"goal": "second"}]
+
+    children, error = spawn._build_children(
+        task_list, [None, None], [_route(), _route()], top_role="leaf", max_iterations=5,
+        parent_agent=parent, live_deleg_id=None, live_writers=[],
+    )
+    assert error is None and [child for _, _, child in children] == built
+    board_ids = {child._delegation_board_id for child in built}
+    assert len(board_ids) == 1 and next(iter(board_ids)).startswith("deleg_")
+    assert all(child._delegation_board_home == str(tmp_path) for child in built)
+
+    # With live transcripts the live batch id is the board id (one id per batch).
+    spawn._build_children(
+        task_list, [None, None], [_route(), _route()], top_role="leaf", max_iterations=5,
+        parent_agent=parent, live_deleg_id="live-batch-1", live_writers=[],
+    )
+    assert {child._delegation_board_id for child in built[-2:]} == {"live-batch-1"}
+    assert {child._delegation_id for child in built[-2:]} == {"live-batch-1"}

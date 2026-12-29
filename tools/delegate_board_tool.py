@@ -7,16 +7,19 @@ posted, search the entries and claim a subject before working on it.
 
 The toolset ``delegation_board`` is role-granted to delegate children in
 ``agent/subagents/toolsets.py`` and is never a user-switchable toolset. The handler
-also refuses any session without a delegation batch id, so a parent (or any other
-session that reaches the registry entry directly) gets a clear tool error.
+also refuses any session without a batch id minted at dispatch, so a parent (or any
+other session that reaches the registry entry directly) gets a clear tool error.
+The board file and its claim register live under the dispatching parent's profile
+home, which the batch builder pins on every child (``_delegation_board_home``); a
+profile-routed child therefore still shares the one board of its batch.
 """
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from agent import delegation_board as board
-from agent.delegation_context import current_delegation_id
 from tools.registry import registry, tool_error, tool_result
 
 _DEFAULT_LIMIT = 50
@@ -37,7 +40,9 @@ DELEGATE_BOARD_SCHEMA: dict[str, Any] = {
         "post findings or notes, list the newest entries, search them, or claim a "
         "subject so two workers do not do the same work. Entries are numbered G<n>; "
         "claims stay active for ttl_minutes (default 30) and report claims other "
-        "siblings already hold. The parent session does not see this board."
+        "siblings already hold. Claims are advisory: a claim announces intent and a "
+        "conflict is a signal to coordinate with that sibling, not a lock. The parent "
+        "session does not see this board."
     ),
     "parameters": {
         "type": "object",
@@ -87,10 +92,24 @@ def _bounded_positive_int(value: Any, name: str, default: int, maximum: int) -> 
 
 
 def _batch_id(parent_agent: Any) -> str:
-    batch_id = str(getattr(parent_agent, "_delegation_id", "") or "").strip()
-    if batch_id:
-        return batch_id
-    return str(current_delegation_id() or "").strip()
+    """The batch id minted at dispatch and stamped on every child of the batch.
+
+    ``_delegation_board_id`` is set by the batch builder independent of optional
+    live-transcript recording; ``_delegation_id`` (the live batch id) is accepted
+    as the same batch key when present. Nothing is derived from ambient per-child
+    identity: without a dispatch-stamped batch id the board is unavailable.
+    """
+    for attr in ("_delegation_board_id", "_delegation_id"):
+        value = str(getattr(parent_agent, attr, "") or "").strip()
+        if value:
+            return value
+    return ""
+
+
+def _board_home(parent_agent: Any) -> Any:
+    """The dispatching parent's profile home pinned on the child, or None for ambient."""
+    home = getattr(parent_agent, "_delegation_board_home", None)
+    return home if isinstance(home, (str, Path)) else None
 
 
 def _author(parent_agent: Any) -> str:
@@ -118,6 +137,7 @@ def _handle_delegate_board(args: dict, parent_agent: Any = None) -> str:
         )
     action = str(args.get("action") or "").strip().lower()
     author = _author(parent_agent)
+    home = _board_home(parent_agent)
     try:
         if action == "post":
             kind = str(args.get("kind") or "note").strip().lower()
@@ -125,17 +145,19 @@ def _handle_delegate_board(args: dict, parent_agent: Any = None) -> str:
                 return tool_error(
                     f"delegate_board kind for action='post' must be one of {_POST_KINDS}; got {kind!r}"
                 )
-            entry = board.post(args.get("text"), batch_id=batch_id, author=author, kind=kind)
+            entry = board.post(
+                args.get("text"), batch_id=batch_id, author=author, kind=kind, home=home
+            )
             return tool_result(ok=True, entry=_entry_view(entry))
         if action == "list":
             limit = _bounded_positive_int(args.get("limit"), "limit", _DEFAULT_LIMIT, _MAX_LIMIT)
-            entries = board.entries(batch_id, limit=limit)
+            entries = board.entries(batch_id, limit=limit, home=home)
             return tool_result(
                 ok=True, count=len(entries), entries=[_entry_view(entry) for entry in entries]
             )
         if action == "search":
             limit = _bounded_positive_int(args.get("limit"), "limit", _DEFAULT_LIMIT, _MAX_LIMIT)
-            entries = board.search(batch_id, args.get("query"), limit=limit)
+            entries = board.search(batch_id, args.get("query"), limit=limit, home=home)
             return tool_result(
                 ok=True, count=len(entries), entries=[_entry_view(entry) for entry in entries]
             )
@@ -146,7 +168,9 @@ def _handle_delegate_board(args: dict, parent_agent: Any = None) -> str:
                 board.DEFAULT_CLAIM_TTL_MINUTES,
                 _MAX_TTL_MINUTES,
             )
-            entry, conflicts = board.claim(batch_id, args.get("subject"), author, ttl_minutes=ttl)
+            entry, conflicts = board.claim(
+                batch_id, args.get("subject"), author, ttl_minutes=ttl, home=home
+            )
             return tool_result(
                 ok=True, entry=_entry_view(entry), conflicts=conflicts, conflict=bool(conflicts)
             )

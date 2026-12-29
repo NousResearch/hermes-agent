@@ -143,3 +143,42 @@ def test_parallel_posts_do_not_lose_entries_or_reuse_numbers():
     stored = board.entries("b1", limit=100)
     assert len(stored) == 12
     assert json.loads(json.dumps(stored)) == stored
+
+
+def test_a_shorter_renewal_supersedes_the_longer_claim_once_it_expires(monkeypatch):
+    clock = {"now": datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)}
+    monkeypatch.setattr(board, "_now", lambda: clock["now"])
+    board.claim("b1", "task", "alpha", ttl_minutes=30)
+    clock["now"] += timedelta(minutes=1)
+    board.claim("b1", "TASK", "alpha", ttl_minutes=1)
+    clock["now"] += timedelta(minutes=2)
+    assert board.active_claims("b1") == []
+    _, conflicts = board.claim("b1", "task", "beta")
+    assert conflicts == []
+
+
+def test_history_trimming_does_not_evict_a_live_claim(monkeypatch):
+    monkeypatch.setattr(board, "MAX_ENTRIES", 5)
+    board.claim("b1", "task", "alpha", ttl_minutes=1440)
+    for index in range(12):
+        board.post(f"unrelated note {index}", batch_id="b1", author="beta")
+    assert [claim["author"] for claim in board.active_claims("b1")] == ["alpha"]
+    _, conflicts = board.claim("b1", "task", "gamma")
+    assert [claim["author"] for claim in conflicts] == ["alpha"]
+
+
+def test_claim_register_capacity_refuses_a_new_claim_explicitly(monkeypatch):
+    monkeypatch.setattr(board, "MAX_ACTIVE_CLAIMS", 2)
+    board.claim("b1", "one", "alpha")
+    board.claim("b1", "two", "alpha")
+    with pytest.raises(ValueError, match="claim register is full"):
+        board.claim("b1", "three", "alpha")
+    board.claim("b1", "one", "alpha")  # refreshing an existing lease is not new admission
+
+
+def test_home_pins_the_board_file_outside_ambient_hermes_home(tmp_path):
+    shared = tmp_path / "parent-profile"
+    board.post("shared finding", batch_id="b1", author="alpha", home=shared)
+    assert board.entries("b1", home=shared)[0]["text"] == "shared finding"
+    assert board.entries("b1") == []  # ambient HERMES_HOME is another profile
+    assert board.board_path("b1", home=shared).parent == shared / "delegation-boards"

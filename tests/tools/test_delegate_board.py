@@ -141,3 +141,31 @@ def test_a_profile_tool_cap_drops_the_board_unless_the_cap_allows_delegating():
         parent, ["web", "delegation"], "orchestrator", ProfileToolLimits(["web", "delegation"], [])
     )
     assert "delegation_board" in capped_del and "delegation" in capped_del
+
+
+def test_a_child_without_a_dispatch_stamped_batch_id_fails_closed():
+    """The ambient delegation ContextVar carries a per-child kernel owner id, not the batch:
+    it must never be read as the board id."""
+    from agent.delegation_context import delegated_child_context
+
+    bare = SimpleNamespace(_subagent_id="sa-0-aaaa1111", session_id="sess-1")
+    with delegated_child_context("sess-1", delegation_id="per-child-kernel-owner"):
+        out = _call(bare, action="list")
+    assert "error" in out and "children only" in out["error"]
+
+
+def test_the_dispatch_board_home_wins_over_the_child_ambient_home(tmp_path, monkeypatch):
+    """A profile-routed child has its own HERMES_HOME; the pinned dispatch home keeps one board."""
+    shared = tmp_path / "parent-profile"
+    alpha = SimpleNamespace(
+        _subagent_id="sa-0-aaaa1111", _delegation_board_id=BATCH,
+        _delegation_board_home=str(shared), session_id="sess-a",
+    )
+    beta = SimpleNamespace(
+        _subagent_id="sa-1-bbbb2222", _delegation_board_id=BATCH,
+        _delegation_board_home=str(shared), session_id="sess-b",
+    )
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "child-profile"))
+    assert _call(alpha, action="post", text="parent-home finding")["ok"] is True
+    listed = _call(beta, action="list")
+    assert listed["count"] == 1 and listed["entries"][0]["text"] == "parent-home finding"

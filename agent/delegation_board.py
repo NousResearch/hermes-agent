@@ -2,14 +2,23 @@
 
 Sibling children of the same delegate_task call only talk to the parent (and only
 in their final summary). A batch that shares one JSONL board under
-``<hermes_home>/delegation-boards/<batch>.jsonl`` lets every worker post findings,
-read what the siblings posted, and claim a subject before working on it. Claims
-expire after a TTL so a worker that died does not hold a subject forever.
+``<home>/delegation-boards/<batch>.jsonl`` lets every worker post findings,
+read what the siblings posted, and claim a subject before working on it. ``home``
+is the dispatching parent's profile home (pinned on the children at build time), so
+every child of the batch reads the same file even when its own execution runs
+under a routed profile scope.
 
 Entries are numbered ``G<n>`` for the life of the board (numbers are never reused
 after the oldest entries are dropped at the 1000-entry cap). Writes are guarded by
 an advisory file lock so parallel children in one process do not lose each other's
 entries.
+
+Claims are advisory. A claim records intent and the receipt lists other siblings'
+active claims on the same subject; it does not lock the subject, and two siblings
+claiming at the same moment both succeed and both see the other as a conflict.
+The active leases live in a separate bounded ``<batch>.claims.json`` register next
+to the board so trimming old history never drops a live claim; the newest claim by
+an author on a subject supersedes earlier generations even when its TTL is shorter.
 """
 
 from __future__ import annotations
@@ -26,6 +35,7 @@ from hermes_constants import get_hermes_home
 
 MAX_TEXT_CHARS = 500
 MAX_ENTRIES = 1000
+MAX_ACTIVE_CLAIMS = 1000
 DEFAULT_CLAIM_TTL_MINUTES = 30
 KINDS = ("note", "finding", "claim")
 
@@ -37,8 +47,9 @@ except ImportError:  # pragma: no cover - non-POSIX platforms
 _THREAD_LOCK = threading.Lock()
 
 
-def _board_dir() -> Path:
-    return get_hermes_home() / "delegation-boards"
+def _board_dir(home: Any = None) -> Path:
+    base = Path(home) if home is not None else get_hermes_home()
+    return base / "delegation-boards"
 
 
 def _sanitize_batch_id(batch_id: Any) -> str:
@@ -49,9 +60,13 @@ def _sanitize_batch_id(batch_id: Any) -> str:
     return clean
 
 
-def board_path(batch_id: Any) -> Path:
-    """Path of the JSONL board file for ``batch_id``."""
-    return _board_dir() / f"{_sanitize_batch_id(batch_id)}.jsonl"
+def board_path(batch_id: Any, *, home: Any = None) -> Path:
+    """Path of the JSONL board file for ``batch_id`` under ``home`` (default ambient)."""
+    return _board_dir(home) / f"{_sanitize_batch_id(batch_id)}.jsonl"
+
+
+def _claims_path(batch_id: Any, *, home: Any = None) -> Path:
+    return _board_dir(home) / f"{_sanitize_batch_id(batch_id)}.claims.json"
 
 
 def _now() -> datetime:
@@ -116,6 +131,28 @@ def _write(path: Path, entries: list[dict[str, Any]]) -> None:
     os.replace(tmp, path)
 
 
+def _read_claims(path: Path) -> list[dict[str, Any]]:
+    """The claim register: one record per active lease (author, subject, ts, ttl)."""
+    if not path.exists():
+        return []
+    try:
+        with open(path, encoding="utf-8-sig") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return []
+    records = data.get("claims") if isinstance(data, dict) else None
+    if not isinstance(records, list):
+        return []
+    return [record for record in records if isinstance(record, dict)]
+
+
+def _write_claims(path: Path, claims: list[dict[str, Any]]) -> None:
+    tmp = path.with_suffix(".claims.json.tmp")
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump({"claims": claims}, handle, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
 def _next_n(entries: list[dict[str, Any]]) -> int:
     numbers = [entry["n"] for entry in entries if isinstance(entry.get("n"), int)]
     return (max(numbers) + 1) if numbers else 1
@@ -148,13 +185,14 @@ def post(
     batch_id: Any,
     author: Any = "",
     kind: str = "note",
+    home: Any = None,
 ) -> dict[str, Any]:
     """Append a ``note``/``finding``/``claim`` entry; identical (kind, text) returns
     the existing entry instead of a duplicate. Text is capped at 500 characters."""
     if kind not in KINDS:
         raise ValueError(f"delegate_board kind must be one of {KINDS}, got {kind!r}")
     body = _normalize_text(text)
-    path = board_path(batch_id)
+    path = board_path(batch_id, home=home)
     with _locked(path):
         entries = _read(path)
         for entry in entries:
@@ -171,14 +209,16 @@ def post(
         return entry
 
 
-def entries(batch_id: Any, limit: int = 50) -> list[dict[str, Any]]:
+def entries(batch_id: Any, limit: int = 50, *, home: Any = None) -> list[dict[str, Any]]:
     """The last ``limit`` entries on the board, oldest first (newest last)."""
     if limit <= 0:
         return []
-    return _read(board_path(batch_id))[-min(int(limit), MAX_ENTRIES) :]
+    return _read(board_path(batch_id, home=home))[-min(int(limit), MAX_ENTRIES) :]
 
 
-def search(batch_id: Any, query: Any, limit: int = 50) -> list[dict[str, Any]]:
+def search(
+    batch_id: Any, query: Any, limit: int = 50, *, home: Any = None
+) -> list[dict[str, Any]]:
     """Entries whose text contains every whitespace-separated ``query`` term
     (case-insensitive substring); the last ``limit`` matches, newest last."""
     terms = [term.casefold() for term in str(query or "").split() if term.strip()]
@@ -186,14 +226,14 @@ def search(batch_id: Any, query: Any, limit: int = 50) -> list[dict[str, Any]]:
         return []
     matches = [
         entry
-        for entry in _read(board_path(batch_id))
+        for entry in _read(board_path(batch_id, home=home))
         if all(term in entry.get("text", "").casefold() for term in terms)
     ]
     return matches[-min(int(limit), MAX_ENTRIES) :]
 
 
-def _claim_ttl(entry: dict[str, Any]) -> timedelta:
-    value = entry.get("ttl_minutes", DEFAULT_CLAIM_TTL_MINUTES)
+def _claim_ttl(record: dict[str, Any]) -> timedelta:
+    value = record.get("ttl_minutes", DEFAULT_CLAIM_TTL_MINUTES)
     try:
         minutes = int(value)
     except (TypeError, ValueError):
@@ -201,32 +241,42 @@ def _claim_ttl(entry: dict[str, Any]) -> timedelta:
     return timedelta(minutes=max(1, minutes))
 
 
+def _claim_key(record: dict[str, Any]) -> tuple[str, str]:
+    author = _normalize_author(record.get("author")).casefold()
+    subject = str(record.get("subject", record.get("text", ""))).strip().casefold()
+    return author, subject
+
+
+def _claim_expires(record: dict[str, Any]) -> Optional[datetime]:
+    posted = _parse_ts(record.get("ts"))
+    if posted is None:
+        return None
+    return posted + _claim_ttl(record)
+
+
 def active_claims(
-    batch_id: Any, *, now: Optional[datetime] = None
+    batch_id: Any, *, now: Optional[datetime] = None, home: Any = None
 ) -> list[dict[str, Any]]:
-    """Claims still inside their TTL, one per (author, subject) pair (latest wins),
-    as ``{"subject", "author", "expires"}`` dicts sorted by subject then author."""
+    """Claims still inside their TTL from the claim register, one per (author,
+    subject) pair (latest generation wins, then expiry applies), as
+    ``{"subject", "author", "expires"}`` dicts sorted by subject then author."""
     moment = now or _now()
-    latest: dict[tuple[str, str], dict[str, Any]] = {}
-    for entry in _read(board_path(batch_id)):
-        if entry.get("kind") != "claim":
+    latest: dict[tuple[str, str], tuple[str, str, datetime]] = {}
+    for record in _read_claims(_claims_path(batch_id, home=home)):
+        subject = str(record.get("subject", "")).strip()
+        author = _normalize_author(record.get("author"))
+        expires = _claim_expires(record)
+        key = _claim_key(record)
+        if not subject or not key[0] or expires is None:
             continue
-        posted = _parse_ts(entry.get("ts"))
-        if posted is None:
-            continue
-        expires = posted + _claim_ttl(entry)
-        if expires <= moment:
-            continue
-        author = _normalize_author(entry.get("author"))
-        subject = entry.get("text", "")
-        key = (author.casefold(), subject.casefold())
-        latest[key] = {
-            "subject": subject,
-            "author": author,
-            "expires": _iso(expires),
-        }
+        latest[key] = (subject, author, expires)
     return sorted(
-        latest.values(), key=lambda item: (item["subject"].casefold(), item["author"].casefold())
+        (
+            {"subject": subject, "author": author, "expires": _iso(expires)}
+            for subject, author, expires in latest.values()
+            if expires > moment
+        ),
+        key=lambda item: (item["subject"].casefold(), item["author"].casefold()),
     )
 
 
@@ -235,10 +285,13 @@ def claim(
     subject: Any,
     author: Any,
     ttl_minutes: int = DEFAULT_CLAIM_TTL_MINUTES,
+    *,
+    home: Any = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Record a claim on ``subject`` by ``author`` and return ``(entry, conflicts)``
     where ``conflicts`` lists the still-active claims on the same subject held by
-    other authors. Claiming again refreshes the TTL."""
+    other authors. Claiming again supersedes the author's earlier claim on that
+    subject (latest generation wins, even when the new TTL is shorter)."""
     if isinstance(ttl_minutes, bool):
         raise ValueError("delegate_board ttl_minutes must be a positive integer")
     try:
@@ -251,21 +304,38 @@ def claim(
     if not holder:
         raise ValueError("delegate_board claim needs an author")
     body = _normalize_text(subject, what="subject")
-    path = board_path(batch_id)
+    path = board_path(batch_id, home=home)
+    register_path = _claims_path(batch_id, home=home)
+    moment = _now()
+    key = (holder.casefold(), body.casefold())
     with _locked(path):
         board = _read(path)
+        kept: list[dict[str, Any]] = []
+        for record in _read_claims(register_path):
+            if _claim_key(record) == key:
+                continue  # superseded by this claim generation
+            expires = _claim_expires(record)
+            if expires is not None and expires > moment:
+                kept.append(record)
+        if len(kept) >= MAX_ACTIVE_CLAIMS:
+            raise ValueError(
+                f"delegate_board claim register is full ({MAX_ACTIVE_CLAIMS} live claims); "
+                "wait for a claim to expire before claiming another subject"
+            )
         entry = {
             "n": _next_n(board),
-            "ts": _iso(_now()),
+            "ts": _iso(moment),
             "author": holder,
             "kind": "claim",
             "text": body,
             "ttl_minutes": ttl,
         }
         _append(path, board, entry)
+        kept.append({"author": holder, "subject": body, "ts": entry["ts"], "ttl_minutes": ttl})
+        _write_claims(register_path, kept)
     conflicts = [
         held
-        for held in active_claims(batch_id)
+        for held in active_claims(batch_id, now=moment, home=home)
         if held["subject"].casefold() == body.casefold()
         and held["author"].casefold() != holder.casefold()
     ]
@@ -275,6 +345,7 @@ def claim(
 __all__ = [
     "DEFAULT_CLAIM_TTL_MINUTES",
     "KINDS",
+    "MAX_ACTIVE_CLAIMS",
     "MAX_ENTRIES",
     "MAX_TEXT_CHARS",
     "active_claims",

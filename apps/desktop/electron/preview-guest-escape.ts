@@ -14,7 +14,7 @@
  * is unit-testable without a live guest.
  */
 
-import { FOCUS_GRACE_MS } from './window-accelerator'
+import { f11FullscreenAction, FOCUS_GRACE_MS } from './window-accelerator'
 
 export type PreviewGuestInputAction = 'close-preview' | 'exit-fullscreen' | 'toggle-fullscreen' | 'swallow'
 
@@ -29,23 +29,6 @@ export interface PreviewGuestInput {
   meta?: boolean
   shift?: boolean
   type: string
-}
-
-/**
- * Windows and Linux have no application menu, so a preview guest that has
- * taken the screen still needs plain F11: it toggles the host window. macOS
- * keeps Ctrl+Cmd+F and never maps F11. Checked before the global auto-repeat
- * drop so a held F11 is claimed rather than leaking repeats into the page.
- */
-function f11GuestFullscreenAction(
-  input: PreviewGuestInput,
-  isMac: boolean
-): 'swallow' | 'toggle-fullscreen' | null {
-  if (isMac || input.key !== 'F11' || input.control || input.alt || input.meta || input.shift) {
-    return null
-  }
-
-  return input.isAutoRepeat ? 'swallow' : 'toggle-fullscreen'
 }
 
 /**
@@ -81,7 +64,7 @@ export function previewGuestInputAction(
     return null
   }
 
-  const fullscreen = f11GuestFullscreenAction(input, isMac)
+  const fullscreen = f11FullscreenAction(input, isMac)
 
   if (fullscreen !== null) {
     return fullscreen

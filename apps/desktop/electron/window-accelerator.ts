@@ -24,7 +24,7 @@ export interface WindowAcceleratorInput {
  * there. Auto-repeats are claimed ('swallow') but not acted on, the same
  * hold-safe policy as Close Tab.
  */
-function f11FullscreenAction(
+export function f11FullscreenAction(
   input: WindowAcceleratorInput,
   isMac: boolean
 ): 'toggle-fullscreen' | 'swallow' | null {

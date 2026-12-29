@@ -41,7 +41,8 @@ export function toF12KeyboardEventPayload(input: F12Input) {
 
 /** The subset of a BrowserWindow the DevTools toggle needs. */
 export interface DevToolsWindow {
-  webContents: {
+  isDestroyed?(): boolean
+  webContents?: {
     closeDevTools(): void
     isDevToolsOpened(): boolean
     openDevTools(options?: { mode?: string }): void
@@ -50,11 +51,9 @@ export interface DevToolsWindow {
 
 /** Open DevTools if closed, close it if open. */
 export function toggleDevTools(window: DevToolsWindow | null | undefined): void {
-  if (!window) {
+  if (!window || window.isDestroyed?.() || !window.webContents) {
     return
   }
-
-  // DevTools is enabled in packaged builds so users can diagnose renderer
   // issues without needing a dev build. Trade-off: tiny attack surface
   // increase versus a much better support story when WS connection or
   // CSP issues surface in the field.

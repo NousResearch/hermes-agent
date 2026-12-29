@@ -505,7 +505,7 @@ async def _project_result(authority, ref, live, params, result, editor_servers, 
     if operation == 'compress' and applied and owns_projection and live is not None:
         # Before the boundary evicts the agent whose compressor holds the running count.
         from gateway.session_usage import note_compression
-        note_compression(authority, ref, live)
+        note_compression(authority, ref, live, committed_target=result['target_session_id'])
     elif operation == 'reset' and applied and live is not None:
         live.compression_count = 0  # a fresh conversation, as main's /new builds a fresh agent
     if editor_servers is not None and (operation == 'branch' or owns_projection):

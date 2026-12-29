@@ -52,8 +52,10 @@ def _build_agent_with_db(
     session_id: str,
     *,
     stub_compressor: bool = True,
+    engine_spec: bool = False,
 ):
-    """Build an AIAgent that's wired to ``db`` and pinned to ``session_id``."""
+    """Build an AIAgent that's wired to ``db`` and pinned to ``session_id``. ``engine_spec`` makes the stub a
+    ``ContextEngine`` (a plugin engine), which compaction requires before it calls the engine's session hook."""
     with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
         from run_agent import AIAgent
 
@@ -75,7 +77,12 @@ def _build_agent_with_db(
     if not stub_compressor:
         return agent
 
-    compressor = MagicMock()
+    if engine_spec:
+        from agent.context_engine import ContextEngine
+
+        compressor = MagicMock(spec=ContextEngine)
+    else:
+        compressor = MagicMock()
 
     def _compress_with_overlap(*_a, **_kw):
         time.sleep(0.15)
@@ -1958,7 +1965,7 @@ def test_delayed_contender_adopts_unique_rotated_child(tmp_path: Path) -> None:
     ]
     db.messages.replace_transcript(child_sid, [NewMessage.from_live(message) for message in compacted], ReplaceMode.DESTRUCTIVE)
 
-    agent = _build_agent_with_db(db, parent_sid)
+    agent = _build_agent_with_db(db, parent_sid, engine_spec=True)
     stale_messages = [
         {"role": "user", "content": "stale"},
         {"role": "assistant", "content": "x" * 1000},

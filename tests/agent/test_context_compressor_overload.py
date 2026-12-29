@@ -218,7 +218,7 @@ class TestServerErrorSummaryAbort:
             context_compressor=c, _compress_context=_fake_compress_context,
             _buffer_vprint=lambda *a, **k: None, _buffer_diagnostic_status=lambda *a, **k: None,
             _flush_status_buffer=lambda: None, _vprint=lambda *a, **k: None, _persist_session=lambda *a: persisted.append(a),
-            _interrupt_requested=False,
+            _interrupt_requested=False, _compression_skipped_due_to_lock=None, _compression_blocked_transient=None,
         )
         st = _Recovery(
             agent=agent, api_messages=msgs, system_message="sys", active_system_prompt="sys",

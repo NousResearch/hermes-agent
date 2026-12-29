@@ -23,6 +23,7 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from hermes_cli.config import redact_key
 from hermes_cli.config_backend import ConfigBackendUnavailable, require_file_tooling
+from hermes_cli.profile_env import is_process_home
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_files import _path_is_under
 from hermes_cli.web_server_gateway import _restart_gateway_after
@@ -92,11 +93,14 @@ async def list_pairing(profile: Optional[str] = None):
 
 
 async def _pairing_change(profile: Optional[str], change: Callable[[], Any]) -> Any:
-    """Run a grant or revoke. For a named profile it runs in that profile's scope, because it is
-    mirrored into that profile's own ``.env`` allowlist and live bots (#77490)."""
-    if (profile or "").strip():
-        return await config_scoped_to_thread(profile, change)
-    return await asyncio.to_thread(change)
+    """Run a grant or revoke in its profile's scope, because it is mirrored into that profile's own
+    ``.env`` allowlist and live bots (#77490). The launch profile, named or not, runs without one: its
+    scope reads ``.env`` ahead of the process env and would miss a user only the live bot still lists."""
+    requested = (profile or "").strip()
+    home = _resolve_profile_dir(requested) if requested and requested.lower() != "current" else get_hermes_home()
+    if is_process_home(home):
+        return await asyncio.to_thread(change)
+    return await config_scoped_to_thread(profile, change)
 
 
 @router.post("/api/pairing/approve")

@@ -459,6 +459,97 @@ class TestPairingEndpoints:
                              json={"platform": "telegram", "user_id": user_id, "profile": profile})
         assert r.status_code == 200, r.text
 
+    @pytest.mark.parametrize("profile", ["default", "current"])
+    def test_revoke_naming_the_launch_profile_clears_a_user_only_the_process_lists(self, monkeypatch, profile):
+        import os
+
+        from gateway.pairing import PairingStore
+        from hermes_constants import get_hermes_home
+
+        (get_hermes_home() / ".env").write_text("TELEGRAM_ALLOWED_USERS=111\n")
+        monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "111,555")
+        bot = self._telegram_bot("111", "555")
+        self._run_gateway(monkeypatch, bot)
+        PairingStore()._approve_user("telegram", "555", "")
+
+        self._revoke("555", profile)
+        assert os.environ["TELEGRAM_ALLOWED_USERS"] == "111" and bot._allowed_user_ids == {"111"}
+
+    @pytest.mark.parametrize(("process", "saved", "left"), [
+        ("111", "111,444", "111"),
+        (None, "111,444", "111"),
+        ("*,222", "111,444", "111"),  # entries the operator took out of the file stay out
+        ("111", "${OWNER_ID},444", "111"),
+    ])
+    def test_revoke_clears_a_user_only_the_env_file_lists(self, monkeypatch, process, saved, left):
+        """``hermes pairing approve`` in another process adds the user to ``.env`` only."""
+        from gateway.pairing import PairingStore
+        from hermes_constants import get_hermes_home
+
+        PairingStore()._approve_user("telegram", "444", "")
+        monkeypatch.setenv("OWNER_ID", "111")
+        monkeypatch.delenv("TELEGRAM_ALLOWED_USERS", raising=False)
+        if process:
+            monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", process)
+        (get_hermes_home() / ".env").write_text(f"TELEGRAM_ALLOWED_USERS={saved}\n")
+
+        self._revoke("444", "default")
+        assert self._allowed(get_hermes_home()) == left
+
+    def test_revoke_keeps_entries_the_settings_page_removed_out(self, monkeypatch):
+        from hermes_constants import get_hermes_home
+
+        root, work = get_hermes_home(), get_hermes_home() / "profiles" / "work"
+        work.mkdir(parents=True)
+        (work / "config.yaml").write_text("{}\n")
+        (root / ".env").write_text("TELEGRAM_ALLOWED_USERS=111,222\n")
+        monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "111,222")
+        assert self.client.get("/api/messaging/platforms?profile=work").status_code == 200  # serves two profiles now
+        self._approve("444")
+        assert self.client.put("/api/env", json={"key": "TELEGRAM_ALLOWED_USERS", "value": "111,444"}).status_code == 200
+
+        self._revoke("444")
+        assert self._allowed(root) == "111"
+
+    def test_revoke_of_a_user_named_through_a_template_holds(self, monkeypatch):
+        from gateway.pairing import PairingStore
+        from hermes_constants import get_hermes_home
+
+        PairingStore()._approve_user("telegram", "111", "")
+        monkeypatch.setenv("OWNER_ID", "111")
+        monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "111,444")
+        (get_hermes_home() / ".env").write_text("TELEGRAM_ALLOWED_USERS=${OWNER_ID},444\n")
+
+        self._revoke("111")
+        assert self._allowed(get_hermes_home()) == "444"
+
+    @pytest.mark.parametrize("profile", [None, "default"])
+    @pytest.mark.parametrize("others", ["111", ""])
+    def test_launch_revoke_holds_once_another_profile_is_served(self, monkeypatch, profile, others):
+        """The process env and the frozen launch env must follow the change, or the next grant (or, for
+        the last user, the launch profile's own scope) brings the revoked user back."""
+        import os
+
+        from hermes_constants import get_hermes_home
+        from tui_gateway.launch_profile_policy import launch_secret_scope
+
+        root, work = get_hermes_home(), get_hermes_home() / "profiles" / "work"
+        work.mkdir(parents=True)
+        (work / "config.yaml").write_text("{}\n")
+        (work / ".env").write_text("TELEGRAM_ALLOWED_USERS=222\n")
+        listed = ",".join(filter(None, [others, "444"]))
+        (root / ".env").write_text(f"TELEGRAM_ALLOWED_USERS={listed}\n")
+        monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", listed)
+        self._approve("444", profile)
+        self._approve("333", "work")  # from here on the process serves several profiles
+        assert os.environ["TELEGRAM_ALLOWED_USERS"] == listed
+
+        self._revoke("444", profile)
+        assert launch_secret_scope(root).get("TELEGRAM_ALLOWED_USERS", "") == others
+        self._approve("555", profile)
+        assert self._allowed(root) == (f"{others},555" if others else None)
+        assert self._allowed(work) == "222,333"
+
     def test_overlapping_changes_of_a_named_profile_keep_the_revoke(self, monkeypatch):
         from gateway.pairing import PairingStore
         from hermes_constants import get_hermes_home

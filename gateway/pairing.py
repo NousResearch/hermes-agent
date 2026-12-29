@@ -145,6 +145,21 @@ def _read_allowlist_env(env_var: str) -> str:
     return (get_scoped_secret(env_var, "") or "").strip()
 
 
+def _read_saved_launch_allowlist(env_var: str) -> str:
+    """The launch profile's list with its ``.env`` ahead of the process env, or "" under a bound scope.
+
+    The process env misses a user that another process (``hermes pairing approve``) or the settings page
+    of a host serving several profiles added to ``.env``."""
+    from agent.secret_scope import current_secret_scope
+    from hermes_cli.profile_env import is_process_home
+    from tui_gateway.launch_profile_policy import launch_secret_scope
+
+    home = get_hermes_home()
+    if current_secret_scope() is not None or not is_process_home(home):
+        return ""
+    return launch_secret_scope(home).get(env_var) or ""
+
+
 def _configured_allowlist(platform: str):
     """``(env_var, ids)`` for a platform whose allowlist is configured, else None.
 
@@ -159,8 +174,16 @@ def _configured_allowlist(platform: str):
 def _write_allowlist_env(env_var: str, ids: list) -> None:
     """Best-effort persist (empty list removes the key); the pairing store grant still authorizes via the union."""
     with contextlib.suppress(Exception):
-        from hermes_cli.config import save_env_value, remove_env_value
+        from agent.secret_scope import current_secret_scope
+        from hermes_cli.config import env_write_refusal, save_env_value, remove_env_value
+        from hermes_cli.profile_env import is_process_home
         save_env_value(env_var, ",".join(ids)) if ids else remove_env_value(env_var)
+        # The write above leaves the process env alone once several profiles are served, and never updates the
+        # frozen launch env. The launch profile's own change has to, or the next one starts from the old list.
+        if (current_secret_scope() is None and is_process_home(get_hermes_home())
+                and env_write_refusal(env_var, "set") is None):
+            from tui_gateway.launch_profile_policy import publish_launch_env_edit
+            publish_launch_env_edit(env_var, ",".join(ids) or None)
 
 
 def _sync_allowlist_add(platform: str, user_id: str) -> None:
@@ -252,15 +275,17 @@ def _sync_allowlist_remove(platform: str, user_id: str) -> None:
     form, so matching uses alias rules -- exact delete would leave the sender authorized.
     An unconfigured allowlist is left alone (config-only snapshots are not touched).
     """
-    configured = _configured_allowlist(platform)
-    if configured is None:
+    env_var = _allowlist_env_for_platform(platform)
+    if not env_var:
         return
-    env_var, ids = configured
-    remaining = _purge_allowlist_entries(ids, platform, user_id)
-    if len(remaining) == len(ids):
-        return  # Not present.
-    _write_allowlist_env(env_var, remaining)
-    _sync_live_adapter_allowlist_remove(platform, user_id)
+    # The file's list first: the process env may still hold entries the operator took out of the file.
+    for read in (_read_saved_launch_allowlist, _read_allowlist_env):
+        ids = _split_allowlist(read(env_var))
+        remaining = _purge_allowlist_entries(ids, platform, user_id)
+        if len(remaining) < len(ids):
+            _write_allowlist_env(env_var, remaining)
+            _sync_live_adapter_allowlist_remove(platform, user_id)
+            return
 
 
 def _load_json_file(path: Path) -> dict:

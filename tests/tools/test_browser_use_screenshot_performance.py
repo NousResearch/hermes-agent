@@ -36,12 +36,22 @@ def test_unicode_casefold_drive_prefix_preserves_legacy_path(monkeypatch, letter
     assert bu_cli._find_screenshot(path, since=100) == path
 
 
-@pytest.mark.parametrize("size", [120_000, 1_000_000])
-def test_slash_heavy_output_does_not_block_screenshot_discovery(size):
-    # A GIL-holding regex can block thread-based timeout enforcement.
+@pytest.mark.parametrize("stdout", [
+    pytest.param("/" * 120_000, id="slashes"),
+    pytest.param("/" * 1_000_000, id="many-slashes"),
+    # 200 KiB takes ~7 s on the legacy scanner (under this deadline); 1 MiB is far past it.
+    pytest.param(("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/" * 20000)[:1_000_000], id="base64"),
+    # Every "/:" is a fresh candidate start inside one path token; a delimiter-only fix (splitting on
+    # "/:") would miss it because no whitespace ever ends the token.
+    pytest.param("/:a" * 100_000, id="repeated-slash-colon"),
+])
+def test_slash_heavy_output_does_not_block_screenshot_discovery(stdout):
+    # A GIL-holding regex can block thread-based timeout enforcement, so the scan runs in a
+    # subprocess with a wall-clock deadline instead of a sub-second assertion in the test worker.
     code = (
-        "import time\n"
+        "import sys, time\n"
         "from tools.browser_use_cli import _find_screenshot\n"
-        f"assert _find_screenshot('/' * {size}, time.time()) is None\n"
+        "assert _find_screenshot(sys.stdin.read(), time.time()) is None\n"
     )
-    subprocess.run([sys.executable, "-c", code], check=True, timeout=10)
+    # stdin, not argv: the largest case is near the platform ARG_MAX.
+    subprocess.run([sys.executable, "-c", code], input=stdout, text=True, check=True, timeout=10)

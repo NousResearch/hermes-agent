@@ -87,7 +87,9 @@ NUMBER = "+491701234567"
 def test_an_id_in_the_name_slot_is_hashed_on_every_label(platform, fields, raw, tmp_path, monkeypatch):
     monkeypatch.setattr("gateway.run._hermes_home", _home(tmp_path / "home", True))
     hashed = _hash_sender_id(fields["user_id"])
-    dm = SessionSource(platform=platform, chat_id=fields["user_id"], chat_type="dm", chat_name=raw, **fields)
+    # BlueBubbles addresses a chat by GUID, so the address in the name slot is not the chat ID.
+    chat_id = f"iMessage;-;{raw}" if platform is Platform.BLUEBUBBLES else fields["user_id"]
+    dm = SessionSource(platform=platform, chat_id=chat_id, chat_type="dm", chat_name=raw, **fields)
     prompt = build_session_context_prompt(
         SessionContext(source=dm, connected_platforms=[platform], home_channels={
             platform: HomeChannel(platform=platform, chat_id=dm.chat_id, name=raw)}), redact_pii=True)
@@ -105,9 +107,27 @@ def test_an_id_in_the_name_slot_is_hashed_on_every_label(platform, fields, raw, 
     assert raw not in steered and steered.endswith(f"[{hashed}] hi")
 
 
-def test_the_label_keeps_the_number_when_redaction_is_off(tmp_path, monkeypatch):
-    monkeypatch.setattr("gateway.run._hermes_home", _home(tmp_path / "home", False))
+@pytest.mark.parametrize("privacy", ["{redact_pii: false}", "true"])
+def test_labels_are_unchanged_when_redaction_is_off(privacy, tmp_path, monkeypatch):
+    home = _home(tmp_path / "home", False)
+    (home / "config.yaml").write_text(f"privacy: {privacy}\n", encoding="utf-8")
+    monkeypatch.setattr("gateway.run._hermes_home", home)
     source = SessionSource(platform=Platform.SIGNAL, chat_id="group:1", chat_type="group", user_id=NUMBER, user_name=NUMBER)
     shared = SimpleNamespace(config=SimpleNamespace(group_sessions_per_user=False, thread_sessions_per_user=False))
     event = MessageEvent(text="hi", source=source)
     assert GatewayInboundMixin._prefix_inbound_sender_context(shared, event, source, "hi") == f"[{NUMBER}] hi"  # type: ignore[arg-type]
+    assert "|11111111]" in _telegram()._telegram_group_observe_attributed_text(_group_event("Alice"))
+
+
+def test_a_numeric_name_that_is_no_id_stays(tmp_path, monkeypatch):
+    monkeypatch.setattr("gateway.run._hermes_home", _home(tmp_path / "home", True))
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="-100", chat_type="group", chat_name="20261229",
+                           user_id="11111111", user_name="87654321")
+    home = HomeChannel(platform=Platform.TELEGRAM, chat_id="-100", name=12345678)  # type: ignore[arg-type]  # YAML number
+    prompt = build_session_context_prompt(SessionContext(
+        source=source, connected_platforms=[], home_channels={Platform.TELEGRAM: home}), redact_pii=True)
+    assert "20261229" in prompt and "87654321" in prompt and "12345678" in prompt
+    phone = HomeChannel(platform=Platform.WHATSAPP, chat_id="9@lid", name=491701234567)  # type: ignore[arg-type]
+    prompt = build_session_context_prompt(SessionContext(
+        source=source, connected_platforms=[], home_channels={Platform.WHATSAPP: phone}), redact_pii=True)
+    assert "491701234567" not in prompt

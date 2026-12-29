@@ -147,14 +147,13 @@ def stored_sender_tag(adapter: Any, source: Any) -> str:
     in for a missing name) is the same ``user_<hash>`` the session prompt uses."""
     from gateway.profile_routing import ProfileRouteRejected
     from gateway.run import _load_gateway_config
-    from gateway.session import _hash_sender_id, _model_sender_name, _should_redact_pii
+    from gateway.session import _hash_sender_id, _model_sender_name, _redact_pii_enabled, _should_redact_pii
     if not source.user_id:
         return f"[{tag_safe_display_name(source.user_name or 'unknown')}|unknown]"
     scope_key = getattr(getattr(adapter, "gateway_runner", None), "_profile_scope_key_for_source", None)
     try:
         home = scope_key(source) if scope_key is not None else None
-        config = _load_gateway_config(home / "config.yaml" if home is not None else None)
-        enabled = bool((config.get("privacy") or {}).get("redact_pii", False))
+        enabled = _redact_pii_enabled(_load_gateway_config(home / "config.yaml" if home is not None else None))
     except ProfileRouteRejected:  # no profile runs this chat; dispatch refuses the message itself
         enabled = True
     redact = _should_redact_pii(source.platform, enabled)

@@ -50,17 +50,27 @@ def _hash_chat_id(value: str) -> str:
     return f"{prefix}:{_hash_id(rest)}" if sep and prefix else _hash_id(value)
 
 
-def _is_raw_id(name: str, *ids: Optional[str]) -> bool:
-    """Whether an adapter with no display name put the ID there instead: the ID itself, its part before
-    ``@`` (a WhatsApp JID), or a bare number (the phone behind a WhatsApp LID matches neither)."""
-    return bool(re.fullmatch(r"\+?\d{7,}", name)) or any(i and name in (i, i.partition("@")[0]) for i in ids)
+def _is_raw_id(platform: Platform, name: object, *ids: Optional[str]) -> bool:
+    """Whether an adapter with no display name put an ID there instead: the ID itself, its part before ``@``
+    (a WhatsApp JID) or after the last ``;`` (an iMessage chat GUID). On WhatsApp any bare number counts: the
+    phone behind a LID matches no ID."""
+    text = str(name or "")
+    if platform == Platform.WHATSAPP and re.fullmatch(r"\+?\d{7,}", text):
+        return True
+    return bool(text) and any(i and text in (i, i.partition("@")[0], i.rpartition(";")[2]) for i in ids)
+
+
+def _redact_pii_enabled(config: dict) -> bool:
+    """``privacy.redact_pii`` of a loaded config; a ``privacy`` value that is no mapping sets nothing."""
+    privacy = config.get("privacy")
+    return isinstance(privacy, dict) and bool(privacy.get("redact_pii", False))
 
 
 def _model_sender_name(source: "SessionSource", redact_pii: bool) -> Optional[str]:
     """The sender name the model sees. *redact_pii* leaves real display names alone but hashes an ID
     standing in for a missing one."""
     name = source.user_name
-    if redact_pii and name and _is_raw_id(name, source.user_id, source.user_id_alt):
+    if redact_pii and _is_raw_id(source.platform, name, source.user_id, source.user_id_alt):
         return _hash_sender_id(source.user_id or name)
     return name
 
@@ -423,9 +433,15 @@ def build_session_context_prompt(context: SessionContext, *, redact_pii: bool = 
     def _chat_label(chat_id: str) -> str:
         return _hash_chat_id(chat_id) if redact_pii else chat_id
 
-    def _chat_name(name: Optional[str], chat_id: str) -> str:
-        """The chat's name, or its label when it has none or carries the ID there."""
-        return name if name and not (redact_pii and _is_raw_id(name, chat_id)) else _chat_label(chat_id)
+    def _home_name(home) -> str:
+        """The home channel's name; a hash when an ID stands in for it (a direct chat is named by its person)."""
+        raw = redact_pii and _is_raw_id(home.platform, home.name, home.chat_id, home.user_id)
+        return _chat_label(home.chat_id) if raw else home.name
+
+    chat_name = context.source.chat_name or _chat_label(context.source.chat_id)
+    if redact_pii and _is_raw_id(context.source.platform, chat_name, context.source.chat_id, context.source.chat_id_alt,
+                                 context.source.user_id, context.source.user_id_alt):
+        chat_name = _chat_label(context.source.chat_id)
 
     lines = [
         "## Current Session Context", "",
@@ -440,7 +456,7 @@ def build_session_context_prompt(context: SessionContext, *, redact_pii: bool = 
         if redact_pii:
             # Safe description without raw IDs (note: no thread suffix).
             user = _model_sender_name(src, True) or (_hash_sender_id(src.user_id) if src.user_id else "user")
-            desc = SessionSource._describe(src.chat_type, user, _chat_name(src.chat_name, src.chat_id))
+            desc = SessionSource._describe(src.chat_type, user, chat_name)
         lines.append(f"**Source:** {platform_name} ({_format_untrusted_prompt_value(desc)})")
 
     if src.chat_topic:
@@ -483,7 +499,7 @@ def build_session_context_prompt(context: SessionContext, *, redact_pii: bool = 
     if context.home_channels:
         lines += ["", "**Home Channels (default destinations):**"]
         for platform, home in context.home_channels.items():
-            safe_name = _format_untrusted_prompt_value(_chat_name(home.name, home.chat_id))
+            safe_name = _format_untrusted_prompt_value(_home_name(home))
             safe_id = _format_untrusted_prompt_value(_chat_label(home.chat_id))
             lines.append(f"  - {platform.value}: {safe_name} (ID: {safe_id})")
 
@@ -492,12 +508,12 @@ def build_session_context_prompt(context: SessionContext, *, redact_pii: bool = 
     if src.platform == Platform.LOCAL:
         lines.append("- `\"origin\"` → Local output (saved to files)")
     else:
-        _origin_label = _format_untrusted_prompt_value(_chat_name(src.chat_name, src.chat_id))
+        _origin_label = _format_untrusted_prompt_value(chat_name)
         lines.append(f"- `\"origin\"` → Back to this chat ({_origin_label})")
 
     lines.append(f"- `\"local\"` → Save to local files only ({display_hermes_home()}/cron/output/)")
     for platform, home in context.home_channels.items():
-        home_name = _format_untrusted_prompt_value(_chat_name(home.name, home.chat_id))
+        home_name = _format_untrusted_prompt_value(_home_name(home))
         lines.append(f"- `\"{platform.value}\"` → Home channel ({home_name})")
 
     lines += ["", "*For explicit targeting, use `\"platform:chat_id\"` format if the user provides a specific chat ID.*"]
@@ -723,10 +739,9 @@ def label_shared_sender(
     # forge bracketed structure, nor a second "| Slack user <@id>" span (#127053).
     from gateway.platforms.helpers import tag_safe_display_name
     name = source.user_name
-    if _is_raw_id(name, source.user_id, source.user_id_alt):  # the caller has bound the chat's profile
+    if _is_raw_id(source.platform, name, source.user_id, source.user_id_alt):  # the caller has bound the profile
         from gateway.run import _load_gateway_config
-        privacy = _load_gateway_config().get("privacy") or {}
-        name = _model_sender_name(source, _should_redact_pii(source.platform, bool(privacy.get("redact_pii", False))))
+        name = _model_sender_name(source, _should_redact_pii(source.platform, _redact_pii_enabled(_load_gateway_config())))
     name = tag_safe_display_name(name)
     if source.platform == Platform.SLACK and source.user_id:
         name = f"{name} | Slack user <@{source.user_id}>"

@@ -1229,26 +1229,33 @@ export function retryKeepsDeepConfirm(
 }
 
 /** Optimistic rewind-to state for restore/edit: drop everything after the
- *  source turn (edit swaps in the edited message; restore keeps the original). */
+ *  source turn and resend the edited or restored prompt. */
 export function applyRewindOptimistic(
   state: ClientSessionState,
   sourceIndex: number,
   editedMessage?: ChatMessage
 ): ClientSessionState {
+  const turnStartedAt = Date.now()
+  const messages = state.messages.slice(0, sourceIndex)
+  const prompt = editedMessage ?? state.messages[sourceIndex]
+
+  // Without a measured duration, "Worked for" counts from the prompt's timestamp.
+  if (prompt) {
+    messages.push({ ...prompt, timestamp: turnStartedAt / 1000 })
+  }
+
   return {
     ...state,
     awaitingResponse: true,
     busy: true,
     interrupted: false,
-    messages: editedMessage
-      ? [...state.messages.slice(0, sourceIndex), editedMessage]
-      : state.messages.slice(0, sourceIndex + 1),
+    messages,
     pendingBranchGroup: null,
     sawAssistantPayload: false,
     // Same as applyReloadOptimistic: seed the clock so the no-payload settle
     // gate holds through the submit round trip but never latches (#86795).
     turnLive: false,
-    turnStartedAt: Date.now()
+    turnStartedAt
   }
 }
 

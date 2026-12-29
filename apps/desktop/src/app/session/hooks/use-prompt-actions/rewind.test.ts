@@ -902,6 +902,17 @@ describe('optimistic rewind/reload turn-clock seeding (#86795)', () => {
     expect(next.turnStartedAt).toBeGreaterThanOrEqual(before)
   })
 
+  it.each(['edit', 'restore'])('timestamps the resent prompt at the start of the new turn on %s', verb => {
+    const source = row('u2', 'user', 'original', { rowId: 13, timestamp: 100 })
+    const state = seeded()
+    const edited = verb === 'edit' ? { ...source, parts: [textPart('edited')] } : undefined
+    const messages = [...state.messages, source, row('a2', 'assistant', 'old reply')]
+    const next = applyRewindOptimistic({ ...state, messages }, 2, edited)
+
+    expect(next.messages).toEqual([...state.messages, { ...(edited ?? source), timestamp: next.turnStartedAt! / 1000 }])
+    expect(source.timestamp).toBe(100)
+  })
+
   it('applyReloadOptimistic arms busy with a fresh turn clock', () => {
     const state = seeded({ turnLive: true, turnStartedAt: Date.now() - 60_000 })
     const plan = planReload(state.messages, null)

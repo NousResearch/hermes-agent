@@ -461,10 +461,11 @@ class PetGalleryResult(Result):
     enabled: bool
     active: str = ""
     pets: list[PetGalleryEntry] = Field(default_factory=list)
+    catalogComplete: bool = False
 
 
 method("pet.gallery", params=PetGalleryParams, result=PetGalleryResult,
-       doc="Petdex gallery + local install state (installed-only offline); localOnly skips the remote manifest.")
+       doc="Petdex gallery + local install state; catalogComplete is false offline or when localOnly skips the manifest.")
 
 
 class PetImportParams(ProfileParams):

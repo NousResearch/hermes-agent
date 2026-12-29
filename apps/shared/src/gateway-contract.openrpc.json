@@ -2438,7 +2438,7 @@
     },
     {
       "name": "pet.gallery",
-      "summary": "Petdex gallery + local install state (installed-only offline); localOnly skips the remote manifest.",
+      "summary": "Petdex gallery + local install state; catalogComplete is false offline or when localOnly skips the manifest.",
       "params": [
         {
           "name": "params",
@@ -31537,6 +31537,11 @@
             },
             "title": "Pets",
             "type": "array"
+          },
+          "catalogComplete": {
+            "default": false,
+            "title": "Catalogcomplete",
+            "type": "boolean"
           }
         },
         "required": [

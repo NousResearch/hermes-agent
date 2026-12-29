@@ -49,6 +49,7 @@ export interface PetGallery {
   enabled: boolean
   active: string
   pets: GalleryPet[]
+  catalogComplete?: boolean
 }
 
 export type PetGalleryStatus = 'idle' | 'loading' | 'ready' | 'stale' | 'error'
@@ -92,6 +93,7 @@ export const $petBusy = atom<string | null>(null)
 const thumbCache = new Map<string, Promise<string | null>>()
 let galleryLoad: Promise<void> | null = null
 let importRevision = 0
+let catalogMerged = false
 
 /**
  * Drop the cached gallery, thumbnails, and in-flight load so the next open
@@ -100,8 +102,10 @@ let importRevision = 0
  * new profile's mascot, and the picker reloads its gallery on next mount.
  */
 export function resetPetGallery(): void {
+  importRevision++
   galleryLoad = null
   thumbCache.clear()
+  catalogMerged = false
   $petGallery.set(null)
   $petGalleryStatus.set('idle')
   $petGalleryError.set(null)
@@ -122,12 +126,11 @@ export function loadPetThumb(request: GatewayRequest, slug: string, url?: string
 }
 
 /**
- * Fetch the gallery once and cache it. Subsequent calls are no-ops while a
- * ready snapshot is held; pass `{ force: true }` to bypass the cache (e.g. a
- * manual refresh). Concurrent callers share a single in-flight request.
+ * Fetch the gallery once and cache a complete catalog. Pass `{ force: true }`
+ * to refresh; concurrent callers share both phases of an in-flight load.
  */
 export function loadPetGallery(request: GatewayRequest, options: { force?: boolean } = {}): Promise<void> {
-  if (!options.force && $petGallery.get() && $petGalleryStatus.get() === 'ready') {
+  if (!options.force && $petGallery.get() && $petGalleryStatus.get() === 'ready' && catalogMerged) {
     return Promise.resolve()
   }
 
@@ -138,61 +141,64 @@ export function loadPetGallery(request: GatewayRequest, options: { force?: boole
   const owner = petProfile()
   const revision = importRevision
 
-  galleryLoad = (async () => {
+  const load = (async () => {
     if (!$petGallery.get()) {
       $petGalleryStatus.set('loading')
     }
 
-    let localOk = false
-
     try {
-      // Phase 1: local pets only — instant, never blocks on the remote petdex
-      // manifest. The user's own/generated pets render right away.
+      // Show local pets immediately without replacing an already complete catalog.
       const [local] = await Promise.all([
         petRpc<PetGallery>(request, 'pet.gallery', { localOnly: true }, owner),
         syncInfo(request, owner)
       ])
 
-      if (!stillShown(owner) || revision !== importRevision) {
+      if (!stillShown(owner) || revision !== importRevision || !local) {
         return
       }
 
-      if (local) {
+      if (!catalogMerged) {
         $petGallery.set(local)
-        $petGalleryStatus.set('ready')
-        $petGalleryError.set(null)
-        localOk = true
       }
+      $petGalleryStatus.set('ready')
+      $petGalleryError.set(null)
     } catch (e) {
+      if (!stillShown(owner) || revision !== importRevision) {
+        return
+      }
       if (isMissingRpcMethod(e)) {
         $petGalleryStatus.set('stale')
       } else if (!$petGallery.get()) {
-        // Only surface a hard error when we have nothing to show; a transient
-        // hiccup mid-session leaves the cached gallery intact.
         $petGalleryStatus.set('error')
         $petGalleryError.set(e instanceof Error ? e.message : 'Could not reach the petdex gallery.')
       }
-    } finally {
-      galleryLoad = null
+      return
     }
 
-    // Phase 2: merge in the full petdex catalog in the background. A slow/failed
-    // manifest fetch never hides the local pets shown in phase 1.
-    if (localOk) {
-      try {
-        const full = await petRpc<PetGallery>(request, 'pet.gallery', {}, owner)
+    try {
+      const full = await petRpc<PetGallery>(request, 'pet.gallery', {}, owner)
 
-        if (full && stillShown(owner) && revision === importRevision) {
+      if (full && stillShown(owner) && revision === importRevision) {
+        // Older gateways do not report completeness; retain their existing behavior.
+        const complete = full.catalogComplete !== false
+        if (complete || !catalogMerged) {
+          catalogMerged = complete
           $petGallery.set(full)
           $petGalleryStatus.set('ready')
         }
-      } catch {
-        // Keep the local-only gallery; the petdex catalog just stays unmerged.
       }
+    } catch {
+      // Keep local pets visible; the next open retries the catalog.
     }
   })()
 
-  return galleryLoad
+  galleryLoad = load
+  void load.finally(() => {
+    if (galleryLoad === load) {
+      galleryLoad = null
+    }
+  })
+  return load
 }
 
 // Push the live mascot state (cheap, local config read) without re-pulling the
@@ -405,6 +411,10 @@ export async function importPet(request: GatewayRequest, file: File, fallback: s
         }]
       })
       $petGalleryStatus.set('ready')
+      if (!catalogMerged) {
+        galleryLoad = null
+        void loadPetGallery(request)
+      }
       await syncInfo(request, owner)
     }
 

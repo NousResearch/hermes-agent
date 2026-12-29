@@ -59,6 +59,20 @@ def test_import_copies_selects_and_never_overwrites(homes, filename, data, asset
 	assert not (launch / "pets").exists()
 	gallery = server.handle_request({"id": "gallery", "method": "pet.gallery", "params": {"profile": "code", "localOnly": True}})["result"]
 	assert any(p["slug"] == second["slug"] and p["imported"] for p in gallery["pets"])
+	assert gallery["catalogComplete"] is False
+
+
+def test_gallery_reports_manifest_failure_and_recovery(homes, monkeypatch):
+	from agent.pet import manifest
+
+	def unavailable():
+		raise manifest.ManifestError("offline")
+
+	monkeypatch.setattr(manifest, "fetch_manifest", unavailable)
+	request = {"id": "gallery", "method": "pet.gallery", "params": {"profile": "code"}}
+	assert server.handle_request(request)["result"]["catalogComplete"] is False
+	monkeypatch.setattr(manifest, "fetch_manifest", lambda: [])
+	assert server.handle_request(request)["result"]["catalogComplete"] is True
 
 
 def test_rejects_invalid_assets_without_writing(homes):

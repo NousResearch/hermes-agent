@@ -3191,6 +3191,7 @@ export interface PetGalleryResult {
   enabled: boolean
   active?: string
   pets?: PetGalleryEntry[]
+  catalogComplete?: boolean
 }
 export interface PetGalleryEntry {
   slug: string
@@ -7614,7 +7615,7 @@ export interface RpcMethods {
   'pet.disable': { params: ProfileParams; result: OkResult }
   /** Export an installed pet as a re-importable .zip. */
   'pet.export': { params: PetSlugParams; result: PetExportResult }
-  /** Petdex gallery + local install state (installed-only offline); localOnly skips the remote manifest. */
+  /** Petdex gallery + local install state; catalogComplete is false offline or when localOnly skips the manifest. */
   'pet.gallery': { params: PetGalleryParams; result: PetGalleryResult }
   /** Candidate base looks for a new pet (draft step); drafts also stream via pet.generate.progress. */
   'pet.generate': { params: PetGenerateParams; result: PetGenerateResult }

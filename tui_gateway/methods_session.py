@@ -1477,7 +1477,7 @@ def _(rid, params: dict) -> dict:
                      "scale": scale})
 
 
-@_pet_method("pet.gallery", fail_open={"enabled": False, "active": "", "pets": []})
+@_pet_method("pet.gallery", fail_open={"enabled": False, "active": "", "pets": [], "catalogComplete": False})
 def _(rid, params: dict) -> dict:
     """Petdex gallery + local install state (installed-only offline); ``localOnly`` skips the remote manifest."""
     local_only = bool(params.get("localOnly"))
@@ -1485,12 +1485,15 @@ def _(rid, params: dict) -> dict:
     pet_cfg = _pet_display_cfg()
     installed = {p.slug: p for p in store.installed_pets()}
     gallery: list[dict] = []
+    catalog_complete = False
     try:
         from agent.pet.manifest import fetch_manifest, prefetch
         # Local-only still warms the manifest cache in the background.
         if local_only:
             prefetch()
-        for entry in [] if local_only else fetch_manifest():
+        entries = [] if local_only else fetch_manifest()
+        catalog_complete = not local_only
+        for entry in entries:
             gallery.append({
                 "slug": entry.slug, "displayName": entry.display_name, "installed": entry.slug in installed,
                 "spritesheetUrl": entry.spritesheet_url,
@@ -1499,6 +1502,7 @@ def _(rid, params: dict) -> dict:
                 "generated": entry.slug in installed and installed[entry.slug].generated,
                 "imported": entry.slug in installed and installed[entry.slug].imported})
     except Exception as exc:
+        catalog_complete = False
         logger.debug("pet.gallery manifest fetch failed: %s", exc)
     seen = {item["slug"] for item in gallery}
     gallery.extend(
@@ -1506,7 +1510,8 @@ def _(rid, params: dict) -> dict:
          "generated": pet.generated, "imported": pet.imported}
         for slug, pet in installed.items() if slug not in seen)
     return _ok(rid, {"enabled": is_truthy_value(pet_cfg.get("enabled"), default=False),
-                     "active": str(pet_cfg.get("slug", "") or ""), "pets": gallery})
+                     "active": str(pet_cfg.get("slug", "") or ""), "pets": gallery,
+                     "catalogComplete": catalog_complete})
 
 
 @_pet_method("pet.import")

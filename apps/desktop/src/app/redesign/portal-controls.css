@@ -796,51 +796,43 @@
 }
 
 /* Give overflowing page surfaces (Settings, Agent Overview/Settings, Capabilities, Routines,
-   Library) a generous 14px hit lane with an 8px visual pill, always-visible resting contrast,
-   and track end-margins that stay clear of the 15px rounded frame corners, Electron's Linux
-   frameless resize corners, and the self-drawn window caption cluster. */
-:root[data-shell='portal'] :is([data-page-surface], [data-zone-page]) ::-webkit-scrollbar {
-  width: var(--portal-page-scrollbar-size);
-  height: var(--portal-page-scrollbar-size);
+   Library) resting-contrast scrollbar colors via standard scrollbar-color so Chromium keeps thumb
+   dragging on the compositor thread instead of RepaintsOnScroll. Width stays `thin` from styles.css
+   so explicit `scrollbar-width: none` tracks inside page surfaces remain hidden. */
+:root[data-shell='portal'] :is([data-page-surface], [data-zone-page]) * {
+  scrollbar-color: var(--portal-stroke-control) transparent;
 }
 
-:root[data-shell='portal'] :is([data-page-surface], [data-zone-page]) ::-webkit-scrollbar-thumb {
-  border: 0.1875rem solid transparent;
-  background-color: var(--portal-stroke-control);
-  background-clip: content-box;
+:root[data-shell='portal'] :is([data-page-surface], [data-zone-page]) *:hover {
+  scrollbar-color: var(--ui-text-quaternary) transparent;
 }
 
-:root[data-shell='portal'] :is([data-page-surface], [data-zone-page]) :hover::-webkit-scrollbar-thumb {
-  background-color: var(--ui-text-quaternary);
-}
-
-:root[data-shell='portal'] :is([data-page-surface], [data-zone-page]) ::-webkit-scrollbar-thumb:is(:hover, :active) {
-  background-color: var(--ui-text-secondary);
-}
-
-:root[data-shell='portal']
-  [data-page-surface]
-  [data-slot='overlay-main']
-  > [data-slot='settings-content']
-  > div::-webkit-scrollbar-track {
-  margin-block-end: var(--portal-radius-frame);
-}
-
-:root[data-shell='portal']
-  [data-page-surface]
-  :is(.agent-page-scroll, .agent-directory-scroll, .page-stage[data-scrolls], .page-scroll)::-webkit-scrollbar-track {
-  margin-block: var(--portal-radius-frame);
-}
-
-/* Under self-drawn caption controls (Windows/Linux/WSLg), full-height desktop page scrollers start
-   their track below the fixed 48px - □ × cluster so the thumb at scroll-top never sits behind the
-   Close button or Electron's top-right frameless resize corner. Compact (<640px) surfaces are
-   already offset below the 34px caption bar by portal-shell.css. */
+/* Under self-drawn caption controls (Windows/Linux/WSLg), standard scrollbars have no
+   ::-webkit-scrollbar-track block margin, so push full-height desktop overlay page scrollers down
+   past the fixed 48px - □ × cluster and collapse --portal-page-top / --portal-page-top-breadcrumb
+   inside them so titles stay at the same y without moving compact (<640px) or tiled layouts. */
 @media (min-width: 640px) {
   :root[data-shell='portal'][data-window-controls-end]
-    [data-page-surface]
-    :is(.agent-page-scroll, .agent-directory-scroll, .page-stage[data-scrolls], .page-scroll)::-webkit-scrollbar-track {
+    [data-overlay-surface][data-page-surface]:not([data-in-tile])
+    :is(.agent-page-scroll, .agent-directory-scroll, .page-stage[data-scrolls], .page-scroll) {
     margin-block-start: var(--portal-chat-bar-height);
+  }
+
+  /* A detail page's breadcrumb moves up into that 48px band, where it sat before the scroller moved
+     down, so the H1 keeps the list pages' y. `fixed` is what leaves the scroller's clip while the
+     scroller stays the page hero's containing block (page-hero.css); the auto inline offsets keep it on
+     the H1's edge. The column starts in the window's leading half, so half the window less the - □ ×
+     cluster never reaches the buttons. RTL starts under them, so its breadcrumb stays in the flow. */
+  :root[data-shell='portal'][data-window-controls-end]:not([dir='rtl'])
+    [data-overlay-surface][data-page-surface]:not([data-in-tile])
+    :is(.agent-page-scroll, .page-stage[data-scrolls])
+    .portal-page-breadcrumb {
+    position: fixed;
+    inset-block-start: calc(
+      var(--portal-workspace-inset-top) + 1px + var(--portal-chat-bar-height) - var(--portal-breadcrumb-line) -
+        var(--portal-breadcrumb-gap)
+    );
+    max-inline-size: calc(50vw - var(--window-controls-right, 0px));
   }
 }
 

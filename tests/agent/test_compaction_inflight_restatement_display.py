@@ -14,7 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent.context_compressor import _INFLIGHT_TASK_REPLAY_HEADER
+from agent.compaction.context_compressor import _INFLIGHT_TASK_REPLAY_HEADER
 from tests.agent.test_in_place_preflight_rewind import _aux_llm, _reply
 from tests.agent.test_split_turn_compaction import _ACTIVE_REQUEST, _make_compressor, _oversized_active_turn
 
@@ -83,7 +83,7 @@ def test_real_turn_mid_turn_compaction_shows_the_request_once(db, tmp_path, monk
     from run_agent import AIAgent
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-    monkeypatch.setattr("agent.context_compressor.call_llm", _aux_llm)
+    monkeypatch.setattr("agent.compaction.context_compressor.call_llm", _aux_llm)
     monkeypatch.setattr("agent.title_generator.call_llm", _aux_llm)
     with patch("agent.process_bootstrap.OpenAI"):
         agent = AIAgent(api_key="test-key-1234567890", base_url="https://openrouter.ai/api/v1", model="test/model",
@@ -127,7 +127,7 @@ def test_steers_after_a_mid_turn_compaction_keep_their_own_words(db, tmp_path, m
     from run_agent import AIAgent
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-    monkeypatch.setattr("agent.context_compressor.call_llm", _aux_llm)
+    monkeypatch.setattr("agent.compaction.context_compressor.call_llm", _aux_llm)
     monkeypatch.setattr("agent.title_generator.call_llm", _aux_llm)
     with patch("agent.process_bootstrap.OpenAI"):
         agent = AIAgent(api_key="test-key-1234567890", base_url="https://openrouter.ai/api/v1", model="test/model",
@@ -171,7 +171,7 @@ def test_steers_after_a_mid_turn_compaction_keep_their_own_words(db, tmp_path, m
 
 def test_carrier_restatement_shows_the_request_once(db, monkeypatch):
     """The merged layout: the request re-stated after the carrier's end marker, its uid absorbed."""
-    from agent.conversation_compression import _ensure_compressed_has_user_turn
+    from agent.compaction.conversation_compression import _ensure_compressed_has_user_turn
     from persistence.conversation.messages import NewMessage
     from tests.fixtures.storage_read import conversation
     from tests.fixtures.storage_seed import seed_messages, seed_session
@@ -179,7 +179,7 @@ def test_carrier_restatement_shows_the_request_once(db, monkeypatch):
     seed_session(db, "sid", "cli")
     seed_messages(db, "sid", *_oversized_active_turn())
     original = conversation(db, "sid")
-    monkeypatch.setattr("agent.context_compressor.call_llm", _aux_llm)
+    monkeypatch.setattr("agent.compaction.context_compressor.call_llm", _aux_llm)
     compressor = _make_compressor()
     compacted = compressor.compress(original, current_tokens=90_000, force=True)
     _ensure_compressed_has_user_turn(original, compacted)
@@ -196,7 +196,7 @@ def test_a_request_folded_into_carriers_keeps_naming_its_send(db, monkeypatch):
     from tests.fixtures.storage_read import conversation
     from tests.fixtures.storage_seed import seed_messages, seed_session
 
-    monkeypatch.setattr("agent.context_compressor.call_llm", _aux_llm)
+    monkeypatch.setattr("agent.compaction.context_compressor.call_llm", _aux_llm)
     turn = _oversized_active_turn()
     request = next(i for i, m in enumerate(turn) if m["role"] == "user" and m["content"] == _ACTIVE_REQUEST)
     turn[request] = {**turn[request], "display_metadata": {"submission_id": "send-1"}}

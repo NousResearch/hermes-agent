@@ -31,6 +31,7 @@ from tools.mcp import transport as _transport
 from tools.mcp.auth import HermesTokenStorage, _oauth_interactive_enabled
 from tools.mcp.auth.flows import contextvar_set
 from tools.mcp.elicitation import ElicitationHandler, SamplingHandler
+from tools.mcp.listing_guard import guard_session_streams
 from tools.mcp.structured_output import install_lenient_output_validation
 from tools.mcp.call_failures import _unwrap_exception_group
 from tools.mcp.errors import (
@@ -67,7 +68,7 @@ from tools.mcp.models import (
     mcp_field,
     mcp_server_enabled,
 )
-from tools.mcp.schema import mcp_prefixed_tool_name
+from tools.mcp.schema import install_tool_list_repair, mcp_prefixed_tool_name
 from tools.mcp.transport import (
     _MCP_CONTENT_TYPES,
     _StderrTee,
@@ -132,6 +133,12 @@ class MCPServerTask:
         self._reconnect_event = asyncio.Event()
         self._tools: list = []
         self._registered_tool_names: list[str] = []
+        # Tools the server offered but the tool-listing guard discarded because their definition
+        # fails the SDK's wire schema: ``{tool_name: reason}``. Reset on every (re)discovery.
+        self._dropped_tools: dict[str, str] = {}
+        # Guard verdicts of the tools/list fetch in progress; published to ``_dropped_tools`` only when
+        # that fetch succeeds, so a failed refresh or a keepalive re-list never rewrites the status.
+        self._listing_drops: dict[str, str] = {}
         self._parked_tool_names: set[str] = set()
         self._adopter_tool_names: dict[str, set[str]] = {}
         self._in_connect_attempt: bool = False
@@ -169,6 +176,9 @@ class MCPServerTask:
         self._refresh_lock = asyncio.Lock()
         self._rpc_lock = asyncio.Lock()
         self._pending_refresh_tasks: set[asyncio.Task] = set()
+        # Set by a tools/list_changed that lands while a refresh is live; the live refresh
+        # runs one follow-up tools/list instead of the burst queueing one RPC each.
+        self._refresh_requested: bool = False
         # contextvars snapshot inside session.call_tool(): the SDK runs elicitation/create on a
         # task that does not inherit HERMES_SESSION_PLATFORM, so the callback replays this.
         self._pending_call_context: Optional[contextvars.Context] = None
@@ -222,11 +232,25 @@ class MCPServerTask:
         self.session = None
 
     def _schedule_tools_refresh(self) -> asyncio.Task:
+        """Refresh tools in the background. Notifications that land while a refresh is live share it:
+        one follow-up ``tools/list`` picks up whatever changed meanwhile, so a server flooding
+        ``tools/list_changed`` cannot queue one paginated list per notification."""
+        live = next((t for t in self._pending_refresh_tasks if not t.done()), None)
+        if live is not None:
+            self._refresh_requested = True
+            return live
+
         async def _run():
-            try:
-                await self._refresh_tools()
-            except Exception:
-                logger.exception("MCP server '%s': dynamic tool refresh failed", self.name)
+            while True:
+                self._refresh_requested = False
+                try:
+                    await self._refresh_tools()
+                except Exception:
+                    logger.exception("MCP server '%s': dynamic tool refresh failed", self.name)
+                # No await between this check and the task finishing: a notification either set the
+                # flag (go again) or finds this task done and starts a fresh one.
+                if not self._refresh_requested:
+                    return
 
         task = asyncio.create_task(_run())
         self._pending_refresh_tasks.add(task)
@@ -286,6 +310,7 @@ class MCPServerTask:
         if getattr(self, "_editor_frozen_manifest", None) is not None:
             return
         if not self._advertises_tools():
+            self._dropped_tools = {}  # no catalog fetched: status must not report the old one's drops
             return
         async with self._refresh_lock:
             old_tool_names = set(self._registered_tool_names)
@@ -295,7 +320,7 @@ class MCPServerTask:
                 if session is None:
                     logger.debug("MCP server '%s': skipping dynamic tool refresh; session not connected", self.name)
                     return
-                new_mcp_tools = await _paginate_full_list(session.list_tools, "tools", self.name)
+                new_mcp_tools = await self._list_all_tools(session)
             if self.session is not session or getattr(self, "_generation", 0) != gen:
                 logger.debug("MCP server '%s': dropping stale tool refresh after session change", self.name)
                 return
@@ -1082,6 +1107,7 @@ class MCPServerTask:
         # Before any tools/call: an outputSchema mismatch is a reachable server answering, so it must
         # serve the result's content, not raise a RuntimeError that strikes the breaker (#101330).
         install_lenient_output_validation(session, self.name)
+        install_tool_list_repair(session, self.name)
         self.initialize_result = await self._negotiate_session(session, connect_timeout)
         self._reconnecting = False
         self.session = session
@@ -1107,10 +1133,27 @@ class MCPServerTask:
             logger.info("MCP server '%s': reconnect requested — tearing down %s session", self.name, label)
         return reason
 
+    def _guard_session_streams(self, read_stream, write_stream):
+        """Wrap a transport's stream pair so one bad tool can't park the server (``tools/mcp/listing_guard``).
+        Wrapping the streams covers every ``list_tools`` caller at once: discovery, ``tools/list_changed``
+        refreshes and the keepalive fallback."""
+        return guard_session_streams(
+            read_stream, write_stream,
+            server_name=self.name,
+            version_getter=lambda: getattr(self.session, "protocol_version", None),
+            on_drop=self._record_dropped_tools,
+        )
+
+    def _record_dropped_tools(self, dropped) -> None:
+        """Remember guard-dropped tools of the fetch in progress; the fetch publishes them on success."""
+        for name, reason in dropped:
+            self._listing_drops[name] = reason
+
     async def _serve_transport(self, transport_cm, label: str, connect_timeout: float) -> str:
         try:
             async with transport_cm as streams:
-                async with ClientSession(streams[0], streams[1], **self._session_kwargs()) as session:
+                read_stream, write_stream = self._guard_session_streams(streams[0], streams[1])
+                async with ClientSession(read_stream, write_stream, **self._session_kwargs()) as session:
                     return await self._serve_session(session, connect_timeout, label)
         except BaseExceptionGroup as eg:
             return self._reconnect_or_reraise_group(eg)
@@ -1272,6 +1315,7 @@ class MCPServerTask:
                 if new_pids:
                     _track_spawned_children(self.name, new_pids)
                 self._stdio_child_pids = set(new_pids)
+                read_stream, write_stream = self._guard_session_streams(read_stream, write_stream)
                 async with ClientSession(read_stream, write_stream, **self._session_kwargs()) as session:
                     connect_timeout = float(config.get("connect_timeout", _DEFAULT_CONNECT_TIMEOUT))
                     return await self._serve_session(session, connect_timeout, mark_lifecycle=True)
@@ -1338,8 +1382,24 @@ class MCPServerTask:
                     f"(Streamable HTTP: {http_detail}; SSE: {_unwrap_exception_group(sse_exc)})."
                 ) from sse_exc
 
+    async def _list_all_tools(self, session, cache_meta_out: Optional[dict] = None) -> list:
+        """``tools/list`` with ``connect_timeout`` on each page. Callers hold ``_rpc_lock``, and a refresh or a
+        reconnect has nobody waiting on it, so an unanswered page would block every later call to this server
+        for good. The limit is per page, so a server that keeps answering can finish a long list."""
+        timeout = float((self._config or {}).get("connect_timeout", _DEFAULT_CONNECT_TIMEOUT))
+        self._listing_drops = {}  # under the caller's lock: a queued refresh can't mix its verdicts in
+        try:
+            tools = await _paginate_full_list(
+                session.list_tools, "tools", self.name, cache_meta_out=cache_meta_out, page_timeout=timeout)
+        except TimeoutError:
+            raise TimeoutError(f"a tools/list page did not answer within {timeout:g}s") from None
+        self._dropped_tools = dict(self._listing_drops)  # a copy: keepalive re-lists write the scratch one
+        return tools
+
     async def _discover_tools(self):
         self._ping_unsupported = False
+        # A server that stops advertising ``tools`` must not keep reporting the old catalog's drops.
+        self._dropped_tools = {}
         if self.session is None:
             return
         if not self._advertises_tools():
@@ -1348,8 +1408,7 @@ class MCPServerTask:
         else:
             async with self._rpc_lock:
                 self._list_cache_meta = {}
-                self._tools = await _paginate_full_list(
-                    self.session.list_tools, "tools", self.name, cache_meta_out=self._list_cache_meta)
+                self._tools = await self._list_all_tools(self.session, self._list_cache_meta)
         self._register_discovered_tools_if_needed()
 
     def _register_discovered_tools_if_needed(self) -> None:
@@ -1542,14 +1601,15 @@ def sdk_httpx():
 
 
 async def _paginate_full_list(list_method, items_attr: str, server_name: str,
-                              cache_meta_out: Optional[dict] = None):
+                              cache_meta_out: Optional[dict] = None, page_timeout: Optional[float] = None):
     """Drain a paginated ``list_*`` call by following ``nextCursor``; ``cache_meta_out`` gets the
-    first page's SEP-2549 hints. Callers must hold the server's ``_rpc_lock``."""
+    first page's SEP-2549 hints; ``page_timeout`` bounds each page request. Callers must hold the
+    server's ``_rpc_lock``."""
     items: list = []
     cursor = None
     for _ in range(_MCP_LIST_MAX_PAGES):
         if not cursor:
-            result = await list_method()
+            request = list_method()
         else:
             # mcp 2.0 takes params=PaginatedRequestParams, 1.x takes cursor=.
             import inspect
@@ -1568,11 +1628,12 @@ async def _paginate_full_list(list_method, items_attr: str, server_name: str,
                 import mcp.types as _types
                 _params_cls = getattr(_types, "PaginatedRequestParams", None)
                 if _params_cls is not None:
-                    result = await list_method(params=_params_cls(cursor=cursor))
+                    request = list_method(params=_params_cls(cursor=cursor))
                 else:
-                    result = await list_method(cursor=cursor)
+                    request = list_method(cursor=cursor)
             else:
-                result = await list_method(cursor=cursor)
+                request = list_method(cursor=cursor)
+        result = await (request if page_timeout is None else asyncio.wait_for(request, timeout=page_timeout))
         if cache_meta_out is not None and not items:
             for key, snake, camel in (("ttl_ms", "ttl_ms", "ttlMs"), ("cache_scope", "cache_scope", "cacheScope")):
                 hint = mcp_field(result, snake, camel)

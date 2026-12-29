@@ -1207,6 +1207,11 @@ def _start_notification_poller(sid: str, session: dict) -> threading.Event:
     return stop
 
 
+def from_hud(surface: str, params: dict) -> bool:
+    """Whether a submit came from the HUD: typed or voice chat (``hud``), or a live-voice request spoken there."""
+    return surface == "hud" or (surface == "voice-live" and params.get("hud_origin") is True)
+
+
 def bind_voice_live_turn(session: dict, voice_context: Any, display_metadata: dict | None) -> dict | None:
     """Bind a live-voice submit's spoken transcript to THIS turn's envelope: its ``display_metadata``,
     which a queued turn keeps, so a later submit or an internal turn never inherits it. The model gets
@@ -1225,22 +1230,12 @@ def _hud_surface_note(session: dict, voice_context: Any = ...) -> str:
     prior; voice-live -> the spoken-delegation contract with the recent transcript. A running turn passes
     the transcript bound to ITS envelope (None: no live-voice delegation, whatever the session saw last);
     without it (``...``) the session's last submit is read."""
-    from gateway.session_surface import surface_note
+    from gateway.session_surface import agent_surface_note
     surface, agent = session.get("client_surface"), session.get("agent")
     if voice_context is ...:
         voice_context = session.get("voice_live_context") if surface == "voice-live" else None
     surface = "voice-live" if voice_context is not None else ("" if surface == "voice-live" else surface)
-    direct = getattr(agent, "valid_tool_names", None) or set()
-    if surface == "hud":
-        from session_rules.tool_call_entries import TOOL_CALL_NAME
-        if TOOL_CALL_NAME in direct:
-            # Tool search defers the desktop tools by default: they stay callable through the
-            # tool_call bridge, so the HUD note must count them and name the bridge (main 312f6bc2fd6).
-            from agent.prompt_builder import hud_surface_note
-            from agent.tool_executor import _tool_search_scoped_names
-            return hud_surface_note(direct, _tool_search_scoped_names(agent))
-    committed = {"surface": surface, "voice_context": voice_context}
-    return surface_note(committed, direct)
+    return agent_surface_note({"surface": surface, "voice_context": voice_context}, agent)
 
 
 def _prepend_note(run_message: Any, note: str) -> Any:

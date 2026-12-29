@@ -16,9 +16,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent.compaction import prepared_compaction as pc
-from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
-from agent.compaction.prepared_compaction import PreparedCompaction
+from agent.compaction.modes import prepared as pc
+from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
+from agent.compaction.modes.prepared import PreparedCompaction
 
 
 @pytest.fixture
@@ -29,7 +29,7 @@ def home(tmp_path, monkeypatch):
 
 
 def _compressor():
-    with patch("agent.context_compressor.get_model_context_length", return_value=200_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=200_000):
         c = ContextCompressor(model="test/model", quiet_mode=True, protect_first_n=2, protect_last_n=4)
     c._session_id = "s1"
     return c
@@ -55,7 +55,7 @@ def _no_pointer_summary():
     response = MagicMock()
     response.choices = [MagicMock()]
     response.choices[0].message.content = "## Goal\nRead the files.\n## Progress\nRead them all."
-    return patch("agent.context_compressor.call_llm", return_value=response)
+    return patch("agent.compaction.context_compressor.call_llm", return_value=response)
 
 
 def test_planning_and_the_prepared_pass_write_nothing_and_the_splice_archives_each_result_once(home):
@@ -126,12 +126,15 @@ def _next_batch(start, n=24, chars=12_000):
 
 
 @pytest.mark.parametrize("stored", [True, False])
-def test_a_stored_handoff_keeps_its_own_list_and_an_unstored_one_carries_it(home, stored):
+def test_a_stored_handoff_keeps_its_own_list_and_an_unstored_one_carries_it(home, stored, monkeypatch):
     """A stored handoff's archive list stays on its state.db row, so the next summary does not repeat it
     (before the fix each compaction re-listed every earlier path and the summary grew without bound). With no
-    session store the old summary is the list's only copy, so its paths carry forward instead of vanishing."""
+    session store the old summary is the list's only copy, so its paths carry forward instead of vanishing
+    (within the list's size cap, which test_pipeline_invariants_properties pins; lifted here)."""
+    import tools.results
     from session_rules.turns import _DB_PERSISTED_MARKER
     from tools.results import ARCHIVE_LIST_HEADING, pruned_archive_refs
+    monkeypatch.setattr(tools.results, "ARCHIVE_LIST_MAX_CHARS", 10**7)
     msgs = _transcript()
     previous: set[str] = set()
     for rnd in range(3):
@@ -152,8 +155,11 @@ def test_a_stored_handoff_keeps_its_own_list_and_an_unstored_one_carries_it(home
 @pytest.mark.parametrize("folder", ["user/my home", "Application Support/Hermes"])
 def test_a_home_with_spaces_archives_only_originals_and_keeps_each_one_named(tmp_path, monkeypatch, folder):
     """A stub naming ``~/my home/cache/pruned/...`` must read as already archived: archiving the stub instead left
-    the original named by no message, and the retention sweep then deleted it under a live session."""
+    the original named by no message, and the retention sweep then deleted it under a live session. The list's
+    size cap (pinned by test_pipeline_invariants_properties) is lifted: this pins the naming, not the cap."""
+    import tools.results
     from tools.results import pruned_archive_refs
+    monkeypatch.setattr(tools.results, "ARCHIVE_LIST_MAX_CHARS", 10**7)
     home = tmp_path / folder
     home.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(tmp_path / "user"))
@@ -190,7 +196,7 @@ def test_read_file_quoting_a_spaced_archive_pointer_is_still_a_new_result():
 def test_an_unstored_handoff_in_the_protected_head_keeps_its_archives_listed():
     """Assembly drops a standalone handoff from the protected head; its archive paths must then move into
     the new list rather than be counted as "kept" by a row the committed transcript no longer has."""
-    from agent.context_compressor import _HandoffScan
+    from agent.compaction.context_compressor import _HandoffScan
     from tools.results import ARCHIVE_LIST_HEADING, pruned_archive_refs
     c = _compressor()
     old = {"role": "user", COMPRESSED_SUMMARY_METADATA_KEY: True, "content": c._with_summary_prefix("old")

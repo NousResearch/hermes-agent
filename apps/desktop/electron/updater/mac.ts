@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
+import type { App } from 'electron'
 import type { AppUpdater } from 'electron-updater'
 
 import {
@@ -10,6 +11,7 @@ import {
 } from '../state-compat-guard'
 
 import { applyPackagedHandoff } from './packaged-handoff'
+import { consumePendingRelaunch, writePendingRelaunch } from './relaunch'
 
 import type { UpdaterApplyResultWire, UpdaterStatusWire, UpdaterStrategy } from './index'
 
@@ -23,6 +25,7 @@ export interface MacStrategyDeps {
   /** Fail-closed D7b saved-state compatibility check on downloaded bundled ZIP before teardown/install. */
   verifyStateCompat?: (files: readonly string[]) => Promise<StateCompatCheckResult>
   appVersion: string
+  relaunchApp?: Pick<App, 'getPath'>
   /** Squirrel verifies the signed app before any backend is stopped. */
   prepareInstall: () => Promise<void>
   beforeInstall: () => Promise<void>
@@ -284,7 +287,19 @@ export class MacStrategy implements UpdaterStrategy {
             message: 'Restarting Hermes to install the update.',
             percent: 100
           })
-          this.deps.updater.quitAndInstall()
+          // Only a verified, explicit install counts. Background staging alone must never warn.
+          const { relaunchApp, appVersion } = this.deps
+          const marked = relaunchApp && writePendingRelaunch(relaunchApp, appVersion, undefined, outcome.version)
+
+          try {
+            this.deps.updater.quitAndInstall()
+          } catch (error) {
+            if (relaunchApp && marked) {
+              consumePendingRelaunch(relaunchApp, appVersion)
+            }
+
+            throw error
+          }
 
           return { ok: true, bundled: true, handedOff: true, mechanism: this.mechanism }
         }

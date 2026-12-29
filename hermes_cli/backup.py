@@ -48,12 +48,13 @@ from hermes_cli.backup_restore import (
     _import_db_member,
     _is_store_file,
     _print_replaced_data_warnings,
-    _restore_auth_json,
+    _restore_auth_json, _secure_restored_file,
     _restore_destination_epoch,
     _restore_snapshot_entry,
     _safe_restore_db,
     _set_config_path_value,
     _validate_backup_zip,
+    restore_refusal,
 )
 
 logger = logging.getLogger(__name__)
@@ -178,7 +179,7 @@ _ZIP_MEMBER_READ_ERRORS: tuple[type[BaseException], ...] = (
 # vault.key / vault.json.enc: the local credential vault (agent/vault_store.py)
 # IS included in backups (user-entered secrets, not regenerable — unlike the
 # excluded browser-profile/ snapshot) but must come back owner-only.
-_SECRET_FILE_NAMES = {".env", "auth.json", "state.db", "vault.key", "vault.json.enc"}
+_SECRET_FILE_NAMES = {".env", "auth.json", "state.db", "vault.key", "vault.json.enc", "rich_sent_index.json"}
 
 # Reserved archive subtree for memory-provider state OUTSIDE HERMES_HOME (e.g. ~/.honcho, via
 # MemoryProvider.backup_paths()), stored and restored relative to the user's home; paths not
@@ -924,10 +925,8 @@ def _import_members_exclusive(
 
         target = hermes_root.joinpath(*parts)
 
-        try:
-            target.resolve().relative_to(hermes_root.resolve())
-        except ValueError:
-            errors.append(f"  {rel}: path traversal blocked")
+        if refusal := restore_refusal(hermes_root, parts):
+            errors.append(f"  {rel}: {refusal}")
             continue
 
         try:
@@ -952,7 +951,7 @@ def _import_members_exclusive(
             if target.name == "config.yaml":  # extraction keeps the live file's mode
                 drop_other_access(target)
             if target.name in _SECRET_FILE_NAMES:
-                os.chmod(target, 0o600)
+                _secure_restored_file(target)
             restored += 1
         except (OSError, *_ZIP_MEMBER_READ_ERRORS) as exc:
             if keep_host is not None and keep_host.messaging_off and target.name == "config.yaml":

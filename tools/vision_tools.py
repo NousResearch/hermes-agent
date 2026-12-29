@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, NamedTuple, Optional
 from urllib.parse import urlparse
 import httpx
+from agent.image_replay import retain_tool_image
 from hermes_dir_acl import make_user_dir
 
 # ``agent.auxiliary_client`` costs ~50 ms cold; only the handlers need it. Both names stay
@@ -34,6 +35,7 @@ def _load_auxiliary_client() -> None:
         extract_content_or_reasoning = extract_content_or_reasoning or _aux.extract_content_or_reasoning
 
 
+from agent.message_sanitization import normalize_finish_reason
 from hermes_constants import get_hermes_dir
 from terminal_backends.credential_files import to_agent_visible_cache_path
 from tools.debug_helpers import DebugSession
@@ -50,6 +52,7 @@ from tools.vision_tools_image_prep import (
     _VISION_MAX_VALIDATED_AGGREGATE_PIXELS,
     _VISION_MAX_VALIDATED_FRAME_COUNT,
     _crop_image_region,
+    _detect_image_mime_type_from_bytes,
     _determine_mime_type,
     _image_exceeds_dimension,
     _normalize_to_supported_image,
@@ -352,9 +355,14 @@ async def _download_image(image_url: str, destination: Path, max_retries: int = 
 
 
 def _image_to_base64_data_url(image_path: Path, mime_type: Optional[str] = None) -> str:
-    """``data:<mime>;base64,...`` for a file (MIME from extension when not given)."""
-    mime = mime_type or _determine_mime_type(image_path)
-    return f"data:{mime};base64,{base64.b64encode(image_path.read_bytes()).decode('ascii')}"
+    """``data:<mime>;base64,...`` for a file. Magic bytes win over ``mime_type`` and the extension.
+
+    Callers pass a hint (the screenshot paths hardcode ``image/png``) that can be wrong for the file
+    on disk; Anthropic 400s a JPEG labelled ``image/png`` and the label is replayed every later turn.
+    """
+    raw = image_path.read_bytes()
+    mime = _detect_image_mime_type_from_bytes(raw) or mime_type or _determine_mime_type(image_path)
+    return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
 
 
 # Absolute hard ceiling for vision payloads (20 MB): no major provider accepts more.
@@ -600,10 +608,12 @@ def _should_use_native_vision_fast_path() -> bool:
 
 def _build_native_vision_tool_result(
     image_url: str, question: str, image_data_url: str, image_size_bytes: int,
-    scale_note: Optional[str] = None,
+    scale_note: Optional[str] = None, replay_hint: Optional[str] = None,
 ) -> dict[str, Any]:
     """Multimodal tool-result envelope. The text part is intentionally minimal (the model already
-    has the question); ``text_summary`` is the fallback for providers without multimodal tool results."""
+    has the question); ``text_summary`` is the fallback for providers without multimodal tool results.
+    ``replay_hint`` names the retained copy (``agent.image_replay.retain_tool_image``) so a turn rebuilt
+    from the session DB sends the same image again."""
     text_part = (
         "Image loaded into your context — you can see it natively now. "
         "Use your built-in vision to answer the user.")
@@ -611,6 +621,8 @@ def _build_native_vision_tool_result(
         text_part += f"\n\nQuestion: {question.strip()}"
     if scale_note:
         text_part += f"\n\nNote: {scale_note}"
+    if replay_hint:
+        text_part += f"\n\n{replay_hint}"
     return {
         "_multimodal": True,
         "content": [
@@ -750,13 +762,16 @@ async def _vision_analyze_native(
             # Reject rather than embed a session-wedging payload.
             if len(image_data_url) > _MAX_BASE64_BYTES:
                 return tool_error(_too_large_message(image_data_url), success=False)
+        # The embed rides every later request; turns rebuilt from the session DB re-attach this copy.
+        image_data_url, replay_hint = await asyncio.to_thread(retain_tool_image, image_data_url)
         embedded = True
         if not reserved:
             _record_embed(image_url)
         return _build_native_vision_tool_result(
             image_url=image_url, question=question, image_data_url=image_data_url,
             image_size_bytes=prepared.size_bytes,
-            scale_note=_build_scale_note(_scale_info or None, prepared.crop_offset or None))
+            scale_note=_build_scale_note(_scale_info or None, prepared.crop_offset or None),
+            replay_hint=replay_hint)
     except Exception as exc:
         logger.warning("Native vision fast path failed: %s", exc)
         return tool_error(f"Native vision failed: {exc}", success=False)
@@ -832,6 +847,12 @@ def _debug_call_data(kind: str, source: str, user_prompt: str, model) -> dict:
         "error": None, "success": False, "analysis_length": 0, "model_used": model, f"{kind}_size_bytes": 0}
 
 
+_LENGTH_CUT_NOTE = (
+    "\n\n[Incomplete: the vision model hit its output limit (finish_reason=length) before "
+    "finishing, so the analysis above is cut off. Ask a narrower question, or crop an image "
+    "with `region`, to get the rest.]")
+
+
 async def _call_vision_llm(call_kwargs: dict, empty_log: str, response=None):
     """Aux vision LLM analysis text, retrying once on empty content (reasoning-only response).
     ``response``: an already-made first call (the image path handles size-error retries itself)."""
@@ -841,8 +862,20 @@ async def _call_vision_llm(call_kwargs: dict, empty_log: str, response=None):
     analysis = extract_content_or_reasoning(response)
     if not analysis or not analysis.strip():
         logger.warning(empty_log)
-        analysis = extract_content_or_reasoning(await async_call_llm(**call_kwargs))
-    return analysis if analysis and analysis.strip() else ""
+        response = await async_call_llm(**call_kwargs)
+        analysis = extract_content_or_reasoning(response)
+    choices = getattr(response, "choices", None) or [None]
+    cut = normalize_finish_reason(getattr(choices[0], "finish_reason", None)) == "length"
+    if cut:
+        logger.warning("Vision LLM stopped at its output limit (finish_reason=length)")
+    if not analysis or not analysis.strip():
+        if cut:  # hidden reasoning can spend the whole budget: name the limit, not an "empty response"
+            raise RuntimeError(
+                "the vision model hit its output limit (finish_reason=length) before writing any visible "
+                "text. Ask a narrower question")
+        return ""
+    # A reply cut at the output limit reads like a finished one: say so, keep the partial text.
+    return analysis + _LENGTH_CUT_NOTE if cut else analysis
 
 
 async def _run_analysis(

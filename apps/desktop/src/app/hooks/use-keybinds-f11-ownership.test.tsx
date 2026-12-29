@@ -23,17 +23,42 @@ afterEach(() => {
   window.document.body.replaceChildren()
 })
 
+interface ForwardedShortcut {
+  alt?: boolean
+  code?: string
+  control?: boolean
+  key: string
+  meta?: boolean
+  repeat?: boolean
+  shift?: boolean
+}
+
 /** Stand in for the preload bridge main uses to arbitrate F11. */
 function installF11Bridge() {
   const active = vi.fn()
+  const forwarded: ((input: ForwardedShortcut) => void)[] = []
 
-  Object.assign(window, { hermesDesktop: { setF11ShortcutActive: active } })
+  Object.assign(window, {
+    hermesDesktop: {
+      onF11Shortcut: (callback: (input: ForwardedShortcut) => void) => {
+        forwarded.push(callback)
 
-  return { active, last: () => active.mock.calls.at(-1)?.[0] }
+        return () => forwarded.splice(forwarded.indexOf(callback), 1)
+      },
+      setF11ShortcutActive: active
+    }
+  })
+
+  return {
+    active,
+    deliver: (input: ForwardedShortcut) => forwarded.forEach(callback => callback(input)),
+    last: () => active.mock.calls.at(-1)?.[0]
+  }
 }
 
 async function mountKeybinds() {
   const { useKeybinds } = await import('./use-keybinds')
+  const undoArchivedSession = vi.fn()
 
   renderHook(
     () =>
@@ -44,10 +69,12 @@ async function mountKeybinds() {
         startFreshSession: vi.fn(),
         toggleCommandCenter: vi.fn(),
         toggleSelectedPin: vi.fn(),
-        undoArchivedSession: vi.fn()
+        undoArchivedSession
       }),
     { wrapper: ({ children }: { children: ReactNode }) => <MemoryRouter>{children}</MemoryRouter> }
   )
+
+  return { undoArchivedSession }
 }
 
 it('claims F11 while a saved plain f11 combo exists, and releases it when cleared', async () => {
@@ -117,4 +144,24 @@ it('releases F11 ownership on unmount', async () => {
   cleanup()
 
   expect(bridge.last()).toBe(false)
+})
+
+it('runs a saved f11 binding exactly once when the preview guest forwards F11', async () => {
+  const bridge = installF11Bridge()
+  const { setBinding } = await import('@/store/keybinds')
+  const { undoArchivedSession } = await mountKeybinds()
+
+  act(() => setBinding('session.undoArchive', ['f11']))
+
+  act(() => bridge.deliver({ code: 'F11', key: 'F11' }))
+  expect(undoArchivedSession).toHaveBeenCalledTimes(1)
+
+  // Main swallows the guest's repeats; one that still arrives must not re-run it.
+  act(() => bridge.deliver({ code: 'F11', key: 'F11', repeat: true }))
+  expect(undoArchivedSession).toHaveBeenCalledTimes(1)
+
+  // Unbound F11 keeps walking the normal path (no action to run).
+  act(() => setBinding('session.undoArchive', []))
+  act(() => bridge.deliver({ code: 'F11', key: 'F11' }))
+  expect(undoArchivedSession).toHaveBeenCalledTimes(1)
 })

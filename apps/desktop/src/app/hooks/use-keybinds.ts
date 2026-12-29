@@ -675,7 +675,19 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
   }, [])
 
   useEffect(() => {
-    const stopF12Shortcut = window.hermesDesktop?.onF12Shortcut?.(input => {
+    // Main echoes a shortcut the focused surface could not deliver to this
+    // window: F12 Chromium claims, and plain F11 a preview guest holds while
+    // this renderer owns it. Replay each through the same keydown dispatcher
+    // as the page path, so a binding, a recording, or the terminal decides.
+    const replayForwardedShortcut = (input: {
+      alt?: boolean
+      code?: string
+      control?: boolean
+      key: string
+      meta?: boolean
+      repeat?: boolean
+      shift?: boolean
+    }) => {
       const target = document.activeElement ?? document.body ?? document.documentElement
       target.dispatchEvent(
         new KeyboardEvent('keydown', {
@@ -690,9 +702,22 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
           shiftKey: input.shift
         })
       )
+    }
+
+    const stopF12Shortcut = window.hermesDesktop?.onF12Shortcut?.(replayForwardedShortcut)
+
+    // The guest's auto-repeats are swallowed in main; a repeat that still
+    // arrives must not run the bound action a second time.
+    const stopF11Shortcut = window.hermesDesktop?.onF11Shortcut?.(input => {
+      if (!input.repeat) {
+        replayForwardedShortcut(input)
+      }
     })
 
-    return () => stopF12Shortcut?.()
+    return () => {
+      stopF12Shortcut?.()
+      stopF11Shortcut?.()
+    }
   }, [])
 
   // macOS's Edit menu no longer binds ⌘Z to a role; main asks this window

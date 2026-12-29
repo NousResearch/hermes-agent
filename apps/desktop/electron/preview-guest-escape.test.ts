@@ -176,14 +176,16 @@ describe('previewGuestInputAction', () => {
   })
 
   // The host renderer can own F11 too (a saved keybind, keybind recording, or
-  // the focused integrated terminal). The guest must not steal it from that
-  // owner — but a fullscreen window still exits on plain F11, because the
-  // escape hatch outranks every binding.
-  it('leaves a host-claimed F11 and its repeats to the host renderer', () => {
-    expect(previewGuestInputAction({ key: 'F11', type: 'keyDown' }, false, NOT_MAC, 0, true)).toBeNull()
-    expect(
-      previewGuestInputAction({ isAutoRepeat: true, key: 'F11', type: 'keyDown' }, false, NOT_MAC, 0, true)
-    ).toBeNull()
+  // the focused integrated terminal). The guest holds focus, so the keydown
+  // must be forwarded to that owner; its auto-repeats are swallowed so a held
+  // key cannot run the action twice — but a fullscreen window still exits on
+  // plain F11, because the escape hatch outranks every binding.
+  it('forwards a host-claimed F11 to the owner and swallows its repeats', () => {
+    expect(previewGuestInputAction({ key: 'F11', type: 'keyDown' }, false, NOT_MAC, 0, true)).toBe('forward-f11')
+    expect(previewGuestInputAction({ isAutoRepeat: true, key: 'F11', type: 'keyDown' }, false, NOT_MAC, 0, true)).toBe(
+      'swallow'
+    )
+    expect(previewGuestInputAction({ key: 'F11', type: 'keyUp' }, false, NOT_MAC, 0, true)).toBeNull()
   })
 
   it('keeps plain F11 as the fullscreen exit while the window is fullscreen', () => {

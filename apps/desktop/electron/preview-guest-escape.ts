@@ -16,7 +16,12 @@
 
 import { f11FullscreenAction, FOCUS_GRACE_MS } from './window-accelerator'
 
-export type PreviewGuestInputAction = 'close-preview' | 'exit-fullscreen' | 'toggle-fullscreen' | 'swallow'
+export type PreviewGuestInputAction =
+  | 'close-preview'
+  | 'exit-fullscreen'
+  | 'forward-f11'
+  | 'toggle-fullscreen'
+  | 'swallow'
 
 /** The subset of Electron's `Input` the decision needs. */
 export interface PreviewGuestInput {
@@ -49,9 +54,11 @@ export interface PreviewGuestInput {
  *   that took the screen can always hand it back through the platform chord.
  *   macOS keeps Ctrl+Cmd+F; F11 is never a fullscreen key there.
  *   When the host window's renderer owns F11 (a saved keybind, recording, or
- *   the focused terminal) the keydown and its repeats are left for that owner
- *   — except while the window IS fullscreen, where plain F11 must still be
- *   able to hand the screen back.
+ *   the focused terminal) a fresh keydown is forwarded to that owner — the
+ *   guest has focus, so the renderer would never see it otherwise — and its
+ *   auto-repeats are swallowed so a held key cannot repeat the action. The
+ *   exception is a fullscreen window, where plain F11 must still hand the
+ *   screen back.
  * - Ctrl/Cmd+Shift+W on any platform: the original #97213 escape-hatch
  *   alias, kept so the fullscreen exit path never changes under the user.
  *   It is never grace-swallowed — an escape hatch must always answer.
@@ -73,7 +80,7 @@ export function previewGuestInputAction(
 
   if (fullscreen !== null) {
     if (hostOwnsF11 && !hostIsFullscreen) {
-      return null
+      return input.isAutoRepeat ? 'swallow' : 'forward-f11'
     }
 
     return fullscreen

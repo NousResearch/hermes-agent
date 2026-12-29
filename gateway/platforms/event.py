@@ -47,6 +47,24 @@ def clean_attachment_filename(name: object) -> str:
     return base
 
 
+_NAME_MAX_BYTES = 255  # per-component limit on APFS, ext4 and NTFS (UTF-16 units there)
+
+
+def fit_name_component(prefix: str, name: str) -> str:
+    """``prefix + name`` as one path component within ``_NAME_MAX_BYTES`` UTF-8 bytes.
+
+    Inbound display names are unbounded (percent-encoded CJK triples their size), and an
+    oversized component raises ENAMETOOLONG on write, dropping the attachment. The stem is cut
+    on a codepoint boundary; an extension of up to 32 bytes is kept for MIME/preview checks."""
+    name = re.sub("[\ud800-\udfff]", "_", name)  # a malformed header's lone surrogate cannot be encoded
+    stem, dot, ext = name.rpartition(".")
+    if not stem or len(ext.encode()) > 32:
+        stem, dot, ext = name, "", ""
+    budget = _NAME_MAX_BYTES - len(f"{prefix}{dot}{ext}".encode())
+    stem = stem.encode()[:budget].decode("utf-8", errors="ignore").rstrip()
+    return f"{prefix}{stem or 'document'}{dot}{ext}"
+
+
 # The producers ``MessageEvent.turn_origin`` can name: each one only Hermes itself runs.
 # "process_notification": a background process's completion, watch match or liveness tick.
 # "delegation_result": an async delegation's result re-entering its parent session.
@@ -188,6 +206,10 @@ class MessageEvent:
     # The voice model spoke the reply (its own summary): adapters neither read it aloud again
     # (classic auto-TTS would talk over that summary) nor post it unless mirrored.
     voice_reply_consumed: bool = False
+    # What the adapter has to tell the agent about this message that the user did not type (an attachment
+    # it could not download). Added when the turn's text is built, so it is never a prompt's answer,
+    # steer text or a command argument, and an adapter picks ``message_type`` without it.
+    attachment_note: Optional[str] = None
 
     # Process-local admission receipt, never routing metadata or execution acknowledgement.
     _gateway_accepted: bool = field(default=False, init=False, repr=False, compare=False)
@@ -195,6 +217,8 @@ class MessageEvent:
     # producer will not retry, so a restart drain runs this event instead of refusing it at the
     # drain gate or discarding it as a queued follow-up (#138123).
     _admitted_before_drain: bool = field(default=False, init=False, repr=False, compare=False)
+    # A wake nobody is known to have asked for, in a shared chat: it runs as the last speaker (``snapshot_automation``).
+    _borrowed_sender: bool = field(default=False, init=False, repr=False, compare=False)
     # ``(authority, ref, row)`` of the claim this event executes (gateway/session_claim_return.py).
     _drain_claim: Optional[tuple] = field(default=None, init=False, repr=False, compare=False)
     # A drained admission's admitting raw message, for its adapter's per-row reply scope
@@ -372,6 +396,7 @@ class MessageEvent:
         self.allow_gateway_control = self.allow_gateway_control and other.allow_gateway_control
         self.absorb_reply_expected(other)
         self.absorb_reply_context(other)  # reply_to_* stays the quote; answers anchor on message_id
+        self._absorb_attachment_note(other)
         if (latest_message_id := getattr(other, "message_id", None)) is not None:
             self.message_id = str(latest_message_id)
 
@@ -385,6 +410,10 @@ class MessageEvent:
         if self.sender_id() != other.sender_id():
             self.user_id = self.user_name = ""
         self._absorb_voice_consult(other)
+        self._absorb_attachment_note(other)
+
+    def _absorb_attachment_note(self, other: "MessageEvent") -> None:
+        self.attachment_note = "\n\n".join(filter(None, (self.attachment_note, other.attachment_note))) or None
 
     def _absorb_voice_consult(self, other: "MessageEvent") -> None:
         """A realtime voice consult and a typed message share one turn: it keeps BOTH contracts.

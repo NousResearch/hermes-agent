@@ -336,3 +336,47 @@ def test_idle_cli_paints_a_turn_another_surface_sent_and_never_its_own(capsys):
         assert cli._pending_input.empty()  # painted, never run again from this terminal
     finally:
         conn.close()
+
+
+def test_the_cli_names_itself_and_marks_the_turns_nobody_typed():
+    """A typed prompt reads ``turn_client()`` = ``hermes-cli``; a /goal or /loop round the CLI sends on the
+    same socket must not. An owner that cannot be told the difference is not given the name at all."""
+    from hermes_cli.cli_loops_mixin import AutomaticPrompt, SubmittedPrompt, preserve_slash_origin, queued_text
+    from hermes_cli.cli_voice_realtime_mixin import _CLIVoiceTurnRunner
+    for capable in (True, False):
+        conn, client = _connected()
+        client.automatic_turns_supported = capable
+        client.script = [frame("message.complete", {"text": "ok", "outcome": "completed"})]
+        try:
+            cli = _idle_cli(conn)
+            agent = GatewayAgent(connection=conn, session_id=SID)
+
+            def chat(message, **_kw):
+                agent._typed_turn_pending = cli._typed_turn
+                agent.run_conversation(str(message))
+
+            for attr, value in {"_pending_resume_sessions": [], "_typed_voice_stop": lambda t: False,
+                                "handle_bang_shell": lambda t: False, "_turn_summary_begin": lambda: None,
+                                "_tui_after_turn": lambda **kw: None, "chat": chat,
+                                "_app": SimpleNamespace(invalidate=lambda: None)}.items():
+                setattr(cli, attr, value)
+            for entry in (SubmittedPrompt("typed"), AutomaticPrompt("goal round"),
+                          AutomaticPrompt("goal round\nand mine", human_text="and mine")):
+                cli._tui_process_one_input(entry)
+            # A slash command that queues a skill: the turn belongs to whoever sent the command.
+            load_skill = preserve_slash_origin(lambda self, command: self._queue_skill_message("skill text"))
+            for command in (AutomaticPrompt("/greet"), SubmittedPrompt("/greet")):
+                load_skill(cli, command)
+                cli._tui_process_one_input(cli._pending_input.get_nowait())
+            _CLIVoiceTurnRunner(cli).submit("a request spoken after the wake word")
+            cli._tui_process_one_input(cli._pending_input.get_nowait())
+        finally:
+            conn.close()
+        sent = [(method, params) for method, params in client.calls if method in ("client.capabilities", "prompt.submit")]
+        named = [("client.capabilities", {"client": {"name": "hermes-cli", "kind": "cli"}})] if capable else []
+        assert sent[:len(named)] == named and all(method == "prompt.submit" for method, _ in sent[len(named):])
+        marks = [params.get("automatic", False) for method, params in sent if method == "prompt.submit"]
+        assert marks == [False, capable, False, capable, False, False]
+    # /retry of a literal slash prompt is wrapped again on its way through dispatch.
+    retried = AutomaticPrompt("/plan migrate", human_text="/plan migrate")
+    assert queued_text(retried, retried).typed and not queued_text("/greet", AutomaticPrompt("/greet")).typed

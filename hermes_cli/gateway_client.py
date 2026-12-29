@@ -186,6 +186,10 @@ def put_behind(events, item):
         events.put_nowait(item)
 
 
+# How the interactive CLI names its connection, so ``turn_client()`` reads a prompt typed in it.
+CLI_IDENTITY = {"name": "hermes-cli", "kind": "cli"}
+
+
 def cli_reply_surface(client):
     """Interactive CLI only: old gateways reject ordinary surface names."""
     return {"surface": "cli"} if getattr(client, "reply_surface_supported", False) is True else {}
@@ -197,6 +201,7 @@ class GatewayClient:
         self.events = EventQueue(maxsize=4096)
         self.reply_surface_supported = False
         self.observe_computer_supported = False
+        self.automatic_turns_supported = False
         self.pending = {}
         self.sequence = 0
         self.reader = None
@@ -215,6 +220,7 @@ class GatewayClient:
             payload = event.get("payload")
             self.reply_surface_supported = isinstance(payload, dict) and payload.get("reply_surface") is True
             self.observe_computer_supported = isinstance(payload, dict) and payload.get("observe_computer") is True
+            self.automatic_turns_supported = isinstance(payload, dict) and payload.get("automatic_turns") is True
         self.events.hold(frame, size)
         if self._read_on():
             return

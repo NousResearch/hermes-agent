@@ -265,6 +265,9 @@ class GatewayAgent:
         # The client surface of the next turn (``"voice-live"`` for a CLI Grok Voice hand-off),
         # set by the CLI each turn and sent as ``prompt.submit``'s ``surface``.
         self._client_surface_pending: str | None = None
+        # Whether a person typed (or spoke) the next turn, set by the CLI each turn; one the CLI starts by
+        # itself (a /goal or /loop round, a job notice) is sent as ``automatic``.
+        self._typed_turn_pending = False
         self._auto_load_skills_result = None
         self._auto_load_skills_resolved = False
         self._session_db_created = True
@@ -889,6 +892,8 @@ class GatewayAgent:
             params["finite"] = True
             if launched_by_hermes_turn():  # a Hermes turn ran this `chat -q`: not a person's own request
                 params["hermes_launched"] = True
+        elif not self._typed_turn_pending:
+            params["automatic"] = True
         if self.clarify_callback is not None:
             # Main's batch panel answers the clarify tool's whole question set (one ``clarify`` request).
             params["clarify_batch"] = True

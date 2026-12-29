@@ -13,7 +13,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Dict
 
 from tools.registry import registry
-from tools.schema_sanitizer import resolve_local_schema_ref
+from tools.schema_sanitizer import lift_root_union_properties, resolve_local_schema_ref
 
 # Logger name kept as "model_tools": these messages were always emitted under
 # that name and log-based tooling filters on it.
@@ -26,7 +26,9 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
         return args
 
     schema = registry.get_schema(tool_name)
-    parameters = (schema or {}).get("parameters") or {}
+    registered = (schema or {}).get("parameters") or {}
+    # Same shape the model saw: arguments of a root union sit in ``properties``.
+    parameters = lift_root_union_properties(registered)[0]
     properties = parameters.get("properties")
     if not properties:
         return args
@@ -44,9 +46,14 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     for key, value in list(args.items()):
         prop_schema = properties.get(key)
-        if not prop_schema:
+        if not isinstance(prop_schema, dict):  # unknown name, or a ``true`` schema
             continue
         prop_schema = resolve_local_schema_ref(prop_schema, parameters)
+        # A union argument is repaired only where no alternative takes the string as sent ("00123").
+        lifted = key not in (registered.get("properties") or {})
+        if lifted and isinstance(value, str) and _schema_accepts_kind(prop_schema, "string", parameters):
+            continue
+        keep_strings = strict or lifted
         expected = prop_schema.get("type") or _union_branch_types(prop_schema, parameters)
         if strict and isinstance(expected, list) and "null" in expected:
             non_null = [kind for kind in expected if kind != "null"]
@@ -68,14 +75,19 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
                 coerced = _coerce_value(value, expected, schema=prop_schema)
                 if coerced is not value:
                     args[key] = _normalize_json_strings_for_schema(
-                        coerced, prop_schema, parameters, keep_strings=strict
+                        coerced, prop_schema, parameters, keep_strings=keep_strings
                     )
                     continue
-                if value.strip().startswith("["):
-                    logger.warning("coerce_tool_args: %s.%s looks like a JSON array string "
-                                   "but could not be parsed — model may have emitted a "
-                                   "JSON-encoded string instead of a native array. "
-                                   "Falling back to single-element list.", tool_name, key)
+                trimmed = value.strip()
+                if trimmed.startswith(("[", "{")) and not _parses_as_json(trimmed):
+                    # A container-shaped string that fails to parse is a malformed
+                    # emission, not a scalar: wrapping it in [value] would hand the
+                    # tool a valid one-element list and smuggle the bad payload past
+                    # its own guards. Keep the original string so the tool rejects it.
+                    logger.warning("coerce_tool_args: %s.%s looks like a JSON container "
+                                   "string but could not be parsed — keeping the original "
+                                   "string for the tool to reject.", tool_name, key)
+                    continue
                 args[key] = [value]
                 logger.info("coerce_tool_args: wrapped bare string in list for %s.%s", tool_name, key)
                 continue
@@ -87,7 +99,7 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
             # Native container: still normalize JSON-encoded elements/sub-fields.
             if (expected == "array" and is_container) or (expected == "object" and isinstance(value, dict)):
                 args[key] = _normalize_json_strings_for_schema(
-                    value, prop_schema, root_schema=parameters
+                    value, prop_schema, root_schema=parameters, keep_strings=keep_strings
                 )
             continue
         if not expected and not _schema_allows_null(prop_schema):
@@ -97,7 +109,7 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
             args[key] = coerced
             if isinstance(coerced, (list, tuple, dict)):
                 args[key] = _normalize_json_strings_for_schema(
-                    coerced, prop_schema, root_schema=parameters
+                    coerced, prop_schema, root_schema=parameters, keep_strings=keep_strings
                 )
 
     return args
@@ -272,6 +284,65 @@ def _schema_allows_null(schema: dict | None) -> bool:
     return any(isinstance(variants := schema.get(union_key), list)
                and any(isinstance(v, dict) and v.get("type") == "null" for v in variants)
                for union_key in ("anyOf", "oneOf"))
+
+
+def _may_accept_string(schema: Any, root_schema: Any, seen_schema_ids: frozenset[int] = frozenset()) -> bool:
+    """False only when *schema* rules every string out. Fails open: a branch with no ``type``,
+    ``const`` or ``enum`` of its own, or one that recurses, accepts strings."""
+    if not isinstance(schema, dict) or id(schema) in seen_schema_ids:
+        return schema is not False
+    seen_schema_ids = seen_schema_ids | {id(schema)}
+    schema = resolve_local_schema_ref(schema, root_schema)
+    kind = schema.get("type")
+    if kind is not None and "string" not in (kind if isinstance(kind, list) else [kind]):
+        return False
+    if "const" in schema and not isinstance(schema["const"], str):
+        return False
+    if isinstance(choices := schema.get("enum"), list) and not any(isinstance(c, str) for c in choices):
+        return False
+    return all(rule(_may_accept_string(b, root_schema, seen_schema_ids) for b in branches)
+               for key, rule in (("anyOf", any), ("oneOf", any), ("allOf", all))
+               if isinstance(branches := schema.get(key), list))
+
+
+def looks_like_broken_json(value: Any) -> bool:
+    """True for text that opens like a JSON array or object and does not parse."""
+    return isinstance(value, str) and value.strip().startswith(("[", "{")) and not _parses_as_json(value.strip())
+
+
+def broken_json_arg_error(parameters: Any, args: Any) -> str | None:
+    """Why a call is refused when a top-level argument whose schema wants an array or object
+    (and never a string) arrived as text that opens like JSON but does not parse.
+
+    Providers pass a malformed structured argument on as a string. A downstream "must be an
+    object" / "operations[0] needs an 'action'" never says the TEXT is broken, so the model
+    resends the same text. Names the parse error and its offset only, never the payload."""
+    properties = parameters.get("properties") if isinstance(parameters, dict) else None
+    if not isinstance(properties, dict) or not isinstance(args, dict):
+        return None
+    for key, value in args.items():
+        spec = properties.get(key)
+        if not isinstance(spec, dict) or not looks_like_broken_json(value):
+            continue
+        kinds = [k for k in ("array", "object") if _schema_accepts_kind(spec, k, parameters)]
+        if not kinds or _may_accept_string(spec, parameters):
+            continue
+        try:
+            json.loads(value.strip())
+        except ValueError as exc:
+            expected = " or ".join(f"a JSON {k}" for k in kinds)
+            return (f"{key} must be {expected}, but the text sent for it is not valid JSON ({exc}). "
+                    f"Fix the JSON syntax and send {key} as a native {' or '.join(kinds)}, not a quoted string.")
+    return None
+
+
+def _parses_as_json(value: str) -> bool:
+    """True when *value* is well-formed JSON (any kind); False on parse failure."""
+    try:
+        json.loads(value)
+        return True
+    except (ValueError, TypeError):
+        return False
 
 
 def _coerce_json(value: str, expected_python_type: type):

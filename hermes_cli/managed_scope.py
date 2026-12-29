@@ -215,8 +215,8 @@ def merge_managed_config(config: dict, managed: dict, *, expand: bool = True) ->
     if not managed:
         return config
     # Imported lazily to avoid an import cycle (config imports managed_scope).
-    from hermes_cli.config import _deep_merge, _expand_env_vars, _normalize_root_model_keys
-    normalized = _normalize_root_model_keys(_expand_env_vars(managed) if expand else managed)
+    from hermes_cli.config import _deep_merge, _normalize_root_model_keys, expand_config_refs
+    normalized = _normalize_root_model_keys(expand_config_refs(managed) if expand else managed)
     return _deep_merge(*promote_bare_models(config, normalized))
 
 

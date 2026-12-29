@@ -1786,6 +1786,9 @@ export const jaOverrides = {
     steerQueued: '次のチェックポイントで処理します',
     stopRequested: '停止を要求しました',
     requestRejected: 'サブエージェントが要求を受け付けませんでした',
+    requestUnconfirmed: '送信を確認できませんでした。再送する前にサブエージェントの進捗を確認してください。',
+    steerUnavailable: 'このチャットを実行している Hermes ではサブエージェントを誘導できません。このチャットが動作している場所で更新してください。',
+    stopUnavailable: 'このチャットを実行している Hermes では個別のサブエージェントを停止できません。このチャットが動作している場所で更新するか、ターン全体を停止してください。',
     delegation: index => `委任 ${index}`,
     workers: count => `${count} ワーカー`,
     workersActive: count => `${count} アクティブ`,
@@ -2662,6 +2665,8 @@ export const jaOverrides = {
     row: {
       pin: 'ピン留め',
       unpin: 'ピン留めを解除',
+      pinFailed: 'セッションをピン留めできませんでした',
+      unpinFailed: 'セッションのピン留めを解除できませんでした',
       markUnread: '未読にする',
       markRead: '既読にする',
       unreadFailed: '未読状態を更新できませんでした',

@@ -113,8 +113,9 @@ gateway:
     kept_jobs: "Alle {count} Aufgaben behalten: {names}."
     kept_some_jobs: "{kept} von {total} Aufgaben behalten: {names}."
     no_such_jobs: "Die Karte hat keine Aufgaben {numbers}; nichts wurde beantwortet."
-    suggestion_waiting: "Ein Aufgabenvorschlag wartet noch: /approve jobs (oder /approve 1,3) behält Aufgaben, /deny jobs verwirft ihn."
-    choose_card: "Eine Befehlsfreigabe und ein Aufgabenvorschlag warten beide, daher wurde nichts freigegeben. Sag, welches: /approve command (oder die Tasten der Befehlskarte) für den Befehl, /approve jobs oder /approve 1,3 für die Aufgaben. /deny lehnt weiterhin den Befehl ab."
+    suggestion_waiting: "Ein Aufgabenvorschlag wartet noch: /approve jobs (oder /approve jobs 1,3) behält Aufgaben, /deny jobs verwirft ihn."
+    choose_card: "Eine Befehlsfreigabe und ein Aufgabenvorschlag warten beide, daher wurde nichts freigegeben. Sag, welches: /approve command (oder die Tasten der Befehlskarte) für den Befehl, /approve jobs oder /approve jobs 1,3 für die Aufgaben. /deny lehnt weiterhin den Befehl ab."
+    choose_command: "Es wurde nichts freigegeben, weil nicht klar ist, welche Anfrage du meinst. Nutze ihre Tasten, falls vorhanden, sende `{approve} {number}` mit ihrer Nummer aus dieser Liste oder `{approve} all` für alle. `{deny}` lehnt weiterhin die älteste ab."
     once_singular: "✅ Befehl genehmigt. Der Agent wird fortgesetzt..."
     once_plural: "✅ Befehle genehmigt ({count} Befehle). Der Agent wird fortgesetzt..."
     session_singular: "✅ Befehl genehmigt (Muster für diese Sitzung genehmigt). Der Agent wird fortgesetzt..."
@@ -1596,6 +1597,8 @@ slash:
     help-pages: "Alle Befehle und Skills durchsuchen (seitenweise)"
     reload-mcp: "MCP-Server aus der Konfiguration neu laden"
     reload-skills: "{home}/skills/ erneut nach neuen oder entfernten Skills durchsuchen"
+    memory approval: "Genehmigung von Memory-Schreibvorgängen anzeigen oder umschalten"
+    skills approval: "Genehmigung von Skill-Schreibvorgängen anzeigen oder umschalten"
   rewind:
     description: "Zu einem früheren Prompt zurückspulen, um ihn zu bearbeiten & erneut zu senden, oder von dort abzweigen (Esc Esc)"
   approve:
@@ -2266,6 +2269,7 @@ cli:
     interrupting_again_hint: "⚡ Agent wird unterbrochen... (Ctrl+C erneut drücken, um das Beenden zu erzwingen)"
     interrupting: "⚡ Agent wird unterbrochen..."
     suspend_unsupported: "Anhalten (Ctrl+Z) wird unter Windows nicht unterstützt."
+    suspend_no_job_control: "Ctrl+Z kann {agent_name} hier nicht anhalten: Es wurde ohne Shell mit Job-Steuerung gestartet (tmux new-session, ssh -t), daher könnte es nichts mit `fg` zurückholen. Starten Sie es aus einer Shell, um Ctrl+Z zu nutzen."
     suspended: "{agent_name} wurde angehalten. Führen Sie `fg` aus, um {agent_name} zurückzuholen."
     steer_failed_queued: "Steuern fehlgeschlagen ({error}) — für den nächsten Zug eingereiht."
     steered: "⏩ Gesteuert: '{preview}'"

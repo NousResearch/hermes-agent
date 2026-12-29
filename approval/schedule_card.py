@@ -1,7 +1,7 @@
 """The "Schedule this job?" card's seam on the approval gate: whether a model-made job gets a card here
 (``schedule_card_skip_reason``, read by the cron tool and the proactive prompt line), showing one
-(``ask_schedule_card``), and reading what a typed ``/approve`` / ``/deny`` is about to answer
-(``pending_gateway_approvals``). The card itself is the gate's ``_human_decision`` with ``kind``/``jobs``.
+(``ask_schedule_card``), and picking and reading what a typed ``/approve`` / ``/deny`` is about to answer
+(``typed_answer_targets``, ``pending_gateway_approvals``). The card itself is the gate's ``_human_decision`` with ``kind``/``jobs``.
 """
 
 from __future__ import annotations
@@ -50,8 +50,32 @@ def dismiss_optional_cards(session_key: str, request_ids=None, cause: str = DISM
     return sum(withdraw_gateway_approval(session_key, rid, cause) for rid in ids if rid)
 
 
+# Session key -> the highest number a list has given out there. Never reset while the process lives: a list
+# stays on screen after its commands were answered, and its numbers must not come to mean newer ones.
+_numbers_given: dict[str, int] = {}
+
+
+def number_required_approvals(session_key: str) -> list[tuple[int, dict]]:
+    """``(number, copy of the card data)`` of every required approval waiting, oldest first, for a reply
+    that asks which one. An entry keeps its number and a session never gives one out twice, so a number read
+    off an older list never names another command."""
+    with _lock:
+        required = [e for e in _gateway_queues.get(session_key, []) if not is_optional_card(e.data)]
+        for entry in required:
+            if entry.typed_number is None:
+                entry.typed_number = _numbers_given[session_key] = _numbers_given.get(session_key, 0) + 1
+        return [(e.typed_number, dict(e.data)) for e in required]
+
+
+def names_listed_approval(session_key: str, numbers: list[int]) -> bool:
+    """A list shown in this session gave out one of *numbers*, whether or not its command still waits: the
+    list is still on screen, so the number must not come to mean a job either."""
+    with _lock:
+        return any(1 <= number <= _numbers_given.get(session_key, 0) for number in numbers)
+
+
 def typed_answer_targets(session_key: str, *, target: str | None, resolve_all: bool,
-                         approve: bool = True) -> list[str] | None:
+                         approve: bool = True, numbers: list[int] | None = None) -> list[str] | None:
     """The request ids a typed ``/approve`` / ``/deny`` (or a bare yes/no) answers, oldest first.
 
     *target* ``jobs`` (job numbers, or the word ``jobs``): only the suggestion and cards listing jobs;
@@ -59,11 +83,18 @@ def typed_answer_targets(session_key: str, *, target: str | None, resolve_all: b
     unambiguous unless a required approval and a suggestion both wait: then an approve answers nothing
     (None), so an answer meant for the suggestion can never authorize the command, and the person is asked
     to name one. A deny (*approve* false) still denies the required approval there: refusing is never
-    unsafe, and a suggestion left open never blocks denying a command."""
+    unsafe, and a suggestion left open never blocks denying a command.
+
+    Likewise an approve with several required approvals waiting answers nothing (None) unless it says
+    all or gives *numbers* (:func:`number_required_approvals`): the person may have read only the newest
+    prompt. One number that is no longer waiting, or was never listed, answers nothing at all."""
     with _lock:
         entries = list(_gateway_queues.get(session_key, []))
     optional = [e for e in entries if is_optional_card(e.data)]
     required = [e for e in entries if not is_optional_card(e.data)]
+    if numbers is not None:
+        picked = [e for e in required if e.typed_number in numbers]
+        return [str(e.data.get("request_id")) for e in picked] if len(picked) == len(numbers) and not resolve_all else None
     if target == "jobs":
         picked = [e for e in entries if e in optional or e.data.get("jobs")]
     elif target == "command":
@@ -72,6 +103,8 @@ def typed_answer_targets(session_key: str, *, target: str | None, resolve_all: b
         return None
     else:
         picked = required or optional
+    if approve and not resolve_all and target != "jobs" and len(required) > 1:
+        return None
     return [str(e.data.get("request_id")) for e in (picked if resolve_all else picked[:1])]
 
 

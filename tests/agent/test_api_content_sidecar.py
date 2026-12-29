@@ -664,7 +664,7 @@ class TestWireInvariant:
         committed compaction row with the turn's injected suffix; it must
         backfill ``api_content`` in state.db so Turn N+1 (direct or gateway
         replay) sends identical bytes and keeps the prompt cache intact."""
-        from agent.context_compressor import (
+        from agent.compaction.context_compressor import (
             COMPRESSED_SUMMARY_METADATA_KEY,
             _INFLIGHT_TASK_REPLAY_HEADER,
             _SUMMARY_END_MARKER,
@@ -920,7 +920,7 @@ class TestFlushCompressedSummaryOverrideGuard:
         """The #48677 override must not replace a compression-merged user
         message: that would silently drop the compaction summary from the
         durable clean transcript."""
-        from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
+        from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
 
         db = open_persistence(profile_scope(home=tmp_path))
         sid = "sess-merged"
@@ -955,7 +955,7 @@ class TestFlushCompressedSummaryOverrideGuard:
         survive: the summary is the whole pre-compaction history, and this
         list is the continuation history the next turn is built from.
         """
-        from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
+        from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
 
         db = open_persistence(profile_scope(home=tmp_path))
         sid = "sess-merged-live"

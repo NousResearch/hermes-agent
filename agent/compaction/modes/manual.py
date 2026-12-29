@@ -101,7 +101,7 @@ def compress_now(
     ``_compress_context`` still does useful work there — codex_app_server native compaction, and the
     phase-1 tool-result prune / blank-echo drop that ``ContextCompressor.compress`` commits even when no
     summary window exists."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER, _fresh_compaction_message_copy
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER, _fresh_compaction_message_copy
     from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
     from agent.compaction.ui.display import summarize_manual_compression
     from hermes_cli.partial_compress import (

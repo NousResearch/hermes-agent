@@ -1,6 +1,6 @@
 """Mechanical salvage for compression candidates that would grow."""
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     COMPRESSED_SUMMARY_METADATA_KEY,
     _SUMMARY_END_MARKER,
     salvage_grown_transcript,

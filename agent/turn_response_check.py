@@ -21,6 +21,7 @@ from agent.credential_auth_recovery import end_auth_episodes
 from agent.error_classifier import FailoverReason
 from agent.prompt_cache_lifecycle import start_prompt_cache_warming
 from agent.provider_outage_budget import note_model_response
+from agent.repetition_guard import PROVIDER_REPETITION_FINISH_REASONS
 from agent.transports.chat_completions import is_metered_empty_completion
 from agent.turn_api_call import stop_thinking_spinner
 from agent.turn_failure_copy import invalid_response_failure_reason, provider_label_for, site_copy, stamp_failure
@@ -108,6 +109,11 @@ def _derive_finish_reason(agent: Any, response: Any, messages: Any) -> tuple[str
         return transport.response_finish_reason(response), False
     normalized = transport.normalize_response(response)  # Bedrock already normalized at dispatch
     finish_reason = normalized.finish_reason
+    if finish_reason in PROVIDER_REPETITION_FINISH_REASONS:
+        # The provider cut a repetition loop: hand it to the length path's runaway stop, which
+        # ends the turn before any continuation or tool call from the looped reply runs.
+        response._runaway_repetition = True
+        return "length", False
     if agent.api_mode != "bedrock_converse" and agent._should_treat_stop_as_truncated(
         finish_reason, normalized, messages
     ):
@@ -115,6 +121,7 @@ def _derive_finish_reason(agent: Any, response: Any, messages: Any) -> tuple[str
             f"{agent.log_prefix}⚠️  Treating suspicious Ollama/GLM stop response as truncated",
             force=True, diagnostic=True,
         )
+        response._stop_read_as_length = True  # its continuation does not resume at the cut
         return "length", False
     blank_stop = (
         finish_reason == "stop" and agent.api_mode == "chat_completions"

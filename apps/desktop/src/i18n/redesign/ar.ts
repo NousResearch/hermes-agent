@@ -4,7 +4,7 @@ import type { RedesignOverlay } from './types'
 export const arRedesign: RedesignOverlay = {
   inbox: {
     emptyDesc:
-      'يعرض صندوق الوارد هذا النتائج التي ترسلها المهام الروتينية لهذا الوكيل إلى هنا. راجع إعدادات التسليم والتشغيلات الأخيرة لأي مهمة في المهام الروتينية.',
+      'يعرض صندوق الوارد هذا النتائج التي ترسلها المهام الروتينية إلى هنا. راجع إعدادات التسليم والتشغيلات الأخيرة لأي مهمة في المهام الروتينية.',
     newResultsTitle: (count: number) => `${count} نتائج جديدة للمهام الروتينية`
   },
   sharedMetrics: {
@@ -497,6 +497,8 @@ export const arRedesign: RedesignOverlay = {
       showAllCount: count => `إظهار كل المحادثات (${count})`
     },
     row: {
+      pinFailed: 'تعذر تثبيت المحادثة',
+      unpinFailed: 'تعذر إلغاء تثبيت المحادثة',
       ownedByProfile: profile => `تابعة للوكيل ${profile}`,
       copyIdFailed: 'فشل نسخ معرّف المحادثة',
       sessionActions: 'إجراءات المحادثة',

@@ -78,7 +78,7 @@ once on `auxiliary.compression.fallback_chain`, and a repeated stall (a stall-cl
 the cooldown ladder) ends with the deterministic fallback summary through the same pipeline — never a
 prune committed outside the lease/fence. Compression is the sanctioned
 cache break — keep it the only one. Text that enters a summary goes through
-`context_compressor.py::_redact_compaction_text` (summaries persist and re-enter every later prompt).
+`compaction/attempt.py::_redact_compaction_text` (summaries persist and re-enter every later prompt).
 A reworded `SUMMARY_PREFIX` prepends the old text to `_HISTORICAL_SUMMARY_PREFIXES`
 (`session_rules/turns.py`), whose entries are never edited. Full detail:
 `apps/docs/content/en/developer-guide/context-compression-and-caching.md`.

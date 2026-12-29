@@ -86,7 +86,8 @@ class _SshMachine:
         tools.mkdir()
         owner, group = OTHER_UID if other_owner else "\\1", OTHER_GID if other_group else "\\2"
         programs = {
-            "stat": f'case "$*" in *"{target}") PATH="$REAL_PATH" stat "$@" | '
+            # Fails as the real one does: a BSD stat refuses -c, and the save then asks with -f.
+            "stat": f'case "$*" in *"{target}") seen=$(PATH="$REAL_PATH" stat "$@") || exit; printf "%s\\n" "$seen" | '
                     f'sed "s/\\([0-9]*\\):\\([0-9]*\\)$/{owner}:{group}/"; exit;; esac',
             "chown": f'case "$1" in *{OTHER_UID}*|*{OTHER_GID}*) exit 1;; esac',
         }

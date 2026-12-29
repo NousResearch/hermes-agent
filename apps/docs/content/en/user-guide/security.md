@@ -124,9 +124,9 @@ User approval, YOLO mode, and `force=True` do not bypass this guard.
 
 The guard also refuses process killers aimed at the interpreter image the gateway
 runs as — `taskkill /F /IM python.exe`, `taskkill /FI "IMAGENAME eq python.exe"`,
-`Stop-Process -Name python`, `pkill -9 python3`, `killall python`, `pkill -f python`,
+`Stop-Process -Name python`, `pkill -9 python3`, `killall python`, `pkill -f python`, `pkill -f hermes`,
 and name-derived kills such as `pgrep python | xargs kill` — because a supervised
-gateway is literally a `python` process and such a command takes it (and the agent's
+gateway is literally a `python` process named `hermes` and such a command takes it (and the agent's
 own turn) down. Kills scoped to a process the agent owns pass: the `proc_*` id of a
 background job (`process(action="kill", …)`) or an explicit PID
 (`taskkill /F /PID <pid>`, `kill <pid>`). Other image names (`taskkill /F /IM notepad.exe`)
@@ -284,7 +284,8 @@ The following patterns trigger approval prompts (defined in `approval/gate.py`):
 | `find -exec rm` / `find -delete` | Find with destructive actions |
 | `cp`/`mv`/`install` to `/etc/` | Copy/move file into system config |
 | `sed -i` / `sed --in-place` on `/etc/` | In-place edit of system config |
-| `pkill`/`killall` hermes/gateway | Self-termination prevention |
+| `pkill`/`killall` hermes/gateway, `pgrep hermes \| xargs kill` | Self-termination prevention |
+| `kill <pid>` of the Hermes process running the session (local backend) | Self-termination prevention. Always a manual, one-time prompt, even in `smart` mode |
 | `gateway run` with `&`/`disown`/`nohup`/`setsid` | Prevents starting gateway outside service manager |
 | `docker stop/kill/restart`, `docker compose down/stop/kill/restart` | Container lifecycle (also catches global flags and `docker-compose`) |
 | `docker`/`podman` `rm`, `container rm/remove`, `volume rm/remove/prune`, `container/system prune`; `podman system reset`; `docker compose rm` / `docker-compose rm` | Container and volume destruction (`image rm`/`rmi`/`network rm` stay ungated: a pull or recreate restores them) |

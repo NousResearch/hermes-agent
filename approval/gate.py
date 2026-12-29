@@ -46,6 +46,7 @@ from approval.detection.patterns import (
     detect_dangerous_command, detect_hardline_command, hardline_scan_incomplete, SMART_MANUAL_ONLY_DESCRIPTIONS,
 )
 from approval.detection.remote_vcs import detect_remote_writes
+from approval.detection.self_kill import OWN_PROCESS_KILL_DESCRIPTION, kills_own_process
 from approval.expired_rules import forget_session as _forget_expired_rules, rule_proposal_field
 from approval.floors import (
     _command_matches_permanent_allowlist, _hardline_block_result, _has_allowlist_shell_operator,
@@ -1059,20 +1060,22 @@ def _unattended_clause() -> str:
     return f"this turn was started by {approval_context._unattended_turn_starter()}, not by a user present to approve it"
 
 
-def _command_findings(command: str) -> list[tuple[str, str]]:
+def _command_findings(command: str, env_type: str = "") -> list[tuple[str, str]]:
     """``[(pattern_key, description)]`` that each need their own consent; empty when clean. The first
     match plus every content-level rule (credential upload, invisible Unicode), so an approved
     pipe-to-shell cannot wave through the credential upload in the same command; overlapping verb
     rules keep the first key only. A command the hardline scan could not read to the end also
-    carries the scan-incomplete finding, so a remembered grant for its first match cannot run it."""
+    carries the scan-incomplete finding, so a remembered grant for its first match cannot run it. A kill
+    of this very process (*env_type* ``local``) is a finding of its own for the same reason."""
+    own = [(OWN_PROCESS_KILL_DESCRIPTION,) * 2] if kills_own_process(command, env_type) else []
     is_dangerous, pattern_key, description = detect_dangerous_command(command)
     if not is_dangerous:
-        return []
+        return own
     findings = [(pattern_key, description)] + [
         (key, key) for key in detect_content_rule_keys(command) if key != pattern_key]
     if pattern_key != _SCAN_INCOMPLETE_DESCRIPTION and hardline_scan_incomplete(command):
         findings.append((_SCAN_INCOMPLETE_DESCRIPTION, _SCAN_INCOMPLETE_DESCRIPTION))
-    return findings
+    return findings + own
 
 
 def _pending_findings(findings: list[tuple[str, str]], approved) -> tuple[list[str], str] | None:
@@ -1084,9 +1087,9 @@ def _pending_findings(findings: list[tuple[str, str]], approved) -> tuple[list[s
     return [key for key, _ in pending], "; ".join(text for _, text in pending)
 
 
-def _unapproved_findings(command: str, approved) -> tuple[list[str], str] | None:
+def _unapproved_findings(command: str, approved, env_type: str = "") -> tuple[list[str], str] | None:
     """:func:`_pending_findings` over :func:`_command_findings` of *command*."""
-    return _pending_findings(_command_findings(command), approved)
+    return _pending_findings(_command_findings(command, env_type), approved)
 
 
 def _approved_with_provenance(findings: list[tuple[str, str]], scopes: dict[str, str | None]) -> dict:
@@ -1118,7 +1121,7 @@ def _allowlisted(command: str) -> dict:
     return allowlisted_result(rule, "; ".join(text for _, text in findings))
 
 
-def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
+def _unattended_deny(command: str, ctx: _Unattended, env_type: str = "") -> dict | None:
     """Deny-mode handling for one unattended context (cron / -q / webhook); None = allow."""
     if ctx.mode() != "deny":
         return None
@@ -1127,7 +1130,7 @@ def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
               advice: str = "Find an alternative approach that avoids this command.") -> dict:
         return {"approved": False, **policy_denial(ctx.block_message(subject, noun=noun, advice=advice))}
 
-    pending = _unapproved_findings(command, _is_permanently_approved)
+    pending = _unapproved_findings(command, _is_permanently_approved, env_type)
     if pending is not None:
         keys, description = pending
         result = block(f"Command flagged as dangerous ({description})")
@@ -1843,13 +1846,13 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
         if unread:
             return _scan_incomplete_block(_NO_REVIEWER_PRESENT)
         for ctx in _unattended_contexts():
-            result = _unattended_deny(command, ctx)
+            result = _unattended_deny(command, ctx, env_type)
             if result is not None:
                 return result
         return _approved()
 
     session_key = get_current_session_key()
-    findings = _command_findings(command)
+    findings = _command_findings(command, env_type)
     scopes = {key: _approval_scope(session_key, key) for key, _ in findings}
     pending = _pending_findings(findings, lambda key: scopes[key] is not None)
     if pending is None:

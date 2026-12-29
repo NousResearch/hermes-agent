@@ -24,7 +24,7 @@ from agent.memory_context import build_memory_context_block, sanitize_context
 from agent.memory_provider import is_trivial_prompt
 from session_rules.turns import (
     PRE_LLM_BLOCK_WITHHELD_PROMPT, VOICE_ASIDE_DISPLAY_METADATA_KEY, flatten_message_text, message_uid_or_none,
-    stamp_message_uid,
+    stamp_message_uid, PRE_LLM_BLOCK_UNSTORED_PROMPT,
 )
 from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY
 from agent.lsp.deferred import forward_to_agent as forward_lsp_verdicts
@@ -1114,13 +1114,13 @@ def _withhold_blocked_prompt(agent: Any, turn_user_msg: dict[str, Any], typed: A
 
 def _collect_pre_llm_call_context(
     agent: Any, *, effective_task_id: str, turn_id: str, original_user_message: Any,
-    messages: list[Any], conversation_history: Optional[list[Any]], blocks: Optional[list[str]] = None,
+    messages: list[Any], conversation_history: Optional[list[Any]], blocks: Optional[list[dict[str, Any]]] = None,
 ) -> str:
     """Run ``pre_llm_call`` plugins; their context is injected into the user message
     (never the system prompt). Oversized per-hook context is spilled to disk so a
     runaway plugin can't inflate every subsequent turn's prompt. Each
-    ``{"action": "block", "message": ...}`` veto is appended to ``blocks`` (#57364); one
-    without a message is ignored, as for ``pre_tool_call``."""
+    ``{"action": "block", "message": ...}`` veto is appended to ``blocks`` (#57364), with its
+    ``store_prompt``; one without a message is ignored, as for ``pre_tool_call``."""
     if getattr(agent, "_persist_disabled", False):
         return ""
     try:
@@ -1161,7 +1161,7 @@ def _collect_pre_llm_call_context(
             if isinstance(r, dict) and r.get("action") == "block":
                 _msg = r.get("message")
                 if blocks is not None and isinstance(_msg, str) and _msg.strip():
-                    blocks.append(_msg.strip())
+                    blocks.append({**r, "message": _msg.strip()})
                 continue
             if isinstance(r, dict) and r.get("context"):
                 _piece = str(r["context"])
@@ -1641,9 +1641,7 @@ def build_turn_context(
 
     _preview_text = summarize_user_message_for_log(user_message)
     _msg_preview = _preview_text[:80] + ("..." if len(_preview_text) > 80 else "")
-    _turn_fmt = (
-        "conversation turn: session=%s model=%s provider=%s platform=%s history=%d msg_len=%d"
-    )
+    _turn_fmt = "conversation turn: session=%s model=%s provider=%s platform=%s history=%d msg_len=%d"
     _turn_args = [
         agent.session_id or "none", agent.model, agent.provider or "unknown",
         agent.platform or "unknown", len(conversation_history or []),
@@ -1655,8 +1653,6 @@ def build_turn_context(
         _turn_fmt += " origin=%s"
         _turn_args.append(_turn_origin)
     logger.info(_turn_fmt, *_turn_args)
-    # INFO+ lines reach `hermes debug share` uploads, so what the user wrote stays at DEBUG.
-    logger.debug("conversation turn text: session=%s msg=%r", agent.session_id or "none", _msg_preview)
 
     # Before this turn's message is appended and compaction rebinds the history.
     previous_user_message = _previous_user_message_text(conversation_history) if agent._memory_manager else ""
@@ -1736,13 +1732,17 @@ def build_turn_context(
 
     # Before turn-start compaction: its summary request quotes recent user turns, this one included,
     # so a vetoed prompt skips it (the turn makes no model call at all).
-    _blocks: list[str] = []
+    _blocks: list[dict[str, Any]] = []
     plugin_user_context = _collect_pre_llm_call_context(
         agent, effective_task_id=effective_task_id, turn_id=turn_id,
         original_user_message=original_user_message, messages=messages,
         conversation_history=conversation_history, blocks=_blocks,
     )
-    plugin_block_message = _blocks[0] if _blocks else ""  # first veto wins
+    plugin_block_message = _blocks[0]["message"] if _blocks else ""  # first veto wins
+    if _blocks and _blocks[0].get("store_prompt") is False:  # nothing below may keep or log the typed text
+        user_message = original_user_message = _msg_preview = PRE_LLM_BLOCK_UNSTORED_PROMPT
+    # INFO+ lines reach `hermes debug share` uploads, so what the user wrote stays at DEBUG.
+    logger.debug("conversation turn text: session=%s msg=%r", agent.session_id or "none", _msg_preview)
     turn_start_session_id = _str_attr(agent, "session_id")  # compaction may rotate it
     try:
         compaction = CompactionOutcome(

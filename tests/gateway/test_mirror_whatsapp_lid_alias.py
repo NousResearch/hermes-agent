@@ -7,10 +7,10 @@ LID addressing that is ``<lid>@lid``. An outbound target usually names the phone
 ``_find_session_id`` matched nothing, ``mirror_to_session`` returned False and the copy was
 dropped: the agent answering that contact later never saw what had been sent to it.
 
-The fix retries the lookup with the other spellings of the same account. It crosses the
-LID/phone namespace only through a ``lid-mapping`` file the bridge wrote
-(``whatsapp_principals``), so an unmapped LID whose digits happen to equal the phone number is
-a different account and never receives the copy.
+The fix looks up every spelling of the same account, all of them in state.db before the
+sessions.json fallback. It crosses the LID/phone namespace only through a ``lid-mapping`` file
+the bridge wrote (``whatsapp_principals``), so an unmapped LID whose digits happen to equal the
+phone number is a different account and never receives the copy.
 """
 
 import json
@@ -30,7 +30,7 @@ LID = "123456789012345"
 
 @pytest.fixture()
 def wired(tmp_path, monkeypatch):
-    """The active profile's store and bridge session dir in a tmp home; no sessions.json fallback."""
+    """The active profile's store and bridge session dir in a tmp home; no sessions.json unless a test writes one."""
     home = tmp_path / "home"
     monkeypatch.setenv("HERMES_HOME", str(home))
     mapping_dir = home / "platforms" / "whatsapp" / "session"
@@ -69,3 +69,22 @@ def test_unmapped_lid_with_the_phone_digits_is_another_account(wired):
 
     assert mirror_to_session("whatsapp", f"{PHONE}@s.whatsapp.net", "hello", source_label="cli") is False
     assert transcript_rows(db, "sess-stranger") == []
+
+
+def test_live_lid_row_beats_a_stale_sessions_json_phone_entry(wired, tmp_path):
+    """Every spelling runs against state.db before the pre-migration index: an old phone-JID entry
+    left in sessions.json must not outrank the contact's live LID session."""
+    db, mapping_dir = wired
+    _map(mapping_dir, PHONE, LID)
+    _dm_session(db, "sess-live", f"{LID}@lid")
+    seed_session(db, "sess-stale", "whatsapp")  # the entry's transcript still exists, so a wrong pick would show
+    index = tmp_path / "sessions" / "sessions.json"
+    index.parent.mkdir()
+    index.write_text(json.dumps({"stale": {
+        "session_id": "sess-stale", "updated_at": "2026-01-01T00:00:00",
+        "origin": {"platform": "whatsapp", "chat_id": f"{PHONE}@s.whatsapp.net"}}}), encoding="utf-8")
+
+    assert mirror_to_session("whatsapp", f"{PHONE}@s.whatsapp.net", "hello", source_label="cli") is True
+
+    assert ["hello" in row["content"] for row in transcript_rows(db, "sess-live")] == [True]
+    assert transcript_rows(db, "sess-stale") == []

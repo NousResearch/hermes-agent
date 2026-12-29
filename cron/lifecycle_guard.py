@@ -416,8 +416,7 @@ def contains_gateway_lifecycle_command(text: str) -> bool:
     # lifecycle command hide in the blanked body (#127698).
     from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
 
-    text = strip_inert_heredoc_bodies(text, mask_code_consumers=False)
-    normalized = _SHELL_LINE_CONTINUATION.sub(" ", text)
+    normalized = _SHELL_LINE_CONTINUATION.sub(" ", strip_inert_heredoc_bodies(text, mask_code_consumers=False))
     if _contains_spelled_out_lifecycle_command(normalized):
         return True
     # A second look at the lines that change once variables and substitutions the text itself spells
@@ -464,8 +463,7 @@ def _contains_spelled_out_lifecycle_command(normalized: str) -> bool:
             return True
         # Branch A does not read `hermes` as a path component (`/docs/hermes gateway restart-notes.md`);
         # in command position the path names the executable (`"$HOME/.local/bin/hermes" gateway stop`).
-        while segment and segment[0] in _PID_SCAN_SYNTAX_PREFIXES:
-            segment = segment[1:]
+        segment = segment[next((i for i, word in enumerate(segment) if word not in _PID_SCAN_SYNTAX_PREFIXES), 0):]
         index = _executed_command_index(segment)
         if index is not None and "/" in segment[index] and _GATEWAY_LIFECYCLE_PATTERN.search(
                 " ".join([_executable_name(segment[index]), *segment[index + 1:]])):
@@ -950,21 +948,23 @@ def _lifecycle_command_scan_with_data_exemption(text: str) -> bool:
     either counts."""
     if not contains_gateway_lifecycle_command(text):
         return False
-    normalized = _SHELL_LINE_CONTINUATION.sub(" ", text)
+    from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
+
+    normalized = _SHELL_LINE_CONTINUATION.sub(" ", strip_inert_heredoc_bodies(text, mask_code_consumers=False))
     # Expanded first: masking joins tokens with spaces, which splits `st$(printf op)` for good.
     for view in dict.fromkeys((normalized, _expand_literal_words(normalized))):
         escaped = _mask_data_sink_arguments(view)
-        if contains_gateway_lifecycle_command(escaped):
+        if _contains_spelled_out_lifecycle_command(escaped):
             return True
         unescaped = _mask_data_sink_arguments(view, escape_literals=False)
-        if unescaped != escaped and contains_gateway_lifecycle_command(unescaped):
+        if unescaped != escaped and _contains_spelled_out_lifecycle_command(unescaped):
             return True
     return False
 
 
 # Shell syntax words that may precede the executed command in a `;`/`&&`-split segment
-# (`if true; then kill N; fi`). Peeled only for the PID check; shlex has already dropped quotes, so a
-# quoted `'then' kill N` peels too — a harmless over-block of a command that sends nothing.
+# (`if true; then kill N; fi`). Peeled only for the PID and command-path checks; shlex has already
+# dropped quotes, so a quoted `'then' kill N` peels too — a harmless over-block of a command that sends nothing.
 _PID_SCAN_SYNTAX_PREFIXES = frozenset({"then", "do", "else", "elif", "if", "while", "until", "!", "{", "time"})
 # A redirection operator, longest first: a partial `<<` match on `<<<` would leave the here-string
 # word (`kill <<< -0 N`) to be read as an argument. Operator-only tokens also consume the next word.
@@ -1757,7 +1757,10 @@ def _contains_unsafe_gateway_action(
             charge=charge, gateway_pid=gateway_pid, soft_refs=soft_refs, rescan=rescan,
         )
 
-    expanded = _expand_literal_words(command)
+    from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
+
+    # Heredoc bodies masked first: an assignment in a note that is only written sets nothing here.
+    expanded = _expand_literal_words(strip_inert_heredoc_bodies(command))
     if _direct_lifecycle_scan(command) or (
         executed and gateway_pid is not None
         and any(_targets_gateway_pid(view, gateway_pid, depth=depth, rescan=lambda text: recurse(text, cwd, True))
@@ -1774,13 +1777,11 @@ def _contains_unsafe_gateway_action(
     # "script" (#110422). Code-bearing bodies do not need walk visibility: an inline payload in
     # them is already caught by the direct scan, and a path they merely mention must stay a
     # mention (#113944).
-    from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
-
     walk_command = strip_inert_heredoc_bodies(command)
 
     # The expanded view too: `H=/x/hermes; sh -c "sleep 3; $H gateway stop"`.
     for payload in dict.fromkeys((*_iter_shell_command_payloads(walk_command),
-                                  *_iter_shell_command_payloads(strip_inert_heredoc_bodies(expanded)))):
+                                  *_iter_shell_command_payloads(expanded))):
         if recurse(payload, cwd, executed):
             return True
 

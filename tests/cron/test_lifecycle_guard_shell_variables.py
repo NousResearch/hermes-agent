@@ -9,6 +9,7 @@ import time
 
 import pytest
 
+from approval.detection.literal_words import expand_literal_words
 from cron.lifecycle_guard import GatewayLifecycleBlocked, check_gateway_lifecycle, contains_gateway_lifecycle_command
 from tools.terminal_tool_guards import gateway_lifecycle_block
 
@@ -75,6 +76,12 @@ def test_spelled_out_lifecycle_command_is_blocked(blocked, command):
     # Search patterns and quoted heredoc bodies that are only written are data.
     'P=hermes; grep "$P gateway restart" gateway.log',
     f"cat > notes.md <<'EOF'\nU={UNIT}\nsystemctl stop $U\nEOF",
+    # Also when they are read before, or in place of, the value the command gets.
+    f"U=nginx\ncat > notes.md <<'EOF'\nU={UNIT}\nEOF\nsh -c \"systemctl stop $U\"",
+    f"U=nginx\ncat > notes.md <<'EOF'\nU={UNIT}\nEOF\ngrep -c x app.log; systemctl stop $U",
+    f"P=999999999\ncat > notes.md <<'EOF'\nP={PID}\nEOF\nkill $P",
+    f"U=nginx\n  # U={UNIT}\nsystemctl stop $U",
+    'grep "$(printf %s hermes) gateway restart" gateway.log',
     f"P={PID}; kill -0 $P",
     f"P={PID + 100000}; kill $P",
 ])
@@ -93,12 +100,14 @@ def test_script_and_cron_job_with_the_unit_in_a_variable_are_blocked(blocked, tm
 @pytest.mark.parametrize("text", [
     "".join(f"V{i}=hermes-gateway\n" for i in range(1000)) + 'systemctl status "$V1"\n' * 1000,
     "A=" + "x" * 200 + "\n" + "A=$A$A$A$A\n" * 12 + "echo $A\n" * 2000,
-    'A="' * 20000,
+    'A="$A' * 13000,
+    "# A=$A\n" * 9000,
     "$(" * 20000,
     "`" * 20001,
 ])
 def test_expansion_stays_bounded(text):
     """The scan holds the GIL: neither the view nor the time may grow out of proportion."""
+    assert len(expand_literal_words(text)) <= 2 * 64 * 1024 + len(text)
     started = time.monotonic()
     assert not contains_gateway_lifecycle_command(text)
     assert time.monotonic() - started < 10

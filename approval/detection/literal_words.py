@@ -3,7 +3,8 @@
 ``U=hermes-gateway; systemctl stop "$U"`` and ``systemctl st$(printf op) hermes-gateway`` name their
 target only after expansion. A scanner that looks for the resulting words can scan this view of the
 text IN ADDITION to the original. It is an approximation, not a shell: assignments are read top to
-bottom whatever branch, function or subshell they are in, and single quotes do not protect a reference.
+bottom whatever branch, function, subshell or single command (``U=x cmd``) they are for, and single
+quotes do not protect a reference (the text may be the string of a ``sh -c`` that expands it).
 """
 
 import re
@@ -15,8 +16,10 @@ _PRINTED_WORD_RE = re.compile(r"[\w./:@+=-]+")
 # Commands that print their one remaining operand (``which hermes``: a path that ends in it).
 _PRINTERS = (("printf", "%s"), ("printf", "%s\\n"), ("printf",), ("echo", "-n"), ("echo",), ("which",), ("command", "-v"))
 
+# A comment line is matched first, and left as it is: a setting commented out is not set.
 _ASSIGNMENT_OR_REFERENCE_RE = re.compile(
-    r"(?<![^\s;&|({`'\"])(?P<name>[A-Za-z_]\w*)(?P<append>\+?)="
+    r"(?m)^[ \t]*+(?P<comment>#[^\n]*)"
+    r"|(?<![^\s;&|({`'\"])(?P<name>[A-Za-z_]\w*)(?P<append>\+?)="
     r"(?P<value>(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|()<>\"'`])*+)"
     r"|\$(?:(?P<plain>[A-Za-z_]\w*)|\{(?P<braced>[A-Za-z_]\w*)(?::?-[^{}\n]*)?\})"
 )
@@ -56,6 +59,8 @@ def expand_literal_words(text: str) -> str:
 
     def resolve(match: re.Match[str]) -> str:
         name = match.group("name")
+        if match.group("comment"):
+            return match.group(0)
         if name is None:
             return value_of(match)
         assigned = _ASSIGNMENT_OR_REFERENCE_RE.sub(

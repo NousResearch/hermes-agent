@@ -1,14 +1,15 @@
 """Text a chat gets outside the normal turn delivery (/bg, /btw, /compress, automatic compaction) carries
 no credential from the provider error or the reply it quotes."""
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from agent.compaction.context_compressor import ContextCompressor
-from gateway.config import Platform
-from gateway.platforms.base import BasePlatformAdapter
+from gateway.config import Platform, PlatformConfig
+from gateway.platforms.base import BasePlatformAdapter, SendResult, cache_image_from_bytes
 from gateway.session import SessionSource
 from gateway.slash_commands_session import _manual_compression_reply_lines
 from hermes_constants import get_hermes_home
@@ -16,6 +17,8 @@ from tests.gateway.test_background_command import _make_event, _make_runner
 
 KEY = "sk-" + "proj-" + "Ab3dE6fG9h" * 4
 JWT = ".".join(["eyJhbGciOiJIUzI1NiJ9", "eyJ1cmwiOiJhL2IucG5nIn0", "Ab3dE6fG9h" * 3])
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 16
 
 
 @pytest.fixture(autouse=True)
@@ -27,15 +30,17 @@ def _redaction_switched_off(monkeypatch):
 @pytest.fixture(autouse=True)
 def image_fetch(monkeypatch):
     """Stands in for the download of a linked image. An ordinary link must reach the adapter without one."""
-    fetch = AsyncMock(return_value="/cache/img_1.jpg")
+    fetch = AsyncMock(side_effect=lambda _url: cache_image_from_bytes(PNG))
     monkeypatch.setattr("gateway.run_background.cache_image_from_url", fetch)
     return fetch
 
 
-async def _bg_adapter(result: dict | Exception, platform=Platform.TELEGRAM, prompt="say hello"):
-    runner, adapter = _make_runner(), AsyncMock()
-    adapter.extract_media = BasePlatformAdapter.extract_media
-    adapter.extract_images = BasePlatformAdapter.extract_images
+async def _bg_adapter(result: dict | Exception, platform=Platform.TELEGRAM, prompt="say hello", adapter=None):
+    runner = _make_runner()
+    if adapter is None:
+        adapter = AsyncMock()
+        adapter.extract_media = BasePlatformAdapter.extract_media
+        adapter.extract_images = BasePlatformAdapter.extract_images
     runner.adapters[platform] = adapter
     runner._delivery_adapter_for = lambda _source: adapter
     source = SessionSource(platform=platform, user_id="12345", chat_id="67890")
@@ -104,7 +109,9 @@ async def test_background_image_link_is_scrubbed(tag, image_fetch):
     image_fetch.side_effect = ValueError("no image there")
     url = f"https://example.test/a.png?w=9&api_key={KEY}"
     reply = {"final_response": tag.format(url)}
-    sent = (await _bg_adapter(reply)).send_image.call_args.kwargs["image_url"]
+    sent = (await _bg_adapter(reply)).send.call_args.kwargs["content"]
+    assert sent.startswith("shot\n") == tag.startswith("!"), sent
+    sent = sent.removeprefix("shot\n")
     assert sent.startswith("https://example.test/a.png?w=9&api_key=") and KEY not in sent, sent
     assert (await _bg_adapter(reply, Platform.WEBHOOK)).send_image.call_args.kwargs["image_url"] == url
 
@@ -118,7 +125,106 @@ async def test_background_image_whose_link_the_scrub_changes_is_still_shown(quer
     image_fetch.assert_awaited_once_with(url)
     adapter.send_image.assert_not_called()
     sent = adapter.send_image_file.call_args.kwargs
-    assert sent["image_path"] == "/cache/img_1.jpg" and "shot" in sent["caption"] and KEY not in sent["caption"]
+    assert "shot" in sent["caption"] and KEY not in sent["caption"]
+    # Adapters declare the image type by the file name.
+    assert Path(sent["image_path"]).suffix == ".png" and Path(sent["image_path"]).read_bytes() == PNG
+    adapter.send.assert_not_called()
+
+
+KEYED_IMAGE = {"final_response": f"![shot](https://example.test/a.png?w=9&api_key={KEY})"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome, shown", [
+    (SendResult(success=True), None),
+    (SendResult(success=False, error="Missing Permissions"), "shot\nhttps://example.test/a.png?w=9&api_key="),
+    (RuntimeError("connection lost"), "shot\nhttps://example.test/a.png?w=9&api_key="),
+    (SendResult(success=False, raw_response={"failure_notice_sent": False}), "shot\nhttps://example.test/a.png?w=9&api_key="),
+    (SendResult(success=False, raw_response={"caption_sent": True}), "https://example.test/a.png?w=9&api_key="),
+    (SendResult(success=False, raw_response={"failure_notice_sent": True}), None),
+    (SendResult(success=False, raw_response={"delivery_uncertain": True}), None),
+    (SendResult(success=False, raw_response={"ambiguous": True}), None),
+    (SendResult(success=False, error="slack egress declined: target is not an approved destination"), None),
+], ids=["delivered", "rejected", "raised", "notice-failed", "caption-shown", "notice-shown", "uncertain", "ambiguous", "refused-chat"])
+async def test_background_image_file_that_does_not_arrive_leaves_its_masked_link(outcome, shown):
+    adapter = AsyncMock(send_image_file=AsyncMock(side_effect=[outcome]))
+    adapter.extract_media = BasePlatformAdapter.extract_media
+    adapter.extract_images = BasePlatformAdapter.extract_images
+    await _bg_adapter(KEYED_IMAGE, adapter=adapter)
+    adapter.send_image_file.assert_awaited_once()
+    if shown is None:
+        adapter.send.assert_not_called()
+    else:
+        text = adapter.send.call_args.kwargs["content"]
+        assert adapter.send.await_count == 1 and text.startswith(shown) and KEY not in text, text
+
+
+def _warnings(monkeypatch, on: bool) -> None:
+    monkeypatch.setattr("gateway.warning_notifications.warning_notifications_enabled", lambda *_a, **_k: on)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure, warnings_on, shown", [
+    ("refused", True, ["shot\nhttps://"]),
+    ("too-large", True, [" MB"]),
+    ("too-large", False, ["shot", "https://"]),
+    ("dropped", True, ["shot", "https://"]),
+])
+async def test_discord_upload_failure_says_everything_once(failure, warnings_on, shown, monkeypatch):
+    from tests.gateway.test_discord_send import DiscordAdapter
+    _warnings(monkeypatch, warnings_on)
+    texts = []
+
+    async def post(content=None, files=None, **_kwargs):
+        if files and failure == "refused":
+            raise RuntimeError("403 Forbidden: Missing Permissions")
+        texts.append(content)
+        return SimpleNamespace(id=1, attachments=[])
+
+    discord = DiscordAdapter(PlatformConfig(enabled=True, token="***"))
+    channel = SimpleNamespace(id=67890, send=post)
+    discord._client = SimpleNamespace(get_channel=lambda _id: channel, fetch_channel=AsyncMock(return_value=channel))
+    if failure == "too-large":
+        monkeypatch.setattr(discord, "_discord_upload_limit_bytes", lambda _channel: 1)
+    await _bg_adapter(KEYED_IMAGE, Platform.DISCORD, adapter=discord)
+    assert len(texts) == len(shown) and all(want in text for want, text in zip(shown, texts)), texts
+    assert KEY not in "".join(texts) and "".join(texts).count("shot") <= 1, texts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("warnings_on, notice_lands, shown", [
+    (True, True, ["/setup-files"]), (False, True, ["shot", "https://"]), (True, False, ["shot\nhttps://"]),
+])
+async def test_google_chat_upload_failure_says_everything_once(warnings_on, notice_lands, shown, monkeypatch):
+    from tests.gateway.test_google_chat import GoogleChatAdapter, _base_config
+    _warnings(monkeypatch, warnings_on)
+    texts = []
+
+    async def create(_chat_id, body):
+        if "/setup-files" in body["text"] and not notice_lands:
+            raise RuntimeError("503")
+        texts.append(body["text"])
+        return SendResult(success=True, message_id="m1")
+
+    chat = GoogleChatAdapter(_base_config())
+    monkeypatch.setattr(chat, "_acquire_user_chat_api", AsyncMock(return_value=(None, None)))
+    monkeypatch.setattr(chat, "_create_message", create)
+    await _bg_adapter(KEYED_IMAGE, chat.platform, adapter=chat)
+    assert len(texts) == len(shown) and all(want in text for want, text in zip(shown, texts)), texts
+    assert KEY not in "".join(texts) and "".join(texts).count("shot") <= 1, texts
+
+
+@pytest.mark.asyncio
+async def test_adapter_without_file_sending_does_not_repeat_the_caption_when_warnings_are_off(monkeypatch):
+    from tests.gateway.test_google_chat import GoogleChatAdapter, _base_config
+    _warnings(monkeypatch, False)
+    chat = GoogleChatAdapter(_base_config())
+    send = AsyncMock(return_value=SendResult(success=True))
+    monkeypatch.setattr(chat, "send", send)
+    monkeypatch.setattr(chat, "send_image_file", lambda **kw: BasePlatformAdapter.send_image_file(chat, **kw))
+    await _bg_adapter(KEYED_IMAGE, chat.platform, adapter=chat)
+    texts = [call.kwargs.get("content") or call.args[1] for call in send.await_args_list]
+    assert texts[0] == "shot" and texts[1].startswith("https://") and len(texts) == 2, texts
 
 
 # A key that is whole within the 60 characters a notice quotes, and one the cut goes through.

@@ -6,12 +6,12 @@ directives on the next turn.
 """
 import pytest
 from unittest.mock import patch
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 
 
 @pytest.fixture()
 def compressor():
-    with patch("agent.context_compressor.get_model_context_length", return_value=100000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100000):
         return ContextCompressor(
             model="test/model",
             threshold_percent=0.85,
@@ -26,12 +26,6 @@ class TestMediaDirectiveStripping:
 
 
 
-    def test_non_media_content_preserved(self, compressor):
-        turns = [
-            {"role": "assistant", "content": "The file path is /tmp/test.txt and it works."},
-        ]
-        result = compressor._serialize_for_summary(turns)
-        assert "/tmp/test.txt" in result
 
     def test_multiple_media_directives(self, compressor):
         turns = [

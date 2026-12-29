@@ -1,4 +1,5 @@
 import type * as React from 'react'
+import { useState } from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
 import {
@@ -68,7 +69,11 @@ export const CONTEXT_KIT: MenuKit = {
 /** A single action row. Provide `icon` (codicon name) or `iconNode` (any node). */
 export interface ActionItemSpec {
   className?: string
+  /** Accessible name when the visible row text is not the whole story (e.g. a disabled hint). */
+  ariaLabel?: string
   disabled?: boolean
+  /** Muted trailing hint, e.g. why an item is unavailable. */
+  hint?: React.ReactNode
   icon?: string
   iconNode?: React.ReactNode
   /** Stable key; defaults to `label` when it's a string. */
@@ -81,10 +86,11 @@ export interface ActionItemSpec {
 /** Render one `ActionItemSpec` with the given kit's Item component. */
 export function renderActionItem(
   kit: MenuKit,
-  { className, disabled, icon, iconNode, key, label, onSelect, variant }: ActionItemSpec
+  { ariaLabel, className, disabled, hint, icon, iconNode, key, label, onSelect, variant }: ActionItemSpec
 ) {
   return (
     <kit.Item
+      aria-label={ariaLabel}
       className={className}
       disabled={disabled}
       key={key ?? (typeof label === 'string' ? label : undefined)}
@@ -92,14 +98,17 @@ export function renderActionItem(
       variant={variant}
     >
       {iconNode ?? (icon ? <Codicon name={icon} size="0.875rem" /> : null)}
-      {typeof label === 'string' ? <span>{label}</span> : label}
+      {typeof label === 'string' ? <span className={hint ? 'whitespace-nowrap' : undefined}>{label}</span> : label}
+      {hint ? (
+        <span className="ms-auto shrink-0 ps-4 whitespace-nowrap text-(--ui-text-tertiary)">{hint}</span>
+      ) : null}
     </kit.Item>
   )
 }
 
 interface ActionsMenuProps extends Pick<
   React.ComponentProps<typeof DropdownMenuContent>,
-  'align' | 'side' | 'sideOffset'
+  'align' | 'side' | 'sideOffset' | 'onCloseAutoFocus'
 > {
   /** The trigger (a kebab button). Wrapped in `DropdownMenuTrigger asChild`. */
   children: React.ReactNode
@@ -109,6 +118,12 @@ interface ActionsMenuProps extends Pick<
   contentClassName?: string
   open?: boolean
   onOpenChange?: (open: boolean) => void
+}
+
+// Let the existing presence boundary decide when item construction is needed.
+// Calling `items` in the wrapper builds every closed row menu on each refresh.
+function ActionItems({ items, kit }: { items: ActionsMenuProps['items']; kit: MenuKit }) {
+  return <>{items(kit)}</>
 }
 
 /**
@@ -122,6 +137,7 @@ export function ActionsMenu({
   children,
   contentClassName,
   items,
+  onCloseAutoFocus,
   onOpenChange,
   open,
   side,
@@ -134,10 +150,11 @@ export function ActionsMenu({
         align={align}
         aria-label={ariaLabel}
         className={contentClassName}
+        onCloseAutoFocus={onCloseAutoFocus}
         side={side}
         sideOffset={sideOffset}
       >
-        {items(DROPDOWN_KIT)}
+        <ActionItems items={items} kit={DROPDOWN_KIT} />
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -152,6 +169,10 @@ interface ActionsContextMenuProps {
   contentClassName?: string
   /** Skip the wrapper (render children bare) — e.g. nothing is actionable yet. */
   disabled?: boolean
+  /** Vetoes an open request, e.g. a touch hold the browser owns. Radix opens
+   *  on a touch hold from pointer timers, with no contextmenu event to stop. */
+  allowOpen?: () => boolean
+  onCloseAutoFocus?: (event: Event) => void
 }
 
 /**
@@ -159,21 +180,25 @@ interface ActionsContextMenuProps {
  * kebab's `items` render function so both surfaces mirror each other.
  */
 export function ActionsContextMenu({
+  allowOpen,
   ariaLabel,
   children,
   contentClassName,
   disabled,
-  items
+  items,
+  onCloseAutoFocus
 }: ActionsContextMenuProps) {
+  const [open, setOpen] = useState(false)
+
   if (disabled) {
     return <>{children}</>
   }
 
   return (
-    <ContextMenu>
+    <ContextMenu onOpenChange={next => setOpen(next && (allowOpen?.() ?? true))} open={open}>
       <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
-      <ContextMenuContent aria-label={ariaLabel} className={contentClassName}>
-        {items(CONTEXT_KIT)}
+      <ContextMenuContent aria-label={ariaLabel} className={contentClassName} onCloseAutoFocus={onCloseAutoFocus}>
+        <ActionItems items={items} kit={CONTEXT_KIT} />
       </ContextMenuContent>
     </ContextMenu>
   )

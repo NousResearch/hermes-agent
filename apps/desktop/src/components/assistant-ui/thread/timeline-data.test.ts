@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
-import { activeTimelineIndex, deriveTimelineEntries, sameTimelineEntries, timelinePreview } from './timeline-data'
+import {
+  activeTimelineIndex,
+  deriveTimelineEntries,
+  sameTimelineEntries,
+  timelineBarWidth,
+  timelinePreview
+} from './timeline-data'
 
 describe('timelinePreview', () => {
   it('collapses whitespace to a single line', () => {
@@ -11,6 +17,20 @@ describe('timelinePreview', () => {
     const out = timelinePreview('abcdefghij', 5)
     expect(out).toBe('abcd…')
     expect(out.length).toBe(5)
+  })
+})
+
+describe('timelineBarWidth', () => {
+  it('keeps active maximal and uses the same curve for hover', () => {
+    expect(timelineBarWidth(10, 10, 50)).toBe(1)
+    expect(timelineBarWidth(50, 10, 50)).toBe(1)
+    expect(timelineBarWidth(11, 10, null)).toBe(timelineBarWidth(51, 10, 50))
+  })
+
+  it('does not change bars outside the local focus neighborhood', () => {
+    expect(timelineBarWidth(30, 10, 50)).toBe(0.5)
+    expect(timelineBarWidth(11, 10, null)).toBeGreaterThan(timelineBarWidth(12, 10, null))
+    expect(timelineBarWidth(11, 0, 10.5)).toBe(timelineBarWidth(10, 0, 10.5))
   })
 })
 
@@ -29,13 +49,17 @@ describe('deriveTimelineEntries', () => {
   })
 
   it('drops blanks and background-process notifications', () => {
+    // A declared notice hydrates as a system row; an older process notice stored as a user row is flagged
+    // by hydration; a typed look-alike stays a prompt.
     expect(
       deriveTimelineEntries([
         { id: 'u1', role: 'user', text: '   ' },
-        { id: 'u2', role: 'user', text: '[IMPORTANT: Background process 123 finished]' },
-        { id: 'u3', role: 'user', text: 'real prompt' }
+        { id: 'u2', role: 'system', text: 'Background process 123 finished' },
+        { id: 'u3', role: 'user', text: 'real prompt' },
+        { id: 'u4', role: 'user', text: '[IMPORTANT: Background process docs need revision.]' },
+        { id: 'u5', role: 'user', text: '[IMPORTANT: Background process 9 finished]', legacyProcessNotice: true }
       ]).map(e => e.id)
-    ).toEqual(['u3'])
+    ).toEqual(['u3', 'u4'])
   })
 })
 
@@ -53,16 +77,6 @@ describe('sameTimelineEntries', () => {
     expect(sameTimelineEntries(rail, [rail[0], { id: 'u2', preview: 'edited' }])).toBe(false)
     expect(sameTimelineEntries(rail, [rail[0], { id: 'u9', preview: 'second' }])).toBe(false)
     expect(sameTimelineEntries(rail, [rail[0]])).toBe(false)
-  })
-
-  it('is stable when a filtered-out prompt joins the transcript', () => {
-    const withNoise = deriveTimelineEntries([
-      { id: 'u1', role: 'user', text: 'first' },
-      { id: 'u2', role: 'user', text: 'second' },
-      { id: 'u3', role: 'user', text: '[IMPORTANT: Background process 7 finished]' }
-    ])
-
-    expect(sameTimelineEntries(rail, withNoise)).toBe(true)
   })
 })
 

@@ -1,0 +1,19 @@
+name: haryai-provider
+repo: https://github.com/haryai-com/hermes-haryai
+sha: 614ef7e9fd8c94a596af730e0896fa3b8bbbc6e0
+subdir: haryai-provider
+title: "HaryAI models"
+description: "Run Hermes on DeepSeek, Claude, GPT, Kimi and MiniMax chat models with a HaryAI key and prepaid balance, through HaryAI's OpenAI-compatible API. Disclosure — JustOG runs this paid gateway. Hermes sends the key, prompts, tools and results to api.haryai.com or the configured endpoint; discovery uses that endpoint with the key too. Model requests pass to upstream providers; auxiliary calls also use the balance."
+maintainer: haryai-com
+tier: community
+category: models
+requires_hermes: ">=1.1.0"
+docs_url: https://haryai.com/en/deepseek-hermes
+version: "1.0.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - HARYAI_API_KEY

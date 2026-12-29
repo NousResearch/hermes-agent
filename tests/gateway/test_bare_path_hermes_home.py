@@ -86,8 +86,9 @@ def test_home_reached_through_a_link_is_judged_like_the_home(root, monkeypatch):
 
 
 def test_citing_a_home_file_is_not_logged_as_a_refused_credential(root, caplog):
-    path = _file(root / "plans/a.md")
+    path, config = _file(root / "plans/a.md"), _file(root / "config.yaml")
     with caplog.at_level("INFO", logger="gateway.platforms.base"):
         _Adapter().extract_local_files(f"See {path}")
-    assert [r.levelname for r in caplog.records if "named in reply" in r.getMessage()] == ["INFO"]
-    assert not any("credential" in r.getMessage() for r in caplog.records)
+        _Adapter().extract_local_files(f"See {config}")
+    logged = [(r.levelname, "credential" in r.getMessage()) for r in caplog.records if "named in reply" in r.getMessage()]
+    assert logged == [("INFO", False), ("WARNING", True)]

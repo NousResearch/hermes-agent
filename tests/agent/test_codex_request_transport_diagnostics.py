@@ -47,7 +47,7 @@ def test_transport_failure_logs_exact_request_bytes_and_class_chain(caplog):
         _interrupt_requested=False,
         _current_api_request_id="request-id",
         _fallback_index=0,
-        is_subagent=False,
+        _delegate_depth=0,
         model="gpt-5.6-sol",
         provider="openai-codex",
         session_id="",
@@ -118,7 +118,7 @@ def test_zero_event_retry_prunes_oversized_tool_output_and_logs_size_delta(monke
     assert second < first // 10
     retried_output = seen[1][2]["output"]
     assert PERSISTED_OUTPUT_TAG in retried_output and len(retried_output) < 10_000
-    assert Path(tmp_path, "cache", "spillover", "call_browser.txt").read_text() == "x" * 760_396
+    assert next(Path(tmp_path, "cache", "spillover").glob("call_browser_*.txt")).read_text() == "x" * 760_396
     assert seen[0][2]["output"] == "x" * 760_396  # the caller's kwargs are not mutated
     prune_logs = [r.message for r in caplog.records if "zero-event" in r.message]
     assert len(prune_logs) == 1 and "attempt 1/2" in prune_logs[0]

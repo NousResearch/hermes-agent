@@ -1,6 +1,8 @@
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { $artworkChoice } from '@/app/redesign/artwork'
+import { appearanceOverviewCopy } from '@/app/settings/appearance-overview-copy'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
@@ -35,14 +37,6 @@ afterEach(() => {
   seen = null
 })
 
-it('leaves the default Portal skin without a custom-skin switch', () => {
-  mount()
-
-  expect(seen?.themeName).toBe('portal')
-  expect(window.document.documentElement.dataset.hermesTheme).toBe('portal')
-  expect(window.document.documentElement.hasAttribute('data-custom-skin')).toBe(false)
-})
-
 it('marks every non-Portal skin, both modes, and clears it when Portal returns', () => {
   mount()
 
@@ -73,7 +67,7 @@ it('follows a highlight preview and restores the committed skin on clear', () =>
   expect(window.document.documentElement.hasAttribute('data-custom-skin')).toBe(false)
 })
 
-it('hides the Portal artwork gallery when a non-Portal skin is active', async () => {
+it('keeps the Portal artwork gallery visible but disabled on a non-Portal skin', async () => {
   const { MakeItYours } = await import('@/app/discovery/make-it-yours')
   $shellChoice.set(true)
 
@@ -89,16 +83,33 @@ it('hides the Portal artwork gallery when a non-Portal skin is active', async ()
     </ThemeProvider>
   )
 
-  expect(container.querySelector('.discovery-artworks')).not.toBeNull()
+  const gallery = () => container.querySelector<HTMLFieldSetElement>('.discovery-artworks')
+  const radios = () => Array.from(gallery()?.querySelectorAll<HTMLInputElement>('input[type="radio"]') ?? [])
+  const copy = appearanceOverviewCopy('en')
 
-  act(() => seen?.setTheme('noir'))
-  expect(container.querySelector('.discovery-artworks')).toBeNull()
+  expect(gallery()).not.toBeNull()
+  expect(gallery()!.disabled).toBe(false)
+  expect(container.textContent).not.toContain(copy.artworkDisabledNote)
 
-  act(() => seen?.setTheme('everforest'))
-  expect(container.querySelector('.discovery-artworks')).toBeNull()
+  for (const skin of ['noir', 'everforest']) {
+    act(() => seen?.setTheme(skin))
 
-  act(() => seen?.setTheme('portal'))
-  expect(container.querySelector('.discovery-artworks')).not.toBeNull()
+    expect(gallery()).not.toBeNull()
+    expect(gallery()!.disabled).toBe(true)
+    expect(gallery()!.getAttribute('data-disabled')).toBe('true')
+    expect(container.textContent).toContain(copy.artworkDisabledNote)
+    expect(radios().length).toBeGreaterThan(1)
+    expect(radios().every(radio => radio.disabled)).toBe(true)
+  }
+
+  const before = $artworkChoice.get()
+  fireEvent.click(radios()[1])
+  expect($artworkChoice.get()).toBe(before)
+
+  fireEvent.click(container.querySelector<HTMLButtonElement>('.discovery-artworks-reset')!)
+  expect(seen?.themeName).toBe('portal')
+  expect(gallery()!.disabled).toBe(false)
+  expect(radios().every(radio => !radio.disabled)).toBe(true)
 })
 
 describe('multiplexed secondary-profile backend skins (HADESK-628)', () => {

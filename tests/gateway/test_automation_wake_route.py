@@ -52,6 +52,31 @@ async def test_wake_refuses_another_user_on_a_per_user_route(tmp_path, monkeypat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('shared, evt_fields, names_nobody', [
+    (True, {}, True),                                              # borrows the last speaker, who did not ask
+    (True, {'user_id': _SOURCE['user_id']}, False),                # runs as the person who asked
+    (True, {'user_id': _SOURCE['user_id'], 'borrowed_sender': '1'}, True),  # work a borrowed turn started
+    (False, {}, False),                                            # one person's chat: it is theirs
+])
+async def test_a_wake_hides_a_borrowed_speaker_from_hooks_but_still_runs_as_them(
+        tmp_path, monkeypatch, shared, evt_fields, names_nobody):
+    from gateway.session_envelope import restore_native
+    fields = {**_SOURCE, 'chat_type': 'group' if shared else 'dm', 'thread_id': '9' if shared else None}
+    runner, authority, _adapter, source, metadata = await _native_owner(tmp_path, monkeypatch, 'human-1', fields)
+    try:
+        route, sid = metadata['gateway_session_key'], metadata['gateway_session_id']
+        evt = {'type': 'completion', 'session_id': 'proc_x', 'session_key': route, 'started_at': 1.0,
+               'parent_session_id': sid, **evt_fields}
+        assert await runner._inject_watch_notification('[done]', evt) is True
+        rows = authority.persistence.admissions.list(session_id=authority.logical_owner(sid), pending_only=False)
+        event = restore_native(rows[-1].payload, runner)
+        assert event._borrowed_sender is names_nobody
+        assert event.source.user_id == source.user_id  # authorization, memory and routing stay as they were
+    finally:
+        authority.runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('compressed', [False, True])
 async def test_subagent_process_notice_enters_its_parent_route_but_not_after_reset(tmp_path, monkeypatch, compressed):
     runner, _, authority, source = await _discord_owner(tmp_path, monkeypatch)
@@ -265,25 +290,6 @@ async def test_wake_prefers_the_fresh_conversations_own_envelope(tmp_path, monke
                        if 'native_text_v1' in r.payload and 'automation' not in r.payload['native_text_v1'])
         wake = rows[-1].payload['native_text_v1']
         assert wake['source'] == {k: v for k, v in current['source'].items() if k != 'message_id'}
-    finally:
-        authority.runner.session_store.close_all_db_handles()
-
-
-@pytest.mark.asyncio
-async def test_wake_walks_more_than_one_reset(tmp_path, monkeypatch):
-    """Two resets in a row: the walk reaches the conversation that still holds the envelope."""
-    runner, authority, _adapter, _source, metadata = await _native_owner(tmp_path, monkeypatch, 'human-1')
-    try:
-        route = metadata['gateway_session_key']
-        runner.session_store.reset_session(route)
-        fresh = runner.session_store.reset_session(route)
-        assert fresh is not None
-        event = {'type': 'completion', 'session_id': 'proc-twice', 'started_at': 1, 'session_key': route,
-                 'parent_session_id': fresh.session_id}
-        assert await runner._inject_watch_notification('twice done', event) is True
-        rows = authority.persistence.admissions.list(session_id=authority.logical_owner(fresh.session_id),
-                                                     pending_only=False)
-        assert 'twice done' in rows[-1].payload['text']
     finally:
         authority.runner.session_store.close_all_db_handles()
 

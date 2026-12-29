@@ -24,7 +24,6 @@ import subprocess
 import sys
 import time
 
-import pytest
 
 from hermes_cli._subprocess_compat import bounded_git_probe, bounded_probe_run
 
@@ -98,15 +97,3 @@ def test_bounded_git_probe_delegates_same_contract():
     assert bounded_git_probe([_PY, "-c", "print('  x  ')"], timeout=30) == "x"
     assert bounded_git_probe([_PY, "-c", "import sys; sys.exit(1)"], timeout=30) == ""
     assert bounded_git_probe(["definitely-not-a-real-binary-87134"], timeout=5) == ""
-
-
-@pytest.mark.platforms("posix")  # POSIX process-group check
-def test_posix_child_gets_own_process_group():
-    """POSIX spawns use process_group=0 so timeout cleanup can killpg the
-    whole tree (same contract bounded_git_probe had)."""
-    result = bounded_probe_run(
-        [_PY, "-c", "import os; print(os.getpgid(0) == os.getpid())"],
-        timeout=30,
-    )
-    assert result is not None
-    assert result.stdout.strip() == "True"

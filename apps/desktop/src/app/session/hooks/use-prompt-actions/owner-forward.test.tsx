@@ -1,4 +1,4 @@
-import { JsonRpcGatewayError } from '@hermes/shared'
+import { jsonRpcErrorFromFrame, JsonRpcGatewayError } from '@hermes/shared'
 import { cleanup } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -98,20 +98,28 @@ describe('usePromptActions gateway-owner queue (#140385)', () => {
       />
     )
 
-    expect(await handle!.submitText('continue here')).toBe(false)
+    const onDeliveryUnknown = vi.fn()
+    expect(await handle!.submitText('continue here', { attachments: [], onDeliveryUnknown })).toBe(false)
+    expect(onDeliveryUnknown).not.toHaveBeenCalled()
+    expect(requestGateway.mock.calls.filter(([method]) => method === 'prompt.submit')).toHaveLength(1)
     const bubble = (latest?.messages as { errorSurface?: Record<string, unknown> }[] | undefined)?.at(-1)
     expect(bubble?.errorSurface).toEqual({ layer: 'gateway', code: 'SESSION_OWNER_BUSY', retryable: true })
   })
 
-  it('turns an unconfirmed forward into a card without Retry: the owner may already hold it', async () => {
+  it('reports a lost owner receipt after legacy fallback without offering another send', async () => {
     let latest: Record<string, unknown> | undefined
 
-    const requestGateway = vi.fn(async (method: string) => {
+    const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'prompt.submit' && params?.submission_id) {
+        throw jsonRpcErrorFromFrame({ code: 4000, message: 'invalid params for prompt.submit: submission_id' })
+      }
+
       if (method === 'prompt.submit') {
-        throw new JsonRpcGatewayError(
-          'The gateway is running a turn in this chat and did not confirm your message in time. It may already be queued there: check the chat before sending it again.',
-          { code: 4090, data: { reason: 'SESSION_OWNER_UNCONFIRMED' } }
-        )
+        throw jsonRpcErrorFromFrame({
+          code: 4090,
+          data: { reason: 'SESSION_OWNER_UNCONFIRMED' },
+          message: 'The gateway did not confirm your message in time.'
+        })
       }
 
       return {} as never
@@ -129,7 +137,12 @@ describe('usePromptActions gateway-owner queue (#140385)', () => {
       />
     )
 
-    expect(await handle!.submitText('continue here')).toBe(false)
+    const onDeliveryUnknown = vi.fn()
+    expect(await handle!.submitText('continue here', { attachments: [], onDeliveryUnknown })).toBe(false)
+    expect(onDeliveryUnknown).toHaveBeenCalledTimes(1)
+    const submits = requestGateway.mock.calls.filter(([method]) => method === 'prompt.submit')
+    // The first frame was refused before dispatch. Only the identityless fallback could have queued.
+    expect(submits.map(([, params]) => params?.submission_id)).toEqual([expect.any(String), undefined])
     const bubble = (latest?.messages as { errorSurface?: ErrorSurface }[] | undefined)?.at(-1)
     expect(bubble?.errorSurface).toEqual({ layer: 'gateway', code: 'SESSION_OWNER_UNCONFIRMED', retryable: false })
     expect(errorCardOffers(bubble?.errorSurface, 'retry')).toBe(false)

@@ -67,8 +67,9 @@ def parked_profile_refusal(runner, profile, route_config, admission_source):
     ``admission_source`` returns the ``SessionSource`` admission builds for this delivery
     (``WebhookAdapter._admission_source``), so ``profile_routes`` match here exactly as there. Answered
     before the delivery id is recorded: coalesced, ``deliver_only`` and ``cron_job`` routes act before
-    (or without) an admission, so the in-memory id is their only replay guard, and a recorded id would
-    answer the provider's retry as a duplicate once the profile is served again."""
+    (or without) an admission, so the recorded id (in memory plus its replay receipt) is their only
+    replay guard, and a recorded id would answer the provider's retry as a duplicate once the profile
+    is served again."""
     from aiohttp import web
     if _prefix_not_served(runner, profile):
         error = f'Profile {profile} is not being served; retry this delivery'
@@ -123,6 +124,16 @@ def _coalesced_route_refusal(runner, profile, route_config, admission_source):
     return 'refused' if _prefix_not_served(runner, routed) else None
 
 
+class _NeedsLiveRouting(Exception):
+    """Leave native capture and its route lock before dispatching to the live turn."""
+
+
+def _require_idle(runner, event):
+    from gateway.session_ingress_live_turn import may_answer_live_turn
+    if may_answer_live_turn(runner, event) or runner._mute_drops(event):
+        raise _NeedsLiveRouting
+
+
 async def admit_producer(adapter, event):
     """Commit a producer delivery; ``None`` when a plugin skipped or consumed it.
 
@@ -135,18 +146,21 @@ async def admit_producer(adapter, event):
         from gateway.config import Platform
         from gateway.run_inbound_consumer import POST_ADMISSION_HOOK
         from hermes_cli.lifecycle import has_hook
-        from gateway.session_ingress_live_turn import may_answer_live_turn, was_consumed
+        from gateway.session_ingress_live_turn import was_consumed
         webhook = adapter.platform == Platform.WEBHOOK
-        if not webhook and was_consumed(event):
-            return None
+        if not webhook:
+            _check_arrival(authority, event)
+            if was_consumed(event):
+                return None
         hooks = [name for name in ('pre_gateway_dispatch', POST_ADMISSION_HOOK) if has_hook(name)]
-        # A relay delivery the chat's running turn or pending prompt may consume
-        # (``session_ingress_live_turn``) takes the prepared path: its replay check and
-        # ``pre_gateway_dispatch`` run first, as on a direct adapter's ``_handle_message``.
-        # A /mute'd chat's text takes that path too: dropped there, after any pending prompt answers.
-        live = not webhook and (may_answer_live_turn(authority.runner, event) or authority.runner._mute_drops(event))
-        if not (webhook or hooks or live):
-            return await _admit_native(authority, event)
+        if not webhook and not hooks:
+            # Keep one media capture on the idle path, but only if still idle after it.
+            try:
+                _require_idle(authority.runner, event)
+                return await _admit_native(authority, event, after_prepare=_require_idle)
+            except _NeedsLiveRouting:
+                _check_arrival(authority, event)
+        # Offer live work the current event only after the replay lookup and pre-dispatch hook.
         from gateway.session_authority import native_write_started
         payload, principal = await _prepared(authority, event)
         writing = native_write_started.set(False)
@@ -155,7 +169,7 @@ async def admit_producer(adapter, event):
             # rechecks the ledger: the retry check, the hooks and the commit run once per delivery.
             async with _delivery_turn((authority.profile_id, principal, event.message_id)):
                 committed = payload, _committed(authority, principal, event.message_id), principal
-                return await _admit_once(authority, event, webhook, hooks, live, committed)
+                return await _admit_once(authority, event, webhook, hooks, committed)
         except (Exception, asyncio.CancelledError) as exc:
             # Refused after preparing (a command-shaped rewrite, a drain during the hooks, a conflict),
             # or cancelled (relay disconnect, shutdown) before the admission write began. A cancelled
@@ -167,7 +181,7 @@ async def admit_producer(adapter, event):
             native_write_started.reset(writing)
 
 
-async def _admit_once(authority, event, webhook, hooks, live, committed):
+async def _admit_once(authority, event, webhook, hooks, committed):
     from gateway.run_inbound_consumer import POST_ADMISSION_HOOK
     if webhook:
         prior = await _webhook_retry(authority, event, *committed[:2])
@@ -180,6 +194,7 @@ async def _admit_once(authority, event, webhook, hooks, live, committed):
     runner = authority.runner
     admitted = event
     if 'pre_gateway_dispatch' in hooks:
+        _check_arrival(authority, event)
         admitted = await runner._hm_pre_gateway_dispatch_hook(event, event.source)
         if admitted is None:
             await _release_preparation(authority, committed[0])
@@ -189,17 +204,25 @@ async def _admit_once(authority, event, webhook, hooks, live, committed):
             # a provider retry or relay re-send resends that, and resolves to this row.
             from gateway.session_ingress_media import ingress_fingerprint
             admitted._ingress_sha256 = ingress_fingerprint(committed[0], event.raw_message)
-    if live and await _answers_live_turn(runner, event, admitted):
-        await _release_preparation(authority, committed[0])
-        return None
+    if not webhook:
+        _check_arrival(authority, event)
+        if await _answers_live_turn(runner, event, admitted):
+            await _release_preparation(authority, committed[0])
+            return None
     if POST_ADMISSION_HOOK in hooks:
+        _check_arrival(authority, event)
         from gateway.run_inbound_consumer import run_post_admission_hook
         consumed, event._consumer_reply = await run_post_admission_hook(
             runner, admitted, admitted.source, runner._session_key_for_source(admitted.source))
         if consumed:
             await _release_preparation(authority, committed[0])
             return None
-    return await _admit_native(authority, admitted)
+    return await _admit_native(authority, admitted, original=event)
+
+
+def _check_arrival(authority, event):
+    if (arrival := getattr(event, '_relay_arrival', None)) is not None:
+        authority.check_relay_arrival(authority.runner._session_key_for_source(event.source), arrival)
 
 
 async def _answers_live_turn(runner, event, admitted):
@@ -212,11 +235,22 @@ async def _answers_live_turn(runner, event, admitted):
     return True
 
 
-async def _admit_native(authority, event):
+async def _admit_native(authority, event, *, original=None, after_prepare=None):
     # No adapter task brackets a producer's turn: the executor runs its adapter lifecycle (typing,
     # processing hooks) once the row starts executing (``session_producer_lifecycle``).
     event._producer_delivery = True
-    return await authority.admit_native(event)
+    original = original or event
+    if not hasattr(original, '_relay_arrival'):
+        return await authority.admit_native(event)
+    # Bridge the lane and plugin waits to the authority's in-transaction messaging fence.
+    from gateway.session_authority import messaging_admission
+    event._relay_arrival = original._relay_arrival  # a hook may have rebuilt the event
+    _check_arrival(authority, original)
+    token = messaging_admission.set(True)
+    try:
+        return await authority.admit_native(event, after_prepare=after_prepare)
+    finally:
+        messaging_admission.reset(token)
 
 
 # Producer deliveries in flight by (profile, principal, provider id) -> [lock, holder + waiters]. This

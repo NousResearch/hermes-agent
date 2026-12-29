@@ -185,8 +185,8 @@ def test_symlinked_db_served_by_its_targets_wal_is_left_alone(tmp_path):
     assert _row_count(home / "state.db") == 50
 
 
-@pytest.mark.platforms("posix")
-def test_kept_copy_of_a_symlinked_db_holds_its_targets_wal(tmp_path):
+@pytest.fixture
+def damaged_wal_db(tmp_path):
     build = tmp_path / "build" / "state.db"
     held = _wal_db_held_open(build, 0)
     held.execute("CREATE TABLE junk (x)")
@@ -194,19 +194,43 @@ def test_kept_copy_of_a_symlinked_db_holds_its_targets_wal(tmp_path):
     held.commit()
     held.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     junk_root = held.execute("SELECT rootpage FROM sqlite_master WHERE name='junk'").fetchone()[0]
-    with build.open("r+b") as stream:  # damage a table outside the WAL
-        stream.seek((junk_root - 1) * 4096)
-        stream.write(b"\x0d\xff\xff\xff")
+    page_size = held.execute("PRAGMA page_size").fetchone()[0]
     held.executemany("INSERT INTO sessions (name) VALUES (?)", [(f"row{i}",) for i in range(50)])
     held.commit()
-    home, _real = _symlinked_home(tmp_path, build)
-    held.close()
+    home = tmp_path / "home"
+    _make_db(home / "state-snapshots" / _SNAPSHOT_ID / "state.db", 5)
+    with closing(held):
+        for suffix in ("", "-wal"):
+            shutil.copyfile(f"{build}{suffix}", home / f"state.db{suffix}")
+    with (home / "state.db").open("r+b") as stream:  # damage a table outside the WAL
+        stream.seek((junk_root - 1) * page_size)
+        stream.write(b"\x0d\xff\xff\xff")
+    return home
 
+
+def _check_wal_restore(home):
     update_cmd_maint._verify_and_restore_one_state_db(home, label="default home", snapshot_id=_SNAPSHOT_ID)
 
     assert _row_count(home / "state.db") == 5
     kept = min(home.glob("state.db.replaced-*"), key=lambda path: len(path.name))
-    assert _row_count(kept) == 50
+    assert not kept.with_name(kept.name + "-shm").exists()
+    with closing(sqlite3.connect(kept)) as conn:
+        assert list(conn.execute("SELECT name FROM sessions ORDER BY id")) == [(f"row{i}",) for i in range(50)]
+
+
+@pytest.mark.platforms("windows")
+def test_windows_wal_restore_keeps_commits_under_the_write_lock(damaged_wal_db):
+    _check_wal_restore(damaged_wal_db)
+
+
+@pytest.mark.platforms("posix")
+def test_kept_copy_of_a_symlinked_db_holds_its_targets_wal(tmp_path, damaged_wal_db):
+    real = tmp_path / "real"
+    real.mkdir()
+    for suffix in ("", "-wal"):
+        (damaged_wal_db / f"state.db{suffix}").rename(real / f"state.db{suffix}")
+    (damaged_wal_db / "state.db").symlink_to(real / "state.db")
+    _check_wal_restore(damaged_wal_db)
 
 
 def test_wal_dependent_snapshot_restored_over_another_page_size_keeps_its_rows(tmp_path):

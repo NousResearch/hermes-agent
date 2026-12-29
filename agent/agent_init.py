@@ -22,7 +22,9 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse, urlunparse
 
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
+from agent.compaction.output_reservation import route_output_reservation as _compressor_max_tokens
+from agent.context_engine.host import bind_engine_host, build_stock_compressor, current_context_length
 from agent.agent_init_fallback import (
     bind_init_fallback_runtime, _fallback_entries, _init_fallback_chain, raise_init_provider_unresolved,
     walk_init_fallback_chain)
@@ -33,10 +35,10 @@ from agent.memory_context import StreamingContextScrubber
 from agent.memory_provider import is_core_memory_provider
 from agent.session_activity import ActivityProvenance
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, fetch_model_metadata
-from agent.native_compaction import native_compaction_settings, resolve_native_compaction_capabilities
+from agent.compaction.modes.native import native_compaction_settings, resolve_native_compaction_capabilities
 from agent.process_transport import is_local_server
 from agent.agent_init_ollama import _clamp_compressor_to_ollama_num_ctx, _configure_ollama_num_ctx
-from agent.agent_init_compression_notice import _emit_compression_summary
+from agent.compaction.ui.display import _emit_compression_summary
 from agent.primary_runtime_snapshot import _snapshot_primary_runtime
 from agent.process_bootstrap import _install_safe_stdio
 from agent.subdirectory_hints import SubdirectoryHintTracker
@@ -47,10 +49,12 @@ from agent.tool_guardrails import (
     ToolCallGuardrailConfig, ToolCallGuardrailController
 )
 from hermes_cli.config import DEFAULT_CONFIG, cfg_get
+from hermes_cli.model_normalize import startup_model
 from hermes_cli.route_identity import normalize_route_base_url, provider_bound_base_url
 from hermes_cli.timeouts import get_provider_request_timeout
 from hermes_constants import get_hermes_home
 from session_rules.session_ids import new_session_id
+from agent.compaction._in_place import in_place_compaction
 from utils import base_url_host_matches, is_truthy_value
 
 # Same logger name as run_agent so caplog/patches on "run_agent" see our records.
@@ -359,18 +363,9 @@ def _finalize_routing(agent, api_mode, credential_pool):
             from hermes_cli.nous_auth_keepalive import start_nous_auth_keepalive
             start_nous_auth_keepalive()
 
-    with suppress(Exception):
-        from hermes_cli.model_normalize import (
-            _AGGREGATOR_PROVIDERS, normalize_model_for_provider
-        )
-
-        if agent.provider not in _AGGREGATOR_PROVIDERS:
-            agent.model = normalize_model_for_provider(agent.model, agent.provider)
-
     # Nous model policy follows the ROUTE (the welcome host serves one model); a credential-pool
     # swap can change the route later, so ``_swap_credential`` applies the same helper again.
-    from hermes_cli.anon_auth import pin_model_for_route
-    agent.model = pin_model_for_route(agent.provider, agent.base_url, agent.model)
+    agent.model = startup_model(agent.provider, agent.base_url, agent.model)
 
     # Auto-upgrade to Responses for GPT-5.x-style models and direct OpenAI URLs, unless
     # api_mode was explicit, the runtime is ACP (`acp://` clients route themselves, no
@@ -469,12 +464,12 @@ _TURN_STATE: dict[str, Any] = {
     "_run_budget_wrapup_injected": False,  # one-shot latch for the 80% wrap-up notice
     # Activity tracking (API call / tool / stream chunk) for the gateway timeout handler and
     # "still working" notifications. Named provenances are stamped only by compression writers.
-    "_last_activity_ts": lambda: time.time(),
-    "_last_activity_desc": "initializing",
+    "_last_activity_ts": lambda: time.time(), "_last_activity_desc": "initializing",
     "_last_activity_provenance": ActivityProvenance.UNKNOWN,
+    "_turn_started_at": None,  # epoch start of the running turn; heartbeats carry it to ``sessions.turn_started_at``
     "_session_activity_last_persist_mono": 0.0,  # rate-limits durable SessionDB stamps
     "_current_tool": None,
-    "_api_call_count": 0,
+    "_api_call_count": 0, "_ephemeral_max_output_tokens": None,  # the latter: one-shot output cap for the next request
     # Opt-out for the between-turns MCP refresh; set on forks that need byte-identical tools[].
     "_skip_mcp_refresh": False,
     # Registry generation of the tool snapshot (set in _load_tools): a late refresh rejects
@@ -520,7 +515,7 @@ _SESSION_STATE: dict[str, Any] = {
     "_session_persist_lock": threading.RLock,
     # CLI's just-accepted user dict, reused by turn setup so its durable marker survives a
     # close-persistence race.
-    "_pending_cli_user_message": None,
+    "_pending_cli_user_message": None, "_issued_turn_user_uid": None, "_current_turn_message_uid": None, "_current_turn_staged": None, "_current_turn_uids": set, "_pre_turn_history": None, "_request_context_row": None, "_input_saved_for_compaction": None, "_compaction_put_off": False, "_unsettled_input": None,
     "_last_flushed_db_idx": 0,  # DB-write cursor (prevents duplicate writes)
     "_session_db_created": False,  # DB row deferred to run_conversation()
     # False on helper agents (compression / hygiene / review forks) that hand the session to
@@ -965,17 +960,8 @@ def _client_kwargs_from_routed(client, timeout) -> dict[str, Any]:
 
 
 def _load_tools(agent, enabled_toolsets, disabled_toolsets):
-    # A feature that left core (Home Assistant) is installed once per process before discovery, so its tools
-    # are in this snapshot; outcomes wait for a turn someone sees (deliver_kept_startup_notices), maybe not ours.
-    from hermes_cli.left_core_migration import recover_at_startup
-    recover_at_startup()
-    # A multiplexed gateway may have switched HERMES_HOME since tools.schemas was imported;
-    # make sure this profile's plugins are discovered before the tool snapshot.
-    try:
-        from hermes_cli.plugins import discover_plugins
-        discover_plugins()
-    except Exception:
-        logger.warning("Plugin discovery failed during agent setup", exc_info=True)
+    from agent.tool_snapshot import settle_tool_sources
+    settle_tool_sources(agent)
 
     # Capture the registry generation FIRST so a concurrent refresh can detect staleness, and the delegation
     # backend this delegate_task is built from: the session routes on it (agent/delegation_backends.py).
@@ -1207,11 +1193,9 @@ def _apply_agent_section(agent, _agent_cfg):
             _agent_section.get("run_budget_seconds")
         )
 
-    # Empty-response guard: a malformed section falls back to schema defaults (on, $0.25).
-    from agent.empty_response_guard import resolve_guard_settings
-    (
-        agent._empty_guard_enabled, agent._empty_guard_cost_threshold_usd
-    ) = resolve_guard_settings(_agent_section.get("empty_response_guard"))
+    # Empty-response guard: a malformed section falls back to the schema default (on).
+    from agent.empty_response_guard import resolve_guard_enabled
+    agent._empty_guard_enabled = resolve_guard_enabled(_agent_section.get("empty_response_guard"))
 
     # "auto" (codex_responses only), true (all api_modes), false, or model substrings.
     agent._intent_ack_continuation = _agent_section.get("intent_ack_continuation", "auto")
@@ -1308,6 +1292,24 @@ def _codex_app_server_auto(cfg: dict[str, Any]) -> str:
     return app_server_auto
 
 
+_micro_compact_retired_warned = False
+
+
+def _warn_retired_micro_compact(cfg: dict[str, Any]) -> None:
+    """Warn once per process when a config still enables the removed micro-compaction mode.
+
+    The ``micro_compact*`` keys are ignored, never an error, so existing config.yaml files keep loading.
+    """
+    global _micro_compact_retired_warned
+    if _micro_compact_retired_warned or not is_truthy_value(cfg.get("micro_compact"), default=False):
+        return
+    _micro_compact_retired_warned = True
+    _ra().logger.warning(
+        "compression.micro_compact is deprecated and removed; background prepared compaction is "
+        "enabled by default. The setting is ignored and can be deleted from config.yaml."
+    )
+
+
 def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
     """Parse the ``compression`` section. Defaults here MUST match DEFAULT_CONFIG."""
     cfg = _cfg_dict(_agent_cfg, "compression")
@@ -1329,12 +1331,10 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
     # legitimate "system prompt + summary + tail".
     protect_first = max(0, int(cfg.get("protect_first_n", 3)))
     checkpoint_required = is_truthy_value(cfg.get("checkpoint_required"), default=False)
-    from agent.conversation_compression_checkpoint import _refuse_checkpoint_required_on_codex_app_server
+    from agent.compaction.persistence.store import _refuse_checkpoint_required_on_codex_app_server
     _refuse_checkpoint_required_on_codex_app_server(checkpoint_required, getattr(agent, "api_mode", None))
     responses_native, compact_threshold = native_compaction_settings(cfg)
-    # Opt-in idle compaction: compact up front when a session resumes after this many
-    # seconds idle (0 = disabled). Consumed by build_turn_context().
-    idle_compact_after_seconds = max(0, int(cfg.get("idle_compact_after_seconds", 0)))
+    _warn_retired_micro_compact(cfg)
     return CompressionSettings(
         threshold=threshold,
         autoraise_notice_enabled=autoraise_notice_enabled,
@@ -1365,23 +1365,11 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
         },
         threshold_tokens=threshold_tokens,
         checkpoint_required=checkpoint_required,
-        # In-place compaction: no session-id rotation. default=True MUST match DEFAULT_CONFIG
-        # (a False default flipped agents into rotation mode when the key was omitted).
-        in_place=is_truthy_value(cfg.get("in_place"), default=True),
-        # Opt-in: micro-compaction rewrites sent history per turn (breaks the cache prefix).
-        micro_compact=is_truthy_value(cfg.get("micro_compact"), default=False),
-        # Pass cadence in completed turns; each pass costs one prompt-cache break (>= 1).
-        micro_compact_every_n_turns=max(
-            1, _parse_config_int(cfg.get("micro_compact_every_n_turns", 1), 1)
-        ),
-        # Rolling-summary defrag threshold, in tokens.
-        micro_compact_defrag_tokens=max(
-            1, _parse_config_int(cfg.get("micro_compact_defrag_threshold_tokens", 2000), 2000)
-        ),
+        in_place=in_place_compaction(cfg),  # always True; a legacy ``false`` warns once
         codex_app_server_auto=_codex_app_server_auto(cfg),
         codex_responses_native=responses_native,
         codex_responses_compact_threshold=compact_threshold,
-        idle_compact_after_seconds=idle_compact_after_seconds,
+        idle_compact_after_seconds=max(0, int(cfg.get("idle_compact_after_seconds", 0))),  # 0 disables idle compaction
         prepare_ahead=is_truthy_value(cfg.get("prepare_ahead"), default=True),
     )
 
@@ -1541,16 +1529,16 @@ def _scope_context_length_to_default_runtime(
 def set_config_context_length(agent, value: Optional[int]) -> None:
     """Store the durable ``model.context_length`` pin on EVERY cached copy of it.
 
-    The pin is read from config exactly once, at construction, then cached twice: on
-    ``agent._config_context_length`` (switch/fallback resolution plus every display and ``/usage``
+    The pin is cached on ``agent._config_context_length`` (switch/fallback resolution plus every display
     surface) and on ``context_compressor._config_context_length`` (the compressor's own
     re-resolution). Live paths that updated only one copy left the other stale, so a session could
     report a pinned ceiling while compressing against a different window (#116467).
     """
     agent._config_context_length = value
     _compressor = getattr(agent, "context_compressor", None)
-    if _compressor is not None:
-        _compressor._config_context_length = value
+    if _compressor is not None:  # Plugin engines need not expose a writable private pin.
+        with suppress(AttributeError):
+            _compressor._config_context_length = value
 
 
 def config_context_length_for_runtime(agent, config=None) -> Optional[int]:
@@ -1673,7 +1661,7 @@ def _resolve_context_length(agent, _agent_cfg, base_url):
     # Persisted for switch_model / fallback AFTER the custom_providers branch (per-model overrides).
     agent._config_context_length = _config_context_length
     if _config_context_length is not None:
-        from agent.context_pin import warn_once_on_pin_disagreement
+        from agent.compaction.context_accounting import warn_once_on_pin_disagreement
         warn_once_on_pin_disagreement(agent.model, agent.base_url or "", _config_context_length)
 
     _lmstudio_runtime_context_length = agent._ensure_lmstudio_runtime_loaded(_config_context_length)
@@ -1738,35 +1726,13 @@ def _select_context_engine(_agent_cfg):
     return _selected_engine
 
 
-def _compressor_max_tokens(agent):
-    """``agent.max_tokens``, or the provider's implicit output reservation when unset (native Gemini
-    still sends maxOutputTokens=65,535 so reserving 0 let the provider 400 before compaction fired)."""
-    if agent.max_tokens is not None:
-        return agent.max_tokens
-    with suppress(Exception):
-        from providers import get_provider_profile
-        profile = get_provider_profile(getattr(agent, "provider", "") or "")
-        reserved = profile.implicit_max_output_tokens(
-            model=getattr(agent, "model", None), base_url=str(getattr(agent, "base_url", "") or ""),
-        ) if profile is not None else None
-        if reserved is not None:
-            return reserved
-    from agent.gemini_model_family import GEMINI_DEFAULT_MAX_OUTPUT_TOKENS
-    from agent.gemini_urls import is_native_gemini_base_url
-    return GEMINI_DEFAULT_MAX_OUTPUT_TOKENS if is_native_gemini_base_url(agent.base_url) else None
-
-
 def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_context_length, session_db,
                           persistence=None):
     _selected_engine = _select_context_engine(_agent_cfg)
     if _selected_engine is not None:
         agent.context_compressor = _selected_engine
-        # External engines own compaction policy — the host threshold (and its Codex
-        # autoraise) never reaches the plugin, so drop the notice.
+        # The threshold notice only applies when Hermes owns the compaction policy.
         agent._compression_threshold_autoraised = None
-        # External engines own compaction policy: the host compression threshold (including the Codex
-        # gpt-5.5 autoraise above) only configures the built-in ContextCompressor and never reaches the
-        # plugin, so the autoraise notice would announce a change that does not apply. (#44439)
         from agent.model_metadata import get_model_context_length
         _plugin_ctx_len = get_model_context_length(
             agent.model, base_url=agent.base_url, api_key=getattr(agent, "api_key", ""),
@@ -1784,51 +1750,31 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
         if not agent.quiet_mode:
             _ra().logger.info("Using context engine: %s", _selected_engine.name)
     else:
-        agent.context_compressor = ContextCompressor(
-            model=agent.model, threshold_percent=cs.threshold, protect_first_n=cs.protect_first,
-            protect_last_n=cs.protect_last, summary_target_ratio=cs.target_ratio,
-            summary_model_override=None, quiet_mode=agent.quiet_mode, base_url=agent.base_url,
-            api_key=getattr(agent, "api_key", ""), config_context_length=_effective_context_length,
-            provider=agent.provider, api_mode=agent.api_mode,
-            abort_on_summary_failure=cs.abort_on_summary_failure,
-            max_tokens=_compressor_max_tokens(agent), model_thresholds=cs.model_thresholds,
-            threshold_tokens_cap=cs.threshold_tokens,
-            proactive_prune_tokens=cs.proactive_prune_tokens,
-            proactive_prune_min_result_chars=cs.proactive_prune_min_chars,
-            proactive_prune_min_reclaim_tokens=cs.proactive_prune_min_reclaim,
-            min_tail_user_messages=cs.min_tail_users, tail_mode=cs.tail_mode,
-            custom_providers=_custom_providers,
+        agent.context_compressor = build_stock_compressor(
+            agent, cs, _custom_providers, _effective_context_length,
+            max_tokens=_compressor_max_tokens, compressor_cls=ContextCompressor,
         )
+    bind_engine_host(
+        agent,
+        lambda owner: build_stock_compressor(
+            owner, cs, _custom_providers, current_context_length(owner, _effective_context_length),
+            max_tokens=_compressor_max_tokens, compressor_cls=ContextCompressor,
+        ),
+    )
     _bind_session_state = getattr(agent.context_compressor, "bind_session_state", None)
     if callable(_bind_session_state):
-        from agent.conversation_compression import context_engine_persistence, context_engine_session_db
+        from agent.compaction.conversation_compression import context_engine_persistence, context_engine_session_db
         with suppress(Exception):
             _bind_session_state(session_db=context_engine_session_db(agent, session_db), session_id=agent.session_id,
                                 **context_engine_persistence(_bind_session_state, persistence))
     agent.compression_enabled = cs.enabled
     agent.compression_in_place = cs.in_place
     _cc = agent.context_compressor
-    # Micro-compaction has no pre-compress checkpoint hook; suppress it while the gate is
-    # armed (mirrors native_compaction.py).
-    if cs.checkpoint_required and cs.micro_compact:
-        logger.warning(
-            "compression.checkpoint_required is enabled: post-turn "
-            "micro-compaction is disabled for this agent so every lossy "
-            "rewrite passes through the checkpoint-gated compressor."
-        )
-        cs.micro_compact = False
-    for _attr, _value in (
-        ("_micro_compact_enabled", cs.micro_compact),
-        ("_micro_compact_every_n_turns", cs.micro_compact_every_n_turns),
-        ("_micro_compact_defrag_threshold_tokens", cs.micro_compact_defrag_tokens),
-    ):
-        if hasattr(_cc, _attr):
-            setattr(_cc, _attr, _value)
     if cs.prepare_ahead and isinstance(_cc, ContextCompressor):
-        from agent.prepared_compaction import PreparedCompaction
+        from agent.compaction.modes.prepared import PreparedCompaction
         _cc.prepared_compaction = PreparedCompaction()
     agent.compression_checkpoint_required = cs.checkpoint_required
-    from agent.conversation_compression_checkpoint import _warn_checkpoint_required_without_capable_provider
+    from agent.compaction.persistence.store import _warn_checkpoint_required_without_capable_provider
     _warn_checkpoint_required_without_capable_provider(agent)
     agent.codex_app_server_auto_compaction = cs.codex_app_server_auto
     agent.codex_responses_native_compaction = cs.codex_responses_native
@@ -1968,10 +1914,10 @@ def _init_usage_state(agent):
 _USAGE_STATE: dict[str, Any] = {
     "_user_turn_count": 0,
     "_is_user_initiated_turn": False,  # first API call of a user turn (provider request_headers attribution)
-    # Usage anchors (agent/usage_anchor.py): last response's exact usage + transcript
-    # snapshot; invalidated on compaction/session switch so stale anchors never suppress compression.
+    # Usage anchors (agent/compaction/context_accounting.py); invalidated on compaction/session switch.
     "_usage_anchor": None,
     "_turn_base_usage_anchor": None,
+    "_turn_preflight_display_snapshot": None,
     "_request_pressure_anchored": False,  # whether the last pressure figure came from the anchor
     # Cumulative token usage for the session
     "session_prompt_tokens": 0,

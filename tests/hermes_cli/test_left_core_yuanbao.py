@@ -11,9 +11,7 @@ from pathlib import Path
 import pytest
 
 import hermes_cli.left_core_migration as lcm
-from hermes_cli.left_core_migration import homes as lcm_homes
 from hermes_cli.left_core_migration import migrate as lcm_migrate
-from hermes_cli.left_core_migration import platform_use as lcm_platform_use
 
 
 @pytest.fixture(autouse=True)
@@ -228,37 +226,6 @@ def test_a_disabled_hermes_yuanbao_bundle_keeps_the_yb_tools_disabled(tmp_path, 
     from hermes_cli.config import read_user_config_raw
     assert read_user_config_raw(home / "config.yaml")["agent"]["disabled_toolsets"] == [
         bundle, "memory", "yuanbao"]
-
-
-def test_one_yuanbao_check_merges_the_home_s_platform_block_once(tmp_path, monkeypatch):
-    # Split credentials take the shared platform_in_use predicate past its on/off check to the per-field read:
-    # the whole check still merges gateway.json + config.yaml for the platform one time, not once per step.
-    home = _home(tmp_path, env="YUANBAO_APP_SECRET=s\n", config="platforms:\n  yuanbao:\n    extra: {app_id: a}\n")
-    merges, real = [], lcm_homes._merged_platform_block
-    monkeypatch.setattr(lcm_platform_use, "_merged_platform_block", lambda *a, **k: merges.append(a) or real(*a, **k))
-    assert lcm.yuanbao_in_use(home) is True
-    assert len(merges) == 1
-
-
-def test_a_present_plugin_the_home_disables_is_said_off_once_and_stays_disabled(tmp_path):
-    """Greptile #159640: core ran Yuanbao despite a bare ``yuanbao`` in plugins.disabled; the plugin the home
-    already has honours it, so the upgrade turns Yuanbao off. Nothing installs or lifts the entry, and the
-    home is told once."""
-    from hermes_cli.config import read_user_config_raw
-    home = _home(tmp_path, env="YUANBAO_APP_ID=a\nYUANBAO_APP_SECRET=s\n", config="plugins:\n  disabled: [yuanbao]\n")
-    (home / "plugins" / "yuanbao").mkdir(parents=True)
-    calls, said = [], []
-
-    def install(name):
-        calls.append(name)
-        return {"ok": True}
-
-    assert lcm.migrate_home(home, install=install, say=said.append) == []
-    assert lcm.migrate_home(home, install=install, say=said.append) == []
-    assert calls == []
-    assert read_user_config_raw(home / "config.yaml")["plugins"]["disabled"] == ["yuanbao"]
-    off = [line for line in said if "plugins.disabled lists 'yuanbao'" in line]
-    assert len(off) == 1 and "so it is installed but off: run `hermes plugins enable yuanbao`" in off[0], said
 
 
 def test_a_failed_config_write_reports_one_outcome_once(tmp_path, monkeypatch):

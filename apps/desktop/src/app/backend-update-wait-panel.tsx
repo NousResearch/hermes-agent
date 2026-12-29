@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 
 import type { ResolvedOwner } from '@/api/client'
 import { openSession } from '@/app/open-session'
@@ -31,19 +31,37 @@ function kindFallbackLabel(kind: string, copy: UpdateWaitCopy): string {
       return copy.kindSubagent
     case 'process':
       return copy.kindProcess
+    case 'api':
+      return copy.kindApi
+    case 'deferred':
+      return copy.kindDeferred
+    case 'mutation':
+      return copy.kindMutation
+    case 'notice':
+      return copy.kindNotice
     default:
       return copy.kindWork
   }
 }
 
-function workRowTitle(unit: UpdateActiveWorkUnit, copy: UpdateWaitCopy): string {
-  const title = unit.title?.trim()
+/** Side prompts are told apart by the thread they run in, `side-agent-bg_1a2b3c` (`gateway/session_tui_side.py`). */
+function sidePromptLabel(unit: UpdateActiveWorkUnit, copy: UpdateWaitCopy): string | null {
+  const [, prompt, id] = /^side-agent-(bg|btw|preview)_(\w+)$/.exec(unit.work_id ?? '') ?? []
 
-  if (title) {
-    return title
+  switch (prompt) {
+    case 'bg':
+      return `${copy.kindBackgroundPrompt} ${id}`
+    case 'btw':
+      return `${copy.kindSideQuestion} ${id}`
+    case 'preview':
+      return `${copy.kindPreviewRestart} ${id}`
+    default:
+      return null
   }
+}
 
-  return kindFallbackLabel(unit.kind, copy)
+function workRowTitle(unit: UpdateActiveWorkUnit, copy: UpdateWaitCopy): string {
+  return unit.title?.trim() || sidePromptLabel(unit, copy) || kindFallbackLabel(unit.kind, copy)
 }
 
 function workRowSubtitle(unit: UpdateActiveWorkUnit): string {
@@ -185,14 +203,50 @@ function ForceConfirmBlock({
     <div className={boxClass} data-testid="backend-update-force-confirm">
       <p className="text-xs font-semibold text-foreground">{w.forceConfirmTitle}</p>
       <p className="text-xs leading-relaxed text-muted-foreground">{w.forceConfirmBody(Math.max(1, count))}</p>
-      <div className="flex flex-wrap gap-2">
-        <Button disabled={forcing} onClick={onConfirm} size="sm" type="button" variant="destructive">
-          {forcing ? w.forcing : w.forceConfirmAction}
-        </Button>
+      <div className="flex flex-wrap justify-end gap-2">
         <Button disabled={forcing} onClick={onCancel} size="sm" type="button" variant="secondary">
           {w.keepWaiting}
         </Button>
+        <Button disabled={forcing} onClick={onConfirm} size="sm" type="button" variant="destructive">
+          {forcing ? w.forcing : w.forceConfirmAction}
+        </Button>
       </div>
+    </div>
+  )
+}
+
+/** What is running, and what this update does about it. */
+export function ActiveWorkNotice({
+  body,
+  children,
+  items,
+  owner,
+  ownerMode
+}: {
+  body: string
+  children?: ReactNode
+  items: readonly UpdateActiveWorkUnit[]
+  owner?: ResolvedOwner | null
+  ownerMode?: BackendUpdateOwnerMode
+}) {
+  const { t } = useI18n()
+
+  return (
+    <div
+      className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2.5 rounded-lg border border-ds-warning/40 bg-ds-warning/10 p-3 text-left"
+      data-testid="backend-update-preflight"
+    >
+      <div className="flex items-start gap-2">
+        <AlertCircle className="mt-0.5 size-4 shrink-0 text-ds-warning" />
+        <div className="min-w-0 flex-1">
+          <p className="text-xs font-semibold text-foreground">{t.updates.wait.preflightHeading(items.length)}</p>
+          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{body}</p>
+        </div>
+      </div>
+
+      <ActiveWorkList embedded items={items} owner={owner} ownerMode={ownerMode} />
+
+      {children}
     </div>
   )
 }
@@ -250,20 +304,7 @@ export function BackendUpdatePreflightNotice({
   }
 
   return (
-    <div
-      className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2.5 rounded-lg border border-ds-warning/40 bg-ds-warning/10 p-3 text-left"
-      data-testid="backend-update-preflight"
-    >
-      <div className="flex items-start gap-2">
-        <AlertCircle className="mt-0.5 size-4 shrink-0 text-ds-warning" />
-        <div className="min-w-0 flex-1">
-          <p className="text-xs font-semibold text-foreground">{w.preflightHeading(items.length)}</p>
-          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{w.preflightBody}</p>
-        </div>
-      </div>
-
-      <ActiveWorkList embedded items={items} owner={owner} ownerMode={ownerMode} />
-
+    <ActiveWorkNotice body={w.preflightBody} items={items} owner={owner} ownerMode={ownerMode}>
       {confirmForce ? (
         <ForceConfirmBlock
           count={items.length}
@@ -286,6 +327,96 @@ export function BackendUpdatePreflightNotice({
           </Button>
         </div>
       )}
+    </ActiveWorkNotice>
+  )
+}
+
+function WaitingActions({
+  count,
+  onCancel,
+  onContinueInBackground,
+  onForce,
+  wait
+}: {
+  count: number
+  onCancel: () => void
+  onContinueInBackground: () => void
+  onForce: () => void
+  wait: BackendUpdateWaitState
+}) {
+  const { t } = useI18n()
+  const w = t.updates.wait
+  const portal = usePortalShell()
+  const [confirmForce, setConfirmForce] = useState(false)
+
+  if (confirmForce) {
+    return (
+      <ForceConfirmBlock
+        count={count}
+        forcing={wait.forcing}
+        onCancel={() => setConfirmForce(false)}
+        onConfirm={onForce}
+      />
+    )
+  }
+
+  if (portal) {
+    return (
+      <div className="discovery-welcome-actions">
+        <Button
+          className="me-auto text-xs text-muted-foreground hover:text-destructive"
+          disabled={wait.cancelling || wait.forcing}
+          onClick={() => setConfirmForce(true)}
+          size="sm"
+          type="button"
+          variant="text"
+        >
+          {wait.forcing ? w.forcing : w.forceAction}
+        </Button>
+        {wait.canCancel && (
+          <Button
+            className="discovery-welcome-action"
+            disabled={wait.cancelling || wait.forcing}
+            onClick={onCancel}
+            type="button"
+            variant="secondary"
+          >
+            {wait.cancelling ? w.cancelling : w.cancelUpdate}
+          </Button>
+        )}
+        <Button className="discovery-welcome-action" onClick={onContinueInBackground} type="button">
+          {w.continueInBackground}
+        </Button>
+      </div>
+    )
+  }
+
+  return (
+    <div className="grid gap-2">
+      <Button className="font-semibold" onClick={onContinueInBackground} size="lg" type="button">
+        {w.continueInBackground}
+      </Button>
+      {wait.canCancel && (
+        <Button
+          className="font-medium"
+          disabled={wait.cancelling || wait.forcing}
+          onClick={onCancel}
+          type="button"
+          variant="secondary"
+        >
+          {wait.cancelling ? w.cancelling : w.cancelUpdate}
+        </Button>
+      )}
+      <Button
+        className="text-xs text-muted-foreground hover:text-destructive"
+        disabled={wait.cancelling || wait.forcing}
+        onClick={() => setConfirmForce(true)}
+        size="sm"
+        type="button"
+        variant="text"
+      >
+        {wait.forcing ? w.forcing : w.forceAction}
+      </Button>
     </div>
   )
 }
@@ -304,7 +435,6 @@ export function BackendUpdateWaitingView({
   const { t } = useI18n()
   const w = t.updates.wait
   const portal = usePortalShell()
-  const [confirmForce, setConfirmForce] = useState(false)
 
   const remaining = formatWaitDuration(wait.waitRemainingS)
   const count = wait.activeWork.length
@@ -337,46 +467,13 @@ export function BackendUpdateWaitingView({
         </p>
       )}
 
-      {confirmForce ? (
-        <ForceConfirmBlock
-          count={count}
-          forcing={wait.forcing}
-          onCancel={() => setConfirmForce(false)}
-          onConfirm={onForce}
-        />
-      ) : (
-        <div className={portal ? 'discovery-welcome-actions' : 'grid gap-2'}>
-          <Button
-            className={portal ? 'discovery-welcome-action' : 'font-semibold'}
-            onClick={onContinueInBackground}
-            size={portal ? 'default' : 'lg'}
-            type="button"
-          >
-            {w.continueInBackground}
-          </Button>
-          {wait.canCancel && (
-            <Button
-              className={portal ? 'discovery-welcome-action' : 'font-medium'}
-              disabled={wait.cancelling || wait.forcing}
-              onClick={onCancel}
-              type="button"
-              variant="secondary"
-            >
-              {wait.cancelling ? w.cancelling : w.cancelUpdate}
-            </Button>
-          )}
-          <Button
-            className="text-xs text-muted-foreground hover:text-destructive"
-            disabled={wait.cancelling || wait.forcing}
-            onClick={() => setConfirmForce(true)}
-            size="sm"
-            type="button"
-            variant="text"
-          >
-            {wait.forcing ? w.forcing : w.forceAction}
-          </Button>
-        </div>
-      )}
+      <WaitingActions
+        count={count}
+        onCancel={onCancel}
+        onContinueInBackground={onContinueInBackground}
+        onForce={onForce}
+        wait={wait}
+      />
     </>
   )
 

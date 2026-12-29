@@ -34,7 +34,7 @@ async function connected() {
   Object.defineProperty(globalThis, 'RTCPeerConnection', { configurable: true, value: PeerConnection })
   Object.defineProperty(window.navigator, 'mediaDevices', {
     configurable: true,
-    value: { getUserMedia: async () => ({ getAudioTracks: () => [] }) }
+    value: { getUserMedia: async () => ({ getAudioTracks: () => [], getTracks: () => [] }) }
   })
   Object.defineProperty(window, 'hermesDesktop', {
     configurable: true,
@@ -45,7 +45,7 @@ async function connected() {
 
   const handlers: VoiceLiveHandlers = {
     onClosed: () => undefined,
-    onDelegation: (id, context, options) =>
+    onDelegation: (id, context, options) => {
       delegations.push({
         id,
         prompt: context
@@ -54,7 +54,8 @@ async function connected() {
           .join(''),
         utterance: options?.utterance,
         ...(options?.action === 'aside' && { aside: true })
-      }),
+      })
+    },
     onError: () => undefined
   }
 

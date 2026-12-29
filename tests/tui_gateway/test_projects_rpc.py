@@ -17,6 +17,13 @@ from tests.fixtures.storage_holder import holder_type, raw_holder, while_writer_
 from tui_gateway import server
 
 
+def _make_profile(name: str) -> None:
+    from hermes_constants import get_hermes_home
+    home = get_hermes_home() / "profiles" / name
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text("{}\n", encoding="utf-8")
+
+
 def _call(method, params=None):
     handler = server._methods[method]
     resp = handler(1, params or {})
@@ -91,6 +98,24 @@ def test_create_list_roundtrip(tmp_path):
     listing = _call("projects.list")
     assert [p["slug"] for p in listing["projects"]] == ["demo"]
     assert listing["active_id"] == created["project"]["id"]
+
+
+def test_create_with_agents_and_set_agents(tmp_path):
+    _make_profile("worker")
+    created = _call(
+        "projects.create",
+        {"name": "Shared", "folders": [str(tmp_path)], "agents": ["default", "worker"]},
+    )
+    project = created["project"]
+    assert project["agents"] == ["default", "worker"]
+
+    updated = _call("projects.set_agents", {"id": project["id"], "agents": ["default"]})
+    assert updated["project"]["agents"] == ["default"]
+
+    for invalid in ([], "worker", ["ghost"]):
+        refused = server._methods["projects.set_agents"](1, {"id": project["id"], "agents": invalid})
+        assert refused["error"]["code"] == 5063
+
 
 
 def test_add_folder_and_for_cwd(tmp_path):
@@ -482,12 +507,6 @@ def test_desktop_launch_cwd_is_not_persisted_as_a_workspace():
     assert server._persisted_session_cwd(
         {"source": "desktop", "cwd": "/picked/repo", "explicit_cwd": True}
     ) == "/picked/repo"
-
-
-def test_desktop_launch_cwd_is_marked_as_context_artifact():
-    assert server._context_cwd_is_launch_artifact(
-        {"source": "desktop", "cwd": "/opt/hermes"}
-    ) is True
 
 
 def test_explicit_desktop_and_terminal_cwds_are_context_workspaces():
@@ -897,6 +916,39 @@ def test_projects_tree_leaves_messaging_sessions_to_their_own_section(monkeypatc
     assert tree["scoped_session_ids"] == ["local-chat"]
     home = next(p for p in tree["projects"] if p.get("isNoProject"))
     assert [s["id"] for s in home["previewSessions"]] == ["local-chat"]
+
+
+def test_projects_tree_session_rows_carry_read_state(monkeypatch, tmp_path):
+    """``projects.tree`` and ``projects.project_sessions`` rows expose the shared read state (#171466)."""
+    from persistence_assembly import open_persistence, profile_scope
+
+    launch_home = _profile_dir(tmp_path, "launch")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _bind_profiles(monkeypatch, tmp_path, {"default": launch_home})
+    project = _create_project(launch_home, "Launch", repo, use=True)
+    for session_id in ("untracked-session", "read-session", "unread-session"):
+        _create_session(launch_home, session_id, repo)
+    with open_persistence(profile_scope(home=launch_home)) as db:
+        assert db.sessions.set_read("read-session", read=True) is True
+        assert db.sessions.set_read("unread-session", read=False) is True
+
+    with _serving_launch_profile(launch_home):
+        tree = _call("projects.tree")
+        drill = _call("projects.project_sessions", {"project_id": project["id"]})
+
+    workspace = next(p for p in tree["projects"] if p["label"] == "Launch")
+    previews = {s["id"]: s for s in workspace["previewSessions"]}
+    lane = drill["project"]["repos"][0]["groups"][0]
+    lane_rows = {s["id"]: s for s in lane["sessions"]}
+    for rows in (previews, lane_rows):
+        assert set(rows) == {"untracked-session", "read-session", "unread-session"}
+        assert rows["untracked-session"]["unread"] is False
+        assert rows["untracked-session"]["last_read_at"] is None
+        assert rows["read-session"]["unread"] is False
+        assert rows["read-session"]["last_read_at"] > 0
+        assert rows["unread-session"]["unread"] is True
+        assert rows["unread-session"]["last_read_at"] == 0.0
 
 
 def test_project_tree_rows_name_every_lineage_segment():

@@ -11,8 +11,10 @@
 
 import { fileURLToPath } from 'node:url'
 
-import { type Browser, chromium, expect, test } from '@playwright/test'
+import { type Browser, expect, test } from '@playwright/test'
 import { createServer, type ViteDevServer } from 'vite'
+
+import { launchCoreChromium } from './harness'
 
 const desktopRoot = fileURLToPath(new URL('../..', import.meta.url))
 
@@ -56,7 +58,7 @@ test.beforeAll(async () => {
   })
   await server.listen()
   url = `${server.resolvedUrls!.local[0]}portal-composer-alignment-test`
-  browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+  browser = await launchCoreChromium()
 })
 
 test.afterAll(async () => {
@@ -142,6 +144,46 @@ test('single-row composer: every control shares one centre at every chat-text sc
       timeout: 10_000
     })
     expect(await attachTop()).toBeCloseTo(before, 0)
+  } finally {
+    await page.close()
+  }
+})
+
+// jsdom has no layout, so "the buttons stay on screen" can only be checked here (#176477).
+test('failed image prompt: a long text never pushes its buttons out of the chat column', async () => {
+  test.setTimeout(180_000)
+
+  const page = await browser.newPage({ viewport: { width: 1280, height: 840 }, reducedMotion: 'reduce' })
+
+  try {
+    await page.goto(url)
+    await expect(page.locator('[data-portal-composer] [data-slot="composer-surface"]')).toBeVisible({ timeout: 120_000 })
+    await page.evaluate(async () => {
+      const hooks = '/src/app/session/hooks/use-prompt-actions'
+      const { captureSubmissionDestination } = await import(/* @vite-ignore */ `${hooks}/submission-destination.ts`)
+      const { preparedSubmissionKey, writePreparedSubmission } = await import(/* @vite-ignore */ `${hooks}/prepared-submissions.ts`)
+      const session = 'portal-composer-alignment'
+      const destination = captureSubmissionDestination(session, async () => undefined)
+      const attachments = [{ id: 'photo', kind: 'image', label: 'photo.png' }]
+      const text = 'Use these real photos to create the characters. '.repeat(20)
+
+      await writePreparedSubmission(preparedSubmissionKey(session, destination, text, attachments), {
+        id: 'failed', owner: destination.owner, text, attachments, params: {}
+      })
+    })
+    await page.reload()
+
+    const column = page.locator('[data-slot="composer-above"]')
+
+    for (const width of [1280, 480]) {
+      await page.setViewportSize({ width, height: 840 })
+
+      for (const name of ['Restore image draft', 'Discard']) {
+        await expect(column.getByRole('button', { name })).toBeInViewport({ ratio: 1, timeout: 60_000 })
+      }
+
+      expect(await column.evaluate(el => el.scrollWidth - el.clientWidth), `width ${width}`).toBeLessThanOrEqual(0)
+    }
   } finally {
     await page.close()
   }

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import { registry } from '@/contrib'
 import { CHAT_OVERLAY_AREA, type ChatOverlay, useChatOverlay } from '@/sdk/areas'
+import { $selectedStoredSessionId } from '@/store/session'
 
 import { FloatingComposerSurface } from '../composer/floating-surface'
 import { caretOffsetInEditor } from '../composer/rich-editor'
@@ -219,6 +220,54 @@ it('drops stale actions across navigation and observes scroll state on the new d
   expect(live.get('b')!.scrolledUp).toBe(true)
   fireEvent.input(draft)
   expect(activity).toHaveBeenCalledTimes(1)
+})
+
+it('mounts the layer once per chat while a switch rebinds the runtime id', async () => {
+  let mounts = 0
+  const seen: (string | null)[] = []
+
+  function Counted() {
+    const { sessionId } = useChatOverlay()
+    useEffect(() => {
+      mounts += 1
+    }, [])
+    useEffect(() => {
+      seen.push(sessionId)
+    }, [sessionId])
+
+    return <span>runtime:{sessionId ?? 'none'}</span>
+  }
+
+  // The stored id is selected at the click; the runtime id drops to null and
+  // is bound again only after the resume's awaits.
+  const chat = (runtimeId: string | null) => (
+    <ComposerSurfaceProvider value="main">
+      <div data-chat-surface="">
+        <div data-slot="composer-bounds" />
+        <FloatingComposerSurface overlay={{ busy: false, focused: true, landing: false, sessionId: runtimeId }}>
+          <div data-slot="composer-dock">
+            <div data-slot="composer-surface" />
+          </div>
+        </FloatingComposerSurface>
+      </div>
+    </ComposerSurfaceProvider>
+  )
+
+  $selectedStoredSessionId.set('stored-a')
+  remove.push(registry.register({ id: 'counted', area: CHAT_OVERLAY_AREA, render: Counted }))
+  remove.push(() => $selectedStoredSessionId.set(null))
+  const { rerender } = render(chat('runtime-a'))
+  await screen.findByText('runtime:runtime-a')
+  act(() => {
+    $selectedStoredSessionId.set('stored-b')
+    rerender(chat(null))
+  })
+  await screen.findByText('runtime:none')
+  rerender(chat('runtime-b'))
+  await screen.findByText('runtime:runtime-b')
+
+  expect(mounts).toBe(2)
+  expect(seen).toEqual(['runtime-a', null, 'runtime-b'])
 })
 
 it('scopes focus and activity to the owning tile, without passing the draft or raw events', async () => {

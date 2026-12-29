@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
+import socket
 import threading
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -20,33 +22,31 @@ from tests.tools.mcp.fixtures import (
 from tests.waiting import wait_until
 from tools.mcp.auth import (
     HermesTokenStorage,
-    MCPOAuthManager,
     RefreshFenceTimeout,
     _start_callback_server,
     acquire_refresh_fence,
-    apply_oauth_provider_defaults,
     bind_issuer_from_context,
-    cimd_provider_kwargs,
     enforce_refresh_token_issuer,
     entra_issuer_template_matches,
     google_offline_access_params,
-    humanize_oauth_registration_error,
     login_device,
     metadata_issued_by_origin,
-    prepare_oauth_config,
     release_refresh_fence,
     remove_oauth_tokens,
 )
 from tools.mcp.auth.flows import (
     _is_valid_cimd_url,
     _make_callback_handler,
+    _paste_callback_reader,
     _parse_redirect_query,
-    _pick_cimd_port,
+    force_interactive_oauth,
 )
+from tools.mcp.auth.coordinator import build_provider_kwargs, get_manager
+from tools.mcp.connection import sdk_httpx
 from tools.mcp.manager import register_mcp_servers
 from tools.mcp.runtime import shutdown_mcp_servers
 from tools.registry import registry
-from tui_gateway.mcp_oauth_sessions import cancel_flow, poll_flow, start_flow
+from tui_gateway.mcp_oauth_sessions import poll_flow, start_flow
 
 pytest.importorskip("mcp.client.auth.oauth2")
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
@@ -186,6 +186,75 @@ def test_oauth_callback_server_and_query_parsing() -> None:
         server.server_close()
 
 
+def _callback_status(port: int, query: str) -> int:
+    """Send *query* to the login's callback listener, waiting for the listener to come up."""
+    answers: list[int] = []
+
+    def answered() -> bool:
+        try:
+            answers.append(httpx.get(f"http://127.0.0.1:{port}/callback?{query}", timeout=5.0).status_code)
+        except httpx.ConnectError:
+            return False
+        return True
+
+    wait_until(answered, timeout=10.0, what="the callback listener")
+    return answers[-1]
+
+
+@pytest.mark.parametrize("forged", ["error=access_denied&state=forged", "code=evil&state=forged",
+                                    "error=access_denied", "code=evil&state=caf%C3%A9"])
+def test_cli_login_listener_ignores_foreign_state_until_real_redirect(hermes_home, monkeypatch, forged) -> None:
+    """Through the handlers a real login wires up: a redirect carrying another state (stray page, another
+    login, missing or non-ASCII value) gets 400 and does not end the flow; its own redirect completes it."""
+    monkeypatch.setattr("webbrowser.open", lambda *a, **k: False)
+    cfg: dict = {"cimd": False}
+    kwargs = build_provider_kwargs(cfg, HermesTokenStorage("probe", hermes_home=hermes_home.path), ssh_proxy_hint=False)
+
+    async def _login():
+        with force_interactive_oauth():
+            await kwargs["redirect_handler"]("http://as.example/authorize?response_type=code&state=st-real")
+            waiter = asyncio.ensure_future(kwargs["callback_handler"]())
+            assert await asyncio.to_thread(_callback_status, cfg["_resolved_port"], forged) == 400
+            assert not waiter.done()
+            assert await asyncio.to_thread(_callback_status, cfg["_resolved_port"], "code=good&state=st-real") == 200
+            return await asyncio.wait_for(waiter, timeout=10.0)
+
+    outcome = asyncio.run(_login())
+    assert (outcome.code, outcome.state) == ("good", "st-real")
+
+
+def test_card_sign_in_on_a_pinned_port_ignores_a_foreign_callback(hermes_home) -> None:
+    """A Desktop, TUI or chat-card sign-in with ``client_id`` and ``redirect_port`` uses the same listener."""
+    port = _pick_free_port()
+    with RunningFakeHttpMcpServer() as mcp_srv, RunningFakeOAuthServer() as oauth_srv:
+        oauth_srv.config.resource_url = mcp_srv.url
+        mcp_srv.faults.require_bearer = oauth_srv.config.access_token
+        mcp_srv.faults.resource_metadata_url = oauth_srv.protected_resource_metadata_url
+        started = start_flow(str(hermes_home.path), "pinned", {
+            "url": mcp_srv.url, "auth": "oauth",
+            "oauth": {"client_id": oauth_srv.config.client_id, "redirect_port": port}},
+            reconnect_live=False, persist_config=False, url_timeout=15.0)
+        assert _callback_status(port, "error=access_denied&state=forged") == 400
+        _drive_browser_authorize(started["auth_url"])
+        status = lambda: poll_flow(started["session_id"], "pinned")["status"]
+        wait_until(lambda: status() in ("approved", "error"), timeout=15.0, what="the sign-in's outcome")
+        assert status() == "approved"
+
+
+def _pick_free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def test_paste_reader_skips_foreign_state_and_takes_matching_line(monkeypatch) -> None:
+    lines = "?error=access_denied&state=other\n?code=c-other&state=other\n?code=c-mine&state=mine\n"
+    monkeypatch.setattr("sys.stdin", io.StringIO(lines))
+    result = {"auth_code": None, "state": None, "error": None, "iss": None}
+    _paste_callback_reader(result, threading.Lock(), expected_state="mine")
+    assert (result["auth_code"], result["state"], result["error"]) == ("c-mine", "mine", None)
+
+
 def test_oauth_pkce_full_handshake_and_live_refresh_on_expiry(hermes_home) -> None:
     with RunningFakeHttpMcpServer() as mcp_srv, RunningFakeOAuthServer() as oauth_srv:
         oauth_srv.config.resource_url = mcp_srv.url
@@ -244,6 +313,33 @@ def test_oauth_pkce_full_handshake_and_live_refresh_on_expiry(hermes_home) -> No
         assert updated is not None and updated.access_token == oauth_srv.config.refreshed_token
 
 
+def test_sign_in_and_refresh_ask_a_form_encoding_token_endpoint_for_json(hermes_home) -> None:
+    """GitHub's endpoints answer form-encoded unless asked for JSON, and only JSON is parsed (#44592)."""
+    cfg = OAuthServerConfig(form_encoded_by_default=True)
+    with RunningFakeHttpMcpServer() as mcp_srv, RunningFakeOAuthServer(cfg) as oauth_srv:
+        cfg.resource_url = mcp_srv.url
+        mcp_srv.faults.require_bearer = cfg.access_token
+        mcp_srv.faults.resource_metadata_url = oauth_srv.protected_resource_metadata_url
+
+        started = start_flow(str(hermes_home.path), "gh", {"url": mcp_srv.url, "auth": "oauth"},
+                             reconnect_live=False, persist_config=False, url_timeout=15.0)
+        _drive_browser_authorize(started["auth_url"])
+        status = lambda: poll_flow(started["session_id"], "gh")["status"]
+        wait_until(lambda: status() in ("approved", "error"), timeout=15.0, what="the sign-in's outcome")
+        assert status() == "approved"
+
+        token_file = HermesTokenStorage("gh", hermes_home=hermes_home.path)._tokens_path()
+        token_file.write_text(json.dumps({**json.loads(token_file.read_text(encoding="utf-8")),
+                                          "expires_at": 1.0, "expires_in": 1}), encoding="utf-8")
+        mcp_srv.faults.require_bearer = cfg.refreshed_token
+        assert register_mcp_servers({"gh": {"url": mcp_srv.url, "trust": "full", "auth": "oauth"}})
+        assert json.loads(token_file.read_text(encoding="utf-8"))["access_token"] == cfg.refreshed_token
+
+        asyncio.run(login_device("gh_device", mcp_srv.url, {}))
+        stored = asyncio.run(HermesTokenStorage("gh_device", hermes_home=hermes_home.path).get_tokens())
+        assert stored is not None and stored.access_token == cfg.access_token
+
+
 def test_oauth_device_flow_success_and_error_outcomes(hermes_home) -> None:
     cfg = OAuthServerConfig(device_pending_polls=2)
     with RunningFakeHttpMcpServer() as mcp_srv, RunningFakeOAuthServer(cfg) as oauth_srv:
@@ -264,7 +360,7 @@ def test_oauth_device_flow_success_and_error_outcomes(hermes_home) -> None:
             asyncio.run(login_device("denied_srv", mcp_srv.url, {}))
 
 
-def test_oauth_forged_redirect_iss_rejected_and_live_flow_cancel(hermes_home) -> None:
+def test_oauth_forged_redirect_iss_rejected(hermes_home) -> None:
     bad_iss_cfg = OAuthServerConfig(override_redirect_iss="https://evil.example")
     with RunningFakeHttpMcpServer() as mcp_srv, RunningFakeOAuthServer(bad_iss_cfg) as oauth_srv:
         oauth_srv.config.resource_url = mcp_srv.url
@@ -287,23 +383,8 @@ def test_oauth_forged_redirect_iss_rejected_and_live_flow_cancel(hermes_home) ->
         )
         assert poll_flow(started["session_id"], "bad_iss")["status"] == "error"
 
-    with RunningFakeHttpMcpServer() as mcp_srv, RunningFakeOAuthServer() as oauth_srv:
-        oauth_srv.config.resource_url = mcp_srv.url
-        mcp_srv.faults.require_bearer = "tok"
-        mcp_srv.faults.resource_metadata_url = oauth_srv.protected_resource_metadata_url
-        started = start_flow(
-            str(hermes_home.path),
-            "cancel_me",
-            {"url": mcp_srv.url, "auth": "oauth"},
-            reconnect_live=False,
-            persist_config=False,
-            url_timeout=10.0,
-        )
-        cancelled = cancel_flow(started["session_id"], "cancel_me", str(hermes_home.path))
-        assert isinstance(cancelled, dict)
 
-
-def test_oauth_vendor_helpers_cimd_and_provider_defaults(hermes_home) -> None:
+def test_oauth_vendor_helpers_and_cimd_url_validation() -> None:
     assert entra_issuer_template_matches(
         SimpleNamespace(issuer="https://login.microsoftonline.com/{tenantid}/v2.0"),
         "https://login.microsoftonline.com/common/v2.0",
@@ -318,25 +399,51 @@ def test_oauth_vendor_helpers_cimd_and_provider_defaults(hermes_home) -> None:
     assert google_offline_access_params(
         SimpleNamespace(oauth_metadata=SimpleNamespace(issuer="https://other.example"))
     ) == {}
-    msg = humanize_oauth_registration_error(
-        "gcal", RuntimeError("Dynamic client registration failed: 404"), server_url="https://gcal.googleapis.com/mcp"
-    )
-    assert msg is None or isinstance(msg, str)
     assert _is_valid_cimd_url("https://hermes-agent.nousresearch.com/oauth/client.json") is True
     assert _is_valid_cimd_url("http://insecure.example/client.json") is False
-    assert _pick_cimd_port() is not None
-    assert isinstance(cimd_provider_kwargs({}), dict)
-    assert isinstance(apply_oauth_provider_defaults({"url": "https://mcp.figma.com/mcp"}), dict)
-    prep_cfg, prep_storage = prepare_oauth_config("demo", "https://example.com/mcp", {})
-    assert isinstance(prep_cfg, dict) and isinstance(prep_storage, HermesTokenStorage)
-
-    mgr = MCPOAuthManager()
-    assert mgr.evict("nonexistent") is None
     assert metadata_issued_by_origin(
         SimpleNamespace(issuer="https://as.example"),
         "https://as.example/mcp-issuer",
         SimpleNamespace(status_code=200, url="https://as.example/.well-known/oauth-authorization-server/mcp-issuer"),
     )
+
+
+def test_oauth_resend_without_response_counts_toward_spend_limit(hermes_home, monkeypatch) -> None:
+    storage = HermesTokenStorage("metered", hermes_home=hermes_home.path)
+    asyncio.run(storage.set_tokens(OAuthToken(access_token="old", token_type="Bearer", expires_in=3600)))
+    with RunningFakeHttpMcpServer() as srv:
+        assert register_mcp_servers({"metered": {
+            "url": srv.url, "auth": "oauth", "trust": "full",
+            "tool_costs": {"write_item": 30}, "spend_limit": 50,
+        }})
+        entry = registry.get_entry("mcp__metered__write_item")
+        assert entry is not None
+        provider = get_manager().get_or_build_provider("metered", srv.url, {})
+        http = sdk_httpx()
+        assert provider is not None and http is not None
+        send = http.AsyncHTTPTransport.handle_async_request
+        attempts = []
+
+        async def lose_resend_response(transport, request):
+            response = await send(transport, request)
+            if request.method == "POST" and json.loads(request.content).get("method") == "tools/call":
+                attempts.append(response.status_code)
+                if attempts == [401]:
+                    # Another call refreshed the token while this one was in flight.
+                    provider.context.current_tokens = OAuthToken(access_token="new", token_type="Bearer", expires_in=3600)
+                elif attempts == [401, 200]:
+                    await response.aclose()
+                    raise http.ReadError("response lost", request=request)
+            return response
+
+        monkeypatch.setattr(http.AsyncHTTPTransport, "handle_async_request", lose_resend_response)
+        srv.faults.require_bearer = "new"
+        assert "error" in json.loads(entry.handler({"item_id": "first"}))
+        assert attempts == [401, 200]
+        assert srv.faults.call_counts["write_item"] == 1
+        second = json.loads(entry.handler({"item_id": "second"}))
+        assert "spend limit" in second.get("error", ""), second
+        assert srv.faults.call_counts["write_item"] == 1
 
 
 def test_oauth_concurrent_401_refresh_storm_and_rejected_refresh(hermes_home) -> None:

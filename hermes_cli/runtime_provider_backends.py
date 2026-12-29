@@ -113,24 +113,12 @@ def _resolve_azure_foundry_runtime(*, requested_provider: str, model_cfg: dict[s
 # ── OpenRouter / bare custom fallback ──────────────────────────────────────────────────────
 
 
-def _resolve_openrouter_runtime(
-    *, requested_provider: str, explicit_api_key: Optional[str] = None, explicit_base_url: Optional[str] = None
-) -> dict[str, Any]:
-    """Terminal resolver: OpenRouter, or a bare/aliased ``custom`` endpoint. base_url precedence:
-    explicit > CUSTOM_BASE_URL > trusted ``model.base_url`` > OPENROUTER_BASE_URL > default.
-    OPENAI_BASE_URL never picks the endpoint (config.yaml is the single source of truth for endpoint
-    URLs); it is read only to keep an OPENAI_API_KEY bound to another host out of the OpenRouter
-    fallback. OpenRouter contexts prefer OPENROUTER_API_KEY; custom endpoints never receive the
-    OpenRouter key and only get env keys gated on their authoritative hosts."""
+def _openrouter_endpoint(requested_norm: str, model_cfg: dict[str, Any], explicit_base_url: Optional[str]):
     rp = _rp()
-    model_cfg = rp._get_model_config()
-    cfg_base_url = model_cfg.get("base_url") if isinstance(model_cfg.get("base_url"), str) else ""
-    cfg_provider = (model_cfg.get("provider") if isinstance(model_cfg.get("provider"), str) else "").strip().lower()
-    cfg_api_key = next((v.strip() for v in (model_cfg.get("api_key"), model_cfg.get("api")) if isinstance(v, str) and v.strip()), "")
-    requested_norm = (requested_provider or "").strip().lower()
-    # Aliases resolving to "custom" (ollama, vllm, …) follow bare-custom trust + routing rules.
-    if requested_norm and requested_norm != "custom" and rp._resolves_to_custom(requested_norm):
-        requested_norm = "custom"
+    cfg_base_url = model_cfg.get("base_url")
+    cfg_base_url = cfg_base_url if isinstance(cfg_base_url, str) else ""
+    provider = model_cfg.get("provider")
+    cfg_provider = provider.strip().lower() if isinstance(provider, str) else ""
     env_openrouter_base_url = get_secret_str("OPENROUTER_BASE_URL", "").strip()
     env_custom_base_url = get_secret_str("CUSTOM_BASE_URL", "").strip()
     use_config_base_url = bool(cfg_base_url.strip()) and not explicit_base_url and (
@@ -156,6 +144,107 @@ def _resolve_openrouter_runtime(
                 and base_url == (env_openrouter_base_url or "").rstrip("/"))
         )
     )
+    return base_url, use_config_base_url, is_openrouter_url, is_openrouter_context
+
+
+def _openrouter_env_binding(base_url: str) -> tuple[str, str]:
+    rp = _rp()
+    is_openrouter_url = base_url_host_matches(base_url, "openrouter.ai")
+    # Same read order as the credential pool and _resolve_api_key_provider_secret
+    # (.env, then scope-aware os.environ, raw op:// references yielding to the resolved
+    # scoped value). get_secret_str sees os.environ only, so a key living solely in
+    # ~/.hermes/.env was lost once the pool entry went exhausted/benched (#117667).
+    # OPENAI_API_KEY is a legacy home for an OpenRouter key. When OPENAI_BASE_URL binds it, it
+    # goes only to that origin: another scheme or port on the same host is another endpoint.
+    # Unbound, openrouter.ai gets it only when it is OpenRouter-shaped (sk-or-), so a real OpenAI
+    # key never reaches a third party.
+    from hermes_cli.config import get_env_value_prefer_dotenv
+    openai_key = get_env_value_prefer_dotenv("OPENAI_API_KEY") or ""
+    openai_base_url = get_secret_str("OPENAI_BASE_URL", "").strip()
+    if base_url_hostname(openai_base_url):
+        openai_origin = base_url_origin(openai_base_url)  # empty on a bad port: bound, matches nothing
+        openai_key_ok = bool(openai_origin[1]) and openai_origin == base_url_origin(base_url)
+    else:
+        openai_key_ok = not is_openrouter_url or rp.looks_like_openrouter_key(openai_key)
+    keys = (("OPENROUTER_API_KEY", get_env_value_prefer_dotenv("OPENROUTER_API_KEY")),
+            ("OPENAI_API_KEY", openai_key if openai_key_ok else ""))
+    return next(((name, str(key).strip()) for name, key in keys if rp.has_usable_secret(key)), ("", ""))
+
+
+def _openrouter_env_key(base_url: str) -> str:
+    return _openrouter_env_binding(base_url)[1]
+
+
+def current_env_binding(name: str, token: str) -> bool:
+    """A removed dotenv assignment can survive in both the process and the RPC scope."""
+    from agent.credential_pool import get_env_prefer_dotenv
+    from hermes_cli.env_loader import is_dotenv_publication
+    from hermes_cli.secret_snapshot import build_profile_secret_snapshot
+    from hermes_constants import get_hermes_home
+
+    if get_env_prefer_dotenv(name) != token:
+        return False
+    if not is_dotenv_publication(name, token):
+        return True  # shell or independently rotated scoped credential
+    # Re-attest the value without the possibly frozen launch environment.
+    return build_profile_secret_snapshot(get_hermes_home()).values.get(name) == token
+
+
+def openrouter_usage_route(entry=None) -> tuple[str | None, str]:
+    """Preview without loading a pool. None means revoked, not an anonymous login ("")."""
+    from agent.credential_pool_selection import eligible_pool_entries
+    from hermes_cli.config_store import ConfigStore
+
+    rp = _rp()
+    cfg = rp._FROZEN_RUNTIME_CONFIG.get()
+    if cfg is None:
+        cfg = ConfigStore.active().read(readonly=True, backup=False)
+    model = cfg.get("model")
+    model = model if isinstance(model, dict) else {}
+    if entry and not entry.source.startswith("env:") and rp._openrouter_should_use_pool("openrouter", model, None, None):
+        if eligible_pool_entries([entry]):
+            # Use the already-read config. runtime_base_url would re-read it and can
+            # trigger local model discovery during what must be a pure preview.
+            base = (entry.base_url or OPENROUTER_BASE_URL).rstrip("/")
+            configured = rp._config_base_url_for_provider(model, "openrouter")
+            if (base == OPENROUTER_BASE_URL and configured.lower().startswith("https://")
+                    and base_url_host_matches(configured, "openrouter.ai")):
+                base = configured
+            return entry.runtime_api_key, base
+    # Mirrors may have their own credential. Never infer a native account from one.
+    base_url, _, native, _ = _openrouter_endpoint("openrouter", model, None)
+    name, key = _openrouter_env_binding(base_url) if native else ("", "")
+    # Revalidate the source inference actually picked; never fall through to a
+    # different account when the selected key survives only in a launch scope.
+    if key and not current_env_binding(name, key):
+        return None, base_url
+    return key, base_url
+
+
+def openrouter_usage_key(entry=None) -> str | None:
+    return openrouter_usage_route(entry)[0]
+
+
+def _resolve_openrouter_runtime(
+    *, requested_provider: str, explicit_api_key: Optional[str] = None, explicit_base_url: Optional[str] = None
+) -> dict[str, Any]:
+    """Terminal resolver: OpenRouter, or a bare/aliased ``custom`` endpoint. base_url precedence:
+    explicit > CUSTOM_BASE_URL > trusted ``model.base_url`` > OPENROUTER_BASE_URL > default.
+    OPENAI_BASE_URL never picks the endpoint (config.yaml is the single source of truth for endpoint
+    URLs); it is read only to keep an OPENAI_API_KEY bound to another host out of the OpenRouter
+    fallback. OpenRouter contexts prefer OPENROUTER_API_KEY; custom endpoints never receive the
+    OpenRouter key and only get env keys gated on their authoritative hosts."""
+    rp = _rp()
+    model_cfg = rp._get_model_config()
+    cfg_base_url = model_cfg.get("base_url") if isinstance(model_cfg.get("base_url"), str) else ""
+    cfg_api_key = next((v.strip() for v in (model_cfg.get("api_key"), model_cfg.get("api")) if isinstance(v, str) and v.strip()), "")
+    requested_norm = (requested_provider or "").strip().lower()
+    # Aliases resolving to "custom" (ollama, vllm, …) follow bare-custom trust + routing rules.
+    if requested_norm and requested_norm != "custom" and rp._resolves_to_custom(requested_norm):
+        requested_norm = "custom"
+    base_url, use_config_base_url, is_openrouter_url, is_openrouter_context = _openrouter_endpoint(
+        requested_norm, model_cfg, explicit_base_url,
+    )
     # A ``providers:`` entry that owns the resolved URL and declares a credential supplies it: on a bare
     # ``custom`` route, and on an OpenRouter mirror off openrouter.ai (the built-in key is another account's).
     from hermes_cli.runtime_provider_custom import (_model_cfg_key_env_for, _owning_entry_credential,
@@ -163,22 +252,6 @@ def _resolve_openrouter_runtime(
     owned_route = requested_norm == "custom" or (is_openrouter_context and not is_openrouter_url)
     declared, entry_key = _owning_entry_credential(rp, base_url) if owned_route else (False, "")
     if is_openrouter_context:
-        # Same read order as the credential pool and _resolve_api_key_provider_secret
-        # (.env, then scope-aware os.environ, raw op:// references yielding to the resolved
-        # scoped value). get_secret_str sees os.environ only, so a key living solely in
-        # ~/.hermes/.env was lost once the pool entry went exhausted/benched (#117667).
-        # OPENAI_API_KEY is a legacy home for an OpenRouter key. When OPENAI_BASE_URL binds it, it
-        # goes only to that origin: another scheme or port on the same host is another endpoint.
-        # Unbound, openrouter.ai gets it only when it is OpenRouter-shaped (sk-or-), so a real OpenAI
-        # key never reaches a third party.
-        from hermes_cli.config import get_env_value_prefer_dotenv
-        openai_key = get_env_value_prefer_dotenv("OPENAI_API_KEY") or ""
-        openai_base_url = get_secret_str("OPENAI_BASE_URL", "").strip()
-        if base_url_hostname(openai_base_url):
-            openai_origin = base_url_origin(openai_base_url)  # empty on a bad port: bound, matches nothing
-            openai_key_ok = bool(openai_origin[1]) and openai_origin == base_url_origin(base_url)
-        else:
-            openai_key_ok = not is_openrouter_url or rp.looks_like_openrouter_key(openai_key)
         # A bare ``custom`` block on a trusted openrouter.ai ``model.base_url`` whose same-URL entries are
         # other accounts gets no pool from them: it sends the key declared beside it (an unexpanded
         # ``${VAR}`` is none). Otherwise the env keys keep their documented precedence.
@@ -187,7 +260,7 @@ def _resolve_openrouter_runtime(
         candidates = [explicit_api_key, *((cfg_api_key if "${" not in cfg_api_key else "",
                                           _model_cfg_key_env_for(model_cfg, base_url)) if own_block else ())]
         if not declared:  # an owning entry's declared credential replaces the implicit env keys
-            candidates += [get_env_value_prefer_dotenv("OPENROUTER_API_KEY"), openai_key if openai_key_ok else ""]
+            candidates.append(_openrouter_env_key(base_url))
     else:
         # ``model.api_key`` and ``model.key_env`` back a trusted config base_url only; the key_env
         # rung is what a bare ``provider: custom`` block relies on (#67453). CUSTOM_BASE_URL
@@ -298,3 +371,135 @@ def _resolve_external_process_runtime(provider: str, requested_provider: str) ->
     return rp._runtime(provider, "chat_completions", creds.get("base_url", "").rstrip("/"), creds.get("api_key", ""),
                        command=creds.get("command", ""), args=list(creds.get("args") or []),
                        source=creds.get("source", "process"), requested_provider=requested_provider, **pooled)
+
+
+# ── Read-only endpoint preview ─────────────────────────────────────────────────────────────
+
+
+def preview_base_url(requested: str, model: str, config: dict[str, Any]) -> str:
+    """The endpoint :func:`~hermes_cli.runtime_provider.resolve_runtime_provider` picks for *requested* and *model*
+    under *config*, or "" when that is not certain. Mints no token, picks no pool row and contacts no endpoint.
+
+    A caller may send the user's key there. So this walks the ladder's rungs with their own URL rules, and answers
+    only when every login the ladder could pick leads to the same endpoint.
+    """
+    rp = _rp()
+    requested = (requested or "").strip().lower()
+    if requested in ("", "auto", "moa", *rp._VERTEX_NAMES) or not model:
+        return ""
+    section = config.get("model")
+    try:
+        # With a model set, no rung asks a local server which one it has loaded.
+        with rp.frozen_runtime_config({**config, "model": {**(section if isinstance(section, dict) else {}), "default": model}}):
+            rp._raise_if_provider_disabled(requested)
+            urls = _preview_candidates(rp, requested, model)
+    except (rp.AuthError, OSError, ValueError):  # unreadable login store, malformed URL, unknown or disabled provider
+        return ""
+    return urls.pop() if len(urls) == 1 else ""
+
+
+def _preview_candidates(rp, requested: str, model: str) -> set[str]:
+    """Every endpoint a rung or login could give *requested*. "" stands for one that is not known here."""
+    model_cfg = rp._get_model_config()
+    # On this opt-in codex calls the endpoint in its own config, for its own providers and for named entries.
+    codex = str(model_cfg.get("openai_runtime") or "").strip().lower() == "codex_app_server"
+    if codex and requested in ("openai", "openai-codex"):
+        return {""}
+    if requested != "azure-foundry":  # that rung comes before the named entries
+        if entry := rp._get_named_custom_provider(requested, resolve_credentials=False):
+            named = rp._normalize_custom_provider_name(requested) != "custom"  # codex has no id for a bare `custom`
+            return {""} if codex and named else _preview_named(rp, requested, model, entry)
+        if requested in rp._LLAMACPP_ALIASES:
+            return {""}  # the managed server
+        expanded, direct = rp.expand_direct_api_alias(requested, None)
+        if direct:
+            return {direct.rstrip("/")}
+        requested = expanded or requested
+    route = rp.resolve_provider(requested)
+    if codex and route == "openai-codex":
+        return {""}
+    if route == "custom":
+        url, configured, *_ = _openrouter_endpoint(route, model_cfg, None)
+        known = configured or get_secret_str("CUSTOM_BASE_URL", "").strip()
+        # A login stored for the bare `custom` route answers before the endpoint above, at its own URL.
+        rows = [row for row in rp.auth_mod.read_credential_pool(route) if isinstance(row, dict)]
+        return {rp._runtime(route, "", url, "")["base_url"] if known else "",
+                *(_preview_login(rp, route, model, model_cfg, row) for row in rows)}
+    if route == "openrouter":
+        fallback = _openrouter_endpoint(requested, model_cfg, None)[0]
+        pooled = rp._openrouter_should_use_pool(requested, model_cfg, None, None)
+        return {fallback} | (_preview_logins(rp, route, model, model_cfg, "") if pooled else set())
+    if route == "bedrock":
+        return _preview_bedrock(rp, model)
+    registered = rp.PROVIDER_REGISTRY.get(route)
+    if registered is None:
+        return {""}
+    env_url = (rp._qwen_base_url() if route == "qwen-oauth" else rp.provider_env_base_url(registered)).rstrip("/")
+    default = (registered.inference_base_url or "").rstrip("/")
+    saved = rp._config_base_url_for_provider(model_cfg, route)
+    if _derives_endpoint(route, bool(saved), bool(env_url)):
+        return {""}
+    if requested == "azure-foundry":  # its rung reads no login
+        return {_preview_login(rp, route, model, model_cfg, {"base_url": env_url})}
+    urls = _preview_logins(rp, route, model, model_cfg, env_url)
+    host = base_url_hostname(saved)
+    # A URL left over from another provider. xai-oauth is not judged: its rung only takes xAI's own hosts.
+    leftover = (route != "xai-oauth" and host != base_url_hostname(default) and host in map(base_url_hostname, urls)
+                and rp._is_other_provider_inference_host(route, saved))
+    return {""} if leftover else urls
+
+
+def _preview_named(rp, requested: str, model: str, entry: dict[str, Any]) -> set[str]:
+    """A ``providers:`` entry's endpoint. OpenCode moves ``/v1`` by model, but only off the credential-pool path."""
+    from hermes_cli.models import normalize_opencode_base_url, opencode_model_api_mode
+    from hermes_cli.runtime_provider_custom import _opencode_family_for_custom
+
+    url = rp._runtime("custom", "", str(entry["base_url"]).rstrip("/"), "")["base_url"]
+    family = _opencode_family_for_custom(requested, url)
+    if family is None or entry.get("api_mode"):
+        return {url}
+    return {url, *(normalize_opencode_base_url(family, opencode_model_api_mode(family, name), url)
+                   for name in (model, str(entry.get("model") or "")) if name)}
+
+
+def _preview_bedrock(rp, model: str) -> set[str]:
+    from agent.bedrock_adapter import bedrock_openai_base_url, bedrock_openai_uses_mantle, resolve_bedrock_runtime_region
+
+    if not bedrock_openai_uses_mantle(model) or rp.auth_mod.read_credential_pool("bedrock"):
+        return {""}
+    return {bedrock_openai_base_url(resolve_bedrock_runtime_region())}
+
+
+def _derives_endpoint(route: str, saved: bool, from_env: bool) -> bool:
+    """Whether *route*'s profile picks its endpoint from the key. A *saved* URL replaces only the registry default,
+    so it does not settle the endpoint of a provider whose pool rows are seeded with the one their key gives. A URL
+    *from_env* does, unless the profile seeds its own rows: it may give each one an endpoint of its account."""
+    from agent.credential_pool.seeding import _ENV_SEED_PROFILE_BASE_URL
+    from providers import get_provider_profile
+    from providers.base import ProviderProfile
+
+    kind = type(get_provider_profile(route) or ProviderProfile(route))
+    if kind.seed_pool_credentials is not ProviderProfile.seed_pool_credentials:
+        return True
+    if from_env:
+        return False
+    return route in _ENV_SEED_PROFILE_BASE_URL if saved else kind.runtime_base_url is not ProviderProfile.runtime_base_url
+
+
+def _preview_logins(rp, route: str, model: str, model_cfg: dict[str, Any], env_url: str) -> set[str]:
+    """The endpoint of *route*'s environment key, of each stored pool row and of its sign-in."""
+    logins = [{"base_url": env_url, "source": "env:"}]
+    logins += [row for row in rp.auth_mod.read_credential_pool(route) if isinstance(row, dict)]
+    state = rp.auth_mod.get_provider_auth_state(route) or {}
+    if own := state.get("inference_base_url") or state.get("base_url"):
+        logins.append({"base_url": own, "inference_base_url": own})
+    return {_preview_login(rp, route, model, model_cfg, login) for login in logins}
+
+
+def _preview_login(rp, route: str, model: str, model_cfg: dict[str, Any], login: dict[str, Any]) -> str:
+    """The URL half of ``_resolve_runtime_from_pool_entry`` for one stored login."""
+    from agent.credential_pool import PooledCredential
+
+    entry = PooledCredential.from_dict(route, login)
+    api_mode, url = rp._pool_entry_mode_and_url(route, entry, model_cfg, model, rp._pool_entry_base_url(entry).rstrip("/"))
+    return str(rp._runtime(route, api_mode, rp._finalize_base_url(route, api_mode, url), "")["base_url"] or "").rstrip("/")

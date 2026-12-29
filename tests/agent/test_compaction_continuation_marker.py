@@ -13,8 +13,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.context_compressor import COMPRESSION_CONTINUATION_USER_CONTENT
-from agent.conversation_compression import _ensure_compressed_has_user_turn, _fold_todo_snapshot
+from agent.compaction.context_compressor import COMPRESSION_CONTINUATION_USER_CONTENT
+from agent.compaction.conversation_compression import _ensure_compressed_has_user_turn, _fold_todo_snapshot
 from persistence.conversation.messages import NewMessage
 from session_rules.turns import (
     SUMMARY_PREFIX, _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT, _SUMMARY_END_MARKER,
@@ -44,7 +44,7 @@ def test_marker_is_added_only_while_a_model_call_is_in_flight(monkeypatch):
     """A mid-turn compaction re-states the request on the carrier and the turn finishes: the next
     compaction, between turns, has no human row to restore and no call to continue. A turn a background
     process then wakes in the same chat is in flight when it compacts, and still gets the marker."""
-    monkeypatch.setattr("agent.context_compressor.call_llm", _aux_llm)
+    monkeypatch.setattr("agent.compaction.context_compressor.call_llm", _aux_llm)
     compressor = _make_compressor()
     turn = _oversized_active_turn()
     mid_turn = compressor.compress(turn, current_tokens=90_000, force=True)

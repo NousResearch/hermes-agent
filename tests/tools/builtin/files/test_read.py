@@ -24,10 +24,99 @@ def _j(raw: str) -> dict:
     return json.loads(raw)
 
 
+def test_missing_folder_note_is_not_repeated_after_the_folder_appears(tmp_path, monkeypatch):
+    """The short-lived miss cache rechecks only the file, so it must not replay a claim about its folder."""
+    _bind_local(monkeypatch, tmp_path)
+    wanted = tmp_path / "gone" / "a.py"
+    assert "does not exist" in _j(read_file_tool(str(wanted), task_id="folder-note"))["error"]
+    wanted.parent.mkdir()
+    (wanted.parent / "ab.py").write_text("x = 1\n", encoding="utf-8")
+    again = _j(read_file_tool(str(wanted), task_id="folder-note"))
+    assert "does not exist" not in again["error"], again
+    assert again["similar_files"] == [str(wanted.parent / "ab.py")]
+
+
+@pytest.mark.parametrize("search", [False, True])
+def test_compaction_restarts_only_the_target_tasks_repeat_guard(tmp_path, monkeypatch, search):
+    _bind_local(monkeypatch, tmp_path)
+    path = tmp_path / "moving.txt"
+
+    def retrieve(task):
+        if search:
+            return _j(file_tools.search_tool("flag", path=str(path), task_id=task))
+        return _j(read_file_tool(str(path), limit=1, task_id=task))
+
+    for size in range(1, 4):
+        path.write_text("flag" * size if search else "flag-new\n" + "x" * size, encoding="utf-8")
+        for task in ("compact", "control"):
+            assert ("flag" * size if search else "flag-new") in json.dumps(retrieve(task))
+    file_tools_read_tracking.reset_file_dedup("compact")
+    path.write_text("flag-new" if search else "flag-new\nxxxx", encoding="utf-8")
+    fresh = retrieve("compact")
+    assert "flag-new" in json.dumps(fresh) and "_warning" not in fresh
+    assert "BLOCKED" in retrieve("control")["error"]
+
+
 def _bind_local(monkeypatch, tmp_path):
     monkeypatch.setenv("TERMINAL_ENV", "local")
     monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+
+
+@pytest.mark.parametrize("width, tail", [(58, "next"), (59, "next"), (59, "")])
+def test_read_budget_distinguishes_clipping_from_paging(monkeypatch, tmp_path, width, tail):
+    _bind_local(monkeypatch, tmp_path)
+    home = tmp_path / ".hermes"
+    home.mkdir(exist_ok=True)
+    (home / "config.yaml").write_text("file_read_max_chars: 60\n", encoding="utf-8")
+    path = tmp_path / "boundary.txt"
+    path.write_text("x" * width + "\n" + tail, encoding="utf-8")
+    result = _j(read_file_tool(str(path), task_id=tmp_path.name))
+    assert result["content"] == "1|" + "x" * 58
+    assert bool(result.get("truncated_lines")) == (width > 58)
+    assert result.get("next_offset") == (2 if tail else None)
+    assert ("Use offset=" in result["hint"]) == bool(tail)
+
+
+def test_cell_can_follow_line_pages_without_skipping_or_looping(monkeypatch, tmp_path):
+    _bind_local(monkeypatch, tmp_path)
+    path = tmp_path / "array.json"
+    path.write_text(json.dumps(list(range(7)), indent=2), encoding="utf-8")
+    assert "next_offset" not in _j(read_file_tool(str(path), limit=3))
+    chunks = []
+    pos = 1
+    with file_tools_read_tracking.programmatic_file_read():
+        while pos:
+            page = _j(read_file_tool(str(path), offset=pos, limit=3))
+            chunks.append(page["text"])
+            pos = page.get("next_offset")
+            assert not pos or pos == 1 + 3 * len(chunks) <= 9
+    assert json.loads("\n".join(chunks)) == list(range(7))
+
+
+def test_extracted_notebook_pages_keep_blank_rows_and_flag_clipped_lines(monkeypatch, tmp_path):
+    """Paging an extracted .ipynb must rebuild it exactly: a blank last row of a page
+    (or a blank-only page) was dropped while next_offset moved past it (#170199)."""
+    from tools.builtin.files.extract import extract_document_bytes
+    from tools.results import get_max_line_length
+    _bind_local(monkeypatch, tmp_path)
+    nb = tmp_path / "nb.ipynb"
+    nb.write_text(json.dumps({"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": [
+        {"cell_type": "markdown", "metadata": {}, "source": ["alpha\n", "\n", "beta\n", "gamma\n", "\n", "last"]}]}))
+    expected = extract_document_bytes(nb.read_bytes(), str(nb)).splitlines()
+    assert _j(read_file_tool(str(nb), offset=6, limit=1))["content"] == "6|"
+    chunks, pos = [], 1
+    with file_tools_read_tracking.programmatic_file_read():
+        while pos:
+            page = _j(read_file_tool(str(nb), offset=pos, limit=2))
+            chunks.append(page["text"])
+            pos = page.get("next_offset")
+    assert "\n".join(chunks).split("\n") == expected
+
+    long_nb = tmp_path / "long.ipynb"
+    long_nb.write_text(json.dumps({"nbformat": 4, "cells": [
+        {"cell_type": "markdown", "source": ["x" * (get_max_line_length() + 10)]}]}))
+    assert _j(read_file_tool(str(long_nb)))["truncated_lines"] is True
 
 
 @settings(max_examples=12)
@@ -60,6 +149,185 @@ def test_pagination_reconstructs_file_across_transports(tmp_path_factory, lines,
             offset += page_size
             assert offset <= len(expected_lines) + 1
     assert reconstructed == expected_lines
+
+
+def test_native_deep_page_skips_whole_chunks_and_matches_shell(tmp_path):
+    """A page deep in a big file must not walk every earlier line one ``find`` at a
+    time, and skipping whole chunks must keep the page, counts and snapshot equal to
+    the ``sed | cut`` transport around chunk edges and lines spanning chunks."""
+    from tools.builtin.files import operations as ops_mod
+
+    finds = [0]
+    full_counts = []
+
+    class _Counted(bytes):
+        def count(self, sub, *args):
+            if not args:
+                full_counts.append(len(self))
+            return super().count(sub, *args)
+
+        def find(self, *a):
+            finds[0] += 1
+            return super().find(*a)
+
+    class _Fh:
+        def __init__(self, fh):
+            self._fh = fh
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._fh.close()
+
+        def read(self, n=-1):
+            return _Counted(self._fh.read(n))
+
+        def seek(self, *a):
+            return self._fh.seek(*a)
+
+    def counting_open(path, mode="r", *a, **kw):
+        return _Fh(open(path, mode, *a, **kw))
+
+    mib = 1 << 20
+    short = tmp_path / "short.txt"  # 3 MiB of 2-byte lines: 1.5M lines, newline on each chunk edge
+    short.write_bytes(b"x\n" * (3 * mib // 2) + b"tail")
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    with patch.object(ops.shell, "native_read_enabled", return_value=True), \
+            patch.object(ops_mod, "open", counting_open, create=True):
+        deep = ops.read_file(str(short), offset=mib + 7, limit=10)
+        full_counts.clear()
+        sparse = tmp_path / "sparse.txt"
+        sparse.write_bytes((b"a" * 8191 + b"\n") * 256 + b"answer")
+        assert ops.read_file(str(sparse), offset=257, limit=1).content.startswith("257|answer")
+        assert mib not in full_counts
+    assert deep.total_lines == 3 * mib // 2 + 1 and deep.content.startswith(f"{mib + 7}|x")
+    assert finds[0] < mib // 4, finds[0]  # per-line walk would be ~1M finds
+
+    spanning = tmp_path / "spanning.txt"  # one line crosses two chunk edges; no trailing newline
+    spanning.write_bytes(b"a\n" * (mib // 2 - 1) + b"Z" * (2 * mib) + b"\nend\nlast")
+    edge = mib // 2
+    for path in (short, spanning):
+        for offset in (edge - 1, edge, edge + 1, edge + 2, mib - 1, mib, mib + 1, 3 * mib // 2, 3 * mib // 2 + 1, 10**7):
+            got = {}
+            for native in (True, False):
+                with patch.object(ops.shell, "native_read_enabled", return_value=native):
+                    r = ops.read_file(str(path), offset=offset, limit=3)
+                got[native] = (r.content, r.total_lines, r.truncated, r.error, r.hint)
+            assert got[True] == got[False], (path.name, offset)
+
+
+@pytest.mark.platforms("posix")
+def test_tail_of_a_log_that_grows_after_every_scan_still_answers(tmp_path, monkeypatch):
+    _bind_local(monkeypatch, tmp_path)
+    log = tmp_path / "live.log"
+    log.write_text("".join(f"row-{i}\n" for i in range(1, 21)), encoding="utf-8")
+    scan = ShellFileOperations._read_file_native
+
+    def scan_then_grow(self, *args, **kwargs):
+        result = scan(self, *args, **kwargs)
+        with log.open("a", encoding="utf-8") as fh:
+            fh.write("later\n")
+        return result
+
+    monkeypatch.setattr(ShellFileOperations, "_read_file_native", scan_then_grow)
+    got = _j(read_file_tool(str(log), offset=-3, task_id="tgrow"))
+    assert got.get("content") == "18|row-18\n19|row-19\n20|row-20", got
+    assert got["total_lines"] == 20 and not got.get("truncated")
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("replacement", [b"aaaa\nxx\ny\n", b"aaaaa\nx\n\n\n", b"replacement\nlog\nregrew\n"])
+def test_tail_relocates_after_rewrite(tmp_path, monkeypatch, replacement):
+    from tools.builtin.files import models
+
+    _bind_local(monkeypatch, tmp_path)
+    log = tmp_path / "rewrite.log"
+    log.write_bytes(b"aaaaa\nx\ny\n")
+    locate = models.tail_start_byte
+
+    def rewrite(*args):
+        start = locate(*args)
+        log.write_bytes(replacement)
+        return start
+
+    monkeypatch.setattr(models, "tail_start_byte", rewrite)
+    result = _j(read_file_tool(str(log), offset=-2, task_id="rewrite"))
+    lines = replacement.decode().splitlines()
+    assert result["content"] == f"{len(lines)-1}|{lines[-2]}\n{len(lines)}|{lines[-1]}"
+
+
+@pytest.mark.platforms("posix")
+def test_small_tail_accepts_append_after_sampling(tmp_path, monkeypatch):
+    _bind_local(monkeypatch, tmp_path)
+    log = tmp_path / "tiny.log"
+    log.write_bytes(b"a\nb\nc\n")
+    original = ShellFileOperations._page_stat
+
+    def append_after_sample(*args):
+        with log.open("ab") as stream:
+            stream.write(b"d\n")
+        return original(*args)
+
+    monkeypatch.setattr(ShellFileOperations, "_page_stat", staticmethod(append_after_sample))
+    result = _j(read_file_tool(str(log), offset=-2, task_id="short-log"))
+    assert result.get("content") == "3|c\n4|d"
+
+
+@pytest.mark.platforms("posix")
+def test_tail_dedup_after_append(tmp_path, monkeypatch):
+    _bind_local(monkeypatch, tmp_path)
+    log = tmp_path / "append.log"
+    log.write_bytes(b"a\nb\nc\n")
+    read_file_tool(str(log), offset=2, limit=3, task_id="append")
+    metadata = file_tools._file_metadata
+
+    def grow(path):
+        version = metadata(path)
+        monkeypatch.setattr(file_tools, "_file_metadata", metadata)
+        with log.open("ab") as stream:
+            stream.write(b"d\n")
+        return version
+
+    monkeypatch.setattr(file_tools, "_file_metadata", grow)
+    result = _j(read_file_tool(str(log), offset=-3, limit=3, task_id="append"))
+    assert result["content"] == "2|b\n3|c\n4|d"
+
+
+@pytest.mark.platforms("posix")
+def test_native_tail_matches_counted_read(tmp_path, monkeypatch):
+    """The one-snapshot tail returns what counting and then reading that offset returns."""
+    mib = 1 << 20
+    bodies = [b"", b"\n", b"a", b"a\n", b"\n\n\n", b"a\r\nb\r\nc", b"\xef\xbb\xbfa\nb\n",
+              b"x" * (mib - 1) + b"\nend\n", b"x" * mib + b"\nend", b"a\n" + b"y" * (2 * mib + 5) + b"\nz\n",
+              "\u20ac\n".encode() * 300_000]
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)))
+    for n, body in enumerate(bodies):
+        path = tmp_path / f"t{n}.log"
+        path.write_bytes(body)
+        total = ops.read_file(str(path), 1, 1).total_lines
+        for lines in (1, 2, 3, 2000, 262_144, 10**9):
+            limit = min(lines, 2000)
+            start = max(1, total - lines + 1)
+            counted = ops.read_file(str(path), start, limit)
+            offset, page = ops.read_tail(str(path), lines, limit)
+            assert (offset, page.to_dict(), page._snapshot) == (start, counted.to_dict(), counted._snapshot), (n, lines)
+
+
+@pytest.mark.parametrize("native", [True, False], ids=["native", "shell"])
+def test_mostly_ascii_columnar_data_is_refused_and_text_with_that_suffix_still_reads(tmp_path, monkeypatch, native):
+    """A plain-encoded string column has no NUL in its first KB, so only the format's magic keeps read_file from
+    paging raw column bytes as text. A text file with the same suffix (a git-lfs pointer) must keep reading."""
+    _bind_local(monkeypatch, tmp_path)
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "1" if native else "0")
+    rows = b"".join(f"user_{i:05d},a@example.com;".encode() for i in range(200))
+    for name, magic in (("u.parquet", b"PAR1"), ("nul.parquet", b"PAR1\x15\0\x15\0"), ("u.parq", b"PAR1"), ("u.orc", b"ORC"), ("u.feather", b"FEA1")):
+        (tmp_path / name).write_bytes(magic + rows + magic)
+        refused = _j(read_file_tool(str(tmp_path / name), task_id=f"bin-{name}"))
+        assert not refused["content"] and "Binary file" in refused["error"], refused
+    for name in ("lfs.parquet", "lfs.avif", "lfs.whl", "synth.orc"):
+        (tmp_path / name).write_text("version https://git-lfs.github.com/spec/v1\nsize 12\n", encoding="utf-8")
+        assert _j(read_file_tool(str(tmp_path / name), task_id=f"text-{name}"))["content"].startswith("1|version")
 
 
 @settings(max_examples=20)
@@ -96,6 +364,13 @@ def test_utf16_and_binary_disclosure_and_raw_read_cap(tmp_path, monkeypatch, nat
         r = ops.read_file(str(p))
         assert r.error is None, (name, r.error)
         assert r.content == expected, (name, r.content)
+        assert r.total_lines == 2 and not r.truncated, (name, r.total_lines)  # final newline is no phantom row
+
+    # A selected blank last row keeps its gutter, like the UTF-8 read paths (#170199).
+    blank_tail = tmp_path / "blank_tail.txt"
+    blank_tail.write_bytes("a\nb\n\n".encode("utf-16"))
+    page = ops.read_file(str(blank_tail), offset=2, limit=2)
+    assert (page.content, page.total_lines) == ("2|b\n3|", 3)
 
     # Binary magic detection & lying extension disclosure.
     assert "PNG" in identify_binary_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
@@ -132,6 +407,24 @@ def test_utf16_and_binary_disclosure_and_raw_read_cap(tmp_path, monkeypatch, nat
     assert r_ok.error is None and r_ok.content == "ok\n"
 
 
+@pytest.mark.parametrize("native", [True, False], ids=["native", "shell"])
+def test_utf16_empty_and_past_eof_read_like_utf8(tmp_path, monkeypatch, native):
+    """A BOM-only UTF-16 file reads as empty (no U+FFFD line), and a past-EOF offset
+    names the recovery offset, like the UTF-8 path."""
+    _bind_local(monkeypatch, tmp_path)
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "1" if native else "0")
+    for name, data in (("le.txt", b"\xff\xfe"), ("be.txt", b"\xfe\xff")):
+        (tmp_path / name).write_bytes(data)
+        r = _j(read_file_tool(str(tmp_path / name), task_id=f"empty-{name}"))
+        assert (r["content"], r["total_lines"], r.get("error")) == ("", 0, None), r
+        assert "empty" in r["hint"]
+    two = tmp_path / "two.txt"
+    two.write_bytes("a\nb\n".encode("utf-16"))
+    r = _j(read_file_tool(str(two), offset=9, task_id="eof"))
+    assert (r["content"], r["total_lines"]) == ("", 2)
+    assert "Retry with offset <= 2" in r["hint"] and "Transcoded from" in r["hint"]
+
+
 def test_shell_monster_line_clamp_utf8_safe_and_past_eof_note(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "0")
     ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
@@ -162,6 +455,31 @@ def test_shell_monster_line_clamp_utf8_safe_and_past_eof_note(tmp_path, monkeypa
     assert normalize_read_pagination(0, -5) == (1, 1)
     assert count_conflict_blocks("1|<<<<<<< HEAD\n2|a\n3|=======\n4|b\n5|>>>>>>> main\n") == 1
     assert count_conflict_blocks("1|<<<<<<< HEAD\n2|a\n") == 0
+
+
+def test_a_change_within_one_step_of_the_file_clock_is_served(tmp_path, monkeypatch):
+    """Two writes of the same size can leave every timestamp as it was."""
+    live = tmp_path / "colors.txt"
+    live.write_text("cyan\n", encoding="utf-8")
+    frozen = file_tools_read_tracking._file_metadata(str(live))
+    real_read = ShellFileOperations.read_file
+
+    def read(self, *args, **kwargs):
+        result = real_read(self, *args, **kwargs)
+        result._snapshot = (*frozen, result._snapshot[-1])
+        return result
+
+    # However slow the machine is, the file counts as just written.
+    monkeypatch.setattr(file_tools_read_tracking, "_FILE_CLOCK_STEP_NS", 10**18)
+    monkeypatch.setattr(ShellFileOperations, "read_file", read)
+    monkeypatch.setattr(file_tools_read_tracking.os, "stat", lambda path, _stat=os.stat, _first=os.stat(live), **kw:
+                        _first if str(path) == str(live) else _stat(path, **kw))
+    monkeypatch.setattr(file_tools_read_tracking.os, "fstat", lambda fd, _fstat=os.fstat, _first=os.stat(live):
+                        _first if _fstat(fd).st_ino == _first.st_ino else _fstat(fd))
+    for color in ("cyan", "gold", "pink"):
+        live.write_text(f"{color}\n", encoding="utf-8")
+        assert f"1|{color}" in _j(read_file_tool(str(live), task_id="tick")).get("content", "")
+    assert _j(read_file_tool(str(live), task_id="tick"))["status"] == "unchanged"
 
 
 def test_read_views_tail_directory_unicode_retry_and_dedup_loop(tmp_path, monkeypatch):
@@ -224,6 +542,16 @@ def test_read_views_tail_directory_unicode_retry_and_dedup_loop(tmp_path, monkey
         reset_current_write_origin(tok)
     assert all("1|v2" in r["content"] for r in loop[:3]) and "_warning" in loop[2]
     assert "BLOCKED" in (loop[3].get("error") or "") and "content" not in loop[3]
+
+    # A region whose content changes between reads (an external writer, same size) is not a loop:
+    # every read serves the new content with no "unchanged" warning and no block.
+    live = tmp_path / "colors.txt"
+    changing = []
+    for color in ("cyan", "gold", "pink", "mint"):
+        live.write_text(f"{color}\nblue\n", encoding="utf-8")
+        changing.append(_j(read_file_tool(str(live), task_id="tchange")))
+    assert [f"1|{c}" in r.get("content", "") for c, r in zip(("cyan", "gold", "pink", "mint"), changing)] == [True] * 4
+    assert not any("_warning" in r or r.get("error") for r in changing)
 
     # Negative cache: a repeated miss is served from the cache without touching the backend, per task;
     # out-of-band creation then defeats the cache immediately.
@@ -339,3 +667,33 @@ def test_read_file_on_fifo_errors_without_blocking(tmp_path, monkeypatch):
     os.mkfifo(fifo)
     res = _j(read_file_tool(str(fifo), task_id="tfifo"))
     assert res.get("success") is False and "block" in res.get("note", "").lower()
+
+
+@pytest.mark.platforms("posix")
+def test_a_remote_folder_reads_exactly_like_a_local_one(tmp_path, monkeypatch):
+    """Docker, SSH and device backends answer read_file on a folder with the host's own listing, through
+    the real shell and this OS's own ``stat``. What is neither file nor folder is still refused unopened."""
+    _bind_local(monkeypatch, tmp_path)
+    folder = tmp_path / "work dir"
+    (folder / "zeta sub").mkdir(parents=True)
+    for name in ("alpha.txt", "-rf", ".hidden", "sp ace", "new\nline", "it's", "*", "$HOME"):
+        (folder / name).write_text("hello\n", encoding="utf-8")
+    (folder / "link").symlink_to("zeta sub")
+    (folder / "dangling").symlink_to("../no/such")
+    os.mkfifo(folder / "pipe")
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "bundle.docx").mkdir()
+    (tmp_path / "Tool.app").mkdir()
+    denied = tmp_path / ".hermes" / "mcp-tokens"
+    denied.mkdir(parents=True)
+    folders = [folder, tmp_path / "empty", tmp_path / "bundle.docx", tmp_path / "Tool.app", denied]
+
+    local = [_j(read_file_tool(str(p), task_id="tremotedir")) for p in folders]
+    monkeypatch.setattr("tools.builtin.files.tool._file_ops_uses_host_paths", lambda _ops: False)
+    monkeypatch.setattr(ShellFileOperations, "_native_read_enabled", lambda _self: False)
+    remote = [_j(read_file_tool(str(p), task_id="tremotedir")) for p in folders]
+
+    assert remote == local
+    assert local[0]["total_entries"] == 12 and "Access denied" in local[-1]["error"]
+    for special in ("pipe", "dangling"):
+        assert "not a regular file" in _j(read_file_tool(str(folder / special), task_id="tremotedir"))["error"]

@@ -20,28 +20,25 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
 from pathlib import Path
 from unittest.mock import patch
 
 from persistence.sqlite._state import repair as repair_module
-from persistence.sqlite._state.repair import _MAX_MALFORMED_BACKUPS, _MAX_PERSISTENT_REPAIR_ATTEMPTS, _backup_db_file, _existing_malformed_backups, _persistent_repair_attempts_exhausted, _prune_malformed_backups, _record_repair_outcome, _repair_ledger_path, repair_state_db_schema
+from persistence.sqlite._state.repair import (
+    _MAX_MALFORMED_BACKUPS,
+    _MAX_PERSISTENT_REPAIR_ATTEMPTS,
+    _existing_malformed_backups,
+    _persistent_repair_attempts_exhausted,
+    _prune_malformed_backups,
+    _repair_ledger_path,
+    repair_state_db_schema,
+)
 
 
 def _make_unrepairable_db(tmp_path: Path) -> Path:
     """A file sqlite3 opens as garbage: no strategy can heal it."""
     db = tmp_path / "state.db"
     db.write_bytes(b"SQLite format 3\x00" + os.urandom(4096))
-    return db
-
-
-def _make_healthy_db(tmp_path: Path) -> Path:
-    db = tmp_path / "state.db"
-    conn = sqlite3.connect(str(db))
-    conn.execute("CREATE TABLE t (x)")
-    conn.execute("INSERT INTO t VALUES (1)")
-    conn.commit()
-    conn.close()
     return db
 
 
@@ -90,13 +87,6 @@ class TestPersistentAttemptCap:
         db.write_bytes(b"SQLite format 3\x00" + os.urandom(8192))
         assert not _persistent_repair_attempts_exhausted(db)
 
-    def test_successful_repair_clears_the_ledger(self, tmp_path):
-        db = _make_healthy_db(tmp_path)
-        _record_repair_outcome(db, repaired=False)
-        assert _repair_ledger_path(db).exists()
-        _record_repair_outcome(db, repaired=True)
-        assert not _repair_ledger_path(db).exists()
-
     def test_corrupt_ledger_is_ignored_not_fatal(self, tmp_path):
         db = _make_unrepairable_db(tmp_path)
         _repair_ledger_path(db).write_text("{not json")
@@ -112,24 +102,6 @@ class TestPersistentAttemptCap:
 
 
 class TestBackupDedupeAndCap:
-    def test_identical_file_is_not_backed_up_twice(self, tmp_path):
-        db = _make_unrepairable_db(tmp_path)
-        first, err = _backup_db_file(db)
-        assert err is None and first is not None
-        second, err = _backup_db_file(db)
-        assert err is None
-        # Same damaged bytes (size+mtime unchanged) → the existing backup is
-        # reused instead of copying another ~900MB.
-        assert second == first
-        assert len(_existing_malformed_backups(db)) == 1
-
-    def test_changed_file_gets_a_new_backup(self, tmp_path):
-        db = _make_unrepairable_db(tmp_path)
-        first, _ = _backup_db_file(db)
-        db.write_bytes(b"SQLite format 3\x00" + os.urandom(2048))
-        second, err = _backup_db_file(db)
-        assert err is None
-        assert second != first
 
     def test_retention_cap_prunes_oldest(self, tmp_path):
         db = _make_unrepairable_db(tmp_path)

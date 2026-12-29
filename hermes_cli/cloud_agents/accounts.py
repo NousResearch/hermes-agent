@@ -59,6 +59,7 @@ class Account:
     #: The login identity (``sub|org claim``): its listings land only while the profile's install
     #: login is still this one (:func:`is_held`).
     login: Optional[str] = None
+    org_claim: Optional[str] = None
 
     def public(self) -> dict[str, Any]:
         return {"id": self.id, "userId": self.user_id, "label": self.label, "org": self.org,
@@ -78,12 +79,16 @@ def account_key(user_id: str, org_id: str) -> str:
     return f"{user_id}:{org_id}"
 
 
-def _installs() -> dict[str, str]:
+def _doc() -> dict[str, Any]:
     try:
         doc = json.loads(store_path().read_text(encoding="utf-8-sig"))
     except (FileNotFoundError, ValueError):
         return {}
-    installs = doc.get("installs") if isinstance(doc, dict) else None
+    return doc if isinstance(doc, dict) else {}
+
+
+def _installs(doc: Optional[dict[str, Any]] = None) -> dict[str, str]:
+    installs = (doc if doc is not None else _doc()).get("installs")
     return {k: v for k, v in (installs if isinstance(installs, dict) else {}).items() if isinstance(v, str)}
 
 
@@ -117,6 +122,8 @@ def remember_install_org(user_id: str, org: Optional[dict]) -> None:
 
 def listed_id(account: Account) -> str:
     """*account*'s id once a listing has named its team (an install token may carry no org claim)."""
+    if account.org_claim:
+        return account.id
     org = _install_orgs.get(account.user_id)
     return account_key(account.user_id, org["id"]) if org and org.get("id") else account.id
 
@@ -135,11 +142,14 @@ def _install_from_token(token: str, portal: str) -> Optional[Account]:
     sub = claims.get("sub")
     if not isinstance(sub, str) or not sub:
         return None
+    claim = _org_id_claim(claims)
     org = _install_orgs.get(sub)
-    org_id = _org_id_claim(claims) or (org or {}).get("id") or _recorded_install_org_id(sub) or _UNKNOWN_ORG
+    if claim and org and org.get("id") != claim:
+        org = None
+    org_id = claim or (org or {}).get("id") or _recorded_install_org_id(sub) or _UNKNOWN_ORG
     label = next((claims[k] for k in ("email", "name") if isinstance(claims.get(k), str) and claims[k]), None)
     return Account(id=account_key(sub, org_id), user_id=sub, label=label, org=org, source="install", portal=portal,
-                   login=f"{sub}|{_org_id_claim(claims) or ''}")
+                   login=f"{sub}|{claim or ''}", org_claim=claim)
 
 
 def install_session(*, fresh: bool = False) -> Optional[tuple[Account, Session]]:
@@ -182,18 +192,28 @@ def settle_install(install: Optional[Account]) -> Optional[str]:
     if install is not None and install.id == account_key(install.user_id, _UNKNOWN_ORG):
         return None
     home, now = str(get_hermes_home()), install.id if install else None
-    if _installs().get(home) == now:
+    if install is None:
+        # Clear the live login marker before any early return so an in-flight relist fails is_held()
+        # instead of resurrecting signed-out rows or self-labels once its portal call returns.
+        with _logins_lock:
+            _install_logins[home] = None
+        with _auth._RESOLVE_TOKEN_CACHE_LOCK:
+            _auth._RESOLVE_TOKEN_CACHE.pop(hermes_home_key(), None)
+    if install is not None and _installs().get(home) == now:
         return None
     path = store_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with ui_preferences._store_lock(path):
         if install is not None and not is_held(install):  # listed before a switch to another login
             return None
-        installs = _installs()
+        doc = _doc()
+        installs = _installs(doc)
+        if installs.get(home) == now:
+            return None
         before = installs.pop(home, None)
         if now is not None:
             installs[home] = now
-        atomic_json_write(path, {"version": 1, "installs": installs}, mode=0o600)
+        atomic_json_write(path, {**doc, "version": 1, "installs": installs}, mode=0o600)
     return before if before and before != now and before not in installs.values() else None
 
 

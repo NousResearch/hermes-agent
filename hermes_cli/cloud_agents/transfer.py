@@ -22,6 +22,7 @@ import contextlib
 import contextvars
 import dataclasses
 import io
+import secrets
 import time
 import uuid
 from argparse import Namespace
@@ -308,17 +309,19 @@ def failure_text(lines: list[str]) -> str:
 
 def wait_for_action(dashboard: AgentDashboard, name: str, progress: Progress, *,
                     on_undo: Callable[[str], None] = lambda _archive: None,
-                    sleep: Callable[[float], None] = time.sleep) -> dict[str, Any]:
-    """Poll ``/api/actions/<name>/status`` until it stops; a non-zero exit raises its last lines."""
+                    sleep: Callable[[float], None] = time.sleep, action_id: Optional[str] = None) -> dict[str, Any]:
+    """Poll ``/api/actions/<name>/status`` until it stops; a non-zero exit raises its last lines. With
+    *action_id* it asks about that one import, which the agent may report interrupted."""
+    params: dict[str, Any] = {"lines": 40, **({"action_id": action_id, "profile": "default"} if action_id else {})}
     failures, undo_seen, last_line = 0, False, ""
     while True:
         sleep(_POLL_S)
         try:
-            status = dashboard.call("GET", f"/api/actions/{name}/status", params={"lines": 40}, timeout=30.0)
+            status = dashboard.call("GET", f"/api/actions/{name}/status", params=params, timeout=30.0)
             failures = 0
-        except TransferError:
+        except TransferError as exc:
             failures += 1
-            if failures > _POLL_FAILURES:
+            if _final(exc) or failures > _POLL_FAILURES:
                 raise
             continue
         if status.get("undo_archive") and not undo_seen:
@@ -328,20 +331,33 @@ def wait_for_action(dashboard: AgentDashboard, name: str, progress: Progress, *,
         if lines and lines[-1] != last_line:
             last_line = lines[-1]
             progress(last_line)
+        if status.get("interrupted"):
+            raise TransferError(f"The {name} stopped before it finished.")
         if not status.get("running"):
             if status.get("exit_code") != 0:
                 raise TransferError(failure_text(lines) or f"{name} failed.")
             return status
 
 
+def _start_import(dashboard: AgentDashboard, path: str, body: dict[str, Any], operations: bool,
+                  sleep: Callable[[float], None]) -> dict[str, Any]:
+    """POST an import. An agent with per-import authority (``import_operations`` on its status)
+    takes a request key, so a reply lost on the way back is retried and answers with the import it
+    already started; an older one would start a second import, so it gets one attempt."""
+    if not operations:
+        return dashboard.call("POST", path, params={"profile": "default"}, json=body)
+    keyed = {**body, "request_key": secrets.token_hex(16)}
+    return _retry(lambda: dashboard.call("POST", path, params={"profile": "default"}, json=keyed), sleep)
+
+
 def restore(dashboard: AgentDashboard, size: int, upload_id: str, progress: Progress, *,
-            sleep: Callable[[float], None] = time.sleep) -> TransferResult:
-    started = dashboard.call("POST", "/api/ops/transfer/restore", params={"profile": "default"},
-                             json={"size": size, "upload_id": upload_id})
+            sleep: Callable[[float], None] = time.sleep, operations: bool = False) -> TransferResult:
+    started = _start_import(dashboard, "/api/ops/transfer/restore", {"size": size, "upload_id": upload_id},
+                            operations, sleep)
     undo: list[str] = []
     try:
         finished = wait_for_action(dashboard, started.get("name") or "import", progress,
-                                   on_undo=undo.append, sleep=sleep)
+                                   on_undo=undo.append, sleep=sleep, action_id=started.get("action_id"))
     except TransferError as exc:
         raise TransferRestoreError(str(exc), undo[0] if undo else None) from None
     if not undo:
@@ -357,7 +373,8 @@ def transfer(dashboard: AgentDashboard, name: str, progress: Progress,
     """Back up this Hermes, copy it to the cloud agent and restore it there. The backup runs in
     *source*, the caller's context from before :func:`accounts.default_scope`: that scope is the
     Nous sign-in's home, not necessarily the Hermes home this command was run for."""
-    check_receivable(wait_reachable(dashboard, progress, sleep=sleep), name)
+    status = wait_reachable(dashboard, progress, sleep=sleep)
+    check_receivable(status, name)
     archive, paused = source.run(back_up, progress)
     try:
         progress(f"Copying {archive.stat().st_size / 1e6:.1f} MB to {name} ...")
@@ -365,14 +382,18 @@ def transfer(dashboard: AgentDashboard, name: str, progress: Progress,
     finally:
         archive.unlink(missing_ok=True)  # it holds every key and login; the cloud agent has it now
     progress(f"Restoring on {name} ...")
-    result = restore(dashboard, size, upload_id, progress, sleep=sleep)
+    result = restore(dashboard, size, upload_id, progress, sleep=sleep,
+                     operations=bool(status.get("import_operations")))
     # The jobs arrive paused from the archive, so the receiver's own pass finds none to pause.
     return dataclasses.replace(result, routines_paused=max(result.routines_paused, paused))
 
 
 def undo(dashboard: AgentDashboard, undo_archive: str, progress: Progress, *,
          sleep: Callable[[float], None] = time.sleep) -> None:
-    """Put the cloud agent back the way it was, from the backup it took before the restore."""
-    started = dashboard.call("POST", "/api/ops/import", params={"profile": "default"},
-                             json={"archive": undo_archive, "force": True, "keep_host": True})
-    wait_for_action(dashboard, started.get("name") or "import", progress, sleep=sleep)
+    """Put the cloud agent back the way it was, from the backup it took before the restore. The agent
+    refuses (409) while another import runs or once a later restore replaced what this undoes."""
+    operations = bool(dashboard.call("GET", "/api/status", timeout=30.0).get("import_operations"))
+    started = _start_import(dashboard, "/api/ops/import",
+                            {"archive": undo_archive, "force": True, "keep_host": True}, operations, sleep)
+    wait_for_action(dashboard, started.get("name") or "import", progress, sleep=sleep,
+                    action_id=started.get("action_id"))

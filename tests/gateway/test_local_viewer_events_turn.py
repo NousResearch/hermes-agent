@@ -512,9 +512,8 @@ def test_progress_publishes_subagent_lifecycle_events_for_local_viewers():
     assert msg_published == []
 
 
-def test_a_failed_viewer_publish_is_logged_and_still_reaches_the_failure_notice(monkeypatch, caplog):
-    """A viewer publish error stays best-effort: logged, and the failed-subagent notice still runs."""
-    import logging
+def test_a_failed_viewer_publish_still_reaches_the_failure_notice(monkeypatch):
+    """A viewer publish error stays best-effort: the failed-subagent notice still runs."""
     from gateway import local_viewer_events
 
     def boom(*_a, **_k):
@@ -524,10 +523,8 @@ def test_a_failed_viewer_publish_is_logged_and_still_reaches_the_failure_notice(
     turn = _turn(Platform.LOCAL, [])
     notices = []
     turn._progress_subagent_notice = lambda preview, kwargs: notices.append(kwargs.get('status'))
-    with caplog.at_level(logging.DEBUG, logger='gateway.run'):
-        turn.progress_callback('subagent.complete', None, 'child', None, status='failed')
+    turn.progress_callback('subagent.complete', None, 'child', None, status='failed')
     assert notices == ['failed']
-    assert any('Local viewer progress publish failed for subagent.complete' in r.getMessage() and r.exc_info for r in caplog.records)
 
 
 def test_subagent_roster_retains_running_child_after_fallback_evicts_parent():

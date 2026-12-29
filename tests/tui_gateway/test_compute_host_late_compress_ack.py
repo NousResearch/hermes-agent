@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 import types
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -154,6 +155,48 @@ def _late_ack(request_id: str) -> dict:
     }
 
 
+def test_compress_ack_racing_timeout_releases_claim(compute_host_gateway, monkeypatch):
+    sup, sent, _, session = compute_host_gateway
+    monkeypatch.setattr(server, "_compute_host_compress_wait_seconds", lambda: 0)
+    lock = sup._lock
+    waiter = threading.current_thread()
+    timed_out = threading.Event()
+    reader_unlocked = threading.Event()
+    resume = threading.Event()
+
+    class HandoffLock:
+        def __enter__(self):
+            # After send, let the reader select the waiter just before timeout retirement.
+            if sent and threading.current_thread() is waiter:
+                timed_out.set()
+                assert reader_unlocked.wait(5)
+            lock.acquire()
+
+        def __exit__(self, *exc):
+            lock.release()
+            if threading.current_thread() is not waiter:
+                reader_unlocked.set()
+                assert resume.wait(5)
+
+    def deliver():
+        assert timed_out.wait(5)
+        assert session["_transcript_claims"]
+        sup._handle_host_frame(_late_ack(sent[0]["request_id"]))
+
+    monkeypatch.setattr(sup, "_lock", HandoffLock())
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        reader = pool.submit(deliver)
+        try:
+            resp = server.handle_request({"id": "1", "method": "session.compress", "params": {"session_id": "sid"}})
+        finally:
+            resume.set()
+        reader.result(timeout=5)
+
+    assert not session["_transcript_claims"]
+    assert resp["result"]["status"] == "compressed"
+    assert session["session_key"] == "rotated-session-key"
+
+
 def test_session_compress_reports_pending_and_adopts_late_ack(compute_host_gateway):
     sup, sent, emitted, session = compute_host_gateway
 
@@ -176,7 +219,8 @@ def test_session_compress_reports_pending_and_adopts_late_ack(compute_host_gatew
     assert session["_metadata_mirror"]["model"] == "host-model"
     events = [(event, payload) for event, _sid, payload in emitted]
     assert ("session.info", {"model": "mirrored"}) in events
-    assert ("status.update", {"kind": "compacted", "text": "✓ Context compression complete"}) in events
+    # The terminal edge carries the host result's outcome notice (no token counts in this ack).
+    assert ("status.update", {"kind": "compacted", "text": "Compressed."}) in events
 
 
 def test_session_compress_late_control_error_surfaces_as_error_event(compute_host_gateway):
@@ -189,6 +233,11 @@ def test_session_compress_late_control_error_surfaces_as_error_event(compute_hos
 
     assert session["session_key"] == "old-session-key"
     assert ("error", "sid", {"message": "compression failed: provider down"}) in emitted
+    # The pinned compacting edge still closes, framed as a failure that dropped nothing.
+    assert [p for e, _sid, p in emitted if e == "status.update"] == [{
+        "kind": "compacted",
+        "text": "⚠ Compression failed. No messages were dropped. Run /compress to retry.",
+    }]
 
 
 def test_session_compress_late_ack_ignored_after_session_closed(compute_host_gateway):
@@ -243,3 +292,17 @@ def test_compress_wait_budget_follows_config_ceiling(monkeypatch):
     assert server._compute_host_compress_wait_seconds(
         {"compression": {"context_total_ceiling_seconds": 99999}}
     ) == server._COMPUTE_HOST_COMPRESS_WAIT_CAP_SECS
+
+
+@pytest.mark.parametrize(("result", "text"), [
+    ({"status": "compressed", "before_tokens": 9000, "after_tokens": 1200}, "Compressed: ~9,000 → ~1,200 tokens"),
+    ({"status": "aborted", "summary": {"aborted": True}},
+     "Compression skipped (aborted): no messages were removed."),
+    ({"status": "compressed", "summary": {"noop": True}}, "Compression skipped: no messages were removed."),
+    (None, "Compressed."),  # an older host's ack carries no result fields
+])
+def test_late_ack_terminal_edge_reports_the_host_outcome(result, text):
+    from agent.compaction.ui.display import manual_compaction_done_status
+
+    outcome = server._host_compress_outcome(result)
+    assert manual_compaction_done_status(outcome, timestamp=0.0) == {"kind": "compacted", "text": text}

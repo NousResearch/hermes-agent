@@ -18,7 +18,7 @@ The [Yuanbao](https://yuanbao.tencent.com/) gateway platform and its `yb_*` tool
 hermes plugins install yuanbao
 ```
 
-Plugins are installed per agent; use `hermes -p <profile> plugins install yuanbao` for another agent. Restart the gateway afterwards so it serves the platform.
+Answer yes when it asks to enable the plugin (or add `--enable`). Plugins are installed per agent; use `hermes -p <profile> plugins install yuanbao` for another agent. Restart the gateway afterwards so it serves the platform.
 
 Every name stays the same: the `YUANBAO_*` environment variables (`YUANBAO_APP_ID` or the legacy `YUANBAO_APP_KEY`, `YUANBAO_APP_SECRET`, `YUANBAO_HOME_CHANNEL`, ...), the `platforms.yuanbao` block (and the legacy `gateway.yuanbao` block) in `config.yaml`, the `yuanbao` toolset and the tool names.
 

@@ -228,7 +228,7 @@ test('IPC handlers delegate to the service and coerce the enabled flag to a bool
 
 test('the default broadcast reaches every live window', async () => {
   const send = vi.fn()
-  native.windows = [{ isDestroyed: () => false, webContents: { send } }, { isDestroyed: () => true, webContents: { send } }]
+  native.windows = [{ isDestroyed: () => false, webContents: { isDestroyed: () => false, send } }, { isDestroyed: () => true, webContents: { send } }]
 
   await createGatewayService({ run: fakeCli().run, log: vi.fn() }).set(true)
 

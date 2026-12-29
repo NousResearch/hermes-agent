@@ -29,7 +29,6 @@ from agent.billing_view import (
     billing_state_from_payload,
     build_billing_state,
     format_money,
-    new_idempotency_key,
     parse_money,
     validate_charge_amount,
 )
@@ -290,12 +289,6 @@ def test_build_billing_state_fail_open_on_http_error(monkeypatch):
 # ---------------------------------------------------------------------------
 # Idempotency
 # ---------------------------------------------------------------------------
-
-
-def test_new_idempotency_key_unique_and_uuid_shaped():
-    a, b = new_idempotency_key(), new_idempotency_key()
-    assert a != b
-    assert len(a) == 36 and a.count("-") == 4
 
 
 # ---------------------------------------------------------------------------

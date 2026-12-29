@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from hermes_cli.bundle_migration import migrate_from_source
+from hermes_cli.bundle_migration import inspect_source_install, migrate_from_source
 import hermes_cli.bundle_migration.service_handoff as handoff_mod
 import hermes_cli.bundle_migration.services as services_mod
 from hermes_cli.bundle_migration.models import SourceServiceRef
@@ -19,7 +19,39 @@ from hermes_cli.bundle_migration.pending_state import (
 )
 from hermes_cli.gateway_windows import _build_scheduled_task_xml, _build_startup_launcher
 
-from tests.hermes_cli.bundle_migration_test_support import _fake_bundle_root, _seed_hermes_home
+from tests.hermes_cli.bundle_migration_test_support import _fake_bundle_root, _init_source_repo, _seed_hermes_home
+
+
+@pytest.mark.platforms("linux", "macos")
+@pytest.mark.parametrize("installed", [True, False], ids=["live", "dangling"])
+def test_desktop_switch_defers_before_stopping_dashboard_launchagent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, installed: bool,
+) -> None:
+    fake_home, home = _seed_hermes_home(tmp_path, monkeypatch)
+    root = home / "hermes-agent"
+    if installed:
+        _init_source_repo(root)
+    plist = fake_home / "Library" / "LaunchAgents" / "local.hermes.personal.plist"
+    plist.parent.mkdir(parents=True)
+    original = plistlib.dumps({
+        "Label": plist.stem,
+        "ProgramArguments": [str(root / "venv/bin/hermes"), "serve"],
+        "EnvironmentVariables": {"HERMES_HOME": str(home)},
+    })
+    plist.write_bytes(original)
+    inspection = inspect_source_install(home, platform="darwin")
+    assert [service.kind for service in inspection.services] == ["launchd_dashboard"]
+
+    def unexpected(*args, **kwargs):
+        pytest.fail(f"Unexpected service or PID handoff: {args}, {kwargs}")
+
+    result = migrate_from_source(
+        hermes_home=home, source_root=root if installed else None, platform="darwin",
+        delete_checkout=False, require_compatible=True,
+        force_stop=True, stop_pids_fn=unexpected, remove_service_fn=unexpected, reregister_service_fn=unexpected,
+    )
+    assert result.status == "deferred"
+    assert plist.read_bytes() == original
 
 
 def test_pending_reregister_refuses_foreign_owned_service_and_never_passes_force_unit_path(
@@ -54,7 +86,7 @@ def test_pending_reregister_refuses_foreign_owned_service_and_never_passes_force
     unit_dir.mkdir(parents=True)
     target_unit = unit_dir / "hermes-gateway.service"
     original_unit_text = (
-        f"[Service]\nEnvironment=HERMES_HOME={other_home}\nExecStart=/opt/other/hermes gateway run\n"
+        f"[Service]\nEnvironment=\"HERMES_HOME={other_home}\"\nExecStart=/opt/other/hermes gateway run\n"
     )
     target_unit.write_text(original_unit_text, encoding="utf-8")
     assert save_pending_reregister_services(hermes_home, [("default", False)]) is True
@@ -178,7 +210,7 @@ def test_pending_reregister_refuses_foreign_owned_service_and_never_passes_force
     iso_unit_dir = isolated_home / ".config" / "systemd" / "user"
     iso_unit_dir.mkdir(parents=True)
     (iso_unit_dir / "hermes-gateway.service").write_text(
-        f"[Service]\nEnvironment=HERMES_HOME={other_home}\nExecStart=/opt/other/hermes gateway run\n",
+        f"[Service]\nEnvironment=\"HERMES_HOME={other_home}\"\nExecStart=/opt/other/hermes gateway run\n",
         encoding="utf-8",
     )
     target_unit.unlink()
@@ -201,7 +233,7 @@ def test_pending_reregister_refuses_foreign_owned_service_and_never_passes_force
     # 4. Once unit belongs to THIS hermes_home, pending replay proceeds and clears the pending entry.
     assert save_pending_reregister_services(hermes_home, [("default", False)]) is True
     target_unit.write_text(
-        f"[Service]\nEnvironment=HERMES_HOME={hermes_home}\nExecStart=/opt/own/hermes gateway run\n",
+        f"[Service]\nEnvironment=\"HERMES_HOME={hermes_home}\"\nExecStart=/opt/own/hermes gateway run\n",
         encoding="utf-8",
     )
     rereg_calls: list[tuple[str, bool]] = []
@@ -413,7 +445,7 @@ def test_dangling_source_service_blocks_on_live_work_until_force_stop(
     unit_dir.mkdir(parents=True)
     stale_unit = unit_dir / "hermes-gateway.service"
     stale_unit.write_text(
-        f"[Service]\nEnvironment=HERMES_HOME={hermes_home}\nExecStart={missing_checkout}/venv/bin/hermes gateway run\n",
+        f"[Service]\nEnvironment=\"HERMES_HOME={hermes_home}\"\nExecStart={missing_checkout}/venv/bin/hermes gateway run\n",
         encoding="utf-8",
     )
 
@@ -500,6 +532,9 @@ def test_dangling_source_service_blocks_on_live_work_until_force_stop(
     assert not stale_unit.exists()
 
 
+# Simulates a Linux host end to end (systemd units, /proc fallback, POSIX-absolute PID homes), so
+# the host's tmp paths must be POSIX: on Windows `C:\...` is never a Linux-absolute HERMES_HOME.
+@pytest.mark.platforms("linux", "macos")
 def test_dangling_gateway_scoping_socket_fallback_pid_reuse_and_default_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -521,7 +556,7 @@ def test_dangling_gateway_scoping_socket_fallback_pid_reuse_and_default_root(
     unit_dir.mkdir(parents=True)
     stale_unit = unit_dir / "hermes-gateway.service"
     stale_unit.write_text(
-        f"[Service]\nEnvironment=HERMES_HOME={hermes_home}\nExecStart={missing_checkout}/venv/bin/hermes gateway run\n",
+        f"[Service]\nEnvironment=\"HERMES_HOME={hermes_home}\"\nExecStart={missing_checkout}/venv/bin/hermes gateway run\n",
         encoding="utf-8",
     )
 
@@ -568,7 +603,7 @@ def test_dangling_gateway_scoping_socket_fallback_pid_reuse_and_default_root(
     work_missing = tmp_path / "work-missing-checkout"
     work_unit = unit_dir / "hermes-gateway-work.service"
     work_unit.write_text(
-        f"[Service]\nEnvironment=HERMES_HOME={work_home}\nExecStart={work_missing}/venv/bin/hermes gateway run\n",
+        f"[Service]\nEnvironment=\"HERMES_HOME={work_home}\"\nExecStart={work_missing}/venv/bin/hermes gateway run\n",
         encoding="utf-8",
     )
     cross_services = (

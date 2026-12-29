@@ -17,9 +17,9 @@ Outputs (both under apps/docs/public/api/, CDN-served at /docs/api/):
 
 - ``plugins.json``        — list of catalog entries for the page (camelCase)
 - ``plugins-meta.json``   — counts by tier + generatedAt + removedCount
-- ``plugin-catalog.json`` — ``{"entries": [raw YAML mappings], "removed": [...]}`` in the loader's own
-  schema; installed Hermes clients fetch this for live catalog refresh
-  (``hermes_cli.plugin_catalog.LIVE_CATALOG_URL``) so new entries and removals reach them without
+- ``plugin-catalog.json`` — ``{"source_commit": sha, "entries": [raw YAML mappings], "removed": [...]}``
+  in the loader's own schema; installed Hermes clients fetch this for live catalog refresh
+  (``hermes_cli.plugin_catalog.LIVE_CATALOG_URLS``) so new entries and removals reach them without
   updating. Emitting it here means the docs deploy IS the publish step — no second pipeline.
 """
 
@@ -143,6 +143,17 @@ def load_stars(stars_file: Path) -> dict[str, int]:
 def _repo_stars(repo: str, stars: dict[str, int]) -> int | None:
     m = _GITHUB_REPO_RE.match(repo)
     return stars.get(f"{m.group(1)}/{m.group(2)}") if m else None
+
+
+def source_commit(catalog_dir: Path) -> str | None:
+    """The commit this feed is built from, ``None`` without git. A late build publishes an older catalog than
+    some checkouts already have: a checkout that contains this commit keeps its own pins."""
+    try:
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=catalog_dir,
+                              capture_output=True, text=True, check=True, timeout=30).stdout.strip()
+    except (OSError, subprocess.SubprocessError) as e:
+        _log(f"git unavailable, publishing no source_commit ({e})")
+        return None
 
 
 def load_git_dates(catalog_dir: Path) -> dict[str, dict[str, str]]:
@@ -376,8 +387,9 @@ def main(catalog_dir: Path = DEFAULT_CATALOG_DIR, output_dir: Path = DEFAULT_OUT
     with open(output_dir / "plugins-meta.json", "w", encoding="utf-8") as f:
         json.dump(meta, f, separators=(",", ":"), ensure_ascii=False)
     with open(output_dir / "plugin-catalog.json", "w", encoding="utf-8") as f:
-        json.dump({"generated_at": meta["generatedAt"], "entries": load_raw_entries(catalog_dir),
-                   "removed": load_removed(catalog_dir)}, f, separators=(",", ":"), ensure_ascii=False)
+        json.dump({"generated_at": meta["generatedAt"], "source_commit": source_commit(catalog_dir),
+                   "entries": load_raw_entries(catalog_dir), "removed": load_removed(catalog_dir)},
+                  f, separators=(",", ":"), ensure_ascii=False)
 
     print(
         f"Extracted {len(entries)} plugin catalog entries "

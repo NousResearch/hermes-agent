@@ -66,10 +66,15 @@ def test_missing_worker_is_a_404_not_the_page(gated_webapp):
     assert "html" not in response.headers.get("content-type", "")
 
 
-def test_worker_linked_outside_the_dist_is_a_404(gated_webapp, tmp_path):
+@pytest.mark.parametrize("index_alias", [False, True])
+def test_worker_linked_outside_the_dist_is_a_404(gated_webapp, tmp_path, index_alias):
+    dist = web_server.app.state.web_dist
     outside = tmp_path / "outside.js"
-    outside.write_bytes(b"console.log('outside')\n")
-    worker = web_server.app.state.web_dist / "notification-worker.js"
+    if index_alias:
+        outside.hardlink_to(dist / "index.html")
+    else:
+        outside.write_bytes(b"console.log('outside')\n")
+    worker = dist / "notification-worker.js"
     worker.unlink()
     worker.symlink_to(outside)
 

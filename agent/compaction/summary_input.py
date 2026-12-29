@@ -350,7 +350,7 @@ class SummaryInputSamplingMixin:
 # ---------------------------------------------------------------------------
 
 
-def _call_arguments(raw: str) -> str:
+def call_arguments(raw: str) -> str:
     """Tool-call arguments as a JSON object string (cut/redacted args no longer parse; wrap them)."""
     try:
         if isinstance(json.loads(raw), dict):
@@ -358,15 +358,6 @@ def _call_arguments(raw: str) -> str:
     except (ValueError, RecursionError):
         pass
     return json.dumps({"arguments": raw}, ensure_ascii=False)
-
-
-def fit_call_arguments(raw: str) -> str:
-    """``raw`` short enough that ``_call_arguments`` does not outgrow it: wrapping cut arguments escapes every
-    quote again, after the input cap was already spent on the unescaped text. Empty when the wrapper alone is longer."""
-    room = len(raw)
-    while raw and (wrapped := len(_call_arguments(raw))) > room:
-        raw = raw[:len(raw) * room // wrapped]
-    return raw
 
 
 def typed_summary_messages(
@@ -428,7 +419,7 @@ def typed_summary_messages(
                     fn = tc.get("function") or {}
                     cid = str(tc.get("id") or f"call_{index}_{n}")
                     calls.append({"id": cid, "type": "function", "function": {
-                        "name": fn.get("name") or "tool", "arguments": _call_arguments(render_args(fn.get("arguments") or ""))}})
+                        "name": fn.get("name") or "tool", "arguments": call_arguments(render_args(fn.get("arguments") or ""))}})
                     open_calls.append(cid)
                 out.append({"role": "assistant", "content": text, "tool_calls": calls})
             else:

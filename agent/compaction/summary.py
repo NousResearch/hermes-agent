@@ -72,7 +72,7 @@ from agent.compaction.stubs import (
 )
 from agent.compaction._scaffolding import is_user_role_scaffolding
 from agent.compaction.protocols import MessageRoleReader, MessageWatermarkReader, class_provides
-from agent.compaction.summary_input import TYPED_TURNS_POINTER, fit_call_arguments, typed_summary_messages
+from agent.compaction.summary_input import TYPED_TURNS_POINTER, typed_summary_messages
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
 from agent.message_metadata import data_use_requirement, typed_ask_text
 from agent.model_metadata import CHARS_PER_TOKEN, estimate_messages_tokens_rough
@@ -1310,9 +1310,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         typed_turns = typed_summary_messages(
             turns_to_summarize, records, slices,
             lambda m: self._is_real_user_turn(m) and not is_user_role_scaffolding(m),
-            self._render_tool_args_for_summary if lean
-            else lambda args: fit_call_arguments(self._render_tool_args_for_summary(args)),
-            recovery_hint=searchable,
+            self._render_tool_args_for_summary, recovery_hint=searchable,
         )
         content_to_summarize = TYPED_TURNS_POINTER
         content_to_summarize += "\n\n" + BEFORE_SUMMARY_RULE if any(map(is_before_summary, turns_to_summarize)) else ""

@@ -217,6 +217,26 @@ class TestSampledSummaryInput:
         assert calls and all("a.json" in json.loads(a)["arguments"] for a in calls)
         assert sum(map(len, calls)) + sum(len(m["content"]) for m in sent) <= cap
 
+    def test_legacy_mode_keeps_arguments_that_fit_and_marks_cut_ones(self):
+        c = _mk_compressor(tail_mode="legacy")
+        short = ["[1, 2]", "null", "", "echo " + "b" * 55, '{"path": "a.py"}']
+        turns = [{"role": "user", "content": "Run them."}]
+        for i, arguments in enumerate([*short, json.dumps({"path": "a.txt", "content": "abc " * 1_000})]):
+            turns += [
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": f"c{i}", "type": "function", "function": {"name": "run", "arguments": arguments}}]},
+                {"role": "tool", "tool_call_id": f"c{i}", "content": "ok"},
+            ]
+        with patch(
+            "agent.compaction.context_compressor.call_llm",
+            return_value=_llm_response("## Historical Task Snapshot\nNone."),
+        ) as mock_call:
+            c._generate_summary(turns)
+        sent = [json.loads(call["function"]["arguments"])
+                for m in mock_call.call_args.kwargs["messages"] for call in m.get("tool_calls", ())]
+        assert sent[:-1] == [*({"arguments": raw} for raw in short[:-1]), {"path": "a.py"}]
+        assert sent[-1]["arguments"].startswith('{"path": "a.txt"') and sent[-1]["arguments"].endswith("...")
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-q"])

@@ -373,3 +373,98 @@ def test_auth_json_only_login_explains_instead_of_wizard(monkeypatch, capsys, tm
     shell._maybe_offer_first_run_setup()
     assert offered == [True]
     assert "not logged into" not in capsys.readouterr().out
+
+
+def test_pending_free_tier_challenge_surfaces_reason_and_link_in_chat(monkeypatch, capsys, tmp_path):
+    """Free tier with ``model.provider: auto`` and a pending browser check (#175977):
+    after startup times out, sending a message must surface the pending browser check
+    and its link rather than falling through to ``No API key found for provider 'openrouter'``."""
+    from hermes_cli import anon_challenge
+    from tests.hermes_cli.anon_portal import claimed_trial, install_portal, off_local_desktop
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("model:\n  default: nous/welcome\n", encoding="utf-8")
+    portal = install_portal(monkeypatch, tmp_path)
+    claimed_trial(monkeypatch)
+    off_local_desktop(monkeypatch)
+    portal.challenge_required = True
+    portal.challenge_never_clears = True
+    monkeypatch.setattr(anon_challenge, "CHALLENGE_WAIT_SECONDS", 0)
+
+    cli = _import_cli()
+    shell = _make_shell(cli, monkeypatch)
+    shell.requested_provider = "auto"
+    shell._explicit_api_key = None
+    shell._explicit_base_url = None
+    _forbid_wizard(monkeypatch, shell)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    shell._maybe_offer_first_run_setup()
+    startup_out = capsys.readouterr().out
+    assert "Finish the quick check in your browser, then try again." in startup_out
+
+    # Sending a message during the 30s give-up cooldown still surfaces the reason and link.
+    assert shell._ensure_runtime_credentials() is False
+    chat_out = capsys.readouterr().out
+    assert "Finish the quick check in your browser, then try again." in chat_out
+    assert portal.challenge_url in chat_out
+    assert "No API key found for provider 'openrouter'" not in chat_out
+    assert "hermes model" not in chat_out and "hermes setup" not in chat_out
+
+    # Quiet / stream-json mode keeps stdout clean and writes the reason + link to stderr.
+    shell.tool_progress_mode = "off"
+    assert shell._ensure_runtime_credentials() is False
+    quiet = capsys.readouterr()
+    assert quiet.out == ""
+    assert "Finish the quick check in your browser, then try again." in quiet.err
+    assert portal.challenge_url in quiet.err
+
+    # Control: once the browser check clears, the next turn resolves Nous normally.
+    portal.challenge_required = False
+    assert shell._ensure_runtime_credentials() is True
+    assert shell.provider == "nous"
+
+
+def test_auto_swallowed_auth_error_uses_fallback_or_surfaces_real_error(monkeypatch, capsys, tmp_path):
+    """When ``auto`` swallows a primary AuthError onto a keyless OpenRouter fallback,
+    ``_ensure_runtime_credentials`` tries configured fallbacks and otherwise reports the
+    real AuthError (with terminal/rate-limit flags) instead of blaming OpenRouter."""
+    import dataclasses
+    import hermes_cli.runtime_provider as rp
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("model:\n  default: some-model\n", encoding="utf-8")
+    for key in [k for k in os.environ if k.endswith("_API_KEY")]:
+        monkeypatch.delenv(key, raising=False)
+
+    def _nous_fail():
+        raise AuthError("Hermes is not logged into Nous Portal.", provider="nous",
+                        code="nous_auth_missing", relogin_required=True)
+
+    monkeypatch.setattr(
+        rp, "resolve_provider",
+        lambda requested=None, *a, **kw: "nous" if requested in (None, "", "auto", "nous") else requested,
+    )
+    monkeypatch.setitem(rp._OAUTH_RUNTIME_PROVIDERS, "nous",
+                        dataclasses.replace(rp._OAUTH_RUNTIME_PROVIDERS["nous"], resolve=_nous_fail))
+
+    cli = _import_cli()
+    shell = _make_shell(cli, monkeypatch)
+    shell.requested_provider = "auto"
+    shell._explicit_api_key = None
+    shell._explicit_base_url = None
+    shell._fallback_model = []
+    capsys.readouterr()
+
+    assert shell._ensure_runtime_credentials() is False
+    out = capsys.readouterr().out
+    assert "not logged into Nous Portal" in out
+    assert "No API key found for provider 'openrouter'" not in out
+    assert "Open:" not in out
+    assert shell._credentials_terminal is True
+
+    # With a working fallback configured, the swallowed AuthError triggers fallback resolution.
+    monkeypatch.setenv("ZAI_API_KEY", "sk-zai-test")
+    shell._fallback_model = [{"provider": "zai", "model": "glm-5.3-flash"}]
+    assert shell._ensure_runtime_credentials() is True
+    assert (shell.provider, shell.model) == ("zai", "glm-5.3-flash")

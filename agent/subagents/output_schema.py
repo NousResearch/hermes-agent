@@ -48,7 +48,9 @@ def coerce_output_schema(raw: Any) -> tuple[Optional[dict[str, Any]], Optional[s
         validator_for(raw).check_schema(raw)
     except ImportError:
         # Degrade to accepting the dict as-is so delegation still works without jsonschema.
+        # Nothing resolves a reference then either, so the check below has nothing to protect.
         logger.debug("jsonschema unavailable; skipping output_schema meta-validation")
+        return raw, None
     except Exception as exc:
         return None, f"output_schema is not a valid JSON Schema: {exc}"
     from tools.deferral import _schema_has_external_ref

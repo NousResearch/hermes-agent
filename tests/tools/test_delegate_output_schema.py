@@ -612,6 +612,15 @@ class TestSchemaReferencesStayLocal:
         assert accepted is None
         assert "self-contained" in error
 
+    def test_an_embedded_reference_is_accepted_without_jsonschema(self):
+        schema = {"properties": {"city": {"$ref": "city.json"}},
+                  "$defs": {"city": {"$id": "city.json", "type": "string"}}}
+        absent = dict.fromkeys(["jsonschema", "jsonschema.validators", "jsonschema_specifications", "referencing",
+                                "referencing.jsonschema"])
+        with patch.dict("sys.modules", absent):
+            assert coerce_output_schema(schema) == (schema, None)
+            assert validate_output('{"city": "Oslo"}', schema) == (True, [])
+
     def test_local_reference_still_validates(self):
         schema, error = coerce_output_schema({
             "type": "object",

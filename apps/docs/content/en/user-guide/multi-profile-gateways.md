@@ -943,8 +943,9 @@ ids are unchanged.
 `profile_routes` requires `gateway.multiplex_profiles: true`; with
 multiplexing off the routes are ignored. If an explicit route matches but its
 target agent is not installed (or was deleted), the gateway rejects that ingress and logs the route and target. It does not run
-the default agent. Traffic that matches no route keeps the historical
-default-agent behavior.
+the default agent. By default, traffic that matches no route keeps the historical
+default-agent behavior; for a shared bot that requires a route instead, see the
+[access groups recipe](#access-groups-recipe) below.
 
 To make a route a requirement for a platform, list the platform in
 `gateway.require_profile_route` (in the same config.yaml as `profile_routes`):

@@ -12,6 +12,7 @@ import pytest
 
 from agent.codex_responses_adapter import _normalize_codex_response
 from agent.codex_runtime import _consume_codex_event_stream
+from agent.turn_response_check import _derive_finish_reason
 
 NARRATION = "Let me read the file first."
 
@@ -107,33 +108,37 @@ def test_only_an_announced_answer_that_never_finished_counts_as_cut_off(events, 
     assert _normalize_codex_response(answer)[0].content == ("Hel" if cut else "Hello")
 
 
-def _asker(*attempts):
-    """run_codex_stream over scripted connections; returns ``ask() -> text`` and the number of requests made."""
+def _asker(base_url, *attempts):
+    """run_codex_stream over scripted connections; returns ``ask() -> response``, the requests made and the shown text."""
     from agent.codex_runtime import run_codex_stream
     from tests.agent.test_codex_stream_supersession import _agent
 
-    agent, calls, left = _agent(supersede_after_checks=10**6)[0], [], list(attempts)
-    agent._warning_presentation_enabled = lambda: True
-    agent._reset_stream_delivery_tracking = lambda: None
+    (agent, live), calls, left = _agent(supersede_after_checks=10**6), [], list(attempts)
 
     class Client:
-        base_url = "https://relay.example/v1"
         responses = NS(create=lambda **kw: calls.append(1) or iter(left.pop(0)))
 
-    def ask():
-        return run_codex_stream(agent, {"model": "m", "input": []}, client=Client()).output_text
-
-    return ask, calls
+    Client.base_url = base_url
+    return lambda: run_codex_stream(agent, {"model": "m", "input": []}, client=Client()), calls, live["deltas"]
 
 
-def test_a_cut_off_answer_is_asked_again():
-    ask, calls = _asker(_answer("Hel"), _answer("Hel", "lo") + [FINAL], _answer("Hel"), _answer("Hel"))
-    assert ask() == "Hello" and len(calls) == 2
-    with pytest.raises(ConnectionError):  # this endpoint does send final events: never pass a cut answer off as whole
+@pytest.mark.parametrize(("base_url", "first"), [
+    ("https://chatgpt.com/backend-api/codex", None),
+    ("https://relay.example/v1", _answer("Hi") + [FINAL]),
+], ids=["openai", "seen-sending-final-events"])
+def test_a_cut_off_answer_is_continued_not_asked_again(base_url, first):
+    ask, calls, shown = _asker(base_url, *([first] if first else []), _answer("Hel"))
+    if first:
         ask()
+        calls.clear(), shown.clear()
+    answer = ask()
+    assert _derive_finish_reason(NS(api_mode="codex_responses"), answer, []) == ("length", False)
+    assert (answer.output_text, shown, len(calls)) == ("Hel", ["Hel"], 1)
 
 
-def test_an_endpoint_without_final_events_keeps_its_answers():
-    ask, calls = _asker(*[_answer("Hel", "lo") for _ in range(3)])
-    assert [ask(), ask()] == ["Hello", "Hello"]
-    assert len(calls) == 3  # one extra request to find out, none after that
+def test_an_endpoint_without_final_events_shows_each_answer_once():
+    ask, calls, shown = _asker("https://relay.example/v1", _answer("Hel", "lo"), _answer("Hel", "lo"))
+    for n in (1, 2):
+        answer = ask()
+        assert _derive_finish_reason(NS(api_mode="codex_responses"), answer, []) == ("stop", False)
+        assert (answer.output_text, "".join(shown), len(calls)) == ("Hello", "Hello" * n, n)

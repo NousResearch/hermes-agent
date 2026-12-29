@@ -407,9 +407,13 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         if not target:
             return None
         if self._delivered_final_text is not None:
+            shown = self._delivered_final_text.strip()
+            if self._turn_split_delivery:
+                # Correcting a reply split over several messages means sending it all again, so whitespace alone
+                # does not count: a reply continued after a cut stream is joined with other whitespace at the cut.
+                shown, target = "".join(shown.split()), "".join(target.split())
             # A segment break / commentary may have delivered it under another record.
-            return (self._delivered_final_text.strip() == target
-                    or self.has_delivered_text(final_text))
+            return shown == target or self.has_delivered_text(final_text)
         if self._turn_split_delivery:
             return False
         # No recorded payload: judge against the FINAL content, not the flag.

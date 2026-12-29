@@ -26,7 +26,7 @@ from agent.transports.chat_completions import is_metered_empty_completion
 from agent.turn_api_call import stop_thinking_spinner
 from agent.turn_failure_copy import invalid_response_failure_reason, provider_label_for, site_copy, stamp_failure
 from agent.turn_retry_state import RouteAttemptTally
-from agent.turn_truncation import handle_content_policy_refusal, recover_from_truncation
+from agent.turn_truncation import handle_content_policy_refusal, is_partial_stream_stub, recover_from_truncation
 from agent.turn_usage import record_response_usage
 
 logger = logging.getLogger("agent.conversation_loop")
@@ -96,6 +96,8 @@ def _derive_finish_reason(agent: Any, response: Any, messages: Any) -> tuple[str
     reasoning and only empty or whitespace text. Leave reasoning markup and rich content
     to final response assembly, outside the transport retry handler."""
     if agent.api_mode == "codex_responses":
+        if is_partial_stream_stub(response):
+            return "length", False  # an answer cut mid-sentence: continue it (run_codex_stream)
         finish_reason = _codex_finish_reason(response)
         # A function_call cut off by max_output_tokens is not a text turn to continue: the
         # Codex incomplete path would replay the partial and re-hit the same cap. Route it

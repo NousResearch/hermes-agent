@@ -572,6 +572,16 @@ async def test_failed_final_edit_after_split_records_visible_payload():
     assert consumer.delivered_final_matches(full) is True
 
 
+def test_split_reply_continued_after_a_cut_is_not_sent_again():
+    """The joined final has other whitespace at the cut than the stream showed; missing words still resend."""
+    _adapter, consumer = _split_consumer()
+    consumer._turn_split_delivery = True
+    consumer._stream_ledger = "The build pas" + "sed and it ships."
+    consumer._mark_final_delivered(record="it ships.")
+    assert consumer.delivered_final_matches("The build pas\nsed and it ships.") is True
+    assert consumer.delivered_final_matches("The build passed and it ships today.") is False
+
+
 @pytest.mark.asyncio
 async def test_empty_fallback_final_after_split_records_only_what_survives():
     """A recovery that DELETES the sealed heads must not claim them as delivered.

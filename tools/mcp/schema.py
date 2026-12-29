@@ -15,7 +15,7 @@ import re
 import threading
 import time
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any, Callable, List, Optional
 from utils.text import strip_tool_metadata_text, strip_unicode_tags
 from tools.mcp.models import _MISSING, _exc_str, _parse_boolish, exact_mcp_identifier, mcp_field
 
@@ -572,7 +572,6 @@ def utility_tools_from_cache_entry(entry: dict) -> list[dict]:
 
 _MCP_HARD_RESULT_CAP_CHARS = 2_000_000
 _MCP_RESOURCE_MAX_BYTES = 50 * 1024 * 1024
-_MCP_RESOURCE_MAX_B64_CHARS = _MCP_RESOURCE_MAX_BYTES * 4 // 3 + 4
 
 
 def _truncate_mcp_text_result(text: str, max_chars: int = _MCP_HARD_RESULT_CAP_CHARS) -> str:
@@ -619,18 +618,21 @@ def _mcp_image_extension_for_mime_type(mime_type: str) -> str:
 
 
 def _decode_block_b64(data, what: str, label: str, *, cap_what: Optional[str] = None,
-                      cap_suffix: str = "", decode_fail: str = "") -> tuple[Optional[bytes], str]:
+                      cap_suffix: str = "", decode_fail: str = "",
+                      max_bytes: int = _MCP_RESOURCE_MAX_BYTES) -> tuple[Optional[bytes], str]:
     """Base64-decode one block payload: ``(bytes, "")`` or ``(None, inline_marker)``. With
     ``cap_what`` the payload is rejected on b64 length BEFORE decoding and on decoded size
-    after. Decode failures warn and return ``decode_fail`` ("" = drop the block)."""
-    if cap_what and len(data) > _MCP_RESOURCE_MAX_B64_CHARS:
+    after (``max_bytes`` of 0 or below: no cap). Decode failures warn and return ``decode_fail``
+    ("" = drop the block)."""
+    capped = bool(cap_what) and max_bytes > 0
+    if capped and len(data) > max_bytes * 4 // 3 + 4:
         return None, f"[MCP {cap_what} too large to cache: ~{len(data) * 3 // 4} bytes{cap_suffix}]"
     try:
         raw_bytes = base64.b64decode(data)
     except (TypeError, ValueError) as exc:
         logger.warning("MCP %s decode failed (%s): %s", what, label, exc)
         return None, decode_fail
-    if cap_what and len(raw_bytes) > _MCP_RESOURCE_MAX_BYTES:
+    if capped and len(raw_bytes) > max_bytes:
         return None, f"[MCP {cap_what} too large to cache: {len(raw_bytes)} bytes{cap_suffix}]"
     return raw_bytes, ""
 
@@ -654,7 +656,8 @@ def _write_block_cache(writer: str, what: str, skip_label: str, *args,
 _WAV_MIME_EXT = {"audio/wav": ".wav", "audio/x-wav": ".wav", "audio/wave": ".wav"}
 
 
-def _cache_mcp_media_block(block, kind: str, writer: str, ext_for, *, cap_what: Optional[str] = None) -> str:
+def _cache_mcp_media_block(block, kind: str, writer: str, ext_for, *, cap_what: str,
+                           max_bytes: Callable[[], int] = lambda: _MCP_RESOURCE_MAX_BYTES) -> str:
     """Cache an image/audio block and return a ``MEDIA:<path>`` tag. "" (logging, not raising)
     when the block isn't ``kind`` media, the base64 is malformed, or the cache rejects the
     bytes: the caller falls through to any text blocks."""
@@ -662,16 +665,28 @@ def _cache_mcp_media_block(block, kind: str, writer: str, ext_for, *, cap_what: 
     mime = _base_mime(mcp_field(block, "mime_type", "mimeType"))
     if data is None or not mime.startswith(f"{kind}/"):
         return ""
-    raw_bytes, err = _decode_block_b64(data, f"{kind} block", mime, cap_what=cap_what)
+    raw_bytes, err = _decode_block_b64(data, f"{kind} block", mime, cap_what=cap_what, max_bytes=max_bytes())
     if raw_bytes is None:
         return err
     path, err = _write_block_cache(writer, f"{kind} block", kind, raw_bytes, ext=ext_for(mime))
     return err if path is None else f"MEDIA:{path}"
 
 
+def _image_cache_max_bytes() -> int:
+    """``cache_image_from_bytes``'s own limit (``gateway.max_inbound_media_bytes``), so an image it
+    would refuse is never decoded and every image it accepts still is."""
+    try:
+        from gateway.platforms.base import get_inbound_media_max_bytes  # health: allow PLC0415 -- lazy, as in _write_block_cache
+    except ImportError:
+        return _MCP_RESOURCE_MAX_BYTES
+    return get_inbound_media_max_bytes()
+
+
 def _cache_mcp_image_block(block) -> str:
-    """Cache an ``ImageContent`` block and return a ``MEDIA:<path>`` tag ("" on any failure)."""
-    return _cache_mcp_media_block(block, "image", "cache_image_from_bytes", _mcp_image_extension_for_mime_type)
+    """Cache an ``ImageContent`` block and return a ``MEDIA:<path>`` tag; an inline marker when it is
+    over the image cache's limit, "" on any other failure."""
+    return _cache_mcp_media_block(block, "image", "cache_image_from_bytes", _mcp_image_extension_for_mime_type,
+                                  cap_what="image", max_bytes=_image_cache_max_bytes)
 
 
 _MCP_NATIVE_IMAGE_MAX = 4

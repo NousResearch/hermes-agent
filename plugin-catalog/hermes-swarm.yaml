@@ -1,7 +1,7 @@
 name: hermes-swarm
 title: "hermes-swarm"
 repo: https://github.com/mtlam1028/hermes-swarm
-sha: 33fb5bb643b3f5e72c25fc29233ee7120c884183
+sha: d2ceeeb0e72b768d17d595445ca56a1322883f40
 description: >-
   Antigravity-style /swarm for Hermes: a coordinator splits a task across named
   workers with clean context, a public append-only board carries every handoff,
@@ -25,12 +25,21 @@ description: >-
   consumes quota. Native subagent control is handed off to the coordinator's own
   delegate_task tool (public SDK seam issue #177386). Optional opt-in Desktop pane
   reads the plugin's own board read-only through /api/plugins/hermes-swarm/board.
+  0.2.0 adds an optional swarm-to-kanban card bridge: /swarm <task> --card <id>
+  [--board <slug>] (or swarm_dispatch card=) binds a swarm to a kanban card and
+  swarm_admin action=sync posts a bounded roster + recent-board summary, with
+  best-effort bind/stop comments, all through the public kanban_comment tool
+  (args task_id/body/board?). Profile-pinned workers (B2) are CUT: plugin tools
+  are profile-confined and each profile opens its own swarm.db, so a cross-profile
+  worker would bind without swarm_post/swarm_read; a public seam issue is being
+  filed. Board schema v2 (swarms.card_id/board_slug) is additive and refuses
+  downgrade by an older plugin.
 maintainer: mtlam1028
 tier: community
 category: automation
 requires_hermes: ">=1.1.1"
 docs_url: https://github.com/mtlam1028/hermes-swarm#readme
-version: "0.1.0"
+version: "0.2.0"
 readme: true
 platforms: [linux, macos]
 known_issues:
@@ -38,7 +47,12 @@ known_issues:
   - "Repo name collides with bwotec/hermes-swarm (catalog key swarm-board); not a fork. A future core /swarm command (#156407) would collide with this plugin's /swarm command."
   - "Branch worktrees and land require a persistent local checkout; non-local terminal backends refuse branch mode. Core delegation.worktree_isolation downgrades branch to share with a warning."
   - "Gateway-backed surfaces need plugins.entries.hermes-swarm.allow_gateway_injection: true for /swarm <task> to inject the coordinator turn. One-shot/cron sessions join children inline."
-  - "Optional Desktop pane and dashboard animations (desktop/plugin.js, dashboard/dist) are syntax- and validate-checked; their animation state logic is tested in Node (11 tests) and gated in CI, and the read-only backend was exercised against a real swarm.db, but the Electron/browser pixel rendering was not verified in the build environment."
+  - "Optional Desktop pane (desktop/plugin.js) is syntax- and validate-checked and its read-only backend was exercised against a real swarm.db, but it was not loaded inside the Electron Desktop app in the build environment."
+  - "Profile-pinned workers (B2) are CUT in 0.2.0: plugin tools are profile-confined (tools/registry.py) and each profile opens its own profile-local swarm.db, so a worker delegated to another profile would bind but have no swarm_post/swarm_read (silent board failure). Cross-profile board access is undesigned; a public seam issue is being filed (see docs/seam-issues.md)."
+  - "From a kanban-worker coordinator, kanban_comment on a card other than its own task is refused by core (agent/subagents/routes.py _refuse_under_worker_snapshot); swarm_admin sync surfaces the refusal as an error and leaves the swarm intact."
+  - "Per-task profile routing (future B2) is accepted only when the delegation backend DECLARES it (advanced-delegation profile_routes); a vanilla default backend refuses the parameter."
+  - "On non-Linux (macOS) there is no /proc, so process identity degrades to pid-only; a genuine restart that reuses the PID can leave a stale ACTIVE member until the @monitor stall nudge or an explicit stop."
+  - "Board schema v2 adds swarms.card_id/board_slug; an older plugin (schema v1) refuses to open a v2 board (RuntimeError). Do not run an older plugin against an upgraded board (no downgrade)."
 capabilities:
   provides_tools: [swarm_admin, swarm_dispatch, swarm_post, swarm_read, swarm_relay]
   provides_hooks: [post_compaction, subagent_start, subagent_stop]

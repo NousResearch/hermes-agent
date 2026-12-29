@@ -846,8 +846,9 @@ async def test_credential_named_artifacts_stay_on_the_board(kanban_home, tmp_pat
     from gateway.kanban_watchers import GatewayKanbanWatchersMixin
     from gateway.platforms.base import BasePlatformAdapter
 
-    outside = {name: tmp_path / name for name in ("linked.txt", "deploy.pem", "google_token.json", "blob", "auth (1).json")}
-    for name in ("deploy.pem", "blob", "auth (1).json"):
+    numbered = ("auth (1).json", "auth (100).json", "auth_1 (1).json", "auth (1)_1.json")
+    outside = {name: tmp_path / name for name in ("linked.txt", "deploy.pem", "google_token.json", "blob", *numbered)}
+    for name in ("deploy.pem", "blob", *numbered):
         outside[name].write_text("tok-TEST", encoding="utf-8")
     outside["linked.txt"].symlink_to(outside["deploy.pem"])
     outside["google_token.json"].symlink_to(outside["blob"])
@@ -856,7 +857,7 @@ async def test_credential_named_artifacts_stay_on_the_board(kanban_home, tmp_pat
     withheld = ("AUTH.JSON", "auth.json", "again/auth.json", "id_ed25519", "server.key", ".env.production")
     ordinary = {
         "notes.md": b"n", "author.json": b"{}", "auth_2024.json": b"{}", "deck.KEY": b"PK\x03\x04", "id_ed25519.pub": b"ssh-ed25519 AAAA",
-        **{f".env.{ending}": b"KEY=" for ending in ("example", "sample", "template", "dist", "defaults")}}
+        **{f".env.{ending}": b"KEY=" for ending in ("example", "sample", "template", "dist", "defaults", "tmpl", "tpl", "j2", "jinja2")}}
     with kbc.connect_closing() as conn:
         tid = kb.create_task(conn, title="deliver", assignee="worker1")
         ws = kbw.resolve_workspace(kb.get_task(conn, tid))
@@ -866,7 +867,7 @@ async def test_credential_named_artifacts_stay_on_the_board(kanban_home, tmp_pat
             (ws / name).write_bytes(data)
         kb.claim_task(conn, tid)
         declared = [*(str(ws / name) for name in (*withheld, *ordinary)),
-                    *(str(outside[name]) for name in ("linked.txt", "google_token.json", "auth (1).json"))]
+                    *(str(outside[name]) for name in ("linked.txt", "google_token.json", *numbered))]
         finish = kb.complete_task if handoff == "completed" else kb.request_review
         assert finish(conn, tid, summary=f"done, see {in_summary}", metadata={"artifacts": declared},
                       expected_run_id=kb.get_task(conn, tid).current_run_id)
@@ -886,7 +887,7 @@ async def test_credential_named_artifacts_stay_on_the_board(kanban_home, tmp_pat
     uploaded = {Path(call.kwargs["file_path"]).name for call in adapter.send_document.await_args_list}
     assert uploaded == set(ordinary)
     skipped = [r.getMessage() for r in caplog.records if "not uploading" in r.getMessage()]
-    assert len(skipped) == len(withheld) + 4  # and the three declared outside the workspace, and the summary's
+    assert len(skipped) == len(withheld) + len(numbered) + 3  # and the two links, and the summary's
 
 
 @pytest.mark.asyncio
@@ -903,7 +904,8 @@ async def test_attached_dotfiles_are_judged_by_their_dotted_name(kanban_home, tm
         monkeypatch.setenv("HERMES_KANBAN_ATTACHMENTS_ROOT", str(tmp_path / "pinned"))
     secret = (".env", ".ENV.local", ".env.prod", ".env.production.bak", ".env-ci", ".env2", ".envrc", ".netrc", ".npmrc",
               ".git-credentials", ".anthropic_oauth.json")
-    ordinary = (".env.example", "env.md", "env.py", "env.js", "env_report.pdf", "envelope.json", "environment.lock", "envoy", "notes.md")
+    ordinary = (".env.example", ".env.j2", "env.md", "env.py", "env.js", "env_check.php", "env-config.java", "env2.kt", "env_vars.sql",
+                "env-diagram.drawio", "env_report.pdf", "envelope.json", "environment.lock", "envoy", "notes.md")
     with kbc.connect_closing() as conn:
         tid = kb.create_task(conn, title="deliver", assignee="worker1")
         for name in (*secret, *secret, *ordinary):

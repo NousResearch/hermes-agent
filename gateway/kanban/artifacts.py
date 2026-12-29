@@ -13,12 +13,13 @@ from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanba
 from gateway.platforms.base_log_safety import _log_safe_path
 
 # Endings the credential globs also catch although the file holds no secret: templates and public keys.
-_SECRET_FREE_SUFFIXES = (".example", ".sample", ".template", ".dist", ".defaults", ".pub")
+_SECRET_FREE_SUFFIXES = (".example", ".sample", ".template", ".dist", ".defaults", ".tmpl", ".tpl", ".j2", ".jinja2", ".pub")
 # What the board puts into a repeated name: ``auth_1.json`` on completion, ``auth (1).json`` on attach.
-# Two digits at most, so ``auth_2024.json`` stays an ordinary name.
-_REPEAT_NUMBER = re.compile(r"(?:_[1-9][0-9]?| \([1-9][0-9]?\))(\.|$)")
-# Source files a project commonly calls ``env``; the gateway's own lists cover the documents.
-_SOURCE_SUFFIXES = (".js", ".mjs", ".cjs", ".jsx", ".tsx", ".go", ".rs", ".rb", ".ipynb")
+# A numbered copy stored again gets another one: ``auth_1 (1).json``. ``_N`` has two digits at most, so
+# ``auth_2024.json`` stays an ordinary name.
+_REPEAT_NUMBER = re.compile(r"(?:_[1-9][0-9]?| \([1-9][0-9]*\))+(\.|$)")
+# Source files and diagrams a project commonly calls ``env``; the gateway's own lists cover the documents.
+_SOURCE_SUFFIXES = (".js", ".mjs", ".cjs", ".jsx", ".tsx", ".go", ".rs", ".rb", ".ipynb", ".php", ".java", ".kt", ".sql", ".drawio")
 # ``envelope.json``, ``environment.py``: ``env`` is only the start of a longer word, unlike in ``env.prod`` or ``envrc``.
 _LONGER_ENV_WORD = re.compile(r"env(?!rc\b)[a-z]")
 

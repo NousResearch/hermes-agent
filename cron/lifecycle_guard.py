@@ -104,11 +104,14 @@ _KILL_VERB_RE = re.compile(r"(?i)\b(?:kill|taskkill|stop-process)\b")
 # an unrelated script that merely contains "hermes" (`hermes-polis/run.sh`, `my_hermes_bot.py`)
 # cannot match it. Same hermes+gateway pairing as Branch D, plus the module path.
 _GATEWAY_CMDLINE_TOKEN_RE = re.compile(r"(?i)hermes_cli|\bhermes\b[^\n]*\bgateway\b|\bgateway\b[^\n]*\bhermes\b")
+# The gateway's process is named `hermes` (hermes_cli/main.py sets it) and its command line holds that word, so a
+# killer whose whole pattern is `hermes` gets it too. A longer pattern (`hermes-polis`) names another process.
+_OWN_NAME_RE = re.compile(r"(?i)\s*\^?hermes[\s.*+?$]*")
 # Rejection text for Branch E, shared by every tool surface that runs the guard so the agent is
 # pointed at the ownership-scoped route (proc_* id / explicit PID) rather than the shell.
 HOST_INTERPRETER_KILL_REJECTION = (
     "Blocked: this command kills every process whose image/name matches the Python "
-    "interpreter, which is the process hosting this gateway (and this command). "
+    "interpreter or `hermes`, which is the process hosting this gateway (and this command). "
     "Stop only the process you own instead: process(action=\"kill\", session_id=\"proc_…\") "
     "for a background job Hermes started, or kill/taskkill by its explicit PID."
 )
@@ -148,6 +151,12 @@ def _pattern_reaches_host_interpreter(pattern: str, *, full_cmdline: bool, exact
     return not rest.strip() or bool(_ERE_WILDCARD_ONLY.match(rest)) or "hermes" in rest.lower()
 
 
+def _sends_nothing(args: list[str]) -> bool:
+    """A `pkill`/`killall` that only probes (`-0`, `--signal 0`) or asks for the stack dump (`-USR2`)."""
+    return any(_is_nonlethal_signal_option(arg) for arg in args) or any(
+        option in ("-s", "--signal") and _is_nonlethal_signal(value) for option, value in pairwise(args))
+
+
 def _killer_targets_host_interpreter(name: str, args: list[str]) -> bool:
     """Whether killer/enumerator *name* with argv *args* would select the host interpreter."""
     if name in ("pkill", "pgrep", "killall", "pidof"):
@@ -167,6 +176,9 @@ def _killer_targets_host_interpreter(name: str, args: list[str]) -> bool:
             if not token.startswith("-"):
                 operands.append(token)
             position += 1
+        # Only killers, not `pgrep hermes`: scripts look for a running Hermes next to unrelated kills.
+        if name in _NAME_KILLERS and any(map(_OWN_NAME_RE.fullmatch, operands)) and not _sends_nothing(args):
+            return True
         return any(_pattern_reaches_host_interpreter(op, full_cmdline=full_cmdline, exact=exact) for op in operands)
     if name == "taskkill":
         for position, token in enumerate(args[:-1]):

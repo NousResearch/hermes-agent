@@ -62,6 +62,25 @@ def test_literal_gateway_pid_kill_is_blocked(run, command):
     assert run(command.format(pid=PID, other=OTHER)) is not None
 
 
+@pytest.mark.parametrize("command", [
+    "pkill -f hermes", "pkill hermes", "killall hermes", "killall -9 hermes", "sudo pkill -9 -f '^hermes'",
+    "pkill -f 'hermes.*'", "pkill -x hermes", "pkill --signal TERM hermes",
+])
+def test_kill_of_everything_named_hermes_is_blocked(run, command):
+    assert "process hosting this gateway" in run(command)
+    assert run("sh -c 'pkill -f hermes'") is not None
+
+
+@pytest.mark.parametrize("command", [
+    "pkill -f hermes-polis", "pkill -f 'hermes.*worker'", "pkill -f my_hermes_bot.py", "pkill -u hermes chrome",
+    "pkill -0 hermes", "pkill --signal 0 -f hermes", "killall -s 0 hermes", "pkill -USR2 hermes",
+    "pgrep -f hermes", "pgrep -f hermes >/dev/null || kill 4242",
+    "git commit -m 'stop using pkill hermes'",
+])
+def test_probe_or_kill_of_another_name_is_allowed(run, command):
+    assert run(command) is None
+
+
 def test_referenced_script_killing_gateway_pid_is_blocked(run, tmp_path):
     script = tmp_path / "restart.sh"
     script.write_text(f"#!/bin/sh\nkill -9 {PID}\n")

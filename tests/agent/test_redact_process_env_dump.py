@@ -38,9 +38,20 @@ def test_process_env_lines_mask_secret_named_values(command):
     assert "APP_BASIC_AUTH_PASSWORD=" in out and "XPC_SERVICE_NAME=0" in out  # names stay readable
 
 
-def test_one_line_ps_environment_masks_secret_named_values():
+@pytest.mark.parametrize("command", [
+    "ps eww -o command= -p 34048",
+    # Another user's service is read through sudo or doas, with or without their own options.
+    "sudo ps eww -o command= -p 34048",
+    "sudo -u root ps eww -o command= -p 34048",
+    "sudo -uroot ps eww -o command= -p 34048",
+    "doas -u app /bin/ps eww -p 34048",
+    # An option's value written onto the option leaves the next word a flag.
+    "ps -ocommand= eww -p 34048",
+    "ps -uapp eww",
+])
+def test_one_line_ps_environment_masks_secret_named_values(command):
     line = f"/usr/bin/python3 -m app serve HOME=/srv/app APP_BASIC_AUTH_PASSWORD={PASSWORD} APP_BASIC_AUTH_SECRET={SECRET} XPC_SERVICE_NAME=0\n"
-    out = redact_terminal_output(line, "ps eww -o command= -p 34048")
+    out = redact_terminal_output(line, command)
     assert PASSWORD not in out
     assert SECRET not in out
 
@@ -50,15 +61,39 @@ def test_combined_macos_flags_print_the_environment():
     assert PASSWORD not in redact_terminal_output(line, "ps -Eww -o command= -p 34048")
 
 
-def test_process_environment_is_redacted_exactly_like_env():
-    mixed = ENV_LINES + "MAX_TOKENS=100\nAPP_AUTH_MODE=password\n"
+@pytest.mark.parametrize("command", [
+    "ps eww -o command= -p 1 | tr ' ' '\\n'",
+    "cat /proc/1/environ | tr '\\0' '\\n'",
+    # The process id looked up inline or quoted; readers other than cat; the pattern given by an option.
+    "cat /proc/$(pgrep app)/environ | tr '\\0' '\\n'",
+    "cat /proc/$(pgrep -f app | head -1)/environ | tr '\\0' '\\n'",
+    "strings /proc/$(pgrep -f 'app serve')/environ",
+    "xargs -0 -n1 < /proc/$(pgrep app)/environ",
+    'cat /proc/"$PID"/environ | tr "\\0" "\\n"',
+    "grep -az -ePASSWORD /proc/1234/environ /dev/null",
+    "grep -a --regexp=PASSWORD /proc/1234/environ /dev/null",
+    "grep -a --regex=PASSWORD /proc/1234/environ /dev/null",
+    "grep -a PASSWORD < /proc/1234/environ",
+])
+def test_process_environment_is_redacted_exactly_like_env(command):
+    # The lower-case name tells the env-dump pass from the whole-line pass every program's output gets.
+    mixed = f"HOME=/srv/app\nAPP_BASIC_AUTH_SECRET={SECRET}\nMAX_TOKENS=100\nAPP_AUTH_MODE=password\napp_db_password={PASSWORD}\n"
     expected = redact_terminal_output(mixed, "env")
-    assert "MAX_TOKENS=100" in expected
-    assert redact_terminal_output(mixed, "ps eww -o command= -p 1 | tr ' ' '\\n'") == expected
-    assert redact_terminal_output(mixed, "cat /proc/1/environ | tr '\\0' '\\n'") == expected
+    assert "MAX_TOKENS=100" in expected and PASSWORD not in expected
+    assert redact_terminal_output(mixed, "python3 show_env.py") != expected
+    assert redact_terminal_output(mixed, command) == expected
 
 
-@pytest.mark.parametrize("command", ["ps -ef | grep app", "ps aux", "ps -o command= -p 1", "cat /proc/1/status"])
+@pytest.mark.parametrize("command", [
+    "ps -ef | grep app", "ps aux", "ps -o command= -p 1", "cat /proc/1/status", "sudo ps -ef",
+    # The value of a ps option is no flag letter, whatever letters it holds.
+    "ps -o user -p $$ && cat app.py", "ps -o etime= -p 1", "ps -fu postgres",
+    # A filter's pattern is not the file it reads.
+    "grep /proc/self/environ notes.md", "grep 'cat /proc/self/environ' notes.md",
+    # Only the file itself, under /proc.
+    "cat /srv/backup/proc/1/environ", "cat /proc/1/environ.md", "cat /proc/1/environ/x", "cat ~/proc/1/environ",
+    "cat ${ROOT}/proc/1/environ",
+])
 def test_process_listings_without_environment_keep_source_preserving_policy(command):
     # ``ps -e`` selects every process; it prints no environment, so it keeps the code_file policy.
     text = "MAX_TOKENS = 100\nrun(APP_AUTH_MODE=password)\n"

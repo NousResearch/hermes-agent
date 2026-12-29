@@ -33,6 +33,7 @@ from agent.redaction.gates import (
     ZHIPU_GATE_RE, FoldedText, compile_literal_gates,
 )
 from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher
+from agent.redaction.process_env import looks_up_environ_through_a_pipe, prints_process_environment
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
     may_have_assignment_key, redact_credential_store_lines,
@@ -1702,26 +1703,16 @@ def is_env_dump_command(command: str | None) -> bool:
     token. Conservative: unrecognized → False (callers fall back to code_file=True)."""
     if not command or not isinstance(command, str):
         return False
+    if looks_up_environ_through_a_pipe(command):
+        return True
     for seg in _command_segments(command):
         try:
             tokens = shlex.split(seg)
         except ValueError:
             tokens = seg.split()
-        if tokens and (tokens[0] in _ENV_DUMP_COMMANDS or _prints_process_environment(tokens)):
+        if tokens and (tokens[0] in _ENV_DUMP_COMMANDS or prints_process_environment(tokens)):
             return True
     return False
-
-
-# ``ps e`` / ``ps eww`` (BSD-style letters, Linux and macOS) and macOS ``ps -E`` append each process's
-# environment to its command line; ``/proc/<pid>/environ`` is that environment as a file. Both print
-# what ``env`` prints. ``ps -e`` / ``-ef`` select every process and are not environment dumps.
-_PROC_ENVIRON_RE = re.compile(r"<?/proc/(?:\d+|self|\$\w+|\$\{\w+\})/environ")
-
-
-def _prints_process_environment(tokens: list[str]) -> bool:
-    if tokens[0].rsplit("/", 1)[-1] == "ps":
-        return any("E" in t if t.startswith("-") else t.isalpha() and "e" in t for t in tokens[1:] if not t.startswith("--"))
-    return any(_PROC_ENVIRON_RE.fullmatch(t) for t in tokens)
 
 
 REDACTION_UNAVAILABLE = "[redaction-unavailable]"

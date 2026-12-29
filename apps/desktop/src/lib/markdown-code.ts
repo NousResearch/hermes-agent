@@ -254,10 +254,10 @@ export function shikiLanguageForFilename(path: string | undefined): string {
   return (base.startsWith('.') && SHIKI_LANGUAGE_BY_EXTENSION[base.slice(1).toLowerCase()]) || ''
 }
 
-/** Prose files (`.txt`, Markdown, anything without a grammar) soft-wrap in the
+/** Prose files (`.txt`, Markdown, anything without a grammar) and env files soft-wrap in the
  *  file preview and its editor; code keeps its line shape and scrolls sideways. */
 export function wrapsLongLines(language: string): boolean {
-  return ['', 'markdown', 'mdx', 'text'].includes(language)
+  return ['', 'dotenv', 'markdown', 'mdx', 'text'].includes(language)
 }
 
 const PROSE_LINE_START_RE = /^[A-Za-z0-9"'`*-]/

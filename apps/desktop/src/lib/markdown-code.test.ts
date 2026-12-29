@@ -4,8 +4,15 @@ import {
   isLikelyProseCodeBlock,
   isLikelyProseFence,
   isLikelyStructuredText,
-  shikiLanguageForFilename
+  shikiLanguageForFilename,
+  wrapsLongLines
 } from './markdown-code'
+
+describe('wrapsLongLines', () => {
+  it('keeps long lines of an environment file on screen, as before it had colours', () => {
+    expect(['.env.example', 'notes.txt', 'app.ts'].map(name => wrapsLongLines(shikiLanguageForFilename(name)))).toEqual([true, true, false])
+  })
+})
 
 describe('shikiLanguageForFilename', () => {
   it('highlights dotenv files and their variants, but not look-alike names', () => {

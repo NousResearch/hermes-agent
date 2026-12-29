@@ -3,25 +3,39 @@
 // nudges chalk / supports-color before either package is initialized.
 import './lib/forceTruecolor.js'
 
+import { writeSync } from 'node:fs'
+
 import type { FrameEvent } from '@hermes/ink'
 
-import { DASHBOARD_TUI_MODE, TERMUX_TUI_MODE } from './config/env.js'
+import { setRpcErrorLogSink } from './app/userMessages.js'
+import { DASHBOARD_TUI_MODE, NATIVE_MODE, TERMUX_TUI_MODE } from './config/env.js'
 import { GatewayClient } from './gatewayClient.js'
+import { messages } from './i18n/runtime.js'
 import { setupGracefulExit } from './lib/gracefulExit.js'
 import { formatBytes, type HeapDumpResult, performHeapDump } from './lib/memory.js'
 import { type MemorySnapshot, startMemoryMonitor } from './lib/memoryMonitor.js'
 import { openExternalUrl } from './lib/openExternalUrl.js'
 import { recordParentLifecycle } from './lib/parentLog.js'
-import { resetTerminalModes } from './lib/terminalModes.js'
+import {
+  clearProgramResumeOnExit,
+  consumeProgramResumeEnv,
+  markProgramResumeUserQuit,
+  suppressProgramResumeClear
+} from './lib/programResume.js'
+import { clearProgramStatus } from './lib/programStatus.js'
+import { clearNativeTuiFrame, resetTerminalModes } from './lib/terminalModes.js'
 
 if (!process.stdin.isTTY) {
-  console.log('hermes-tui: no TTY')
+  console.log(messages().chatBits.entry.noTty)
   process.exit(0)
 }
 
 // Start from a clean slate. If a previous TUI crashed or was kill -9'd, the
 // terminal tab can still have mouse/focus/paste modes enabled.
 resetTerminalModes()
+
+// Cache OSC 7577 token/owner metadata and strip it from process.env before spawning gateway/child procs.
+consumeProgramResumeEnv()
 
 // Final backstop for terminal cleanup. setupGracefulExit() resets modes on
 // signals/uncaught errors, and die()/dieWithCode() call process.exit() after
@@ -36,13 +50,21 @@ resetTerminalModes()
 // before the process is gone. Idempotent and cheap, so layering it under the
 // graceful-exit cleanups is safe.
 process.on('exit', () => {
+  const fd = typeof process.stdout.fd === 'number' ? process.stdout.fd : 1
+  // Same rule as the classic CLI: a pane back at its shell must not keep listing Hermes as an agent.
+  clearProgramStatus(seq => writeSync(fd, seq))
+  clearProgramResumeOnExit(seq => writeSync(fd, seq))
   resetTerminalModes()
+
+  if (NATIVE_MODE) {
+    clearNativeTuiFrame()
+  }
 })
 
 // Desktop terminals benefit from a clean startup slate because the TUI usually
 // runs in AlternateScreen. On Termux we keep prior output intact so users can
 // review/copy earlier assistant replies after reopening the app.
-if (TERMUX_TUI_MODE) {
+if (TERMUX_TUI_MODE || NATIVE_MODE) {
   process.stdout.write('\n')
 } else {
   process.stdout.write('\x1b[2J\x1b[H\x1b[3J')
@@ -50,10 +72,17 @@ if (TERMUX_TUI_MODE) {
 
 const gw = new GatewayClient()
 
+// describeRpcError replaces raw wire errors with plain copy; keep the original in /logs.
+setRpcErrorLogSink(line => gw.recordLog(line))
 gw.start()
 
+// Resolved at call time (never at import) so a locale installed later applies.
 const dumpNotice = (snap: MemorySnapshot, dump: HeapDumpResult | null) =>
-  `hermes-tui: ${snap.level} memory (${formatBytes(snap.heapUsed)}) — auto heap dump → ${dump?.heapPath ?? dump?.diagPath ?? '(failed)'}\n`
+  `${messages().chatBits.entry.memoryDump(
+    snap.level,
+    formatBytes(snap.heapUsed),
+    dump?.heapPath ?? dump?.diagPath ?? messages().chatBits.entry.dumpFailed
+  )}\n`
 
 let consecutiveDeadStreamErrors = 0
 
@@ -79,6 +108,7 @@ setupGracefulExit({
 
     if (code === 'EIO' || code === 'EPIPE') {
       if (++consecutiveDeadStreamErrors >= 5) {
+        suppressProgramResumeClear()
         recordParentLifecycle(`dead output stream (${code} x${consecutiveDeadStreamErrors}) → exiting`)
         void gw.kill('dead-output-stream')
         process.exit(1)
@@ -96,6 +126,12 @@ setupGracefulExit({
     }
   },
   onSignal: signal => {
+    if (signal === 'SIGHUP' || signal === 'SIGTERM') {
+      suppressProgramResumeClear()
+    } else if (signal === 'SIGINT') {
+      markProgramResumeUserQuit() // Ctrl+C reaching us as a signal (raw mode off): the user quit
+    }
+
     // The next line in the crash log is the child's `=== SIGTERM received ===`
     // (gw.kill forwards SIGTERM regardless of which signal hit us) — this is
     // what tells SIGHUP (terminal/SSH dropped) apart from a real SIGTERM.
@@ -112,6 +148,7 @@ setupGracefulExit({
 
 const stopMemoryMonitor = startMemoryMonitor({
   onCritical: (snap, dump) => {
+    suppressProgramResumeClear()
     // process.exit(137) closes the child's stdin → the gateway logs a clean
     // EOF, NOT SIGTERM. Recording it here is the only way a crash report can
     // attribute a death to Node OOM rather than a signal-driven kill.
@@ -123,7 +160,7 @@ const stopMemoryMonitor = startMemoryMonitor({
       `hermes-tui lifecycle: memory critical exit heap=${formatBytes(snap.heapUsed)} rss=${formatBytes(snap.rss)}\n`
     )
     process.stderr.write(dumpNotice(snap, dump))
-    process.stderr.write('hermes-tui: exiting to avoid OOM; restart to recover\n')
+    process.stderr.write(`${messages().chatBits.entry.exitingOom}\n`)
     process.exit(137)
   },
   onHigh: (snap, dump) => process.stderr.write(dumpNotice(snap, dump)),
@@ -135,9 +172,7 @@ const stopMemoryMonitor = startMemoryMonitor({
     recordParentLifecycle(
       `memory-warning fast heap growth heap=${formatBytes(snap.heapUsed)} rss=${formatBytes(snap.rss)}`
     )
-    process.stderr.write(
-      `hermes-tui: heap climbing fast (${formatBytes(snap.heapUsed)}) — a large tool output or long session may be straining memory\n`
-    )
+    process.stderr.write(`${messages().chatBits.entry.heapClimbing(formatBytes(snap.heapUsed))}\n`)
   }
 })
 

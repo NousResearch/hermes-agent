@@ -1,0 +1,24 @@
+name: regex-guard
+title: Regex Guard
+repo: https://github.com/1nc0gn30/hermes-regex-guard
+sha: 74bd297f2f344a0eb6b84b2411b7327ab948cbdd
+description: "Pure-Python regex AST analyzer, ReDoS catastrophic-backtracking detector with static attack-shape synthesis, cross-dialect explainer/compatibility auditor (Python/JS/PCRE/RE2), linear-time rewrite advisor, hard-timeout isolated pattern tester, and pre_tool_call search-regex guard with /regex-guard slash command (audit, test, stats, mode, help; 4 tools, 1 hook, 1 skill; stdlib-only, offline). Disclosure — Runs locally without a network service. regex_guard_test and /regex-guard test run Python matching in a short-lived isolated Python subprocess with a minimal environment and a 50–5,000 ms timeout (default 1,000 ms); the parent terminates the worker on expiry. The search hook skips file globs and defaults to non-blocking audit. Flagged calls record tool, risk and redacted pattern previews of up to 120 characters in <HERMES_HOME>/plugin-data/regex-guard/audit.jsonl, rotated at 500 records or 512 KiB. Optional approve mode requests human approval; block mode vetoes flagged calls. Analysis and rewrites are heuristic."
+maintainer: 1nc0gn30
+tier: community
+category: tools
+requires_hermes: ">=0.23.2"
+docs_url: https://github.com/1nc0gn30/hermes-regex-guard#readme
+image: https://raw.githubusercontent.com/1nc0gn30/hermes-regex-guard/74bd297f2f344a0eb6b84b2411b7327ab948cbdd/docs/banner.png
+version: "1.2.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - regex_guard_audit
+    - regex_guard_explain
+    - regex_guard_test
+    - regex_guard_rewrite
+  provides_hooks:
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []

@@ -91,3 +91,29 @@ def test_a_copy_committed_after_the_precheck_is_still_found_inside_the_writer(tm
     finally:
         other.close()
         db.close()
+
+
+def test_a_card_note_changed_after_the_precheck_is_not_a_duplicate(tmp_path, monkeypatch):
+    """The pre-read's hit is only a hint: by the time the writer runs, that row may no longer be this card."""
+    path = tmp_path / "state.db"
+    _seed_lineage(path)
+    db = StoreHolder(path)
+    card = {"plugin_id": "plugin", "card_id": "one"}
+
+    def record():
+        return detached_results.record_plugin_card(db, "child", "line", "One", card, existing_only=False, wait_for=None)
+
+    real_precheck = detached_results._precheck_lineage
+
+    def precheck_then_change(*args, **kwargs):
+        result = real_precheck(*args, **kwargs)
+        assert result[0] is not None
+        db._execute_write(lambda conn: conn.execute("UPDATE messages SET display_kind = NULL WHERE id = ?", (result[0],)))
+        return result
+
+    try:
+        assert (record(), record()) == ("created", "duplicate")
+        monkeypatch.setattr(detached_results, "_precheck_lineage", precheck_then_change)
+        assert record() == "created"
+    finally:
+        db.close()

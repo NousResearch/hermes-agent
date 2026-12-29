@@ -78,6 +78,9 @@ def install_tui_message_injector(manager=None) -> None:
 
     global _atexit_registered
     if manager is None:
+        from hermes_cli.plugin_cards import set_tui_host
+        from tui_gateway.plugin_cards import post_session_card
+        set_tui_host(post_session_card)
         publish_tui_message_host(_TUI_INJECT_OWNER, inject_tui_session_message)
         manager = get_plugin_manager()
         if not _atexit_registered:
@@ -91,6 +94,9 @@ def clear_tui_message_injector(manager=None) -> None:
     from hermes_cli.plugins import clear_published_tui_message_host, get_plugin_manager
 
     if manager is None:
+        from hermes_cli.plugin_cards import clear_tui_host
+        from tui_gateway.plugin_cards import post_session_card
+        clear_tui_host(post_session_card)
         clear_published_tui_message_host(_TUI_INJECT_OWNER)
         manager = get_plugin_manager()
     manager.clear_tui_message_injector(_TUI_INJECT_OWNER)

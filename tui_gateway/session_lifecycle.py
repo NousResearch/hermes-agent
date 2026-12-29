@@ -18,6 +18,9 @@ def _session_turn_admission(session: dict):
     from hermes_cli.backend_retirement import retirement
 
     with retirement.work() as admitted, session["history_lock"]:
+        if admitted and session.get('_pending_plugin_cards') and not (session.get('running') or session.get('_closing')):
+            from tui_gateway.plugin_cards import drain_live_cards
+            drain_live_cards(session)
         yield admitted
 
 
@@ -127,11 +130,13 @@ def _install_borrowed_lease(sid: str, session: dict, frame: dict) -> None:
         surface=str(frame.get("source") or "desktop"), enabled=False)
 
 
-def _ensure_active_session_slot(sid: str, session: dict) -> str | None:
+def _ensure_active_session_slot(sid: str, session: dict, *, take_over: bool = True) -> str | None:
     """Claim this session's cap slot on its first real turn; None when ok. session.create/resume deliberately
     do NOT claim: tile paints, reconnect-resumes and abandoned drafts would hold invisible slots (no DB row)
     that starve the messaging gateway sharing the cap. Anything holding a slot must be user-visible. An
-    inert borrowed token (see _install_borrowed_lease) also lands here: present = slot held upstream."""
+    inert borrowed token (see _install_borrowed_lease) also lands here: present = slot held upstream.
+    Under ``history_lock`` pass ``take_over=False``: the takeover needs ``_session_resume_lock``, which a resume
+    holds while it waits for ``history_lock``."""
     if (canonical := _canonical_ledger_refusal(session)) is not None:
         return canonical
     if session.get("active_session_lease") is not None:
@@ -143,7 +148,8 @@ def _ensure_active_session_slot(sid: str, session: dict) -> str | None:
         _attach_lease(session, lease)
         return None
     from hermes_cli.active_sessions import SESSION_NOT_OWNED
-    if getattr(limit_message, "reason", None) == SESSION_NOT_OWNED and _take_over_detached_runtime_lease(sid, session, key):
+    if (take_over and getattr(limit_message, "reason", None) == SESSION_NOT_OWNED
+            and _take_over_detached_runtime_lease(sid, session, key)):
         return None
     return limit_message
 

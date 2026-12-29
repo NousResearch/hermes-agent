@@ -93,7 +93,8 @@ _EXPORT_COLUMNS = tuple(field.name for field in dataclasses.fields(SessionExport
 def _export_row(session: dict[str, Any], recency: Optional[float] = None) -> SessionExportRow:
     """The contract record of one session row dict: the ``search_sessions`` shape, or the ``get_session`` one with its
     ``recency`` beside it. A session that is not active exports no ``turn_started_at``: its process was killed mid-turn."""
-    session = {"turn_started_at": None, **session}  # READER_OPTIONAL_COLUMNS: an unmigrated store's row lacks it
+    # READER_OPTIONAL_COLUMNS: an unmigrated store's row lacks them.
+    session = {"turn_started_at": None, "compression_count": 0, **session}
     if session["turn_started_at"] is not None and not session_is_active(
             session["ended_at"], session.get("last_active", recency), time.time()):
         session["turn_started_at"] = None

@@ -42,6 +42,7 @@ def test_cached_desktop_agent_adopts_native_settings_without_rebuilding(tmp_path
     runtime = {"api_mode": "codex_responses", "provider": "openai-codex", "base_url": "https://chatgpt.com/backend-api/codex"}
     route = {"model": "gpt-6.3-astra-900k", "runtime": runtime}
     agent = SimpleNamespace(model=route["model"], **runtime, codex_responses_native_compaction=False,
+                            _native_compaction_rejected=False, runtime_capabilities=None, capabilities={},
                             context_compressor=ContextCompressor(model=route["model"], config_context_length=900_000, quiet_mode=True))
     agent.context_compressor.threshold_tokens = 436_000
     sig = runner._agent_config_signature(agent.model, runtime, [], "", cache_keys=runner._extract_cache_busting_config(frozen))

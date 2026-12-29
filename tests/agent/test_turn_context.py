@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent.agent_init import _USAGE_STATE, _set_defaults
+from agent.compaction.host_defaults import CompactionHostDefaults
 from agent.message_metadata import TYPED_ASK
 from agent.prompt_builder import steer_user_row
 from agent.turn_context import (
@@ -40,7 +41,7 @@ class _FakeGuardrails:
         self.reset_called = True
 
 
-class _FakeAgent:
+class _FakeAgent(CompactionHostDefaults):
     """Minimal stand-in covering only what the prologue touches."""
 
     # Installed from agent_init._USAGE_STATE in __init__; declared for the type checker.

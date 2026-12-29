@@ -194,19 +194,19 @@ def _cached_client(cache: dict[tuple[str, Optional[float]], Any], service: str, 
 
 
 def _get_bedrock_runtime_client(region: str, model: Optional[str] = None, stream_stale: Optional[float] = None, *,
-                                read_timeout: Optional[float] = None, read_timeout_floor: Optional[float] = None):
+                                read_timeout: Optional[float] = None):
     """The ``bedrock-runtime`` client for *region* whose read timeout is *model*'s configured
     request timeout (``providers.bedrock.models.<model>.timeout_seconds`` over
     ``providers.bedrock.request_timeout_seconds``). Resolved per call, so a model switch or a
     fallback to another Bedrock model gets that model's budget, not the one the session started with.
     A stream passes its stale deadline as *stream_stale*: a profile's default never ends it sooner.
-    A task with its own idle budget (compression) passes it as *read_timeout* (exact) or, when only an
-    implicit floor set it, as *read_timeout_floor* (a longer model/provider timeout still wins). Either
-    is part of the cache key, so the shared chat client is never mutated and nothing enters the body."""
-    from hermes_cli.timeouts import get_provider_request_timeout, get_stream_read_timeout
+    A task with its own idle budget (compression) passes it as *read_timeout*: exact, unless it is a
+    ``FloorTimeout`` (only a floor chose it), which a longer model/provider timeout still beats. It is
+    part of the cache key, so the shared chat client is never mutated and nothing enters the body."""
+    from hermes_cli.timeouts import FloorTimeout, get_provider_request_timeout, get_stream_read_timeout
     read = get_provider_request_timeout("bedrock", model)
-    if read_timeout is None and read_timeout_floor is not None:
-        read_timeout = max(read_timeout_floor, read or 0.0)
+    if isinstance(read_timeout, FloorTimeout):
+        read_timeout = max(read_timeout, read or 0.0)
     if read_timeout is not None:
         return _cached_client(_bedrock_runtime_client_cache, "bedrock-runtime", region, read_timeout=read_timeout)
     if read is not None and stream_stale is not None and math.isfinite(stream_stale):
@@ -1523,18 +1523,16 @@ def call_converse(
     region: str, model: str, messages: list[dict], tools: Optional[list[dict]] = None,
     max_tokens: Optional[int] = 4096, temperature: Optional[float] = None, top_p: Optional[float] = None,
     stop_sequences: Optional[list[str]] = None, guardrail_config: Optional[dict] = None,
-    *, read_timeout: Optional[float] = None, read_timeout_floor: Optional[float] = None,
-    on_progress: Optional[Callable[[bool], None]] = None,
+    *, read_timeout: Optional[float] = None, on_progress: Optional[Callable[[bool], None]] = None,
 ) -> SimpleNamespace:
     """Auxiliary Converse call → OpenAI-compatible response. With *on_progress* it aggregates
     ``ConverseStream`` and reports each frame (``True`` for a nonempty delta); a dispatch-time refusal of
     the stream itself (IAM denial, a model that cannot stream) falls back to ``Converse`` on the same
     client, after one more ``on_progress(False)`` so a host that stopped waiting starts no new request.
-    *read_timeout* / *read_timeout_floor* select the client's idle budget (see
-    ``_get_bedrock_runtime_client``). Retries once without a rejected cachePoint placement; evicts the
-    cached client on stale-connection errors."""
+    *read_timeout* selects the client's idle budget (see ``_get_bedrock_runtime_client``). Retries once
+    without a rejected cachePoint placement; evicts the cached client on stale-connection errors."""
     from agent.prompt_caching import is_one_shot_request
-    client = _get_bedrock_runtime_client(region, model, read_timeout=read_timeout, read_timeout_floor=read_timeout_floor)
+    client = _get_bedrock_runtime_client(region, model, read_timeout=read_timeout)
     # Auxiliary-only entry point: a one-shot's cachePoint is a write no later call reads.
     # Converse rejects toolUse/toolResult without toolConfig: a tools-free aux request sends that history as text.
     messages = tool_history_for_request(messages, bool(tools) and _model_supports_tool_use(model))

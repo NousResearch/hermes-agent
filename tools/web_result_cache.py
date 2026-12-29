@@ -190,11 +190,15 @@ def _cache_dir() -> Optional[Path]:
 def is_stored_page(path: str, *, on_host: bool) -> bool:
     """True when a file tool's *path* is a page ``web_tools_truncate`` saved for paging (or ``cache/web`` itself).
     A host path comes resolved, links followed.
-    In a sandbox it is judged by spelling: the folder is mounted or synced under some home's ``.hermes``, and a
-    per-session container gets its pages in the results folder instead."""
+    In a sandbox it is judged by spelling: the folder is mounted or synced under some home's ``.hermes``, or kept at
+    its host path (a plugin backend without ``cache_path_base``), and a per-session container gets its pages in the
+    results folder instead."""
+    cache_dir = get_hermes_dir("cache/web", "web_cache")
     if on_host:
-        return Path(path).is_relative_to(get_hermes_dir("cache/web", "web_cache").resolve())
-    return _SANDBOX_PAGE_RE.search(posixpath.normpath(path)) is not None
+        return Path(path).is_relative_to(cache_dir.resolve())
+    norm = posixpath.normpath(path)
+    return _SANDBOX_PAGE_RE.search(norm) is not None or any(
+        Path(norm).is_relative_to(folder) for folder in (cache_dir, cache_dir.resolve()))
 
 
 def _load_index() -> dict:

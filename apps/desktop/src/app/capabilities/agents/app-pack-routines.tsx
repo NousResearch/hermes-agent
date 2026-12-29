@@ -1,5 +1,8 @@
 import type { CatalogRoutineChange, CatalogUpdateChoices } from '@/api/profiles'
 import { Checkbox } from '@/components/ui/checkbox'
+import type { CronJob } from '@/hermes'
+
+import { useDeliveryLabel } from '../../routines/routine-detail'
 
 import { useAppPackCopy } from './app-pack-copy'
 import { useMarketCopy } from './market-copy'
@@ -21,10 +24,14 @@ export function RoutineChanges({
   const c = useAppPackCopy()
   const market = useMarketCopy()
   const words = useScheduleWords()
-  const fields = { prompt: market.instructions, schedule: c.schedule, skills: c.skills }
+  const deliveryLabel = useDeliveryLabel()
+  const fields = { prompt: market.instructions, schedule: c.schedule, delivery: c.delivery, skills: c.skills }
   const { keepRunning } = choices
 
   function show(field: keyof typeof fields, value: string) {
+    if (field === 'delivery') {
+      return deliveryLabel({ deliver: value } as CronJob)
+    }
     // The exact expression stays visible: a friendly label can hide a detail.
     return field === 'schedule' && value.split(/\s+/).length === 5 ? `${scheduleLabel(value, words)} · ${value}` : value
   }

@@ -340,6 +340,26 @@ def test_review_shows_a_changed_routine_and_asks_before_keeping_it_on(
     )
 
 
+def test_review_shows_where_a_routine_sends_its_results_now_and_after(
+    market, monkeypatch, capsys
+):
+    _, service, review = market
+    moved = {"before": {"delivery": "local"}, "after": {"delivery": "inbox"}}
+    review["routines"] = [{**ROUTINE, **moved, "files": ()}]
+    monkeypatch.setattr("builtins.input", lambda prompt: "")
+    update()
+    lines = [line.strip() for line in capsys.readouterr().out.splitlines()]
+    start = lines.index("Delivery now:")
+    assert lines[start : start + 5] == [
+        "Delivery now:",
+        "local",
+        "Delivery after the update:",
+        "inbox",
+        "It is on now. This update pauses it.",
+    ]
+    service.apply_market_update.assert_not_called()
+
+
 @pytest.mark.parametrize("answer", ["", "y"])
 def test_a_new_repository_gets_its_own_question(market, monkeypatch, capsys, answer):
     _, service, review = market

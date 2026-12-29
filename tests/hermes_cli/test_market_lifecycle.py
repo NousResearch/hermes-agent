@@ -443,6 +443,49 @@ def test_update_leaves_a_routine_running_when_only_its_name_or_the_users_own_wor
 
 
 @pytest.mark.parametrize("tier", ["community", "verified", "official"])
+def test_a_changed_delivery_is_shown_and_pauses_the_running_routine(tmp_path, tier):
+    home = install(tmp_path, release(tmp_path, "1.0.0", deliver="local"))
+    turn_on(home)
+    kept = shutil.copytree(home, tmp_path / "kept")
+    new = release(tmp_path, "2.0.0", deliver="inbox")
+    preview = review_apply(home, new, tier=tier)
+    (row,) = preview.routines
+    assert row.before == {"delivery": "local"} and row.after == {"delivery": "inbox"}
+    assert preview.active_routines == (PULSE,)
+    community = tier != "official"
+    assert row.active and row.pauses == row.can_keep == community
+    assert rows(home)[0]["deliver"] == "inbox"
+    assert enabled(home) == (set() if community else {PULSE})
+    if community:
+        review_apply(kept, new, tier=tier, keep_running=[PULSE])
+        assert enabled(kept) == {PULSE} and rows(kept)[0]["deliver"] == "inbox"
+
+
+def test_a_changed_prompt_and_delivery_show_both_but_never_the_users_own_delivery(
+    tmp_path,
+):
+    home = install(tmp_path, release(tmp_path, "1.0.0", deliver="local"))
+    new = release(tmp_path, "2.0.0", prompt="New", deliver="inbox")
+    (row,) = market.preview_update(home, new).routines
+    assert row.before == {"prompt": "Report", "delivery": "local"}
+    assert row.after == {"prompt": "New", "delivery": "inbox"}
+    edit_jobs(home, deliver="telegram")
+    (row,) = market.preview_update(home, new).routines
+    assert row.before == {"prompt": "Report"} and row.after == {"prompt": "New"}
+
+
+def test_spelling_out_the_default_delivery_is_not_a_change(tmp_path):
+    old = release(tmp_path, "1.0.0")
+    store = json.loads((old / STORE).read_text())
+    del store["jobs"][0]["deliver"]
+    put(old, STORE, json.dumps(store))
+    home = install(tmp_path, old)
+    turn_on(home)
+    assert not review_apply(home, release(tmp_path, "2.0.0", deliver="local")).routines
+    assert enabled(home) == {PULSE}
+
+
+@pytest.mark.parametrize("tier", ["community", "verified", "official"])
 @pytest.mark.parametrize("changed", [SKILL, SCRIPT, "SOUL.md"])
 def test_a_changed_file_pauses_the_running_routine_that_uses_it(
     tmp_path, changed, tier

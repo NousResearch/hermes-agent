@@ -218,6 +218,7 @@ def _routine_text(job: Job) -> dict[str, str]:
     return {
         "prompt": str(job.get("prompt") or ""),
         "schedule": f"{shown or ''} ({zone})" if zone else str(shown or ""),
+        "delivery": str(job.get("deliver") or "local"),
         "skills": ", ".join(map(str, skills)),
     }
 
@@ -261,7 +262,9 @@ def _update_routine(
     active = jobs.is_job_runnable(local)
     if active:
         merge.active.append(local["id"])
-    if changed & {"prompt", "schedule"}:
+    # A package may leave out the default delivery: writing it down moves nothing.
+    moved = _routine_text(local)["delivery"] != _routine_text(selected)["delivery"]
+    if changed & {"prompt", "schedule"} or ("delivery" in changed and moved):
         merge.routines.append(
             _routine_change(
                 local, selected, active=active, pauses=active and merge.pauses

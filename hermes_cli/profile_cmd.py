@@ -592,7 +592,7 @@ def _market_update_target(name: str, home: Path) -> tuple[str, str]:
 def _render_routine_changes(review: dict) -> None:
     from tools.skills_guard import _one_line
 
-    labels = {"prompt": "Instructions", "schedule": "Schedule", "skills": "Skills"}
+    labels = {"prompt": "Instructions", "schedule": "Schedule", "delivery": "Delivery", "skills": "Skills"}
     for row in review["routines"]:
         print(f"  Routine {_one_line(row['name'])!r}:")
         for field, label in labels.items():

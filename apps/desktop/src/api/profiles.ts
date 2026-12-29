@@ -222,7 +222,7 @@ export interface CatalogRequirement extends AgentMcpServerDecl {
   missing_env: string[]
 }
 
-type RoutineText = Partial<Record<'prompt' | 'schedule' | 'skills', string>>
+type RoutineText = Partial<Record<'prompt' | 'schedule' | 'delivery' | 'skills', string>>
 
 /** A routine the update changes or pauses. before and after hold only what differs; files are the changed
  *  files it uses. */

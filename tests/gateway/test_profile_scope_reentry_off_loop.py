@@ -279,3 +279,37 @@ async def test_cache_expiry_compaction_builds_profile_scope_off_the_loop(profile
 
     assert seen["secret"] == "coder-secret"
     assert opens == [], f"the event loop read the profile's files: {opens}"
+
+
+@pytest.mark.asyncio
+async def test_background_scope_falls_back_uncached_when_preparation_is_invalidated(
+        profile_home, monkeypatch):
+    """Background work (``/bg``, compaction, heartbeat) has no retry of its own: a preparation
+    invalidated by concurrent config/``.env`` writes must bind a fresh uncached scope built off
+    the loop, not drop the work silently, and record nothing for later bodies."""
+    from gateway import profile_scope_prefetch as prefetch
+    from agent.prepared_scopes import prepared_for
+    from gateway.run import GatewayRunner
+
+    async def invalidated(_home, *, fresh=False):
+        raise prefetch._ScopeInvalidatedError("profile scope generation changed during preparation")
+
+    monkeypatch.setattr(prefetch, "prepare_profile_scope", invalidated)
+    runner = SimpleNamespace(
+        config=SimpleNamespace(multiplex_profiles=True),
+        _resolve_profile_home_for_source=lambda _s: profile_home)
+    runner._profile_scope_key_for_source = GatewayRunner._profile_scope_key_for_source.__get__(runner)
+    runner._async_profile_scope_for_source = GatewayRunner._async_profile_scope_for_source.__get__(runner)
+    source = SimpleNamespace(platform="slack", chat_id="C1")
+
+    _WATCH.update(thread=threading.get_ident(), opens=[])
+    try:
+        async with runner._async_profile_scope_for_source(source, uncached_fallback=True):
+            opens, _WATCH["thread"] = list(_WATCH["opens"]), None
+            value = get_secret("PROBE_TOKEN")
+    finally:
+        _WATCH["thread"] = None
+
+    assert value == "coder-secret"  # the work still runs on the right profile's secrets
+    assert opens == [], f"the event loop read the profile's files preparing the fallback: {opens}"
+    assert prepared_for(profile_home) is None

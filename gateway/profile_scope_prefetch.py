@@ -237,6 +237,43 @@ async def prepared_profile_runtime_scope(profile_home: Path):
         yield
 
 
+@contextlib.asynccontextmanager
+async def enter_prepared_scope_or_uncached(profile_home: Path, scope_cm: Any):
+    """Enter *scope_cm* (the prepared scope for *profile_home*); if its preparation is invalidated
+    by concurrent config/``.env`` writes (``_ScopeInvalidatedError``), bind a fresh uncached
+    preparation built off the loop instead of failing the caller. For background work with no
+    retry of its own (``/bg``, cache-expiry compaction, heartbeat polls), where raising would drop
+    the work silently. Nothing is recorded for later bodies, so no stale snapshot can be served.
+    An invalidation raised by the body itself still propagates: only entry falls back."""
+    from gateway.run import _load_profile_secret_scope, _profile_runtime_scope
+    from gateway.run_profile_scope import prepare_profile_runtime_scope
+    async with contextlib.AsyncExitStack() as stack:
+        try:
+            await stack.enter_async_context(scope_cm)
+        except _ScopeInvalidatedError:
+            logger.debug("Scope preparation for %s was invalidated; binding uncached off-loop",
+                         profile_home, exc_info=True)
+            secrets, terminal = await asyncio.to_thread(
+                prepare_profile_runtime_scope, Path(profile_home), _load_profile_secret_scope,
+                _profile_runtime_scope)
+            stack.enter_context(_profile_runtime_scope(
+                Path(profile_home), secrets, prepared_terminal_scope=terminal))
+        yield
+
+
+def profile_scope_cm(profile_home: Optional[Path], *, uncached_fallback: bool = False):
+    """The async scope for *profile_home* (``None``: the standalone launch scope), prepared off
+    the loop. *uncached_fallback*: background work with no retry of its own binds uncached if
+    preparation is invalidated, instead of dropping silently (see
+    :func:`enter_prepared_scope_or_uncached`)."""
+    if profile_home is None:
+        from tui_gateway.launch_profile_policy import async_launch_profile_scope_if_multiplexed
+        return async_launch_profile_scope_if_multiplexed()
+    from gateway.run import _async_profile_runtime_scope
+    scope = _async_profile_runtime_scope(profile_home)
+    return enter_prepared_scope_or_uncached(profile_home, scope) if uncached_fallback else scope
+
+
 async def run_platform_event_in_scope(scope_cm: Any, profile_home: Any, handler: Any, event: Any, source: Any) -> Any:
     """Enter *scope_cm* and invoke *handler(event, source)*, containing ``ConfigBackendUnavailable``
     (a ``SystemExit``) so a broken remote backend drops the event without crashing the gateway loop."""

@@ -20,7 +20,7 @@ def _make_runner(multiplex: bool) -> GatewayRunner:
 
 
 class TestBackgroundTaskProfileScope:
-    """_run_background_task installs _profile_runtime_scope when multiplexing is active."""
+    """_run_background_task installs the async profile scope when multiplexing is active."""
 
     def test_wraps_in_profile_scope_when_multiplex_active(self):
         runner = _make_runner(multiplex=True)
@@ -34,9 +34,7 @@ class TestBackgroundTaskProfileScope:
             GatewayRunner,
             "_resolve_profile_home_for_source",
             return_value=Path("/fake/profile"),
-        ), mock.patch("gateway.run._profile_runtime_scope") as scope:
-            scope.return_value.__enter__ = mock.MagicMock()
-            scope.return_value.__exit__ = mock.MagicMock(return_value=False)
+        ), mock.patch("gateway.run._async_profile_runtime_scope") as scope:
             asyncio.run(
                 runner._run_background_task(
                     prompt="test", source=source, task_id="bg_test"

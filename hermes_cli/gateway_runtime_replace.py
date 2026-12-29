@@ -197,8 +197,9 @@ def retire_sessions_only_owner(home: Path | None = None, pid: int | None = None,
 def replace_incompatible_owner(home: Path, *, deadline: float) -> str | None:
     """Stop the older-Hermes gateway answering for *home*; None once it is gone, else a refusal code
     (see :data:`REFUSAL_DETAIL`). Never starts anything: the caller's ensure loop does that."""
-    from gateway.status import terminate_pid
+    from gateway.status import _PLANNED_STOP_MARKER_FILENAME, terminate_pid
     from hermes_cli.gateway_runtime_presocket import older_launchd_job, presocket_refusal, unload_launchd_job
+    from hermes_cli.gateway_runtime_service import RuntimeStartError
     budget = deadline - time.monotonic()
     if budget <= 0:
         return "owner_unreachable"
@@ -228,6 +229,9 @@ def replace_incompatible_owner(home: Path, *, deadline: float) -> str | None:
         if _wait_gone(pid, graceful):
             return None
         terminate_pid(pid, force=True, expected_start_time=start_time)
+    except RuntimeStartError:  # launchd kept its job, which would bring the owner back: leave it running
+        (control / _PLANNED_STOP_MARKER_FILENAME).unlink(missing_ok=True)
+        return "owner_service_older"
     except ProcessLookupError:
         return None
     except (PermissionError, OSError):

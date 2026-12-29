@@ -101,23 +101,25 @@ def unload_launchd_job(job: tuple[str, int | None] | None, owner: int | None = N
     """Boot out the :func:`older_launchd_job`, if any, as ``hermes gateway stop`` does. Its KeepAlive brings
     the older gateway back (since v2026.6.5 after a clean exit too), and ``--replace`` makes that one kill the
     gateway started in its place. The plist stays. True when launchd has thereby signalled *owner*: the job's
-    process, or its child behind the stderr-timestamp wrapper, in the process group that process leads."""
+    process, or its child behind the stderr-timestamp wrapper, in the process group that process leads. Raises
+    ``RuntimeStartError`` when launchd still has the job: it would kill a gateway started now."""
     if job is None:
         return False
     from hermes_cli.gateway_launchd_runtime import _budget, _launchctl
     target, leader = job
     of_job = owner is not None and os.getpgid(owner) == leader
     done = _launchctl("bootout", target, timeout=_budget(deadline, 10))
-    return of_job and done is not None and done.returncode in {0, 36}  # 36: its process is still exiting
+    if done is not None and done.returncode in {0, 36}:  # 36: its process is still exiting
+        return of_job
+    shown = _launchctl("print", target, timeout=_budget(deadline, 10))
+    if shown is None or shown.returncode == 0:
+        from hermes_cli.gateway_runtime_replace import REFUSAL_DETAIL
+        from hermes_cli.gateway_runtime_service import RuntimeStartError
+        raise RuntimeStartError("runtime_protocol", "incompatible", detail=REFUSAL_DETAIL.get("owner_service_older"))
+    return False
 
 
 def unload_login_job(home: Path, *, deadline: float) -> None:
     """Unload the :func:`older_launchd_job` that *home*'s LaunchAgent brought up at login, before a gateway is
-    started here: the older one may still be booting, with no lock yet, and would replace the new one. A home
-    without that plist is not asked about."""
-    if sys.platform != "darwin":
-        return
-    import pwd
-    account_home = Path(pwd.getpwuid(os.getuid()).pw_dir)  # windows-footgun: ok — macOS only
-    if (account_home / "Library/LaunchAgents" / f"{_launchd_label(home)}.plist").exists():
-        unload_launchd_job(older_launchd_job(home, deadline=deadline), deadline=deadline)
+    started here: the older one may still be booting, with no lock yet, and would replace the new one."""
+    unload_launchd_job(older_launchd_job(home, deadline=deadline), deadline=deadline)

@@ -215,18 +215,47 @@ _WRAPPED = [sys.executable, "-m", "hermes_cli.stderr_timestamp", "--error-log", 
             *_BARE, "--external-supervisor"]
 
 
+def _load_job(home: Path, monkeypatch, command: list[str], old: subprocess.Popen, *,
+              runs_it: bool, refuses: bool = False) -> list[bool]:
+    """A stand-in launchctl with *home*'s older job loaded, which *runs_it* (*old*) or fails to boot. It keeps
+    the job when it *refuses* to boot it out. Returns, per bootout, whether *old* was still alive."""
+    job = f"gui/{os.getuid()}/ai.hermes.gateway-{service.service_suffix(home)}"  # windows-footgun: ok
+    arguments = "".join(f"\t\t{arg}\n" for arg in command)
+    pid = f"\tpid = {old.pid}\n" if runs_it else ""
+    loaded = {job: f"{job} = {{\n\tprogram = {command[0]}\n\targuments = {{\n{arguments}\t}}\n"
+                   f"\tenvironment = {{\n\t\tHERMES_HOME => {home}\n\t}}\n{pid}}}\n"}
+    alive_at_bootout, run = [], subprocess.run
+
+    def launchctl(argv, **kwargs):
+        if argv[0] != "launchctl":
+            return run(argv, **kwargs)
+        shown = loaded.get(argv[2])
+        if argv[1] == "bootout" and shown:
+            alive_at_bootout.append(old.poll() is None)
+            if refuses:
+                return subprocess.CompletedProcess(argv, 5, "", "Boot-out failed: 5: Input/output error")
+            del loaded[argv[2]]
+            if runs_it:
+                old.terminate()
+        return subprocess.CompletedProcess(argv, 113 if shown is None else 0, shown or "", "")
+
+    monkeypatch.setattr(subprocess, "run", launchctl)
+    monkeypatch.setattr(sys, "platform", "darwin")  # os-marker: ok — launchctl is a stand-in; nothing else here is macOS
+    return alive_at_bootout
+
+
 @pytest.mark.platforms("posix")
 @pytest.mark.parametrize("gateway, command, plist", [
     pytest.param("run-by-the-job", _BARE, "deleted", id="run-by-the-job"),
     pytest.param("started-by-hand", _WRAPPED, "installed", id="started-by-hand"),
     pytest.param("failing-to-boot", _BARE, "installed", id="failing-to-boot"),
+    pytest.param("failing-to-boot", _BARE, "deleted", id="failing-to-boot-no-plist"),
 ])
 def test_its_launchd_job_is_unloaded_before_it_exits(gateway, command, plist, home, old_gateway, started, tmp_path,
                                                      monkeypatch):
     """launchd would start it again a tenth of a second later, and its ``--replace`` would kill the gateway
     started here. ``bootout`` signals the job's own process only, and returns at once."""
     label = f"ai.hermes.gateway-{service.service_suffix(home)}"
-    job = f"gui/{os.getuid()}/{label}"  # windows-footgun: ok
     definition = tmp_path / f"account/Library/LaunchAgents/{label}.plist"
     definition.parent.mkdir(parents=True)
     if plist == "installed":
@@ -234,30 +263,12 @@ def test_its_launchd_job_is_unloaded_before_it_exits(gateway, command, plist, ho
             "Label": label, "ProgramArguments": command, "KeepAlive": True,
             "EnvironmentVariables": {"HERMES_HOME": str(home)}}))
     on_disk = [path.read_bytes() for path in definition.parent.iterdir()]
-    arguments = "".join(f"\t\t{arg}\n" for arg in command)
-    pid = f"\tpid = {old_gateway.pid}\n" if gateway == "run-by-the-job" else ""
-    loaded = {job: f"{job} = {{\n\tprogram = {command[0]}\n\targuments = {{\n{arguments}\t}}\n"
-                   f"\tenvironment = {{\n\t\tHERMES_HOME => {home}\n\t}}\n{pid}}}\n"}
-    alive_at_bootout = []
-    run = subprocess.run
-
-    def launchctl(argv, **kwargs):
-        if argv[0] != "launchctl":
-            return run(argv, **kwargs)
-        shown = loaded.get(argv[2])
-        if argv[1] == "bootout" and loaded.pop(argv[2], None):
-            alive_at_bootout.append(old_gateway.poll() is None)
-            if gateway == "run-by-the-job":
-                old_gateway.terminate()
-        return subprocess.CompletedProcess(argv, 113 if shown is None else 0, shown or "", "")
-
     if gateway == "failing-to-boot":
         old_gateway.kill()
         old_gateway.wait()
     else:
         _publish(home, old_gateway)
-    monkeypatch.setattr(subprocess, "run", launchctl)
-    monkeypatch.setattr(sys, "platform", "darwin")
+    alive_at_bootout = _load_job(home, monkeypatch, command, old_gateway, runs_it=gateway == "run-by-the-job")
 
     if gateway != "failing-to-boot":  # without a socket it is left to the user, job and all
         kept = runtime.ensure_gateway_runtime(home, timeout=8)
@@ -271,3 +282,23 @@ def test_its_launchd_job_is_unloaded_before_it_exits(gateway, command, plist, ho
     assert alive_at_bootout == [gateway != "failing-to-boot"]
     assert old_gateway.wait(5) == (-9 if gateway == "failing-to-boot" else 0)
     assert [path.read_bytes() for path in definition.parent.iterdir()] == on_disk
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("gateway", ["answering", "failing-to-boot"])
+def test_nothing_is_started_beside_a_launchd_job_that_stays_loaded(gateway, home, old_gateway, started, monkeypatch):
+    """Its KeepAlive and ``--replace`` would kill the gateway started here."""
+    if gateway == "answering":
+        _publish(home, old_gateway)
+        _answers_on_a_socket(home, old_gateway, monkeypatch)
+    else:
+        old_gateway.kill()
+        old_gateway.wait()
+    asked = _load_job(home, monkeypatch, _BARE, old_gateway, runs_it=gateway == "answering", refuses=True)
+
+    result = runtime.ensure_gateway_runtime(home, timeout=8)
+
+    assert (started, len(asked)) == ([], 1)
+    assert result.detail == replace.REFUSAL_DETAIL["owner_service_older"]
+    assert (old_gateway.poll() is None) == (gateway == "answering")
+    assert not (home / ".gateway-planned-stop.json").exists()

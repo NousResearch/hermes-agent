@@ -667,10 +667,7 @@ def cut_required_ref_loops(tools: list[dict]) -> list[dict]:
         fixed = json.loads(json.dumps(params))  # a tree copy: no two places share a node that is cut below
         while (closing := _required_loop_ref(fixed)) is not None:
             logger.debug("schema_sanitizer: cut required $ref loop at %s", closing["$ref"])
-            if closing is fixed:
-                del closing["$ref"]
-            else:
-                closing.clear()
+            del closing["$ref"]  # only the link: a definition nested beside it may be another parameter's target
         if out is tools:
             out = list(tools)
         out[i] = {**tool, "function": {**fn, "parameters": fixed}}

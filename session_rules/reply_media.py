@@ -11,6 +11,9 @@ from collections.abc import Mapping
 from typing import Any
 
 AUTO_MEDIA_KEY = "auto_media_suffix"
+#: What the gateway stores on a reply's row after the turn (``set_reply_display``). A replayed reply carries these, so
+#: a compaction that saves the row again keeps them; no request does.
+REPLY_DISPLAY_KEYS = (AUTO_MEDIA_KEY, "runtime_footer")
 
 
 def auto_media_lines(message: Mapping[str, Any]) -> str:

@@ -705,12 +705,11 @@ def _warn_codex_provider_preflight(agent, model_provider: str | None) -> None:
             model_provider_table_snippet,
             toml_key,
         )
-        snapshot = codex_provider_config()
-        if snapshot is None:
+        table_ids = codex_provider_config()
+        if table_ids is None:
             # Unreadable / unparsable config: we cannot say what to add. Do not memoize — the file
             # may be fixed (or created) before the next turn.
             return
-        table_ids, _current = snapshot
         if model_provider in table_ids:
             checked[model_provider] = "ok"
             return

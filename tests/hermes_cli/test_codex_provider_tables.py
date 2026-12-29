@@ -6,7 +6,6 @@ import tomllib
 
 from hermes_cli.codex_provider_tables import (
     codex_config_path,
-    current_model_provider,
     missing_model_provider_tables,
     model_provider_ids,
     model_provider_table_snippet,
@@ -60,20 +59,4 @@ def test_snippet_quotes_a_provider_id_that_needs_it():
     text = model_provider_table_snippet("my.gw")
     assert '[model_providers."my.gw"]' in text
     assert list(tomllib.loads(text)["model_providers"]) == ["my.gw"]
-
-
-def test_current_model_provider_reads_top_level_value(tmp_path):
-    path = tmp_path / "config.toml"
-    path.write_text('model_provider = "opencode-go"\n', encoding="utf-8")
-    assert current_model_provider(path) == "opencode-go"
-
-
-def test_current_model_provider_unset_or_unknown_is_none(tmp_path):
-    path = tmp_path / "config.toml"
-    path.write_text('[model_providers.opencode-go]\n', encoding="utf-8")
-    assert current_model_provider(path) is None
-    assert current_model_provider(tmp_path / "absent.toml") is None
-    broken = tmp_path / "broken.toml"
-    broken.write_text("[[[nope", encoding="utf-8")
-    assert current_model_provider(broken) is None
 

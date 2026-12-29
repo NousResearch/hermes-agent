@@ -1087,9 +1087,8 @@ def _(rid, params: dict) -> dict:
         target = base if base in _PENDING_INPUT_COMMANDS else _bundle_key_for(base)
     if target is not None:
         return _methods["command.dispatch"](rid, {"name": target.lstrip("/"), "arg": arg, "session_id": sid})
-    # Recognized skills keep the 4018 gate so clients command.dispatch. A scan
-    # exception must not fail open into the worker: return the dispatch payload
-    # (or a hard error) here, or the loading banner swallows the prompt.
+    # Recognized skills keep the 4018 gate so clients command.dispatch. A scan exception
+    # must not fail open into the worker: return the payload or the banner swallows it.
     skill_hit = _profile_skill_command(session, base)
     if skill_hit is True:
         return _err(rid, 4018, f"skill command: use command.dispatch for /{base}")
@@ -1199,8 +1198,7 @@ def _(rid, params: dict, session) -> dict:
                         raise RuntimeError(f"checkpoint restored, but session history rewind failed: {exc}") from exc
             result["history_removed"] = removed
         return result
-    # A whole-tree restore may rewind the transcript, so it claims the chat BEFORE touching the workspace: a chat
-    # another surface took answers 4090 with neither files nor history changed (its turns may have just edited them).
+    # Whole-tree restore rewinds the transcript: claim the chat FIRST, else answers 4090.
     if file_path:
         return _ok(rid, _with_checkpoints(session, go))
     with session["history_lock"]:
@@ -1213,8 +1211,7 @@ def _(rid, params: dict, session) -> dict:
         with _transcript_claim(session):  # ty: ignore[unresolved-reference]  # server globals
             return _ok(rid, _with_checkpoints(session, go))  # ty: ignore[unresolved-reference]  # server globals
     finally:
-        with session["history_lock"]:
-            session.pop("_rollback_active", None)
+        session.pop("_rollback_active", None)  # single dict op; lock not needed to publish the clear
 
 
 @_rpc("rollback.diff", live_session=True, fail_code=5022)

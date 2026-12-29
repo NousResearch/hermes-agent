@@ -11,12 +11,14 @@ import threading
 import time
 from contextlib import suppress
 from datetime import datetime
+from functools import partial
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from agent.i18n import t
 from agent.interrupt_compat import _accepts_keyword
 from agent.compaction.assembly import strip_stale_dangerous_confirmations
-from agent.redact_phone_policy import redact_for_chat_egress
+from agent.redact import redact_for_egress
+from agent.redact_phone_policy import chat_keeps_phone_numbers, redact_for_chat_egress
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
@@ -195,22 +197,15 @@ def publish_worker_tool_event(authority, session_id, generation, frame) -> bool:
 _LABEL_ARG_CHARS = 10_000  # a shortened label may link to its whole URL (Discord: 2,000 characters a message)
 
 
-def _clip_args(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {k: _clip_args(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_clip_args(v) for v in value]
-    return value[:_LABEL_ARG_CHARS] if isinstance(value, str) else value
-
-
 def _chat_safe_args(args: Any, *, whole: bool = False) -> Any:
-    """Tool-call arguments as a chat may show them: secrets masked under their own key, before any cut.
+    """Tool-call arguments as a chat may show them: secrets masked, also under their own key, before any cut.
     Holds with ``security.redact_secrets`` off, like the reply itself. One-line labels need no more than
     ``_LABEL_ARG_CHARS``, and masking a whole written file takes seconds; ``whole`` (verbose) keeps all."""
     if not args:
         return args
-    from agent.redact_structured import redact_structured
-    return redact_structured(args if whole else _clip_args(args))
+    from agent.redaction.tool_args import hide_tool_args
+    hide = partial(redact_for_egress, keep_phone_numbers=chat_keeps_phone_numbers())
+    return hide_tool_args(args, hide, limit=None if whole else _LABEL_ARG_CHARS)
 
 
 def tool_log_line(ts: str, tool_name: str, preview: str | None) -> str:

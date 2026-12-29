@@ -43,7 +43,7 @@ def test_preview_respects_locked_root_and_sensitive_paths(client, monkeypatch, t
 
 
 @pytest.mark.parametrize("locked", [True, False])
-@pytest.mark.parametrize("change", ["staged", "unstaged", "deleted", "renamed", "moved"])
+@pytest.mark.parametrize("change", ["staged", "unstaged", "deleted", "renamed", "moved", "moved_and_edited"])
 def test_git_reads_filter_credentials_without_losing_safe_diffs(
     client, monkeypatch, tmp_path, locked, change
 ):
@@ -73,9 +73,10 @@ def test_git_reads_filter_credentials_without_losing_safe_diffs(
     elif change == "renamed":
         git("mv", ".env", "auth.json")
         (root / "auth.json").write_text("PRIVATE_EXAMPLE=new\n", encoding="utf-8")
-    elif change == "moved":  # git pairs the two, so the ordinary name's diff would show the old line
+    elif change.startswith("moved"):
         git("mv", ".env", "moved.txt")
-        (root / "moved.txt").write_text(shared, encoding="utf-8")
+        if change == "moved_and_edited":
+            (root / "moved.txt").write_text(shared, encoding="utf-8")
     else:
         secret.write_text("PRIVATE_EXAMPLE=new\n", encoding="utf-8")
     if change != "unstaged":
@@ -90,6 +91,7 @@ def test_git_reads_filter_credentials_without_losing_safe_diffs(
     diff = response.json()["diff"]
     assert "SAFE_CHANGE" in diff
     assert "PRIVATE_EXAMPLE" not in diff
+    assert "KEEP_" not in diff
     assert "#   .env\n" in diff  # named, so the message can still mention the change
     for endpoint in ("/api/git/file-diff", "/api/git/review/diff"):
         response = client.get(endpoint, params={"path": str(root), "file": ".env", "staged": change != "unstaged"})
@@ -105,7 +107,7 @@ def test_git_reads_filter_credentials_without_losing_safe_diffs(
     assert response.status_code == 403
 
 
-@pytest.mark.parametrize("name", ["config.yaml", pytest.param(b"caf\xe9/.env", marks=pytest.mark.platforms("linux"))])
+@pytest.mark.parametrize("name", ["svc/config.yaml", pytest.param(b"caf\xe9/.env", marks=pytest.mark.platforms("linux"))])
 def test_commit_draft_names_a_withheld_file_when_it_is_the_only_change(client, monkeypatch, tmp_path, name):
     """The client drafts nothing from an empty diff, and a name git reports outside UTF-8 cannot be excluded by it."""
     monkeypatch.delenv("HERMES_DASHBOARD_FILES_ROOT", raising=False)
@@ -121,7 +123,8 @@ def test_commit_draft_names_a_withheld_file_when_it_is_the_only_change(client, m
             subprocess.run(["git", "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-qm", "initial"],
                            cwd=root, check=True)
 
-    diff = client.get("/api/git/review/commit-context", params={"path": str(root)}).json()["diff"]
+    cwd = root if isinstance(name, bytes) else root / "svc"
+    diff = client.get("/api/git/review/commit-context", params={"path": str(cwd)}).json()["diff"]
 
     assert "PRIVATE_EXAMPLE" not in diff
     assert os.fsdecode(name).rsplit("/", 1)[-1] in diff

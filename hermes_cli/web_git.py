@@ -488,6 +488,18 @@ def _name_note(title: str, paths: list[str]) -> str:
     return note + (f"#   ... {len(paths) - len(visible)} more omitted\n" if len(paths) > len(visible) else "")
 
 
+def _withheld_names(name_status: str, allowed: Callable[[str], bool]) -> list[str]:
+    """Files of a ``--name-status -z`` listing to keep out of a diff: each one *allowed* rejects, and the other
+    side of its rename. With one side excluded git no longer pairs them and prints the other in full."""
+    fields = iter(name_status.split("\0"))
+    withheld: list[str] = []
+    for status in fields:
+        paths = list(itertools.islice(fields, 2 if status[:1] in ("R", "C") else 1))
+        if not all(map(allowed, paths)):
+            withheld += paths
+    return withheld
+
+
 def _diff_without(repo: str, args: list[str], withheld: list[str]) -> str:
     """``args`` minus the *withheld* files."""
     if any("\ufffd" in name for name in withheld):
@@ -504,14 +516,15 @@ def review_commit_context(cwd: str, path_allowed: Callable[[Path], bool] | None 
     if code != 0:
         return {"diff": "", "recent": ""}
     args = ["diff", "--cached"] if _has_staged(raw) else ["diff", "HEAD"]
-    repo = _git_line(cwd, ["rev-parse", "--show-toplevel"])
-    # Rename pairing is off so a credential path moved to an ordinary name is still listed (and withheld).
-    code, names, _ = _git(repo, [*args, "--no-renames", "--name-only", "-z"]) if repo else (1, "", "")
-    withheld = [name for name in names.split("\0") if name and path_allowed and not path_allowed(Path(repo) / name)]
+    code, repo, withheld = 0, "", []
+    if path_allowed is not None:
+        repo = _git_line(cwd, ["rev-parse", "--show-toplevel"])
+        code, names, _ = _git(repo, [*args, "-M", "--name-status", "-z"]) if repo else (1, "", "")
+        withheld = _withheld_names(names, lambda name: path_allowed(Path(repo) / name))
     if code != 0:  # no commit yet, or the names to withhold are unknown
         diff = ""
     else:
-        diff = _diff_without(repo, args, withheld) if withheld else _git_out(repo, args)
+        diff = _diff_without(repo, args, withheld) if withheld else _git_out(cwd, args)
     if len(diff) > _COMMIT_CONTEXT_DIFF_MAX_CHARS:
         omitted = len(diff) - _COMMIT_CONTEXT_DIFF_MAX_CHARS
         diff = f"{diff[:_COMMIT_CONTEXT_DIFF_MAX_CHARS]}\n# diff truncated: {omitted} chars omitted\n"

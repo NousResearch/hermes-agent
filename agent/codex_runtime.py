@@ -27,7 +27,9 @@ from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAM
 from agent.sdk_transform_bypass import bypass_sdk_request_transform
 from agent.stream_diag import api_timed_open, api_timing_mark, buffer_connect_exhausted_notice, note_first_output
 from agent.compaction.context_accounting import set_usage_anchor
+from hermes_constants import PARTIAL_STREAM_STUB_ID
 from persistence.workers.vocabulary import CODEX_THREAD_ID_MODEL_CONFIG_KEY
+from utils.urls import base_url_hostname
 
 logger = logging.getLogger(__name__)
 _codex_watchdog_state_var: contextvars.ContextVar[Any | None] = contextvars.ContextVar(
@@ -1427,6 +1429,10 @@ def _sanitize_consumer_codex_request(agent: Any, request: dict[str, Any]) -> dic
     return sanitized
 
 
+# OpenAI's own Responses hosts, which close every answer with a final event.
+_FINAL_EVENT_HOSTS = frozenset({"chatgpt.com", "api.openai.com"})
+
+
 def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta=None):
     """One streaming Responses API request over raw ``responses.create(stream=True)`` events."""
     import httpx as _httpx
@@ -1634,7 +1640,10 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
     on_commentary_message = _live(agent._fire_streamed_codex_commentary) if wants_commentary else None
     call_role = relay_llm.model_call_role(agent)
     endpoint = str(getattr(active_client, "base_url", "") or "")
-    final_events: dict[str, bool] = agent.__dict__.setdefault("_responses_final_events", {})
+    # Endpoints that end every answer with a final event: OpenAI's own, and any seen doing it in this session.
+    final_event_endpoints: set[str] = agent.__dict__.setdefault("_final_event_endpoints", set())
+    if base_url_hostname(endpoint) in _FINAL_EVENT_HOSTS:
+        final_event_endpoints.add(endpoint)
     for attempt in range(max_stream_retries + 1):
         if not _request_is_current():
             raise TimeoutError("Codex Responses stream request retired before retry")
@@ -1675,14 +1684,18 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                     abort_degenerate_args=True, on_reasoning_started=_live(agent._fire_reasoning_started),
                 )
                 if final.saw_terminal:
-                    final_events[endpoint] = True
-                elif final.cut_answer and not agent._interrupt_requested and final_events.get(endpoint) is not False:
-                    # Cut off mid-answer: the same retry as a dropped connection. An endpoint that has never sent
-                    # a final event and stops like this twice in a row just ends its answers that way.
-                    if attempt >= max_stream_retries and endpoint not in final_events:
-                        final_events[endpoint] = False
+                    final_event_endpoints.add(endpoint)
+                elif final.cut_answer and not agent._interrupt_requested:
+                    # The text is already on screen, so never ask again from the start. A stream that went silent
+                    # until the watchdog ended it, or that skipped the final event its endpoint always sends, was
+                    # cut: the turn loop continues it like a dropped chat stream. Any other endpoint may just end
+                    # its answers this way, so the text stands.
+                    killed = watchdog_state is not None and watchdog_state.killed
+                    if killed or endpoint in final_event_endpoints:
+                        final.id, final._clean_eof = PARTIAL_STREAM_STUB_ID, not killed
                     else:
-                        raise ConnectionError("Codex Responses stream ended before the answer was finished")
+                        logger.warning("Codex Responses stream ended without marking the answer finished; "
+                                       "delivering it as received. %s", agent._client_log_context())
             except transport_errors as exc:
                 if attempt >= max_stream_retries:
                     _log_failure(exc)

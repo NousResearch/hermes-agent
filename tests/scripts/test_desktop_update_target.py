@@ -71,6 +71,8 @@ def _run_handoff(tmp_path, target, *, windows=False, inherited_home=True, modern
         "TMPDIR": str(tmp_path),
         "HERMES_INSTALL_ROOT": str(install),
         "HANDOFF_CAPTURE": str(capture),
+        # No user watches the shim window: an error outcome would otherwise hold it up 15 s.
+        "HERMES_UPDATE_SHIM_GRACE_SECONDS": "0",
     }
     env.pop("PYTHONPATH", None)
     env.pop("PYTHONHOME", None)

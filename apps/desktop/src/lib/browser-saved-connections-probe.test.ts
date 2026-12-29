@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { createBrowserSavedConnections } from './browser-saved-connections'
@@ -42,4 +43,22 @@ it.each(['ssh', 'remote'] as const)('gives a %s Test its dial budget without cha
     '/api/gateway-connections',
     '/api/gateway-connections/fixture/test'
   ])
+})
+it('does not announce removal when a pre-save list arrives after the save', async () => {
+  const row = { id: 'web', kind: 'remote', label: 'Web', url: 'https://web.example' } as const
+  const registry = { connections: [row], primary: 'local', lastUsed: 'local' }
+  let finish!: (response: Response) => void
+  vi.stubGlobal('fetch', vi.fn()
+    .mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve }))
+    .mockResolvedValueOnce(Response.json({ connection: row, registry })))
+  const { connections } = createBrowserSavedConnections({ api: request => browserApi(bootstrap, request), bootstrap })
+  const changed = vi.fn()
+  connections.onChanged?.(changed)
+  const pending = connections.list()
+  await connections.save(row)
+  finish(Response.json({ ...registry, connections: [] }))
+  const listed = await pending
+
+  expect(changed).not.toHaveBeenCalledWith({ connectionId: 'web', reason: 'removed' })
+  expect(listed).toEqual(registry)
 })

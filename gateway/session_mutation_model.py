@@ -6,6 +6,7 @@ from dataclasses import asdict, replace
 from typing import NamedTuple
 
 from gateway.session_route_identity import ROUTE_BOUND_KEYS
+from hermes_cli.runtime_provider_missing_key import switch_probe_key
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -16,6 +17,16 @@ class _Route(NamedTuple):
     model: str
     base_url: str
     api_key: object  # a callable bearer (Azure Entra) stays callable
+    api_mode: str = ''
+
+
+def refuse_persistent(effort, provider, model, base_url, api_mode, field):
+    """GPT-6.3 Astra's ``persistent`` level is refused (before anything is pinned) on a route that
+    does not offer it, as typed ``/reasoning`` and ``/model --reasoning`` refuse it."""
+    from hermes_cli.reasoning_persistent import persistent_rejection
+    refusal = persistent_rejection(effort, provider, model, base_url, api_mode)
+    if refusal is not None:
+        raise AuthorityRefusal('invalid_params', field=field, detail=refusal)
 
 
 def _current_route(authority, live, old):
@@ -44,19 +55,41 @@ def _current_route(authority, live, old):
             logger.debug("session model switch: current route unresolvable (%s); switching from "
                          "the configured provider instead", exc)
             return config, _Route(block.get('provider') or '', old.current_model(authority) or '',
-                                  block.get('base_url') or '', '')
+                                  block.get('base_url') or '', '', block.get('api_mode') or '')
     return config, _Route(block.get('provider') or runtime.get('provider') or '', model or '',
-                          runtime.get('base_url') or '', runtime.get('api_key') or '')
+                          runtime.get('base_url') or '', runtime.get('api_key') or '',
+                          runtime.get('api_mode') or block.get('api_mode') or '')
+
+
+def resolve_model_pick(**kwargs):
+    """Off-loop for both session types. Even a same-provider switch can reuse an expired route.
+
+    Judged by the resolved route's own credential: an ``anthropic`` route on Azure Foundry that
+    resolved ``model.api_key``/``key_env`` works beside a dead Anthropic OAuth row."""
+    from hermes_cli.model_switch import switch_model
+    from hermes_cli.model_switch_providers import expired_oauth_pools
+    from hermes_cli.providers import normalize_provider, overlay_profile_id
+
+    result = switch_model(**kwargs)
+    slug = result.target_provider or overlay_profile_id(normalize_provider(kwargs['explicit_provider']))
+    if slug and (expiry := expired_oauth_pools(slug).get(slug)) and expiry.blocks(
+            result.api_key if result.success else ''):
+        raise AuthorityRefusal('provider_reauth_required', field=slug, detail=expiry.message())
+    if not result.success:
+        raise AuthorityRefusal('model_resolution_failed', detail=result.error_message)
+    return result
 
 
 async def prepare_model(authority, live, payload, prepared):
     from gateway.session_policy import restore_policy, bind_launch_key, bound_route_holds, route_launch_key
     from gateway.session_policy_credentials import recover_config_secrets
-    from hermes_cli.model_switch import apply_model_selection, switch_model
+    from hermes_cli.model_switch import apply_model_selection
     from hermes_cli.config import get_compatible_custom_providers
     old = restore_policy(prepared['snapshot']['receipt']['policy'])
-    config, current = _current_route(authority, live, old)
     reset = is_model_reset(payload)
+    if reset and awaits_first_model(old):
+        return await asyncio.to_thread(_freeze_configured_route, authority, old, prepared)
+    config, current = _current_route(authority, live, old)
     if reset:
         payload = await asyncio.to_thread(_reset_payload, authority, old, current)
         if 'status' in payload:
@@ -68,20 +101,26 @@ async def prepare_model(authority, live, payload, prepared):
         _provider_resolution_config, authority, config, old.ignore_user_config)
 
     def switch(**kwargs):
-        result = switch_model(**kwargs)
+        result = resolve_model_pick(**kwargs)
         return result, _alias_credential(authority, result)
     result, alias_credential = await asyncio.to_thread(switch, raw_input=payload['model'],
         current_provider=current.provider, current_model=current.model, current_base_url=current.base_url,
         current_api_key=current.api_key, explicit_provider=payload.get('provider', ''),
         is_global=False, user_providers=resolution.get('providers'),
         custom_providers=get_compatible_custom_providers(resolution))
-    if not result.success:
-        raise AuthorityRefusal('model_resolution_failed')
+    if 'reasoning' in payload:
+        # Measured on the resolved TARGET route (typed, picked or deferred), before any commit.
+        refuse_persistent(payload['reasoning'], result.target_provider, result.new_model,
+                          result.base_url, result.api_mode, 'payload.reasoning')
     # The configured default is the user's own choice: a reset is never held behind a cost ask.
     refusal = None if reset else await _selection_guard_refusal(
         authority, live, payload, prepared['snapshot'], current, result)
     if refusal is not None:
         return refusal
+    from gateway.session_policy_refresh import leave_trial_policy
+    session_id = prepared['snapshot']['receipt']['session_id']
+    # A pick off the trial makes a trial chat an ordinary one, so it holds whatever the default becomes.
+    old = await asyncio.to_thread(leave_trial_policy, authority, session_id, old, result) or old
     frozen = old.config()
     # The committed selection freezes the ONE picked endpoint (its key stays a private secret).
     provider_secrets, retired, moved = ({}, (), {}) if old.follows_profile else _freeze_selected_provider(
@@ -155,7 +194,7 @@ async def prepare_model(authority, live, payload, prepared):
     if key is None or not bound_route_holds(config.get('model'), config, frozen['model'], config):
         policy = replace(policy, credential_ref=None)
         key = None
-    policy = bind_launch_key(authority, prepared['snapshot']['receipt']['session_id'], policy, key,
+    policy = bind_launch_key(authority, session_id, policy, key,
                              config_secrets=secrets)
     return dict(prepared, policy=asdict(policy))
 
@@ -171,6 +210,39 @@ def is_model_reset(payload):
         raise AuthorityRefusal('invalid_params', field='payload',
                                 detail=MODEL_SWITCH_ERROR_TEXT[MODEL_SWITCH_ERR_RESET_WITH_FLAGS])
     return True
+
+
+def awaits_first_model(policy):
+    """A frozen session created before its profile had a model, on a request that named no route of its own."""
+    from gateway.session_policy import SURFACES, _without_auto_pick
+    request = _without_auto_pick(json.loads(policy.request_json))
+    return (policy.source in SURFACES and policy.model is None and policy.credential_ref is None
+            and not policy.followed_sections and not policy.ignore_user_config
+            and not {'model', 'provider', 'base_url', 'follow_profile_config'} & set(request))
+
+
+def _freeze_configured_route(authority, old, prepared):
+    """The reset of a session that has no route to switch from: it freezes the profile's configured one as
+    creation would now, each key kept private and bound to the endpoint it is configured for."""
+    from agent.i18n import t
+    from gateway.run import _resolve_gateway_model
+    from gateway.session_local import load_profile_config
+    from gateway.session_persistence import authority_persistence
+    from gateway.session_policy import FOLLOW_MODEL_SECTIONS, _extract_config_secrets, present_sections
+    from gateway.session_policy_refresh import _follow, _rebind
+    profile = load_profile_config(authority_persistence(authority).scope.profile_dir)
+    live = present_sections(json.loads(json.dumps(profile)))
+    if not live.get('model'):
+        raise AuthorityRefusal('invalid_params', field='payload.model', detail=t('cli.model.reset_no_default'))
+    model, frozen, secrets = _resolve_gateway_model(live), json.loads(old.config_json), {}
+    for section in FOLLOW_MODEL_SECTIONS:
+        _follow(frozen, live, section)
+        _extract_config_secrets(frozen.get(section), secrets, (section,))
+    # A block with an endpoint and no provider already routes to ``custom`` there (``profile_route_identity``).
+    frozen['model'].setdefault('provider', 'custom' if frozen['model'].get('base_url') else 'auto')
+    policy = _rebind(authority, prepared['snapshot']['receipt']['session_id'], old,
+                     replace(old, model=model or None, config_json=json.dumps(frozen)), secrets, FOLLOW_MODEL_SECTIONS)
+    return dict(prepared, policy=asdict(policy))
 
 
 def configured_default(authority):
@@ -336,7 +408,7 @@ def _alias_credential(authority, result):
 
 
 def _persisted_selection_context(authority, snapshot, current):
-    from agent.usage_anchor import persisted_anchor_tokens
+    from agent.compaction.context_accounting import persisted_anchor_tokens
     from gateway.session_persistence import authority_persistence
     from hermes_cli.model_selection_guards import SelectionContext
     target = snapshot.get('target') or snapshot['receipt']['session_id']
@@ -368,7 +440,7 @@ async def _selection_guard_refusal(authority, live, payload, snapshot, current, 
     # Off-loop: pricing lookups may hit models.dev on a cache miss.
     warnings = await asyncio.to_thread(
         selection_warnings, result.new_model, provider=result.target_provider,
-        base_url=result.base_url or current.base_url, api_key=result.api_key or current.api_key,
+        base_url=result.base_url or current.base_url, api_key=switch_probe_key(result, current.api_key, current.base_url),
         model_info=result.model_info, selection_context=context)
     if not warnings:
         return None

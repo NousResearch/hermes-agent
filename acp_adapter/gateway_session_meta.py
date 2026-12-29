@@ -1,7 +1,6 @@
-"""Editor session metadata on the gateway path, projected from the gateway's existing reads.
+"""Editor session metadata, projected from the gateway's existing reads.
 
-Main's in-process server read these off its live agent (``server.py`` ``_session_response_fields``,
-``_build_usage_update``, ``_send_session_info_update``); here every figure comes from a snapshot's
+Every figure comes from a snapshot's
 ``info`` (``session.info``), ``session.stats``, a ``message.complete`` ``usage`` or ``state.db``.
 """
 from __future__ import annotations
@@ -92,7 +91,10 @@ def config_options(models: SessionModelState | None, info: dict, mode_id: str) -
                               [(m.model_id, m.name) for m in models.available_models]))
     # ``session.info`` reports the level in force, never ``default`` (a reset session reads the profile's), so
     # ``default`` is offered only while no level is set: a pick never shows as another value than the one chosen.
-    levels = reasoning_choices()[1:]
+    from agent.reasoning_effort import offered_effort_levels
+    levels = offered_effort_levels(
+        info.get("provider"), info.get("model"), info.get("base_url"), info.get("api_mode"),
+    )
     effort = info.get("reasoning_effort") if info.get("reasoning_effort") in levels else "default"
     options.append(select(REASONING_CONFIG_ID, "Reasoning effort", "thought_level", effort,
                           [(v, v) for v in (levels if effort in levels else ("default", *levels))]))

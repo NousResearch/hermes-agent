@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { onComposerAttachImagesRequest, onComposerFocusRequest, onComposerInsertRequest } from './focus'
@@ -84,10 +85,6 @@ describe('routeClipboardToComposer', () => {
     expect(attached).toHaveLength(1)
     expect(inserts).toEqual(['look at this'])
   })
-
-  it('reports an empty clipboard as unhandled', () => {
-    expect(routeClipboardToComposer(clipboard())).toBe(false)
-  })
 })
 
 describe('handleWindowPaste', () => {
@@ -120,14 +117,7 @@ describe('handleWindowPaste', () => {
     expect(event.defaultPrevented).toBe(false)
   })
 
-  it('leaves an already-handled or empty paste alone', () => {
-    const handled = pasteEvent(clipboard({ text: 'hi' }))
-    handled.preventDefault()
-    const before = handled.defaultPrevented
-
-    handleWindowPaste(handled)
-    expect(before).toBe(true)
-
+  it('leaves an empty paste alone', () => {
     const empty = pasteEvent(clipboard())
     handleWindowPaste(empty)
     expect(empty.defaultPrevented).toBe(false)

@@ -7,10 +7,6 @@
   scrollbar-width: none;
 }
 
-.thread-timeline-ticks::-webkit-scrollbar {
-  display: none;
-}
-
 .thread-timeline-track {
   position: relative;
   width: 100%;

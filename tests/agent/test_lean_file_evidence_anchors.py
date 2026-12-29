@@ -150,10 +150,10 @@ def test_lean_summary_includes_file_evidence_with_single_llm_call():
 
 
 def test_compress_rescues_head_pruned_read_file_into_lean_evidence_ledger():
-    """Regression test: when `protect_first_n` places the opening `read_file` group inside the
+    """Regression test: when `protect_first_n` places an oversized opening `read_file` group inside the
     head (`< compress_start`), Phase 1 prunes its body to a 1-line stub while `turns_to_summarize`
     starts at `compress_start`. Verify `compress()` rescues its distilled extract into the handoff."""
-    with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
+    with patch("agent.context_compressor.get_model_context_length", return_value=20_000):
         c = ContextCompressor(
             model="test/model",
             threshold_percent=0.50,
@@ -182,7 +182,7 @@ def test_compress_rescues_head_pruned_read_file_into_lean_evidence_ledger():
         {
             "role": "tool",
             "tool_call_id": "head_tc_1",
-            "content": "invoice_id,status\nINV-8841,DRAFT_SUPERSEDED\n" + ("[Archive Boilerplate Row] " * 400),
+            "content": "invoice_id,status\nINV-8841,DRAFT_SUPERSEDED\n" + ("[Archive Boilerplate Row] " * 4000),
         },
     ]
     for i in range(12):
@@ -217,11 +217,11 @@ def test_compress_rescues_head_pruned_read_file_into_lean_evidence_ledger():
 
 
 def test_head_pruned_rescue_excludes_system_prompt_and_unpruned_head_siblings():
-    """Regression test for PR #160445 review: when a head tool output is pruned in Phase 1,
+    """Regression test for PR #160445 review: when an oversized head tool output is pruned in Phase 1,
     only the pruned tool exchange may feed `_augment_summary_lean` — identifiers in the
     protected `system` prompt, head `user` prompt, or unpruned sibling head tool calls must
     never appear in the summary's Anchor Index or File Evidence Extracts."""
-    with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
+    with patch("agent.context_compressor.get_model_context_length", return_value=20_000):
         c = ContextCompressor(
             model="test/model",
             threshold_percent=0.50,
@@ -258,7 +258,7 @@ def test_head_pruned_rescue_excludes_system_prompt_and_unpruned_head_siblings():
         {
             "role": "tool",
             "tool_call_id": "head_pruned_tc",
-            "content": "invoice_id,status\nINV-8841,DRAFT_SUPERSEDED\n" + ("[Archive Boilerplate Row] " * 400),
+            "content": "invoice_id,status\nINV-8841,DRAFT_SUPERSEDED\n" + ("[Archive Boilerplate Row] " * 4000),
         },
         {
             "role": "tool",

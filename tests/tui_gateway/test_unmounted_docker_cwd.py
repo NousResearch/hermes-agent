@@ -12,7 +12,7 @@ def test_registration_uses_the_target_profiles_mount_policy(
 ):
     import hermes_constants as hc
     from tools import terminal_tool
-    from tools.terminal_scope import (
+    from terminal_backends.terminal_scope import (
         install_and_reset_profile_terminal_scope,
         terminal_env,
     )
@@ -68,7 +68,7 @@ def test_registration_uses_the_target_profiles_mount_policy(
 @pytest.mark.platforms("posix")
 def test_unmounted_registration_preserves_configured_container_cwd(tmp_path):
     from tools import terminal_tool
-    from tools.terminal_scope import reset_terminal_scope, set_terminal_scope
+    from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
     from tui_gateway import server
 
     token = set_terminal_scope(
@@ -106,7 +106,7 @@ def test_a_bad_unrelated_terminal_setting_does_not_drop_the_registration(tmp_pat
     """Only the backend and the mount flag decide; an unparsable ``TERMINAL_TIMEOUT`` (which the
     full terminal config would raise on, inside the caller's blanket suppress) changes nothing."""
     from tools import terminal_tool
-    from tools.terminal_scope import reset_terminal_scope, set_terminal_scope
+    from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
     from tui_gateway import server
 
     token = set_terminal_scope({

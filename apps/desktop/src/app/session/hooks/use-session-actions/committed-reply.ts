@@ -1,6 +1,10 @@
 import { textWithoutReferenceLines } from '@/components/assistant-ui/reference-kinds'
 import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
+import { withoutCoveredAssistantPrefix } from '@/lib/chat-messages/coverage'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
+
+import { isLiveTailRow } from './optimistic-user-dedup'
+import { finalReplyRowId, transcriptRowIds } from './pending-turn-identity'
 
 /**
  * True when `next` is a pure forward extension of the previous *answer* text.
@@ -25,11 +29,127 @@ export function replyAfterLastTool(message: ChatMessage): string {
   return chatMessageText({ ...message, parts: message.parts.slice(lastTool + 1) })
 }
 
+/**
+ * A history read can end at the tool round while message.complete already
+ * holds the answer. The receipt ties that fold to this turn, not a repeated
+ * prompt. Keep the part past the shared tool, never another copy of the tool.
+ */
+export function settledReplyPastTool(page: ChatMessage[], live: ChatMessage): ChatMessage | null {
+  const receipt = live.persistedTurn
+
+  if (!receipt?.final_assistant_row_id || live.pending || live.interim || live.error || !isLiveTailReplyId(live.id)) {
+    return null
+  }
+
+  const fold = page.findLast(row => row.role === 'user' || (row.role === 'assistant' && !isLiveTailRow(row)))
+
+  if (
+    fold?.role !== 'assistant' ||
+    !fold.parts.some(
+      part =>
+        part.type === 'tool-call' &&
+        // A turn that opens on its tool call hydrates into a bubble with no row of its own.
+        (fold.rowId === undefined
+          ? live.parts.some(own => own.type === 'tool-call' && own.toolCallId === part.toolCallId)
+          : receipt.row_ids.includes(fold.rowId))
+    ) ||
+    transcriptRowIds(fold).includes(receipt.final_assistant_row_id) ||
+    replyAfterLastTool(fold).trim() ||
+    !replyAfterLastTool(live).trim()
+  ) {
+    return null
+  }
+
+  const stored = committedFrom(fold, live)
+  const tail = stored && withoutCoveredAssistantPrefix([stored], [live])[0]
+
+  // The original bubble can address the opening row. Once split, that row
+  // stays with the fold and the answer owns its own receipt id.
+  return tail && tail !== live ? { ...tail, rowId: receipt.final_assistant_row_id } : live
+}
+
+/** Text of the response that follows a folded tool round, not the commentary before it. */
+export function lastFoldedResponseText(message: ChatMessage): string {
+  let afterTool = false
+  let text = ''
+
+  for (const part of message.parts) {
+    if (part.type === 'tool-call') {
+      afterTool = true
+      text = ''
+
+      continue
+    }
+
+    if (afterTool && part.type === 'text') {
+      text = textWithoutReferenceLines(part.text).trim()
+    }
+  }
+
+  return afterTool ? text : ''
+}
+
+const foldedAnswer = (message: ChatMessage) =>
+  textWithoutReferenceLines(replyAfterLastTool(message)).replace(/\s+/g, ' ').trim()
+
+/**
+ * Whether the page makes a durably completed live reply redundant: it holds the
+ * reply's final row, starts after it (older history brings it back), or carries
+ * the answer under the newer row id a compaction gave it (#117867). A page that
+ * merely reaches past the reply's row number proves none of that, and the live
+ * row can then be the only copy on screen (#168519). The row is the receipt's
+ * final one: a refresh mid-turn addresses the live bubble by its first row.
+ */
+export function pageAccountsForReply(page: ChatMessage[], storedRowIds: Set<number>, live: ChatMessage): boolean {
+  const finalRowId = finalReplyRowId(live)
+
+  if (live.durableComplete !== true || finalRowId === undefined || ![...storedRowIds].some(id => id >= finalRowId)) {
+    return false
+  }
+
+  if (storedRowIds.has(finalRowId) || ![...storedRowIds].some(id => id < finalRowId)) {
+    return true
+  }
+
+  const answer = foldedAnswer(live)
+
+  return page.some(row => {
+    if (row.role !== 'assistant' || isLiveTailRow(row) || !transcriptRowIds(row).some(id => id > finalRowId)) {
+      return false
+    }
+
+    const stored = foldedAnswer(row)
+
+    return (
+      stored === answer || isStrictAnswerTextExtension(stored, answer) || isStrictAnswerTextExtension(answer, stored)
+    )
+  })
+}
+
 const spokenText = (message: ChatMessage) =>
   message.parts
     .flatMap(part => (part.type === 'text' ? [part.text] : []))
     .join(' ')
     .replace(/\s+/g, ' ')
+
+/**
+ * The part of a committed bubble a live row is held to. A live row that opens
+ * on a tool call began where a seal (interim narration) cut the turn, while
+ * history folds narration, tools and answer into one bubble: read that bubble
+ * from the same call on (call ids are unique to the turn). Null when the
+ * bubble does not hold that call.
+ */
+function committedFrom(message: ChatMessage, live: ChatMessage): ChatMessage | null {
+  const opening = live.parts[0]
+
+  if (opening?.type !== 'tool-call') {
+    return message
+  }
+
+  const at = message.parts.findIndex(part => part.type === 'tool-call' && part.toolCallId === opening.toolCallId)
+
+  return opening.toolCallId && at >= 0 ? { ...message, parts: message.parts.slice(at) } : null
+}
 
 /**
  * Whether a committed bubble already holds the reply a stale live snapshot was
@@ -42,6 +162,31 @@ export function committedReplyCovers(message: ChatMessage, snapshot: string): bo
   return (
     Boolean(replyAfterLastTool(message).trim()) &&
     isStrictAnswerTextExtension(spokenText(message), snapshot.replace(/\s+/g, ' '))
+  )
+}
+
+/**
+ * A settled live-tail reply the backend has not committed yet is the only
+ * copy of that reply and must survive a stale refreshed page (#121613).
+ * Stream-id rows already count as pending; this covers the settled rows that
+ * do not (an interim id the completion settled onto, or an appended
+ * `assistant-<ts>` bubble). Only the single newest row is guarded: anything
+ * with a newer local row after it (stale compression history, a superseded
+ * segment, the next turn's stream) belongs to the reconcile paths. Interim,
+ * hidden, and persisted rows stay out for the same reason: superseded
+ * interims, invisible rows, and fetchable rows are not the live tail.
+ */
+export function isSettledUnpersistedTail(messages: ChatMessage[], index: number): boolean {
+  const message = messages[index]
+
+  return (
+    index === messages.length - 1 &&
+    message.role === 'assistant' &&
+    message.pending !== true &&
+    message.interim !== true &&
+    message.hidden !== true &&
+    message.rowId === undefined &&
+    chatMessageText(message).trim() !== ''
   )
 }
 
@@ -82,14 +227,12 @@ export function pageReplyCommittingLiveRow(
 
   const said = spokenText(live).trim()
 
-  return page.findIndex(
-    (message, index) =>
-      index > pagePrompt &&
-      message.role === 'assistant' &&
-      committedNew(message) &&
-      committedReplyCovers(message, said) &&
-      extendsBetweenWords(spokenText(message).trim(), said)
-  )
+  return page.findIndex((message, index) => {
+    const stored =
+      index > pagePrompt && message.role === 'assistant' && committedNew(message) ? committedFrom(message, live) : null
+
+    return stored !== null && committedReplyCovers(stored, said) && extendsBetweenWords(spokenText(stored).trim(), said)
+  })
 }
 
 const WORD_CHAR = /[\p{L}\p{N}_]/u

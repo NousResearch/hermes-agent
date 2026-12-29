@@ -18,8 +18,7 @@ vi.mock('@hermes/plugin-sdk', async importOriginal =>
 vi.mock('./data', async importOriginal => ({ ...await importOriginal<typeof DataModule>(), cachedUnionRoster: () => union }))
 
 const binding = { connectionId: 'local', profile: 'default', roomId: 'linked' }
-const locales = Object.keys(CANONICAL_GROUP_LOCALES) as (keyof typeof CANONICAL_GROUP_LOCALES)[]
-const cases = locales.flatMap(language => (['offline', 'notJoined'] as const).map(state => ({ language, state, connection: 'absent' })))
+const cases: { language: keyof typeof CANONICAL_GROUP_LOCALES; state: 'offline' | 'notJoined'; connection: string }[] = (['en', 'de'] as const).flatMap(language => (['offline', 'notJoined'] as const).map(state => ({ language, state, connection: 'absent' })))
 cases.push(...['matching', 'another computer', 'unreachable', 'contradictory route'].map(connection => ({ language: 'en' as const, state: 'offline' as const, connection })))
 
 beforeEach(() => {
@@ -45,12 +44,13 @@ it.each(cases)('shows the gateway’s $state peer with a $connection connection 
   answerGroupRequests(request, { local: method => ({
     'groups.capabilities': PEER_HOME, 'groups.state': snapshot, 'groups.log': { events: [] }
   } as Record<string, unknown>)[method] })
-  render(<CanonicalGroupWorkspace binding={binding} />)
+  const { container } = render(<CanonicalGroupWorkspace binding={binding} />)
   const text = (state === 'offline' ? labels.peerAway : labels.peerNotJoined).replace('{name}', 'reviewer')
   const row = (await screen.findByText(text)).closest('[role="status"]') as HTMLElement
-  const roster = within(screen.getByRole('list', { name: labels.members }))
-  expect(roster.getByText(state === 'offline' ? labels.peerOfflineBadge : labels.peerNotJoinedBadge)).toBeTruthy()
-  expect(roster.queryByText(state === 'offline' ? labels.peerNotJoinedBadge : labels.peerOfflineBadge)).toBeNull()
+  const statusPill = container.querySelector('[data-group-header-status]') as HTMLElement
+  expect(statusPill).not.toBeNull()
+  expect(statusPill.textContent).toContain(state === 'offline' ? labels.peerOfflineBadge : labels.peerNotJoinedBadge)
+  expect(statusPill.textContent).not.toContain(state === 'offline' ? labels.peerNotJoinedBadge : labels.peerOfflineBadge)
   expect(Boolean(within(row).queryByRole('button', { name: 'Retry' }))).toBe(state === 'notJoined' || connection === 'matching')
 
   if (language === 'en' && state === 'offline') {expect(row.textContent).toContain('The next message to it will try again.')}

@@ -1,4 +1,6 @@
-"""Under a named profile the updater (root store) and pm (profile store) still see each other's receipts."""
+"""Under a named profile the updater (root store) and pm (profile store) keep their pointers honest:
+``pm.receipt.latest()`` sees updates and PM syncs in order, while ``update_receipt.read_latest_receipt()``
+retains the update receipt even after a PM sync writes to the profile store."""
 from __future__ import annotations
 
 import json
@@ -30,7 +32,9 @@ _PROBE = textwrap.dedent("""
     pm_receipt.finalize('ok')
     Path('result.json').write_text(json.dumps({
         'update_id': update_id, 'pm_sees_update': pm_sees_update,
-        'updater_sees_pm': (receipts.read_latest_receipt() or {}).get('kind'),
+        'pm_sees_pm': (pm_receipt.latest() or {}).get('kind'),
+        'updater_keeps_update_id': (receipts.read_latest_receipt() or {}).get('update_id'),
+        'updater_keeps_kind': (receipts.read_latest_receipt() or {}).get('kind'),
         'old_archive': (receipts.read_receipt_for_action('a' * 32) or {}).get('update_id'),
         'root_archives': [p.name for p in receipts._receipt_dir().glob('update_*.json')],
     }))
@@ -55,5 +59,8 @@ def test_named_profile_sees_update_and_pm_receipts_in_both_directions(tmp_path):
     # The updater still writes the root store the Desktop and hand-off scripts read.
     assert any(result["update_id"] in name for name in result["root_archives"])
     assert result["pm_sees_update"] == result["update_id"]  # `hermes -p foo pm status`
-    assert result["updater_sees_pm"] == "sync"  # read_latest_receipt() consumers
+    assert result["pm_sees_pm"] == "sync"  # `hermes -p foo pm status` tracks subsequent PM sync
+    # read_latest_receipt() consumers keep the update receipt after a profile PM sync.
+    assert result["updater_keeps_update_id"] == result["update_id"]
+    assert result["updater_keeps_kind"] == "update"
     assert result["old_archive"] == "old"  # receipts written to the profile store before the move

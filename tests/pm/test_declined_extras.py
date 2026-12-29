@@ -18,6 +18,8 @@ from pm.package import InstallError
 from pm.paths import repo_root
 from tests.fakes.main_era_venv import main_era_venv
 
+pytestmark = pytest.mark.usefixtures("isolated_store")  # package selection reads the store layout
+
 
 @pytest.fixture()
 def synced(monkeypatch):

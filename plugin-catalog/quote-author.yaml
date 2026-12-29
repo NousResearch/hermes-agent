@@ -1,0 +1,20 @@
+name: quote-author
+title: Quote Author
+repo: https://github.com/rainman74/hermes-plugins
+subdir: quote-author
+sha: bd93b81c5d7d63971a518122615bbcc19c1a844a
+version: "1.1.0"
+description: "Labels who is speaking in a group chat and who wrote a quoted message. With the default group_sessions_per_user every member has a private session, so Hermes adds no speaker label and the agent takes the name from USER.md - it greets every participant with the owner's name. Telegram also delivers quoted text without its author, so a quote from someone else reads like the bot's own words. One pre_gateway_dispatch hook fixes both at ingress: it prefixes [Name] in front of unlabelled non-DM messages and annotates quoted text with its author (or marks a self-quote). Messages starting with / are left untouched so commands still run. No credentials, no configuration, no network access."
+maintainer: rainman74
+tier: community
+category: general
+docs_url: https://github.com/rainman74/hermes-plugins/tree/main/quote-author
+requires_hermes: ">=0.23.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_gateway_dispatch
+  provides_middleware: []
+  requires_env: []

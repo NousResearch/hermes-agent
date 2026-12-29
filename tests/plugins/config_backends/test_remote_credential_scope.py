@@ -48,7 +48,7 @@ def refreshes(monkeypatch):
 
     seen: list[tuple[str, str]] = []
 
-    def fake_refresh(*, client, portal_base_url, client_id, refresh_token):
+    def fake_refresh(*, client, portal_base_url, client_id, refresh_token, scope=None):
         seen.append((portal_base_url, refresh_token))
         return {"access_token": f"access-from-{portal_base_url}", "refresh_token": refresh_token,
                 "expires_in": 3600}

@@ -16,9 +16,10 @@ from typing import Any, Callable, Iterable, NamedTuple
 
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER, hidden_interrupt_placeholder_row
 from agent.message_metadata import DB_ROW_SNAPSHOT
-from agent.vision_message_prep import _provider_model_key
+from agent.vision_message_prep import _provider_model_key, _reset_computer_use_dedup
 from session_rules.turns import _tc_field, coalesce_tool_call_id
 from session_rules.turns import _IMAGE_PART_TYPES
+from persistence.workers.vocabulary import REASONING_REJECTED_CARRIERS_MODEL_CONFIG_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +96,7 @@ def _sanitize_messages(messages: list, fix: Callable[[str], str], *, deep: bool)
     """Apply ``fix`` to the string fields of every message dict in-place (content / part text,
     name, tool_call arguments, non-core top-level str fields). ``deep=True`` adds tool_call ids,
     function names, and NESTED non-core fields (``reasoning_details`` from byte-level models)."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 
     found = False
     for msg in messages:
@@ -302,9 +303,9 @@ def close_interrupted_tool_sequence(messages: list, final_response: Any = None, 
     user-facing explanation.
 
     ``stopped`` (an interrupted turn: a user stop or any other interrupt, not a truncation or
-    overflow exit) puts the stopped mark on the closing row, as ``turn_api_call.py`` does on every
-    interrupted partial reply: it is the turn's last stored row, so a reopened transcript still says
-    the turn was stopped."""
+    overflow exit) puts the stopped mark and ``finish_reason="interrupted"`` on the closing row, as
+    ``turn_api_call.py`` does on every interrupted partial reply: it is the turn's last stored row,
+    so a reopened transcript and the session's lifecycle status still say the turn was stopped."""
     last = messages[-1] if messages else None
     if not isinstance(last, dict) or last.get("role") != "tool":
         return False
@@ -317,6 +318,7 @@ def close_interrupted_tool_sequence(messages: list, final_response: Any = None, 
     else:
         row = {"role": "assistant", "content": stripped}
     if stopped:
+        row["finish_reason"] = "interrupted"
         row["display_metadata"] = {"interrupted": True}
     append_message(messages, row)
     return True
@@ -332,7 +334,16 @@ _FINISH_REASON_ALIASES = {
     "max_tokens": "length",  # Gemini-native / Anthropic-style cap reason
     "end": "stop",  # some gateways' clean-completion spelling
     "function_call": "tool_calls",  # OpenAI legacy pre-tools spelling
+    # Z.AI (docs.z.ai chat-completion): its safety review ends a reply with "sensitive", and a
+    # prompt plus output that fill the window end with "model_context_window_exceeded".
+    "sensitive": "content_filter",
+    "model_context_window_exceeded": "length",
 }
+
+
+# Reasons that say the reply FAILED (a provider error mid-generation, Z.AI's ``network_error``):
+# retried like a transport error, never kept as the answer.
+PROVIDER_ERROR_FINISH_REASONS = frozenset({"error", "error_finish", "network_error"})
 
 
 def normalize_finish_reason(raw: Any) -> Any:
@@ -360,8 +371,45 @@ def serialized_messages_bytes(messages: list) -> int:
         return sum(len(str(m)) for m in messages)
 
 
-def _strip_images_from_messages(messages: list) -> bool:
-    """Remove image content parts from all messages in-place (server rejected images).
+def _undecodable_inline_image(part: dict) -> bool:
+    """Probe only embedded bytes after rejection. Never fetch a remote URL."""
+    import base64
+    from io import BytesIO
+
+    from agent.compaction.media import _extract_part_data_url
+    from tools.vision_tools_image_prep import _validate_raster_image_decodable
+
+    url = _extract_part_data_url(part)
+    if not url:
+        if part.get("type") in {"image_url", "input_image"}:
+            value = part.get("image_url")
+            ref = value.get("url") if isinstance(value, dict) else value
+            return isinstance(ref, str) and not ref.strip()
+        # Empty base64 sources have no extractable URL, unlike a remote reference.
+        source = part.get("source")
+        return part.get("type") == "image" and isinstance(source, dict) and source.get("type") == "base64"
+    header, _, payload = url.partition(",")
+    if not header.lower().endswith(";base64"):
+        return False
+    try:
+        # Accept transport wrapping and omitted padding, but not stray punctuation.
+        payload = "".join(payload.split())
+        raw = base64.b64decode(payload + "=" * (-len(payload) % 4), validate=True)
+    except ValueError:
+        return True
+    return _validate_raster_image_decodable(BytesIO(raw), allow_inconclusive=True) is not None
+
+
+def _uncommon_format_inline_image(part: dict) -> bool:
+    """True for an embedded image labelled as a format most providers refuse (HEIC, TIFF, SVG)."""
+    from agent.compaction.media import _extract_part_data_url
+    from tools.vision_tools_image_prep import unsupported_inline_image_media_type
+
+    return unsupported_inline_image_media_type(_extract_part_data_url(part) or "") is not None
+
+
+def _strip_images_from_messages(messages: list, *, only: Callable[[dict], bool] | None = None) -> bool:
+    """Remove image parts in-place: all of them, or just those ``only`` selects.
 
     ``tool`` / ``tool_calls`` messages left empty get a placeholder, NOT deleted (deleting
     orphans the paired ``tool_call_id`` → HTTP 400); other now-empty messages are dropped.
@@ -369,7 +417,7 @@ def _strip_images_from_messages(messages: list) -> bool:
     a caller rewriting a persisted row must not leave bytes that replay them next turn. The
     current callers pass per-call clones, where this is a no-op.
     """
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     from session_rules.turns import drop_stale_api_content
 
     found = False
@@ -378,7 +426,10 @@ def _strip_images_from_messages(messages: list) -> bool:
         content = msg.get("content") if isinstance(msg, dict) else None
         if not isinstance(content, list):
             continue
-        new_parts = [p for p in content if not (isinstance(p, dict) and p.get("type") in _IMAGE_PART_TYPES)]
+        new_parts = [p for p in content if not (
+            isinstance(p, dict) and p.get("type") in _IMAGE_PART_TYPES
+            and (only is None or only(p))
+        )]
         if len(new_parts) < len(content):
             found = True
             if new_parts:
@@ -386,7 +437,8 @@ def _strip_images_from_messages(messages: list) -> bool:
                 # Rewriting a stamped live dict stales its persisted row; pop the marker.
                 msg.pop(_DB_PERSISTED_MARKER, None)
             elif msg.get("role") == "tool" or msg.get("tool_calls"):
-                msg["content"] = "[image content removed — server does not support images]"
+                msg["content"] = ("[image content removed — server does not support images]" if only is None
+                                  else "[image removed — the provider could not read it]")
                 msg.pop(_DB_PERSISTED_MARKER, None)
             else:
                 to_delete.append(i)
@@ -430,6 +482,7 @@ _IMAGE_REJECTION_PHRASES = (
 # recovers the same way (strip and retry) but must NOT remember the model as image-rejecting,
 # or the next request with a good image would be needlessly stripped for the rest of the session.
 _IMAGE_CORRUPT_PHRASES = (
+    "input_image image_url unsupported image format", "you uploaded an unsupported image. please make sure",
     # ChatGPT-account Codex backend's wording for corrupt/unsupported native image payloads.
     "image data you provided does not represent a valid image",
     # Kimi/Moonshot et al. reject truncated/corrupt image bytes baked into history.
@@ -442,6 +495,23 @@ _IMAGE_CORRUPT_PHRASES = (
     "failed to decode image",
 )
 
+def strip_request_images(agent: Any, api_messages: Any, *, only: Callable[[dict], bool] | None = None) -> bool:
+    """Drop every image (or those ``only`` selects) from one outgoing request; True if any was removed.
+
+    The one boundary for request-local image drops: a tool screenshot removed here never reached the
+    model, so the next identical capture must deliver it again. A dropped user attachment says nothing
+    about a capture that was delivered as text."""
+    if not isinstance(api_messages, list):
+        return False
+    # Tool messages are rewritten, never deleted, so a changed ``content`` is a lost capture.
+    tool_contents = [(m, m.get("content")) for m in api_messages if isinstance(m, dict) and m.get("role") == "tool"]
+    if not _strip_images_from_messages(api_messages, only=only):
+        return False
+    if any(m.get("content") is not content for m, content in tool_contents):
+        _reset_computer_use_dedup(agent)
+    return True
+
+
 def strip_images_for_rejecting_model(agent: Any, api_messages: Any) -> bool:
     """Send-path image strip for a model that rejected image content (see turn_recovery).
 
@@ -453,7 +523,7 @@ def strip_images_for_rejecting_model(agent: Any, api_messages: Any) -> bool:
     """
     if _provider_model_key(agent) not in agent._image_rejecting_models:
         return False
-    return isinstance(api_messages, list) and _strip_images_from_messages(api_messages)
+    return strip_request_images(agent, api_messages)
 
 
 def _messages_carry_images(messages: Any) -> bool:
@@ -538,6 +608,7 @@ __all__ = [
     "stale_thinking_reaches_wire",
     "strip_images_for_rejecting_model",
     "strip_internal_markup",
+    "strip_request_images",
     "uniquify_tool_call_ids",
 ]
 
@@ -579,16 +650,12 @@ def uniquify_tool_call_ids(tool_calls: list, taken: Iterable[str] = ()) -> list:
     is the ids already in this session's history: they are never rewritten (prompt cache), so
     the incoming call is renamed instead. Collisions get a deterministic ``<id>_d<n>`` suffix
     (never uuid4 — cache-prefix stability). Mutates entries (SDK models / SimpleNamespace /
-    dicts) in place. Blank ids are left for the deterministic fallback in
-    ``build_assistant_message``.
+    dicts) in place. Turn intake fills blank ids in ``repair_turn_tool_ids`` before calling
+    here; ``build_assistant_message`` remains the fallback for non-turn callers.
     """
     seen: set = set(taken)
     for tc in tool_calls or []:
-        # Same coalescing rule as coalesce_tool_call_id, tolerant of non-string ids.
-        raw = _tc_field(tc, "call_id") or _tc_field(tc, "id") or ""
-        raw = raw.strip() if isinstance(raw, str) else ""
-        # Composite Responses ids ("call_x|fc_y") collide on the call half — the pairing key.
-        cid = raw.split("|", 1)[0]
+        cid = coalesce_tool_call_id(tc)
         if not cid:
             continue
         if cid not in seen:
@@ -601,9 +668,12 @@ def uniquify_tool_call_ids(tool_calls: list, taken: Iterable[str] = ()) -> list:
         try:
             # Keep a composite id's response-item half so the provider's fc_/item id survives.
             old = _tc_field(tc, "id")
-            _tc_set(tc, "id", f"{new_id}|{old.split('|', 1)[1]}" if isinstance(old, str) and "|" in old else new_id)
+            _set_provider_tool_id(
+                tc, "id",
+                f"{new_id}|{old.split('|', 1)[1]}" if isinstance(old, str) and "|" in old else new_id,
+            )
             if _tc_field(tc, "call_id"):
-                _tc_set(tc, "call_id", new_id)
+                _set_provider_tool_id(tc, "call_id", new_id)
         except Exception:
             logger.warning("Could not uniquify duplicate tool call id %s", cid)
             continue
@@ -679,6 +749,10 @@ _REASONING_ECHO_RULES: tuple = (
     ("mimo", frozenset(), frozenset({"xiaomi"}), ("mimo",), ("api.xiaomimimo.com", "xiaomimimo.com")),
     # Portal stealth model that 400s on a tool-call turn without reasoning_content (f86276d2ebc).
     ("missingno", frozenset(), frozenset(), ("stealth/missingno",), ()),
+    # Reflection Beam 400s on ANY assistant turn without reasoning_content ("" too), on every host
+    # serving it; history loses reasoning on a /model switch or compaction (cline/cline#15530).
+    ("beam", frozenset(), frozenset({"reflection"}),
+     ("reflection/beam", "reflection-ai/beam", "reflection-beam", "beam-1.0", "beam-free"), ("api.reflection.ai",)),
 )
 _REASONING_ECHO_RULE_BY_FAMILY = {rule[0]: rule for rule in _REASONING_ECHO_RULES}
 
@@ -1067,7 +1141,6 @@ def reasoning_route_key(agent: Any) -> tuple[str, str, str]:
     )
 
 
-_REJECTION_MODEL_CONFIG_KEY = "reasoning_rejected_carriers"
 
 
 def rejected_reasoning_carriers(agent: Any) -> frozenset:
@@ -1084,7 +1157,7 @@ def rejected_reasoning_carriers(agent: Any) -> frozenset:
         store = agent_interface(agent)
         getter = (store.sessions.get_model_config_value if store is not None
                   else getattr(getattr(agent, "_session_db", None), "get_session_model_config_value", None))
-        stored = getter(session_id, _REJECTION_MODEL_CONFIG_KEY, []) if callable(getter) else []
+        stored = getter(session_id, REASONING_REJECTED_CARRIERS_MODEL_CONFIG_KEY, []) if callable(getter) else []
         for entry in stored if isinstance(stored, list) else ():
             if isinstance(entry, list) and len(entry) == 4 and isinstance(entry[3], list):
                 routes.setdefault(tuple(entry[:3]), set()).update(k for k in entry[3] if k in _ALL_CARRIERS)
@@ -1117,7 +1190,7 @@ def record_reasoning_field_rejection(agent: Any, error_body: Any, sent_messages:
     patcher = (store.sessions.patch_model_config if store is not None
                else getattr(getattr(agent, "_session_db", None), "patch_session_model_config", None))
     if callable(patcher) and getattr(agent, "session_id", None) and not getattr(agent, "_persist_disabled", False):
-        patcher(agent.session_id, {_REJECTION_MODEL_CONFIG_KEY: [[*key, sorted(v)] for key, v in sorted(routes.items())]})
+        patcher(agent.session_id, {REASONING_REJECTED_CARRIERS_MODEL_CONFIG_KEY: [[*key, sorted(v)] for key, v in sorted(routes.items())]})
     return frozenset(new)
 
 

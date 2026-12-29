@@ -109,3 +109,28 @@ def test_a_ready_owner_that_refuses_the_ticket_is_one_bounded_verdict(home):
     assert (result["state"], result["reason_code"]) == ("inaccessible", "ticket_unavailable")
     assert result["message"].startswith("gateway inaccessible: ticket_unavailable")
     assert "ticket" not in result and "url" not in result
+
+
+def test_a_ticket_for_a_profile_the_owner_does_not_serve_is_refused_by_name(tmp_path, monkeypatch):
+    """The runtime ticket client (Desktop's Windows and group-writable-home mints) names the owner's
+    refusal of a parked or standalone profile, which is final, instead of a reset-reply verdict
+    (``invalid_control_response``) its callers read as a restarting owner and re-ensure over."""
+    from types import SimpleNamespace
+
+    from hermes_cli import gateway_client
+    from hermes_cli.gateway_runtime_discovery import DiscoveryError
+
+    primary, parked = str(tmp_path / "primary"), str(tmp_path / "parked")
+    control = GatewayControlServer(tmp_path)
+    control.ticket_store = TicketStore("owner", [primary])
+    monkeypatch.setattr(gateway_client, "private_control_query",
+                        lambda home, request, timeout=5: control.handle_request_line(request, "uid:test"))
+
+    def mint(profile_id):
+        endpoint = SimpleNamespace(profile_id=profile_id, instance_id="owner", control_home=None)
+        return gateway_client._session_ticket(Path(profile_id), endpoint, scope="host")
+
+    with pytest.raises(DiscoveryError) as refused:
+        mint(parked)
+    assert refused.value.reason == "ticket_binding_rejected"
+    assert mint(primary)

@@ -15,11 +15,10 @@ const resumeRef = doc['x-canonical-methods'].find((m: { name: string }) => m.nam
 const RESUME_KEYS = new Set(Object.keys(doc.components.schemas[resumeRef.split('/').at(-1)].properties))
 
 test.each([
-  ['watch window', true, undefined],
-  ['cold resume', false, undefined],
-  ['authoritative snapshot', false, true]
-] as const)('%s: the canonical resume frame fits the owner contract', (_label, watchWindow, snapshot) => {
-  const frame = new CanonicalDesktopProtocol().prepare('session.resume', primaryResumeParams('s', watchWindow, snapshot, 'work'))
+  ['watch window', true],
+  ['cold resume', false]
+] as const)('%s: the canonical resume frame fits the owner contract', (_label, watchWindow) => {
+  const frame = new CanonicalDesktopProtocol().prepare('session.resume', primaryResumeParams('s', watchWindow, 'work'))
   expect(Object.keys(frame).filter(key => !RESUME_KEYS.has(key))).toEqual([])
   expect(frame).toMatchObject({ session_id: 's', profile: 'work' })
 

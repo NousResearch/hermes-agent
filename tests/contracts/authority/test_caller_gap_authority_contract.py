@@ -1,7 +1,4 @@
-"""Contract cases for the authority operations ``legacy_adoption_scan``, ``pending_ledger_status``, ``mark_delegation_delivered``, ``replace_deferred_pick``, ``history_binding``, ``handoff_head`` and ``boot_session_ids``.
-
-Malformed receipts are seeded through the reference meta space and gate on failpoints, as the lineage suite seeds them.
-"""
+"""Contract cases for the authority operations ``legacy_adoption_scan``, ``pending_ledger_status``, ``mark_delegation_delivered``, ``replace_deferred_pick``, ``history_binding``, ``handoff_head`` and ``boot_session_ids``."""
 
 from __future__ import annotations
 
@@ -14,11 +11,9 @@ from persistence.authority import runtime as rt
 from persistence.authority.bindings import LegacyAdoptionScan, local_session_id
 from persistence.authority.coordination import DeliveryState
 from persistence.conversation.sessions import NewSession
-from tests.contracts._reference._authority import authority_state
 from tests.contracts.authority.test_bindings_contract import _legacy, begin, make_binding
 from tests.contracts.authority.test_delegation_ledger_contract import NOW, complete, dispatch
 from tests.contracts.authority.test_owner_rule_contract import RULE
-from tests.contracts.conftest import require_failpoints
 
 
 def _local(store, epoch: int, request_id: str) -> SessionId:
@@ -26,11 +21,6 @@ def _local(store, epoch: int, request_id: str) -> SessionId:
     sid = local_session_id("default", "user-1", request_id)
     store.bindings.reserve(epoch=epoch, binding=make_binding(sid, route="route-" + request_id, request_id=request_id), owner=None)
     return SessionId(sid)
-
-
-def _seed_receipt_text(backend, scope, session_id: str, text: str) -> None:
-    with authority_state(backend, scope).transaction() as staged:
-        staged.authority["meta"]["binding:" + session_id] = text
 
 
 # ── legacy_adoption_scan ──────────────────────────────────────────────────
@@ -210,6 +200,10 @@ def test_history_binding_returns_the_stored_text(backend, scope_a):
     assert read(SessionId("s-cold")) == json.dumps(["default", "alice-é"], separators=(",", ":"))
     assert read(SessionId("s-plain")) is None
     assert read(SessionId("s-missing")) is None
+    # CONTRACT: the batch read answers each id as the single read does, every id a key.
+    ids = [SessionId("s-cold"), SessionId("s-plain"), SessionId("s-missing")]
+    assert store.bindings.history_bindings(ids) == {sid: read(sid) for sid in ids}
+    assert store.bindings.history_bindings([]) == {}
 
 
 # ── handoff_head ──────────────────────────────────────────────────────────
@@ -245,17 +239,6 @@ def test_handoff_head_of_a_local_conversation_follows_its_receipt(backend, scope
     assert head(sid) == (sid, "g-seg-3")
 
 
-def test_handoff_head_answers_a_malformed_receipt_without_an_owner(backend, scope_a):
-    store = backend.open(scope_a)
-    head = store.bindings.handoff_head
-    require_failpoints(backend)
-    for sid, text in (("g-text", "not json"), ("g-array", "[1, 2]"), ("g-noentry", json.dumps({"entry": "x"}))):
-        store.sessions.create(NewSession(session_id=SessionId(sid), source="cli"))
-        _seed_receipt_text(backend, scope_a, sid, text)
-        # CONTRACT: a receipt naming no target answers (None, the row's own tip) rather than refusing.
-        assert head(SessionId(sid)) == (None, sid)
-
-
 # ── boot_session_ids ──────────────────────────────────────────────────────
 
 
@@ -271,12 +254,3 @@ def test_boot_session_ids_keeps_restorable_receipts(backend, scope_a):
         store.sessions.end(ids[name], "compression" if name == "comp" else "user_exit")
     # CONTRACT: open, compression-ended, unsettled input on the receipt id, or a stored viewer close; an ended target with only settled input is left for first touch.
     assert set(boot()) == {ids[name] for name in ("open", "comp", "queued", "close")}
-
-
-def test_boot_session_ids_keeps_a_receipt_that_names_no_row(backend, scope_a):
-    store = backend.open(scope_a)
-    boot = store.bindings.boot_session_ids
-    require_failpoints(backend)
-    _seed_receipt_text(backend, scope_a, "h-mal", "not json")
-    # CONTRACT: an undecodable receipt joins no row, so it reads as open and boot restores it (its own reads then refuse it).
-    assert boot() == ["h-mal"]

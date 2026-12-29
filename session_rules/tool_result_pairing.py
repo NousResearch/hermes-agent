@@ -22,17 +22,39 @@ def _field(obj: Any, key: str) -> Any:
     return obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
 
 
+def _folded_results(messages: Sequence[Any], row: int) -> dict[int, ToolPosition]:
+    """Replay can fold several calls carrying one provider id into a single assistant row."""
+    from session_rules.recovery import tool_run_end
+    from session_rules.tool_result_order import _call_slots
+    from session_rules.turns import TOOL_CALL_UID, TOOL_CALL_UIDS, ordered_tool_call_uids
+
+    assistant = messages[row]
+    start = row + 1
+    run = list(messages[start:tool_run_end(messages, start)])
+    slots = _call_slots(assistant, run)
+    if not slots:
+        return {}
+    # A lone receipt may be all that survived. Its name alone cannot establish an occurrence.
+    if len(run) == 1:
+        uid = run[0].get(TOOL_CALL_UID)
+        if not uid or uid != ordered_tool_call_uids(assistant["tool_calls"], assistant.get(TOOL_CALL_UIDS))[slots[0]]:
+            return {}
+    return {i: (row, slot) for i, slot in enumerate(slots, start)}
+
+
 def tool_result_positions(messages: Sequence[Any]) -> dict[int, ToolPosition]:
     """Resolve each result to one call in the latest matching assistant row of this turn."""
     from session_rules.turns import tool_call_id_variants, tool_result_id_variants
 
     latest: dict[str, tuple[int, int | None]] = {}
     positions: dict[int, ToolPosition] = {}
+    batch: int | None = None
     for i, msg in enumerate(messages):
         role = msg.get("role") if isinstance(msg, dict) else None
         if role == "user":
             latest.clear()
-        elif role == "assistant":
+        if role == "assistant":
+            batch = i
             for slot, tc in enumerate(msg.get("tool_calls") or ()):
                 for key in tool_call_id_variants(tc):
                     # Parallel calls can share one alias. It shadows older rows but cannot pick a slot.
@@ -45,6 +67,12 @@ def tool_result_positions(messages: Sequence[Any]) -> dict[int, ToolPosition]:
             slots = {slot for row, slot in matches if row == newest and slot is not None}
             if len(slots) == 1:
                 positions[i] = (newest, slots.pop())
+            elif not slots and newest == batch:
+                # Only an unresolved alias needs replay's full matching pass, once per adjacent run.
+                positions.update(_folded_results(messages, newest))
+                batch = None
+        else:
+            batch = None
     return positions
 
 

@@ -74,16 +74,23 @@ def test_result_without_a_unique_call_keeps_its_id_and_name(compressor):
     assert "[TOOL RESULT fc_a terminal]: orphan" in text
 
 
-def test_parallel_results_keep_their_call_in_both_summary_formats(compressor):
+@pytest.mark.parametrize("call_ids, results", [
+    (("call_1|fc_a", "call_1|fc_b"), ("call_1|fc_a", "fc_b")),
+    (("call_1", "call_1"), ("call_1", "call_1")),
+], ids=["bridge-aliases", "folded-occurrences"])
+def test_parallel_results_keep_their_call_in_both_summary_formats(compressor, call_ids, results):
     turns = [
         {"role": "user", "content": "Compare the files"},
         {"role": "assistant", "tool_calls": [
-            _call("call_1|fc_a", "read_file", '{"path":"a"}'),
-            _call("call_1|fc_b", "read_file", '{"path":"b"}'),
+            _call(call_ids[0], "read_file", '{"path":"a"}'),
+            _call(call_ids[1], "read_file", '{"path":"b"}'),
         ]},
-        {"role": "tool", "tool_call_id": "fc_b", "content": "second"},
-        {"role": "tool", "tool_call_id": "call_1|fc_a", "content": "first"},
+        {"role": "tool", "tool_call_id": results[1], "content": "second"},
+        {"role": "tool", "tool_call_id": results[0], "content": "first"},
     ]
+    if call_ids[0] == call_ids[1]:
+        turns[1]["_tool_call_uids"] = {"call_1": ["u1", "u2"]}
+        turns[2]["_tool_call_uid"], turns[3]["_tool_call_uid"] = "u2", "u1"
     text = compressor._serialize_for_summary(turns)
     assert "[TOOL RESULT #2 read_file]: second" in text
     assert "[TOOL RESULT #1 read_file]: first" in text
@@ -91,5 +98,5 @@ def test_parallel_results_keep_their_call_in_both_summary_formats(compressor):
         compressor._generate_summary(turns)
     messages = summarize.call_args.args[0]
     assert [(m["tool_call_id"], m["content"]) for m in messages if m["role"] == "tool"] == [
-        ("call_1|fc_a", "first"), ("call_1|fc_b", "second"),
+        (call_ids[0], "first"), (call_ids[1], "second"),
     ]

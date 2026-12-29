@@ -21,6 +21,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+# Stale-module bridge: an updater from before the hand-off keeps the old single-file ``utils``
+# cached, and ``utils.response_body`` cannot be imported from it. See hermes_cli.stale_modules.
+from hermes_cli.stale_modules import drop_stale_root_modules
+
+drop_stale_root_modules()
+
 from hermes_cli.urllib_security import open_credentialed_url
 from hermes_cli.version_info import hermes_user_agent
 from utils import atomic_json_write

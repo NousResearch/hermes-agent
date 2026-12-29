@@ -171,11 +171,13 @@ def _union(spans) -> list:
     return merged
 
 
-def mask_prefix_matches(text: str, mask_fn, sub_re: re.Pattern, skip) -> str:
+def mask_prefix_matches(text: str, mask_fn, sub_re: re.Pattern, skip, more_spans=()) -> str:
     """Mask every ``sub_re`` match (and swallowed one, see ``_iter_with_swallowed``) that ``skip``
-    keeps out; overlapping matches are masked as one span."""
+    keeps out, and every span of ``more_spans`` (found on the same text); overlapping ones are
+    masked as one span."""
+    spans = [(m.start(1), m.end(1), True) for m in _iter_with_swallowed(sub_re, text) if not skip(m)]
     out, pos = [], 0
-    for start, end, _ in _union((m.start(1), m.end(1), True) for m in _iter_with_swallowed(sub_re, text) if not skip(m)):
+    for start, end, _ in _union(spans + list(more_spans)):
         out += [text[pos:start], mask_fn(text[start:end])]
         pos = end
     out.append(text[pos:])

@@ -134,3 +134,20 @@ def test_keys_that_overlap_after_an_escape_are_masked_whole(text, kept):
 
 def test_a_key_run_into_by_the_one_before_it_gets_one_mask():
     assert redact_sensitive_text("%22" + XOXD + "%22" + KEY + "%22", force=True) == "%22xoxd-a...0000%22"
+
+
+def test_a_key_with_an_escaped_key_inside_it_keeps_one_mask_to_its_end():
+    """Keys after escapes and keys at plain boundaries are taken from the same text: masking the inner one first
+    would end the outer match at the mask and leave its tail readable."""
+    cookie = XOXD + "%2F" + "fc-" + "Qw1Er2Ty3Ui4Op5As6Df" + "%2B" + "PrivateTail0123456789"
+    for text in (" " + cookie, "%22" + cookie, json.dumps("a\n" + cookie)[1:-1]):
+        assert redact_sensitive_text(text, force=True) == text[:-len(cookie)] + "xoxd-a...6789"
+        assert "Tail" not in redact_terminal_output(text, "cat out.txt") + redact_code_output(text)
+
+
+@pytest.mark.parametrize("keys", [("glpat-AbCd-EfGh-IjKl-MnOpQ",), ("glpat-AbCd-EfGh-IjKl-MnOpQ", KEY), (KEY, HF, "glpat-AbCd-EfGh-IjKl-MnOpQ")])
+def test_keys_inside_a_word_like_match_after_a_backslash_escape_are_masked(keys):
+    """``xoxd-learn-foo`` after backslash + letter is kept as a word, but its match runs on through ``%22<key>``."""
+    text = r"C:\data\nxoxd-learn-foo" + "".join("%22" + key for key in keys)
+    for out in (redact_sensitive_text(text, force=True), redact_terminal_output(text, "cat out.txt"), redact_code_output(text)):
+        assert out.startswith(r"C:\data\nxoxd-learn-foo%22") and not any(key[8:] in out for key in keys)

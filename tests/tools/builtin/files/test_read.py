@@ -321,7 +321,7 @@ def test_mostly_ascii_columnar_data_is_refused_and_text_with_that_suffix_still_r
     _bind_local(monkeypatch, tmp_path)
     monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "1" if native else "0")
     rows = b"".join(f"user_{i:05d},a@example.com;".encode() for i in range(200))
-    for name, magic in (("u.parquet", b"PAR1"), ("u.parq", b"PAR1"), ("u.orc", b"ORC"), ("u.feather", b"FEA1")):
+    for name, magic in (("u.parquet", b"PAR1"), ("nul.parquet", b"PAR1\x15\0\x15\0"), ("u.parq", b"PAR1"), ("u.orc", b"ORC"), ("u.feather", b"FEA1")):
         (tmp_path / name).write_bytes(magic + rows + magic)
         refused = _j(read_file_tool(str(tmp_path / name), task_id=f"bin-{name}"))
         assert not refused["content"] and "Binary file" in refused["error"], refused

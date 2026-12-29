@@ -431,7 +431,7 @@ def _build_job_prompt(
         # instruction carries the volatile per-run data (cron hint + prompt + script output + run context).
         # See #81867.
         stable_prefix = append_user_instruction(parts, prompt)
-    assembled = _scan_assembled_cron_prompt("\n".join(parts), job, has_skills=True)
+    assembled = _scan_assembled_cron_prompt("\n".join(parts), job, has_skills=True, user_prompt=user_prompt)
     if (
         stable_prefix
         and len(assembled) > len(stable_prefix)
@@ -452,7 +452,7 @@ def _scan_assembled_cron_prompt(
     and cron auto-approves tool calls. Tier by what the prompt CONTAINS: user prompt + hint only →
     STRICT ``_scan_cron_prompt``; skills or injected data → LOOSER ``_scan_cron_skill_assembled``
     (command-shape patterns dropped, invisible unicode sanitized not blocked, so a false positive
-    cannot permanently kill a job); injected data without skills also scans ``user_prompt`` STRICT.
+    cannot permanently kill a job), and ``user_prompt`` on its own STRICT.
 
     Since cron runs non-interactively (auto-approves tool calls), a malicious skill carrying an injection
     payload bypassed every gate. See #3968.
@@ -462,7 +462,7 @@ def _scan_assembled_cron_prompt(
     if has_skills or has_injected_data:
         # The cleaned (sanitized) prompt is what actually runs.
         assembled, scan_error = _scan_cron_skill_assembled(assembled)
-        if not scan_error and not has_skills and user_prompt:
+        if not scan_error and user_prompt:
             scan_error = _scan_cron_prompt(user_prompt)
     else:
         scan_error = _scan_cron_prompt(assembled)

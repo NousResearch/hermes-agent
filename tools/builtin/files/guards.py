@@ -526,6 +526,7 @@ _APPROVAL_WRITE_CLASSES = {
     "ssh_config_write": ("SSH client config file(s)",
                          "The SSH config can carry ProxyCommand / Match exec directives that run commands"),
     "shell_rc_write": ("shell startup file(s)", "Shell startup files run their commands in every new login shell"),
+    "login_item_write": ("login startup item(s)", "Files in these folders are started automatically at every login"),
 }
 
 

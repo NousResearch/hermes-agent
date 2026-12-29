@@ -417,7 +417,13 @@ def get_safe_write_roots() -> set[str]:
 # Login shell startup files: approval-gated for the file tools and, via
 # approval.detection.patterns._SHELL_RC_FILES, for terminal writes. One inventory so the two
 # gates cannot drift apart (#85321).
-SHELL_RC_FILES: tuple[str, ...] = (".bashrc", ".zshrc", ".profile", ".bash_profile", ".zprofile")
+SHELL_RC_FILES: tuple[str, ...] = (
+    ".bashrc", ".zshrc", ".profile", ".bash_profile", ".zprofile",
+    ".zshenv", ".zlogin", ".bash_login", ".config/fish/config.fish")
+# Home folders whose entries the session starts by itself at login (systemd user units, desktop
+# autostart entries, launchd agents): gated like the files above, under a key of their own.
+LOGIN_ITEM_DIRS: tuple[str, ...] = (
+    ".config/systemd/user", ".local/share/systemd/user", ".config/autostart", "Library/LaunchAgents")
 
 
 def _approval_paths_by_key(home: str) -> dict[str, str]:
@@ -525,7 +531,7 @@ def get_write_denied_error(path: str, *, verb: str = "Write", entry: bool = Fals
 def is_write_approval_required(path: str) -> bool:
     """Return True if ``path`` is an approval-gated write target.
 
-    These paths (``~/.ssh/config`` and login shell rc files) are not
+    These paths (``~/.ssh/config``, shell startup files and the login-item folders) are not
     credentials and are not hard-denied, but a write to them must be
     confirmed by a human because they can influence process execution
     (SSH ``ProxyCommand``, or commands in ``~/.bashrc``). Callers with
@@ -536,10 +542,16 @@ def is_write_approval_required(path: str) -> bool:
 
 
 def write_approval_key(path: str) -> Optional[str]:
-    """Approval key gating a write to ``path`` (``ssh_config_write`` / ``shell_rc_write``), or None."""
+    """Approval key gating a write to ``path`` (``ssh_config_write`` / ``shell_rc_write`` /
+    ``login_item_write``), or None."""
+    from agent.read_deny_index import resolve_below
     homes, resolved = _homes_and_resolved(local_drive_spelling(path))
     key = deny_key(resolved)
-    return next((k for home in homes for p, k in _approval_paths_by_key(home).items() if deny_key(p) == key), None)
+    if exact := next((k for home in homes for p, k in _approval_paths_by_key(home).items() if deny_key(p) == key), None):
+        return exact
+    bases = [os.path.realpath(home) for home in homes]
+    in_login_dir = any(deny_path_under(resolved, resolve_below(base, name)) for base in bases for name in LOGIN_ITEM_DIRS)
+    return "login_item_write" if in_login_dir else None
 
 
 # Secret-bearing project-local env file basenames, blocked anywhere on disk.

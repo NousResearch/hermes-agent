@@ -119,8 +119,7 @@ export interface AgentChatExpansion {
   window: number
 }
 
-const isPositive = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isFinite(value) && value > 0
+const isPositive = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0
 
 /** Redesign-only: where Show more / Load more left each agent's list, keyed by `agentSidebarKey`.
  *  Show less drops the entry. */

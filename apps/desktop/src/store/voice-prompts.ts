@@ -113,7 +113,7 @@ const NO_RE =
 // ("yes, but delete the other folder first"), a hesitation ("sure wait"), a sentence the transcript
 // cut off ("okay and") or a question ("you sure?") is no answer: the card stays pending.
 const YES_WORDS =
-  "yes|yeah|yep|yup|sure|ok|okay|alright|all right|approve|approved|approve it|allow|allowed|allow it|confirm|confirmed|go ahead|go for it|do it|run it|proceed|please do|fine|absolutely|definitely|of course|sounds good|correct"
+  'yes|yeah|yep|yup|sure|ok|okay|alright|all right|approve|approved|approve it|allow|allowed|allow it|confirm|confirmed|go ahead|go for it|do it|run it|proceed|please do|fine|absolutely|definitely|of course|sounds good|correct'
 
 const LEAD_WORDS = 'hermes|um|uh|well|oh'
 const TAIL_WORDS = 'please|thanks|thank you|hermes'

@@ -1273,11 +1273,13 @@ test('an untracked file is shown from a subfolder, and a path leading past the r
   fs.mkdirSync(sub)
   fs.writeFileSync(path.join(repo, 'new.txt'), 'inside\n')
   fs.writeFileSync(path.join(sub, 'deep.txt'), 'deep\n')
+  fs.writeFileSync(path.join(repo, '..odd.txt'), 'odd\n')
   fs.writeFileSync(path.join(outside, 'notes.txt'), 'outside\n')
 
   const review = (cwd: string, file: string) => reviewDiff(cwd, file, 'uncommitted', null, false, 'git')
 
   assert.ok((await review(repo, 'sub/deep.txt')).includes('+deep'))
+  assert.ok((await review(repo, '..odd.txt')).includes('+odd'))
   assert.ok((await review(sub, '../new.txt')).includes('+inside'))
   assert.ok((await fileDiffVsHead(sub, path.join(repo, 'new.txt'), 'git')).includes('+inside'))
   assert.equal(await review(repo, `../${path.basename(outside)}/notes.txt`), '')
@@ -1302,6 +1304,10 @@ test.skipIf(process.platform === 'win32')('a review diff follows no folder link 
   fs.symlinkSync(repo, path.join(outside, 'alias'))
 
   assert.equal(await review('link/notes.txt'), '')
+  // Next to /dev/null, git reads a folder as the file `null` in it.
+  fs.writeFileSync(path.join(outside, 'folder', 'null'), 'outside\n')
+  assert.equal(await review('link'), '')
+  assert.equal(await fileDiffVsHead(repo, 'link', 'git'), '')
   // The system reads `link/../new.txt` next to the linked folder; the file checked is the repository's.
   assert.ok((await review('link/../new.txt')).includes('+inside'))
   assert.ok((await fileDiffVsHead(repo, 'link/../new.txt', 'git')).includes('+inside'))

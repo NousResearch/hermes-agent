@@ -471,7 +471,8 @@ async function reviewList(repoPath, scope, baseRef, gitBin) {
 // `filePath` as git is given it, or null when it leads out of the repository holding `cwd` (out of `cwd`
 // itself where there is none). It is normalized first: the system follows a folder link before the `..`
 // after it, the check does not. Then its folder is resolved; its own name is not, because git shows a link
-// as the path it points to, never that file's text. Remote twin: hermes_cli/web_routers/git.py::_diff_target.
+// to a file as the path it points to, never that file's text. A folder is refused: it has no diff of its
+// own, and git would show a file named `null` in it. Remote twin: hermes_cli/web_routers/git.py::_diff_target.
 async function pathInRepo(git, cwd: string, filePath: string): Promise<null | string> {
   try {
     const base = await fs.realpath(cwd)
@@ -479,8 +480,9 @@ async function pathInRepo(git, cwd: string, filePath: string): Promise<null | st
     const target = path.resolve(base, filePath)
     const landing = path.join(await fs.realpath(path.dirname(target)), path.basename(target))
     const rel = path.relative(root, landing)
+    const folder = (await fs.stat(target).catch(() => null))?.isDirectory()
 
-    if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    if (folder || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
       return null
     }
 

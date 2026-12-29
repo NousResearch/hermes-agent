@@ -479,9 +479,9 @@ Security notes:
 - The App key in `trusted-automation` (`APP_PRIVATE_KEY`) carries every permission the App has,
   whatever the token request asks for. `auth` runs no PR code and passes the key only to the
   pinned `actions/create-github-app-token`. Adding Members: Read-only to the App also gives that
-  read to every other workflow's token from that App (`catalog-core-imports.yml`,
-  `catalog-dead-repos.yml`, `deploy-site.yml`, `js-autofix.yml`, `language-packs-pin.yml`, `skills-index.yml`,
-  `skills-index-freshness.yml`); the org owner should know this before accepting it.
+  read to every workflow whose token from that App has no `permission-*` limit (`catalog-core-imports.yml`,
+  `catalog-dead-repos.yml`, `js-autofix.yml`, `language-packs-pin.yml`, `sign-pm-inputs.yml`); the org
+  owner should know this before accepting it.
 - Each `auth` and `publish` run records a deployment in `trusted-automation` and
   `container-publish` next to the release deployments; nothing reads them.
 - Required reviewers added later to `container-publish` or `trusted-automation` would hold every
@@ -497,8 +497,8 @@ Security notes:
    repository's GitHub App (the one whose client id is `APP_CLIENT_ID` in `trusted-automation`,
    key `APP_PRIVATE_KEY`) and accepts the updated permissions for the NousResearch installation.
    This is the step that switches `/preview` on: until then every request fails closed in `auth`
-   and nothing is built. Adding the permission also gives every other workflow's token from that
-   App members read.
+   and nothing is built. Adding the permission also gives members read to every other
+   workflow's token from that App that has no `permission-*` limit.
 
 2. **Fork previews**: a member's `/preview <sha>` on a fork PR publishes that fork's commit under
    the official name, `nousresearch/hermes-agent:v<base>-pr<N>-<sha7>`, and anyone can pull it.

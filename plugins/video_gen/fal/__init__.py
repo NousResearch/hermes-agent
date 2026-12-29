@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 import threading
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.video_gen_provider import (
@@ -275,23 +275,23 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
 
 DEFAULT_MODEL = "pixverse-v6"  # cheap, both modalities, sane defaults
 
-# family id -> (endpoint stem, first day fal no longer runs it, fal's replacement). fal can keep answering a retired id with the
+# family id -> (endpoint stem, when fal stops running it, fal's replacement). fal can keep answering a retired id with the
 # replacement's clip (Seedance 1.5 Pro returns MiniMax H3), so a saved pick is refused by name, never rendered as another model.
 # Dates and replacements: ``retires_at`` / ``replacement`` in https://api.fal.ai/v1/models?endpoint_id=<id>.
-_RETIRED_FAMILIES: dict[str, tuple[str, date, Optional[str]]] = {
-    "luma-ray-3.2": ("luma/agent/ray/v3.2", date(2026, 12, 28), None),  # no notice: fal's API answers 404 since at least this day
-    "seedance-1.5-pro": ("fal-ai/bytedance/seedance/v1.5/pro", date(2026, 11, 11), "minimax-h3-max"),
-    "wan-2.2": ("fal-ai/wan/v2.2-a14b", date(2027, 1, 4), "minimax-h3-max"),
-    "wan-2.2-turbo": ("fal-ai/wan/v2.2-a14b", date(2027, 1, 4), "minimax-h3-max-turbo"),
-    "wan-2.2-5b": ("fal-ai/wan/v2.2-5b", date(2027, 1, 4), "minimax-h3-max-turbo"),
+_RETIRED_FAMILIES: dict[str, tuple[str, datetime, Optional[str]]] = {
+    "luma-ray-3.2": ("luma/agent/ray/v3.2", datetime(2026, 12, 28, tzinfo=UTC), None),  # no notice: fal's API answers 404 since at least this day
+    "seedance-1.5-pro": ("fal-ai/bytedance/seedance/v1.5/pro", datetime(2026, 11, 11, 8, tzinfo=UTC), "minimax-h3-max"),
+    "wan-2.2": ("fal-ai/wan/v2.2-a14b", datetime(2027, 1, 4, 8, tzinfo=UTC), "minimax-h3-max"),
+    "wan-2.2-turbo": ("fal-ai/wan/v2.2-a14b", datetime(2027, 1, 4, 8, tzinfo=UTC), "minimax-h3-max-turbo"),
+    "wan-2.2-5b": ("fal-ai/wan/v2.2-5b", datetime(2027, 1, 4, 8, tzinfo=UTC), "minimax-h3-max-turbo"),
 }
 
 
-def _retirement(selected: str) -> Optional[tuple[date, Optional[str]]]:
+def _retirement(selected: str) -> Optional[tuple[datetime, Optional[str]]]:
     """``(date, replacement)`` once fal has stopped running the selected family or endpoint, else None."""
     key = (_normalize_family_key(selected) or selected).strip().rstrip("/")
     for fid, (stem, gone, replacement) in _RETIRED_FAMILIES.items():
-        if (key == fid or key.endswith(f"/{fid}") or key == stem or key.startswith(f"{stem}/")) and datetime.now(UTC).date() >= gone:
+        if (key == fid or key.endswith(f"/{fid}") or key == stem or key.startswith(f"{stem}/")) and datetime.now(UTC) >= gone:
             return gone, replacement
     return None
 
@@ -388,13 +388,13 @@ def _resolve_family(explicit: Optional[str]) -> tuple[str, dict[str, Any]]:
     selected, source = _selected_family(explicit)
     if retired := _retirement(selected):
         gone, replacement = retired
-        raise ValueError(f"FAL video model {selected!r} (selected by {source}) was retired: fal no longer runs it as of {gone.isoformat()}. "
+        raise ValueError(f"FAL video model {selected!r} (selected by {source}) was retired: fal no longer runs it as of {gone:%Y-%m-%d}. "
                          + (f"fal's replacement is {replacement}. " if replacement else "")
                          + "Choose a model in `hermes tools` → Video Generation.")
     fid = _normalize_family_key(selected)
     if not fid:
         raise ValueError(f"Unknown FAL video family {selected!r} selected by {source}. "
-                         f"Known families: {', '.join(FAL_FAMILIES)}. Choose one in `hermes tools` → Video Generation.")
+                         f"Known families: {', '.join(f for f in FAL_FAMILIES if not _retirement(f))}. Choose one in `hermes tools` → Video Generation.")
     return fid, FAL_FAMILIES[fid]
 
 
@@ -451,7 +451,7 @@ def _input_refusal(family_id: str, family: dict[str, Any], *, image_url: Optiona
     if end_image_url and (pending := _end_image_pending(family, managed=managed)):
         return f"FAL family {family_id}: end_image_url — {pending}.", "end_image_pending_rollout"
     if end_image_url and not _takes_end_image(family, managed=managed):
-        takes = ", ".join(fid for fid, meta in FAL_FAMILIES.items() if _takes_end_image(meta, managed=managed))
+        takes = ", ".join(fid for fid, meta in FAL_FAMILIES.items() if _takes_end_image(meta, managed=managed) and not _retirement(fid))
         return (f"FAL family {family_id} does not take an end frame (end_image_url). Leave it out, or pick a family that does in "
                 f"`hermes tools` → Video Generation: {takes}.", "end_image_unsupported")
     if end_image_url and not image_url:
@@ -677,7 +677,7 @@ class FALVideoGenProvider(VideoGenProvider):
         # A saved pick that has retired stays listed, marked, so leaving a picker unchanged never switches the user to another paid model.
         saved = self.default_model() or ""
         gone, replacement = _retirement(saved) or (None, None)
-        kept = [{"id": saved, "display": saved, "speed": "", "price": "", "tier": "", "modalities": [], "strengths": f"Retired by fal {gone.isoformat()}: "
+        kept = [{"id": saved, "display": saved, "speed": "", "price": "", "tier": "", "modalities": [], "strengths": f"Retired by fal {gone:%Y-%m-%d}: "
                  + (f"fal suggests {replacement}" if replacement else "pick another")}] if gone else []
         return kept + [{"id": fid, **{k: meta[k] for k in ("display", "speed", "strengths", "price", "tier")}, "modalities": _modalities(meta, fid),
                  **({"min_duration": min(d), "max_duration": max(d)} if (d := meta["durations"]) else {}),

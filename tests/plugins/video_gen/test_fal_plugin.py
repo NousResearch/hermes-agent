@@ -344,7 +344,7 @@ class TestFamilyRouting:
             assert result["model"] == expected
             assert with_fake_fal["endpoint"] == FAL_FAMILIES[expected]["text_endpoint"]
 
-    @pytest.mark.parametrize("today, runs", [("2027-01-03", True), ("2027-01-04", False)])
+    @pytest.mark.parametrize("today, runs", [("2027-01-04T07:59:59", True), ("2027-01-04T08:00:00", False)])
     def test_retired_family_is_refused_by_name_from_its_date(self, with_fake_fal, monkeypatch, today, runs):
         """fal answers some retired ids with the replacement's clip, so from the retirement day the pick is refused and unlisted."""
         from datetime import datetime
@@ -354,7 +354,7 @@ class TestFamilyRouting:
         class _Clock(datetime):
             @classmethod
             def now(cls, tz=None):
-                return cls.fromisoformat(f"{today}T00:00:00").replace(tzinfo=tz)
+                return cls.fromisoformat(today).replace(tzinfo=tz)
 
         monkeypatch.setattr(fal, "datetime", _Clock)
         provider = fal.FALVideoGenProvider()
@@ -373,6 +373,7 @@ class TestFamilyRouting:
             assert replacement is None or replacement in listed
         monkeypatch.setenv("FAL_VIDEO_MODEL", "wan-2.2-turbo")  # a saved pick stays listed, so Esc in a picker keeps it
         saved = next(row for row in provider.list_models() if row["id"] == "wan-2.2-turbo")
+        assert ("wan-2.2-turbo" in provider.generate("a boat", model="nope")["error"]) is runs  # never suggested once retired
         assert ("Retired by fal" in saved["strengths"]) is not runs
 
 

@@ -197,9 +197,10 @@ class CompressionConfig:
 
     def tokenizer_code_trusted(self) -> bool:
         """Whether loading the tokenizer may run its repository's code (a quoted ``"false"`` is off)."""
-        if self.trust_remote_code is None:
+        value = self.trust_remote_code
+        if value is None:
             return self.tokenizer_name == _DEFAULT_TOKENIZER
-        return is_truthy_value(self.trust_remote_code)
+        return isinstance(value, (bool, int, str)) and is_truthy_value(value)  # a list or mapping is not a yes
 
 
 @dataclass

@@ -135,6 +135,9 @@ _KIMI = "moonshotai/Kimi-K2-Thinking"
         ("tokenizer:\n  trust_remote_code: false\n", None, _KIMI, False),
         ("tokenizer:\n  trust_remote_code: 'false'\n", None, _KIMI, False),
         ("tokenizer:\n  trust_remote_code:\n", None, _KIMI, True),
+        ("tokenizer:\n  name: example/tokenizer\n  trust_remote_code: 1\n", None, "example/tokenizer", True),
+        ("tokenizer:\n  name: example/tokenizer\n  trust_remote_code: [false]\n", None, "example/tokenizer", False),
+        ("tokenizer:\n  trust_remote_code: {on: false}\n", None, _KIMI, False),
     ],
 )
 def test_only_the_builtin_tokenizer_runs_repository_code_unasked(yaml_text, cli_tokenizer, name, runs_code, tmp_path):
@@ -152,6 +155,7 @@ def test_only_the_builtin_tokenizer_runs_repository_code_unasked(yaml_text, cli_
         TrajectoryCompressor(_load_cli_config(str(config_path), None, cli_tokenizer))
 
     assert loads == [(name, runs_code)]
+    assert type(loads[0][1]) is bool
 
 
 @pytest.mark.parametrize(("trusted", "hinted"), [(None, True), (True, False)])

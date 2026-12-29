@@ -349,12 +349,25 @@ def linked_layout(locked_home, tmp_path):
     "tar xf {H}/a.tar -C {S}/catlink",
     "rm -rf {S}/solo",
     "mv {S}/solo {H}/gone",
+    "unlink {S}/catlink",
 ])
 def test_terminal_refuses_writes_named_by_the_link_of_a_locked_skill(linked_layout, locked_home, command):
     """The command may name the skill by where it is linked in, not by its real folder."""
     from tools.skill_lock import command_refusal
     reason = command_refusal(command.format(S=linked_layout, H=locked_home), str(locked_home))
     assert "locked by the user" in (reason or ""), command
+
+
+@pytest.mark.require_symlinks
+@pytest.mark.parametrize("command", [
+    "cp {H}/file.txt {S}/catlink",
+    "ln -s {H}/new {S}/catlink/new-skill",
+])
+def test_a_locked_linked_skill_leaves_work_beside_it_alone(linked_layout, locked_home, command):
+    """Only what can change the locked skill is refused, not a write below a folder above it."""
+    from tools.skill_lock import command_refusal
+    command = command.format(S=linked_layout, H=locked_home)
+    assert command_refusal(command, str(locked_home)) is None, command
 
 
 @pytest.mark.require_symlinks

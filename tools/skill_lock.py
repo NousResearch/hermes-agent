@@ -31,8 +31,9 @@ _WRITES_EVERY_OPERAND = frozenset({
     "nvim", "nano", "emacs"})
 # Verbs that write only to their LAST operand (the destination).
 _WRITES_LAST_OPERAND = frozenset({"cp", "install", "ln", "rsync", "scp"})
-# Verbs that reach INTO a directory operand recursively, so an ancestor of a locked skill counts.
-_RECURSIVE = frozenset({"rm", "mv", "chmod", "chown", "chgrp", "chattr", "setfacl", "rsync", "find"})
+# Verbs that reach INTO a directory operand recursively, so an ancestor of a locked skill counts;
+# `unlink` takes away a link that stands for such a directory.
+_RECURSIVE = frozenset({"rm", "mv", "unlink", "chmod", "chown", "chgrp", "chattr", "setfacl", "rsync", "find"})
 _INPLACE_EDITORS = frozenset({"sed", "perl", "ruby"})
 _GIT_MUTATIONS = frozenset({
     "add", "am", "apply", "checkout", "clean", "commit", "merge", "mv", "pull", "rebase", "reset",

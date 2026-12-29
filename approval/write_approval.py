@@ -80,17 +80,30 @@ def _pending_files(subsystem: str) -> list:
     return list(d.glob("*.json")) if d.exists() else []
 
 
-def stage_write(subsystem: str, payload: dict[str, Any], *, summary: str, origin: str) -> dict[str, Any]:
+def is_refinement(record: dict) -> bool:
+    return record.get("action") == "refinement" or "refinement_candidate" in record
+
+
+def stage_write(subsystem: str, payload: dict[str, Any], *, summary: str, origin: str,
+                refinement_candidate: dict | None = None) -> dict[str, Any]:
     """Persist a pending write and return its record (``id`` + metadata). ``payload`` is the exact
     kwargs to replay the write on approval; ``origin`` is ``foreground`` or ``background_review``.
     Best-effort: on disk failure it logs and still returns a record — the write is lost, which is
     the safe failure for an approval gate (nothing silently committed)."""
-    pid = uuid.uuid4().hex[:8]
+    pid = (refinement_candidate["id"] if refinement_candidate else uuid.uuid4().hex)[:8]
     record = {
         "id": pid, "subsystem": subsystem, "action": payload.get("action", ""),
         "summary": (summary or "").strip(), "origin": origin or "foreground",
         "created_at": time.time(), "payload": payload,
     }
+    if refinement_candidate is not None:
+        # Mark the record independently, so a missing candidate cannot fall back to legacy replay.
+        record.update(action="refinement", refinement_candidate=refinement_candidate)
+        path = _pending_path(subsystem, pid)
+        if path.exists():
+            raise ValueError("Pending write ID is already in use.")
+        atomic_json_write(path, record, mode=0o600)
+        return record
     try:
         atomic_json_write(_pending_path(subsystem, pid), record)
     except Exception as e:  # pragma: no cover - disk failure path
@@ -344,6 +357,12 @@ def skill_pending_diff(
     contents the earlier ops of a batch left behind, so op *i* diffs against ops 1..*i-1* and
     disk is read only for files no earlier op touched. A staged batch renders each op's diff
     under its gist header (single-op path below is unchanged)."""
+    if is_refinement(record):
+        from approval.refinement import patches  # health: allow PLC0415 -- defer skill registry until review
+        try:
+            return patches.validated(record)["diff"]
+        except ValueError as exc:
+            return f"({exc})"
     return _preview_op(record.get("payload", {}), staged)[0]
 
 

@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import hermes_yaml as yaml
 from cron import jobs as cron_jobs
 
-from utils import atomic_write_text, is_truthy_value
+from utils import atomic_write_bytes, atomic_write_text, is_truthy_value
 from hermes_constants import get_default_hermes_root
 from hermes_cli.config import cfg_get
 from agent.skill_utils import (
@@ -52,7 +52,7 @@ from tools.skill_manager_scan import (
 from tools.skills_guard import scan_skill, should_allow_install, format_scan_report
 from tools.skills_tool import _skills_dir
 from tools.skill_usage import _held_locks, skill_file_lock
-from utils.files import read_regular_text
+from utils.files import read_regular_bytes, read_regular_text
 
 logger = logging.getLogger(__name__)
 
@@ -461,15 +461,17 @@ def _locate_for_write(name: str, action: str, not_found_suffix: str = ""):
 
 
 def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label: str,
-                   content: str) -> Optional[dict[str, Any]]:
+                   content: str, *, step=None) -> Optional[dict[str, Any]]:
     """Read-before-write guard (existing targets only), the description budget for the root SKILL.md
     (whichever action and file_path reach it), atomic write, then the security scan; a blocked scan
     restores the original (or unlinks a new file). Error dict or None."""
-    original = None
+    original_bytes = original = None
     if target.exists():
         if read_guard := _background_review_read_before_write_guard(name, target, action, label):
             return read_guard
-        original = target.read_text(encoding="utf-8-sig")
+        # Scan rollback must preserve BOM and line endings, including the approved base digest.
+        original_bytes = read_regular_bytes(target)
+        original = original_bytes.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
     if target == skill_dir / "SKILL.md" and (err := _description_budget_error(content, before=original)):
         return _err(err)
     scope, baseline, scan_error = _scan_baseline(skill_dir, target)
@@ -481,7 +483,14 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
             provenance.refuse(skill_dir, target, name=name if action == 'create' else None)
             mkdir_under_hermes_home(target.parent)
             claim = _provider_claim(skill_dir)
-            atomic_write_text(target, content, preserve_mode=True, create_mode=0o644)
+            if step is None:
+                atomic_write_text(target, content, preserve_mode=True, create_mode=0o644)
+            else:
+                try:
+                    atomic_write_text(target, content, preserve_mode=True,
+                                      before_replace=lambda: step.verify(skill_dir, target, content))
+                except (OSError, ValueError) as exc:
+                    return _err(str(exc))
     except provenance.CatalogError as exc:
         return _err(str(exc))
     scan_error = _security_scan_skill(skill_dir, baseline, scope)
@@ -493,8 +502,8 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
             if _provider_changed(claim, skill_dir):
                 return _err(f"{scan_error}\nSkipped restore: provider ownership changed during the scan.")
             provenance.refuse(skill_dir, target)
-            if original is not None:
-                atomic_write_text(target, original, preserve_mode=True)
+            if original_bytes is not None:
+                atomic_write_bytes(target, original_bytes, preserve_owner=True)
             else:  # a dangling symlink's write created its destination: remove that, keep the link
                 target.resolve().unlink(missing_ok=True)
     except provenance.CatalogError as exc:
@@ -614,7 +623,7 @@ def _edit_skill(name: str, content: str, *, skill_dir: Optional[Path] = None) ->
 
 
 def _patch_skill(name: str, old_string: str, new_string: str, file_path: str | None = None,
-                 replace_all: bool = False) -> dict[str, Any]:
+                 replace_all: bool = False, *, step=None) -> dict[str, Any]:
     """Targeted find-and-replace in SKILL.md (default) or a supporting file; unique match unless replace_all."""
     if not old_string:
         return _err(_PATCH_NEEDS_OLD_STRING)
@@ -656,7 +665,7 @@ def _patch_skill(name: str, old_string: str, new_string: str, file_path: str | N
         return _err(err)
     if not file_path and (err := _validate_frontmatter(new_content)):
         return _err(f"Patch would break SKILL.md structure: {err}")
-    if guard := _guarded_write(name, skill_dir, target, "patch", target_label, new_content):
+    if guard := _guarded_write(name, skill_dir, target, "patch", target_label, new_content, step=step):
         return guard
     history.append(content)
     result = {
@@ -785,7 +794,7 @@ _skill_gate_bypass: _ctxvars.ContextVar[bool] = _ctxvars.ContextVar(
     "skill_gate_bypass", default=False)
 
 
-def _run_write_gate(build_staging):
+def _run_write_gate(build_staging, *, task_id=None, session_id=None):
     """Shared write gate: None to proceed, else a JSON tool result (blocked/staged).
     ``build_staging(wa) -> (payload, gist)`` runs only when staging. Fails open if
     write_approval cannot be imported."""
@@ -799,12 +808,23 @@ def _run_write_gate(build_staging):
     if decision.blocked:
         return tool_error(decision.message, success=False)
     payload, gist = build_staging(wa)
-    record = wa.stage_write(wa.SKILLS, payload, summary=gist, origin=wa.current_origin())
-    return json.dumps({"success": True, "staged": True, "pending_id": record["id"],
-                       "gist": gist, "message": decision.message}, ensure_ascii=False)
+    origin = wa.current_origin()
+    if origin == skill_provenance.BACKGROUND_REVIEW:
+        try:
+            from approval.refinement import lifecycle  # health: allow PLC0415 -- defer Curator until background review
+            record = lifecycle.stage(payload, summary=gist, origin=origin, task_id=task_id, session_id=session_id)
+        except (OSError, ValueError, TypeError, RuntimeError, ImportError) as exc:
+            return tool_error(f"Could not stage background skill write: {exc}", success=False)
+    else:
+        record = wa.stage_write(wa.SKILLS, payload, summary=gist, origin=origin)
+    result = {"success": True, "staged": True, "pending_id": record["id"],
+              "gist": gist, "message": decision.message}
+    if candidate := record.get("refinement_candidate"):
+        result["candidate_id"] = candidate["id"]
+    return json.dumps(result, ensure_ascii=False)
 
 
-def _apply_skill_write_gate(action, name, **payload_kwargs):
+def _apply_skill_write_gate(action, name, *, task_id=None, session_id=None, **payload_kwargs):
     """Flat-shape gate: stage the full kwargs so approval can replay them; bypassed during replay."""
     if action not in _ACTION_HANDLERS or _skill_gate_bypass.get():
         return None
@@ -813,7 +833,7 @@ def _apply_skill_write_gate(action, name, **payload_kwargs):
                    **{k: v for k, v in payload_kwargs.items() if v is not None}}
         gist_kw = {k: payload[k] for k in ("content", "file_path", "old_string", "new_string") if k in payload}
         return payload, wa.skill_gist(action, name, **gist_kw)
-    return _run_write_gate(_staging)
+    return _run_write_gate(_staging, task_id=task_id, session_id=session_id)
 
 
 _FLAT_OP_KEYS = ("content", "category", "file_path", "file_content", "old_string", "new_string",
@@ -828,7 +848,8 @@ def _skill_manage_from(payload: dict[str, Any], **extra) -> str:
         **{k: payload.get(k) for k in _FLAT_OP_KEYS}, **extra)
 
 
-def apply_skill_pending(payload: dict[str, Any], origin: str = "foreground") -> str:
+def apply_skill_pending(payload: dict[str, Any], origin: str = "foreground", *,
+                        steps=None, task_id=None, session_id=None) -> str:
     """Replay a staged skill write, bypassing the gate (the /skills approve handler). A write the
     background-review fork staged keeps its mandatory scan; only the scan, not the fork's other
     guards, follows it, since the approving user has not skill_view'd the target."""
@@ -836,7 +857,7 @@ def apply_skill_pending(payload: dict[str, Any], origin: str = "foreground") -> 
     token = _skill_gate_bypass.set(True)
     bg_token = _replaying_background_write.set(origin == BACKGROUND_REVIEW)
     try:
-        return _skill_manage_from(payload)
+        return _skill_manage_from(payload, _steps=steps, task_id=task_id, session_id=session_id)
     finally:
         _replaying_background_write.reset(bg_token)
         _skill_gate_bypass.reset(token)
@@ -849,7 +870,8 @@ def _act_patch(a):
         return tool_error(_PATCH_EITHER_OR, success=False)
     if a["content"]:
         return _edit_skill(a["name"], a["content"])
-    return _patch_skill(a["name"], a["old_string"], a["new_string"], a["file_path"], a["replace_all"])
+    return _patch_skill(a["name"], a["old_string"], a["new_string"], a["file_path"], a["replace_all"],
+                        step=a.get("step"))
 
 
 # action -> handler(args dict) returning a result dict, or a tool_error JSON string for
@@ -922,14 +944,14 @@ def skill_manage(
     file_content: str | None = None, old_string: str | None = None, new_string: str | None = None,
     replace_all: bool = False, absorbed_into: str | None = None, task_id: str | None = None,
     session_id: str | None = None, operations=None, _pending: list | None = None,
-    _folders: set | None = None) -> str:
+    _folders: set | None = None, _steps=None) -> str:
     """Dispatch to the action handler -> JSON string. ``operations`` (atomic batch shape,
     see _skill_manage_batch) overrides the flat fields. A batch passes ``_pending`` to collect each
     op's ``(folder written, publish step)`` instead of publishing an edit it may still undo, and
     ``_folders``, the only folders it can undo."""
     if operations is not None:
         return _skill_manage_batch(
-            operations, default_name=name or None, task_id=task_id, session_id=session_id)
+            operations, default_name=name or None, task_id=task_id, session_id=session_id, steps=_steps)
     if (preflight := _background_review_preflight(action, name)) is not None:
         return json.dumps(preflight, ensure_ascii=False)
     # Approval gate: skills are too large to review inline, so they always stage regardless
@@ -937,7 +959,8 @@ def skill_manage(
     args = dict(content=content, category=category, file_path=file_path, file_content=file_content,
                 old_string=old_string, new_string=new_string, replace_all=replace_all,
                 absorbed_into=absorbed_into)
-    if (gate_result := _apply_skill_write_gate(action, name, **args)) is not None:
+    if (gate_result := _apply_skill_write_gate(
+            action, name, task_id=task_id, session_id=session_id, **args)) is not None:
         return gate_result
     if (shape_err := _op_shape_error(action, args)) is not None:
         return tool_error(shape_err, success=False)
@@ -965,7 +988,7 @@ def skill_manage(
                 "name. This batch has no copy of that skill to undo to. Name it by its folder and retry."))
         handler = _ACTION_HANDLERS.get(action, lambda a: _err(
             f"Unknown action '{action}'. Use: create, edit, patch, delete, write_file, remove_file"))
-        result = handler({"name": name, **args})
+        result = handler({"name": name, **args, "step": _steps[0] if _steps else None})
         if isinstance(result, str):
             return result  # tool_error JSON for argument-shape problems (patch)
         if result.get("success"):

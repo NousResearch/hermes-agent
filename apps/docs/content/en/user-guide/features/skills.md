@@ -720,6 +720,38 @@ all refuse to change it, in every kind of session; your own edits still work. Se
 > (dangerous-pattern heuristics), not an approval gate — the two are
 > independent. See [Guard on agent-created skill writes](../configuration.mdx#guard-on-agent-created-skill-writes).
 
+#### Reviewing a frozen background patch
+
+With approvals enabled, a background review that proposes a targeted
+`old_string` / `new_string` change gets a **frozen patch** in `/skills pending`.
+Use `/skills diff <id>` to see the exact proposal. If the file changes or the
+skill name starts pointing to another folder, approval stops. Check the
+current file, reject the stale proposal and request a fresh review.
+
+A batch of targeted patches is reviewed together. Later patches see what
+earlier ones would write. Submit other operations separately from targeted
+background patches. Hermes refuses a mixed batch in full. Foreground edits,
+whole-file rewrites and older pending writes keep their usual review flow.
+
+- Each skill can have one pending refinement. Its folder, category path and
+  display name share the same limits. A batch counts once per affected skill.
+- Hermes allows up to three proposals per skill in a rolling seven days and
+  blocks identical proposals during that window. Rejection or a failed apply
+  starts a 24-hour cooldown. Three failed applies in seven days block further
+  attempts until a failure leaves that window. Hermes never retries on its own.
+- Approval requires [Curator backups](./curator.md#backups-and-rollback)
+  (`curator.backup.enabled`) and a verified copy of every original file.
+  External skills, redirected files and paths excluded from snapshots
+  cannot use this workflow. An unavailable backup leaves the proposal pending.
+
+Approval reports the recovery snapshot ID. Use `hermes curator rollback --list`
+to inspect available backups. If an interrupted approval reports an uncertain
+outcome, check the actual files before rejecting the retained record.
+`hermes curator rollback --id <snapshot-id>` restores the **whole backed-up
+skills tree** and can overwrite subsequent edits. For a single change,
+review the [skill ledger](./curator.md#audit-ledger-and-single-edit-rollback)
+first.
+
 ## Skills Hub
 
 Browse, search, install, and manage skills from online registries, direct well-known skill endpoints, and official optional skills.

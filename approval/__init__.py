@@ -18,6 +18,7 @@
 - ``slash_confirm``: the gateway-side slash-command confirmation prompt.
 - ``human_input_hooks``: plugin observers for every wait on a person.
 - ``write_approval``: the write-approval gate and pending store for memory and skill writes.
+- ``refinement``: frozen background skill patches, their retry limits and verified backups.
 - ``threat_patterns``: content threat verdicts for memory, skill and context writes.
 - ``detection``: dangerous-command detection (see its docstring).
 - ``tool_policy``: the per-tool ``approvals.tools`` allow / ask / deny policy.

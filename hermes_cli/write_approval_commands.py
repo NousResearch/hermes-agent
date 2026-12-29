@@ -22,6 +22,8 @@ def _fmt_pending_list(subsystem: str) -> str:
     for r in records:
         origin = r.get("origin", "foreground")
         tag = " [auto]" if origin == "background_review" else ""
+        if subsystem == wa.SKILLS and wa.is_refinement(r):
+            tag += " [frozen patch]"
         lines.append(f"  {r['id']}{tag}  {r.get('summary', '')}")
         if subsystem == wa.MEMORY:
             lines.extend(f"      {line}" for line in _matched_entries(r["payload"]))
@@ -81,7 +83,10 @@ def _approve(subsystem: str, rest: list[str], memory_store) -> str:
     for rec in targets:
         ok, msg, result = _apply_one(subsystem, rec, memory_store)
         if ok:
-            wa.discard_pending(subsystem, rec["id"])
+            if subsystem == wa.SKILLS and wa.is_refinement(rec):
+                warnings.append(f"{rec['id']}: recovery snapshot: {result['snapshot']}")
+            else:
+                wa.discard_pending(subsystem, rec["id"])
             applied += 1
             if result.get("cron_warning"):
                 warnings.append(f"{rec['id']}: {result['cron_warning']}")
@@ -198,6 +203,9 @@ def _apply_one(subsystem: str, rec, memory_store):
                 return False, "memory store unavailable", {}
             from tools.memory_tool import apply_memory_pending
             result = apply_memory_pending(payload, memory_store)
+        elif wa.is_refinement(rec):
+            from approval.refinement import lifecycle  # health: allow PLC0415 -- defer Curator until approval
+            result = lifecycle.approve(rec)
         else:
             from tools.skill_manager_tool import apply_skill_pending
             if payload.get("action") == "delete" and (dest := (payload.get("absorbed_into") or "").strip()):
@@ -214,10 +222,27 @@ def _reject(subsystem: str, rest: list[str]) -> str:
     if not rest:
         return _usage(subsystem)
     target = rest[0]
-    if target.lower() == "all":
-        n = sum(1 for rec in wa.list_pending(subsystem) if wa.discard_pending(subsystem, rec["id"]))
-        return f"Rejected {n} pending {subsystem} write(s)."
-    if wa.discard_pending(subsystem, target):
+    all_pending = target.lower() == "all"
+    records = wa.list_pending(subsystem) if all_pending else [wa.get_pending(subsystem, target)]
+    rejected, errors = 0, []
+    for record in records:
+        if not record:
+            continue
+        try:
+            if subsystem == wa.SKILLS and wa.is_refinement(record):
+                from approval.refinement import lifecycle  # health: allow PLC0415 -- defer Curator until rejection
+                removed = lifecycle.reject(record)
+            else:
+                removed = wa.discard_pending(subsystem, record["id"])
+            if removed:
+                rejected += 1
+            else:
+                errors.append(f"{record['id']}: could not remove pending write.")
+        except (OSError, ValueError, RuntimeError, ImportError) as exc:
+            errors.append(f"{record['id']}: {exc}")
+    if all_pending or errors:
+        return "\n".join([f"Rejected {rejected} pending {subsystem} write(s).", *errors])
+    if rejected:
         return f"Rejected pending {subsystem} write '{target}'."
     return f"No pending {subsystem} write with id '{target}'."
 
@@ -228,7 +253,20 @@ def _diff(rest: list[str]) -> str:
     rec = wa.get_pending(wa.SKILLS, rest[0])
     if not rec:
         return f"No pending skill write with id '{rest[0]}'."
-    return f"# Pending skill write {rec['id']}: {rec.get('summary', '')}\n\n" + wa.skill_pending_diff(rec)
+    header = [f"# Pending skill write {rec['id']}: {rec.get('summary', '')}"]
+    if wa.is_refinement(rec):
+        from approval.refinement import patches  # health: allow PLC0415 -- defer skill registry until review
+        try:
+            candidate = patches.validated(rec)
+        except ValueError as exc:
+            return str(exc)
+        evidence = candidate["evidence"]
+        header.extend([f"Candidate: {candidate['id']}",
+                       f"Origin: {rec['origin']}  Session: {evidence['session_id'] or '-'}  Task: {evidence['task_id'] or '-'}"])
+        for step in candidate["steps"]:
+            header.append(f"{step['file']}: {step['base']} → {step['proposed']}")
+        return "\n".join(header) + "\n\n" + candidate["diff"]
+    return header[0] + "\n\n" + wa.skill_pending_diff(rec)
 
 
 _APPROVAL_VALUES = {

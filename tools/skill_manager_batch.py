@@ -353,7 +353,7 @@ _ADVISORY_KEYS = ("lint_warnings", "lint_hint", "syntax_error")
 
 
 def _skill_manage_batch(operations, default_name: str | None = None, task_id: str | None = None,
-                        session_id: str | None = None) -> str:
+                        session_id: str | None = None, *, steps=None) -> str:
     """Apply operations atomically: every touched skill is snapshotted first and any
     failure rolls ALL of them back (batch-created skills are removed). ``delete`` is
     only legal as the SOLE op (its recoverable-archive path doesn't compose with
@@ -382,8 +382,10 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
         def _staging(wa):
             acts = ", ".join(op["action"] for op in operations)
             gist = f"batch({len(operations)} ops: {acts}) on {', '.join(sorted(set(names)))}"
-            return {"action": "batch", "operations": operations}, gist
-        staged = _smt._run_write_gate(_staging)
+            # Preserve the top-level fallback even when only some ops supply their own name.
+            named = [{**op, "name": name} for op, name in zip(operations, names)]
+            return {"action": "batch", "operations": named}, gist
+        staged = _smt._run_write_gate(_staging, task_id=task_id, session_id=session_id)
         if staged is not None:
             return staged
     # Every target's lock is held from the snapshot through commit or rollback; the per-op
@@ -425,6 +427,7 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
                     parsed = json.loads(_smt._skill_manage_from(
                         {**op, "name": names[i], "operations": None},
                         task_id=task_id, session_id=session_id, _pending=pending,
+                        _steps=[steps[i]] if steps else None,
                         _folders={claim[2] for claim in claims.values()}))
                 except Exception as exc:  # e.g. a file name the filesystem refuses
                     logger.exception("skill_manage batch operation raised; undoing the batch")

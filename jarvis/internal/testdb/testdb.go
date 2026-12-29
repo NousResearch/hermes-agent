@@ -37,6 +37,23 @@ func New(t testing.TB) *postgres.Store {
 // NewWithURL is New for tests that also start processes of their own.
 func NewWithURL(t testing.TB) (*postgres.Store, string) {
 	t.Helper()
+	dsn := create(t, migratedTemplate)
+	pool, err := postgres.Open(t.Context(), dsn, 8)
+	if err != nil {
+		t.Fatalf("test database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	return postgres.New(pool), dsn
+}
+
+// Empty returns the URL of a database without tables.
+func Empty(t testing.TB) string {
+	t.Helper()
+	return create(t, func(context.Context, string) (string, error) { return "template0", nil })
+}
+
+func create(t testing.TB, template func(ctx context.Context, base string) (string, error)) string {
+	t.Helper()
 	base := os.Getenv(EnvURL)
 	if base == "" {
 		if os.Getenv("CI") != "" {
@@ -46,7 +63,7 @@ func NewWithURL(t testing.TB) (*postgres.Store, string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	tmpl, err := migratedTemplate(ctx, base)
+	tmpl, err := template(ctx, base)
 	if err != nil {
 		t.Fatalf("test database: %v", err)
 	}
@@ -54,20 +71,14 @@ func NewWithURL(t testing.TB) (*postgres.Store, string) {
 	if err := admin(ctx, base, fmt.Sprintf(`CREATE DATABASE %s TEMPLATE %s`, name, tmpl)); err != nil {
 		t.Fatalf("test database: %v", err)
 	}
-	dsn := withDatabase(base, name)
-	pool, err := postgres.Open(ctx, dsn, 8)
-	if err != nil {
-		t.Fatalf("test database: %v", err)
-	}
 	t.Cleanup(func() {
-		pool.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if err := admin(ctx, base, fmt.Sprintf(`DROP DATABASE IF EXISTS %s WITH (FORCE)`, name)); err != nil {
 			t.Logf("drop %s: %v", name, err)
 		}
 	})
-	return postgres.New(pool), dsn
+	return withDatabase(base, name)
 }
 
 // migratedTemplate builds one template per test process. Its name carries the process ID, so

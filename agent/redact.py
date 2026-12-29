@@ -26,6 +26,7 @@ from agent.redaction.argv import redact_argv_secrets
 from agent.redaction.array_params import mask_array_params
 from agent.redaction.as_read import as_read
 from agent.redaction.field_dumps import _YAML_CFG_NAMES, redact_labelled_fields
+from agent.redaction.flag_values import is_literal_flag_value
 from agent.redaction.gates import (
     BASIC_PAIR_NAME_LITERALS, CLI_FLAG_LITERALS, CONNSTR_LITERALS, CONTAINER_CLI_LITERALS, COOKIE_LITERALS,
     DB_SCHEME_LITERALS, DISCORD_GATE_RE, FIELD_KEY_LITERALS, KV_PASSWORD_LITERALS, NETWORK_PATH_GATE_RE,
@@ -923,7 +924,7 @@ def _mask_flag_value(match: "re.Match[str]", mask=None) -> str:
         return match.group(0)
     # ``--password=$DB_PASS`` / ``--token=${TOKEN}`` name a variable; the reference is
     # not the credential and masking it would make the command unreplayable.
-    if stripped[0] in "$<{%":
+    if stripped[0] in "$<{%" and not is_literal_flag_value(stripped):
         return match.group(0)
     if stripped.isdigit():
         return match.group(0)  # ``--token 60`` is a timeout, not a credential

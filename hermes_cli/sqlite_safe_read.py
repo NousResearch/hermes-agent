@@ -19,6 +19,8 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Optional
 
+from hermes_platform.host.facts import os_family
+
 logger = logging.getLogger(__name__)
 
 # Guards BOTH the registry and the lifecycle syscalls it describes. Reentrant
@@ -50,6 +52,13 @@ def _key(path: Path | str) -> str:
         return str(Path(path).resolve())
     except OSError:
         return str(path)
+
+
+def _fold(key: str) -> str:
+    """*key* as text for comparing: casefolded on macOS and Windows, whose default filesystems open
+    ``App/x.db`` for ``app/x.db`` while ``resolve()`` can keep the typed case. The registry itself keeps
+    the path as opened, so tracking and untracking agree and messages stay readable."""
+    return key.casefold() if os_family() in ("darwin", "win32") else key
 
 
 def _canonical_db_path(conn: sqlite3.Connection) -> Optional[str]:
@@ -120,12 +129,9 @@ def _live_main_key(key: str) -> Optional[str]:
     inodes cancels this process's POSIX locks, but the registry is keyed by the main path.
     A rollback ``-journal`` holds no lock, but a crash mid-write cannot be undone without it."""
     _apply_releases()
-    if key in _live_connections:
-        return key
-    for suffix in ("-wal", "-shm", "-journal"):
-        if key.endswith(suffix) and key[:-len(suffix)] in _live_connections:
-            return key[:-len(suffix)]
-    return None
+    folded = _fold(key)
+    mains = {folded, *(folded.removesuffix(suffix) for suffix in ("-wal", "-shm", "-journal"))}
+    return next((live for live in _live_connections if _fold(live) in mains), None)
 
 
 def has_live_connection(path: Path | str) -> bool:
@@ -141,10 +147,10 @@ def has_live_connection(path: Path | str) -> bool:
 def live_database_under(folder: Path | str) -> Optional[str]:
     """A database in *folder*, at any depth, that this process holds a connection to, or ``None``.
     Point-in-time, as :func:`has_live_connection`: a tree delete is too long to hold the lock for."""
-    root = Path(_key(folder))
+    root = Path(_fold(_key(folder)))
     with _live_lock:
         _apply_releases()
-        return next((key for key in _live_connections if root in Path(key).parents), None)
+        return next((key for key in _live_connections if root in Path(_fold(key)).parents), None)
 
 
 class _TrackingMixin:
@@ -305,7 +311,7 @@ def offline_file_access(path: Path | str, *, what: str = "read"):
     with _live_lock:
         main = _live_main_key(_key(path))
         if main is not None:
-            subject = "it" if main == _key(path) else f"its main database {main}"
+            subject = "it" if _fold(main) == _fold(_key(path)) else f"its main database {main}"
             raise LiveConnectionError(
                 f"Refusing to {what} {path}: a connection to {subject} is still open "
                 "in this process, and raw file access would cancel that "

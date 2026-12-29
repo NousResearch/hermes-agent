@@ -1407,6 +1407,50 @@ def test_managed_writes_refuse_a_database_this_process_has_open(forced_files_cli
     assert _delete_tree(client, root / "app") == 200
 
 
+def _assert_open_database_kept_under_another_case(client, root):
+    """One spelling of the folder is open, the requests use the other; both ways round."""
+    from hermes_cli.sqlite_safe_read import connect_tracked
+
+    for opened, typed in (("App", "app"), ("app", "App")):
+        (root / opened).mkdir(parents=True, exist_ok=True)
+        target = root / typed / "live.db"
+        with contextlib.closing(connect_tracked(str(root / opened / "live.db"))) as conn:
+            conn.execute("CREATE TABLE t (a)")
+            conn.commit()
+            target.parent.mkdir(exist_ok=True)
+            target.touch()
+            assert _refused_writes(client, target) == (409, 409)
+            assert _delete_tree(client, target) == 409
+            assert _delete_tree(client, target.parent) == 409
+            assert target.is_file()
+        (root / "app-2").mkdir(exist_ok=True)
+        with contextlib.closing(connect_tracked(str(root / "app-2" / "live.db"))):  # not inside app
+            assert _delete_tree(client, target.parent) == 200
+        shutil.rmtree(root / opened, ignore_errors=True)  # still there where the two spellings are two folders
+
+
+@pytest.mark.platforms("macos")
+def test_managed_writes_find_an_open_database_under_another_letter_case(forced_files_client):
+    """The default macOS volume opens the same file for either spelling."""
+    _assert_open_database_kept_under_another_case(*forced_files_client)
+
+
+@pytest.mark.platforms("linux")
+def test_open_database_checks_fold_case_only_where_the_filesystem_does(forced_files_client, monkeypatch):
+    """On Linux ``app`` and ``App`` are two folders, so an open database in one leaves the other alone."""
+    from hermes_cli import sqlite_safe_read
+
+    client, root = forced_files_client
+    (root / "App").mkdir(parents=True)
+    with contextlib.closing(sqlite_safe_read.connect_tracked(str(root / "App" / "live.db"))):
+        other = _seed_file(client, root, "app/live.db")
+        assert _refused_writes(client, other) == (200, 200)
+        assert _delete_tree(client, other) == 200
+        assert _delete_tree(client, root / "app") == 200
+    monkeypatch.setattr(sqlite_safe_read, "_fold", str.casefold)
+    _assert_open_database_kept_under_another_case(client, root)
+
+
 @pytest.mark.require_symlinks
 @pytest.mark.parametrize("link, real, folder", [
     ("users/me/.config/gh", "dotfiles/gh", "users/me/.config"),

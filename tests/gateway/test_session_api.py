@@ -177,6 +177,19 @@ async def test_forked_session_stays_listable_and_parent_survives_failed_fork(ada
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fork_id", ["../outside", "..\\outside", "a/b", "C:outside", "bad\nid", "x" * 257])
+async def test_fork_refuses_the_ids_create_refuses(adapter, session_db, fork_id):
+    """A session id names files that a later delete removes, so a fork takes only what create takes."""
+    seed_session(session_db, "source", "api_server")
+    async with TestClient(TestServer(_create_session_app(adapter))) as cli:
+        for path in ("/api/sessions", "/api/sessions/source/fork"):
+            resp = await cli.post(path, json={"id": fork_id})
+            assert (resp.status, (await resp.json())["error"]["code"]) == (400, "invalid_session_id"), path
+    assert session_db.sessions.get(fork_id) is None
+    assert session_row(session_db, "source")["end_reason"] is None
+
+
+@pytest.mark.asyncio
 async def test_list_sessions_resurrects_bot_chat_off_the_event_loop(adapter, session_db, monkeypatch):
     """Canonical Bot Chat recovery must not run SQLite work in the HTTP loop."""
     session_id = seed_session(session_db, "archived-bot-chat", "gateway_botmode")

@@ -12,13 +12,13 @@ import asyncio
 import copy
 import json
 import logging
-import re
 import time
 import uuid
 from contextlib import suppress
 from typing import Any, Dict, List, Optional
 
 from agent.i18n import t
+from gateway.platforms.api_server_request_options import session_id_error
 from gateway.session_results import settled_outcome
 from persistence.conversation.messages import ConversationRequest
 from session_rules.api_payloads import history_without_audio
@@ -960,13 +960,8 @@ class OpenAICompatRoutesMixin:
                 "session continuity.")
             return _error_response("Session continuation requires API key authentication. "
                     "Configure API_SERVER_KEY to enable this feature.", 403)
-        # Same guard as the native gateway: ids are interpolated into on-disk filenames.
-        from gateway.session import _is_path_unsafe
-        if re.search(r'[\r\n\x00]', provided_session_id) or _is_path_unsafe(provided_session_id):
-            return _invalid_request("Invalid session ID")
-        if len(provided_session_id) > self._MAX_SESSION_HEADER_LEN:  # ty: ignore[missing-attribute]  # APIServerAdapter mixin
-            return _invalid_request("Session ID too long")
-        return None
+        refused = session_id_error(provided_session_id, self._MAX_SESSION_HEADER_LEN)  # ty: ignore[missing-attribute]  # APIServerAdapter mixin
+        return _invalid_request(refused) if refused else None
 
     async def _handle_chat_completions(self, request: web.Request) -> web.StreamResponse:
         """POST /v1/chat/completions — OpenAI Chat Completions format."""

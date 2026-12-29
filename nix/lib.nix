@@ -189,6 +189,8 @@ let
             # symlink + HERMES_BUNDLED_LOCALES, not via the wheel; excluding it
             # keeps locale edits from rebuilding the Python venv.
             "locales"
+            # Same for the bundled agents: symlink + HERMES_BUNDLED_AGENT_CATALOG.
+            "agent-catalog"
           ];
         excludedFiles = [
           # JS root manifests

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import time
 from dataclasses import asdict, dataclass
@@ -227,6 +228,21 @@ class RemovedAgentError(ValueError):
 
 
 def get_catalog_dir() -> Path:
+    """``HERMES_BUNDLED_AGENT_CATALOG`` (sealed packaging, e.g. Nix) if it is a directory, else the
+    ``agent-catalog/`` beside the code.
+
+    The packager's own link is resolved here, because :func:`_inside` rejects a linked root.
+    Links below the catalog are still rejected."""
+    # health: allow HX002 -- a packager path like HERMES_BUNDLED_LOCALES, not a setting
+    override = os.getenv("HERMES_BUNDLED_AGENT_CATALOG", "").strip()
+    if override:
+        packaged = Path(override).resolve()
+        if packaged.is_dir():
+            return packaged
+        logger.warning(
+            "HERMES_BUNDLED_AGENT_CATALOG is not a directory (%s); using the source catalog",
+            override,
+        )
     return Path(_startup_fast.project_root_str()) / "agent-catalog"
 
 

@@ -38,6 +38,9 @@ def homes(tmp_path, monkeypatch):
     def install(name, enable=None, brief=False, **_):
         calls.append(("install", name, enable, brief))
         (hermes_home / "plugins" / name).mkdir(parents=True)
+        if enable:
+            (hermes_home / "config.yaml").write_text(
+                f"plugins:\n  enabled: [{name}]\n", encoding="utf-8")
 
     def run(argv, env, check=False):
         hermes_args = argv[argv.index("hermes_cli.main") + 1:]
@@ -123,6 +126,21 @@ def test_a_refused_enable_skips_the_import_and_setup_goes_on(homes, monkeypatch)
     assert step.offer_agent_import(hermes_home) == ""
 
     assert calls == [("ask", "Import your setup from Cursor?", True), ("enable", "agent-importers")]
+
+
+def test_installed_but_not_enabled_plugin_skips_the_import(homes, monkeypatch):
+    """cmd_install can swallow AdmissionRefused after leaving the plugin tree on disk."""
+    user_home, hermes_home, calls, _answers = homes
+    (user_home / ".claude").mkdir()
+
+    def install(name, **_):
+        calls.append(("install", name))
+        (hermes_home / "plugins" / name).mkdir(parents=True)
+
+    monkeypatch.setattr("hermes_cli.plugins_cmd_install.cmd_install", install)
+    assert step.offer_agent_import(hermes_home) == ""
+    assert calls == [("ask", "Import your setup from Claude Code?", True), ("install", "agent-importers")]
+    assert not (hermes_home / "config.yaml").exists()
 
 
 def test_setup_menu_shows_what_was_found_with_the_question(homes, monkeypatch):

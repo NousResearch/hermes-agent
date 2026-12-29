@@ -26,15 +26,21 @@ def _split_fenced(source: str) -> list[str]:
         last = match.end()
     return parts + [source[last:]]
 _HEADING_RE = re.compile(r"^#{1,6}\s+", re.MULTILINE)
+_URL_RE = re.compile(r"https?://[^\s<>\"'`\])]+")
+_INLINE_CODE_RE = re.compile(r"`(.+?)`")
 _INLINE_PATTERNS = [
-    # First match wins and spans never nest. Inline code goes first so its text stays verbatim; an
-    # enclosing pair then loses ("**run `x`**" keeps its asterisks, where main kept the backticks).
-    (re.compile(r"`(.+?)`"), "MONOSPACE"),
+    # First match wins and spans never nest. Inline code runs first (before URL protection) so
+    # backtick-wrapped URLs still render as MONOSPACE while keeping their contents verbatim.
     (re.compile(r"\*\*(.+?)\*\*", re.DOTALL), "BOLD"),
-    (re.compile(r"__(.+?)__", re.DOTALL), "BOLD"),
+    (re.compile(r"(?<!\w)__(?!_)(.+?)(?<!_)__(?!\w)"), "BOLD"),
     (re.compile(r"~~(.+?)~~", re.DOTALL), "STRIKETHROUGH"),
     (re.compile(r"(?<!\*)\*(?!\*| )(.+?)(?<!\*)\*(?!\*)"), "ITALIC"),
     (re.compile(r"(?<!\w)_(?!_)(.+?)(?<!_)_(?!\w)"), "ITALIC")]
+
+
+def _prose_gaps(protected: list[tuple[int, int]], length: int) -> list[tuple[int, int]]:
+    bounds = [0, *(b for block in sorted(protected) for b in block), length]
+    return [(bounds[i], bounds[i + 1]) for i in range(0, len(bounds), 2) if bounds[i] < bounds[i + 1]]
 
 
 def _utf16_len(s: str) -> int:
@@ -126,13 +132,20 @@ def markdown_to_signal(text: str) -> tuple[str, list[str]]:
         styles = adjusted_monospace + heading_styles
     else:
         styles.extend(heading_styles)
-    # Inline markers: seed occupied with code blocks so code text is never restyled. Each pattern
-    # scans the gaps between code blocks separately: a marker inside code must not open a match
-    # that swallows (and so drops) a real pair in the prose after it.
+    # Inline markers: scan inline code across prose gaps first so `https://...` renders as
+    # MONOSPACE verbatim; then protect fenced code, inline code and bare URLs so markers inside
+    # them neither restyle their contents nor pair with prose markers later in the message.
     all_matches: list[tuple[int, int, int, int, str]] = []
-    occupied: list[tuple[int, int]] = list(code_blocks)
-    bounds = [0, *(b for block in sorted(code_blocks) for b in block), len(text)]
-    gaps = [(bounds[i], bounds[i + 1]) for i in range(0, len(bounds), 2) if bounds[i] < bounds[i + 1]]
+    inline_code_spans: list[tuple[int, int]] = []
+    for match in (m for gs, ge in _prose_gaps(code_blocks, len(text)) for m in _INLINE_CODE_RE.finditer(text, gs, ge)):
+        ms, me = match.start(), match.end()
+        all_matches.append((ms, me, match.start(1), match.end(1), "MONOSPACE"))
+        inline_code_spans.append((ms, me))
+    code_protected = sorted(code_blocks + inline_code_spans)
+    url_spans = [(m.start(), m.end()) for gs, ge in _prose_gaps(code_protected, len(text)) for m in _URL_RE.finditer(text, gs, ge)]
+    protected = sorted(code_protected + url_spans)
+    occupied: list[tuple[int, int]] = list(protected)
+    gaps = _prose_gaps(protected, len(text))
     for pattern, style in _INLINE_PATTERNS:
         for match in (m for gs, ge in gaps for m in pattern.finditer(text, gs, ge)):
             ms, me = match.start(), match.end()

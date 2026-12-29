@@ -1513,16 +1513,16 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                     url = await cacher(url, ext=ext)
                     print(f"[{self.name}] Cached user {label}: {url}", flush=True)
                 except Exception as e:
-                    print(f"[{self.name}] Failed to cache {label}: {e}", flush=True)
+                    # The error text can hold the whole download URL, signature included.
+                    print(f"[{self.name}] Failed to cache {label}: {type(e).__name__}", flush=True)
                 accepted.append((url, mime))
-            elif label is not None and os.path.isabs(url):
-                if _is_allowed_bridge_path(url):
-                    accepted.append((url, mime))
-                    print(f"[{self.name}] Using bridge-cached {label}: {url}", flush=True)
-                else:
-                    print(f"[{self.name}] Rejected bridge {label} path outside cache dir: {url}", flush=True)
-            else:
+            elif url.startswith(("http://", "https://")):
                 accepted.append((url, "unknown"))
+            elif os.path.isabs(url) and _is_allowed_bridge_path(url):
+                accepted.append((url, mime if label else "unknown"))
+                print(f"[{self.name}] Using bridge-cached {label or 'media'}: {url}", flush=True)
+            else:
+                print(f"[{self.name}] Rejected bridge {label or 'media'} path outside cache dir: {url}", flush=True)
         return [u for u, _ in accepted], [m for _, m in accepted]
 
     def _inject_document_text(self, cached_urls: list, body: str, own: Optional[int] = None) -> tuple[str, list[bool]]:

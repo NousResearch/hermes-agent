@@ -9,6 +9,9 @@ validator rejected media the bridge had legitimately written into the override
 profile's cache. The validator must resolve the cache roots per-call.
 """
 from pathlib import Path
+from unittest.mock import AsyncMock
+
+import pytest
 
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
@@ -40,3 +43,43 @@ def test_validator_follows_override_switch(tmp_path):
         reset_hermes_home_override(token)
 
 
+async def _event_for(monkeypatch, media_type, urls):
+    from tests.gateway.test_whatsapp_formatting import _make_adapter
+
+    monkeypatch.setenv("WHATSAPP_ALLOW_ALL_USERS", "true")
+    return await _make_adapter()._build_message_event({
+        "messageId": "m1", "chatId": "15551234567@s.whatsapp.net", "senderId": "15551234567@s.whatsapp.net",
+        "senderName": "Ananya", "isGroup": False, "body": "hi", "hasMedia": True,
+        "mediaUrls": urls, "mediaType": media_type,
+    })
+
+
+@pytest.mark.parametrize("media_type, mime", [("image", "image/jpeg"), ("document", "text/plain"), ("sticker", "unknown")])
+@pytest.mark.asyncio
+async def test_only_files_in_the_cache_are_taken_from_the_bridge(tmp_path, monkeypatch, media_type, mime):
+    """A relative name was read from the gateway's working folder, and a sticker's path was not checked at all."""
+    home = _make_profile(tmp_path / "home")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    cached = home / "cache" / "images" / "cached.txt"
+    outside = tmp_path / "private.txt"
+    for path in (cached, outside):
+        path.write_text(path.stem, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    event = await _event_for(monkeypatch, media_type, ["private.txt", str(outside), str(cached)])
+
+    assert (event.media_urls, event.media_types) == ([str(cached)], [mime])
+    assert "private" not in event.text
+
+
+@pytest.mark.asyncio
+async def test_failed_download_keeps_the_url_out_of_the_log(monkeypatch, capsys):
+    url = "https://media.example.com/photo.jpg?signature=fixture-secret"
+    monkeypatch.setattr("plugins.platforms.whatsapp.adapter.cache_image_from_url",
+                        AsyncMock(side_effect=ValueError(f"could not fetch {url}")))
+
+    event = await _event_for(monkeypatch, "image", [url])
+
+    assert event.media_urls == [url]
+    out = capsys.readouterr().out
+    assert "Failed to cache image: ValueError" in out and "fixture-secret" not in out

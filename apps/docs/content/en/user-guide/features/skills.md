@@ -710,6 +710,11 @@ The review surface works in the interactive CLI and on messaging platforms
 in the pending JSON file). Memory writes have the same gate under
 `memory.write_approval` — see [Controlling memory writes](./memory.md#controlling-memory-writes-write_approval).
 
+A [subagent](./delegation.md)'s `skill_manage` write is always staged this way, even with
+`write_approval: false`: a subagent often works from pages and files nobody has checked, and a
+skill is loaded by every later session. The subagent's result names the pending id; apply it with
+`/skills approve <id>`. Your own agent's writes follow the setting.
+
 To stop the agent from changing one *specific* skill at all, lock it:
 `hermes curator lock <skill>` (or the lock switch in Desktop). A locked skill stays
 readable and auto-loadable, but `skill_manage`, `write_file`, `patch` and `terminal`

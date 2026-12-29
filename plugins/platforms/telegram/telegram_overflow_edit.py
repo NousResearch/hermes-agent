@@ -26,8 +26,6 @@ async def edit_overflow_split(
     """Split an oversized edit across the existing message + continuations: edit ``message_id`` with
     chunk 1, send the rest as replies to the previous chunk, return ``message_id=<last-chunk-id>`` so
     the consumer keeps editing the newest message. ``success=False`` only if the first-chunk edit fails."""
-    from plugins.platforms.telegram.adapter import _redact_telegram_error_text
-
     raw_chunks, chunks = split_raw_carrying_emphasis(
         content, adapter.MAX_MESSAGE_LENGTH, adapter.truncate_message, utf16_len,
         formatted_len=(lambda chunk: utf16_len(adapter.format_message(chunk))) if finalize else None)
@@ -43,8 +41,9 @@ async def edit_overflow_split(
             await adapter._edit_text(chat_id, message_id, first_chunk)
     except Exception as e:
         if "not modified" not in str(e).lower():  # identical first chunk still sends continuations
-            logger.error("[%s] Overflow split: first-chunk edit failed: %s", adapter.name, _redact_telegram_error_text(e), exc_info=True)
-            return SendResult(success=False, error=_redact_telegram_error_text(e))
+            failure = adapter._legacy_edit_failure(e)
+            logger.error("[%s] Overflow split: first-chunk edit failed: %s", adapter.name, failure.error, exc_info=True)
+            return failure
     if finalize:
         await adapter._record_sent_text(chat_id, message_id, quotable_text(first_chunk))
     # Continuations call adapter._bot.send_message directly to skip adapter.send's pre-chunking.

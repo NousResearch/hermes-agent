@@ -3522,6 +3522,20 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         text = str(error).casefold()
         return "message to edit not found" in text or "message can't be edited" in text
 
+    def _is_retryable_edit_error(self, error: Exception) -> bool:
+        text = str(error).lower()
+        markers = (
+            "connecterror", "connect error", "connection error", "networkerror", "network error", "timed out", "readtimeout",
+            "writetimeout", "server disconnected", "temporarily unavailable", "temporary failure", "httpx")
+        return self._looks_like_network_error(error) or any(marker in text for marker in markers)
+
+    def _legacy_edit_failure(self, error: Exception) -> SendResult:
+        """Classify a non-flood failure consistently across legacy edit paths."""
+        safe_error = _redact_telegram_error_text(error)
+        if self._is_dead_edit_target(error):
+            return SendResult(success=False, error=safe_error, error_kind="not_found")
+        return SendResult(success=False, error=safe_error, retryable=self._is_retryable_edit_error(error))
+
     async def _edit_markdown_or_plain(self, chat_id: str, message_id: str, formatted: str, plain: str, warn_fmt: str) -> bool:
         """MarkdownV2 edit, plain fallback on a parse error; True on a "not modified" no-op. Errors propagate."""
         try:
@@ -3531,7 +3545,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 return True
             if getattr(fmt_err, "retry_after", None) is not None or "retry after" in str(fmt_err).lower():
                 raise  # flood, not formatting: a plain re-edit is one more call into the penalty (#76494)
-            if self._is_dead_edit_target(fmt_err) or self._looks_like_network_error(fmt_err):
+            if self._is_dead_edit_target(fmt_err) or self._is_retryable_edit_error(fmt_err):
                 raise
             logger.warning(warn_fmt, self.name, _redact_telegram_error_text(fmt_err))
             await self._edit_text(chat_id, message_id, plain)
@@ -3662,19 +3676,14 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                         # it would read as an ordinary failure and never redeliver.
                         return _flood_cap_result(
                             float(retry_wait) if retry_wait is not None else wait)
-                    return SendResult(success=False, error=safe_retry_error)
-            safe_error = _redact_telegram_error_text(e)
-            if self._is_dead_edit_target(e):
-                return SendResult(success=False, error=safe_error, error_kind="not_found")
+                    return self._legacy_edit_failure(retry_err)
+            failure = self._legacy_edit_failure(e)
             # Transient network errors must not permanently disable progress-message editing.
-            _transient_markers = (
-                "connecterror", "connect error", "connection error", "networkerror", "network error", "timed out", "readtimeout",
-                "writetimeout", "server disconnected", "temporarily unavailable", "temporary failure", "httpx")
-            if any(m in err_str for m in _transient_markers):
-                logger.warning("[%s] Transient network error editing message %s (will retry): %s", self.name, message_id, safe_error)
-                return SendResult(success=False, error=safe_error, retryable=True)
-            logger.error("[%s] Failed to edit Telegram message %s: %s", self.name, message_id, safe_error)
-            return SendResult(success=False, error=safe_error)
+            if failure.retryable:
+                logger.warning("[%s] Transient network error editing message %s (will retry): %s", self.name, message_id, failure.error)
+            elif failure.error_kind != "not_found":
+                logger.error("[%s] Failed to edit Telegram message %s: %s", self.name, message_id, failure.error)
+            return failure
 
     def _truncate_stream_overflow_preview(self, content: str) -> str:
         """One-message preview for oversized streaming edits (edits must keep targeting the original id;

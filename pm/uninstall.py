@@ -38,7 +38,8 @@ _ASIDE = r"\.reclaim-[0-9a-f]{32}"
 _POOL = re.compile(r"gen-[0-9a-f]{32}(\.lease|\.lock)?|\.trash-gen-[0-9a-f]{32}-[0-9a-f]{8}")
 # What the user chose not to install. A reinstall at the same path reads it, so it is data.
 _CHOICES = frozenset({DECLINED_FILENAME, DECLINED_EXTRAS_FILENAME})
-_UNINSTALLED = ".uninstalled"
+_UNINSTALLED = ".uninstalled"  # holds the path of the checkout that was removed
+_INSTALL_RECORDS = ("facts.json", "inputs/.project-root", "pm-runtime/selected.json")
 _SIDE_ENVIRONMENT = re.compile(r"active\.json|\.install\.lock|" + _POOL.pattern)
 _UV_CACHE = re.compile(
     r"(archive|binaries|builds|environments|flat-index|git|interpreter|python|sdists|simple|wheels)-v\d+"
@@ -191,10 +192,18 @@ def _choices(state: Path) -> set[Path]:
 
 
 def _is_remainder(state: Path) -> bool:
-    """Whether an uninstall left this state for the user's choices alone; an install at the same path
-    writes the facts or the record again."""
-    return not _holds_link(state) and (state / _UNINSTALLED).is_file() and not (
-        (state / "facts.json").exists() or (state / "inputs" / ".project-root").exists())
+    """Whether an uninstall left this state for the user's choices alone.
+
+    An install at the same path brings the checkout back, and PM writes one of its records again.
+    """
+    if _holds_link(state):
+        return False
+    try:
+        checkout = Path((state / _UNINSTALLED).read_text(encoding="utf-8"))
+        return install_key(checkout) == state.name and not checkout.exists() and not any(
+            (state / record).exists() for record in _INSTALL_RECORDS)
+    except (OSError, RuntimeError, ValueError):
+        return False
 
 
 def _states(root: Path, project_root: Path, *, checkout_removed: bool) -> tuple[list[Path], list[str], list[str]]:
@@ -285,7 +294,7 @@ def _remove_state(state: Path, plan: RuntimeRemoval) -> str | None:
         choices = _choices(state) if state.name == install_key(plan.project_root) else set()
         emptied = _remove_contents(state, frozenset(path.name for path in choices))
         if choices:
-            (state / _UNINSTALLED).touch()
+            (state / _UNINSTALLED).write_text(str(plan.project_root), encoding="utf-8")
         # With choices to keep, the record goes even when files stay: a later sweep of deleted
         # checkouts goes by it and would take the choices along.
         if emptied or choices:

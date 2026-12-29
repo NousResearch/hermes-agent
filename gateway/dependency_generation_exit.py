@@ -35,7 +35,7 @@ from typing import Callable, Optional
 
 from gateway.restart import GATEWAY_SERVICE_RESTART_EXIT_CODE
 from gateway.restart_when_idle import background_units
-from gateway.run_idle_exit import _attaching, _ledger_busy, _profile_start_busy, _served_homes, _store_gates_busy
+from gateway.run_idle_exit import _attaching, _ledger_busy, _polled_homes, _profile_start_busy, _store_gates_busy
 from gateway.runtime_downgrade_exit import _stop_or_exit
 from gateway.run_watchers_idle import any_buffered_input
 from hermes_cli._startup_fast import project_root_str
@@ -97,7 +97,7 @@ def restart_blocker(runner) -> Optional[str]:
         if background_units(runner) or runner._scale_to_zero_has_live_background_work():
             return "background work in flight"
         return (_dashboard_mount_busy() or _approval_pending() or _cron_running() or _ledger_busy(runner)
-                or _profile_start_busy(runner) or _store_gates_busy(_served_homes(runner)))
+                or _profile_start_busy(runner) or _store_gates_busy(_polled_homes(runner)))
     except Exception as exc:  # health: allow BLE001 -- any unreadable probe keeps the gateway up
         logger.debug("dependency-generation restart probe failed; staying up", exc_info=True)
         return f"probe failed ({type(exc).__name__})"

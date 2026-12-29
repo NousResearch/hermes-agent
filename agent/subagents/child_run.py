@@ -11,6 +11,7 @@ import os
 import threading
 import time
 from agent.subagents.redaction import redact_child_result, redact_child_text
+from agent.subagents.steer_notice import MISSED_STEER_BESIDE, missed_steer_note
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any, Dict, List, Optional
 from agent.compaction.stubs import elide
@@ -959,16 +960,14 @@ def _build_result_entry(
     if isinstance(_missed_steer, str) and _missed_steer.strip():
         entry["missed_steer"] = _missed_steer
         # Composed onto the current summary so a stop note above survives. A schema-valid summary is the validated
-        # deliverable and stays exact; ``missed_steer`` carries the steer and the notice renders it beside it.
-        if not schema.valid:
+        # deliverable and stays exact; the entry records that, so notices render the note beside it even after
+        # redaction revokes the verdict or the status changes.
+        if schema.valid:
+            entry[MISSED_STEER_BESIDE] = True
+        else:
             _miss_note = missed_steer_note(_missed_steer)
             entry["summary"] = f"{entry['summary']}\n\n{_miss_note}" if entry["summary"] else _miss_note
     return entry
-
-
-def missed_steer_note(steer: str) -> str:
-    """The parent-facing line for a steer accepted after the child's last delivery boundary."""
-    return f"[steer did not land — the subagent finished before it could be delivered: {steer}]"
 
 
 def _is_image_url(ref: str) -> bool:

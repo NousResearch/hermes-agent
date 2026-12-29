@@ -8,6 +8,7 @@ and LLM-based semantic re-ranking via the auxiliary client for real understandin
 
 import hashlib
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -16,28 +17,56 @@ from typing import Any, Dict, List, Optional
 
 from hermes_constants import get_hermes_home
 
+logger = logging.getLogger(__name__)
+
 
 MAX_FILE_SIZE = 2 * 1024 * 1024
 
-# Sensitive file basenames excluded from indexing and prompts
-_SENSITIVE_FILENAMES = frozenset({
-    ".env", ".env.local", ".env.production", ".env.development",
-    ".env.staging", ".env.test", ".npmrc", ".pypirc",
-})
+# Explicit upper bound of candidates sent to the LLM reranker (batched below so every
+# candidate inside this window is scored, not just the first prompt-sized slice).
+_MAX_RERANK_CANDIDATES = 60
+_RERANK_BATCH_SIZE = 15
 
-# Sensitive file patterns (matched against basename)
+# Fallback basename patterns (case-folded) used only if the shared matcher is unavailable.
 _SENSITIVE_PATTERNS = (
     re.compile(r"^\.env(\.\w+)?$"),
-    re.compile(r"^id_(?:rsa|dsa|ecdsa|ed25519)\.pub$"),
-    re.compile(r"^\.netrc$"),
+    re.compile(r"^id_(?:rsa|dsa|ecdsa|ed25519)"),
+    re.compile(r"^\.?netrc$"),
+    re.compile(r"^\.pgpass$"),
+    re.compile(r"\.(?:pem|key|p12|pfx)$"),
+    re.compile(r"_history$"),
 )
 
 
 def _is_sensitive_file(filename: str) -> bool:
-    """Check if a file is sensitive and should be excluded from indexing."""
-    if filename in _SENSITIVE_FILENAMES:
+    """Check if a file is sensitive and must be excluded from indexing and prompts.
+
+    Uses the shared ``agent.file_safety.is_credential_name`` matcher, which is
+    case-insensitive and covers ``.env*``, ``.envrc``, ``*.pem``, ``*.key``,
+    ``*.p12``, ``*.pfx``, ``id_rsa*``/``id_dsa*``/``id_ecdsa*``/``id_ed25519*`` private
+    and public keys, ``*_history``, ``.netrc``/``_netrc``/``.pgpass``/``.npmrc``/
+    ``.pypirc``/``.git-credentials``. Dotfiles are always excluded.
+    """
+    name = os.path.basename(filename)
+    if name.startswith("."):
         return True
-    return any(p.match(filename) for p in _SENSITIVE_PATTERNS)
+    try:
+        from agent.file_safety import is_credential_name
+        if is_credential_name(name):
+            return True
+    except Exception:
+        pass
+    folded = name.casefold()
+    return any(p.search(folded) for p in _SENSITIVE_PATTERNS)
+
+
+def _is_read_denied(file_path: str) -> bool:
+    """True when the shared file-safety read guard denies this path (Hermes credentials etc.)."""
+    try:
+        from agent.file_safety import get_read_block_error
+        return get_read_block_error(os.path.abspath(file_path)) is not None
+    except Exception:
+        return False
 
 
 def _chunk_file(content: str, max_chars: int = 2000) -> List[str]:
@@ -92,48 +121,75 @@ def _get_index_db(project_root: str) -> str:
 
 
 def _rerank_with_llm(query: str, candidates: List[Dict]) -> List[Dict]:
+    """LLM-rerank every candidate, in batches of ``_RERANK_BATCH_SIZE``.
+
+    Batched so a low-keyword candidate later in the list still reaches the model
+    instead of being silently dropped by a fixed first-15 slice. Errors are logged
+    (warning/debug) and leave the keyword-ordered candidates untouched.
+    """
+    if not candidates:
+        return candidates
     try:
         from agent.auxiliary_client import call_llm
+    except Exception as exc:
+        logger.warning("semantic_search: LLM reranker unavailable: %s", exc)
+        return candidates
 
-        items = "\n".join(
-            f"[{i}] {c['file']}:{c.get('line', 1)}\n{c['snippet']}"
-            for i, c in enumerate(candidates[:15])
-        )
+    try:
+        batch_scores: List[Dict[int, Any]] = []
+        for start in range(0, len(candidates), _RERANK_BATCH_SIZE):
+            batch = candidates[start:start + _RERANK_BATCH_SIZE]
+            items = "\n".join(
+                f"[{i}] {c['file']}:{c.get('line', 1)}\n{c['snippet']}"
+                for i, c in enumerate(batch)
+            )
 
-        prompt = (
-            f"Given this search query: \"{query}\"\n\n"
-            f"Rank the following code snippets by relevance (0=unrelated, 10=perfect match). "
-            f"Return a JSON list of {{index, score, reason}}.\n\n{items}"
-        )
+            prompt = (
+                f"Given this search query: \"{query}\"\n\n"
+                f"Rank the following code snippets by relevance (0=unrelated, 10=perfect match). "
+                f"Return a JSON list of {{index, score, reason}}.\n\n{items}"
+            )
 
-        response = call_llm(
-            task="session_search",
-            messages=[{"role": "user", "content": prompt}],
-            temperature=0.1,
-            max_tokens=1000,
-        )
+            response = call_llm(
+                task="session_search",
+                messages=[{"role": "user", "content": prompt}],
+                temperature=0.1,
+                max_tokens=1000,
+            )
 
-        # call_llm returns an OpenAI-style response object; extract content
-        content = response.choices[0].message.content
-        if not content:
-            return candidates
+            # call_llm returns an OpenAI-style response object; extract content
+            content = response.choices[0].message.content
+            if not content:
+                logger.debug("semantic_search: reranker returned empty content for batch at %d", start)
+                batch_scores.append({})
+                continue
 
-        # Strip markdown code fences if present
-        content = content.strip()
-        if content.startswith("```"):
-            content = re.sub(r"^```(?:json)?\s*", "", content)
-            content = re.sub(r"\s*```$", "", content)
+            # Strip markdown code fences if present
+            content = content.strip()
+            if content.startswith("```"):
+                content = re.sub(r"^```(?:json)?\s*", "", content)
+                content = re.sub(r"\s*```$", "", content)
 
-        scores = json.loads(content)
-        score_map = {s["index"]: s["score"] for s in scores if isinstance(s, dict)}
+            scores = json.loads(content)
+            batch_scores.append({
+                s["index"]: s["score"]
+                for s in scores
+                if isinstance(s, dict) and isinstance(s.get("index"), int)
+            })
 
-        for i, c in enumerate(candidates):
-            c["relevance"] = score_map.get(i, 0)
-            c["score"] = round(c["relevance"] / 10.0, 4)
-
+        # Apply scores only after all batches parsed; a bad batch raises above and
+        # leaves the keyword ordering intact.
+        offset = 0
+        for score_map in batch_scores:
+            batch_len = min(_RERANK_BATCH_SIZE, len(candidates) - offset)
+            for i in range(batch_len):
+                c = candidates[offset + i]
+                c["relevance"] = score_map.get(i, 0)
+                c["score"] = round(c["relevance"] / 10.0, 4)
+            offset += batch_len
         candidates.sort(key=lambda c: c.get("relevance", 0), reverse=True)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("semantic_search: LLM reranking failed; returning keyword order: %s", exc)
 
     return candidates
 
@@ -191,16 +247,16 @@ def semantic_search(
                            ".tox", "build", "dist", ".hermes"}
 
             stats = {"files_processed": 0, "chunks_indexed": 0}
+            seen_files = set()
             for root, dirs, files in os.walk(abs_root):
                 dirs[:] = [d for d in dirs if d not in exclude_dirs and not d.startswith(".")]
                 for file in files:
-                    # Skip sensitive files (dotfiles, env files, secrets)
+                    # Skip sensitive files (credentials, private keys, dotfiles, env files, secrets)
                     if _is_sensitive_file(file):
                         continue
-                    if file.startswith("."):
-                        continue
-
                     file_path = os.path.join(root, file)
+                    if _is_read_denied(file_path):
+                        continue
                     rel_path = os.path.relpath(file_path, abs_root)
                     ext = os.path.splitext(file)[1].lower()
                     lang_map = {".py": "python", ".ts": "typescript", ".js": "javascript",
@@ -224,14 +280,17 @@ def semantic_search(
                             (rel_path, language, i, chunk)
                         )
                         stats["chunks_indexed"] += 1
+                    seen_files.add(rel_path)
                     stats["files_processed"] += 1
 
-            # Prune chunks for files that no longer exist on disk
-            conn.execute("""
-                DELETE FROM chunks WHERE file_path NOT IN (
-                    SELECT DISTINCT file_path FROM chunks
-                )
-            """)
+            # Prune chunks for files not indexed in this pass: deleted files, files that
+            # became sensitive/excluded, and files now over MAX_FILE_SIZE. Comparing against
+            # the seen_files set (not a self-referential subquery) is what actually removes rows.
+            existing_files = {row[0] for row in conn.execute("SELECT DISTINCT file_path FROM chunks")}
+            stale_files = existing_files - seen_files
+            for stale in stale_files:
+                conn.execute("DELETE FROM chunks WHERE file_path = ?", (stale,))
+            stats["stale_files_pruned"] = len(stale_files)
             conn.commit()
             return json.dumps({
                 "success": True,
@@ -257,13 +316,15 @@ def semantic_search(
             for root, dirs, files in os.walk(abs_root):
                 dirs[:] = [d for d in dirs if d not in exclude_dirs and not d.startswith(".")]
                 for file in files:
-                    if _is_sensitive_file(file) or file.startswith("."):
+                    if _is_sensitive_file(file):
                         continue
                     if file_pattern:
                         pat = file_pattern.replace("*", ".*").replace("?", ".")
                         if not re.search(pat, file):
                             continue
                     file_path = os.path.join(root, file)
+                    if _is_read_denied(file_path):
+                        continue
                     try:
                         stat_info = os.stat(file_path)
                         if stat_info.st_size > MAX_FILE_SIZE:
@@ -313,8 +374,13 @@ def semantic_search(
 
         candidates: List[Dict] = []
         for file_path, language, chunk_idx, text in cursor.fetchall():
+            # Stale/sensitive rows from an older index must never reach results or LLM prompts.
+            if _is_sensitive_file(os.path.basename(file_path)) or _is_read_denied(
+                os.path.join(abs_root, file_path)
+            ):
+                continue
             # Compute keyword score but do NOT gate on it — semantic/hybrid
-            # modes pass all chunks to the LLM reranker so natural-language
+            # modes pass all candidates to the LLM reranker so natural-language
             # and synonym queries can still find relevant code.
             kw_score = sum(1 for w in query_words if w in text.lower()) / max(len(query_words), 1)
             candidates.append({
@@ -325,11 +391,17 @@ def semantic_search(
                 "snippet": text[:300],
             })
 
-        # Pre-sort by keyword score so the reranker sees a reasonable order,
-        # but never drop candidates — the LLM may rank low-keyword matches
-        # higher than high-keyword ones for semantic queries.
+        # Pre-sort by keyword score so the reranker sees a reasonable order;
+        # an explicit window bounds LLM work. Every candidate inside the window is
+        # scored (batched inside _rerank_with_llm), so a low-keyword relevant chunk
+        # beyond the first prompt-sized slice can still be surfaced.
         candidates.sort(key=lambda c: c["keyword_score"], reverse=True)
-        top_candidates = candidates[:max_results * 3]
+        if len(candidates) > _MAX_RERANK_CANDIDATES:
+            logger.debug(
+                "semantic_search: reranking first %d of %d candidates",
+                _MAX_RERANK_CANDIDATES, len(candidates),
+            )
+        top_candidates = candidates[:_MAX_RERANK_CANDIDATES]
 
         if mode in ("semantic", "hybrid"):
             top_candidates = _rerank_with_llm(query, top_candidates)

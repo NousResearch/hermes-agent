@@ -209,3 +209,150 @@ class TestToolsetScope:
         assert "semantic_search" in resolve_toolset("code_search")
         assert "semantic_search" not in resolve_toolset("search")
         assert "semantic_search" not in resolve_toolset("hermes-cli")
+
+
+class TestCredentialExclusion:
+    def test_private_keys_pem_key_netrc_excluded(self):
+        from tools.semantic_search import _is_sensitive_file
+        for name in [
+            "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "id_rsa.pub",
+            "server.pem", "tls.key", "cert.p12", "bundle.pfx",
+            ".netrc", "_netrc", ".pgpass", "zsh_history", ".bash_history",
+            "ID_RSA", "SECRET.PEM", "TLS.KEY", ".envrc",
+        ]:
+            assert _is_sensitive_file(name), name
+        assert not _is_sensitive_file("app.py")
+
+    def test_indexed_db_never_contains_credentials(self, tmp_path):
+        from tools.semantic_search import _get_index_db, semantic_search
+        project = tmp_path / "credproj"
+        project.mkdir()
+        (project / "app.py").write_text("def main():\n    return 1\n")
+        (project / "id_rsa").write_text("PRIVATEKEYDATA\n")
+        (project / "id_ed25519").write_text("SSHPRIVATEKEYDATA\n")
+        (project / "server.pem").write_text("PEMPRIVATEKEYDATA\n")
+        (project / "tls.key").write_text("TLSKEYDATA\n")
+        (project / ".netrc").write_text("machine example password netrcsecret\n")
+        (project / ".pgpass").write_text("host:5432:db:user:pgsecret\n")
+
+        result = json.loads(semantic_search(query="x", project_root=str(project), mode="index"))
+        assert result["success"] is True
+        assert result["stats"]["files_processed"] == 1
+
+        db = _get_index_db(str(project))
+        conn = sqlite3.connect(db)
+        rows = conn.execute("SELECT file_path, text FROM chunks").fetchall()
+        conn.close()
+        assert {row[0] for row in rows} == {"app.py"}
+        all_text = "\n".join(row[1] for row in rows)
+        for secret in ("PRIVATEKEYDATA", "SSHPRIVATEKEYDATA", "PEMPRIVATEKEYDATA",
+                       "TLSKEYDATA", "netrcsecret", "pgsecret"):
+            assert secret not in all_text
+
+        # Keyword search must not read/return credential files either.
+        kw = json.loads(semantic_search(query="PRIVATEKEYDATA", project_root=str(project), mode="keyword"))
+        assert kw["results"] == []
+
+
+class TestStaleChunkPruning:
+    def test_deleted_file_removed_after_rebuild(self, tmp_path):
+        from tools.semantic_search import _get_index_db, semantic_search
+        project = tmp_path / "prune_project"
+        project.mkdir()
+        (project / "keep.py").write_text("def keep_me():\n    return 'stable'\n")
+        gone = project / "gone.py"
+        gone.write_text("def gone_func():\n    return 'deleted_marker'\n")
+
+        first = json.loads(semantic_search(query="x", project_root=str(project), mode="index"))
+        assert first["stats"]["files_processed"] == 2
+
+        gone.unlink()
+        second = json.loads(semantic_search(query="x", project_root=str(project), mode="index"))
+        assert second["stats"]["files_processed"] == 1
+        assert second["stats"]["stale_files_pruned"] == 1
+
+        db = _get_index_db(str(project))
+        conn = sqlite3.connect(db)
+        rows = conn.execute("SELECT file_path, text FROM chunks").fetchall()
+        conn.close()
+        assert {row[0] for row in rows} == {"keep.py"}
+        assert all("deleted_marker" not in row[1] for row in rows)
+
+    def test_file_becoming_sensitive_is_pruned(self, tmp_path):
+        from tools.semantic_search import _get_index_db, semantic_search
+        project = tmp_path / "prune_sensitive"
+        project.mkdir()
+        target = project / "notes.txt"
+        target.write_text("ordinary notes\n")
+        first = json.loads(semantic_search(query="x", project_root=str(project), mode="index"))
+        assert first["stats"]["files_processed"] == 1
+        # Same file renamed to a credential name: old row must be pruned on rebuild.
+        target.unlink()
+        (project / "secret.pem").write_text("PRIVATEKEYDATA\n")
+        second = json.loads(semantic_search(query="x", project_root=str(project), mode="index"))
+        assert second["stats"]["files_processed"] == 0
+        assert second["stats"]["stale_files_pruned"] == 1
+        db = _get_index_db(str(project))
+        conn = sqlite3.connect(db)
+        rows = conn.execute("SELECT file_path FROM chunks").fetchall()
+        conn.close()
+        assert rows == []
+
+
+class TestRerankWindow:
+    def test_low_keyword_chunk_beyond_first_batch_can_surface(self, tmp_path, monkeypatch):
+        """20 chunks: the relevant one has zero keyword overlap and lands in the 2nd batch."""
+        import re as _re
+        from unittest.mock import MagicMock
+        import agent.auxiliary_client as aux
+        from tools.semantic_search import semantic_search
+
+        project = tmp_path / "big_project"
+        project.mkdir()
+        for i in range(19):
+            (project / f"a_{i:02d}_alpha.py").write_text(f"alpha filler content {i}\n")
+        (project / "z_semantic.py").write_text("def celestially_aura():\n    return 'nebulaquasar'\n")
+
+        idx = json.loads(semantic_search(query="alpha", project_root=str(project), mode="index"))
+        assert idx["stats"]["files_processed"] == 20
+
+        calls = []
+
+        def fake_call_llm(*args, **kwargs):
+            prompt = kwargs["messages"][0]["content"]
+            calls.append(prompt)
+            scores = []
+            for m in _re.finditer(r"\[(\d+)\] ([^\n]+)\n(.*?)(?=\n\[\d+\] |\Z)", prompt, _re.S):
+                scores.append({
+                    "index": int(m.group(1)),
+                    "score": 10 if "nebulaquasar" in m.group(3) else 1,
+                    "reason": "test",
+                })
+            resp = MagicMock()
+            resp.choices = [MagicMock()]
+            resp.choices[0].message.content = json.dumps(scores)
+            return resp
+
+        monkeypatch.setattr(aux, "call_llm", fake_call_llm)
+        data = json.loads(semantic_search(
+            query="alpha", project_root=str(project), mode="hybrid", max_results=5,
+        ))
+        assert data["success"] is True
+        assert len(calls) == 2  # 20 candidates reranked in batches of 15
+        assert data["results"][0]["file"] == "z_semantic.py"
+
+    def test_rerank_failure_logged_not_silent(self, monkeypatch, caplog):
+        import logging
+        from unittest.mock import MagicMock
+        import agent.auxiliary_client as aux
+        from tools.semantic_search import _rerank_with_llm
+
+        resp = MagicMock()
+        resp.choices = [MagicMock()]
+        resp.choices[0].message.content = "not valid json"
+        monkeypatch.setattr(aux, "call_llm", lambda *a, **k: resp)
+        candidates = [{"file": "a.py", "snippet": "code", "keyword_score": 0.5}]
+        with caplog.at_level(logging.WARNING, logger="tools.semantic_search"):
+            out = _rerank_with_llm("q", candidates)
+        assert out == candidates and len(out) == 1
+        assert "reranking failed" in caplog.text

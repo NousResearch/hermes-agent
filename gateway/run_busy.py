@@ -20,6 +20,7 @@ from agent.i18n import t
 from agent.session_activity import format_iteration_progress
 from approval.slash_confirm import approval_input_words  # catalog plugins import it from here (scripts/ci/catalog_core_imports)
 from gateway.config import Platform
+from gateway.run_busy_photos import photos_only, steer_photos
 from gateway.run_compression_hold import CompressionLockRead, compression_active_for_decision
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
@@ -997,12 +998,13 @@ class GatewayBusySessionMixin:
         steered = redirected = False
         agent_live = running_agent is not None and running_agent is not _AGENT_PENDING_SENTINEL
         plain_text = self._hm_text_only(event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        if effective_mode == "steer":
+        if effective_mode == "steer" and photos_only(event):
+            steered = await steer_photos(self, event, session_key)
+            effective_mode = "steer" if steered else "queue"
+        elif effective_mode == "steer":
             steer_text = await self._prepare_busy_steer_text(event)
-            # Steerable: plain text, OR every attachment is voice media folded into steer_text.
-            # A follow-up qualifies for steering when it is plain text, OR when every attachment is
-            # STT-eligible voice media whose transcript was just folded into steer_text — otherwise a voice
-            # note in steer mode silently degrades to queue mode (#58780).
+            # Steerable: plain text, OR every attachment is voice media whose transcript was folded
+            # into steer_text (#58780).
             _steer_media_urls = getattr(event, "media_urls", None) or []
             _steer_all_voice = bool(_steer_media_urls) and not event.attachment_note and (
                 len(self._pending_event_audio_paths(event)) == len(_steer_media_urls)
@@ -1369,9 +1371,7 @@ class GatewayBusySessionMixin:
     }
 
     async def _dispatch_busy_slash_command(self, event: MessageEvent, cmd_def, quick_key: str, source):
-        """Dispatch a recognized slash command while an agent is running.
-
-        Order: ``busy_handler`` (mid-run variant) → ``busy_policy == "dispatch"`` (normal handler)
+        """Dispatch a recognized slash command while an agent is running. Order: ``busy_handler`` (mid-run variant) → ``busy_policy == "dispatch"`` (normal handler)
         → catch-all reject text. Rejecting is required rather than falling through to
         interrupt + discard: commands like /model, /reasoning, /voice, /insights, /title,
         /resume, /retry, /undo, /compress, /usage, /reload, /sethome, /reset (all

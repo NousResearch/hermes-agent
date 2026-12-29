@@ -215,10 +215,8 @@ def test_raft_stop_releases_the_bridge_it_stopped(monkeypatch):
     released = []
     monkeypatch.setattr(process_identity, "release_process_groups", lambda pgids: released.append(list(pgids)))
     bridge = _sleeper()
-    a = raft.RaftAdapter.__new__(raft.RaftAdapter)
-    a._bridge_process = bridge
     try:
-        a._stop_bridge()
+        raft.RaftAdapter._stop_bridge(bridge)
         assert bridge.poll() is not None, "_stop_bridge() left the bridge running"
         assert released == [[bridge.pid]]
     finally:
@@ -279,14 +277,10 @@ def test_a_stopped_bridge_whose_child_survived_stays_covered(monkeypatch, tmp_pa
     bridge = subprocess.Popen(  # detached-spawn: ok — test bridge stand-in; its group is killed in finally
         ["sh", "-c", f"(trap '' TERM; echo $(exec sh -c 'echo $PPID') > {receipt}; exec sleep 60) & exec sleep 60"],
         stdin=subprocess.DEVNULL, start_new_session=True)
-    a = raft.RaftAdapter.__new__(raft.RaftAdapter)
-    a._bridge_process = bridge
     try:
         wait_until(receipt.exists, what="helper receipt")
-        a._stop_bridge()
-        # disconnect() runs this on the event loop: the release must probe once (timeout=0), not
-        # sleep out the default wait on the surviving helper.
-        assert release_timeouts == [0], "_stop_bridge() would block the event loop on the surviving helper"
+        raft.RaftAdapter._stop_bridge(bridge)
+        assert release_timeouts == [0], "_stop_bridge() should only probe for surviving helpers"
         assert bridge.poll() is not None, "_stop_bridge() left the bridge running"
         assert released == [], "a group with a live helper was released from the owner-death supervisor"
     finally:

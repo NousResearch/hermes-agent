@@ -3,8 +3,9 @@
 import asyncio
 import json
 import os
+import threading
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from aiohttp import web
@@ -64,6 +65,47 @@ def _activity_event(event_id: str, **overrides):
     }
     event.update(overrides)
     return event
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_disconnect", [False, True])
+async def test_disconnect_keeps_gateway_responsive_while_bridge_exits(cancel_disconnect):
+    adapter = _make_adapter()
+    adapter._running = True
+    runner = adapter._runner = SimpleNamespace(cleanup=AsyncMock())
+    loop = asyncio.get_running_loop()
+    waiting = asyncio.Event()
+    release = threading.Event()
+
+    def wait(timeout):
+        # Only the gateway loop can let the bridge finish.
+        loop.call_soon_threadsafe(waiting.set)
+        release.wait(timeout)
+
+    bridge = adapter._bridge_process = Mock(pid=1234)
+    bridge.wait.side_effect = wait
+    bridge.poll.return_value = None
+    stopping = asyncio.create_task(adapter.disconnect())
+    try:
+        await asyncio.wait_for(waiting.wait(), timeout=10)
+        assert not stopping.done()
+        assert adapter._bridge_process is None
+        runner.cleanup.assert_not_awaited()
+        if cancel_disconnect:
+            stopping.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await stopping
+        else:
+            release.set()
+            await stopping
+    finally:
+        release.set()
+
+    bridge.terminate.assert_called_once()
+    bridge.kill.assert_not_called()
+    runner.cleanup.assert_awaited_once()
+    assert adapter._runner is None
+    assert not adapter._running
 
 
 class TestRaftWakePayload:

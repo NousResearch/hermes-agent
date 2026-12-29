@@ -7,6 +7,7 @@ if unset). The bridge owns Raft message cursors/bodies; the agent uses the Raft 
 
 from __future__ import annotations
 
+import asyncio
 from collections import deque
 from datetime import datetime, timezone, UTC
 import functools
@@ -360,14 +361,22 @@ class RaftAdapter(BasePlatformAdapter):
         return True
 
     async def disconnect(self) -> None:
-        self._stop_bridge()
-        if self._runner:
-            await self._runner.cleanup()
-            self._runner = None
-        with _ACTIVE_ADAPTERS_LOCK:
-            _ACTIVE_ADAPTERS.discard(self)
-        self._mark_disconnected()
-        logger.info("[raft] Disconnected")
+        bridge, self._bridge_process = self._bridge_process, None
+        runner, self._runner = self._runner, None
+        try:
+            if bridge is not None:
+                # A slow bridge must not stall other platforms or lose its teardown
+                # if the gateway's disconnect deadline expires.
+                await asyncio.shield(asyncio.to_thread(self._stop_bridge, bridge))
+        finally:
+            try:
+                if runner is not None:
+                    await runner.cleanup()
+            finally:
+                with _ACTIVE_ADAPTERS_LOCK:
+                    _ACTIVE_ADAPTERS.discard(self)
+                self._mark_disconnected()
+                logger.info("[raft] Disconnected")
 
     def _spawn_bridge(self, port: int) -> None:
         if not (raft_bin := shutil.which("raft")):
@@ -391,10 +400,8 @@ class RaftAdapter(BasePlatformAdapter):
         except Exception:
             logger.exception("[raft] Failed to spawn bridge")
 
-    def _stop_bridge(self) -> None:
-        proc, self._bridge_process = self._bridge_process, None
-        if proc is None:
-            return
+    @staticmethod
+    def _stop_bridge(proc: subprocess.Popen) -> None:
         try:
             proc.terminate()
             proc.wait(timeout=5)
@@ -405,9 +412,7 @@ class RaftAdapter(BasePlatformAdapter):
         except Exception:
             logger.exception("[raft] Error stopping bridge")
         if proc.poll() is not None:
-            # Stopped by us; a bridge we failed to stop stays covered by the owner-death supervisor.
-            # timeout=0: disconnect() runs this on the event loop, which must not sleep on a child
-            # the TERM to the leader alone left in its group.
+            # Keep surviving helpers covered by the owner-death supervisor.
             release_process_group_once_empty(proc.pid, proc=proc, timeout=0)
 
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None,

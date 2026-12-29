@@ -338,7 +338,7 @@ function buildStatusLogoMap(
  *  collision can never resurrect a key rejected for another server. */
 function buildConfigLogoMap(
   ownerKey: string,
-  servers: Readonly<Record<string, { url?: unknown }>>
+  servers: Readonly<Record<string, Partial<McpServerEntry>>>
 ): Record<string, McpServerLogoInfo> {
   const cache = ownerLogoSources(ownerKey)
   const byName = new Map<string, McpServerLogoInfo>()
@@ -514,7 +514,7 @@ async function sweep(): Promise<void> {
 /** Update cached MCP logo URLs immediately after a settings save so chat rows
  *  reflect edited/removed servers without waiting for the 30-minute timer. */
 export function syncMcpServerConfigLogos(
-  servers: Readonly<Record<string, { url?: unknown }>>,
+  servers: Readonly<Record<string, Partial<McpServerEntry>>>,
   scope?: null | string | { connectionId?: null | string; profile?: null | string }
 ): void {
   const scopedConnection = typeof scope === 'object' && scope ? scope.connectionId : undefined

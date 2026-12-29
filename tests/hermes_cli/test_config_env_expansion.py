@@ -148,6 +148,10 @@ class TestExpansionUnderProfileScope:
     # Text the setting's type cannot hold stays text, and never exits or raises.
     ("approvals", "deny", "${X}", "[broken", "[broken"),
     ("approvals", "deny", "${X}", "5", "5"),
+    ("approvals", "deny", "${X}", "[2024-13-45]", "[2024-13-45]"),
+    # "none" is an explicit "no limit"; None would read as "not set" and pick a fallback cap.
+    ("agent", "max_turns", "${X}", "none", "none"),
+    ("agent", "max_turns", "${X}", "12", 12),
     # A string setting, a path with no default, mixed text and an unset name are left alone.
     ("approvals", "mode", "${X}", "off", "off"),
     ("checkpoints", "no_such_setting", "${X}", "false", "false"),

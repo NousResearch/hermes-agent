@@ -59,7 +59,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `agent.codex_websocket` | `true` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `agent.coding_context` | `"auto"` |  |  | [Gateway local sessions](../developer-guide/gateway-local-sessions.md) |
 | `agent.coding_instructions` | empty |  |  | [Event Hooks](../user-guide/features/hooks.md) |
-| `agent.cron_drain_timeout` | `30` | `HERMES_CRON_DRAIN_TIMEOUT` |  | [Messaging Gateway](../user-guide/messaging/index.md) |
+| `agent.cron_drain_timeout` | `30` | `HERMES_CRON_DRAIN_TIMEOUT` **(a value in `.env` wins again after the gateway's first message, unless it serves several profiles)** |  | [Messaging Gateway](../user-guide/messaging/index.md) |
 | `agent.daybreak` | `false` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `agent.disabled_toolsets` | empty |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `agent.empty_response_guard.enabled` | `true` |  |  | [Advanced settings](./advanced-settings.md) |
@@ -67,12 +67,12 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `agent.environment_probe` | `true` |  |  | [Advanced settings](./advanced-settings.md) |
 | `agent.execution_guidance` | `"auto"` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `agent.fast_auto_seconds` | `60` |  |  | [Configuring Models](../user-guide/configuring-models.md) |
-| `agent.gateway_auto_continue_freshness` | `3600` | `HERMES_AUTO_CONTINUE_FRESHNESS` |  | [Gateway Session Lifecycle](../developer-guide/gateway-session-lifecycle.md) |
-| `agent.gateway_notify_interval` | `180` | `HERMES_AGENT_NOTIFY_INTERVAL` |  | [Subagent Delegation](../user-guide/features/delegation.md) |
-| `agent.gateway_startup_restore_drain_timeout` | `30` | `HERMES_STARTUP_RESTORE_DRAIN_TIMEOUT` |  | [Advanced settings](./advanced-settings.md) |
-| `agent.gateway_startup_warmup_timeout` | `20` | `HERMES_STARTUP_WARMUP_TIMEOUT` |  | [Advanced settings](./advanced-settings.md) |
-| `agent.gateway_timeout` | `1800` | `HERMES_AGENT_TIMEOUT` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
-| `agent.gateway_timeout_warning` | `900` | `HERMES_AGENT_TIMEOUT_WARNING` |  | [Advanced settings](./advanced-settings.md) |
+| `agent.gateway_auto_continue_freshness` | `3600` | `HERMES_AUTO_CONTINUE_FRESHNESS` **(a value in `.env` wins again after the gateway's first message, unless it serves several profiles)** |  | [Gateway Session Lifecycle](../developer-guide/gateway-session-lifecycle.md) |
+| `agent.gateway_notify_interval` | `180` | `HERMES_AGENT_NOTIFY_INTERVAL` **(a value in `.env` wins again after the gateway's first message, unless it serves several profiles)** |  | [Subagent Delegation](../user-guide/features/delegation.md) |
+| `agent.gateway_startup_restore_drain_timeout` | `30` | `HERMES_STARTUP_RESTORE_DRAIN_TIMEOUT` **(a value in `.env` wins again after the gateway's first message, unless it serves several profiles)** |  | [Advanced settings](./advanced-settings.md) |
+| `agent.gateway_startup_warmup_timeout` | `20` | `HERMES_STARTUP_WARMUP_TIMEOUT` **(a value in `.env` wins again after the gateway's first message, unless it serves several profiles)** |  | [Advanced settings](./advanced-settings.md) |
+| `agent.gateway_timeout` | `1800` | `HERMES_AGENT_TIMEOUT` **(a value in `.env` wins again after the gateway's first message, unless it serves several profiles)** |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `agent.gateway_timeout_warning` | `900` | `HERMES_AGENT_TIMEOUT_WARNING` **(a value in `.env` wins again after the gateway's first message, unless it serves several profiles)** |  | [Advanced settings](./advanced-settings.md) |
 | `agent.gateway_turn_lease_timeout` | `5` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `agent.image_input_mode` | `"auto"` |  |  | [Subagent Delegation](../user-guide/features/delegation.md) |
 | `agent.intent_ack_continuation` | `"auto"` |  |  | [Advanced settings](./advanced-settings.md) |
@@ -85,11 +85,11 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `agent.reasoning_overrides` | empty |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `agent.reconnect_attention_after` | `7200` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `agent.restart_after_turn_timeout` | `1800` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
-| `agent.restart_drain_timeout` | `0` | `HERMES_RESTART_DRAIN_TIMEOUT` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `agent.restart_drain_timeout` | `0` | `HERMES_RESTART_DRAIN_TIMEOUT` **(a value in `.env` wins again after the gateway's first message, unless it serves several profiles)** |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `agent.run_budget_seconds` | unset |  | `--run-budget` | [Classic gateway client](../developer-guide/gateway-classic-cli.md) |
 | `agent.sanitizer_heal_escalation_threshold` | `3` |  |  | [Advanced settings](./advanced-settings.md) |
 | `agent.service_tier` | empty |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
-| `agent.session_stall_timeout` | `300` | `HERMES_SESSION_STALL_TIMEOUT` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `agent.session_stall_timeout` | `300` | `HERMES_SESSION_STALL_TIMEOUT` **(a value in `.env` wins again after the gateway's first message, unless it serves several profiles)** |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `agent.stall_guards` | `true` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `agent.stream_drain_timeout` | `2.0` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `agent.stream_max_lifetime` | `0` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
@@ -618,7 +618,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `display.battery` | `false` |  |  | [Advanced settings](./advanced-settings.md) |
 | `display.bell_on_complete` | `false` |  |  | [CLI Interface](../user-guide/cli.mdx) |
 | `display.bell_on_prompt` | `false` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
-| `display.busy_input_mode` | `"interrupt"` | `HERMES_GATEWAY_BUSY_INPUT_MODE` |  | [CLI Interface](../user-guide/cli.mdx) |
+| `display.busy_input_mode` | `"interrupt"` | `HERMES_GATEWAY_BUSY_INPUT_MODE` **(a value in `.env` wins again after the gateway's first message, unless it serves several profiles)** |  | [CLI Interface](../user-guide/cli.mdx) |
 | `display.busy_steer_ack_enabled` | `true` | `HERMES_GATEWAY_BUSY_STEER_ACK_ENABLED` **(wins)** |  | [Advanced settings](./advanced-settings.md) |
 | `display.cli_layout` | `"modern"` |  |  | [CLI Interface](../user-guide/cli.mdx) |
 | `display.cli_multiline_shortcuts` | `true` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
@@ -732,7 +732,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `gateway.loop_watchdog_probe_interval_s` | `30.0` |  |  | [Messaging Gateway](../user-guide/messaging/index.md) |
 | `gateway.loop_watchdog_probe_timeout_s` | `10.0` |  |  |  |
 | `gateway.max_inbound_media_bytes` | `134217728` |  |  | [Mattermost](../user-guide/messaging/mattermost.md) |
-| `gateway.media_delivery_allow_dirs` | empty | `HERMES_MEDIA_ALLOW_DIRS` **(wins)** |  |  |
+| `gateway.media_delivery_allow_dirs` | empty | `HERMES_MEDIA_ALLOW_DIRS` **(wins, except in a profile the gateway also serves)** |  |  |
 | `gateway.message_timestamps.enabled` | `false` |  |  | [Messaging Gateway](../user-guide/messaging/index.md) |
 | `gateway.multiplex_profiles` | `true` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `gateway.platform_connect_timeout` | `30` | `HERMES_GATEWAY_PLATFORM_CONNECT_TIMEOUT` **(wins)** |  | [Environment Variables](./environment-variables.md) |
@@ -747,11 +747,11 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `gateway.sessiondb_loop_guard` | `"off"` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `gateway.signal_interrupt_grace_timeout` | `1` |  |  |  |
 | `gateway.startup_watchdog` | `true` | `HERMES_STARTUP_WATCHDOG` **(wins)** |  | [Environment Variables](./environment-variables.md) |
-| `gateway.startup_watchdog_timeout_seconds` | `300` |  |  | [Environment Variables](./environment-variables.md) |
-| `gateway.strict` | `false` | `HERMES_MEDIA_DELIVERY_STRICT` **(wins)** |  | [Running Many Gateways at Once](../user-guide/multi-profile-gateways.md) |
+| `gateway.startup_watchdog_timeout_seconds` | `300` | `HERMES_STARTUP_WATCHDOG_TIMEOUT_S` **(wins)** |  | [Environment Variables](./environment-variables.md) |
+| `gateway.strict` | `false` | `HERMES_MEDIA_DELIVERY_STRICT` **(wins, except in a profile the gateway also serves)** |  | [Running Many Gateways at Once](../user-guide/multi-profile-gateways.md) |
 | `gateway.trust_env` | `true` |  |  | [Messaging Gateway](../user-guide/messaging/index.md) |
-| `gateway.trust_recent_files` | `true` | `HERMES_MEDIA_TRUST_RECENT_FILES` **(wins)** |  |  |
-| `gateway.trust_recent_files_seconds` | `600` |  |  |  |
+| `gateway.trust_recent_files` | `true` | `HERMES_MEDIA_TRUST_RECENT_FILES` **(wins, except in a profile the gateway also serves)** |  |  |
+| `gateway.trust_recent_files_seconds` | `600` | `HERMES_MEDIA_TRUST_RECENT_SECONDS` **(a value in `.env` wins again after the gateway's first message, unless it serves several profiles)** |  |  |
 | `gateway.unmanaged_idle_exit_seconds` | `600` |  |  |  |
 | `gateway.write_sessions_json` | `true` |  |  | [Sessions](../user-guide/sessions.mdx) |
 
@@ -1279,7 +1279,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `terminal.container_disk` | `51200` | `TERMINAL_CONTAINER_DISK` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `terminal.container_memory` | `5120` | `TERMINAL_CONTAINER_MEMORY` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `terminal.container_persistent` | `true` | `TERMINAL_CONTAINER_PERSISTENT` |  | [Terminal Environment Provider Plugins](../developer-guide/terminal-environment-plugin.md) |
-| `terminal.cwd` | `"."` | `TERMINAL_CWD` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `terminal.cwd` | `"."` | `TERMINAL_CWD` **(used unless `config.yaml` names a real folder)** |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `terminal.daemon_term_grace_seconds` | `2.0` |  |  |  |
 | `terminal.daytona_image` | `"nousresearch/hermes-sandbox:desktop"` | `TERMINAL_DAYTONA_IMAGE` |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `terminal.degraded_mode` | `"warn"` | `TERMINAL_DEGRADED_MODE` |  |  |
@@ -1315,7 +1315,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 
 | Setting | Default | Environment | Flag | Explained in |
 |---|---|---|---|---|
-| `timezone` | empty |  |  | [Scheduled Tasks (Cron)](../user-guide/features/cron.md) |
+| `timezone` | empty | `HERMES_TIMEZONE` **(wins outside the gateway)** |  | [Scheduled Tasks (Cron)](../user-guide/features/cron.md) |
 
 ## tool_loop_guardrails [#tool_loop_guardrails]
 
@@ -1582,8 +1582,8 @@ Hermes also reads these. No value ships for them: each part of Hermes that uses 
 | `custom_providers` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `dashboard.kanban` | no default |  |  | [Kanban (Multi-Agent Board)](../user-guide/features/kanban.md) |
 | `dashboard.sessions` | no default |  |  | [Hermes Docker Setup](../user-guide/docker.md) |
-| `display.busy_ack_enabled` | no default | `HERMES_GATEWAY_BUSY_ACK_ENABLED` |  | [Messaging Gateway](../user-guide/messaging/index.md) |
-| `display.busy_text_mode` | no default | `HERMES_GATEWAY_BUSY_TEXT_MODE` |  |  |
+| `display.busy_ack_enabled` | no default | `HERMES_GATEWAY_BUSY_ACK_ENABLED` **(a value in `.env` wins again after the gateway's first message, unless it serves several profiles)** |  | [Messaging Gateway](../user-guide/messaging/index.md) |
+| `display.busy_text_mode` | no default | `HERMES_GATEWAY_BUSY_TEXT_MODE` **(a value in `.env` wins again after the gateway's first message, unless it serves several profiles)** |  |  |
 | `fallback_model` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `filter_silence_narration` | no default |  |  |  |
 | `group_sessions` | no default |  |  | [Sessions](../user-guide/sessions.mdx) |

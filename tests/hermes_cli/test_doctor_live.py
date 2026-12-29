@@ -157,15 +157,28 @@ class TestConfiguredOnlySelection:
                                 lambda: {kind: {"provider": provider, provider: section}})
             return {r.name: r.status for r in run_live_checks([])}[kind.upper()]
 
-        # Only the config key reaches providers without an env override of their own.
-        assert status({"base_url": "http://127.0.0.1:8880/v1"}) == "skip"
+        if provider != "groq":  # transcription ignores stt.groq.base_url
+            assert status({"base_url": "http://127.0.0.1:8880/v1"}) == "skip"
         if url_env:
             monkeypatch.setenv(url_env, "http://127.0.0.1:8880/v1")
-            assert status({}) == "skip"
+            assert status({}) == status({"base_url": "  "}) == "skip"
             monkeypatch.delenv(url_env)
         assert sent == []
         assert status({}) == "pass"
         assert len(sent) == 1
+
+    def test_groq_endpoint_is_the_one_transcription_uses(self, monkeypatch):
+        monkeypatch.setenv("GROQ_API_KEY", "tok-TEST")
+        monkeypatch.setattr(doctor_live, "_http_get", lambda *a, **k: SimpleNamespace(status_code=200))
+
+        def status(base_url):
+            monkeypatch.setattr("hermes_cli.config.load_config_readonly",
+                                lambda: {"stt": {"provider": "groq", "groq": {"base_url": base_url}}})
+            return {r.name: r.status for r in run_live_checks([])}["STT"]
+
+        assert status("http://127.0.0.1:8880/v1") == "pass"
+        monkeypatch.setenv("GROQ_BASE_URL", "http://127.0.0.1:8880/v1")
+        assert status("https://api.groq.com/openai/v1") == "skip"
 
     def test_mcp_servers_probed_per_configured_server(self, monkeypatch):
         monkeypatch.setattr(

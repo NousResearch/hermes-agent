@@ -131,8 +131,10 @@ def _probe_audio(kind: str, config: dict, timeout: float) -> ProbeResult:
         return ProbeResult(name, "skip", f"(provider '{provider}' — no live probe implemented)")
     url, env_var, scheme = _AUDIO_PROBES[provider]
     section = (config.get(kind) or {}).get(provider)
-    base_url = section.get("base_url") if isinstance(section, dict) else None
-    if detail := _self_hosted(base_url or os.getenv(_AUDIO_URL_ENV.get((kind, provider), ""), ""), url):
+    # Groq transcription reads GROQ_BASE_URL only; a ``stt.groq.base_url`` changes nothing there.
+    base_url = section.get("base_url") if isinstance(section, dict) and provider != "groq" else None
+    base_url = str(base_url or "").strip() or os.getenv(_AUDIO_URL_ENV.get((kind, provider), ""), "")
+    if detail := _self_hosted(base_url, url):
         return ProbeResult(name, "skip", f"({provider}) {detail}")
     key = os.getenv(env_var, "").strip()
     if not key:

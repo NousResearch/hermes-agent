@@ -14,6 +14,7 @@ from typing import Optional
 from agent.skill_preprocessing import _INLINE_SHELL_RE
 from tools.skill_manager_guards import _is_background_review
 from tools.skills_guard import Finding, _determine_verdict
+from utils.files import read_regular_text
 
 logger = logging.getLogger("tools.skill_manager_tool")
 
@@ -55,7 +56,8 @@ def _snippet_findings(skill_dir: Path, files: list[Path]) -> list[tuple[tuple[st
     for path in files:
         if path.name.upper() != "SKILL.MD" or not path.is_file():
             continue
-        text, rel = path.read_bytes().decode("utf-8-sig", errors="replace"), str(path.relative_to(skill_dir))
+        # skill_view's own reader: a lone CR is a line break there, and a snippet ends at a line break.
+        text, rel = read_regular_text(path, errors="replace"), str(path.relative_to(skill_dir))
         for m in _INLINE_SHELL_RE.finditer(text):
             if command := m.group(1).strip():
                 key = (rel, "inline_shell_added", "critical", hashlib.sha256(command.encode("utf-8", "replace")).hexdigest())

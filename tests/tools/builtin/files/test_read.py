@@ -24,6 +24,18 @@ def _j(raw: str) -> dict:
     return json.loads(raw)
 
 
+def test_missing_folder_note_is_not_repeated_after_the_folder_appears(tmp_path, monkeypatch):
+    """The short-lived miss cache rechecks only the file, so it must not replay a claim about its folder."""
+    _bind_local(monkeypatch, tmp_path)
+    wanted = tmp_path / "gone" / "a.py"
+    assert "does not exist" in _j(read_file_tool(str(wanted), task_id="folder-note"))["error"]
+    wanted.parent.mkdir()
+    (wanted.parent / "ab.py").write_text("x = 1\n", encoding="utf-8")
+    again = _j(read_file_tool(str(wanted), task_id="folder-note"))
+    assert "does not exist" not in again["error"], again
+    assert again["similar_files"] == [str(wanted.parent / "ab.py")]
+
+
 @pytest.mark.parametrize("search", [False, True])
 def test_compaction_restarts_only_the_target_tasks_repeat_guard(tmp_path, monkeypatch, search):
     _bind_local(monkeypatch, tmp_path)
@@ -377,6 +389,24 @@ def test_utf16_and_binary_disclosure_and_raw_read_cap(tmp_path, monkeypatch, nat
     assert r_stale.error and "too large" in r_stale.error and not r_stale.content
     r_ok = ops.read_file_raw(str(small))
     assert r_ok.error is None and r_ok.content == "ok\n"
+
+
+@pytest.mark.parametrize("native", [True, False], ids=["native", "shell"])
+def test_utf16_empty_and_past_eof_read_like_utf8(tmp_path, monkeypatch, native):
+    """A BOM-only UTF-16 file reads as empty (no U+FFFD line), and a past-EOF offset
+    names the recovery offset, like the UTF-8 path."""
+    _bind_local(monkeypatch, tmp_path)
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "1" if native else "0")
+    for name, data in (("le.txt", b"\xff\xfe"), ("be.txt", b"\xfe\xff")):
+        (tmp_path / name).write_bytes(data)
+        r = _j(read_file_tool(str(tmp_path / name), task_id=f"empty-{name}"))
+        assert (r["content"], r["total_lines"], r.get("error")) == ("", 0, None), r
+        assert "empty" in r["hint"]
+    two = tmp_path / "two.txt"
+    two.write_bytes("a\nb\n".encode("utf-16"))
+    r = _j(read_file_tool(str(two), offset=9, task_id="eof"))
+    assert (r["content"], r["total_lines"]) == ("", 2)
+    assert "Retry with offset <= 2" in r["hint"] and "Transcoded from" in r["hint"]
 
 
 def test_shell_monster_line_clamp_utf8_safe_and_past_eof_note(tmp_path, monkeypatch):

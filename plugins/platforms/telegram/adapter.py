@@ -5989,9 +5989,14 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 log_fn(event)
             await self.handle_message(event)
             event = None
+            self._schedule_held_inbound_redispatch()  # hand-off works again: replay what an earlier failure left held
         except asyncio.CancelledError:
-            if event is not None:
+            if event is not None and getattr(event, "_gateway_accepted", None) is not True:
                 self._hold_inbound_event(event, where=f"{where}-flush-cancelled")
+            raise
+        except Exception:
+            if event is not None and getattr(event, "_gateway_accepted", None) is not True:
+                self._hold_inbound_event(event, where=f"{where}-flush-failed")
             raise
         finally:
             if committed.get((where, key)) is current_task:

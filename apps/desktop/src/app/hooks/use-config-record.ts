@@ -133,7 +133,9 @@ const writeHermesConfigCache =
   (keyFor: () => ReturnType<typeof hermesConfigKey>) =>
   (
     next:
-      HermesConfigRecord | undefined | ((previous: HermesConfigRecord | undefined) => HermesConfigRecord | undefined)
+      | HermesConfigRecord
+      | undefined
+      | ((previous: HermesConfigRecord | undefined) => HermesConfigRecord | undefined)
   ) =>
     void queryClient.setQueryData<HermesConfigRecord>(keyFor(), previous => {
       const record = typeof next === 'function' ? next(previous) : next

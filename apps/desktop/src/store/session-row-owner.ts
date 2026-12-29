@@ -43,10 +43,7 @@ export function sessionRowMatchesOwner(row: SessionInfo, owner?: null | SessionR
  * the write — an unpin, say — to that other chat (#148392). Only an unconstrained lookup takes the
  * first match, for a stale route or an unlisted stub.
  */
-export function sessionRowForOwner(
-  sessionId: string,
-  owner?: null | SessionRowOwner
-): SessionInfo | undefined {
+export function sessionRowForOwner(sessionId: string, owner?: null | SessionRowOwner): SessionInfo | undefined {
   return ownerLookupSessionRows()
     .filter(row => sessionMatchesStoredId(row, sessionId))
     .find(row => sessionRowMatchesOwner(row, owner))

@@ -4,7 +4,10 @@ import { sameList, sameShallow } from './same-props'
 
 /** Two maps holding the same values under the same keys, in the same order. */
 export function sameMap(a: ReadonlyMap<unknown, unknown>, b: ReadonlyMap<unknown, unknown>): boolean {
-  return a === b || (a.size === b.size && sameList([...a.keys()], [...b.keys()]) && sameList([...a.values()], [...b.values()]))
+  return (
+    a === b ||
+    (a.size === b.size && sameList([...a.keys()], [...b.keys()]) && sameList([...a.values()], [...b.values()]))
+  )
 }
 
 /**

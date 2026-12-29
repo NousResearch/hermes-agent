@@ -447,7 +447,13 @@ export function DesktopOnboardingOverlay({
           ) : showPicker ? (
             <Picker ctx={ctx} />
           ) : (
-            <FlowPanel ctx={ctx} flow={flow} leaving={leaving} manual={onboarding.manual} onBegin={finalizeOnboarding} />
+            <FlowPanel
+              ctx={ctx}
+              flow={flow}
+              leaving={leaving}
+              manual={onboarding.manual}
+              onBegin={finalizeOnboarding}
+            />
           )
         ) : (
           <Preparing boot={boot} />

@@ -104,19 +104,20 @@ async def _compact_and_settle(runner):
 
 
 @pytest.mark.asyncio
-async def test_standalone_gateway_compacts_inside_the_launch_profile_scope(make_runner):
+async def test_standalone_gateway_compacts_inside_the_launch_profile_scope(make_runner, monkeypatch):
     """``multiplex_profiles`` off still binds the launch scope: once a hosted room flips the
     credential guard, an unscoped summary would fail closed on every credential read."""
     runner = make_runner({"k1": _entry("k1", "s1", _source())}, ["k1"])
     scope = []
 
-    @contextlib.contextmanager
-    def launch_scope():
+    @contextlib.asynccontextmanager
+    async def launch_scope():
         scope.append("entered")
         yield
         scope.append("exited")
 
-    runner._standalone_launch_scope = launch_scope
+    monkeypatch.setattr(
+        "tui_gateway.launch_profile_policy.async_launch_profile_scope_if_multiplexed", launch_scope)
 
     async def compress(source, entry, history, request, *, trigger=None, session_agent=None):
         runner.compacted.append((entry.session_id, trigger, list(scope)))

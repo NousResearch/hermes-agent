@@ -154,7 +154,7 @@ class GatewayGoalsMixin:
         for quick_key, (source, session_id) in list(watch.items()):
             try:
                 # Async twin: scope build reads the profile .env; keep it off the loop (#178889).
-                async with self._async_profile_scope_for_source(source):
+                async with self._async_profile_scope_for_source(source, uncached_fallback=True):
                     await self._heartbeat_poll_watch(watch, quick_key, source, session_id)
             except Exception as exc:
                 logger.debug("heartbeat poll for %s failed: %s", quick_key, exc)

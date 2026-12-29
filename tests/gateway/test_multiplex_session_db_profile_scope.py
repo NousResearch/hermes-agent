@@ -851,3 +851,35 @@ def test_undo_leaves_a_sibling_profiles_transcript_of_the_same_id_alone(
     for other in shared_id_store._entries:
         rows = shared_id_store._persistence_for_key(other).messages.read_conversation("shared")
         assert bool(rows) is (other != key)
+
+
+def test_a_queued_write_keeps_its_profile_when_a_siblings_turn_drains_the_queue(shared_id_store, monkeypatch):
+    """The retry queue is per session id, so with a shared id the next turn may be the other profile's."""
+    from gateway.session_context import clear_session_vars, set_session_vars
+
+    first, second = shared_id_store._entries
+    resolve = shared_id_store._persistence_for_key
+
+    def append(key, text):
+        tokens = set_session_vars(session_key=key, session_id="shared")
+        try:
+            shared_id_store.append_to_transcript("shared", {"role": "user", "content": text})
+        finally:
+            clear_session_vars(tokens)
+
+    for failed, draining in ((first, second), (second, first)):
+        with monkeypatch.context() as outage:
+            outage.setattr(shared_id_store, "_persistence_for_key", lambda _key: None)
+            append(failed, f"late in {failed}")
+        append(draining, f"next in {draining}")
+
+    for key in (first, second):
+        texts = [m.content for m in resolve(key).messages.read_conversation("shared")]
+        assert texts[2:] and all(text.endswith(key) for text in texts if text != "done")
+        assert {f"late in {key}", f"next in {key}"} <= set(texts)
+
+
+def test_the_process_environment_is_not_a_bound_turn(shared_id_store, monkeypatch):
+    first, second = shared_id_store._entries
+    monkeypatch.setenv("HERMES_SESSION_KEY", second)
+    assert shared_id_store._owner_key_for_session_id("shared") == first

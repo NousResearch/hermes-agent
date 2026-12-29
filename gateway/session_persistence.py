@@ -306,11 +306,11 @@ class SessionPersistenceMixin(SessionStoreHost):
         if not session_id:
             return None
         try:
-            keys = [entry.session_key for entry in list(self._entries.values()) if entry.session_id == session_id]
+            keys = self._route_keys_for_session_id(session_id)
             if keys:
                 if len(keys) > 1:
-                    from gateway.session_context import get_session_env
-                    bound = get_session_env("HERMES_SESSION_KEY", "")
+                    from gateway.session_context import bound_session_env
+                    bound = bound_session_env("HERMES_SESSION_KEY")
                     if bound in keys:
                         return bound
                     return next((key for key in keys if self._scope_serves_key(key)), keys[0])
@@ -319,13 +319,19 @@ class SessionPersistenceMixin(SessionStoreHost):
             pass  # bare stores / foreign entry objects in suites
         return self._state.session_owner_hints.get(session_id)
 
+    def _route_keys_for_session_id(self, session_id: str) -> list[str]:
+        """Every routing key that carries *session_id*, in index order."""
+        return [key for key, entry in list(self._entries.items()) if entry.session_id == session_id]
+
     def _scope_serves_key(self, session_key: str) -> bool:
         """Whether the bound profile scope is the one *session_key* runs in; False with none bound."""
         from hermes_constants import get_hermes_home_override
         scope = get_hermes_home_override()
+        if not scope:
+            return False
         home = (self._profile_home_for_key(session_key) if self._named_profile_for_key(session_key)
                 else getattr(self, "_routing_home", None))
-        return bool(scope and home) and Path(scope) == home
+        return home is not None and Path(scope) == home
 
     def _persistence_for_session_id(self, session_id: Optional[str]):
         """The storage interface handle on the store holding *session_id*'s row (owner from the index or a

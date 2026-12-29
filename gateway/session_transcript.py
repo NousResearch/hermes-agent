@@ -187,7 +187,11 @@ class SessionTranscriptMixin(SessionStoreHost):
     def _enqueue_transcript_message(self, session_id: str, message: dict[str, Any]) -> list:
         """Queue *message* (retry lock held); evicts + spools the oldest past the cap."""
         pending = self._dirty_transcripts.setdefault(session_id, [])
-        pending.append(dict(message))
+        queued = dict(message)
+        if len(self._route_keys_for_session_id(session_id)) > 1:
+            # Another profile's turn may drain this queue: keep the store this turn resolved.
+            queued["_route_key"] = self._owner_key_for_session_id(session_id)
+        pending.append(queued)
         # Cap pending messages per session to avoid unbounded memory growth when the DB is persistently
         # broken. Spool the evicted oldest message to the on-disk pending spool (same machinery
         # flush_pending_to_file uses at shutdown) so a runtime cap rotation does not silently discard it
@@ -450,7 +454,8 @@ class SessionTranscriptMixin(SessionStoreHost):
 
     def _append_transcript_message(self, session_id: str, message: dict[str, Any]) -> None:
         """Write one transcript row. Caller handles retry queuing."""
-        store = self._persistence_for_session_id(session_id)
+        route_key = message.get("_route_key")
+        store = self._persistence_for_key(route_key) if route_key else self._persistence_for_session_id(session_id)
         if store is None:
             # Named profile with no resolvable home yet: defer (caller queues) instead of writing
             # into the ambient store.

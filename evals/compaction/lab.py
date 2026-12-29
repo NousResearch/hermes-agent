@@ -11,6 +11,8 @@ from pathlib import Path
 
 from hermes_cli.profile_transfer_receive import publish_new
 
+_RUN_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,95}")
+
 
 def _regular(path: Path) -> Path:
     if path.is_symlink() or not path.is_file():
@@ -43,7 +45,7 @@ def _copy(source: Path, target: Path) -> None:
 
 def save(root: Path, name: str, note: Path, files: list[Path]) -> Path:
     """Publish the note and only the explicitly selected evidence, together."""
-    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,95}", name):
+    if not _RUN_ID.fullmatch(name):
         raise ValueError(f"invalid run id: {name}")
     if root.is_symlink():
         raise ValueError(f"linked findings directory: {root}")
@@ -71,7 +73,7 @@ def verify(root: Path) -> list[Path]:
         raise ValueError(f"linked findings directory: {root}")
     notes = []
     for entry in sorted(root.iterdir()):
-        if entry.name.startswith(".pending-") or entry.name == "README.md":
+        if not _RUN_ID.fullmatch(entry.name):
             continue
         actual = _manifest(entry)
         manifest = entry / "manifest.json"

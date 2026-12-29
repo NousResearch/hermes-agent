@@ -10,7 +10,6 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-import hermes_yaml
 import home_retirement
 
 
@@ -130,6 +129,8 @@ class InvalidConsentConfig(ValueError):
 
 
 def _is_redacted_export(path: Path) -> bool:
+    import hermes_yaml
+
     # Check a scratch string only. Never rewrite the exported placeholders.
     try:
         text = path.read_text(encoding="utf-8-sig")  # config-reader: ok — unpublished local copy
@@ -154,6 +155,7 @@ def _is_redacted_export(path: Path) -> bool:
 def read_consent_config(config_path: Path, *, allow_redacted: bool = False) -> Optional[dict]:
     """Keep a missing file distinct from an empty mapping. Only a fresh import or install can
     accept an unparseable export (redacted ``***``): it has no local approvals to carry over."""
+    import hermes_yaml
     from hermes_cli.config_backend import read_config_doc
     try:
         cfg = read_config_doc(config_path)

@@ -1,5 +1,8 @@
 """Exercise the filesystem boundary, including two agents using the same id."""
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from threading import Barrier
 
 import pytest
@@ -24,7 +27,19 @@ def test_publish_only_selected_evidence_and_reopen(inputs):
     assert verify(root) == [entry / "finding.md"]
     assert list((entry / "evidence").iterdir()) == [entry / "evidence" / card.name]
     (root / ".pending-interrupted").mkdir()
+    (root / ".DS_Store").touch()
+    (root / "note.md~").touch()
     assert verify(root)[0].read_text() == note.read_text()
+
+
+def test_save_without_site_packages(inputs):
+    root, note, card = inputs
+    subprocess.run(
+        [sys.executable, "-S", "-m", "evals.compaction.lab", str(root.parent),
+         "save", "offline", str(note), str(card)],
+        cwd=Path(__file__).resolve().parents[2], env={}, check=True, timeout=30,
+    )
+    assert verify(root) == [root / "offline" / "finding.md"]
 
 
 def test_one_complete_winner(inputs):

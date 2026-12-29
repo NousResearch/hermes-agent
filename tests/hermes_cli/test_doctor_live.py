@@ -53,7 +53,8 @@ def _args(live: bool = True) -> argparse.Namespace:
 def _clean_env(monkeypatch):
     """Strip backend credentials so each test opts in explicitly."""
     for var in ("FIRECRAWL_API_KEY", "FIRECRAWL_API_URL", "FAL_KEY", "OPENAI_API_KEY",
-                "ELEVENLABS_API_KEY", "GROQ_API_KEY"):
+                "ELEVENLABS_API_KEY", "GROQ_API_KEY", "STT_OPENAI_BASE_URL", "GROQ_BASE_URL",
+                "ELEVENLABS_STT_BASE_URL"):
         monkeypatch.delenv(var, raising=False)
     # Default: empty config, no MCP servers, local tts/stt.
     monkeypatch.setattr("hermes_cli.config.load_config_readonly", dict)
@@ -131,6 +132,40 @@ class TestConfiguredOnlySelection:
         assert "self-hosted" in results["Firecrawl"].detail
         assert issues == []
 
+    def test_firecrawl_cloud_url_is_still_probed(self, monkeypatch):
+        monkeypatch.setenv("FIRECRAWL_API_KEY", "fc-test")
+        monkeypatch.setenv("FIRECRAWL_API_URL", "https://api.firecrawl.dev/")
+        monkeypatch.setattr(doctor_live, "_http_get", lambda *a, **k: SimpleNamespace(status_code=200))
+        assert {r.name: r.status for r in run_live_checks([])}["Firecrawl"] == "pass"
+
+    @pytest.mark.parametrize("kind, provider, key_env, url_env", [
+        ("tts", "openai", "OPENAI_API_KEY", None),
+        ("tts", "elevenlabs", "ELEVENLABS_API_KEY", None),
+        ("stt", "openai", "OPENAI_API_KEY", "STT_OPENAI_BASE_URL"),
+        ("stt", "groq", "GROQ_API_KEY", "GROQ_BASE_URL"),
+        ("stt", "elevenlabs", "ELEVENLABS_API_KEY", "ELEVENLABS_STT_BASE_URL"),
+    ])
+    def test_audio_key_of_a_self_hosted_server_is_not_sent_to_the_vendor(
+            self, monkeypatch, kind, provider, key_env, url_env):
+        monkeypatch.setenv(key_env, "tok-TEST")
+        sent = []
+        monkeypatch.setattr(doctor_live, "_http_get",
+                            lambda url, **_: sent.append(url) or SimpleNamespace(status_code=200))
+
+        def status(section):
+            monkeypatch.setattr("hermes_cli.config.load_config_readonly",
+                                lambda: {kind: {"provider": provider, provider: section}})
+            return {r.name: r.status for r in run_live_checks([])}[kind.upper()]
+
+        # Only the config key reaches providers without an env override of their own.
+        assert status({"base_url": "http://127.0.0.1:8880/v1"}) == "skip"
+        if url_env:
+            monkeypatch.setenv(url_env, "http://127.0.0.1:8880/v1")
+            assert status({}) == "skip"
+            monkeypatch.delenv(url_env)
+        assert sent == []
+        assert status({}) == "pass"
+        assert len(sent) == 1
 
     def test_mcp_servers_probed_per_configured_server(self, monkeypatch):
         monkeypatch.setattr(

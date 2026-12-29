@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { resolveBrandIcon } from './brand-icon'
+import { resolveBrandIcon, resolveModelBrandIcon } from './brand-icon'
 
 describe('resolveBrandIcon', () => {
   it('resolves a registrable domain to a brand glyph', () => {
@@ -39,5 +39,19 @@ describe('resolveBrandIcon', () => {
     // `github.io` is a real entry; a lone `io` must not inherit it.
     expect(resolveBrandIcon('io')).toBeNull()
     expect(resolveBrandIcon('com')).toBeNull()
+  })
+})
+
+
+describe('resolveModelBrandIcon', () => {
+  it('matches a model family keyword inside a custom endpoint id', () => {
+    expect(resolveModelBrandIcon('my-gateway.local/claude-haiku-4-5')).toBeTruthy()
+    expect(resolveModelBrandIcon('cline-nemotron-3-5-super-vl')).toBeTruthy()
+    expect(resolveModelBrandIcon('gateway-mistral-small')).toBeTruthy()
+  })
+
+  it('returns null when no family keyword is present', () => {
+    expect(resolveModelBrandIcon('antigravity-untagged')).toBeNull()
+    expect(resolveModelBrandIcon('')).toBeNull()
   })
 })

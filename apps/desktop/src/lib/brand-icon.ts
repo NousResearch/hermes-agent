@@ -22,6 +22,7 @@ import {
   SiCursor,
   SiDatadog,
   SiDebian,
+  SiDeepseek,
   SiDeno,
   SiDevdotto,
   SiDigitalocean,
@@ -41,6 +42,7 @@ import {
   SiGhost,
   SiGitea,
   SiGithub,
+  SiGithubcopilot,
   SiGitlab,
   SiGmail,
   SiGo,
@@ -62,9 +64,11 @@ import {
   SiInternetarchive,
   SiItchdotio,
   SiJenkins,
+  SiJetbrains,
   SiJira,
   SiJupyter,
   SiKaggle,
+  SiKimi,
   SiKofi,
   SiKotlin,
   SiKubernetes,
@@ -74,9 +78,12 @@ import {
   SiMastodon,
   SiMdnwebdocs,
   SiMedium,
+  SiMeta,
+  SiMinimax,
   SiMiro,
   SiMistralai,
   SiMongodb,
+  SiMoonshotai,
   SiNetflix,
   SiNetlify,
   SiNodedotjs,
@@ -85,6 +92,7 @@ import {
   SiNvidia,
   SiObsidian,
   SiOllama,
+  SiOpencode,
   SiOpenrouter,
   SiOpenstreetmap,
   SiOverleaf,
@@ -102,6 +110,7 @@ import {
   SiPython,
   SiPytorch,
   SiQuora,
+  SiQwen,
   SiRailway,
   SiRaspberrypi,
   SiRaycast,
@@ -160,6 +169,7 @@ import {
   SiWindsurf,
   SiWordpress,
   SiX,
+  SiXiaomi,
   SiYcombinator,
   SiYelp,
   SiYoutube,
@@ -421,6 +431,52 @@ export function resolveBrandIcon(hostname: string): BrandIcon | null {
     const icon = BRAND_ICONS[parts.slice(i).join('.')]
 
     if (icon) {
+      return icon
+    }
+  }
+
+  return null
+}
+
+// Model-name keywords for the model catalog menu. Custom endpoints expose
+// models under arbitrary ids (`my-gateway.local/claude-haiku-4-5`),
+// so the provider slug alone cannot pick a mark; the family keyword inside
+// the id can. First match wins, so order specific families before vendors.
+const MODEL_BRAND_KEYWORDS: ReadonlyArray<readonly [string, BrandIcon]> = [
+  ['claude', SiClaude],
+  ['anthropic', SiAnthropic],
+  ['gemini', SiGooglegemini],
+  ['mistral', SiMistralai],
+  ['nemotron', SiNvidia],
+  ['nvidia', SiNvidia],
+  ['grok', SiX],
+  ['perplexity', SiPerplexity],
+  ['ollama', SiOllama],
+  ['huggingface', SiHuggingface],
+  ['opencode', SiOpencode],
+  ['deepseek', SiDeepseek],
+  ['llama', SiMeta],
+  ['openrouter', SiOpenrouter],
+  ['junie', SiJetbrains],
+  ['jetbrains', SiJetbrains],
+  ['mimo', SiXiaomi],
+  ['xiaomi', SiXiaomi],
+  ['qwen', SiQwen],
+  ['kimi', SiKimi],
+  ['moonshot', SiMoonshotai],
+  ['minimax', SiMinimax],
+  ['antigravity', SiGoogle],
+  ['copilot', SiGithubcopilot],
+  ['gemma', SiGoogle],
+  ['google', SiGoogle]
+]
+
+/** Resolve a model id (or label/provider text) to its family brand glyph. */
+export function resolveModelBrandIcon(modelText: string): BrandIcon | null {
+  const text = modelText.toLowerCase()
+
+  for (const [keyword, icon] of MODEL_BRAND_KEYWORDS) {
+    if (text.includes(keyword)) {
       return icon
     }
   }

@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest'
 
+import { summarizeToolRun } from '@/components/assistant-ui/tool/run-summary'
 import { resolveBrandIconByName } from '@/lib/brand-icon'
 import { brandFor } from '@/lib/mcp-brands'
-import { mcpToolName, toolServiceSubject } from '@/lib/tool-service-logo'
+import {
+  formatServiceToolTitle,
+  hermesNativeToolLabels,
+  isHermesNativeTool,
+  mcpToolName,
+  toolServiceSubject
+} from '@/lib/tool-service-logo'
 
 describe('mcpToolName', () => {
   it('parses server and action from mcp__<server>__<tool>', () => {
@@ -60,6 +67,56 @@ describe('toolServiceSubject', () => {
     expect(toolServiceSubject('terminal', undefined)).toBeNull()
     expect(toolServiceSubject('read_file', 'read_file')).toBeNull()
     expect(toolServiceSubject('web_search', undefined)).toBeNull()
+    expect(toolServiceSubject('memory', undefined)).toBeNull()
+  })
+
+  it('resolves Hermes-native session, agent, and platform tools to the Hermes mark', () => {
+    expect(isHermesNativeTool('session_search')).toBe(true)
+    expect(isHermesNativeTool('delegate_task')).toBe(true)
+    expect(isHermesNativeTool('kanban_create')).toBe(true)
+    expect(isHermesNativeTool('terminal')).toBe(false)
+
+    expect(toolServiceSubject('session_search', undefined)).toEqual({
+      hermes: true,
+      name: 'hermes',
+      title: 'Hermes'
+    })
+  })
+})
+
+describe('formatServiceToolTitle', () => {
+  it('formats connector and MCP tool names cleanly without internal prefixes or MCP jargon', () => {
+    expect(formatServiceToolTitle('connectors__slack__send_message')).toBe('Slack · Send message')
+    expect(formatServiceToolTitle('mcp__linear__list_issues')).toBe('Linear · List issues')
+    expect(formatServiceToolTitle('mcp__stripe_mcp__create_invoice')).toBe('Stripe · Create invoice')
+    expect(formatServiceToolTitle('connectors__slack__slack_post_message')).toBe('Slack · Post message')
+    expect(formatServiceToolTitle('terminal')).toBeNull()
+  })
+
+  it('provides polished human-readable labels for Hermes-native tools', () => {
+    expect(hermesNativeToolLabels('session_search')).toEqual({
+      done: 'Searched past chats',
+      pending: 'Searching past chats'
+    })
+    expect(hermesNativeToolLabels('kanban_create')).toEqual({
+      done: 'Created a task',
+      pending: 'Creating a task'
+    })
+  })
+
+  it('summarizes integration runs cleanly without mentioning MCP or connectors', () => {
+    const summary = summarizeToolRun(
+      [
+        { result: '{"ok":true}', toolName: 'connectors__slack__send_message' },
+        { result: '{"issues":[]}', toolName: 'mcp__linear__list_issues' },
+        { args: { command: 'git status' }, result: '{"exit_code":0}', toolName: 'terminal' }
+      ],
+      false
+    )
+
+    expect(summary).toBe('Used Slack, used Linear, ran 1 command')
+    expect(summary.toLowerCase()).not.toContain('mcp')
+    expect(summary.toLowerCase()).not.toContain('connector')
   })
 })
 

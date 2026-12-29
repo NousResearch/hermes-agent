@@ -10,13 +10,16 @@ import { summarizeToolRun } from '@/components/assistant-ui/tool/run-summary'
 import { ranOnUserDevice, UserDeviceMark } from '@/components/assistant-ui/tool/user-device-badge'
 import { WorkTaskList, type WorkTaskRowModel, workTaskStatus } from '@/components/assistant-ui/tool/work-task'
 import { SCAFFOLD_LABEL_CLASS, SCAFFOLD_META_CLASS, ScaffoldRow } from '@/components/chat/scaffold-row'
+import { ToolServiceLogo } from '@/components/ui/connector-logo'
 import { useI18n } from '@/i18n'
 import type { Translations } from '@/i18n/types'
 import { connectorTitle } from '@/lib/connector-tools'
 import { stripReasoningBlocks } from '@/lib/markdown-preprocess'
 import { hasReadableReasoning } from '@/lib/reasoning-blocks'
 import { isSilentTool, keepsWhenWorkFolded } from '@/lib/tool-render-class'
+import { toolServiceSubject } from '@/lib/tool-service-logo'
 import { useSessionSlice } from '@/lib/use-session-slice'
+import { $mcpServerLogos } from '@/store/mcp-server-logos'
 import { $subagentsBySession } from '@/store/subagents'
 
 /**
@@ -370,7 +373,8 @@ function connectionNames(args: unknown): string[] {
     }
 
     const record = parseMaybeObject(entry)
-    const name = typeof record.name === 'string' ? record.name : typeof record.connector === 'string' ? record.connector : ''
+    const name =
+      typeof record.name === 'string' ? record.name : typeof record.connector === 'string' ? record.connector : ''
 
     return name.trim() ? [name.trim().toLowerCase()] : []
   })
@@ -461,7 +465,14 @@ function turnWorkAction(rowId: string, index: number, part: WorkPart): TurnWorkA
   const label = connection
     ? ''
     : summarizeToolRun(
-        [{ args: part.args, ...(part.isError !== undefined ? { isError: part.isError } : {}), result: part.result, toolName }],
+        [
+          {
+            args: part.args,
+            ...(part.isError !== undefined ? { isError: part.isError } : {}),
+            result: part.result,
+            toolName
+          }
+        ],
         false
       )
 
@@ -493,7 +504,14 @@ const readLength = (text: string) =>
 
 /** A message's parts, cut at its prose and at the cards the fold keeps. */
 function workSpans(parts: readonly WorkPart[]): RowWorkSpan[] {
-  const spanFrom = (from: number): RowWorkSpan => ({ at: -1, calls: 0, from, thought: false, to: ALL_PARTS, userDevice: false })
+  const spanFrom = (from: number): RowWorkSpan => ({
+    at: -1,
+    calls: 0,
+    from,
+    thought: false,
+    to: ALL_PARTS,
+    userDevice: false
+  })
   const spans = [spanFrom(0)]
 
   parts.forEach((part, index) => {
@@ -672,7 +690,9 @@ function cutoffFor(fold: FoldState | null, messageId: string): number {
 export function workFolded(fold: FoldParts, messageId: string, index: number): boolean {
   const answerAt = fold.lateAfter[messageId]
 
-  return index <= (fold.cutoffs[messageId] ?? -1) || (answerAt !== undefined && Number.isFinite(index) && index > answerAt)
+  return (
+    index <= (fold.cutoffs[messageId] ?? -1) || (answerAt !== undefined && Number.isFinite(index) && index > answerAt)
+  )
 }
 
 const partShown = (fold: FoldState, messageId: string, index: number) =>
@@ -753,7 +773,10 @@ const SettledTasks = memo(function SettledTasks({ tasks }: { tasks: readonly Tur
       const child = live.find(
         row =>
           row.id === `delegate-tool:${task.id}` ||
-          (task.delegationId && row.delegationId === task.delegationId && row.taskIndex === index && row.goal === task.goal)
+          (task.delegationId &&
+            row.delegationId === task.delegationId &&
+            row.taskIndex === index &&
+            row.goal === task.goal)
       )
 
       if (!child) {
@@ -790,6 +813,7 @@ export const TurnWorkSummary = memo(function TurnWorkSummary({
   userDevice: boolean
 }): ReactNode {
   const { t } = useI18n()
+  const mcpServerLogos = useStore($mcpServerLogos)
   const copy = t.assistant.thread.work
   const tasks = action?.tasks && action.tasks.length > 0 ? action.tasks : undefined
   const runningTasks = tasks?.filter(task => task.status === 'checking') ?? []
@@ -819,13 +843,19 @@ export const TurnWorkSummary = memo(function TurnWorkSummary({
     )
   }
 
-  const label = action ? actionLabel(action, copy) : durationS === undefined ? t.assistant.thread.worked : t.assistant.thread.workedFor(formatWorkDuration(durationS))
+  const label = action
+    ? actionLabel(action, copy)
+    : durationS === undefined
+      ? t.assistant.thread.worked
+      : t.assistant.thread.workedFor(formatWorkDuration(durationS))
   const actionDuration = action?.durationS
   const details = !action || action.hasDetail
+  const actionService = action ? toolServiceSubject(action.toolName, undefined, mcpServerLogos) : null
 
   return (
     <div className="min-w-0" data-conversation-scaffold="" data-slot="aui_turn-work-summary">
       <ScaffoldRow onToggle={details ? onToggle : undefined} open={open}>
+        {actionService && <ToolServiceLogo fallback={null} size="0.875rem" subject={actionService} />}
         <span className={SCAFFOLD_LABEL_CLASS}>{label}</span>
         {actionDuration !== undefined && (
           <span className={SCAFFOLD_META_CLASS}> · {formatDurationSeconds(actionDuration)}</span>

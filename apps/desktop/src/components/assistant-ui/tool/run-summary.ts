@@ -1,6 +1,7 @@
 import { translateNow } from '@/i18n'
 import { summarizeShellCommand } from '@/lib/summarize-command'
 import { firstStringField } from '@/lib/text'
+import { externalServiceTitle } from '@/lib/tool-service-logo'
 
 import {
   compactPreview,
@@ -227,12 +228,28 @@ export function summarizeToolRun(tools: readonly ToolCallLike[], live: boolean):
 
   const byCategory = new Map<RunCategory, ToolCallLike[]>()
   const skillClauses: string[] = []
+  const integrationServices: string[] = []
+  const liveServices = new Set<string>()
 
   for (const tool of tools) {
     const skill = skillActivityTitle(tool, live)
 
     if (skill) {
       skillClauses.push(skill)
+
+      continue
+    }
+
+    const service = externalServiceTitle(tool.toolName)
+
+    if (service) {
+      if (!integrationServices.includes(service)) {
+        integrationServices.push(service)
+      }
+
+      if (live && tool === narrating) {
+        liveServices.add(service)
+      }
 
       continue
     }
@@ -247,6 +264,10 @@ export function summarizeToolRun(tools: readonly ToolCallLike[], live: boolean):
     }
   }
 
+  const integrationClauses = integrationServices.map(
+    service => `${liveServices.has(service) ? 'Using' : 'Used'} ${service}`
+  )
+
   const clauses = CATEGORY_ORDER.flatMap(category => {
     const group = byCategory.get(category)
 
@@ -259,5 +280,7 @@ export function summarizeToolRun(tools: readonly ToolCallLike[], live: boolean):
     clauses.push(translateNow('assistant.tool.failedCalls', failed))
   }
 
-  return [...skillClauses, ...clauses].map((text, index) => (index === 0 ? text : lowerFirst(text))).join(', ')
+  return [...integrationClauses, ...skillClauses, ...clauses]
+    .map((text, index) => (index === 0 ? text : lowerFirst(text)))
+    .join(', ')
 }

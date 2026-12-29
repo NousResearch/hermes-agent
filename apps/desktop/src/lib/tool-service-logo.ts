@@ -9,12 +9,106 @@ export function mcpToolName(name: string): { action: string; server: string } | 
   return match ? { action: match[2].replace(/_/g, ' ').toLowerCase(), server: match[1] } : null
 }
 
+/** Hermes-native session/agent/platform tools that wear the Hermes wing mark. */
+const HERMES_NATIVE_TOOLS = new Set([
+  'cronjob',
+  'cronjob_manage',
+  'delegate_task',
+  'desktop_project',
+  'manage_connections',
+  'session_search',
+  'session_search_recall',
+  'skill_manage',
+  'skill_view',
+  'skills_list'
+])
+
+export function isHermesNativeTool(name: string): boolean {
+  return HERMES_NATIVE_TOOLS.has(name) || name.startsWith('kanban_') || name.startsWith('hermes_')
+}
+
+export interface ServiceToolLabels {
+  done: string
+  pending: string
+}
+
+const HERMES_TOOL_LABELS: Readonly<Record<string, ServiceToolLabels>> = {
+  cronjob: { done: 'Updated scheduled jobs', pending: 'Updating scheduled jobs' },
+  cronjob_manage: { done: 'Updated scheduled jobs', pending: 'Updating scheduled jobs' },
+  delegate_task: { done: 'Delegated a task', pending: 'Delegating a task' },
+  desktop_project: { done: 'Updated workspace', pending: 'Updating workspace' },
+  kanban_attach: { done: 'Attached a file to a task', pending: 'Attaching a file to a task' },
+  kanban_attach_url: { done: 'Attached a link to a task', pending: 'Attaching a link to a task' },
+  kanban_attachments: { done: 'Checked task attachments', pending: 'Checking task attachments' },
+  kanban_block: { done: 'Blocked a task', pending: 'Blocking a task' },
+  kanban_comment: { done: 'Commented on a task', pending: 'Commenting on a task' },
+  kanban_complete: { done: 'Completed a task', pending: 'Completing a task' },
+  kanban_create: { done: 'Created a task', pending: 'Creating a task' },
+  kanban_heartbeat: { done: 'Updated task progress', pending: 'Updating task progress' },
+  kanban_link: { done: 'Linked tasks', pending: 'Linking tasks' },
+  kanban_list: { done: 'Checked tasks', pending: 'Checking tasks' },
+  kanban_request_changes: { done: 'Requested task changes', pending: 'Requesting task changes' },
+  kanban_request_review: { done: 'Requested task review', pending: 'Requesting task review' },
+  kanban_schedule: { done: 'Scheduled a task', pending: 'Scheduling a task' },
+  kanban_show: { done: 'Opened a task', pending: 'Opening a task' },
+  kanban_unblock: { done: 'Unblocked a task', pending: 'Unblocking a task' },
+  manage_connections: { done: 'Checked connections', pending: 'Checking connections' },
+  session_search: { done: 'Searched past chats', pending: 'Searching past chats' },
+  session_search_recall: { done: 'Searched past chats', pending: 'Searching past chats' },
+  skill_manage: { done: 'Updated a skill', pending: 'Updating a skill' },
+  skill_view: { done: 'Loaded a skill', pending: 'Loading a skill' },
+  skills_list: { done: 'Checked skills', pending: 'Checking skills' }
+}
+
+export function hermesNativeToolLabels(name: string): ServiceToolLabels | null {
+  return HERMES_TOOL_LABELS[name] ?? null
+}
+
+/** Display name of the external integration a tool belongs to, or `null`. */
+export function externalServiceTitle(name: string): string | null {
+  const connector = connectorToolName(name)
+
+  if (connector) {
+    return connectorTitle(connector.connector)
+  }
+
+  const mcp = mcpToolName(name)
+
+  return mcp ? connectorTitle(mcp.server) : null
+}
+
 /**
- * Resolve the external service subject for a chat tool row, or `null` for
- * built-in local tools (`terminal`, `read_file`, `web_search`, …).
- *
- * Accepts both direct tool names (`connectors__slack__send_message`,
- * `mcp__linear__list_issues`) and `tool_call` batches via `innerToolName`.
+ * Format a clean, jargon-free action label for a connector or MCP tool call
+ * (`connectors__slack__send_message` → `Slack · Send message`,
+ * `mcp__linear__list_issues` → `Linear · List issues`).
+ * Never exposes internal `connectors__` or `mcp__` prefixes.
+ */
+export function formatServiceToolTitle(name: string): string | null {
+  const connector = connectorToolName(name)
+  const parsed = connector
+    ? { action: connector.action, service: connector.connector }
+    : (() => {
+        const mcp = mcpToolName(name)
+
+        return mcp ? { action: mcp.action, service: mcp.server } : null
+      })()
+
+  if (!parsed) {
+    return null
+  }
+
+  const serviceTitle = connectorTitle(parsed.service)
+  const servicePrefix = `${parsed.service.replace(/[-_]+/g, ' ').toLowerCase()} `
+  const rawAction = parsed.action.replace(/[-_]+/g, ' ').trim().toLowerCase()
+  const trimmedAction = rawAction.startsWith(servicePrefix) ? rawAction.slice(servicePrefix.length).trim() : rawAction
+  const sentenceAction = trimmedAction ? trimmedAction[0]!.toUpperCase() + trimmedAction.slice(1) : ''
+
+  return sentenceAction ? `${serviceTitle} · ${sentenceAction}` : serviceTitle
+}
+
+/**
+ * Resolve the external or Hermes-native service subject for a chat tool row,
+ * or `null` for standard local tools (`terminal`, `read_file`, `web_search`, …).
  */
 export function toolServiceSubject(
   toolName: string,
@@ -22,6 +116,14 @@ export function toolServiceSubject(
   mcpServers: Readonly<Record<string, McpServerLogoInfo>> = {}
 ): ConnectorLogoSubject | null {
   const effective = innerToolName || toolName
+
+  if (isHermesNativeTool(effective)) {
+    return {
+      hermes: true,
+      name: 'hermes',
+      title: 'Hermes'
+    }
+  }
 
   const connector = connectorToolName(effective)
 

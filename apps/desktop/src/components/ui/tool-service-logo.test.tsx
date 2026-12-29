@@ -48,6 +48,16 @@ describe('ToolServiceLogo', () => {
     expect(screen.getByTestId('fallback-glyph')).toBeTruthy()
   })
 
+  it('renders the Hermes wing mark for Hermes-native session and agent tools', () => {
+    const { container } = render(
+      <ToolServiceLogo fallback={fallback} subject={{ hermes: true, name: 'hermes', title: 'Hermes' }} />
+    )
+
+    const wrap = container.querySelector('[data-slot="tool-service-logo"]')
+    expect(wrap?.getAttribute('data-service-logo')).toBe('hermes')
+    expect(screen.queryByTestId('fallback-glyph')).toBeNull()
+  })
+
   it('renders fallback glyph for a local stdio MCP server with no brand, iconUrl, or public URL', () => {
     render(
       <ToolServiceLogo

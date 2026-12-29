@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useState } from 'react'
 
+import catalogWingRetro from '@/assets/catalog-wing-retro.svg'
 import { brandFor } from '@/lib/mcp-brands'
 import { cn } from '@/lib/utils'
 
@@ -11,6 +12,8 @@ import { Favicon } from './favicon'
  *  this without the visual layer knowing that type exists. */
 export interface ConnectorLogoSubject {
   docs?: string
+  /** True for Hermes-native platform/session tools that wear the Hermes wing mark. */
+  hermes?: boolean
   homepage?: string
   /** The vendor's own mark, served as a public SVG; connector rows always carry one. */
   iconUrl?: string
@@ -119,6 +122,33 @@ export function ToolServiceLogo({
   }, [subject.iconUrl])
 
   const dimension = { height: size, width: size }
+
+  if (subject.hermes) {
+    return (
+      <span
+        className={cn('inline-grid shrink-0 place-items-center', className)}
+        data-service-logo="hermes"
+        data-slot="tool-service-logo"
+        style={dimension}
+        title={subject.title || 'Hermes'}
+      >
+        <span
+          aria-hidden
+          className="size-full bg-(--ui-text-secondary)"
+          style={{
+            WebkitMaskImage: `url(${catalogWingRetro})`,
+            WebkitMaskPosition: 'center',
+            WebkitMaskRepeat: 'no-repeat',
+            WebkitMaskSize: 'contain',
+            maskImage: `url(${catalogWingRetro})`,
+            maskPosition: 'center',
+            maskRepeat: 'no-repeat',
+            maskSize: 'contain'
+          }}
+        />
+      </span>
+    )
+  }
 
   if (brand) {
     const Glyph = brand.Icon

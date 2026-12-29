@@ -44,10 +44,33 @@ import {
   SiYoutube,
   SiZapier
 } from '@icons-pack/react-simple-icons'
-import { IconBrandSlack } from '@tabler/icons-react'
 import type { ComponentType, SVGProps } from 'react'
 
 import { resolveBrandIcon, resolveBrandIconByName } from '@/lib/brand-icon'
+
+/** Full-color 4-arm Slack pinwheel so it stays crisp and recognizable in both light and dark modes. */
+function SlackPinwheelIcon(props: SVGProps<SVGSVGElement>) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" {...props}>
+      <path
+        d="M5.042 15.165a2.528 2.528 0 0 1-2.52 2.523A2.528 2.528 0 0 1 0 15.165a2.527 2.527 0 0 1 2.522-2.52h2.52v2.52zm1.271 0a2.527 2.527 0 0 1 2.521-2.52 2.527 2.527 0 0 1 2.521 2.52v6.313A2.528 2.528 0 0 1 8.834 24a2.528 2.528 0 0 1-2.521-2.522v-6.313z"
+        fill="#E01E5A"
+      />
+      <path
+        d="M8.834 5.042a2.528 2.528 0 0 1-2.521-2.52A2.528 2.528 0 0 1 8.834 0a2.528 2.528 0 0 1 2.521 2.522v2.52H8.834zm0 1.271a2.528 2.528 0 0 1 2.521 2.521 2.528 2.528 0 0 1-2.521 2.521H2.522A2.528 2.528 0 0 1 0 8.834a2.528 2.528 0 0 1 2.522-2.521h6.312z"
+        fill="#36C5F0"
+      />
+      <path
+        d="M18.956 8.834a2.528 2.528 0 0 1 2.522-2.521A2.528 2.528 0 0 1 24 8.834a2.528 2.528 0 0 1-2.522 2.521h-2.522V8.834zm-1.268 0a2.528 2.528 0 0 1-2.523 2.521 2.527 2.527 0 0 1-2.52-2.521V2.522A2.527 2.527 0 0 1 15.165 0a2.528 2.528 0 0 1 2.523 2.522v6.312z"
+        fill="#2EB67D"
+      />
+      <path
+        d="M15.165 18.956a2.528 2.528 0 0 1 2.523 2.522A2.528 2.528 0 0 1 15.165 24a2.527 2.527 0 0 1-2.52-2.522v-2.522h2.52zm0-1.268a2.527 2.527 0 0 1-2.52-2.523 2.526 2.526 0 0 1 2.52-2.52h6.313A2.527 2.527 0 0 1 24 15.165a2.528 2.528 0 0 1-2.522 2.523h-6.313z"
+        fill="#ECB22E"
+      />
+    </svg>
+  )
+}
 
 export interface McpBrand {
   Icon: ComponentType<SVGProps<SVGSVGElement>>
@@ -87,10 +110,8 @@ export const MCP_BRAND_ICONS: Record<string, McpBrand> = {
   postgres: { Icon: SiPostgresql, color: '#4169E1' },
   postgresql: { Icon: SiPostgresql, color: '#4169E1' },
   sentry: { Icon: SiSentry, color: '#362D59' },
-  // simple-icons dropped Slack's mark on a trademark request and the site's
-  // favicon is a flat purple square that reads as a blank disc at chip size.
-  // Tabler's outline pinwheel is the one recognisable Slack we can ship.
-  slack: { Icon: IconBrandSlack as ComponentType<SVGProps<SVGSVGElement>>, color: '#4A154B' },
+  // Full-color 4-arm pinwheel stays recognizable on both light and dark surfaces.
+  slack: { Icon: SlackPinwheelIcon, color: '#4A154B' },
   spotify: { Icon: SiSpotify, color: '#1DB954' },
   square: { Icon: SiSquare, color: '#3E4348', monochrome: true },
   stripe: { Icon: SiStripe, color: '#635BFF' },

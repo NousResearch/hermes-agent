@@ -11,6 +11,7 @@ import { capitalize, firstStringField, normalize } from '@/lib/text'
 import { CONNECTION_CARD_KEY, isCardTool, isFileEditTool, isSilentTool } from '@/lib/tool-render-class'
 import { envelopeErrorText, toolResultRecord } from '@/lib/tool-result-metadata'
 import { extractToolErrorMessage, formatToolResultSummary } from '@/lib/tool-result-summary'
+import { formatServiceToolTitle, hermesNativeToolLabels } from '@/lib/tool-service-logo'
 
 import { skillActivityTitle } from '../skill-activity'
 
@@ -281,6 +282,28 @@ function toolMeta(name: string): ToolMeta {
       pendingAction: translateNow(`assistant.tool.titles.${name}.pendingAction`),
       icon: meta.icon,
       tone: meta.tone
+    }
+  }
+
+  const hermesLabels = hermesNativeToolLabels(name)
+
+  if (hermesLabels) {
+    return {
+      done: hermesLabels.done,
+      pending: hermesLabels.pending,
+      pendingAction: translateNow('assistant.tool.actions.running'),
+      tone: 'agent'
+    }
+  }
+
+  const serviceTitle = formatServiceToolTitle(name)
+
+  if (serviceTitle) {
+    return {
+      done: serviceTitle,
+      pending: serviceTitle,
+      pendingAction: translateNow('assistant.tool.actions.running'),
+      tone: 'default'
     }
   }
 

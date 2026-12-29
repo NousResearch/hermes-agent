@@ -100,8 +100,9 @@ def _cached_read(path: Path, cache: dict[str, tuple], parse, *, strict: bool = F
 
     ``None`` when the file is absent or fails to parse (fail-open). A parse failure is logged
     LOUDLY — the admin needs to know their policy isn't applied — but never raises, so a malformed
-    managed file can't brick startup. *strict* re-raises read/parse failures (only a missing file is
-    absent) for a security gate that must fail closed instead.
+    managed file can't brick startup. *strict* raises on read/parse failures (only a missing file is
+    absent) for a security gate that must fail closed instead: an ``OSError`` as is, anything else as
+    a ``ValueError`` without the file's text, because callers log it with its traceback.
     """
     try:
         st = path.stat()
@@ -123,7 +124,9 @@ def _cached_read(path: Path, cache: dict[str, tuple], parse, *, strict: bool = F
         parsed = parse(path)
     except Exception as exc:
         if strict:
-            raise
+            if isinstance(exc, OSError):
+                raise
+            raise ValueError(f"managed {path.name}: {_describe_parse_error(exc)}") from None
         logger.warning(
             "managed scope: failed to parse %s: %s — IGNORING this managed file. "
             "Admin policy from this file is NOT being applied. Fix and restart.",

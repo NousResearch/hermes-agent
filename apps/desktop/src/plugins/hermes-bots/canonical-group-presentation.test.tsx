@@ -68,7 +68,7 @@ it('renders the canonical log actors, timestamps and Markdown without transport 
 
   const { container } = render(<CanonicalGroupHistory binding={binding} events={events} members={members} />)
 
-  expect([...container.querySelectorAll('[data-room-message] [data-selectable-text]')].map(node => node.getAttribute('dir'))).toEqual(['auto', 'auto', 'auto', 'auto'])
+  expect([...container.querySelectorAll('[data-room-message] [data-selectable-text]')].map(node => node.getAttribute('dir'))).toEqual(['ltr', 'ltr', 'ltr', 'ltr'])
   expect(screen.getByText('Morgan')).toBeTruthy()
   expect(screen.getByText('Historical Helper')).toBeTruthy()
   expect(screen.getByText('Code Reviewer')).toBeTruthy()

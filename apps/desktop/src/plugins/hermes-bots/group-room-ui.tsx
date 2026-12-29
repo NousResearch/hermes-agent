@@ -11,6 +11,7 @@ import {
   Codicon,
   composerInputBacking,
   composerSurfaceRing,
+  firstStrongDirection,
   GHOST_ICON_BTN,
   GlyphSpinner,
   PRIMARY_ICON_BTN,
@@ -207,10 +208,15 @@ function MessageTime({ timestampMs }: { timestampMs: number }) {
   return <time className="shrink-0 text-[0.6875rem] tabular-nums text-(--ui-text-tertiary)" dateTime={new Date(timestampMs).toISOString()}>{text}</time>
 }
 
-export function RoomMessage({ actions, author, avatar, badge, children, handle, isUser = false, timestampMs }: {
-  actions?: ReactNode; author?: ReactNode; avatar?: ReactNode; badge?: ReactNode; children: ReactNode; handle?: string; isUser?: boolean; timestampMs?: number
+export function RoomMessage({ actions, author, avatar, badge, children, handle, isUser = false, text, timestampMs }: {
+  actions?: ReactNode; author?: ReactNode; avatar?: ReactNode; badge?: ReactNode; children: ReactNode; handle?: string; isUser?: boolean; text?: string; timestampMs?: number
 }) {
   const timeNode = typeof timestampMs === 'number' && Number.isFinite(timestampMs) ? <MessageTime timestampMs={timestampMs} /> : null
+  // A room message holds rendered markdown whose blocks carry their own dir, so
+  // `dir="auto"` here would see no text and resolve LTR — flipping an RTL
+  // message's table. Resolve the message direction from its source text
+  // instead (children as a fallback for callers that pass plain content).
+  const messageDir = firstStrongDirection(text ?? children) ?? 'auto'
 
   if (isUser) {
     return <div className="group/room-message flex flex-col items-end py-2.5" data-room-message="user">
@@ -220,7 +226,7 @@ export function RoomMessage({ actions, author, avatar, badge, children, handle, 
         {badge}
         {timeNode}
       </div>
-      <div className={cn(ROOM_TEXT_SCALE, 'composer-human-message wrap-anywhere w-fit max-w-[min(100%,max(23.75rem,60%))] min-w-0 rounded-xl border border-(--ui-stroke-tertiary) bg-(--dt-user-bubble) px-3 py-2 text-left text-pretty text-[length:var(--conversation-text-font-size)] leading-(--dt-line-height) text-foreground [&_pre]:whitespace-pre-wrap')} data-selectable-text="true" dir="auto">
+      <div className={cn(ROOM_TEXT_SCALE, 'composer-human-message wrap-anywhere w-fit max-w-[min(100%,max(23.75rem,60%))] min-w-0 rounded-xl border border-(--ui-stroke-tertiary) bg-(--dt-user-bubble) px-3 py-2 text-left text-pretty text-[length:var(--conversation-text-font-size)] leading-(--dt-line-height) text-foreground [&_pre]:whitespace-pre-wrap')} data-selectable-text="true" dir={messageDir}>
         {children}
       </div>
     </div>
@@ -238,7 +244,7 @@ export function RoomMessage({ actions, author, avatar, badge, children, handle, 
         {timeNode}
         {actions && <div className="ml-auto flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/room-message:opacity-100 focus-within:opacity-100" data-room-message-actions="">{actions}</div>}
       </div>
-      <div className={cn(ROOM_TEXT_SCALE, 'wrap-anywhere mt-1 min-w-0 text-pretty text-[length:var(--conversation-text-font-size)] leading-(--dt-line-height) text-foreground [&_pre]:whitespace-pre-wrap')} data-selectable-text="true" dir="auto">
+      <div className={cn(ROOM_TEXT_SCALE, 'wrap-anywhere mt-1 min-w-0 text-pretty text-[length:var(--conversation-text-font-size)] leading-(--dt-line-height) text-foreground [&_pre]:whitespace-pre-wrap')} data-selectable-text="true" dir={messageDir}>
         {children}
       </div>
     </div>

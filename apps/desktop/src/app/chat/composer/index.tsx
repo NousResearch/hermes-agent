@@ -48,7 +48,7 @@ import { sessionBlockingPrompt } from '@/store/prompts'
 import { $replyTargets, clearReplyTarget } from '@/store/reply-target'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
-import { useForcedTextDirection } from '@/store/text-direction'
+import { useEditorTextDirection } from '@/store/text-direction'
 import { $threadScrolledUpBySession } from '@/store/thread-scroll'
 import { $autoSpeakReplies } from '@/store/voice-prefs'
 import { useTheme } from '@/themes'
@@ -526,7 +526,7 @@ export const ChatBar = memo(function ChatBar({
   const scrollSessionId = sessionId ?? surfaceId
 
   const autoSpeak = useStore($autoSpeakReplies)
-  const textDirection = useForcedTextDirection()
+  const textDirection = useEditorTextDirection()
   // The turn is parked on the user (clarify / approval / sudo / secret). Esc must
   // not interrupt it — there's nothing actively running to stop, and stopping
   // would discard a question the user may want to come back to. The blocking

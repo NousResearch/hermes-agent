@@ -109,3 +109,21 @@ def test_capped_session_kernel_spill_is_flagged_incomplete(tmp_path, monkeypatch
     assert "THE_END" not in Path(capped["stdout_spill_path"]).read_text(encoding="utf-8")
     assert "stdout_spill_capped" not in full and "FULL output saved" in full["warning"]
     assert "THE_END" in Path(full["stdout_spill_path"]).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("char", ["x", "\u00e9"], ids=["no-file", "saved-file"])
+def test_output_clipped_by_a_remote_kernel_is_never_called_full(tmp_path, monkeypatch, char):
+    """The remote runner returns only the head. ASCII fits the inline cap (no file); multibyte text is saved."""
+    from tools.code_execution_tool import _finish_remote_kernel_result
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+    def finish(clipped):
+        cell = {"status": "success", "stdout": char * 50_000, "stdout_clipped": clipped}
+        return json.loads(_finish_remote_kernel_result(cell, timeout=5, exec_start=0.0))
+
+    clipped, whole = finish(True), finish(False)
+    assert clipped["stdout_truncated"] is True and "Only the start" in clipped["warning"]
+    assert "FULL output" not in clipped["warning"]
+    assert ("stdout_spill_capped" in clipped) == ("stdout_spill_path" in clipped) == (char != "x")
+    assert "stdout_spill_capped" not in whole and "Only the start" not in whole.get("warning", "")

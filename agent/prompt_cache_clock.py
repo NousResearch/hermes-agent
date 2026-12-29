@@ -736,11 +736,11 @@ def event_from_json(raw: Any) -> Optional[CacheEvent]:
             return None
         # Saved by an earlier build: its per-vendor classes are the API spec they were sent on.
         data["route_class"] = _LEGACY_CLASSES.get(data.get("route_class"), data.get("route_class"))
-        reported_retention = _safe_reported_retention(data.get("reported_retention"))
-        raw_last_read = data.get("last_read_tokens")
+        reported_retention = _safe_reported_retention(data.pop("reported_retention", None))
+        raw_last_read = data.pop("last_read_tokens", None)
         last_read_tokens = raw_last_read if type(raw_last_read) is int and raw_last_read >= 0 else None
-        return CacheEvent(**{**data, "route": tuple(data["route"]), "destination": tuple(data["destination"]),
-                             "reported_retention": reported_retention, "last_read_tokens": last_read_tokens})
+        values: dict[str, Any] = {**data, "route": tuple(data["route"]), "destination": tuple(data["destination"])}
+        return CacheEvent(**values, reported_retention=reported_retention, last_read_tokens=last_read_tokens)
     except (TypeError, ValueError, KeyError):  # a column written by a different build: no clock
         return None
 

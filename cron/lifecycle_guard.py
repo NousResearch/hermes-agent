@@ -416,33 +416,60 @@ def contains_gateway_lifecycle_command(text: str) -> bool:
     # lifecycle command hide in the blanked body (#127698).
     from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
 
-    text = strip_inert_heredoc_bodies(text, mask_code_consumers=False)
-    normalized = _SHELL_LINE_CONTINUATION.sub(" ", text)
-    if _GATEWAY_LIFECYCLE_PATTERN.search(normalized):
+    normalized = _SHELL_LINE_CONTINUATION.sub(" ", strip_inert_heredoc_bodies(text, mask_code_consumers=False))
+    if _contains_spelled_out_lifecycle_command(normalized):
         return True
-    # Profile-flag form: blocked only when the named profile IS the one running the guard.
+    # A second look with the variables and substitutions the text itself spells out filled in
+    # (`U=hermes-gateway; systemctl stop "$U"`, `systemctl st$(printf op) ...`). All of it, not only the
+    # lines that change: a launchctl label may be on another line than its verb.
+    expanded = _expand_literal_words(normalized)
+    return expanded != normalized and _contains_spelled_out_lifecycle_command(expanded)
+
+
+def _expand_literal_words(text: str) -> str:
+    from approval.detection.literal_words import expand_literal_words
+
+    return expand_literal_words(text)
+
+
+def _matches_lifecycle_pattern(text: str) -> bool:
+    """The lifecycle regex, or its profile-flag form when the named profile IS the one running the guard."""
+    if _GATEWAY_LIFECYCLE_PATTERN.search(text):
+        return True
     # Profile-flag form (#78028): `hermes -p <profile> gateway restart|stop` bypasses Branch A because the
     # selector sits between `hermes` and `gateway`. It is only the same foot-gun when the named profile IS
     # the profile running the guard — sibling-profile restarts are legitimate fleet operations and stay
     # allowed.
-    profile_match = _PROFILE_FLAG_LIFECYCLE_PATTERN.search(normalized)
-    if profile_match:
-        named = profile_match.group(1) or profile_match.group(2)
-        # Profile ids cannot contain quotes (`^[a-z0-9][a-z0-9_-]{0,63}$`), so a shell-quoted
-        # `-p 'zeus'` compares equal to the bare name.
-        if named and _named_profile_is_current(named.strip().strip("\"'")):
-            return True
+    profile_match = _PROFILE_FLAG_LIFECYCLE_PATTERN.search(text)
+    named = profile_match and (profile_match.group(1) or profile_match.group(2))
+    # Profile ids cannot contain quotes (`^[a-z0-9][a-z0-9_-]{0,63}$`), so a shell-quoted
+    # `-p 'zeus'` compares equal to the bare name.
+    return bool(named) and _named_profile_is_current(named.strip().strip("\"'"))
+
+
+def _contains_spelled_out_lifecycle_command(normalized: str) -> bool:
+    """The passes of ``contains_gateway_lifecycle_command`` on text with heredocs masked and
+    continuations joined."""
+    if _matches_lifecycle_pattern(normalized):
+        return True
     # Token-aware pass. Tokens are also re-joined with Python argv-list punctuation stripped, since
     # `subprocess.run(["launchctl", "bootout", ...])` separates argv words with commas/brackets.
     # Token-aware second pass (#80269): re-run the pattern on shell-tokenized segments where quotes/escapes
-    # are resolved, closing splice bypasses like `kick"start"`. Runs after the profile-flag check so both
-    # passes apply independently.
+    # are resolved, closing splice bypasses like `kick"start"`. The profile-flag form is checked here too: in
+    # the raw text a quoted executable (`"$H" -p zeus gateway stop`) does not match it.
     for segment in _iter_command_segments(normalized):
         joined = " ".join(segment)
-        if joined and _GATEWAY_LIFECYCLE_PATTERN.search(joined):
+        if joined and _matches_lifecycle_pattern(joined):
             return True
         stripped = _ARGV_LIST_PUNCTUATION.sub(" ", joined)
-        if stripped != joined and _GATEWAY_LIFECYCLE_PATTERN.search(stripped):
+        if stripped != joined and _matches_lifecycle_pattern(stripped):
+            return True
+        # Branch A does not read `hermes` as a path component (`/docs/hermes gateway restart-notes.md`);
+        # in command position the path names the executable (`"$HOME/.local/bin/hermes" gateway stop`).
+        segment = segment[next((i for i, word in enumerate(segment) if word not in _PID_SCAN_SYNTAX_PREFIXES), 0):]
+        index = _executed_command_index(segment)
+        if index is not None and "/" in segment[index] and _GATEWAY_LIFECYCLE_PATTERN.search(
+                " ".join([_executable_name(segment[index]), *segment[index + 1:]])):
             return True
     # The label may be built in an earlier `;`-segment, so no pass above sees verb + label together.
     # Order-independent launchctl pass (#77083): a shell loop can build the gateway label from a variable
@@ -862,12 +889,16 @@ def contains_launchctl_submit_command(command: str) -> bool:
 
     See #62891.
     """
-    for segment in _iter_command_segments(command):
-        index = _executed_command_index(segment)
-        if index is not None and _executable_name(segment[index]) == "launchctl":
-            arguments = segment[index + 1 :]
-            if arguments and arguments[0].lower() in {"submit", "bootstrap"}:
-                return True
+    from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
+
+    # The expanded view too: `V=submit; launchctl $V ...`.
+    for view in dict.fromkeys((command, _expand_literal_words(strip_inert_heredoc_bodies(command)))):
+        for segment in _iter_command_segments(view):
+            index = _executed_command_index(segment)
+            if index is not None and _executable_name(segment[index]) == "launchctl":
+                arguments = segment[index + 1 :]
+                if arguments and arguments[0].lower() in {"submit", "bootstrap"}:
+                    return True
     return False
 
 
@@ -924,17 +955,23 @@ def _lifecycle_command_scan_with_data_exemption(text: str) -> bool:
     either counts."""
     if not contains_gateway_lifecycle_command(text):
         return False
-    normalized = _SHELL_LINE_CONTINUATION.sub(" ", text)
-    escaped = _mask_data_sink_arguments(normalized)
-    if contains_gateway_lifecycle_command(escaped):
-        return True
-    unescaped = _mask_data_sink_arguments(normalized, escape_literals=False)
-    return unescaped != escaped and contains_gateway_lifecycle_command(unescaped)
+    from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
+
+    normalized = _SHELL_LINE_CONTINUATION.sub(" ", strip_inert_heredoc_bodies(text, mask_code_consumers=False))
+    # Expanded first: masking joins tokens with spaces, which splits `st$(printf op)` for good.
+    for view in dict.fromkeys((normalized, _expand_literal_words(normalized))):
+        escaped = _mask_data_sink_arguments(view)
+        if _contains_spelled_out_lifecycle_command(escaped):
+            return True
+        unescaped = _mask_data_sink_arguments(view, escape_literals=False)
+        if unescaped != escaped and _contains_spelled_out_lifecycle_command(unescaped):
+            return True
+    return False
 
 
 # Shell syntax words that may precede the executed command in a `;`/`&&`-split segment
-# (`if true; then kill N; fi`). Peeled only for the PID check; shlex has already dropped quotes, so a
-# quoted `'then' kill N` peels too — a harmless over-block of a command that sends nothing.
+# (`if true; then kill N; fi`). Peeled only for the PID and command-path checks; shlex has already
+# dropped quotes, so a quoted `'then' kill N` peels too — a harmless over-block of a command that sends nothing.
 _PID_SCAN_SYNTAX_PREFIXES = frozenset({"then", "do", "else", "elif", "if", "while", "until", "!", "{", "time"})
 # A redirection operator, longest first: a partial `<<` match on `<<<` would leave the here-string
 # word (`kill <<< -0 N`) to be read as an argument. Operator-only tokens also consume the next word.
@@ -1727,9 +1764,14 @@ def _contains_unsafe_gateway_action(
             charge=charge, gateway_pid=gateway_pid, soft_refs=soft_refs, rescan=rescan,
         )
 
+    from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
+
+    # Heredoc bodies masked first: an assignment in a note that is only written sets nothing here.
+    expanded = _expand_literal_words(strip_inert_heredoc_bodies(command))
     if _direct_lifecycle_scan(command) or (
         executed and gateway_pid is not None
-        and _targets_gateway_pid(command, gateway_pid, depth=depth, rescan=lambda text: recurse(text, cwd, True))
+        and any(_targets_gateway_pid(view, gateway_pid, depth=depth, rescan=lambda text: recurse(text, cwd, True))
+                for view in dict.fromkeys((command, expanded)))
     ):
         return True
     if depth >= _MAX_REFERENCED_SCRIPT_DEPTH:
@@ -1742,11 +1784,11 @@ def _contains_unsafe_gateway_action(
     # "script" (#110422). Code-bearing bodies do not need walk visibility: an inline payload in
     # them is already caught by the direct scan, and a path they merely mention must stay a
     # mention (#113944).
-    from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
-
     walk_command = strip_inert_heredoc_bodies(command)
 
-    for payload in _iter_shell_command_payloads(walk_command):
+    # The expanded view too: `H=/x/hermes; sh -c "sleep 3; $H gateway stop"`.
+    for payload in dict.fromkeys((*_iter_shell_command_payloads(walk_command),
+                                  *_iter_shell_command_payloads(expanded))):
         if recurse(payload, cwd, executed):
             return True
 

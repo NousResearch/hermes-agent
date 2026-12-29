@@ -5,6 +5,7 @@
 - ``parser_budget``: work bounds for the shell scanners and the budgeted lexer.
 - ``shell_tokens``: the span-keeping shell word lexer.
 - ``shell_heredoc``: heredoc masking for shell-command scanners.
+- ``literal_words``: variables and literal substitutions whose value the text itself spells out.
 - ``quoted_newlines``: quote-aware newline masking.
 - ``ansi_c``: rewrites bash/zsh ANSI-C quoting into plain single quotes.
 - ``env_split``: the GNU ``env -S`` projection.

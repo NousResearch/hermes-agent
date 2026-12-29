@@ -1,0 +1,17 @@
+name: darkeye
+title: DarkEye
+repo: https://github.com/juanmill4/hermes-plugin-darkeye
+sha: 90f8322d33213f3ef0123e07d0313d3fdcc5835f
+description: "Search DarkEye for an email address or a domain: ransomware leaks, data breaches and leaks from HaveIBeenRansom, and ransomware victims, breaches, leads and stealer logs from Breach House. Returns listing metadata only, never passwords. Sends the address or domain you search for to haveibeenransom.com, breach.house or both, depending on which products have a key. Each one gets only its own API key. Stores nothing."
+maintainer: juanmill4
+tier: community
+category: tools
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/juanmill4/hermes-plugin-darkeye#readme
+version: "0.1.0"
+capabilities:
+  provides_tools:
+  - darkeye_search
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

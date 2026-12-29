@@ -134,6 +134,15 @@ def test_shared_folders_stay_while_another_install_may_use_them(install, tmp_pat
     assert f"{install.home / 'tools'}: " in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("entry", ["folder", pytest.param("link", marks=pytest.mark.platforms("posix"))])
+def test_a_state_that_only_looks_like_saved_choices_is_not_skipped(install, tmp_path, entry):
+    choices = install.home / "installs" / ("ab" * 8) / "declined-packages.json"
+    choices.parent.mkdir()
+    choices.mkdir() if entry == "folder" else choices.symlink_to(_write(tmp_path / "mine"))
+    _run()
+    assert os.path.lexists(choices) and _present(install.home) == list(SHARED)
+
+
 def test_a_record_that_contradicts_its_folder_is_not_trusted(install, tmp_path, capsys):
     """Another install's state whose record names this checkout, or a deleted one, is not ours to take."""
     other = tmp_path / "src" / "other"
@@ -335,11 +344,21 @@ def test_a_tool_that_cannot_be_deleted_is_not_left_half_installed(install, monke
     assert not (install.home / "cache" / "uv").exists()
 
 
-def test_a_reinstall_still_knows_what_was_declined(install, tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("open_lease", [False, True])
+def test_a_reinstall_still_knows_what_was_declined(install, tmp_path, monkeypatch, capsys, open_lease):
     choices = [_write(install.state / name, "[]") for name in ("declined-packages.json", "declined-extras.json")]
+    leases = install.state / "leases"
+    if open_lease:  # Windows cannot delete the lease of the environment the uninstaller runs on
+        _write(leases / "environments" / "gen" / "reader")
+        remove_contents = pm.uninstall._remove_contents
+        monkeypatch.setattr(pm.uninstall, "_in_use", lambda state: False)
+        monkeypatch.setattr(pm.uninstall, "_remove_contents",
+                            lambda state, keep: remove_contents(state, keep | {"leases"}) and state != install.state)
     _run()
-    assert sorted(install.state.iterdir()) == sorted(choices) and _present(install.home) == []
-    assert f"Kept {choices[0]}: what you chose not to install" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert set(install.state.iterdir()) == {*choices, *([leases] if open_lease else [])}
+    assert f"Kept {choices[0]}: what you chose not to install" in out and _present(install.home) == []
+    assert (f"you can delete {leases} once" in out) == open_lease
     # They are no install: the next checkout's uninstall is not held up by them.
     second = tmp_path / "src" / "second"
     (second / ".git").mkdir(parents=True)

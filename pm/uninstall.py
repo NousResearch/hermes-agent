@@ -38,6 +38,7 @@ _ASIDE = r"\.reclaim-[0-9a-f]{32}"
 _POOL = re.compile(r"gen-[0-9a-f]{32}(\.lease|\.lock)?|\.trash-gen-[0-9a-f]{32}-[0-9a-f]{8}")
 # What the user chose not to install. A reinstall at the same path reads it, so it is data.
 _CHOICES = frozenset({DECLINED_FILENAME, DECLINED_EXTRAS_FILENAME})
+_LOCKS = frozenset({"leases", "locks", ".install.lock"})
 _SIDE_ENVIRONMENT = re.compile(r"active\.json|\.install\.lock|" + _POOL.pattern)
 _UV_CACHE = re.compile(
     r"(archive|binaries|builds|environments|flat-index|git|interpreter|python|sdists|simple|wheels)-v\d+"
@@ -181,12 +182,16 @@ def _judge(state: Path, root: Path, project_root: Path, *, checkout_removed: boo
         raise _OtherInstall(recorded)
 
 
-def _only_choices(state: Path) -> bool:
-    """Whether all that is left of a state is what an earlier uninstall kept of it."""
-    if _is_link(state) or not state.is_dir():
-        return False
-    names = {child.name for child in state.iterdir()}
-    return bool(names) and names <= _CHOICES
+def _choices(state: Path) -> set[Path]:
+    return {state / name for name in _CHOICES if (state / name).is_file() and not _is_link(state / name)}
+
+
+def _is_remainder(state: Path) -> bool:
+    """Whether a state is only what an earlier uninstall kept of it: the user's choices, and the
+    lock and lease files Windows may have refused to delete."""
+    choices = _choices(state)
+    return bool(choices) and not _is_link(state) and all(
+        child in choices or (child.name in _LOCKS and not _is_link(child)) for child in state.iterdir())
 
 
 def _states(root: Path, project_root: Path, *, checkout_removed: bool) -> tuple[list[Path], list[str], list[str]]:
@@ -198,7 +203,7 @@ def _states(root: Path, project_root: Path, *, checkout_removed: bool) -> tuple[
     if link := _behind_link(installs, root):
         return [], [], [f"{installs}: {link} is a link"]
     for state in sorted(installs.iterdir()) if installs.is_dir() else ():
-        if not _STATE.fullmatch(state.name) or _only_choices(state):
+        if not _STATE.fullmatch(state.name) or _is_remainder(state):
             continue
         try:
             _judge(state, root, project_root, checkout_removed=checkout_removed)
@@ -225,8 +230,8 @@ def plan_removal(project_root: Path) -> RuntimeRemoval:
     try:
         states, others, unclear = _states(root, plan.project_root, checkout_removed=False)
         own = root / "installs" / install_key(plan.project_root)
-        keep = [*unclear, *(f"{own / name}: what you chose not to install" for name in sorted(_CHOICES)
-                            if own in states and (own / name).is_file())]
+        keep = [*unclear, *(f"{path}: what you chose not to install"
+                            for path in sorted(_choices(own)) if own in states)]
         store = store_root(plan.project_root)
         if store != root / "tools" and store.is_dir() and not store.is_relative_to(plan.project_root):
             keep.append(f"{store}: this tool folder is not the default one")
@@ -274,9 +279,10 @@ def _remove_state(state: Path, plan: RuntimeRemoval) -> str | None:
             raise _Stays("a running Hermes process still uses it")
         # First: a selection that outlived part of its environment would stop a later reinstall.
         (state / "facts.json").unlink(missing_ok=True)
-        choices = _CHOICES if state.name == install_key(plan.project_root) else frozenset()
-        emptied = _remove_contents(state, choices)
-        if emptied:
+        choices = _choices(state) if state.name == install_key(plan.project_root) else set()
+        emptied = _remove_contents(state, frozenset(path.name for path in choices))
+        # Without its record, no later sweep of deleted checkouts takes the choices along.
+        if emptied or (choices and {child.name for child in state.iterdir()} <= _CHOICES | _LOCKS | {"inputs"}):
             shutil.rmtree(long_root(state / "inputs"), ignore_errors=True)
         if os.name != "nt":
             _unlink_locks(state)
@@ -284,9 +290,11 @@ def _remove_state(state: Path, plan: RuntimeRemoval) -> str | None:
         _unlink_locks(state)
     with contextlib.suppress(OSError):
         state.rmdir()
-    if not state.exists() or _only_choices(state):
+    left = [child for child in sorted(state.iterdir()) if child not in choices] if state.exists() else []
+    if not left:
         return None
-    return "a few files were still open; you can delete it once Hermes has exited"
+    names = ", ".join(map(str, left)) if choices else "it"
+    return f"a few files were still open; you can delete {names} once Hermes has exited"
 
 
 def _remove_entry(entry: Path) -> str | None:

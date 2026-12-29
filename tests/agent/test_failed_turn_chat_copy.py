@@ -275,3 +275,460 @@ def test_relogin_hint_follows_the_turn_agents_credential_only_for_its_own_provid
     fallback = SimpleNamespace(provider="openrouter", _is_anthropic_oauth=True,
                                _credential_pool=SimpleNamespace(current=lambda: SimpleNamespace(auth_type="oauth")))
     assert relogin_command_hint("anthropic", fallback) == "hermes auth add anthropic"
+
+def _plan_429(claim: str, reset: float, retry_after: float = 120):
+    """A spent Claude subscription window's 429, with the unified headers Anthropic sends."""
+    import anthropic
+    import httpx
+
+    body = {"type": "error", "error": {"type": "rate_limit_error",
+            "message": "This request would exceed your account's rate limit. Please try again later."}}
+    response = httpx.Response(
+        429, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"), json=body,
+        headers={
+            "retry-after": str(int(retry_after)),
+            "anthropic-ratelimit-unified-status": "rejected",
+            "anthropic-ratelimit-unified-representative-claim": claim,
+            "anthropic-ratelimit-unified-reset": str(int(reset)),
+        },
+    )
+    return anthropic.RateLimitError(f"Error code: 429 - {body}", response=response, body=body)
+
+
+def test_exhausted_copy_withholds_model_switch_when_the_plan_window_is_account_wide():
+    """A spent account-wide Claude plan window refuses every model on the credential, so the
+    exhausted-turn copy must not advertise ``/model`` as a way out."""
+    import time as _time
+
+    error = _plan_429("seven_day", _time.time() + 3 * 3600)
+    classified = classify_api_error(error, provider="anthropic", model="claude-opus-5-5")
+    from agent.agent_runtime_helpers import extract_api_error_context
+    agent = _Agent()
+    agent.provider = "anthropic"
+    agent.base_url = "https://api.anthropic.com"
+    agent._extract_api_error_context = extract_api_error_context
+    result = max_retries_exhausted_result(
+        agent, error, classified, attempts=3, is_rate_limited=True, error_msg=str(error).lower(),
+        api_kwargs=None, api_messages=[], messages=[], conversation_history=None, api_call_count=3,
+        approx_tokens=10, provider="anthropic", base_url="https://api.anthropic.com",
+        model="claude-opus-5-5",
+    )
+    text = result["final_response"]
+    assert "/retry" in text
+    assert "/model" not in text
+    assert "resets in ~3h" in text
+    assert result.get("failure_resets_at") is not None
+    assert abs(result["failure_resets_at"] - (_time.time() + 3 * 3600)) < 300
+    assert "Limit resets at" in text and "in 3h" in text
+
+
+def test_exhausted_copy_keeps_model_switch_for_a_model_family_plan_window():
+    """A family window (``seven_day_opus``) leaves the sibling models usable: the switch hint stays."""
+    import time as _time
+
+    error = _plan_429("seven_day_opus", _time.time() + 3 * 3600, retry_after=3600)
+    classified = classify_api_error(error, provider="anthropic", model="claude-opus-5-5")
+    agent = _Agent()
+    agent.provider = "anthropic"
+    agent.base_url = "https://api.anthropic.com"
+    result = max_retries_exhausted_result(
+        agent, error, classified, attempts=3, is_rate_limited=True, error_msg=str(error).lower(),
+        api_kwargs=None, api_messages=[], messages=[], conversation_history=None, api_call_count=3,
+        approx_tokens=10, provider="anthropic", base_url="https://api.anthropic.com",
+        model="claude-opus-5-5",
+    )
+    text = result["final_response"]
+    assert "/model" in text
+    assert "resets in ~60 min" in text
+
+
+def test_exhausted_copy_keeps_model_switch_for_a_long_generic_throttle():
+    """A long Retry-After with no account-wide proof can be a model-scoped throttle; keep the hint."""
+    import httpx
+
+    response = httpx.Response(429, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"),
+                              headers={"retry-after": "3600"})
+    error = _Http(429, "HTTP 429: Rate limit exceeded")
+    error.response = response
+    classified = classify_api_error(error, provider="anthropic", model="claude-opus-5-5")
+    agent = _Agent()
+    agent.provider = "anthropic"
+    agent.base_url = "https://api.anthropic.com"
+    result = max_retries_exhausted_result(
+        agent, error, classified, attempts=3, is_rate_limited=True, error_msg=str(error).lower(),
+        api_kwargs=None, api_messages=[], messages=[], conversation_history=None, api_call_count=3,
+        approx_tokens=10, provider="anthropic", base_url="https://api.anthropic.com",
+        model="claude-opus-5-5",
+    )
+    text = result["final_response"]
+    assert "/model" in text
+    assert "resets in ~60 min" in text
+
+def test_exhausted_copy_handles_a_string_reset_on_an_account_wide_window():
+    """A rejected ``seven_day`` 429 whose reset survives only as the x-ratelimit-reset header
+    (a string) must render the copy, not raise in the failure handler."""
+    import time as _time
+
+    import anthropic
+    import httpx
+
+    body = {"type": "error", "error": {"type": "rate_limit_error",
+            "message": "This request would exceed your account's rate limit. Please try again later."}}
+    response = httpx.Response(
+        429, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"), json=body,
+        headers={
+            "x-ratelimit-reset": str(int(_time.time() + 3 * 3600)),
+            "anthropic-ratelimit-unified-status": "rejected",
+            "anthropic-ratelimit-unified-representative-claim": "seven_day",
+        },
+    )
+    error = anthropic.RateLimitError(f"Error code: 429 - {body}", response=response, body=body)
+    classified = classify_api_error(error, provider="anthropic", model="claude-opus-5-5")
+    from agent.agent_runtime_helpers import extract_api_error_context
+    agent = _Agent()
+    agent.provider = "anthropic"
+    agent.base_url = "https://api.anthropic.com"
+    agent._extract_api_error_context = extract_api_error_context
+    result = max_retries_exhausted_result(
+        agent, error, classified, attempts=3, is_rate_limited=True, error_msg=str(error).lower(),
+        api_kwargs=None, api_messages=[], messages=[], conversation_history=None, api_call_count=3,
+        approx_tokens=10, provider="anthropic", base_url="https://api.anthropic.com",
+        model="claude-opus-5-5",
+    )
+    text = result["final_response"]
+    assert "/retry" in text
+    assert "/model" not in text
+    assert "failure_resets_at" not in result
+    assert "resets in" not in text
+
+def test_exhausted_copy_keeps_model_switch_on_a_proxy_route_with_claude_headers():
+    """Claude plan headers on a non-Anthropic route do not prove the rejected quota is the active
+    credential: keep the switch hint."""
+    import time as _time
+
+    import anthropic
+    import httpx
+
+    body = {"type": "error", "error": {"type": "rate_limit_error",
+            "message": "This request would exceed your account's rate limit. Please try again later."}}
+    response = httpx.Response(
+        429, request=httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions"), json=body,
+        headers={
+            "retry-after": "3600",
+            "anthropic-ratelimit-unified-status": "rejected",
+            "anthropic-ratelimit-unified-representative-claim": "seven_day",
+            "anthropic-ratelimit-unified-reset": str(int(_time.time() + 3 * 3600)),
+        },
+    )
+    error = anthropic.RateLimitError(f"Error code: 429 - {body}", response=response, body=body)
+    classified = classify_api_error(error, provider="openrouter", model="anthropic/claude-opus-5-5")
+    result = max_retries_exhausted_result(
+        _Agent(), error, classified, attempts=3, is_rate_limited=True, error_msg=str(error).lower(),
+        api_kwargs=None, api_messages=[], messages=[], conversation_history=None, api_call_count=3,
+        approx_tokens=10, provider="openrouter", base_url="https://openrouter.ai/api/v1",
+        model="anthropic/claude-opus-5-5",
+    )
+    assert "/model" in result["final_response"]
+    assert "resets in ~60 min" in result["final_response"]
+    assert abs(result["failure_resets_at"] - (_time.time() + 3600)) < 300
+
+
+def test_exhausted_copy_keeps_model_switch_on_a_custom_endpoint_wearing_the_anthropic_provider():
+    """A custom ANTHROPIC_BASE_URL proxy can relay the upstream account's plan headers; the
+    rejected quota is not proven to be the active credential, so the hint stays."""
+    import time as _time
+
+    import anthropic
+    import httpx
+
+    body = {"type": "error", "error": {"type": "rate_limit_error",
+            "message": "This request would exceed your account's rate limit. Please try again later."}}
+    response = httpx.Response(
+        429, request=httpx.Request("POST", "https://proxy.example.com/v1/messages"), json=body,
+        headers={
+            "retry-after": "3600",
+            "anthropic-ratelimit-unified-status": "rejected",
+            "anthropic-ratelimit-unified-representative-claim": "seven_day",
+            "anthropic-ratelimit-unified-reset": str(int(_time.time() + 3 * 3600)),
+        },
+    )
+    error = anthropic.RateLimitError(f"Error code: 429 - {body}", response=response, body=body)
+    classified = classify_api_error(error, provider="anthropic", model="claude-opus-5-5")
+    agent = _Agent()
+    agent.provider = "anthropic"
+    agent.base_url = "https://proxy.example.com"
+    result = max_retries_exhausted_result(
+        agent, error, classified, attempts=3, is_rate_limited=True, error_msg=str(error).lower(),
+        api_kwargs=None, api_messages=[], messages=[], conversation_history=None, api_call_count=3,
+        approx_tokens=10, provider="anthropic", base_url="https://proxy.example.com",
+        model="claude-opus-5-5",
+    )
+    assert "/model" in result["final_response"]
+    assert "resets in ~60 min" in result["final_response"]
+    assert abs(result["failure_resets_at"] - (_time.time() + 3600)) < 300
+
+
+def test_exhausted_copy_account_wide_without_a_usable_reset_does_not_guess_one_minute():
+    """A rejected seven_day window whose headers carry no reset still withholds `/model`, and the
+    copy must not estimate a one-minute wait."""
+    import anthropic
+    import httpx
+
+    body = {"type": "error", "error": {"type": "rate_limit_error",
+            "message": "This request would exceed your account's rate limit. Please try again later."}}
+    response = httpx.Response(
+        429, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"), json=body,
+        headers={
+            "anthropic-ratelimit-unified-status": "rejected",
+            "anthropic-ratelimit-unified-representative-claim": "seven_day",
+        },
+    )
+    error = anthropic.RateLimitError(f"Error code: 429 - {body}", response=response, body=body)
+    classified = classify_api_error(error, provider="anthropic", model="claude-opus-5-5")
+    agent = _Agent()
+    agent.provider = "anthropic"
+    agent.base_url = "https://api.anthropic.com"
+    result = max_retries_exhausted_result(
+        agent, error, classified, attempts=3, is_rate_limited=True, error_msg=str(error).lower(),
+        api_kwargs=None, api_messages=[], messages=[], conversation_history=None, api_call_count=3,
+        approx_tokens=10, provider="anthropic", base_url="https://api.anthropic.com",
+        model="claude-opus-5-5",
+    )
+    text = result["final_response"]
+    assert "Wait a minute" not in text
+    assert "/model" not in text
+    assert "/retry" in text
+
+
+def test_exhausted_copy_account_wide_ignores_a_retry_after_as_a_reset_time():
+    """A rejected seven_day response carrying only Retry-After: 3600 does not name the plan
+    window's reset; the copy stays untimed rather than calling an hour the reset."""
+    import anthropic
+    import httpx
+
+    body = {"type": "error", "error": {"type": "rate_limit_error",
+            "message": "This request would exceed your account's rate limit. Please try again later."}}
+    response = httpx.Response(
+        429, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"), json=body,
+        headers={
+            "retry-after": "3600",
+            "anthropic-ratelimit-unified-status": "rejected",
+            "anthropic-ratelimit-unified-representative-claim": "seven_day",
+        },
+    )
+    error = anthropic.RateLimitError(f"Error code: 429 - {body}", response=response, body=body)
+    classified = classify_api_error(error, provider="anthropic", model="claude-opus-5-5")
+    from agent.agent_runtime_helpers import extract_api_error_context
+    agent = _Agent()
+    agent.provider = "anthropic"
+    agent.base_url = "https://api.anthropic.com"
+    agent._extract_api_error_context = extract_api_error_context
+    result = max_retries_exhausted_result(
+        agent, error, classified, attempts=3, is_rate_limited=True, error_msg=str(error).lower(),
+        api_kwargs=None, api_messages=[], messages=[], conversation_history=None, api_call_count=3,
+        approx_tokens=10, provider="anthropic", base_url="https://api.anthropic.com",
+        model="claude-opus-5-5",
+    )
+    text = result["final_response"]
+    assert "resets in" not in text
+    assert "/model" not in text
+    assert "failure_resets_at" not in result
+
+
+def test_exhausted_copy_account_wide_tolerates_a_non_finite_unified_reset():
+    """A malformed ``anthropic-ratelimit-unified-reset: inf`` header must not raise."""
+    import anthropic
+    import httpx
+
+    body = {"type": "error", "error": {"type": "rate_limit_error",
+            "message": "This request would exceed your account's rate limit. Please try again later."}}
+    response = httpx.Response(
+        429, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"), json=body,
+        headers={
+            "anthropic-ratelimit-unified-status": "rejected",
+            "anthropic-ratelimit-unified-representative-claim": "seven_day",
+            "anthropic-ratelimit-unified-reset": "inf",
+        },
+    )
+    error = anthropic.RateLimitError(f"Error code: 429 - {body}", response=response, body=body)
+    classified = classify_api_error(error, provider="anthropic", model="claude-opus-5-5")
+    from agent.agent_runtime_helpers import extract_api_error_context
+    agent = _Agent()
+    agent.provider = "anthropic"
+    agent.base_url = "https://api.anthropic.com"
+    agent._extract_api_error_context = extract_api_error_context
+    result = max_retries_exhausted_result(
+        agent, error, classified, attempts=3, is_rate_limited=True, error_msg=str(error).lower(),
+        api_kwargs=None, api_messages=[], messages=[], conversation_history=None, api_call_count=3,
+        approx_tokens=10, provider="anthropic", base_url="https://api.anthropic.com",
+        model="claude-opus-5-5",
+    )
+    text = result["final_response"]
+    assert "/retry" in text
+    assert "/model" not in text
+    assert "failure_resets_at" not in result
+
+
+def test_exhausted_copy_account_wide_tolerates_an_out_of_range_unified_reset():
+    """A finite but out-of-range unified reset (``1e100``) must not reach ``time.localtime``."""
+    import anthropic
+    import httpx
+
+    body = {"type": "error", "error": {"type": "rate_limit_error",
+            "message": "This request would exceed your account's rate limit. Please try again later."}}
+    response = httpx.Response(
+        429, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"), json=body,
+        headers={
+            "anthropic-ratelimit-unified-status": "rejected",
+            "anthropic-ratelimit-unified-representative-claim": "seven_day",
+            "anthropic-ratelimit-unified-reset": "1e100",
+        },
+    )
+    error = anthropic.RateLimitError(f"Error code: 429 - {body}", response=response, body=body)
+    classified = classify_api_error(error, provider="anthropic", model="claude-opus-5-5")
+    from agent.agent_runtime_helpers import extract_api_error_context
+    agent = _Agent()
+    agent.provider = "anthropic"
+    agent.base_url = "https://api.anthropic.com"
+    agent._extract_api_error_context = extract_api_error_context
+    result = max_retries_exhausted_result(
+        agent, error, classified, attempts=3, is_rate_limited=True, error_msg=str(error).lower(),
+        api_kwargs=None, api_messages=[], messages=[], conversation_history=None, api_call_count=3,
+        approx_tokens=10, provider="anthropic", base_url="https://api.anthropic.com",
+        model="claude-opus-5-5",
+    )
+    text = result["final_response"]
+    assert "/retry" in text
+    assert "/model" not in text
+    assert "failure_resets_at" not in result
+
+
+def test_rate_limited_terminal_line_names_only_the_validated_plan_reset():
+    """The ``❌ Rate limited`` diagnostic line uses the same validated account-wide reset as the copy."""
+    import time as _time
+
+    import anthropic
+    import httpx
+
+    from agent.agent_runtime_helpers import extract_api_error_context
+    body = {"type": "error", "error": {"type": "rate_limit_error",
+            "message": "This request would exceed your account's rate limit. Please try again later."}}
+    for base, headers, expected, forbidden, has_reset in (
+        ("https://api.anthropic.com",
+         {"retry-after": "120", "anthropic-ratelimit-unified-status": "rejected",
+          "anthropic-ratelimit-unified-representative-claim": "seven_day",
+          "anthropic-ratelimit-unified-reset": str(int(_time.time() + 3 * 3600))},
+         "(resets in ~2h 5", "~inf", True),
+        ("https://api.anthropic.com",
+         {"retry-after": "120", "anthropic-ratelimit-unified-status": "rejected",
+          "anthropic-ratelimit-unified-representative-claim": "seven_day",
+          "anthropic-ratelimit-unified-reset": "inf"},
+         "Rate limited after 3", "resets in", False),
+        ("https://proxy.example.com",
+         {"retry-after": "3600", "anthropic-ratelimit-unified-status": "rejected",
+          "anthropic-ratelimit-unified-representative-claim": "seven_day",
+          "anthropic-ratelimit-unified-reset": str(int(_time.time() + 3 * 3600))},
+         "(resets in ~60m", "2h 5", True),
+    ):
+        response = httpx.Response(429, request=httpx.Request("POST", base + "/v1/messages"),
+                                  json=body, headers=headers)
+        error = anthropic.RateLimitError(f"Error code: 429 - {body}", response=response, body=body)
+        classified = classify_api_error(error, provider="anthropic", model="claude-opus-5-5", base_url=base)
+        agent = _Agent()
+        agent.provider = "anthropic"
+        agent.base_url = base
+        agent._extract_api_error_context = extract_api_error_context
+        lines = []
+        agent._emit_diagnostic_status = lines.append
+        result = max_retries_exhausted_result(
+            agent, error, classified, attempts=3, is_rate_limited=True, error_msg=str(error).lower(),
+            api_kwargs=None, api_messages=[], messages=[], conversation_history=None, api_call_count=3,
+            approx_tokens=10, provider="anthropic", base_url=base, model="claude-opus-5-5",
+        )
+        joined = " ".join(str(line) for line in lines)
+        assert expected in joined
+        assert forbidden not in joined
+        assert ("(resets in" in joined) is has_reset
+        if not base.endswith("anthropic.com"):
+            assert "resets in ~60 min" in result["final_response"]
+            assert abs(result["failure_resets_at"] - (_time.time() + 3600)) < 300
+
+
+def test_exhausted_copy_account_wide_treats_an_expired_unified_reset_as_untimed():
+    """A plan reset already in the past is no wait at all: no stamp, no timed copy."""
+    import time as _time
+
+    error = _plan_429("seven_day", _time.time() - 60)
+    classified = classify_api_error(error, provider="anthropic", model="claude-opus-5-5")
+    from agent.agent_runtime_helpers import extract_api_error_context
+    agent = _Agent()
+    agent.provider = "anthropic"
+    agent.base_url = "https://api.anthropic.com"
+    agent._extract_api_error_context = extract_api_error_context
+    result = max_retries_exhausted_result(
+        agent, error, classified, attempts=3, is_rate_limited=True, error_msg=str(error).lower(),
+        api_kwargs=None, api_messages=[], messages=[], conversation_history=None, api_call_count=3,
+        approx_tokens=10, provider="anthropic", base_url="https://api.anthropic.com",
+        model="claude-opus-5-5",
+    )
+    text = result["final_response"]
+    assert "/retry" in text
+    assert "/model" not in text
+    assert "resets in" not in text
+    assert "failure_resets_at" not in result
+
+
+def test_rate_limited_terminal_line_keeps_the_per_bucket_reset_hint():
+    """A generic 429 with only a per-bucket reset header keeps main's terminal wait hint."""
+    import time as _time
+
+    import anthropic
+    import httpx
+
+    from agent.agent_runtime_helpers import extract_api_error_context
+    body = {"type": "error", "error": {"type": "rate_limit_error", "message": "Rate limit exceeded"}}
+    stamps = {"anthropic-ratelimit-tokens-reset": _time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                                                 _time.gmtime(_time.time() + 3600))}
+    response = httpx.Response(429, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"),
+                              json=body, headers=stamps)
+    error = anthropic.RateLimitError(f"Error code: 429 - {body}", response=response, body=body)
+    classified = classify_api_error(error, provider="anthropic", model="claude-opus-5-5")
+    agent = _Agent()
+    agent.provider = "anthropic"
+    agent.base_url = "https://api.anthropic.com"
+    agent._extract_api_error_context = extract_api_error_context
+    lines = []
+    agent._emit_diagnostic_status = lines.append
+    max_retries_exhausted_result(
+        agent, error, classified, attempts=3, is_rate_limited=True, error_msg=str(error).lower(),
+        api_kwargs=None, api_messages=[], messages=[], conversation_history=None, api_call_count=3,
+        approx_tokens=10, provider="anthropic", base_url="https://api.anthropic.com",
+        model="claude-opus-5-5",
+    )
+    assert "(resets in ~" in " ".join(str(line) for line in lines)
+
+
+def test_exhausted_copy_account_wide_deadline_expiring_while_persisting(monkeypatch):
+    """A plan reset that passes while the turn persists is stamped nowhere."""
+    import time as _time
+
+    now = _time.time()
+    error = _plan_429("seven_day", now + 2)
+    classified = classify_api_error(error, provider="anthropic", model="claude-opus-5-5")
+    clock = [now + 0.1]
+    monkeypatch.setattr("agent.turn_recovery.time.time", lambda: clock[0])
+    from agent.agent_runtime_helpers import extract_api_error_context
+    agent = _Agent()
+    agent.provider = "anthropic"
+    agent.base_url = "https://api.anthropic.com"
+    agent._extract_api_error_context = extract_api_error_context
+    agent._persist_session = lambda *a, **k: clock.__setitem__(0, clock[0] + 5)
+    result = max_retries_exhausted_result(
+        agent, error, classified, attempts=3, is_rate_limited=True, error_msg=str(error).lower(),
+        api_kwargs=None, api_messages=[], messages=[], conversation_history=None, api_call_count=3,
+        approx_tokens=10, provider="anthropic", base_url="https://api.anthropic.com",
+        model="claude-opus-5-5",
+    )
+    assert "/retry" in result["final_response"]
+    assert "resets in" not in result["final_response"]
+    assert "failure_resets_at" not in result

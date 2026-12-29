@@ -42,7 +42,7 @@ def gateway(tmp_path, monkeypatch):
                                 sessions={}, epoch=db.runtime.begin_epoch(instance_id='owner'),
                                 runner=SimpleNamespace(adapters={Platform.API_SERVER: adapter}))
     service = authority.hosted_room_service = CanonicalHostedRoomService(authority, None)
-    service.runtime.status = lambda: {'running': True, 'stopping': False}
+    service.runtime.status = lambda: {'running': True, 'stopping': False, 'blocked_rooms': ()}
     yield SimpleNamespace(home=home, db=db, adapter=adapter, authority=authority, service=service,
                           owner=AuthorityConnection(authority, object(), {'user_id': 'owner'}, operator=True))
     adapter._run_idempotency_store.close()
@@ -156,7 +156,7 @@ async def test_home_without_room_link_can_register_and_run_a_lent_member(gateway
                                     sessions={}, epoch=db.runtime.begin_epoch(instance_id='home'))
         with _profile_runtime_scope(home):
             service = authority.hosted_room_service = CanonicalHostedRoomService(authority, None)
-        service.runtime.status = lambda: {'running': True, 'stopping': False}
+        service.runtime.status = lambda: {'running': True, 'stopping': False, 'blocked_rooms': ()}
         owner = AuthorityConnection(authority, object(), {'user_id': 'owner'}, operator=True)
         capabilities = await call(owner, 'groups.capabilities')
         assert capabilities['driver'] is True and capabilities['persistent_process'] is True
@@ -857,3 +857,5 @@ async def test_a_refresh_of_the_previous_grant_never_writes_over_a_re_seat(gatew
     assert sent['grant'] not in (expiring, *reseated)  # this turn still goes out on its renewal
     stored, = hosted_room_links.load_room_links(gateway.db, placement='profile')
     assert service.peer_routes[key].grant == stored.grant == reseated[0]
+
+

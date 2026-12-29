@@ -45,6 +45,8 @@ def _clear_web_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "TOOL_GATEWAY_DOMAIN",
         "TOOL_GATEWAY_USER_TOKEN",
         "XAI_API_KEY",
+        "OPENROUTER_API_KEY",
+        "OPENROUTER_BASE_URL",
     ):
         monkeypatch.delenv(k, raising=False)
 
@@ -179,6 +181,19 @@ class TestIsAvailable:
         assert p is not None
         assert p.is_available() is False  # no XAI_API_KEY, no auth.json
         monkeypatch.setenv("XAI_API_KEY", "real")
+        assert p.is_available() is True
+
+    def test_openrouter_requires_api_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """OpenRouter web search requires OPENROUTER_API_KEY and is search-only."""
+        _ensure_plugins_loaded()
+        from agent.web_search_registry import get_provider
+
+        p = get_provider("openrouter")
+        assert p is not None
+        assert p.supports_search() is True
+        assert p.supports_extract() is False
+        assert p.is_available() is False
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
         assert p.is_available() is True
 
 

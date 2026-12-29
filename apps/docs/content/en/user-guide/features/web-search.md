@@ -32,9 +32,10 @@ Both are configured through a single backend selection. Providers are chosen via
 | **Perplexity** | `PERPLEXITY_API_KEY` | ✔ | ✔ (query-relevant snippets) | Paid (per-request Search API pricing) |
 | **Keenable** | `KEENABLE_API_KEY` (optional) | ✔ | ✔ | ✔ Keyless ring member · paid with key |
 | **xAI (Grok)** | `XAI_API_KEY` or `hermes auth add xai-oauth` | ✔ | — | Paid (SuperGrok or per-token) |
+| **OpenRouter** | `OPENROUTER_API_KEY` | ✔ | — | Paid (OpenRouter credits — Exa or native provider search) |
 | **OpenAI Native (Codex)** | `hermes auth add openai-codex` | ✔ | — | Requires a ChatGPT/Codex subscription |
 
-Brave Search, DDGS, xAI, and OpenAI Native are **search-only** — pair any of them with Firecrawl/Tavily/Perplexity/Keenable/Exa/Parallel when you also need `web_extract`. DDGS uses the [`ddgs` Python package](https://pypi.org/project/ddgs/) under the hood; if it isn't already installed, run `python -c "import pm; pm.sync_venv(['ddgs'], explicit=True)"` (or let Hermes lazy-install it on first use). xAI runs Grok's server-side `web_search` tool on the Responses API — results are LLM-generated rather than index-backed, so titles, descriptions, and URL choice are all model output (see the [trust-model caveat](#xai-grok) below). OpenAI Native declares the same kind of provider-executed tool on the Codex Responses endpoint (see [below](#openai-native)).
+Brave Search, DDGS, xAI, OpenRouter, and OpenAI Native are **search-only** — pair any of them with Firecrawl/Tavily/Perplexity/Keenable/Exa/Parallel when you also need `web_extract`. DDGS uses the [`ddgs` Python package](https://pypi.org/project/ddgs/) under the hood; if it isn't already installed, run `python -c "import pm; pm.sync_venv(['ddgs'], explicit=True)"` (or let Hermes lazy-install it on first use). xAI runs Grok's server-side `web_search` tool on the Responses API — results are LLM-generated rather than index-backed, so titles, descriptions, and URL choice are all model output (see the [trust-model caveat](#xai-grok) below). OpenAI Native declares the same kind of provider-executed tool on the Codex Responses endpoint (see [below](#openai-native)).
 
 **Per-capability split:** you can use different providers for search and extract independently — for example SearXNG (free) for search and Firecrawl for extract. See [Per-capability configuration](#per-capability-configuration) below.
 
@@ -380,6 +381,34 @@ web:
 Unlike index-backed providers (Brave, Tavily, Exa) which return verbatim search-engine results, xAI is an LLM choosing which URLs to surface and writing the titles and descriptions itself. The *content* of the query influences the output, so a maliciously crafted query (e.g. injected via untrusted upstream input the agent picked up) can in principle steer Grok into emitting attacker-chosen URLs. Treat returned URLs the same way you'd treat any model-generated link — validate before fetching, especially if the query came from untrusted input.
 :::
 
+### OpenRouter [#openrouter]
+
+Runs OpenRouter's server-side `openrouter:web_search` tool via `/chat/completions` on demand whenever the agent calls `web_search` — reusing your existing `OPENROUTER_API_KEY` without forcing `:online` search on every chat turn.
+
+```yaml
+# ~/.hermes/config.yaml
+web:
+  search_backend: "openrouter"
+```
+
+**Optional knobs:**
+
+```yaml
+web:
+  search_backend: "openrouter"
+  openrouter:
+    model: google/gemini-3.8-flash  # helper model driving openrouter:web_search (default)
+    engine: auto                    # auto (default) | exa | native
+    search_context_size: medium     # optional: low | medium | high
+    allowed_domains:                # optional domain allowlist
+      - docs.python.org
+    excluded_domains:               # optional domain blocklist
+      - example-spam.com
+    timeout: 60                     # seconds (default)
+```
+
+**Search-only** — pair with Firecrawl / Tavily / Keenable / Exa / Parallel (or leave `web.extract_backend` unset for the keyless ring) if you also need `web_extract`. Respects `OPENROUTER_BASE_URL` if set.
+
 ### OpenAI Native (Codex Responses) [#openai-native]
 
 Declares OpenAI's provider-executed `web_search` tool on the Codex Responses endpoint (ChatGPT/Codex subscriptions). The model drives search server-side and folds the results into its own answer — Hermes never runs a client-side search in this mode.
@@ -409,7 +438,7 @@ Set one provider for all web capabilities:
 ```yaml
 # ~/.hermes/config.yaml
 web:
-  backend: "searxng"   # firecrawl | searxng | brave-free | ddgs | tavily | perplexity | keenable | exa | parallel | xai
+  backend: "searxng"   # firecrawl | searxng | brave-free | ddgs | tavily | perplexity | keenable | exa | parallel | xai | openrouter
 ```
 
 ### Per-capability configuration
@@ -452,7 +481,7 @@ If no shared backend has **ever** been selected (no `web.backend` written by you
 
 **One-shot keyless rescue for keyed backends:** when your chosen/keyed backend — including the Nous Tool Gateway route (`web.backend: nous`) — fails a call (bad key, outage, unreachable gateway, upstream 5xx), that single call automatically retries on the keyless free-tier ring instead of erroring — the result notes which vendor served it and why (`rescued_from` / `backend_error`). The failover is never sticky: the very next `web_search`/`web_extract` call attempts your chosen backend again. Disable with `web.keyless_rescue: false` (also off whenever `keyless_fallback` is off).
 
-xAI Web Search is **not** in the auto-detection chain — having `XAI_API_KEY` set (or being signed in via xAI Grok OAuth) does not automatically route web traffic through xAI, since those credentials are also used for inference / TTS / image gen and the user may want a different backend for web. Opt in explicitly with `web.backend: "xai"`.
+xAI Web Search and OpenRouter Web Search are **not** in the auto-detection chain — having `XAI_API_KEY` (or xAI Grok OAuth) or `OPENROUTER_API_KEY` set does not automatically route web traffic through them, since those credentials are also used for inference / TTS / image gen and the user may want a different backend for web. Opt in explicitly with `web.search_backend: "openrouter"` (or `web.backend: "openrouter"` / `"xai"`).
 
 ---
 

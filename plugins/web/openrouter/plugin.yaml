@@ -1,0 +1,7 @@
+name: web-openrouter
+version: 1.0.0
+description: "OpenRouter Web Search — search the web via OpenRouter's openrouter:web_search server tool (Exa or native provider search). Reuses OPENROUTER_API_KEY."
+author: NousResearch
+kind: backend
+provides_web_providers:
+  - openrouter

@@ -254,6 +254,7 @@ Declare a third-party plugin's own dependencies in its manifest or
 - **`plugins/web/firecrawl/`** — full multi-capability provider (search + extract + crawl) with multiple format modes.
 - **`plugins/web/searxng/`** — self-hosted, URL-configured backend with no auth.
 - **`plugins/web/xai/`** — LLM-backed search via Grok's server-side `web_search` tool. Shows how to reuse an existing OAuth/env-var credential surface (`hermes_cli/auth_xai.py`) without adding new env vars, and how to write a cheap `is_available()` that honors the no-network contract.
+- **`plugins/web/openrouter/`** — search-only provider via OpenRouter's `openrouter:web_search` server tool (`/chat/completions`). Reuses `OPENROUTER_API_KEY` through `get_provider_env()` and stays strictly within the published plugin API.
 
 ## Distribute via pip
 

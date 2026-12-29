@@ -640,9 +640,10 @@ def inspect_skill(identifier: str) -> Optional[dict]:
 # --- install ---
 
 def _install_blocked(c: Console, bundle, message: str, verdict: str, detail: str,
-                     q_path: Optional[Path] = None, lead: str = "", label: str = "Installation blocked:") -> None:
+                     q_path: Optional[Path] = None, lead: str = "", label: str = "Installation blocked:",
+                     soft_wrap: bool = False) -> None:
     """Print the blocked-install line, drop the quarantine copy, append the audit row."""
-    c.print(f"{lead}[bold red]{label}[/] {message}")
+    c.print(f"{lead}[bold red]{label}[/] {message}", soft_wrap=soft_wrap)
     if q_path is not None:
         from tools.skills_hub_install import discard_quarantine
         discard_quarantine(q_path)
@@ -1117,7 +1118,8 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
             return bundle, None, None
         if not allowed:
             _install_blocked(c, bundle, _scan_block_message(result, _display_value(identifier)), result.verdict,
-                             f"{len(result.findings)}_findings", q_path=q_path, lead="\n", label="Not installed:")
+                             f"{len(result.findings)}_findings", q_path=q_path, lead="\n", label="Not installed:",
+                             soft_wrap=result.trust_level == "builtin")
             attempt["failure_class"] = "scan_blocked"
             return bundle, failed, False
         # Advisory second opinion — warn-and-continue by design (PII-class findings are

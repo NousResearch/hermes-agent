@@ -87,15 +87,20 @@ def test_ask_is_a_question_of_its_own(official, monkeypatch, capsys, answers, in
     assert ("Install 'risky'?" in rest) is (len(answers) == 2)
 
 
-def test_connect_card_shows_the_reason_and_the_override(official, monkeypatch):
-    """The card keeps only the last line of what the install printed."""
+@pytest.mark.parametrize("category", ["demo", "c" * 90])
+def test_connect_card_shows_the_reason_and_the_override(official, monkeypatch, category):
+    """The card keeps only the last line of what the install printed, on a 200-column console."""
     from tools.connectors import catalog
 
     _set("ask")
+    ident = f"official/{category}/risky"
+    copy = official.parents[2] / category / "risky" / "SKILL.md"
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_text(RISKY, encoding="utf-8")
     monkeypatch.setattr(catalog, "refresh", lambda: None)
-    with pytest.raises(RuntimeError, match=f"^Stopped by skills.guard_dangerous_official.*`hermes skills install {IDENT} --force`"):
-        catalog.HostInstaller().install_skill(IDENT, force=False)
-    assert _installed() is None
+    with pytest.raises(RuntimeError, match=f"^Stopped by skills.guard_dangerous_official.*`hermes skills install {ident} --force`"):
+        catalog.HostInstaller().install_skill(ident, force=False)
+    assert not (get_hermes_home() / "skills" / category).exists()
 
 
 @pytest.mark.parametrize("piped", ["stdin", "stdout"])

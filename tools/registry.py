@@ -896,10 +896,10 @@ class ToolRegistry:
                 search_hint=search_hint, deadline_floor=deadline_floor, strict_args=strict_args,
                 validate_args=validate_args,
                 default_platforms=frozenset(map(str, default_platforms)))
-            if name in target and _same_registration(target[name], proposed):
-                return
-            target[name] = proposed
-            self._generation += 1
+            # Only an MCP tool-list refresh repeats registrations: a plugin's second one keeps a handle of its own.
+            if not (toolset.startswith("mcp-") and name in target and _same_registration(target[name], proposed)):
+                target[name] = proposed
+            self._generation += 1  # also for a kept entry: its schema dict may have been edited in place
 
     def deregister(self, name: str, *, scope: Optional[str] = None) -> None:
         """Remove a tool; drops the toolset check/aliases if it was the last in its toolset.

@@ -13,6 +13,7 @@ from approval import gate
 from hermes_cli import plugins
 from persistence_assembly import open_persistence, profile_scope
 from run_agent import AIAgent
+from tools import schemas
 from tools.calls import handle_function_call
 from tools.registry import registry
 
@@ -25,6 +26,7 @@ def handler(args, **kwargs):
     return '{"ok": true}'
 
 def register(ctx):
+    events.ctx = ctx
     ctx.register_tool(name="binding_probe", toolset="probe", handler=handler,
                       schema={"name": "binding_probe", "description": "Probe", "parameters": {"type": "object"}})
     ctx.register_hook("pre_tool_call", lambda **kw: {"action": "approve", "message": "Run probe?"})
@@ -298,9 +300,9 @@ def test_reregister_while_prompt_is_open(probe, change):
             updated["parameters"] = {"const": 1}
         target = (lambda args: handler(args)) if change == "handler" else handler
         check = (lambda: True) if change == "check" else None
-        registry.register(name, "probe", updated, target, check_fn=check)
+        registry.register(name, "mcp-probe", updated, target, check_fn=check)
 
-    registry.register(name, "probe", schema, handler)
+    registry.register(name, "mcp-probe", schema, handler)  # only an MCP toolset keeps an identical repeat
     probe.change = refresh
     try:
         result = json.loads(handle_function_call(name, {}))
@@ -313,3 +315,37 @@ def test_reregister_while_prompt_is_open(probe, change):
             assert not calls
     finally:
         registry.deregister(name)
+
+
+def test_a_kept_entry_still_publishes_a_schema_edited_in_place(probe):
+    name = "inplace_probe"
+    schema = {"name": name, "description": "Probe",
+              "parameters": {"type": "object", "properties": {"target": {"type": "string", "enum": ["a"]}}}}
+    handler = lambda args, **kw: "{}"
+
+    def offered():
+        tools = schemas.get_tool_definitions(enabled_toolsets=["mcp-probe"], quiet_mode=True, skip_tool_search_assembly=True)
+        return [tool["function"]["parameters"]["properties"]["target"]["enum"]
+                for tool in tools if tool["function"]["name"] == name]
+
+    registry.register(name, "mcp-probe", schema, handler)
+    try:
+        assert offered() == [["a"]]
+        schema["parameters"]["properties"]["target"]["enum"] = ["a", "b"]
+        registry.register(name, "mcp-probe", schema, handler)
+        assert offered() == [["a", "b"]]
+    finally:
+        registry.deregister(name)
+
+
+def test_a_plugin_registering_one_tool_twice_gets_a_handle_for_each(probe):
+    name = "twice_probe"
+    schema = {"name": name, "description": "Probe", "parameters": {"type": "object", "properties": {}}}
+    handler = lambda args, **kw: "{}"
+    first = probe.ctx.register_tool(name=name, toolset="probe", schema=dict(schema), handler=handler)
+    second = probe.ctx.register_tool(name=name, toolset="probe", schema=dict(schema), handler=handler)
+    assert first is not None and second is not None
+    first.dispose()
+    assert registry.get_entry(name) is not None
+    second.dispose()
+    assert registry.get_entry(name) is None

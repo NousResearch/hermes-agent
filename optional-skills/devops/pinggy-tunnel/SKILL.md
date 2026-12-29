@@ -133,10 +133,7 @@ ssh -p 443 \
 
 ### 3. Parse the URL out of the log
 
-```bash
-sleep 6
-process(action='log', session_id='<id>')
-```
+Wait about 6 seconds, then call `process(action='log', session_id=…)` with the session id step 2 returned.
 
 Expected output:
 
@@ -148,10 +145,10 @@ https://lilnv-104-28-235-104.free.pinggy.net
 https://ndejf-104-28-235-104.run.pinggy-free.link
 ```
 
-Two URLs are printed. **Both are `https://` and both work.** The `.free.pinggy.net` one is canonical; `.run.pinggy-free.link` is the alternate. Parse with a regex covering both:
+Two URLs are printed. **Both are `https://` and both work.** The `.free.pinggy.net` one is canonical; `.run.pinggy-free.link` is the alternate. This pattern covers both (for `search_files` on a saved log, or to pick the line out of the process log):
 
-```bash
-grep -oE 'https://[a-z0-9-]+\.(free\.pinggy\.net|run\.pinggy-free\.link)' <log> | head -1
+```
+https://[a-z0-9-]+\.(free\.pinggy\.net|run\.pinggy-free\.link)
 ```
 
 Older docs show `*.pinggy.link`; current free-tier tunnels are on the two domains above. Handle both if you are reading someone else's log.
@@ -159,7 +156,8 @@ Older docs show `*.pinggy.link`; current free-tier tunnels are on the two domain
 ### 4. Verify
 
 ```bash
-curl -sI https://<the-url>/ | head -3
+URL=https://CHANGE-ME.free.pinggy.net    # the https:// line from step 3
+curl -sI "$URL/" | head -3
 # expect 200/302/whatever the local origin actually returns
 ```
 
@@ -167,15 +165,14 @@ If you get `502 Bad Gateway`, the SSH session is up but the local origin isn't l
 
 ### 5. Teardown
 
-```
-process(action='kill', session_id='<id>')
-```
+Call `process(action='kill', session_id=…)` with the tunnel's session id.
 
 If the session handle is lost, kill by PID. **`pkill` does not exist in the git-bash/MSYS shell on Windows** — it fails with `command not found`, so the tunnel stays up:
 
 ```bash
-# Windows / git-bash (MSYS)
-ps -W | grep '/usr/bin/ssh' | awk '{print $1}' | xargs -r kill -9
+# Windows / git-bash (MSYS): list the ssh processes (first column is the PID), then kill the tunnel's only
+ps -W | grep '/usr/bin/ssh'
+PID=CHANGE-ME; kill -9 "$PID"
 
 # Linux / macOS
 pkill -f 'ssh -p 443 .* free@a\.pinggy\.io'
@@ -251,7 +248,7 @@ Use this when an external service (Stripe, GitHub, Discord, AgentMail, etc.) nee
 
 ```bash
 # 1. Tiny capturing server: every request gets appended to a hits log next to this file.
-#    Write it to the Hermes scratch dir, then start with terminal(background=True).
+#    Write it to the Hermes scratch dir.
 cat >~/.hermes/cache/scratch/webhook-server.py <<'PY'
 import http.server, json, datetime, pathlib
 LOG = pathlib.Path("~/.hermes/cache/scratch/webhook-hits.log").expanduser()
@@ -269,21 +266,37 @@ class H(http.server.BaseHTTPRequestHandler):
     def log_message(self,*a,**k): pass
 http.server.HTTPServer(("127.0.0.1", 18080), H).serve_forever()
 PY
-python ~/.hermes/cache/scratch/webhook-server.py    # terminal(background=True)
+```
 
-# 2. Tunnel — bearer-token-gate so randos can't pollute the capture log
+```bash
+# 2. Start it: terminal(background=True)
+python ~/.hermes/cache/scratch/webhook-server.py
+```
+
+```bash
+# 3. Make the bearer token once and keep it: the tunnel and the check below both read it
+(umask 077; openssl rand -hex 12 >~/.hermes/cache/scratch/webhook-pinggy.token)
+```
+
+```bash
+# 4. Tunnel: terminal(background=True). The token gate keeps strangers out of the capture log.
 ssh -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
     -o ServerAliveInterval=30 \
-    -R0:localhost:18080 free@a.pinggy.io -T -- "k:$(openssl rand -hex 12)" \
-    >~/.hermes/cache/scratch/webhook-pinggy.log 2>&1
-# run with terminal(background=True), then read the URL from process(action='log')
-sleep 6
-URL=$(grep -oE 'https://[a-z0-9-]+\.(free\.pinggy\.net|run\.pinggy-free\.link)' ~/.hermes/cache/scratch/webhook-pinggy.log | head -1)
-echo "Webhook URL: $URL"
-
-# 3. While the agent works, watch hits land
-tail -f ~/.hermes/cache/scratch/webhook-hits.log
+    -R0:localhost:18080 free@a.pinggy.io -T -- "k:$(cat ~/.hermes/cache/scratch/webhook-pinggy.token)"
 ```
+
+Read the URL from `process(action='log', session_id=…)` of the tunnel session, then check the gate before handing the URL to anyone:
+
+```bash
+URL=https://CHANGE-ME.free.pinggy.net    # the https:// line from the tunnel's log
+TOKEN=$(cat ~/.hermes/cache/scratch/webhook-pinggy.token)
+curl -s -o /dev/null -w '%{http_code}\n' "$URL/"                                    # expect 401
+curl -s -o /dev/null -w '%{http_code}\n' "$URL/" -H "Authorization: Bearer $TOKEN"   # expect 200
+```
+
+While the agent works, `read_file` `~/.hermes/cache/scratch/webhook-hits.log` to see the hits land.
+
+Most webhook senders cannot add an `Authorization` header. For those, leave the `k:` argument out, tell the user the URL is open to anyone who learns it, and check the sender's own signature header in the capture server instead (or allow only the sender's published addresses with `w:`).
 
 Hand `$URL` to the service that needs to call you, plus `Authorization: Bearer <token>`. Teardown: `process(action='kill', …)` on both the tunnel and the capture server.
 
@@ -292,20 +305,29 @@ Hand `$URL` to the service that needs to call you, plus `Authorization: Bearer <
 Use when a remote MCP client (Claude Desktop on another machine, a teammate's editor, etc.) needs to reach an MCP server running on the local box. Only works for MCP servers that speak HTTP transport — stdio-mode servers can't be tunneled.
 
 ```bash
-# 1. Start the MCP server in HTTP mode (example: a FastMCP server on port 8765)
-python my_mcp_server.py --transport http --port 8765    # terminal(background=True)
+# 1. Start the MCP server in HTTP mode (example: a FastMCP server on port 8765): terminal(background=True)
+python my_mcp_server.py --transport http --port 8765
+```
 
-# 2. Tunnel with a bearer token — MCP traffic should not be open to the internet
-TOKEN=$(openssl rand -hex 16)
+```bash
+# 2. Make the bearer token once and keep it: the tunnel and the check below both read it
+(umask 077; openssl rand -hex 16 >~/.hermes/cache/scratch/mcp-pinggy.token)
+```
+
+```bash
+# 3. Tunnel: terminal(background=True). MCP traffic should not be open to the internet.
 ssh -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
     -o ServerAliveInterval=30 \
-    -R0:localhost:8765 free@a.pinggy.io -T -- "k:$TOKEN" \
-    >~/.hermes/cache/scratch/mcp-pinggy.log 2>&1
-# terminal(background=True); URL from process(action='log')
-sleep 6
-URL=$(grep -oE 'https://[a-z0-9-]+\.(free\.pinggy\.net|run\.pinggy-free\.link)' ~/.hermes/cache/scratch/mcp-pinggy.log | head -1)
-echo "MCP URL: $URL"
-echo "Bearer token: $TOKEN"
+    -R0:localhost:8765 free@a.pinggy.io -T -- "k:$(cat ~/.hermes/cache/scratch/mcp-pinggy.token)"
+```
+
+Read the URL from `process(action='log', session_id=…)` of the tunnel session, then check the gate before handing the URL to anyone:
+
+```bash
+URL=https://CHANGE-ME.free.pinggy.net    # the https:// line from the tunnel's log
+TOKEN=$(cat ~/.hermes/cache/scratch/mcp-pinggy.token)
+curl -s -o /dev/null -w '%{http_code}\n' "$URL/"                                    # expect 401
+curl -s -o /dev/null -w '%{http_code}\n' "$URL/" -H "Authorization: Bearer $TOKEN"   # expect the server's own answer, not 401
 ```
 
 The remote client connects to `$URL` with `Authorization: Bearer $TOKEN`. Hermes' own native MCP client config: `{"transport": "http", "url": "<URL>", "headers": {"Authorization": "Bearer <TOKEN>"}}`.
@@ -316,21 +338,27 @@ Pinggy forwards the `Authorization` header unchanged, so the local server sees P
 
 Share a local model with a remote caller (another agent, a phone, a teammate). Ollama listens on `:11434`, vLLM and llama.cpp typically on `:8000`.
 
+Pre-req: the model server is already running on `127.0.0.1:11434` (Ollama default).
+
 ```bash
-# Pre-req: the model server is already running on 127.0.0.1:11434 (Ollama default)
-TOKEN=$(openssl rand -hex 16)
+# 1. Make the bearer token once and keep it: the tunnel and the check below both read it
+(umask 077; openssl rand -hex 16 >~/.hermes/cache/scratch/llm-pinggy.token)
+```
+
+```bash
+# 2. Tunnel: terminal(background=True). Without the gate anyone with the URL can use the model.
 ssh -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
     -o ServerAliveInterval=30 \
-    -R0:localhost:11434 free@a.pinggy.io -T -- "k:$TOKEN" \
-    >~/.hermes/cache/scratch/llm-pinggy.log 2>&1
-# terminal(background=True); URL from process(action='log')
-sleep 6
-URL=$(grep -oE 'https://[a-z0-9-]+\.(free\.pinggy\.net|run\.pinggy-free\.link)' ~/.hermes/cache/scratch/llm-pinggy.log | head -1)
-echo "Endpoint: $URL"
-echo "Token:    $TOKEN"
+    -R0:localhost:11434 free@a.pinggy.io -T -- "k:$(cat ~/.hermes/cache/scratch/llm-pinggy.token)"
+```
 
-# Verify
-curl -s "$URL/api/tags" -H "Authorization: Bearer $TOKEN" | head
+Read the URL from `process(action='log', session_id=…)` of the tunnel session, then check the gate before handing the URL to anyone:
+
+```bash
+URL=https://CHANGE-ME.free.pinggy.net    # the https:// line from the tunnel's log
+TOKEN=$(cat ~/.hermes/cache/scratch/llm-pinggy.token)
+curl -s -o /dev/null -w '%{http_code}\n' "$URL/api/tags"                                    # expect 401
+curl -s -o /dev/null -w '%{http_code}\n' "$URL/api/tags" -H "Authorization: Bearer $TOKEN"   # expect 200
 ```
 
 For an OpenAI-compatible vLLM/llama.cpp endpoint, callers use base URL `$URL/v1` with `Authorization: Bearer $TOKEN`. Pinggy does not touch the body, and **it does not add CORS headers** — a browser caller needs the origin to emit `Access-Control-Allow-Origin` itself.
@@ -353,27 +381,30 @@ ssh -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
 ## Verification
 
 ```bash
-# origin — terminal(background=True)
+# origin: terminal(background=True)
 python -m http.server 18000 --bind 127.0.0.1
-
-# tunnel — terminal(background=True)
-ssh -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-    -R0:localhost:18000 free@a.pinggy.io -T
-
-sleep 6
-# URL from process(action='log'); then:
-curl -sI "$URL/" | head -1
-
-# teardown
-process(action='kill', session_id='<tunnel>')
-process(action='kill', session_id='<origin>')
 ```
 
-Expected: a `https://<sub>.free.pinggy.net` (or `.run.pinggy-free.link`) URL and `HTTP/1.1 200` on the curl head.
+```bash
+# tunnel: terminal(background=True)
+ssh -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    -R0:localhost:18000 free@a.pinggy.io -T
+```
 
-Stronger check that an auth gate actually fires — do this before reporting a URL as protected:
+Wait about 6 seconds and read the URL from `process(action='log', session_id=…)` of the tunnel session, then:
+
+```bash
+URL=https://CHANGE-ME.free.pinggy.net    # the https:// line from the tunnel's log
+curl -sI "$URL/" | head -1
+```
+
+Expected: a `https://<sub>.free.pinggy.net` (or `.run.pinggy-free.link`) URL and `HTTP/1.1 200` on the curl head. Tear down with `process(action='kill', session_id=…)` on both sessions.
+
+Stronger check that an auth gate actually fires. Do this on every tunnel started with `k:` or `b:`, while it is still running, before reporting its URL as protected:
 
 ```bash
 curl -s -o /dev/null -w "%{http_code}\n" "$URL/"                                  # expect 401
 curl -s -o /dev/null -w "%{http_code}\n" "$URL/" -H "Authorization: Bearer $TOKEN"  # expect 200
 ```
+
+A `w:` allowlist sends no `401`: a source that is not listed gets no answer at all, so check it from an address outside the list.

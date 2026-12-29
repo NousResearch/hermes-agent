@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Iterator, Optional
 
+from agent.compaction.stubs import _unwrapped
+
 
 # ---------------------------------------------------------------------------
 # Safety exclusions
@@ -169,7 +171,7 @@ def _user_approved_tool_call_ids(messages, since_ts: float) -> set:
         if tool_name != "terminal":
             continue
         try:  # the tool's own JSON: subdirectory hints, LSP verdicts and plugin notices are appended after it
-            payload = json.JSONDecoder().raw_decode(content)[0]
+            payload = json.JSONDecoder().raw_decode(_unwrapped(content))[0]
         except (TypeError, ValueError):
             continue
         note = payload.get("approval") if isinstance(payload, dict) else None

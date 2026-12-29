@@ -367,9 +367,10 @@ def bound_registry_key() -> tuple[str, int]:
     return key, _REGISTRY_GENERATION
 
 
-def _host_claims(host: str, claimed: str) -> bool:
+def _host_claims(host: str, claimed: str, *, exact: bool = False) -> bool:
+    """Normalize declared and inferred hostnames alike, even when pricing disallows subdomains."""
     claimed = str(claimed or "").strip().lower().rstrip(".")
-    return bool(claimed) and (host == claimed or host.endswith("." + claimed))
+    return bool(claimed) and (host == claimed or (not exact and host.endswith("." + claimed)))
 
 
 def profile_for_host(url: str, *, metadata: bool = False) -> ProviderProfile | None:
@@ -411,11 +412,12 @@ def resolve_host_claim(host: str, profile: ProviderProfile | None, known_hosts: 
     for pricing; a routing match that cannot prove pricing must not fall through to another owner.
     """
     if profile is not None:
-        if not pricing or host in (*profile.hostnames, *profile.metadata_hostnames):
+        if not pricing or any(_host_claims(host, claim, exact=True)
+                              for claim in (*profile.hostnames, *profile.metadata_hostnames)):
             return profile.name
         if any(owner == profile.name and _host_claims(host, domain) for domain, owner in known_hosts.items()):
             return profile.name
-        return profile.name if host == inferred_hostname(profile) else None
+        return profile.name if _host_claims(host, inferred_hostname(profile), exact=True) else None
 
     for domain, owner in known_hosts.items():
         if _host_claims(host, domain):
@@ -424,7 +426,7 @@ def resolve_host_claim(host: str, profile: ProviderProfile | None, known_hosts: 
     for candidate in list_providers():
         domain = inferred_hostname(candidate)
         if _host_claims(host, domain):
-            return candidate.name if not pricing or host == domain else None
+            return candidate.name if not pricing or _host_claims(host, domain, exact=True) else None
     return None
 
 

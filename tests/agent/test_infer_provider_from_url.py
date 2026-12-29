@@ -132,8 +132,30 @@ def test_ipv6_claim_retains_the_literal_for_routing_and_pricing(monkeypatch):
     from hermes_cli.models_pricing import resolve_pricing_provider
     from providers.base import ProviderProfile
 
-    profile = ProviderProfile(name="ipv6-example", hostnames=("2001:db8::a",))
+    profile = ProviderProfile(name="ipv6-example", hostnames=("2001:DB8::A",))
     monkeypatch.setattr(providers, "list_providers", lambda: [profile])
     url = "https://[2001:db8::a]:8443/v1"
     assert _infer_provider_from_url(url) == "ipv6-example"
     assert resolve_pricing_provider("custom:literal", base_url=url) == "ipv6-example"
+
+
+@pytest.mark.parametrize("host, claims", [
+    ("declared.example", {"hostnames": ("  Declared.Example. ",)}),
+    ("catalog.example", {"metadata_hostnames": ("Catalog.Example.",)}),
+    ("dynamic.example", {"hostname": " DYNAMIC.example. "}),
+    ("api.parent.example", {"hostnames": ("parent.example",), "hostname": "API.Parent.Example."}),
+])
+def test_normalized_claims_price_only_the_exact_host(monkeypatch, host, claims):
+    import providers
+    from hermes_cli.models_pricing import resolve_pricing_provider
+    from providers.base import ProviderProfile
+
+    profile = ProviderProfile(name="normalized", **claims)
+    monkeypatch.setattr(providers, "list_providers", lambda: [profile])
+    url = f"https://{host}:8443/v1"
+    proxy = f"https://proxy.{host}/v1"
+    assert _infer_provider_from_url(url) == "normalized"
+    assert resolve_pricing_provider("custom:alias", base_url=url) == "normalized"
+    assert _infer_provider_from_url(proxy) == "normalized"
+    assert resolve_pricing_provider("custom:alias", base_url=proxy) == ""
+    assert resolve_pricing_provider("custom:alias", base_url=f"https://{host}.other.example") == ""

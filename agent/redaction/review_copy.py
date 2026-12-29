@@ -26,10 +26,10 @@ _NAME_PART_RE = re.compile(r"[A-Z]?[a-z]+|[A-Z]+|[0-9]+")
 
 
 def _is_random_base64(value: str) -> bool:
-    """A key whose base64 happens to hold ``/``. Case and digits change every 2 characters or so there; the words
-    of a path (``Users/Ann/Projects2024``) are longer."""
-    parts = _NAME_PART_RE.findall(value)
-    return _BASE64_RE.fullmatch(value) is not None and sum(map(len, parts)) < 3 * len(parts)
+    """A key whose base64 happens to hold ``/``: inside its segments, case and digits change about every second
+    character. A path such as ``Users/Ann/Projects2024`` or ``en/US/v2/2026/12`` hardly changes inside a segment."""
+    changes = sum(len(_NAME_PART_RE.findall(segment)) - 1 for segment in re.split(r"[/+]", value) if segment)
+    return _BASE64_RE.fullmatch(value) is not None and 4 * changes >= len(value)
 
 
 def _is_credential(value: str) -> bool:

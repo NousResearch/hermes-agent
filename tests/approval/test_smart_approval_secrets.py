@@ -67,6 +67,7 @@ def test_nothing_that_runs_is_masked(command):
     "curl 'https://h.example/run?code=os.system%28Marker2%29'", "curl 'https://h.example/run?code=marker+--Run2+everything'",
     f"curl 'https://h.example/?key=https://other.example/{OPAQUE}'",
     "API_TOKEN=Users/Ann/Projects2024/CleanupScripts/Run; $API_TOKEN",
+    "API_TOKEN=en/US/docs/v1/API/SDK/v2/2026/12/29; ls $API_TOKEN",
     "true&API_TOKEN=marker_run2Format()", f"curl 'https://h.example/?commit={OPAQUE}'",
 ])
 def test_destinations_and_paths_stay(command):

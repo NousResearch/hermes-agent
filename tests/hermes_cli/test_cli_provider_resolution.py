@@ -796,37 +796,8 @@ def test_save_custom_provider_reuses_unique_named_arbitrary_key(monkeypatch):
     }
 
 
-def test_save_custom_provider_migrates_matching_legacy_metadata_once(monkeypatch):
-    """Saving a legacy provider moves its curated catalog and credential metadata once."""
-    from hermes_cli.main_provider_setup import _save_custom_provider
-
-    saved = {}
-    other_legacy = {"name": "Other", "base_url": "https://old.example/v1", "model": "other-model"}
-    same_name_other_url = {"name": "Gateway", "base_url": "https://other.example/v1", "model": "other-model"}
-    config = {"custom_providers": [
-        {"name": "Gateway", "base_url": "https://new.example/v1", "key_env": "GATEWAY_KEY",
-         "api_mode": "anthropic_messages", "models": {"curated": {"context_length": 16384}},
-         "extra_headers": {"X-Tenant": "tenant-a"}},
-        other_legacy,
-        same_name_other_url,
-    ]}
-    monkeypatch.setattr("hermes_cli.config.load_config", lambda: config)
-    monkeypatch.setattr("hermes_cli.config.save_config", lambda cfg: saved.update(cfg))
-
-    _save_custom_provider("https://new.example/v1", model="selected", name="Gateway")
-    monkeypatch.setattr("hermes_cli.config.load_config", lambda: saved)
-    _save_custom_provider("https://new.example/v1", model="selected", name="Gateway")
-
-    assert saved["custom_providers"] == [other_legacy, same_name_other_url]
-    assert saved["providers"]["gateway"] == {
-        "name": "Gateway", "api": "https://new.example/v1", "key_env": "GATEWAY_KEY",
-        "transport": "anthropic_messages", "models": {"curated": {"context_length": 16384}},
-        "extra_headers": {"X-Tenant": "tenant-a"}, "default_model": "selected",
-    }
-
-
 def test_save_custom_provider_round_trips_real_temp_config(monkeypatch, tmp_path):
-    """Exercise the real config reader/writer and legacy conversion in an isolated home."""
+    """Exercise the real config reader/writer on a legacy row in an isolated home."""
     import hermes_yaml as yaml
     from hermes_cli.config import load_config
     from hermes_cli.main_provider_setup import _save_custom_provider
@@ -844,13 +815,11 @@ def test_save_custom_provider_round_trips_real_temp_config(monkeypatch, tmp_path
     _save_custom_provider("https://proxy/v1", model="curated", name="Old gateway")
     after_second = load_config()
 
-    assert after_first["custom_providers"] == []
-    assert after_first["providers"] == after_second["providers"]
-    assert after_second["providers"]["old-gateway"]["key_env"] == "PROXY_KEY"
-    assert after_second["providers"]["old-gateway"]["models"] == {
-        "curated": {"context_length": 4096}}
-
-
+    assert after_first == after_second
+    assert not after_second.get("providers")
+    row = after_second["custom_providers"][0]
+    assert (row["model"], row["key_env"]) == ("curated", "PROXY_KEY")
+    assert row["models"] == {"curated": {"context_length": 4096}}
 
 
 def test_custom_endpoint_key_env_is_a_valid_posix_name_for_ip_endpoints():

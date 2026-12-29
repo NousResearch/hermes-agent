@@ -179,7 +179,6 @@ def test_picker_empty_native_catalog_is_not_stale_served(monkeypatch):
 
 
 
-
 def test_list_authenticated_providers_includes_custom_providers(monkeypatch):
     monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})

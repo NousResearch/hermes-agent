@@ -502,6 +502,31 @@ def _custom_provider_base_url_config_value(provider_info, resolved_base_url=""):
     return str(provider_info.get("base_url_ref", "") or "").strip() or str(resolved_base_url or "").strip()
 
 
+def _update_legacy_custom_provider(cfg, base_url, name, model, context_length, api_mode, key_env) -> bool:
+    """Update a matching ``custom_providers`` row in place. Rows are never moved to ``providers:``
+    here: ``save_config`` restores ``${VAR}`` references only at the path they were loaded from."""
+    legacy = cfg.get("custom_providers")
+    wanted = str(base_url).strip().rstrip("/").casefold()
+    for entry in legacy if isinstance(legacy, list) else []:
+        if not isinstance(entry, dict) or str(entry.get("base_url") or "").strip().rstrip("/").casefold() != wanted:
+            continue
+        if str(entry.get("name") or name).strip().casefold() != name.casefold():
+            continue
+        if model:
+            entry["model"] = model
+            if context_length:
+                _ensure_dict_section(entry, "models")[model] = {"context_length": context_length}
+        if api_mode:
+            entry["api_mode"] = api_mode
+        elif api_mode == "":
+            entry.pop("api_mode", None)
+        if key_env:
+            entry["key_env"] = key_env
+            entry.pop("api_key", None)
+        return True
+    return False
+
+
 def _save_custom_provider(base_url, api_key="", model="", context_length=None, name=None, api_mode=None,
                           key_env="", provider_key=""):
     """Save a custom endpoint to the canonical ``providers`` mapping.
@@ -515,6 +540,9 @@ def _save_custom_provider(base_url, api_key="", model="", context_length=None, n
     from hermes_cli.config import load_config, save_config
     cfg = load_config()
     name = name or _auto_provider_name(base_url)
+    if _update_legacy_custom_provider(cfg, base_url, name, model, context_length, api_mode, key_env):
+        save_config(cfg)
+        return
     from hermes_cli.providers import custom_provider_slug
     providers = cfg.get("providers")
     if not isinstance(providers, dict):
@@ -541,25 +569,6 @@ def _save_custom_provider(base_url, api_key="", model="", context_length=None, n
             while provider_key in providers:
                 provider_key, suffix = f"{slug}-{suffix}", suffix + 1
     entry = providers.get(provider_key)
-    legacy = cfg.get("custom_providers")
-    if isinstance(legacy, list):
-        from hermes_cli.config_providers import _custom_provider_entry_to_provider_config
-        remaining = []
-        for old_entry in legacy:
-            if not isinstance(old_entry, dict):
-                remaining.append(old_entry)
-                continue
-            old_url = str(old_entry.get("base_url") or old_entry.get("url") or old_entry.get("api") or "").strip()
-            if (str(old_entry.get("name") or "").strip().casefold() != name.casefold()
-                    or old_url.rstrip("/").casefold() != str(base_url).strip().rstrip("/").casefold()):
-                remaining.append(old_entry)
-                continue
-            migrated = _custom_provider_entry_to_provider_config(old_entry) or {}
-            if isinstance(entry, dict):
-                migrated.update(entry)
-            entry = migrated
-        if len(remaining) != len(legacy):
-            cfg["custom_providers"] = remaining
     if not isinstance(entry, dict):
         entry = {}
         if api_key and not key_env:

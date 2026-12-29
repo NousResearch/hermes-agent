@@ -1,7 +1,7 @@
 """Saving and removing custom endpoints through the keyed ``providers:`` map."""
 
 from hermes_cli import main_provider_setup as setup
-from hermes_cli.config import load_config, save_config
+from hermes_cli.config import get_config_path, load_config, save_config
 from hermes_cli.model_switch_providers import _save_discovered_models_to_config
 
 URL = "https://example.invalid/v1"
@@ -56,3 +56,15 @@ def test_save_discovered_models_persists_keyed_entry_by_identity(monkeypatch):
     assert config["providers"]["endpoint-prod-7f3a"]["models"] == {"fresh": {}}
     assert config["providers"]["endpoint-prod-7f3a"]["models_discovered"] is True
     assert config["providers"]["beta"]["models"] == {"old": {}}
+
+
+def test_saving_a_legacy_row_updates_it_in_place_and_keeps_env_references(monkeypatch):
+    monkeypatch.setenv("DEMO_KEY", "fake-secret-value")
+    path = get_config_path()
+    path.write_text("custom_providers:\n- name: Demo\n  base_url: " + URL + "\n  api_key: ${DEMO_KEY}\n")
+    setup._save_custom_provider(URL, name="Demo", model="m")
+    text = path.read_text()
+    assert "${DEMO_KEY}" in text and "fake-secret-value" not in text
+    cfg = load_config()
+    assert cfg["custom_providers"][0]["model"] == "m"
+    assert not cfg.get("providers")

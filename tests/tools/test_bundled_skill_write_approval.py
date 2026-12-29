@@ -86,9 +86,9 @@ def test_other_owners_still_mutable_and_profile_scope_is_live(installed, tmp_pat
     (home / "skills/.hub/lock.json").write_text(
         json.dumps({"installed": {"hubbed": {"install_path": "community/hubbed"}}}))
     assert _apply(**_patch("custom/example")).get("staged") is not True
-    assert _apply(**_patch("hubbed")).get("staged") is not True
+    assert _apply(**_patch("hubbed")).get("staged")
     assert "Local lesson." in (other / "SKILL.md").read_text()
-    assert "Local lesson." in (hub / "SKILL.md").read_text()
+    assert "Original instructions." in (hub / "SKILL.md").read_text()
 
     second = tmp_path / "second"
     custom = _package(second / "skills/general/example")
@@ -171,5 +171,29 @@ def test_confirmed_hub_owner_at_old_bundled_path_follows_hub_policy(installed):
     (home / "skills/.hub/lock.json").write_text(
         json.dumps({"installed": {"example": {"install_path": "general/example"}}}))
     result = _apply(**_patch())
-    assert result["success"] and not result.get("staged"), result
-    assert "Local lesson." in (local / "SKILL.md").read_text()
+    assert result["staged"] and "skills.hub_write_approval" in result["message"]
+    assert "Bundled package" not in result["gist"]
+    assert (local / "SKILL.md").read_text() == CONTENT
+
+
+@pytest.mark.parametrize("flag,global_gate,stage", [("false", False, False), ("false", True, True),
+                                                   ("true", False, True), ("typo", False, True)])
+def test_hub_mixed_batch_and_approved_replay(installed, flag, global_gate, stage):
+    home, _, _ = installed
+    (home / "config.yaml").write_text(
+        f"skills:\n  bundled_write_approval: false\n  hub_write_approval: {flag}\n  write_approval: {global_gate}\n")
+    folder = _package(home / "skills/team/member", CONTENT.replace("shipped-name", "member"))
+    other = _package(home / "skills/personal", CONTENT.replace("shipped-name", "personal"))
+    (home / "skills/.hub").mkdir(exist_ok=True)
+    (home / "skills/.hub/lock.json").write_text(json.dumps({"installed": {"member": {"install_path": "team/member"}}}))
+    ops = [_patch("personal"), dict(action="remove_file", name="team/member", file_path="references/upstream.md")]
+    result = _apply(action="", name="member", operations=ops)
+    assert bool(result.get("staged")) == stage, result
+    ref = folder / "references/upstream.md"
+    if stage:
+        assert ref.exists() and "Local lesson." not in (other / "SKILL.md").read_text()
+        pending = write_approval.get_pending(write_approval.SKILLS, result["pending_id"])
+        if flag != "false":
+            assert "reinstalling" in result["gist"]
+        assert json.loads(sm.apply_skill_pending(pending["payload"], origin=pending["origin"]))["success"]
+    assert not ref.exists() and "Local lesson." in (other / "SKILL.md").read_text()

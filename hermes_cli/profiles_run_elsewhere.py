@@ -55,9 +55,12 @@ Every refusal above asks by home (:func:`run_elsewhere_for_home`, or :func:`home
 where it is asked at every value read), and a marker covers the directory its profile's home is,
 whatever path or name leads there: a link to the home from anywhere, a second name among the
 profiles that is a link to it, and the directory's own name when the marked name is itself the
-link. A marker does not follow a home that a profile command renames or copies (``hermes profile
-rename``, ``create --clone-from``), nor a link that leads out of the Hermes root to a directory a
-process is then started in by hand: that process's root is the directory itself.
+link. A marker does not follow a home that is renamed or copied, so ``hermes profile rename`` and
+the clone options of ``hermes profile create`` refuse a marked home
+(:func:`require_home_may_move`). Nor does it follow a link that leads out of the Hermes root to a
+directory a process is then started in by hand: that process's root is the directory itself.
+A marker also outlives its profile: deleting the profile leaves it, and it then covers whatever
+home takes the name, so a rename to a marked name is refused too (:func:`require_rename_allowed`).
 
 The plugin keeps this folder from the backend it runs elsewhere. A process that is denied the
 folder (permission error) is therefore that backend, not the host, and refuses nothing: it keeps
@@ -144,6 +147,16 @@ class ProfileRunsElsewhere(RuntimeError):
     def __init__(self, entry: RunElsewhere):
         super().__init__(entry.message())
         self.entry = entry
+
+
+class ProfileMoveRefused(ProfileRunsElsewhere, ValueError):
+    """Raised when this host is asked to rename or clone a profile a plugin runs elsewhere. A
+    ``ValueError`` too: that is what the callers of both commands report as a refused request, also
+    over the wire to a client that predates this class."""
+
+    def __init__(self, entry: RunElsewhere, action: str):
+        super().__init__(entry)
+        self.args = (f"Cannot {action}; nothing was changed. {entry.message()}",)
 
 
 def run_elsewhere_dir(root: str | Path | None = None) -> Path:
@@ -435,6 +448,23 @@ def require_home_runs_here(home: str | Path | None = None) -> None:
     entry = run_elsewhere_for_home(home)
     if entry is not None:
         raise ProfileRunsElsewhere(entry)
+
+
+def require_home_may_move(home: str | Path, action: str) -> None:
+    """Raise :class:`ProfileMoveRefused` when *home* belongs to a profile a plugin runs elsewhere.
+    *action* (what the message says cannot be done: a rename, a clone) would leave the marker
+    behind: this host would then run the renamed home or the copy, and load the env files the
+    backend elsewhere wrote."""
+    entry = run_elsewhere_for_home(home)
+    if entry is not None:
+        raise ProfileMoveRefused(entry, action)
+
+
+def require_rename_allowed(old_home: Path, new_home: Path) -> None:
+    """:func:`require_home_may_move` for both names of a rename. A marker on the new name would
+    cover the renamed home: this host would stop running it, and would refuse to rename it back."""
+    require_home_may_move(old_home, "rename this profile")
+    require_home_may_move(new_home, f"rename a profile to '{new_home.name}'")
 
 
 def run_elsewhere_refusal(home: str | Path | None = None) -> str | None:

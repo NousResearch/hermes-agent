@@ -784,15 +784,32 @@ _skill_gate_bypass: _ctxvars.ContextVar[bool] = _ctxvars.ContextVar(
     "skill_gate_bypass", default=False)
 
 
-def _bundled_write_targets(operations) -> list[str]:
-    """Resolve actual installed package owners, not skill-name-only matches."""
+def _managed_write_targets(operations) -> tuple[list[str], list[str]]:
+    """Match installed package paths in the current profile, including file aliases."""
     from hermes_cli.config import load_config
     from utils.booleans import parse_bool
-    if not parse_bool(cfg_get(load_config(), "skills", "bundled_write_approval", default=True),
-                      default=True):
-        return []
-    from tools.skills_sync import is_current_bundled_install
-    matched = []
+    from tools.skills_sync import _skills_dir, is_current_bundled_install
+    cfg = load_config()
+    bundled_on = parse_bool(cfg_get(cfg, "skills", "bundled_write_approval", default=True), default=True)
+    hub_on = parse_bool(cfg_get(cfg, "skills", "hub_write_approval", default=True), default=True)
+    if not (bundled_on or hub_on) or not any(op["action"] != "create" for op in operations):
+        return [], []
+    root = _skills_dir().resolve()
+    hub_paths = set()
+    if hub_on:
+        try:
+            lock = json.loads((root / ".hub" / "lock.json").read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            lock = {}
+        for slug, entry in lock.get("installed", {}).items():
+            if not isinstance(entry, dict):
+                raise ValueError("Invalid Hub package record")
+            # Legacy root installs used the slug alone.
+            relative = Path(entry.get("install_path") or slug)
+            if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+                raise ValueError("Invalid Hub install path")
+            hub_paths.add(relative)
+    bundled, hub = [], []
     for op in operations:
         name, action = op["name"], op["action"]
         if action == "create":
@@ -801,16 +818,22 @@ def _bundled_write_targets(operations) -> list[str]:
         if not found:
             continue
         folder = found["path"]
-        if is_current_bundled_install(folder):
-            matched.append(name)
-        elif action in {"edit", "patch", "write_file"}:
-            # The root SKILL.md may itself be a link into a different package.
+        owners = {folder.resolve()}
+        if action in {"edit", "patch", "write_file"}:
             target = folder / (op.get("file_path") or "SKILL.md")
             if action == "edit" or (action == "patch" and op.get("content")):
                 target = folder / "SKILL.md"
-            if target.is_symlink() and is_current_bundled_install(target.resolve().parent):
-                matched.append(name)
-    return list(dict.fromkeys(matched))
+            for parent in target.resolve().parents:
+                if parent == root or not parent.is_relative_to(root):
+                    break
+                if (parent / "SKILL.md").is_file():
+                    owners.add(parent)
+        for directory in owners:
+            if directory.is_relative_to(root) and directory.relative_to(root) in hub_paths:
+                hub.append(name)
+            elif bundled_on and is_current_bundled_install(directory):
+                bundled.append(name)
+    return list(dict.fromkeys(bundled)), list(dict.fromkeys(hub))
 
 
 def _run_write_gate(build_staging, *, operations=()):
@@ -818,21 +841,22 @@ def _run_write_gate(build_staging, *, operations=()):
     ``build_staging(wa) -> (payload, gist)`` runs only when staging. Fails open if
     write_approval cannot be imported."""
     try:
-        bundled = _bundled_write_targets(operations)
+        bundled, hub = _managed_write_targets(operations)
     except Exception:
-        logger.warning("Could not check bundled skill ownership", exc_info=True)
-        return tool_error("Cannot verify bundled skill write policy.", success=False)
+        logger.warning("Could not check managed skill ownership", exc_info=True)
+        return tool_error("Cannot verify managed skill write policy.", success=False)
     try:
         from approval import write_approval as wa
     except Exception:
-        if bundled:
-            return tool_error("Cannot load approval gate for bundled skills.", success=False)
+        if bundled or hub:
+            return tool_error("Cannot load approval gate for managed skills.", success=False)
         return None  # preserve existing behavior for non-bundled writes
     decision = wa.evaluate_gate(wa.SKILLS)
     if decision.blocked:
         return tool_error(decision.message, success=False)
-    if bundled and decision.allow:
-        decision = wa._staged(wa.SKILLS, policy="skills.bundled_write_approval")
+    if (bundled or hub) and decision.allow:
+        policy = "skills.bundled_write_approval" if bundled else "skills.hub_write_approval"
+        decision = wa._staged(wa.SKILLS, policy=policy)
     if decision.allow:
         return None
     payload, gist = build_staging(wa)
@@ -840,6 +864,10 @@ def _run_write_gate(build_staging, *, operations=()):
         warning = ("Bundled package(s): " + ", ".join(bundled)
                    + ". Editing shipped content may stop the entire package receiving future upstream updates, including new supporting references. "
                      "Consider a separate local skill instead.")
+        gist += " — " + warning
+        decision.message += " " + warning
+    if hub:
+        warning = "Hub package(s): " + ", ".join(hub) + ". Updating or reinstalling from Hub can overwrite local edits."
         gist += " — " + warning
         decision.message += " " + warning
     record = wa.stage_write(wa.SKILLS, payload, summary=gist, origin=wa.current_origin())

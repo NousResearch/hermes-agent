@@ -78,7 +78,6 @@ export interface SidebarProjectTree {
   // Tokens and spend over the same sessions `sessionCount` counts, summed by
   // the backend — the tree only carries a preview of the rows themselves.
   totalTokens?: number
-  totalCostUsd?: number
   // Max activity timestamp across the project's sessions (overview sort key).
   lastActive?: number
   // Up to N most-recent sessions for the overview preview (set by `projects.tree`).
@@ -1417,7 +1416,6 @@ export function mergePagedProjectTreePage(
     repos,
     sessionCount: Math.max(existing.sessionCount, nextPage.sessionCount),
     sessionIds,
-    totalCostUsd: nextPage.totalCostUsd ?? existing.totalCostUsd,
     totalTokens: nextPage.totalTokens ?? existing.totalTokens
   }
 }

@@ -1190,7 +1190,7 @@ def _append_model_switch_marker(session: dict | None, *, model: str, provider: s
         with (contextlib.nullcontext(db) if db is not None else _session_db(session)) as db, \
                 _persistence_for(db) as persistence:
             if persistence is not None:
-                from agent.context_compressor import _DB_PERSISTED_MARKER
+                from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
                 from persistence.conversation.messages import NewMessage
                 # Same stale-key hazard as the submit row: this durable pivot must land in the session the
                 # live agent writes to, or a model switch between turns on a rotated session files the notice

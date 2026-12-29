@@ -45,7 +45,8 @@ from gateway.platforms.base import (
     cache_audio_from_bytes_async, cache_document_from_bytes_async, cache_image_from_bytes_async,
     cache_video_from_bytes_async,
 )
-from gateway.platforms.helpers import STAR_EMPHASIS_RULES, MessageDeduplicator, cancel_task, strip_prose_markdown
+from gateway.platforms.helpers import (
+    MD_LINK_LABEL, STAR_EMPHASIS_RULES, MessageDeduplicator, cancel_task, link_label_and_url, strip_prose_markdown)
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.config import Platform
 
@@ -92,7 +93,7 @@ _FALLBACK_PNG_PREVIEW = bytes.fromhex(
     "44ae426082")
 # Markdown LINE can't render, applied in order to the prose around code.
 _MD_STRIP_RULES: tuple[tuple[re.Pattern, Any], ...] = (
-    (re.compile(r"\[([^\]]+)\]\((https?://[^\s)]+)\)"), lambda m: f"{m.group(1)} ({m.group(2)})"),
+    (re.compile(r"\[(" + MD_LINK_LABEL + r")\]\((https?://[^\s)]+)\)"), link_label_and_url),
     *STAR_EMPHASIS_RULES,
     (re.compile(r"^#{1,6}\s+", re.MULTILINE), ""),
     (re.compile(r"^[\s]*[-*+]\s+", re.MULTILINE), "• "))

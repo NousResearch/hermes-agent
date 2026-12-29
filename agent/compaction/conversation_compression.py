@@ -123,7 +123,7 @@ def _strip_marker_for_comparison(msgs: Any) -> Any:
     """Copy ``msgs`` with the ``_db_persisted`` marker removed for no-op comparison.
     Live dicts carry the marker while ``compress()`` output is swept, so a raw ``==`` would misclassify an
     identical no-op copy as progress. Non-list inputs and non-dict entries pass through unchanged."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     if not isinstance(msgs, list):
         return msgs
     return [{k: v for k, v in m.items() if k != _DB_PERSISTED_MARKER} if isinstance(m, dict) else m for m in msgs]
@@ -707,6 +707,19 @@ def _run_summary_dispatch(
     return compressed
 
 
+def _rewrite_todo_row(message: dict, content: Any, snapshot: str = "") -> None:
+    """Rewrite a row the todo fold strips (or folds ``snapshot`` into). The rewrite drops ``api_content`` so stale
+    text cannot replay, but an in-flight restatement there is fresh and holds requests ``content`` lacks: give it
+    the same strip and fold instead (#178090)."""
+    from session_rules.turns import _INFLIGHT_TASK_REPLAY_HEADER
+
+    restated = message.get("api_content")
+    _replace_message_content(message, content)
+    if isinstance(restated, str) and _INFLIGHT_TASK_REPLAY_HEADER in restated:
+        restated = _strip_stale_todo_snapshot(restated)
+        message["api_content"] = f"{restated}\n\n{snapshot}" if restated and snapshot else restated or snapshot
+
+
 def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
     """Strip stale todo snapshots from ``compressed`` and fold the live one in (in place)."""
     todo_snapshot = agent._todo_store.format_for_injection()
@@ -737,7 +750,7 @@ def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
                     agent._repair_message_sequence(compressed)
             else:
                 strip_stale_todo_snapshot_from_merge_prefix(_todo_message)
-                _replace_message_content(_todo_message, _todo_stripped)
+                _rewrite_todo_row(_todo_message, _todo_stripped)
                 # No longer todo-only scaffolding; other synthetic flags stay authoritative and
                 # _is_real_user_message() recomputes provenance from content + flags.
                 _todo_message.pop("_todo_snapshot_synthetic", None)
@@ -761,7 +774,7 @@ def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
         # handoff, a bare stale snapshot row) must never absorb the snapshot: merging would upgrade them to
         # "real user" evidence and break zero-user provenance (#69292), so those keep the flagged standalone
         # append and the real-user preservation pass continues to see todo scaffolding, not human intent.
-        from agent.context_compressor import _append_text_to_content
+        from agent.compaction.context_compressor import _append_text_to_content
         merged = False
         _tail = compressed[-1] if compressed and isinstance(compressed[-1], dict) else None
         if _tail is not None and _tail.get("role") == "user":
@@ -770,14 +783,14 @@ def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
             _probe["content"] = _stripped
             if _is_real_user_message(_probe):
                 _snapshot_text = f"\n\n{todo_snapshot}" if isinstance(_stripped, str) and _stripped else todo_snapshot
-                _replace_message_content(_tail, _append_text_to_content(_stripped, _snapshot_text))
+                _rewrite_todo_row(_tail, _append_text_to_content(_stripped, _snapshot_text), todo_snapshot)
                 merged = True
             elif (
                 _stripped != _tail.get("content") and not _message_text({"role": "user", "content": _stripped}).strip()
             ):
                 # The tail was nothing but an earlier snapshot row —
                 # refresh it in place instead of stacking a duplicate.
-                _replace_message_content(_tail, todo_snapshot)
+                _rewrite_todo_row(_tail, todo_snapshot, todo_snapshot)
                 _tail["_todo_snapshot_synthetic"] = True
                 merged = True
         if not merged:
@@ -865,7 +878,7 @@ def _salvage_or_refuse_grown_transcript(
             if not agent._session_db and _rough_out < agent.context_compressor.threshold_tokens:
                 return compressed, tail_tagged_ids  # nothing is stored, and no chat this small is lost to growth
             # Todo refresh and user-turn anchoring can tip a break-even result after the compressor checks it.
-            from agent.context_compressor import salvage_grown_transcript
+            from agent.compaction.context_compressor import salvage_grown_transcript
             _salvaged = salvage_grown_transcript(original_messages, compressed, budget=_rough_in)
             if _salvaged is not None:
                 _salv_est = estimate_messages_tokens_rough(_salvaged)
@@ -1103,18 +1116,6 @@ _ATTEMPT_TELEMETRY_FIELDS = (
 )
 
 
-@contextlib.contextmanager
-def _hold_attempt_telemetry(compressor: Any):
-    """Restore the live attempt's telemetry after a call that may reset it (the memory flush)."""
-    held = tuple(getattr(compressor, name, None) for name in _ATTEMPT_TELEMETRY_FIELDS)
-    try:
-        yield
-    finally:
-        for name, value in zip(_ATTEMPT_TELEMETRY_FIELDS, held):
-            with contextlib.suppress(Exception):
-                setattr(compressor, name, value)
-
-
 def _commit_compaction(
     agent: Any, messages: list, compressed: list, *, lease: _CompressionLease,
     new_system_prompt: str, tail_tagged_ids: set[int],
@@ -1136,11 +1137,15 @@ def _commit_compaction(
         try:
             original_messages = messages_before_compression if messages_before_compression is not None else messages
             # Publish memory only after every refusal gate, from the immutable pre-compression snapshot.
-            # The engine's session-end reset nulls the in-flight attempt telemetry the success emit
-            # still needs (#118580), so hold it across the call.
-            with _hold_attempt_telemetry(agent.context_compressor):
-                agent.commit_memory_session(original_messages)
-            from agent.context_compressor import PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR, stamp_db_persisted_markers
+            # The session continues on the same id, so this is a memory flush, never the engine's
+            # session end: that reset would erase the guard latches and attempt telemetry (#175334).
+            agent.flush_memory_session(original_messages)
+            from agent.compaction.context_compressor import (
+                PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR, ContextCompressor, stamp_db_persisted_markers,
+            )
+            if isinstance(agent.context_compressor, ContextCompressor):
+                # The transcript, not this compressor, owns the newest handoff: re-read it next pass.
+                agent.context_compressor.forget_transcript_summary()
             from hermes_cli.partial_compress import rejoin_compressed_head_and_tail
             # In-place compaction: same session_id; soft-archive old turns (active=0, still
             # searchable) + insert `compressed` atomically; no pre-flush (tail already in).
@@ -1156,7 +1161,7 @@ def _commit_compaction(
             _turn_idx = getattr(agent, "_persist_user_message_idx", None)
             if (getattr(agent, "_active_session_turn_lease_holder", None) is not None
                     and isinstance(_turn_idx, int) and 0 <= _turn_idx < len(messages)):
-                from agent.context_compressor import _DB_PERSISTED_MARKER
+                from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
                 tail_count -= sum(
                     1 for m in messages[max(_turn_idx, len(messages) - tail_count):]
                     if isinstance(m, dict) and not m.get(_DB_PERSISTED_MARKER)
@@ -1645,7 +1650,7 @@ def compress_context(
         # fold, not the just-delivered one (which lives in the verbatim tail), so the guard
         # must not undo the compression it was asked for.
         reinserted_reply = None if verbatim_tail else _ensure_compressed_keeps_last_assistant_reply(
-            messages, compressed, session_id=agent.session_id,
+            messages, compressed, session_id=agent.session_id, agent=agent, system_message=system_message,
         )
         if reinserted_reply is not None:
             logger.info(

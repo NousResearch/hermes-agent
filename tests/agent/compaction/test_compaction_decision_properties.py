@@ -239,15 +239,26 @@ def test_transient_network_failures_never_reach_fatal_exhaustion(failures: int, 
     assert decision.reason != "ineffective"
 
 
-def test_provider_confirmed_no_progress_does_reach_exhaustion() -> None:
-    """Negative control for the property above: two passes that reclaim nothing trip the breaker."""
+def test_provider_confirmed_no_progress_trips_the_breaker_for_elective_passes() -> None:
+    """Negative control for the property above: two passes that reclaim nothing trip the breaker, which holds
+    elective passes fatally. A provider-proven overflow spends the breaker's probation probe instead of
+    exhausting (#175918): one strike is dropped, so a probe that again reclaims nothing re-trips it."""
     policy = _policy()
     session = CompactionSession(policy)
     rows = [{"role": "user", "content": "x"}] * 6
     for _ in range(2):
         session.run(rows, trigger=Trigger.OVERFLOW, engine=_NoProgressEngine(), now_monotonic=1.0, now_wall=1.0)
-    decision = session.evaluate(_overflow_snapshot(policy), now_monotonic=1.0, now_wall=1.0)
-    assert (decision.action, decision.counts_as_exhaustion) == ("skip_guard", True)
+    assert session.guard_snapshot.ineffective_count >= INEFFECTIVE_BREAKER_STRIKES
+    elective = session.evaluate(dataclasses.replace(_overflow_snapshot(policy), is_overflow=False),
+                                now_monotonic=1.0, now_wall=1.0)
+    assert (elective.action, elective.reason) == ("skip_guard", "ineffective")
+    overflow = session.evaluate(_overflow_snapshot(policy), now_monotonic=1.0, now_wall=1.0)
+    assert (overflow.action, overflow.counts_as_exhaustion) == ("compact_sync", False)
+    assert session.guard_snapshot.ineffective_count == INEFFECTIVE_BREAKER_STRIKES - 1
+    session.run(rows, trigger=Trigger.OVERFLOW, engine=_NoProgressEngine(), now_monotonic=1.0, now_wall=1.0)
+    again = session.evaluate(dataclasses.replace(_overflow_snapshot(policy), is_overflow=False),
+                             now_monotonic=1.0, now_wall=1.0)
+    assert (again.action, again.reason) == ("skip_guard", "ineffective")
 
 
 @_SETTINGS
@@ -520,7 +531,7 @@ def test_lock_waits_before_an_unread_rows_turn_do_not_exhaust_it() -> None:
 
 
 def _real_compressor(window: int) -> Any:
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     compressor = ContextCompressor(
         model="test-model", threshold_percent=0.5, protect_first_n=1, protect_last_n=1, quiet_mode=True,
@@ -545,14 +556,18 @@ def test_overflow_admission_declined_by_structural_backoff_defers_with_the_real_
 
 @_CONSUMER_SETTINGS
 @given(window=st.integers(min_value=32_000, max_value=400_000), over=st.integers(1, 500_000))
-def test_overflow_admission_declined_by_the_ineffective_breaker_still_exhausts(window: int, over: int) -> None:
-    """Negative control: the provider-confirmed breaker is fatal, so the same declined admission exhausts."""
+def test_overflow_admission_takes_the_ineffective_breaker_probe(window: int, over: int) -> None:
+    """A tripped breaker never declines a provider-proven overflow (#175918): admission spends the probation
+    probe (one strike dropped, persisted through the real compressor) and the recovery pass runs, so the turn
+    continues instead of ending ``compression_exhausted`` with nothing tried."""
     compressor = _real_compressor(window)
     compressor._record_ineffective_compression_verdict(INEFFECTIVE_BREAKER_STRIKES)
     agent = _overflow_agent(window, compressor)
-    verdict = _overflow_turn(agent, compressor.context_length + over)
-    assert agent.passes == 0
-    assert _exhausted(verdict), verdict.result
+    verdict = _overflow_turn(agent, compressor.context_length + over, "commit")
+    assert agent.passes == 1
+    assert not _exhausted(verdict), verdict.result
+    assert compressor._ineffective_compression_count == INEFFECTIVE_BREAKER_STRIKES - 1
+    assert compressor.should_compress(compressor.threshold_tokens + 1) is True  # elective sees one strike
 
 
 # -- rolling-update safety --------------------------------------------------------------------------------

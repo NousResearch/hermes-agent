@@ -677,7 +677,7 @@ The targeted `patch` is preferred for updates — it's more token-efficient than
 
 ### Gating agent skill writes (`skills.write_approval`)
 
-By default the agent writes non-bundled skills freely — including from the [background
+By default the agent writes local skills freely — including from the [background
 self-improvement review](./memory.md#controlling-memory-writes-write_approval)
 that runs after a turn. If you'd rather approve every skill write first
 (small models that misjudge what they learned, secure environments, or just
@@ -686,13 +686,16 @@ wanting eyes on the self-improvement loop), turn on the write-approval gate:
 ```yaml
 skills:
   write_approval: false     # true = require approval for every otherwise permitted skill write
+  hub_write_approval: true
   bundled_write_approval: true  # default; false restores the ordinary write policy for bundled skills
 ```
 
 With `bundled_write_approval: true` (including existing profiles without the setting),
 agent edits to upstream-tracked bundled packages are staged for explicit approval,
-including supporting files and mixed batches; normal user-owned, optional, and
-Hub skills continue to follow the global policy and existing ownership guards.
+including supporting files and mixed batches. Hub installs recorded in the active
+profile's lock file require separate approval by default because reinstalling can
+overwrite edits. Set `hub_write_approval: false` to apply the ordinary policy to
+those installs. Global approval and existing locks still take precedence.
 A deliberate approved edit can still customize a bundle and may prevent future
 upstream updates; use a separate local skill to retain automatic updates. This
 setting does not reset or overwrite existing customizations. Existing lock and

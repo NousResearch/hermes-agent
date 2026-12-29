@@ -29,6 +29,8 @@ from tools.mcp.auth import flows as _auth_flows
 from tools.mcp.auth import storage as _auth_storage
 from tools.mcp.auth.flows import OAuthNonInteractiveError, _is_interactive, force_interactive_oauth
 from tools.mcp.auth.storage import HermesTokenStorage, _get_token_dir, _model_json, _safe_filename, _write_json, remove_oauth_tokens
+from tools.mcp.call_failures import _TOOL_CALL_REJECTIONS
+from tools.mcp.missing_scope import insufficient_scope
 from tools.mcp.models import _sanitize_error
 
 logger = logging.getLogger(__name__)
@@ -475,7 +477,7 @@ def enforce_refresh_token_issuer(context: Any) -> None:
 
 
 def prepare_oauth_config(server_name: str, server_url: str, oauth_config: dict | None) -> tuple[dict, HermesTokenStorage]:
-    cfg = dict(oauth_config or {})
+    cfg = _auth_flows.drop_unset_client(dict(oauth_config or {}), server_name)
     _auth_flows.apply_oauth_provider_defaults(cfg, server_name=server_name, server_url=server_url)
     return cfg, _auth_flows.HermesTokenStorage(server_name, server_url=server_url)
 
@@ -485,11 +487,14 @@ def build_provider_kwargs(cfg: dict, storage: HermesTokenStorage, *, ssh_proxy_h
     client_metadata = _auth_flows._build_client_metadata(cfg)
     _auth_flows._maybe_preregister_client(storage, cfg, client_metadata)
     redirect_uri = (cfg.get("redirect_uri") or None) if ssh_proxy_hint else None
+    flow_state: dict[str, str] = {}  # redirect handler records the auth URL's state; the waiter checks it
     return {
         "client_metadata": client_metadata,
         "storage": storage,
-        "redirect_handler": _auth_flows._make_redirect_handler(port, redirect_uri=redirect_uri, redirect_host=cfg.get("redirect_host")),
-        "callback_handler": _auth_flows._make_callback_waiter(port, cfg.get("_cimd_url"), timeout=float(cfg.get("timeout", 300))),
+        "redirect_handler": _auth_flows._make_redirect_handler(port, redirect_uri=redirect_uri, redirect_host=cfg.get("redirect_host"),
+                                                               state_sink=flow_state),
+        "callback_handler": _auth_flows._make_callback_waiter(port, cfg.get("_cimd_url"), timeout=float(cfg.get("timeout", 300)),
+                                                             expected_state=flow_state),
         "token_user_agent": _auth_flows.token_request_user_agent(cfg),
         "oauth_flow": cfg.get("flow", "browser"),
         "configured_client_id": cfg.get("client_id") or None,
@@ -939,10 +944,12 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         SDK's ``_exchange_token_authorization_code``/``_refresh_token`` and ``tools.mcp.auth.flows``
         — and travel through ``client.send()``, which never merges the client's default headers, so
         without a stamp the POST leaves with NO ``User-Agent`` at all and a WAF-fronted authorization
-        server answers 403 (#115329)."""
+        server answers 403 (#115329). ``Accept: application/json`` too: GitHub's token endpoint
+        answers form-encoded without it, which the SDK's JSON-only parser rejects (#44592)."""
         ua = getattr(self, "_hermes_token_user_agent", None)
         if ua:
             request.headers["User-Agent"] = ua
+        request.headers.setdefault("Accept", "application/json")
         return stamp_default_user_agent(request)
 
     def _coerce_client_secret_post(self) -> None:
@@ -1090,6 +1097,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
             token_response = await handle_token_response_scopes(response)
         except (HTTPError, OAuthTokenError):
             raise OAuthTokenError("Invalid token response") from None
+        if token_response.scope is None:  # RFC 6749 §5.1: omitted means granted as requested
+            token_response.scope = self.context.client_metadata.scope
         await self._store_tokens(token_response)
         if not self._hermes_configured_client_refused:
             bind_configured_client(self.context, self._hermes_configured_client_id, self._hermes_signed_in_issuer(),
@@ -1432,6 +1441,14 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         return (not self.context.is_token_valid()
                 or (expiry is not None and expiry - time.time() <= _SET_ASIDE_RECHECK_MARGIN_SECONDS))
 
+    @staticmethod
+    def _hermes_refuses_step_up(response) -> bool:
+        """Whether a tool call's 403 ``insufficient_scope`` goes back to the call as it is, because nobody is
+        there to approve more access. The SDK's step-up would raise inside the transport's request task, which
+        closes the session, and the call would only see "Connection closed"."""
+        return (_TOOL_CALL_REJECTIONS.get() is not None and _auth_flows.get_dashboard_oauth_flow() is None
+                and not _is_interactive() and insufficient_scope(response) is not None)
+
     async def async_auth_flow(self, request):
         if self._hermes_grant_set_aside and self._hermes_token_due_soon():
             self._hermes_grant_set_aside, self._initialized = False, False
@@ -1470,6 +1487,9 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                     self._add_auth_header(request)
                     await inner.aclose()
                     retry_after_concurrent_auth = True
+                    break
+                if outgoing is request and self._hermes_refuses_step_up(incoming):
+                    await inner.aclose()
                     break
                 await self._maybe_flag_poisoned_client(incoming)
                 outgoing = await inner.asend(incoming)
@@ -1590,6 +1610,16 @@ class MCPOAuthManager:
                 entry.provider._initialized = False
             logger.info("MCP OAuth '%s': tokens file changed (mtime %d -> %d), forcing reload", server_name, old, mtime_ns)
             return True
+
+    def known_scopes(self, server_name: str) -> str:
+        """The scopes in this server's ``oauth.scope``, then any others its stored sign-in carries."""
+        with self._entries_lock:
+            entry = self._entries.get(self._key(server_name))
+        if entry is None or entry.provider is None:
+            return ""
+        tokens = entry.provider.context.current_tokens
+        both = (entry.provider._hermes_configured_scope, tokens.scope if tokens is not None else None)
+        return " ".join(dict.fromkeys(" ".join(scope or "" for scope in both).split()))
 
     async def _recover_401(
         self,

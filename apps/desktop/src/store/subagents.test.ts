@@ -542,7 +542,6 @@ describe('subagent store', () => {
       })
       done('d1', 'completed', {
         duration_seconds: 12,
-        cost_usd: 0.25,
         input_tokens: 500,
         output_tokens: 200,
         tool_count: 3,
@@ -570,7 +569,6 @@ describe('subagent store', () => {
       })
       for (const k of [
         'durationSeconds',
-        'costUsd',
         'inputTokens',
         'outputTokens',
         'toolCount',

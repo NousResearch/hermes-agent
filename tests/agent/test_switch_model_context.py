@@ -9,7 +9,7 @@ import pytest
 from hermes_cli.models_local import LMStudioLoadResult
 from run_agent import AIAgent
 from hermes_cli.route_identity import normalize_route_base_url
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 
 
 class _StubStartupCompressor:
@@ -18,6 +18,9 @@ class _StubStartupCompressor:
         self.config_context_length = kwargs.get("config_context_length")
         self.threshold_tokens = int(self.context_length * 0.95)
         self.threshold_percent = 0.95
+
+    def bind_tool_names(self, reader):
+        self.tool_names_reader = reader
 
     def get_tool_schemas(self):
         return []

@@ -14,10 +14,11 @@ from typing import TYPE_CHECKING, Any
 
 from agent.account_usage import fetch_account_usage, render_account_usage_lines
 from agent.i18n import t
+from gateway.agents_listing import agents_reply
 from gateway.config import Platform
 from gateway.platforms.event import MessageEvent
 from gateway.session_info_reads import (
-    current_pinned_session_entry, read_session_entry, transcript_estimate as _transcript_estimate,
+    current_pinned_session_entry, read_session_entry, read_session_key, transcript_estimate as _transcript_estimate,
 )
 from gateway.slash_access import is_private_chat, policy_for_runner_source
 from gateway.session_transcript import TranscriptReadError
@@ -31,8 +32,6 @@ if TYPE_CHECKING:
 
 # Log-record parity with gateway/run.py and the origin module.
 logger = logging.getLogger("gateway.run")
-
-_LIST_CAP = 12  # /agents shows at most this many rows per section
 
 
 def _recorded_wait(admissions, session_id: str):
@@ -68,10 +67,6 @@ def _fmt(n) -> str:
 
 def _pct(used, total) -> float:  # clamped occupancy percentage; 0 for an unknown window
     return min(100, used / total * 100) if total else 0
-
-
-def _clip(text: str, limit: int) -> str:
-    return text[: limit - 3] + "..." if len(text) > limit else text
 
 
 def _lookup_failure_reply(result) -> str | None:
@@ -245,32 +240,6 @@ def _context_compressor_lines(agent, ctx, used: int) -> list[str]:
     return lines
 
 
-def _agents_delegation_lines(d: dict) -> list[str]:
-    """/agents rows for one background delegation. Live per-child activity comes from the
-    registry's progress sampler: api calls, current tool, seconds since last activity."""
-    goal = _clip(" ".join(str(d.get("goal") or "").split()), 70)
-    status = d.get("status", "?")
-    row = f"- `{d.get('delegation_id', '?')}` · {status}"
-    quiet = d.get("stalled_after_quiet_seconds")
-    if status == "stalling" and quiet is not None:
-        row += t("gateway.agents.no_progress", seconds=f"{quiet:.0f}")
-    elif status != "stalling" and d.get("seconds_since_progress", 0) >= 60:
-        row += t("gateway.agents.quiet_for", seconds=f"{d['seconds_since_progress']:.0f}")
-    if goal:
-        row += f" · {goal}"
-    lines = [row]
-    for i, child in enumerate(d.get("children_activity") or []):
-        if not isinstance(child, dict):
-            continue
-        tool = child.get("current_tool")
-        doing = f"`{tool}`" if tool else t("gateway.agents.between_turns")
-        index = child["task_index"] + 1 if isinstance(child.get("task_index"), int) else i + 1
-        part = t("gateway.agents.child_row", index=index, calls=child.get("api_calls", "?"), doing=doing)
-        idle = child.get("seconds_since_activity")
-        lines.append(part + (t("gateway.agents.active_ago", seconds=f"{idle:.0f}") if idle is not None else ""))
-    return lines
-
-
 def _usage_agent_stats_lines(agent, *, include_rate_limits: bool = True) -> list[str]:
     """/usage session block for a live agent: rate limits, token breakdown (matches the CLI),
     context window and compression count. *include_rate_limits* False drops the provider's cached
@@ -302,16 +271,6 @@ def _usage_agent_stats_lines(agent, *, include_rate_limits: bool = True) -> list
     from gateway.session_usage import safe_warm_until
     if state := render_prompt_cache_state(safe_warm_until(agent)):
         lines.append(t("gateway.usage.label_prompt_cache", state=state))
-    return lines
-
-
-def _capped_rows(items: list, render) -> list[str]:
-    """Render up to ``_LIST_CAP`` items via *render* (list of lines each) plus an overflow line."""
-    lines: list[str] = []
-    for item in items[:_LIST_CAP]:
-        lines.extend(render(item))
-    if len(items) > _LIST_CAP:
-        lines.append(t("gateway.agents.more", count=len(items) - _LIST_CAP))
     return lines
 
 
@@ -541,7 +500,7 @@ class GatewayStatusCommandsMixin:
         session_entry = await read_session_entry(self.async_session_store, source)
         expanded = event.get_command_args().strip().lower() in {"all", "full", "details"}
         # Running agent first (mid-turn), then cached agent (between turns).
-        agent = self._resident_agent_for(self._session_key_for_source(source)) or None
+        agent = self._resident_agent_for(read_session_key(self, source)) or None
         ctx = getattr(agent, "context_compressor", None) if agent else None
         used, context_length, model_name, window_suffix = await self._resolve_context_figures(
             agent, ctx, session_entry, source
@@ -622,59 +581,8 @@ class GatewayStatusCommandsMixin:
         return await _quiet(lambda: asyncio.to_thread(_resolve))
 
     async def _handle_agents_command(self, event: MessageEvent) -> str:
-        """Handle /agents command - list active agents and running tasks."""
-        from gateway.run import _AGENT_PENDING_SENTINEL
-        from terminal_backends.process_registry import format_uptime_short, process_registry
-        now = time.time()
-        current_session_key = self._session_key_for_source(event.source)
-        agent_rows: list[dict] = []
-        for session_key, agent in (getattr(self, "_running_agents", {}) or {}).items():
-            pending = agent is _AGENT_PENDING_SENTINEL
-            _started_state = self._peek_session_state(session_key)
-            agent_rows.append({
-                "session_key": session_key,
-                "elapsed": max(0, int(now - float((_started_state.turn.started_ts if _started_state else 0.0) or now))),
-                "state": t("gateway.agents.state_starting") if pending else t("gateway.agents.state_running"),
-                "session_id": "" if pending else str(getattr(agent, "session_id", "") or ""),
-                "model": "" if pending else str(getattr(agent, "model", "") or ""),
-            })
-        agent_rows.sort(key=lambda row: row["elapsed"], reverse=True)
-        procs = _quiet_sync(process_registry.list_sessions, [])
-        running_processes = [p for p in procs if p.get("status") == "running"]
-        background_tasks = [task for task in (getattr(self, "_background_tasks", set()) or set())
-                            if hasattr(task, "done") and not task.done()]
-
-        # Background (async) delegations — delegate_task(background=true).
-        # Live per-child activity comes from the registry's progress sampler (#51690): api calls, current
-        # tool, seconds since last activity.
-        from agent.subagents.background import list_async_delegations
-        delegations = [d for d in _quiet_sync(list_async_delegations, [])
-                       if d.get("status") in ("running", "stalling", "finalizing")]
-
-        def _agent_row(idx_row):
-            idx, row = idx_row
-            current = t("gateway.agents.this_chat") if row["session_key"] == current_session_key else ""
-            sid = f" · `{row['session_id']}`" if row["session_id"] else ""
-            model = f" · `{row['model']}`" if row["model"] else ""
-            return [f"{idx}. `{row['session_key']}` · {row['state']} · "
-                    f"{format_uptime_short(row['elapsed'])}{sid}{model}{current}"]
-
-        def _proc_row(proc):
-            cmd = _clip(" ".join(str(proc.get("command", "")).split()), 90)
-            return [f"- `{proc.get('session_id', '?')}` · "
-                    f"{format_uptime_short(int(proc.get('uptime_seconds', 0)))} · `{cmd}`"]
-
-        lines = [t("gateway.agents.header"), "", t("gateway.agents.active_agents", count=len(agent_rows))]
-        lines += _capped_rows(list(enumerate(agent_rows, 1)), _agent_row)
-        lines += ["", t("gateway.agents.running_processes", count=len(running_processes))]
-        lines += _capped_rows(running_processes, _proc_row)
-        lines += ["", t("gateway.agents.async_jobs", count=len(background_tasks))]
-        if delegations:
-            lines += ["", t("gateway.agents.background_delegations", count=len(delegations))]
-            lines += _capped_rows(delegations, _agents_delegation_lines)
-        if not (agent_rows or running_processes or background_tasks or delegations):
-            lines += ["", t("gateway.agents.none")]
-        return "\n".join(lines)
+        """Handle /agents [--all] - list active agents and running tasks (``gateway/agents_listing.py``)."""
+        return agents_reply(self, event)
 
     async def _handle_topup_command(self, event: MessageEvent) -> str:
         """Handle /topup -- show the Nous balance and hand off to the portal. Does NOT charge, confirm,
@@ -783,7 +691,7 @@ class GatewayStatusCommandsMixin:
         """Handle /usage -- token usage for the current session (live or cached agent) plus
         account/credit blocks; ``/usage reset [--force]`` redeems a banked Codex reset credit."""
         source = event.source
-        session_key = self._session_key_for_source(source)
+        session_key = read_session_key(self, source)
         raw_args = event.get_command_args().strip()
         args = [a.lower() for a in raw_args.split()] if raw_args else []
         wants_reset = bool(args) and args[0] == "reset"

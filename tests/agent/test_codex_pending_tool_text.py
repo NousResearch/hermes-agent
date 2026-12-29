@@ -6,6 +6,7 @@ call. With a commentary item done and a call pending, the normalizer's ``output_
 skipped too, so the narration vanished from the turn: no bubble, an empty stored assistant row.
 """
 
+import threading
 from types import SimpleNamespace as NS
 
 import pytest
@@ -94,6 +95,17 @@ TEXT_DONE = NS(type="response.output_text.done", item_id="msg_1", output_index=1
 FINAL = NS(type="response.completed", response=NS(id="resp_1", status="completed"))
 
 
+PART_TWO = NS(type="response.output_text.delta", item_id="msg_1", output_index=1, content_index=1, delta=" Bye no")
+COMMENTARY = [
+    NS(type="response.output_item.added", output_index=0, item=NS(
+        id="msg_c", type="message", role="assistant", phase="commentary", status="in_progress", content=[])),
+    NS(type="response.output_text.delta", item_id="msg_c", output_index=0, delta="Planning."),
+    NS(type="response.output_item.done", output_index=0, item=NS(
+        id="msg_c", type="message", role="assistant", phase="commentary", status="completed",
+        content=[NS(type="output_text", text="Planning.")]))]
+SEARCH = [NS(type="response.output_item.done", output_index=0, item=NS(id="ws_1", type="web_search_call", status="completed"))]
+
+
 @pytest.mark.parametrize(("events", "cut"), [
     (_answer("Hel"), True),
     (_answer("Hel", reasoning=True), True),
@@ -106,6 +118,46 @@ def test_only_an_announced_answer_that_never_finished_counts_as_cut_off(events, 
     answer = _consume_codex_event_stream(iter(events), model="m")
     assert answer.cut_answer is cut
     assert _normalize_codex_response(answer)[0].content == ("Hel" if cut else "Hello")
+
+
+@pytest.mark.parametrize(("events", "received"), [
+    (_answer("Hel", "lo") + [TEXT_DONE, PART_TWO], "Hello Bye no"),
+    (_answer("Hel", "lo") + [TEXT_DONE, DONE] + _answer("Bye no")[1:], "Hello\nBye no"),
+    (COMMENTARY + _answer("Hel"), "Hel"),
+    (SEARCH + _answer("Hel"), "Hel"),
+], ids=["second-part", "second-message", "after-commentary", "after-web-search"])
+def test_a_cut_is_continued_whatever_finished_before_it(events, received):
+    """What the turn goes on from is all the answer text shown, each part once."""
+    ask, calls, _shown = _asker("https://chatgpt.com/backend-api/codex", events)
+    answer = ask()
+    assert _derive_finish_reason(NS(api_mode="codex_responses"), answer, []) == ("length", False)
+    assert (_normalize_codex_response(answer)[0].content, len(calls)) == (received, 1)
+
+
+@pytest.mark.parametrize(("events", "verdict"), [
+    (_answer("Hel"), ("length", False)), (_answer("Hel", "lo") + [TEXT_DONE], ("stop", False)),
+], ids=["mid-sentence", "text-complete"])
+def test_a_silent_stream_the_watchdog_closed_keeps_its_answer(events, verdict):
+    """Closing it reads as a receive error on a chunked response; the text on screen is not asked for again."""
+    import httpx
+
+    from agent.codex_runtime import _codex_watchdog_state_var
+    state = NS(token=None, lock=threading.Lock(), last_event_ts=None, last_progress_ts=None, retry_started_ts=None,
+               phase_aware=False, killed=False)
+
+    def silent():
+        yield from events
+        state.killed = True
+        raise httpx.RemoteProtocolError("peer closed connection without sending complete message body")
+
+    ask, calls, shown = _asker("https://relay.example/v1", silent())
+    token = _codex_watchdog_state_var.set(state)
+    try:
+        answer = ask()
+    finally:
+        _codex_watchdog_state_var.reset(token)
+    assert _derive_finish_reason(NS(api_mode="codex_responses"), answer, []) == verdict
+    assert (answer.output_text, len(calls)) == ("".join(shown), 1)
 
 
 def _asker(base_url, *attempts):
@@ -124,8 +176,9 @@ def _asker(base_url, *attempts):
 
 @pytest.mark.parametrize(("base_url", "first"), [
     ("https://chatgpt.com/backend-api/codex", None),
+    ("https://eu.api.openai.com/v1", None),
     ("https://relay.example/v1", _answer("Hi") + [FINAL]),
-], ids=["openai", "seen-sending-final-events"])
+], ids=["openai", "openai-regional", "seen-sending-final-events"])
 def test_a_cut_off_answer_is_continued_not_asked_again(base_url, first):
     ask, calls, shown = _asker(base_url, *([first] if first else []), _answer("Hel"))
     if first:

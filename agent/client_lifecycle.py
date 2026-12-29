@@ -1216,9 +1216,9 @@ class ClientLifecycleMixin:
         if self.api_mode in ("anthropic_messages", "bedrock_converse"):
             return
         from agent.auxiliary_client import _apply_user_default_headers as _merge_user_headers
-        merged = _merge_user_headers(self._client_kwargs.get("default_headers"))
-        if merged:
-            self._client_kwargs["default_headers"] = merged
+        kwargs = self._client_kwargs
+        if merged := _merge_user_headers(kwargs.get("default_headers"), kwargs.get("base_url")):
+            kwargs["default_headers"] = merged
 
     def _swap_credential(self, entry) -> bool:
         """Adopt *entry* as the live credential. Returns False, changing nothing, when the entry's

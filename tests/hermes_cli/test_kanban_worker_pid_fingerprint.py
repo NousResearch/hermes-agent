@@ -149,3 +149,114 @@ def test_unverified_fingerprint_capture_never_authorizes_a_signal(board, monkeyp
     monkeypatch.setattr(kb, "_pid_alive", lambda pid: False)
     assert kb.release_stale_claims(conn, signal_fn=sig) == 1
     assert killed == [] and kb.get_task(conn, tid2).status == "ready"
+
+
+def test_unreadable_fingerprint_of_a_live_worker_is_not_a_death(board, monkeypatch):
+    """The recorded fingerprint cannot be read back for a while: the live worker keeps its card and gets
+    no signal, whichever sweep looks. Once it is readable again the same row times out as usual."""
+    from gateway import status
+
+    conn, killed = board, []
+    sig = lambda pid, s: killed.append((pid, s))
+    fingerprints = (kbd._process_fingerprint(os.getpid()), status.get_process_start_time(os.getpid()))
+    tids = [_claimed_running(conn, pid=os.getpid(), started_at=f, max_runtime=1) for f in fingerprints]
+
+    with monkeypatch.context() as unreadable:
+        unreadable.setattr(status, "_get_process_start_time", lambda pid: None)
+        assert kbd.detect_crashed_workers(conn) == []
+        assert kbd.enforce_max_runtime(conn, signal_fn=sig) == []
+        assert kbd.detect_stale_running(conn, stale_timeout_seconds=1, signal_fn=sig) == []
+        assert kb.release_stale_claims(conn, signal_fn=sig) == 0
+        assert killed == []
+        assert [kb.get_task(conn, tid).status for tid in tids] == ["running", "running"]
+
+    assert kbd.detect_crashed_workers(conn) == []
+    kbd.enforce_max_runtime(conn, signal_fn=sig)
+    assert (os.getpid(), signal.SIGTERM) in killed
+
+
+@pytest.mark.parametrize("escalate", ["reclaim", "timeout"])
+def test_worker_that_became_unreadable_after_sigterm_is_held(board, monkeypatch, escalate):
+    """The worker ignored SIGTERM and its fingerprint can no longer be read: no SIGKILL by bare number,
+    and the card is not released beside the live process."""
+    from gateway import status
+
+    conn, killed = board, []
+    monkeypatch.setattr(kbd.time, "sleep", lambda _s: None)
+    fingerprint = kbd._process_fingerprint(os.getpid())
+    tid = _claimed_running(conn, pid=os.getpid(), started_at=fingerprint, max_runtime=1)
+
+    def sig(pid, s):
+        killed.append(s)
+        monkeypatch.setattr(status, "_get_process_start_time", lambda _pid: None)
+
+    if escalate == "timeout":
+        assert kbd.enforce_max_runtime(conn, signal_fn=sig) == []
+    else:
+        assert kbd.detect_stale_running(conn, stale_timeout_seconds=1, signal_fn=sig) == []
+    assert killed == [signal.SIGTERM]
+    assert kb.get_task(conn, tid).status == "running"
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("unreadable", ["worker", "pid1"])
+def test_failed_proc_read_does_not_crash_a_live_worker(board, monkeypatch, unreadable):
+    """/proc/<pid>/stat of the worker, or PID 1's part of the boot witness after a dispatcher restart,
+    cannot be read: neither is proof that the pid belongs to another process."""
+    from pathlib import Path
+
+    from gateway import drain_control
+
+    drain_control.current_instantiation_epoch.cache_clear()
+    fingerprint = kbd._process_fingerprint(os.getpid())
+    tid = _claimed_running(board, pid=os.getpid(), started_at=fingerprint)
+    denied = f"/proc/{os.getpid() if unreadable == 'worker' else 1}/stat"
+    read_bytes, read_text = Path.read_bytes, Path.read_text
+
+    def guard(real):
+        def read(self, *args, **kwargs):
+            if str(self) == denied:
+                raise PermissionError(denied)
+            return real(self, *args, **kwargs)
+        return read
+
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(Path, "read_bytes", guard(read_bytes))
+            m.setattr(Path, "read_text", guard(read_text))
+            drain_control.current_instantiation_epoch.cache_clear()
+            assert kbd._process_fingerprint(os.getpid()) != fingerprint
+            assert kbd.detect_crashed_workers(board) == []
+            assert kb.get_task(board, tid).status == "running"
+    finally:
+        drain_control.current_instantiation_epoch.cache_clear()
+
+
+@pytest.mark.parametrize(("recorded", "current", "same"), [
+    ("boot:13|7", "boot:13|7", True), ("|7", "|7", True), ("boot:|7", "boot:|7", True),
+    ("boot:13|7", "other:13|7", False), ("boot:13|7", "boot:14|7", False), ("boot:|7", "other:14|7", False),
+    ("boot:13|7", "boot:13|8", False), ("boot:13|7", "boot:|8", False),
+    ("boot:13|7", "boot:|7", None), ("boot:13|7", ":13|7", None), ("boot:13|7", "|7", None), ("boot:13|7", None, None),
+])
+def test_process_stamps_agree(recorded, current, same):
+    from hermes_cli.kanban_owner_recovery import process_stamps_agree
+
+    assert process_stamps_agree(recorded, current) is same
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("failed_read", ["NoSuchProcess", "ZombieProcess"])
+def test_failed_psutil_read_does_not_crash_a_live_worker(board, monkeypatch, failed_read):
+    """psutil raises NoSuchProcess, or answers "zombie", when it cannot read a live process: one such
+    moment must not book every running worker of the host as crashed."""
+    import psutil
+
+    def status(self):
+        if failed_read == "ZombieProcess":
+            return psutil.STATUS_ZOMBIE  # what Process.status() makes of a ZombieProcess read error
+        raise psutil.NoSuchProcess(self.pid)
+
+    monkeypatch.setattr(psutil.Process, "status", status)
+    tid = _claimed_running(board, pid=os.getpid(), started_at=kbd._process_fingerprint(os.getpid()))
+    assert kbd.detect_crashed_workers(board) == []
+    assert kb.get_task(board, tid).status == "running"

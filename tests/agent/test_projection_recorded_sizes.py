@@ -82,6 +82,7 @@ def _session(rows: list[dict], *, threshold: int = THRESHOLD):
             context_compressor=comp, compression_enabled=True, model="test", provider="openrouter",
             base_url="https://openrouter.ai/api/v1", api_mode="chat_completions", tools=None,
             _compression_feasibility_checked=True, _emit_status=lambda _m: None, _compress_context=_summary,
+            _compression_feasibility_route=None, _last_compression_timed_out=None,
             session_id="s", _interrupt_requested=False, compression_checkpoint_required=False,
             _emit_warning=lambda _m: None, _warn_context_overflow_blocked=lambda *_a, **_k: None,
             _safe_print=lambda *_a: None, max_tokens=4096, prefill_messages=[], ephemeral_system_prompt=None,

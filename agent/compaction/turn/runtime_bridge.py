@@ -675,6 +675,10 @@ class RuntimeSessionCompressionMixin:
         self._session(session_id)
         self._apply('compression.ineffective', {'value': max(0, int(count))})
 
+    def set_compression_count(self, session_id, count):
+        self._session(session_id)
+        self._apply('compression.count', {'value': max(0, int(count))})
+
     def set_compression_recovery_deadline(self, session_id, deadline):
         self._session(session_id)
         try:

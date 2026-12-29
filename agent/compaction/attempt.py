@@ -748,6 +748,16 @@ class RefillWatch:
 # Lane-private store roles for the durable lineage counters (the shared store roles live in ``protocols``). Judged on
 # the class like every store capability (``class_provides``): an auto-created instance attribute is not a method.
 @runtime_checkable
+class _CompressionCountReader(Protocol):
+    def get_compression_count(self, session_id: str) -> Any: ...
+
+
+@runtime_checkable
+class _CompressionCountWriter(Protocol):
+    def set_compression_count(self, session_id: str, count: int) -> Any: ...
+
+
+@runtime_checkable
 class _FallbackStreakReader(Protocol):
     def get_compression_fallback_streak(self, session_id: str) -> Any: ...
 
@@ -799,6 +809,9 @@ def _legacy(role: type, verb: Callable[[Any], Any]) -> Callable[[Any], Any]:
 
 # Each durable per-session read or write: (the verb on a writer's storage interface handle, the legacy store's method).
 _DURABLE_VERBS: dict[str, tuple[Callable[[Any], Any], Callable[[Any], Any]]] = {
+    "get_compression_count": (
+        lambda store: store.lineage.compression_count,
+        _legacy(_CompressionCountReader, lambda db: db.get_compression_count)),
     "get_compression_fallback_streak": (
         lambda store: store.lineage.compression_fallback_streak,
         _legacy(_FallbackStreakReader, lambda db: db.get_compression_fallback_streak)),
@@ -814,6 +827,9 @@ _DURABLE_VERBS: dict[str, tuple[Callable[[Any], Any], Callable[[Any], Any]]] = {
     "increment_compression_overload_streak": (
         lambda store: store.lineage.increment_compression_overload_streak,
         _legacy(_OverloadStreakIncrementer, lambda db: db.increment_compression_overload_streak)),
+    "set_compression_count": (
+        lambda store: store.lineage.set_compression_count,
+        _legacy(_CompressionCountWriter, lambda db: db.set_compression_count)),
     "set_compression_fallback_streak": (
         lambda store: store.lineage.set_compression_fallback_streak,
         _legacy(_FallbackStreakWriter, lambda db: db.set_compression_fallback_streak)),

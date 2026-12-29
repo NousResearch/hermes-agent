@@ -806,6 +806,9 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
     def get_compression_ineffective_count(self, session_id):
         return self._session_number(session_id, 'compression_ineffective_count', int, 0)
 
+    def get_compression_count(self, session_id):
+        return self._session_number(session_id, 'compression_count', int, 0)
+
     def get_compression_recovery_deadline(self, session_id):
         return self._session_number(session_id, 'compression_recovery_deadline', float, 0.0)
 

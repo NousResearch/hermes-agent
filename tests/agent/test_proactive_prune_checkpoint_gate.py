@@ -56,7 +56,7 @@ def _engine_stub():
 
 
 def _agent(checkpoint_required: bool):
-    return SimpleNamespace(compression_checkpoint_required=checkpoint_required)
+    return SimpleNamespace(compression_checkpoint_required=checkpoint_required, _checkpoint_gate_suppression_count=0)
 
 
 def _prune_warnings(caplog):

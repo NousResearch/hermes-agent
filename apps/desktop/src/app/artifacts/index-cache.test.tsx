@@ -73,10 +73,14 @@ it('keeps a chat in the classic window when newer cron runs fill it (#176078)', 
       sessions: [...cron, chat].filter(session => !excluded.includes(session.source ?? '')).slice(0, limit)
     }
   })
-  getSessionMessages.mockImplementation(async (id: string) => ({
-    session_id: id,
-    messages: [{ role: 'assistant', timestamp: 1000, content: `MEDIA:/workspace/${id}.md` }]
-  }))
+  getSessionMessages.mockImplementation(async (...args: unknown[]) => {
+    const id = String(args[0])
+
+    return {
+      session_id: id,
+      messages: [{ role: 'assistant', timestamp: 1000, content: `MEDIA:/workspace/${id}.md` }]
+    }
+  })
 
   mount()
 

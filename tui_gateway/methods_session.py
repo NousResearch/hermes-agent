@@ -1922,13 +1922,15 @@ def _save_via_compute_host(rid, params: dict) -> dict:
 def _compress_live(rid, sid: str, session: dict, focus_topic: str) -> dict:
     """In-process ``session.compress``: status pinned "compacting", then the before/after summary + messages."""
     from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
-    from agent.compaction.ui.display import ManualCompactionEdges, engine_outcome, summarize_manual_compression
+    from agent.compaction.host_views import agent_engine
+    from agent.compaction.ui.display import (
+        ManualCompactionEdges, engine_outcome, manual_compress_outcome, summarize_manual_compression)
     from agent.model_metadata import estimate_request_tokens_rough
     with session["history_lock"]:
         before_messages = list(session.get("history", []))
         history_version = int(session.get("history_version", 0))
-    before_count = len(before_messages)
-    _agent = session["agent"]
+    before_count, _agent = len(before_messages), session["agent"]
+    count_before = engine_outcome(agent_engine(_agent)).compression_count  # a native commit advances only this
     _sys_prompt = getattr(_agent, "_cached_system_prompt", "") or ""
     _tools = getattr(_agent, "tools", None) or None
 
@@ -1938,7 +1940,6 @@ def _compress_live(rid, sid: str, session: dict, focus_topic: str) -> dict:
         tools = getattr(_agent, "tools", None) or _tools
         return estimate_request_tokens_rough(msgs, system_prompt=sys_prompt, tools=tools) if msgs else 0
     before_tokens = _tokens(before_messages)
-    # ``compacting``, then one terminal ``compacted`` with the outcome's notice, as automatic compaction does.
     with ManualCompactionEdges(lambda kind, text: _status_update(sid, kind, text), before_count) as edges:
         try:
             removed, usage = _compress_session_history(session, focus_topic, approx_tokens=before_tokens,
@@ -1951,12 +1952,11 @@ def _compress_live(rid, sid: str, session: dict, focus_topic: str) -> dict:
         after_tokens = _tokens(messages)
         agent = session["agent"]
         _sync_session_key_after_compress(sid, session)
-        engine = agent.context_compressor  # its attempt record is read before finalize resets it
+        # The engine's attempt record is read before finalize resets it.
         summary = summarize_manual_compression(before_messages, messages, before_tokens, after_tokens,
-                                               compression_state=engine_outcome(engine),
+                                               compression_state=engine_outcome(engine := agent_engine(agent)),
                                                outcome=getattr(agent, "_last_compression_outcome", None))
-        changed = not (summary["aborted"] or summary.get("noop"))
-        edges.outcome = engine_outcome(engine, committed=changed, tokens=(before_tokens, after_tokens))
+        edges.outcome = manual_compress_outcome(summary, engine, count_before=count_before, tokens=(before_tokens, after_tokens))
         info = _session_info(agent, session)
         _emit("session.info", sid, info)
         finalize_context_engine_compression_notification(agent, committed=True)

@@ -1141,6 +1141,7 @@ def summarize_manual_compression(
     return {
         "noop": noop,
         "aborted": aborted,
+        "commit_failed": commit_failed,
         "blocked_by_data_policy": blocked_by_data_policy,
         "refused_would_grow": refused_would_grow,
         "fallback_used": fallback_used,
@@ -1282,13 +1283,17 @@ def engine_snapshot(engine: Any, *, plan: RouteCompactionPlan | None = None) -> 
     if plan is None:
         plan = route_plan_for_agent(None, compressor=engine)
     used = display_prompt_tokens(engine)
+    # Sampled once, after the token read: a checkpoint landing between the two reads hides the figure
+    # it just made stale instead of building a snapshot that holds both.
+    awaiting = engine.awaiting_real_usage_after_compression is True
+    used = 0 if awaiting else used
     window = max(0, plan.context_window)
     count = _int(engine.compression_count) or 0
     return ContextSnapshot(
         prompt_tokens=used, context_window=window, threshold_tokens=plan.threshold_tokens,
         usage_ratio=used / window if window else 0.0, compression_count=count, strategy=plan.strategy,
         source=context_display_source(engine) if used else "provider_usage",
-        awaiting_real_usage=engine.awaiting_real_usage_after_compression is True,
+        awaiting_real_usage=awaiting,
         threshold_percent=plan.threshold_percent, last_savings_pct=last_savings_pct(engine) if count else None,
     )
 
@@ -1305,6 +1310,31 @@ def context_snapshot(agent: Any, *, compressor: Any = None) -> ContextSnapshot |
     if isinstance(engine, SnapshotSource) or not isinstance(engine, ContextEngine):
         return engine_snapshot(engine)
     return engine_snapshot(engine, plan=route_plan_for_agent(agent, compressor=engine))
+
+
+def manual_compress_outcome(summary: dict[str, Any], engine: Any = None, *, count_before: int | None = None,
+                            tokens: tuple[int, int] | None = None) -> CompactionOutcome:
+    """The outcome a manual ``/compress`` closes with, from its ``summarize_manual_compression`` *summary* and,
+    in process, the *engine*'s attempt record.
+
+    A rolled-back save is a failure on every path, before abort and no-op handling. A provider-side
+    (native) compaction leaves the local transcript as it was but advances the engine's count: it is
+    committed, without quoting the unchanged local estimate as savings. *tokens* (before, after) is
+    recorded on a committed local compaction only."""
+    from agent.compaction.facts import CompactionOutcome
+
+    if summary.get("commit_failed") is True:
+        return CompactionOutcome.of("failed_transient", reason="could not save history")
+    aborted, noop = summary.get("aborted") is True, summary.get("noop") is True
+    if engine is None:  # a compute host's reply: only its summary is known here
+        if aborted:
+            return CompactionOutcome.of("skipped", reason="aborted", aborted=True)
+        return CompactionOutcome.of("skipped" if noop else "committed",
+                                    before_tokens=None if noop or tokens is None else tokens[0],
+                                    after_tokens=None if noop or tokens is None else tokens[1])
+    count = engine_outcome(engine).compression_count
+    native = (not aborted and noop and count is not None and count_before is not None and count > count_before)
+    return engine_outcome(engine, committed=native or not (aborted or noop), tokens=None if native else tokens)
 
 
 def manual_compacting_status(message_count: int, *, timestamp: float) -> dict[str, str]:

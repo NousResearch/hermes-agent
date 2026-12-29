@@ -22,7 +22,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from agent.compaction.context_compressor import ContextCompressor
@@ -30,6 +30,7 @@ from agent.compaction.facts import CONTEXT_SOURCES, OUTCOME_KINDS, CompactionOut
 from agent.compaction.host_views import compaction_config_of
 from agent.compaction.route_plan import hypothetical_route_plan, route_plan_for_agent
 from agent.compaction.ui import display
+from tests.agent.compaction.test_plugin_engine_parity_properties import PluginEngine, RatioEngine, _hosted
 
 _WINDOWS = st.integers(16_384, 2_000_000)
 _PROMPTS = st.integers(0, 3_000_000)
@@ -259,3 +260,102 @@ def test_the_config_view_keeps_valid_flags_and_defaults_the_rest(enabled: Any, p
     config = compaction_config_of(SimpleNamespace(compression_enabled=enabled, _persist_disabled=persist))
     assert config.compression_enabled is (enabled if isinstance(enabled, bool) else True)
     assert config.persist_disabled is (persist if isinstance(persist, bool) else False)
+
+
+# -- hosted engines ----------------------------------------------------------------------------------------
+
+
+@settings(max_examples=15, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(ratio=st.floats(0.05, 0.95), threshold=st.integers(10_000, 2_000_000))
+def test_a_hosted_engine_keeps_its_published_floor(tmp_path: Any, ratio: float, threshold: int) -> None:
+    """The plugin host forwards public fields dynamically; the floor must read the same hosted as in process."""
+    from agent.compaction.route_plan import summary_floor_tokens
+
+    local = summary_floor_tokens(RatioEngine(ratio, threshold))
+    assert local > 0
+    assert summary_floor_tokens(_hosted(RatioEngine(ratio, threshold), tmp_path)) == local
+    assert summary_floor_tokens(_hosted(PluginEngine(threshold_tokens=threshold), tmp_path)) == 0
+
+
+class _CheckpointDuringRead(ContextCompressor):
+    """A real compressor whose native checkpoint lands the instant a meter reads its prompt tokens."""
+
+    @property
+    def last_prompt_tokens(self) -> Any:
+        value = self.__dict__.get("_ledger_prompt", 0)
+        if value and self.__dict__.get("_arm"):
+            self._arm = False
+            self.note_native_compaction_checkpoint()
+        return value
+
+    @last_prompt_tokens.setter
+    def last_prompt_tokens(self, value: Any) -> None:
+        self.__dict__["_ledger_prompt"] = value
+
+
+@settings(max_examples=25, deadline=None)
+@given(window=_WINDOWS, tokens=st.integers(1, 3_000_000))
+def test_a_checkpoint_between_reads_hides_the_figure_instead_of_raising(window: int, tokens: int) -> None:
+    compressor = _CheckpointDuringRead(model="gpt-4o", config_context_length=window, quiet_mode=True)
+    compressor.context_length = window
+    compressor.last_prompt_tokens = tokens
+    compressor._arm = True
+    snapshot = display.engine_snapshot(compressor)
+    assert snapshot is not None and snapshot.awaiting_real_usage and snapshot.prompt_tokens == 0
+    assert snapshot.usage_fields() == {}
+
+
+# -- manual /compress closing outcome ------------------------------------------------------------------------
+
+
+def _summary(**flags: Any) -> dict[str, Any]:
+    return {"noop": False, "aborted": False, "commit_failed": False} | flags
+
+
+@settings(max_examples=40, deadline=None)
+@given(noop=st.booleans(), aborted=st.booleans(), hosted=st.booleans(), counted=st.booleans())
+def test_a_rolled_back_save_closes_as_a_failure_on_every_path(noop: bool, aborted: bool, hosted: bool,
+                                                            counted: bool) -> None:
+    summary = _summary(noop=noop, aborted=True, commit_failed=True)
+    engine = None if hosted else _compressor(128_000)
+    outcome = display.manual_compress_outcome(summary, engine, count_before=0, tokens=(9, 3) if counted else None)
+    assert outcome.kind == "failed_transient" and outcome.is_error
+    assert display.manual_compaction_done_status(outcome, timestamp=0.0)["kind"] == "compacted"
+
+
+@settings(max_examples=40, deadline=None)
+@given(before=st.integers(0, 20), advanced=st.integers(1, 5), tokens=st.integers(1, 500_000))
+def test_a_native_compaction_with_an_unchanged_transcript_is_committed(before: int, advanced: int, tokens: int) -> None:
+    engine = _compressor(128_000)
+    engine.compression_count = before + advanced  # the provider compacted server-side
+    outcome = display.manual_compress_outcome(_summary(noop=True), engine, count_before=before, tokens=(tokens, tokens))
+    assert outcome.kind == "committed"
+    assert outcome.before_tokens is None and outcome.after_tokens is None  # no local estimate quoted as savings
+
+
+@settings(max_examples=40, deadline=None)
+@given(count=st.integers(0, 20), hosted=st.booleans())
+def test_an_unchanged_transcript_without_a_new_compaction_stays_skipped(count: int, hosted: bool) -> None:
+    engine = _compressor(128_000)
+    engine.compression_count = count
+    outcome = display.manual_compress_outcome(_summary(noop=True), None if hosted else engine, count_before=count)
+    assert outcome.kind == "skipped"
+    aborted = display.manual_compress_outcome(_summary(aborted=True), None if hosted else engine, count_before=count)
+    assert aborted.kind == "skipped" and not aborted.is_error  # an ordinary summary abort is no failure
+
+
+# -- the remote viewer's window marker -------------------------------------------------------------------------
+
+
+@settings(max_examples=30, deadline=None)
+@given(window=_WINDOWS, pinned=st.booleans())
+def test_a_remote_viewer_keeps_its_pinned_label(window: int, pinned: bool) -> None:
+    from agent.compaction.context_accounting import agent_context_marker
+    from hermes_cli.gateway_agent import _CompressorView
+
+    view = _CompressorView()
+    view.observe({"last_prompt_tokens": 1_000, "context_length": window})
+    view._config_context_length = window if pinned else None
+    agent = SimpleNamespace(context_compressor=view, model="gpt-4o", provider="openai",
+                            base_url="https://api.openai.com/v1")
+    assert (agent_context_marker(agent) == "pinned") is pinned

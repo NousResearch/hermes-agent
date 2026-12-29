@@ -784,6 +784,9 @@ async def test_surfaces_show_no_pre_compaction_figure_while_awaiting_the_first_r
     assert "**Context:** 0 / 200,000 (0%)" in status
     assert "Context:" not in usage and "Compressions: 2" in usage
     assert "In use:" not in context
+    # The live agent's details survive the compaction; only the gauge and the trigger headroom wait.
+    assert "Compressions this session: 2" in context and "200,000" in context
+    assert "Auto-compresses at" not in context and "Estimated context" not in context
 
     # The first real reading after the compaction is shown again everywhere.
     agent.context_compressor.update_from_response({"prompt_tokens": 61_000, "completion_tokens": 0})

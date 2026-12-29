@@ -180,11 +180,12 @@ def test_manual_compression_feedback_is_total_consistent_and_redacted(
     state = _State(aborted, grow, fallback, None, error)
     result = display.summarize_manual_compression(before, after, before_tokens, after_tokens,
                                                   compression_state=state, outcome=outcome)
-    assert set(result) == {"noop", "aborted", "blocked_by_data_policy", "refused_would_grow", "fallback_used",
-                           "headline", "token_line", "note"}
+    assert set(result) == {"noop", "aborted", "commit_failed", "blocked_by_data_policy", "refused_would_grow",
+                           "fallback_used", "headline", "token_line", "note"}
     assert result["headline"] and result["token_line"].startswith("Approx request size: ~")
     text = " ".join(str(result[key]) for key in ("headline", "token_line", "note"))
     assert _SECRET not in text
+    assert result["commit_failed"] is (status == "commit_failed")
     if status == "commit_failed":
         assert result["aborted"] is True
         assert result["headline"] == "Compression failed: no messages were removed"

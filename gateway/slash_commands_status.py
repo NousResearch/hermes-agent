@@ -237,7 +237,8 @@ def _context_compressor_lines(agent, snapshot, used: int) -> list[str]:
     mark = _snapshot_mark(snapshot)
     threshold = snapshot.threshold_tokens
     threshold_pct = f"{snapshot.threshold_percent * 100:.0f}"
-    if threshold > 0:
+    # Awaiting the first reading after a compaction, 0 used would read as full headroom: no threshold line.
+    if threshold > 0 and not snapshot.awaiting_real_usage:
         # The snapshot's own headroom when the gauge showed its reading; else the stored figure's.
         to_go = snapshot.headroom_tokens if used == snapshot.used_tokens else max(0, threshold - used)
         if used >= threshold:
@@ -532,6 +533,14 @@ class GatewayStatusCommandsMixin:
             agent, snapshot, session_entry, source
         )
         mark = _snapshot_mark(snapshot)
+        # Right after a compaction the live agent has no reading yet: keep its details, never a gauge from the
+        # pre-compaction figure (the snapshot carries none).
+        if snapshot is not None and snapshot.awaiting_real_usage and context_length > 0:
+            lines = [t("gateway.context.header"), "", t("gateway.context.model", model=model_name or "?"),
+                     t("gateway.context.window", total=_fmt(context_length)) + window_suffix, ""]
+            lines += _context_compressor_lines(agent, snapshot, used)
+            breakdown = await asyncio.to_thread(self._context_breakdown_block, agent, source, expanded) if agent else []
+            return "\n".join(lines + (["", *breakdown] if breakdown else []))
         # Gauge path: preserve the provenance of the selected occupancy figure.
         if used > 0 and context_length > 0:
             # The snapshot's percent when the gauge shows its own reading; a stored or resolved figure is priced here.

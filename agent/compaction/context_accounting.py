@@ -479,8 +479,15 @@ def agent_context_marker(agent) -> str:
         "provider": host_views.agent_provider(compressor) or host_views.agent_provider(agent),
         "base_url": host_views.agent_base_url(compressor) or host_views.agent_base_url(agent),
     }
-    # First: reading it resolves the window.
-    window = compressor.context_length if isinstance(compressor, ContextEngine) else None
+    # First: reading it resolves the window. A stand-in (the remote viewer) publishes it on its snapshot,
+    # the same source its meter reads.
+    if isinstance(compressor, ContextEngine):
+        window = compressor.context_length
+    else:
+        from agent.compaction.ui.display import context_snapshot
+
+        snapshot = context_snapshot(agent)
+        window = snapshot.context_window if snapshot is not None else None
     own = host_views.context_default(compressor)  # (model, base_url, defaulted window | None) from that lookup
     compressor_route = (compressor.model if isinstance(compressor, host_views.ModelBound) else None,
                         compressor.base_url if isinstance(compressor, host_views.BaseUrlBound) else None)

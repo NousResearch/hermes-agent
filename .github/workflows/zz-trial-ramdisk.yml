@@ -5,20 +5,33 @@ on:
 permissions:
   contents: read
 jobs:
-  mount:
-    name: mount (${{ matrix.runner }})
+  linux:
+    name: ${{ matrix.trial }}
     strategy:
       fail-fast: false
       matrix:
-        runner:
-          - blacksmith-16vcpu-ubuntu-2404
-          - blacksmith-12vcpu-macos-latest
-          - blacksmith-16vcpu-windows-2025
-          - windows-latest-16-core-arm
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
-    steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
-        with:
-          sparse-checkout: .github/actions
-      - uses: ./.github/actions/test-ramdisk
+        include:
+          - {trial: ram-check, ramdisk: true}
+          - {trial: disk-check, ramdisk: false}
+    uses: ./.github/workflows/tests.yml
+    with:
+      ramdisk: ${{ matrix.ramdisk }}
+      trial: ${{ matrix.trial }}
+      e2e: false
+      e2e_upgrade: false
+  os:
+    name: ${{ matrix.trial }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {trial: ram-check, ramdisk: true}
+          - {trial: disk-check, ramdisk: false}
+    uses: ./.github/workflows/tests-os.yml
+    with:
+      ramdisk: ${{ matrix.ramdisk }}
+      trial: ${{ matrix.trial }}
+      e2e: false
+      e2e_upgrade: false
+      desktop_updater: true
+      windows_arm64: true

@@ -29,7 +29,9 @@ const steer = (storedSessionId: string) =>
     submissionId: 'steer-image-1'
   })
 
-beforeEach(() => getSessionMessages.mockReset())
+beforeEach(() => {
+  getSessionMessages.mockReset()
+})
 
 it('a Stop hands an image steer nobody read back to the queue, paused across a restart', async () => {
   const dropBubble = vi.fn()
@@ -55,5 +57,19 @@ it('a Stop after the turn took the image steer queues nothing', async () => {
   await settleImageSteers({ runtimeId: 'live', stopped: true, storedSessionId: 'chat-read' }, dropBubble)
 
   expect(getQueuedPrompts('chat-read')).toEqual([])
+  expect(dropBubble).not.toHaveBeenCalled()
+})
+
+it('a Stop queues nothing when the turn took the image steer and then compacted it away', async () => {
+  const dropBubble = vi.fn()
+  steer('chat-compacted')
+  const [prompt, taken] = stored('steer-image-1')
+  // The store's two views: the active one no longer has a row the turn summarized.
+  getSessionMessages.mockImplementation(async (_id, _scope, page) => ({
+    messages: page.includeCompacted ? [prompt, taken] : [prompt]
+  }))
+  await settleImageSteers({ runtimeId: 'live', stopped: true, storedSessionId: 'chat-compacted' }, dropBubble)
+
+  expect(getQueuedPrompts('chat-compacted')).toEqual([])
   expect(dropBubble).not.toHaveBeenCalled()
 })

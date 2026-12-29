@@ -35,6 +35,8 @@ async function sendsOfNewestTurn(storedSessionId: string): Promise<Set<string>> 
 
   for (let pages = 0; pages < OLDER_PAGE_CAP; pages += 1) {
     const { messages = [], pagination } = await getSessionMessages(storedSessionId, scope, {
+      // A long turn can summarize away a steer it has read; only the display history still has that row.
+      includeCompacted: true,
       limit: LATEST_SESSION_MESSAGES_LIMIT,
       order: 'latest',
       ...(beforeCursor ? { beforeCursor } : {})

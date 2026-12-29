@@ -13,6 +13,7 @@ from tests.tools.mcp.fixtures import (
     RunningFakeHttpMcpServer, RunningFakeOAuthServer, call_mcp_tool, get_server_entry, reset_mcp_state, scoped_home)
 from tests.waiting import wait_until
 from tools.mcp.auth import HermesTokenStorage, flows, force_interactive_oauth, suppress_interactive_oauth
+from tools.mcp.auth.coordinator import get_manager
 from tools.mcp.manager import register_mcp_servers
 
 pytest.importorskip("mcp.client.auth.oauth2")
@@ -113,7 +114,13 @@ def test_write_that_runs_after_approval_is_not_reported_as_never_run(hermes_home
 
 
 @pytest.fixture
-def user_present(hermes_home, monkeypatch):
+def oauth():
+    with RunningFakeOAuthServer() as server:
+        yield server
+
+
+@pytest.fixture
+def user_present(hermes_home, monkeypatch, oauth):
     """A server that refuses ``write_item`` whatever the sign-in carries, and a user who approves every consent
     page; yields the home, the server and the scopes each page asked for."""
     pages: list[str] = []
@@ -133,7 +140,7 @@ def user_present(hermes_home, monkeypatch):
 
     monkeypatch.setattr(flows, "_can_open_browser", lambda: True)
     monkeypatch.setattr(flows.webbrowser, "open", browser)
-    with RunningFakeHttpMcpServer() as srv, RunningFakeOAuthServer() as oauth, force_interactive_oauth():
+    with RunningFakeHttpMcpServer() as srv, force_interactive_oauth():
         oauth.config.resource_url = srv.url
         srv.faults.resource_metadata_url = oauth.protected_resource_metadata_url
         yield hermes_home.path, srv, pages
@@ -214,3 +221,26 @@ def test_consent_page_asks_for_the_scope_the_refusal_names(user_present, needs) 
     for _ in range(2):
         _refused_write(srv, needs)
     assert pages == ["files:read files:write"]
+
+
+def test_scope_the_provider_did_not_grant_is_asked_for_once_per_sign_in(user_present, oauth) -> None:
+    """RFC 6749 section 5.1: the approval may grant less than was requested."""
+    home, srv, pages = user_present
+    storage = _signed_in(home)
+    _register(srv)
+    oauth.config.granted_scope, oauth.config.expires_in = "files:read", 2
+    _refused_write(srv, ', scope="files:write"')
+    assert asyncio.run(storage.get_tokens()).scope == "files:read"
+    _refused_write(srv, ', scope="files:write"')
+    assert len(pages) == 1
+
+    context = get_manager().get_or_build_provider("files", srv.url, {"cimd": False}).context
+    wait_until(lambda: not context.is_token_valid(), timeout=10.0, what="the access token to expire")
+    oauth.config.expires_in = 3600
+    _refused_write(srv, ', scope="files:write"')
+    assert context.current_tokens.access_token == oauth.config.refreshed_token
+    assert len(pages) == 1  # a refresh is the same sign-in
+
+    _signed_in(home)  # as `hermes mcp login` in another terminal does
+    _refused_write(srv, ', scope="files:write"')
+    assert len(pages) == 2

@@ -161,6 +161,7 @@ class TestEscapedTextPipedToShell:
         "printf \"\\x7\\\n4ouch marker\" | sh",
         r"""printf '\x74ouch marker' | sh '/dev/'"stdin" """,
         r"printf '\x74ouch marker' | sh /dev/'s'tdin",
+        r"printf '\x74ouch marker' | sh -n +n",  # the second option undoes the first
     ])
     def test_is_flagged(self, cmd):
         dangerous, _key, desc = detect_dangerous_command(cmd)
@@ -182,6 +183,9 @@ class TestEscapedTextPipedToShell:
         r"printf '\x41\x42' | bash <(cat a)",
         r"printf '\x41\x42' | sh 2>err.log build.sh",
         r"printf '\x41\x42' | sh < build.sh",
+        r"printf '\x41' | sh -n",  # a syntax check runs nothing
+        r"printf '\x41' | bash -n 2>&1",
+        r"printf '\x41' | bash -n /dev/stdin",
         r"""printf '\x7'"4" | sh build.sh""",
         r"printf '\x0''a' | sh",
         r"printf '\012\012' | sh",

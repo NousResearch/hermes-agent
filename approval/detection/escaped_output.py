@@ -38,26 +38,29 @@ _STDIN_PATHS = frozenset({"0", "/dev/stdin", "/dev/fd/0"})
 
 def _runs_its_stdin(text: str, pos: int) -> bool:
     """Whether the shell whose arguments start at *pos* runs its stdin: `-s`, or no script operand
-    (`| bash -e build.sh`) and no other stdin (`| sh < build.sh`). Each argument is read once."""
-    value_next = False
+    (`| bash -e build.sh`) and no other stdin (`| sh < build.sh`). A lone `-n` only checks the syntax; another
+    option next to it may undo that. Each argument is read once."""
+    value_next, options = False, []
     if text[pos:pos + 1] in tuple("'\"`"):  # the quote of `ssh host "… | sh"` ends the command
         return True
     while arg := _ARG_RE.match(text, pos):
         pos, word = arg.end(), re.sub("['\"]", "", arg["word"])
+        if not arg["op"] and word[:1] in ("-", "+"):
+            options.append(word)
         if arg["op"]:
             if arg["op"].startswith("<") and arg["fd"] in ("", "0") and word not in _STDIN_PATHS:
                 return False
         elif value_next:
             value_next = False
         elif word[:1] not in ("-", "+"):
-            return word in _STDIN_PATHS
+            return word in _STDIN_PATHS and options != ["-n"]
         elif word.startswith("--"):
             value_next = word in ("--rcfile", "--init-file")
         elif "s" in word:
             return True
         else:
             value_next = word[-1] in "oO"
-    return True
+    return options != ["-n"]
 
 
 def _pipes_marked_text(text: str, shell_re: re.Pattern[str]) -> bool:

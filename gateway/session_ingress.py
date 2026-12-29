@@ -717,6 +717,18 @@ async def _run_own_post_delivery(adapter, session_key, event):
             pop(session_key, generation=generation), _POST_DELIVERY_CALLBACK_TIMEOUT_SECONDS)
 
 
+def _carry_handler_source(delivery_event, event):
+    """Carry a ``pre_gateway_dispatch`` rewrite onto the event delivery sends from.
+
+    ``delivery_event`` is copied before ``_message_handler`` runs; that call is where a hook may
+    rewrite the event's routing identity in place (a control-channel message moved into its new
+    forum post, with the origin reply anchor cleared). Refresh the fields delivery reads before
+    the send — and before the error notice, which sends through the same copy.
+    """
+    delivery_event.source = event.source
+    delivery_event.reply_anchor_override = event.reply_anchor_override
+
+
 async def dispatch_shared_busy(adapter, event, session_key, *, durable=False):
     """Serial receive loops (IRC, Signal) await this before reading their next frame, so return
     once the follow-up is committed to the FIFO, or queued behind an earlier input of its chat still
@@ -742,6 +754,7 @@ async def dispatch_shared_busy(adapter, event, session_key, *, durable=False):
         delivered = False
         try:
             response = await adapter._message_handler(event)
+            _carry_handler_source(delivery_event, event)
             # The ledgered send releases the marker off the event it sends, and sends by the
             # delivery choice the turn handed back to ``event`` (a spoken hand-off stays voice-only).
             _move_marker(event, delivery_event)
@@ -749,6 +762,7 @@ async def dispatch_shared_busy(adapter, event, session_key, *, durable=False):
             _hand_back_delivery_choice(event, delivery_event)
             delivered = await deliver_response(adapter, delivery_event, session_key, response)
         except Exception as exc:
+            _carry_handler_source(delivery_event, event)
             if not accepted.done():
                 raise  # nothing was queued: the receive loop sees the failure as before
             logger.error('[%s] Queued busy follow-up failed: %s', adapter.name, exc, exc_info=True)

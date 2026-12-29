@@ -64,6 +64,8 @@ export class AppImageStrategy implements UpdaterStrategy {
   private applying = false
   private prepared: { version: string; files: string[] } | null = null
   private preparing: Promise<{ version: string } | null> | null = null
+  /** Where a background `prepare()` is, for an `apply()` that joins it. */
+  private preparingStep: 'fetch' | 'prepare' = 'fetch'
 
   constructor(private readonly deps: AppImageStrategyDeps) {}
 
@@ -127,7 +129,9 @@ export class AppImageStrategy implements UpdaterStrategy {
     if (this.prepared?.version !== info.version) {
       this.prepared = null
       onStep?.('fetch')
+      this.preparingStep = 'fetch'
       const files = await this.deps.updater.downloadUpdate()
+      this.preparingStep = 'prepare'
 
       if (files.length === 1 && this.deps.unpackDownload) {
         if (this.applying) {
@@ -190,7 +194,7 @@ export class AppImageStrategy implements UpdaterStrategy {
     try {
       if (this.preparing) {
         this.deps.emitProgress({ stage: 'prepare', message: 'Preparing the update.', percent: null })
-        opts?.onStep?.('fetch')
+        opts?.onStep?.(this.preparingStep)
         await this.preparing.catch(() => null)
       }
 

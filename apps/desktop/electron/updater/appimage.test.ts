@@ -79,6 +79,22 @@ describe('AppImage strategy', () => {
     expect(deps.updater.downloadUpdate).toHaveBeenCalledTimes(1)
   })
 
+  it('counts joining a background update that is already downloaded as the prepare step', async () => {
+    const unpacked = Promise.withResolvers<void>()
+    const unpackDownload = vi.fn(() => unpacked.promise)
+    const { deps, strategy } = fixture({ unpackDownload })
+    vi.mocked(deps.updater.downloadUpdate).mockResolvedValueOnce(['update.AppImage.zst'])
+    const background = strategy.prepare()
+    await vi.waitFor(() => expect(unpackDownload).toHaveBeenCalled())
+
+    const steps: string[] = []
+    const applied = strategy.apply({ onStep: step => steps.push(step) })
+    expect(steps).toEqual(['prepare'])
+    unpacked.resolve()
+    await background
+    await applied
+  })
+
   it('marks the download before it starts and the install after teardown', async () => {
     const { events, strategy } = fixture()
     await strategy.apply({ onStep: step => events.push(`step:${step}`) })

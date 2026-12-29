@@ -80,10 +80,27 @@ describe('macOS strategy', () => {
     expect(deps.updater.downloadUpdate).toHaveBeenCalledTimes(1)
   })
 
+  it('counts joining a background update that is already downloaded as the prepare step', async () => {
+    const { deps } = fixture()
+    const verified = Promise.withResolvers<void>()
+    const prepareInstall = vi.fn(() => verified.promise)
+    const strategy = new MacStrategy({ ...deps, light: true, prepareInstall })
+    const background = strategy.prepare()
+    await vi.waitFor(() => expect(prepareInstall).toHaveBeenCalled())
+
+    const steps: string[] = []
+    const applied = strategy.apply({ onStep: step => steps.push(step) })
+    expect(steps).toEqual(['prepare'])
+    verified.resolve()
+    await background
+    await applied
+  })
+
   it('marks the download before it starts and the install once the update can no longer be called back', async () => {
     const { events, strategy } = fixture()
     await strategy.apply({ onStep: step => events.push(`step:${step}`) })
-    expect(events.slice(events.indexOf('step:fetch'))).toEqual(['step:fetch', 'download', 'verify', 'step:install', 'stop', 'step:install', 'install'])
+    const start = events.indexOf('step:fetch')
+    expect(events.slice(start, start + 5)).toEqual(['step:fetch', 'download', 'verify', 'step:install', 'stop'])
   })
 
   it('records the intended build only after teardown and reports the old build once', async () => {

@@ -11,14 +11,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import shlex
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from agent.redact import redact_terminal_output
-
-_SHELL_RE = re.compile(r"(?:.*[/\\])?(?:bash|dash|fish|ksh|sh|zsh|powershell|pwsh)(?:\.exe)?", re.IGNORECASE)
 
 
 def redacted_command_output(item: dict) -> str:
@@ -27,11 +24,13 @@ def redacted_command_output(item: dict) -> str:
     reads the inner command to tell an env dump from source code."""
     command = item.get("command") or ""
     try:
-        argv = shlex.split(command)
+        argv = shlex.split(command) if isinstance(command, str) else command
     except ValueError:
         argv = []
-    if len(argv) > 2 and argv[-2].lower() in {"-c", "-lc", "-command"} and _SHELL_RE.fullmatch(argv[0]):
-        command = argv[-1]
+    if len(argv) > 2 and argv[-2].lower() in {"-c", "-lc", "-command"}:
+        # bash, zsh, dash, fish, pwsh, ...; the suffix also fits a Windows path that lost its backslashes.
+        if argv[0].lower().removesuffix(".exe").endswith(("sh", "powershell")):
+            command = argv[-1]
     return redact_terminal_output(item.get("aggregatedOutput") or "", command)
 
 

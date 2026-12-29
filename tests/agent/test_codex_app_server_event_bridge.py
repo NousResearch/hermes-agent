@@ -354,6 +354,7 @@ def test_native_command_secret_is_redacted_in_display_but_not_execution(monkeypa
 @pytest.mark.parametrize("command", [
     "cat .env", "/bin/bash -lc 'cat .env'", "/usr/bin/zsh -lc env",
     '"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoProfile -Command "cat .env"',
+    "C:\\Windows\\powershell.exe -Command 'cat .env'", ["bash", "-lc", "cat .env"],
 ])
 def test_native_command_output_follows_the_terminal_tools_redaction(monkeypatch, command):
     """A credential a native codex command printed is masked in the progress event, the tool card and the

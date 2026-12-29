@@ -339,6 +339,78 @@ def test_parsed_directive_stays_valid_json_when_masked():
     assert shown["args"]["lines"][1] == 3
 
 
+def _printed(**result):
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        hooks_cli._print_run_result({"returncode": 0, "parsed": None, **result})
+    return buf.getvalue()
+
+
+_SECRET_FIELDS = [
+    {"Authorization": "Basic dXNlcjpwYXNz"},
+    {"myapikey": "s3cr3t"},
+    {"token": "s3cr3t"},
+    {"api_key": f"{_TOKEN}:opaqueTail99"},
+    {"headers": {"X-Api-Key": "opaqueValue1234567890"}},
+    {"headers": {"Cookie": "session=abc123def456"}},
+    {"password": 918273645546372819},
+    {"password": {"value": "s3cr3t"}},
+    {"secret": [{"v": "s3cr3t"}]},
+    {"token": {"prod": "s3cr3t", "staging": ["s3cr3t"]}},
+]
+_SECRET_TEXTS = ("dXNlcjpwYXNz", "s3cr3t", "opaque", "abc123def456", "918273645546372819")
+
+
+@pytest.mark.parametrize("fields", _SECRET_FIELDS, ids=lambda fields: json.dumps(fields)[:40])
+def test_credential_fields_are_masked_on_every_output_line(fields, monkeypatch):
+    directive = {"action": "modify", "args": {**fields, "path": "a.env", "count": 3}}
+    text = json.dumps(directive, indent=1)
+    results = {
+        "parsed": {"parsed": directive},
+        "stdout": {"stdout": text},
+        "stderr": {"stderr": text},
+        "wake": {"returncode": 2, "parsed": {"wake": text}},
+        # an exit-2 block carries the hook's stderr as its message
+        "message": {"parsed": {"action": "block", "message": text}},
+    }
+    for line, result in results.items():
+        out = _printed(**result)
+        assert not [secret for secret in _SECRET_TEXTS if secret in out], line
+        assert "a.env" in out, line
+    shown = json.loads(_printed(parsed=directive).split("(Hermes wire shape): ")[1])
+    assert shown["action"] == "modify"
+    assert (shown["args"]["path"], shown["args"]["count"]) == ("a.env", 3)
+
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)
+    assert json.dumps(directive) in _printed(parsed=directive)
+    assert text in _printed(stdout=text)
+
+
+@pytest.mark.parametrize("text", [
+    'sending {"Authorization": "Basic dXNlcjpwYXNz"} now',
+    '{"action": "modify", "args": {"token": "s3cr3t"',
+    '{"action": "modify", "args": {"token": "s3cr3t',
+    '{"token": "s3cr3t\\',
+])
+def test_credential_fields_are_masked_in_output_that_is_not_valid_json(text):
+    out = _printed(stdout=text)
+    assert "***" in out
+    assert not [secret for secret in _SECRET_TEXTS if secret in out]
+
+
+def test_masking_leaves_ordinary_output_alone():
+    text = json.dumps({"action": "block", "message": "no", "max_tokens": 100, "password": None, "key_id": "k1"}, indent=1)
+    assert f"stdout: {text}\n" in _printed(stdout=text)
+    policy = {"action": "modify", "args": {"password": {"min_length": 8, "required": True}}}
+    assert json.dumps(policy) in _printed(parsed=policy)
+
+
+def test_masked_field_names_do_not_drop_entries():
+    args = {_TOKEN: "first", _TOKEN[:-8] + "x9Y8z7W6" + _TOKEN[-4:]: "second"}
+    out = _printed(parsed={"action": "modify", "args": args})
+    assert "first" in out and "second" in out and _TOKEN not in out
+
+
 def test_masks_credentials_in_error_messages(tmp_path, monkeypatch):
     test = SimpleNamespace(hooks_action="test", event="pre_tool_call", for_tool=None,
                            payload_file=str(tmp_path / f"{_TOKEN}.json"))

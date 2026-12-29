@@ -262,6 +262,12 @@ class TestGatewayLifecyclePattern:
         "systemctl --user try-restart hermes-gateway",
         "systemctl --user reload-or-restart hermes-gateway",
         "systemctl --user try-reload-or-restart hermes-gateway",
+        # The unit's ExecReload sends SIGUSR1, which drains and relaunches: a reload is a restart.
+        "systemctl --user reload hermes-gateway",
+        "systemctl --user force-reload hermes-gateway",
+        "systemctl --user reload-or-try-restart hermes-gateway",
+        "systemctl --user condrestart hermes-gateway",
+        "systemctl --user condreload hermes-gateway",
         # `disable --now`/`mask --now` stop the unit immediately, in either token order.
         "systemctl --user disable --now hermes-gateway",
         "systemctl --user mask --now hermes-gateway",
@@ -271,6 +277,10 @@ class TestGatewayLifecyclePattern:
         'subprocess.run([sys.executable, "-m", "hermes_cli.main", "gateway", "restart"])',
         '"$PY" -m hermes_cli.main gateway stop',
         "python -X utf8 -m hermes_cli.main gateway stop",
+        # `-m` may end a cluster of short flags.
+        "python -um hermes_cli.main gateway stop",
+        "python -Im hermes_cli.main gateway restart",
+        'subprocess.run([sys.executable, "-uBm", "hermes_cli.main", "gateway", "stop"])',
     ])
     def test_module_spelling_and_systemctl_stop_verbs_are_blocked(self, text):
         assert _contains_gateway_lifecycle_command(text), f"Should match: {text!r}"
@@ -287,9 +297,15 @@ class TestGatewayLifecyclePattern:
         "systemctl --user mask hermes-gateway",
         "systemctl --user disable hermes-gateway; systemctl --user enable --now backup.timer",
         "systemctl --user disable --now backup.timer; systemctl --user status hermes-gateway",
+        "(systemctl --user disable --now backup.timer) (systemctl --user status hermes-gateway)",
+        "systemctl --user try-restart backup.service; systemctl --user status hermes-gateway",
+        "systemctl --user reload nginx && systemctl --user status hermes-gateway",
+        "systemctl --user daemon-reload",
+        "systemctl --user daemon-reload; systemctl --user status hermes-gateway",
         # An unrelated module invocation must not match on the `gateway stop` tail alone.
         "python -m unrelated_module gateway stop",
         "python -m hermes_cli.other gateway stop",
+        "python -um hermes_cli.main gateway status",
     ])
     def test_module_spelling_and_systemctl_negative_controls_stay_allowed(self, text):
         assert not _contains_gateway_lifecycle_command(text), f"Should NOT match: {text!r}"
@@ -371,6 +387,10 @@ class TestProfileFlagGatewayLifecycle:
         "hermes -p zeus gateway restart",
         "python -m hermes_cli.main -p zeus gateway restart",
         "python3 -m hermes_cli --profile=zeus gateway stop",
+        "python -um hermes_cli.main -p zeus gateway restart",
+        # Python argv lists, where quotes and commas sit between the words.
+        'subprocess.run([sys.executable, "-m", "hermes_cli.main", "-p", "zeus", "gateway", "restart"])',
+        'subprocess.run(["hermes", "--profile=zeus", "gateway", "stop"])',
         "hermes --profile zeus gateway restart",
         "hermes --profile zeus gateway stop",
         "hermes --profile=zeus gateway restart",
@@ -392,6 +412,7 @@ class TestProfileFlagGatewayLifecycle:
         "hermes --profile=venus gateway stop",
         "hermes -p venus -v gateway restart",
         "python -m hermes_cli.main -p venus gateway restart",
+        'subprocess.run([sys.executable, "-m", "hermes_cli.main", "-p", "venus", "gateway", "restart"])',
     ])
     def test_sibling_allowed(self, text):
         assert not _contains_gateway_lifecycle_command(text), f"Should allow: {text!r}"

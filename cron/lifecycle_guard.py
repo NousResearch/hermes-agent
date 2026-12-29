@@ -29,8 +29,9 @@ class GatewayLifecycleBlocked(ValueError):
     """Raised when a cron job spec contains a gateway-lifecycle command."""
 
 
-# The CLI run as a module (`python -m hermes_cli.main gateway stop`), shared by Branch A and A2.
-_MODULE_SPELLING = r"(?<!\S)-m\s*hermes_cli(?:\.main)?"
+# The CLI run as a module (`python -m hermes_cli.main gateway stop`), shared by Branch A and A2. `m` may
+# end a cluster of CPython's flags that take no value (`-um`, `-Im`).
+_MODULE_SPELLING = r"(?<!\S)-[bBdEiIOqPsSuvx]*m\s*hermes_cli(?:\.main)?"
 
 # Shell-level command shapes that target the gateway lifecycle; each branch is anchored on a
 # concrete command identifier so it fires only on command-shaped strings, never prose.
@@ -67,11 +68,14 @@ _GATEWAY_LIFECYCLE_PATTERN = re.compile(
     # "force=True cannot help here" — let them through (#80260).
     r"|(?:launchctl\s+(?:kickstart|unload|load|stop|restart|submit|bootstrap|bootout|remove|disable)\b[^\n]*\bhermes[.\-]?gateway)"
     # Branch C: systemctl ops on a hermes-gateway unit. On an active unit (a running gateway's always is)
-    # the `try-`/`reload-or-` spellings restart it. `disable`/`mask` stop it only with `--now`; without it
-    # they change the boot-time state alone and stay uncovered.
-    r"|(?:systemctl\s+(?:-\S+\s+)*(?:restart|stop|start|try-restart|reload-or-restart|try-reload-or-restart)\b"
-    r"[^\n]*\bhermes[.\-]?gateway)"
-    r"|(?:systemctl\b(?=[^\n;|&]*\s--now\b)\s+(?:-\S+\s+)*(?:disable|mask)\b[^\n;|&]*\bhermes[.\-]?gateway)"
+    # the `try-`/`cond`/`reload-or-` spellings restart it, and so does a reload: the unit's ExecReload sends
+    # SIGUSR1, a drain and relaunch. `disable`/`mask` stop it only with `--now`; without it they change the
+    # boot-time state alone and stay uncovered. Apart from restart/stop/start, the verb and the unit must be in
+    # one command: the match ends at a separator or a closing parenthesis.
+    r"|(?:systemctl\s+(?:-\S+\s+)*(?:restart|stop|start)\b[^\n]*\bhermes[.\-]?gateway)"
+    r"|(?:systemctl\s+(?:-\S+\s+)*(?:try-restart|reload-or-restart|try-reload-or-restart|reload-or-try-restart"
+    r"|condrestart|condreload|force-reload|reload)\b[^\n;|&)]*\bhermes[.\-]?gateway)"
+    r"|(?:systemctl\b(?=[^\n;|&)]*\s--now\b)\s+(?:-\S+\s+)*(?:disable|mask)\b[^\n;|&)]*\bhermes[.\-]?gateway)"
     # Branch D: pkill/kill of the gateway process, both token orders. Leading \b keeps "skill" from
     # matching as "kill".
     # `taskkill` / `Stop-Process` are the Windows spellings of the same operation; `\bp?kill\b`
@@ -81,13 +85,15 @@ _GATEWAY_LIFECYCLE_PATTERN = re.compile(
     r"|(?:\b(?:p?kill|taskkill|stop-process)\b[^\n]*\bgateway\b[^\n]*\bhermes)"
     # Branch F: Windows Scheduled Task ops, the analog of B/C: `hermes_cli/gateway_windows.py` runs the
     # gateway as the task `Hermes_Gateway[_<profile>]`. The task name may precede or follow the op flag, and
-    # the cmdlets accept it from a pipeline. `/change` counts only with `/disable` (a stop that survives a
-    # boot, like launchctl `disable`); `/run`, `/create` and queries stay allowed, as `start` does.
+    # the cmdlets accept it from a pipeline, where the cmdlet must lead a later stage (or a block in one):
+    # elsewhere its name is only an argument (`| Select-String Stop-ScheduledTask`). `/change` counts only
+    # with `/disable` (a stop that survives a boot, like launchctl `disable`); `/run`, `/create` and queries
+    # stay allowed, as `start` does.
     # Lookaheads keep the words order-free without nesting a wildcard three deep (cubic on a long line).
-    r"|(?:\bschtasks\b(?=[^\n;|&]*\bhermes[_.\-]?gateway)"
-    r"(?:[^\n;|&]*/(?:end|delete)\b|(?=[^\n;|&]*/change\b)[^\n;|&]*/disable\b))"
-    r"|(?:\b(?:stop|unregister|disable)-scheduledtask\b[^\n;&]*\bhermes[_.\-]?gateway)"
-    r"|(?:\bhermes[_.\-]?gateway[^\n;&]*\b(?:stop|unregister|disable)-scheduledtask\b)"
+    r"|(?:\bschtasks\b(?=[^\n;|&)]*\bhermes[_.\-]?gateway)"
+    r"(?:[^\n;|&)]*/(?:end|delete)\b|(?=[^\n;|&)]*/change\b)[^\n;|&)]*/disable\b))"
+    r"|(?:\b(?:stop|unregister|disable)-scheduledtask\b[^\n;|&)]*\bhermes[_.\-]?gateway)"
+    r"|(?:\bhermes[_.\-]?gateway[^\n;&]*(?<!\|)[|{]\s*(?:stop|unregister|disable)-scheduledtask\b)"
 )
 
 # Branch E: process killers whose TARGET is the interpreter image hosting the gateway. A supervised
@@ -283,6 +289,9 @@ _PROFILE_FLAG_LIFECYCLE_PATTERN = re.compile(
     r"(?:\s++-\S++(?:\s++(?!-\S)\S++)?)*"
     r"\s+gateway\s+(?:restart|stop)"
 )
+# The words that pattern ends with. Checked first: on a long line of flags without them the pattern
+# goes cubic (every start, every selector, every trailing flag).
+_PROFILE_FLAG_LIFECYCLE_TAIL = re.compile(r"(?i)\sgateway\s+(?:restart|stop)")
 
 # Branch B needs the label AFTER the verb in one `[^\n]*` span; a loop that builds the label in an
 # EARLIER `;`-segment (`label=${item%%:*}; launchctl bootout "gui/$uid/$label"`) leaves only
@@ -397,6 +406,15 @@ def _named_profile_is_current(named: str) -> bool:
 
 # --- direct string scans ----------------------------------------------------------------------
 
+def _names_own_profile_lifecycle(text: str) -> bool:
+    """Branch A2 on *text*: blocked only when the named profile IS the one running the guard."""
+    match = _PROFILE_FLAG_LIFECYCLE_TAIL.search(text) and _PROFILE_FLAG_LIFECYCLE_PATTERN.search(text)
+    # Profile ids cannot contain quotes (`^[a-z0-9][a-z0-9_-]{0,63}$`), so a shell-quoted
+    # `-p 'zeus'` compares equal to the bare name.
+    named = (match.group(1) or match.group(2)).strip().strip("\"'") if match else ""
+    return bool(named) and _named_profile_is_current(named)
+
+
 def _contains_launchctl_gateway_lifecycle(normalized_text: str) -> bool:
     """Order-independent companion to Branch B — see the verbs regex comment."""
     return bool(_LAUNCHCTL_LIFECYCLE_VERBS_RE.search(normalized_text)) and bool(
@@ -440,18 +458,12 @@ def contains_gateway_lifecycle_command(text: str) -> bool:
     normalized = _SHELL_LINE_CONTINUATION.sub(" ", text)
     if _GATEWAY_LIFECYCLE_PATTERN.search(normalized):
         return True
-    # Profile-flag form: blocked only when the named profile IS the one running the guard.
     # Profile-flag form (#78028): `hermes -p <profile> gateway restart|stop` bypasses Branch A because the
     # selector sits between `hermes` and `gateway`. It is only the same foot-gun when the named profile IS
     # the profile running the guard — sibling-profile restarts are legitimate fleet operations and stay
     # allowed.
-    profile_match = _PROFILE_FLAG_LIFECYCLE_PATTERN.search(normalized)
-    if profile_match:
-        named = profile_match.group(1) or profile_match.group(2)
-        # Profile ids cannot contain quotes (`^[a-z0-9][a-z0-9_-]{0,63}$`), so a shell-quoted
-        # `-p 'zeus'` compares equal to the bare name.
-        if named and _named_profile_is_current(named.strip().strip("\"'")):
-            return True
+    if _names_own_profile_lifecycle(normalized):
+        return True
     # Token-aware pass. Tokens are also re-joined with Python argv-list punctuation stripped, since
     # `subprocess.run(["launchctl", "bootout", ...])` separates argv words with commas/brackets.
     # Token-aware second pass (#80269): re-run the pattern on shell-tokenized segments where quotes/escapes
@@ -463,6 +475,8 @@ def contains_gateway_lifecycle_command(text: str) -> bool:
             return True
         stripped = _ARGV_LIST_PUNCTUATION.sub(" ", joined)
         if stripped != joined and _GATEWAY_LIFECYCLE_PATTERN.search(stripped):
+            return True
+        if _names_own_profile_lifecycle(stripped):
             return True
     # The label may be built in an earlier `;`-segment, so no pass above sees verb + label together.
     # Order-independent launchctl pass (#77083): a shell loop can build the gateway label from a variable

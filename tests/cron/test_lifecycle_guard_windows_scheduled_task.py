@@ -42,6 +42,11 @@ from cron.lifecycle_guard import contains_gateway_lifecycle_command
     "Disable-ScheduledTask -TaskName Hermes_Gateway",
     # ...and label from a pipeline, where it precedes the cmdlet
     "Get-ScheduledTask -TaskName Hermes_Gateway* | Stop-ScheduledTask",
+    "Get-ScheduledTask -TaskName Hermes_Gateway* | Where-Object { $_.State -eq 'Running' } | Stop-ScheduledTask",
+    "Get-ScheduledTask | Where-Object { $_.TaskName -like 'Hermes_Gateway*' } | Disable-ScheduledTask",
+    "(Get-ScheduledTask -TaskName Hermes_Gateway) | Unregister-ScheduledTask -Confirm:$false",
+    "Get-ScheduledTask -TaskName Hermes_Gateway* | ForEach-Object { Stop-ScheduledTask -InputObject $_ }",
+    "Stop-ScheduledTask -InputObject (Get-ScheduledTask -TaskName Hermes_Gateway)",
     # case-insensitive, and the hyphen/dot spellings of the label
     "SCHTASKS /END /TN HERMES_GATEWAY",
     "schtasks /end /tn hermes-gateway",
@@ -68,6 +73,11 @@ def test_windows_scheduled_task_gateway_ops_are_blocked(command):
     "schtasks /query /tn Hermes_Gateway; schtasks /end /tn BackupJob",
     "Get-ScheduledTask -TaskName Hermes_Gateway; Disable-ScheduledTask -TaskName BackupJob",
     "Stop-ScheduledTask -TaskName BackupJob; Get-ScheduledTask -TaskName Hermes_Gateway",
+    "Write-Output (schtasks /end /tn BackupJob) (schtasks /query /tn Hermes_Gateway)",
+    # Nor is one in another pipeline stage, or a cmdlet name that is only search text.
+    "Stop-ScheduledTask -TaskName BackupJob -PassThru | Out-File hermes_gateway.log",
+    "Get-Content hermes_gateway.log | Select-String Disable-ScheduledTask",
+    "Get-ScheduledTask -TaskName Hermes_Gateway || Stop-ScheduledTask -TaskName BackupJob",
 ])
 def test_benign_and_unrelated_scheduled_task_commands_are_not_blocked(command):
     assert not contains_gateway_lifecycle_command(command), f"should allow: {command!r}"
@@ -83,8 +93,10 @@ def test_windows_branch_matches_the_other_platforms_for_the_same_intent():
 @pytest.mark.parametrize("line", [
     "schtasks /change /disable " * 2400,
     "systemctl disable --now " * 2600,
+    "hermes_gateway | " * 3800,
+    "-m hermes_cli -p x " * 3000,
 ])
-def test_long_line_without_the_label_is_scanned_quickly(line):
+def test_long_line_without_a_match_is_scanned_quickly(line):
     """The scan holds the GIL, so it must not go cubic on a line within the 64 KiB budget."""
     started = time.monotonic()
     assert not contains_gateway_lifecycle_command(line)

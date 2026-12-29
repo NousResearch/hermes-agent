@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -77,8 +78,9 @@ def _make_adapter(**overrides):
     adapter._mention_patterns = []
 
     # Webhook dispatch state (Phase 3)
-    from collections import OrderedDict
-    adapter._seen_wamids = OrderedDict()
+    from gateway.platforms.helpers import MessageDeduplicator
+    from plugins.platforms.whatsapp_cloud.adapter import WAMID_DEDUP_CACHE_SIZE
+    adapter._seen_wamids = MessageDeduplicator(max_size=WAMID_DEDUP_CACHE_SIZE, ttl_seconds=float("inf"))
 
     # Phase 4 state — one-shot warnings.
     adapter._warned_no_ffmpeg = False
@@ -328,7 +330,7 @@ _SAMPLE_INBOUND_TEXT_PAYLOAD = {
                             {
                                 "from": "13557825698",
                                 "id": "wamid.HBgLMTM1NTc4MjU2OTgVAGHAYWYET688aASGNTI1QzZFQjhEMDk2QQA=",
-                                "timestamp": "1758254144",
+                                "timestamp": str(int(time.time())),
                                 "text": {"body": "Hi!"},
                                 "type": "text",
                             }
@@ -398,18 +400,109 @@ class TestWebhookReplay:
     """wamid dedup — Meta retries failed deliveries up to 7 days."""
 
 
-    def test_dedup_cache_evicts_oldest(self):
-        from plugins.platforms.whatsapp_cloud.adapter import WAMID_DEDUP_CACHE_SIZE
-        adapter = _make_adapter()
-        # Fill the cache plus 5 extra
-        for i in range(WAMID_DEDUP_CACHE_SIZE + 5):
-            assert adapter._dedup_wamid(f"wamid_{i}") is True
-        assert len(adapter._seen_wamids) == WAMID_DEDUP_CACHE_SIZE
-        # The first 5 should have been evicted
-        assert "wamid_0" not in adapter._seen_wamids
-        assert "wamid_4" not in adapter._seen_wamids
-        assert "wamid_5" in adapter._seen_wamids
-        assert f"wamid_{WAMID_DEDUP_CACHE_SIZE + 4}" in adapter._seen_wamids
+    @staticmethod
+    def _live_adapter():
+        from gateway.config import PlatformConfig
+        from plugins.platforms.whatsapp_cloud.adapter import WhatsAppCloudAdapter
+
+        adapter = WhatsAppCloudAdapter(PlatformConfig(enabled=True, extra={
+            "phone_number_id": "7794189252778687", "access_token": "tok-TEST", "app_secret": "key", "dm_policy": "open"}))
+        adapter.handle_message = AsyncMock()
+        return adapter
+
+    @staticmethod
+    async def _deliver(adapter, **message):
+        payload = copy.deepcopy(_SAMPLE_INBOUND_TEXT_PAYLOAD)
+        payload["entry"][0]["changes"][0]["value"]["messages"][0].update(message)
+        body = json.dumps(payload).encode("utf-8")
+        response = await adapter._handle_webhook(_post_request(body, {"X-Hub-Signature-256": _sign("key", body)}))
+        assert response.status == 200  # anything else makes Meta retry for days
+
+    @pytest.mark.asyncio
+    async def test_dedup_cache_evicts_oldest(self, monkeypatch):
+        from plugins.platforms.whatsapp_cloud import adapter as wac
+
+        monkeypatch.setattr(wac, "WAMID_DEDUP_CACHE_SIZE", 3)
+        adapter = self._live_adapter()
+        for i in (0, 1, 2, 3, 3, 1):  # 0 is evicted by 3; the repeats of 3 and 1 are not
+            await self._deliver(adapter, id=f"wamid.{i}")
+        assert adapter.handle_message.await_count == 4
+        await self._deliver(adapter, id="wamid.0")
+        assert adapter.handle_message.await_count == 5
+
+    @pytest.mark.asyncio
+    async def test_redelivery_days_later_is_dropped(self, monkeypatch):
+        """Meta retries for up to 7 days, far past the shared cache's default lifetime."""
+        from gateway.platforms import helpers
+
+        adapter, later = self._live_adapter(), time.time() + 6 * 86400
+        await self._deliver(adapter, id="wamid.once")
+        monkeypatch.setattr(helpers, "time", MagicMock(time=lambda: later))
+        await self._deliver(adapter, id="wamid.once")
+        adapter.handle_message.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("age_days, admitted", [(0, True), (7, True), (9, False)])
+    async def test_message_older_than_metas_retries_is_dropped(self, age_days, admitted):
+        adapter = self._live_adapter()
+        await self._deliver(adapter, timestamp=str(int(time.time()) - age_days * 86400))
+        assert adapter.handle_message.await_count == int(admitted)
+
+
+class TestStaleTapAndPendingPrompt:
+    """A tap on an old card while another question of the same chat is waiting."""
+
+    _USER = "13557825698"
+
+    @pytest.fixture
+    def busy(self):
+        """A real adapter whose session is busy with a pending two-choice question."""
+        from approval import clarify_gateway
+        from gateway.session import build_session_key
+
+        adapter = TestWebhookReplay._live_adapter()
+        del adapter.handle_message  # the real one: it decides who sees the message
+        adapter._message_handler = AsyncMock(return_value="")  # the runner, which reads prompt answers
+        adapter._busy_session_handler = AsyncMock(return_value=True)  # an ordinary mid-run message
+        source = adapter.build_source(chat_id=self._USER, chat_name="J", chat_type="dm", user_id=self._USER)
+        key = build_session_key(source)
+        adapter._active_sessions[key] = asyncio.Event()
+        clarify_gateway.register("new", key, "Delete the backups?", ["yes", "no"])
+        yield adapter
+        clarify_gateway.clear_session(key)
+
+    async def _tap(self, adapter, button_id, title):
+        await TestWebhookReplay._deliver(adapter, type="interactive", interactive={
+            "type": "button_reply", "button_reply": {"id": button_id, "title": title}})
+
+    @pytest.mark.asyncio
+    async def test_stale_tap_does_not_answer_the_waiting_question(self, busy):
+        """Its title "1" used to be read as choice 1 of the new question."""
+        await self._tap(busy, "cl:old:0", "1")
+
+        busy._message_handler.assert_not_awaited()
+        (event, _key), _ = busy._busy_session_handler.await_args
+        assert event.text == "1"  # still reaches the agent as text
+        assert event.allow_gateway_control is False  # what the runner's prompt readers check
+
+    @pytest.mark.asyncio
+    async def test_button_of_another_sender_keeps_answering(self, busy):
+        """Only our own prompts' ids mark a stale tap; a template's button is the person's message."""
+        await self._tap(busy, "template-yes", "yes")
+
+        busy._message_handler.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_tap_on_the_waiting_question_answers_it_after_a_reconnect(self, busy):
+        """A new adapter has no card state, yet the question still waits under the button's id."""
+        from approval import clarify_gateway
+
+        entry = clarify_gateway.get_pending("new")
+        await self._tap(busy, "cl:new:1", "2")
+
+        assert entry.event.is_set() and entry.response == "2"
+        busy._message_handler.assert_not_awaited()
+        busy._busy_session_handler.assert_not_awaited()
 
 
 class TestWebhookDispatch:
@@ -485,7 +578,7 @@ class TestWebhookDispatch:
                                     {
                                         "from": "1555",
                                         "id": "wamid.button1",
-                                        "timestamp": "0",
+                                        "timestamp": str(int(time.time())),
                                         "type": "interactive",
                                         "interactive": {
                                             "type": "button_reply",
@@ -874,7 +967,7 @@ class TestInboundMediaDispatch:
                         "messages": [{
                             "from": "1555",
                             "id": "wamid.doc1",
-                            "timestamp": "0",
+                            "timestamp": str(int(time.time())),
                             "type": "document",
                             "document": {
                                 "id": "media_doc_abc",

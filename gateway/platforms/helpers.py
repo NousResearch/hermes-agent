@@ -90,6 +90,17 @@ def carry_inbound_dedup(predecessor: Any, adapter: Any) -> None:
             current.absorb(previous)
 
 
+def carry_final_inbound_dedup(predecessor: Any, adapter: Any) -> None:
+    """:func:`carry_inbound_dedup` for a settings rebuild, for adapters that set ``inbound_claims_final``.
+
+    The copy is a snapshot, and here the retired adapter may still be finishing a delivery. An adapter
+    that releases a claimed ID afterwards (a refused delivery the platform sends again) or whose recovery
+    scan skips claimed IDs would lose that message on the replacement, so only an adapter whose claimed
+    ID always means "handled, never again" takes part."""
+    if getattr(adapter, "inbound_claims_final", False):
+        carry_inbound_dedup(predecessor, adapter)
+
+
 def hand_over_held_inbound(source: Any, target: Any) -> None:
     """Move inbound ``source`` is holding to ``target`` (#132829, #133399).
 

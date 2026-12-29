@@ -41,12 +41,12 @@ except ImportError:
 
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms._shared import config_connected_extra
-from gateway.platforms._shared import secrets_match
+from gateway.platforms._shared import secrets_match, timestamp_fresh
 from agent.i18n import t
 from gateway.platforms.base import (
     BasePlatformAdapter, ExecApprovalPrompt, SendResult, approval_expired_text, approval_kind_scope, transcode_to_ogg_opus)
 from gateway.platforms.base_exec_approval import ea_header_text
-from gateway.platforms.helpers import bounded_put, caption_is_command
+from gateway.platforms.helpers import MessageDeduplicator, bounded_put, caption_is_command
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.whatsapp_common import WhatsAppBehaviorMixin, _get_wsecret
 from gateway.platforms.access_policy_mixin import OPTIN_TRUTHY as _OPTIN_TRUTHY
@@ -67,6 +67,9 @@ WEBHOOK_MAX_BODY_BYTES = 3 * 1024 * 1024
 # Meta retries failed webhooks for up to 7 days, but the practical duplicate risk is
 # within minutes — 5000 FIFO entries bounds memory and covers that.
 WAMID_DEDUP_CACHE_SIZE = 5000
+# The signature covers no delivery time, so a captured request verifies forever; past Meta's retry
+# horizon (plus a day of clock drift) a message can only be a replay the dedup cache may have forgotten.
+MESSAGE_MAX_AGE_SECONDS = 8 * 24 * 60 * 60
 INTERACTIVE_STATE_CACHE_SIZE = 1000  # interactive-button state dicts + per-chat last-wamid cache
 
 # Meta's hard per-type caps for /media (developers.facebook.com/docs/whatsapp/cloud-api/reference/media);
@@ -174,6 +177,9 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
     serves_profile_prefix: bool = True
 
     splits_long_messages = True  # send() chunks via truncate_message()
+    # A wamid is claimed once and never released (no retryable refusal, no recovery scan), so the
+    # adapter built after a settings change may take the retired one's over (carry_final_inbound_dedup).
+    inbound_claims_final = True
 
     def __init__(self, config: PlatformConfig):
         super().__init__(config, Platform.WHATSAPP_CLOUD)
@@ -210,8 +216,9 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             extra, ("group_allow_from", "groupAllowFrom"), ("WHATSAPP_CLOUD_GROUP_ALLOW_FROM",), _get_wsecret)
         self._group_allow_from: set[str] = self._normalize_allow_ids(self._coerce_allow_list(raw_groups))
         self._mention_patterns = self._compile_mention_patterns()
-        # Webhook dedup state (in-memory, FIFO-evicted).
-        self._seen_wamids: OrderedDict[str, bool] = OrderedDict()
+        # Webhook dedup state (in-memory, oldest evicted). The type matters: a rebuild makes a new
+        # adapter and ``carry_inbound_dedup`` hands over only ``MessageDeduplicator`` caches.
+        self._seen_wamids = MessageDeduplicator(max_size=WAMID_DEDUP_CACHE_SIZE, ttl_seconds=float("inf"))
         self._warned_no_ffmpeg: bool = False
         # Latest inbound wamid per chat: Meta's typing/read-receipt API needs a
         # message_id to attach to, and the base send_typing contract has none.
@@ -791,14 +798,6 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         return secrets_match(expected_hex.lower(), computed.lower())
 
     # ------------------------------------------------------------------ dispatch
-    def _dedup_wamid(self, wamid: str) -> bool:
-        """True if this wamid is new; False if already seen."""
-        if wamid in self._seen_wamids:
-            return False
-        if wamid:  # can't dedup without an id — let it through
-            bounded_put(self._seen_wamids, wamid, True, WAMID_DEDUP_CACHE_SIZE)
-        return True
-
     async def _dispatch_payload(self, payload: dict[str, Any]) -> None:
         """Walk ``entry[].changes[].value.{messages, contacts, statuses}`` and dispatch each message.
         ``statuses`` (sent/delivered/read/failed) are only logged — the agent doesn't consume receipts."""
@@ -843,8 +842,12 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         bubble out: the wamid is already dedup-marked, so a 500 would make Meta retry
         the batch and every message in it would then be dropped as a duplicate."""
         wamid = str(raw_message.get("id") or "").strip()
-        if not self._dedup_wamid(wamid):
+        if self._seen_wamids.is_duplicate(wamid):
             logger.debug("[whatsapp_cloud] duplicate wamid %s, skipping", wamid)
+            return
+        sent_at = raw_message.get("timestamp")
+        if sent_at and not timestamp_fresh(sent_at, MESSAGE_MAX_AGE_SECONDS):
+            logger.warning("[whatsapp_cloud] ignoring message %s: its timestamp %r is outside Meta's retry window", wamid, sent_at)
             return
         try:
             event = await self._build_message_event_from_cloud(raw_message, contacts_by_waid, metadata)
@@ -915,12 +918,15 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             self._clarify_state, clarify_id,
             "[whatsapp_cloud] clarify tap with no matching state (clarify_id=%s) — likely stale; falling back to text",
         )
-        if not session_key:
-            return False
         clarify_gateway = _optional_module(
             "approval.clarify_gateway", "[whatsapp_cloud] clarify resolver unavailable; falling back to text dispatch"
         )
         if clarify_gateway is None:
+            return False
+        # A reconnect builds a new adapter without this map while the question still waits under its id.
+        if not session_key and (pending := clarify_gateway.get_pending(clarify_id)):
+            session_key = pending.session_key
+        if not session_key:
             return False
         if choice == "other":
             # Flip the entry into text-capture mode so the gateway's text intercept resolves the
@@ -1063,6 +1069,10 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         # resolver unblocks the waiting agent, so don't also start a fresh turn.
         if msg_type_str == "interactive" and await self._dispatch_interactive_reply(raw_message, contacts_by_waid):
             return None
+        # Still here with one of our prompts' ids = a stale tap. Its title is a turn's text, but must not
+        # answer whatever prompt waits now ("1" would pick choice 1 of a different question).
+        stale_tap = msg_type_str == "interactive" and str(
+            _interactive_inner(raw_message).get("id") or "").strip().startswith(tuple(self._INTERACTIVE_HANDLERS))
         extract = _BODY_BY_KIND.get(msg_type_str)
         body = str(extract(raw_message) or "") if extract else ""
         chat_id = sender_id = str(raw_message.get("from") or "").strip()
@@ -1118,6 +1128,7 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             raw_message=raw_message, message_id=wamid, reply_to_message_id=reply_to_id,
             reply_to_text=reply_to_text, reply_to_is_own_message=reply_to_is_own,
             media_urls=media_urls, media_types=media_types, media_text_inlined=media_text_inlined,
+            allow_gateway_control=not stale_tap,
         )
 
 

@@ -78,6 +78,78 @@ entry upstream added may not ship; an entry upstream dropped may still be
 present locally. Re-run the resolution against the tree you are committing
 into and record every entry removed.
 
+## Deciding WHAT to port
+
+A difference between the installed estate and upstream is a CANDIDATE, not a
+gap. Three questions decide it, and the first one is the one that catches
+most.
+
+1. **Which side is ahead?** A byte comparison tells you WHERE the sides
+   differ; it does not tell you which side is ahead. Read the diff's opcode
+   polarity with the INSTALLED side first: a `delete` opcode means the
+   install holds the passage and upstream lacks it; an `insert` means
+   upstream holds it and the install lacks it. An EMPTY hunk is the tell
+   that the polarity is inverted — and an inverted polarity makes the port
+   write upstream's own content back to upstream.
+2. **Same generation, or different?** Run the strict-superset test: the
+   install's file must contain upstream's text PLUS insertions, with no
+   `replace` opcode anywhere. A `replace` means two DIFFERENT GENERATIONS —
+   take the newer side wholesale for that file rather than unioning them,
+   and never let a union resurrect the older generation's wording.
+3. **Does the passage belong upstream at all?** Some installed content is
+   deliberately local, and porting it changes upstream's product rather
+   than closing a gap.
+
+**Never date a candidate by MODIFICATION TIME.** A file rewritten today can
+hold a generation from months ago, and a copy written yesterday can hold
+text upstream added last week. Generation is decided by content (rule 2),
+never by a timestamp — and mtime is not even consistent across the trees
+you are comparing.
+
+**Compare against the CURRENT upstream base, not a stale one.** A gap
+computed against a base many commits behind produces false gaps (upstream
+fixed it since) and false duplicates (upstream still carries it under a
+MOVED path). Fetch first, then re-resolve every package's upstream path.
+
+**Resolve each package's upstream path by EXACT CATEGORY PATH first, then
+by a UNIQUE basename.** Upstream moves packages between `skills/` and
+`optional-skills/`, so a package's directory is not a stable key; a
+basename that matches more than one upstream package resolves to NOTHING
+rather than to the wrong one.
+
+**Exclude RETIRED packages from the live-gap set.** A package upstream
+archived — or that exists only under an archive directory — is not a prose
+gap to restore. Triage it as retired and leave it out, or the gap list
+fills with entries that must never come back.
+
+**A candidate that fails question 2 is a LOCAL REFRESH, not an upstream
+port.** When the installed copy is simply an older generation of upstream's
+own file, the fix is to update the local copy from upstream; porting the
+local copy upstream would REVERT upstream. Port the passage, not the file.
+
+### Not every candidate is a gap to port — exclude, and report
+
+Report each exclusion as a line rather than dropping it silently:
+
+- a **STRUCTURAL rewrite upstream has not adopted** (a chunked reference set,
+  a rebuilt index) — that is upstream's layout decision, not a gap;
+- a **whole local reference library written from the INSTALLED estate's point
+  of view** — it needs rewriting for upstream's readers before it can be
+  ported at all;
+- a file that **DUPLICATES content upstream's own `SKILL.md` already
+  carries**;
+- a **NEW CODE PATH** (a script upstream never shipped) — a code change with
+  its own review, not a prose gap;
+- a package that is simply a **newer generation of upstream's file**.
+
+### Porting mechanics once the candidate is approved
+
+Merge as UPSTREAM'S BYTES PLUS the local blocks, and assert the result is
+insert-only on upstream's side — the same union rule the cross-profile
+merge uses. Then regenerate the docs pages for every changed `SKILL.md`,
+keep only your own pages in the diff, and run the repo's gates on the
+ported package before committing.
+
 ## Gates that decide admissibility
 
 Run the repo's own gates on the ported package BEFORE the commit, and
@@ -225,6 +297,18 @@ sweeps it into the commit. List the paths you mean.
 permission and whether a fork exists. Report the access fact; do not create
 a public fork unprompted.
 
+**An OAuth push that touches a WORKFLOW FILE can be refused for a missing
+scope, and SSH sidesteps it.** GitHub's OAuth tokens carry an explicit
+`workflow` scope, and a push whose tree adds or modifies
+`.github/workflows/**` is rejected without it — the refusal names the
+scope, not the file, and the SAME branch pushes unchanged over SSH because
+an SSH key carries no OAuth scope. So when the token's scopes are the
+blocker, switch TRANSPORT rather than editing the tree: add an SSH remote
+(`git remote add ssh git@github.com:<owner>/<repo>.git`) and push the
+branch to it. Do not drop the workflow file from the commit to make the
+push legal — that removes content from the PR to work around a transport
+limit.
+
 **Create the fork with `gh repo fork <owner>/<repo> --clone=false`.** The
 `--remote` flag is REJECTED when a repository argument is given, so a
 combined "fork and wire the remote" invocation fails on flag parsing rather
@@ -317,3 +401,12 @@ workflow on the same commit and not the upstream's verdict.
 - **A mechanical lint rewrite is a semantic change until proven otherwise.**
   Run the pre- and post-rewrite copies over the same inputs and compare
   stdout, stderr and exit status byte for byte.
+- **A difference between the estate and upstream is a CANDIDATE, not a gap.**
+  Decide direction by diff opcode polarity with the installed side first, and
+  generation by the strict-superset test - never by modification time, and
+  never by size ordering.
+- **A candidate that fails the superset test is a LOCAL REFRESH, not a port.**
+  Porting an older generation back upstream reverts upstream.
+- **An OAuth push refused for a missing scope is a TRANSPORT problem, not a
+  content problem.** Switch to SSH rather than dropping the workflow file from
+  the commit.

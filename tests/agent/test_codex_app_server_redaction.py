@@ -6,6 +6,7 @@ flushes them from ``_persist_projected_messages`` instead, so the same scrub has
 Redaction off keeps every row verbatim.
 """
 
+import json
 import sqlite3
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -95,6 +96,21 @@ def test_redaction_off_keeps_codex_rows_verbatim(tmp_path, monkeypatch):
     assert tool_call_row[2] == _THOUGHT
     assert reply_row[2] == _THOUGHT
     assert reply_row[1] == _REPLY
+
+
+@pytest.mark.parametrize("enabled, stored", [(True, "SERVICE_API_KEY=***\nPORT=8080"),
+                                             (False, "SERVICE_API_KEY=opaque-file-value-123456789\nPORT=8080")])
+@pytest.mark.parametrize("exit_code", [0, None])
+def test_native_command_output_is_stored_as_the_terminal_tool_would(tmp_path, monkeypatch, enabled, stored, exit_code):
+    """Read back from state.db, with and without the exit-code envelope (#98753)."""
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", enabled, raising=False)
+    _result, rows = _run(tmp_path, _projected_turn(
+        {"type": "commandExecution", "id": "c1", "command": "/bin/bash -lc 'cat .env'", "cwd": "/w",
+         "aggregatedOutput": "SERVICE_API_KEY=opaque-file-value-123456789\nPORT=8080", "exitCode": exit_code},
+        {"type": "agentMessage", "id": "a1", "text": "Done."}))
+
+    content = next(row[1] for row in rows if row[0] == "tool")
+    assert (content if exit_code is None else json.loads(content)["output"]) == stored
 
 
 @pytest.mark.parametrize("held", [False, True])

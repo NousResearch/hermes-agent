@@ -4,6 +4,8 @@ import type { ProjectInfo } from '@/types/hermes'
 
 import { makeCwdSession } from '../test/session-info'
 
+import { agentSidebarKey } from './agent-sidebar-preferences'
+import { $portalAgentProjects, $portalProjectBackendSupport } from './portal-projects'
 import { $projects } from './projects'
 import { $sessions } from './session'
 import { $sessionColorById, $sessionColorOverrides, sessionColorFor, setSessionColorOverride } from './session-color'
@@ -28,7 +30,19 @@ afterEach(() => {
   $sessions.set([])
   $projects.set([])
   $sessionColorOverrides.set({})
+  $portalAgentProjects.set({})
+  $portalProjectBackendSupport.set({})
 })
+
+/** A colored project as the owning agent's own `projects.list` reports it. */
+function setAgentProject(owner: { connectionId: null | string; profile: string }, color: null | string) {
+  $portalAgentProjects.set({
+    [agentSidebarKey(owner)]: {
+      projects: [{ backend: true, color, createdAt: 0, id: 'p_design', name: 'Design', path: '/srv/design' }],
+      sessionProject: {}
+    }
+  })
+}
 
 describe('$sessionColorById', () => {
   it('maps each session under a colored project to that color, keyed by live id', () => {
@@ -81,6 +95,35 @@ describe('$sessionColorOverrides', () => {
 
     $sessions.set([tip])
     expect($sessionColorById.get().tip).toBe('#abcdef')
+  })
+})
+
+describe('a chat on a machine that is not the active gateway', () => {
+  // Portal launch and machine switches list every agent's chats while `$projects`
+  // only mirrors the ACTIVE profile's rows, so the inherited color must come from
+  // the row's own agent (#176223).
+  it('inherits the color its own agent’s project carries', () => {
+    const remote = makeCwdSession('/srv/design', { connection_id: 'studio' })
+
+    setAgentProject({ connectionId: 'studio', profile: 'default' }, '#ff7a45')
+    $sessions.set([remote])
+
+    expect($projects.get()).toEqual([])
+    expect($sessionColorById.get()[remote.id]).toBe('#ff7a45')
+    expect(sessionColorFor(remote)).toBe('#ff7a45')
+  })
+
+  it('follows that agent’s explicit project membership for a chat outside the folder', () => {
+    const moved = makeCwdSession('/tmp/scratch', {
+      connection_id: 'studio',
+      profile: 'work',
+      project_id: 'p_design'
+    })
+
+    setAgentProject({ connectionId: 'studio', profile: 'work' }, '#ff7a45')
+    $sessions.set([moved])
+
+    expect($sessionColorById.get()[moved.id]).toBe('#ff7a45')
   })
 })
 

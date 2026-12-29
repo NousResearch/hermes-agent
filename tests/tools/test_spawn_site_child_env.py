@@ -104,3 +104,50 @@ def test_third_party_children_never_see_hermes_credentials(child_env, monkeypatc
     assert seen[own]  # the child's own configuration still arrives
     user_home = site in ("raft_bridge", "buzz_cli")
     assert seen["HOME"] == str(child_env if user_home else child_env / "hermes" / "home")
+
+
+@pytest.mark.usefixtures("child_env")
+@pytest.mark.platforms("linux")  # xclip is the X11 tool; the stand-ins are shebang scripts
+@pytest.mark.parametrize("site", ["copy_text", "paste_image", "convert_image", "simplex_thumbnail"])
+def test_clipboard_and_image_tools_never_see_hermes_credentials(tmp_path, monkeypatch, site):
+    from hermes_cli import clipboard
+    from plugins.platforms.simplex.adapter import SimplexAdapter
+
+    _plant(monkeypatch)
+    # The user's HOME stays although Hermes keeps its own children's under the profile: an X11 tool
+    # finds the display's cookie in ~/.Xauthority.
+    monkeypatch.setenv("TERMINAL_HOME_MODE", "profile")
+    (tmp_path / "hermes" / "home").mkdir(parents=True)
+    monkeypatch.setenv("DISPLAY", ":7")
+    monkeypatch.setattr(clipboard, "_is_wsl", lambda: False)
+    monkeypatch.setitem(sys.modules, "PIL", None)  # the fallback of an install without Pillow
+    log, tools = tmp_path / "seen.jsonl", tmp_path / "tools"
+    tools.mkdir()
+    names = [*_TIER1, _PROVIDER, "DISPLAY", "HOME"]
+    for tool in ("xclip", "convert"):
+        path = tools / tool
+        path.write_text(
+            f"#!{sys.executable}\nimport json, os, sys\n"
+            f"open({str(log)!r}, 'a').write(json.dumps({{n: os.environ.get(n) for n in {names!r}}}) + '\\n')\n"
+            "print('image/png')\n"
+            "if os.path.basename(sys.argv[0]) == 'convert':\n"
+            "    open(sys.argv[-1].removeprefix('png:'), 'w').write('image')\n", encoding="utf-8")
+        path.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tools))
+    image = tmp_path / "picture.webp"
+    image.write_bytes(b"image")
+
+    if site == "copy_text":
+        assert clipboard.write_clipboard_text("hello")
+    elif site == "paste_image":
+        assert clipboard.has_clipboard_image()
+        assert clipboard.save_clipboard_image(tmp_path / "clip.png")
+    elif site == "convert_image":
+        assert clipboard._convert_to_png(image)
+    else:
+        assert SimplexAdapter._prepare_image(str(image))[1]
+
+    seen = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert len(seen) == {"copy_text": 1, "paste_image": 3, "convert_image": 1, "simplex_thumbnail": 2}[site]
+    for env in seen:
+        assert env == {**dict.fromkeys((*_TIER1, _PROVIDER)), "DISPLAY": ":7", "HOME": str(tmp_path)}

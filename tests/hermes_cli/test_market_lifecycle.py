@@ -9,7 +9,9 @@ import pytest
 import hermes_time
 import hermes_yaml as yaml
 from cron import jobs
+from hermes_cli.agent_catalog import RemovedAgentEntry
 from hermes_cli.marketplace import lifecycle as market
+from hermes_cli.marketplace import recall
 from hermes_cli import profile_distribution as dist
 from hermes_cli.marketplace.ownership import RECEIPT, read_baseline, release_skill
 from tools import skill_revocation
@@ -972,3 +974,64 @@ def test_a_skill_deleted_by_hand_is_no_longer_the_packages_after_an_update(tmp_p
     review_apply(home, shipping(tmp_path, "2.0.0", SKILL, OTHER))
     put(home, OTHER, "personal")
     assert blocked_after_recall(home, SKILL, OTHER) == {SKILL}
+
+
+def with_routines(stage, *ids):
+    """The release with one paused routine per id."""
+    (pulse,) = rows(stage)
+    put(stage, STORE, json.dumps({"jobs": [{**pulse, "id": key} for key in ids]}))
+    return stage
+
+
+def recall_pauses(home):
+    removed = RemovedAgentEntry(name="x-pulse", reason="Withdrawn", date="2026-12-28")
+    with profile_config_scope(home):
+        return recall.pause_routines(home, removed)
+
+
+@pytest.mark.parametrize("cause", ["recall", "new source"])
+def test_only_the_packages_own_routines_are_paused_never_a_job_with_the_same_id(
+    tmp_path, cause
+):
+    home = install(
+        tmp_path, with_routines(release(tmp_path, "1.0.0"), PULSE, "retired")
+    )
+    with profile_config_scope(home), jobs.use_cron_store(home):
+        for key in (PULSE, "retired"):
+            jobs.resume_job(key)
+    schedule = {"kind": "interval", "minutes": 60}
+    own = {"id": "mine", "prompt": "Mine", "schedule": schedule, "skills": ["mine"]}
+    edit_jobs(home, {**own, "enabled": True})
+    new = with_routines(release(tmp_path, "2.0.0"), PULSE, "mine", "fresh")
+    assert "routine:mine" in review_apply(home, new).conflicts
+    with profile_config_scope(home), jobs.use_cron_store(home):
+        jobs.resume_job("fresh")
+    assert enabled(home) == {PULSE, "retired", "mine", "fresh"}
+    newer = with_routines(release(tmp_path, "3.0.0"), PULSE)
+    if cause == "recall":
+        dropped = shutil.copytree(home, tmp_path / "dropped")
+        assert recall_pauses(home) == {PULSE, "retired", "fresh"}
+        review_apply(dropped, newer)
+        assert recall_pauses(dropped) == {PULSE, "retired", "fresh"}
+        assert enabled(dropped) == {"mine"}
+    else:
+        put(home, "profile.yaml", f"catalog_id: x-pulse\ncatalog_repo: {FIRST}\n")
+        preview = review_apply(home, newer, accept_source=True)
+        assert {row.id for row in preview.routines} == {PULSE, "retired", "fresh"}
+    assert enabled(home) == {"mine"}
+
+
+@pytest.mark.parametrize("receipt", ["older", "missing"])
+def test_a_recall_pauses_an_edited_routine_of_a_copy_with_an_older_receipt_or_none(
+    tmp_path, receipt
+):
+    home = install(tmp_path, release(tmp_path, "1.0.0"))
+    turn_on(home)
+    edit_jobs(home, prompt="mine")
+    if receipt == "older":
+        drop_shipped(home, "shipped_routines")
+    else:
+        (home / RECEIPT).unlink()
+    review_apply(home, release(tmp_path, "2.0.0", prompt="theirs"))
+    assert enabled(home) == {PULSE} and rows(home)[0]["prompt"] == "mine"
+    assert recall_pauses(home) == {PULSE}

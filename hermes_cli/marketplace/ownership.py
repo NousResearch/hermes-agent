@@ -181,6 +181,8 @@ class Baseline:
     plugins: tuple[str, ...]
     # Every skill folder the package put here, also once edited or retired, until it is deleted.
     shipped_skills: tuple[str, ...]
+    # Every routine the package put here, retired ones too. Not the user's own job with the same ID.
+    shipped_routines: tuple[str, ...]
     schema: int = 1
 
     def serialize(self) -> bytes:
@@ -213,6 +215,10 @@ class Baseline:
             if not all(_asset(f"{folder}/SKILL.md") for folder in shipped):
                 raise ValueError
             raw["shipped_skills"] = tuple(shipped)
+            ours = raw.setdefault("shipped_routines", sorted(raw["routines"]))
+            if not isinstance(ours, list) or not all(map(_NAME.fullmatch, ours)):
+                raise ValueError
+            raw["shipped_routines"] = tuple(ours)
             return cls(**raw)
         except (KeyError, AttributeError, TypeError, ValueError):
             raise LifecycleError(
@@ -421,6 +427,7 @@ def load_stage(stage: Path, catalog_id: str) -> Stage:
         {k: job_prints(v) for k, v in routines.items()},
         plugins,
         skill_dirs(prints),
+        tuple(sorted(routines)),
     )
     return Stage(
         baseline,

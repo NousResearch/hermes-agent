@@ -123,6 +123,19 @@ def _probe_browser(timeout: float) -> ProbeResult:
     return ProbeResult("Browser", "pass" if ok else "fail", f"({detail})")
 
 
+def _speech_has_key(kind: str, provider: str, env_var: str) -> bool:
+    """Whether speech itself finds a key: config, env and credential pool count, and a local
+    OpenAI-compatible transcription server needs none."""
+    if provider != "openai":
+        from tools.tool_backend_helpers import resolve_provider_secret
+        return bool(resolve_provider_secret(env_var, provider))
+    if kind == "tts":
+        from speech.synthesis.openai_compatible import _has_openai_audio_backend
+        return _has_openai_audio_backend()
+    from speech.transcription.transcriber import _openai_audio_unavailable_reason
+    return _openai_audio_unavailable_reason() is None
+
+
 def _probe_audio(kind: str, config: dict, timeout: float) -> ProbeResult:
     """Shared TTS/STT metadata probe (voices/models list GET only)."""
     name = kind.upper()
@@ -136,11 +149,12 @@ def _probe_audio(kind: str, config: dict, timeout: float) -> ProbeResult:
     # Groq transcription reads GROQ_BASE_URL only; a ``stt.groq.base_url`` changes nothing there.
     base_url = section.get("base_url") if isinstance(section, dict) and provider != "groq" else None
     base_url = str(base_url or "").strip() or os.getenv(_AUDIO_URL_ENV.get((kind, provider), ""), "")
-    if detail := _self_hosted(base_url, url):
-        return ProbeResult(name, "skip", f"({provider}) {detail}")
+    skip = _self_hosted(base_url, url)
     key = os.getenv(env_var, "").strip()
-    if not key:
+    if not (_speech_has_key(kind, provider, env_var) if skip else key):
         return ProbeResult(name, "warn", f"(provider '{provider}' configured but {env_var} is not set)")
+    if skip:
+        return ProbeResult(name, "skip", f"({provider}) {skip}")
     headers = {"xi-api-key": key} if scheme == "xi" else {"Authorization": f"Bearer {key}"}
     result = _classify_http(name, _http_get(url, headers=headers, timeout=timeout), env_var)
     result.detail = f"({provider}) {result.detail}"

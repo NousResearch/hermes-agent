@@ -147,7 +147,10 @@ def main() -> int:
               file=sys.stderr)
         return 2
 
-    items = [flatten(i) for i in data if isinstance(i, dict)]
+    rows = (row for row in data if isinstance(row, dict))
+    if not args.search and args.scope == "issues":
+        rows = (row for row in rows if "pull_request" not in row)
+    items = [flatten(row) for row in rows]
     # Drop any items that flattened without an ID (defensive).
     items = [i for i in items if i.get("id")]
 

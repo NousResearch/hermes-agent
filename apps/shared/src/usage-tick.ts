@@ -168,7 +168,9 @@ export function usageFromTick<Nested = Usage>(
 export function mergeUsage<
   P extends object,
   N extends {
+    cache_last_read_tokens?: unknown
     cache_miss?: unknown
+    cache_retention_reported?: unknown
     cache_warm_until?: unknown
     calls?: number
     compressions?: unknown

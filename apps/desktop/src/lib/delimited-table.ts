@@ -1,6 +1,6 @@
 // CSV/TSV parsing and typing for the file preview's table view. The parser is
-// carried over from #137575 (itself a port of paperclipai/paperclip#15445),
-// widened here to keep missing cells and to type columns for sorting.
+// based on one by @cryppadotta, widened here to keep missing cells and to type
+// columns for sorting.
 
 import { fileExtension } from './preview-file-target'
 

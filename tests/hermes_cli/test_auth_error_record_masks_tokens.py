@@ -6,6 +6,8 @@ point, but the record stays until the next login and is shown by status commands
 
 import json
 
+import pytest
+
 from agent.credential_pool import load_pool
 from agent.credential_pool import pool as pool_mod
 from hermes_cli import auth as auth_mod
@@ -18,9 +20,9 @@ _ACCESS = "opaqueaccess5511aa77"
 _REFRESH = "opaquerefresh9922bb88"
 
 
-def _error(provider):
+def _error(provider, code="invalid_grant"):
     return AuthError(f"Refresh failed. Response: token {_REFRESH} for {_ACCESS} was revoked",
-                     provider=provider, code="invalid_grant", relogin_required=True)
+                     provider=provider, code=code, relogin_required=True)
 
 
 def _home(tmp_path, monkeypatch, store):
@@ -33,11 +35,11 @@ def _saved(tmp_path, provider):
     return json.loads(text)["providers"][provider]["last_auth_error"]
 
 
-def _assert_masked(record):
+def _assert_masked(record, code="invalid_grant"):
     assert _ACCESS not in record["message"] and _REFRESH not in record["message"]
     assert record["message"].startswith("Refresh failed. Response: token ")
     assert record["message"].endswith(" was revoked")
-    assert record["code"] == "invalid_grant" and record["relogin_required"] is True
+    assert record["code"] == code and record["relogin_required"] is True
 
 
 def test_flat_state_record_masks_the_removed_tokens():
@@ -58,9 +60,9 @@ def test_nous_record_masks_the_removed_tokens(tmp_path, monkeypatch):
 def test_xai_record_masks_the_removed_tokens(tmp_path, monkeypatch):
     from hermes_cli.auth_xai import _quarantine_xai_oauth_tokens
 
-    _home(tmp_path, monkeypatch, {"providers": {"xai-oauth": {
-        "tokens": {"access_token": _ACCESS, "refresh_token": _REFRESH, "token_type": "Bearer"}}}})
-    _quarantine_xai_oauth_tokens(_error("xai-oauth"))
+    tokens = {"access_token": _ACCESS, "refresh_token": _REFRESH, "token_type": "Bearer"}
+    _home(tmp_path, monkeypatch, {"providers": {"xai-oauth": {"tokens": tokens}}})
+    _quarantine_xai_oauth_tokens(_error("xai-oauth"), tokens)
     _assert_masked(_saved(tmp_path, "xai-oauth"))
     assert _REFRESH not in (tmp_path / "auth.json").read_text(encoding="utf-8")
 
@@ -112,3 +114,26 @@ def test_nous_pool_keeps_a_rotated_token_masked(tmp_path, monkeypatch):
     assert record["reason"] == "credential_pool_refresh_failure"
     assert record["message"].startswith("Refresh failed. Response: token *** for ")
     assert _REFRESH not in (tmp_path / "auth.json").read_text(encoding="utf-8")
+
+
+def test_xai_profile_record_masks_the_global_sign_ins_tokens(tmp_path, monkeypatch):
+    """The profile's own entry is empty, so the refresh sends the tokens of the global sign-in."""
+    root, profile = tmp_path / "root", tmp_path / "root" / "profiles" / "work"
+    profile.mkdir(parents=True)
+    _home(root, monkeypatch, {"providers": {"xai-oauth": {
+        "tokens": {"access_token": _ACCESS, "refresh_token": _REFRESH},
+        "discovery": {"token_endpoint": "https://auth.x.ai/oauth2/token"}}}})
+    before = (root / "auth.json").read_bytes()
+    _home(profile, monkeypatch, {"providers": {"xai-oauth": {"tokens": {}}}})
+
+    def refuse(access_token, refresh_token, **_kwargs):
+        assert (access_token, refresh_token) == (_ACCESS, _REFRESH)
+        raise _error("xai-oauth", code="xai_refresh_failed")
+
+    monkeypatch.setattr(auth_mod, "refresh_xai_oauth_pure", refuse)
+
+    with pytest.raises(AuthError, match="Refresh failed"):
+        auth_mod.resolve_xai_oauth_runtime_credentials(force_refresh=True)
+
+    _assert_masked(_saved(profile, "xai-oauth"), code="xai_refresh_failed")
+    assert (root / "auth.json").read_bytes() == before

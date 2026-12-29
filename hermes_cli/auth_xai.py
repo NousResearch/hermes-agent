@@ -504,9 +504,11 @@ def _refresh_xai_oauth_tokens(
     return updated_tokens
 
 
-def _quarantine_xai_oauth_tokens(exc: AuthError) -> None:
+def _quarantine_xai_oauth_tokens(exc: AuthError, sent_tokens: dict[str, Any]) -> None:
     """Clear dead xAI tokens after a terminal (400/401/403) refresh failure so later sessions fail fast.
 
+    ``sent_tokens`` are the rejected ones: a profile can borrow them from the global root or a pool row, so
+    its own entry may not hold the strings the saved error has to mask.
     Best-effort: persistence failures are logged and swallowed; the caller re-raises regardless.
     """
     from hermes_cli.auth import _last_auth_error_marker, _load_auth_store, _load_provider_state, _save_auth_store, _store_provider_state
@@ -515,7 +517,7 @@ def _quarantine_xai_oauth_tokens(exc: AuthError) -> None:
         state = _load_provider_state(store, "xai-oauth") or {}
         tokens = dict(state.get("tokens") or {})
         state["last_auth_error"] = _last_auth_error_marker(
-            "xai-oauth", exc, reason="runtime_refresh_failure", tokens=tokens, default_code="xai_refresh_failed",
+            "xai-oauth", exc, reason="runtime_refresh_failure", tokens=sent_tokens, default_code="xai_refresh_failed",
         )
         tokens.pop("access_token", None)
         tokens.pop("refresh_token", None)
@@ -584,7 +586,7 @@ def resolve_xai_oauth_runtime_credentials(
                     )
                 except AuthError as exc:
                     if _is_terminal_xai_oauth_refresh_error(exc):
-                        _quarantine_xai_oauth_tokens(exc)
+                        _quarantine_xai_oauth_tokens(exc, tokens)
                     raise
 
     return {

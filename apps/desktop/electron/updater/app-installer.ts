@@ -327,8 +327,10 @@ export class AppInstallerStrategy {
     let downloading = this.preparing !== null
     const feed = this.deps.feed
 
+    // Reading the feed downloads its descriptor, so this is the download step until the installer's turn.
+    opts?.onStep?.('fetch')
+
     if (this.preparing) {
-      opts?.onStep?.('fetch')
       await this.preparing.catch(() => null)
     }
 
@@ -384,7 +386,6 @@ export class AppInstallerStrategy {
         let downloaded: PreparedMsix | null = null
 
         if (this.prepared && !this.deps.feed && this.deps.readDescriptorVersion) {
-          opts?.onStep?.('fetch')
           const live = await this.readLiveFeed(appinstallerUrl).catch((): null => null)
 
           if (live?.version && live.version !== this.prepared.version) {
@@ -401,7 +402,6 @@ export class AppInstallerStrategy {
           }
         } else {
           downloading = true
-          opts?.onStep?.('fetch')
           file = prefetchedFile ?? (await this.serializeDescriptor(() => this.deps.installer.prepare(appinstallerUrl)))
           await this.deps.feed?.verifyPrepared(file)
 

@@ -207,6 +207,8 @@ def test_client_signs_in_from_the_login_file_also_without_the_recording(tmp_path
     {"response": '{"data": [{"client_secret": "%s"}], "sessionId": "%s"}'},
     {"response": '"%s"'},
     {"response": '{"password": "%s", "password": null}'},
+    {"response": '{"app_key": "%s", "otp_code": "%s", "code_verifier": "%s"}'},
+    {"query": [("tokens[0]", "%s")]},
     {"response": '<input name="csrf" value="%s">'},
 ], ids=lambda case: next(iter(case)))
 def test_summary_never_shows_a_credential_value(tmp_path, case, max_body, secret):

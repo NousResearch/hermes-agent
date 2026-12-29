@@ -262,3 +262,17 @@ def test_rows_settled_before_the_upgrade_lose_their_text_but_still_dedupe(backen
         rows = conn.execute("SELECT obligation_id, state, content FROM delivery_obligations ORDER BY 1").fetchall()
     conn.close()
     assert rows == [("old", "delivered", ""), ("open", "pending", "still owed")]
+
+
+def test_a_row_open_at_the_upgrade_still_dedupes_once_it_is_delivered(backend, scope_a):
+    """An older build wrote the row without a hash; delivering it blanks the text, so the hash must exist by then."""
+    session = "agent:main:telegram:dm:open"
+    seed_rows(store_for(scope_a), [ob("open", session_key=session, content="a private reply", created_at=NOW - 5)])
+    coord = backend.open(scope_a).coordination
+    coord.mark_obligation_delivered(obligation_id="open")
+    coord.record_crash_left_reply(obligation_id="crash", session_key=session, platform="telegram", chat_id="42",
+                                  thread_id=None, content="a private reply", since=NOW - 10)
+    with sqlite3.connect(store_for(scope_a)) as conn:
+        rows = conn.execute("SELECT obligation_id, state, content FROM delivery_obligations").fetchall()
+    conn.close()
+    assert rows == [("open", "delivered", "")]

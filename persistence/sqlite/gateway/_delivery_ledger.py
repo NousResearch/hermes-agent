@@ -30,8 +30,8 @@ T = TypeVar("T")
 LEDGER_PATIENCE_S = 10.0
 
 
-# Creates the obligations table, adds ``adapter_profile`` and ``content_sha`` to a table that predates them, and
-# blanks the text of rows an older build left settled.
+# Creates the obligations table, adds ``adapter_profile`` and ``content_sha`` to a table that predates them,
+# hashes the rows an older build wrote and blanks the text of the settled ones.
 def _ensure_obligations_table(conn) -> None:
     conn.execute(
         """CREATE TABLE IF NOT EXISTS delivery_obligations (
@@ -60,12 +60,15 @@ def _ensure_obligations_table(conn) -> None:
         add_column_if_missing(conn, "delivery_obligations", "routing_metadata", "routing_metadata TEXT")
     if "content_sha" not in columns:
         add_column_if_missing(conn, "delivery_obligations", "content_sha", "content_sha TEXT")
-    # Rows an older build settled still hold their text; hash before blanking so dedupe still sees them.
-    settled = conn.execute(
+    # An older build stored no hash and kept the text of settled rows. Hash every such row, open ones too: their text
+    # is blanked once they are delivered, and dedupe needs the hash from then on.
+    old = conn.execute(
         """SELECT obligation_id, content, content_sha FROM delivery_obligations
-           WHERE state IN ('delivered', 'abandoned') AND content != ''""").fetchall()
-    conn.executemany("UPDATE delivery_obligations SET content='', content_sha=? WHERE obligation_id=?",
-                     [(sha or _content_sha(content), oid) for oid, content, sha in settled])
+           WHERE content_sha IS NULL OR (state IN ('delivered', 'abandoned') AND content != '')""").fetchall()
+    conn.executemany(
+        """UPDATE delivery_obligations
+           SET content_sha=?, content=CASE WHEN state IN ('delivered', 'abandoned') THEN '' ELSE content END
+           WHERE obligation_id=?""", [(sha or _content_sha(content), oid) for oid, content, sha in old])
 
 
 def _content_sha(content: str) -> str:

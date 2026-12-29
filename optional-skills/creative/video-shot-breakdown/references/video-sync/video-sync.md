@@ -88,7 +88,7 @@ node {baseDir}/scripts/video-sync.mjs export shots.json --video <片> -o out.mp4
 **不要只看合成没报错就交。** 至少抽三帧看看信息对不对得上画面：
 
 ```bash
-for t in 5 30 60; do ffmpeg -v error -y -ss $t -i out.mp4 -frames:v 1 -q:v 3 /tmp/check-$t.jpg; done
+for t in 5 30 60; do ffmpeg -v error -y -ss $t -i out.mp4 -frames:v 1 -q:v 3 check-$t.jpg; done
 ```
 
 看三件事：**这一帧的画面属于哪一镜、面板上的镜号是不是同一个、高亮行有没有跟着走**。

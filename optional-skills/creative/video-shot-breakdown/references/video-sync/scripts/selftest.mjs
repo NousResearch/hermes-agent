@@ -133,9 +133,9 @@ const doc = () => ({
 
   // 缺关键帧就不给缩略图，不摆一个会 404 的 img
   eq(data.shots[0].thumb, '', '没给关键帧目录就没有缩略图');
-  const withThumbs = JSON.parse(panelHtml(doc(), layout, { frameDir: '/tmp/f', frameExists: { S01a: true } })
+  const withThumbs = JSON.parse(panelHtml(doc(), layout, { frameDir: 'work/f', frameExists: { S01a: true } })
     .split('\n').find((l) => l.startsWith('const DATA = ')).slice('const DATA = '.length, -1));
-  eq(withThumbs.shots[0].thumb, '/tmp/f/S01a.jpg', '有图才给路径');
+  eq(withThumbs.shots[0].thumb, 'work/f/S01a.jpg', '有图才给路径');
   eq(withThumbs.shots[1].thumb, '', '缺的那张仍然是空');
 
   // 模型写的字里带标签，不能原样落进页面
@@ -236,7 +236,7 @@ const doc = () => ({
   ok(motion.commands.length >= 6, '动画命令生成好了再拼参数');
   const args = composeArgs({
     video: 'in.mp4', still: 'static.png', listDim: 'dim.png', listLit: 'lit.png', out: 'out.mp4',
-    layout, motion, view, commands: '/tmp/motion.cmd', hasAudio: true,
+    layout, motion, view, commands: 'work/motion.cmd', hasAudio: true,
   });
   const filter = args[args.indexOf('-filter_complex') + 1];
 
@@ -251,7 +251,7 @@ const doc = () => ({
     '亮条长图也从 view.x 裁起');
   ok(filter.includes(`overlay@win=x=${view.x}:`), '裁的 x 和盖的 x 是同一个值');
   ok(filter.includes('overlay@band0='), '高亮条按行高分层，层号从 0 起');
-  ok(filter.includes("sendcmd=f='/tmp/motion.cmd'"), '动画由 sendcmd 驱动');
+  ok(filter.includes("sendcmd=f='work/motion.cmd'"), '动画由 sendcmd 驱动');
   ok(filter.includes('crop@win=') && filter.includes('crop@band0=') && filter.includes('overlay@band0='),
     '被驱动的滤镜都起了名字，sendcmd 靠名字找它们');
   ok(filter.includes(`overlay@win=x=${view.x}:y=${view.y}`), '窗口盖回列表的位置');
@@ -271,13 +271,13 @@ const doc = () => ({
 
   const mute = composeArgs({
     video: 'in.mp4', still: 's.png', listDim: 'd.png', listLit: 'l.png', out: 'o.mp4',
-    layout, motion, view, commands: '/tmp/m.cmd', hasAudio: false,
+    layout, motion, view, commands: 'work/m.cmd', hasAudio: false,
   });
   ok(!mute.includes('0:a'), '无声片不去接不存在的音轨');
 
   const tall = composeArgs({
     video: 'in.mp4', still: 's.png', listDim: 'd.png', listLit: 'l.png', out: 'o.mp4',
-    motion, view, commands: '/tmp/m.cmd', hasAudio: false,
+    motion, view, commands: 'work/m.cmd', hasAudio: false,
     layout: plan({ width: 1080, height: 1920 }),
   });
   ok(tall[tall.indexOf('-filter_complex') + 1].includes('hstack=inputs=2'), '竖版用 hstack');

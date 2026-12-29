@@ -7,7 +7,7 @@ Provides a typed client for the OpenAI-compatible Hermes REST API.
 
 import json
 import os
-from typing import Any, Dict, List, Optional, Iterator
+from typing import Any, Iterator, Optional
 
 
 class HermesClient:
@@ -24,7 +24,7 @@ class HermesClient:
         self.timeout = timeout
         self._session = None
 
-    def _headers(self) -> Dict[str, str]:
+    def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
@@ -59,13 +59,13 @@ class HermesClient:
 
     # -- Health ------------------------------------------------------------------
 
-    def health(self) -> Dict[str, Any]:
+    def health(self) -> dict[str, Any]:
         """Basic health check."""
         return self._request("GET", "/health")
 
     # -- Models ------------------------------------------------------------------
 
-    def list_models(self) -> Dict[str, Any]:
+    def list_models(self) -> dict[str, Any]:
         """List available models."""
         return self._request("GET", "/v1/models")
 
@@ -74,14 +74,14 @@ class HermesClient:
     def chat_completions(
         self,
         model: str,
-        messages: List[Dict[str, Any]],
+        messages: list[dict[str, Any]],
         stream: bool = False,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
         session_id: Optional[str] = None,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Create a chat completion."""
-        body: Dict[str, Any] = {"model": model, "messages": messages, "stream": stream}
+        body: dict[str, Any] = {"model": model, "messages": messages, "stream": stream}
         if temperature is not None:
             body["temperature"] = temperature
         if max_tokens is not None:
@@ -94,7 +94,7 @@ class HermesClient:
     def chat_completions_stream(
         self,
         model: str,
-        messages: List[Dict[str, Any]],
+        messages: list[dict[str, Any]],
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
         session_id: Optional[str] = None,
@@ -103,7 +103,7 @@ class HermesClient:
         import urllib.request
         import urllib.error
 
-        body: Dict[str, Any] = {"model": model, "messages": messages, "stream": True}
+        body: dict[str, Any] = {"model": model, "messages": messages, "stream": True}
         if temperature is not None:
             body["temperature"] = temperature
         if max_tokens is not None:
@@ -151,32 +151,32 @@ class HermesClient:
         input_data: Any,
         instructions: Optional[str] = None,
         stream: bool = False,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Create a response (OpenAI /v1/responses compatible)."""
-        body: Dict[str, Any] = {"model": model, "input": input_data, "stream": stream}
+        body: dict[str, Any] = {"model": model, "input": input_data, "stream": stream}
         if instructions:
             body["instructions"] = instructions
         return self._request("POST", "/v1/responses", _json=body)
 
-    def get_response(self, response_id: str) -> Dict[str, Any]:
+    def get_response(self, response_id: str) -> dict[str, Any]:
         """Get a response by ID."""
         return self._request("GET", f"/v1/responses/{response_id}")
 
-    def delete_response(self, response_id: str) -> Dict[str, Any]:
+    def delete_response(self, response_id: str) -> dict[str, Any]:
         """Delete a response by ID."""
         return self._request("DELETE", f"/v1/responses/{response_id}")
 
     # -- Runs --------------------------------------------------------------------
 
-    def create_run(self, **kwargs: Any) -> Dict[str, Any]:
+    def create_run(self, **kwargs: Any) -> dict[str, Any]:
         """Create a batch run."""
         return self._request("POST", "/v1/runs", _json=kwargs)
 
-    def get_run(self, run_id: str) -> Dict[str, Any]:
+    def get_run(self, run_id: str) -> dict[str, Any]:
         """Get a run by ID."""
         return self._request("GET", f"/v1/runs/{run_id}")
 
-    def stop_run(self, run_id: str) -> Dict[str, Any]:
+    def stop_run(self, run_id: str) -> dict[str, Any]:
         """Stop a run."""
         return self._request("POST", f"/v1/runs/{run_id}/stop")
 

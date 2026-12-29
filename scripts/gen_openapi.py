@@ -212,9 +212,7 @@ def _extract_direct_routes(tree) -> list:
             if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
                 if not path:
                     path = arg.value
-            elif isinstance(arg, (ast.Attribute, ast.Name)) and not handler:
-                handler = _handler_name(arg)
-            elif isinstance(arg, ast.Call) and not handler:
+            elif not handler and isinstance(arg, (ast.Attribute, ast.Name, ast.Call)):
                 handler = _handler_name(arg)
         for kw in node.keywords:
             if kw.arg == "handler":

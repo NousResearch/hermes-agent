@@ -170,6 +170,8 @@ def _max_user_namespaces() -> str:
 def needs_chromium_sandbox_bypass() -> bool:
     """True when Chromium needs --no-sandbox to start reliably (root, Docker, AppArmor userns, or a host
     whose kernel refuses the sandbox's namespaces)."""
+    if chromium_sandbox_required():  # the operator would rather have no browser than one without its sandbox
+        return False
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         return True
     if running_in_docker():
@@ -269,6 +271,27 @@ def _resolve_headed(headed: Optional[bool], env: dict) -> bool:
     return _has_display(env) or not sys.platform.startswith("linux")
 
 
+def chromium_sandbox_required() -> bool:
+    """``browser.chromium_sandbox``: ``auto`` (default) adds ``CHROMIUM_SANDBOX_BYPASS_ARGS`` where Chromium
+    cannot start without them; ``required`` never starts a Chromium without its own sandbox, so such a host
+    gets the reason instead of a browser. A value that is neither is read as ``required``: someone set the key to
+    get away from the default. The reader lives here, not in ``session_cloud``: a gateway updated in place may
+    still hold that module from before the key existed."""
+    from browser.session_cloud import browser_cfg  # health: allow PLC0415 -- the gateway imports this module at boot; session_cloud loads the provider registry
+
+    def parse(value) -> bool:
+        choice = "auto" if value in (None, "") else str(value).strip().lower()
+        if choice not in ("auto", "required"):
+            logger.warning("Unknown browser.chromium_sandbox %r (valid: auto, required), using 'required'", value)
+        return choice != "auto"
+    return browser_cfg("chromium_sandbox", False, parse)
+
+
+_SANDBOX_REQUIRED_REFUSAL = ("browser.chromium_sandbox is 'required', so Hermes does not start Chromium with "
+                             "--no-sandbox. Remove that flag from browser.chromium_args, or set "
+                             "browser.chromium_sandbox: auto.")
+
+
 def _configured_chromium_args() -> list[str]:
     from browser.session_cloud import chromium_args
     return chromium_args()
@@ -345,8 +368,13 @@ def _wait_for_devtools(proc: subprocess.Popen, user_data_dir: str, deadline: flo
         rc = proc.poll()
         if rc is not None:
             tail = _log_tail(user_data_dir)
-            hint = (" Chromium's sandbox could not start; add --no-sandbox to browser.chromium_args."
-                    if "sandbox" in tail.lower() else "")
+            hint = ""
+            if "sandbox" in tail.lower():
+                hint = (" Chromium's sandbox could not start; add --no-sandbox to browser.chromium_args."
+                        if not chromium_sandbox_required() else
+                        " Chromium's sandbox could not start, and browser.chromium_sandbox is 'required', so it was "
+                        "not started without one. Run Hermes as a non-root user on a host that allows unprivileged "
+                        "user namespaces, or set browser.chromium_sandbox: auto.")
             return None, f"Chromium exited with code {rc} during startup.{hint}" + (f"\n{tail}" if tail else "")
         if time.monotonic() >= deadline:
             return None, "Chromium did not expose a DevTools endpoint in time."
@@ -691,6 +719,8 @@ def _key_lock(key: str) -> threading.Lock:
 def _launch_owned(key: str, executable: str, udd: str, *, ephemeral: bool, packaged: bool, headed,
                   extra_args, env, timeout, home_key: str, sandbox_bypass: bool,
                   ) -> tuple[Optional[LaunchedBrowser], Optional[str]]:
+    if "--no-sandbox" in (*_configured_chromium_args(), *map(str, extra_args)) and chromium_sandbox_required():
+        return None, _SANDBOX_REQUIRED_REFUSAL
     if env is None:
         from browser.session import build_browser_env
         env = build_browser_env()

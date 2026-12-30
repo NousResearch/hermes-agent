@@ -10,7 +10,7 @@
 
 import { Button, cn, Codicon, host, Input, RowButton, Textarea, useI18n, useValue } from '@hermes/plugin-sdk'
 import type { ClipboardEvent, Ref, RefObject } from 'react'
-import { useImperativeHandle, useRef, useState } from 'react'
+import { useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 
 import { $imagenAvailable, normalizeAvatarImage, pickImageFromDevice, probeImagen } from './avatar-image'
 import { $botMeta, botHandle, botMentionTag } from './data'
@@ -168,6 +168,8 @@ interface GroupMentionInputProps {
   onSubmitDraft?: () => void
   placeholder?: string
   ref?: Ref<HTMLTextAreaElement>
+  /** Mirrored into the (uncontrolled) textarea on change. `onChange` must store what it is given:
+   *  rejecting or normalising typed text there would leave the DOM showing words `value` lacks. */
   value: string
 }
 
@@ -197,6 +199,17 @@ export function GroupMentionInput({ handleFor, members, onChange, onSubmitDraft,
   const allMeta: Record<string, BotMeta> = useValue($botMeta)
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
   useImperativeHandle(ref, () => inputRef.current as HTMLTextAreaElement)
+
+  // The textarea is uncontrolled (see the note on <Textarea> below): mirror `value` into the DOM on
+  // mount and whenever it changes from outside; typing already matches, so this is a no-op per key.
+  useLayoutEffect(() => {
+    const el = inputRef.current
+
+    if (el && el.value !== value) {
+      el.value = value
+    }
+  }, [value])
+
   const [token, setToken] = useState<MentionToken | null>(null)
   const [selected, setSelected] = useState(0)
   const options: MentionOption[] = []
@@ -362,7 +375,11 @@ export function GroupMentionInput({ handleFor, members, onChange, onSubmitDraft,
         }}
         ref={inputRef}
         rows={1} // Multi-line room prompts (#89884): the composer was a single-line
-        value={value}
+        // No value/defaultValue on purpose: React re-applies either one on every render, which
+        // rewrites the textarea's child text node per keystroke, and that childList mutation
+        // re-runs every `:has()` rule up the ancestor chain — a whole-document style recalc per key
+        // in a long room. The layout effect above writes `.value` instead (mount, send clears,
+        // mention insert, reply tag), which leaves the child node alone.
       />
     </div>
   )

@@ -637,6 +637,134 @@ def _normalize_tool_call_id(tool_call_id: Any) -> Any:
     return tool_call_id
 
 
+_INGEST_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)")
+_INGEST_TERMINAL_TOOLS = frozenset({"terminal", "bash", "execute_command", "shell"})
+_INGEST_ERROR_PREFIXES = ("error:", "traceback (most recent call last):", "fatal:", "panic:")
+_INGEST_MCP_MIN_ROWS = 4
+_INGEST_MIN_CHARS = 256
+
+
+def _fold_terminal_text(text: str) -> str:
+    """Strip ANSI/OSC escapes, collapse ``\\r`` progress redraws, and fold >=3 identical lines."""
+    if "\x1b" not in text and "\r" not in text and text.count("\n") < 4:
+        return text
+    cleaned = _INGEST_ANSI_RE.sub("", text)
+    # Split strictly on \n (not splitlines()) so in-line \r progress redraws stay on the same line.
+    raw_lines = cleaned.split("\n")
+    lines = []
+    for raw_line in raw_lines:
+        line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
+        lines.append(line.rsplit("\r", 1)[-1] if "\r" in line else line)
+    out: list[str] = []
+    prev: Optional[str] = None
+    run = 0
+    for line in lines:
+        if line == prev:
+            run += 1
+            continue
+        if run >= 3:
+            out.append(f"... [{run - 1} identical lines omitted]")
+        elif run == 2 and prev is not None:
+            out.append(prev)
+        out.append(line)
+        prev, run = line, 1
+    if run >= 3:
+        out.append(f"... [{run - 1} identical lines omitted]")
+    elif run == 2 and prev is not None:
+        out.append(prev)
+    folded = "\n".join(out)
+    return folded if len(folded) < len(text) else text
+
+
+def _columnarize_homogeneous_rows(data: Any) -> Optional[dict[str, Any]]:
+    """Losslessly factor repeated keys out of a homogeneous JSON object array (>=4 rows)."""
+    if (
+        not isinstance(data, list)
+        or len(data) < _INGEST_MCP_MIN_ROWS
+        or not all(isinstance(row, dict) for row in data)
+    ):
+        return None
+    keys = list(dict.fromkeys(k for row in data for k in row.keys()))
+    if not keys:
+        return None
+    # Require identical key sets across rows so missing keys vs explicit None stay unambiguous.
+    key_set = set(keys)
+    if not all(set(row.keys()) == key_set for row in data):
+        return None
+    return {"_columns": keys, "_rows": [[row[k] for k in keys] for row in data]}
+
+
+def _fold_terminal_payload(text: str) -> str:
+    stripped = text.strip()
+    if stripped.startswith("{") and stripped.endswith("}"):
+        try:
+            obj = json.loads(stripped)
+        except (ValueError, TypeError):
+            obj = None
+        if isinstance(obj, dict):
+            if obj.get("exit_code") not in (None, 0) or obj.get("error"):
+                return text
+            if isinstance(obj.get("output"), str):
+                folded_out = _fold_terminal_text(obj["output"])
+                if folded_out == obj["output"]:
+                    return text
+                updated = dict(obj)
+                updated["output"] = folded_out
+                reserialized = json.dumps(updated, ensure_ascii=False)
+                return reserialized if len(reserialized) < len(text) else text
+            return text
+    low = text.lstrip()[:200].lower()
+    if any(low.startswith(prefix) for prefix in _INGEST_ERROR_PREFIXES):
+        return text
+    return _fold_terminal_text(text)
+
+
+def _fold_mcp_payload(text: str) -> str:
+    stripped = text.strip()
+    if not ((stripped.startswith("[") and stripped.endswith("]")) or (stripped.startswith("{") and stripped.endswith("}"))):
+        return text
+    try:
+        data = json.loads(stripped)
+    except (ValueError, TypeError):
+        return text
+    if isinstance(data, list):
+        col = _columnarize_homogeneous_rows(data)
+        if col is None:
+            return text
+        compact = json.dumps(col, separators=(",", ":"), ensure_ascii=False)
+        return compact if len(compact) < len(text) else text
+    if isinstance(data, dict):
+        if data.get("error") or data.get("isError"):
+            return text
+        changed = False
+        updated = dict(data)
+        for key in ("result", "items", "data", "rows"):
+            col = _columnarize_homogeneous_rows(data.get(key))
+            if col is not None:
+                updated[key] = col
+                changed = True
+        if not changed:
+            return text
+        compact = json.dumps(updated, separators=(",", ":"), ensure_ascii=False)
+        return compact if len(compact) < len(text) else text
+    return text
+
+
+def fold_tool_result_at_ingest(tool_name: str, content: Any) -> Any:
+    """Apply lossless, cache-safe ingest-time folding before a tool result enters conversation history."""
+    if not isinstance(content, str) or len(content) < _INGEST_MIN_CHARS:
+        return content
+    # Never rewrite already-persisted head/tail previews (parsed verbatim by safe-continuation rules).
+    if "<persisted-output>" in content[:200]:
+        return content
+    name = (tool_name or "").strip().lower()
+    if name in _INGEST_TERMINAL_TOOLS:
+        return _fold_terminal_payload(content)
+    if name.startswith(("mcp_", "mcp__")):
+        return _fold_mcp_payload(content)
+    return content
+
+
 def make_tool_result_message(
     name: str,
     content: Any,
@@ -658,10 +786,12 @@ def make_tool_result_message(
     # Elision notice is appended to the RAW content first, THEN wrapped, so it sits inside
     # the untrusted block next to the data it describes — once, at construction (cache-safe).
     content = _redact_secret_source_content(content, key_shapes=untrusted or _needs_key_masking(name))
-    from agent.tool_result_folding import fold_tool_result_at_ingest
-
-    content = fold_tool_result_at_ingest(name, content)
-    wrapped = _maybe_wrap_untrusted(source, _maybe_append_elision_notice(content)) if untrusted else content
+    # Detect elision markers on raw content BEFORE folding so row-level pagination flags stay visible.
+    noticed = _maybe_append_elision_notice(content) if untrusted else content
+    elision_suffix = noticed[len(content):] if isinstance(noticed, str) and isinstance(content, str) and noticed.startswith(content) else ""
+    folded = fold_tool_result_at_ingest(name, content)
+    final_content = (folded + elision_suffix) if (elision_suffix and isinstance(folded, str)) else folded
+    wrapped = _maybe_wrap_untrusted(source, final_content) if untrusted else final_content
     message = stamp_message_timestamp({
         "role": "tool",
         "name": name,

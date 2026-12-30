@@ -7,6 +7,7 @@ fires a real hook and reads what a loopback receiver got. All tokens are synthes
 import hashlib
 import hmac
 import json
+import random
 import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -298,6 +299,22 @@ def test_a_quote_in_the_value_of_a_secret_field_does_not_expose_it(fire, name):
     payload = json.loads(body)
     assert payload["tool_input"] == {name: "***"}
     assert json.loads(payload["extra"]["result"]) == {name: "***", "exit_code": 0}
+
+
+def test_a_long_json_history_asks_the_redactor_once_per_string(fire, monkeypatch):
+    """At exit the worker has five seconds: a history that repeats its field names and values must not cost
+    one full redactor pass per occurrence."""
+    asked = []
+    redact = outbound_webhooks.redact_for_egress
+    monkeypatch.setattr(outbound_webhooks, "redact_for_egress", lambda text, **kw: asked.append(text) or redact(text, **kw))
+    rng = random.Random(7)
+    rows = [{"id": n, "status": rng.choice(["active", "idle"]), "api_key": OPAQUE} for n in range(500)]
+    history = [{"role": "tool", "content": json.dumps({"page": page, "rows": rows})} for page in range(10)]
+    _, body = fire(conversation_history=history)
+    assert len(asked) < 100
+    after = [json.loads(message["content"]) for message in json.loads(body)["extra"]["conversation_history"]]
+    assert [page["page"] for page in after] == list(range(10))
+    assert after[9]["rows"] == [{**row, "api_key": "***"} for row in rows]
 
 
 def test_signature_covers_the_masked_body(fire):

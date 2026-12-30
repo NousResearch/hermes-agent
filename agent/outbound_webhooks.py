@@ -285,20 +285,82 @@ def _redact_body(body: bytes, secrets: _Secrets) -> bytes:
     rewritten, never the JSON text: a mask there can swallow a closing quote.  The other top-level
     fields are Hermes' own ids and names, which receivers match on."""
     payload = json.loads(body)
-    payload.update({name: _redact_value(payload[name], secrets) for name in ("tool_input", "extra") if name in payload})
+    mask = _Masker(secrets).value
+    payload.update({name: mask(payload[name]) for name in ("tool_input", "extra") if name in payload})
     return json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
 
-def _redact_value(value: Any, secrets: _Secrets, key: str = "") -> Any:
-    if isinstance(value, str):
-        return _redact_text(value, secrets, key)
-    if isinstance(value, dict):
-        names = distinct_keys(value, [_scrub(name, secrets) for name in value])
-        return {name: _redact_value(item, secrets, original)
-                for name, (original, item) in zip(names, value.items(), strict=True)}
-    if isinstance(value, list):
-        return [_redact_value(item, secrets, key) for item in value]
-    return value
+class _Masker:
+    """Masks the strings of one delivery.  It remembers every answer: a conversation repeats the same field
+    names and strings thousands of times, and at exit the worker has five seconds for all that is queued."""
+
+    def __init__(self, secrets: _Secrets) -> None:
+        self._documents = {_unix_lines(value.strip()): mask for value, mask in secrets if _is_json_document(value)}
+        self._exact = secrets
+        self._tokens = _JSON_STRING_RE
+        if self._documents:
+            documents = "|".join(map(_any_line_ends, self._documents))
+            self._tokens = re.compile(f"(?P<document>{documents})(?!\\s*:)|{_JSON_STRING_RE.pattern}")
+        self._scrubbed: dict[str, str] = {}
+        self._texts: dict[tuple[str, str], str] = {}
+        self._secret_names: dict[str, bool] = {"": False}
+
+    def value(self, value: Any, key: str = "") -> Any:
+        if isinstance(value, str):
+            return self._text(value, key)
+        if isinstance(value, dict):
+            names = distinct_keys(value, [self._scrub(name) for name in value])
+            return {name: self.value(item, original)
+                    for name, (original, item) in zip(names, value.items(), strict=True)}
+        if isinstance(value, list):
+            return [self.value(item, key) for item in value]
+        return value
+
+    def _scrub(self, text: str) -> str:
+        if (known := self._scrubbed.get(text)) is None:
+            known = self._scrubbed[text] = _scrub(text, self._exact)
+        return known
+
+    def _text(self, text: str, key: str) -> str:
+        if (secret_name := self._secret_names.get(key)) is None:
+            secret_name = self._secret_names[key] = _names_a_secret(key)
+        key = key if secret_name else ""
+        if (known := self._texts.get((text, key))) is None:
+            known = self._texts[text, key] = self._mask_text(text, key)
+        return known
+
+    def _mask_text(self, text: str, key: str) -> str:
+        """*key* is empty unless it names a secret."""
+        if _is_json_document(text):  # most tool results are one in a string: keep it parseable
+            return self._json_strings(text, key)
+        if key:
+            # An opaque value, or the opaque rest of a partly recognised one, only shows next to its field name.
+            # Not every name rule reads past an escaped quote, so the value is asked about without its quotes.
+            field_text = json.dumps({key: text.replace('"', "'")}, ensure_ascii=False)
+            if _scrub(field_text, self._exact) != field_text:
+                return "***"
+        return self._scrub(text)
+
+    def _json_strings(self, document: str, key: str) -> str:
+        """Valid JSON text with its strings masked in place, so numbers, layout and repeated keys stay.
+        *key* is the field the document sits under: it names a document that is one bare string.
+        A registered value that is itself a JSON document is masked as one string, whatever its line ends.
+        Strings are matched whole, so it is only found where a JSON value can stand; a member name is never one."""
+        value_at = document.find('"')
+
+        def mask(token: re.Match) -> str:
+            nonlocal key, value_at
+            if self._documents and token["document"]:
+                return json.dumps(self._documents[_unix_lines(token["document"])], ensure_ascii=False)
+            text = json.loads(token["string"])
+            if token["colon"]:
+                key, value_at = text, token.end()
+                masked = self._scrub(text)
+            else:
+                masked = self._text(text, key if token.start() == value_at else "")
+            return token[0] if masked == text else json.dumps(masked) + (token["colon"] or "")
+
+        return self._tokens.sub(mask, document)
 
 
 @as_read
@@ -311,19 +373,7 @@ def _mask_exact(text: str, secrets: _Secrets) -> str:
 def _scrub(text: str, secrets: _Secrets) -> str:
     # The receiver is another machine, so this holds even with ``security.redact_secrets: false``. Phone
     # numbers stay: they are the chat and sender ids of WhatsApp, Signal and SMS events, not credentials.
-    return redact_for_egress(_mask_exact(text, secrets), urls=True, keep_phone_numbers=True)
-
-
-def _redact_text(text: str, secrets: _Secrets, key: str) -> str:
-    if _is_json_document(text):  # most tool results are one in a string: keep it parseable
-        return _redact_json_strings(text, secrets, key)
-    if _names_a_secret(key):
-        # An opaque value, or the opaque rest of a partly recognised one, only shows next to its field name.
-        # Not every name rule reads past an escaped quote, so the value is asked about without its quotes.
-        field_text = json.dumps({key: text.replace('"', "'")}, ensure_ascii=False)
-        if _scrub(field_text, secrets) != field_text:
-            return "***"
-    return _scrub(text, secrets)
+    return redact_for_egress(_mask_exact(text, secrets) if secrets else text, urls=True, keep_phone_numbers=True)
 
 
 def _is_json_document(text: str) -> bool:
@@ -347,31 +397,9 @@ def _unix_lines(text: str) -> str:
     return text.replace("\r\n", "\n")
 
 
-def _redact_json_strings(document: str, secrets: _Secrets, key: str) -> str:
-    """Valid JSON text with its strings masked in place, so numbers, layout and repeated keys stay.
-    *key* is the field the document sits under: it names a document that is one bare string.
-    A registered value that is itself a JSON document is masked as one string, whatever its line ends.
-    Strings are matched whole, so it is only found where a JSON value can stand; a member name is never one."""
-    value_at = document.find('"')
-    registered = {_unix_lines(value.strip()): mask for value, mask in secrets if _is_json_document(value)}
-    tokens = _JSON_STRING_RE
-    if registered:
-        documents = "|".join(r"\r?\n".join(map(re.escape, value.split("\n"))) for value in registered)
-        tokens = re.compile(f"(?P<document>{documents})(?!\\s*:)|{_JSON_STRING_RE.pattern}")
-
-    def mask(token: re.Match) -> str:
-        nonlocal key, value_at
-        if registered and token["document"]:
-            return json.dumps(registered[_unix_lines(token["document"])], ensure_ascii=False)
-        text = json.loads(token["string"])
-        if token["colon"]:
-            key, value_at = text, token.end()
-            masked = _scrub(text, secrets)
-        else:
-            masked = _redact_text(text, secrets, key if token.start() == value_at else "")
-        return token[0] if masked == text else json.dumps(masked) + (token["colon"] or "")
-
-    return tokens.sub(mask, document)
+def _any_line_ends(text: str) -> str:
+    """A pattern for *text* with either kind of line end."""
+    return r"\r?\n".join(map(re.escape, _unix_lines(text).split("\n")))
 
 
 def _build_delivery(

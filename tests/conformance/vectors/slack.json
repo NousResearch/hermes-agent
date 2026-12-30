@@ -2,7 +2,7 @@
   "$comment": "GENERATED — do not hand-edit. Regenerate with hermes-agent scripts/generate_conformance_vectors.py; the native renderers are the oracle (executable spec).",
   "oracle": {
     "repo": "NousResearch/hermes-agent",
-    "commit": "40eebc7d70f3d8e95c429c8aa482f31ba6c867f6",
+    "commit": "473d0ab6bf57e98fee355aef21965772afe58b45",
     "generator": "scripts/generate_conformance_vectors.py",
     "generator_version": 1
   },
@@ -210,6 +210,14 @@
       "expect": "parity",
       "input": "Hey <!everyone> and <!channel> and <!here>!",
       "native_output": "Hey &lt;!everyone&gt; and &lt;!channel&gt; and &lt;!here&gt;!"
+    },
+    {
+      "id": "slack-user-mention",
+      "category": "scar",
+      "expect": "divergent",
+      "input": "Ping <@U0123ABC> and <@W0456DEF|bob> in <#C0789GHI|general>, not <!here>.",
+      "native_output": "Ping <@U0123ABC> and <@W0456DEF|bob> in <#C0789GHI|general>, not &lt;!here&gt;.",
+      "note": "native sends live <@U…>/<#C…> entities (they notify); the relay connector treats model text as untrusted and renders plain text instead (users as @display-name via users.info, channels as #label or #id) so nobody is pinged; broadcasts stay escaped on both"
     },
     {
       "id": "fence-lang-tag-slack",

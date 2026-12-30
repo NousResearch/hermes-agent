@@ -15,6 +15,7 @@ from tests.hermes_cli.plugin_worker_support import (
 import hermes_yaml as yaml
 
 from hermes_cli.subcommands.plugins import build_plugins_parser
+from pm.store import tree_digest
 
 
 @pytest.fixture(autouse=True)
@@ -129,7 +130,8 @@ def test_exact_ref_installs_old_commit_and_normalizes_uppercase(monkeypatch, tmp
     assert old_sha != new_sha
     assert (target / "marker.txt").read_text() == "old"
     assert _metadata(home) == {
-        "demo": {"pinned": True, "revision": old_sha, "source": repo.as_uri()}
+        "demo": {"pinned": True, "revision": old_sha, "source": repo.as_uri(),
+                 "published_digest": tree_digest(target), "generation": 1}
     }
 
 
@@ -179,6 +181,8 @@ def test_subdir_pin_records_source_identity_and_installs_requested_tree(
         "pinned": True,
         "revision": old_sha,
         "source": identifier,
+        "published_digest": tree_digest(target),
+        "generation": 1,
     }
 
 
@@ -357,9 +361,13 @@ def test_unpinned_install_and_force_reinstall_keep_tracking_head(monkeypatch, tm
     assert _git(target, "rev-parse", "HEAD") == first_head
     assert _metadata(home)["demo"]["pinned"] is False
 
+    (repo / "__init__.py").write_bytes(b"value = 42\n")
     next_head = _commit(repo, "later", "later")
     target, _manifest, _name = _install_plugin_core(repo.as_uri(), force=True)
     assert _git(target, "rev-parse", "HEAD") == next_head
+    assert _git(target, "status", "--porcelain") == ""
+    assert _metadata(home)["demo"]["source_archive"]
+    assert _metadata(home)["demo"]["published_digest"] == tree_digest(target)
     assert _metadata(home)["demo"]["revision"] == next_head
     assert _metadata(home)["demo"]["pinned"] is False
 

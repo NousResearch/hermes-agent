@@ -57,6 +57,50 @@ def source_digest(root: Any) -> str:
     return digest.hexdigest()[:16]
 
 
+def reload_revision(plugin_dir: Path, *, sources: dict[str, bytes] | None = None,
+                    skip_dirs: frozenset[str] = frozenset()) -> str:
+    """Read a complete candidate once. Bind lazy Python imports to exactly the bytes hashed.
+
+    scandir supplies file type information on Windows without a second stat per entry.
+    Directory links and unreadable sources cannot form an isolated candidate.
+    """
+    digest = hashlib.sha256()
+    pending = [(os.fspath(plugin_dir), "")]
+    while pending:
+        directory, prefix = pending.pop()
+        subdirs = []
+        with os.scandir(directory) as listing:
+            entries = sorted(listing, key=lambda e: e.name)
+        for entry in entries:
+            name = entry.name
+            if name in _SKIP_DIRS or name.startswith("."):
+                continue
+            relative = prefix + name
+            if entry.is_symlink():
+                raise OSError(f"Cannot freeze linked plugin source: {entry.path}")
+            if entry.is_dir(follow_symlinks=False):
+                if name in skip_dirs:
+                    continue
+                if os.name == "nt" and getattr(entry.stat(follow_symlinks=False), "st_reparse_tag", 0):
+                    raise OSError(f"Cannot freeze plugin junction: {entry.path}")
+                subdirs.append((entry.path, relative + "/"))
+                continue
+            if sources is not None and name.endswith((".so", ".pyd")):
+                raise OSError(f"Native plugin code requires a fresh activation: {entry.path}")
+            if not name.endswith(".py") and name not in _MANIFESTS:
+                continue
+            if not entry.is_file(follow_symlinks=False):
+                raise OSError(f"Not a regular plugin source: {entry.path}")
+            with open(entry.path, "rb") as stream:
+                body = stream.read()
+            if sources is not None and name.endswith(".py"):
+                sources[relative] = body
+            digest.update(relative.encode("utf-8", "surrogatepass"))
+            digest.update(b"\0" + hashlib.sha256(body).digest())
+        pending.extend(reversed(subdirs))
+    return digest.hexdigest()
+
+
 def plugin_revision(loaded: Any) -> str:
     """``<manifest version>:<source digest>`` of one ``LoadedPlugin``, "" for None.
 

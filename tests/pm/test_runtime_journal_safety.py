@@ -29,6 +29,8 @@ def test_recovery_skips_rewriting_untouched_config_and_metadata(tmp_path, monkey
     import base64
     import hashlib
     from hermes_cli import runtime_state
+    from pm import paths
+    from pm.environments import published_plugin_records
 
     home = tmp_path / "home"
     profile = home / "profiles" / "immutable"
@@ -36,6 +38,7 @@ def test_recovery_skips_rewriting_untouched_config_and_metadata(tmp_path, monkey
     monkeypatch.setenv("HERMES_HOME", str(home))
     repo = tmp_path / "repo"
     repo.mkdir()
+    monkeypatch.setattr(paths, "repo_root", lambda: repo)
     state = install_state_dir(repo)
     state.mkdir(parents=True)
     journal = state / "publication.json"
@@ -75,7 +78,10 @@ def test_recovery_skips_rewriting_untouched_config_and_metadata(tmp_path, monkey
         "metadata_before": base64.b64encode(old_meta).decode(),
         "metadata_after": base64.b64encode(b'{"example":{}}\n').decode(),
     }))
+    with pytest.raises(BlockingIOError):
+        published_plugin_records(profile)
     with runtime_lock(repo):
         recover_publication(repo)
     assert metadata.read_bytes() == old_meta
     assert not journal.exists()
+    assert published_plugin_records(profile) == {}

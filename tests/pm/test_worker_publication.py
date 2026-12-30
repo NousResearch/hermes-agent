@@ -89,7 +89,9 @@ def test_staged_plugin_publication_uses_installed_identity_and_local_dependencie
     }))
     assert (target / "code.py").read_text() == "new code"
     assert not staged.exists()
-    assert json.loads(metadata.read_text())["example"]["revision"] == "new"
+    assert json.loads(metadata.read_text())["example"] == {
+        "revision": "new", "published_digest": tree_digest(target), "generation": 1,
+    }
     selected = selected_venv(project)
     assert (selected != previous) is active
     if active:
@@ -264,7 +266,11 @@ def test_worker_death_recovers_at_each_durable_publication_boundary(
         assert {p: p.read_bytes() for p in before} == before
     if kind == "tree":
         assert (target / "code.py").read_text() == ("new" if committed else "old")
-        if not committed:
+        if committed:
+            assert json.loads(metadata.read_text())["example"] == {
+                "revision": "new", "published_digest": tree_digest(target), "generation": 1,
+            }
+        else:
             assert tree_digest(target) == before_tree
     else:
         from utils import fast_safe_load
@@ -326,12 +332,13 @@ def test_staged_publication_preserves_a_concurrent_sibling_install_record(
     (target / "code.py").write_text("old code")
     (home / "config.yaml").write_text("plugins:\n  enabled: [example]\n")
     metadata = target.parent / ".install-metadata.json"
-    metadata.write_text('{"example":{"revision":"old"}}\n')
+    old = {"revision": "old", "published_digest": tree_digest(target), "generation": 7, "source_archive": "b" * 64}
+    metadata.write_text(json.dumps({"example": old}))
     staged = tmp_path / "staged"
     staged.mkdir()
     (staged / "plugin.yaml").write_text("name: example\npython_dependencies: [fixture-dep==1]\n")
     (staged / "code.py").write_text("new code")
-    concurrent = {"example": {"revision": "old"}, "sibling": {"revision": "sibling-new"}}
+    concurrent = {"example": old, "sibling": {"revision": "sibling-new"}}
     worker_toolchain(
         client,
         monkeypatch,
@@ -345,12 +352,12 @@ def test_staged_publication_preserves_a_concurrent_sibling_install_record(
 
     client.sync_venv(explicit=True, plugins=StagedUpdate({
         "target": str(target), "staged": str(staged), "target_digest": tree_digest(target),
-        "old_metadata": {"example": {"revision": "old"}},
-        "new_metadata": {"example": {"revision": "new"}},
+        "old_metadata": {"example": old},
+        "new_metadata": {"example": {**old, "revision": "new"}},
     }))
 
     assert json.loads(metadata.read_text()) == {
-        "example": {"revision": "new"},
+        "example": {"revision": "new", "published_digest": tree_digest(target), "generation": 8},
         "sibling": {"revision": "sibling-new"},
     }
     assert (target / "code.py").read_text() == "new code"

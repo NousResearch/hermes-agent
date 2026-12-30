@@ -23,6 +23,44 @@ def install_key(project_root: Path) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
 
+def _metadata_records(data: bytes | None) -> dict:
+    if data is None:
+        return {}
+    try:
+        records = json.loads(data)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("Plugin install metadata changed while preparing the update; retry.") from exc
+    if not isinstance(records, dict):
+        raise ValueError("Plugin install metadata changed while preparing the update; retry.")
+    return records
+
+
+def published_plugin_records(home: Path) -> dict:
+    """Read a profile's installation index for a reload, without taking the installer lock.
+
+    A worker publishes the metadata before committing its journal. Defer on an outstanding
+    publication or a concurrent replacement, including rollback between the read and the
+    journal check. The reader must recheck after staging its candidate.
+    """
+    # A launcher-provided interpreter neither publishes nor recovers this install.
+    # Its sandbox may not inspect the journal, so keep ordinary plugin discovery.
+    if named_install_state_dir() is not None:
+        return {}
+
+    from pm import paths
+    from pm.filesystem import read_bytes_or_none
+
+    metadata = home / "plugins" / ".install-metadata.json"
+    state = get_default_hermes_root(home=home) / "installs" / install_key(paths.repo_root())
+    data = read_bytes_or_none(metadata)
+    try:
+        (state / "publication.json").lstat()
+    except FileNotFoundError:
+        if data == read_bytes_or_none(metadata):
+            return _metadata_records(data)
+    raise BlockingIOError("Plugin publication in progress; retry the reload.")
+
+
 def dependency_home_root() -> Path:
     """Scope dependency state like a process launched in the active home."""
     from hermes_constants import get_default_hermes_root, get_hermes_home_override

@@ -64,6 +64,43 @@ def test_a_process_with_a_named_state_folder_starts_on_the_interpreter_it_was_gi
     assert _entries(named) == placed
 
 
+def test_named_state_discovery_never_trusts_the_installs_publication(tmp_path, monkeypatch):
+    from pm import environments, paths
+
+    home = tmp_path / "home"
+    plugins = home / "plugins"
+    plugins.mkdir(parents=True)
+    (plugins / ".install-metadata.json").write_text('{"example": {"generation": 1}}', encoding="utf-8")
+    named = tmp_path / "named"
+    named.mkdir()
+    (named / "publication.json").write_bytes(b"{")
+    monkeypatch.setenv("HERMES_INSTALL_STATE_DIR", str(named))
+    assert environments.published_plugin_records(home) == {}
+
+    # A sandbox may not even inspect the install's own state.
+    own = home / "installs" / environments.install_key(paths.repo_root())
+    own.mkdir(parents=True)
+    (own / "publication.json").touch()
+    assert environments.published_plugin_records(home) == {}
+
+
+def test_plugin_records_follow_the_requested_profile_not_the_launch_home(tmp_path, monkeypatch):
+    from pm import environments, paths
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "launch"))
+    monkeypatch.setenv("HERMES_INSTALL_STATE_DIR", "relative")
+    home = tmp_path / "other" / "profiles" / "worker"
+    plugins = home / "plugins"
+    plugins.mkdir(parents=True)
+    (plugins / ".install-metadata.json").write_text('{"example": {"generation": 2}}', encoding="utf-8")
+    assert environments.published_plugin_records(home) == {"example": {"generation": 2}}
+    state = tmp_path / "other" / "installs" / environments.install_key(paths.repo_root())
+    state.mkdir(parents=True)
+    (state / "publication.json").touch()
+    with pytest.raises(BlockingIOError):
+        environments.published_plugin_records(home)
+
+
 def test_a_process_with_a_named_state_folder_does_not_repair_the_install(tmp_path, monkeypatch):
     """The install's own state records an environment that is gone, which a process of that install repairs at
     start. A process given another state folder leaves the repair, and the install's state, alone."""

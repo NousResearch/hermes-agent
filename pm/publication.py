@@ -16,24 +16,12 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
-from pm.environments import dependency_home_root, install_state_dir, runtime_facts_path
+from pm.environments import _metadata_records, dependency_home_root, install_state_dir, runtime_facts_path
 from pm.filesystem import durable_write_bytes, file_digest, inherit_parent_acl, read_bytes_or_none
 from pm.workspace import enabled_plugin_dirs, select_workspace_members
 
 
 _METADATA_LOCK_HOLDER = threading.local()
-
-
-def _metadata_records(data: bytes | None) -> dict:
-    if data is None:
-        return {}
-    try:
-        records = json.loads(data)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ValueError("Plugin install metadata changed while preparing the update; retry.") from exc
-    if not isinstance(records, dict):
-        raise ValueError("Plugin install metadata changed while preparing the update; retry.")
-    return records
 
 
 def candidate_members(extra_dirs=(), *, python: Path | None = None, target_env=None, **selection):
@@ -308,6 +296,36 @@ def _warn_acl_not_inherited(target: Path) -> None:
     receipt.record_warning(message)
 
 
+def _stage_source_archive(staged: Path) -> str | None:
+    """Pin lazy imports with the staged code so recovery switches both together.
+
+    This disposable cache is outside tree_digest. Unsupported layouts and read-only
+    caches retain the ordinary installation path without claiming an archive.
+    """
+    from hermes_cli.plugins_revision import reload_revision
+    from pm.filesystem import is_junction
+
+    cache = staged / "__pycache__"
+    try:
+        if not (staged / "__init__.py").is_file():
+            return None
+        sources: dict[str, bytes] = {}
+        reload_revision(staged, sources=sources)
+        if "__init__.py" not in sources or cache.is_symlink() or is_junction(cache):
+            return None
+        data = json.dumps({path: base64.b64encode(body).decode("ascii") for path, body in sources.items()},
+                          sort_keys=True, separators=(",", ":")).encode()
+        # Keep git status clean even when the plugin doesn't ignore Python caches.
+        if (staged / ".git").exists():
+            ignore = cache / ".gitignore"
+            if not os.path.lexists(ignore):
+                durable_write_bytes(ignore, b"/.gitignore\n/hermes-sources.json\n")
+        durable_write_bytes(cache / "hermes-sources.json", data)
+    except OSError:
+        return None
+    return hashlib.sha256(data).hexdigest()
+
+
 class StagedPlugin:
     def __init__(self, plugin: dict):
         from pm.plugins_state import is_active_model_provider_dir
@@ -355,6 +373,7 @@ class StagedPlugin:
         from hermes_cli.auth import _file_lock
         from pm.store import tree_digest
 
+        archive = _stage_source_archive(self.staged)
         if tree_digest(self.staged) != self.staged_digest:
             raise ValueError("Staged plugin files changed while preparing the update; retry.")
         lock = self.metadata.with_name(f"{self.metadata.name}.lock")
@@ -364,7 +383,21 @@ class StagedPlugin:
             metadata = _metadata_records(previous)
             if metadata.get(self.target.name) != self.old_record:
                 raise ValueError("Plugin install metadata changed while preparing the update; retry.")
-            metadata[self.target.name] = self.new_record
+            # Derive both fields under the same compare-and-swap as the code and its recovery
+            # journal. This identifies the bytes published, not later edits to a writable tree.
+            generation = (self.old_record or {}).get("generation", 0)
+            if type(generation) is not int or generation < 0:
+                raise ValueError("Invalid plugin publication generation.")
+            record = {
+                **self.new_record, "published_digest": self.staged_digest, "generation": generation + 1,
+            }
+            record.pop("source_archive", None)
+            if archive is not None:
+                record["source_archive"] = archive
+            elif (self.staged / "__init__.py").is_file():
+                # Native extensions and linked trees need the ordinary filesystem importer.
+                record["source_archive"] = False
+            metadata[self.target.name] = record
             proposed = (json.dumps(metadata, indent=2, sort_keys=True) + "\n").encode()
             current = tree_digest(self.target) if self.target.exists() else None
             if current != self.target_digest:
@@ -386,4 +419,10 @@ class StagedPlugin:
             # unreadable-at-install sibling); the plugin takes plugins/'s entries like any new file.
             if not inherit_parent_acl(self.target) and os.name == "nt":
                 _warn_acl_not_inherited(self.target)
+            # Verify the installed copy after the rename and ACL reset, while the journal
+            # can still undo the swap. A receipt must never attest an unreadable archive.
+            if archive and file_digest(self.target / "__pycache__" / "hermes-sources.json") != archive:
+                raise ValueError("Published plugin source archive failed verification.")
             durable_write_bytes(self.metadata, proposed)
+            if read_bytes_or_none(self.metadata) != proposed:
+                raise ValueError("Published plugin metadata failed verification.")

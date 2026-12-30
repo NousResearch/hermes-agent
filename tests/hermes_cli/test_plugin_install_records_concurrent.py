@@ -14,6 +14,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+from pm.store import tree_digest
+
 PROGRAM = '''
 import json, sys
 from pathlib import Path
@@ -50,7 +52,10 @@ def test_second_install_keeps_the_first_install_record(tmp_path):
     done = _publish(tmp_path, home, "nvidia-broadcast", {}, {"nvidia-broadcast": second})
     assert done.returncode == 0, done.stderr
 
-    assert json.loads(metadata.read_text(encoding="utf-8")) == {"nvidia-app": first, "nvidia-broadcast": second}
+    assert json.loads(metadata.read_text(encoding="utf-8")) == {
+        name: {**record, "published_digest": tree_digest(home / "plugins" / name), "generation": 1}
+        for name, record in (("nvidia-app", first), ("nvidia-broadcast", second))
+    }
 
 
 def test_a_concurrent_change_to_the_same_plugin_record_is_still_refused(tmp_path):

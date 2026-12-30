@@ -82,6 +82,31 @@ export function createSecretStoragePolicyStore(io: SecretStoragePolicyIo) {
   }
 }
 
+/**
+ * Switch encryption off, or throw with it still on. The secrets and the policy
+ * are separate files, so either can be the one that cannot be written.
+ */
+export function turnEncryptionOff(
+  policy: ReturnType<typeof createSecretStoragePolicyStore>,
+  secrets: { decryptAll: () => void; encryptAll: () => void }
+): void {
+  // Saved unchanged first: a policy that cannot be written is refused here, before any secret is plain text.
+  policy.set(policy.get())
+
+  try {
+    secrets.decryptAll()
+    policy.set({ on: false, migrated: true })
+  } catch (error) {
+    try {
+      secrets.encryptAll()
+    } catch {
+      // What could not be encrypted again is still readable; the failed switch is the error worth reporting.
+    }
+
+    throw error
+  }
+}
+
 /** One stored secret blob as it appears on disk. */
 interface StoredSecret {
   encoding?: string

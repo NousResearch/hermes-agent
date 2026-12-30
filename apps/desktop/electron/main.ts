@@ -10,7 +10,6 @@ import { attachRunningLocalGateway, profileBeforeConnect } from './local-gateway
 import { closeGatewayTicketBridges, createGatewayTicketResolver } from './local-gateway-python'
 import { looksBinary } from './looks-binary'
 import { createPluginWsUrlHandler } from './plugin-ws-url'
-import { resolveSpellCheckerLanguages, SPELLCHECK_LANGUAGES_ENV } from './spellcheck-languages'
 const localGatewayDials = createLocalGatewayDials()
 const gatewayTickets = createGatewayTicketResolver(async () => ensureRuntime(await resolveHermesBackend([]), () => undefined), resolveHermesCwd)
 configurePythonGatewayTicketClient(gatewayTickets)
@@ -657,6 +656,7 @@ import { registerSignInAnnouncements } from './sign-in-announce'
 import { createSourcePythonBackend, resolveSourceInstallationBackend, type SourceBackend } from './source-backend'
 import { resolveSourcePython } from './source-python'
 import { registerSpellcheckDictionaryIpc } from './spellcheck-dictionary-ipc'
+import { resolveSpellCheckerLanguages } from './spellcheck-languages'
 import { resolveSshBinary, windowsSshEnv } from './ssh-binary'
 import { createBootstrapCoordinator, sshConfigFingerprint } from './ssh-bootstrap-coordinator'
 import { SshConfigProbe } from './ssh-config-probe'
@@ -16343,11 +16343,10 @@ app.whenReady().then(async () => {
   })
 })
 
-// Seed Chromium's spellchecker with every language the user writes in (the OS
-// preferred languages plus the app locale, or HERMES_DESKTOP_SPELLCHECK_LANGUAGES),
-// falling back to en-US. On macOS Electron uses the native spellchecker which
-// ignores this list, but on Windows/Linux Chromium downloads Hunspell
-// dictionaries on demand and won't enable any without an explicit language.
+// Seed Chromium's spellchecker with every language the user writes in. On macOS
+// Electron uses the native spellchecker which ignores this list, but on
+// Windows/Linux Chromium downloads Hunspell dictionaries on demand and won't
+// enable any without an explicit language.
 function configureSpellChecker() {
   try {
     const defaultSession = session.defaultSession
@@ -16357,10 +16356,9 @@ function configureSpellChecker() {
     }
 
     const languages = resolveSpellCheckerLanguages({
-      override: process.env[SPELLCHECK_LANGUAGES_ENV],
-      preferred: typeof app.getPreferredSystemLanguages === 'function' ? app.getPreferredSystemLanguages() : [],
-      locale: (app.getLocale && app.getLocale()) || 'en-US',
-      available: defaultSession.availableSpellCheckerLanguages || []
+      available: defaultSession.availableSpellCheckerLanguages,
+      locale: app.getLocale(),
+      preferred: app.getPreferredSystemLanguages()
     })
 
     defaultSession.setSpellCheckerLanguages(languages)

@@ -432,6 +432,28 @@ class TestSlashCommandCompleter:
         assert "help" in texts
 
 
+class TestMidDraftSlashCompletion:
+    """A /token anywhere in the draft completes like a leading one."""
+
+    def test_mid_draft_command_completion(self):
+        completions = _completions(SlashCommandCompleter(), "check /hel")
+        assert [c.text for c in completions] == ["help"]
+        assert completions[0].start_position == -3
+
+    def test_mid_draft_plugin_command_completion(self):
+        completer = SlashCommandCompleter(plugin_commands_provider=lambda: {"deploy": "Ship it"})
+        assert [c.text for c in _completions(completer, "please /dep")] == ["deploy"]
+
+    def test_mid_draft_non_command_token_gets_no_slash_menu(self):
+        assert _completions(SlashCommandCompleter(), "see /zzz") == []
+
+    def test_mid_draft_after_newline(self):
+        assert [c.text for c in _completions(SlashCommandCompleter(), "line one\n/hel")] == ["help"]
+
+    def test_leading_behavior_unchanged(self):
+        assert [c.text for c in _completions(SlashCommandCompleter(), "/hel")] == ["help"]
+
+
 # ── Stacked slash-skill completion ──────────────────────────────────────
 
 
@@ -540,6 +562,9 @@ class TestGhostText:
     def test_command_name_suggestion(self):
         """/he → 'lp'"""
         assert _suggestion("/he") == "lp"
+
+    def test_mid_draft_command_name_suggestion(self):
+        assert _suggestion("check /hel") == "p"
 
 
     # -- stacked slash-skill ghost text -----------------------------------

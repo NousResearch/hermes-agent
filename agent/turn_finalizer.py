@@ -259,6 +259,14 @@ def _recover_final_from_stream(agent, final_response, interrupted, failed) -> tu
     return final_response, False
 
 
+def _announce_finishing(agent, final_response, interrupted, failed) -> None:
+    """Tell viewers the answer is settled: no model request follows, only cleanup, saving and hooks. An interrupted
+    turn, or one that ends without an answer, announces nothing."""
+    answer, _ = _recover_final_from_stream(agent, final_response, interrupted, failed)
+    if answer and not interrupted:
+        agent._fire_turn_finishing()
+
+
 def _close_transcript_tail(agent, messages, final_response, interrupted, _recovered_from_stream) -> None:
     """Shape the transcript tail before the durable snapshot (scaffolding already dropped
     and ``final_response`` already stream-recovered by the caller)."""
@@ -712,14 +720,19 @@ def finalize_turn(
 
     # Sibling producers (``turn_recovery``, ``codex_runtime``) return ``completed=False`` for an
     # interrupted turn; the gateway stream gate and the API run status rely on that contract.
+    # At the iteration cap only a real answer completes: a text response, or the housekeeping
+    # reply recovered from this same turn (``fallback_prior_turn_content``).
     completed = (
         final_response is not None
         and not failed
         and not interrupted
-        and (api_call_count < agent.max_iterations or str(_turn_exit_reason).startswith("text_response("))
+        and (api_call_count < agent.max_iterations
+             or str(_turn_exit_reason).startswith("text_response(")
+             or (_turn_exit_reason == "fallback_prior_turn_content" and bool(str(final_response).strip())))
     )
 
     _rollback_interrupted_preflight_display(agent, interrupted)
+    _announce_finishing(agent, final_response, interrupted, failed)
 
     from hermes_cli.observability.shared_metrics_harness import finish_turn
     finish_turn(agent, _turn_exit_reason, final_response, interrupted=interrupted, failed=failed)

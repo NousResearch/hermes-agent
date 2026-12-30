@@ -47,7 +47,7 @@ class _ScriptedModel:
         child.model, child.provider = kw.get("model"), kw.get("provider")
         child._parent_session_id = kw.get("parent_session_id")  # the ownership spine, as AIAgent stamps it
         child.get_activity_summary.return_value = {"api_call_count": 1, "current_tool": None, "last_activity_ts": 0}
-        db = kw["session_db"]
+        db = child._session_db = kw["session_db"]
 
         def run_conversation(user_message, conversation_history=None, **_):
             from tests.fixtures.storage_seed import seed_messages, seed_session
@@ -98,6 +98,56 @@ def _spawn(parent, goal):
     assert out["status"] == "dispatched", out
     _completion(out["delegation_id"])
     return out["subagent_ids"][0], out["delegation_id"]
+
+
+@pytest.fixture
+def twin_parents(tmp_path):
+    """Two conversations of two profiles that share one session id, as a restored store leaves them."""
+    homes = [tmp_path / "profiles" / name for name in ("alpha", "beta")]
+    for home in homes:
+        home.mkdir(parents=True)
+    with open_persistence(profile_scope(home=homes[0])) as alpha, open_persistence(profile_scope(home=homes[1])) as beta:
+        yield _parent("shared-sess", alpha), _parent("shared-sess", beta)
+
+
+def test_only_its_own_profile_can_continue_a_finished_child(twin_parents):
+    from agent.subagents.spawn import delegate_task
+
+    alpha, beta = twin_parents
+    model = _ScriptedModel()
+    with patch("run_agent.AIAgent", side_effect=model):
+        sid, _ = _spawn(alpha, "write the parser")
+        refused = json.loads(delegate_task(action="continue", subagent_id=sid, message="more", parent_agent=beta))
+        assert "No finished subagent" in refused["error"]
+        assert len(model.turns) == 1
+
+        delegate_task(action="continue", subagent_id=sid, message="more", parent_agent=alpha)
+    assert [turn["message"] for turn in model.turns][1:] == ["more"]
+
+
+def test_only_its_own_profile_sees_and_controls_a_running_child(twin_parents):
+    from agent.subagents.child_run import _register_child
+    from agent.subagents.registry import _unregister_subagent
+    from agent.subagents.spawn import delegate_task
+
+    alpha, beta = twin_parents
+    child = MagicMock(_subagent_id="sa-twin", _parent_session_id="shared-sess", _delegate_depth=1,
+                      _delegate_parent_ref=None, _session_db=alpha._session_db, _live_transcript_path=None)
+    child.steer.return_value = True
+    _register_child(child, alpha, "alpha's task", owner_session_id=None, owner_transport=None, owner_session_record=None)
+    try:
+        assert json.loads(delegate_task(action="list", parent_agent=beta))["count"] == 0
+        for action in ("steer", "stop"):
+            out = json.loads(delegate_task(action=action, subagent_id="sa-twin", message="turn left", parent_agent=beta))
+            assert "No live subagent" in out["error"]
+        child.steer.assert_not_called()
+        child.hard_interrupt.assert_not_called()
+
+        assert json.loads(delegate_task(action="list", parent_agent=alpha))["count"] == 1
+        out = json.loads(delegate_task(action="steer", subagent_id="sa-twin", message="turn left", parent_agent=alpha))
+        assert out["status"] == "queued"
+    finally:
+        _unregister_subagent("sa-twin")
 
 
 def test_continue_runs_the_finished_child_on_its_transcript_route_and_toolsets():

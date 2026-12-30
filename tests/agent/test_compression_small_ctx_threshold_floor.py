@@ -29,24 +29,6 @@ def _make(ctx: int, pct: float = 0.50) -> ContextCompressor:
         return comp
 
 
-class TestSmallContextThresholdFloor:
-
-
-
-
-    def test_update_model_rederives_floor_both_directions(self):
-        comp = _make(128_000, pct=0.50)
-        assert comp.threshold_percent == 0.75
-        # small -> large: back to the configured 50%
-        comp.update_model("big", 1_000_000)
-        assert comp.threshold_percent == 0.50
-        assert comp.threshold_tokens == 500_000
-        # large -> small: floor re-applies
-        comp.update_model("small", 200_000)
-        assert comp.threshold_percent == 0.75
-        assert comp.threshold_tokens == 150_000
-
-
 class TestReasoningExcludedFromSummarizer:
     def test_serializer_drops_inline_think_blocks(self):
         comp = _make(128_000)

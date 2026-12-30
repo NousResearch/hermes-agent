@@ -29,6 +29,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from hermes_constants import hermes_home_key
 from terminal_backends.backends import is_retired_env
 from tools.clean_truncation import captured_stream
 from tools.code_execution_rpc import RpcLog, _execute_checked, _private_dirs_cmd, _remote_write, in_flight_fields, tool_errors_since
@@ -180,8 +181,9 @@ class RemoteKernel:
 
 def _kernel_key(owner: str, env_type: str, task_env_id: str, sandbox_tools: frozenset) -> tuple:
     """The hermes_tools stub module is generated from ``sandbox_tools`` once, at spawn, so a kernel
-    is only reusable by calls with the SAME tool set; a different set gets its own kernel."""
-    return (owner, "remote", env_type, task_env_id, tuple(sorted(sandbox_tools)))
+    is only reusable by calls with the SAME tool set; a different set gets its own kernel. So does
+    another profile that holds the same session id, as for local kernels."""
+    return (owner, hermes_home_key(), "remote", env_type, task_env_id, tuple(sorted(sandbox_tools)))
 
 
 # Registry + lock shared-shape with code_kernel; teardown runs outside the lock.

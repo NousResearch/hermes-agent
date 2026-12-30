@@ -597,6 +597,8 @@ export const esOverrides = {
       scheduleTitleNamed: session => `Hermes quiere programar una tarea — ${session}`,
       scheduleEditTitle: 'Hermes quiere cambiar una tarea programada',
       scheduleEditTitleNamed: session => `Hermes quiere cambiar una tarea programada — ${session}`,
+      spendTitle: 'Hermes quiere iniciar un vídeo de pago',
+      spendTitleNamed: session => `Hermes quiere iniciar un vídeo de pago — ${session}`,
       allowAction: 'Permitir',
       denyAction: 'Denegar',
       inputTitle: 'Se necesita información',
@@ -1542,7 +1544,9 @@ export const esOverrides = {
       },
       memory: {
         memoryEnabled: 'Guarda memorias duraderas que pueden ayudar en sesiones futuras.',
-        userProfileEnabled: 'Mantiene un perfil compacto de preferencias del usuario.'
+        userProfileEnabled: 'Mantiene un perfil compacto de preferencias del usuario.',
+        memoryCharLimit: 'Lo que Hermes anota sobre su trabajo y tu entorno. Se cuenta en caracteres.',
+        userCharLimit: 'Lo que Hermes sabe de ti. Se cuenta en caracteres.'
       },
       context: {
         engine: 'Estrategia para gestionar conversaciones largas cerca del límite de contexto.'
@@ -4314,7 +4318,7 @@ export const esOverrides = {
       '/hatch': 'Generar una mascota nueva (abre el generador)',
       '/learn': 'Aprender una skill reutilizable a partir de lo que describas (carpetas, URL, este chat, notas)',
       '/init': 'Generar o actualizar las instrucciones de proyecto AGENTS.md a partir de un análisis del repositorio',
-      '/suggestions': 'Revisar las automatizaciones sugeridas (aceptar/descartar)',
+      '/suggestions': 'Revisar las automatizaciones sugeridas',
       '/blueprint': 'Configurar una automatización a partir de una plantilla',
       '/browser': 'Gestionar el navegador del agente [connect|disconnect|status]',
       '/palette': 'Abrir la paleta de comandos aproximada (también Ctrl+P)',
@@ -5446,6 +5450,7 @@ export const esOverrides = {
       stillThinking: 'Sigue pensando',
       reviewingToolOutput: 'Revisando resultado de la herramienta',
       continuingWithModel: model => `Continuando con ${model}`,
+      finishingUp: 'Terminando',
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Se reanudará cuando termine la tarea en segundo plano.'
@@ -5796,6 +5801,16 @@ export const esOverrides = {
       failedCalls: (count: number) =>
         `${count} ${count === 1 ? 'llamada a herramienta falló' : 'llamadas a herramientas fallaron'}`,
       notRecordedCalls: (count: number) => `${count} ${count === 1 ? 'llamada a herramienta más no registrada' : 'llamadas a herramientas más no registradas'}`,
+      drafting: {
+        browser: 'Preparando acción del navegador…',
+        command: 'Escribiendo comando…',
+        delegate: 'Preparando tarea…',
+        edit: 'Preparando edición…',
+        lookup: 'Preparando consulta de archivos…',
+        other: 'Preparando llamada a herramienta…',
+        page: 'Preparando la apertura de la página…',
+        search: 'Preparando búsqueda…'
+      },
       skillActivity: {
         loading: 'Cargando skill',
         loaded: 'Skill cargada',
@@ -5836,6 +5851,40 @@ export const esOverrides = {
       loadingFullOutput: 'Cargando…',
       loadFullOutputFailed: 'No se pudo cargar la salida completa',
       retryLoadFullOutput: 'Reintentar',
+      inputLabel: 'Entrada',
+      outputLabel: 'Salida',
+      noOutput: 'Sin salida.',
+      copyInput: 'Copiar entrada',
+      inputTruncated: (shown, total) =>
+        `… (se muestran ${shown} de ${total} caracteres — usa Copiar entrada para el valor completo)`,
+      usingIntegration: service => `Usando ${service}`,
+      usedIntegration: service => `Usó ${service}`,
+      usedIntegrationsTwo: (first, second) => `Usó ${first} y ${second}`,
+      usedIntegrationsMore: (first, second, extra) => `Usó ${first}, ${second} y ${extra} más`,
+      nativeTitles: {
+        delegate_task: { done: 'Delegó una tarea', pending: 'Delegando una tarea' },
+        desktop_project: { done: 'Actualizó el espacio de trabajo', pending: 'Actualizando el espacio de trabajo' },
+        kanban_attach: { done: 'Adjuntó un archivo a una tarea', pending: 'Adjuntando un archivo a una tarea' },
+        kanban_attach_url: { done: 'Adjuntó un enlace a una tarea', pending: 'Adjuntando un enlace a una tarea' },
+        kanban_attachments: { done: 'Revisó adjuntos de la tarea', pending: 'Revisando adjuntos de la tarea' },
+        kanban_block: { done: 'Bloqueó una tarea', pending: 'Bloqueando una tarea' },
+        kanban_comment: { done: 'Comentó en una tarea', pending: 'Comentando en una tarea' },
+        kanban_complete: { done: 'Completó una tarea', pending: 'Completando una tarea' },
+        kanban_create: { done: 'Creó una tarea', pending: 'Creando una tarea' },
+        kanban_heartbeat: { done: 'Actualizó el progreso de la tarea', pending: 'Actualizando el progreso de la tarea' },
+        kanban_link: { done: 'Vinculó tareas', pending: 'Vinculando tareas' },
+        kanban_list: { done: 'Revisó tareas', pending: 'Revisando tareas' },
+        kanban_request_changes: { done: 'Solicitó cambios en la tarea', pending: 'Solicitando cambios en la tarea' },
+        kanban_request_review: { done: 'Solicitó revisión de la tarea', pending: 'Solicitando revisión de la tarea' },
+        kanban_schedule: { done: 'Programó una tarea', pending: 'Programando una tarea' },
+        kanban_show: { done: 'Abrió una tarea', pending: 'Abriendo una tarea' },
+        kanban_unblock: { done: 'Desbloqueó una tarea', pending: 'Desbloqueando una tarea' },
+        manage_connections: { done: 'Revisó conexiones', pending: 'Revisando conexiones' },
+        session_search: { done: 'Buscó en chats anteriores', pending: 'Buscando en chats anteriores' },
+        skill_manage: { done: 'Actualizó una skill', pending: 'Actualizando una skill' },
+        skill_view: { done: 'Cargó una skill', pending: 'Cargando una skill' },
+        skills_list: { done: 'Revisó skills', pending: 'Revisando skills' }
+      },
       actions: {
         read: 'Leyó',
         reading: 'Leyendo',

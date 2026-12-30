@@ -32,11 +32,14 @@ logger = logging.getLogger(__name__)
 # Stripped when forwarding upstream: ``host``/``content-length`` are recomputed by aiohttp,
 # ``authorization`` is replaced with our bearer, and the other key headers clients send
 # (Anthropic ``x-api-key``, Azure ``api-key``, Google ``x-goog-api-key``) may carry the caller's
-# proxy token, which must never leave; everything else passes through.
+# proxy token, which must never leave. Generic token headers and cookies are dropped for the same
+# reason (a cookie jar shares ``127.0.0.1`` across ports, so another local service's session cookie
+# arrives here, and an upstream ``Set-Cookie`` would reach that service); everything else passes through.
 _HOP_BY_HOP_HEADERS = frozenset({
     "host", "content-length", "connection", "keep-alive", "proxy-authenticate",
     "proxy-authorization", "te", "trailers", "transfer-encoding", "upgrade", "authorization",
     "x-api-key", "api-key", "x-goog-api-key",
+    "x-api-token", "x-auth-token", "x-access-token", "apikey", "cookie", "set-cookie",
 })
 # aiohttp recomputes Content-Encoding/Content-Length on stream — let it.
 _RESPONSE_DROP_HEADERS = _HOP_BY_HOP_HEADERS | {"content-encoding", "content-length"}

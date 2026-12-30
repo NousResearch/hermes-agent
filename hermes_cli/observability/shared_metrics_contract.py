@@ -187,7 +187,7 @@ RETIRED_TOOL_NAMES = frozenset({
     "spotify_queue", "spotify_search", "yb_query_group_info", "yb_query_group_members", "yb_search_sticker",
     "yb_send_dm", "yb_send_sticker", "feishu_doc_read", "feishu_drive_add_comment",
     "feishu_drive_list_comment_replies", "feishu_drive_list_comments", "feishu_drive_reply_comment"})
-RETIRED_TOOLSET_NAMES = frozenset({"feishu_doc", "feishu_drive", "hermes-dingtalk", "hermes-feishu", "hermes-qqbot",
+RETIRED_TOOLSET_NAMES = frozenset({"feishu_doc", "feishu_drive", "hermes-dingtalk", "hermes-feishu", "hermes-qqbot", "hermes-sms",
                                    "hermes-wecom", "hermes-wecom-callback", "hermes-weixin", "hermes-yuanbao", "setup",
                                    "spotify", "start_chat", "yuanbao"})
 _LIVE_TOOL_NAMES = BUILTIN_TOOL_NAMES | BRIDGE_TOOL_NAMES | {"connector", "mcp", "plugin", "unknown"}

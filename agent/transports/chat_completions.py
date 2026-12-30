@@ -323,6 +323,25 @@ def _apply_max_tokens(api_kwargs: dict, model: str, reasoning_config: Any, param
             return
 
 
+_OUTPUT_CAP_KEYS = ("max_tokens", "max_completion_tokens")
+
+
+def sent_output_cap(model: str, params: dict, compat, profile_max: Any = None) -> int | None:
+    """The output cap a request this transport builds from *params* carries, by the builder's own steps: the
+    ``_apply_max_tokens`` pick, then ``request_overrides``, then ``unsupported_params``. None = no cap sent."""
+    keys = (*_OUTPUT_CAP_KEYS, compat.max_tokens_param) if compat.max_tokens_param else _OUTPUT_CAP_KEYS
+    kwargs: dict[str, Any] = {}
+    _apply_max_tokens(kwargs, model, None, params, compat, profile_max=profile_max)
+    kwargs.update({k: v for k, v in (params.get("request_overrides") or {}).items() if k in keys})
+    _drop_unsupported_params(kwargs, compat)
+    caps = [v for k in keys if isinstance(v := kwargs.get(k), int) and not isinstance(v, bool) and v > 0]
+    return max(caps) if caps else None
+
+
+def _drop_unsupported_params(api_kwargs: dict[str, Any], compat) -> None:
+    for name in compat.unsupported_params:
+        api_kwargs.pop(name, None)
+
 
 def _base_kwargs(model: str, sanitized: list, tools: Any, params: dict, profile: Any = None) -> dict[str, Any]:
     """Shared ``{model, messages[, temperature][, timeout][, tools]}`` scaffold for both build paths.
@@ -355,8 +374,7 @@ def _finish_kwargs(api_kwargs: dict[str, Any], sanitized: list, params: dict, co
         api_kwargs, messages=sanitized, tools=api_kwargs.get("tools"), supports_prompt_cache_key=compat.prompt_cache_key,
         session_id=params.get("session_id"), cache_scope_id=params.get("cache_scope_id"),
     )
-    for name in compat.unsupported_params:
-        api_kwargs.pop(name, None)
+    _drop_unsupported_params(api_kwargs, compat)
     return api_kwargs
 
 

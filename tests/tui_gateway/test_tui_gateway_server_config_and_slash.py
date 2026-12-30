@@ -1608,7 +1608,7 @@ def test_session_compress_uses_compress_helper(monkeypatch):
     statuses = [c.args[2] for c in emit.call_args_list if c.args[0] == "status.update"]
     assert statuses == [
         {"kind": "compacting", "text": "⠋ compressing 4 messages…"},
-        {"kind": "compacted", "text": "Compression skipped: no messages were removed."},
+        {"kind": "compacted", "text": "Compression skipped: no messages were removed.", "outcome": "skipped"},
     ]
 
 
@@ -1633,7 +1633,7 @@ def test_session_compress_commit_closes_with_compacted_token_notice(monkeypatch)
     before, after = resp["result"]["before_tokens"], resp["result"]["after_tokens"]
     assert statuses == [
         {"kind": "compacting", "text": "⠋ compressing 6 messages…"},
-        {"kind": "compacted", "text": f"Compressed: ~{before:,} → ~{after:,} tokens"},
+        {"kind": "compacted", "text": f"Compressed: ~{before:,} → ~{after:,} tokens", "outcome": "compacted"},
     ]
 
 

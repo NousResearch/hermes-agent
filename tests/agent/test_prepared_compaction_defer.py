@@ -704,38 +704,94 @@ def test_default_output_cap_that_fits_still_skips_the_wait(tmp_path, monkeypatch
         wait_until(lambda: cc.prepared_compaction._pending is None, what="prepared worker cleanup")
 
 
-@pytest.mark.parametrize("room", ["for_the_turn_context", "for_the_history_only"])
-def test_codex_persistent_turn_context_counts_before_the_wait_is_skipped(tmp_path, monkeypatch, room):
-    """Each Codex Persistent turn adds its own budget text when the request is built. A turn with room for it still
-    skips the wait; one without takes the running summary, instead of being refused at send time."""
-    from agent import codex_service_tiers as tiers
+def _fresh_catalog_record(monkeypatch, tiers, api_key="test-key-1234567890",
+                          base_url="https://chatgpt.com/backend-api/codex"):
+    """The account catalog dispatch reads is fresh: projection may price the texts it finds."""
+    from agent import model_metadata
+
+    monkeypatch.setattr(tiers, "_catalogs", {})
+    tiers.remember_catalog(model_metadata._codex_oauth_token_fingerprint(api_key, base_url), [{"slug": "gpt-6.3-astra"}])
+
+
+@pytest.fixture
+def codex_wire():
+    """A loopback Responses endpoint. ``bodies`` holds what arrived; usage bills ``extra`` tokens over the estimate."""
+    import json
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
     from agent.chat_completion_helpers import estimate_request_context_tokens
 
-    budget = {"instructions": "Work until done. " * 750, "deadline_template": "Deadline: {{ deadline }}.",
-              "budget_seconds": 86400, "refresh_interval_seconds": 43200}
-    monkeypatch.setattr(tiers, "persistent_messages_for_model", lambda *_a: ("Persistent text.", budget))
-    base_msgs = _messages(80)  # compaction refreshes the prompt and tools: the window has to hold those
+    wire = SimpleNamespace(bodies=[], tokens=[], extra=0, before_reply=lambda: None)
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            wire.bodies.append(body)
+            wire.tokens.append(estimate_request_context_tokens([body["input"], body["tools"]]) + wire.extra)
+            number = len(wire.bodies)
+            wire.before_reply()
+            item = {"type": "message", "id": f"m{number}", "role": "assistant", "status": "completed",
+                    "content": [{"type": "output_text", "text": f"done {number}", "annotations": []}]}
+            usage = {"input_tokens": wire.tokens[-1], "output_tokens": 20, "total_tokens": wire.tokens[-1] + 20}
+            reply = {"id": f"r{number}", "object": "response", "created_at": 1, "model": body["model"],
+                     "status": "completed", "output": [item], "usage": usage}
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            for event in ({"type": "response.output_item.done", "output_index": 0, "item": item},
+                          {"type": "response.completed", "response": reply}):
+                self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=lambda: server.serve_forever(poll_interval=0.05), daemon=True).start()
+    wire.url = f"http://127.0.0.1:{server.server_address[1]}/backend-api/codex"
+    yield wire
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.parametrize("room", ["for_the_request", "for_less"])
+@pytest.mark.parametrize("case", ["measured", "retried", "rewritten", "new_catalog", "expired_catalog"])
+def test_codex_persistent_updates_the_usage_reading_does_not_hold_are_counted(
+    tmp_path, monkeypatch, codex_wire, case, room,
+):
+    """What the endpoint receives fits the window by its own count, and a turn never ends unsent: a turn with room
+    for the updates dispatch adds skips the wait, one without takes the running summary."""
+    from openai import OpenAI
+
+    from agent import codex_persistent_turn as cpt, codex_service_tiers as tiers, model_metadata
+
+    small, large = "Work until done. " * 40, "Work until done. " * 750
+    text, budget_text = ("Persist. ", large) if case in ("measured", "retried") else (("Persist. " * 1500).strip(), small)
+    added = max(len(text), len(budget_text)) // 4
+    codex_wire.extra = 4 * added if case in ("measured", "retried") else 0
+    base_url = "https://chatgpt.com/backend-api/codex"
+    key = model_metadata._codex_oauth_token_fingerprint("test-key-1234567890", base_url)
+
+    def publish(instructions):
+        tiers.remember_catalog(key, [{"slug": "gpt-6.3-astra", "model_messages": {
+            "persistent_instructions": instructions, "persistent_turn_budget": {
+                "instructions": budget_text, "deadline_template": "Deadline: {{ deadline }}.",
+                "budget_seconds": 86400, "refresh_interval_seconds": 43200}}}])
+
+    monkeypatch.setattr(tiers, "_catalogs", {})
+    publish(text)
+    base_msgs = _messages(80)
     threshold = int(estimate_messages_tokens_rough(base_msgs) * 1.08)
     agent, cc = _new_real_agent(
-        tmp_path, monkeypatch, context_length=200_000, threshold_tokens=threshold,
-        provider="openai-codex", api_mode="codex_responses", model="gpt-6.3-astra",
-        base_url="https://chatgpt.com/backend-api/codex", reasoning_config={"enabled": True, "effort": "persistent"},
+        tmp_path, monkeypatch, context_length=400_000, threshold_tokens=threshold, provider="openai-codex",
+        api_mode="codex_responses", model="gpt-6.3-astra", base_url=base_url,
+        reasoning_config={"enabled": True, "effort": "persistent"},
     )
-    agent._compression_feasibility_checked = True  # the window is smaller than any real summary model's
-    agent.codex_responses_native_compaction = False  # as configured; otherwise the endpoint compacts this route
-    sent: list[SimpleNamespace] = []
-
-    def _provider(kwargs):
-        texts = [str(item.get("content", "")) for item in kwargs["input"]]
-        tokens = estimate_request_context_tokens([kwargs["input"], kwargs["tools"]])
-        sent.append(SimpleNamespace(tokens=tokens, budgets=sum("Work until done." in t for t in texts),
-                                    summary=any("REAL-PREPARED-SUMMARY" in t for t in texts),
-                                    waited=allow_finish.is_set()))
-        answer = SimpleNamespace(type="message", content=[SimpleNamespace(type="output_text", text="done")])
-        usage = SimpleNamespace(input_tokens=tokens, output_tokens=20, total_tokens=tokens + 20)
-        return SimpleNamespace(output=[answer], usage=usage, status="completed", model="gpt-6.3-astra")
-
-    monkeypatch.setattr(agent, "_interruptible_api_call", _provider)
+    agent._compression_feasibility_checked = True
+    agent.codex_responses_native_compaction = False
+    client = OpenAI(api_key="loopback", base_url=codex_wire.url, max_retries=0)
+    monkeypatch.setattr(agent, "_create_request_openai_client", lambda **_kw: client)
+    monkeypatch.setattr(agent, "_close_request_openai_client", lambda *_a, **_kw: None)
     allow_finish = threading.Event()
     waited_for = PreparedCompaction._await
 
@@ -747,28 +803,61 @@ def test_codex_persistent_turn_context_counts_before_the_wait_is_skipped(tmp_pat
 
     def _summarise(turns, focus_topic=None, **_):
         summaries.append(threading.current_thread().name)
-        allow_finish.wait(timeout=10.0)
+        allow_finish.wait(timeout=20.0)
         return cc._with_summary_prefix(f"REAL-PREPARED-SUMMARY({len(turns)})")
 
     cc._generate_summary = _summarise
+    projections: list[list[int]] = []
+    project = cpt.project_codex_persistent_turn
+
+    def updates_size(body):
+        return sum(len(part["text"]) for item in body["input"] if item.get("role") == "developer"
+                   for part in item["content"])
+
+    def _project(*args, **kwargs):
+        forms = project(*args, **kwargs)
+        projections.append([updates_size(form.body) for form in forms])
+        return forms
+
+    monkeypatch.setattr(cpt, "project_codex_persistent_turn", _project)
+    waited: list[bool] = []
+    passes: list[int] = []
+    codex_wire.before_reply = lambda: (waited.append(allow_finish.is_set()), passes.append(len(summaries)))
     try:
-        res0 = _run_turn(agent, "turn 0 seed", base_msgs[1:])
+        history = _run_turn(agent, "turn 0", base_msgs[1:])["messages"]
+        for _ in range(2 if case == "retried" else 1):  # /retry: the same turn over the shortened history
+            answered = _run_turn(agent, "turn 1", history)["messages"]
+        history = answered
         wait_until(lambda: summaries, what="background summary to start")
-        # The next request repeats this one plus a new budget text of the same size.
-        added = len(budget["instructions"]) // 4
-        cc.context_length = sent[0].tokens + (3 * added if room == "for_the_turn_context" else added // 2)
-        cc.threshold_tokens, cc.tail_token_budget = threshold, 600  # a new window derives its own
+        assert len(codex_wire.bodies) == (3 if case == "retried" else 2)
+        if case == "rewritten":  # the first turn's reply: its own updates stay valid, the second turn's do not
+            history = [{"role": "assistant", "content": "edited"} if m.get("content") == "done 1" else m for m in history]
+        elif case == "new_catalog":  # read by another chat of this process
+            publish(text[:-8] + "Revised.")
+        elif case == "expired_catalog":
+            tiers._catalogs[key] = tiers._catalogs[key]._replace(fetched_at=0)
+            monkeypatch.setattr(model_metadata, "_fetch_codex_oauth_context_lengths_with_source",
+                                lambda *_a: publish(text[:-8] + "Revised."))
+        roomy = added + added // 2 if case == "retried" else 2 * added  # the retried turn's text is in the reading
+        cc.context_length = codex_wire.tokens[-1] + (roomy if room == "for_the_request" else added // 2)
+        cc.threshold_tokens, cc.tail_token_budget = threshold, 600
         with patch.object(PreparedCompaction, "_await", _release_then_wait):
-            res1 = _run_turn(agent, "turn 1", res0["messages"])
+            result = _run_turn(agent, "turn 2", history)
     finally:
         allow_finish.set()
         wait_until(lambda: cc.prepared_compaction._pending is None, what="prepared worker cleanup")
+        client.close()
 
-    assert not res1.get("compression_deferred"), "the turn ended because its own context did not fit"
-    assert res1["completed"] and len(sent) == 2 and sent[1].tokens <= cc.context_length
-    fits = room == "for_the_turn_context"
-    assert (sent[1].budgets, sent[1].summary, sent[1].waited) == ((2, False, False) if fits else (1, True, True))
-    assert summaries == ["compaction-prepare"], "the running pass was reused, not written again"
+    assert not result.get("compression_deferred"), "the turn ended because its own context did not fit"
+    assert result["completed"] and codex_wire.tokens[-1] <= cc.context_length
+    # an expired catalog may come back larger: nothing bounds it, so the turn takes the running summary
+    fits = room == "for_the_request" and case != "expired_catalog"
+    if fits:  # what was priced beforehand is what arrived
+        assert updates_size(codex_wire.bodies[-1]) in projections[-1]
+        assert ("'edited'" in str(codex_wire.bodies[-1]["input"])) is (case == "rewritten")
+    assert waited[-1] is not fits
+    assert ("REAL-PREPARED-SUMMARY" in str(codex_wire.bodies[-1]["input"])) is not fits
+    assert passes[-1] == 1 and set(summaries) == {"compaction-prepare"}, "the running pass was reused"
 
 
 @pytest.mark.parametrize("case", ["display", "sidecar", "replay", "tools", "override", "router", "anthropic", "codex"])
@@ -876,3 +965,25 @@ def test_output_cap_is_reused_only_for_the_settings_it_was_sent_with(tmp_path, m
     finally:
         release.set()
         thread.join(timeout=5.0)
+
+
+@pytest.mark.parametrize("override", ["drops_the_updates", "keeps_the_updates"])
+def test_projection_adds_only_the_persistent_updates_the_overridden_input_sends(tmp_path, monkeypatch, override):
+    """An ``extra_body`` input override replaces the projected rows on the wire: updates it drops add nothing."""
+    from agent import codex_persistent_turn as cpt
+    from agent.turn_api_request import projected_request_fits
+
+    rows = _messages(24)
+    agent, _cc = _new_real_agent(tmp_path, monkeypatch, context_length=12000, threshold_tokens=5000)
+    agent.api_mode = "codex_responses"
+    update = cpt._developer("<developer_instructions>" + "Work until done. " * 2400 + "</developer_instructions>")
+
+    def _project(body, _agent, **_kw):
+        original = list(body["input"])
+        with_update = [update, *original]
+        wire = original if override == "drops_the_updates" else with_update
+        return [cpt.ProjectedRequest({**body, "input": with_update, "extra_body": {"input": wire}}, [update])]
+
+    monkeypatch.setattr(cpt, "request_reasoning", lambda _agent: ({"effort": "disabled"}, False))
+    monkeypatch.setattr(cpt, "project_codex_persistent_turn", _project)
+    assert projected_request_fits(agent, rows, None, 5500, 1024) is (override == "drops_the_updates")

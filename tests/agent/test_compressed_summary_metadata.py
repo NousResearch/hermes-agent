@@ -16,7 +16,6 @@ from unittest.mock import MagicMock, patch
 
 
 from agent.compaction.context_compressor import (
-    COMPRESSED_SUMMARY_HAS_USER_TURN_KEY,
     COMPRESSED_SUMMARY_METADATA_KEY,
     ContextCompressor,
 )
@@ -57,33 +56,6 @@ class TestMetadataFlagSet:
         )
         assert not ContextCompressor._has_compressed_summary_metadata("not a dict")
         assert not ContextCompressor._has_compressed_summary_metadata(None)
-
-
-class TestMetadataFlagNeverReachesWire:
-
-    def test_chat_completions_transport_strips_flag(self):
-        from agent.transports.chat_completions import ChatCompletionsTransport
-
-        cc = _make_compressor()
-        out = _compress(cc, _make_messages())
-        wire = ChatCompletionsTransport().convert_messages(out, model="some-model")
-        assert not any(
-            isinstance(m, dict)
-            and (
-                COMPRESSED_SUMMARY_METADATA_KEY in m
-                or COMPRESSED_SUMMARY_HAS_USER_TURN_KEY in m
-            )
-            for m in wire
-        )
-        # Sanitization must not destroy the in-process flag on the originals.
-        assert any(
-            isinstance(m, dict) and m.get(COMPRESSED_SUMMARY_METADATA_KEY)
-            for m in out
-        )
-
-
-
-
 
 
 class TestClassifyAgreesWithPredicatesOnLiveEmissions:

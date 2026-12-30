@@ -150,12 +150,14 @@ def test_every_step_transforms_without_writing_config_yaml(tmp_path, monkeypatch
 _NOT_TRIGGERED_HERE = {
     13: "writes .env only",
     41: "writes SOUL.md files only",
+    65: "writes SOUL.md only",
     21: "skips when plugins.enabled exists, which v38's trigger needs",
     31: "matches verify_on_stop None/auto; v32's trigger is the literal true",
     40: "matches ttl_hours 1; v25's trigger is 24",
     54: "drops only the template's commented cache_ttl line; a dumped bare 5m is a user pin",
     57: "matches delegation.max_iterations 250; v36's trigger is 50",
     61: "matches voice.gpt_live.model gpt-live-1.1; v59's trigger is gpt-live-1",
+    66: "records homes that ran a Labs platform leaving core",
 }
 
 

@@ -16,7 +16,7 @@ import { replayPendingApproval } from '@/store/prompts'
 import { clearSessionProviderWait } from '@/store/provider-wait'
 import { isSessionGone } from '@/store/session-gone-latch'
 import { noteSessionEvent } from '@/store/session-states'
-import { setSessionDraftingTool } from '@/store/tool-drafting'
+import { closeSessionDraftingTool, setSessionDraftingTool } from '@/store/tool-drafting'
 
 import { handleDeferredPickEvent } from './deferred-pick'
 import { handleDesktopBridgeEvent } from './desktop-bridge'
@@ -53,8 +53,27 @@ const DRAFT_SUPERSEDING_EVENT_TYPES = new Set([
   'reasoning.delta',
   'thinking.delta',
   'tool.complete',
-  'tool.start'
+  'tool.start',
+  'turn.finishing'
 ])
+
+/** Two frames close a reply without adding to it: an empty `thinking.delta` clears the spinner, and a `message.delta`
+ * with null text ends the text above the call. The call just written has yet to start, so its label holds a moment
+ * longer instead of flashing "Continuing" before `tool.start`. Nothing says when a call is thrown away instead (cut
+ * off, rejected, retried), so the wait for that start is bounded: `DRAFT_START_GRACE_MS`. */
+function closesReply(event: GatewayEvent, payload: GatewayEventPayload | undefined): boolean {
+  return (
+    (event.type === 'thinking.delta' && !payload?.text) || (event.type === 'message.delta' && payload?.text === null)
+  )
+}
+
+function retireDraft(sessionId: string, event: GatewayEvent, payload: GatewayEventPayload | undefined): void {
+  if (closesReply(event, payload)) {
+    closeSessionDraftingTool(sessionId)
+  } else if (DRAFT_SUPERSEDING_EVENT_TYPES.has(event.type)) {
+    setSessionDraftingTool(sessionId, '')
+  }
+}
 
 const COMPACTION_RESUME_EVENT_TYPES = new Set([
   'message.delta',
@@ -83,7 +102,8 @@ const PROVIDER_WAIT_SUPERSEDING_EVENT_TYPES = new Set([
   'reasoning.started',
   'tool.complete',
   'tool.generating',
-  'tool.start'
+  'tool.start',
+  'turn.finishing'
 ])
 
 // Ordered family handlers; each consumes its own event types and reports
@@ -287,8 +307,8 @@ export function useGatewayEventHandler(deps: GatewayEventDeps) {
         reconcileSessionCompacting(sessionId, 'resumed')
       }
 
-      if (sessionId && DRAFT_SUPERSEDING_EVENT_TYPES.has(event.type)) {
-        setSessionDraftingTool(sessionId, '')
+      if (sessionId) {
+        retireDraft(sessionId, event, payload)
       }
 
       if (sessionId && PROVIDER_WAIT_SUPERSEDING_EVENT_TYPES.has(event.type)) {

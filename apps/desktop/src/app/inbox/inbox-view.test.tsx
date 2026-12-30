@@ -195,7 +195,6 @@ it("classic All Profiles leaves another agent's open tab alone when its same-id 
   $connection.set({ connectionId: 'local', mode: 'local' } as HermesConnection)
   $profiles.set([{ name: 'alpha' }, { name: 'work', display_name: 'Research' }] as ProfileInfo[])
   $showAllProfiles.set(true)
-  $sessionTiles.set([{ ownerRoute, runtimeId: 'alpha-runtime', storedSessionId: id, workspaceMode: 'sessions' }])
   vi.mocked(Gateway.requestGatewayForAgent).mockClear()
   vi.mocked(Gateway.requestGatewayForAgent).mockImplementation(async (_, profile) => ({
     items:
@@ -206,6 +205,8 @@ it("classic All Profiles leaves another agent's open tab alone when its same-id 
   }))
   try {
     await renderInbox(false)
+    // Switching to classic first returns each tab to its own agent.
+    $sessionTiles.set([{ ownerRoute, runtimeId: 'alpha-runtime', storedSessionId: id, workspaceMode: 'sessions' }])
     fireEvent.click(screen.getByRole('button', { name: /Research/ }))
 
     expect($sessionTiles.get()).toMatchObject([{ ownerRoute, runtimeId: 'alpha-runtime' }])

@@ -32,9 +32,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -129,6 +126,11 @@ jobs:
     needs: superseded
     # A failed check deploys as usual. Releases and dispatches always deploy.
     if: ${{ !cancelled() && github.repository == 'NousResearch/hermes-agent' && needs.superseded.outputs.newer == '' }}
+    permissions:
+      contents: read
+      actions: read
+      pages: write
+      id-token: write
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     environment:
@@ -145,6 +147,8 @@ jobs:
         with:
           client-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-actions: read
+          permission-contents: read
 
       - name: Set up the locked site toolchain
         uses: ./.github/actions/setup-pm

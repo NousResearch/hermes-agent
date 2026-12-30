@@ -142,7 +142,9 @@ class TestCredentialExclusion:
         (profile_dir / "GOOGLE_CHAT_USER_TOKENS" / "upper.json").write_text("fake-credential")
         nested = [f"skills/s/{r}" for r in (".ssh/id_rsa", ".aws/credentials", ".gnupg/x", ".kube/config", ".envrc",
                                             ".docker/config.json", ".azure/accessTokens.json",
-                                            ".config/gh/hosts.yml", ".config/gcloud/application_default_credentials.json")]
+                                            ".config/gh/hosts.yml", ".config/gcloud/application_default_credentials.json",
+                                            "AppData/Roaming/gcloud/application_default_credentials.json",
+                                            "AppData/Roaming/GitHub CLI/hosts.yml", "AppData/Roaming/gnupg/x")]
         for rel in [*nested, "skills/s/.config/other/settings.json"]:
             (profile_dir / rel).parent.mkdir(parents=True, exist_ok=True)
             (profile_dir / rel).write_text("fake-credential")

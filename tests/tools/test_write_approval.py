@@ -99,6 +99,29 @@ def test_memory_write_is_refused_when_the_gate_module_cannot_load(hermes_home, m
     assert load_on_disk_store().user_entries == []
 
 
+_DEMO_SKILL = "---\nname: demo\ndescription: d\n---\n\n# Demo\n"
+
+
+@pytest.mark.parametrize("write", [
+    {"action": "create", "name": "demo", "content": _DEMO_SKILL},
+    {"action": "", "name": "", "operations": [{"action": "create", "name": "demo", "content": _DEMO_SKILL}]},
+], ids=["single", "batch"])
+def test_skill_write_is_refused_when_the_gate_module_cannot_load(hermes_home, monkeypatch, caplog, write):
+    from pathlib import Path
+
+    import approval
+    from tools.skill_manager_tool import skill_manage
+
+    # Both the package attribute and the sys.modules entry would satisfy the import.
+    monkeypatch.delattr(approval, "write_approval")
+    monkeypatch.setitem(sys.modules, "approval.write_approval", None)
+    result = json.loads(skill_manage(**write))
+
+    assert "approval.write_approval could not be loaded" in caplog.text
+    assert result["success"] is False and "Nothing was saved" in result["error"]
+    assert not list(Path(hermes_home, "skills").rglob("SKILL.md"))
+
+
 def test_cli_memory_approve_without_live_agent_uses_fresh_store(hermes_home, capsys):
     """#46783: ``/memory approve`` from a context with no live agent (e.g. the
     Desktop GUI) passed ``memory_store=None`` into the shared handler, which

@@ -6,7 +6,9 @@ must be stable for the life of a session (username only — never a per-message 
 
 from typing import TYPE_CHECKING, Optional
 
+from agent.context_references import inert_references
 from plugins.platforms.telegram.telegram_entities import addressing_text
+from plugins.platforms.telegram.telegram_media_group import is_forwarded
 
 if TYPE_CHECKING:
     from telegram import Message
@@ -86,10 +88,12 @@ def group_reply_expected(adapter: "TelegramAdapter", message: "Message", chat_ty
 
 def group_trigger_text(adapter: "TelegramAdapter", message: "Message", text: Optional[str]) -> Optional[str]:
     """Strip our own handle only when we are the sole addressee. With other participants named,
-    ``@research_bot , @ops_bot are you both listening?`` must not reach us as ``, @ops_bot …``."""
-    if adapter._is_group_chat(message) and mentions_other_participants(adapter, message):
-        return text
-    return adapter._clean_bot_trigger_text(text)
+    ``@research_bot , @ops_bot are you both listening?`` must not reach us as ``, @ops_bot …``.
+    A forward's words are its author's, so their ``@`` references go literal, and only after the strip:
+    ``@@our_bot diff`` holds one only then."""
+    if not (adapter._is_group_chat(message) and mentions_other_participants(adapter, message)):
+        text = adapter._clean_bot_trigger_text(text)
+    return inert_references(text) if text and is_forwarded(message) else text
 
 
 def group_identity_prompt(

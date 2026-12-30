@@ -270,13 +270,10 @@ def decision_session(agent: Any) -> CompactionSession:
 def compaction_turn_state(agent: Any) -> CompactionTurnState:
     """The agent's ``CompactionTurnState`` (overflow-deferral streak, cooldown-resend record), created on first
     use: the single owner of that bookkeeping; nothing keeps it on loose agent attributes any more."""
-    from agent.compaction.turn_state import CompactionTurnState
+    # A leaf that did not exist before this release: a process holding the older ``turn_state`` still loads it.
+    from agent.compaction.turn_state_access import turn_state_of
 
-    state = vars(agent).get("compaction_state")
-    if not isinstance(state, CompactionTurnState):
-        state = CompactionTurnState()
-        agent.compaction_state = state
-    return state
+    return turn_state_of(agent)
 
 
 def session_stamp(agent: Any) -> tuple[Any, int]:
@@ -286,28 +283,14 @@ def session_stamp(agent: Any) -> tuple[Any, int]:
     return agent.session_id, int(vars(agent).get("_session_reset_epoch", 0) or 0)
 
 
-# The agent attributes ``agent_init`` installs from ``compression:`` that the turn decision reads.
-_CONFIG_FIELDS = (
-    "compression_enabled", "compression_checkpoint_required", "max_compression_attempts",
-    "compression_idle_compact_after_seconds", "codex_app_server_auto_compaction",
-)
-
-
 def compaction_config(agent: Any) -> CompactionConfig:
-    """The agent's compaction flags as a ``CompactionConfig``: each value ``agent_init`` installed, else the
-    config's own default (a host built without ``agent_init``). A value the config refuses keeps its default,
-    so one bad flag never takes the others with it. Read live: a config reload or a test flips the attribute."""
-    from agent.compaction.config import CompactionConfig
+    """The agent's compaction flags as a ``CompactionConfig`` (``host_views.compaction_config_of``, the one
+    reader): each value ``agent_init`` installed, else the config's own default (a host built without
+    ``agent_init``). A value the config refuses keeps its default, so one bad flag never takes the others with it.
+    Read live: a config reload or a test flips the attribute."""
+    from agent.compaction.host_views import compaction_config_of
 
-    config = CompactionConfig()
-    state = vars(agent)
-    for name in _CONFIG_FIELDS:
-        if name in state:
-            try:
-                config = config.replace(**{name: state[name]})
-            except (TypeError, ValueError):
-                logger.debug("compaction flag %s=%r refused; keeping the default", name, state[name])
-    return config
+    return compaction_config_of(agent)
 
 
 # -- the engine's reading (the session adapter) ----------------------------------------------------------------

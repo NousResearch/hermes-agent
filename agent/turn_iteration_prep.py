@@ -351,9 +351,12 @@ class ApiCallAnnouncement:
 
 def announce_api_call(
     agent: Any, *, messages: Any, api_messages: Any, api_call_count: Any, approx_tokens: Any,
-    total_chars: Any,
+    total_chars: Any, _turn_recall: Any = None,
 ) -> ApiCallAnnouncement:
-    """Print the request summary (verbose) or start the quiet-mode thinking indicator."""
+    """Print the request summary (verbose) or start the quiet-mode thinking indicator. The turn's first
+    request going out also shows its recall indicator (``TurnRecall.announce_first``, once per turn)."""
+    if _turn_recall is not None:
+        _turn_recall.announce_first()
     thinking_spinner = None
     if not agent.quiet_mode:
         agent._vprint(f"\n{agent.log_prefix}🔄 Making API call #{api_call_count}/{agent.max_iterations}...")

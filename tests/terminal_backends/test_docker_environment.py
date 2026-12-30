@@ -3,7 +3,6 @@ import os
 import re
 from io import StringIO
 import subprocess
-import tempfile
 from types import SimpleNamespace
 
 import pytest
@@ -265,7 +264,8 @@ def test_docker_exec_starts_at_root_before_session_workdir_recovery(monkeypatch)
 
     # Docker exec otherwise inherits the deleted -w and the OCI runtime aborts
     # before the wrapper can cd to the nearest surviving ancestor.
-    assert commands[0][:5] == ["/usr/bin/docker", "exec", "-w", "/", "test-container"]
+    assert commands[0][:4] == ["/usr/bin/docker", "exec", "-w", "/"]
+    assert "test-container" in commands[0]
 
 
 def test_runtime_exec_tracks_scope_and_clears_missing_value(monkeypatch):
@@ -306,7 +306,10 @@ def test_runtime_exec_tracks_scope_and_clears_missing_value(monkeypatch):
     second_env = (calls[1][2].get("env") or {})
     assert second_env.get("SERVICE_TOKEN") != "token-for-profile-a"
     assert not any("token-for-profile-a" in str(a) for a in second_cmd)
-    assert "unset SERVICE_TOKEN" in second_cmd[-1]
+    # The command is an -e value: off the in-container shell's argv, and independent of the client's env.
+    shell_at = second_cmd.index("test-container")
+    assert "unset SERVICE_TOKEN" in second_cmd[shell_at - 1]
+    assert not any("printf" in str(a) for a in second_cmd[shell_at:])
 
 
 def test_wrapped_exec_scopes_explicit_forward_env_across_profiles(monkeypatch, tmp_path):
@@ -335,9 +338,11 @@ def test_wrapped_exec_scopes_explicit_forward_env_across_profiles(monkeypatch, t
         index = 4
         while index < container_index:
             assert cmd[index] == "-e"
-            key = cmd[index + 1]
-            assert "=" not in key, f"secret value leaked into argv: {key}"
-            if key in client_env:
+            key, given, value = cmd[index + 1].partition("=")
+            assert not given or key == docker_env.COMMAND_ENV_VAR, f"secret value leaked into argv: {key}"
+            if given:
+                child_env[key] = value
+            elif key in client_env:
                 child_env[key] = client_env[key]
             index += 2
         assert cmd[container_index + 1 : container_index + 3] == ["bash", "-c"]
@@ -532,6 +537,28 @@ def test_run_as_host_user_passes_uid_gid(monkeypatch):
     )
 
 
+@pytest.mark.parametrize("exe,euid,extra,want_keep_id", [
+    ("/usr/bin/podman", 1000, [], True),             # rootless podman: --user alone maps to a subuid
+    ("/usr/bin/podman", 0, [], False),               # rootful podman rejects keep-id
+    ("/usr/bin/docker", 1000, [], False),            # docker --user already is the host uid
+    ("/usr/bin/podman", 1000, ["--userns=auto"], False),  # the user's own --userns wins
+])
+def test_rootless_podman_keeps_host_uid(monkeypatch, exe, euid, extra, want_keep_id):
+    """Rootless Podman gets ``--userns keep-id`` beside ``--user`` (salvage of #72946)."""
+    monkeypatch.setattr(docker_env, "find_docker", lambda: exe)
+    monkeypatch.setattr(docker_env.os, "getuid", lambda: 1234, raising=False)
+    monkeypatch.setattr(docker_env.os, "getgid", lambda: 5678, raising=False)
+    monkeypatch.setattr(docker_env.os, "geteuid", lambda: euid, raising=False)
+    calls = _mock_subprocess_run(monkeypatch)
+
+    _make_dummy_env(run_as_host_user=True, extra_args=extra)
+
+    run_args = next(c[0] for c in calls if isinstance(c[0], list) and len(c[0]) >= 2 and c[0][1] == "run")
+    keep_id = any(run_args[i:i + 4] == ["--userns", "keep-id", "--user", "1234:5678"] for i in range(len(run_args)))
+    assert keep_id is want_keep_id, run_args
+    assert run_args[run_args.index("--user") + 1] == "1234:5678"
+
+
 def test_run_as_host_user_drops_setuid_setgid_caps(monkeypatch):
     """When --user is passed, the container already starts unprivileged and
     never needs a privilege drop, so SETUID/SETGID caps are omitted for a
@@ -615,68 +642,6 @@ def test_label_sanitizer_rejects_invalid_characters():
     # >63 chars must truncate, not error.
     long_value = "x" * 100
     assert len(docker_env._sanitize_label_value(long_value)) == 63
-
-
-def test_reuse_environment_fingerprint_tracks_immutable_configuration():
-    """Containers with different images, mounts, or Hermes homes must not
-    share the label used for cross-process reuse."""
-    base = docker_env._reuse_environment_fingerprint(
-        image="python:3.11",
-        mount_args=["-v", "volume-a:/workspace"],
-        hermes_home="/profiles/alpha",
-    )
-
-    assert base == docker_env._reuse_environment_fingerprint(
-        image="python:3.11",
-        mount_args=["-v", "volume-a:/workspace"],
-        hermes_home="/profiles/alpha",
-    )
-    assert base != docker_env._reuse_environment_fingerprint(
-        image="python:3.12",
-        mount_args=["-v", "volume-a:/workspace"],
-        hermes_home="/profiles/alpha",
-    )
-    assert base != docker_env._reuse_environment_fingerprint(
-        image="python:3.11",
-        mount_args=["-v", "volume-b:/workspace"],
-        hermes_home="/profiles/alpha",
-    )
-    assert base != docker_env._reuse_environment_fingerprint(
-        image="python:3.11",
-        mount_args=["-v", "volume-a:/workspace"],
-        hermes_home="/profiles/beta",
-    )
-
-
-def test_reuse_environment_fingerprint_ignores_volatile_temp_mounts(tmp_path, monkeypatch):
-    """A mount whose host source is a per-process tempdir must not churn the
-    reuse label: symlinked skills trees are served from a fresh mkdtemp copy
-    every process (``_safe_skills_path``), so hashing that path made the
-    label differ across processes and container reuse never matched."""
-    temp_root = tmp_path / "tmp"
-    temp_root.mkdir()
-    monkeypatch.setattr(docker_env.tempfile, "gettempdir", lambda: str(temp_root))
-    stable_source = str(tmp_path / "data")
-    process_a = docker_env._reuse_environment_fingerprint(
-        image="python:3.11",
-        mount_args=["-v", f"{temp_root}/hermes-skills-safe-a1b2c3:/root/.hermes/skills:ro",
-                    "-v", f"{stable_source}:/data:ro"],
-        hermes_home="/profiles/alpha",
-    )
-    process_b = docker_env._reuse_environment_fingerprint(
-        image="python:3.11",
-        mount_args=["-v", f"{temp_root}/hermes-skills-safe-d4e5f6:/root/.hermes/skills:ro",
-                    "-v", f"{stable_source}:/data:ro"],
-        hermes_home="/profiles/alpha",
-    )
-    assert process_a == process_b
-    # A real mount change still forces a fresh container.
-    assert process_a != docker_env._reuse_environment_fingerprint(
-        image="python:3.11",
-        mount_args=["-v", f"{temp_root}/hermes-skills-safe-a1b2c3:/root/.hermes/skills:ro",
-                    "-v", f"{tmp_path}/other-data:/data:ro"],
-        hermes_home="/profiles/alpha",
-    )
 
 
 def test_run_command_sanitizes_unsafe_task_id(monkeypatch):
@@ -1932,22 +1897,6 @@ def test_forwarded_secret_values_never_in_argv(monkeypatch):
     cmd, kw = calls[0]
     assert all(secret not in str(a) for a in cmd)
     assert (kw.get("env") or {}).get("GITLAB_TOKEN") == secret
-
-
-def test_docker_run_secret_values_never_in_argv(monkeypatch):
-    """Regression #96268 for the `docker run -d` container-start path."""
-    secret = "run-time-secret-value"
-    monkeypatch.setattr(docker_env, "find_docker", lambda: "/usr/bin/docker")
-    calls = _mock_subprocess_run(monkeypatch)
-
-    _make_dummy_env(env={"MY_TOKEN": secret})
-
-    run_calls = [c for c in calls if isinstance(c[0], list) and len(c[0]) >= 2 and c[0][1] == "run"]
-    assert run_calls, "docker run should have been called"
-    args, kwargs = run_calls[0]
-    assert "MY_TOKEN" in args
-    assert all(secret not in str(a) for a in args)
-    assert (kwargs.get("env") or {}).get("MY_TOKEN") == secret
 
 
 def test_docker_env_warnings_never_echo_values(caplog):

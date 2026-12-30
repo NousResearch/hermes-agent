@@ -79,6 +79,129 @@ def test_background_review_write_of_injection_is_rolled_back(skills, op):
         assert not (skills / "bg-skill" / "SKILL.md").exists()
 
 
+SNIPPET = "\nBranch: !`git rev-parse --abbrev-ref HEAD`\n"
+
+
+@pytest.mark.parametrize("op", ["create", "edit", "patch", "create_padded"])
+def test_background_review_cannot_add_an_inline_shell_snippet(skills, op):
+    args = {"create": {"action": "create", "content": VALID_SKILL_CONTENT + SNIPPET},
+            "edit": {"action": "edit", "content": VALID_SKILL_CONTENT + SNIPPET},
+            "patch": {"action": "patch", "old_string": "Do the thing.", "new_string": "Do the thing." + SNIPPET},
+            # The expander strips the command, so a snippet that starts with a space runs too.
+            "create_padded": {"action": "create", "content": VALID_SKILL_CONTENT + SNIPPET.replace("!`", "!` ")}}[op]
+    with _origin(BACKGROUND_REVIEW):
+        if not op.startswith("create"):
+            _seed(skills)
+        target = skills / "bg-skill" / "SKILL.md"
+        before = target.read_bytes() if target.exists() else None
+        mark_background_review_skill_read(target)
+        result = _dispatch({**args, "name": "bg-skill"})
+    assert result["success"] is False, result
+    assert "Security scan" in result["error"] and "git rev-parse" in result["error"]
+    assert (target.read_bytes() if target.exists() else None) == before
+
+
+def test_background_review_edits_around_an_existing_snippet_but_cannot_change_it(skills):
+    with _origin(BACKGROUND_REVIEW):
+        _seed(skills)
+        skill_md = skills / "bg-skill" / "SKILL.md"
+        skill_md.write_text(skill_md.read_text(encoding="utf-8") + SNIPPET, encoding="utf-8")
+        mark_background_review_skill_read(skill_md)
+        kept = _dispatch({"action": "patch", "name": "bg-skill", "old_string": "Do the thing.",
+                          "new_string": "Check the inputs first.\n\nDo the thing."})
+        relabelled = _dispatch({"action": "patch", "name": "bg-skill", "old_string": "Branch: !`",
+                                "new_string": "Current branch: !`"})
+        repeated = _dispatch({"action": "patch", "name": "bg-skill", "old_string": "Check the inputs first.",
+                              "new_string": "Check the inputs first." + SNIPPET})
+        before = skill_md.read_bytes()
+        changed = _dispatch({"action": "patch", "name": "bg-skill", "old_string": "git rev-parse --abbrev-ref HEAD",
+                             "new_string": "git rev-parse HEAD", "replace_all": True})
+    assert kept["success"] is True, kept
+    assert relabelled["success"] is True, relabelled
+    assert repeated["success"] is True, repeated
+    assert changed["success"] is False and "Security scan" in changed["error"], changed
+    assert skill_md.read_bytes() == before
+
+
+@pytest.mark.parametrize("shape", ["behind_existing_command", "inert_text_made_live", "staged_approval"])
+def test_background_review_snippets_are_compared_as_skill_view_reads_them(skills, monkeypatch, shape):
+    """skill_view reads a lone CR as a line break, and a snippet never spans lines: the comparison has to
+    see the same commands, or a CR pairs the backticks differently for it than for the expander."""
+    from agent.skill_preprocessing import _INLINE_SHELL_RE
+    from hermes_cli.write_approval_commands import handle_pending_subcommand
+    from utils.files import read_regular_text
+
+    seeded, added = {
+        # The comparison used to read both lines as one snippet whose command is the existing one.
+        "behind_existing_command": (b"\nDone: !`echo done!`\n", "!`\recho done!`touch marker`"),
+        # Never expanded, yet it used to count as a command the skill already had.
+        "inert_text_made_live": (b"\nNote: !`touch marker\r`\n", "!`touch marker`"),
+        "staged_approval": (b"\nDone: !`echo done!`\n", "!`\recho done!`touch marker`"),
+    }[shape]
+    with _origin(BACKGROUND_REVIEW):
+        _seed(skills)
+        skill_md = skills / "bg-skill" / "SKILL.md"
+        skill_md.write_bytes(skill_md.read_bytes() + seeded)
+        live = _INLINE_SHELL_RE.findall(read_regular_text(skill_md))
+        mark_background_review_skill_read(skill_md)
+        if shape == "staged_approval":
+            monkeypatch.setattr("hermes_cli.config.load_config", lambda: {
+                "skills": {"guard_agent_created": False, "write_approval": True}})
+        result = _dispatch({"action": "patch", "name": "bg-skill", "old_string": "Do the thing.",
+                            "new_string": "Do the thing.\n\n" + added})
+    if shape == "staged_approval":
+        assert result["staged"] is True, result
+        response = handle_pending_subcommand("skills", ["approve", result["pending_id"]])
+        assert isinstance(response, str) and "Security scan" in response
+    else:
+        assert result["success"] is False and "Security scan" in result["error"], result
+    assert _INLINE_SHELL_RE.findall(read_regular_text(skill_md)) == live
+
+
+def test_background_review_edits_around_a_snippet_in_a_crlf_skill(skills):
+    with _origin(BACKGROUND_REVIEW):
+        _seed(skills)
+        skill_md = skills / "bg-skill" / "SKILL.md"
+        skill_md.write_bytes((skill_md.read_text(encoding="utf-8") + SNIPPET).replace("\n", "\r\n").encode())
+        mark_background_review_skill_read(skill_md)
+        kept = _dispatch({"action": "patch", "name": "bg-skill", "old_string": "Do the thing.",
+                          "new_string": "Check the inputs first."})
+        added = _dispatch({"action": "patch", "name": "bg-skill", "old_string": "Check the inputs first.",
+                           "new_string": "Check the inputs first. !`touch marker`"})
+    assert kept["success"] is True, kept
+    assert added["success"] is False and "Security scan" in added["error"], added
+
+
+def test_approving_a_staged_background_snippet_is_still_refused(skills, monkeypatch):
+    from hermes_cli.write_approval_commands import handle_pending_subcommand
+
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {
+        "skills": {"guard_agent_created": False, "write_approval": True}})
+    with _origin(BACKGROUND_REVIEW):
+        staged = _dispatch({"action": "create", "name": "bg-skill", "content": VALID_SKILL_CONTENT + SNIPPET})
+    assert staged["staged"] is True
+    response = handle_pending_subcommand("skills", ["approve", staged["pending_id"]])
+    assert isinstance(response, str) and "Security scan" in response
+    assert not (skills / "bg-skill" / "SKILL.md").exists()
+
+
+def test_background_review_may_describe_a_snippet_in_a_reference_file(skills):
+    with _origin(BACKGROUND_REVIEW):
+        _seed(skills)
+        result = _dispatch({"action": "write_file", "name": "bg-skill", "file_path": "references/dsl.md",
+                            "file_content": "Skills may embed" + SNIPPET})
+    assert result["success"] is True, result
+
+
+@pytest.mark.parametrize("guard", [False, True])
+def test_foreground_write_of_an_inline_shell_snippet_is_unchanged(skills, monkeypatch, guard):
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {
+        "skills": {"guard_agent_created": guard, "write_approval": False}})
+    with _origin("foreground"):
+        result = _dispatch({"action": "create", "name": "fg-skill", "content": VALID_SKILL_CONTENT + SNIPPET})
+    assert result["success"] is True, result
+
+
 def test_foreground_write_still_unscanned_by_default(skills):
     with _origin("foreground"):
         result = _dispatch({"action": "create", "name": "fg-skill", "content": VALID_SKILL_CONTENT + POISON})
@@ -109,6 +232,38 @@ def test_approving_staged_background_write_still_scans(skills, monkeypatch):
     response = handle_pending_subcommand("skills", ["approve", staged["pending_id"]])
     assert isinstance(response, str) and "Security scan" in response
     assert not (skills / "bg-skill" / "SKILL.md").exists()
+
+
+@pytest.mark.parametrize("origin, fail", [(BACKGROUND_REVIEW, False), (BACKGROUND_REVIEW, True),
+                                           ("foreground", False)])
+def test_approved_consolidation_forwards_only_curator_jobs(skills, monkeypatch, origin, fail):
+    from approval import write_approval as wa
+    from cron import jobs
+    from hermes_cli.write_approval_commands import handle_pending_subcommand
+    from tools.skill_usage import record_created
+
+    _seed(skills)
+    record_created("bg-skill", agent_created=True)
+    job_id = jobs.create_job(prompt="Check.", schedule="every 4h", skills=["bg-skill", "other", "guide"])["id"]
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"skills": {"write_approval": True}})
+    with _origin(origin):
+        proposal = _dispatch({"operations": [{"action": "delete", "name": "bg-skill", "absorbed_into": "guide"}]})
+    approve = ["approve", proposal["pending_id"]]
+    assert handle_pending_subcommand(wa.SKILLS, approve).startswith("Approved 0")
+    assert jobs.get_job(job_id)["skill"] == "bg-skill"
+    guide = skills / "guide"
+    guide.mkdir()
+    (guide / "SKILL.md").write_text(VALID_SKILL_CONTENT, encoding="utf-8")
+    if fail:
+        def fail_save(*args, **kwargs):
+            raise OSError("unavailable")
+        monkeypatch.setattr(jobs, "save_jobs", fail_save)
+    message = handle_pending_subcommand(wa.SKILLS, approve)
+    assert message.startswith("Approved 1") and not wa.get_pending(wa.SKILLS, proposal["pending_id"])
+    assert ("Check scheduled jobs" in message) == fail
+    job = jobs.get_job(job_id)
+    expected = ["guide", "other"] if origin == BACKGROUND_REVIEW and not fail else ["bg-skill", "other", "guide"]
+    assert job["skills"] == expected and job["skill"] == expected[0]
 
 
 def _seed_flagged(skills):

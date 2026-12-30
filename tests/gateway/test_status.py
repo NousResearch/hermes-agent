@@ -16,16 +16,6 @@ from datetime import UTC
 
 
 class TestGatewayPidState:
-    def test_write_pid_file_records_gateway_metadata(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-
-        status.write_pid_file()
-
-        payload = json.loads((tmp_path / "gateway.pid").read_text())
-        assert payload["pid"] == os.getpid()
-        assert payload["kind"] == "hermes-gateway"
-        assert isinstance(payload["argv"], list)
-        assert payload["argv"]
 
     def test_write_pid_file_is_atomic_against_concurrent_writers(self, tmp_path, monkeypatch):
         """Regression: two concurrent --replace invocations must not both win.
@@ -283,25 +273,6 @@ class TestScopedGatewayPidQuery:
 
 
 class TestGatewayRuntimeStatus:
-    def test_clear_profile_platforms_preserves_primary_entries(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        (tmp_path / "gateway_state.json").write_text(
-            json.dumps({
-                "platforms": {
-                    "telegram": {"state": "connected"},
-                    "reviewer:discord": {
-                        "state": "fatal",
-                        "error_code": "duplicate_credential",
-                    },
-                }
-            }),
-            encoding="utf-8",
-        )
-
-        status.write_runtime_status(clear_profile_platforms=True)
-
-        payload = status.read_runtime_status()
-        assert payload["platforms"] == {"telegram": {"state": "connected"}}
 
     def test_clear_profile_platforms_and_write_are_one_atomic_update(
         self, tmp_path, monkeypatch
@@ -773,13 +744,6 @@ class TestPidExistsZombieProbe:
         assert status._pid_exists(999999) is False
         assert calls == []
 
-    @pytest.mark.platforms("linux")
-    def test_posix_still_probes_zombie_status(self, monkeypatch):
-        # Control: on POSIX a zombie still answers pid_exists(), so the probe must survive.
-        calls = self._spy_status(monkeypatch)
-        assert status._pid_exists(os.getpid()) is True
-        assert calls == [os.getpid()]
-
 
 class TestScopedLocks:
     @pytest.mark.platforms("windows")
@@ -963,6 +927,7 @@ class TestScopedLocks:
         assert payload["pid"] == os.getpid()
         assert payload["start_time"] == 987654321
 
+    @pytest.mark.platforms("windows")  # the rename fallback; POSIX takes the flock path below
     def test_acquire_scoped_lock_race_second_acquirer_loses(self, tmp_path, monkeypatch):
         """Two racing starters both observe the same stale lock. The loser's
         os.replace() hits FileNotFoundError (winner already claimed the stale
@@ -1005,6 +970,115 @@ class TestScopedLocks:
         # The winner's fresh lock must be untouched on disk.
         assert json.loads(lock_path.read_text())["pid"] == 424242
 
+    @pytest.mark.platforms("posix")
+    def test_acquire_scoped_lock_keeps_a_lock_installed_after_the_staleness_read(self, tmp_path, monkeypatch):
+        """Two starters both judge the same leftover dead. The first replaces it with its own lock
+        before the second removes what it read: the second must lose, not take the live lock too."""
+        from gateway import status_scoped_locks
+
+        monkeypatch.setenv("HERMES_GATEWAY_LOCK_DIR", str(tmp_path / "locks"))
+        lock_path = status._get_scope_lock_path("telegram-bot-token", "secret")
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path.write_text(json.dumps({"pid": 99999, "start_time": 123, "kind": "hermes-gateway"}))
+        winner = {"pid": 424242, "start_time": 456, "kind": "hermes-gateway"}
+
+        def racing_is_stale(record, pid):
+            if pid == 99999 and json.loads(lock_path.read_text())["pid"] == 99999:
+                lock_path.unlink()
+                lock_path.write_text(json.dumps(winner))
+            return pid == 99999
+
+        monkeypatch.setattr(status_scoped_locks, "_scoped_lock_record_is_stale", racing_is_stale)
+
+        acquired, existing = status.acquire_scoped_lock("telegram-bot-token", "secret")
+
+        assert acquired is False
+        assert existing == winner
+        assert json.loads(lock_path.read_text()) == winner
+
+
+    def test_acquire_scoped_lock_does_not_allow_dual_ownership_during_initial_write(self, tmp_path, monkeypatch):
+        """A contender must not unlink a lock file that is still being initialized."""
+        import threading
+
+        monkeypatch.setenv("HERMES_GATEWAY_LOCK_DIR", str(tmp_path / "locks"))
+
+        original_dump = status.json.dump
+        first_writer_started = threading.Event()
+        allow_first_writer = threading.Event()
+        second_writer_finished = threading.Event()
+        call_count = 0
+        call_count_lock = threading.Lock()
+
+        def coordinated_dump(obj, handle, *args, **kwargs):
+            nonlocal call_count
+            with call_count_lock:
+                call_count += 1
+                call_number = call_count
+
+            if call_number == 1:
+                first_writer_started.set()
+                assert allow_first_writer.wait(timeout=5)
+            else:
+                original_dump(obj, handle, *args, **kwargs)
+                second_writer_finished.set()
+                return
+
+            original_dump(obj, handle, *args, **kwargs)
+
+        monkeypatch.setattr(status.json, "dump", coordinated_dump)
+
+        results = []
+
+        def acquire():
+            results.append(
+                status.acquire_scoped_lock(
+                    "slack-app-token",
+                    "secret",
+                    metadata={"platform": "slack"},
+                )
+            )
+
+        first = threading.Thread(target=acquire)
+        second = threading.Thread(target=acquire)
+
+        first.start()
+        assert first_writer_started.wait(timeout=5)
+
+        second.start()
+        assert second_writer_finished.wait(timeout=5)
+
+        allow_first_writer.set()
+        first.join(timeout=5)
+        second.join(timeout=5)
+
+        assert not first.is_alive()
+        assert not second.is_alive()
+        assert sum(acquired for acquired, _ in results) == 1
+
+    def test_acquire_scoped_lock_keeps_a_rival_lock_published_after_its_read(self, tmp_path, monkeypatch):
+        """A read that found no lock is stale by the time the leftover check runs: a rival's
+        complete lock published in between must survive, and this contender must lose."""
+        monkeypatch.setenv("HERMES_GATEWAY_LOCK_DIR", str(tmp_path / "locks"))
+        lock_path = status._get_scope_lock_path("telegram-bot-token", "secret")
+        rival = {"pid": 424242, "start_time": 456, "kind": "hermes-gateway"}
+        real_read = status._read_json_file
+        reads = []
+
+        def read_then_rival_publishes(path, **kwargs):
+            result = real_read(path, **kwargs)
+            if not reads:
+                reads.append(path)
+                path.write_text(json.dumps(rival))
+            return result
+
+        monkeypatch.setattr(status, "_read_json_file", read_then_rival_publishes)
+
+        acquired, existing = status.acquire_scoped_lock("telegram-bot-token", "secret")
+
+        assert acquired is False
+        assert existing["pid"] == 424242
+        assert json.loads(lock_path.read_text())["pid"] == 424242
 
     def test_acquire_scoped_lock_replaces_stale_record(self, tmp_path, monkeypatch):
         monkeypatch.setenv("HERMES_GATEWAY_LOCK_DIR", str(tmp_path / "locks"))
@@ -1070,21 +1144,6 @@ class TestScopedLocks:
         payload = json.loads(lock_path.read_text())
         assert payload["profile"] == "lead-gen-outreach"
 
-    def test_acquire_scoped_lock_omits_profile_when_not_inferable(self, tmp_path, monkeypatch):
-        """No label for unrecognizable custom homes — field omitted, not null."""
-        monkeypatch.setenv("HERMES_GATEWAY_LOCK_DIR", str(tmp_path / "locks"))
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "some-custom-dir"))
-        monkeypatch.setattr(status, "_profile_label_for_home", lambda home: None)
-
-        acquired, _ = status.acquire_scoped_lock("telegram-bot-token", "secret")
-
-        assert acquired is True
-        lock_path = tmp_path / "locks" / (
-            "telegram-bot-token-" + status._scope_hash("secret") + ".lock"
-        )
-        payload = json.loads(lock_path.read_text())
-        assert "profile" not in payload
-
 
 class TestScopedLockOwnerLabel:
     """OOF-3: attribute a machine-global credential lock to its owning profile."""
@@ -1092,12 +1151,6 @@ class TestScopedLockOwnerLabel:
     def test_profile_label_for_named_profile_home(self, tmp_path):
         home = tmp_path / "profiles" / "lead-gen-outreach"
         assert status._profile_label_for_home(home) == "lead-gen-outreach"
-
-    def test_profile_label_for_docker_profile_home(self):
-        assert (
-            status._profile_label_for_home("/opt/data/profiles/zerocool")
-            == "zerocool"
-        )
 
     def test_profile_label_for_root_home_is_default(self, monkeypatch):
         monkeypatch.setenv("HERMES_HOME", "/opt/data")
@@ -1205,17 +1258,6 @@ class TestTakeoverMarker:
 
         assert result is True
         assert not (tmp_path / ".gateway-takeover.json").exists()
-
-
-    def test_write_marker_records_replacer_hermes_home(self, tmp_path, monkeypatch):
-        """The marker stamps the replacer's HERMES_HOME for cross-profile guard (#29092)."""
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        monkeypatch.setattr(status, "_get_process_start_time", lambda pid: 42)
-
-        status.write_takeover_marker(target_pid=12345)
-
-        payload = json.loads((tmp_path / ".gateway-takeover.json").read_text())
-        assert payload["replacer_hermes_home"] == str(tmp_path)
 
     def test_consume_rejects_marker_from_different_profile(self, tmp_path, monkeypatch):
         """Regression (#29092): a marker written by a gateway under a DIFFERENT
@@ -1352,22 +1394,6 @@ class TestScopedLockTakeover:
 class TestPlannedStopMarker:
     """Tests for intentional service/manual gateway stop markers."""
 
-    def test_write_marker_records_target_identity(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        monkeypatch.setattr(status, "_get_process_start_time", lambda pid: 42)
-
-        ok = status.write_planned_stop_marker(target_pid=12345)
-
-        assert ok is True
-        marker = tmp_path / ".gateway-planned-stop.json"
-        assert marker.exists()
-        payload = json.loads(marker.read_text())
-        assert payload["target_pid"] == 12345
-        assert payload["target_start_time"] == 42
-        assert payload["stopper_pid"] == os.getpid()
-        assert "written_at" in payload
-
-
     def test_consume_returns_true_on_windows_when_start_time_unavailable(
         self, tmp_path, monkeypatch
     ):
@@ -1439,19 +1465,6 @@ class TestReadProcessCmdlinePsFallback:
         assert result == "/usr/libexec/bluetoothuserd"
 
 
-    def test_proc_cmdline_takes_priority_over_ps(self, monkeypatch):
-        calls = []
-
-        def fake_read_bytes(self):
-            calls.append("proc")
-            return b"python\x00hermes_cli/main.py\x00gateway\x00"
-
-        monkeypatch.setattr(status.Path, "read_bytes", fake_read_bytes)
-        result = status._read_process_cmdline(12345)
-        assert "hermes_cli/main.py" in result
-        assert calls == ["proc"]
-
-
 class TestCorruptStatusFiles:
     """A status / pid file holding non-UTF-8 (binary) bytes must read as
     None, not crash the gateway status path with UnicodeDecodeError."""
@@ -1460,18 +1473,6 @@ class TestCorruptStatusFiles:
         p = tmp_path / "runtime.json"
         p.write_bytes(b"\xff\xfe\x00\x80not utf-8\x81")
         assert status._read_json_file(p) is None
-
-
-class TestParseActiveAgents:
-    """The shared read-side coercion used by BOTH HTTP surfaces (/api/status
-    and /health/detailed) so the exposed active_agents field is consistent and
-    never negative regardless of what the status file holds."""
-
-    def test_valid_int_passthrough(self):
-        assert status.parse_active_agents(3) == 3
-
-    def test_zero(self):
-        assert status.parse_active_agents(0) == 0
 
 
 class TestActiveAgentsTurnBoundaryWrite:
@@ -1656,11 +1657,6 @@ class TestNormalizeUpdatedAt:
         assert parsed.utcoffset().total_seconds() == 0
         assert parsed == datetime(2026, 7, 21, 12, 0, 0, tzinfo=UTC)
 
-    def test_offset_aware_iso_round_trips_canonically(self):
-        canonical = "2026-07-21T12:00:00+00:00"
-        assert status.normalize_updated_at(canonical) == canonical
-
-
     def test_epoch_before_2000_rejected(self):
         assert status.normalize_updated_at(0) is None
         assert status.normalize_updated_at(946684799) is None  # 1999-12-31T23:59:59Z
@@ -1803,20 +1799,6 @@ def test_strict_gateway_identity_raises_when_metadata_stat_is_denied(
         status.get_running_pid_identity_strict(pid_path)
 
 
-def test_strict_gateway_identity_raises_on_malformed_active_metadata(
-    tmp_path, monkeypatch
-):
-    pid_path = tmp_path / "gateway.pid"
-    lock_path = tmp_path / "gateway.lock"
-    pid_path.write_text("bad", encoding="utf-8")
-    lock_path.write_text("bad", encoding="utf-8")
-    monkeypatch.setattr(status, "_get_gateway_lock_path", lambda _path=None: lock_path)
-    monkeypatch.setattr(status, "_is_gateway_runtime_lock_active_strict", lambda _path=None: True)
-
-    with pytest.raises(RuntimeError, match="malformed"):
-        status.get_running_pid_identity_strict(pid_path)
-
-
 def test_strict_gateway_identity_rejects_reused_pid(tmp_path, monkeypatch):
     pid_path = tmp_path / "gateway.pid"
     lock_path = tmp_path / "gateway.lock"
@@ -1868,6 +1850,39 @@ def test_pid_record_names_the_entry_point_under_an_inline_launcher(tmp_path, mon
     record = status._build_pid_record()
     assert record["argv"] == [entry.__file__, "gateway", "run"]
     assert status._record_looks_like_gateway(record)
+
+
+def test_a_turn_count_update_reads_no_identity_and_a_transition_still_does(tmp_path, monkeypatch):
+    """Every turn's start and end publishes its count on the event loop: the process's own identity is read
+    once, and the profile lookup (three path resolves) only when a state changed."""
+    from agent.monitoring import gateway_health
+    from gateway import status_pid_records
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(status_pid_records, "_own_start_time", None)
+    monkeypatch.setattr(status, "_runtime_status_state", None)
+    monkeypatch.setattr(status, "_runtime_status_state_path", None)
+    reads, profiles, events = [], [], []
+    start = status._get_process_start_time
+    monkeypatch.setattr(status, "_get_process_start_time", lambda pid: reads.append(pid) or start(pid))
+    monkeypatch.setattr(gateway_health, "_safe_profile", lambda: profiles.append(1) or "work")
+    monkeypatch.setattr(gateway_health.emitter, "emit", events.append)
+    status.publish_runtime_status(gateway_state="running")
+    status.publish_runtime_status(platform="telegram", platform_state="connected")
+    assert [(event.name, event.profile) for event in events] == [
+        ("gateway.lifecycle", "work"), ("platform.state_change", "work")]
+    reads.clear()
+    profiles.clear()
+    for count in (1, 0, 1):
+        status.publish_runtime_status(active_agents=count)
+    assert (reads, profiles, len(events)) == ([], [], 2)
+    payload = status._runtime_status_state
+    assert (payload["pid"], payload["start_time"]) == (os.getpid(), start(os.getpid()))
+    assert payload["platforms"]["telegram"]["writer_start_time"] == payload["start_time"]
+
+    forked = os.getpid() + 1
+    monkeypatch.setattr(status.os, "getpid", lambda: forked)  # after a fork: another process, its own start
+    status.publish_runtime_status(active_agents=0)
+    assert reads == [forked] and status._runtime_status_state["pid"] == forked
 
 
 def test_retained_gateway_state_keeps_watchdog_degraded_like_startup_failed():

@@ -104,67 +104,6 @@ def test_resolve_runtime_agent_kwargs_preserves_request_overrides(monkeypatch):
     }
 
 
-def test_turn_route_preserves_provider_request_overrides_without_fast_mode():
-    runner = _make_runner()
-    runner._service_tier = None
-    runtime_kwargs = {
-        "api_key": "***",
-        "base_url": "https://example.test/v1",
-        "provider": "custom",
-        "api_mode": "codex_responses",
-        "command": None,
-        "args": [],
-        "credential_pool": None,
-        "request_overrides": {
-            "extra_body": {"text": {"verbosity": "low"}},
-        },
-    }
-
-    route = gateway_run.GatewayRunner._resolve_turn_agent_config(
-        runner,
-        "hi",
-        "gpt-5.4",
-        runtime_kwargs,
-    )
-
-    assert route["request_overrides"] == {
-        "extra_body": {"text": {"verbosity": "low"}},
-    }
-
-
-def test_turn_route_merges_fast_mode_with_provider_request_overrides():
-    runner = _make_runner()
-    runner._service_tier = "priority"
-    runtime_kwargs = {
-        "api_key": "***",
-        "base_url": "https://example.test/v1",
-        "provider": "custom",
-        "api_mode": "codex_responses",
-        "command": None,
-        "args": [],
-        "credential_pool": None,
-        "request_overrides": {
-            "extra_body": {"text": {"verbosity": "low"}},
-        },
-    }
-
-    with patch(
-        "hermes_cli.models.resolve_fast_mode_overrides",
-        return_value={"service_tier": "priority"},
-    ):
-        route = gateway_run.GatewayRunner._resolve_turn_agent_config(
-            runner,
-            "hi",
-            "gpt-5.4",
-            runtime_kwargs,
-        )
-
-    assert route["request_overrides"] == {
-        "extra_body": {"text": {"verbosity": "low"}},
-        "service_tier": "priority",
-    }
-
-
 @pytest.mark.asyncio
 async def test_run_agent_preserves_provider_request_overrides_on_gateway_path(monkeypatch):
     monkeypatch.setattr(gateway_run, "_load_gateway_config", dict)

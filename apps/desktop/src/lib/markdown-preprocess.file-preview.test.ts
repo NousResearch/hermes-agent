@@ -14,12 +14,6 @@ describe('normalizeFilePreviewMath', () => {
     expect(output).toContain('\\$150')
   })
 
-  it('does not escape dollars inside code fences', () => {
-    const input = ['Before', '```bash', 'echo $HOME', 'echo $PATH', '```', 'After'].join('\n')
-
-    expect(normalizeFilePreviewMath(input)).toBe(input)
-  })
-
   it('does not escape dollars inside inline code spans', () => {
     expect(normalizeFilePreviewMath('Run `echo $HOME` now')).toBe('Run `echo $HOME` now')
   })

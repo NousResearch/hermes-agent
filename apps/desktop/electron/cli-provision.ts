@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import * as fs from 'node:fs'
+import fs from 'node:fs'
 import path from 'node:path'
 
 import { compareBundleVersions } from './mac-applications-guard'
@@ -12,29 +12,61 @@ type ProvisionFs = Pick<
 > &
   Partial<Pick<typeof fs, 'readFileSync'>>
 
-/** Remove only the absolute, same-name links this bundle's provisioner creates. */
-export function removeBundleCliLinks(payloadRoot: string, binDir: string): void {
-  if (!fs.existsSync(binDir)) {
-    return
+function matchingBundleCliLinks(payloadRoot: string, binDir: string): string[] {
+  let entries: fs.Dirent[]
+
+  try {
+    entries = fs.readdirSync(binDir, { withFileTypes: true })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return []
+    }
+
+    throw error
   }
 
   const payloadBin: string = path.resolve(payloadRoot, 'bin')
+  const links: string[] = []
 
-  for (const entry of fs.readdirSync(binDir, { withFileTypes: true })) {
+  for (const entry of entries) {
     if (!entry.isSymbolicLink()) {
       continue
     }
 
     const link: string = path.join(binDir, entry.name)
-    const destination: string = fs.readlinkSync(link)
+    let destination: string
+
+    try {
+      destination = fs.readlinkSync(link)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        continue
+      }
+
+      throw error
+    }
 
     if (
       path.isAbsolute(destination) &&
       path.dirname(destination) === payloadBin &&
       path.basename(destination) === entry.name
     ) {
-      fs.unlinkSync(link)
+      links.push(link)
     }
+  }
+
+  return links
+}
+
+/** True when any absolute, same-name managed symlink in `binDir` points into `payloadRoot/bin`. */
+export function hasBundleCliLinks(payloadRoot: string, binDir: string): boolean {
+  return matchingBundleCliLinks(payloadRoot, binDir).length > 0
+}
+
+/** Remove only the absolute, same-name links this bundle's provisioner creates. */
+export function removeBundleCliLinks(payloadRoot: string, binDir: string): void {
+  for (const link of matchingBundleCliLinks(payloadRoot, binDir)) {
+    fs.unlinkSync(link)
   }
 }
 
@@ -116,6 +148,59 @@ export function shouldProvisionBundledCliLinks(
   return !location
 }
 
+function isOwnedBundledLinkTarget(destination: string, name: string): boolean {
+  const bin = path.dirname(destination)
+
+  return (
+    path.isAbsolute(destination) &&
+    path.basename(destination) === name &&
+    path.basename(bin) === 'bin' &&
+    path.basename(path.dirname(bin)) === 'agent-payload'
+  )
+}
+
+/**
+ * True when `provisionCliLinks` would replace an existing bundled CLI symlink pointing at a
+ * different build (either a superseded live link or a dangling bundled link), or when
+ * inspection fails with an error other than `ENOENT` (fail closed so callers still gate).
+ */
+export function wouldReplaceBundledCliLink(
+  commands: Readonly<Record<string, string>>,
+  binDir: string,
+  io: ProvisionFs = fs
+): boolean {
+  for (const source of Object.values(commands)) {
+    const name: string = path.basename(source)
+    const target = path.join(binDir, name)
+
+    try {
+      const existing = io.lstatSync(target, { throwIfNoEntry: false })
+
+      if (!existing?.isSymbolicLink()) {
+        continue
+      }
+
+      const destination = io.readlinkSync(target)
+
+      if (!isOwnedBundledLinkTarget(destination, name) || destination === source) {
+        continue
+      }
+
+      if (!resolves(io, target) || supersededBuild(destination, source, io, () => undefined)) {
+        return true
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        continue
+      }
+
+      return true
+    }
+  }
+
+  return false
+}
+
 export function provisionCliLinks(
   commands: Readonly<Record<string, string>>,
   binDir: string,
@@ -152,14 +237,10 @@ export function provisionCliLinks(
       }
 
       const destination = io.readlinkSync(target)
-      const bin = path.dirname(destination)
 
       // Only bundled CLI links have this absolute destination shape.
       if (
-        !path.isAbsolute(destination) ||
-        path.basename(destination) !== name ||
-        path.basename(bin) !== 'bin' ||
-        path.basename(path.dirname(bin)) !== 'agent-payload' ||
+        !isOwnedBundledLinkTarget(destination, name) ||
         (resolves(io, target) && !supersededBuild(destination, source, io, log))
       ) {
         continue

@@ -23,6 +23,7 @@ from pathlib import Path
 from xml.parsers.expat import ExpatError
 
 # Top-level: the update's post-swap gateway resume must not import from the replaced tree.
+from hermes_cli.gateway_bundled_env import systemd_unquoted
 from hermes_cli.gateway_launcher_viability import refuse_unbootable_launcher_write
 from hermes_cli.gateway_service_writes import UNKNOWN_ACCOUNT, refuse_unknown_unit_account
 from hermes_cli.gateway_systemd_unit_text import account_ids, installed_unit_account
@@ -366,7 +367,9 @@ def service_definition_homes(definition: str) -> list[str]:
     """Every HERMES_HOME a gateway service definition sets: systemd ``Environment=``, launchd
     ``EnvironmentVariables``, the Windows ``gateway.cmd`` ``set`` line and the ``gateway.vbs`` env item."""
     import re
-    homes = re.findall(r'HERMES_HOME=([^"\r\n]+)', definition)
+    unit_line = r'^Environment="HERMES_HOME=((?:[^"\\\r\n]|\\.)+)"[ \t]*$'  # as Hermes quotes it
+    homes = [systemd_unquoted(home) for home in re.findall(unit_line, definition, flags=re.MULTILINE)]
+    homes += re.findall(r'HERMES_HOME=([^"\r\n]+)', re.sub(unit_line, "", definition, flags=re.MULTILINE))
     homes += re.findall(r"<key>HERMES_HOME</key>\s*<string>(.*?)</string>", definition, flags=re.DOTALL)
     homes += re.findall(r'Item\("HERMES_HOME"\)\s*=\s*"([^"\r\n]+)"', definition)
     return homes

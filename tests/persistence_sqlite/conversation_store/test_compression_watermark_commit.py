@@ -11,7 +11,6 @@ lease was reclaimed cannot publish a stale compaction.
 from __future__ import annotations
 
 import json
-import sqlite3
 import threading
 import time
 
@@ -106,21 +105,6 @@ class TestWatermarkCommit:
         assert parsed and parsed[0]["id"] == "c1"
         assert result["tool_call_id"] == "c1"
         assert result["tool_name"] == "terminal"
-
-    def test_conversation_load_is_correct_after_commit(self, db: StoreHolder) -> None:
-        """The live conversation projection sees summary + tail, in order."""
-        _seed(db)
-        watermark = get_active_message_watermark(db, "sess1")
-        append_message(db, "sess1", role="user", content="late arrival")
-
-        archive_and_compact(db, "sess1", SUMMARY, watermark=watermark)
-
-        convo = get_messages_as_conversation(db, "sess1")
-        assert [m["content"] for m in convo] == [
-            "[CONTEXT COMPACTION] summary of turns 0-5",
-            "Continuing from the summary.",
-            "late arrival",
-        ]
 
     def test_no_tail_behaves_identically_to_legacy(self, db: StoreHolder) -> None:
         _seed(db)

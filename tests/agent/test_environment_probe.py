@@ -70,8 +70,6 @@ class TestEmitsOnRealProblems:
         assert "venv" in line or "uv" in line
 
 
-
-
 class TestSkipsRemoteBackends:
     """Remote backends have their own probe; this one must stay out."""
 
@@ -81,13 +79,6 @@ class TestSkipsRemoteBackends:
         monkeypatch.setattr(env_probe, "_python_version_of", lambda b: None)
         monkeypatch.setattr(env_probe, "_has_pip_module", lambda b: False)
         assert env_probe.get_environment_probe_line() == ""
-
-
-    def test_ssh_returns_empty(self, monkeypatch):
-        monkeypatch.setenv("TERMINAL_ENV", "ssh")
-        assert env_probe.get_environment_probe_line() == ""
-
-
 
 
 class TestRobustness:

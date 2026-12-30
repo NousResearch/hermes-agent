@@ -3,7 +3,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { evictConnectionCaches, rosterSourceCooldowns } from './connection-caches'
 import {
   enumerateHttpRosterSource,
-  FleetRosterDialGuard,
   isRosterOverloadFailure,
   ROSTER_FAIL_COOLDOWN_CAP_MS,
   ROSTER_FAIL_COOLDOWN_MS,
@@ -26,6 +25,15 @@ describe('fleet roster overload backoff policy', () => {
     ).toBe(false)
     expect(isRosterOverloadFailure(Object.assign(new Error('Unauthorized'), { statusCode: 401 }))).toBe(false)
     expect(isRosterOverloadFailure(new Error('Request timed out'), true)).toBe(false)
+    expect(isRosterOverloadFailure(Object.assign(new Error('Session timed out'), { statusCode: 403 }))).toBe(false)
+    expect(isRosterOverloadFailure(Object.assign(new Error('Cancelled'), { name: 'AbortError' }))).toBe(false)
+    expect(isRosterOverloadFailure(new Error('connect ECONNREFUSED 127.0.0.1:503'))).toBe(false)
+    const dns = Object.assign(new Error('host not found'), { code: 'ENOTFOUND' })
+    expect(isRosterOverloadFailure(new Error('connection timed out or host not found', { cause: dns }))).toBe(false)
+    expect(isRosterOverloadFailure(new Error('401: session timed out'))).toBe(false)
+    expect(isRosterOverloadFailure(new DOMException('Request expired', 'TimeoutError'))).toBe(true)
+    expect(isRosterOverloadFailure(new Error('503: warming up'))).toBe(true)
+    expect(isRosterOverloadFailure(new Error('ticket failed', { cause: { statusCode: 504 } }))).toBe(true)
   })
 
   it('grows cooldown 15s -> 30s -> 60s cap (not 5 minutes)', () => {
@@ -36,214 +44,126 @@ describe('fleet roster overload backoff policy', () => {
     expect(rosterFailCooldownMs(20)).toBe(ROSTER_FAIL_COOLDOWN_CAP_MS)
   })
 
-  it('rests only remote sources on overload, repeats the original error, and counts overlapping failures once', async () => {
-    let now = 1_000
-    const guard = new FleetRosterDialGuard(rosterSourceCooldowns, () => now)
-    const timeoutErr = new Error('Roster enumeration timed out after 8000ms')
-    const dial = vi.fn().mockRejectedValue(timeoutErr)
-
-    // Three overlapping reads start together at t=1000 and fail together at t=9000.
-    const started = now
-    const failDial = async () => {
-      now = 9_000
-      throw timeoutErr
-    }
-
-    await Promise.all([
+  it('counts overlapping failures once and repeats the redacted error until forced recovery', async () => {
+    const dial = vi.fn().mockRejectedValue(new Error('secret timed out'))
+    const read = (force = false) =>
       enumerateHttpRosterSource({
         connection: { id: 'cloud-1' },
-        dialAndFetch: failDial,
-        guard,
+        dialAndFetch: dial,
+        force,
         needsSignIn: () => false,
-        now: () => started,
-        redact: s => s,
-        sourceKind: 'cloud'
-      }),
-      enumerateHttpRosterSource({
-        connection: { id: 'cloud-1' },
-        dialAndFetch: failDial,
-        guard,
-        needsSignIn: () => false,
-        now: () => started,
-        redact: s => s,
-        sourceKind: 'cloud'
-      }),
-      enumerateHttpRosterSource({
-        connection: { id: 'cloud-1' },
-        dialAndFetch: failDial,
-        guard,
-        needsSignIn: () => false,
-        now: () => started,
-        redact: s => s,
+        redact: s => s.replace('secret', '[redacted]'),
         sourceKind: 'cloud'
       })
-    ])
 
-    // Overlapping failures counted ONCE: cooldown is 15s, not 60s.
+    const [first] = await Promise.all([read(), read(), read()])
     expect(rosterSourceCooldowns.get('cloud-1')?.failCount).toBe(1)
-
-    // Poll during cooldown skips dialing and repeats the original error string.
-    const resting = await enumerateHttpRosterSource({
-      connection: { id: 'cloud-1' },
-      dialAndFetch: dial,
-      guard,
-      needsSignIn: () => false,
-      now: () => now,
-      redact: s => s,
-      sourceKind: 'cloud'
-    })
-
-    expect(dial).not.toHaveBeenCalled()
+    expect(first.error).toBe('[redacted] timed out')
+    const resting = await read()
     expect(resting.profiles).toBeNull()
-    expect(resting.error).toBe('Roster enumeration timed out after 8000ms')
+    expect(resting.error).toBe(first.error)
+    expect(dial).toHaveBeenCalledTimes(3)
 
-    // Explicit { force: true } bypasses cooldown immediately and recovers on success.
-    dial.mockResolvedValueOnce({ body: { profiles: [{ name: 'atlas' }] }, installId: 'inst-1' })
-
-    const forced = await enumerateHttpRosterSource({
-      connection: { id: 'cloud-1' },
-      dialAndFetch: dial,
-      force: true,
-      guard,
-      needsSignIn: () => false,
-      now: () => now,
-      redact: s => s,
-      sourceKind: 'cloud'
-    })
-
-    expect(dial).toHaveBeenCalledTimes(1)
+    dial.mockResolvedValueOnce({ body: { profiles: [{ name: 'atlas', bot_title: 'Atlas' }] }, installId: 'inst-1' })
+    const forced = await read(true)
+    expect(dial).toHaveBeenCalledTimes(4)
     expect(forced.profiles).toEqual(['default', 'atlas'])
+    expect(forced.profileMetadata?.atlas.title).toBe('Atlas')
+    expect(forced.installId).toBe('inst-1')
     expect(rosterSourceCooldowns.has('cloud-1')).toBe(false)
   })
 
-  it('never cools down local sources or needsSignIn errors, and clears cooldown on evictConnectionCaches', async () => {
-    let now = 1_000
-    const guard = new FleetRosterDialGuard(rosterSourceCooldowns, () => now)
+  it('keeps local boot, healthy remotes and sign-in prompts live while one remote rests', async () => {
+    const read = (id: string, sourceKind: string, dialAndFetch: () => Promise<{ body: unknown }>) =>
+      enumerateHttpRosterSource({
+        connection: { id },
+        dialAndFetch,
+        needsSignIn: () => id === 'cloud-auth',
+        redact: s => s,
+        sourceKind
+      })
 
-    // Local source timing out or refusing at boot never enters cooldown.
-    const localDial = vi.fn().mockRejectedValue(new Error('Request timed out'))
+    const local = vi.fn().mockRejectedValue(new Error('Request timed out'))
+    const signIn = vi.fn().mockRejectedValue(new Error('Sign in required (timed out)'))
+    const remote = vi.fn().mockRejectedValueOnce(Object.assign(new Error('503'), { statusCode: 503 }))
+    const healthy = vi.fn().mockResolvedValue({ body: { profiles: [{ name: 'worker' }] } })
 
-    await enumerateHttpRosterSource({
-      connection: { id: 'local' },
-      dialAndFetch: localDial,
-      guard,
-      needsSignIn: () => false,
-      now: () => now,
-      redact: s => s,
-      sourceKind: 'local'
-    })
-    await enumerateHttpRosterSource({
-      connection: { id: 'local' },
-      dialAndFetch: localDial,
-      guard,
-      needsSignIn: () => false,
-      now: () => now,
-      redact: s => s,
-      sourceKind: 'local'
-    })
+    for (let i = 0; i < 2; i += 1) {
+      const [, auth, , other] = await Promise.all([
+        read('local', 'local', local),
+        read('cloud-auth', 'cloud', signIn),
+        read('remote-box', 'remote', remote),
+        read('other', 'remote', healthy)
+      ])
+      expect(auth.needsSignIn).toBe(true)
+      expect(other.profiles).toEqual(['default', 'worker'])
+    }
 
-    expect(localDial).toHaveBeenCalledTimes(2)
-    expect(rosterSourceCooldowns.has('local')).toBe(false)
-
-    // Cloud source waiting for sign-in keeps needsSignIn on every poll (#165650).
-    const signInDial = vi.fn().mockRejectedValue(new Error('Sign in required (timed out)'))
-    const first = await enumerateHttpRosterSource({
-      connection: { id: 'cloud-auth' },
-      dialAndFetch: signInDial,
-      guard,
-      needsSignIn: () => true,
-      now: () => now,
-      redact: s => s,
-      sourceKind: 'cloud'
-    })
-    const second = await enumerateHttpRosterSource({
-      connection: { id: 'cloud-auth' },
-      dialAndFetch: signInDial,
-      guard,
-      needsSignIn: () => true,
-      now: () => now,
-      redact: s => s,
-      sourceKind: 'cloud'
-    })
-
-    expect(signInDial).toHaveBeenCalledTimes(2)
-    expect(first.needsSignIn).toBe(true)
-    expect(second.needsSignIn).toBe(true)
-
-    // Editing/fixing a connection's address clears its cooldown via evictConnectionCaches.
-    const remoteDial = vi.fn().mockRejectedValueOnce(Object.assign(new Error('503'), { statusCode: 503 }))
-
-    await enumerateHttpRosterSource({
-      connection: { id: 'remote-box' },
-      dialAndFetch: remoteDial,
-      guard,
-      needsSignIn: () => false,
-      now: () => now,
-      redact: s => s,
-      sourceKind: 'remote'
-    })
-    expect(rosterSourceCooldowns.has('remote-box')).toBe(true)
+    expect(remote).toHaveBeenCalledTimes(1)
+    expect(local).toHaveBeenCalledTimes(2)
+    expect(signIn).toHaveBeenCalledTimes(2)
+    expect(healthy).toHaveBeenCalledTimes(2)
 
     evictConnectionCaches('remote-box')
-    expect(rosterSourceCooldowns.has('remote-box')).toBe(false)
-
-    remoteDial.mockResolvedValueOnce({ body: { profiles: [] } })
-    const afterFix = await enumerateHttpRosterSource({
-      connection: { id: 'remote-box' },
-      dialAndFetch: remoteDial,
-      guard,
-      needsSignIn: () => false,
-      now: () => now,
-      redact: s => s,
-      sourceKind: 'remote'
-    })
-
-    expect(remoteDial).toHaveBeenCalledTimes(2)
-    expect(afterFix.profiles).toEqual(['default'])
+    remote.mockResolvedValueOnce({ body: { profiles: [] } })
+    expect((await read('remote-box', 'remote', remote)).profiles).toEqual(['default'])
+    expect(remote).toHaveBeenCalledTimes(2)
   })
 
-  it('caps a 10-minute outage to ~12 dials instead of 120 and recovers promptly after', async () => {
+  it('does not reinstate a cooldown after eviction, recovery or a sign-in response', async () => {
+    const dial = vi.fn().mockRejectedValue(new Error('roster enumeration timed out'))
+    const read = (force = false) =>
+      enumerateHttpRosterSource({
+        connection: { id: 'cloud' },
+        dialAndFetch: dial,
+        force,
+        needsSignIn: error => error instanceof Error && error.message === 'Sign in',
+        redact: s => s,
+        sourceKind: 'cloud'
+      })
+
+    let fail!: (error: Error) => void
+    dial.mockReturnValueOnce(new Promise((_resolve, reject) => (fail = reject)))
+    const old = read()
+    evictConnectionCaches('cloud')
+    fail(new Error('old host timed out'))
+    await old
+    expect(rosterSourceCooldowns.has('cloud')).toBe(false)
+
+    dial.mockReturnValueOnce(new Promise((_resolve, reject) => (fail = reject)))
+    const slow = read()
+    dial.mockResolvedValueOnce({ body: { profiles: [] } })
+    await read(true)
+    fail(new Error('timed out'))
+    await slow
+    expect(rosterSourceCooldowns.has('cloud')).toBe(false)
+
+    await read()
+    dial.mockRejectedValueOnce(new Error('Sign in')).mockRejectedValueOnce(new Error('Sign in'))
+    expect((await read(true)).needsSignIn).toBe(true)
+    expect((await read()).needsSignIn).toBe(true)
+  })
+
+  it('limits dials over a ten-minute outage and recovers on the next eligible poll', async () => {
     let now = 0
-    const guard = new FleetRosterDialGuard(rosterSourceCooldowns, () => now)
-    let dials = 0
-    let healthy = false
-
-    for (let t = 0; t < 600_000; t += 5_000) {
-      now = t
-      await enumerateHttpRosterSource({
+    const dial = vi.fn().mockRejectedValue(Object.assign(new Error('Gateway Timeout'), { statusCode: 504 }))
+    const read = () =>
+      enumerateHttpRosterSource({
         connection: { id: 'cloud-slow' },
-        dialAndFetch: async () => {
-          dials += 1
-
-          if (!healthy) {
-            throw Object.assign(new Error('Gateway Timeout'), { statusCode: 504 })
-          }
-
-          return { body: { profiles: [{ name: 'worker' }] } }
-        },
-        guard,
+        dialAndFetch: dial,
         needsSignIn: () => false,
         now: () => now,
         redact: s => s,
         sourceKind: 'cloud'
       })
+
+    for (; now < 600_000; now += 5_000) {
+      await read()
     }
 
-    expect(dials).toBeLessThanOrEqual(14)
-    expect(dials).toBeGreaterThanOrEqual(10)
-
-    healthy = true
+    expect(dial).toHaveBeenCalledTimes(12)
+    dial.mockResolvedValueOnce({ body: { profiles: [{ name: 'worker' }] } })
     now += 60_000
-    const recovered = await enumerateHttpRosterSource({
-      connection: { id: 'cloud-slow' },
-      dialAndFetch: async () => ({ body: { profiles: [{ name: 'worker' }] } }),
-      guard,
-      needsSignIn: () => false,
-      now: () => now,
-      redact: s => s,
-      sourceKind: 'cloud'
-    })
-
-    expect(recovered.profiles).toEqual(['default', 'worker'])
+    expect((await read()).profiles).toEqual(['default', 'worker'])
   })
 })

@@ -3,6 +3,8 @@ import type { ApprovalCopy } from './types_approval'
 export const zhApproval: Partial<ApprovalCopy> = {
   gatewayDisconnected: 'Hermes 网关未连接',
   sendFailed: '无法发送审批响应',
+  alreadyAnswered: '此请求已有答复，无法确认本次选择是否生效。',
+  permanentUnconfirmed: '此请求已有答复，无法确认永久授权是否生效。',
   run: '运行',
   command: '命令',
   moreOptions: '更多审批选项',
@@ -42,6 +44,35 @@ export const zhApproval: Partial<ApprovalCopy> = {
     allow: '允许',
     deny: '不允许',
     askFailed: '无法保存你的选择'
+  },
+  fileEdit: {
+    title: '允许此文件更改？',
+    partial: '此更改过长，无法完整显示：中间部分已省略。'
+  },
+  spend: {
+    title: '开始生成这个付费视频吗？',
+    timedOutSystemLine:
+      '审批超时——视频未开始，也未扣费。如果仍需要，请让 Hermes 重试。'
+  },
+  schedule: {
+    title: '安排此任务？',
+    allowSession: '在此对话中允许',
+    alwaysAllowMenu: '始终允许新任务…',
+    alwaysTitle: '始终允许新的计划任务？',
+    alwaysDescription:
+      'Hermes 将不经询问直接创建计划任务。从 config.yaml 的 command_allowlist 中移除 cron_create 即可重新开启询问。',
+    timedOutSystemLine:
+      '审批已超时 — 任务未创建。请让 Hermes 重试，或在 设置 → 安全 → 审批超时 中提高上限。',
+    editTitle: '修改此任务？',
+    editTimedOutSystemLine:
+      '审批已超时 — 任务未修改。请让 Hermes 重试，或在 设置 → 安全 → 审批超时 中提高上限。',
+    batchTitle: '安排这些任务？',
+    batchSelected: (kept: number, total: number) => `已选 ${kept}/${total}`,
+    batchNone: '至少选择一个任务才能允许',
+    savedJob: (name: string) => `已保存“${name}”`,
+    undo: '撤销',
+    undone: '已删除',
+    undoFailed: '无法删除'
   },
   runsOn: {
     device: '在你的电脑上运行',

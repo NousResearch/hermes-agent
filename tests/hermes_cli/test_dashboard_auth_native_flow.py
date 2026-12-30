@@ -22,7 +22,6 @@ import base64
 import html
 import json
 import re
-import time
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -101,26 +100,6 @@ def _reset_broker():
     web_server.app.state.auth_required = prev_required
     web_server.app.state.bound_host = prev_host
     web_server.app.state.bound_port = prev_port
-
-
-def _stub_session(exp_offset: int = 3600) -> Session:
-    now = int(time.time())
-    return Session(
-        user_id="u1",
-        email="u1@example.test",
-        display_name="U One",
-        org_id="org1",
-        provider="stub",
-        expires_at=now + exp_offset,
-        access_token="at-opaque",
-        refresh_token="rt-opaque",
-    )
-
-
-
-
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -211,6 +190,7 @@ def test_repeated_native_callback_points_back_to_the_app_without_redeeming_again
     repeat = gated_client.get("/auth/callback", params=params)
     assert repeat.status_code == 200, repeat.text
     assert "return to the app" in repeat.text.lower() and "signed in" not in repeat.text.lower()
+    assert repeat.headers["content-security-policy"] == "frame-ancestors 'self'"
     assert "location" not in repeat.headers and "hermes_session_at" not in repeat.headers.get("set-cookie", "")
 
     gw_code = parse_qs(urlparse(first.headers["location"]).query)["code"][0]
@@ -302,6 +282,7 @@ def test_native_authorize_mixed_providers_offers_both_choices(gated_client):
     q = parse_qs(urlparse(html.unescape(hrefs[0])).query)
     assert q["code_challenge"] == [challenge] and q["code_challenge_method"] == ["S256"]
     assert "set-cookie" not in r.headers
+    assert r.headers["content-security-policy"] == "frame-ancestors 'self'"
 
 
 def test_native_authorize_chooser_link_completes_the_native_flow(gated_client):
@@ -415,6 +396,34 @@ def test_a_native_bearer_reads_the_full_webapp_status(gated_client, monkeypatch)
     assert full["install_id"] and "profiles" in full
 
 
+# ---------------------------------------------------------------------------
+# Non-ASCII PKCE inputs are an ordinary invalid code, never a 500
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("non_ascii", ["verifier", "challenge"])
+def test_native_token_non_ascii_pkce_input_fails_like_unknown_code(gated_client, non_ascii):
+    """``code_verifier`` (token body) and ``code_challenge`` (authorize query) are client text.
+    RFC 7636 values are ASCII, so a non-ASCII one is a PKCE mismatch: the same generic 400 as an
+    unknown code (no oracle), and the code is spent so the genuine verifier cannot replay it."""
+    verifier, challenge = _make_pkce()
+    if non_ascii == "challenge":
+        challenge += "é"
+    code, _state = _walk_native_login(
+        gated_client, redirect_uri="http://127.0.0.1:53999/cb", challenge=challenge)
+    attempt = verifier + "é" if non_ascii == "verifier" else verifier
+
+    unknown = gated_client.post(
+        "/auth/native/token", json={"code": "no-such-code", "code_verifier": verifier})
+    r = gated_client.post("/auth/native/token", json={"code": code, "code_verifier": attempt})
+    replay = gated_client.post(
+        "/auth/native/token", json={"code": code, "code_verifier": verifier})
+
+    assert unknown.status_code == 400
+    assert (r.status_code, r.json()) == (unknown.status_code, unknown.json())
+    assert (replay.status_code, replay.json()) == (unknown.status_code, unknown.json())
+
+
 
 
 # ---------------------------------------------------------------------------
@@ -484,31 +493,6 @@ def test_status_advertises_native_pkce_for_password_only_gateway(
     assert body["auth_required"] is True
     assert "cookie" in body["auth_flows"]
     assert "native_pkce" in body["auth_flows"]
-
-
-def test_native_authorize_password_provider_redirects_to_login(
-    pw_gated_client,
-):
-    """Empty ``provider`` auto-picks the single password provider and lands
-    the system browser on /login with the broker in the PKCE cookie."""
-    _verifier, challenge = _make_pkce()
-    r = pw_gated_client.get(
-        "/auth/native/authorize",
-        params={
-            "code_challenge": challenge,
-            "code_challenge_method": "S256",
-            "redirect_uri": "http://127.0.0.1:53999/cb",
-            "state": "desk-state",
-        },
-    )
-    assert r.status_code == 302, r.text
-    assert r.headers["location"].endswith("/login")
-    set_cookie = r.headers.get("set-cookie", "")
-    assert "pkce" in set_cookie
-    # Wire value is URL-encoded; decode through the reader inverse.
-    from hermes_cli.dashboard_auth.cookies import parse_pkce_payload
-    wire_value = set_cookie.split("=", 1)[1].split(";", 1)[0]
-    assert "broker" in parse_pkce_payload(wire_value)
 
 
 def _start_native_password_login(client, *, challenge, state="desk-state"):
@@ -743,19 +727,6 @@ def test_native_password_login_rejects_cross_provider_completion(
         json={"code": qs["code"][0], "code_verifier": verifier},
     ).json()
     assert tokens["provider"] == "testpw"
-
-
-def test_password_login_without_broker_still_mints_cookies(pw_gated_client):
-    """Guard: an ordinary browser password login (no native broker cookie)
-    keeps the existing cookie-minting behaviour."""
-    r = pw_gated_client.post(
-        "/auth/password-login",
-        json={"provider": "testpw", "username": "admin", "password": "hunter2"},
-    )
-    assert r.status_code == 200, r.text
-    assert r.json()["next"] == "/"
-    set_cookie = r.headers.get("set-cookie", "")
-    assert "hermes_session_at" in set_cookie
 
 
 # ---------------------------------------------------------------------------

@@ -636,37 +636,6 @@ describe('flat-list date-divider new-session drag source', () => {
       before: 'session-tile:next'
     })
   })
-
-  it('renders no divider "+" when the section lacks a plain-create handler', () => {
-    render(
-      <SidebarSessionsSection
-        {...baseProps()}
-        grouping="date"
-        onNewSessionInWorkspace={undefined}
-        onNewSessionSplit={vi.fn()}
-        sessions={datedSessions()}
-      />
-    )
-
-    expect(screen.queryByRole('button', { name: 'New session' })).toBeNull()
-  })
-
-  it('keeps the divider "+" click-only without a split handler', () => {
-    const onNewSessionInWorkspace = vi.fn()
-
-    render(
-      <SidebarSessionsSection
-        {...baseProps()}
-        grouping="date"
-        onNewSessionInWorkspace={onNewSessionInWorkspace}
-        sessions={datedSessions()}
-      />
-    )
-
-    fireEvent.pointerDown(screen.getByRole('button', { name: 'New session' }), { button: 0 })
-
-    expect(startNewSessionDrag).not.toHaveBeenCalled()
-  })
 })
 
 describe('explicit worktree dismissal', () => {

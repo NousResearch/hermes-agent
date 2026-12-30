@@ -134,15 +134,14 @@ export async function openResumeGateway(
 export function primaryResumeParams(
   storedSessionId: string,
   watchWindow: boolean,
-  authoritativeSnapshot: boolean | undefined,
   sessionProfile: string | undefined
 ): Record<string, unknown> {
   return {
     session_id: storedSessionId,
     cols: 96,
     source: 'desktop',
-    defer_history: authoritativeSnapshot ? false : !watchWindow,
-    ...(authoritativeSnapshot ? { omit_messages: false } : watchWindow ? { lazy: true } : { omit_messages: true }),
+    defer_history: !watchWindow,
+    ...(watchWindow ? { lazy: true } : { omit_messages: true }),
     ...(sessionProfile ? { profile: sessionProfile } : {})
   }
 }

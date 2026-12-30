@@ -56,7 +56,7 @@ for prompt in prompts:
 ```bash
 # Start server with batching
 ./llama-server -m model-q4_k_m.gguf \
-    --host 0.0.0.0 \
+    --host 127.0.0.1 \
     --port 8080 \
     -ngl 35 \
     -c 4096 \

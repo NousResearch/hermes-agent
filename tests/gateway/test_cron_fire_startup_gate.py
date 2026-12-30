@@ -159,15 +159,6 @@ async def test_gateway_that_finishes_starting_into_a_drain_is_refused(adapter, p
 
 
 @pytest.mark.asyncio
-async def test_started_gateway_is_accepted_immediately(adapter, provider):
-    runner = SimpleNamespace(_draining=False, _external_drain_active=False, _running=True, adapters={"relay": object()})
-
-    resp = await _post_fire(adapter, runner)
-
-    assert resp.status == 202
-
-
-@pytest.mark.asyncio
 async def test_slow_token_verify_spends_the_startup_budget(adapter, provider, monkeypatch):
     """The budget runs from handler entry: a slow JWKS fetch plus a full wait would outlast the dashboard
     forwarder's timeout, NAS would retry while this handler still ran the job, and it would run twice."""

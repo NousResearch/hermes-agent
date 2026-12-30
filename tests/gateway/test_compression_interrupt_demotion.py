@@ -8,6 +8,7 @@ parent and fork orphaned compression siblings.
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -84,7 +85,8 @@ def _make_parent_no_subagents() -> MagicMock:
 
 class TestBusyHandlerDemotesInterruptForCompression:
     @pytest.mark.asyncio
-    async def test_does_not_interrupt_when_compression_in_flight(self) -> None:
+    @pytest.mark.parametrize("timed_out", [False, True])
+    async def test_does_not_interrupt_when_compression_in_flight(self, monkeypatch, timed_out) -> None:
         runner = _make_runner()
         adapter = _make_adapter()
         event = _make_event(text="follow up during compression")
@@ -94,8 +96,21 @@ class TestBusyHandlerDemotesInterruptForCompression:
         runner.adapters[event.source.platform] = adapter
         runner.session_store.persistence.coordination.get_compression_lock_holder.return_value = "compressing"
 
+        monkeypatch.setenv("HERMES_GATEWAY_BUSY_ACK_ENABLED", "true")
+        runner._compose_busy_ack_message = MagicMock(return_value="queued")
+        if timed_out:
+            monkeypatch.setattr("gateway.run_compression_hold._DECISION_TIMEOUT_SECONDS", 0)
+
+            async def stalled(_key):
+                await asyncio.Event().wait()
+
+            runner._session_has_compression_in_flight = stalled
+
         handled = await runner._handle_active_session_busy_message(event, sk)
 
         assert handled is True
         parent.interrupt.assert_not_called()
         assert adapter._pending_messages.get(sk) is event
+        ack = runner._compose_busy_ack_message.call_args.kwargs
+        assert ack["is_queue_mode"]
+        assert ack["demoted_for_compression"] is (not timed_out)

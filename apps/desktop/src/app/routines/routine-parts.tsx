@@ -1,14 +1,23 @@
 import { useStore } from '@nanostores/react'
 
 import { Button } from '@/components/ui/button'
+import { Tip } from '@/components/ui/tooltip'
 import type { CronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { $profiles, profileLabel } from '@/store/profile'
 
 import { StatusLabel, type StatusLabelTone } from '../redesign/status-label'
 
+import { dismissRoutineFailure } from './routine-dismissal'
 import { plainRunError, routineErrorText } from './routine-error'
-import { type RoutineIssue, routineIssue, routinePaused, type RoutineStatus, type STATUS_TONE } from './routine-model'
+import {
+  routineFailureDismissible,
+  type RoutineIssue,
+  routineIssue,
+  routinePaused,
+  type RoutineStatus,
+  type STATUS_TONE
+} from './routine-model'
 import { capitalized, formatMoment, runDay } from './routine-schedule'
 import { type RoutinesCopy, useRoutinesCopy } from './routines-copy'
 
@@ -85,7 +94,7 @@ interface RoutineBannerProps {
 }
 
 /** A routine whose last run went wrong (rev 1383:21029): which run, the chip, the reason in one plain
- *  sentence, when it tries again, and Retry. Shown only while there is a problem. */
+ *  sentence, when it tries again, Dismiss and Retry. Shown only while there is a problem. */
 export function RoutineBanner({ busy, job, onRetry }: RoutineBannerProps) {
   const copy = useRoutinesCopy()
   const agentLabel = useAgentLabel()
@@ -97,9 +106,9 @@ export function RoutineBanner({ busy, job, onRetry }: RoutineBannerProps) {
   }
 
   const next =
-    issue === 'overdue'
+    issue === 'overdue' && !job.external_scheduler
       ? copy.banner.overdueHint
-      : job.next_run_at && !routinePaused(job)
+      : job.next_run_at && !job.external_scheduler && !routinePaused(job)
         ? copy.banner.retryAt(formatMoment(job.next_run_at, locale))
         : ''
 
@@ -128,6 +137,13 @@ export function RoutineBanner({ busy, job, onRetry }: RoutineBannerProps) {
           </details>
         )}
       </div>
+      {routineFailureDismissible(job) && (
+        <Tip label={copy.actions.dismissHint}>
+          <Button disabled={busy} onClick={() => dismissRoutineFailure(job)} variant="ghost">
+            {copy.actions.dismiss}
+          </Button>
+        </Tip>
+      )}
       <Button disabled={busy} onClick={onRetry} variant="secondary">
         {copy.actions.retry}
       </Button>

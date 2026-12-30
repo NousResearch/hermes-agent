@@ -48,6 +48,7 @@ export function createClientSessionState(
     streamId: null,
     sawAssistantPayload: false,
     adoptedRunningTurn: false,
+    deferredBatchPrompt: false,
     pendingBranchGroup: null,
     interrupted: false,
     interimBoundaryPending: false,
@@ -77,6 +78,16 @@ export function sessionTitle(session: SessionInfo): string {
 /** What a session is called before it has been sent — and before its composer
  *  has been typed into, which is the only thing that can name it earlier. */
 export const NEW_SESSION_TITLE = 'New session'
+
+/** A completion's reply text and its runtime footer: `text` ends with the footer for viewers that do
+ *  not draw it themselves; here it is drawn under the reply, as the stored row's is. */
+export function splitRuntimeFooter(text: string, footer: unknown): { footer?: string; text: string } {
+  if (typeof footer !== 'string' || !footer) {
+    return { text }
+  }
+
+  return { footer, text: text.endsWith(footer) ? text.slice(0, -footer.length).trimEnd() : text }
+}
 
 export function coerceGatewayText(value: unknown): string {
   if (typeof value === 'string') {
@@ -536,6 +547,7 @@ function userRuntimeMessage(
         ...reactionMeta,
         ...timelineMeta,
         ...submissionMeta(message),
+        ...(message.legacyProcessNotice ? { legacyProcessNotice: true } : {}),
         ...(message.replyTo ? { replyTo: message.replyTo } : {})
       }
     }
@@ -620,6 +632,7 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
         ...timelineMeta,
         ...(message.completedAt !== undefined ? { timelineCompletedAt: message.completedAt } : {}),
         ...(message.durationS !== undefined ? { durationS: message.durationS } : {}),
+        ...(message.runtimeFooter ? { runtimeFooter: message.runtimeFooter } : {}),
         // Structured failure layer for the error card (see lib/error-surface).
         ...(message.errorSurface ? { errorSurface: message.errorSurface } : {}),
         // A failure a later reply already got past: painted as a history line, not a card.

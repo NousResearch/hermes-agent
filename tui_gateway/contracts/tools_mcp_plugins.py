@@ -436,6 +436,11 @@ class McpServerRuntimeRow(Result):
     plugin: str | None = None
     # Parked on a rejected OAuth credential (older backends omit it).
     needs_auth: bool = False
+    # Sanitized inline raster ``data:image/...`` URIs from MCP serverInfo.icons on initialize.
+    # Remote URLs (including same-origin HTTPS) are never accepted, so an <img> can neither
+    # follow an off-origin redirect nor parse untrusted SVG XML.
+    icon_url: str | None = None
+    icon_url_dark: str | None = None
 
 
 class McpServersStatusResult(Result):
@@ -667,7 +672,8 @@ class PluginCapabilityDisclosure(Result):
 
 
 class PluginsManageParams(ProfileParams):
-    """``toggle``: ``key``/``name`` + ``enable``; ``install``: ``identifier``/``repo`` or ``catalog_name``
+    """``toggle``: ``key``/``name`` + ``enable`` (+ ``force`` to disable a plugin that runs a profile
+    elsewhere); ``install``: ``identifier``/``repo`` or ``catalog_name``
     (+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no
     ``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``;
     ``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always
@@ -675,7 +681,8 @@ class PluginsManageParams(ProfileParams):
     the host that serves this client; ``remove_desktop``: ``name``
     (+ ``force`` for a package's own half); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin
     that widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose
-    security scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only);
+    security scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only)
+    (+ ``force`` to remove a plugin that runs a profile elsewhere);
     ``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only);
     ``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields;
     ``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields."""
@@ -756,6 +763,8 @@ class AgentPluginRow(Result):
     catalog_name: str | None = None
     catalog_tier: str | None = None
     catalog_default: bool | None = None
+    # The installer's record: the repository (``url`` or ``url#subdir``) and the full commit installed now.
+    installed_source: str | None = None
     installed_sha: str | None = None
     catalog_sha: str | None = None
     catalog_version: str | None = None

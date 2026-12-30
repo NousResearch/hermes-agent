@@ -15,16 +15,16 @@ const defaultSessionMessages = async () => ({
   messages: [{ role: 'assistant', timestamp: 1000, content: 'MEDIA:/workspace/cached.md' }]
 })
 
-const listAllProfileSessions = vi.fn(defaultSessions)
+const listAllProfileSessions = vi.fn((..._args: unknown[]) => defaultSessions())
 
-const getSessionMessages = vi.fn(defaultSessionMessages)
+const getSessionMessages = vi.fn((..._args: unknown[]) => defaultSessionMessages())
 
 const INDEXING = { name: 'Indexing recent session artifacts' }
 
 vi.mock('@/hermes', async () => ({
   ...(await vi.importActual('@/hermes')),
-  listAllProfileSessions: () => listAllProfileSessions(),
-  getSessionMessages: () => getSessionMessages()
+  listAllProfileSessions: (...args: unknown[]) => listAllProfileSessions(...args),
+  getSessionMessages: (...args: unknown[]) => getSessionMessages(...args)
 }))
 
 afterEach(() => {
@@ -52,6 +52,49 @@ it('reopens the Library on its last index in the first paint, with no indexing s
   // Synchronous: the reopened page has its rows before any fetch settles.
   expect(screen.getByRole('button', { name: 'cached.md' })).toBeTruthy()
   expect(screen.queryByRole('status', { name: /index|loading/i })).toBeNull()
+})
+
+it('keeps a chat in the classic window when newer cron runs fill it (#176078)', async () => {
+  $shellChoice.set(false)
+  const cron = Array.from({ length: 30 }, (_, index) => ({
+    id: `cron-${index}`,
+    title: 'Nightly run',
+    profile: 'default',
+    source: 'cron' as string | null,
+    last_active: 2000 + index
+  }))
+  const chat = { id: 'kept', title: 'Chat', profile: 'default', source: null as string | null, last_active: 1000 }
+  const telegram = { id: 'tg', title: 'Telegram', profile: 'default', source: 'telegram' as string | null, last_active: 999 }
+  const oneshot = { id: 'os', title: 'Oneshot', profile: 'default', source: 'oneshot' as string | null, last_active: 998 }
+  const acp = { id: 'acp-1', title: 'ACP', profile: 'default', source: 'acp' as string | null, last_active: 997 }
+  let seenExclude: string[] = []
+
+  listAllProfileSessions.mockImplementation(async (...args: unknown[]) => {
+    const limit = args[0] as number
+    seenExclude = (args[5] as { excludeSources?: string[] } | undefined)?.excludeSources ?? []
+
+    return {
+      sessions: [...cron, chat, telegram, oneshot, acp]
+        .filter(session => !seenExclude.includes(session.source ?? ''))
+        .slice(0, limit)
+    }
+  })
+  getSessionMessages.mockImplementation(async (...args: unknown[]) => {
+    const id = String(args[0])
+
+    return {
+      session_id: id,
+      messages: [{ role: 'assistant', timestamp: 1000, content: `MEDIA:/workspace/${id}.md` }]
+    }
+  })
+
+  mount()
+
+  await screen.findByRole('button', { name: 'kept.md' })
+  await screen.findByRole('button', { name: 'tg.md' })
+  await screen.findByRole('button', { name: 'os.md' })
+  await screen.findByRole('button', { name: 'acp-1.md' })
+  expect(seenExclude).not.toContain('subagent')
 })
 
 it('classic re-indexes on every visit, as on main', async () => {

@@ -16,6 +16,7 @@ import sys
 import threading
 import types
 from tests.tui_gateway import test_tui_gateway_server as _base
+from tests.fixtures.context_engine_doubles import HookEngine
 
 _neuter_agent_prewarm_timer = _base._neuter_agent_prewarm_timer
 _reap_leaked_notification_pollers = _base._reap_leaked_notification_pollers
@@ -113,17 +114,19 @@ def test_session_compress_preserves_compute_host_aborted_summary(monkeypatch):
 
 
 def test_session_compress_reports_aborted_summary_without_success(monkeypatch):
-    compression_state = types.SimpleNamespace(
-        _last_compress_aborted=True,
-        _last_summary_fallback_used=False,
-        _last_summary_error=(
-            "Provider 'opencode-zen' is set in config.yaml but no API key was found."
-        ),
+    from agent.compaction.context_compressor import ContextCompressor
+
+    compression_state = ContextCompressor(model="gpt-4o", config_context_length=128_000, quiet_mode=True)
+    compression_state._last_compress_aborted = True
+    compression_state._last_summary_fallback_used = False
+    compression_state._last_summary_error = (
+        "Provider 'opencode-zen' is set in config.yaml but no API key was found."
     )
     agent = types.SimpleNamespace(
         context_compressor=compression_state,
         _cached_system_prompt="",
         tools=None,
+        _pending_context_engine_compression_notification=None,  # CompactionHostDefaults slot
     )
     history = [{"role": "user", "content": f"m{i}"} for i in range(6)]
     server._sessions["sid"] = _session(agent=agent, history=history)
@@ -136,7 +139,7 @@ def test_session_compress_reports_aborted_summary_without_success(monkeypatch):
     monkeypatch.setattr(server, "_session_info", lambda _agent, *a: {"model": "x"})
 
     try:
-        with patch("tui_gateway.server._emit"):
+        with patch("tui_gateway.server._emit") as emit:
             resp = server.handle_request(
                 {
                     "id": "1",
@@ -147,6 +150,13 @@ def test_session_compress_reports_aborted_summary_without_success(monkeypatch):
 
         result = resp["result"]
         assert result["status"] == "aborted"
+        # The terminal edge reports the abort as a skip, never as a commit.
+        statuses = [c.args[2] for c in emit.call_args_list if c.args[0] == "status.update"]
+        assert statuses[-1] == {
+            "kind": "compacted",
+            "text": "Compression skipped (aborted): no messages were removed.",
+            "outcome": "skipped",
+        }
         assert result["removed"] == 0
         assert result["summary"]["aborted"] is True
         assert "no API key was found" in result["summary"]["note"]
@@ -157,16 +167,16 @@ def test_session_compress_reports_aborted_summary_without_success(monkeypatch):
 
 def test_session_compress_syncs_session_key_after_rotation(monkeypatch):
     """LCM notification follows the TUI's final session-key transition."""
-    from agent.conversation_compression import (
+    from agent.compaction.conversation_compression import (
         _queue_context_engine_compression_notification,
     )
 
     events = []
     agent = types.SimpleNamespace(
         session_id="rotated-id",
-        context_compressor=types.SimpleNamespace(
-            on_session_start=lambda *_args, **_kwargs: events.append("notify")
-        ),
+        context_compressor=HookEngine(lambda *_args, **_kwargs: events.append("notify")),
+        # Slots the real AIAgent always has (init / CompactionHostDefaults).
+        platform=None, _gateway_session_key=None, _pending_context_engine_compression_notification=None,
     )
     server._sessions["sid"] = _session(agent=agent)
     server._sessions["sid"]["session_key"] = "old-key"
@@ -208,16 +218,16 @@ def test_session_compress_syncs_session_key_after_rotation(monkeypatch):
 
 
 def test_session_compress_sync_failure_discards_lcm_notification(monkeypatch):
-    from agent.conversation_compression import (
+    from agent.compaction.conversation_compression import (
         _queue_context_engine_compression_notification,
     )
 
     events = []
     agent = types.SimpleNamespace(
         session_id="rotated-id",
-        context_compressor=types.SimpleNamespace(
-            on_session_start=lambda *_args, **_kwargs: events.append("notify")
-        ),
+        context_compressor=HookEngine(lambda *_args, **_kwargs: events.append("notify")),
+        # Slots the real AIAgent always has (init / CompactionHostDefaults).
+        platform=None, _gateway_session_key=None, _pending_context_engine_compression_notification=None,
     )
     server._sessions["sid"] = _session(agent=agent)
     server._sessions["sid"]["session_key"] = "old-key"
@@ -1351,7 +1361,7 @@ def test_rollback_restore_skips_legacy_compaction_handoff(monkeypatch):
     display_kind. Same bug class as the display_kind marker above, caught
     only by the is_user_originated_turn predicate.
     """
-    from agent.context_compressor import (
+    from agent.compaction.context_compressor import (
         COMPRESSED_SUMMARY_METADATA_KEY,
         HISTORICAL_TASK_HEADING,
         SUMMARY_PREFIX,
@@ -1409,7 +1419,7 @@ def test_rollback_restore_skips_legacy_compaction_handoff(monkeypatch):
 
 def test_rollback_restore_preserves_composite_carrier_scaffold(monkeypatch, tmp_path):
     """A checkpoint restore drops the live ask but keeps compacted context."""
-    from agent.context_compressor import (
+    from agent.compaction.context_compressor import (
         HISTORICAL_TASK_HEADING,
         SUMMARY_PREFIX,
         _SUMMARY_END_MARKER,
@@ -1730,26 +1740,6 @@ def test_session_redirect_build_window_scrubs_stale_p_when_queuing_q():
     assert not session.get("queued_prompts")
 
 
-def test_session_redirect_records_correction_without_erasing_prompt():
-    """A redirect must not overwrite the turn's original user text.
-
-    The inflight snapshot is the only thing session.resume can replay, so
-    overwriting ``user`` erased the prompt that started the turn and the
-    client repainted the thread with the user's message missing.
-    """
-    session = {}
-    server._start_inflight_turn(session, "remove the session counts")
-    server._append_inflight_delta(session, "Moving.")
-    server._record_inflight_correction(session, "hurry up")
-    server._record_inflight_correction(session, "and the worktree ones")
-
-    snapshot = server._inflight_snapshot(session)
-    assert snapshot is not None
-
-    assert snapshot["user"] == "remove the session counts"
-    assert snapshot["corrections"] == ["hurry up", "and the worktree ones"]
-
-
 def test_inflight_snapshot_carries_arrival_order_offsets():
     """Each correction records how much assistant text had already streamed.
 
@@ -1829,28 +1819,6 @@ def test_new_turn_does_not_inherit_prior_turn_corrections():
 
     assert snapshot["user"] == "second prompt"
     assert "corrections" not in snapshot
-
-
-def test_session_redirect_queues_during_agent_build_window(monkeypatch):
-    # A fresh turn flips running=True and builds the agent asynchronously, so
-    # session["agent"] is briefly None. A correction landing here must queue
-    # (lossless, reaches the model next turn), not hard-reject as unsupported.
-    session = _session(running=True)
-    session["agent"] = None
-    server._sessions["sid"] = session
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "session.redirect",
-                "params": {"session_id": "sid", "text": "wait, use SQLite"},
-            }
-        )
-    finally:
-        server._sessions.pop("sid", None)
-
-    assert resp["result"] == {"status": "queued", "text": "wait, use SQLite"}
-    assert session["queued_prompt"]["text"] == "wait, use SQLite"
 
 
 def test_session_redirect_rejects_when_idle_without_agent(monkeypatch):

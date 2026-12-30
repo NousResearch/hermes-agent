@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 
+import * as client from '@/api/client'
 import { setApiRequestConnection, setSessionOwnerResolver } from '@/api/client'
 import * as sessionsApi from '@/api/sessions'
 import type * as Hermes from '@/hermes'
@@ -15,8 +16,9 @@ vi.mock('@/hermes', async importOriginal => ({
 
 import { $pinnedSessionIds } from '@/store/layout'
 import { readPinIntents, updatePinIntent } from '@/store/pinned-sessions'
-import { $sessions, setConnection } from '@/store/session'
+import { $sessions, sessionPinId, setConnection } from '@/store/session'
 import { $unconfirmedPinWrites, resetSessionPinMirror, watchSessionPins } from '@/store/session-pin-sync'
+import { tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 
 import { $simplifiedPinnedRows, useSimplifiedPinWrites } from './use-simplified-pin-writes'
 
@@ -50,12 +52,94 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+it('does not replay a sidebar unpin after a newer app pin wins the fence', async () => {
+  const chat = row('sidebar-race', true)
+  const writes: boolean[] = []
+  let revision = 1
+
+  // The real mutation client, fenced on the gateway: the older Unpin's stale-precondition retry is
+  // what must not replay its payload over the Pin another window committed first.
+  vi.spyOn(client, 'hermesApi').mockImplementation(async request => {
+    if (request.method !== 'PATCH') {
+      return { exists: true, runtime_revision: revision, runtime_generation: 1 } as never
+    }
+
+    const body = request.body as { pinned: boolean; expected_revision: number }
+
+    if (revision === 1 && !body.pinned) {
+      // The other window journals and completes its pin before this unpin reaches the server.
+      updatePinIntent(chat.id, { connectionId: null, profile: 'default', pinned: true, rev: 42 })
+      await sessionsApi.setSessionPinnedRemote(chat.id, true, {
+        connectionId: null,
+        pinnedRoute: true,
+        profile: 'default'
+      })
+    }
+
+    if (body.expected_revision !== revision) {
+      throw new Error('409: {"detail":"revision_conflict"}')
+    }
+
+    writes.push(body.pinned)
+    revision += 1
+
+    return { ok: true } as never
+  })
+
+  const { result } = renderHook(() => useSimplifiedPinWrites(null, vi.fn()))
+
+  try {
+    await act(async () => {
+      await result.current.setPinned(chat, false)
+    })
+
+    // Only the newer Pin was written: the older Unpin settled as superseded instead of replaying.
+    expect(writes).toEqual([true])
+  } finally {
+    updatePinIntent(chat.id, null)
+  }
+})
+
 function deferWrites() {
   const pending: ((value: unknown) => void)[] = []
   vi.spyOn(sessionsApi, 'mutateSessionHttp').mockImplementation(() => new Promise(done => pending.push(done)))
 
   return () => pending.shift()?.({ ok: true })
 }
+
+it('does not replay a pin after the chat is archived during the fence round trip', async () => {
+  const chat = row('archived-pin', false, { profile: 'default' })
+  $sessions.set([chat])
+  let patches = 0
+
+  vi.spyOn(client, 'hermesApi').mockImplementation(async request => {
+    if (request.method !== 'PATCH') {
+      return { exists: true, runtime_generation: 1, runtime_revision: 1 } as never
+    }
+
+    patches += 1
+    // The Archive commits before this Pin's stale fence can be re-read; replaying the Pin would
+    // pin a chat the user just archived.
+    tombstoneSessions([chat.id, sessionPinId(chat)])
+    throw new Error('409: {"detail":"revision_conflict"}')
+  })
+
+  const { result } = renderHook(() => useSimplifiedPinWrites(null, vi.fn()))
+
+  try {
+    await act(async () => {
+      await result.current.setPinned(chat, true)
+    })
+
+    // The retry was aborted instead of re-sending `pinned: true`, and the cancelled pin's overlay
+    // is gone, so the chat does not look pinned.
+    expect(patches).toBe(1)
+    expect(result.current.value(chat)).toBeUndefined()
+    expect($simplifiedPinnedRows.get().size).toBe(0)
+  } finally {
+    untombstoneSessions([chat.id, sessionPinId(chat)])
+  }
+})
 
 it('lets a pin made in the app while a sidebar unpin is out win over it', async () => {
   const ack = deferWrites()

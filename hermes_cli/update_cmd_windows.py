@@ -1841,6 +1841,9 @@ def _resume_unless_torn(token: dict) -> None:
             # the dependency sync.
             print(f"  ⚠ Paused gateway(s) left stopped: {why}.\n"
                   "    The next `hermes` command (or `hermes update`) restarts them.")
+            if kept := token.get("kept_isolated_owners"):  # never stopped, and not in the durable record
+                from hermes_cli.update_cmd_posix_pause import _report_unswitched_isolated_listeners
+                _report_unswitched_isolated_listeners(token, kept, reason=why)
             token["resume_needed"] = False
             token["resume_deferred"] = why
             pause_record.sync(token)

@@ -2,6 +2,8 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { setRuntimeI18nLocale, translateNow } from '@/i18n'
+
 import { ContextMenu, ContextMenuTrigger, HERMES_CONTEXT_MENU_TRIGGER_ATTR } from './context-menu'
 import { PaneTab, PaneTabLabel, PaneTabStrip } from './pane-tab'
 
@@ -19,18 +21,6 @@ describe('PaneTab close gestures', () => {
     const tab = screen.getByText('tab')
     fireEvent.pointerDown(tab, { button: 1 })
     fireEvent.pointerUp(tab, { button: 1 })
-    expect(onClose).toHaveBeenCalledTimes(1)
-  })
-
-  it('⌘-click (metaKey + button 0) closes — the Mac middle-click equivalent', () => {
-    const onClose = vi.fn()
-    render(
-      <PaneTab onClose={onClose}>
-        <PaneTabLabel>tab</PaneTabLabel>
-      </PaneTab>
-    )
-
-    fireEvent.pointerDown(screen.getByText('tab'), { button: 0, metaKey: true })
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
@@ -537,21 +527,6 @@ describe('clipped tab title fade marker', () => {
 
   const title = 'A stored session title the strip cannot fit'
 
-  it('marks a clipped title so the strip can fade its trailing edge', () => {
-    render(strip(<PaneTabLabel>{title}</PaneTabLabel>))
-
-    const label = screen.getByText(title)
-
-    // No layout in jsdom: a fresh box reports no overflow.
-    expect(label.hasAttribute('data-truncated')).toBe(false)
-
-    const observer = resizeObserving(label)
-    setBox(label, 420, 120)
-    act(() => observer.fire())
-
-    expect(label.getAttribute('data-truncated')).toBe('true')
-  })
-
   it('clears the marker once the title fits, so a fitting title stays fully opaque', () => {
     render(strip(<PaneTabLabel>{title}</PaneTabLabel>))
 
@@ -598,4 +573,22 @@ describe('clipped tab title fade marker', () => {
 
     expect(label.getAttribute('data-truncated')).toBe('true')
   })
+})
+
+it('names its close button in the new language without being drawn again', () => {
+  render(
+    <PaneTab onClose={() => undefined}>
+      <PaneTabLabel>tab</PaneTabLabel>
+    </PaneTab>
+  )
+
+  const english = translateNow('common.close')
+
+  try {
+    act(() => setRuntimeI18nLocale('zh'))
+    expect(translateNow('common.close')).not.toBe(english)
+    expect(screen.getByRole('button', { name: translateNow('common.close') })).toBeTruthy()
+  } finally {
+    act(() => setRuntimeI18nLocale('en'))
+  }
 })

@@ -56,7 +56,9 @@ describe('notification tray QR code', () => {
 
     const img = await within(tray).findByRole('img', { name: copy.mobileApp.qrLabel })
     expect(img.getAttribute('src')).toContain(encodeURIComponent(MOBILE_APP_DOWNLOAD_URL))
-    expect(within(tray).getByText(copy.mobileApp.qrCaption)).toBeTruthy()
+
+    // The card's own line carries the scan hint.
+    expect(within(tray).getByText(copy.mobileApp.description)).toBeTruthy()
 
     // Dismissing the card removes both the card and its QR via the tray's unified ledger.
     await act(async () => {

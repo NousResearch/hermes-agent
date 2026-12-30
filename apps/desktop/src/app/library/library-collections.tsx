@@ -90,19 +90,20 @@ export const ItemThumb = memo(function ItemThumb({ chat, className, item }: Thum
   // A page holds up to 24 whole images: each is read when it nears the visible part of its scroller.
   const near = useSeenOnce(ref, true, THUMB_SEEN)
   const { failed, src } = useItemImageSrc(item, chat, 'automatic', near)
-  const [broken, setBroken] = useState(false)
+  // Which source failed to decode: a restored or replaced image is a different source, so it shows again.
+  const [brokenSrc, setBrokenSrc] = useState<null | string>(null)
   const copy = useLibraryCopy()
 
   return (
     <span className={className} data-slot="library-thumb" ref={ref}>
-      {failed || broken ? (
+      {failed || brokenSrc === src ? (
         <span className="library-thumb-missing">
           <PixelIcon name="image" />
           <span className="sr-only">{copy.imageUnavailable}</span>
         </span>
       ) : (
         src && (
-          <img alt="" decoding="async" draggable={false} loading="lazy" onError={() => setBroken(true)} src={src} />
+          <img alt="" decoding="async" draggable={false} loading="lazy" onError={() => setBrokenSrc(src)} src={src} />
         )
       )}
     </span>

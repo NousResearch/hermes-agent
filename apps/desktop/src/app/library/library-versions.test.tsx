@@ -116,6 +116,8 @@ it("shows a closed chat's versions, saves one beside the untouched file, and res
   })
   render(<Row owner={chat()} record={item()} />)
   fireEvent.click(screen.getByRole('button', { name: 'Version history' }))
+  // The Library names its chat by the stored id, not by a live id this machine happens to hold.
+  expect($fileHistoryTarget.get()).toMatchObject({ kind: 'stored', storedId: 'closed-chat' })
   const dialog = await screen.findByTestId('file-history-dialog')
   fireEvent.click(await within(dialog).findByTestId('file-history-save-copy'))
 

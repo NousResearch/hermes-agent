@@ -1688,17 +1688,16 @@ def _validate_switch(st: _Switch) -> Optional[ModelSwitchResult]:
     declared = _config_declares_model(st.new_model, st.target_provider, st.base_url, st.user_providers, st.custom_providers)
     try:
         validation = validate_requested_model(
-            st.new_model, validate_as, api_key=st.api_key, base_url=st.base_url,
-            api_mode=st.api_mode or None, headers=headers, declared=declared and st.trust_config)
+            st.new_model, validate_as, api_key=st.api_key, base_url=st.base_url, api_mode=st.api_mode or None,
+            headers=headers, declared=declared and st.trust_config)
     except Exception as e:
-        validation = {"accepted": False, "persist": False, "recognized": False,
-                      "message": f"Could not validate `{st.new_model}`: {e}"}
+        validation = {"accepted": False, "persist": False, "recognized": False, "message": f"Could not validate `{st.new_model}`: {e}"}
 
     if not validation.get("accepted"):
         if not declared:
             return st.fail(
-                validation.get("message", "Invalid model"),
-                new_model=st.new_model, target_provider=st.target_provider, provider_label=st.provider_label)
+                validation.get("message", "Invalid model"), new_model=st.new_model,
+                target_provider=st.target_provider, provider_label=st.provider_label)
         validation = {"accepted": True, "persist": True, "recognized": False, "message": validation.get("message", "")}
     st.validation = validation
     return None
@@ -1798,15 +1797,13 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
 def switch_model(
     raw_input: str, current_provider: str, current_model: str, current_base_url: str = "",
     current_api_key: str = "", is_global: bool = False, explicit_provider: str = "",
-    user_providers: dict | None = None, custom_providers: list | None = None,
-    trust_config: bool = True) -> ModelSwitchResult:
+    user_providers: dict | None = None, custom_providers: list | None = None, trust_config: bool = True) -> ModelSwitchResult:
     """Core model-switching pipeline shared between CLI and gateway.
 
     Route (PATH A with ``--provider``, else PATH B) -> credentials -> validation -> result; each
     step returns a failure :class:`ModelSwitchResult` to stop the chain, or ``None`` to continue.
-    ``user_providers`` / ``custom_providers`` are the config.yaml ``providers:`` dict and
-    ``custom_providers:`` list. ``trust_config``: a model those list needs no check with its endpoint;
-    False while the endpoint itself is being saved."""
+    ``user_providers`` / ``custom_providers`` are config.yaml's ``providers:`` dict and list. A model
+    they name needs no check with its endpoint, unless not ``trust_config`` (that endpoint is being saved)."""
     st = _Switch(
         raw_input=raw_input, current_provider=current_provider, current_model=current_model,
         current_base_url=current_base_url, current_api_key=current_api_key, is_global=is_global,

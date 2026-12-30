@@ -51,8 +51,24 @@ function serveTranscripts() {
   }))
 }
 
+/** The list route's page: newest first, `limit` rows, sources the caller
+ *  excluded left out — the backend contract the window relies on. */
 function serveList(rows: SessionInfo[]) {
-  listAllProfileSessions.mockResolvedValue({ sessions: rows, limit: 30, offset: 0, total: rows.length })
+  listAllProfileSessions.mockImplementation(
+    async (
+      limit: number,
+      _minMessages: number,
+      _archived: string,
+      _order: string,
+      _profile: string,
+      filter: { excludeSources?: string[] } = {}
+    ) => ({
+      sessions: rows.filter(entry => !filter.excludeSources?.includes(entry.source ?? '')).slice(0, limit),
+      limit,
+      offset: 0,
+      total: rows.length
+    })
+  )
 }
 
 const values = () => ownerItems(ownerIndex(activeItemIndexOwner()).snapshot).map(item => item.value)
@@ -265,6 +281,16 @@ describe('item index', () => {
 
     expect(getSessionMessages.mock.calls.map(call => call[0])).toEqual(['a'])
     expect(values()).toEqual(['/work/a.md'])
+  })
+
+  it('keeps a chat in the window when newer cron runs fill it (#176078)', async () => {
+    const cron = Array.from({ length: 30 }, (_, index) => row(`cron-${index}`, 1_000 + index, { source: 'cron' }))
+
+    serveList([...cron, row('chat', 100)])
+    await refreshItemIndex()
+
+    expect(getSessionMessages.mock.calls.map(call => call[0])).toEqual(['chat'])
+    expect(values()).toEqual(['/work/chat.md'])
   })
 
   it('keeps a chat that left the list window out of the index across writes', async () => {

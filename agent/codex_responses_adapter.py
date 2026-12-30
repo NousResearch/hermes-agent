@@ -974,6 +974,9 @@ def _chat_messages_to_responses_input(
     Hermes' local history is never truncated by native compaction, so the full conversation is still on the
     wire.
     """
+    if native_compaction_eligible:  # stored rows sent as they are (manual compaction): the recall their provenance attests
+        from agent.memory_context import mark_stored_recall_spans
+        messages = mark_stored_recall_spans(messages)
     items: list[dict[str, Any]] = []
     # Parallel to ``items``: source chat message per item. Pruning reads a summary
     # carrier's provenance from the source; the converted item may be a lossy shape.
@@ -1163,7 +1166,10 @@ def native_responses_replay_items(
         return None
     try:
         # Stored history keeps enriched request text separate. Mirror request construction
-        # without changing the rows used for anchors or persisted chat display.
+        # without changing the rows used for anchors or persisted chat display. The recall each row owns is read from its
+        # provenance against what it sends (its sidecar) before the sidecars replace the text.
+        from agent.memory_context import mark_stored_recall_spans
+        messages = mark_stored_recall_spans(messages, fresh=True)
         if any("api_content" in msg for msg in messages):
             from agent.turn_context import substitute_api_content
             messages = [dict(msg) for msg in messages]

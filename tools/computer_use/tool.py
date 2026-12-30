@@ -25,6 +25,7 @@ from hermes_dir_acl import make_user_dir
 from hermes_constants import get_hermes_home_override
 
 from agent.image_eviction_policy import image_dimensions_from_bytes
+from agent.provider_media import MEDIA_CACHE_MAX_AGE_HOURS
 from approval import preapproved
 from tools.computer_use import observation, program
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
@@ -1836,14 +1837,15 @@ def _write_private_bytes(path, data: bytes) -> None:
 
 def _cache_file(subdir: str, legacy: str, name: str, pattern: str = "", cap: int = 0):
     """Path for a new file under ``$HERMES_HOME/<subdir>`` (dir created owner-only, per #77579).
-    With ``pattern``/``cap``, first unlinks the oldest matching files so at most ``cap - 1`` remain
-    (best-effort)."""
+    With ``pattern``/``cap``, first unlinks matching files past the media-cache age (a CLI-only session has no
+    gateway sweep) and the oldest others so at most ``cap - 1`` remain (best-effort)."""
     from hermes_constants import get_hermes_dir  # lazy so tests can patch get_hermes_dir
     cache_dir = get_hermes_dir(subdir, legacy)
     _secure_dir_policy(cache_dir)
     with contextlib.suppress(Exception):
+        cutoff = time.time() - MEDIA_CACHE_MAX_AGE_HOURS * 3600
         files = sorted(cache_dir.glob(pattern), key=lambda p: p.stat().st_mtime) if pattern else []
-        for stale in files[: max(0, len(files) - (cap - 1))]:
+        for stale in files[: max(0, len(files) - (cap - 1), sum(p.stat().st_mtime < cutoff for p in files))]:
             stale.unlink(missing_ok=True)
     return cache_dir / name
 

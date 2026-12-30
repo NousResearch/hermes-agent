@@ -889,6 +889,9 @@ class ClientLifecycleMixin:
             # turn; .env is not this session's credential source, so neither a first look nor a later
             # edit may swap it out (#142362).
             return False
+        from gateway.session_policy import pinned_by_launch
+        if pinned_by_launch(self.base_url):
+            return False  # typed with --base-url: being the registry default does not make it the boot default
         prev = getattr(self, "_env_creds_seen", None)
         current_base = (self.base_url or "").strip().rstrip("/")
         unchanged = base_url == current_base and api_key == self.api_key
@@ -1213,9 +1216,9 @@ class ClientLifecycleMixin:
         if self.api_mode in ("anthropic_messages", "bedrock_converse"):
             return
         from agent.auxiliary_client import _apply_user_default_headers as _merge_user_headers
-        merged = _merge_user_headers(self._client_kwargs.get("default_headers"))
-        if merged:
-            self._client_kwargs["default_headers"] = merged
+        kwargs = self._client_kwargs
+        if merged := _merge_user_headers(kwargs.get("default_headers"), kwargs.get("base_url")):
+            kwargs["default_headers"] = merged
 
     def _swap_credential(self, entry) -> bool:
         """Adopt *entry* as the live credential. Returns False, changing nothing, when the entry's

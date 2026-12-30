@@ -1501,10 +1501,10 @@ def list_authenticated_providers(
     if custom_providers and isinstance(custom_providers, list):
         _lap_custom_provider_rows(b, custom_providers)
 
-    return _finalize_picker_rows(b.results, user_providers, current_model)
+    return _finalize_picker_rows(b.results, user_providers, current_model, current_base_url)
 
 
-def _finalize_picker_rows(results: list, user_providers, current_model: str) -> list:
+def _finalize_picker_rows(results: list, user_providers, current_model: str, current_base_url: str = "") -> list:
     """Post-passes: drop ``providers.<name>.enabled: false`` rows, inject the current model, sort."""
     # The enabled post-filter covers built-in rows (sections 1-2) that bypass the per-section
     # gate; matched by slug and ``provider_id``.
@@ -1535,7 +1535,11 @@ def _finalize_picker_rows(results: list, user_providers, current_model: str) -> 
                 from hermes_cli.models import _model_requires_account_discovery
 
                 # A retired saved model is not re-offered; a live catalog that lists it still does.
-                if (_model_requires_account_discovery(row.get("slug"), current_model)
+                # Judge the selected route: the session URL, the row's endpoint, or its named entry.
+                named = user_providers.get(str(row.get("slug") or "")) if isinstance(user_providers, dict) else None
+                route = current_base_url or str(row.get("api_url") or "") or (
+                    _entry_base_url(named) if isinstance(named, dict) else "")
+                if (_model_requires_account_discovery(row.get("slug"), current_model, route)
                         or model_retirement(str(row.get("slug") or ""), current_model)):
                     break
                 row["models"] = [current_model, *models]

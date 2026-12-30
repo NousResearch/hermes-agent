@@ -938,6 +938,15 @@ def find_catalog_entry_for_user(name: str) -> Optional[PluginCatalogEntry]:
 
 # ── Human summaries ──────────────────────────────────────────────────────────
 
+def shipped_name_note(entry: PluginCatalogEntry) -> Optional[str]:
+    """What the user must know when *entry* has the name of a plugin that ships with Hermes: they are two
+    plugins, and a ``cron.provider: chronos`` or ``plugins disable chronos`` names only one of them."""
+    from hermes_cli.plugin_identity import shipped_plugin
+    shipped = shipped_plugin(entry.name)
+    return (f"Hermes also ships its own plugin named '{entry.name}' ({shipped}); this entry installs another "
+            f"one, from {entry.repo}") if shipped else None
+
+
 def entry_capability_summary(entry: PluginCatalogEntry) -> str:
     """One paragraph shown at install/enable prompts: what the user is granting."""
     caps = entry.capabilities
@@ -952,6 +961,8 @@ def entry_capability_summary(entry: PluginCatalogEntry) -> str:
         bits.append(f"Platforms: {', '.join(entry.platforms)}.")
     if entry.requires_hermes:
         bits.append(f"Requires Hermes {entry.requires_hermes}.")
+    if note := shipped_name_note(entry):
+        bits.append(f"{note}.")
     if entry.known_issues:
         # #124058: informational — the catalog documents traps (unsupported
         # install-method/mode combinations); surface them at install prompts

@@ -472,6 +472,8 @@ def _gave_up_completion(record: dict[str, Any], reason: str, row: dict[str, Any]
         tail = next(iter(tails.values()), None)
     entry = {"task_index": index, "subagent_id": sid, "status": "failed", "summary": last.get("summary"),
              "error": f"automatic resume {reason}", "auto_gave_up": reason, "failure_reason": record.get("failure_reason"),
+             # The last stop's late steer still never landed: the give-up report (and its durable replay) carries it.
+             **({"missed_steer": last["missed_steer"]} if last.get("missed_steer") else {}),
              **({"transcript_tail": tail} if tail else {})}
     unit = {"delegation_id": gave_up_delegation_id(record["unit_id"], sid), "session_key": row.get("origin_session") or "",
             "origin_ui_session_id": row.get("origin_ui_session_id") or "", "parent_session_id": row["parent_session_id"],

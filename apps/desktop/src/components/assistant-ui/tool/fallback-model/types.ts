@@ -76,6 +76,7 @@ export interface ToolView {
 
 export interface ToolMeta {
   done: string
+  failed?: string
   icon?: string
   pending: string
   pendingAction: string

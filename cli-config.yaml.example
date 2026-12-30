@@ -7,7 +7,7 @@
 # Schema version of this file. The installers copy it to seed config.yaml, and
 # `hermes update` uses it to know which one-time migrations the file already
 # has. Hermes manages it: do not copy it into another config.
-_config_version: 64
+_config_version: 66
 
 # =============================================================================
 # Database Configuration
@@ -614,6 +614,18 @@ terminal:
 #   # disable the gate; add fnmatch patterns on the basename to protect more files.
 #   protected_instruction_files: true
 #   protected_instruction_extra_patterns: []
+
+# =============================================================================
+# Approvals
+# =============================================================================
+# approvals:
+#   # A turn you type in a local CLI, TUI, Desktop or ACP session runs execute_code
+#   # and browser_exec scripts without a whole-script prompt; only the terminal()
+#   # commands a script issues ask. Set an entry to true to be asked for the whole
+#   # script in those turns too, as messaging sessions are. Default: false.
+#   ask_in_local_turns:
+#     execute_code: false
+#     browser_exec: false
 
 # =============================================================================
 # LSP Diagnostics (post-write lint for write_file / patch)
@@ -2289,6 +2301,9 @@ display:
 # protocol and worked examples.
 #
 # hooks:
+#   # fail_closed_default: guards block when they crash; default false.
+#   # Entries may opt out per hook with fail_closed: false.
+#   fail_closed_default: true
 #   pre_tool_call:
 #     - matcher: "terminal"
 #       command: "~/.hermes/agent-hooks/block-rm-rf.sh"

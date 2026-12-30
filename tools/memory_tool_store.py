@@ -132,11 +132,33 @@ def _stars(text: str) -> int:
     return sum(match[0] == "***" for match in _MASK_RE.finditer(text))
 
 
+def _starred_values(entries: set[str]) -> Counter[str]:
+    """The real values in *entries* that the model sees as ``***``, found by the text around each mask."""
+    values: Counter[str] = Counter()
+    for entry in entries:
+        shown = mask_credentials(entry)
+        masks = [] if shown == entry else list(_MASK_RE.finditer(shown))
+        at = masks[0].start() if masks else 0
+        for mask, following in zip(masks, [*masks[1:], None]):
+            text = shown[mask.end():following.start() if following else None]
+            end = entry.find(text, at + 1) if following else len(entry) - len(text)
+            value = entry[at:end if end > at else None]
+            if mask[0] == "***" != value:
+                values[value] += 1
+            at += len(value) + len(text)
+    return values
+
+
 def _lost_value(before: list[str], after: list[str]) -> bool:
-    # Consolidation can move a value to a different label, in either operation order.
+    """New stars appear and a value hidden as ``***`` is gone. While every such value is still there, stars are ordinary
+    text. Consolidation can move a value to a different label, in either operation order."""
     removed, added = set(before) - set(after), set(after) - set(before)
-    return (sum(map(_stars, added)) > sum(map(_stars, removed))
-            and any(_stars(mask_credentials(e)) > _stars(e) for e in removed))
+    if sum(map(_stars, added)) <= sum(map(_stars, removed)):
+        return False
+    old, new, still_hidden = "\n".join(before), "\n".join(after), _starred_values(added)
+    # The count tells a dropped password from the same word elsewhere (``admin:admin@``).
+    return any(still_hidden[value] < count and new.count(value) < old.count(value)
+               for value, count in _starred_values(removed).items())
 
 
 def _mask_error(new: str, old: str, hidden: set[str]) -> Optional[str]:

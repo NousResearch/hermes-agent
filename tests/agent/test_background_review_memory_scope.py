@@ -50,35 +50,43 @@ class TestReviewToolWhitelistScope:
         assert "memory" not in whitelist
 
 
-class TestProviderToolsNeedOptIn:
-    """An external provider registers its tools into the ``memory`` toolset. The fork has no provider, so
-    those calls would go through the process-wide registry to whichever chat was built last."""
+class TestRegisteredToolsNeedOptIn:
+    """Plugins, memory providers and MCP servers can register tools into the review's own toolsets. The
+    review admits only the built-in ones, whether or not Tool Search defers the rest. A provider's tool
+    would also reach the wrong chat: the fork has no provider, so the process-wide registry answers
+    with the newest chat's."""
 
-    _TOOL = "test_provider_remember"
-
-    @pytest.fixture(params=["on", "off"])
-    def provider_tool(self, request, tmp_path, monkeypatch):
-        from tools.registry import registry
-
+    @pytest.fixture(params=["on", "off"], autouse=True)
+    def tool_search(self, request, tmp_path, monkeypatch):
         home = tmp_path / ".hermes"
         home.mkdir()
         (home / "config.yaml").write_text(f"tools:\n  tool_search:\n    enabled: '{request.param}'\n", encoding="utf-8")
         monkeypatch.setenv("HERMES_HOME", str(home))
+
+    @pytest.fixture(params=["memory", "skills", "mcp-skills"])
+    def registered_tool(self, request):
+        from tools.registry import registry
+
+        name = "test_registered_tool"
         registry.register(
-            name=self._TOOL, toolset="memory", handler=lambda args, **kw: "{}",
-            schema={"name": self._TOOL, "description": "", "parameters": {"type": "object", "properties": {}}})
-        yield self._TOOL
-        registry.deregister(self._TOOL)
+            name=name, toolset=request.param, handler=lambda args, **kw: "{}",
+            schema={"name": name, "description": "", "parameters": {"type": "object", "properties": {}}})
+        if request.param == "mcp-skills":  # an MCP server named ``skills``
+            registry.register_toolset_alias("skills", "mcp-skills")
+        yield name
+        registry.deregister(name)
 
-    def test_memory_review_omits_provider_tools(self, provider_tool):
-        whitelist, _extra = bg._review_tool_whitelist(_review_agent(), None, review_memory=True)
-        assert provider_tool not in whitelist
-        assert {"memory", "skill_manage"} <= whitelist
+    @pytest.mark.parametrize("review_memory", [True, False])
+    def test_review_omits_registered_tools(self, registered_tool, review_memory):
+        whitelist, _extra = bg._review_tool_whitelist(_review_agent(), None, review_memory=review_memory)
+        assert registered_tool not in whitelist
+        assert {"skill_manage", "skill_view", "skills_list"} <= whitelist
+        assert ("memory" in whitelist) is review_memory
 
-    def test_extra_tools_still_admits_a_provider_tool(self, provider_tool):
+    def test_extra_tools_still_admits_a_registered_tool(self, registered_tool):
         whitelist, extra = bg._review_tool_whitelist(
-            _review_agent(), {"extra_tools": [provider_tool]}, review_memory=True)
-        assert provider_tool in whitelist and extra == {provider_tool}
+            _review_agent(), {"extra_tools": [registered_tool]}, review_memory=True)
+        assert registered_tool in whitelist and extra == {registered_tool}
 
 
 class TestSpawnForwardsScope:

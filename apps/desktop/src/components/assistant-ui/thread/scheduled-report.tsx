@@ -68,7 +68,7 @@ export function ScheduledReport({
           className="mt-2 mb-1 flex flex-wrap gap-1 pl-(--message-text-indent)"
           data-slot="aui_scheduled-report-attachments"
         >
-          <DirectiveContent showAttachmentFileNames text={attachmentRefs.join(' ')} />
+          <DirectiveContent text={attachmentRefs.join(' ')} />
         </div>
       )}
       {editable && (

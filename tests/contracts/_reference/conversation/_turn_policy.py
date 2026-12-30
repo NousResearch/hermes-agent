@@ -10,6 +10,7 @@ import re
 from typing import Any, Mapping, MutableMapping, Optional
 
 from session_rules import turns
+from session_rules.reference_labels import label_without_leading_references
 from session_rules.typed_ask import typed_ask_view
 
 #: ``display_metadata`` key of a row only the model sees.
@@ -103,6 +104,7 @@ def project_compaction_message_for_display(message: Mapping[str, Any]) -> Option
 
 def skill_preview_text(text: str) -> str:
     """A skill invocation as its description, else the text before the skill excerpt (the skill step of the listing preview)."""
+    text = label_without_leading_references(text)
     described = turns.describe_skill_invocation(text)
     return str(described) if described is not None else text.split(turns.SKILL_EXCERPT_JOINT)[0]
 

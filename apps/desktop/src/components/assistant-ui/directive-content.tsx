@@ -15,7 +15,7 @@ import { downscaleDataUrlForPreview, FALLBACK_PLACEHOLDER } from '@/lib/image-re
 import { deferNetworkPreview, gatewayMediaDataUrl, isBlockedRemoteFileMediaPath, isRemoteGateway, mediaKind, mediaName } from '@/lib/media'
 
 import { DirectiveChip, hermesDirectiveFormatter, SessionRefChip, SlashChip } from './directive-text'
-import { unwrapReferenceValue } from './reference-kinds'
+import { referenceFileName, unwrapReferenceValue } from './reference-kinds'
 
 /*
  * The sent-message renderer for directive text. It lives apart from the
@@ -83,30 +83,12 @@ function useSessionFilePath(path: string): string {
   return `${cwd.replace(/[\\/]+$/, '')}/${path.replace(/^\.\//, '')}`
 }
 
-const WEB_STAGED_UPLOAD_NAME_RE = /^web-[0-9a-f]{16}-(.+)$/
-
-function attachmentFileName(path: string): string {
-  const pathParts = path.replace(/\\/g, '/').replace(/\/+$/, '').split('/')
-  const basename = pathParts.pop() || path
-
-  // Webapp uploads are staged as `web-<16 hex chars>-<sanitized original name>`;
-  // file.attach preserves that staged basename when it copies into attachments/.
-  const isStoredUpload = pathParts.at(-1) === 'attachments' || pathParts.at(-1) === 'uploads'
-
-  return isStoredUpload ? (WEB_STAGED_UPLOAD_NAME_RE.exec(basename)?.[1] ?? basename) : basename
-}
-
 /**
  * Renders text containing Hermes directives (`@file:...`, `@image:...`) as
- * inline chips. Embedded MEDIA images render below as a thumbnail row.
+ * inline chips; file and folder chips show the name, with the full path on hover
+ * and as the click target. Embedded MEDIA images render below as a thumbnail row.
  */
-export function DirectiveContent({
-  text,
-  showAttachmentFileNames = false
-}: {
-  text: string
-  showAttachmentFileNames?: boolean
-}) {
+export function DirectiveContent({ text }: { text: string }) {
   const { cleanedText, images } = useMemo(() => safeEmbeddedImages(text ?? ''), [text])
   const segments = useMemo(() => safeDirectiveSegments(cleanedText), [cleanedText])
 
@@ -131,13 +113,14 @@ export function DirectiveContent({
         ) : segment.type === 'skill' ? (
           <SlashChip key={`m-${index}-${segment.id}`} kind="skill" label={segment.label} value={segment.id} />
         ) : segment.type === 'file' ? (
-          <FileRefChip
+          <FileRefChip id={segment.id} key={`m-${index}-${segment.id}`} label={referenceFileName(segment.id)} />
+        ) : (
+          <DirectiveChip
             id={segment.id}
             key={`m-${index}-${segment.id}`}
-            label={showAttachmentFileNames ? attachmentFileName(segment.id) : segment.label}
+            label={segment.type === 'folder' ? referenceFileName(segment.id) : segment.label}
+            type={segment.type}
           />
-        ) : (
-          <DirectiveChip id={segment.id} key={`m-${index}-${segment.id}`} label={segment.label} type={segment.type} />
         )
       )}
       {(mediaSegments.length > 0 || images.length > 0) && (

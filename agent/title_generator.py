@@ -25,6 +25,7 @@ from agent.auxiliary_client import call_llm
 from agent.compaction.context_compressor import LEGACY_SUMMARY_PREFIX
 from agent.delegation_context import is_dispatcher_owned_worker_context
 from hermes_constants import get_hermes_home
+from session_rules.reference_labels import label_without_leading_references
 from session_rules.turns import flatten_message_text
 
 logger = logging.getLogger(__name__)
@@ -397,7 +398,8 @@ def derive_title(user_message: str, title_preview: str | None = None) -> Optiona
     # refuse rather than name the session after the truncated path (#92068).
     if _attachment_only_opener(user_message) and not is_titleable_user_message(user_message, title_preview):
         return None
-    line = " ".join(_first_line(build_title_input(user_message, title_preview)).split())
+    opening = label_without_leading_references(build_title_input(user_message, title_preview))
+    line = " ".join(_first_line(opening).split())
     if len(line) > MAX_DERIVED_TITLE_CHARS:
         cut = line[:MAX_DERIVED_TITLE_CHARS]
         space = cut.rfind(" ")

@@ -737,7 +737,7 @@ export const UserMessage: FC<{
     // empty above a detached row. Images keep their thumbnail row below.
     chipOnlyTurn && (
       <div className="flex min-h-[1.25rem] flex-wrap gap-1">
-        <DirectiveContent showAttachmentFileNames text={attachmentRefs.join(' ')} />
+        <DirectiveContent text={attachmentRefs.join(' ')} />
       </div>
     )
   )
@@ -753,7 +753,7 @@ export const UserMessage: FC<{
           // render as thumbnails, file refs as chips; no border.
           attachmentRefs.length > 0 && !chipOnlyTurn ? (
             <div className="mb-2 flex flex-wrap gap-1" data-slot="aui_user-message-attachments">
-              <DirectiveContent showAttachmentFileNames text={attachmentRefs.join(' ')} />
+              <DirectiveContent text={attachmentRefs.join(' ')} />
             </div>
           ) : null
         }

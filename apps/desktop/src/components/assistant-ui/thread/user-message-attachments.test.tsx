@@ -141,6 +141,7 @@ it.each([
     const bodyChip = container.querySelector<HTMLElement>(
       '[data-slot="aui_user-message-text"] [data-slot="aui_directive-chip"]'
     )
-    expect(bodyChip?.textContent?.trim()).toBe(path)
+    expect(bodyChip?.textContent?.trim()).toBe(displayName)
+    expect(bodyChip?.getAttribute('title')).toBe(path)
   }
 )

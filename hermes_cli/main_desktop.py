@@ -21,6 +21,7 @@ import time as _time_mod
 
 from pathlib import Path
 from typing import Callable, Optional
+from hermes_cli import desktop_parked_update as parked_update
 from hermes_cli.desktop_console import (
     desktop_console_output, desktop_launch_notice, run_attached, tell_after_ctrl_c,
 )
@@ -228,9 +229,11 @@ def _rename_riding_out_file_lock(src: Path, dst: Path) -> None:
 
 def _desktop_staging_dir(desktop_dir: Path) -> Path:
     """Fresh staging dir ``apps/desktop/.staging-<pid>-<ts>``: a sibling of ``release/`` (same fs → the
-    swap is a rename) but not inside it, so ``release/*-unpacked`` globs never see it. Sweeps leftovers."""
+    swap is a rename) but not inside it, so ``release/*-unpacked`` globs never see it. Sweeps leftovers,
+    but not a finished pack that waits for the app to quit: this build may still fail."""
     for stale in desktop_dir.glob(f"{_DESKTOP_STAGING_PREFIX}*"):
-        shutil.rmtree(stale, ignore_errors=True)
+        if not parked_update.is_waiting_pack(stale):
+            shutil.rmtree(stale, ignore_errors=True)
     return desktop_dir / f"{_DESKTOP_STAGING_PREFIX}{os.getpid()}-{int(_time_mod.time())}"
 
 
@@ -286,11 +289,12 @@ def _move_live_app_aside(live_root: Path, previous: Path, held_by: Optional[list
 
 
 def _swap_staged_desktop_app(
-    desktop_dir: Path, staging_dir: Path, *, held_by: Optional[list] = None,
+    desktop_dir: Path, staging_dir: Path, *, held_by: Optional[list] = None, deferred: bool = False,
 ) -> Optional[Path]:
     """Promote a VERIFIED staged pack over ``release/`` by two renames (live → ``.previous``, staged →
     live); a failure between them rolls back. Returns the live exe or None (live app kept). Never raises.
-    ``held_by`` collects the named programs that blocked the swap (Windows cwd holders)."""
+    ``held_by`` collects the named programs that blocked the swap (Windows cwd holders).
+    ``deferred``: a pack that waited for the app to quit; it is kept when it could not be installed."""
     from hermes_cli.desktop_release_holders import take_consent
     from hermes_cli.update_receipt import _launcher_correlation_id
     release_dir = desktop_dir / "release"
@@ -329,7 +333,8 @@ def _swap_staged_desktop_app(
         logger.warning("desktop stage-and-swap failed, live app kept: %s", exc)
         return None
     finally:
-        shutil.rmtree(staging_dir, ignore_errors=True)
+        if not (deferred and staged_exe.exists()):
+            shutil.rmtree(staging_dir, ignore_errors=True)
     return live_root / staged_exe.relative_to(staged_root)
 
 
@@ -1448,8 +1453,7 @@ def _promote_staged_desktop_app(
             print(f"✗ The built {staged_executable.name} failed its integrity check: {error}\n"
                   f"    at: {staged_executable}")
         raise RuntimeError(f"Desktop build produced no launchable app. {_PREVIOUS_APP_KEPT}")
-    from hermes_cli.desktop_parked_update import park_while_desktop_runs
-    if park_while_desktop_runs(desktop_dir, staging_dir):
+    if parked_update.park_while_desktop_runs(desktop_dir, staging_dir):
         return None
     held_by: list = []
     packaged_executable = _swap_staged_desktop_app(desktop_dir, staging_dir, held_by=held_by)
@@ -1461,6 +1465,7 @@ def _promote_staged_desktop_app(
     if packaged_executable is None:
         print(f"✗ Could not install the rebuilt desktop app into {desktop_dir / 'release'}")
         raise RuntimeError(f"Could not publish the desktop build. {_PREVIOUS_APP_KEPT}")
+    parked_update.discard_parked(desktop_dir)  # superseded by the app just installed
     return packaged_executable
 
 
@@ -1757,13 +1762,12 @@ def cmd_gui(args: argparse.Namespace):
     # rebuild cannot corrupt either (#93940). The lock lives outside the
     # checkout, keyed by the resolved checkout path.
     from hermes_cli.desktop_build_lock import DesktopBuildLock
-    from hermes_cli.desktop_parked_update import acquire_build_lock, install_before_launch, settle_parked_update
 
     build_lock: DesktopBuildLock | None = None
     if not bundled and not skip_build:
         build_lock = DesktopBuildLock(PROJECT_ROOT)
         try:
-            acquired = acquire_build_lock(build_lock, desktop_dir)
+            acquired = parked_update.acquire_build_lock(build_lock, desktop_dir)
         except OSError as exc:
             print(f"✗ Could not create the desktop build lock: {exc}")
             print("  Refusing to run pnpm without serialization; check the checkout permissions and retry.")
@@ -1773,9 +1777,9 @@ def cmd_gui(args: argparse.Namespace):
             print("  Wait for it to finish, then retry.")
             sys.exit(2)
 
-    install_before_launch(desktop_dir, builds_nothing=skip_build and not source_mode)
+    parked_update.install_before_launch(desktop_dir, builds_nothing=skip_build and not source_mode)
     needs_build = not skip_build and (
-        force_build or not (not source_mode and settle_parked_update(desktop_dir))
+        force_build or not (not source_mode and parked_update.settle_parked_update(desktop_dir))
         and _desktop_build_needed(desktop_dir, PROJECT_ROOT, source_mode=source_mode)
     )
     packaged_executable = _desktop_packaged_executable(desktop_dir)  # after a parked update was installed

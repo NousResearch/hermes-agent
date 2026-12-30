@@ -10,6 +10,14 @@ logger = logging.getLogger("plugins.platforms.google_chat.adapter")
 
 
 class GoogleChatInboundMixin:
+    # Supplied by ``GoogleChatAdapter``.
+    _loop: Any
+    _loop_accepts_callbacks: Any
+    _scope_ctx: Any
+    _streaming_pull_future: Any
+    _inbound_dispatches: set[Any]
+    _log_background_failure: Any
+
     async def stop_inbound(self) -> None:
         """Gateway drain: stop taking events while the message handler is still installed (#180050).
 

@@ -34,6 +34,7 @@ export const StreamingAssistant = memo(function StreamingAssistant({
   const streamSegments = useTurnSelector(state => state.streamSegments)
   const streamPendingTools = useTurnSelector(state => state.streamPendingTools)
   const streaming = useTurnSelector(state => state.streaming)
+  const reasoningStreaming = useTurnSelector(state => state.reasoningStreaming)
   const activeTools = useTurnSelector(state => state.tools)
   const showStreamingArea = Boolean(streaming)
 
@@ -68,8 +69,11 @@ export const StreamingAssistant = memo(function StreamingAssistant({
   return (
     <>
       {blocks.map(block => {
+        const isLiveReasoning = block.msg.isLiveReasoning === true
+        const isBlockBusy = ui.busy && (isLiveReasoning || Boolean(block.tools?.length))
         const node = (
           <MessageLine
+            busy={isBlockBusy}
             cols={cols}
             compact={compact}
             detailsMode={detailsMode}
@@ -79,7 +83,8 @@ export const StreamingAssistant = memo(function StreamingAssistant({
             liveDetails
             msg={block.msg}
             prev={prev}
-            reasoningActive={block.msg.isLiveReasoning === true}
+            reasoningActive={isLiveReasoning}
+            reasoningStreaming={isLiveReasoning && reasoningStreaming}
             sections={sections}
             t={ui.theme}
             {...(block.tools ? { tools: block.tools } : {})}

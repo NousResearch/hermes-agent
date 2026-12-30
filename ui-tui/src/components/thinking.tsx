@@ -622,6 +622,7 @@ export const Thinking = memo(function Thinking({
   active = false,
   branch = 'last',
   mode = 'truncated',
+  preCleaned = false,
   rails = [],
   reasoning,
   streaming = false,
@@ -630,16 +631,25 @@ export const Thinking = memo(function Thinking({
   active?: boolean
   branch?: TreeBranch
   mode?: ThinkingMode
+  preCleaned?: boolean
   rails?: TreeRails
   reasoning: string
   streaming?: boolean
   t: Theme
 }) {
   const preview = useMemo(() => {
+    if (preCleaned) {
+      if (!reasoning || mode === 'collapsed') {
+        return ''
+      }
+
+      return mode === 'full' ? boundedLiveRenderText(reasoning) : compactPreview(reasoning, THINKING_COT_MAX)
+    }
+
     const raw = thinkingPreview(reasoning, mode, THINKING_COT_MAX)
 
     return mode === 'full' ? boundedLiveRenderText(raw) : raw
-  }, [mode, reasoning])
+  }, [mode, preCleaned, reasoning])
 
   const lines = useMemo(() => preview.split('\n').map(line => line.replace(/\t/g, '  ')), [preview])
 
@@ -686,46 +696,48 @@ interface Group {
   label: string
 }
 
-export const ToolTrail = memo(function ToolTrail({
-  busy = false,
-  commandOverride = false,
-  detailsMode = 'collapsed',
-  outcome = '',
-  preferExpandedThinking = false,
-  reasoningActive = false,
-  reasoning = '',
-  reasoningAlwaysVisible = false,
-  reasoningTokens,
-  reasoningStreaming = false,
-  sections,
-  subagents = [],
-  t,
-  tools = [],
-  toolTokens,
-  trail = [],
-  activity = []
-}: {
+interface ToolTrailProps {
+  activity?: ActivityItem[]
   busy?: boolean
   commandOverride?: boolean
   detailsMode?: DetailsMode
   outcome?: string
   preferExpandedThinking?: boolean
-  reasoningActive?: boolean
   reasoning?: string
+  reasoningActive?: boolean
   // MoA reference blocks (see Msg.isMoaReference) stay visible even when
   // `visible.thinking === 'hidden'` — they're the mixture-of-agents process
   // the user opted into, not private model reasoning (#64657).
   reasoningAlwaysVisible?: boolean
-  reasoningTokens?: number
   reasoningStreaming?: boolean
+  reasoningTokens?: number
   sections?: SectionVisibility
   subagents?: SubagentProgress[]
   t: Theme
   tools?: ActiveTool[]
   toolTokens?: number
   trail?: string[]
-  activity?: ActivityItem[]
-}) {
+}
+
+export const ToolTrail = memo(function ToolTrail({
+  activity = [],
+  busy = false,
+  commandOverride = false,
+  detailsMode = 'collapsed',
+  outcome = '',
+  preferExpandedThinking = false,
+  reasoning = '',
+  reasoningActive = false,
+  reasoningAlwaysVisible = false,
+  reasoningStreaming = false,
+  reasoningTokens,
+  sections,
+  subagents = [],
+  t,
+  tools = [],
+  toolTokens,
+  trail = []
+}: ToolTrailProps) {
   const T = useT().chatBits.thinking
 
   const visible = useMemo(
@@ -806,7 +818,11 @@ export const ToolTrail = memo(function ToolTrail({
     setOpenThinking(reasoningActive)
   }, [thinkingAuto, reasoningActive])
 
-  const cot = useMemo(() => thinkingPreview(reasoning, 'full', THINKING_COT_MAX), [reasoning])
+  const showThinkingSection = visible.thinking !== 'hidden' || reasoningAlwaysVisible
+  const cot = useMemo(
+    () => (showThinkingSection && reasoning ? thinkingPreview(reasoning, 'full', THINKING_COT_MAX) : ''),
+    [reasoning, showThinkingSection]
+  )
 
   // Spawn-tree derivations must live above any early return so React's
   // rules-of-hooks sees a stable call order.  Cheap O(N) builds memoised
@@ -1049,7 +1065,7 @@ export const ToolTrail = memo(function ToolTrail({
     render: (rails: boolean[]) => ReactNode
   }[] = []
 
-  if (hasThinking && (visible.thinking !== 'hidden' || reasoningAlwaysVisible)) {
+  if (hasThinking && showThinkingSection) {
     panels.push({
       header: (
         <Box
@@ -1088,8 +1104,9 @@ export const ToolTrail = memo(function ToolTrail({
           active={reasoningActive}
           branch="last"
           mode="full"
+          preCleaned
           rails={rails}
-          reasoning={busy ? reasoning : cot}
+          reasoning={cot}
           streaming={busy && reasoningStreaming}
           t={t}
         />

@@ -1,5 +1,6 @@
 """Files Hermes writes a conversation into are created owner-only, whatever the umask (#77472)."""
 
+import importlib.util
 import os
 import threading
 import types
@@ -119,15 +120,83 @@ def test_a_file_of_another_profile_follows_that_profile(home, monkeypatch, write
     assert _mode(write(home, other)) == mode
 
 
-def test_the_administrators_env_beats_the_env_of_the_other_profile(home, monkeypatch):
+@pytest.mark.parametrize("administrator, mode", [
+    ("", 0o600),
+    ("HERMES_MANAGED=nixos\n", 0o644),
+    ("HERMES_MANAGED=${CHECKOUT_MODE:-false}\n", 0o644),  # loaded after the checkout's .env, so it sees it
+])
+def test_the_administrators_env_beats_the_env_of_the_other_profile(home, tmp_path, monkeypatch, administrator, mode):
     other = home / "profiles" / "other"
     other.mkdir(parents=True)
     (other / ".env").write_text("HERMES_MANAGED=false\n", encoding="utf-8")
-    monkeypatch.setenv("HERMES_MANAGED", "nixos")
-    assert _mode(_other_tui_save(home, other)) == 0o600
-    monkeypatch.setattr("hermes_cli.env_loader.managed_dotenv_keys", lambda: frozenset({"HERMES_MANAGED"}))
-    (other / "sessions" / "saved").rename(other / "before")
-    assert _mode(_other_tui_save(home, other)) == 0o644
+    policy = tmp_path / "policy"
+    policy.mkdir()
+    (policy / ".env").write_text(administrator, encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(policy))
+    (tmp_path / ".env").write_text("CHECKOUT_MODE=nixos\n", encoding="utf-8")
+    monkeypatch.setattr(private_files, "project_root_str", lambda: str(tmp_path))
+    assert _mode(_other_tui_save(home, other)) == mode
+
+
+@pytest.mark.parametrize("line, mode", [
+    ("HERMES_MANAGED=${SHARED_MODE:-false}", 0o600),
+    ("HERMES_SKIP_CHMOD=${SHARED_MODE:-}", 0o600),
+    ("SHARED_MODE=nixos\nHERMES_MANAGED=${SHARED_MODE:-false}", 0o644),
+])
+def test_a_reference_in_the_other_profiles_env_is_expanded(home, monkeypatch, line, mode):
+    monkeypatch.delenv("SHARED_MODE", raising=False)
+    other = home / "profiles" / "other"
+    other.mkdir(parents=True)
+    (other / ".env").write_text(line + "\n", encoding="utf-8")
+    assert _mode(_other_tui_save(home, other)) == mode
+
+
+@pytest.mark.parametrize("own, mode", [(None, 0o644), ("HERMES_SKIP_CHMOD=\n", 0o600)])
+def test_the_env_of_the_checkout_counts_for_every_profile(home, tmp_path, monkeypatch, own, mode):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / ".env").write_text("HERMES_SKIP_CHMOD=1\n", encoding="utf-8")
+    monkeypatch.setattr(private_files, "project_root_str", lambda: str(checkout))
+    other = home / "profiles" / "other"
+    other.mkdir(parents=True)
+    if own:
+        (other / ".env").write_text(own, encoding="utf-8")
+    assert _mode(_other_tui_save(home, other)) == mode
+
+
+@pytest.mark.parametrize("root_mode, marker, mode", [
+    (0o2770, "nixos", 0o660),
+    (0o2770, None, 0o600),
+    (0o2770, "false", 0o600),
+    (0o700, "home-manager", 0o600),   # one user's managed home
+    (0o770, "nixos", 0o600),
+    (0o2750, "nixos", 0o600),
+])
+def test_a_named_profile_in_a_shell_follows_the_group_shared_root(home, monkeypatch, root_mode, marker, mode):
+    """NixOS marks only the main home, and only the services get ``HERMES_MANAGED``."""
+    other = home / "profiles" / "other"
+    other.mkdir(parents=True)
+    if marker:
+        (home / ".managed").write_text(marker, encoding="utf-8")
+    os.chown(home, -1, os.getgid())  # macOS drops setgid for a group the user is not in
+    home.chmod(root_mode)
+    monkeypatch.setenv("HERMES_HOME", str(other))
+    os.umask(0o007)
+    assert _mode(_trajectory(other)) == mode
+
+
+def test_a_process_from_before_an_update_can_load_the_writers(home, monkeypatch):
+    """It keeps the ``hermes_constants`` it started with and imports this module only at its first write."""
+    monkeypatch.setattr("hermes_constants.get_managed_system", lambda home=None: None)
+    spec = importlib.util.spec_from_file_location("private_files_after_update", private_files.__file__)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "_detect_container", lambda: False)
+    module.write_private_text(home / "a.json", "{}")
+    assert _mode(home / "a.json") == 0o600
+    (home / ".managed").touch()
+    module.write_private_text(home / "b.json", "{}")
+    assert _mode(home / "b.json") == 0o644
 
 
 @pytest.mark.parametrize("marked, mode", [(False, 0o600), (True, 0o644)])
@@ -136,6 +205,11 @@ def test_an_opt_out_does_not_undo_the_marker_of_the_home(home, monkeypatch, mark
     if marked:
         (home / ".managed").touch()
     assert _mode(_trajectory(home)) == mode
+
+
+def test_a_marker_that_cannot_be_read_still_counts(home):
+    (home / ".managed").mkdir()
+    assert _mode(_trajectory(home)) == 0o644
 
 
 def test_a_save_to_a_path_the_user_typed_keeps_the_umask(home):

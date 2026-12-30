@@ -52,3 +52,56 @@ def test_from_json_normalizes_malformed_supported_ops():
     assert d.supported_ops == ()
     d = CapabilityDescriptor.from_json(base + '"supported_ops": ["send", 7, null, ""]}')
     assert d.supported_ops == ("send",)
+
+
+# ─────────────── malformed handshake payloads (issue #180174) ───────────────
+
+
+def test_from_json_falls_back_to_defaults_on_corrupt_or_non_object_payloads():
+    """A corrupt descriptor string or a non-object JSON payload degrades to the
+    safe default descriptor instead of leaking JSONDecodeError/AttributeError
+    through the transport's read loop (which ends the handshake)."""
+    expected = CapabilityDescriptor(
+        contract_version=CONTRACT_VERSION,
+        platform="",
+        label="",
+        max_message_length=4096,
+        supports_draft_streaming=False,
+        supports_edit=False,
+        supports_threads=False,
+        markdown_dialect="plain",
+        len_unit="chars",
+    )
+    for payload in ("{bad", "", "[]", "null", '"x"', "7", "true"):
+        assert CapabilityDescriptor.from_json(payload) == expected, payload
+    # Non-str inputs (e.g. a caller passing the raw decoded value) degrade the same way.
+    for payload in (None, 7, ["x"]):
+        assert CapabilityDescriptor.from_json(payload) == expected, payload
+
+
+def test_from_json_fills_missing_required_fields_with_defaults():
+    """``missing keys default`` holds for the required fields too: the transport
+    serializes a descriptor frame with no ``descriptor`` key as ``{}``, and a
+    connector may omit fields its contract marks required."""
+    d = CapabilityDescriptor.from_json("{}")
+    assert d == CapabilityDescriptor(
+        contract_version=CONTRACT_VERSION,
+        platform="",
+        label="",
+        max_message_length=4096,
+        supports_draft_streaming=False,
+        supports_edit=False,
+        supports_threads=False,
+        markdown_dialect="plain",
+        len_unit="chars",
+    )
+    partial = CapabilityDescriptor.from_json('{"platform": "slack", "max_message_length": 0}')
+    assert partial.platform == "slack"
+    assert partial.max_message_length == 4096
+    assert partial.len_unit == "chars"
+
+
+def test_from_json_keeps_a_valid_descriptor_round_trip():
+    """A well-formed descriptor is parsed exactly as before."""
+    d = _telegram_descriptor(supported_ops=("send", "edit"))
+    assert CapabilityDescriptor.from_json(d.to_json()) == d

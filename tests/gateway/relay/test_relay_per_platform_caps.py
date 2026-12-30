@@ -126,6 +126,33 @@ async def test_transport_descriptor_map_resets_on_redial(monkeypatch):
     assert t._descriptor is None
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "frame", [{"type": "descriptor", "descriptor": []}, {"type": "descriptor"}]
+)
+async def test_malformed_descriptor_frame_resolves_handshake_with_safe_default(frame):
+    """A descriptor frame whose payload is not an object (or is missing) must not
+    raise out of the transport's read loop, which would end the handshake; it
+    resolves handshake() with the default descriptor advertising no capability."""
+    t = _make_transport()
+    t._descriptor_ready = asyncio.get_running_loop().create_future()
+    await t._handle_frame(json.dumps(frame))
+    assert t._descriptor_ready.done()
+    descriptor = t._descriptor_ready.result()
+    assert descriptor == CapabilityDescriptor(
+        contract_version=CONTRACT_VERSION,
+        platform="",
+        label="",
+        max_message_length=4096,
+        supports_draft_streaming=False,
+        supports_edit=False,
+        supports_threads=False,
+        markdown_dialect="plain",
+        len_unit="chars",
+    )
+    assert t._descriptor is descriptor
+
+
 # ───────────────────── adapter per-chat capability surface ─────────────────────
 
 

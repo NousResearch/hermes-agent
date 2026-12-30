@@ -56,6 +56,7 @@ from agent.subagents.registry import (
     _unregister_subagent, get_subagent_attribution, interrupt_subagent, is_spawn_paused, list_active_subagents, set_spawn_paused,
     steer_subagent,
 )
+from agent.subagents.soul import persistent_soul_path
 from tools.delegate_tool_tasks import (
     _MAX_TASK_IMAGES, _coerce_task_images, _coerce_task_schemas, _normalize_task_images, _normalize_task_list,
     continue_route_refusal,
@@ -305,7 +306,7 @@ def _build_child_agent(
         parent_agent, toolsets or route_toolsets, effective_role, limits)
     child_prompt = _base_system_prompt(
         base_prompts, workspace_path=_resolve_workspace_hint(parent_agent), role=effective_role,
-        max_spawn_depth=max_spawn, child_depth=child_depth,
+        max_spawn_depth=max_spawn, child_depth=child_depth, soul_path=persistent_soul_path(),
     )
     if route_instructions:
         child_prompt += f"\n\nSTANDING INSTRUCTIONS FOR THIS SUBAGENT:\n{route_instructions}"

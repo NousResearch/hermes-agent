@@ -1242,10 +1242,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "backends": {},
         "model": "",  # e.g. "google/gemini-3-flash-preview" (empty = inherit parent)
         "provider": "",  # e.g. "openrouter" (empty = inherit parent provider + credentials)
-        # Fallback chain for delegated children (same entry format as the top-level list).
-        # For an unpinned child, null = inherit the parent chain; [] = disable fallback.
-        # A child pinned by provider, endpoint, or model gets no fallback unless this
-        # setting declares one explicitly.
+        # Fallback chain for children (entries as in the top-level list): null = an unpinned child inherits the parent
+        # chain, one pinned by provider, endpoint or model gets no fallback; [] = no fallback for any child.
         "fallback_providers": None,
         "base_url": "",  # direct OpenAI-compatible endpoint for subagents
         "api_key": "",  # key for delegation.base_url (empty = the parent's key, or the named provider's own)
@@ -1290,6 +1288,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Orchestrator role controls. Depth floored at 1, no ceiling; each level multiplies cost.
         "max_spawn_depth": 1,  # 1 = flat, 2 = orchestrator→leaf, 3+ = deeper
         "orchestrator_enabled": True,  # false = every child is a leaf, whatever max_spawn_depth says
+        "persistent_agent": False,  # true = every child's system prompt starts with the contract file below
+        "persistent_agent_soul_path": "",  # relative = under HERMES_HOME; empty = profiles/sub-engine/SUB_ENGINE_SOUL.md
         # One-shot child cap (0 = unlimited): each child pays for a cold prompt and fresh repo exploration.
         # See agent/oneshot_footprint.py.
         "oneshot_max_children": 2,

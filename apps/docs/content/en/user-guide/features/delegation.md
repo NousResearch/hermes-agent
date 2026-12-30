@@ -429,6 +429,24 @@ Both roles retain `execute_code` (programmatic tool calling) so children can bat
 - `delegation.subagent_auto_approve` defaults to `false`. The noninteractive worker approval callback normally denies commands needing approval. Enabling it grants those requests without asking. It is not a way to forward requests to chat; leave it off for untrusted tasks.
 - `delegation.max_summary_chars` caps the summary returned to the parent at 24,000 characters by default. A smaller context budget can shorten it further. Zero removes only the static cap. Save large results to a file and return its path.
 
+## Persistent Subagent Contract
+
+Subagents do not load your `SOUL.md`. To give every subagent the same standing contract, such as a strict output format or a house style, write it to a file and turn on `delegation.persistent_agent`:
+
+```yaml
+# In ~/.hermes/config.yaml
+delegation:
+  persistent_agent: true
+  persistent_agent_soul_path: "worker-contract.md"   # optional
+```
+
+The contract goes at the start of every subagent's system prompt, before the standard delegation instructions. This includes nested subagents and the `/review` reviewer. It is off by default.
+
+- `delegation.persistent_agent_soul_path` accepts an absolute path, a `~` path, or a path relative to your Hermes home. When empty, Hermes reads `profiles/sub-engine/SUB_ENGINE_SOUL.md` in your Hermes home.
+- The file is scanned for prompt injection and truncated to the same limit as other context files (`context_file_max_chars`). If the scan finds a match, the content is not loaded and a `[BLOCKED: ...]` note takes its place.
+- If the file is missing, empty or unreadable, Hermes logs a warning and the subagent runs with its standard prompt.
+- Hermes reads the file for each `delegate_task` call, so an edit applies to the next subagents you start.
+
 ## Max Iterations
 
 Subagents have **no iteration limit by default**, exactly like the main agent's `agent.max_turns`: a child runs until its task is done. A finite default (250, 50 before that) cut long delegated work off mid-task. A child that stops making progress is still caught by the [inactivity guards](#child-timeout) (the heartbeat staleness monitor, and `child_timeout_seconds` when you opt in), so an unlimited budget never means a child can hang forever.

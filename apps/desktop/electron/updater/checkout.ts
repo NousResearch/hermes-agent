@@ -42,6 +42,7 @@ function isValidPid(pid: number | undefined): pid is number {
  * impure edges only — all update logic lives here.
  */
 export interface CheckoutStrategyDeps {
+  uiLocale?: unknown
   resolveUpdateRoot: () => string
   readSourceUpdate: (
     root: string,
@@ -140,6 +141,14 @@ export function readStampedCommit(root: string): string | null {
  */
 export interface CheckoutStrategy extends UpdaterStrategy {
   check(opts?: { force?: boolean; setChannel?: SourceChannelName }): Promise<UpdaterStatusWire>
+}
+
+function windowsHandoffLocale(protocol: number, locale: unknown): Record<string, string> {
+  if (protocol >= 3 && typeof locale === 'string' && /^[a-z]{2,3}(?:-[a-z0-9]{2,8}){0,3}$/i.test(locale)) {
+    return { UiLocale: locale }
+  }
+
+  return {}
 }
 
 /**
@@ -599,7 +608,8 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
           RelaunchExe: process.execPath,
           // A remote-served Desktop owns no local messaging gateway (#117529).
           ...(deps.remoteGatewayActive() ? { NoGateway: true } : {}),
-          ...(plan.runId ? { HandoffRun: plan.runId } : {})
+          ...(plan.runId ? { HandoffRun: plan.runId } : {}),
+          ...windowsHandoffLocale(plan.protocol, deps.uiLocale)
         },
         deps.hermesHome,
         await windowsHandoffEnvironment(updateRoot, deps.hermesHome, updateStartedAt, plan.runId)

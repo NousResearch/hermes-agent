@@ -28,9 +28,10 @@ test.each([false, true])('panel resolves its page with explicit path: %s', expli
   assert.equal(page, explicit ? '/other/ui.html' : '/app dir/ui.html')
 })
 
-function openPage(fetch) {
+function openPage(fetch, copy) {
   vi.useFakeTimers()
-  const dom = new JSDOM(html, {
+  const page = copy ? html.replace('<!-- windows-update-ui-copy -->', JSON.stringify(copy)) : html
+  const dom = new JSDOM(page, {
     url: 'http://127.0.0.1:12345/',
     runScripts: 'dangerously',
     beforeParse(window) {
@@ -120,4 +121,30 @@ test('continues displaying a healthy long update while progress remains reachabl
   await vi.advanceTimersByTimeAsync(60_000)
   assert.equal(document.body.className, '')
   assert.equal(document.getElementById('line').textContent, 'Building Desktop')
+})
+
+test('keeps the Windows hand-off copy through the running and relaunch states', async () => {
+  const translations = JSON.parse(
+    fs.readFileSync(new URL('../../../scripts/desktop-update/windows-ui.json', import.meta.url), 'utf8')
+  ).ru
+  const message = translations.stages['Building the desktop app']
+  const fetch = vi.fn()
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ status: 'running', message, elapsed_seconds: 659 }) })
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ status: 'done' }) })
+  const document = openPage(fetch, { locale: 'ru', labels: translations.labels })
+  const title = document.getElementById('title')
+  const line = document.getElementById('line')
+  await vi.advanceTimersByTimeAsync(0)
+  assert.equal(document.documentElement.lang, 'ru')
+  assert.equal(title.textContent, 'Обновление Hermes')
+  assert.equal(line.textContent, `${message}\nПрошло 10 мин 59 с`)
+
+  await vi.advanceTimersByTimeAsync(400)
+  assert.equal(document.body.hasAttribute('data-relaunch'), true)
+  assert.equal(title.textContent, 'Обновление завершено')
+  assert.equal(line.textContent, 'Запускаем Hermes…')
+
+  await vi.advanceTimersByTimeAsync(2000)
+  assert.equal(document.body.hasAttribute('data-relaunch'), false)
+  assert.equal(line.textContent, 'Запускаем Hermes…\nЭто окно можно закрыть.')
 })

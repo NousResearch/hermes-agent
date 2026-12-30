@@ -63,12 +63,16 @@ class Guest extends EventEmitter {
   press(key: string) {
     const preventDefault = vi.fn()
 
-    this.emit('before-input-event', { preventDefault }, {
-      control: process.platform !== 'darwin',
-      key,
-      meta: process.platform === 'darwin',
-      type: 'keyDown'
-    })
+    this.emit(
+      'before-input-event',
+      { preventDefault },
+      {
+        control: process.platform !== 'darwin',
+        key,
+        meta: process.platform === 'darwin',
+        type: 'keyDown'
+      }
+    )
 
     return preventDefault
   }

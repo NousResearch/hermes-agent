@@ -206,7 +206,9 @@ export interface ModelMenuController {
   applyPreset: (
     preset: { effort?: string; fast?: boolean; serviceTier?: string },
     row: { model: string; provider: string },
-    pickToken?: number
+    pickToken?: number,
+    /** The effort or speed is a default, not one remembered for this model. */
+    options?: { inheritEffort: boolean; inheritSpeed: boolean }
   ) => void
   /** Allocate an ownership token for a model pick so its trailing applyPreset
    *  can verify no newer pick started on the same surface while it was in flight. */

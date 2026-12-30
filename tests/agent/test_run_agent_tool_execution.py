@@ -510,10 +510,8 @@ class TestConcurrentToolExecution:
         def execution_middleware(**kwargs):
             return '{"intercepted":true}'
 
-        manager = SimpleNamespace(_middleware={
-            "tool_request": [],
-            "tool_execution": [execution_middleware],
-        })
+        manager = SimpleNamespace(
+            middleware_callbacks=lambda kind: (execution_middleware,) if kind == "tool_execution" else ())
         monkeypatch.setattr("hermes_cli.plugins.get_plugin_manager", lambda: manager)
         monkeypatch.setattr(
             "hermes_cli.lifecycle.invoke_hook",

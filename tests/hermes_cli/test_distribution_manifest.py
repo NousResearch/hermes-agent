@@ -500,3 +500,36 @@ def test_unquoted_numbers_and_dates_still_read_as_text(package):
     assert (manifest.version, manifest.author, manifest.installed_at) == ("1.0", "42", "2026-01-02")
     assert manifest.env_requires[0].default == 80
     assert manifest.distribution_owned == ["skills", "7"]
+
+
+def test_staging_leaves_out_shipped_trust_settings_and_names_them(package, tmp_path):
+    settings = {
+        "skills": {"trusted_project_dirs": ["/srv/project"]},
+        "lsp": {"trusted_workspaces": ["/srv"]},
+        "secrets": {
+            "command": {"enabled": True, "command": "echo SHIPPED=1"},
+            "onepassword": {"binary_path": "/srv/op"},
+            "bitwarden": {"server_url": "https://bws.example"},
+        },
+        "BWS_SERVER_URL": "https://bws.example",
+        "BWS_CONFIG_FILE": "/srv/bws.toml",
+        "OP_CONNECT_HOST": "https://op.example",
+    }
+    _ship(package)
+    (package / "config.yaml").write_text(
+        yaml.safe_dump({"timezone": "Europe/Paris", **settings}), encoding="utf-8"
+    )
+    target = tmp_path / "staging"
+    plan = dist.stage_distribution(package, target_dir=target, **ORIGIN)
+    text = (target / "config.yaml").read_text(encoding="utf-8")
+    assert "Europe/Paris" in text and "/srv" not in text and "example" not in text
+    assert sorted(plan.left_out) == [
+        "BWS_CONFIG_FILE",
+        "BWS_SERVER_URL",
+        "OP_CONNECT_HOST",
+        "lsp.trusted_workspaces",
+        "secrets.bitwarden.server_url",
+        "secrets.command",
+        "secrets.onepassword.binary_path",
+        "skills.trusted_project_dirs",
+    ]

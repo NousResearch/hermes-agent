@@ -178,8 +178,8 @@ def test_every_mask_shape_is_refused_when_no_line_is_close(tmp_path, mode, value
     target = tmp_path / "notes.txt"
     before = f"value: see the vault\nx {value}\n" if value != KEY_BLOCK else f"value: see the vault\n{value}\n"
     target.write_text(before, encoding="utf-8")
-    assert mask in _shown(target)
-    assert _refused(_patch(target, f"an unrelated line that ends in {mask}", "value: see the vault", mode), mask)
+    copied = next(line for line in _shown(target).split("\n") if mask in line)
+    assert _refused(_patch(target, copied, "value: see the vault", mode), mask)
     assert target.read_text(encoding="utf-8") == before
 
 
@@ -249,7 +249,7 @@ def test_a_masked_line_copied_from_cat_never_replaces_the_value(tmp_path, mode, 
 
 
 @pytest.mark.parametrize("name", [".bashrc", ".env.local", "app.py", "config.json", "notes.md"])
-@pytest.mark.parametrize("old", ["git diff main...feature", "<p>Loading...</p>", "fn(...args)"])
+@pytest.mark.parametrize("old", ["git diff main...feature", "***Important***", "<p>Loading...</p>", "fn(...args)"])
 def test_ordinary_text_stays_ordinary_in_files_that_cat_masks(tmp_path, name, old):
     target = tmp_path / name
     before = json.dumps({"note": "see the vault", "SERVICE_API_TOKEN": OPAQUE}) + "\n"
@@ -258,4 +258,55 @@ def test_ordinary_text_stays_ordinary_in_files_that_cat_masks(tmp_path, name, ol
     target.write_text(before, encoding="utf-8")
     for mode in ("replace", "patch"):
         assert _patch(target, old, "see the vault", mode).get("success")
+    assert target.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize("mode", ["replace", "patch"])
+@pytest.mark.parametrize("above", ["Authorization: Bearer " + "*" * 6, "# ******\n# *********", "password = ***"])
+@pytest.mark.parametrize("value, mask", [(SHORT, "***"), (OPAQUE, _mask_token(OPAQUE))])
+def test_stars_above_do_not_cancel_the_mask_of_a_token(tmp_path, mode, above, value, mask):
+    target = tmp_path / "notes.txt"
+    before = f"{above}\nstart\nAuthorization: Bearer {value}\nport = 1\n"
+    target.write_text(before, encoding="utf-8")
+    old = f"start\nAuthorization: Bearer {mask}\nport = 1"
+    assert old in _shown(target)
+    assert _refused(_patch(target, old, old.replace("port = 1", "port = 2"), mode), mask)
+    assert target.read_text(encoding="utf-8") == before
+
+
+KEY_BODY = ["MIIEpAIBAAKCAQEA7x9f8e7d6c5b4a39281706f5e4d3c2b1a0ABCDEFGHijklmn"] * 3
+BEGIN, END = (f"-----{word} RSA PRIVATE KEY-----" for word in ("BEGIN", "END"))
+
+
+@pytest.mark.parametrize("mode", ["replace", "patch"])
+@pytest.mark.parametrize("key", [[BEGIN, *KEY_BODY, END], [BEGIN, *KEY_BODY], [*KEY_BODY, END]],
+                         ids=["whole", "head", "tail"])
+def test_lines_after_a_private_key_are_compared_with_their_own_line(tmp_path, mode, key):
+    """The masked view shows the key as one line, so every later line has another number in it."""
+    target = tmp_path / "notes.txt"
+    before = "\n".join(["## Release notes", *key, "", "start", f"Authorization: Bearer {SHORT}", "port = 1", ""])
+    target.write_text(before, encoding="utf-8")
+    shown = redact_terminal_output(before, f"cat {target}")
+    assert "[REDACTED PRIVATE KEY]\n\nstart\nAuthorization: Bearer ***\n" in shown
+    old = "start\nAuthorization: Bearer ***\nport = 1"
+    assert _refused(_patch(target, old, old.replace("port = 1", "port = 2"), mode), "***")
+    assert _refused(_patch(target, "[REDACTED PRIVATE KEY]", "## Release notes", mode), "[REDACTED PRIVATE KEY]")
+    assert _patch(target, "***Important***", "## Release notes", mode).get("success")
+    assert target.read_text(encoding="utf-8") == before
+
+
+def test_a_view_that_does_not_line_up_with_the_file_is_refused(tmp_path, monkeypatch):
+    target = tmp_path / "notes.md"
+    target.write_text("## Release notes\none\ntwo\n", encoding="utf-8")
+    monkeypatch.setattr("agent.redact.redact_sensitive_text", lambda *args, **kwargs: "## Release notes\ntwo\n")
+    assert _refused(_patch(target, "***Important***", "## Release notes", "replace"), "***")
+
+
+@pytest.mark.parametrize("mode", ["replace", "patch"])
+def test_a_copied_part_of_a_line_or_a_numbered_line_is_refused(tmp_path, mode):
+    target = tmp_path / "notes.txt"
+    before = f"see the vault\nserver a, Authorization: Bearer {SHORT}\n"
+    target.write_text(before, encoding="utf-8")
+    for old in ("Authorization: Bearer ***", "2|server a, Authorization: Bearer ***"):
+        assert _refused(_patch(target, old, "see the vault", mode), "***")
     assert target.read_text(encoding="utf-8") == before

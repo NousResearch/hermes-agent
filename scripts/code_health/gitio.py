@@ -6,7 +6,10 @@ through the same functions so base and head are measured identically.
 
 from __future__ import annotations
 
+import os
+import re
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -185,6 +188,73 @@ def read_file(repo: Path, tree: str | None, path: str) -> str | None:
         return None
     # Same decoding as the working-tree read: a BOM must not make the two sides disagree.
     return proc.stdout.decode("utf-8-sig", errors="replace")
+
+
+_BLOB_BATCH_SIZE = 128
+
+
+def read_files(repo: Path, tree: str | None, paths: list[str]) -> dict[str, str]:
+    """Read the same named files as read_file, with bounded historical Git batches.
+
+    Working-tree text is still read directly. A revision is immutable: Git's NUL-delimited
+    batch protocol avoids spawning one process per path and preserves embedded newlines,
+    spaces, CRLF, and the original UTF-8-SIG decoding. Missing entries remain absent.
+    """
+    if tree is None:
+        return {path: text for path in paths if (text := read_file(repo, tree, path)) is not None}
+
+    contents: dict[str, str] = {}
+    for start in range(0, len(paths), _BLOB_BATCH_SIZE):
+        group = paths[start:start + _BLOB_BATCH_SIZE]
+        queries = [os.fsencode(f"{tree}:{path}") for path in group]
+        # A file-backed request avoids a two-pipe deadlock when Git is writing blob bodies.
+        with tempfile.TemporaryFile() as request:
+            request.write(b"\0".join(queries) + b"\0")
+            request.seek(0)
+            proc = subprocess.run(
+                ["git", "cat-file", "--batch", "-Z"],
+                cwd=repo,
+                stdin=request,
+                env={**os.environ, "LC_ALL": "C"},
+                capture_output=True,
+                timeout=120,
+                check=False,
+            )
+        if proc.returncode:
+            # Older Git lacks NUL-delimited batch output; retain the original semantics there.
+            if any(message in proc.stderr for message in (
+                b"unknown switch 'Z'", b"unknown option '-Z'", b"unknown option 'Z'"
+            )):
+                return {path: text for path in paths if (text := read_file(repo, tree, path)) is not None}
+            raise RuntimeError(f"git cat-file batch failed: {proc.stderr.decode('utf-8', errors='replace').strip()}")
+        raw, pos = proc.stdout, 0
+        for path, query in zip(group, queries, strict=True):
+            end = raw.find(b"\0", pos)
+            if end < 0:
+                raise RuntimeError("git cat-file batch truncated header")
+            header, pos = raw[pos:end], end + 1
+            if header in (query + b" missing", query + b" ambiguous"):
+                continue
+            fields = header.split(b" ")
+            if (len(fields) != 3 or not re.fullmatch(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})", fields[0])
+                    or fields[1] not in (b"blob", b"tree", b"commit", b"tag")
+                    or not re.fullmatch(rb"(?:0|[1-9][0-9]*)", fields[2])):
+                raise RuntimeError("git cat-file batch malformed object header")
+            _, kind, length = fields
+            try:
+                size = int(length)
+            except ValueError as exc:
+                raise RuntimeError("git cat-file batch malformed object header") from exc
+            if raw[pos + size:pos + size + 1] != b"\0":
+                raise RuntimeError("git cat-file batch truncated object")
+            data, pos = raw[pos:pos + size], pos + size + 1
+            # A gitlink or other non-blob is uncommon here, but keep git show semantics.
+            text = data.decode("utf-8-sig", errors="replace") if kind == b"blob" else read_file(repo, tree, path)
+            if text is not None:
+                contents[path] = text
+        if pos != len(raw):
+            raise RuntimeError("git cat-file batch unexpected trailing output")
+    return contents
 
 
 def tracked_files(repo: Path, tree: str | None) -> list[str]:

@@ -24,7 +24,30 @@ def local_policy(runner, source):
     return policy_for_source(runner, source)
 
 
-def session_busy_mode(runner, live):
+def policy_busy_mode(authority, policy):
+    """The busy mode a session's launch policy implies, else ``None`` when it sets none.
+
+    ``display`` is frozen into the launch policy at creation, so a chat that predates an edit to
+    ``display.busy_input_mode`` would keep its creation-time value across restarts. For the chats the
+    resume refresh follows (``SURFACES``), the owning profile's current ``config.yaml`` wins. A key the
+    readable profile no longer sets (or sets to an unknown value) means "no value", like every other
+    followed key; the frozen snapshot stands only when the profile cannot be read, and for bypass
+    launches (``--safe-mode`` / ``--ignore-user-config``) and non-surface chats, which never read it."""
+    from gateway.session_policy import SURFACES, _read_profile_config
+    modes = ('interrupt', 'steer', 'queue')
+    frozen = (policy.config().get('display') or {}).get('busy_input_mode')
+    frozen = frozen if frozen in modes else None
+    if getattr(policy, 'ignore_user_config', False) or authority is None \
+            or getattr(policy, 'source', None) not in SURFACES:
+        return frozen
+    live_cfg = _read_profile_config(authority)
+    if live_cfg is None:
+        return frozen
+    value = (live_cfg.get('display') or {}).get('busy_input_mode')
+    return value if value in modes else None
+
+
+def session_busy_mode(runner, live, authority=None):
     """The busy mode a local session's next input runs under (what ``config.get busy`` reports)."""
     value = getattr(live, 'busy_input_mode', None)
     if value in ('interrupt', 'steer', 'queue'):
@@ -38,8 +61,9 @@ def session_busy_mode(runner, live):
     fallback = 'queue' if policy is not None and getattr(policy, 'source', None) == 'tui' else 'interrupt'
     if policy is None:
         return runner._effective_busy_input_mode(live.source)
-    value = (policy.config().get('display') or {}).get('busy_input_mode') or fallback
-    return value if value in ('interrupt', 'steer', 'queue') else fallback
+    if authority is None:
+        authority = local_authority_live(runner, live.source)[0]
+    return policy_busy_mode(authority, policy) or fallback
 
 
 def local_live_for_route(runner, session_key):

@@ -840,7 +840,11 @@ function TurnActionLogo({
   serviceToolNames?: readonly string[]
 }) {
   const mcpServerLogos = useTranscriptMcpServerLogos()
-  const names = action ? (action.serviceToolNames?.length ? action.serviceToolNames : [action.toolName]) : serviceToolNames
+  const names = action
+    ? action.serviceToolNames?.length
+      ? action.serviceToolNames
+      : [action.toolName]
+    : serviceToolNames
 
   if (!names?.length) {
     return null

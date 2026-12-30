@@ -54,8 +54,7 @@ export function targetsKit(doc: Document, secrets: SecretKit, visibility: Visibi
   // keep hidden copies of a control (a collapsed sidebar, an unopened menu).
   // Failing that, one that is at least drawn: a see-through file input or
   // checkbox still takes the click.
-  const first = (matches: Element[]): Element | undefined =>
-    matches.slice(0, most).find(visible) || matches.find(drawn)
+  const first = (matches: Element[]): Element | undefined => matches.slice(0, most).find(visible) || matches.find(drawn)
 
   const leads = (tree: PageTree, selector: string, el: Element): boolean => {
     try {

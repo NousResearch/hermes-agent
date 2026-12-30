@@ -349,15 +349,15 @@ describe('resolveMediaPlaybackSrc', () => {
     vi.stubGlobal('window', { hermesDesktop: { api, getConnectionConfig, readFileDataUrl } })
     $connection.set({ mode: 'remote', profile: 'second' } as never)
 
-    await expect(
-      resolveMediaDisplaySrc('/opt/data/x.png', { connectionId: 'local', profile: 'second' })
-    ).resolves.toBe('data:image/png;base64,cmVtb3Rl')
+    await expect(resolveMediaDisplaySrc('/opt/data/x.png', { connectionId: 'local', profile: 'second' })).resolves.toBe(
+      'data:image/png;base64,cmVtb3Rl'
+    )
     expect(readFileDataUrl).not.toHaveBeenCalled()
     expect(api.mock.calls[0]?.[0]).toMatchObject({ connectionId: 'local', profile: 'second' })
 
-    await expect(
-      resolveMediaDisplaySrc('/opt/data/x.png', { connectionId: 'local', profile: 'work' })
-    ).resolves.toBe('data:image/png;base64,bG9jYWw=')
+    await expect(resolveMediaDisplaySrc('/opt/data/x.png', { connectionId: 'local', profile: 'work' })).resolves.toBe(
+      'data:image/png;base64,bG9jYWw='
+    )
     expect(api).toHaveBeenCalledOnce()
   })
 
@@ -390,7 +390,8 @@ describe('resolveMediaPlaybackSrc', () => {
     $connection.set({ authMode: 'oauth', mode: 'remote', profile: 'default' } as never)
     setSessionOwnerResolver(id => (id === 'sess-local' ? { connectionId: 'local', profile: 'laptop' } : null))
 
-    const ownerResolved = 'hermes-media://remote/%2Ftmp%2Fclip.mp4?connectionId=local&profile=laptop&sessionId=sess-local'
+    const ownerResolved =
+      'hermes-media://remote/%2Ftmp%2Fclip.mp4?connectionId=local&profile=laptop&sessionId=sess-local'
 
     await expect(
       resolveMediaPlaybackSrc('/tmp/clip.mp4', { connectionId: 'local', profile: 'laptop' }, 'sess-local')
@@ -403,7 +404,6 @@ describe('resolveMediaPlaybackSrc', () => {
       resolveMediaPlaybackSrc('/tmp/clip.mp4', { connectionId: 'local', profile: 'laptop' }, 'sess-local')
     ).resolves.toBe(ownerResolved)
   })
-
 })
 
 describe('gatewayImageProxyDataUrl (#74564)', () => {

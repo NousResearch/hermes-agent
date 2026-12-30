@@ -663,33 +663,30 @@ describe('ModelSettings', () => {
     expect(onMainModelChanged).toHaveBeenCalledTimes(repaints)
   })
 
-  it.each(['zh'] as const)(
-    'localizes stale auxiliary warnings in %s without resetting assignments',
-    async locale => {
-      getAuxiliaryModels.mockResolvedValueOnce({
-        main: { provider: 'nous', model: 'hermes-4' },
-        tasks: [{ task: 'curator', provider: 'openrouter', model: 'fixture-model', base_url: '' }]
-      })
-      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      render(
-        <MemoryRouter>
-          <I18nProvider configClient={null} initialLocale={locale}>
-            <QueryClientProvider client={client}>
-              <ModelSettings />
-            </QueryClientProvider>
-          </I18nProvider>
-        </MemoryRouter>
-      )
-      expect(await screen.findByText(/仍由/)).toBeTruthy()
-      expect(screen.getByText('openrouter')).toBeTruthy()
-      expect(
-        screen.getAllByRole('button', { name: resolveTranslations(locale).settings.model.resetAllToMain }).length
-      ).toBeGreaterThan(0)
-      expect(screen.queryByText(/still run on/)).toBeNull()
-      expect(setModelAssignment).not.toHaveBeenCalled()
-      client.clear()
-    }
-  )
+  it.each(['zh'] as const)('localizes stale auxiliary warnings in %s without resetting assignments', async locale => {
+    getAuxiliaryModels.mockResolvedValueOnce({
+      main: { provider: 'nous', model: 'hermes-4' },
+      tasks: [{ task: 'curator', provider: 'openrouter', model: 'fixture-model', base_url: '' }]
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <MemoryRouter>
+        <I18nProvider configClient={null} initialLocale={locale}>
+          <QueryClientProvider client={client}>
+            <ModelSettings />
+          </QueryClientProvider>
+        </I18nProvider>
+      </MemoryRouter>
+    )
+    expect(await screen.findByText(/仍由/)).toBeTruthy()
+    expect(screen.getByText('openrouter')).toBeTruthy()
+    expect(
+      screen.getAllByRole('button', { name: resolveTranslations(locale).settings.model.resetAllToMain }).length
+    ).toBeGreaterThan(0)
+    expect(screen.queryByText(/still run on/)).toBeNull()
+    expect(setModelAssignment).not.toHaveBeenCalled()
+    client.clear()
+  })
 
   it('does not warn when an aux slot uses the main alias', async () => {
     getAuxiliaryModels.mockResolvedValueOnce({
@@ -1072,8 +1069,16 @@ describe('ModelSettings MoA slots on providers that are not set up', () => {
 
   it.each([
     ['the provider is excluded from the picker', 'openrouter', [nous]],
-    ['the slot names an alias the app cannot match', 'google', [nous, { ...nous, slug: 'gemini', name: 'Google AI Studio' }]],
-    ['the slot spells a connected provider in upper case', 'OPENROUTER', [nous, { ...nous, slug: 'openrouter', name: 'OpenRouter' }]],
+    [
+      'the slot names an alias the app cannot match',
+      'google',
+      [nous, { ...nous, slug: 'gemini', name: 'Google AI Studio' }]
+    ],
+    [
+      'the slot spells a connected provider in upper case',
+      'OPENROUTER',
+      [nous, { ...nous, slug: 'openrouter', name: 'OpenRouter' }]
+    ],
     ['the slot is the generic custom endpoint on a fresh home', 'custom', [nous, skeleton('custom', 'custom')]],
     [
       'the slot is the generic custom endpoint on the managed local server',
@@ -1085,10 +1090,22 @@ describe('ModelSettings MoA slots on providers that are not set up', () => {
       'llamacpp',
       [nous, { name: 'Local', slug: 'llamacpp', models: ['Local-A'], authenticated: true, auth_type: 'local' }]
     ],
-    ['the not-connected row names no credential setup', 'openrouter', [nous, { ...skeleton('openrouter', 'OpenRouter'), auth_type: undefined }]],
+    [
+      'the not-connected row names no credential setup',
+      'openrouter',
+      [nous, { ...skeleton('openrouter', 'OpenRouter'), auth_type: undefined }]
+    ],
     // Rows as the server lists them for credentials the Providers page cannot collect.
-    ['the provider uses cloud SDK credentials (Bedrock, IAM role)', 'bedrock', [nous, skeleton('bedrock', 'AWS Bedrock', 'aws_sdk')]],
-    ['the provider uses ambient credentials (Vertex, ADC)', 'vertex', [nous, skeleton('vertex', 'Google Vertex AI', 'vertex')]]
+    [
+      'the provider uses cloud SDK credentials (Bedrock, IAM role)',
+      'bedrock',
+      [nous, skeleton('bedrock', 'AWS Bedrock', 'aws_sdk')]
+    ],
+    [
+      'the provider uses ambient credentials (Vertex, ADC)',
+      'vertex',
+      [nous, skeleton('vertex', 'Google Vertex AI', 'vertex')]
+    ]
   ])('flags no working slot when %s', async (_case, provider, status) => {
     answer(status)
     getMoaModels.mockResolvedValue({
@@ -1118,7 +1135,11 @@ describe('ModelSettings MoA slots on providers that are not set up', () => {
     expect(screen.queryByText(en.moaNotConnected)).toBeNull()
     expect(screen.queryByRole('button', { name: en.moaOpenProviders })).toBeNull()
     expect(getUnconfiguredModelOptions).toHaveBeenCalledTimes(portal ? 1 : 0)
-    expect(row(en.moaAggregator).getAllByRole('combobox').every(box => !box.hasAttribute('disabled'))).toBe(true)
+    expect(
+      row(en.moaAggregator)
+        .getAllByRole('combobox')
+        .every(box => !box.hasAttribute('disabled'))
+    ).toBe(true)
   })
 
   it('withdraws the verdict when the latest verdict request fails', async () => {
@@ -1133,7 +1154,11 @@ describe('ModelSettings MoA slots on providers that are not set up', () => {
   })
 
   it('marks the stock preset on a fresh install with the state, not a verdict', async () => {
-    answer([nous, skeleton('openai-codex', 'ChatGPT or Codex Subscription', 'oauth_external'), skeleton('openrouter', 'OpenRouter')])
+    answer([
+      nous,
+      skeleton('openai-codex', 'ChatGPT or Codex Subscription', 'oauth_external'),
+      skeleton('openrouter', 'OpenRouter')
+    ])
     getMoaModels.mockResolvedValue({
       default_preset: 'default',
       active_preset: '',
@@ -1296,7 +1321,9 @@ describe('ModelSettings stale-aux banner dismissal', () => {
     // First visit: the deliberate cross-provider pin surfaces the banner.
     renderModelSettings()
     expect(await screen.findByText(/still run on/)).toBeTruthy()
-    fireEvent.click(await screen.findByRole('button', { name: resolveTranslations('en').settings.model.staleAuxDismiss }))
+    fireEvent.click(
+      await screen.findByRole('button', { name: resolveTranslations('en').settings.model.staleAuxDismiss })
+    )
 
     await waitFor(() => expect(screen.queryByText(/still run on/)).toBeNull())
 

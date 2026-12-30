@@ -351,6 +351,20 @@ def _records(profile_key: Optional[str], *,
     raise RuntimeError("screen binding changed repeatedly")
 
 
+def record_files(profile_key: Optional[str] = None, *,
+                 host: bool = False) -> Optional[tuple[str, Optional[dict[str, Any]], tuple[str, ...]]]:
+    """What ``_records`` reads, for a process that cannot import Hermes: the binding file, what it holds now
+    (None when unbound) and the record files in reading order. The agent has the screen only while the binding
+    is unchanged and every record says so. None when the binding is unknown."""
+    try:
+        bound = binding(profile_key)
+    except RuntimeError:
+        return None
+    paths = [_path(profile_key), _path_for(profile_key, bound)] + ([_shared_path(HOST_SCREEN)] if host else [])
+    return (os.path.abspath(_binding_path(profile_key)), asdict(bound) if bound else None,
+            tuple(dict.fromkeys(os.path.abspath(path) for path in paths)))
+
+
 def private_holds(profile_key: Optional[str] = None) -> bool:
     """Whether the profile's own private record is human-held, whatever its screen binding says. A shared
     takeover is a fact about the screen; a headless browser only cares about its profile's own record."""

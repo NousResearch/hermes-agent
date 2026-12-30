@@ -284,23 +284,45 @@ def _agent_has_screen(lease_path: Optional[str]) -> bool:
     return isinstance(record, dict) and record.get("holder") == "agent"
 
 
-def _yielding_cdp(cdp: Callable[..., Any], lease_path: Optional[str]) -> Callable[..., Any]:
+def _screen_binding(path: str) -> Any:
+    """The profile's screen binding as stored, None when it has none, False when it cannot be read."""
+    try:
+        with open(path, encoding="utf-8-sig") as fh:
+            return json.load(fh) or False
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return False
+
+
+def _agent_may_switch_tabs(screen: Optional[tuple]) -> bool:
+    """``screen`` is ``bots.desktop.lease.record_files``: a screen may be shared, so a takeover can be recorded
+    outside this profile. Same reading order as ``lease._records``. A profile that moved to another screen left
+    this browser on the old one, whose lease it no longer follows."""
+    if screen is None:
+        return False
+    binding_file, bound, records = screen
+    return (_screen_binding(binding_file) == bound and all(_agent_has_screen(path) for path in records)
+            and _screen_binding(binding_file) == bound)
+
+
+def _yielding_cdp(cdp: Callable[..., Any], screen: Optional[tuple]) -> Callable[..., Any]:
     """``cdp`` for the helpers' own calls: activates no tab once the agent has lost the screen."""
     def yielding_cdp(method, **params):
-        if method == "Target.activateTarget" and not _agent_has_screen(lease_path):
+        if method == "Target.activateTarget" and not _agent_may_switch_tabs(screen):
             return {}
         return cdp(method, **params)
     return yielding_cdp
 
 
-def install(helpers: Any, activate: str = ACTIVATE_NEVER, lease_path: Optional[str] = None) -> None:
+def install(helpers: Any, activate: str = ACTIVATE_NEVER, screen: Optional[tuple] = None) -> None:
     """Rebind the helpers on the ``browser_harness.helpers`` module before ``browser_harness.run`` star-imports
     them, so the agent's code, the harness's step tracer and recorder all see these. Activation is for
     browsers no human is watching (cloud), where a background tab only costs throttling and blank
     screenshots, and for the Bot Desktop, where it hides the agent's work behind a blank tab: new tabs and
     hidden tabs being captured are brought to the front, on the Bot Desktop navigated tabs too. On a user's own
     Chrome the harness deliberately leaves the visible tab alone. ``activate`` is an ``ACTIVATE_*`` mode;
-    ``lease_path`` is the lease ``ACTIVATE_BOT_DESKTOP`` obeys."""
+    ``screen`` names the lease files ``ACTIVATE_BOT_DESKTOP`` obeys."""
     log_path = os.environ.get(CREATED_TARGETS_ENV, "")
     if log_path and callable(getattr(helpers, "cdp", None)):
         helpers.cdp = make_cdp(helpers.cdp, log_path)
@@ -308,7 +330,7 @@ def install(helpers: Any, activate: str = ACTIVATE_NEVER, lease_path: Optional[s
             helpers._send = _track_new_tabs(helpers, log_path)
     check = _activation_check(activate)
     # The agent's own raw cdp() calls stay as they are.
-    cdp = _yielding_cdp(helpers.cdp, lease_path) if activate == ACTIVATE_BOT_DESKTOP else helpers.cdp
+    cdp = _yielding_cdp(helpers.cdp, screen) if activate == ACTIVATE_BOT_DESKTOP else helpers.cdp
     if _is_harness_helper(helpers.capture_screenshot):
         helpers.capture_screenshot = make_capture_screenshot(cdp, helpers.current_tab, activate_hidden=check)
     new_tab = helpers.new_tab
@@ -332,9 +354,9 @@ def harness_command(cmd: list[str], activate: str, pins: Optional[dict[str, Opti
         return cmd
     # health: allow PLC0415 -- this file also loads inside the harness interpreter, which has no Hermes to import
     from browser import harness_launcher
-    lease_path = None
+    screen = None
     if activate == ACTIVATE_BOT_DESKTOP:
         # health: allow PLC0415 -- only the parent process has Hermes to import
-        from bots.desktop import lease
-        lease_path = os.path.abspath(lease._path(None))  # the calling profile's; the harness may run in another cwd
-    return [cmd[0], "-c", harness_launcher.bootstrap("run", os.path.abspath(__file__), activate, pins, lease_path)]
+        from bots.desktop import runtime
+        screen = runtime.admission_files()  # the calling profile's
+    return [cmd[0], "-c", harness_launcher.bootstrap("run", os.path.abspath(__file__), activate, pins, screen)]

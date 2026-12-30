@@ -954,6 +954,16 @@ def admission_moved(admitted: tuple) -> bool:
     return any(now.get(label, epoch) != epoch for label, epoch in admitted) or not now.keys() <= dict(admitted).keys()
 
 
+def admission_files():
+    """``lease.record_files`` for the records ``agent_admission`` checks. Binds the profile first, as that does:
+    a binding made only later, by the admission itself, would look like a move to another screen."""
+    try:
+        screen_provider()
+    except ScreenUnavailable:
+        pass  # the admission refuses with the provider's reason
+    return lease.record_files(host=drives_host_screen())
+
+
 def _binding_blocker(exc: Exception) -> str:
     return (f"{exc}: core cannot tell which screen this profile is on. Fix or remove "
             f"{lease._binding_path(None)}")

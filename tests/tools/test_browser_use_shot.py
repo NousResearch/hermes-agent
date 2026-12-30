@@ -316,6 +316,41 @@ def test_a_takeover_during_the_call_keeps_the_persons_tab(
     assert {c["method"] for c in calls} == set(methods) - {"Target.activateTarget"}
 
 
+@pytest.fixture
+def other_profile(tmp_path):
+    """Another profile whose agent works on the same screen as this one's."""
+    other = str(tmp_path / "other")
+    for home in (None, other):
+        lease.bind_screen("vm-plugin", "vm-plugin:vm1", profile_key=home)
+    return other
+
+
+@_EACH_TAB_HELPER
+def test_a_shared_screen_shows_the_agents_tab_while_no_one_holds_it(
+        run_exec, local_session, other_profile, code, methods, tab):
+    session, _ = local_session(display=":37")
+    lease.acquire("viewer", profile_key=other_profile)
+    lease.release("viewer", profile_key=other_profile)
+    result, _, calls = run_exec(True, code=code, session=session)
+
+    assert result.get("success") is True, result.get("stderr") or result
+    assert [c["method"] for c in calls] == methods
+
+
+@_ON_HOST_AND_SANDBOX
+@_EACH_TAB_HELPER
+def test_a_takeover_through_another_profile_keeps_the_persons_tab(
+        run_exec, local_session, monkeypatch, other_profile, sandbox, code, methods, tab):
+    """This profile's own lease file never shows that takeover: only the shared screen's does."""
+    session, _ = local_session(display=":37", sandbox=sandbox)
+    monkeypatch.setattr(bu_cli, "_attach_vault_supervisor",
+                        lambda env, task_id: lease.acquire("viewer", profile_key=other_profile))
+    result, _, calls = run_exec(True, code=code, session=session)
+
+    assert result.get("code") == "human_has_control", result
+    assert {c["method"] for c in calls} == set(methods) - {"Target.activateTarget"}
+
+
 def test_the_harness_reads_the_lease_as_hermes_does(tmp_path):
     path = lease._path(None)
     assert bu_shot._agent_has_screen(str(path)) and not lease.human_holds()  # no file yet

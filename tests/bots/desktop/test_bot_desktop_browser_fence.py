@@ -223,6 +223,45 @@ def _take_over_through_b(screens, screen):
     lease.acquire("human", profile_key=screens.b)
 
 
+def _may_switch_tabs(files):
+    from tools.browser_use_shot import _agent_may_switch_tabs
+    return _agent_may_switch_tabs(files)
+
+
+@pytest.mark.parametrize("screen", ["vm", "host"])
+def test_a_running_browser_call_switches_no_tab_while_the_admission_would_refuse(screens, screen):
+    """The call's own process reads the lease files itself, on a profile whose Screen pane was never opened."""
+    assert lease.binding() is None
+    files = runtime.admission_files()  # collected before the call is admitted
+    runtime.agent_admission()
+    assert _may_switch_tabs(files)
+    _take_over_through_b(screens, screen)
+    assert not _may_switch_tabs(files)
+    lease.release("human", profile_key=screens.b)
+    assert _may_switch_tabs(files)
+    lease.acquire("human")
+    assert not _may_switch_tabs(files)
+    lease.release("human")
+    lease._write(lease._path(None), lease.Lease(holder=lease.HUMAN, viewer_id="old"))  # an older process's takeover
+    assert not _may_switch_tabs(files)
+
+
+def test_a_running_browser_call_switches_no_tab_after_its_profile_moved_to_another_screen(screens, monkeypatch):
+    files = runtime.admission_files()
+    monkeypatch.setattr(screens.vm, "screen_id", lambda profile_key: "vm2")
+    runtime.agent_admission()
+    assert not _may_switch_tabs(files)
+    assert _may_switch_tabs(runtime.admission_files())
+
+
+def test_an_unreadable_screen_binding_switches_no_tab(screens, monkeypatch):
+    files = runtime.admission_files()
+    lease._binding_path(None).write_text("{", encoding="utf-8")
+    assert not _may_switch_tabs(files)
+    monkeypatch.setattr(runtime, "screen_provider", lambda: None)  # nothing repairs the file
+    assert runtime.admission_files() is None and not _may_switch_tabs(None)
+
+
 LOCAL = {"local": True}
 _CASES = [  # (features, browser.headed, fenced by a shared or host takeover)
     (LOCAL, True, True),

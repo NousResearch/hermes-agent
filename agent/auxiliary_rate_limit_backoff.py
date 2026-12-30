@@ -17,12 +17,10 @@ from agent import retry_utils
 logger = logging.getLogger(__name__)
 
 # One same-credential retry, then credential-pool rotation and the provider fallback chain take over.
-# Three same-credential tries before credential rotation / provider fallback take over. The
-# built-in 1 was tuned for a pool of keys where rotation is real recovery; on a single-credential
-# endpoint (self-hosted gateways) the wait is the ONLY recovery, and the calls that most need it
-# are the ones that fail closed to a human prompt — the smart-approval guardian. Bound: jittered
-# 1-1.5s, 2-3s, 4s => at most ~7.6s added, and only while the endpoint is actually refusing.
-RATE_LIMIT_RETRIES = 3
+RATE_LIMIT_RETRIES = 1
+# An endpoint with a single key has no rotation, so once no other provider took the call either, the wait is
+# all that is left: up to ~10 s (1-1.5, 2-3, 4-6), and only while the endpoint keeps refusing.
+SOLE_KEY_RETRIES = 3
 # Jittered exponential backoff (seconds): 1-1.5 before the first retry, doubling up to the cap.
 RATE_LIMIT_BACKOFF_BASE = 1.0
 RATE_LIMIT_BACKOFF_CAP = 4.0
@@ -51,26 +49,27 @@ def rate_limit_wait(exc: Exception, attempt: int) -> Optional[float]:
         attempt, base_delay=RATE_LIMIT_BACKOFF_BASE, max_delay=RATE_LIMIT_BACKOFF_CAP)
 
 
-def rate_limit_retry_rungs(failure: Any, route: Any, kwargs: dict[str, Any], accept: Optional[Callable[[Any], bool]] = None):
-    """Ladder rungs: wait, then re-send on the route's client, up to ``RATE_LIMIT_RETRIES`` times while
+def rate_limit_retry_rungs(failure: Any, route: Any, kwargs: dict[str, Any], accept: Optional[Callable[[Any], bool]] = None,
+                           *, retries: int = RATE_LIMIT_RETRIES):
+    """Ladder rungs: wait, then re-send on the route's client, up to ``retries`` times while
     the refusal stays a per-key rate limit. ``accept``: the caller's acceptance (a parameter rung may already have
     been spent on ``kwargs``). Returns ``(response, None)`` or ``(None, last_failure)``."""
     from agent import auxiliary_error_policy as aux_errors
     from agent.auxiliary_client import _LadderStep, _rung
 
     label = f"{route.task or 'call'}{route.tag}"
-    for attempt in range(1, RATE_LIMIT_RETRIES + 1):
+    for attempt in range(1, retries + 1):
+        if not aux_errors.same_key_retry(failure.verdict):  # e.g. payment/quota: the exhausted key stays refused
+            break
         wait = rate_limit_wait(failure.error, attempt)
         if wait is None:
             logger.info("Auxiliary %s: provider asked for a %.0fs cooldown; not waiting it out",
                         label, rate_limit_retry_after(failure.error) or 0.0)
             break
         logger.info("Auxiliary %s: rate limited (attempt %d/%d); retrying after %.2fs",
-                    label, attempt, RATE_LIMIT_RETRIES, wait)
+                    label, attempt, retries, wait)
         yield _LadderStep("wait", (wait,))
         resp, failure = yield from _rung(_LadderStep("call", (route.client, kwargs)), accept or aux_errors.ladder_accepts, route)
         if failure is None:
             return resp, None
-        if not aux_errors.same_key_retry(failure.verdict):
-            break
     return None, failure

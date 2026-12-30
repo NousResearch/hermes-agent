@@ -42,6 +42,7 @@ from agent.errors import InvalidProviderResponseError
 from agent.opencode_affinity import layer_caller_headers
 from agent.auxiliary_fallback_recovery import entry_pins, reapply_repairs
 from agent.auxiliary_managed_local import _is_managed_local_endpoint
+from agent.auxiliary_rate_limit_backoff import SOLE_KEY_RETRIES, rate_limit_retry_rungs
 from agent.auxiliary_reasoning_floor import remember_reasoning_floor, with_reasoning_floor
 from agent.auxiliary_profile_gates import (
     PROFILE_REASONING_KEYS, contains_profile_reasoning_fields, profile_forwards_max_tokens, resolve_aux_extra_body_reasoning,
@@ -7484,19 +7485,10 @@ def _ladder_credential_rungs(
     # Gate on the narrowed error: a connection failure from the retry above arrives here
     # unaccepted on purpose (a fresh key cannot fix an unreachable endpoint), so rotation
     # is skipped and ``first_err`` is handed to the provider-fallback chain as-is.
-    #
-    # Same-key backoff belongs to the VERDICT, not to the credential pool. It used to sit inside
-    # the pool branch below, so a single-credential custom endpoint — self-hosted vLLM behind an
-    # ingress that answers 429 "Too Many Requests" with no Retry-After — never waited: it
-    # surrendered in ~0.0s, and every auxiliary caller that fails closed (the smart-approval
-    # guardian) turned a momentary throttle into a human prompt. Payment/quota verdicts still
-    # never back off, because ``same_key_retry`` excludes them.
-    if aux_errors.same_key_retry(first_err.verdict):
-        from agent.auxiliary_rate_limit_backoff import rate_limit_retry_rungs
+    if pool_provider and first_err.verdict.should_rotate_credential:
         resp, first_err = yield from rate_limit_retry_rungs(first_err, route, kwargs, accept)
         if first_err is None:
             return resp, None
-    if pool_provider and first_err.verdict.should_rotate_credential:
         if _recover_failure_pool(route, first_err):
             logger.info("Auxiliary %s%s: recovered %s via credential-pool rotation after %s",
                         task or "call", tag, pool_provider, type(first_err.error).__name__)
@@ -7663,16 +7655,18 @@ def _aux_recovery_ladder(
     resp = yield from _ladder_provider_fallback(first_err, route, rung_spent=bool(repairs))
     if resp is not None:
         return resp
+    if _failure_pool(route, first_err)[0] is None:  # one key, no other taker: only waiting out a throttle is left
+        resp, first_err = yield from rate_limit_retry_rungs(first_err, route, kwargs, retries=SOLE_KEY_RETRIES)
+        if first_err is None:
+            return resp
     # Reached only when no fallback answered. Connection/timeout errors poison the cached client (closed
     # transport, half-read stream): evict it so the next aux call rebuilds a fresh one (#23432).
     if first_err.verdict.error_context.get("transport"):
         try:
             _evict_cached_client_instance(client)
         except Exception:
-            logger.debug("Auxiliary%s: cache eviction after connection error failed",
-                         tag, exc_info=True)
-    # The narrowed error is the actionable one (e.g. a 404 "requires credits" from the
-    # retry after a healed 401), so surface it rather than the original.
+            logger.debug("Auxiliary%s: cache eviction after connection error failed", tag, exc_info=True)
+    # The narrowed error is the actionable one (a 404 "requires credits" after a healed 401), not the original.
     _note_relay_auxiliary_error(first_err.error, first_err)
     raise first_err.error
 

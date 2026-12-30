@@ -229,7 +229,7 @@ export const zhHantRedesign: RedesignOverlay = {
       authNeedsOauth: provider => `此機器使用 OAuth。請使用 ${provider} 登入以授權此桌面應用程式。`,
       plainTextConfirmTitle: '以純文字儲存存取 Token？',
       keychainEncryptionDesc:
-        '預設關閉。開啟後，此應用程式自身連線設定中的存取 Token將使用系統鑰匙圈（Keychain Access、GNOME Keyring 或 Windows DPAPI）加密——系統可能會要求授權或密碼。已儲存的機器清單與登入憑證不在此範圍內：Webapp 也需要讀取它們，因此它們一律以僅目前使用者可讀的明文檔案形式儲存。',
+        '預設關閉。開啟後，此應用程式自身連線設定中的 Token 與額外標頭（包括各智慧體單獨設定的）將使用系統鑰匙圈（Keychain Access、GNOME Keyring 或 Windows DPAPI）加密——系統可能會要求授權或密碼。登入 Token 與已儲存的機器清單不在此範圍內，該清單還另外保存了一份應用程式全域機器的 Token 與標頭：Webapp 也需要讀取它們，因此它們一律以僅目前使用者可讀的明文檔案形式儲存。透過應用程式內視窗登入時，工作階段 Cookie 會保存在應用程式自己的 Cookie 儲存區中，不受此設定影響。',
       diagnosticsDesc: '在檔案管理員中顯示 desktop.log，Hermes 啟動失敗時很有用。',
       incompleteTitle: '遠端機器設定不完整',
       restartingTitle: '正在重新連線機器',

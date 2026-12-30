@@ -1079,7 +1079,7 @@ export const zhHantSettings = {
         '安全儲存無法使用，因此已儲存的 Token 以未加密方式儲存在此裝置上應用程式的連線設定檔中。請安裝或啟用系統鑰匙圈（Linux 上為 GNOME Keyring 或 KWallet）以將其加密。',
       keychainEncryptionTitle: '使用系統鑰匙圈加密已儲存的機密',
       keychainEncryptionDesc:
-        '預設關閉。開啟後，此應用程式自身連線設定中的閘道 Token將使用系統鑰匙圈（Keychain Access、GNOME Keyring 或 Windows DPAPI）加密——系統可能會要求授權或密碼。已儲存的閘道清單與登入憑證不在此範圍內：Webapp 也需要讀取它們，因此它們一律以僅目前使用者可讀的明文檔案形式儲存。',
+        '預設關閉。開啟後，此應用程式自身連線設定中的 Token 與額外標頭（包括各設定檔單獨設定的）將使用系統鑰匙圈（Keychain Access、GNOME Keyring 或 Windows DPAPI）加密——系統可能會要求授權或密碼。登入 Token 與已儲存的閘道清單不在此範圍內，該清單還另外保存了一份應用程式全域閘道的 Token 與標頭：Webapp 也需要讀取它們，因此它們一律以僅目前使用者可讀的明文檔案形式儲存。透過應用程式內視窗登入時，工作階段 Cookie 會保存在應用程式自己的 Cookie 儲存區中，不受此設定影響。',
       keychainEncryptionFailed: '無法變更機密加密設定',
       testRemote: '測試遠端',
       saveForRestart: '儲存至下次重新啟動',

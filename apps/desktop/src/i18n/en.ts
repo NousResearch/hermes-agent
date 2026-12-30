@@ -1553,7 +1553,7 @@ export const en: Translations = {
         'Secure storage is unavailable, so the saved token is stored unencrypted in the app’s connection settings file on this machine. Install or enable your system keychain (GNOME Keyring or KWallet on Linux) to encrypt it.',
       keychainEncryptionTitle: 'Encrypt saved secrets with the OS keychain',
       keychainEncryptionDesc:
-        'Off by default. When on, the gateway token in this app’s own connection settings is encrypted with your system keychain (Keychain Access, GNOME Keyring, or Windows DPAPI) — your system may ask for permission or a password. This does not cover the saved gateways list or sign-in credentials: the Webapp reads them too, so they always stay plain files readable only by your user account.',
+        'Off by default. When on, the tokens and extra headers in this app’s own connection settings, including per-profile ones, are encrypted with your system keychain (Keychain Access, GNOME Keyring, or Windows DPAPI) — your system may ask for permission or a password. This does not cover sign-in tokens or the saved gateways list, which keeps its own copy of the app-wide gateway’s token and headers: the Webapp reads them too, so they always stay plain files readable only by your user account. Signing in through a window inside the app keeps a sign-in cookie in the app’s own cookie store, which this setting does not change.',
       keychainEncryptionFailed: 'Could not change secret encryption',
       testRemote: 'Test remote',
       saveForRestart: 'Save for next restart',

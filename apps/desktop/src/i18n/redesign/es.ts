@@ -286,7 +286,7 @@ export const esRedesign: RedesignOverlay = {
       authNeedsOauth: provider => `Esta máquina usa OAuth. Inicia sesión con ${provider} para autorizar esta app.`,
       plainTextConfirmTitle: '¿Guardar el token de conexión en texto plano?',
       keychainEncryptionDesc:
-        'Desactivado por defecto. Si está activado, el token de conexión de los ajustes de conexión propios de esta app se cifra con el llavero del sistema (Acceso a Llaveros, GNOME Keyring o DPAPI de Windows); es posible que el sistema te pida permiso o una contraseña. No incluye la lista de máquinas guardadas ni las credenciales de inicio de sesión: la Webapp también las lee, así que siempre se guardan como archivos sin cifrar que solo tu cuenta de usuario puede leer.',
+        'Desactivado por defecto. Si está activado, los tokens y los encabezados adicionales de los ajustes de conexión propios de esta app, incluidos los de cada agente, se cifran con el llavero del sistema (Acceso a Llaveros, GNOME Keyring o DPAPI de Windows); es posible que el sistema te pida permiso o una contraseña. No incluye los tokens de inicio de sesión ni la lista de máquinas guardadas, que guarda su propia copia del token y los encabezados de la máquina de toda la app: la Webapp también los lee, así que siempre se guardan como archivos sin cifrar que solo tu cuenta de usuario puede leer. Al iniciar sesión en una ventana de la app, se guarda una cookie de sesión en el almacén de cookies de la propia app, que este ajuste no cambia.',
       diagnosticsDesc: 'Muestra desktop.log en tu gestor de archivos; útil cuando Hermes no arranca.',
       incompleteTitle: 'Configuración de la máquina remota incompleta',
       restartingTitle: 'Restableciendo la conexión con la máquina',

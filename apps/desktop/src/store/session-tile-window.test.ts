@@ -45,6 +45,7 @@ beforeAll(() => import('@/app/chat/session-tile'), 120_000)
 
 beforeEach(() => {
   window.localStorage.clear()
+  window.sessionStorage.clear()
   getSession.mockReset().mockRejectedValue(new Error('404: {"detail":"Session not found"}'))
 })
 

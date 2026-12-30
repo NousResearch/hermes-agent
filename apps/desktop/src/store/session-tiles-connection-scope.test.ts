@@ -35,6 +35,7 @@ const TILES_KEY = 'hermes.desktop.sessionTiles.v2'
 
 beforeEach(() => {
   window.localStorage.clear()
+  window.sessionStorage.clear()
   // Classic keeps one tab set per backend; the redesign's window set is below.
   window.localStorage.setItem('hermes.desktop.agentShell.v1', 'false')
   $shellChoice.set(false)
@@ -138,6 +139,7 @@ describe('redesign: the tab strip belongs to the window', () => {
 
   async function launch(stored?: object) {
     window.localStorage.clear()
+    window.sessionStorage.clear()
 
     if (stored) {
       window.localStorage.setItem(TILES_KEY, JSON.stringify(stored))

@@ -11,7 +11,7 @@ Hermes has four hook systems that run custom code at key lifecycle points:
 | System | Registered via | Runs in | Use case |
 |--------|---------------|---------|----------|
 | **[Gateway hooks](#gateway-event-hooks)** | `HOOK.yaml` + `handler.py` in `~/.hermes/hooks/` | Gateway only | Logging, alerts, webhooks |
-| **[Plugin hooks](#plugin-hooks)** | `ctx.register_hook()` in a [plugin](./plugins.md) | CLI + Gateway | Tool interception, metrics, guardrails |
+| **[Plugin hooks](#plugin-hooks)** | [`@plugin.on(...)`](../../developer-guide/plugins/sdk/hooks.md) in a [plugin](./plugins.md) (legacy: `ctx.register_hook()`) | CLI + Gateway | Tool interception, metrics, guardrails |
 | **[Shell hooks](#shell-hooks)** | `hooks:` block in the agent's `config.yaml` pointing at shell scripts | CLI + Gateway + Desktop/TUI/dashboard chat | Drop-in scripts for blocking, auto-formatting, context injection |
 | **[Outbound webhooks](#outbound-webhooks)** | `hooks.outbound:` list in `~/.hermes/config.yaml` | CLI + Gateway | Push signed lifecycle events to external HTTP endpoints — CI, dashboards, other agents |
 
@@ -370,7 +370,12 @@ Gateway hooks only fire in the **gateway** (Telegram, Discord, Slack, WhatsApp, 
 
 ## Plugin Hooks
 
-[Plugins](./plugins.md) can register hooks that fire in **both CLI and gateway** sessions. These are registered programmatically via `ctx.register_hook()` in your plugin's `register()` function.
+:::caution[Legacy native API]
+`ctx.register_hook` is deprecated for Python plugins. Use `@plugin.on(...)` with the [hook targets](../../developer-guide/plugins/sdk/hooks.md), which name the event behind each one; start with the [Python SDK guide](../../developer-guide/plugins/sdk-guide.md). The examples below use the legacy API.
+Starting January 31, 2027, plugin catalog CI rejects Python plugins that still use it. [Migrate now](../../developer-guide/plugins/sdk-guide.md#migrate-a-native-plugin).
+:::
+
+[Plugins](./plugins.md) can register hooks that fire in **both CLI and gateway** sessions. Legacy plugins register them with `ctx.register_hook()` in the plugin's `register()` function.
 
 For plugin packaging and registration details, see
 the [Plugins guide](./plugins.md).
@@ -400,6 +405,11 @@ def register(ctx):
 - Runtime event-name validity comes from `hermes_cli.plugins.VALID_HOOKS`. `hermes hooks list` lists configured shell/outbound hooks, not every available event; `hermes hooks test <event>` reports the valid set only when an invalid event is supplied.
 
 ### Cache-safe system prompt sections
+
+:::caution[Legacy native API]
+`ctx.register_system_prompt_section` is deprecated for Python plugins. Use [`plugin.system_prompt_section(id, content)`](../../developer-guide/plugins/sdk/plugin.md#plugin-system-prompt-section), whose renderer receives a [`PromptSession`](../../developer-guide/plugins/sdk/surface.md#prompt-session); start with the [Python SDK guide](../../developer-guide/plugins/sdk-guide.md).
+Starting January 31, 2027, plugin catalog CI rejects Python plugins that still use it. [Migrate now](../../developer-guide/plugins/sdk-guide.md#migrate-a-native-plugin).
+:::
 
 Plugins that need durable, always-on guidance can register a system
 prompt section instead of injecting the same text through `pre_llm_call` on
@@ -1205,7 +1215,7 @@ def my_callback(session_id: str, reason: str, profile: str | None, **kwargs):
 
 ---
 
-See the **[Build a Plugin guide](../../developer-guide/plugins/index.md)** for the full walkthrough including tool schemas, handlers, and advanced hook patterns.
+See the **[Python SDK guide](../../developer-guide/plugins/sdk-guide.md)** for a full walkthrough with a tool and a reply hook.
 
 ---
 
@@ -1667,7 +1677,7 @@ Fires right before Hermes blocks waiting for a person to type or click something
 |--------|--------|----------|
 | `"sudo"` | Masked sudo password prompt before a `sudo` command runs | Interactive CLI, Ink TUI / Desktop (`sudo.request` card), `/dev/tty` fallback |
 | `"clarify"` | A `clarify` tool question | CLI, Ink TUI / Desktop, gateway platforms |
-| `"approval"` | Dangerous-command / write approval, MCP elicitation consent, plugin approval transports | CLI, Ink TUI / Desktop, ACP, gateway platforms, `ctx.register_approval_transport` plugins |
+| `"approval"` | Dangerous-command / write approval, MCP elicitation consent, plugin approval transports | CLI, Ink TUI / Desktop, ACP, gateway platforms, `plugin.approval_transport` plugins |
 
 `approvals.mode=smart` decisions made by the auxiliary LLM do not fire it, because no person is asked; neither do gateway approvals that join an identical prompt already pending (the person sees one prompt, and the pair fires once for it). New kinds can be added later, so ignore kinds you don't handle.
 

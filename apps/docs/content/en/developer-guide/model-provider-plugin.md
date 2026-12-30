@@ -883,4 +883,4 @@ See [Building a Hermes Plugin](./plugins/index.md#distribute-via-pip) for the fu
 - [Adding Providers](./adding-providers.md) — end-to-end checklist for new inference backends (covers both the fast plugin path and the full CLI/auth integration)
 - [Memory Provider Plugins](./memory-provider-plugin.md)
 - [Context Engine Plugins](./context-engine-plugin.md)
-- [Building a Hermes Plugin](./plugins/index.md) — general plugin authoring
+- [Write a Python plugin](./plugins/sdk-guide.md) — general plugin authoring

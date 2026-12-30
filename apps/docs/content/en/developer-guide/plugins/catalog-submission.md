@@ -25,7 +25,7 @@ for word, and a test fails the build if the two drift apart.
   `desktop/plugin.js` (Desktop), `plugin.json` (portable Agent Plugin) or
   `dashboard/manifest.json` (web dashboard). If the plugin lives in a monorepo,
   point `subdir` at its directory. The
-  [plugin developer guide](./index.md) covers the layout.
+  [Python SDK guide](./sdk-guide.md#put-one-tool-in-a-package) covers the layout of a Python plugin.
 - **Use public APIs.** Legacy `register(ctx)` is deprecated for Python plugins.
   Use the [Python SDK](./sdk-guide.md): import Hermes code only through `hermes_sdk`
   and its public submodules, run `hermes plugins manifest PATH` locally, commit the

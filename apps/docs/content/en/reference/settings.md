@@ -1132,7 +1132,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `security.allow_data_training_tiers_noninteractive` | `false` |  |  | [Configuring Models](../user-guide/configuring-models.md) |
 | `security.allow_lazy_installs` | `true` |  |  | [Hermes Docker Setup](../user-guide/docker.md) |
 | `security.allow_private_urls` | `false` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
-| `security.approval.transport` | `"builtin"` |  |  | [Build a Hermes Plugin](../developer-guide/plugins/index.md) |
+| `security.approval.transport` | `"builtin"` |  |  | [Plugins](../user-guide/features/plugins.md) |
 | `security.approval.transport_fallback` | `"deny"` |  |  | [Plugins](../user-guide/features/plugins.md) |
 | `security.fake_ip_ranges` | empty |  |  | [Security](../user-guide/security.md) |
 | `security.protected_instruction_extra_patterns` | empty |  |  | [Advanced settings](./advanced-settings.md) |

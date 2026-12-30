@@ -7,8 +7,9 @@
  * of the chat entry it describes: another window's write replaces that entry, and the saved items
  * must never overwrite the newer read.
  */
+import type { ArtifactRecord } from '@/app/artifacts/artifact-utils'
+
 import {
-  type ArtifactRecord,
   type IndexedChat,
   MAX_CONSECUTIVE_INCREMENTAL_READS,
   MAX_ITEMS_PER_CHAT

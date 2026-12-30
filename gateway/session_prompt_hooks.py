@@ -20,18 +20,22 @@ import contextlib
 import contextvars
 import logging
 import queue
+import re
 import sys
 import threading
 from copy import deepcopy
 
 logger = logging.getLogger(__name__)
 
+_HANDOFF_TOKEN_URL_RE = re.compile(r"(/api/browser-handoff/)[A-Za-z0-9_-]{8,}")
+_SENSITIVE_PROMPT_KEYS = frozenset({"takeover_url"})
+
 OPENED = "on_session_prompt"
 SETTLED = "on_session_prompt_settled"
 
 # The request-frame methods a PERSON answers. Explicit on purpose: a new window request (theme,
 # tour, preview, reads) must never start notifying anyone by default.
-PERSON_METHODS = frozenset({"sudo", "secret", "clarify", "vault.unlock_prompt", "vault.code", "vault.save_login"})
+PERSON_METHODS = frozenset({"sudo", "secret", "clarify", "vault.unlock_prompt", "vault.code", "vault.save_login", "browser.handoff"})
 
 _calls: queue.SimpleQueue = queue.SimpleQueue()
 _worker_lock = threading.Lock()
@@ -164,12 +168,16 @@ def _redacted(value):
     if isinstance(value, str):
         try:
             from agent.redact import redact_approval_display
-            return redact_approval_display(value, force=True)
+            scrubbed = redact_approval_display(value, force=True)
+            return _HANDOFF_TOKEN_URL_RE.sub(r"\1[REDACTED]", scrubbed)
         except Exception:  # health: allow BLE001 -- never fall back to the raw text
             logger.debug("session prompt hook redaction failed", exc_info=True)
             return ""
     if isinstance(value, dict):
-        return {key: _redacted(item) for key, item in value.items()}
+        return {
+            key: ("[REDACTED]" if key in _SENSITIVE_PROMPT_KEYS else _redacted(item))
+            for key, item in value.items()
+        }
     if isinstance(value, (list, tuple)):
         return [_redacted(item) for item in value]
     return value

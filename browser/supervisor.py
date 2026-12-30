@@ -24,7 +24,9 @@ from browser.supervisor_dialogs import (
     DEFAULT_DIALOG_POLICY, DEFAULT_DIALOG_TIMEOUT_S, RECENT_DIALOGS_MAX, _VALID_POLICIES, DialogRecord,
     DialogSupervisionMixin, PendingDialog,
 )
+from browser.handoff import HANDOFF_REGISTRY
 from browser.supervisor_frames import FrameInfo, FrameTrackingMixin
+from browser.supervisor_handoff import HandoffSupervisionMixin
 
 # ``websockets`` costs ~22 ms at import and is only needed once a supervisor connects.
 if TYPE_CHECKING:
@@ -98,7 +100,7 @@ class SupervisorSnapshot:
         return out
 
 
-class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
+class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin, HandoffSupervisionMixin):
     """One supervisor per (task_id, cdp_url) pair. ``start()`` spawns a daemon thread
     running its own asyncio loop, connects, attaches to the first page target, enables
     domains and auto-attach. ``snapshot()`` / ``respond_to_dialog()`` / ``evaluate_runtime()``
@@ -130,6 +132,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         self._pending_calls: dict[int, asyncio.Future] = {}
         self._ws: Optional[ClientConnection] = None
         self._page_session_id: Optional[str] = None
+        self._page_target_id: Optional[str] = None
         # Per page session: how many top-level documents it has committed (``Page.frameNavigated``).
         # ``evaluate_runtime`` reports the count its script was sent under; ``insert_text`` refuses
         # once it moved, so a keystroke checked on one document never lands in the next one.
@@ -163,6 +166,10 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
     def stop(self, timeout: float = 5.0) -> None:
         """Cancel the supervisor task and join the thread."""
         self._stop_requested = True
+        try:
+            HANDOFF_REGISTRY.cancel_task(self.task_id, reason="browser_closed")
+        except Exception:  # health: allow BLE001 -- shutdown must proceed even if handoff cancel fails
+            logger.debug("handoff cancel on supervisor stop failed", exc_info=True)
         loop = self._loop
         if loop is not None and loop.is_running():
             # Close the WebSocket from inside the loop so ``async for raw in self._ws``
@@ -301,6 +308,25 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         with self._state_lock:
             return self._page_session_id if self._active else None
 
+    def current_page_target_id(self) -> Optional[str]:
+        """The CDP targetId of the page the supervisor is currently driving/attached to, if known.
+
+        Prefers ``_driven_target_id`` (the tab ``browser_exec`` most recently created/drove) over
+        ``_page_target_id`` (which starts on Tab 0 ``about:blank`` at initial attach) so handoffs
+        lock and stream the real login tab rather than Tab 0.
+        """
+        with self._state_lock:
+            if not self._active:
+                return None
+            return self._driven_target_id or self._page_target_id
+
+    def active_human_control(self) -> Any:
+        """Return the active ``HandoffSession`` locking this supervisor's task/target, if any."""
+        return HANDOFF_REGISTRY.active_for_resource(
+            task_id=self.task_id,
+            target_id=self.current_page_target_id() or "",
+        )
+
     def insert_text(self, text: str, *, session_id: str, document: int, timeout: float = 5.0) -> dict[str, Any]:
         """Type ``text`` into the element that holds focus in page session ``session_id``, as TRUSTED
         browser input.
@@ -414,6 +440,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                         continue
                 with self._state_lock:
                     self._page_session_id = sid
+                    self._page_target_id = target_id
                 return {"ok": True, "url": url, "session_id": sid}
             return _fail(f"no open page on {', '.join(o for o in wanted if o) or 'any site'}" + (" with the expected form" if accept and candidates else ""))
 
@@ -471,6 +498,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
             return False
         logger.warning("CDP supervisor %s: stopped after %s failed reconnect attempts: %s",
                        self.task_id, failures, _redact_cdp_error_text(e))
+        HANDOFF_REGISTRY.cancel_task(self.task_id, reason="reconnect_exhausted")
         if SUPERVISOR_REGISTRY.get(self.task_id) is self:
             SUPERVISOR_REGISTRY._pop(self.task_id)
         return True
@@ -506,6 +534,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                 # are deliberately kept — they reconcile as fresh events arrive (worst case a
                 # stale dialog entry is rejected with "no dialog is showing", logged only).
                 self._page_session_id = None
+                self._page_target_id = None
                 await self._attach_initial_page()
                 self._set_active(True)
                 last_success_at = time.time()
@@ -553,6 +582,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
             page_target = (await self._cdp("Target.createTarget", {"url": "about:blank"}))["result"]
         attach = await self._cdp("Target.attachToTarget", {"targetId": page_target["targetId"], "flatten": True})
         self._page_session_id = sid = attach["result"]["sessionId"]
+        self._page_target_id = str(page_target.get("targetId") or "") or None
         await self._enable_page_domains(sid, timeout=10.0)
         await self._install_dialog_bridge(sid)
 

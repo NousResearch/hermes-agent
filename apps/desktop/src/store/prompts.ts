@@ -568,6 +568,21 @@ export interface VaultCodeRequest extends KeyedPrompt {
 
 const vaultCode = keyedPromptStore<VaultCodeRequest>()
 
+// Live browser takeover + model-blind secret fill: `browser.handoff` server request,
+// answered `{value: "done"}` when the user returns control (or `{value: "cancel"}`).
+export interface BrowserHandoffRequest extends KeyedPrompt {
+  handoffId: string
+  site: string
+  reason: string
+  mode: 'takeover' | 'secret'
+  takeoverUrl: string
+  securityNote: string
+  timeoutS: number
+  requestId: string
+}
+
+const browserHandoff = keyedPromptStore<BrowserHandoffRequest>()
+
 export const $approvalRequests = approval.$all
 export const $approvalRequest = computed(
   [approval.$all, $activeSessionId],
@@ -828,6 +843,16 @@ export const $vaultCodeRequests = vaultCode.$all
 export const sessionVaultCodeRequest = (sessionId: string | null) =>
   computed(vaultCode.$all, all => all[keyFor(sessionId)] ?? null)
 
+export const $browserHandoffRequest = computed(
+  [browserHandoff.$all, $activeSessionId],
+  (all, activeId) => all[keyFor(activeId)] ?? null
+)
+export const setBrowserHandoffRequest = browserHandoff.set
+export const clearBrowserHandoffRequest = browserHandoff.clear
+export const $browserHandoffRequests = browserHandoff.$all
+export const sessionBrowserHandoffRequest = (sessionId: string | null) =>
+  computed(browserHandoff.$all, all => all[keyFor(sessionId)] ?? null)
+
 // True when the active session is blocked on the user (clarify question or an
 // approval / sudo / secret prompt). Mirrors the pet's `awaitingInput` concept
 // (agent/pet/state.py): the turn is paused on you, not working — so callers can
@@ -842,11 +867,12 @@ export const $activeSessionAwaitingInput = computed(
     $vaultUnlockRequest,
     $vaultSaveLoginRequest,
     $vaultCodeRequest,
+    $browserHandoffRequest,
     $deviceConsentSessions,
     $activeSessionId
   ],
-  (clarify, approval, sudo, secret, vault, save, code, consents, active) =>
-    Boolean(clarify || approval || sudo || secret || vault || save || code || consents.has(keyFor(active)))
+  (clarify, approval, sudo, secret, vault, save, code, handoff, consents, active) =>
+    Boolean(clarify || approval || sudo || secret || vault || save || code || handoff || consents.has(keyFor(active)))
 )
 
 /** True when `sessionId` is parked on a blocking prompt that typing cannot
@@ -865,6 +891,7 @@ export const hasBlockingPromptRequest = (sessionId: string | null | undefined): 
     vaultUnlock.$all.get()[key] ||
     vaultSave.$all.get()[key] ||
     vaultCode.$all.get()[key] ||
+    browserHandoff.$all.get()[key] ||
     $deviceConsentSessions.get().has(key)
   )
 }
@@ -874,12 +901,28 @@ export const hasBlockingPromptRequest = (sessionId: string | null | undefined): 
  *  turn is parked on a prompt Enter can't answer). */
 export const sessionBlockingPrompt = (sessionId: string | null) =>
   computed(
-    [approval.$all, sudo.$all, secret.$all, vaultUnlock.$all, vaultSave.$all, vaultCode.$all, $deviceConsentSessions],
-    (approvals, sudos, secrets, vaults, saves, codes, consents) => {
+    [
+      approval.$all,
+      sudo.$all,
+      secret.$all,
+      vaultUnlock.$all,
+      vaultSave.$all,
+      vaultCode.$all,
+      browserHandoff.$all,
+      $deviceConsentSessions
+    ],
+    (approvals, sudos, secrets, vaults, saves, codes, handoffs, consents) => {
       const key = keyFor(sessionId)
 
       return Boolean(
-        approvals[key] || sudos[key] || secrets[key] || vaults[key] || saves[key] || codes[key] || consents.has(key)
+        approvals[key] ||
+        sudos[key] ||
+        secrets[key] ||
+        vaults[key] ||
+        saves[key] ||
+        codes[key] ||
+        handoffs[key] ||
+        consents.has(key)
       )
     }
   )
@@ -897,9 +940,10 @@ export function sessionAwaitingInput(sessionId: string | null) {
       vaultUnlock.$all,
       vaultSave.$all,
       vaultCode.$all,
+      browserHandoff.$all,
       $deviceConsentSessions
     ],
-    (clarify, approvals, sudos, secrets, vaults, saves, codes, consents) => {
+    (clarify, approvals, sudos, secrets, vaults, saves, codes, handoffs, consents) => {
       const key = keyFor(sessionId)
 
       return Boolean(
@@ -910,6 +954,7 @@ export function sessionAwaitingInput(sessionId: string | null) {
         vaults[key] ||
         saves[key] ||
         codes[key] ||
+        handoffs[key] ||
         consents.has(key)
       )
     }
@@ -931,6 +976,7 @@ export function clearAllPrompts(sessionId?: string | null, mode: ClearPromptsMod
     vaultUnlock.reset()
     vaultSave.reset()
     vaultCode.reset()
+    browserHandoff.reset()
     dropDeviceConsents()
 
     return
@@ -942,5 +988,6 @@ export function clearAllPrompts(sessionId?: string | null, mode: ClearPromptsMod
   vaultUnlock.clear(sessionId)
   vaultSave.clear(sessionId)
   vaultCode.clear(sessionId)
+  browserHandoff.clear(sessionId)
   dropDeviceConsents(sessionId)
 }

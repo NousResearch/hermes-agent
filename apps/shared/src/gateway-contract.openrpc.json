@@ -8894,6 +8894,60 @@
         "title": "BrowserAction",
         "type": "string"
       },
+      "BrowserHandoffRequestParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "handoff_id": {
+            "title": "Handoff Id",
+            "type": "string"
+          },
+          "site": {
+            "title": "Site",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "mode": {
+            "default": "takeover",
+            "title": "Mode",
+            "type": "string"
+          },
+          "takeover_url": {
+            "title": "Takeover Url",
+            "type": "string"
+          },
+          "is_https": {
+            "default": false,
+            "title": "Is Https",
+            "type": "boolean"
+          },
+          "security_note": {
+            "default": "",
+            "title": "Security Note",
+            "type": "string"
+          },
+          "timeout_s": {
+            "default": 600,
+            "title": "Timeout S",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session_id",
+          "handoff_id",
+          "site",
+          "reason",
+          "takeover_url"
+        ],
+        "title": "BrowserHandoffRequestParams",
+        "type": "object"
+      },
       "BrowserManageParams": {
         "additionalProperties": false,
         "properties": {
@@ -35408,7 +35462,6 @@
         "type": "object"
       },
       "ProfileCreateReceipt": {
-        "additionalProperties": false,
         "description": "What ``hermes profile create`` prints about a new profile, read on the machine (and in the\nprofile scope) that made it: built after a local create, or sent by the gateway that made it\n(``profiles.create`` with ``report``). The contract uses this type itself; a stdlib dataclass, so a\nlocal create never loads pydantic. A client treats a receipt missing a field, or with a wrong type,\nas an unknown outcome.",
         "properties": {
           "path": {
@@ -59440,6 +59493,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/ApprovalResult"
+        }
+      }
+    },
+    {
+      "name": "browser.handoff",
+      "summary": "Hand live browser control (and blind secret fill) to the user until they return control.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/BrowserHandoffRequestParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ValueResult"
         }
       }
     },

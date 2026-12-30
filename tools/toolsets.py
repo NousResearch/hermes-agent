@@ -39,6 +39,7 @@ _HERMES_CORE_TOOLS = [
     "browser_exec",  # THE browser: Python over CDP (browser-harness)
     "browser_cdp", "browser_dialog",
     "browser_vault",  # rides with the browser; deferred by default (tools.tool_search.defer)
+    "browser_handoff",  # human-in-the-loop live browser takeover + blind secret paste
     "text_to_speech",
     "todo_list", "memory",
     "session_search",

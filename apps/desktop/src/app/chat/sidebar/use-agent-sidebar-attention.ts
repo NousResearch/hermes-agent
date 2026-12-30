@@ -13,6 +13,7 @@ import { $clarifyRequests } from '@/store/clarify'
 import { getCronJobsSnapshotScope } from '@/store/cron'
 import {
   $approvalRequests,
+  $browserHandoffRequests,
   $secretRequests,
   $sudoRequests,
   $vaultCodeRequests,
@@ -75,7 +76,15 @@ export function attentionRank(attention: AgentSidebarAttention | undefined): num
 }
 
 const $pendingInputs = computed(
-  [$clarifyRequests, $sudoRequests, $secretRequests, $vaultUnlockRequests, $vaultSaveLoginRequests, $vaultCodeRequests],
+  [
+    $clarifyRequests,
+    $sudoRequests,
+    $secretRequests,
+    $vaultUnlockRequests,
+    $vaultSaveLoginRequests,
+    $vaultCodeRequests,
+    $browserHandoffRequests
+  ],
   (clarify, ...requests) => {
     // Clarify records actual receipt time in seconds. Other prompt kinds do
     // not expose a timestamp; do not present their render time as wait duration.

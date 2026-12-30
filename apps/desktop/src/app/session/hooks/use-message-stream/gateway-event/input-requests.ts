@@ -17,6 +17,7 @@ import {
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
 import {
+  $browserHandoffRequests,
   $secretRequests,
   $sudoRequests,
   $vaultCodeRequests,
@@ -25,6 +26,7 @@ import {
   accessTarget,
   type ApprovalRequest,
   clearApprovalRequest,
+  clearBrowserHandoffRequest,
   clearSecretRequest,
   clearSudoRequest,
   clearVaultCodeRequest,
@@ -292,6 +294,8 @@ function cancelParkedCredentialRequest(ctx: GatewayEventContext, key: string, id
     clearVaultSaveLoginRequest(sessionId, id)
   } else if ($vaultUnlockRequests.get()[key]?.requestId === id) {
     clearVaultUnlockRequest(sessionId, id)
+  } else if ($browserHandoffRequests.get()[key]?.requestId === id) {
+    clearBrowserHandoffRequest(sessionId, id)
   } else {
     clearParkedCard(ctx, id)
   }

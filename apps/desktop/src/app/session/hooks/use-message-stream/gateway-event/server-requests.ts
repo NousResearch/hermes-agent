@@ -29,6 +29,7 @@ import { previewTabIdsVisibleTo } from '@/store/preview'
 import type { PreviewOwner } from '@/store/preview-ownership'
 import { normalizeProfileKey } from '@/store/profile'
 import {
+  setBrowserHandoffRequest,
   setSecretRequest,
   setSudoRequest,
   setVaultCodeRequest,
@@ -443,6 +444,32 @@ const vaultCode: Handler = ctx => {
   setVaultCodeRequest({ hint: str(p.hint), requestId: ctx.request.id, sessionId: ctx.sessionId || null, site })
   markNeedsInput(ctx)
   notifyInput(ctx, translateNow('prompts.vaultCodeTitle', site))
+}
+
+const browserHandoff: Handler = ctx => {
+  const p = ctx.request.params
+  const site = str(p.site) || 'browser'
+  const reason = str(p.reason)
+  const takeoverUrl = str(p.takeover_url)
+
+  if (declineIfSessionStopped(ctx) || !takeoverUrl) {
+    return
+  }
+
+  rememberServerRequest(ctx.request)
+  setBrowserHandoffRequest({
+    handoffId: str(p.handoff_id),
+    mode: str(p.mode) === 'secret' ? 'secret' : 'takeover',
+    reason,
+    requestId: ctx.request.id,
+    securityNote: str(p.security_note),
+    sessionId: ctx.sessionId || null,
+    site,
+    takeoverUrl,
+    timeoutS: typeof p.timeout_s === 'number' ? p.timeout_s : 600
+  })
+  markNeedsInput(ctx)
+  notifyInput(ctx, `Computer — Action needed (${site})`)
 }
 
 const vaultSaveLogin: Handler = ctx => {
@@ -928,6 +955,7 @@ const pluginRequest: Handler = ({ isPrimarySession, request, sessionId }) => {
 export const SERVER_REQUEST_HANDLERS: Record<string, Handler> = {
   ...DEVICE_REQUEST_HANDLERS,
   approval,
+  'browser.handoff': browserHandoff,
   clarify,
   'display.install.sudo': displayInstallSudo,
   'plugin.request': pluginRequest,

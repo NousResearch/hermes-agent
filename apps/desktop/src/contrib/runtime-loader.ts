@@ -54,6 +54,7 @@ import {
   type DiskPluginFolder,
   diskPluginFolders,
   dropPlugin,
+  forgetDiskPluginFolder,
   type PackageOrigin,
   patchPlugin,
   pluginActive,
@@ -1074,6 +1075,7 @@ function diskHandle(entry: DiskPlugin): PluginHandle {
     activate: () => choose(true),
     choose,
     deactivate: () => void choose(false),
+    grantId: () => grantId(entry),
     switchedOff: () => Boolean(entry.off && entry.switchedOff)
   }
 }
@@ -1186,6 +1188,8 @@ async function importDiskPlugin(
     unloadRuntimePlugin(prevId)
   }
 
+  entry.id = id
+
   // Its earlier rows go too, unless this load just wrote them: one row per file.
   for (const row of prevRows) {
     if (row.id !== id && $pluginRecords.get()[row.id] === row) {
@@ -1200,7 +1204,6 @@ async function importDiskPlugin(
     savePluginChoice(known, true)
   }
 
-  entry.id = id
   entry.off = !id && options.turnOn
   entry.wanted = options.turnOn && !id && failed
 }
@@ -1439,7 +1442,12 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
       let entries
 
       try {
-        ;({ entries } = await desktop.readDir(root.dir))
+        const listing = await desktop.readDir(root.dir)
+        entries = listing.entries
+
+        if (!listing.error) {
+          forgetGoneFolders(root, entries)
+        }
       } catch {
         continue // Root missing (no plugins yet) — the poll/watch reconciles.
       }
@@ -1515,10 +1523,52 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
   }
 }
 
-/** The id whose grants are this folder's: the one it exported, or for one not loaded since the app started
- *  keeping track, the one its text declares when no other plugin has it. */
-const grantId = (record: DiskPlugin) =>
-  record.id ?? (record.declaredId && !takenByOther(record.declaredId, record.file) ? record.declaredId : null)
+/** Forget what the plugins of *root* that are no longer in it exported, from one complete listing of it: a
+ *  folder that was renamed or deleted must not count as another plugin with the same id. */
+function forgetGoneFolders(root: DiskRoot, entries: { name: string; path: string }[]): void {
+  const roots = new Set([root.dir.replace(/[\\/]+$/, ''), ...entries.map(entry => parentDir(entry.path))])
+
+  for (const file of Object.keys(diskPluginFolders())) {
+    const name = parentDir(file).slice(rootOf(file).length + 1)
+
+    // An installer replaces a folder by removing it and moving `.<name>.staging-*` into its place.
+    const present = entries.some(entry => entry.name === name || entry.name.startsWith(`.${name}.staging-`))
+
+    if (roots.has(rootOf(file)) && !present) {
+      forgetDiskPluginFolder(file)
+    }
+  }
+}
+
+/** Whether another plugin has *id*, or may have it: a row named after a folder says nothing about its id. */
+function mayBeOthers(id: string, file: string): boolean {
+  const folders = diskPluginFolders()
+  const row = $pluginRecords.get()[id]
+
+  return (
+    Boolean(row && row.file !== file && !disk.has(row.file ?? '')) ||
+    Object.keys(folders).some(other => other !== file && folders[other].id === id) ||
+    [...disk.values()].some(
+      other => other.file !== file && (other.declaredId ?? folders[other.file]?.id ?? other.origin) === id
+    )
+  )
+}
+
+/** The id whose grants are this folder's, or null when that cannot be told: the one it exported, else (not
+ *  loaded since the app started keeping track) the one its text declares, else its folder's name when the
+ *  choice saved under that name is what keeps it off. Never one that is, or may be, another plugin's. */
+function grantId(record: DiskPlugin): null | string {
+  const { declaredId, file, origin } = record
+
+  if (record.id) {
+    return record.id
+  }
+
+  const named = record.off && record.switchedOff && savedPluginChoice(origin) === false ? origin : null
+  const id = diskPluginFolders()[file]?.id ?? declaredId ?? named
+
+  return id && !mayBeOthers(id, file) ? id : null
+}
 
 /** Forget a disk entry whose folder is gone: unload its registration, drop
  *  its inventory rows and its preview-script grants, stop its file watch. */
@@ -1575,14 +1625,16 @@ export async function uninstallDiskPlugin(
     return { ok: false, error: 'this Hermes Desktop build cannot remove desktop plugins — delete the folder by hand' }
   }
 
+  // Read first: a scan that sees the folder go may retire the entry before this resolves.
+  const id = grantId(record)
   const result = await remove({ name: record.origin })
 
   if (!result?.ok) {
     return { ok: false, error: result?.error ?? 'unknown error' }
   }
 
-  const id = grantId(record)
   retireDiskPlugin(file, record)
+  forgetDiskPluginFolder(file)
 
   // A reinstall under the same id must ask for its folders again (ctx.files).
   // A revoke that fails is reported: the plugin's row is gone, so the user

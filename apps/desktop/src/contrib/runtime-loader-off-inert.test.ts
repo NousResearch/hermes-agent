@@ -15,6 +15,13 @@ import type * as PluginsStore from './plugins-store'
 import type * as RuntimeLoader from './runtime-loader'
 import { routeBlobImportsToDataUrls } from './runtime-loader.test-helpers'
 
+vi.mock('@/store/confirm', () => ({ confirm: async () => true }))
+vi.mock('@/store/agent-plugins', async original => ({
+  ...(await original<object>()),
+  isCurrentAgentPluginRequest: () => false,
+  removeAgentPlugin: async () => true
+}))
+
 type Loader = typeof RuntimeLoader
 type Store = typeof PluginsStore
 
@@ -52,6 +59,8 @@ let restoreBlobs: () => void
 let loader: Loader
 let store: Store
 const onPreviewFileChanged = vi.fn()
+/** Granted folders by plugin id, as Electron keeps them. */
+let fileGrants: Record<string, string[]> = {}
 const reconcileDesktopPlugins = vi.fn(async () => [] as string[])
 
 const decisionsKey = 'hermes.desktop.pluginDecisions.v2'
@@ -111,6 +120,7 @@ beforeEach(() => {
   g.__topLevel = []
   g.__register = []
   folders = {}
+  fileGrants = {}
   onRead = () => undefined
   unreadable = new Set()
   onPreviewFileChanged.mockReset()
@@ -162,6 +172,15 @@ beforeEach(() => {
   ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
     desktopPluginsRoot: vi.fn(async () => root),
     onPreviewFileChanged,
+    pluginFiles: {
+      grants: vi.fn(async (id: string) => (fileGrants[id] ?? []).map(path => ({ id: path, name: path, path }))),
+      revoke: vi.fn(async (id: string) => {
+        const removed = fileGrants[id]?.length ?? 0
+        delete fileGrants[id]
+
+        return { ok: true, removed }
+      })
+    },
     readDir,
     readFileText,
     reconcileDesktopPlugins,
@@ -773,6 +792,15 @@ describe('turning on a row that was never loaded', () => {
     expect(store.$pluginDecisions.get()).toEqual({ accent: true })
   })
 
+  it("a package switch that keeps the user's choice does not take a choice saved for its folder's name as its own", async () => {
+    saveChoices({ notes: true })
+    folders = { notes: packageHalf('notes', 'sample') }
+    await launch()
+
+    await store.enablePackageDesktopHalf('notes', { keepUserChoice: true })
+    expect(g.__register).toEqual(['sample'])
+  })
+
   it("a package switch that keeps the user's choice leaves a half they switched off alone", async () => {
     saveChoices({ accent: false })
     folders = { 'accent-picker': packageHalf('accent-picker', 'accent') }
@@ -865,5 +893,156 @@ describe('the other ways a plugin reaches the loader', () => {
     expect(remove).toHaveBeenCalledWith({ name: 'alpha' })
     expect(rows().alpha).toMatchObject({ file: fileOf('beta'), status: 'loaded' })
     expect(Object.keys(rows())).toEqual(['alpha'])
+  })
+})
+
+describe('what uninstalling a plugin that is off clears', () => {
+  const computed = (id: string) => pluginSource(id).replace(`id: "${id}"`, `id: ['${id}'].join('')`)
+  const rowOf = (folder: string) => Object.values(rows()).find(row => row.file === fileOf(folder))!
+  const revoke = () => vi.mocked(window.hermesDesktop.pluginFiles!.revoke)
+  const uninstall = (folder: string) => loader.uninstallDiskPlugin(rowOf(folder).id, async () => ({ ok: true }))
+
+  /** The Plugins page's uninstall of a package. *stays*: another profile still has it. */
+  async function uninstallPackage(name: string, stays = false): Promise<void> {
+    const { runAgentPluginUninstall } = await import('@/app/capabilities/plugins/plugin-uninstall')
+    const files = await import('./plugin-files')
+    const settled = vi.spyOn(files, 'revokeGrantsIfUninstalled')
+    const copy = new Proxy({}, { get: () => () => '' }) as never
+    const target = { owner: undefined, scope: null, scopeLabel: '' }
+    reconcileDesktopPlugins.mockImplementation(async () => {
+      if (!stays) {
+        delete folders[name]
+      }
+
+      return []
+    })
+
+    await runAgentPluginUninstall((async () => ({})) as never, { key: name, name }, rowOf(name), target, copy)
+    await vi.waitFor(() => expect(settled).toHaveBeenCalled())
+    await settled.mock.results[0].value
+    settled.mockRestore()
+  }
+
+  it.each([true, false])(
+    'a package half named after its folder: the folders of the id it exports (saved choice %s)',
+    async on => {
+      saveChoices({ accent: on })
+      fileGrants = { accent: ['/vault'], notes: ['/notes'] }
+      folders = { 'accent-picker': packageHalf('accent-picker', 'accent'), notes: { source: pluginSource('notes') } }
+      await launch()
+      expect(rowOf('accent-picker').id).toBe('accent-picker')
+
+      await uninstallPackage('accent-picker')
+
+      expect(rows().accent).toBeUndefined()
+      expect(fileGrants).toEqual({ notes: ['/notes'] })
+    }
+  )
+
+  it('a package half another profile still installs keeps its folders', async () => {
+    fileGrants = { accent: ['/vault'] }
+    folders = { 'accent-picker': packageHalf('accent-picker', 'accent') }
+    await launch()
+
+    await uninstallPackage('accent-picker', true)
+
+    expect(rowOf('accent-picker')).toBeDefined()
+    expect(fileGrants).toEqual({ accent: ['/vault'] })
+  })
+
+  it('a standalone plugin whose id is computed: the folders under the name its choice is saved by', async () => {
+    saveChoices({ alpha: false })
+    fileGrants = { alpha: ['/vault'], notes: ['/notes'] }
+    folders = { alpha: { source: computed('alpha') }, notes: { source: pluginSource('notes') } }
+    await launch()
+
+    expect(await uninstall('alpha')).toEqual({ ok: true })
+    expect(fileGrants).toEqual({ notes: ['/notes'] })
+  })
+
+  it('a computed id is not guessed when another folder declares the id its folder is named by', async () => {
+    saveChoices({ alpha: false })
+    fileGrants = { alpha: ['/vault'] }
+    folders = { alpha: { source: computed('sample') }, beta: { source: pluginSource('alpha') } }
+    await launch()
+
+    expect(await uninstall('alpha')).toEqual({ ok: true })
+    expect(revoke()).not.toHaveBeenCalled()
+
+    // The one that is left is known by its id.
+    expect(await uninstall('beta')).toEqual({ ok: true })
+    expect(fileGrants).toEqual({})
+  })
+
+  it.each(['closed', 'open'])('a plugin whose folder was renamed while the app was %s', async app => {
+    fileGrants = { solo: ['/vault'] }
+    folders = { old: { source: pluginSource('solo') } }
+    await launch()
+    await store.setPluginEnabled('solo', false)
+
+    folders = { renamed: { source: pluginSource('solo') } }
+    await (app === 'closed' ? launch() : loader.discoverRuntimePlugins())
+
+    expect(await uninstall('renamed')).toEqual({ ok: true })
+    expect(fileGrants).toEqual({})
+    expect(store.diskPluginFolders()).toEqual({})
+  })
+
+  it.each(['its own', 'a duplicate'])('a bundled plugin keeps its folders when %s disk copy goes', async kind => {
+    saveChoices({ kan: false })
+    fileGrants = { kan: ['/vault'] }
+    folders = { kan: { source: kind === 'its own' ? pluginSource('kan') : computed('kan') } }
+    await withBundled('kan')
+    await loader.discoverRuntimePlugins()
+
+    expect(await uninstall('kan')).toEqual({ ok: true })
+    expect(fileGrants).toEqual({ kan: ['/vault'] })
+  })
+})
+
+describe('what a plugin file exported is forgotten only when its folder is known to be gone', () => {
+  const remembered = () => Object.keys(store.diskPluginFolders())
+
+  beforeEach(async () => {
+    folders = { alpha: { source: pluginSource('alpha') } }
+    await launch()
+    expect(remembered()).toEqual([fileOf('alpha')])
+  })
+
+  it('after uninstall', async () => {
+    await loader.uninstallDiskPlugin('alpha', async () => ({ ok: true }))
+    expect(remembered()).toEqual([])
+  })
+
+  it('not when the listing failed, a folder in it could not be read, or an installer is replacing it', async () => {
+    const readDir = vi.mocked(window.hermesDesktop.readDir)
+    const list = readDir.getMockImplementation()!
+
+    readDir.mockImplementation(async () => ({ entries: [], error: 'EIO' }))
+    await launch()
+    expect(remembered()).toEqual([fileOf('alpha')])
+
+    readDir.mockImplementation(async dir => {
+      if (dir !== root) {
+        throw new Error('EIO')
+      }
+
+      return list(dir)
+    })
+    await launch()
+    expect(remembered()).toEqual([fileOf('alpha')])
+
+    readDir.mockImplementation(list)
+    folders = { '.alpha.staging-x1': folders.alpha }
+    await launch()
+    expect(remembered()).toContain(fileOf('alpha'))
+  })
+
+  it('not when it is in another plugins folder', async () => {
+    const elsewhere = '/other/.hermes/desktop-plugins/alpha/plugin.js'
+    store.rememberDiskPluginFolder(elsewhere, { id: 'other', name: 'other' })
+    folders = {}
+    await launch()
+    expect(remembered()).toEqual([elsewhere])
   })
 })

@@ -120,13 +120,19 @@ def test_url_on_another_line(home, name, sep):
     assert URL in out and VALUE not in out and MASK in out
 
 
-@pytest.mark.parametrize("prefix", ["~", "$HOME", "${HOME}", "/root", "/home/ana", "/Users/ana", "C:/Users/Ana"])
+@pytest.mark.parametrize("prefix", [
+    "~", "$HOME", "${HOME}", "/root", "/home/ana", "/Users/ana", "C:/Users/Ana",
+    "/c/Users/Ana", "/mnt/c/Users/Ana", "/cygdrive/c/Users/Ana",
+])
 def test_terminal_home(prefix):
     out = redact_terminal_output(f"server: {URL}\ntoken: {VALUE}", f"cat {prefix}/.kube/config")
     assert VALUE not in out and URL in out
 
 
-@pytest.mark.parametrize("path", [".kube/config", "/srv/app/.docker/compose.yml", "/home/ana/project/.codex/config.toml"])
+@pytest.mark.parametrize("path", [
+    ".kube/config", "/srv/app/.docker/compose.yml", "/home/ana/project/.codex/config.toml",
+    "/c/Users/ana/project/.kube/config", "/mnt/c/Users/ana/project/.kube/config", "/data/c/Users/ana/.kube/config",
+])
 def test_terminal_project(path):
     text = f"password: {VALUE}"
     assert redact_terminal_output(text, f"cat {path}") == text

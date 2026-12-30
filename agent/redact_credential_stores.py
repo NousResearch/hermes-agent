@@ -49,7 +49,8 @@ def in_credential_folder(path: str) -> bool:
         if hosted is not None and hosted.lower() != lower:
             return in_credential_folder(hosted)
         if home in ("~", "$home", "${home}", "/root") or re.fullmatch(
-            r"(?:/home|(?:[a-z]:)?/users)/[^/]+", home
+            # C:/Users, and the same folder in Git Bash (/c), WSL (/mnt/c) and Cygwin (/cygdrive/c)
+            r"(?:/home|(?:[a-z]:|/(?:(?:mnt|cygdrive)/)?[a-z])?/users)/[^/]+", home
         ):
             return True
         # A hosted path is lexical: never follow it through host symlinks.

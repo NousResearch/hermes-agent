@@ -1040,6 +1040,18 @@ describe('actOnActivePreview (drive_preview tool)', () => {
       }
     }
 
+    const typeChar = (el: HTMLElement, key: string) => {
+      const cellOnly = (el.tagName === 'TD' || el.getAttribute('role') === 'gridcell') && !el.isContentEditable
+      const replace = selected || (cellOnly && readValue(el) !== '' && !el.dataset.typed)
+
+      if (cellOnly) {
+        el.dataset.typed = '1'
+      }
+
+      writeValue(el, (replace ? '' : readValue(el)) + key)
+      selected = false
+    }
+
     const applyKey = (e: { keyCode?: string; modifiers?: string[]; type: string }) => {
       const focused = document.activeElement as HTMLElement | null
       const el =
@@ -1056,7 +1068,7 @@ describe('actOnActivePreview (drive_preview tool)', () => {
         return
       }
 
-      if (e.type === 'keyDown' && e.keyCode === 'Delete' && selected) {
+      if (e.type === 'keyDown' && e.keyCode === 'Delete' && (selected || el.tagName === 'TD' || el.getAttribute('role') === 'gridcell')) {
         writeValue(el, '')
         selected = false
 
@@ -1071,8 +1083,7 @@ describe('actOnActivePreview (drive_preview tool)', () => {
       }
 
       if (e.type === 'char' && e.keyCode) {
-        writeValue(el, (selected ? '' : readValue(el)) + e.keyCode)
-        selected = false
+        typeChar(el, e.keyCode)
       }
     }
 
@@ -1211,6 +1222,7 @@ describe('actOnActivePreview (drive_preview tool)', () => {
 
       if (e.type === 'keyDown' && e.keyCode === 'Delete') {
         editor.value = ''
+        cell.textContent = ''
       }
     })
 
@@ -1229,6 +1241,235 @@ describe('actOnActivePreview (drive_preview tool)', () => {
 
       expect(untied.success).toBe(false)
       expect(editor.value).toBe('keep')
+    } finally {
+      page.restore()
+    }
+  })
+
+  const selectAllSent = (send: ReturnType<typeof vi.fn>) =>
+    send.mock.calls.some(
+      ([event]) => event.type === 'keyDown' && event.keyCode === 'a' && Array.isArray(event.modifiers) && event.modifiers.length > 0
+    )
+
+  const cellText = (id: string) => document.getElementById(id)!.textContent
+
+  /** A grid where Ctrl+A selects every cell and Delete then clears them all. */
+  const withWipeGrid = () => {
+    const page = withLivePage(
+      '<table><tr>' +
+        '<td id="a" role="gridcell" aria-label="A" tabindex="0">11</td>' +
+        '<td id="b" role="gridcell" aria-label="B" tabindex="0">22</td>' +
+        '</tr><tr>' +
+        '<td id="c" role="gridcell" aria-label="C" tabindex="0">33</td>' +
+        '<td id="d" role="gridcell" aria-label="D" tabindex="0">44</td>' +
+        '</tr></table>'
+    )
+    let wipe = false
+    const inner = page.send.getMockImplementation()!
+
+    page.send.mockImplementation((event: { keyCode?: string; modifiers?: string[]; type: string }) => {
+      const active = document.activeElement
+      const editing =
+        !!active &&
+        (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || (active as HTMLElement).isContentEditable)
+
+      // Ctrl+A on a merely focused cell selects the whole grid. Inside an open
+      // editor it only selects that editor's text.
+      if (event.type === 'keyDown' && event.keyCode === 'a' && event.modifiers?.length && !editing) {
+        wipe = true
+      }
+
+      if (event.type === 'keyDown' && event.keyCode === 'Delete' && wipe) {
+        for (const id of ['a', 'b', 'c', 'd']) {
+          document.getElementById(id)!.textContent = ''
+        }
+
+        wipe = false
+
+        return
+      }
+
+      inner(event)
+    })
+
+    return page
+  }
+
+  it('never sends select-all to a focused grid cell that has no open editor', async () => {
+    const page = withWipeGrid()
+
+    try {
+      await actOnActivePreview({ kind: 'type', selector: '#a', text: '15' })
+
+      expect(selectAllSent(page.send)).toBe(false)
+      expect(cellText('b')).toBe('22')
+      expect(cellText('c')).toBe('33')
+      expect(cellText('d')).toBe('44')
+    } finally {
+      page.restore()
+    }
+  })
+
+  it('opens a grid editor with F2 and then replaces only that cell', async () => {
+    const page = withWipeGrid()
+    const cell = document.getElementById('a')!
+    const inner = page.send.getMockImplementation()!
+
+    page.send.mockImplementation((event: { keyCode?: string; type: string }) => {
+      if (event.type === 'keyDown' && event.keyCode === 'F2') {
+        const editor = document.createElement('input')
+        editor.id = 'editor'
+        editor.value = cell.textContent || ''
+        cell.appendChild(editor)
+        editor.focus()
+
+        return
+      }
+
+      if (document.activeElement?.id === 'editor' && event.type === 'keyDown' && event.keyCode === 'Enter') {
+        cell.textContent = (document.getElementById('editor') as HTMLInputElement).value
+
+        return
+      }
+
+      inner(event)
+    })
+
+    try {
+      const result = await actOnActivePreview({ kind: 'type', selector: '#a', text: '15' })
+
+      expect(keyDowns(page.send)).toContain('F2')
+      expect(result.success).toBe(true)
+      expect(cellText('a')).toBe('15')
+      expect(cellText('b')).toBe('22')
+      expect(cellText('c')).toBe('33')
+    } finally {
+      page.restore()
+    }
+  })
+
+  it('clears one grid cell with Delete when F2 and double-click open no editor', async () => {
+    const page = withWipeGrid()
+    const inner = page.send.getMockImplementation()!
+
+    page.send.mockImplementation((event: { keyCode?: string; type: string }) => {
+      if (event.type === 'keyDown' && event.keyCode === 'Delete' && document.activeElement?.id === 'a') {
+        document.getElementById('a')!.textContent = ''
+
+        return
+      }
+
+      inner(event)
+    })
+
+    try {
+      const result = await actOnActivePreview({ kind: 'type', selector: '#a', text: '' })
+
+      expect(selectAllSent(page.send)).toBe(false)
+      expect(keyDowns(page.send)).toContain('F2')
+      expect(keyDowns(page.send)).toContain('Delete')
+      expect(result.success).toBe(true)
+      expect(cellText('a')).toBe('')
+      expect(cellText('b')).toBe('22')
+      expect(cellText('d')).toBe('44')
+    } finally {
+      page.restore()
+    }
+  })
+
+  it('types over one grid cell when no editor opens, without select-all', async () => {
+    const page = withWipeGrid()
+    const inner = page.send.getMockImplementation()!
+    let started = false
+
+    page.send.mockImplementation((event: { keyCode?: string; type: string }) => {
+      if (event.type === 'char' && event.keyCode && document.activeElement?.id === 'a') {
+        const cell = document.getElementById('a')!
+        cell.textContent = (started ? cell.textContent || '' : '') + event.keyCode
+        started = true
+
+        return
+      }
+
+      inner(event)
+    })
+
+    try {
+      const result = await actOnActivePreview({ kind: 'type', selector: '#a', text: '15' })
+
+      expect(selectAllSent(page.send)).toBe(false)
+      expect(result.success).toBe(true)
+      expect(cellText('a')).toBe('15')
+      expect(cellText('b')).toBe('22')
+      expect(cellText('c')).toBe('33')
+    } finally {
+      page.restore()
+    }
+  })
+
+  it('does not treat a Handsontable hidden textarea as an open editor', async () => {
+    const page = withLivePage(
+      '<div class="ht-wrapper handsontable"><table><tr>' +
+        '<td id="a" role="gridcell" class="current" aria-selected="true" tabindex="0">11</td>' +
+        '<td id="b" role="gridcell" tabindex="0">22</td>' +
+        '</tr></table>' +
+        '<div class="handsontableInputHolder ht_editor_hidden" style="opacity:0">' +
+        '<textarea class="handsontableInput"></textarea></div></div>'
+    )
+    const hidden = document.querySelector('textarea') as HTMLTextAreaElement
+    let wipe = false
+
+    page.send.mockImplementation((event: { keyCode?: string; modifiers?: string[]; type: string }) => {
+      if (event.type === 'mouseDown') {
+        hidden.focus()
+        ;(window as unknown as { __hermesHit?: { tag: string; trusted: boolean } }).__hermesHit = {
+          tag: 'TD',
+          trusted: true
+        }
+
+        return
+      }
+
+      if (event.type === 'keyDown' && event.keyCode === 'a' && event.modifiers?.length) {
+        wipe = true
+      }
+
+      if (event.type === 'keyDown' && event.keyCode === 'Delete' && wipe) {
+        document.getElementById('a')!.textContent = ''
+        document.getElementById('b')!.textContent = ''
+      }
+    })
+
+    try {
+      await actOnActivePreview({ kind: 'type', selector: '#a', text: '' })
+
+      expect(selectAllSent(page.send)).toBe(false)
+      expect(cellText('b')).toBe('22')
+    } finally {
+      page.restore()
+    }
+  })
+
+  it('stops a cell edit when the action is aborted', async () => {
+    const page = withWipeGrid()
+    const controller = new AbortController()
+    const inner = page.send.getMockImplementation()!
+
+    page.send.mockImplementation((event: { keyCode?: string; type: string }) => {
+      inner(event)
+
+      if (event.type === 'keyDown' && event.keyCode === 'F2') {
+        controller.abort('interrupted')
+      }
+    })
+
+    try {
+      const result = await actOnActivePreview({ kind: 'type', selector: '#a', text: 'abcdef' }, controller.signal)
+
+      expect(result.success).toBe(false)
+      expect(result.error).toMatch(/interrupt/i)
+      expect(charKeys(page.send)).toEqual([])
+      expect(cellText('b')).toBe('22')
     } finally {
       page.restore()
     }

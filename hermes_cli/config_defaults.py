@@ -852,7 +852,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "language": "en",
         # TUI busy indicator: kaomoji | emoji | unicode (braille) | ascii. `/statusbar indicator <style>`.
         "tui_status_indicator": "kaomoji",
-        # Freeze CLI/TUI spinners (#26689). Unset: on while a screen reader runs. HERMES_REDUCED_MOTION=1|0 wins.
+        # Freeze CLI/TUI spinners (#26689). Unset: on while a screen reader runs.
         "reduced_motion": None,
         # Seconds between idle prompt_toolkit redraws in the classic CLI; keeps wall-clock
         # status-bar read-outs ticking and the bottom chrome from going stale. 0 disables it if it

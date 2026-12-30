@@ -460,8 +460,7 @@ def _launch_tui(
         except Exception:
             native_mode = False
     env["HERMES_TUI_NATIVE"] = "1" if native_mode else "0"
-    # The TUI resolves HERMES_REDUCED_MOTION and display.reduced_motion itself; this carries the
-    # screen-reader probe, and covers the frames painted before the TUI has read the config.
+    # Internal: the screen-reader probe's answer, and the frames painted before the TUI reads the config.
     try:
         from hermes_cli.accessibility import reduced_motion_enabled
 

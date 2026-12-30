@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { patchUiState, resetUiState } from '../app/uiStore.js'
 import { StatusRule } from '../components/appChrome.js'
 import { Spinner } from '../components/thinking.js'
+import { resolveReducedMotion } from '../config/env.js'
 import { STATIC_BUSY_GLYPH } from '../lib/motion.js'
 import { DEFAULT_THEME } from '../theme.js'
 
@@ -57,7 +58,6 @@ afterEach(() => {
   resetUiState()
   vi.restoreAllMocks()
   vi.unstubAllEnvs()
-  vi.resetModules()
 })
 
 describe('reduced motion', () => {
@@ -114,18 +114,10 @@ describe('reduced motion', () => {
     expect(delays.filter(ms => (ms ?? 0) < 10_000)).toEqual([])
   })
 
-  it('resolves HERMES_REDUCED_MOTION, then config.yaml, then the launcher verdict', async () => {
-    const resolve = async (override: string, launcher: string, configured?: boolean) => {
-      vi.resetModules()
-      vi.stubEnv('HERMES_REDUCED_MOTION', override)
-      vi.stubEnv('HERMES_TUI_REDUCED_MOTION', launcher)
+  it('prefers config.yaml over the launcher verdict', () => {
+    vi.stubEnv('HERMES_TUI_REDUCED_MOTION', '1')
 
-      return (await import('../config/env.js')).resolveReducedMotion(configured)
-    }
-
-    expect(await resolve('0', '1', true)).toBe(false)
-    expect(await resolve('1', '0', false)).toBe(true)
-    expect(await resolve('', '1', false)).toBe(false)
-    expect(await resolve('', '1')).toBe(true)
+    expect(resolveReducedMotion(false)).toBe(false)
+    expect(resolveReducedMotion()).toBe(true)
   })
 })

@@ -57,14 +57,10 @@ export const MOUSE_TRACKING: MouseTrackingMode = resolvedBootMouseEnabled ? 'all
 
 export const NO_CONFIRM_DESTRUCTIVE = truthy(process.env.HERMES_TUI_NO_CONFIRM)
 
-// Reduced motion, highest first: HERMES_REDUCED_MOTION=1|0 (the user, for one launch), then
-// `display.reduced_motion` in config.yaml, then HERMES_TUI_REDUCED_MOTION, the launcher's own
-// verdict (it probes for a screen reader), which also covers the frames before config arrives.
-const reducedMotionOverride = parseToggle(process.env.HERMES_REDUCED_MOTION)
-
+// `display.reduced_motion` in config.yaml, else the launcher's verdict (it probes for a screen
+// reader), which also covers the frames before config arrives.
 export const resolveReducedMotion = (configured?: unknown): boolean =>
-  reducedMotionOverride ??
-  (typeof configured === 'boolean' ? configured : truthy(process.env.HERMES_TUI_REDUCED_MOTION))
+  typeof configured === 'boolean' ? configured : truthy(process.env.HERMES_TUI_REDUCED_MOTION)
 
 // Set by the dashboard PTY launcher. This is intentionally narrower than
 // INLINE_MODE: users can opt into inline terminal rendering locally, but the

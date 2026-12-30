@@ -7,50 +7,32 @@ import subprocess
 import pytest
 
 from hermes_cli import accessibility
+from hermes_constants import get_hermes_home
 
 
 @pytest.fixture(autouse=True)
-def _fresh(monkeypatch):
-    monkeypatch.delenv("HERMES_REDUCED_MOTION", raising=False)
-    monkeypatch.delenv("HERMES_SCREEN_READER", raising=False)
-    accessibility.reset_caches()
+def _fresh():
+    accessibility.reduced_motion_enabled.cache_clear()
     yield
-    accessibility.reset_caches()
+    accessibility.reduced_motion_enabled.cache_clear()
 
 
-def test_explicit_settings_beat_the_screen_reader_probe(monkeypatch):
-    monkeypatch.setenv("HERMES_SCREEN_READER", "1")
-    # Probe says reader → auto on.
-    assert accessibility.reduced_motion_enabled({}) is True
-    # display.reduced_motion: false is the user's word: animations stay.
-    assert accessibility.reduced_motion_enabled({"reduced_motion": False}) is False
-    # The launch-time env override beats both.
-    monkeypatch.setenv("HERMES_REDUCED_MOTION", "0")
-    assert accessibility.reduced_motion_enabled({"reduced_motion": True}) is False
-    # No reader, nothing configured → animations on.
-    monkeypatch.setenv("HERMES_SCREEN_READER", "0")
-    monkeypatch.delenv("HERMES_REDUCED_MOTION")
-    accessibility.reset_caches()
-    assert accessibility.reduced_motion_enabled({}) is False
+@pytest.mark.parametrize(("saved", "reader", "reduced"), [
+    ("true", False, True), ("false", True, False), (None, True, True), (None, False, False)])
+def test_saved_setting_beats_the_screen_reader_probe(monkeypatch, saved, reader, reduced):
+    if saved:
+        (get_hermes_home() / "config.yaml").write_text(f"display:\n  reduced_motion: {saved}\n", encoding="utf-8")
+    monkeypatch.setattr(accessibility, "screen_reader_active", lambda: reader)
+    assert accessibility.reduced_motion_enabled() is reduced
 
 
-def test_probe_is_bounded_and_fails_closed_to_animations(monkeypatch):
-    """A hung/absent probe command means 'no reader' and returns within the timeout budget."""
-    monkeypatch.setattr(accessibility.sys, "platform", "linux")
-    seen: list[float] = []
-
+def test_hung_probe_is_bounded_and_reads_as_no_reader(monkeypatch):
     def hung(argv, **kwargs):
-        seen.append(kwargs["timeout"])
+        assert kwargs["timeout"] <= 0.5
         raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
 
     monkeypatch.setattr(accessibility.subprocess, "run", hung)
-    assert accessibility.screen_reader_active() is False
-    assert seen and all(t <= accessibility._PROBE_TIMEOUT_S for t in seen)
-    # No display config, no reader → the per-process default keeps animations on.
-    monkeypatch.setattr(
-        "hermes_cli.config.load_config_readonly", lambda: {"display": {}}
-    )
-    assert accessibility.reduced_motion_enabled() is False
+    assert accessibility._run_probe(["probe"]) == ""
 
 
 @pytest.mark.parametrize("reduced", [True, False])
@@ -59,7 +41,7 @@ def test_every_repainting_cli_spinner_obeys_the_switch(monkeypatch, reduced):
     from cli import HermesCLI
     from hermes_cli.cli_modern_layout import top_rule_fragments
 
-    monkeypatch.setenv("HERMES_REDUCED_MOTION", "1" if reduced else "0")
+    monkeypatch.setattr(accessibility, "screen_reader_active", lambda: reduced)
     cli = HermesCLI.__new__(HermesCLI)
     cli._agent_running, cli._spinner_text = True, "running tests"
     monkeypatch.setattr(HermesCLI, "_get_tui_terminal_width", lambda self: 80)

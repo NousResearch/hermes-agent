@@ -656,7 +656,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `display.prompt_suggestions` | `true` |  |  | [CLI Interface](../user-guide/cli.mdx) |
 | `display.reasoning_full` | `false` |  |  | [Advanced settings](./advanced-settings.md) |
 | `display.reasoning_style` | `"code"` |  |  | [Discord](../user-guide/messaging/discord.md) |
-| `display.reduced_motion` | unset | `HERMES_REDUCED_MOTION` **(wins)** |  | [TUI](../user-guide/tui.mdx) |
+| `display.reduced_motion` | unset |  |  | [TUI](../user-guide/tui.mdx) |
 | `display.resume_display` | `"full"` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `display.resume_exchanges` | `10` |  |  | [Advanced settings](./advanced-settings.md) |
 | `display.resume_last_session` | `true` |  |  | [Hermes Desktop](../user-guide/desktop.md) |

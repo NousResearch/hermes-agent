@@ -14,6 +14,7 @@ discovery lock before either asks for its second lock.
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import sys
 import threading
@@ -667,3 +668,435 @@ def test_bridge_snapshots_tolerate_a_key_removed_during_copy(home, monkeypatch):
         for snapshot in (read_bridge_state()[0], prepare_launch_env()[1]):
             assert "VANISHING_BRIDGE_TEST_KEY" not in snapshot
             assert snapshot["TELEGRAM_ALLOWED_USERS"] == "111"
+
+
+def _setup_webhook_home(home, monkeypatch, port="8101"):
+    from gateway.platforms._shared import yaml_env_setter
+
+    with (home / "config.yaml").open("a", encoding="utf-8") as f:
+        f.write(f"platforms:\n  webhook:\n    enabled: true\n    port: {port}\n")
+    for var in ("WEBHOOK_PORT", "WEBHOOK_SECRET", "WEBHOOK_ENABLED"):
+        for name in (var, f"HERMES_BRIDGED_{var}"):
+            monkeypatch.setenv(name, "")
+            monkeypatch.delenv(name)
+    yaml_env_setter()("WEBHOOK_PORT", port)
+
+
+def test_discovery_config_load_does_not_observe_uncommitted_bridged_writes_on_rollback(home, threads, monkeypatch):
+    """A nonblocking discovery-thread config load sees the committed bridge view, not uncommitted writes that roll back."""
+    from gateway.bridged_env import read_bridge_state
+    from gateway.config import Platform, load_gateway_config
+    from gateway.platforms._shared import yaml_env_setter, yaml_env_transaction
+
+    _setup_webhook_home(home, monkeypatch, port="8101")
+    _manager().discover_and_load()
+    written, release = threading.Event(), threading.Event()
+
+    def writer():
+        with contextlib.suppress(RuntimeError), yaml_env_transaction():
+            yaml_env_setter()("WEBHOOK_PORT", "8102")
+            written.set()
+            assert release.wait(_JOIN_SECONDS)
+            raise RuntimeError("rollback")
+
+    def reader():
+        with _manager()._discovery_lock:
+            bridge_env, _grant = read_bridge_state()
+            cfg = load_gateway_config(strict=True)
+            return bridge_env.get("WEBHOOK_PORT"), cfg.platforms[Platform.WEBHOOK].extra.get("port")
+
+    threads.start("writer", writer)
+    assert written.wait(_JOIN_SECONDS)
+    try:
+        threads.start("reader", reader)
+        threads.threads[-1].join(_JOIN_SECONDS)
+        assert not threads.threads[-1].is_alive(), "reader deadlocked"
+    finally:
+        release.set()
+    results = threads.join()
+    assert results["reader"] == ("8101", 8101)
+    assert os.environ["WEBHOOK_PORT"] == "8101"
+
+
+def test_discovery_config_load_sees_committed_bridged_write_after_commit(home, threads, monkeypatch):
+    """Control: once the writer commits and releases the lock, subsequent loads see the committed port."""
+    from gateway.bridged_env import read_bridge_state
+    from gateway.config import Platform, load_gateway_config
+    from gateway.platforms._shared import bridge_env_only, yaml_env_setter, yaml_env_transaction
+
+    _setup_webhook_home(home, monkeypatch, port="8101")
+
+    def writer():
+        with yaml_env_transaction():
+            yaml_env_setter()("WEBHOOK_PORT", "8102")
+
+    threads.start("writer", writer)
+    threads.join()
+    assert os.environ["WEBHOOK_PORT"] == "8102"
+    assert read_bridge_state()[0]["WEBHOOK_PORT"] == "8102"
+    # Keep the synthetic WEBHOOK_PORT bridge write from being retracted by a subsequent non-plugin load.
+    with bridge_env_only(lambda name: name != "WEBHOOK_PORT"):
+        cfg = load_gateway_config(strict=True)
+    assert cfg.platforms[Platform.WEBHOOK].extra.get("port") == 8102
+
+
+def test_committed_read_view_preserves_unrelated_env_respects_secret_scope_and_cleans_up(home, threads, monkeypatch):
+    """The nonblocking read view restores only bridged keys: unrelated env updates survive, secret scope still
+    wins, and nested transactions / exception exits leave no leaked thread-local view."""
+    from agent.secret_scope import reset_secret_scope, set_secret_scope
+    from gateway.config import Platform, _getenv, load_gateway_config
+    from gateway.platforms._shared import bridge_env_skipped, yaml_env_setter, yaml_env_transaction
+
+    _setup_webhook_home(home, monkeypatch, port="8101")
+    _manager().discover_and_load()
+    written, release = threading.Event(), threading.Event()
+
+    def writer():
+        with contextlib.suppress(RuntimeError), yaml_env_transaction():
+            yaml_env_setter()("WEBHOOK_PORT", "8102")
+            written.set()
+            assert release.wait(_JOIN_SECONDS)
+            raise RuntimeError("rollback")
+
+    def reader():
+        with _manager()._discovery_lock:
+            unscoped = load_gateway_config(strict=True)
+            token = set_secret_scope({"WEBHOOK_PORT": "8199", "WEBHOOK_SECRET": "scoped-secret"})
+            try:
+                scoped = load_gateway_config(strict=True)
+            finally:
+                reset_secret_scope(token)
+            with pytest.raises(RuntimeError, match="nested-boom"):
+                with yaml_env_transaction():
+                    with yaml_env_transaction():
+                        raise RuntimeError("nested-boom")
+            leaked_skip = bridge_env_skipped()
+            after_exit_port = _getenv("WEBHOOK_PORT")
+            return (
+                unscoped.platforms[Platform.WEBHOOK].extra.get("port"),
+                unscoped.platforms[Platform.WEBHOOK].extra.get("secret"),
+                scoped.platforms[Platform.WEBHOOK].extra.get("port"),
+                scoped.platforms[Platform.WEBHOOK].extra.get("secret"),
+                leaked_skip,
+                after_exit_port,
+            )
+
+    threads.start("writer", writer)
+    assert written.wait(_JOIN_SECONDS)
+    monkeypatch.setenv("WEBHOOK_SECRET", "fresh-operator-secret")
+    try:
+        threads.start("reader", reader)
+        threads.threads[-1].join(_JOIN_SECONDS)
+        assert not threads.threads[-1].is_alive(), "reader deadlocked"
+    finally:
+        release.set()
+    results = threads.join()
+    assert results["reader"] == (8101, "fresh-operator-secret", 8199, "scoped-secret", False, "8102")
+    assert os.environ["WEBHOOK_PORT"] == "8101"
+
+
+def test_single_profile_bound_secret_scope_fallback_uses_committed_read_view(home, threads, monkeypatch):
+    """In single-profile mode, a bound empty/partial secret scope misses into process env; during a
+    nonblocking discovery load that fallback must read the committed read view, not uncommitted writes."""
+    from agent.secret_scope import reset_secret_scope, set_secret_scope
+    from gateway.config import Platform, load_gateway_config
+    from gateway.platforms._shared import get_scoped_secret, yaml_env_setter, yaml_env_transaction
+
+    _setup_webhook_home(home, monkeypatch, port="8101")
+    _manager().discover_and_load()
+    written, release = threading.Event(), threading.Event()
+
+    def writer():
+        with contextlib.suppress(RuntimeError), yaml_env_transaction():
+            yaml_env_setter()("WEBHOOK_PORT", "8102")
+            written.set()
+            assert release.wait(_JOIN_SECONDS)
+            raise RuntimeError("rollback")
+
+    def reader():
+        with _manager()._discovery_lock:
+            token = set_secret_scope({"WEBHOOK_SECRET": "explicit-scope-secret"})
+            try:
+                cfg = load_gateway_config(strict=True)
+                with yaml_env_transaction():
+                    scoped_port = get_scoped_secret("WEBHOOK_PORT")
+                    scoped_secret = get_scoped_secret("WEBHOOK_SECRET")
+            finally:
+                reset_secret_scope(token)
+            return (
+                cfg.platforms[Platform.WEBHOOK].extra.get("port"),
+                cfg.platforms[Platform.WEBHOOK].extra.get("secret"),
+                scoped_port,
+                scoped_secret,
+            )
+
+    threads.start("writer", writer)
+    assert written.wait(_JOIN_SECONDS)
+    try:
+        threads.start("reader", reader)
+        threads.threads[-1].join(_JOIN_SECONDS)
+        assert not threads.threads[-1].is_alive(), "reader deadlocked"
+    finally:
+        release.set()
+    results = threads.join()
+    assert results["reader"] == (8101, "explicit-scope-secret", "8101", "explicit-scope-secret")
+    assert os.environ["WEBHOOK_PORT"] == "8101"
+
+
+def test_yaml_fallback_strict_false_uses_committed_read_view_and_cleans_up(home, threads, monkeypatch):
+    """When config.yaml is malformed under strict=False, legacy_only() calls abort_yaml_env_refresh();
+    a discovery-locked reader must not deadlock, must observe the committed env baseline rather than
+    uncommitted bridged writes, and must clean up its thread-local read view afterward."""
+    from gateway import bridged_env
+    from gateway.config import Platform, load_gateway_config
+    from gateway.platforms._shared import yaml_env_setter, yaml_env_transaction
+
+    _setup_webhook_home(home, monkeypatch, port="8101")
+    _manager().discover_and_load()
+    (home / "gateway.json").write_text(
+        json.dumps({"platforms": {"webhook": {"enabled": True}}}),
+        encoding="utf-8",
+    )
+    (home / "config.yaml").write_text("platforms: [unclosed\n", encoding="utf-8")
+    written, release = threading.Event(), threading.Event()
+
+    def writer():
+        with contextlib.suppress(RuntimeError), yaml_env_transaction():
+            yaml_env_setter()("WEBHOOK_PORT", "8102")
+            written.set()
+            assert release.wait(_JOIN_SECONDS)
+            raise RuntimeError("rollback")
+
+    def reader():
+        with _manager()._discovery_lock:
+            cfg = load_gateway_config(strict=False)
+            return (
+                cfg.platforms[Platform.WEBHOOK].extra.get("port"),
+                bridged_env.current_committed_env(),
+                hasattr(bridged_env._READ_VIEW, "env"),
+            )
+
+    threads.start("writer", writer)
+    assert written.wait(_JOIN_SECONDS)
+    try:
+        threads.start("reader", reader)
+        threads.threads[-1].join(_JOIN_SECONDS)
+        assert not threads.threads[-1].is_alive(), "reader deadlocked"
+    finally:
+        release.set()
+    results = threads.join()
+    assert results["reader"] == (8101, None, False)
+    assert os.environ["WEBHOOK_PORT"] == "8101"
+
+
+def test_concurrent_writer_rollbacks_and_commits_never_leak_sentinel_to_discovery_readers(home, threads, monkeypatch):
+    """Under sustained concurrent commits and rollbacks, discovery-locked readers never deadlock,
+    never raise, and never observe an uncommitted-only sentinel value."""
+    from gateway import bridged_env
+    from gateway.config import Platform, load_gateway_config
+    from gateway.platforms._shared import yaml_env_setter, yaml_env_transaction
+
+    _setup_webhook_home(home, monkeypatch, port="8101")
+    _manager().discover_and_load()
+    ready = [threading.Event(), threading.Event()]
+    stop = threading.Event()
+
+    def writer():
+        for ev in ready:
+            assert ev.wait(_JOIN_SECONDS), "reader never started"
+        for i in range(30):
+            if i % 3 == 0:
+                committed_port = "8102" if (i // 3) % 2 == 0 else "8101"
+                with yaml_env_transaction():
+                    yaml_env_setter()("WEBHOOK_PORT", committed_port)
+                    time.sleep(0)
+            else:
+                with contextlib.suppress(RuntimeError), yaml_env_transaction():
+                    yaml_env_setter()("WEBHOOK_PORT", "9999")
+                    time.sleep(0)
+                    raise RuntimeError("rollback")
+        stop.set()
+
+    def make_reader(idx):
+        def reader():
+            observed = []
+            ready[idx].set()
+            while not stop.is_set() or not observed:
+                with _manager()._discovery_lock:
+                    cfg = load_gateway_config(strict=True)
+                observed.append(cfg.platforms[Platform.WEBHOOK].extra.get("port"))
+                time.sleep(0)
+            return observed, bridged_env.current_committed_env()
+        return reader
+
+    threads.start("reader-1", make_reader(0))
+    threads.start("reader-2", make_reader(1))
+    threads.start("writer", writer)
+    results = threads.join()
+    for name in ("reader-1", "reader-2"):
+        observed, leaked_view = results[name]
+        assert observed, f"{name} completed zero reads"
+        assert 9999 not in observed, f"{name} observed uncommitted sentinel 9999"
+        assert set(observed) <= {8101, 8102}, f"{name} observed unexpected ports: {set(observed)}"
+        assert leaked_view is None
+    assert os.environ.get("WEBHOOK_PORT") != "9999"
+
+
+def test_yaml_env_ref_expansion_uses_committed_read_view_on_rollback(home, threads, monkeypatch):
+    """During a discovery-locked config load, ${VAR} / ${env:VAR} expansion in config.yaml must read
+    the committed read view rather than uncommitted bridged writes that later roll back."""
+    from gateway.config import Platform, load_gateway_config
+    from gateway.platforms._shared import yaml_env_setter, yaml_env_transaction
+
+    _setup_webhook_home(home, monkeypatch, port="8101")
+    with (home / "config.yaml").open("a", encoding="utf-8") as f:
+        f.write(
+            "    extra:\n"
+            "      ref_bare: '${WEBHOOK_SECRET}'\n"
+            "      ref_explicit: '${env:WEBHOOK_SECRET}'\n"
+        )
+    yaml_env_setter()("WEBHOOK_SECRET", "committed-val")
+    _manager().discover_and_load()
+    written, release = threading.Event(), threading.Event()
+
+    def writer():
+        with contextlib.suppress(RuntimeError), yaml_env_transaction():
+            yaml_env_setter()("WEBHOOK_SECRET", "uncommitted-val")
+            written.set()
+            assert release.wait(_JOIN_SECONDS)
+            raise RuntimeError("rollback")
+
+    def reader():
+        with _manager()._discovery_lock:
+            cfg = load_gateway_config(strict=True)
+            extra = cfg.platforms[Platform.WEBHOOK].extra
+            return extra.get("ref_bare"), extra.get("ref_explicit")
+
+    threads.start("writer", writer)
+    assert written.wait(_JOIN_SECONDS)
+    try:
+        threads.start("reader", reader)
+        threads.threads[-1].join(_JOIN_SECONDS)
+        assert not threads.threads[-1].is_alive(), "reader deadlocked"
+    finally:
+        release.set()
+    results = threads.join()
+    assert results["reader"] == ("committed-val", "committed-val")
+    assert os.environ["WEBHOOK_SECRET"] == "committed-val"
+
+
+def test_mixed_case_bridged_writes_canonicalize_prior_and_restore_committed_value(home, threads, monkeypatch):
+    """Writing mixed-case spellings of the same env var in one transaction must deduplicate load.prior
+    by canonical env key so committed_process_env(), discovery-locked loads, and rollback all preserve
+    the pre-transaction committed value (critical on case-insensitive Windows os.environ)."""
+    from gateway.bridged_env import committed_process_env
+    from gateway.config import Platform, load_gateway_config
+    from gateway.platforms._shared import yaml_env_setter, yaml_env_transaction
+
+    _setup_webhook_home(home, monkeypatch, port="8101")
+    _manager().discover_and_load()
+    written, release = threading.Event(), threading.Event()
+
+    def writer():
+        with contextlib.suppress(RuntimeError), yaml_env_transaction():
+            yaml_env_setter()("webhook_port", "8102")
+            yaml_env_setter()("WEBHOOK_PORT", "8103")
+            written.set()
+            assert release.wait(_JOIN_SECONDS)
+            raise RuntimeError("rollback")
+
+    def reader():
+        with _manager()._discovery_lock:
+            snap_port = committed_process_env().get("WEBHOOK_PORT")
+            cfg = load_gateway_config(strict=True)
+            return snap_port, cfg.platforms[Platform.WEBHOOK].extra.get("port")
+
+    threads.start("writer", writer)
+    assert written.wait(_JOIN_SECONDS)
+    try:
+        threads.start("reader", reader)
+        threads.threads[-1].join(_JOIN_SECONDS)
+        assert not threads.threads[-1].is_alive(), "reader deadlocked"
+    finally:
+        release.set()
+    results = threads.join()
+    assert results["reader"] == ("8101", 8101)
+    assert os.environ["WEBHOOK_PORT"] == "8101"
+
+
+def test_drop_bridged_env_preserves_operator_allow_all_set_during_unrelated_transaction(home, threads, monkeypatch):
+    """If GATEWAY_ALLOW_ALL_USERS is unset before a transaction and an operator sets it while the writer
+    holds YAML_ENV_LOCK editing an unrelated key, drop_bridged_env(committed_process_env()) must preserve it."""
+    from gateway.bridged_env import committed_process_env
+    from gateway.config_loader import drop_bridged_env
+    from gateway.platforms._shared import yaml_env_setter, yaml_env_transaction
+
+    _setup_webhook_home(home, monkeypatch, port="8101")
+    assert "GATEWAY_ALLOW_ALL_USERS" not in os.environ
+    written, release = threading.Event(), threading.Event()
+
+    def writer():
+        with yaml_env_transaction():
+            yaml_env_setter()("WEBHOOK_PORT", "8102")
+            written.set()
+            assert release.wait(_JOIN_SECONDS)
+
+    def reader():
+        env = committed_process_env()
+        return drop_bridged_env(env).get("GATEWAY_ALLOW_ALL_USERS")
+
+    threads.start("writer", writer)
+    assert written.wait(_JOIN_SECONDS)
+    try:
+        monkeypatch.setenv("GATEWAY_ALLOW_ALL_USERS", "true")
+        threads.start("reader", reader)
+        threads.threads[-1].join(_JOIN_SECONDS)
+        assert not threads.threads[-1].is_alive(), "reader deadlocked"
+    finally:
+        release.set()
+    results = threads.join()
+    assert results["reader"] == "true"
+
+
+def test_bridged_allow_all_users_stays_coherent_with_committed_read_view_across_commit(home, threads, monkeypatch):
+    """If a writer commits a bridged allow_all_users change while a reader is inside committed_env_read_view(),
+    bridged_allow_all_users() must stay coherent with committed_env_get('GATEWAY_ALLOW_ALL_USERS') inside
+    the view and reflect the newly committed grant after exiting."""
+    from gateway import config_loader
+    from gateway.bridged_env import committed_env_get, committed_env_read_view
+    from gateway.platforms._shared import yaml_env_transaction
+
+    assert "GATEWAY_ALLOW_ALL_USERS" not in os.environ
+    in_tx, view_entered, committed = threading.Event(), threading.Event(), threading.Event()
+
+    def writer():
+        with yaml_env_transaction():
+            config_loader.bridge_core_env_settings({"allow_all_users": True}, {})
+            in_tx.set()
+            assert view_entered.wait(_JOIN_SECONDS)
+        committed.set()
+
+    def reader():
+        with committed_env_read_view():
+            before_env = committed_env_get("GATEWAY_ALLOW_ALL_USERS")
+            before_grant = config_loader.bridged_allow_all_users()
+            view_entered.set()
+            assert committed.wait(_JOIN_SECONDS)
+            after_commit_in_view_env = committed_env_get("GATEWAY_ALLOW_ALL_USERS")
+            after_commit_in_view_grant = config_loader.bridged_allow_all_users()
+        after_exit_env = committed_env_get("GATEWAY_ALLOW_ALL_USERS")
+        after_exit_grant = config_loader.bridged_allow_all_users()
+        return (
+            before_env,
+            before_grant,
+            after_commit_in_view_env,
+            after_commit_in_view_grant,
+            after_exit_env,
+            after_exit_grant,
+        )
+
+    threads.start("writer", writer)
+    assert in_tx.wait(_JOIN_SECONDS)
+    threads.start("reader", reader)
+    results = threads.join()
+    assert results["reader"] == (None, None, None, None, "true", "true")

@@ -16,7 +16,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional, TypeVar
 
-from gateway.bridged_env import pre_load_env
+from gateway.bridged_env import (
+    canonical_env_key,
+    committed_process_env_and_grant,
+    current_committed_allow_all,
+    pre_load_env,
+)
 from gateway.config import UNAUTHORIZED_DM_BEHAVIORS, Platform, PlatformConfig, _coerce_dict, _dict_slot, _normalize_choice
 from hermes_cli.config_layers import read_yaml_layers
 
@@ -64,6 +69,9 @@ _BRIDGED_ALLOW_ALL_USERS = False
 def bridged_allow_all_users() -> Optional[str]:
     """``os.environ['GATEWAY_ALLOW_ALL_USERS']`` when it is the bridge's own write, else None. During another
     thread's load, the grant from before it: that load may still fail and take its own grant back."""
+    grant = current_committed_allow_all()
+    if grant is not None:
+        return grant.value
     before = pre_load_env()
     if before is not None:
         return before[1]
@@ -77,12 +85,11 @@ def _set_bridged_allow_all(owned: bool) -> None:
 
 def drop_bridged_env(env: dict) -> dict:
     """Remove the bridge-owned ``GATEWAY_ALLOW_ALL_USERS`` from a child-process env (operator-set stays)."""
-    key = "GATEWAY_ALLOW_ALL_USERS"
-    # Compare the copy with the same committed view used by plugin launches.
-    before = pre_load_env()
-    parent = before[0] if before is not None else os.environ
-    owned = before[1] is not None if before is not None else _BRIDGED_ALLOW_ALL_USERS
-    if owned or env.get(key) != parent.get(key):
+    key = canonical_env_key("GATEWAY_ALLOW_ALL_USERS")
+    # Compare against the live committed view (which preserves mid-transaction operator updates
+    # while restoring uncommitted bridge writes) and its paired allow-all ownership grant.
+    parent, grant = committed_process_env_and_grant()
+    if grant.value is not None or env.get(key) != parent.get(key):
         env.pop(key, None)
     return env
 

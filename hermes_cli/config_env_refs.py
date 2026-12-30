@@ -58,7 +58,10 @@ def _env_ref_lookup(name: str) -> Optional[str]:
                 ss.override_names_routed_home()):
             return ss.override_home_secret(name)
         staged = _STAGED_ENVIRON.get()
-        return os.environ.get(name) if staged is None else staged.get(process_env_key(name))
+        if staged is not None:
+            return staged.get(process_env_key(name))
+        getter = getattr(sys.modules.get("gateway.bridged_env"), "committed_env_get", None)
+        return getter(name) if getter is not None else os.environ.get(name)
     return ss.get_secret(name)
 
 

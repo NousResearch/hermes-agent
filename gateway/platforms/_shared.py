@@ -24,7 +24,17 @@ from agent.secret_scope import UnscopedSecretError as _UnscopedSecretError
 from agent.secret_scope import get_secret as _scoped_get_secret
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest, bridged_text, check_bridged_env
 from gateway.bridged_env import YAML_ENV_LOCK as _YAML_ENV_LOCK
-from gateway.bridged_env import acquire_unless_loading, bridge_change, copy_process_env, set_pre_load_env, under_plugin_discovery
+from gateway.bridged_env import (
+    BRIDGE_PUBLICATION,
+    acquire_unless_loading,
+    bridge_change,
+    canonical_env_key,
+    committed_env_get,
+    committed_env_read_view,
+    copy_process_env,
+    set_pre_load_env,
+    under_plugin_discovery,
+)
 from persistence.authority.coordination import is_peer_wait
 
 logger = logging.getLogger(__name__)
@@ -77,7 +87,7 @@ def get_scoped_secret(name: str, default: Any = None, *, external_fallback: bool
     try:
         val = _scoped_get_secret(name, None)
     except _UnscopedSecretError:
-        val = os.getenv(name)
+        val = committed_env_get(name)
     if val is None and external_fallback and _current_scope() is None:
         val = _unscoped_profile_secrets().get(name)
     return val if val is not None else default
@@ -124,7 +134,7 @@ def platform_gate_env(name: str, default: str = "") -> str:
         if scope is not None and is_multiplex_active():
             val = scope.get(name)
             return default if val is None else str(val).strip()
-    return (os.getenv(name) or default).strip()
+    return (committed_env_get(name) or default).strip()
 
 
 def decode_json_list_literal(raw):
@@ -298,7 +308,10 @@ class _YamlEnvLoad:
             marker = bridged_env_marker(name)
             if (name not in self.seen and bridges_env(name) and os.getenv(marker) == digest
                     and _is_bridge_leftover(name, digest) and not _supplied_by_operator(name)):
-                self.prior.setdefault(name, (os.getenv(name), digest))
+                key = canonical_env_key(name)
+                prior_pair = (os.getenv(name), digest)
+                with BRIDGE_PUBLICATION:
+                    self.prior.setdefault(key, prior_pair)
                 os.environ.pop(name, None)
                 os.environ.pop(marker, None)
 
@@ -354,11 +367,13 @@ def yaml_env_transaction():
     if not under_plugin_discovery():
         _YAML_ENV_LOCK.acquire()
     elif acquire_unless_loading() is not None:
+        prev_unbridged = getattr(_YAML_ENV_LOAD, "unbridged", False)
         _YAML_ENV_LOAD.unbridged = True  # the load in progress publishes the same config.yaml
         try:
-            yield
+            with committed_env_read_view():
+                yield
         finally:
-            _YAML_ENV_LOAD.unbridged = False
+            _YAML_ENV_LOAD.unbridged = prev_unbridged
         return
     try:
         if getattr(_YAML_ENV_LOAD, "current", None) is not None:
@@ -418,9 +433,15 @@ def record_yaml_env_prior(name: str, undo: Callable[[], None]) -> None:
     so a load that raises restores it and runs *undo* to roll back that writer's ownership flag."""
     with _YAML_ENV_LOCK:
         load = getattr(_YAML_ENV_LOAD, "current", None)
-        if load is not None and name not in load.prior:
-            load.prior[name] = (os.getenv(name), os.getenv(bridged_env_marker(name)))
-            load.undo.append(undo)
+        if load is not None:
+            key = canonical_env_key(name)
+            prior_pair = (os.getenv(name), os.getenv(bridged_env_marker(name)))
+            with BRIDGE_PUBLICATION:
+                recorded = key not in load.prior
+                if recorded:
+                    load.prior[key] = prior_pair
+            if recorded:
+                load.undo.append(undo)
 
 
 def yaml_env_setter(*, fallback: bool = False) -> Callable[[str, Any], None]:
@@ -461,7 +482,10 @@ def yaml_env_setter(*, fallback: bool = False) -> Callable[[str, Any], None]:
                     # loses to an explicit config.yaml key: config.yaml wins for non-secret settings.
                     logger.info("config.yaml sets %s; replacing the inherited environment value", name)
             if load is not None:
-                load.prior.setdefault(name, (current, os.getenv(marker)))
+                key = canonical_env_key(name)
+                prior_pair = (current, os.getenv(marker))
+                with BRIDGE_PUBLICATION:
+                    load.prior.setdefault(key, prior_pair)
             with contextlib.nullcontext() if load is not None else bridge_change():
                 os.environ[name] = bridged
                 os.environ[marker] = bridged_env_digest(bridged) or ""

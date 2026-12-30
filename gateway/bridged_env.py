@@ -13,6 +13,7 @@ import hashlib
 import os
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -31,6 +32,7 @@ _pre_load_env: Optional[tuple[dict[str, str], Optional[str]]] = None
 BRIDGE_PUBLICATION = threading.Lock()
 _revision = 0
 _pending: dict[str, tuple[Optional[str], Optional[str]]] = {}
+_READ_VIEW = threading.local()
 
 
 @dataclass(frozen=True)
@@ -67,6 +69,20 @@ def copy_process_env() -> dict[str, str]:
     return {key: value for key in os.environ if (value := os.environ.get(key)) is not None}
 
 
+def canonical_env_key(name: str) -> str:
+    """Match ``os.environ``'s key spelling (case-folded on Windows)."""
+    return os.environ.decodekey(os.environ.encodekey(name))
+
+
+# Seqlock ordering invariant for lock-free committed-env snapshots:
+# - Writer side: journal ``load.prior`` (aliased by ``_pending``) under ``BRIDGE_PUBLICATION``
+#   BEFORE mutating ``os.environ``; non-transactional writes hold ``BRIDGE_PUBLICATION`` across
+#   their writes and bump ``_revision`` before release (via ``bridge_change``).
+# - Reader side: sample ``_revision``, copy ``os.environ`` BEFORE ``_pending.copy()``, then
+#   verify ``_revision`` under ``BRIDGE_PUBLICATION`` (yielding with ``time.sleep(0)`` on
+#   mismatch). Because ``_pending`` is snapshotted after ``os.environ``, any uncommitted write
+#   observed in ``env`` is guaranteed to have its pre-transaction prior present in ``_pending``
+#   unless a commit/rollback bumped ``_revision`` and invalidated the candidate.
 def prepare_launch_env() -> tuple[int, dict[str, str]]:
     """Read without waiting for a YAML writer that may need this thread.
 
@@ -77,13 +93,80 @@ def prepare_launch_env() -> tuple[int, dict[str, str]]:
     env = copy_process_env()
     for name, pair in _pending.copy().items():
         for key, value in zip((name, BRIDGED_ENV_MARKER_PREFIX + name), pair):
-            # Match the environment's key spelling (case-folded on Windows).
-            key = os.environ.decodekey(os.environ.encodekey(key))
+            key = canonical_env_key(key)
             if value is None:
                 env.pop(key, None)
             else:
                 env[key] = value
     return revision, env
+
+
+def _committed_allow_all_grant(candidate: dict[str, str]) -> Optional[str]:
+    """Committed ``GATEWAY_ALLOW_ALL_USERS`` grant paired with *candidate* (call under ``BRIDGE_PUBLICATION``)."""
+    before = pre_load_env()
+    if before is not None:
+        return before[1]
+    loader = sys.modules.get("gateway.config_loader")
+    if loader is not None and getattr(loader, "_BRIDGED_ALLOW_ALL_USERS", False):
+        return candidate.get(canonical_env_key("GATEWAY_ALLOW_ALL_USERS"))
+    return None
+
+
+def committed_process_env_and_grant() -> tuple[dict[str, str], BridgeGrant]:
+    """Snapshot ``os.environ`` and its paired committed allow-all grant without blocking on ``YAML_ENV_LOCK``."""
+    while True:
+        revision, candidate = prepare_launch_env()
+        with BRIDGE_PUBLICATION:
+            if revision == _revision:
+                return candidate, BridgeGrant(_committed_allow_all_grant(candidate))
+        time.sleep(0)
+
+
+def committed_process_env() -> dict[str, str]:
+    """Snapshot ``os.environ`` with in-progress YAML-bridge writes restored to their committed values,
+    preserving unrelated operator/dotenv updates without blocking on ``YAML_ENV_LOCK``."""
+    return committed_process_env_and_grant()[0]
+
+
+def current_committed_env() -> Optional[dict[str, str]]:
+    """Active thread-local committed env view (nonblocking discovery load), or None."""
+    return getattr(_READ_VIEW, "env", None)
+
+
+def current_committed_allow_all() -> Optional[BridgeGrant]:
+    """Active thread-local committed allow-all grant (nonblocking discovery load), or None."""
+    return getattr(_READ_VIEW, "grant", None)
+
+
+def committed_env_get(name: str, default: Optional[str] = None) -> Optional[str]:
+    """Read *name* from this thread's committed read view when active, else ``os.environ``."""
+    env = getattr(_READ_VIEW, "env", None)
+    if env is None:
+        return os.environ.get(name, default)
+    return env.get(canonical_env_key(name), default)
+
+
+@contextlib.contextmanager
+def committed_env_read_view():
+    """Bind a committed env snapshot and paired allow-all grant to this thread for a nonblocking discovery load."""
+    prev_env = getattr(_READ_VIEW, "env", None)
+    prev_grant = getattr(_READ_VIEW, "grant", None)
+    env, grant = committed_process_env_and_grant()
+    _READ_VIEW.env = env
+    _READ_VIEW.grant = grant
+    try:
+        yield env
+    finally:
+        if prev_env is None:
+            with contextlib.suppress(AttributeError):
+                del _READ_VIEW.env
+        else:
+            _READ_VIEW.env = prev_env
+        if prev_grant is None:
+            with contextlib.suppress(AttributeError):
+                del _READ_VIEW.grant
+        else:
+            _READ_VIEW.grant = prev_grant
 
 
 def pre_load_env() -> Optional[tuple[dict[str, str], Optional[str]]]:

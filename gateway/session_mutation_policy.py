@@ -41,12 +41,13 @@ async def prepare_reasoning(authority, live, payload, prepared):
     return _rebind(authority, prepared, old, replace(old, config_json=json.dumps(frozen)))
 
 
-def workspace_terminal(policy, cwd, profile_home):
-    """A group folder names a host directory. An isolated member terminal keeps its own cwd."""
+def workspace_terminal(policy, cwd, profile_home, *, elsewhere=False):
+    """A group folder names a host directory. An isolated member terminal keeps its own cwd, and so does
+    one that runs *elsewhere* (a plugin backend this host's folders do not exist for)."""
     from gateway.session_policy import terminal_uses_host_cwd
     from terminal_backends.terminal_scope import build_profile_terminal_scope
     terminal = json.loads(policy.terminal_json)
-    if policy.source != 'bot_room' or terminal_uses_host_cwd(terminal):
+    if terminal_uses_host_cwd(terminal) or (policy.source != 'bot_room' and not elsewhere):
         terminal['TERMINAL_CWD'] = cwd
     elif terminal.get('TERMINAL_CWD') == policy.cwd:
         # Older moves copied the host path into the sandbox. Restore only its directory,
@@ -59,21 +60,39 @@ def workspace_terminal(policy, cwd, profile_home):
     return terminal
 
 
+def _pick_refusal(authority, policy):
+    """Why the session's own terminal cannot work in a folder of this host, or None. A room member's
+    isolated terminal is never handed the group folder, so there is nothing to refuse."""
+    from gateway.session_authorities import owner_scope
+    from terminal_backends.plugin_host import folder_pick_refusal
+    if policy.source == 'bot_room':
+        return None
+    backend = str(json.loads(policy.terminal_json).get('TERMINAL_ENV') or 'local').strip().lower()
+    with owner_scope(authority):
+        return folder_pick_refusal(backend)
+
+
 async def prepare_workspace(authority, live, payload, prepared):
-    """Move the session and any terminal that uses its host workspace."""
+    """Move the session and any terminal that uses its host workspace. A session whose terminal runs
+    elsewhere is refused, unless its own folder is gone: no turn starts without one, so it gets the new
+    folder on this host while the terminal keeps its own."""
     import os
     from gateway.session_persistence import authority_persistence
-    from gateway.session_policy import restore_policy
+    from gateway.session_policy import restore_policy, workspace_ready
     from hermes_constants import translate_cwd_for_wsl_backend
     from tui_gateway import git_probe
     old = restore_policy(prepared['snapshot']['receipt']['policy'])
 
     def probe():
         # Off-loop: a stat and up to three `git` spawns.
+        refusal = _pick_refusal(authority, old)
+        if refusal and workspace_ready(old):
+            raise AuthorityRefusal('invalid_params', field='payload.cwd', detail=refusal)
         cwd = os.path.abspath(os.path.expanduser(translate_cwd_for_wsl_backend(payload['cwd'])))
         if not os.path.isdir(cwd):
             raise AuthorityRefusal('invalid_params')
-        terminal = workspace_terminal(old, cwd, authority_persistence(authority).scope.profile_dir)
+        terminal = workspace_terminal(old, cwd, authority_persistence(authority).scope.profile_dir,
+                                      elsewhere=refusal is not None)
         return cwd, git_probe.branch(cwd), git_probe.common_repo_root(cwd), terminal
     cwd, branch, root, terminal = await asyncio.to_thread(probe)
     policy = replace(old, cwd=cwd, terminal_json=json.dumps(terminal))

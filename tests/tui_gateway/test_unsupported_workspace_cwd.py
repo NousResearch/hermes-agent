@@ -8,6 +8,8 @@ backends, keep the check they had.
 
 from __future__ import annotations
 
+import contextlib
+
 import pytest
 
 from agent.terminal_env_provider import TerminalEnvironmentProvider
@@ -91,3 +93,38 @@ def test_moving_a_stored_chat_is_refused_before_anything_changes(launch_backend,
     response = server._methods["session.workspace.move"]("r1", {"session_key": "stored", "cwd": str(tmp_path)})
 
     assert response["error"]["code"] == 4017
+
+
+@pytest.mark.parametrize("named", [False, True], ids=["launch-profile", "named-profile"])
+@pytest.mark.parametrize("method", ["session.workspace.move", "session.cwd.set"])
+def test_plugins_load_before_a_backend_is_refused(launch_backend, registry, tmp_path, monkeypatch, named, method):
+    """Right after a restart no chat has loaded the profile's plugins: they load first, in that profile, so a
+    backend that runs on this machine is not mistaken for a missing one."""
+    from hermes_cli import plugins
+    from hermes_constants import get_hermes_home
+
+    launch_backend("hostrunner")
+    home = tmp_path / "hermes-home"
+    profile = None
+    if named:
+        profile = tmp_path / "profiles" / "runner"
+        profile.mkdir(parents=True)
+        (profile / "config.yaml").write_text("terminal:\n  backend: hostrunner\n", encoding="utf-8")
+        home = profile
+    monkeypatch.setattr(plugins, "discover_plugins", lambda force=False: registry.register_provider(
+        _provider("hostrunner", remote=False, container=False), scope=str(get_hermes_home())))
+    session = {"session_key": "chat", "profile_home": str(profile) if named else None}
+
+    if method == "session.cwd.set":
+        monkeypatch.setattr(server, "_register_session_cwd", lambda session: None)
+        monkeypatch.setattr(server, "_persist_session_cwd_and_schedule_git_meta", lambda session, cwd: None)
+        assert server._set_session_cwd(session, str(tmp_path)) == str(tmp_path)
+    else:
+        monkeypatch.setattr(server, "_profile_home", lambda name: session["profile_home"])
+        # No store here: the answer after the folder was accepted.
+        monkeypatch.setattr(server, "_db_unavailable_error", lambda rid, code: {"accepted": True})
+        monkeypatch.setattr(server, "_persistence_for", lambda db: contextlib.nullcontext())
+        monkeypatch.setattr(server, "_profile_db", lambda params, **_kw: contextlib.nullcontext())
+        answer = server._methods[method]("r1", {"session_key": "stored", "cwd": str(tmp_path)})
+        assert answer == {"accepted": True}
+    assert registry.snapshot_registration("hostrunner", scope=str(home)) is not None

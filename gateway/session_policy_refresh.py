@@ -83,10 +83,15 @@ def _settings(policy, config, live, picked):
 
 def _terminal(policy, terminal, picked):
     from gateway.session_policy import terminal_uses_host_cwd
+    from terminal_backends.config import _BUILTIN_BACKENDS
     terminal, request = dict(terminal), json.loads(policy.request_json)
     # The session's own folder, where it now is, under build_policy's rule; a committed Move to project is
-    # the user's pick on every backend (it rewrote the policy, never the launch request).
-    if request.get('cwd_explicit') is True or 'workspace' in picked or terminal_uses_host_cwd(terminal):
+    # the user's pick on every backend (it rewrote the policy, never the launch request). Only a plugin
+    # backend's terminal may have been kept out of that folder (``prepare_workspace``), and it stays out.
+    kept_out = (str(terminal.get('TERMINAL_ENV') or 'local').strip().lower() not in _BUILTIN_BACKENDS
+                and json.loads(policy.terminal_json).get('TERMINAL_CWD') != policy.cwd)
+    if terminal_uses_host_cwd(terminal) or (
+            not kept_out and (request.get('cwd_explicit') is True or 'workspace' in picked)):
         terminal['TERMINAL_CWD'] = policy.cwd
     return terminal
 

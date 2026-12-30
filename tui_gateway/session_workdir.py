@@ -173,9 +173,14 @@ def _workspace_cwd(profile_home, raw: str) -> str:
     Raises ValueError when a host dir does not exist, and for a plugin backend that runs where this host's
     directories do not exist (or is not loaded): a host ``isdir`` cannot vouch for its working directory."""
     from terminal_backends.config import _BUILTIN_BACKENDS
+    from terminal_backends.plugin_host import folder_pick_refusal
     backend = _bound_terminal_backend(profile_home)
-    if backend not in _BUILTIN_BACKENDS and not _host_cwd_is_terminal_cwd(profile_home):
-        raise ValueError(f"a working directory cannot be picked for terminal backend '{backend}'")
+    if backend not in _BUILTIN_BACKENDS:
+        # The profile's plugins load first (right after a restart none has), in that profile's own scope.
+        with _session_profile_runtime_scope({"profile_home": profile_home}, hydrate_secrets=False):  # ty: ignore[unresolved-reference]  # rebound from server.py
+            refusal = folder_pick_refusal(backend)
+        if refusal:
+            raise ValueError(refusal)
     if _cwd_is_remote(profile_home):
         if _is_remote_cwd_shape(raw):
             return raw

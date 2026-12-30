@@ -50,7 +50,8 @@ def member_route(hosted_owner, tmp_path, monkeypatch, request):
                 asyncio.run_coroutine_threadsafe(server.stop(), loop).result()
 
 
-@pytest.mark.parametrize('backend', ['local', 'ssh'])
+# ``faraway``: a plugin backend this process has not loaded, so it counts as running elsewhere.
+@pytest.mark.parametrize('backend', ['local', 'ssh', 'faraway'])
 def test_room_member_workspace_follows_discussion_across_moves_and_reset(
         hosted_owner, monkeypatch, tmp_path, member_route, backend):
     from terminal_backends import terminal_scope
@@ -58,9 +59,9 @@ def test_room_member_workspace_follows_discussion_across_moves_and_reset(
     service, profile = member_route
     store = service.store
     member_store = authority.persistence
-    if backend == 'ssh':
+    if backend != 'local':
         monkeypatch.setattr(terminal_scope, 'build_profile_terminal_scope',
-                            lambda *a, **kw: {'TERMINAL_ENV': 'ssh', 'TERMINAL_CWD': '/srv/isolated'})
+                            lambda *a, **kw: {'TERMINAL_ENV': backend, 'TERMINAL_CWD': '/srv/isolated'})
     # The real workspace mutation evicts the cached agent and publishes session.info.
     monkeypatch.setattr(authority.runner, '_adapter_for_source', lambda source: local_adapter(authority), raising=False)
     monkeypatch.setattr(authority.runner, '_evict_cached_agent', lambda route: None, raising=False)
@@ -121,7 +122,7 @@ def test_room_member_workspace_follows_discussion_across_moves_and_reset(
         expected = Path(folder or original).resolve()
         assert Path(policy.cwd) == Path(member_store.sessions.get(session_id).cwd) == expected
         terminal_cwd = json.loads(policy.terminal_json)['TERMINAL_CWD']
-        if backend == 'ssh':
+        if backend != 'local':
             assert terminal_cwd == '/srv/isolated'
         else:
             assert Path(terminal_cwd) == expected

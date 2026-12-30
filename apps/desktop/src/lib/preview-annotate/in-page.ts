@@ -16,6 +16,9 @@ import type { VisibilityKit } from '../preview-act/visibility'
 import { secretKit } from '../preview-secret'
 import type { SecretKit } from '../preview-secret'
 
+import { coverKit } from './cover'
+import type { CoverKit } from './cover'
+
 export const ANNOTATE_HOST_TAG = 'hermes-annotate'
 
 export interface AnnotatePageRect {
@@ -70,8 +73,11 @@ interface LivePin extends Track {
 }
 
 export interface AnnotateInPage {
+  /** Dress the page for a picture. True once it is, and only then may one be
+   *  taken: everything that must not be read is covered, and stayed put. */
   beginCapture: () => Promise<boolean>
-  endCapture: () => void
+  /** Undress it. True when all of it was still covered to the last. */
+  endCapture: () => boolean
   getMarkerNumbers: () => number[]
   getOutlineColor: () => string
   hideDraft: () => void
@@ -88,10 +94,17 @@ export interface AnnotateInPage {
 export function annotateInPage(doc: Document): AnnotateInPage {
   const secrets = secretKit()
 
-  return annotateInPageCore(doc, secrets, visibilityKit(doc, doc.defaultView, secrets))
+  const visibility = visibilityKit(doc, doc.defaultView, secrets)
+
+  return annotateInPageCore(doc, secrets, visibility, coverKit(doc, doc.defaultView, secrets, visibility))
 }
 
-function annotateInPageCore(doc: Document, secrets: SecretKit, visibility: VisibilityKit): AnnotateInPage {
+function annotateInPageCore(
+  doc: Document,
+  secrets: SecretKit,
+  visibility: VisibilityKit,
+  cover: CoverKit
+): AnnotateInPage {
   const win = doc.defaultView
   // The browser's own Promise. A page can replace the global one (zone.js, in
   // every Angular app, does), and Electron awaits only real ones: anything else
@@ -141,6 +154,9 @@ function annotateInPageCore(doc: Document, secrets: SecretKit, visibility: Visib
   let draftBox: HTMLElement | null = null
   let marquee: HTMLElement | null = null
   let pinsLayer: HTMLElement | null = null
+  let coverLayer: HTMLElement | null = null
+  /** Where the covers of the picture being taken are. */
+  let covered: null | string = null
   let waiting: ((event: AnnotatePageEvent) => void) | null = null
   const queued: AnnotatePageEvent[] = []
   let drag: { x: number; y: number } | null = null
@@ -426,12 +442,10 @@ function annotateInPageCore(doc: Document, secrets: SecretKit, visibility: Visib
       }
     })
 
-    // Innermost first, so only the smallest part that repeats the contents is
-    // blanked. A copy can be split across text nodes, hence the whole text.
-    for (let i = nodes.length - 1; i >= 0; i--) {
-      const held = tied(originals[i])
+    const hidden = cover.hiddenIn(originals, tied)
 
-      if (held.length && repeats(held, nodes[i].textContent || '')) {
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      if (hidden.has(originals[i]) && !isSecretControl(originals[i])) {
         const texts = doc.createTreeWalker(nodes[i], 4)
 
         for (let text = texts.nextNode(); text; text = texts.nextNode()) {
@@ -514,43 +528,8 @@ function annotateInPageCore(doc: Document, secrets: SecretKit, visibility: Visib
 
   /** Scrolled out of a box or frame it is in, where a mark would sit on top of
    *  something else. */
-  const cutOff = (el: Element, rect: AnnotatePageRect): boolean => {
-    const styleOf = (at: Element) => (at.ownerDocument.defaultView || win!).getComputedStyle(at)
-    let { position } = styleOf(el)
-
-    for (let up = secrets.above(el); up; up = secrets.above(up)) {
-      const style = styleOf(up)
-      const frame = /^i?frame$/.test(up.localName)
-
-      if (!frame) {
-        const page = up === up.ownerDocument.body || up === up.ownerDocument.documentElement
-
-        // Neither clips what is fixed, nor what is placed against something further out.
-        if (page || position === 'fixed' || (position === 'absolute' && style.position === 'static')) {
-          continue
-        }
-      }
-
-      position = style.position
-
-      if (!frame && (!style.overflow || style.overflow === 'visible' || style.display === 'contents')) {
-        continue
-      }
-
-      const edge = box(up)
-
-      if (
-        rect.x >= edge.x + edge.width ||
-        rect.y >= edge.y + edge.height ||
-        rect.x + rect.width <= edge.x ||
-        rect.y + rect.height <= edge.y
-      ) {
-        return true
-      }
-    }
-
-    return false
-  }
+  const cutOff = (el: Element, rect: AnnotatePageRect): boolean =>
+    !cover.within(secrets.above(el), (el.ownerDocument.defaultView || win!).getComputedStyle(el).position, rect)
 
   const place = (el: HTMLElement, rect: AnnotatePageRect) => {
     style(el, {
@@ -995,6 +974,10 @@ function annotateInPageCore(doc: Document, secrets: SecretKit, visibility: Visib
    * a comment on a heading came back carrying the marker of the comment on the
    * paragraph below it, and "Image 2 marks the target in blue" then pointed at
    * a 1. Hover chrome is transient but would be captured just the same.
+   *
+   * What the comment's text leaves out is covered, wherever it is in view: the
+   * crop shows the neighbours too. Compared again after the paint, and once
+   * more when the picture is taken, since the page can move at any time.
    */
   const beginCapture = async (): Promise<boolean> => {
     if (!host || !host.isConnected) {
@@ -1009,15 +992,90 @@ function annotateInPageCore(doc: Document, secrets: SecretKit, visibility: Visib
       style(hoverBox, { display: 'none' })
     }
 
+    const boxes = cover.covers()
+    covered = keyOf(boxes)
+
+    if (boxes.length) {
+      drawCovers(boxes)
+    }
+
     await afterPaint()
 
-    return true
+    return stillCovered()
   }
 
-  const endCapture = () => {
+  const keyOf = (boxes: AnnotatePageRect[]): string =>
+    boxes.map(({ height, width, x, y }) => [x, y, width, height].join(',')).join(' ')
+
+  /** Opaque boxes above everything, an open dialog or popover of the page too,
+   *  with only the draft's own marker on top of them. */
+  const drawCovers = (boxes: AnnotatePageRect[]) => {
+    coverLayer = doc.createElement('div')
+    coverLayer.setAttribute('data-annotate-covers', '')
+    coverLayer.setAttribute('popover', 'manual')
+    style(coverLayer, {
+      background: 'transparent',
+      border: '0',
+      display: 'block',
+      height: '100vh',
+      inset: '0',
+      margin: '0',
+      'max-height': 'none',
+      'max-width': 'none',
+      overflow: 'visible',
+      padding: '0',
+      'pointer-events': 'none',
+      position: 'fixed',
+      width: '100vw'
+    })
+
+    for (const rect of boxes) {
+      const lid = doc.createElement('div')
+      style(lid, { background: '#111', position: 'fixed' })
+      place(lid, rect)
+      coverLayer.appendChild(lid)
+    }
+
+    shadow!.appendChild(coverLayer)
+    coverLayer.showPopover?.()
+
+    if (draftBox) {
+      coverLayer.appendChild(draftBox)
+    }
+  }
+
+  /** Did all that is covered stay where it is, with nothing new beside it? */
+  const stillCovered = (): boolean => {
+    const drawn = !coverLayer || (coverLayer.isConnected && (!coverLayer.showPopover || coverLayer.matches(':popover-open')))
+
+    return drawn && covered !== null && (!covered || !!coverLayer) && covered === keyOf(cover.covers())
+  }
+
+  const endCapture = (): boolean => {
+    let kept = false
+
+    try {
+      kept = stillCovered()
+    } catch {
+      // Then it is not known to be covered.
+    }
+
+    covered = null
+
+    if (coverLayer) {
+      if (draftBox && shadow) {
+        shadow.appendChild(draftBox)
+      }
+
+      coverLayer.remove()
+      coverLayer = null
+    }
+
     if (pinsLayer) {
       style(pinsLayer, { display: 'block' })
     }
+
+    return kept
   }
 
   const teardown = () => {
@@ -1030,6 +1088,8 @@ function annotateInPageCore(doc: Document, secrets: SecretKit, visibility: Visib
     draftBox = null
     marquee = null
     pinsLayer = null
+    coverLayer = null
+    covered = null
     drag = null
     liveDraft = null
     livePins = []
@@ -1080,6 +1140,8 @@ function annotateInPageCore(doc: Document, secrets: SecretKit, visibility: Visib
 /** Source for `executeJavaScript` — the guest page has no module graph. */
 export function annotateInPageSource(): string {
   return `(function (secrets) {
-  return (${annotateInPageCore.toString()})(document, secrets, (${visibilityKit.toString()})(document, window, secrets));
+  var visibility = (${visibilityKit.toString()})(document, window, secrets);
+  var cover = (${coverKit.toString()})(document, window, secrets, visibility);
+  return (${annotateInPageCore.toString()})(document, secrets, visibility, cover);
 })((${secretKit.toString()})())`
 }

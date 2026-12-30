@@ -193,15 +193,8 @@ export async function hideAnnotateDraft(guest: PreviewAnnotateGuest): Promise<vo
   `)
 }
 
-/** Guest calls are best-effort dressing: never let one fail the capture. */
-async function tryGuest(execute: PreviewAnnotateGuest['executeJavaScript'], code: string): Promise<void> {
-  try {
-    await execute(code)
-  } catch {
-    // The overlay may be mid-teardown or the guest gone. Shoot anyway.
-  }
-}
-
+/** A picture of `rect`, with everything covered that the comment's text leaves
+ *  out. Rejects unless the page said so before it was taken and again after. */
 export async function captureAnnotateCrop(
   guest: PreviewAnnotateGuest,
   rect: AnnotatePinChrome['rect'],
@@ -214,20 +207,31 @@ export async function captureAnnotateCrop(
   // Keep both paint frames, capturePage and cleanup inside one bounded lease.
   // Waiting for the next user pick must not hold this lease.
   return withPreviewDeadline(async signal => {
-    const cleanup = '(function () { if (window.__hermesAnnotate) window.__hermesAnnotate.endCapture(); })()'
+    const cleanup = 'window.__hermesAnnotate ? window.__hermesAnnotate.endCapture() : false'
 
     try {
       return await guest.withActivity(async execute => {
+        let picture = ''
+        let kept: unknown = false
+
         try {
-          await tryGuest(execute, 'window.__hermesAnnotate ? window.__hermesAnnotate.beginCapture() : null')
+          const ready = await execute('window.__hermesAnnotate ? window.__hermesAnnotate.beginCapture() : false')
           signal.throwIfAborted()
 
-          return await guest.capture!(padRect(rect), signal)
+          if (ready === true) {
+            picture = await guest.capture!(padRect(rect), signal)
+          }
         } finally {
           if (!signal.aborted) {
-            await tryGuest(execute, cleanup)
+            kept = await execute(cleanup).catch(() => false)
           }
         }
+
+        if (!picture || kept !== true) {
+          throw new Error('the page could not be covered for a picture')
+        }
+
+        return picture
       }, signal)
     } finally {
       // A deadline can interrupt native capture before its promise settles.

@@ -67,7 +67,7 @@ describe('preview annotate host', () => {
     const capture = vi.fn(async (_rect: unknown, _signal?: AbortSignal) => 'data:image/png;base64,AA==')
 
     await captureAnnotateCrop(
-      { capture, executeJavaScript: vi.fn(), withActivity: withoutScheduling },
+      { capture, executeJavaScript: vi.fn(async () => true), withActivity: withoutScheduling },
       { height: 16, width: 40, x: 10, y: 20 }
     )
 
@@ -79,13 +79,21 @@ describe('preview annotate host', () => {
     })
   })
 
-  it('still captures when the overlay cannot be reached', async () => {
+  it.each([
+    ['the overlay cannot be reached', new Error('guest is gone'), true, 0],
+    ['the page was not covered', false, true, 0],
+    ['something moved while the picture was taken', true, false, 1],
+    ['the end cannot be confirmed', true, new Error('guest is gone'), 1]
+  ])('gives no picture when %s', async (_when, begin, end, taken) => {
     const capture = vi.fn(async () => 'data:image/png;base64,AA==')
-
     const executeJavaScript = vi.fn(async (code: string) => {
-      void code
+      const answer = code.includes('beginCapture') ? begin : end
 
-      throw new Error('guest is gone')
+      if (answer instanceof Error) {
+        throw answer
+      }
+
+      return answer
     })
 
     await expect(
@@ -93,7 +101,9 @@ describe('preview annotate host', () => {
         { capture, executeJavaScript, withActivity: withoutScheduling },
         { height: 16, width: 40, x: 10, y: 20 }
       )
-    ).resolves.toContain('data:image/png')
+    ).rejects.toThrow()
+    expect(capture).toHaveBeenCalledTimes(taken)
+    expect(executeJavaScript.mock.calls.some(([code]) => code.includes('endCapture'))).toBe(true)
   })
 
   it.each([false, true])(

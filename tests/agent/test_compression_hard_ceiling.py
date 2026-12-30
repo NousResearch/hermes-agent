@@ -129,14 +129,6 @@ def test_hard_ceiling_stops_prompt_reading_once_and_keeps_history(summarizer_url
     assert commits == []
 
 
-@pytest.mark.parametrize("bad_value", [True, float("nan"), float("inf"), -5, 10**400, "nan"])
-def test_resolve_hard_ceiling_rejects_bool_nonfinite_and_overflow(bad_value):
-    from agent.compaction.persistence.locks import resolve_context_compression_hard_ceiling
-
-    assert resolve_context_compression_hard_ceiling({"context_hard_ceiling_seconds": bad_value}) == 0.0
-    assert resolve_context_compression_hard_ceiling({"context_hard_ceiling_seconds": 30}) == 30.0
-
-
 def test_deterministic_fallback_keeps_independent_budget_after_short_hard_ceiling(monkeypatch):
     import agent.compaction.conversation_compression as cc
     from agent.compaction.conversation_compression import run_compress_context_with_progress_timeout

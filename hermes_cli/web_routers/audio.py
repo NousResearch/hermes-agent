@@ -817,10 +817,12 @@ async def speak_stream_ws(ws: WebSocket) -> None:
                     except Exception as exc:  # health: allow BLE001 -- per-sentence boundary: one failed sentence is logged and skipped
                         # One sentence failing (an Edge TTS 1006 drop, a provider hiccup) must not
                         # silence the rest of the reply: log it and keep speaking what follows.
-                        # Two in a row means the provider is down — stop and let the outer handler
-                        # end the stream (fallback when nothing was spoken yet).
+                        # Before any audio was produced there is nothing to keep, so raise: the
+                        # outer handler then ends with `fallback` and the client replays the whole
+                        # reply — skipping the first sentence would lose it behind a normal `end`.
+                        # Two in a row means the provider is down — stop as well.
                         consecutive_failures += 1
-                        if consecutive_failures >= 2:
+                        if not produced_audio or consecutive_failures >= 2:
                             raise
                         _log.exception("speak-stream sentence synthesis failed (skipping)")
                         synthesis_failed = True

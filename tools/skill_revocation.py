@@ -22,7 +22,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 from urllib.parse import unquote, urlsplit
 
 from agent.memory_provider import spawn_context_thread
@@ -31,6 +31,9 @@ from home_retirement import per_home
 from hermes_constants import (get_hermes_home, mkdir_under_hermes_home, profile_name_for_home,
                               reset_hermes_home_override, set_hermes_home_override)
 from utils import atomic_write_text, file_cache_version
+
+if TYPE_CHECKING:
+    from agent.skill_utils import SkillTree
 
 logger = logging.getLogger(__name__)
 
@@ -365,10 +368,12 @@ def _within(path: str, folder: str) -> bool:
 class _Installed:
     """Revoked hub installs as one home sees them. The record that counts is in the ``.hub/lock.json``
     that owns a skill's tree, which may be another profile's (``skills.external_dirs``, a linked skill).
-    Make one per check: it looks at each folder once."""
+    Make one per check: it looks at each folder once, and does not ask the disk what the *walks* that
+    listed the skills already read."""
 
-    def __init__(self, home: Optional[Path] = None):
+    def __init__(self, home: Optional[Path] = None, walks: Iterable[SkillTree] = ()):
         self.home = _home(home)
+        self.walks = tuple(walks)
         self.own = str(self.home / "skills")
         self._real: dict[str, str] = {}
         self._trees: dict[str, tuple[str, ...]] = {}
@@ -441,7 +446,8 @@ class _Installed:
             found = path
             if name:
                 found = os.path.join(self.real(parent), name)
-                if os.path.islink(found) or getattr(os.path, "isjunction", lambda _p: False)(found):
+                plain = any(path in walk.plain for walk in self.walks)
+                if not plain and (os.path.islink(found) or getattr(os.path, "isjunction", lambda _p: False)(found)):
                     found = os.path.realpath(found)
             self._real[path] = found
         return found
@@ -451,7 +457,8 @@ class _Installed:
         if (found := self._trees.get(folder)) is None:
             parent = os.path.dirname(folder)
             above = self.trees(parent) if parent != folder else ()
-            owns = folder and os.path.isfile(os.path.join(folder, ".hub", "lock.json"))
+            hubless = any(folder in walk.hubless for walk in self.walks)
+            owns = folder and not hubless and os.path.isfile(os.path.join(folder, ".hub", "lock.json"))
             found = self._trees[folder] = (folder, *above) if owns else above
         return found
 
@@ -514,11 +521,14 @@ def _skill_roots(home: Path) -> list[Path]:
             reset_hermes_home_override(token)
 
 
-def _skill_files(roots: Iterable[Path]) -> Iterable[Path]:
-    from agent.skill_utils import iter_skill_index_files  # health: allow PLC0415 -- import cycle
+def _walk(roots: Iterable[Path]) -> tuple[SkillTree, ...]:
+    from agent.skills_walk import skill_tree  # health: allow PLC0415 -- import cycle
 
-    for root in roots:
-        yield from iter_skill_index_files(root, "SKILL.md")
+    return tuple(skill_tree(root) for root in roots)
+
+
+def _skill_files(walks: Iterable[SkillTree]) -> list[Path]:
+    return [Path(path) for walk in walks for path in walk.files if os.path.basename(path) == "SKILL.md"]
 
 
 def _has_hub_lock(home: Path, skill_md: Optional[Path]) -> bool:
@@ -528,7 +538,9 @@ def _has_hub_lock(home: Path, skill_md: Optional[Path]) -> bool:
     roots = _skill_roots(home)
     if any(seen.trees(seen.real(str(root))) for root in roots):
         return True
-    skills = [skill_md] if skill_md is not None else _skill_files(roots)
+    if skill_md is None:
+        seen.walks = _walk(roots)
+    skills = [skill_md] if skill_md is not None else _skill_files(seen.walks)
     return any(seen.trees(os.path.dirname(seen.real(str(path)))) or
                seen.trees(seen.real(os.path.dirname(str(path)))) for path in skills)
 
@@ -546,9 +558,9 @@ def installed_notice(name: str, entry: Revocation) -> str:
 def installed_notices(home: Optional[Path] = None) -> dict[Path, str]:
     """``{skill dir: what to tell the user}`` for every revoked install *home* has or can load from a
     shared tree. Walks the skill folders."""
-    seen = _Installed(home)
+    roots = _skill_roots(_home(home))
+    seen = _Installed(home, _walk(roots))
     found = {Path(install.folder): seen.describe(seen.own, install) for install in seen.installs(seen.own)}
-    roots = _skill_roots(seen.home)
     for root in roots:  # a shared subfolder: the lock sits above it
         real_root = seen.real(str(root))
         for tree in seen.trees(real_root):
@@ -557,15 +569,16 @@ def installed_notices(home: Optional[Path] = None) -> dict[Path, str]:
             for install in seen.installs(tree):
                 if (rel := seen.relative_to(install.resolved, real_root)) is not None:
                     found.setdefault(root.joinpath(*rel) if rel else root, seen.describe(tree, install))
-    for skill_md in _skill_files(roots):
+    for skill_md in _skill_files(seen.walks):
         if notice := seen.notice(skill_md):
             found.setdefault(skill_md.parent, notice)
     return found
 
 
-def revoked_skills(skill_mds: Iterable[Path], home: Optional[Path] = None) -> dict[str, str]:
-    """``{SKILL.md: notice}`` for those of *skill_mds* that belong to a revoked hub install."""
-    seen = _Installed(home)
+def revoked_skills(skill_mds: Iterable[Path], home: Optional[Path] = None,
+                   walks: Iterable[SkillTree] = ()) -> dict[str, str]:
+    """``{SKILL.md: notice}`` for those of *skill_mds*, listed by *walks*, that belong to a revoked hub install."""
+    seen = _Installed(home, walks)
     return {str(path): notice for path in skill_mds if (notice := seen.notice(path))}
 
 

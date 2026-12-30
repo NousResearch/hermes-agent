@@ -272,6 +272,7 @@ class ScopedProvMemoryProvider(MemoryProvider):
 
         home = get_hermes_home()
         (home / ".env").write_text("SCOPEDPROV_API_KEY=launch-key\n", encoding="utf-8")
+        (home / "config.yaml").write_text("plugins:\n  enabled: [scopedprov]\n", encoding="utf-8")
         plugin_dir = home / "plugins" / "scopedprov"
         plugin_dir.mkdir(parents=True)
         (plugin_dir / "__init__.py").write_text(self._SCOPEDPROV_INIT, encoding="utf-8")

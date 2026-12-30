@@ -23,6 +23,12 @@ export function writeSettingFile(file: string, value: unknown): void {
 
   try {
     fs.mkdirSync(path.dirname(target), { recursive: true })
+
+    // Swapping a file in needs no write access to the one it replaces, so a read-only setting has to be refused here.
+    if (fs.existsSync(target)) {
+      fs.accessSync(target, fs.constants.W_OK)
+    }
+
     fs.writeFileSync(temp, JSON.stringify(value, null, 2), { encoding: 'utf8', flush: true })
     fs.renameSync(temp, target)
   } catch (error) {

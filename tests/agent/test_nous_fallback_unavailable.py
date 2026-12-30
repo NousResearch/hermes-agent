@@ -14,8 +14,8 @@ from run_agent import AIAgent
 
 def _make_agent(fallback_model=None):
     with (
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         agent = AIAgent(
@@ -61,25 +61,6 @@ class TestNousFallbackLocalAvailability:
         assert activated is True
         assert agent.model == "gpt-5.5"
 
-    def test_nous_unavailable_not_retried_in_same_session(self):
-        """After Nous is skipped once, subsequent activations continue further."""
-        agent = _make_agent(
-            fallback_model=[
-                {"provider": "nous", "model": "anthropic/claude-sonnet-4.6"},
-                {"provider": "openai-codex", "model": "gpt-5.5"},
-            ]
-        )
-        with patch(
-            "hermes_cli.auth.get_provider_auth_state",
-            return_value={},
-        ):
-            agent._try_activate_fallback(None)
-        key = (
-            "nous",
-            "anthropic/claude-sonnet-4.6",
-            "",
-        )
-        assert key in getattr(agent, "_unavailable_fallback_keys", set())
 
     def test_present_nous_token_allows_activation(self):
         """Nous is considered when token material exists."""

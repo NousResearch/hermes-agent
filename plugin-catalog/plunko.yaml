@@ -1,0 +1,18 @@
+name: plunko
+title: Plunko
+repo: https://github.com/Codehagen/plunko-agent
+sha: 197d95c3810dec5d95341b74f25ae075ab08a290
+version: "1.0.1"
+description: "Norwegian company data through Plunko's hosted MCP server (Streamable HTTP at https://plunko.no/api/mcp, OAuth sign-in in the browser): search every company in Norway by industry, municipality, size and events, look up one company with roles and key figures, save searches as tables in the user's Plunko workspace, follow company signals, and enrich table rows with company data. Answers are in Norwegian. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — hosted-only connector with no local code; every tool call goes to plunko.no and needs a Plunko account, signed in with `hermes mcp login plunko` after adding the documented `mcp_servers.plunko` block. Write tools create tables, add rows and save signals; nothing is deleted. Enrichment spends workspace credits and only runs with a one-time code from a proposal that shows the cost first. The server is marked untrusted, so Hermes asks before each call and refuses them in unattended runs. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: Plunko
+tier: community
+category: tools
+docs_url: https://plunko.no/integrasjoner/api
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

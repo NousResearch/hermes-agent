@@ -1,8 +1,11 @@
 import type { ComponentProps, ReactNode } from 'react'
-import { useEffect, useMemo, useState } from 'react'
+import { createContext, useContext, useEffect, useMemo, useState } from 'react'
 
+import { hostHas } from '@/lib/host-capabilities'
 import { ArrowUpRight } from '@/lib/icons'
 import { IS_MAC } from '@/lib/keybinds/combo'
+import { noteUserOpen } from '@/lib/preview-touch'
+import { $alwaysExternalLinks } from '@/store/external-links'
 
 import { resolveBrandIcon } from './brand-icon'
 import { cn } from './utils'
@@ -17,8 +20,9 @@ const URL_RE =
 // Explicit-scheme / www. URLs only — no bare-domain matching. Used where the
 // surrounding text is full of filename-shaped tokens (e.g. `agent.log`,
 // `errors.log` in a /debug report) that the bare-domain branch of URL_RE would
-// otherwise mistake for domains and linkify.
-const EXPLICIT_URL_RE = /(?:https?:\/\/|www\.)[^\s<>"'`]+[^\s<>"'`.,;:!?)]/gi
+// otherwise mistake for domains and linkify. A `www.` match must not continue a
+// path or word (`/tmp/www.config`, `C:\…\www.config` stay literal).
+const EXPLICIT_URL_RE = /(?:https?:\/\/|(?<![\w.\-/\\@])www\.)[^\s<>"'`]+[^\s<>"'`.,;:!?)]/gi
 
 const DOMAIN_RE = /^(?:www\.)?[a-z0-9](?:[a-z0-9-]*\.)+[a-z]{2,}(?::\d+)?(?:[/?#][^\s]*)?$/i
 const SKIP_PROTO_RE = /^(?:file|data|mailto|javascript|blob|chrome|about|hermes):/i
@@ -103,10 +107,19 @@ export function urlSlugTitleLabel(value: string): string {
       continue
     }
 
-    const titled = cleaned.replace(/\b[a-z]/g, c => c.toUpperCase())
+    // Title-case word slugs (`some-guide` → `Some Guide`), but keep the
+    // exact casing of a separator-less token that looks like a
+    // case-sensitive identifier — it carries a digit, a dot, or mixed case,
+    // as in a release tag (`v1.0.1`) or a filename (`README.md`) — so the
+    // link never invents a different identifier. A plain lowercase word
+    // (`quantumcomputing` → `Quantumcomputing`) still title-cases. (#121321)
+    const looksLikeIdentifier = /\d/.test(cleaned) || /[A-Z]/.test(cleaned) || cleaned.includes('.')
 
-    if (titled.length >= 4) {
-      return titled
+    const label =
+      looksLikeIdentifier && !cleaned.includes(' ') ? cleaned : cleaned.replace(/\b[a-z]/g, c => c.toUpperCase())
+
+    if (label.length >= 4) {
+      return label
     }
   }
 
@@ -176,7 +189,11 @@ export function fetchLinkTitle(url: string): Promise<string> {
   return promise
 }
 
+/** Bulk browsing can reuse known titles without contacting every site in the result set. */
+export const CachedLinkTitlesOnly = createContext(false)
+
 export function useLinkTitle(url?: null | string): string {
+  const cacheOnly = useContext(CachedLinkTitlesOnly)
   const normalizedUrl = useMemo(() => (url ? normalizeExternalUrl(url) : ''), [url])
   const key = useMemo(() => (normalizedUrl ? titleCacheKey(normalizedUrl) : ''), [normalizedUrl])
   const [title, setTitle] = useState(() => (key ? (titleCache.get(key) ?? '') : ''))
@@ -184,15 +201,20 @@ export function useLinkTitle(url?: null | string): string {
   useEffect(() => {
     setTitle(key ? (titleCache.get(key) ?? '') : '')
 
-    if (!key || !isTitleFetchable(normalizedUrl)) {
+    if (!key) {
       return
     }
 
+    // Cache-only skips the fetch, not the subscription: a lookup started before
+    // this subtree went cache-only still lands here, so the list updates with it.
     const subs = titleSubs.get(key) ?? new Set<(value: string) => void>()
 
     subs.add(setTitle)
     titleSubs.set(key, subs)
-    void fetchLinkTitle(normalizedUrl)
+
+    if (!cacheOnly && isTitleFetchable(normalizedUrl)) {
+      void fetchLinkTitle(normalizedUrl)
+    }
 
     return () => {
       subs.delete(setTitle)
@@ -201,7 +223,7 @@ export function useLinkTitle(url?: null | string): string {
         titleSubs.delete(key)
       }
     }
-  }, [key, normalizedUrl])
+  }, [cacheOnly, key, normalizedUrl])
 
   return title
 }
@@ -237,16 +259,28 @@ export function hudForcesNativeLinks(search = typeof window === 'undefined' ? ''
 /**
  * Where a link the user clicked should open.
  *
- * A web page opens in the in-app browser — that pane exists so reading a doc
+ * In Electron, a web page opens in the in-app browser — that pane exists so reading a doc
  * doesn't cost a context switch out of Hermes, and it is the surface the agent
  * can see. ⌘/Ctrl-click (or middle-click) escapes to the real browser, which is
  * where you go for anything needing your logged-in session or a password.
+ * Webapp links open in a browser tab by default because sites often reject
+ * embedded pages. Keep that handoff synchronous so it retains the click gesture.
+ * Shift-click (`newTab`) keeps the page already open and adds a tab beside it.
+ *
+ * The pane lives beside the chat, so a link clicked on any other page (Plugins,
+ * Connections, Settings) opens in the OS browser, where the user can see it. The
+ * page is the one the link was clicked in (`pane`), not the window's route: a
+ * page tile docked beside a chat is still a page.
  *
  * Everything that ISN'T a web page — `mailto:`, `file:`, a custom scheme — has
  * no business in the webview and always hands off to the OS. The HUD has no
- * browser pane, so it always takes the OS path.
+ * browser pane, so it always takes the OS path. The "Always open links in
+ * external browser" setting (`$alwaysExternalLinks`) sends every click there.
  */
-export function openLink(href: string, options: { native?: boolean } = {}): void {
+export function openLink(
+  href: string,
+  options: { native?: boolean; newTab?: boolean; pane?: LinkPane | null } = {}
+): void {
   const target = normalizeExternalUrl(href)
 
   if (!target) {
@@ -255,6 +289,8 @@ export function openLink(href: string, options: { native?: boolean } = {}): void
 
   if (
     options.native ||
+    !hostHas('inAppLinks') ||
+    $alwaysExternalLinks.get() ||
     isConnectorAuthorizationLink(target) ||
     hudForcesNativeLinks() ||
     !/^https?:$/i.test(parseUrl(target)?.protocol ?? '')
@@ -268,10 +304,36 @@ export function openLink(href: string, options: { native?: boolean } = {}): void
   // pulls the layout/session graph behind it. A static edge would make one
   // link helper drag that whole tree into anything that renders a link. The
   // tab lands a microtask later, which is invisible.
-  void import('@/store/preview').then(({ openPreview }) =>
-    openPreview({ kind: 'url', label: hostPathLabel(target), source: target, url: target }, 'explicit-link')
-  )
+  void Promise.all([import('@/store/preview'), import('@/app/routes')]).then(([{ openPreview, openUrlInNewBrowserTab }, { appViewForPath }]) => {
+    // The in-app browser is the chat's side pane. From any other page
+    // (Plugins, Connections, Settings) it would load out of sight, so the
+    // click looked dead: hand those links to the OS browser instead.
+    const pane =
+      options.pane ?? (appViewForPath(window.location.hash.replace(/^#/, '') || '/') === 'chat' ? 'chat' : 'page')
+
+    if (pane !== 'chat') {
+      openExternalLink(target)
+
+      return
+    }
+
+    noteUserOpen(target)
+
+    if (options.newTab) {
+      openUrlInNewBrowserTab(target, hostPathLabel(target))
+    } else {
+      openPreview({ kind: 'url', label: hostPathLabel(target), source: target, url: target })
+    }
+  })
 }
+
+/** What a link is rendered in: a chat (whose side pane is the in-app browser) or a page. */
+export type LinkPane = 'chat' | 'page'
+
+/** The pane a subtree's links belong to; null is the window's main pane, which
+ *  shows the window's route. Context, not DOM, so a dialog portaled out of a
+ *  page tile still belongs to that tile. */
+export const LinkPaneContext = createContext<LinkPane | null>(null)
 
 interface ExternalLinkProps extends Omit<ComponentProps<'a'>, 'href' | 'target'> {
   href: string
@@ -312,6 +374,7 @@ export function ExternalLink({
   ...rest
 }: ExternalLinkProps) {
   const target = normalizeExternalUrl(href)
+  const pane = useContext(LinkPaneContext)
 
   // No menu wiring here: the app context-menu coordinator resolves a
   // right-click on any `a[href]` to the link menu (open in-app / open
@@ -340,7 +403,7 @@ export function ExternalLink({
         }
 
         event.preventDefault()
-        openLink(target, { native: native || wantsNativeBrowser(event.nativeEvent) })
+        openLink(target, { native: native || wantsNativeBrowser(event.nativeEvent), newTab: event.shiftKey, pane })
       }}
       rel="noopener noreferrer"
       target="_blank"

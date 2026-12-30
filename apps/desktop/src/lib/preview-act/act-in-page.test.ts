@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { actEngineSource, actInPage, type PreviewActHolder } from './act-in-page'
+import { readPageText } from './page-text'
 
 /** jsdom lays nothing out, so every rect is 0×0 and the engine's visibility
  *  check would reject the whole page. Give elements a plausible box, honouring
@@ -115,6 +116,28 @@ describe('secret-shaped fields', () => {
     const injected = new Function('return ' + actEngineSource())() as typeof actInPage
 
     expect(leaks(injected(document, {}, { kind: 'elements' }))).toBe(false)
+  })
+
+  it('takes the guest preload at its word that a plain text field was a password box', () => {
+    page('<label for="p" id="echo">Made-Up-Secret-9</label><input id="p" /><input id="q" aria-label="Help on password" />')
+    const [box, search] = ['p', 'q'].map(id => document.getElementById(id) as HTMLInputElement)
+    box.value = 'Made-Up-Secret-9'
+    search.value = 'reset it'
+    const answer = (event: Event) => event.target === box && event.preventDefault()
+    window.addEventListener('hermes-was-password', answer, true)
+
+    try {
+      for (const look of [actInPage, new Function('return ' + actEngineSource())() as typeof actInPage]) {
+        const result = look(document, {}, { kind: 'elements' })
+
+        expect(leaks(result)).toBe(false)
+        expect(result.elements!.slice(-2).map(e => e.value)).toEqual(['filled', 'reset it'])
+      }
+
+      expect(leaks(readPageText(document))).toBe(false)
+    } finally {
+      window.removeEventListener('hermes-was-password', answer, true)
+    }
   })
 
   it('lists data-secret native controls without their contents', () => {

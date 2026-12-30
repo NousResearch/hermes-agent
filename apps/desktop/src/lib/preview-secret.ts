@@ -127,7 +127,27 @@ export function secretKit(): SecretKit {
       return true
     }
 
-    return has.call(seen, node)
+    if (has.call(seen, node)) {
+      return true
+    }
+
+    // The page may have done all that before anyone looked. The guest preload
+    // knows: it cancels this event (electron/preview-guest-passwords.ts).
+    if (tag === 'input' || tag === 'textarea') {
+      try {
+        const question = new CustomEvent('hermes-was-password', { cancelable: true, composed: true })
+
+        if (!EventTarget.prototype.dispatchEvent.call(node, question)) {
+          add.call(seen, node)
+
+          return true
+        }
+      } catch {
+        // A page that broke its own events: go by what is in the page.
+      }
+    }
+
+    return false
   }
 
   /** What holds a whole tree: a shadow root's host, a document's frame. */

@@ -19,6 +19,7 @@ from typing import Any, Callable, Mapping, Optional
 
 from fastapi import APIRouter, HTTPException
 
+from hermes_cli.config_env_refs import _expand_env_vars
 from hermes_cli.web_deps import late
 from hermes_cli.web_models import DelegationBackendSelect, DelegationModelMapUpdate, DelegationProfileRoutesUpdate
 from hermes_cli.web_routers._common import (
@@ -77,6 +78,7 @@ class _StoredFallbackKey:
     token: str
     endpoint: tuple[str, str, bool]
     non_key_fields: dict[str, Any]
+    raw_item: dict[str, Any]
 
 
 def _fallback_key_token(route_name: str, index: int, raw_key: str) -> str:
@@ -92,38 +94,45 @@ def _raw_api_key(entry: Mapping[str, Any]) -> Optional[str]:
     return str(value).strip() or None if value else None
 
 
-def _redact_fallback_entry(entry: Any, route_name: str, index: int) -> Any:
+def _redact_fallback_entry(entry: Any, route_name: str, index: int, raw_entry: Any = None) -> Any:
     if not isinstance(entry, dict):
         return entry
     row = dict(entry)
     row.pop(_FALLBACK_KEY_ID_FIELD, None)
-    raw_key = _raw_api_key(row)
+    raw_key = (_raw_api_key(raw_entry) if isinstance(raw_entry, Mapping) else None) or _raw_api_key(row)
     if raw_key:
         row["api_key"] = redacted_credential_preview(raw_key)
         row[_FALLBACK_KEY_ID_FIELD] = _fallback_key_token(route_name, index, raw_key)
     return row
 
 
-def _redacted_options(options: Any) -> list[dict[str, Any]]:
-    """Model routes as stored, with route and fallback ``api_key`` values reduced to display-only previews."""
+def _redacted_options(options: Any, raw_options: Any = None) -> list[dict[str, Any]]:
+    """Effective model routes, with route and fallback ``api_key`` previews derived from raw templates."""
     if not isinstance(options, list):
         return []
+    raw_list = raw_options if isinstance(raw_options, list) else []
     out = []
-    for entry in options:
+    for idx, entry in enumerate(options):
         if not isinstance(entry, dict):
             continue
+        raw_entry = raw_list[idx] if idx < len(raw_list) and isinstance(raw_list[idx], dict) else {}
         row = dict(entry)
         route_name = _text(row, "name")
-        raw_key = _raw_api_key(row)
+        raw_key = _raw_api_key(raw_entry) or _raw_api_key(row)
         if raw_key:
             row["api_key"] = redacted_credential_preview(raw_key)
         fallbacks = row.get("fallback_providers")
+        raw_fallbacks = raw_entry.get("fallback_providers")
         if isinstance(fallbacks, list):
+            raw_fb_list = raw_fallbacks if isinstance(raw_fallbacks, list) else []
             row["fallback_providers"] = [
-                _redact_fallback_entry(item, route_name, idx) for idx, item in enumerate(fallbacks)
+                _redact_fallback_entry(item, route_name, fb_idx, raw_fb_list[fb_idx] if fb_idx < len(raw_fb_list) else None)
+                for fb_idx, item in enumerate(fallbacks)
             ]
         elif isinstance(fallbacks, dict):
-            row["fallback_providers"] = _redact_fallback_entry(fallbacks, route_name, 0)
+            row["fallback_providers"] = _redact_fallback_entry(
+                fallbacks, route_name, 0, raw_fallbacks if isinstance(raw_fallbacks, dict) else None,
+            )
         out.append(row)
     return out
 
@@ -147,14 +156,14 @@ async def get_delegation_routing(profile: Optional[str] = None):
             configured = configured_backend(delegation)
             blocks = _mapping(delegation, "backends")
             raw_blocks = _mapping(raw_delegation, "backends")
-            # Prefer raw stored model_map so ${VAR} templates stay unexpanded and previews never touch secrets.
-            model_map = _mapping(raw_blocks, MODEL_MAP) or _mapping(blocks, MODEL_MAP)
+            model_map = _mapping(blocks, MODEL_MAP)
+            raw_model_map = _mapping(raw_blocks, MODEL_MAP)
             routes = _mapping(blocks, PROFILE_ROUTES)
             return {
                 "configured": configured,
                 "blocked_reason": backend_status(configured)[1] or None,
                 "backends": backends,
-                MODEL_MAP: {"options": _redacted_options(model_map.get("options")),
+                MODEL_MAP: {"options": _redacted_options(model_map.get("options"), raw_model_map.get("options")),
                             "default": model_map.get("default") or None},
                 PROFILE_ROUTES: {"profiles": [p for p in routes.get("profiles") or [] if isinstance(p, dict)],
                                  "default": routes.get("default") or None},
@@ -201,13 +210,14 @@ def _check_default(default: Optional[str], names: list[str], what: str) -> Optio
 def _fallback_endpoint_key(entry: Mapping[str, Any]) -> tuple[str, str, bool]:
     """(provider, base_url, custom) compared the way the Desktop editor compares rows: `custom:<key>` names
     the same provider as `<key>`, and the endpoint is trimmed, without a trailing slash, in lower case."""
-    provider = _text(entry, "provider")
+    provider = _expand_env_vars(_text(entry, "provider")).strip()
     if provider:
         from hermes_cli.providers import normalize_provider
         provider = normalize_provider(provider)
     custom = provider == "custom" or provider.startswith("custom:")
     provider = provider.removeprefix("custom:")
-    return (provider, _text(entry, "base_url").rstrip("/").lower(), custom)
+    base_url = _expand_env_vars(_text(entry, "base_url")).strip()
+    return (provider, base_url.rstrip("/").lower(), custom)
 
 
 def _same_fallback_endpoint(a: tuple[str, str, bool], b: tuple[str, str, bool]) -> bool:
@@ -218,18 +228,29 @@ def _same_fallback_endpoint(a: tuple[str, str, bool], b: tuple[str, str, bool]) 
     return a[0] == b[0] or bool(a[1] and a[2] and b[2] and "custom" in (a[0], b[0]))
 
 
-def _stored_fallback_keys(source_fallbacks: Any, route_name: str) -> list[_StoredFallbackKey]:
-    if isinstance(source_fallbacks, dict):
-        entries: list[Any] = [source_fallbacks]
-    elif isinstance(source_fallbacks, list):
-        entries = source_fallbacks
-    else:
-        return []
+def _fallback_list(fallbacks: Any) -> list[Any]:
+    if isinstance(fallbacks, dict):
+        return [fallbacks]
+    return list(fallbacks) if isinstance(fallbacks, list) else []
+
+
+def _stored_fallback_keys(
+    raw_fallbacks: Any, effective_fallbacks: Any, route_name: str,
+) -> list[_StoredFallbackKey]:
+    raw_entries = _fallback_list(raw_fallbacks)
+    eff_entries = _fallback_list(effective_fallbacks)
+    entries = raw_entries or eff_entries
     out: list[_StoredFallbackKey] = []
     for idx, item in enumerate(entries):
         if not isinstance(item, dict):
             continue
-        raw_key = _raw_api_key(item)
+        raw_item = raw_entries[idx] if idx < len(raw_entries) and isinstance(raw_entries[idx], dict) else item
+        eff_item = (
+            eff_entries[idx]
+            if idx < len(eff_entries) and isinstance(eff_entries[idx], dict)
+            else _expand_env_vars(raw_item)
+        )
+        raw_key = _raw_api_key(raw_item) or _raw_api_key(eff_item)
         if not raw_key:
             continue
         preview = redacted_credential_preview(raw_key)
@@ -239,8 +260,9 @@ def _stored_fallback_keys(source_fallbacks: Any, route_name: str) -> list[_Store
             raw_key=raw_key,
             preview=preview,
             token=_fallback_key_token(route_name, idx, raw_key),
-            endpoint=_fallback_endpoint_key(item),
-            non_key_fields={k: v for k, v in item.items() if k not in ("api_key", _FALLBACK_KEY_ID_FIELD)},
+            endpoint=_fallback_endpoint_key(eff_item),
+            non_key_fields={k: v for k, v in eff_item.items() if k not in ("api_key", _FALLBACK_KEY_ID_FIELD)},
+            raw_item=raw_item,
         ))
     return out
 
@@ -252,17 +274,31 @@ def _fallback_matches_row(
         return False
     # A row with neither provider nor endpoint can only be the same row sent back untouched.
     if not (endpoint[0] or endpoint[1]):
-        return sk.non_key_fields == non_key
+        return sk.non_key_fields == _expand_env_vars(non_key)
     return True
 
 
+def _restore_fallback_env_refs(row: dict[str, Any], raw_item: Mapping[str, Any], eff_item: Mapping[str, Any]) -> None:
+    from hermes_cli.config import _preserve_env_ref_templates
+
+    for field, raw_val in raw_item.items():
+        if field in row and field != "api_key":
+            row[field] = _preserve_env_ref_templates(row[field], raw_val, eff_item.get(field))
+
+
 def _restore_fallback_providers(
-    label: str, submitted: list[Any], source_fallbacks: Any, source_route_name: str = "",
+    label: str, submitted: list[Any], raw_fallbacks: Any, effective_fallbacks: Any = None,
+    source_route_name: str = "",
 ) -> list[Any]:
-    """Restore raw stored ``api_key`` values onto redacted fallback previews within the same
+    """Restore raw stored ``api_key`` values and unedited env-ref templates onto fallback rows within the same
     ``(provider, base_url)`` endpoint. Uses server-issued ``_fallback_key_id`` when present, strips it
     before persistence, and fails closed (400) when unmatched, forged, reused, or ambiguous."""
-    stored_keys = _stored_fallback_keys(source_fallbacks, source_route_name)
+    stored_keys = _stored_fallback_keys(raw_fallbacks, effective_fallbacks, source_route_name)
+    unkeyed_raw = [
+        item for item in _fallback_list(raw_fallbacks)
+        if isinstance(item, dict) and not _raw_api_key(item)
+    ]
+    used_unkeyed: set[int] = set()
     result: list[Any] = []
     pending: list[tuple[int, dict[str, Any], str, tuple[str, str, bool], dict[str, Any], bool, str]] = []
 
@@ -285,6 +321,12 @@ def _restore_fallback_providers(
             row["api_key"] = submitted_key.strip()
         else:
             row.pop("api_key", None)
+            expanded_row = _expand_env_vars(row)
+            for ui, raw_fb in enumerate(unkeyed_raw):
+                if ui not in used_unkeyed and _expand_env_vars(raw_fb) == expanded_row:
+                    used_unkeyed.add(ui)
+                    _restore_fallback_env_refs(row, raw_fb, expanded_row)
+                    break
         result.append(row)
 
     if not pending:
@@ -307,7 +349,9 @@ def _restore_fallback_providers(
         if match is not None:
             used.add(match)
             resolved.add(index)
-            row["api_key"] = stored_keys[match].raw_key
+            sk = stored_keys[match]
+            row["api_key"] = sk.raw_key
+            _restore_fallback_env_refs(row, sk.raw_item, sk.non_key_fields)
 
     # Pass 2: resolve tokenless rows only when a single distinct stored key exists for (endpoint, preview).
     for index, row, preview, endpoint, non_key, has_token, _token_str in pending:
@@ -325,7 +369,9 @@ def _restore_fallback_providers(
         if match is not None:
             used.add(match)
             resolved.add(index)
-            row["api_key"] = stored_keys[match].raw_key
+            sk = stored_keys[match]
+            row["api_key"] = sk.raw_key
+            _restore_fallback_env_refs(row, sk.raw_item, sk.non_key_fields)
 
     for index, _row, _preview, _endpoint, _non_key, _has_token, _token_str in pending:
         if index in resolved:
@@ -341,7 +387,25 @@ def _restore_fallback_providers(
     return result
 
 
-def _clean_model_option(index: int, entry: dict, stored: dict[str, dict],
+def _preserve_route_fields(
+    row: dict[str, Any], entry: Mapping[str, Any], source_raw: Mapping[str, Any], source_eff: Mapping[str, Any],
+    route_keys: set[str],
+) -> None:
+    """Keep untouched undeclared keys and restore unedited raw ``${VAR}`` templates from *source_raw*."""
+    from hermes_cli.config import _preserve_env_ref_templates
+
+    for field, value in source_raw.items():
+        if field == "api_key":
+            continue
+        if field in row:
+            if field != "fallback_providers":
+                row[field] = _preserve_env_ref_templates(row[field], value, source_eff.get(field))
+        elif (field not in route_keys and field in entry
+              and (entry[field] == value or entry[field] == source_eff.get(field))):
+            row[field] = value
+
+
+def _clean_model_option(index: int, entry: dict, stored: dict[str, tuple[dict, dict]],
                         declared: tuple[str, ...] = ()) -> dict[str, Any]:
     from agent.delegation_provider import ROUTE_KEYS
     from agent.fast_mode import STATIC_TIERS, parse_exact_service_tier
@@ -360,14 +424,14 @@ def _clean_model_option(index: int, entry: dict, stored: dict[str, dict],
         raise _bad_request(f"{label} needs a provider.")
     effort = _text(entry, "reasoning_effort")
     if effort:
-        if parse_reasoning_effort(effort) is None:
+        if parse_reasoning_effort(_expand_env_vars(effort).strip()) is None:
             raise _bad_request(f"{label}: unknown reasoning effort {effort!r}. "
                                f"Use none or one of: {', '.join(VALID_REASONING_EFFORTS)}.")
         row["reasoning_effort"] = effort
     tier = _text(entry, "service_tier")
     if tier:
         try:
-            parsed = parse_exact_service_tier(tier)
+            parsed = parse_exact_service_tier(_expand_env_vars(tier).strip())
         except ValueError:
             parsed = None
         if parsed is None or (parsed and parsed not in STATIC_TIERS):
@@ -385,66 +449,82 @@ def _clean_model_option(index: int, entry: dict, stored: dict[str, dict],
             row[field] = entry[field]
     # A route the renderer came from (a rename names it in original_name; once that save landed, it is stored
     # under its new name).
-    source = stored.get(_text(entry, "original_name")) or stored.get(row["name"]) or {}
-    # Any other key the stored route carries (hand-written, or declared by a backend that is not loaded now)
-    # survives an untouched round-trip, so a save never silently drops a setting; a key nobody stored is dropped.
-    for field, value in source.items():
-        if (field not in row and field not in ROUTE_KEYS and field != "api_key"
-                and field in entry and entry[field] == value):
-            row[field] = value
+    effective_name = _expand_env_vars(row["name"]).strip()
+    source_raw, source_eff = stored.get(_text(entry, "original_name")) or stored.get(effective_name) or ({}, {})
+    _preserve_route_fields(row, entry, source_raw, source_eff, set(ROUTE_KEYS))
     if isinstance(entry.get("fallback_providers"), list):
         row["fallback_providers"] = _restore_fallback_providers(
-            label, entry["fallback_providers"], source.get("fallback_providers"), _text(source, "name"),
+            label, entry["fallback_providers"], source_raw.get("fallback_providers"),
+            source_eff.get("fallback_providers"), _text(source_eff, "name") or _text(source_raw, "name"),
         )
     key = entry.get("api_key")
     if is_redacted_credential_preview(key):
         # The renderer only ever saw a preview: keep the stored key of the route it came from.
-        key = source.get("api_key")
+        key = source_raw.get("api_key") if "api_key" in source_raw else source_eff.get("api_key")
     if isinstance(key, str) and key.strip():
         row["api_key"] = key.strip()
     return row
 
 
-def _write_backend_block(profile: Optional[str], backend: str, build: Callable[[dict], dict]) -> dict:
+def _write_backend_block(
+    profile: Optional[str], backend: str, build: Callable[[dict, dict], dict],
+) -> tuple[dict, dict]:
     with config_write_scope(profile):
         config_write_allowed_or_409(f"save delegation.backends.{backend}")
         config = load_config()
         raw_blocks = _mapping(_mapping(read_raw_config(), "delegation"), "backends")
         blocks = _section(_section(config, "delegation"), "backends")
-        current = _mapping(raw_blocks, backend) or _mapping(blocks, backend)
-        block = build(current)
+        current_eff = _mapping(blocks, backend)
+        current_raw = _mapping(raw_blocks, backend)
+        block = build(current_eff, current_raw)
         blocks[backend] = block
         save_config(config)
-        return block
+        eff_after = _mapping(_mapping(_mapping(load_config(), "delegation"), "backends"), backend)
+        raw_after = _mapping(_mapping(_mapping(read_raw_config(), "delegation"), "backends"), backend)
+        return eff_after, raw_after
 
 
 @router.put("/api/delegation/backends/model_map")
 async def save_model_routes(body: DelegationModelMapUpdate, profile: Optional[str] = None):
     """Replace ``delegation.backends.model_map`` (``options`` + ``default``) after validating every route."""
-    def _build(current: dict) -> dict:
-        stored = {_text(o, "name"): o for o in current.get("options") or [] if isinstance(o, dict)}
+    def _build(current_eff: dict, current_raw: dict) -> dict:
+        from hermes_cli.config import _preserve_env_ref_templates
+
+        raw_opts = current_raw.get("options")
+        eff_opts = current_eff.get("options")
+        eff_list: list[Any] = eff_opts if isinstance(eff_opts, list) else []
+        raw_list: list[Any] = raw_opts if isinstance(raw_opts, list) else []
+        stored: dict[str, tuple[dict, dict]] = {}
+        for idx, eff_opt in enumerate(eff_list):
+            if not isinstance(eff_opt, dict):
+                continue
+            raw_opt = raw_list[idx] if idx < len(raw_list) and isinstance(raw_list[idx], dict) else eff_opt
+            stored[_text(eff_opt, "name")] = (raw_opt, eff_opt)
         declared = next((tuple(b.get("route_keys") or ()) for b in _registered_backends() if b["name"] == MODEL_MAP), ())
         options = [_clean_model_option(i, dict(o), stored, declared) for i, o in enumerate(body.options)]
-        names = [o["name"] for o in options]
+        names = [_expand_env_vars(o["name"]).strip() for o in options]
         duplicate = next((n for n in names if names.count(n) > 1), None)
         if duplicate:
             raise _bad_request(f"Two routes are named {duplicate!r}; route names must be unique.")
         block: dict[str, Any] = {"options": options}
-        default = _check_default(body.default, names, "route")
+        default = _check_default(_expand_env_vars(body.default or ""), names, "route")
         if default:
-            block["default"] = default
+            raw_default = (body.default or "").strip()
+            block["default"] = _preserve_env_ref_templates(
+                raw_default, current_raw.get("default"), current_eff.get("default"),
+            )
         return block
 
-    block = await asyncio.to_thread(_write_backend_block, body.profile or profile, MODEL_MAP, _build)
-    return {"ok": True, MODEL_MAP: {"options": _redacted_options(block["options"]),
-                                    "default": block.get("default")}}
+    eff_block, raw_block = await asyncio.to_thread(_write_backend_block, body.profile or profile, MODEL_MAP, _build)
+    return {"ok": True, MODEL_MAP: {"options": _redacted_options(eff_block.get("options"), raw_block.get("options")),
+                                    "default": eff_block.get("default") or None}}
 
 
 @router.put("/api/delegation/backends/profile_routes")
 async def save_profile_routes(body: DelegationProfileRoutesUpdate, profile: Optional[str] = None):
     """Replace ``delegation.backends.profile_routes`` (``profiles`` + ``default``); every name must be an
     existing profile."""
-    def _build(_current: dict) -> dict:
+    def _build(_current_eff: dict, _current_raw: dict) -> dict:
         known = set(_profile_names())
         profiles: list[dict[str, str]] = []
         names: list[str] = []
@@ -465,5 +545,8 @@ async def save_profile_routes(body: DelegationProfileRoutesUpdate, profile: Opti
             block["default"] = default
         return block
 
-    block = await asyncio.to_thread(_write_backend_block, body.profile or profile, PROFILE_ROUTES, _build)
-    return {"ok": True, PROFILE_ROUTES: {"profiles": block["profiles"], "default": block.get("default")}}
+    eff_block, _raw_block = await asyncio.to_thread(_write_backend_block, body.profile or profile, PROFILE_ROUTES, _build)
+    return {"ok": True, PROFILE_ROUTES: {
+        "profiles": [p for p in eff_block.get("profiles") or [] if isinstance(p, dict)],
+        "default": eff_block.get("default") or None,
+    }}

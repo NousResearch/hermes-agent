@@ -1,0 +1,79 @@
+import { app, BrowserWindow, ipcMain, webContents } from 'electron'
+
+import { notePreviewNavClaim } from './browser-nav-gestures'
+import { acceptPreviewCertificate, watchPreviewGuestCertificates } from './preview-guest-certificates'
+import { notePreviewGuestHidden } from './preview-guest-offscreen'
+import { answerPreviewSignIn, watchPreviewGuestSignIn } from './preview-guest-sign-in'
+import {
+  beginPreviewGuestActivity,
+  endPreviewGuestActivity,
+  executePreviewGuestScript,
+  isPreviewGuestSession
+} from './preview-guest-throttle'
+
+export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => () => void): void {
+  // Kept-alive, off-screen pages must not receive focused-guest gestures.
+  ipcMain.on('hermes:preview-guest-hidden', (event, payload) => {
+    notePreviewGuestHidden(event.sender, webContents.fromId(Number(payload?.webContentsId)), Boolean(payload?.hidden))
+  })
+
+  // A macOS swipe focused on the app's own chrome: the renderer reports whether a focused preview
+  // pane took it. An unclaimed swipe walks the swiped window's history in main.
+  ipcMain.on('hermes:preview-nav-result', (event, requestId, claimed) => {
+    if (Number.isSafeInteger(requestId)) {
+      notePreviewNavClaim(event.sender, requestId as number, claimed === true)
+    }
+  })
+
+  ipcMain.handle('hermes:preview-guest-activity:begin', (event, webContentsId: unknown) => {
+    if (!Number.isSafeInteger(webContentsId)) {
+      throw new Error('Invalid preview guest')
+    }
+
+    const owner = BrowserWindow.fromWebContents(event.sender)
+
+    if (!owner) {
+      throw new Error('Preview owner window is unavailable')
+    }
+
+    return beginPreviewGuestActivity(
+      event.sender,
+      webContents.fromId(webContentsId as number) ?? undefined,
+      () => holdWindow(owner)
+    )
+  })
+
+  ipcMain.handle('hermes:preview-guest-activity:end', (event, token: unknown) => {
+    if (Number.isSafeInteger(token)) {
+      endPreviewGuestActivity(event.sender, token as number)
+    }
+  })
+
+  ipcMain.handle('hermes:preview-guest-activity:script', (event, token: unknown, code: unknown) => {
+    if (!Number.isSafeInteger(token) || typeof code !== 'string') {
+      throw new Error('Invalid preview script request')
+    }
+
+    return executePreviewGuestScript(event.sender, token as number, code)
+  })
+
+  app.on('web-contents-created', (_event, contents) => {
+    if (contents.getType() === 'webview' && isPreviewGuestSession(contents.session)) {
+      watchPreviewGuestSignIn(contents)
+      watchPreviewGuestCertificates(contents)
+    }
+  })
+
+  ipcMain.handle('hermes:preview-sign-in:answer', (event, webContentsId: unknown, id: unknown, credentials) =>
+    answerPreviewSignIn(
+      event.sender,
+      webContents.fromId(Number(webContentsId)) ?? undefined,
+      id,
+      credentials ? { password: String(credentials.password), username: String(credentials.username) } : null
+    )
+  )
+
+  ipcMain.handle('hermes:preview-certificate:accept', (event, webContentsId: unknown) =>
+    acceptPreviewCertificate(event.sender, webContents.fromId(Number(webContentsId)) ?? undefined)
+  )
+}

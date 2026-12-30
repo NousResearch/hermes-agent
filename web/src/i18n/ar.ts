@@ -92,9 +92,18 @@ export const ar = defineLocale({
     webUi: "واجهة الويب",
   },
 
+  // ── System page: Memory section ──
+  systemMemory: {
+    activeProvider: "مزوّد الذاكرة النشط",
+    noProvider: "لا يوجد — المدمجة فقط",
+    builtinLayer: "الطبقة المدمجة",
+    builtinNote: "MEMORY.md وUSER.md هما ذاكرة Hermes الخاصة، مستقلتان عن أي مزوّد خارجي. يُحمَّل كلاهما في الجلسات افتراضيًا؛ ويعطّل مفتاحا الإعداد (memory.memory_enabled / memory.user_profile_enabled) كلًّا منهما. يضيف المزوّد إليهما ولا يستبدلهما أبدًا.",
+  },
+
   status: {
     actionFailed: "فشلت الإجراء",
     actionFinished: "انتهى",
+    actionFinishedOwed: "تم التحديث، لكن لا تزال هناك خطوات معلّقة (أعد تشغيل `hermes update` لإكمالها)",
     actions: "إجراءات",
     agent: "العامل",
     activeSessions: "الجلسات النشطة",
@@ -127,8 +136,14 @@ export const ar = defineLocale({
 
   sessions: {
     title: "الجلسات",
+    filterChats: "الدردشات",
+    filterAutomation: "الأتمتة",
+    filterAll: "الكل",
+    sourceFilter: "مصدر الجلسة",
+    anySource: "أي مصدر",
+    noSessionsInFilter: "لا توجد جلسات في هذا الفلتر",
     searchPlaceholder: "بحث في محتوى الرسائل...",
-    noSessions: "لا توجد جلسات حتى الآن",
+        noSessions: "لا توجد جلسات حتى الآن",
     noMatch: "لا توجد جلسات تطابق بحثك",
     startConversation: "ابدأ محادثة لتظهر هنا",
     noMessages: "لا توجد رسائل",
@@ -178,7 +193,6 @@ export const ar = defineLocale({
 
   models: {
     modelsUsed: "النماذج المستخدمة",
-    estimatedCost: "التكلفة التقريبية",
     tokens: "رموز",
     sessions: "جلسات",
     avgPerSession: "متوسط/جلسة",
@@ -263,6 +277,8 @@ export const ar = defineLocale({
     disableRuntime: "تعطيل",
     enableAfterInstall: "تفعيل بعد التثبيت",
     enableRuntime: "تفعيل",
+    toggleTakesEffectAfterRestart:
+      "تم الحفظ — أعد تشغيل البوابة لتطبيق التغيير.",
     forceReinstall: "إعادة تثبيت إجباري (حذف المجلد الموجود أولاً)",
     headline:
       "اكتشف وثبِّت وفعِّل وحدِّث مكوِّنات Hermes الإضافية (مطابقة `hermes plugins`).",
@@ -293,6 +309,13 @@ export const ar = defineLocale({
     authRequired: "مصادقة مطلوبة",
     authRequiredHint: "شغِّل هذا الأمر للمصادقة:",
     updateGit: "سحب من Git",
+    updateAll: "تحديث الكل",
+    updatingAll: "جارٍ تحديث المكوِّنات…",
+    updateAllDone: (updated: number, needsReview: number, failed: number) =>
+      `تم التحديث ${updated}، يحتاج مراجعة ${needsReview}، فشل ${failed}`,
+    autoUpdate: "التحديث التلقائي",
+    autoUpdateDesc: (hours: number) =>
+      `طبّق تحديثات المكوِّنات تلقائيًا عند فحص البوابة (كل ${hours} ساعة). تُحمَّل الشيفرة المحدّثة في الجلسات الجديدة.`,
     versionBadge: "الإصدار",
     showInSidebar: "إظهار في الشريط الجانبي",
     hideFromSidebar: "إخفاء من الشريط الجانبي",
@@ -547,6 +570,12 @@ export const ar = defineLocale({
       "تتيح اللوحات فصل تدفقات العمل غير المرتبطة — واحدة لكل مشروع أو مستودع أو مجال.",
     slug: "المعرِّف",
     slugHint: "— أحرف صغيرة، واصلات، مثال atm10-server",
+    confirmDoneMany:
+      "Mark {n} tasks as done? The workers' claims are released and dependent children become ready.",
+    confirmArchiveMany:
+      "Archive {n} tasks? They disappear from the default board view.",
+    confirmBlockedMany:
+      "Mark {n} tasks as blocked? The workers' claims are released.",
     displayName: "الاسم المعروض",
     displayNameHint: "(اختياري)",
     description: "الوصف",
@@ -697,5 +726,24 @@ export const ar = defineLocale({
       "مسار مساحة العمل (اختياري، مستنتج من المكلَّف إذا كان فارغًا)",
     logTruncated: "(عرض آخر 100 كيلوبايت — السجل الكامل في ",
     logAt: ")",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `تسجيل دخولك السابق إلى ${name} لا يزال مستخدمًا.`,
+    keep: "إبقاء",
+    signOut: "تسجيل الخروج",
+    signedOut: (name: string) => `تم تسجيل الخروج من ${name}.`,
+  },
+  channelsCatalog: {
+    title: "متاح للتثبيت",
+    hint: "منصات مراسلة من كتالوج إضافات Hermes. يؤدي التثبيت إلى إضافة الإضافة وتفعيلها ثم فتح إعدادها.",
+    badgeOfficial: "رسمي",
+    badgeVerified: "موثّق",
+    disclosure: "إفصاح:",
+    lazyInstallsOff: "التثبيت التلقائي للإضافات متوقف (security.allow_lazy_installs).",
+    run: "شغّل:",
+    install: "تثبيت",
+    installing: "جارٍ التثبيت…",
+    installed: (title: string) => `تم تثبيت ${title}. أدخل بيانات الاعتماد الخاصة بها لربطها.`,
+    installFailed: (title: string) => `تعذّر تثبيت ${title}`,
   },
 });

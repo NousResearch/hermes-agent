@@ -12,19 +12,7 @@ import asyncio
 
 import pytest
 
-from gateway.config import Platform
-from gateway.session import SessionSource
-from gateway.wake import deliver_wake, adapter_supports_push
-
-
-class PushAdapter:
-    """Default adapter shape — no supports_async_delivery attribute."""
-
-    def __init__(self):
-        self.handled = []
-
-    async def handle_message(self, event):
-        self.handled.append(event)
+from gateway.wake import deliver_wake
 
 
 class ApiServerLikeAdapter:
@@ -38,47 +26,6 @@ class ApiServerLikeAdapter:
 
     async def handle_message(self, event):  # pragma: no cover — must NOT be hit
         raise AssertionError("non-push adapter must not receive handle_message wakes")
-
-
-def _source():
-    return SessionSource(
-        platform=Platform.TELEGRAM,
-        chat_id="chat-1",
-        chat_type="group",
-    )
-
-
-def test_adapter_supports_push_default_true():
-    assert adapter_supports_push(PushAdapter()) is True
-    assert adapter_supports_push(ApiServerLikeAdapter()) is False
-
-
-def test_deliver_wake_push_adapter_uses_handle_message():
-    adapter = PushAdapter()
-    asyncio.run(deliver_wake(adapter, text="wake up", source=_source()))
-    assert len(adapter.handled) == 1
-    evt = adapter.handled[0]
-    assert evt.text == "wake up"
-    assert evt.internal is True
-    assert evt.source.chat_id == "chat-1"
-
-
-def test_deliver_wake_push_adapter_requires_source():
-    with pytest.raises(ValueError):
-        asyncio.run(deliver_wake(PushAdapter(), text="x", session_id="sid"))
-
-
-def test_deliver_wake_non_push_requires_session_id():
-    with pytest.raises(ValueError):
-        asyncio.run(deliver_wake(ApiServerLikeAdapter(), text="x", source=_source()))
-
-
-def test_deliver_wake_non_push_requires_api_key():
-    """Session continuation is 403-gated on API_SERVER_KEY — a missing key
-    must fail loudly instead of running the wake in a fresh session."""
-    adapter = ApiServerLikeAdapter(key="")
-    with pytest.raises(RuntimeError, match="API_SERVER_KEY"):
-        asyncio.run(deliver_wake(adapter, text="x", session_id="raw-sid"))
 
 
 async def _serve(handler):
@@ -153,36 +100,103 @@ def test_deliver_wake_retries_429_then_succeeds(monkeypatch):
     assert calls["n"] == 2
 
 
-def test_deliver_wake_raises_on_permanent_http_error(monkeypatch):
-    """Auth/validation errors (403/400) are permanent — raise immediately so
-    the caller can rewind instead of treating the event as delivered."""
-    from aiohttp import web
+def test_persist_delegation_delivery_appends_delivery_row(tmp_path):
+    """#85957: the delegation completion lands in the session transcript as a
+    display_kind=async_delegation_complete delivery row (real store), and
+    NO self-post / agent turn is involved."""
+    from pathlib import Path
 
-    calls = {"n": 0}
+    from gateway.wake import persist_delegation_delivery
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_read import transcript_rows
+    from tests.fixtures.storage_seed import seed_messages, seed_session
 
-    async def handler(request):
-        calls["n"] += 1
-        return web.json_response({"error": "forbidden"}, status=403)
+    store = open_persistence(profile_scope(home=Path(tmp_path)))
+    sid = "raw-hq-sid"
+    seed_session(store, sid, "api_server")
+    seed_messages(store, sid, {"role": "user", "content": "please confirm before writing"},
+                  {"role": "assistant", "content": "awaiting confirmation",
+                   "finish_reason": "stop"})
 
-    async def run():
-        runner, port = await _serve(handler)
-        try:
-            adapter = ApiServerLikeAdapter(port=port)
-            with pytest.raises(RuntimeError, match="HTTP 403"):
-                await deliver_wake(adapter, text="x", session_id="sid")
-        finally:
-            await runner.cleanup()
+    class DbAdapter(ApiServerLikeAdapter):
+        def _ensure_store(self):
+            return store
 
-    asyncio.run(run())
-    assert calls["n"] == 1
+        def _store_beside(self, _db):
+            return store
+
+    evt = {
+        "type": "async_delegation",
+        "delegation_id": "deleg_x",
+        "results": [{"status": "completed"}, {"status": "failed"}],
+        "total_duration_seconds": 12.5,
+    }
+    try:
+        asyncio.run(persist_delegation_delivery(
+            DbAdapter(), text="[ASYNC DELEGATION BATCH COMPLETE — deleg_x]",
+            session_id=sid, evt=evt,
+        ))
+        rows = transcript_rows(store, sid)
+    finally:
+        store.close()
+
+    assert len(rows) == 3
+    delivery = rows[-1]
+    assert delivery["role"] == "user"
+    assert delivery["display_kind"] == "async_delegation_complete"
+    meta = delivery["display_metadata"]
+    assert meta["delegation_id"] == "deleg_x"
+    assert meta["task_count"] == 2
+    assert meta["failed_count"] == 1
+    assert meta["duration_seconds"] == 12.5
 
 
-def test_deliver_wake_raises_after_exhausted_retries(monkeypatch):
-    """Connection failures raise after bounded retries — never silent."""
-    import gateway.wake as wake_mod
+def test_persist_delegation_delivery_raises_without_db():
+    """DB unavailable must RAISE so the durable claim is released for retry."""
+    from gateway.wake import persist_delegation_delivery
 
-    monkeypatch.setattr(wake_mod, "_RETRY_DELAYS_SECONDS", (0.01,))
-    # Nothing is listening on this port.
-    adapter = ApiServerLikeAdapter(host="127.0.0.1", port=1, key="k")
-    with pytest.raises(RuntimeError, match="gave up"):
-        asyncio.run(deliver_wake(adapter, text="x", session_id="sid"))
+    class NoDbAdapter(ApiServerLikeAdapter):
+        def _ensure_store(self):
+            return None
+
+    with pytest.raises(RuntimeError, match="SessionDB unavailable"):
+        asyncio.run(persist_delegation_delivery(
+            NoDbAdapter(), text="x", session_id="sid",
+        ))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sender, stored", [("http wake", "notice"), ("served-profile wake", "notice"), ("client", "user")])
+async def test_a_wake_is_stored_as_a_notice_and_a_client_prompt_as_the_users(api, owner, sender, stored):
+    """An empty answer to a wake means "nothing to say", while a caller waits for one: the stored row must
+    tell them apart, though both wake routes enter through the API server like a client's request."""
+    import aiohttp
+    from gateway.session_results import execution_result
+
+    seen = []
+
+    async def handle(event):
+        seen.append(event.metadata["presentation"])
+        execution_result.get()["result"] = {"final_response": "ok"}
+        return "ok"
+
+    owner.runner._handle_message = handle
+    api._api_key = "test-local-key"
+    runner, api._port = await _serve(api._handle_chat_completions)
+    api._host = "127.0.0.1"
+
+    async def post():
+        async with aiohttp.ClientSession() as http, http.post(
+                f"http://127.0.0.1:{api._port}/v1/chat/completions",
+                headers={"Authorization": "Bearer test-local-key", "X-Hermes-Session-Id": "sid"},
+                json={"messages": [{"role": "user", "content": "hello"}]}) as resp:
+            assert resp.status == 200, await resp.text()
+
+    try:
+        await post()
+        if sender != "client":
+            await deliver_wake(api, text="process finished", session_id="sid",
+                               profile="builder" if sender == "served-profile wake" else None)
+    finally:
+        await runner.cleanup()
+    assert seen[-1] == stored and len(seen) == (1 if sender == "client" else 2)

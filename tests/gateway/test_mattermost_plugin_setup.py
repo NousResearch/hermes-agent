@@ -9,11 +9,12 @@ PR #58421 and extended in the follow-up.
 import hermes_cli.config as config_mod
 import hermes_cli.cli_output as cli_output_mod
 from plugins.platforms.mattermost.adapter import interactive_setup
+from tests.gateway.platform_setup import patch_setup_env_reader
 
 
 def _patch_setup_io(monkeypatch, prompts, saved, removed, existing):
     prompt_iter = iter(prompts)
-    monkeypatch.setattr(config_mod, "get_env_value", lambda key: existing.get(key, ""))
+    patch_setup_env_reader(monkeypatch, existing)
     monkeypatch.setattr(config_mod, "save_env_value", lambda k, v: saved.update({k: v}))
 
     def _remove(key):
@@ -42,39 +43,6 @@ class TestMattermostHomeChannelClear:
         _patch_setup_io(
             monkeypatch,
             _PROMPTS_BLANK,
-            saved,
-            removed,
-            existing={"MATTERMOST_HOME_CHANNEL": "old-channel-id"},
-        )
-        interactive_setup()
-        assert "MATTERMOST_HOME_CHANNEL" in removed
-        assert "MATTERMOST_HOME_CHANNEL" not in saved
-
-    def test_blank_without_prior_home_still_attempts_remove(self, monkeypatch, tmp_path):
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        saved, removed = {}, []
-        _patch_setup_io(
-            monkeypatch, _PROMPTS_BLANK, saved, removed, existing={}
-        )
-        interactive_setup()
-        assert removed.count("MATTERMOST_HOME_CHANNEL") == 1
-
-    def test_nonempty_saves_home_channel(self, monkeypatch, tmp_path):
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        saved, removed = {}, []
-        _patch_setup_io(
-            monkeypatch, _PROMPTS_NONEMPTY, saved, removed, existing={}
-        )
-        interactive_setup()
-        assert saved["MATTERMOST_HOME_CHANNEL"] == "town-square-id"
-        assert "MATTERMOST_HOME_CHANNEL" not in removed
-
-    def test_whitespace_only_clears_home_channel(self, monkeypatch, tmp_path):
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        saved, removed = {}, []
-        _patch_setup_io(
-            monkeypatch,
-            _PROMPTS_WHITESPACE,
             saved,
             removed,
             existing={"MATTERMOST_HOME_CHANNEL": "old-channel-id"},

@@ -1,17 +1,33 @@
+import { stripAnsi } from '@hermes/shared/ansi'
+
 import { type ToolTitleKey, translateNow } from '@/i18n'
+import { connectorOutcomeUnknown } from '@/lib/connector-tools'
+import { diffFileHeaderRows } from '@/lib/diff-file-headers'
 import { normalizeExternalUrl } from '@/lib/external-link'
+import { isLocalFilesystemImageTarget, mediaKind } from '@/lib/media'
+import { shellCopy } from '@/lib/shell-copy'
 import { summarizeShellCommand } from '@/lib/summarize-command'
-import { capitalize, normalize } from '@/lib/text'
+import { capitalize, firstStringField, normalize } from '@/lib/text'
+import { CONNECTION_CARD_KEY, isCardTool, isFileEditTool, isSilentTool } from '@/lib/tool-render-class'
+import { envelopeErrorText, toolResultRecord } from '@/lib/tool-result-metadata'
 import { extractToolErrorMessage, formatToolResultSummary } from '@/lib/tool-result-summary'
+import { formatServiceToolLabels, hermesNativeToolLabels } from '@/lib/tool-service-logo'
+
+import { skillActivityTitle } from '../skill-activity'
 
 import {
+  browserExecStepLabel,
   compactPreview,
   contextValue,
   formatDurationSeconds,
+  isLeftOut,
+  isNeutralFailure,
   isRecord,
   numberValue,
   parseMaybeObject,
-  unwrapToolPayload
+  toolCallBlocked,
+  unwrapToolPayload,
+  withRefusalFields
 } from './format'
 import { findFirstUrl, hostnameOf, looksLikePath, looksLikeUrl } from './targets'
 import type {
@@ -31,11 +47,10 @@ export * from './format'
 export * from './targets'
 export * from './types'
 
-const FILE_EDIT_TOOL_NAMES = new Set(['edit_file', 'patch', 'write_file'])
-
-export function isFileEditTool(toolName: string): boolean {
-  return FILE_EDIT_TOOL_NAMES.has(toolName)
-}
+// The transcript's render budget prices a turn by the same classification, so
+// it lives in `@/lib/tool-render-class` where both sides can reach it without
+// pulling this module's formatting/i18n weight into the cost path.
+export { CONNECTION_CARD_KEY, isCardTool, isFileEditTool, isSilentTool }
 
 export interface DiffLineStats {
   added: number
@@ -43,13 +58,19 @@ export interface DiffLineStats {
 }
 
 export function countDiffLineStats(diff: string): DiffLineStats {
+  const lines = diff.split('\n')
+  const headers = diffFileHeaderRows(lines)
   let added = 0
   let removed = 0
 
-  for (const line of diff.split('\n')) {
-    if (line.startsWith('+') && !line.startsWith('+++')) {
+  for (const [index, line] of lines.entries()) {
+    if (headers.has(index)) {
+      continue
+    }
+
+    if (line.startsWith('+')) {
       added += 1
-    } else if (line.startsWith('-') && !line.startsWith('---')) {
+    } else if (line.startsWith('-')) {
       removed += 1
     }
   }
@@ -57,7 +78,7 @@ export function countDiffLineStats(diff: string): DiffLineStats {
   return { added, removed }
 }
 
-function fileEditPath(args: Record<string, unknown>, result: Record<string, unknown>): string {
+export function fileEditPath(args: Record<string, unknown>, result: Record<string, unknown>): string {
   return (
     firstStringField(args, ['path', 'file', 'filepath']) ||
     firstStringField(result, ['path', 'file', 'filepath', 'resolved_path']) ||
@@ -65,7 +86,13 @@ function fileEditPath(args: Record<string, unknown>, result: Record<string, unkn
   )
 }
 
-function fileEditBasename(path: string): string {
+/** The edited file's full path where the tool ran, for finding it on disk; the tool may have been
+ *  given a relative or `~` path. */
+export function fileEditDiskPath(args: Record<string, unknown>, result: Record<string, unknown>): string {
+  return firstStringField(result, ['resolved_path']) || fileEditPath(args, result)
+}
+
+export function fileEditBasename(path: string): string {
   const normalized = path.replace(/\\/g, '/').trim()
 
   return normalized.split('/').filter(Boolean).pop() || normalized
@@ -128,9 +155,14 @@ function readFileDisplayTarget(args: Record<string, unknown>, result: Record<str
   return [fileEditBasename(path), lineLabel].filter(Boolean).join(' ')
 }
 
+// The real command, preferring the actual argument over the backend's
+// display preview. `context` is a *summarized* preview ("sleep 70 + 2
+// commands") the gateway sends on tool.start before real args arrive — fine
+// as a placeholder for the live title, wrong for the `$` transcript, which
+// must show what actually ran.
 function shellCommand(args: Record<string, unknown>): string {
   return (
-    firstStringField(args, ['context', 'preview']) || firstStringField(args, ['command', 'code']) || contextValue(args)
+    firstStringField(args, ['command', 'code']) || firstStringField(args, ['context', 'preview']) || contextValue(args)
   )
 }
 
@@ -212,6 +244,16 @@ function isToolTitleKey(name: string): name is ToolTitleKey {
   return name in TOOL_META
 }
 
+/** The tool a row is about: the call the `tool_call` bridge ran (`innerToolName`), else the row's own. */
+export function rowToolName(part: Pick<ToolPart, 'innerToolName' | 'toolName'>): string {
+  return part.innerToolName || part.toolName
+}
+
+// `cronjob_manage` is the current name of `cronjob`: one icon, subtitle and detail for both.
+const TOOL_ALIASES: Readonly<Record<string, string>> = { cronjob_manage: 'cronjob' }
+
+const canonicalTool = (name: string) => TOOL_ALIASES[name] ?? name
+
 const INLINE_CODE_SPLIT_RE = /(`[^`\n]+`)/g
 const CITATION_MARKER_RE = /(?<=[\p{L}\p{N})\].,!?:;"'”’])\[(?:\d+(?:\s*,\s*\d+)*)\](?!\()/gu
 const BACKTICK_NOISE_RE = /`{3,}/g
@@ -240,6 +282,32 @@ function toolMeta(name: string): ToolMeta {
       pendingAction: translateNow(`assistant.tool.titles.${name}.pendingAction`),
       icon: meta.icon,
       tone: meta.tone
+    }
+  }
+
+  const hermesLabels = hermesNativeToolLabels(name)
+
+  if (hermesLabels) {
+    return {
+      done: hermesLabels.done,
+      failed: titleForTool(name),
+      icon: 'tools',
+      pending: hermesLabels.pending,
+      pendingAction: translateNow('assistant.tool.actions.running'),
+      tone: 'agent'
+    }
+  }
+
+  const serviceLabels = formatServiceToolLabels(name)
+
+  if (serviceLabels) {
+    return {
+      done: serviceLabels.done,
+      failed: serviceLabels.failed,
+      icon: 'tools',
+      pending: serviceLabels.pending,
+      pendingAction: translateNow('assistant.tool.actions.running'),
+      tone: 'default'
     }
   }
 
@@ -342,6 +410,7 @@ const DEFAULT_COUNT_NOUN_BY_TOOL: Record<string, string> = {
   search_files: 'result',
   session_search_recall: 'result',
   todo: 'todo',
+  todo_list: 'todo',
   web_search: 'result'
 }
 
@@ -511,6 +580,16 @@ function toolResultCount(
     }
   }
 
+  // Memory success payloads put the live total on `entry_count` — keep the noun
+  // as entry/entries instead of falling through the generic `*_count` path.
+  if (part.toolName === 'memory') {
+    const entryTotal = countFromUnknown(resultRecord.entry_count)
+
+    if (entryTotal !== null) {
+      return countMetric(entryTotal, 'entry')
+    }
+  }
+
   const directCount = countFromRecord(resultRecord, fallbackNounByTool)
 
   if (directCount !== null) {
@@ -580,18 +659,6 @@ function summarizeBrowserSnapshot(snapshot: string): string {
   return labels.length ? `${stats}\nTop controls: ${labels.join(', ')}` : stats
 }
 
-function firstStringField(record: Record<string, unknown>, keys: readonly string[]): string {
-  for (const key of keys) {
-    const value = record[key]
-
-    if (typeof value === 'string' && value.trim()) {
-      return value.trim()
-    }
-  }
-
-  return ''
-}
-
 function collectResultItems(value: unknown): unknown[] {
   if (Array.isArray(value)) {
     return value
@@ -649,14 +716,24 @@ function extractSearchResults(result: unknown, limit = 6): SearchResultRow[] {
 }
 
 function toolErrorText(part: ToolPart, result: Record<string, unknown>): string {
+  // A refused approval carries one sentence for the person ("You denied this
+  // command — it did not run."); the model-facing "BLOCKED: … Do NOT retry"
+  // text stays in the raw payload, as in the CLI (agent/display.py).
+  const userSummary = typeof result.user_summary === 'string' ? result.user_summary.trim() : ''
+
+  if (userSummary) {
+    return userSummary
+  }
+
   const extractedError = extractToolErrorMessage(part.result)
 
   if (part.isError) {
-    return extractedError || (typeof part.result === 'string' && part.result.trim()) || 'Tool returned an error.'
-  }
-
-  if (typeof result.error === 'string' && result.error.trim()) {
-    return result.error.trim()
+    return (
+      extractedError ||
+      envelopeErrorText(part.toolResultMetadata) ||
+      (typeof part.result === 'string' && part.result.trim()) ||
+      'Tool returned an error.'
+    )
   }
 
   if (extractedError) {
@@ -667,7 +744,7 @@ function toolErrorText(part: ToolPart, result: Record<string, unknown>): string 
     return firstStringField(result, ['message', 'reason', 'detail']) || 'Tool returned success=false.'
   }
 
-  if (typeof result.status === 'string' && /\b(error|failed|failure)\b/i.test(result.status)) {
+  if (typeof result.status === 'string' && /^(error|failed|failure|fatal|exception)$/i.test(result.status.trim())) {
     return firstStringField(result, ['message', 'reason', 'detail']) || `Tool returned status "${result.status}".`
   }
 
@@ -689,19 +766,63 @@ function toolErrorText(part: ToolPart, result: Record<string, unknown>): string 
   return ''
 }
 
+/** The row's word for an app call that may have run although it failed, so it never reads like a plain
+ *  failure, and the sentence the expanded row leads with. Every other failure keeps the plain error row. */
+function outcomeCopy(part: ToolPart, status: ToolStatus): { detail: string; label?: string } {
+  return status !== 'success' && connectorOutcomeUnknown(part.result)
+    ? {
+        detail: translateNow('assistant.tool.connectorOutcome.unknownDetail'),
+        label: translateNow('assistant.tool.connectorOutcome.unknown')
+      }
+    : { detail: '' }
+}
+
 function toolStatus(part: ToolPart, resultRecord: Record<string, unknown>): ToolStatus {
-  if (part.result === undefined) {
+  if (part.result === undefined && part.completedAt === undefined) {
     return 'running'
   }
 
-  if (!toolErrorText(part, resultRecord)) {
+  // A call the user stopped is expected to have no result; don't warn about it.
+  if (part.result === undefined && !part.isError) {
+    return part.interrupted ? 'notice' : 'warning'
+  }
+
+  // Explicit success wins over isError / nested-error heuristics. Memory writes
+  // return `{ success: true }` when the batch landed; a stale outer `isError`
+  // envelope must not paint a real save amber.
+  if (resultRecord.success === true || resultRecord.ok === true) {
     return 'success'
   }
 
+  const error = toolErrorText(part, resultRecord)
+
+  if (!error) {
+    return 'success'
+  }
+
+  // An app call that may have run is not a plain failure: retrying it blindly could repeat it.
+  if (connectorOutcomeUnknown(part.result)) {
+    return 'warning'
+  }
+
+  // A guessed read path missing is routine exploration, not a broken tool.
+  // Keep the explanation available without a destructive alarm. Writes and
+  // permission failures deliberately do not take this path.
+  if (part.toolName === 'read_file' && /^File not found:/i.test(error)) {
+    return 'notice'
+  }
+
+  if (part.toolName === 'terminal' && error === 'Command failed with exit code 1.') {
+    return 'notice'
+  }
+
+  if (isNeutralFailure(part.toolName, part.result) || isLeftOut(part.result)) {
+    return 'notice'
+  }
+
   // A rejected memory write is a budget negotiation, not a failure: the store
-  // refuses an over-limit batch and the agent immediately retries a smaller
-  // one. Painting the row destructive-red puts an alarm next to routine
-  // bookkeeping the user never has to act on. Amber says "noted" instead.
+  // refuses an over-limit batch and the agent retries smaller. Soft warning —
+  // never destructive-red beside routine bookkeeping.
   return part.toolName === 'memory' ? 'warning' : 'error'
 }
 
@@ -715,7 +836,30 @@ function durationLabel(resultRecord: Record<string, unknown>): string | undefine
   return formatDurationSeconds(seconds)
 }
 
+const NON_DELIVERABLE_TOOLS = new Set([
+  'annotate_preview',
+  'drive_preview',
+  'gui_tour',
+  'list_files',
+  'read_file',
+  'search_files'
+])
+
 function toolPreviewTarget(toolName: string, args: Record<string, unknown>, result: Record<string, unknown>): string {
+  if (toolName === 'tool_call') {
+    const calls = Array.isArray(args.calls) ? args.calls : [args]
+    const call = parseMaybeObject(calls[0])
+
+    if (calls.length === 1 && typeof call.name === 'string') {
+      return toolPreviewTarget(call.name, parseMaybeObject(call.arguments), result)
+    }
+  }
+
+  // Reading an existing file is not producing a deliverable.
+  if (NON_DELIVERABLE_TOOLS.has(toolName) || (toolName === 'desktop_preview' && args.action !== 'open')) {
+    return ''
+  }
+
   const direct =
     firstStringField(result, ['preview', 'url', 'target']) ||
     firstStringField(args, ['preview', 'url', 'target', 'path', 'file', 'filepath']) ||
@@ -740,25 +884,21 @@ function toolPreviewTarget(toolName: string, args: Record<string, unknown>, resu
 
 function toolImageUrl(args: Record<string, unknown>, result: Record<string, unknown>): string {
   const candidate =
-    firstStringField(result, ['image_url', 'url', 'path', 'image_path']) ||
+    firstStringField(result, ['image_url', 'screenshot_path', 'url', 'path', 'image_path']) ||
     firstStringField(args, ['image_url', 'url', 'path'])
 
   if (!candidate) {
     return ''
   }
 
-  // Only inline-render images the renderer can actually fetch: data URLs or
-  // remote http(s). A bare filesystem path (e.g. vision_analyze's input image)
-  // resolves against the dev-server origin and 404s — fall back to the tool's
-  // codicon instead of a broken <img>.
+  // Filesystem images are resolved by the activity renderer through the
+  // authenticated media pipeline before they reach an <img>. This matters for
+  // vision_analyze, whose input commonly lives on the local or remote gateway.
   const isDataImage = candidate.toLowerCase().startsWith('data:image/')
   const isRemoteImage = /^https?:\/\//i.test(candidate) && /\.(png|jpe?g|gif|webp|bmp|svg)(\?|#|$)/i.test(candidate)
+  const isLocalImage = isLocalFilesystemImageTarget(candidate) && mediaKind(candidate) === 'image'
 
-  return isDataImage || isRemoteImage ? candidate : ''
-}
-
-function stripAnsi(value: string): string {
-  return value.replace(new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g'), '')
+  return isDataImage || isRemoteImage || isLocalImage ? candidate : ''
 }
 
 export function stripInlineDiffChrome(value: string): string {
@@ -827,19 +967,21 @@ function fallbackDetailText(args: unknown, result: unknown): string {
   const argContext = contextValue(args)
   const resultContext = contextValue(result)
 
-  if (resultContext && resultContext !== argContext) {
-    return resultContext
-  }
-
-  if (argContext) {
-    return argContext
-  }
-
   if (result !== undefined) {
-    return formatToolResultSummary(result) || minimalValueSummary(result)
+    if (resultContext && resultContext !== argContext) {
+      return resultContext
+    }
+
+    const fromResult = formatToolResultSummary(result) || minimalValueSummary(result)
+
+    if (fromResult) {
+      return fromResult
+    }
+
+    return resultContext || ''
   }
 
-  return formatToolResultSummary(args) || minimalValueSummary(args)
+  return argContext || formatToolResultSummary(args) || minimalValueSummary(args)
 }
 
 function cronScalar(value: unknown): string {
@@ -873,7 +1015,12 @@ function cronjobSubtitle(argsRecord: Record<string, unknown>, resultRecord: Reco
   const jobs = Array.isArray(resultRecord.jobs) ? resultRecord.jobs : null
 
   if (jobs) {
-    return jobs.length ? `${jobs.length} cron job${jobs.length === 1 ? '' : 's'}` : 'No cron jobs'
+    return jobs.length
+      ? shellCopy({
+          classic: `${jobs.length} cron job${jobs.length === 1 ? '' : 's'}`,
+          redesign: translateNow('cron.count', jobs.length)
+        })
+      : shellCopy({ classic: 'No cron jobs', redesign: translateNow('cron.emptyTitleNew') })
   }
 
   const message = firstStringField(resultRecord, ['message'])
@@ -886,7 +1033,9 @@ function cronjobSubtitle(argsRecord: Record<string, unknown>, resultRecord: Reco
   const name = firstStringField(resultRecord, ['name']) || firstStringField(argsRecord, ['name', 'job_id'])
   const label = capitalize(action)
 
-  return name ? `${label} ${name}` : `Cron ${action}`
+  return name
+    ? `${label} ${name}`
+    : shellCopy({ classic: `Cron ${action}`, redesign: `${translateNow('cron.title')} · ${action}` })
 }
 
 function cronjobDetail(argsRecord: Record<string, unknown>, resultRecord: Record<string, unknown>): string {
@@ -894,14 +1043,18 @@ function cronjobDetail(argsRecord: Record<string, unknown>, resultRecord: Record
 
   if (jobs) {
     if (!jobs.length) {
-      return 'No cron jobs scheduled'
+      return shellCopy({ classic: 'No cron jobs scheduled', redesign: translateNow('cron.emptyTitleNew') })
     }
 
     return jobs
       .slice(0, 20)
       .map(job => {
         const row = isRecord(job) ? job : {}
-        const name = firstStringField(row, ['name', 'id']) || 'job'
+
+        const name =
+          firstStringField(row, ['name', 'id']) ||
+          shellCopy({ classic: 'job', redesign: translateNow('assistant.tool.titles.cronjob.done') })
+
         const sched = firstStringField(row, ['schedule_display', 'schedule'])
 
         return sched ? `- ${name} · ${sched}` : `- ${name}`
@@ -1030,7 +1183,7 @@ function toolSubtitle(
     return firstStringField(resultRecord, ['message', 'error'])
   }
 
-  if (toolName === 'cronjob') {
+  if (canonicalTool(toolName) === 'cronjob') {
     return cronjobSubtitle(argsRecord, resultRecord)
   }
 
@@ -1078,6 +1231,13 @@ function toolDetailText(
 
     if (output || lines) {
       return [output, lines].filter(Boolean).join('\n')
+    }
+
+    // A terminal row with no output already shows its command in the `$`
+    // transcript above; the generic fallback would print the same string a
+    // second time. `execute_code` has no transcript, so it keeps the fallback.
+    if (part.toolName === 'terminal') {
+      return ''
     }
   }
 
@@ -1150,7 +1310,7 @@ function toolDetailText(
       .replace(/\bDuration\s+S\s*:/gi, 'Duration:')
   }
 
-  if (part.toolName === 'cronjob') {
+  if (canonicalTool(part.toolName) === 'cronjob') {
     return cronjobDetail(argsRecord, resultRecord)
   }
 
@@ -1278,12 +1438,122 @@ function titlePartsFromAction(title: string, action?: string): ToolTitleParts {
   }
 }
 
+// A model-authored terminal `context`/`preview` sometimes already opens with
+// the verb the title template prepends ("Running grep …"), which renders as a
+// doubled "Running Running grep …". Drop a leading word that matches the action
+// we're about to prefix so the verb appears once.
+function withoutLeadingAction(value: string, action: string): string {
+  const verb = action.trim()
+  const text = value.trimStart()
+  const boundary = text.search(/\s/)
+
+  if (!verb || boundary < 0) {
+    return value
+  }
+
+  return text.slice(0, boundary).toLowerCase() === verb.toLowerCase() ? text.slice(boundary + 1).trimStart() : value
+}
+
+/** A title the tool alone decides, ahead of the per-tool heuristics in `dynamicTitle`. */
+function presetTitle(part: ToolPart, args: Record<string, unknown>): ToolTitleParts | undefined {
+  const skillTitle = skillActivityTitle(part)
+
+  if (skillTitle) {
+    return { title: skillTitle }
+  }
+
+  return canonicalTool(rowToolName(part)) === 'cronjob' ? cronRowTitle(part, args) : undefined
+}
+
+const CRON_ROW_ACTIONS: ReadonlySet<string> = new Set(['create', 'pause', 'remove', 'resume', 'update'])
+
+/** The failed twin of each action; pausing and resuming are updates to the job. */
+const CRON_ROW_FAILED: Record<string, string> = { create: 'cron.failedSave', remove: 'cron.failedDelete' }
+
+/** The one label a cron row gets, direct or through the tool_call bridge (whose gateway label would
+ *  otherwise read "Scheduling  create"): never the raw action verb. Other actions (list, run, ...)
+ *  keep the tool's own title. */
+function cronRowTitle(part: ToolPart, args: Record<string, unknown>): ToolTitleParts | undefined {
+  const action = firstStringField(args, ['action'])
+
+  if (!CRON_ROW_ACTIONS.has(action)) {
+    return undefined
+  }
+
+  if (part.result === undefined) {
+    return { title: translateNow('assistant.tool.cronRow.running') }
+  }
+
+  const result = toolResultRecord(part)
+
+  const name =
+    firstStringField(result, ['name']) ||
+    firstStringField(parseMaybeObject(result.job), ['name']) ||
+    firstStringField(parseMaybeObject(result.removed_job), ['name']) ||
+    firstStringField(args, ['name'])
+
+  if (isLeftOut(part.result)) {
+    return {
+      title: name
+        ? translateNow('assistant.tool.cronRow.leftOut', name)
+        : translateNow('assistant.tool.cronRow.leftOutUnnamed')
+    }
+  }
+
+  // The row's own status decides, so the title and the error mark never disagree.
+  if (toolStatus(part, result) !== 'success') {
+    if (result.job_saved === true) {
+      return { title: translateNow('assistant.tool.cronRow.savedNotScheduled') }
+    }
+
+    return { title: translateNow(CRON_ROW_FAILED[action] ?? 'cron.failedUpdate') }
+  }
+
+  // Kept for the turn-end card, not saved: never "Scheduled" before (or after a Deny of) the card.
+  if (result.proposed === true) {
+    return {
+      title: name
+        ? translateNow('assistant.tool.cronRow.proposed', name)
+        : translateNow('assistant.tool.cronRow.proposedUnnamed')
+    }
+  }
+
+  return {
+    title: name
+      ? translateNow(`assistant.tool.cronRow.done.${action}`, name)
+      : translateNow(`assistant.tool.cronRow.unnamed.${action}`)
+  }
+}
+
+// The verb a terminal/execute_code row leads with. A call an approval or guard
+// refused never ran, so it never reads "Ran".
+function shellAction(part: ToolPart): string {
+  if (toolCallBlocked(part)) {
+    return translateNow('assistant.tool.actions.blocked')
+  }
+
+  const code = part.toolName === 'execute_code'
+  const pending = part.result === undefined
+
+  if (pending) {
+    return translateNow(code ? 'assistant.tool.actions.runningCode' : 'assistant.tool.actions.running')
+  }
+
+  return translateNow(code ? 'assistant.tool.actions.ranCode' : 'assistant.tool.actions.ran')
+}
+
 function dynamicTitle(
   part: ToolPart,
   args: Record<string, unknown>,
   result: Record<string, unknown>,
   fallback: ToolTitleParts
 ): ToolTitleParts {
+  const preset = presetTitle(part, args)
+
+  if (preset) {
+    return preset
+  }
+
   const verb = (gerund: string, past: string) => (part.result === undefined ? gerund : past)
 
   const titledAction = (action: string, title: string): ToolTitleParts =>
@@ -1351,19 +1621,29 @@ function dynamicTitle(
     const command = shellCommand(args)
 
     if (command) {
-      const action =
-        part.toolName === 'execute_code'
-          ? verb(translateNow('assistant.tool.actions.runningCode'), translateNow('assistant.tool.actions.ranCode'))
-          : verb(translateNow('assistant.tool.actions.running'), translateNow('assistant.tool.actions.ran'))
+      const action = shellAction(part)
 
       return titledAction(
         action,
         translateNow(
           'assistant.tool.titleTemplates.actionCommand',
           action,
-          compactPreview(summarizeShellCommand(command), 160)
+          withoutLeadingAction(compactPreview(summarizeShellCommand(command), 160), action)
         )
       )
+    }
+  }
+
+  if (part.toolName === 'browser_exec') {
+    // The browser_exec schema asks the model to open `code` with a one-line
+    // `# …` comment describing the step in plain language; the CLI/TUI
+    // already surface it (agent/display.py). Mirror that here so desktop
+    // rows read "Searching Amazon for paper towels" instead of the generic
+    // "Browser Exec".
+    const label = browserExecStepLabel(firstStringField(args, ['code']))
+
+    if (label) {
+      return { title: label }
     }
   }
 
@@ -1378,14 +1658,40 @@ function dynamicTitle(
   return fallback
 }
 
-export function buildToolView(part: ToolPart, inlineDiff: string): ToolView {
-  const argsRecord = parseMaybeObject(part.args)
-  const resultRecord = parseMaybeObject(part.result)
-  const meta = toolMeta(part.toolName)
-  const status = toolStatus(part, resultRecord)
-  const error = toolErrorText(part, resultRecord)
-  const baseTitle = part.result === undefined ? meta.pending : meta.done
+/** Status + detected preview target only — for feeds that never render the
+ *  row (the live completion handler) and must not pay for titles/details. */
+export function toolPreviewOutcome(part: ToolPart): { previewTarget: string; status: ToolStatus } {
+  const resultRecord = toolResultRecord(part)
 
+  return {
+    previewTarget: toolPreviewTarget(part.toolName, parseMaybeObject(part.args), resultRecord),
+    status: toolStatus(part, resultRecord)
+  }
+}
+
+function resolveBaseToolTitle(part: ToolPart, meta: ToolMeta, status: ToolStatus): string {
+  if (part.result === undefined) {
+    return meta.pending
+  }
+
+  // Over-budget memory refusals stay amber — don't claim "Saved".
+  if (part.toolName === 'memory' && status !== 'success') {
+    return translateNow('assistant.tool.memoryWriteNoted')
+  }
+
+  return status === 'error' && meta.failed ? meta.failed : meta.done
+}
+
+export function buildToolView(call: ToolPart, inlineDiff: string): ToolView {
+  const part = withRefusalFields(call)
+  const argsRecord = parseMaybeObject(part.args)
+  const resultRecord = toolResultRecord(part)
+  const meta = toolMeta(canonicalTool(part.toolName))
+  const status = toolStatus(part, resultRecord)
+  // Skip residual error-heuristic text once status is success (stale isError
+  // envelope over a landed memory write would otherwise foul the subtitle).
+  const error = status === 'success' ? '' : toolErrorText(part, resultRecord)
+  const baseTitle = resolveBaseToolTitle(part, meta, status)
   const titleParts = dynamicTitle(
     part,
     argsRecord,
@@ -1393,7 +1699,12 @@ export function buildToolView(part: ToolPart, inlineDiff: string): ToolView {
     titlePartsFromAction(baseTitle, part.result === undefined ? meta.pendingAction : undefined)
   )
 
-  const title = titleParts.title
+  const unavailable = part.result === undefined && part.completedAt !== undefined
+
+  const title = unavailable
+    ? translateNow(part.interrupted ? 'assistant.tool.resultInterrupted' : 'assistant.tool.resultUnavailable')
+    : titleParts.title
+
   const titleEnriched = title !== baseTitle
   const baseSubtitle = error || toolSubtitle(part, argsRecord, resultRecord)
 
@@ -1405,8 +1716,10 @@ export function buildToolView(part: ToolPart, inlineDiff: string): ToolView {
   const subtitle = titleEnriched && !error && !keepSubtitleWithTitle ? '' : baseSubtitle
   const detailBody = stripDividerLines(toolDetailText(part, argsRecord, resultRecord))
 
+  const outcome = outcomeCopy(part, status)
+
   const detail = error
-    ? [error, detailBody]
+    ? [outcome.detail, error, detailBody]
         .filter(Boolean)
         .filter((value, index, list) => list.findIndex(entry => entry.trim() === value.trim()) === index)
         .join('\n\n')
@@ -1444,7 +1757,8 @@ export function buildToolView(part: ToolPart, inlineDiff: string): ToolView {
     icon: meta.icon,
     imageUrl: toolImageUrl(argsRecord, resultRecord),
     inlineDiff,
-    previewTarget: toolPreviewTarget(part.toolName, argsRecord, resultRecord),
+    outcomeLabel: outcome.label,
+    previewTarget: toolPreviewTarget(rowToolName(part), argsRecord, resultRecord),
     rendersAnsi: rendersAnsi || undefined,
     searchQuery: searchQuery || undefined,
     searchHits: searchHits?.length ? searchHits : undefined,
@@ -1455,7 +1769,7 @@ export function buildToolView(part: ToolPart, inlineDiff: string): ToolView {
     status,
     subtitle,
     title,
-    titleAction: titleParts.action,
+    titleAction: unavailable ? undefined : titleParts.action,
     tone: meta.tone
   }
 }

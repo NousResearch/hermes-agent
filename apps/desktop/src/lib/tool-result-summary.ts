@@ -1,6 +1,8 @@
 // Heuristic JSON → human summary for tool results. Default view; technical
 // mode still gets the raw JSON section.
 
+import { clipUnits } from '@hermes/shared/text-clip'
+
 import { capitalize, normalize } from '@/lib/text'
 
 const WRAPPER_KEYS = ['data', 'result', 'output', 'response', 'payload'] as const
@@ -65,7 +67,7 @@ const pluralize = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'
 function clipInline(value: string, max = 180): string {
   const c = value.replace(/\s+/g, ' ').trim()
 
-  return c.length > max ? `${c.slice(0, max - 1)}…` : c
+  return c.length > max ? `${clipUnits(c, max - 1)}…` : c
 }
 
 function clipBlock(value: string, maxChars = 1800, maxLines = 18): string {
@@ -80,7 +82,7 @@ function clipBlock(value: string, maxChars = 1800, maxLines = 18): string {
   const clipped = lines.length > maxLines || text.length > maxChars
 
   if (text.length > maxChars) {
-    text = text.slice(0, maxChars - 1).trimEnd()
+    text = clipUnits(text, maxChars - 1).trimEnd()
   }
 
   return clipped && !text.endsWith('…') ? `${text}…` : text
@@ -375,7 +377,7 @@ function hasErrorSignal(record: Json): boolean {
   return (
     record.success === false ||
     record.ok === false ||
-    /\b(error|failed|failure|fatal|exception)\b/i.test(status) ||
+    /^(error|failed|failure|fatal|exception)$/i.test(status.trim()) ||
     ERROR_KEYS.some(k => hasMeaningfulErrorValue(record[k]))
   )
 }
@@ -402,7 +404,7 @@ function valueErrorText(value: unknown): string {
   return ''
 }
 
-function findNestedError(value: unknown, depth: number, seen: Set<unknown>): string {
+function findNestedError(value: unknown, depth: number, seen: Set<unknown>, failed = false): string {
   if (depth > 5) {
     return ''
   }
@@ -417,7 +419,7 @@ function findNestedError(value: unknown, depth: number, seen: Set<unknown>): str
 
   if (Array.isArray(v)) {
     for (const item of v) {
-      const nested = findNestedError(item, depth + 1, seen)
+      const nested = findNestedError(item, depth + 1, seen, failed)
 
       if (nested) {
         return nested
@@ -428,6 +430,10 @@ function findNestedError(value: unknown, depth: number, seen: Set<unknown>): str
   }
 
   const record = v as Json
+
+  if (record.success === true || record.ok === true) {
+    return ''
+  }
 
   for (const k of ERROR_KEYS) {
     if (!hasMeaningfulErrorValue(record[k])) {
@@ -449,8 +455,13 @@ function findNestedError(value: unknown, depth: number, seen: Set<unknown>): str
     }
   }
 
-  for (const k of [...ERROR_KEYS, ...WRAPPER_KEYS, 'details', 'meta']) {
-    const nested = findNestedError(record[k], depth + 1, seen)
+  // Returned data and stdout can describe failures without the tool failing.
+  // Only unwrap them to explain a failure already declared by the envelope.
+  const failureDeclared = failed || hasErrorSignal(record)
+  const nestedKeys = failureDeclared ? [...ERROR_KEYS, ...WRAPPER_KEYS, 'details'] : ERROR_KEYS
+
+  for (const k of nestedKeys) {
+    const nested = findNestedError(record[k], depth + 1, seen, failureDeclared)
 
     if (nested) {
       return nested

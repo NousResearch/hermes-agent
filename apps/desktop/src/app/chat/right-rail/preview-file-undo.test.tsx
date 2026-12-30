@@ -3,6 +3,7 @@ import { EditorView } from '@codemirror/view'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { en } from '@/i18n/en'
 import { previewDraft, prunePreviewDrafts, setPreviewDraft } from '@/store/preview-edit'
 
 import { LocalFilePreview } from './preview-file'
@@ -114,5 +115,6 @@ it('drops the kept editor with its draft, and when the draft is no longer its te
   expect(editor.state.doc.toString()).toBe('another text')
 
   fireEvent.click(screen.getByRole('button', { name: /Cancel/ }))
+  fireEvent.click(await screen.findByRole('button', { name: en.previewDraft.discardConfirm }))
   await waitFor(() => expect(previewDraft(TAB)).toBeUndefined())
 })

@@ -84,6 +84,8 @@ class StreamTransportMixin:
         ok = await self.adapter.send_stream_frame(
             frame if grows else self._last_sent_text, finalize=finalize, chat_id=self.chat_id,
             reply_to=self._initial_reply_to_id, turn_id=self._turn_id)  # ty: ignore[missing-attribute]
+        if ok is None:  # frames accepted earlier never reached the chat: the gateway owes the whole final
+            self._already_sent, self._accumulated, self._last_sent_text = False, "", ""
         if self._grow_only and ok:
             self._last_sent_text = frame if grows else self._last_sent_text
             self._native_stream_opened = self._native_stream_opened and not finalize
@@ -246,7 +248,11 @@ class StreamTransportMixin:
         """Seal an orphaned draft stream on turn death (stale exit / cancel): else the live
         indicator stays forever and armed interception state leaks into the next turn.
         Never sets delivery flags. The edit transport has no draft to seal, but its preview still
-        ends in the live cursor: re-edit the text already on screen without it."""
+        ends in the live cursor: re-edit the text already on screen without it. A prefix-stable
+        native bubble closes as shown, unless its final frame is already on the way."""
+        if self._native_prefix_stable() and self._native_stream_opened and not self._final_response_sent:
+            await self._close_empty_native_bubble("Closing the abandoned stream failed: %s")
+            return
         if not self._use_draft_streaming:
             if self.cfg.cursor and self.cfg.cursor in (self._last_sent_text or ""):
                 await self._try_strip_cursor()

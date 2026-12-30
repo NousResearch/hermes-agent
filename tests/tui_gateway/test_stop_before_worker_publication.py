@@ -298,7 +298,7 @@ def test_stale_stop_cleanup_cannot_clear_successor_that_reaches_the_runner(monke
             stop_entered.set()
             assert stop_release.wait(10)
 
-    import hermes_cli.plugins as plugins
+    from hermes_cli import plugins
     monkeypatch.setattr(plugins, "invoke_hook", blocking_hook)
     stop_thread = threading.Thread(
         target=lambda: server._interrupt_session_turn(sid, session), daemon=True)

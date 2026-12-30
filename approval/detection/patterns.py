@@ -17,6 +17,7 @@ import unicodedata
 from agent.file_safety import SHELL_RC_FILES
 from approval.detection import parser_budget as _parser_budget
 from approval.detection.parser_budget import _scan_backtick_end, _scan_dollar_paren_end, _scan_shell
+from approval.detection.awk_exec import AWK_EXEC_DESCRIPTION, AWK_NAMES, awk_program_runs_shell
 from approval.detection.ansi_c import _is_shell_comment_start, expand_ansi_c_quotes, escape_bytes_as_text
 from approval.detection.git_options import _GIT, _GIT_PUSH, _GIT_PUSH_ARGS, _join_escaped_word_chars
 from approval.detection.config_set import _HERMES_CONFIG_SET_APPROVAL_POLICY
@@ -1368,7 +1369,7 @@ def _iter_exec_words(segment: str, extra_wrappers: frozenset[str] = frozenset())
         executable = _deobfuscate_shell_word_for_detection(word)
         name = os.path.basename(executable).lower()
         family = _interpreter_family(executable)
-        if family or name in _SHELL_NAMES or name in _READ_TOOL_EXEC_FLAGS:
+        if family or name in _SHELL_NAMES or name in _READ_TOOL_EXEC_FLAGS or name in AWK_NAMES:
             yield start, family, name
 
 
@@ -1388,6 +1389,8 @@ def _command_word_findings(family: str | None, executable_name: str, args: list[
             finding = _read_tool_exec_flag(executable_name, args)
             if finding:
                 yield (f"arbitrary program execution via {executable_name} {finding[0]}", finding[1])
+        if executable_name in AWK_NAMES and awk_program_runs_shell(args):
+            yield (AWK_EXEC_DESCRIPTION, None)
 
 
 def _eval_payload(args: list[str]) -> str | None:

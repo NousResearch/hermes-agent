@@ -42,7 +42,8 @@ from agent.compaction.attempt import (
     _pending_tool_round, _reasoning_details_text_chars, _redact_compaction_text, _tc_get, _tool_calls_by_id,
     resolve_model_threshold, RAPID_REFILL_REASON, RefillWatch, CompactionWindowMixin, summary_tail_offset, summary_view,
     demote_stale_tail_tools, lean_tail_budget, is_demoted_stub, elide_keeping_skill_safety_rule,
-    with_skill_safety_rule, without_skill_safety_rule, tail_cut_progress_floor,
+    with_skill_safety_rule, without_skill_safety_rule, tail_cut_progress_floor, _caller_attempt_is_current,
+    _raise_if_stale_attempt,
 )
 from agent.compaction.media import (
     _MAX_KEEP_TOOL_IMAGES,
@@ -1650,8 +1651,6 @@ class ContextCompressor(
         # Roll back the self-heal rehydration so the aborted attempt is a true no-op (#57835). Only the
         # attempt still owning summary work may roll back: a detached stale attempt (reachable here via
         # the deterministic summary pin) must not revert the fallback's _previous_summary.
-        from agent.compaction.conversation_compression import _caller_attempt_is_current
-
         if _caller_attempt_is_current(self):
             self._previous_summary = previous_summary_before_scan
         if not self.quiet_mode:
@@ -1855,8 +1854,6 @@ class ContextCompressor(
         """
         # A detached stale attempt must not even reset per-call state the fallback owns. Staleness that
         # arises mid-compress is caught by the write-point gates below; this covers stale-at-entry.
-        from agent.compaction.conversation_compression import _raise_if_stale_attempt
-
         _raise_if_stale_attempt(self)
         telemetry = self._begin_compress_attempt(current_tokens, force)
         telemetry["has_focus_topic"] = bool(focus_topic)
@@ -1922,8 +1919,6 @@ class ContextCompressor(
         # Choke point for staleness that arose during phases 1-2: everything below writes shared state
         # (feasibility counters, fallback diagnostics, finalize's cursor/rearm resets), and the inner
         # _summarize_window/_generate_summary gates cover staleness arising during the LLM call itself.
-        from agent.compaction.conversation_compression import _raise_if_stale_attempt
-
         _raise_if_stale_attempt(self)
         feasibility_skip = not (force or prepared) and (
             self._fallback_streak_skip(telemetry)

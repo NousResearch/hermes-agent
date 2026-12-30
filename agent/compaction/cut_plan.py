@@ -71,8 +71,13 @@ def walk_tail_budget(
 
 
 def is_real_user_turn(message: dict[str, Any]) -> bool:
-    """Actionable user turn that is not synthetic scaffolding."""
-    return _turns._is_real_user_turn(message)
+    """Actionable user turn that is neither runtime text nor a producer-flagged scaffolding row: compaction's
+    one test for "a person typed this" (cut points, anchors, the summary's user turns)."""
+    # At call time: ``assembly`` loads this module, and a process holding its pre-update ``assembly`` must not
+    # load ``agent.compaction._scaffolding`` until a caller needs it (see that module's docstring).
+    from agent.compaction._scaffolding import is_user_role_scaffolding
+
+    return _turns._is_real_user_turn(message) and not is_user_role_scaffolding(message)
 
 
 def real_user_indices_desc(messages: Sequence[dict[str, Any]], head_end: int) -> list[int]:

@@ -2,12 +2,13 @@
 
 Covers the shared ``task_path_segment`` helper, pre-existing database rows on
 attachment, worker-log, scratch-workspace, and worktree paths, dispatcher
-continuation past a refused task, operator cleanup (list/get/archive/delete),
+continuation past a refused task, operator cleanup (list/get/archive/delete/gc),
 and dashboard/CLI error handling.
 """
 
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import os
 import subprocess
@@ -23,6 +24,7 @@ from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
 from hermes_cli import kanban_db_workspace as kbw
+from hermes_cli import kanban_ops
 from hermes_cli.kanban_worker_log import open_task_worker_log
 
 
@@ -361,3 +363,39 @@ def test_preservation_minted_id_passes_every_sink(kanban_env: Path) -> None:
         ws = kbw.resolve_workspace(task, board="alpha")
         assert ws == kb.workspaces_root("alpha") / tid
         assert ws.is_dir()
+
+
+# ---------------------------------------------------------------------------
+# 4. ``kanban gc`` on archived scratch rows that never recorded a workspace path
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("form", ["relative", "absolute", "space", "leading-dot"])
+def test_gc_skips_archived_scratch_row_with_non_segment_id(
+    kanban_env: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], form: str
+) -> None:
+    kb.create_board("beta", name="Beta")
+    monkeypatch.setenv("HERMES_KANBAN_BOARD", "alpha")
+    alpha_root = kb.workspaces_root()
+    beta_live = kb.workspaces_root("beta") / "t_live"
+    bad_id, kept = {
+        "relative": ("../../beta/workspaces/t_live", beta_live),
+        "absolute": (str(beta_live), beta_live),
+        "space": ("Project 1", alpha_root / "Project 1"),
+        "leading-dot": (".hidden", alpha_root / ".hidden"),
+    }[form]
+    collected = alpha_root / "t_0123abcd"
+    for directory in (kept, collected):
+        directory.mkdir(parents=True)
+        (directory / "work.txt").write_text("work", encoding="utf-8")
+    assert (alpha_root / bad_id).resolve() == kept.resolve()
+
+    with kbc.connect_closing() as conn:
+        # The skipped row comes first, so the valid one proves the sweep continues.
+        _insert_raw_task(conn, bad_id, status="archived")
+        _insert_raw_task(conn, collected.name, status="archived")
+
+    assert kanban_ops._cmd_gc(argparse.Namespace(event_retention_days=0, log_retention_days=0)) == 0
+    assert (kept / "work.txt").read_text(encoding="utf-8") == "work"
+    assert not collected.exists()
+    assert "GC complete: 1 workspace(s)" in capsys.readouterr().out

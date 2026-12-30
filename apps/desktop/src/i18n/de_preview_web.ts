@@ -8,6 +8,19 @@ export const dePreviewWeb: TranslationOverride<Translations['preview']['web']> =
     'Manche Websites blockieren eingebettete Vorschauen. Öffne die Originalseite in einem Browser-Tab.',
   appFailedToBoot: 'Die Vorschau-App konnte nicht gestartet werden',
   serverNotFound: 'Server nicht gefunden',
+  siteSignInTitle: 'Bei dieser Website anmelden',
+  siteSignInBody:
+    'Diese Website fragt nach Benutzername und Passwort. Die Anfrage kommt von der Website, nicht von Hermes.',
+  siteSignInUser: 'Benutzername',
+  siteSignInPassword: 'Passwort',
+  siteSignInRetry: 'Die Website hat Benutzername und Passwort nicht akzeptiert. Versuche es erneut.',
+  siteSignInSubmit: 'Anmelden',
+  certificateTitle: 'Dem Zertifikat dieser Website wird nicht vertraut',
+  certificateBody:
+    'Nichts auf diesem Computer bestätigt die Identität dieser Website, daher wurde die Seite nicht geöffnet.',
+  certificateLocalBody:
+    'Nichts auf diesem Computer bestätigt dieses Zertifikat. Das ist bei einem Server auf dem eigenen Rechner oder im eigenen Netzwerk üblich. Öffne die Seite nur, wenn du den Server kennst; das gilt, bis du die App beendest.',
+  certificateOpenAnyway: 'Trotzdem öffnen',
   remoteLoopback:
     'Diese Adresse verweist auf den Rechner, auf dem Ihr Agent läuft – nicht auf diesen. Das Browserfenster lädt Seiten lokal, daher braucht ein entfernter Entwicklungsserver eine Portweiterleitung oder einen erreichbaren Hostnamen.',
   failedToLoad: 'Vorschau konnte nicht geladen werden',

@@ -299,19 +299,24 @@ def served_by_advertised_server(auth_server_url: str | None, response_url: str) 
 
 def _saved_metadata_usable(metadata: Any, known: bool, server: str | None, served_from: str | None) -> bool:
     """Whether a saved document may be used without fetching it again. An issuer that is exactly the
-    advertised server needs nothing more, and without protected-resource metadata (*known*, no *server*) the
-    MCP host itself speaks for the document. In any other spelling (root slash, origin of a path-scoped
-    server, Entra template) the document counts when that server served it, as for a live one. A document
-    without that record counts while every endpoint is the server's own, so nothing can be sent elsewhere.
-    One saved before its server was recorded is measured by its issuer instead."""
+    advertised server needs nothing more. In any other spelling (root slash, origin of a path-scoped server,
+    Entra template) the document counts when that server served it, as for a live one. A document without
+    that record counts while every endpoint is the server's own, so nothing can be sent elsewhere.
+
+    Without an advertised server (no protected-resource metadata, or saved before the server was recorded)
+    the issuer stands in for it, as in device login (``flows._named_issuer_metadata``): the endpoints are
+    its own, or it served the document."""
     issuer = str(metadata.issuer)
-    if known and (server is None or issuer == server):
+    if known and issuer == server:
         return True
     if server and urlsplit(server).path.strip("/") and issuer.rstrip("/") == server.rstrip("/"):
         return True  # a slash after a path: only device login accepts it, from the server's own URLs
     endpoints = (getattr(metadata, f"{name}_endpoint", None)
                  for name in ("authorization", "token", "registration", "device_authorization"))
-    return all(served_by_advertised_server(server or issuer, str(url)) for url in ([served_from] if served_from else endpoints) if url)
+    if server and served_from:
+        return served_by_advertised_server(server, served_from)
+    return (all(served_by_advertised_server(server or issuer, str(url)) for url in endpoints if url)
+            or served_by_advertised_server(issuer, served_from or ""))
 
 
 def _model_json(model: Any) -> dict:
@@ -392,7 +397,7 @@ class HermesTokenStorage:
             return None
         cls = _sdk_class(sdk_name) if data is not None else None
         if (cls is not None and sdk_name == "OAuthMetadata" and isinstance(data, dict)
-                and data.get("device_authorization_endpoint")):
+                and (data.get("device_authorization_endpoint") or not data.get("authorization_endpoint"))):
             from tools.mcp.auth.flows import _device_oauth_metadata_cls  # health: allow PLC0415 -- avoid flows<->storage cycle
             cls = _device_oauth_metadata_cls()
         if cls is None:
@@ -485,17 +490,21 @@ class HermesTokenStorage:
         """Set the authorization-server issuer stamped on future token writes."""
         self._bound_issuer = str(issuer) if issuer else None
 
-    def stamp_issuer(self, issuer: str, tokens: Any) -> None:
+    def stamp_issuer(self, issuer: str, tokens: Any, *, renamed_from: str | None = None) -> None:
         """Backfill ``hermes_issuer`` onto a pre-binding token file: adopt the currently discovered
-        issuer once instead of forcing a re-login, so the *next* read is protected. Only while the file
+        issuer once instead of forcing a re-login, so the *next* read is protected. A stamp that is
+        *renamed_from*, a server whose own document spells its issuer as *issuer*, is replaced too. A file that
+        already says it is left alone: a write makes every process read the sign-in again. Only while the file
         has the pair *tokens*: ``loaded_issuer`` speaks for the grant the caller holds."""
         try:
             with self.holding(tokens) as held:
                 data = _read_json(self._tokens_path()) if held else None
-                if data is None or data.get("hermes_issuer"):
+                stamped, wanted = str((data or {}).get("hermes_issuer") or "").rstrip("/"), str(issuer).rstrip("/")
+                if data is None or (stamped and stamped not in (wanted, (renamed_from or "").rstrip("/"))):
                     return
-                data["hermes_issuer"] = str(issuer)
-                _write_json(self._tokens_path(), data)
+                if stamped != wanted:
+                    data["hermes_issuer"] = str(issuer)
+                    _write_json(self._tokens_path(), data)
         except OSError as exc:
             logger.debug("Could not stamp issuer on tokens for %s: %s", self._server_name, exc)
             return
@@ -613,6 +622,21 @@ class HermesTokenStorage:
         except OSError as exc:
             logger.warning("Unreadable OAuth metadata cache for %s (re-discovering): %s", self._server_name, exc)
             return None
+
+    def sign_in_servers(self) -> list[str]:
+        """The names of the server that the sign-in with the declined document belongs to: the document's, unless
+        the token file names another one."""
+        if self.declined_metadata is None:
+            return []
+        declined, server = self.declined_metadata
+        names, recorded = [url for url in (server, str(declined.issuer)) if url], self.loaded_issuer
+        return names if not recorded or recorded.rstrip("/") in {url.rstrip("/") for url in names} else [recorded]
+
+    def declined_login_flow(self) -> str:
+        """The option for ``hermes mcp login`` that can replace the declined document: only device login saves a
+        device endpoint, and the browser flow may not accept such a server."""
+        declined = self.declined_metadata
+        return " --flow device" if declined and getattr(declined[0], "device_authorization_endpoint", None) else ""
 
     def mark_cimd_rejected(self) -> None:
         """Durably record that this server refused our CIMD document so a restart does not re-present

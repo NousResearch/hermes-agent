@@ -801,3 +801,74 @@ def test_is_cloud_metadata_host_names_only_metadata_services(host, metadata):
     from utils.url_safety import is_cloud_metadata_host
 
     assert is_cloud_metadata_host(host) is metadata
+
+
+@pytest.fixture
+def internal_server():
+    """A loopback HTTP server standing in for an internal service (it answers proxied requests too)."""
+    import http.server
+    import threading
+    hits = []
+
+    class _Internal(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Length", "6")
+            self.end_headers()
+            self.wfile.write(b"secret")
+
+        def log_message(self, *_a):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Internal)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server.server_address[1], hits
+    server.shutdown()
+    server.server_close()
+
+
+async def _aiohttp_download(url, session_kwargs, **get_kwargs):
+    from utils.url_safety import create_ssrf_safe_aiohttp_session
+    async with create_ssrf_safe_aiohttp_session(**session_kwargs) as session:
+        async with session.get(url, allow_redirects=False, **get_kwargs) as resp:
+            return await resp.read()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("host", ["rebind.example", "127.0.0.1"])
+async def test_aiohttp_dial_to_an_internal_address_is_refused(internal_server, monkeypatch, host):
+    """A name that turned internal after ``is_safe_url``, and a literal IP, which aiohttp never resolves."""
+    port, hits = internal_server
+    monkeypatch.setattr(socket, "getaddrinfo", lambda _h, p, *_a, **_k: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", p))])
+    # The proxy's own hostname is no exemption when the target is dialed directly.
+    monkeypatch.setenv("HTTP_PROXY", f"http://{host}:1")
+    monkeypatch.setenv("NO_PROXY", host)
+    with pytest.raises(SSRFConnectionBlocked, match="during connect"):
+        await _aiohttp_download(f"http://{host}:{port}/x", {"trust_env": True})
+    assert hits == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["proxy", "session-proxy", "allow_private_urls"])
+async def test_aiohttp_dial_keeps_local_routes_the_user_set_up(internal_server, monkeypatch, route):
+    port, hits = internal_server
+    origin = f"http://127.0.0.1:{port}"
+    if route == "proxy":
+        body = await _aiohttp_download("http://files.example/x", {}, proxy=origin)
+    elif route == "session-proxy":
+        body = await _aiohttp_download("http://files.example/x", {"proxy": origin})
+    else:
+        monkeypatch.setattr("utils.url_safety._global_allow_private_urls", lambda: True)
+        body = await _aiohttp_download(f"{origin}/x", {})
+    assert body == b"secret" and len(hits) == 1
+
+
+@pytest.mark.asyncio
+async def test_aiohttp_session_refuses_a_connector_that_would_skip_the_check():
+    import aiohttp
+    from utils.url_safety import create_ssrf_safe_aiohttp_session
+    async with aiohttp.TCPConnector() as plain:
+        with pytest.raises(ValueError, match="unchecked"):
+            create_ssrf_safe_aiohttp_session(connector=plain)

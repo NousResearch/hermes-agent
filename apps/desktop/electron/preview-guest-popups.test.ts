@@ -53,6 +53,7 @@ class FakeWindow extends EventEmitter {
   static getFocusedWindow = () => FakeWindow.focused
   destroyed = false
   focus = vi.fn()
+  hide = vi.fn()
   getParentWindow = () => this.options.parent
   setMenu = vi.fn()
   show = vi.fn()
@@ -79,6 +80,7 @@ vi.mock('electron', () => ({
   screen: { getDisplayMatching: () => ({ workArea }), getPrimaryDisplay: () => ({ workArea }) }
 }))
 
+const { acceptPreviewCertificate, watchPreviewGuestCertificates } = await import('./preview-guest-certificates')
 const { focusedAppWindow, installPreviewGuestPopups, PREVIEW_GUEST_POPUP_CHANNEL, PREVIEW_GUEST_TAB_CHANNEL } =
   await import('./preview-guest-popups')
 const { GESTURE_LIFE_MS, GUEST_PRESS_CHANNEL, GUEST_SPEND_CHANNEL } = await import('./preview-guest-gesture')
@@ -88,7 +90,12 @@ const LINK = { disposition: 'foreground-tab', features: '', url: 'https://shop.e
 const POPUP = { disposition: 'new-window', features: 'width=500,height=600', url: 'https://accounts.example/auth' }
 
 function rig({ preview = true } = {}) {
-  const session = { setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, setDevicePermissionHandler() {} }
+  const session = {
+    getUserAgent: () => '',
+    setDevicePermissionHandler() {},
+    setPermissionCheckHandler() {},
+    setPermissionRequestHandler() {}
+  }
 
   if (preview) {
     applyPreviewGuestAttachPrefs({}, PREVIEW_GUEST_PARTITION, '/p.js', () => session as unknown as Session)
@@ -382,6 +389,75 @@ describe('installPreviewGuestPopups', () => {
 
     popup.destroy()
     assert.equal(embedder.ipc.listenerCount(PREVIEW_GUEST_POPUP_CHANNEL), 0)
+  })
+
+  test('a popup opens the local site whose certificate the user accepted in the tab, and no other', () => {
+    const { embedder, guest } = rig()
+    const local = 'https://localhost:8443/'
+
+    const opens = (contents: FakeContents, url: string) => {
+      const answer = vi.fn()
+      const error = 'net::ERR_CERT_COMMON_NAME_INVALID'
+      contents.emit('certificate-error', { preventDefault() {} }, url, error, { fingerprint: 'one' }, answer, true)
+
+      return answer.mock.lastCall?.[0]
+    }
+
+    Object.assign(guest, { hostWebContents: embedder })
+    watchPreviewGuestCertificates(guest as unknown as WebContents)
+    assert.equal(opens(guest, local), false)
+    assert.equal(acceptPreviewCertificate(embedder as unknown as WebContents, guest as unknown as WebContents), true)
+
+    click(guest)
+    const child = new FakeContents(guest.session)
+    guest.handler(POPUP).createWindow!({ webContents: child })
+
+    assert.equal(opens(child, local), true)
+    assert.equal(opens(child, 'https://localhost:9443/'), false)
+  })
+
+  describe('a page the popup cannot show moves to a tab beside its opener, once', () => {
+    function popupAt(url: string) {
+      const { embedder, guest } = rig()
+      click(guest)
+      const child = new FakeContents(guest.session)
+      guest.handler(POPUP).createWindow!({ webContents: child })
+      child.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url })
+
+      return { child, popup: windows[0], tabs: () => embedder.sent.slice(1), wanted: [[PREVIEW_GUEST_TAB_CHANNEL, { guestId: guest.id, url }]] }
+    }
+
+    test('for an HTTP sign-in request of the page, not of a frame, an image or a proxy', () => {
+      const url = 'https://accounts.example/auth?x=1#top'
+      const { child, popup, tabs, wanted } = popupAt(url)
+
+      const login = (asked: string, isRequestForNavigation = true, isProxy = false) =>
+        child.emit('login', {}, { isRequestForNavigation, url: asked }, { isProxy }, () => {})
+
+      login('https://ads.example/frame')
+      login('https://accounts.example/auth?x=1', false)
+      login('https://accounts.example/auth?x=1', true, true)
+      assert.deepEqual(tabs(), [])
+
+      login('https://accounts.example/auth?x=1')
+      login('https://accounts.example/auth?x=1')
+      assert.deepEqual(tabs(), wanted)
+      vi.runAllTimers()
+      assert.equal(popup.destroyed, true)
+    })
+
+    test('for a refused certificate of the page, not of a frame or for another failure', () => {
+      const url = 'https://localhost:8443/auth'
+      const { child, popup, tabs, wanted } = popupAt(url)
+      child.emit('did-fail-load', {}, -202, 'ERR_CERT_AUTHORITY_INVALID', 'https://ads.example/', false)
+      child.emit('did-fail-load', {}, -102, 'ERR_CONNECTION_REFUSED', url, true)
+      assert.deepEqual(tabs(), [])
+
+      child.emit('did-fail-load', {}, -202, 'ERR_CERT_AUTHORITY_INVALID', url, true)
+      assert.deepEqual(tabs(), wanted)
+      vi.runAllTimers()
+      assert.equal(popup.destroyed, true)
+    })
   })
 
   test('a guest outside the preview family opens nothing, click or not', () => {

@@ -5,6 +5,18 @@ export const enPreviewWeb: Translations['preview']['web'] = {
   embeddedPreviewHint: 'Some sites block embedded previews. Open the original page in a browser tab.',
   appFailedToBoot: 'Preview app failed to boot',
   serverNotFound: 'Server not found',
+  siteSignInTitle: 'Sign in to this site',
+  siteSignInBody:
+    'This site is asking for a user name and password. The request comes from the site, not from Hermes.',
+  siteSignInUser: 'User name',
+  siteSignInPassword: 'Password',
+  siteSignInRetry: 'The site did not accept that user name and password. Try again.',
+  siteSignInSubmit: 'Sign in',
+  certificateTitle: "This site's certificate is not trusted",
+  certificateBody: "Nothing on this computer vouches for this site's identity, so the page was not opened.",
+  certificateLocalBody:
+    'Nothing on this computer vouches for this certificate. That is common for a server on your own computer or network. Open it only if you know the server; this lasts until you quit the app.',
+  certificateOpenAnyway: 'Open anyway',
   remoteLoopback:
     'This address points at the machine running your agent, not this one. The browser pane loads pages locally, so a remote dev server needs a port forward or a reachable hostname.',
   failedToLoad: 'Preview failed to load',

@@ -125,7 +125,7 @@ describe('stopping a load', () => {
     type('nas.local:8080/notes')
     fireEvent.keyDown(field(), { key: 'Enter' })
     view.rerender(<PreviewBrowserBar {...props} loading />)
-    view.rerender(<PreviewBrowserBar {...props} failed />)
+    view.rerender(<PreviewBrowserBar {...props} loadFailed />)
 
     expect(field().value).toBe('http://nas.local:8080/notes')
   })

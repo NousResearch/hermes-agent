@@ -350,9 +350,10 @@ def test_sign_in_is_kept_while_metadata_cannot_be_discovered_again(
     srv = _signed_in(hermes_home, monkeypatch, f"{_AS1}/", _AS1, configured_client=configured_client)
     srv.save_as_before_the_record(_OTHER)
     grant, posts, held = srv.saved_grant(), list(srv.token_posts), srv.provider()
+    message = rf"The sign-in server {_AS1}/ does not publish .* stored sign-in is kept" if outage == 404 else "temporarily unavailable"
     srv.outage = outage
     for provider in (held, held, srv.provider()):
-        with pytest.raises(ConnectionError, match="stored sign-in is kept"):
+        with pytest.raises(ConnectionError, match=message):
             srv.connect(provider)
         assert (srv.saved_grant(), srv.token_posts) == (grant, posts)
 
@@ -552,7 +553,8 @@ def _accept_tokens_of_the_third_host(monkeypatch) -> None:
     (True, "only"), (False, "only"), (True, "first"), (False, "first"), (False, "challenge")])
 def test_grant_that_records_no_issuer_belongs_to_the_server_in_the_saved_details(
         hermes_home, monkeypatch, server_recorded, named, honest, configured_client, access) -> None:
-    """The resource names another server now: the grant and its client are not sent there."""
+    """The resource names another server now: the grant and its client are not sent there. While it still lists
+    the grant's own server too, in any place and with either slash, the grant is refreshed at that one."""
     prm = {"resource": _MetadataElsewhereServer.MCP_URL, "authorization_servers": [f"{_AS1}/"]}
     if honest:
         _accept_tokens_of_the_third_host(monkeypatch)
@@ -572,12 +574,19 @@ def test_grant_that_records_no_issuer_belongs_to_the_server_in_the_saved_details
     def lists_another_server_first(request):
         if named == "first" and request.url.path.startswith("/.well-known/oauth-protected-resource"):
             return srv.httpx2.Response(200, json={**prm, "authorization_servers": [f"{_AS2}/", _AS1]})
+        if request.url.host == "as1.example.com" and request.url.path == "/.well-known/oauth-authorization-server":
+            return srv.httpx2.Response(200, json={**srv._document(_AS1).json(), "issuer": _AS1})
+        if request.url.path == "/mcp" and request.headers.get("authorization") == f"Bearer at-{_AS1}":
+            return srv.httpx2.Response(200, json={"ok": True})
         return handle(request)
 
     monkeypatch.setattr(srv, "_handle", lists_another_server_first)
     srv.token_posts, srv.grants = [], []
     srv.connect()
-    assert (srv.grants, srv.token_posts) == (["authorization_code"], [(_AS2, "dcr-as2.example.com", False)])
+    if named == "first":
+        assert (srv.grants, [post[0] for post in srv.token_posts]) == (["refresh_token"], [_AS1])
+    else:
+        assert (srv.grants, srv.token_posts) == (["authorization_code"], [(_AS2, "dcr-as2.example.com", False)])
 
 
 @pytest.mark.parametrize("server_recorded", [True, False], ids=["server_recorded", "server_not_recorded"])

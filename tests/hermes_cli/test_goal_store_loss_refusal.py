@@ -127,6 +127,38 @@ class TestEstablishedStoreLost:
         assert goals.load_goal("db7").goal == "A"
 
 
+class TestRecovery:
+    def test_database_recovery_reconciles_before_mutation(self, hermes_home, monkeypatch):
+        """After the store returns, the manager re-reads before trusting its own cache.
+
+        A mutation attempted while the store was gone is refused, and the cache must not be taken
+        as truth once the store answers again: a goal another writer changed meanwhile is adopted.
+        """
+        mgr = GoalManager("rec1")
+        mgr.set("A")
+        real = goals._get_session_db
+
+        monkeypatch.setattr(goals, "_get_session_db", lambda: None)
+        try:
+            assert _dispatch(mgr, "B").error
+        finally:
+            monkeypatch.setattr(goals, "_get_session_db", real)
+
+        # Another writer replaces the goal while our store was unreachable.
+        other = GoalManager("rec1")
+        other.set("C")
+
+        mgr.refresh()
+        assert mgr.state is not None and mgr.state.goal == "C", (
+            "recovery must adopt the durable row, not the stale cache")
+        assert mgr._authority_invalid is False
+
+        result = _dispatch(mgr, "add late")
+        assert not result.error
+        assert goals.load_goal("rec1").goal == "C"
+        assert goals.load_goal("rec1").subgoals == ["late"]
+
+
 class TestBootstrapWindowPreserved:
     def test_explicit_memory_only_mode_preserves_supported_behavior(self, hermes_home, monkeypatch):
         """No row has ever existed: the write is dropped and the in-memory goal still works."""

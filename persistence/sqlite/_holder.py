@@ -929,6 +929,33 @@ class StoreHolder:
         return conn
 
     @staticmethod
+    def _settle_failed_attempt(conn: sqlite3.Connection,
+                               on_rolled_back: Optional[Callable[[], None]],
+                               ) -> tuple[bool, bool, bool]:
+        """Roll back a failed attempt and report what it proved.
+
+        Returns ``(stored_nothing, reported, unprovable)``. A COMMIT that ended the transaction
+        itself may have landed, so the transaction being still open is the only proof of a
+        noncommit — and only if the rollback then succeeds. A rollback that FAILS settles nothing
+        either way: SQLite's own teardown may have committed, so nothing is reported and the
+        settlement stays unknown rather than denying a write that may have landed.
+        """
+        if not conn.in_transaction:
+            # Nothing to roll back and nothing stored: the write never opened a transaction.
+            return False, False, False
+        try:
+            conn.rollback()
+        except Exception:  # health: allow BLE001 -- a rollback that fails settles nothing either way
+            # The rollback is unconditional — a failed attempt must never leave its transaction
+            # open for the next writer — but it proves nothing, so nothing is reported.
+            return False, on_rolled_back is not None, on_rolled_back is not None
+        if on_rolled_back is not None:
+            on_rolled_back()
+            return True, True, False
+        # Rolled back with no reporter: it certainly stored nothing, but nobody asked to be told.
+        return True, False, False
+
+    @staticmethod
     def _report_terminal(callback: Optional[Callable[[bool], None]], stored_nothing: bool) -> None:
         """Tell the caller what the FINAL attempt of this logical write settled.
 
@@ -984,6 +1011,8 @@ class StoreHolder:
             # stable post-close state (identity cleared → adopt / reopen path).
             fn_started = False
             settled_nothing = False
+            attempt_reported = False  # this attempt already reported itself; never report it twice
+            rollback_unprovable = False  # the rollback itself failed, so nothing is proved
             try:
                 with writer_mutex_until(self._lock, deadline, db=self, site=write_site(fn)):
                     self._raise_if_db_replaced()
@@ -994,16 +1023,11 @@ class StoreHolder:
                         result = fn(conn)
                         conn.commit()
                     except BaseException:
-                        # A COMMIT that ended the transaction itself may have landed; one that left it open did not.
-                        still_open = on_rolled_back is not None and conn.in_transaction
-                        settled_nothing = bool(conn.in_transaction)
-                        try:
-                            conn.rollback()
-                        except Exception:  # health: allow BLE001 S110 -- a failed rollback must not hide the error re-raised
-                            still_open = False
-                            settled_nothing = False
-                        if on_rolled_back is not None and still_open:
-                            on_rolled_back()
+                        # A COMMIT that ended the transaction itself may have landed; one that left
+                        # it open did not. Whether this attempt stored nothing is only provable if
+                        # the rollback succeeded — see ``_settle_failed_attempt``.
+                        settled_nothing, attempt_reported, rollback_unprovable = (
+                            self._settle_failed_attempt(conn, on_rolled_back))
                         raise
                 # Success: this attempt stored its work, so any earlier failed attempt's
                 # "stored nothing" report no longer describes the outcome the caller sees.
@@ -1022,6 +1046,7 @@ class StoreHolder:
                 # No transaction began; preserve local contention attribution and never replay it.
                 if on_rolled_back is not None:
                     on_rolled_back()  # the callback never ran: nothing was stored
+                    attempt_reported = True
                 self._report_terminal(on_attempt_settled, True)
                 raise
             except (SessionCompressionInProgressError, CompressionInProgress):
@@ -1046,7 +1071,8 @@ class StoreHolder:
                 # decision so a later attempt that then fails cannot inherit a stale assumption,
                 # and an error that finally propagates carries the truth about the attempt that
                 # raised it.
-                if on_rolled_back is not None and (not fn_started or settled_nothing):
+                if (on_rolled_back is not None and not attempt_reported and not rollback_unprovable
+                        and (not fn_started or settled_nothing)):
                     on_rolled_back()
                 # 'no more rows' is a transient engine error on contended WAL appends (some builds
                 # raise it as InterfaceError, a sibling of DatabaseError): retry like locked/busy.
@@ -1097,8 +1123,10 @@ class StoreHolder:
                     if self._is_structural_corruption_error(exc):
                         self._halt_db_corrupt(exc)
                 # Terminal for this logical write: report what the FINAL attempt settled, so a
-                # caller cannot inherit an earlier retry's "stored nothing" as the outcome.
-                self._report_terminal(on_attempt_settled, not fn_started or settled_nothing)
+                # caller cannot inherit an earlier retry's "stored nothing" as the outcome. A
+                # failed rollback proves nothing, so it reports "unknown" rather than a noncommit.
+                self._report_terminal(on_attempt_settled,
+                                      (not fn_started or settled_nothing) and not rollback_unprovable)
                 raise
 
     def _write_sql(

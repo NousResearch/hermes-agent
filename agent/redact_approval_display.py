@@ -81,6 +81,7 @@ _HEREDOC_RE = re.compile(r"""<<(-?)[ \t]*((?:'[^'\n]*'|"[^"\n]*"|\\.|[\w.+-])+)"
 _QUOTED_RE = re.compile(r"'[^']*+'")
 _ANSI_C_QUOTED_RE = re.compile(r"'(?:\\.|[^'\\])*+'", re.DOTALL)
 _WORD_RE = re.compile(r"[^\s\"'=]+")
+_WORK_PER_CHAR, _WORK_FLOOR = 4, 1_000_000  # characters masked per command, a fraction of a second
 _GUARD = "x "  # keeps a piece that does not start a command from matching the start-of-line rules
 
 
@@ -94,6 +95,10 @@ class ShellCommand(str):
         self = super().__new__(cls, text)
         self.masked = masked
         return self
+
+
+class _OverBudget(Exception):
+    """The command holds more pieces than are worth masking one by one."""
 
 
 def mask_around_substitutions(value: str) -> str:
@@ -211,14 +216,27 @@ def _scan(text: str, i: int, closer: str, depth: int) -> tuple[int, list[tuple[i
 
 
 def redact_shell_text(text: str, redact: Callable[[str], str]) -> str:
-    """*redact* applied to a shell command without losing its separators or substitutions."""
+    """*redact* applied to a shell command without losing its separators or substitutions. A command that
+    would take too long piece by piece is masked whole, as plain text is."""
     from agent.redact import _redact_exact_values
     text = _redact_exact_values(text)  # a registered value may itself hold a separator
     # Only we write the mark: the same text in the command gets a name of that length the command does not use.
     taken = set(re.findall(r"\$\{HERMES_(\d+)_", text))
     own = next(name for n in count() if (name := f"{n:03}") not in taken)
     text = text.replace(SUBSTITUTION_MARK, f"${{HERMES_{own}_")
-    shown = _redact_shell(text, lambda part: _mask_reference_literals(redact(part), redact), 0)
+    left = _WORK_PER_CHAR * len(text) + _WORK_FLOOR
+
+    def bounded(part: str) -> str:
+        nonlocal left
+        left -= len(part)
+        if left < 0:
+            raise _OverBudget
+        return redact(part)
+
+    try:
+        shown = _redact_shell(text, lambda part: _mask_reference_literals(bounded(part), bounded), 0)
+    except _OverBudget:
+        shown = redact(text)
     return shown.replace(f"${{HERMES_{own}_", SUBSTITUTION_MARK)
 
 

@@ -58,7 +58,7 @@ def _forget_home_registrations(registry: set[tuple], lock: threading.Lock) -> No
 
 
 def register_from_config(cfg: Optional[dict[str, Any]], *, accept_hooks: bool = False,
-                         interactive: bool = False) -> list[ShellHookSpec]:
+                         interactive: bool = False, serves_home: bool = True) -> list[ShellHookSpec]:
     """Register every configured shell hook (idempotent); returns the newly wired specs. Skipped
     entries (unknown, malformed, not allowlisted, already registered) are logged only.
 
@@ -66,8 +66,12 @@ def register_from_config(cfg: Optional[dict[str, Any]], *, accept_hooks: bool = 
     foreground CLI command passes it. Every other caller (gateway startup and profile loads, cron
     and managed workers, tui_gateway, force-reload re-registration) never prompts: ``isatty()``
     cannot tell a hidden console or ``NUL`` from a person, and a prompt there blocks the event loop
-    until the liveness watchdog kills the gateway (#120356, #127822)."""
-    consent._process_consent_homes.add(hermes_home_key())
+    until the liveness watchdog kills the gateway (#120356, #127822).
+
+    ``serves_home=False`` (tui_gateway's agent build) does not extend this process's own opt-ins to a
+    home that is not its own."""
+    if serves_home:
+        consent._process_consent_homes.add(hermes_home_key())
     specs, _complete = _hook_specs(cfg)
     if not specs:
         return []
@@ -75,7 +79,7 @@ def register_from_config(cfg: Optional[dict[str, Any]], *, accept_hooks: bool = 
     manager, home_key = get_plugin_manager(), _home_key()
     with _registered_lock:  # an already-wired hook is never re-asked for (main checked this first)
         specs = [spec for spec in specs if _key(home_key, spec) not in _registered]
-    accept, allowed = _resolve_effective_accept(cfg, accept_hooks), allowlisted_pairs()
+    accept, allowed = accept_hooks or _accept_in_force(cfg or {}), allowlisted_pairs()
     # TTY prompt outside the lock; _wire takes the lock and re-checks.
     consented = []
     for spec in specs:

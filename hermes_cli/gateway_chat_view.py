@@ -12,10 +12,11 @@ logger = logging.getLogger(__name__)
 
 
 def client_error_text(exc):
-    """Show an ``unsupported_command`` detail; every other client error keeps its own text."""
+    """Show an ``unsupported_command`` or ``invalid_title`` detail (the owner's sentence: which
+    command, which chat holds the title); every other client error keeps its own text."""
     data = getattr(exc, "data", None)
     detail = data.get("detail") if isinstance(data, dict) else None
-    if str(exc) == "unsupported_command" and isinstance(detail, str) and detail.strip():
+    if str(exc) in {"unsupported_command", "invalid_title"} and isinstance(detail, str) and detail.strip():
         return detail
     return exc
 

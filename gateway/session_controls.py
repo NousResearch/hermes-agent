@@ -72,7 +72,7 @@ class TitleRefusal(AuthorityRefusal):
         over = len(message) - REFUSAL_DETAIL_LIMIT
         detail = message
         if title and over > 0:
-            detail = message.replace(title, title[:max(len(title) - over - 1, 0)] + '…', 1)
+            detail = message.replace(f"'{title}'", f"'{title[:max(len(title) - over - 1, 0)]}…'", 1)
         super().__init__('invalid_title', field='title', detail=detail)
         self.wire_message = message
 

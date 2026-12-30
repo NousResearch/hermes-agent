@@ -256,3 +256,25 @@ async def test_compress_shows_the_compressed_transcripts_occupancy():
     agent = _boundary_agent(kept)
     await agent.prompt([acp.text_block('/compress')], 's')
     assert _context_shown(agent) == [(200000, estimate_request_tokens_rough(kept))]
+
+
+@pytest.mark.asyncio
+async def test_a_title_the_owner_refuses_is_the_commands_reply_not_a_failed_prompt():
+    """#160463: ``/title <held name>`` ended the editor's prompt as an internal error. The owner's
+    ``invalid_title`` refusal is the command's reply, naming the chat that holds the title."""
+    from hermes_cli.gateway_client import GatewayRPCError
+    sentence = "Title 'Marketplace Watch' is already in use by session holder"
+
+    async def rpc(method, **params):
+        if method == 'session.resume':
+            return {'revision': 3, 'execution_generation': 7}
+        assert method == 'session.mutate' and params['payload'] == {'title': 'Marketplace Watch'}, (method, params)
+        raise GatewayRPCError('invalid_title', code=4001,
+                              data={'reason': 'invalid_title', 'field': 'title', 'detail': sentence})
+
+    agent = _agent(rpc)
+    response = await asyncio.wait_for(agent.prompt([acp.text_block('/title Marketplace Watch')], 's'), 5)
+    assert response.stop_reason == 'end_turn'
+    shown = [getattr(getattr(call.kwargs['update'], 'content', None), 'text', '')
+             for call in agent._conn.session_update.await_args_list]
+    assert any(sentence in text for text in shown), shown

@@ -107,8 +107,15 @@ async def _forward(agent, client, session_id, command, arg):
 
 
 async def _rename(agent, client, session_id, title):
+    from hermes_cli.gateway_mutations import DEFINITIVE_REFUSALS
     payload = {'title': title}
-    result = await agent._mutations.apply(client, session_id, 'rename', payload)
+    try:
+        result = await agent._mutations.apply(client, session_id, 'rename', payload)
+    except GatewayRPCError as exc:
+        if str(exc) not in DEFINITIVE_REFUSALS:
+            raise
+        # A held or too-long title is the command's reply, as `_mutate`'s refusals are (#160463).
+        raise CommandRefused(_refused_text('title', title, exc)) from exc
     agent._mutations.acknowledge(session_id, 'rename', payload)
     return f"Session title set: {result.get('title') or title}"
 

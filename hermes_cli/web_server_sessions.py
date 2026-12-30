@@ -270,6 +270,7 @@ async def _mutate_session_request(request, profile, session_id, *, request_id,
     from gateway.session_contract import SessionRef
     from gateway.session_mutations import mutate_session
     from hermes_cli.gateway_client import GatewayClientError
+    from persistence.conversation.sessions import CanonicalTitleLocked, TitleConflict
     from persistence.core.errors import (
         MUTATION_GUARD_REFUSALS, AuthorityRefusal, PermanentStoreError, StoreUnavailable, TransientStoreError,
     )
@@ -325,6 +326,9 @@ async def _mutate_session_request(request, profile, session_id, *, request_id,
                       detail if isinstance(detail, str) else None) from exc
     except MUTATION_GUARD_REFUSALS as exc:
         raise _refuse(409, 'session_busy') from exc
+    except (TitleConflict, CanonicalTitleLocked) as exc:
+        # The store's sentence quotes the user's title: the client gets it, the log only the code.
+        raise _refuse(400, 'invalid_title', str(exc)) from exc
     except ValueError as exc:
         raise _refuse(400, str(exc)) from exc
     except (sqlite3.Error, TransientStoreError, PermanentStoreError, StoreUnavailable) as exc:

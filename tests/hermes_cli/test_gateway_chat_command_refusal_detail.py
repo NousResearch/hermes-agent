@@ -62,13 +62,17 @@ async def test_a_non_unsupported_refusal_with_detail_is_not_swallowed():
         await forward(view, 'goal', 'pause')
 
 
-def test_chat_view_shows_detail_only_for_unsupported_command():
+def test_chat_view_shows_the_detail_of_a_readable_refusal_only():
     from hermes_cli.gateway_chat_view import client_error_text
 
     hint = '/goal runs in the telegram chat that owns this session, not from this viewer'
     refused = GatewayRPCError(
         'unsupported_command', data={'reason': 'unsupported_command', 'detail': hint})
     assert client_error_text(refused) == hint
+    # #160463: a refused /title or /branch name says which chat holds it, not a bare `invalid_title`.
+    held = "Title 'Marketplace Watch' is already in use by session holder"
+    title = GatewayRPCError('invalid_title', data={'reason': 'invalid_title', 'field': 'title', 'detail': held})
+    assert client_error_text(title) == held
 
     busy = GatewayRPCError(
         'session_busy', data={'reason': 'session_busy', 'detail': 'wait for the current turn'})

@@ -459,3 +459,40 @@ async def test_a_forwarded_title_refusal_keeps_the_owners_sentence(tmp_path, mon
             request, None, 'session-6', request_id='req-6', expected_revision=0,
             operation='sidebar', payload={'title': 'Held'})
     assert (exc.value.status_code, exc.value.detail) == (400, sentence)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('title, sentence', [
+    ('Marketplace Watch', "Title 'Marketplace Watch' is already in use by session holder"),
+    ('x' * 101, 'Title too long (101 chars, max 100)'),
+])
+async def test_an_owner_less_rename_refused_for_its_title_is_a_400_with_the_sentence(
+        tmp_path, monkeypatch, caplog, title, sentence):
+    """#160463, the offline store (no gateway owns the home): a held or too-long title is a 400
+    whose detail is the store's sentence, and nothing is renamed. The warning log names the code,
+    never the user's title (gateway/AGENTS.md: no user content in INFO+ logs)."""
+    from hermes_cli import web_server_sessions
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_read import session_row
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    request = _standalone_request(monkeypatch, tmp_path)
+    _discover(monkeypatch, None)
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        seed_session(db, 'holder', 'desktop', title='Marketplace Watch')
+        seed_messages(db, 'holder', {'role': 'user', 'content': 'a real chat, not an empty ghost that yields its name'})
+        seed_session(db, 's', 'desktop')
+        revision = session_row(db, 's')['runtime_revision']
+
+    with caplog.at_level(logging.INFO, logger='hermes_cli.web_server'):
+        with pytest.raises(HTTPException) as refused:
+            await web_server_sessions._mutate_session_request(
+                request, None, 's', request_id='rename-held', expected_revision=revision,
+                operation='rename', payload={'title': title})
+
+    assert (refused.value.status_code, refused.value.detail) == (400, sentence)
+    logged = [record.getMessage() for record in caplog.records]
+    assert any('invalid_title' in line for line in logged), logged
+    assert not any(title[:20] in line for line in logged), logged
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        assert session_row(db, 's')['title'] is None

@@ -69,12 +69,17 @@ SUPPORTED_POOL_STRATEGIES = {
 
 # Cooldowns before retrying an exhausted credential. Transient 401s cool down
 # briefly so single-key setups recover; a 429 that says an allowance is spent (402, billing or
-# quota wording) and other failures take an hour; a throttle that names no reset backs off
-# briefly (``credential_pool_errors.TRANSIENT_BACKOFF_SECONDS``, #18697).
-# Provider-supplied reset_at timestamps override these defaults.
+# quota wording) and other failures take the base cooldown below (an hour by default,
+# ``credential_pool.exhausted_cooldown_seconds`` in config.yaml); a throttle that names no
+# reset backs off briefly (``credential_pool_errors.TRANSIENT_BACKOFF_SECONDS``, #18697) and
+# is not sized by that setting. Provider-supplied reset_at timestamps override these defaults.
 EXHAUSTED_TTL_401_SECONDS = 5 * 60
-EXHAUSTED_TTL_429_SECONDS = 60 * 60
-EXHAUSTED_TTL_DEFAULT_SECONDS = 60 * 60
+_DEFAULT_EXHAUSTED_COOLDOWN_SECONDS = 60 * 60
+_MIN_EXHAUSTED_COOLDOWN_SECONDS = 60
+# Module-level defaults retained for import compatibility; the runtime base cooldown
+# resolves through ``_resolved_exhausted_cooldown_seconds()``.
+EXHAUSTED_TTL_429_SECONDS = _DEFAULT_EXHAUSTED_COOLDOWN_SECONDS
+EXHAUSTED_TTL_DEFAULT_SECONDS = _DEFAULT_EXHAUSTED_COOLDOWN_SECONDS
 # When the offending key is the sole non-DEAD entry, an hour-long bench means
 # an hour of hard failures. Throttles (429/403/5xx) reset in seconds, so a sole
 # credential cools down briefly instead.
@@ -320,6 +325,34 @@ def _is_manual_source(source: str) -> bool:
     return normalized == SOURCE_MANUAL or normalized.startswith(f"{SOURCE_MANUAL}:")
 
 
+def _resolved_exhausted_cooldown_seconds(config: Optional[dict] = None) -> int:
+    """Return the base exhausted-cooldown seconds from config.yaml.
+
+    Reads ``credential_pool.exhausted_cooldown_seconds``. Only a genuine
+    integer of at least the minimum is honoured: booleans (YAML ``true``
+    parses to ``True``, an ``int`` subclass), floats, strings and other
+    non-integers are invalid and fall back to the one-hour default rather
+    than being coerced or clamped into a short bench. This sizes only the
+    spent-allowance / billing / default base in ``_exhausted_ttl``;
+    transient throttles and provider-supplied resets are unaffected.
+    """
+    if config is None:
+        # Lazy: providers imports this module, so a top-level import would cycle.
+        from agent.credential_pool.providers import _load_config_safe
+
+        config = _load_config_safe()
+    raw: Any = None
+    if isinstance(config, dict):
+        section = config.get("credential_pool")
+        if isinstance(section, dict):
+            raw = section.get("exhausted_cooldown_seconds")
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return _DEFAULT_EXHAUSTED_COOLDOWN_SECONDS
+    if raw < _MIN_EXHAUSTED_COOLDOWN_SECONDS:
+        return _DEFAULT_EXHAUSTED_COOLDOWN_SECONDS
+    return raw
+
+
 def _exhausted_ttl(
     error_code: Optional[int],
     *,
@@ -342,15 +375,19 @@ def _exhausted_ttl(
     size (the credential may be healthy), unless the status is a true 402.
 
     *cooldown_kind* ``transient`` (a throttle that named no reset) backs off by repeat count
-    (*transient_strikes*) instead of the hour, still capped for a sole credential; ``quota`` keeps
-    the hour. A kindless row (written before kinds were recorded) keeps the status table.
+    (*transient_strikes*) instead of the base, still capped for a sole credential; ``quota``
+    keeps the base (``credential_pool.exhausted_cooldown_seconds``, an hour by default).
+    A kindless row (written before kinds were recorded) keeps the status table.
     """
     if error_code == 401:
         return EXHAUSTED_TTL_401_SECONDS
     if cooldown_kind == COOLDOWN_KIND_TRANSIENT:
         brief = transient_bench_seconds(transient_strikes)
         return min(brief, EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS) if sole_credential else brief
-    base = EXHAUSTED_TTL_429_SECONDS if error_code == 429 else EXHAUSTED_TTL_DEFAULT_SECONDS
+    # Only this base is configurable: a spent allowance (quota/billing wording,
+    # 402) or a kindless/default failure. Transient throttles returned above and
+    # provider resets never reach here (``_exhausted_until`` checks reset_at first).
+    base = _resolved_exhausted_cooldown_seconds()
     if failure_reason == FAILURE_REASON_BILLING_UNVERIFIED and error_code != 402:
         return min(base, EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS)
     is_billing = error_code == 402 or failure_reason == FAILURE_REASON_BILLING

@@ -30,6 +30,15 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # on_usage_window: opt in to fallback until a usage-window plan limit resets.
     "fallback": FallbackSection.defaults(),
     "credential_pool_strategies": {},
+    # Behavioral knobs for multi-credential pools (the keys live in auth.json).
+    "credential_pool": {
+        # Base cooldown before retrying a credential whose allowance is spent
+        # (quota/billing) or that failed by default, when the provider did not
+        # supply reset_at. Transient throttles keep their 30s/2m/5m backoff and
+        # provider resets always win. Integer seconds, minimum 60; anything
+        # else falls back to this default.
+        "exhausted_cooldown_seconds": 3600,
+    },
     "toolsets": ["hermes-cli"],
     # journal_mode: SQLite journal mode for every Hermes DB. "wal" default; use "delete" on
     # weak-fsync/shared filesystems where WAL is not crash-safe (macOS virtiofs, NFS, SMB).

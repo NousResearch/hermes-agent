@@ -459,6 +459,29 @@ def test_a_patch_reaching_a_read_only_file_changes_nothing(tmp_path, monkeypatch
 
 
 @pytest.mark.platforms("posix")
+@pytest.mark.parametrize("native", ["1", "0"], ids=["native", "shell"])
+def test_the_read_only_refusal_names_the_file_and_the_way_out(tmp_path, monkeypatch, native):
+    """It named the writer's temp file, or only "Permission denied", and offered no next step."""
+    if os.geteuid() == 0:
+        pytest.skip("root may write any file")
+    _bind_local(monkeypatch, tmp_path)
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", native)
+    locked = tmp_path / "locked.txt"
+    locked.write_text("old\n", encoding="utf-8")
+    locked.chmod(0o444)
+    _j(read_file_tool(str(locked), task_id="ro"))
+    for raw in (write_file_tool(str(locked), "new\n", task_id="ro"),
+                patch_tool(path=str(locked), old_string="old", new_string="new", task_id="ro")):
+        error = _j(raw)["error"]
+        assert f"{locked} is marked read-only" in error
+        assert "was not changed" in error and "chmod u+w" in error and ".hermes-tmp" not in error
+    assert locked.read_text(encoding="utf-8") == "old\n"
+    locked.chmod(0o644)  # the advice works
+    assert "error" not in _j(patch_tool(path=str(locked), old_string="old", new_string="new", task_id="ro"))
+    assert locked.read_text(encoding="utf-8") == "new\n"
+
+
+@pytest.mark.platforms("posix")
 @pytest.mark.parametrize("folder_mode, written", [(0o755, True), (0o555, False), (0o1777, False)],
                          ids=["own-folder", "locked-folder", "sticky-folder"])
 def test_a_file_someone_else_owns_is_written_where_the_folder_allows_it(tmp_path, monkeypatch, folder_mode, written):

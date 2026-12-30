@@ -20,13 +20,14 @@ them from there when it runs. --show-secrets prints the values instead.
 import argparse
 import contextlib
 import copy
+import functools
 import json
 import os
 import re
 import sys
 import tempfile
 from collections import OrderedDict
-from urllib.parse import quote_plus, unquote, unquote_plus, urlsplit
+from urllib.parse import parse_qsl, quote, quote_plus, unquote, unquote_plus, urlsplit
 
 BORING_HEADERS = {
     "accept-encoding", "accept-language", "connection", "content-length",
@@ -53,12 +54,27 @@ KEY_OR_CODE = re.compile(r"(?:^|[^\w-])(?:key|code)\]*$", re.IGNORECASE)
 # Broader on purpose: a header matched here is hidden AND saved, so the client loses nothing. Not
 # :authority or an author's name, and not Idempotency-Key: a client must not send that one twice.
 LOGIN_HEADER = re.compile(
-    rf"{_FIELD}|{_SECRET}|auth(?!or(?!i[sz]))|otp|mfa|session|(?<!idempotency[_-])key|sign", re.IGNORECASE)
+    rf"{_FIELD}|{_SECRET}|auth(?!or(?!i[sz]))|otp|mfa|session|(?<!idempotency[_-])key|(?<!as|de)sign(?!al)", re.IGNORECASE)
 # Credentials inside a longer string (a URL query, a GraphQL document): a name, then its value.
 NAME_IN_TEXT = re.compile(r"""(?<![\w%\[\]-])([\w%\[\]-]+)["']?\s{0,3}([:=])\s{0,3}""")
 _VALUE = r"""(?:"(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?|[^\s&,;<>}"']+)"""
 VALUE_IN_TEXT = re.compile(_VALUE)
 SCHEME_IN_TEXT = re.compile(rf"(\bbearer\s+|\bbasic\s+(?=[\w+/]*[\d=])){_VALUE}", re.IGNORECASE)
+
+# "name=value" pairs that are no credential even in a cookie or below a field such as "session": ids with
+# the name of what they identify, preferences, dates, and what a Digest or OAuth header repeats of its
+# request. Longer or signed values are not taken for one.
+_THING = (r"(?:user|account|customer|member|profile|project|org(?:ani[sz]ation)?|team|tenant|workspace|company"
+          r"|group|store|shop|site|client|owner)")
+PLAIN_PAIR = re.compile(
+    rf"(?:^|[^a-z]|(?-i:(?<=[a-z])(?=[A-Z])))(?:(?:{_THING}[_.-]?(?:uu)?id|uid)=[\w|-]{{1,36}}"
+    rf"|(?:{_THING}(?:[_.-]?(?:name|slug))?|username|role|plan|theme|lang(?:uage)?|locale|time[_-]?zone|tz|currency"
+    r"|country|region)=[\w ./+-]{1,19}|e?mail=[^\s@]+@[^\s@]+"
+    r"|(?:at|exp|iat|nbf|expires(?:[_-]?in)?|expiry|expiration|created|updated|date|time|timestamp|ts)=\d{1,13}"
+    r"|(?:ur[il]|path|href|next|return(?:[_-]?to)?|redirect(?:[_-]?(?:to|ur[il]))?)=/[^\s=]*|nc=[0-9a-f]{8}"
+    r"|(?:realm|qop|alg(?:orithm)?|method|version)=[\w ./:@+-]{1,60}"
+    r"|[\w-]+=(?:\d{4}-\d\d-\d\d(?:[T ][\d:.+Z-]*)?|[A-Z][a-z]{2}, \d\d[ -][A-Z][a-z]{2}[ -][\w: ]+))$", re.IGNORECASE)
+PLAIN_URL = re.compile(r"(?:https?|wss?)://(?![^/\s]*@|\S*[\w-]{20})\S+", re.IGNORECASE)
 
 
 def is_secret_name(name: str) -> bool:
@@ -75,16 +91,43 @@ def is_secret(name: str, value, in_url: bool = False) -> bool:
     return is_secret_name(name)
 
 
+def is_plain(name: str, value: str) -> bool:
+    """For a single value. A long one is not searched: that would take the square of its length."""
+    if len(name) + len(value) > 200:
+        return False
+    return bool(PLAIN_URL.fullmatch(value)
+                or ("=" not in value and not is_secret_name(name) and PLAIN_PAIR.search(f"{name}={value}")))
+
+
+def pairs(items) -> list:
+    """The names and values of a HAR list, which some recorders write as null or with null in it."""
+    return [(str(i.get("name") or ""), str(i.get("value") or "")) for i in items or []]
+
+
+@functools.cache
+def spelled_char(c: str) -> str:
+    code = quote(c, safe="", errors="replace")
+    if code == c:
+        return re.escape(c)
+    # A space may be the + of a query that was decoded as a form.
+    return r"(?:[ +]|%(?:25)*2[0Bb])" if c == " " else f"(?:{re.escape(c)}|(?i:{code.replace('%', '%(?:25)*')}))"
+
+
+def spelled(word: str) -> str:
+    """A pattern for ``word`` with any of its characters percent-encoded, also more than once."""
+    return "".join(map(spelled_char, word))
+
+
 def any_of(words: list, depth: int = 5) -> str:
     """A pattern for any of ``words``, given longest first. Grouped by how they start: a recording in
     which every request is signed anew has thousands, and a flat list is tried word by word."""
     if len(words) < 4 or not depth:
-        return "|".join(map(re.escape, words))
+        return "|".join(map(spelled, words))
     start = os.path.commonprefix(words)
     groups = {}
     for word in words:
         groups.setdefault(word[len(start):][:1], []).append(word[len(start):])
-    return f"{re.escape(start)}(?:{'|'.join(any_of(groups[c], depth - 1) for c in sorted(groups, reverse=True))})"
+    return f"{spelled(start)}(?:{'|'.join(any_of(groups[c], depth - 1) for c in sorted(groups, reverse=True))})"
 
 
 def path_template(path: str) -> str:
@@ -116,25 +159,71 @@ class Redactor:
     header or a credential field shows up again (under another name, in a path)."""
 
     def __init__(self, entries: list):
-        self._found = set()
-        for entry in entries:
-            for h in entry["request"].get("headers", []):
-                if LOGIN_HEADER.search(h["name"]):
-                    self._found.update([h["value"], *re.split(r"[;\s]+", h["value"])])
-                    self._found.update(c.partition("=")[2].strip() for c in h["value"].split(";"))
-        self._learn()
+        self._found, self._seen, self._known = set(), set(), re.compile(r"(?!)")  # nothing is known yet: read values as recorded
         for entry in copy.deepcopy(entries):  # a dry run: hiding a field adds its value
+            self.sent_and_set(entry["request"], entry.get("response", {}))
             self.entry(entry, "")
-        self._learn()
-
-    def _learn(self) -> None:
         # Short or word-like values (lang=en-US, theme=default) would blank out ordinary text.
-        known = {v for k in self._found for v in (k, unquote(k)) if len(v) >= 8 and (len(v) >= 20 or re.search(r"\d", v))}
+        known = {v for k in self._found for v in (k, unquote(k))
+                 if len(unquote(k)) >= 8 and (len(unquote(k)) >= 20 or re.search(r"\d", unquote(k)))}
         words = any_of(sorted(known, key=len, reverse=True))
         self._known = re.compile(r"(?<![\w-])eyJ[\w-]{8,}\.[\w.-]+" + (words and f"|{words}"))  # JWTs too
+        self._found = None
+
+    def sent_and_set(self, req: dict, resp: dict) -> None:
+        """Learn the values of login headers and cookies. The summary shows neither, only their echoes."""
+        cookies = pairs(req.get("cookies")) + pairs(resp.get("cookies"))
+        for name, value in pairs(req.get("headers")):
+            if name.lower() == "cookie":
+                cookies += [pair.partition("=")[::2] for pair in value.split(";")]
+            elif LOGIN_HEADER.search(name) and not is_plain(name, value):
+                self.learn(name, value)
+                cookies += [("", part) for part in re.split(r"[;\s]+", value) if "=" not in part]
+                for part in re.split(r"[;,&\s]+", value):
+                    name, equals, single = part.partition("=")
+                    if equals and not is_plain(name, single):
+                        cookies += [(name, single), ("", part)]
+        for name, value in pairs(resp.get("headers")):
+            if name.lower() == "set-cookie":  # several can be joined into one; attributes follow the first ;
+                each = re.split(r"\n|,\s+(?=[^;,=\s]+=)", value)
+                cookies += [c.partition(";")[0].partition("=")[::2] for c in each]
+            else:
+                self.field(name, value)
+        for name, value in cookies:
+            self.learn(name.strip(), value.strip().strip('"'))
+
+    def learn(self, name: str, value: str, below: bool = False) -> None:
+        """Look for ``value`` in the whole recording, unless it is plainly an ordinary one: hiding a user
+        id or a base URL everywhere would hide the endpoints. ``below``: it sits below a credential field."""
+        if self._found is None or not value or (name, value, below) in self._seen:  # each request repeats the login
+            return
+        self._seen.add((name, value, below))
+        decoded = unquote(value)
+        self.text(decoded)  # a credential inside it
+        if decoded.lstrip()[:1] in ("{", "["):
+            with contextlib.suppress(ValueError, RecursionError):
+                self.data(json.loads(decoded), name, below or is_secret_name(name))
+        if not is_plain(name, decoded):
+            self._found.update((value, re.sub(r"^[a-z][\w-]{1,15}\s+(?=\S+$)", "", value, flags=re.IGNORECASE)))
+
+    def learn_in_text(self, value: str) -> None:
+        """Learn a value cut out of a longer string, without what surrounds it there."""
+        if self._found is None:
+            return
+        if value[0] in "\"'":
+            inner = value[1:].removesuffix(value[0])
+            self._found.add(inner)
+            with contextlib.suppress(ValueError):
+                self._found.add(json.loads(f'"{inner}"'))
+        else:
+            self._found.update((re.split("[#)]", value)[0], value.partition("#")[0].rstrip(".:!?)]*`\\")))
+
+    def _scheme(self, m: re.Match) -> str:
+        self.learn_in_text(m[0][len(m[1]):])
+        return m[1] + HIDDEN
 
     def text(self, text: str) -> str:
-        text = SCHEME_IN_TEXT.sub(lambda m: m[1] + HIDDEN, self._known.sub(HIDDEN, text))
+        text = SCHEME_IN_TEXT.sub(self._scheme, self._known.sub(HIDDEN, text))
         shown, end = [], 0
         for name in NAME_IN_TEXT.finditer(text):
             field = unquote(name[1])
@@ -144,6 +233,9 @@ class Redactor:
             # Judge f(key:THEME){name} by THEME; a value that is hidden is hidden up to the next separator.
             if value and is_secret(field, value[0].strip("\"'") if value[0][0] in "\"'" else value[0].partition(")")[0],
                                    in_url=name[2] == "="):
+                # Not f($login: LoginCredentialsInput): an unquoted word after a colon is a type or a constant.
+                if not KEY_OR_CODE.search(field) and (name[2] == "=" or value[0][0] in "\"'" or re.search(r"\d", value[0])):
+                    self.learn_in_text(value[0])
                 shown += text[end:name.end()], HIDDEN
                 end = value.end()
         return "".join(shown) + text[end:]
@@ -151,7 +243,8 @@ class Redactor:
     def field(self, name: str, value: str) -> str:
         if not is_secret(name, value, in_url=True):
             return self.data(value)
-        self._found.add(value)
+        if not KEY_OR_CODE.search(name):  # ?key=PROJ-12345 is often an ordinary id used in paths
+            self.learn(name, value)
         return HIDDEN
 
     def form_field(self, pair: str) -> str:
@@ -164,11 +257,11 @@ class Redactor:
         if isinstance(value, (dict, list)):
             secret = secret or is_secret_name(name)
             if isinstance(value, dict):
-                return {self.text(k): self.data(v, k, secret) for k, v in value.items()}
+                return {self.text(k): self.data(v, f"{name.rpartition('.')[2]}.{k}", secret) for k, v in value.items()}
             return [self.data(v, name, secret) for v in value]
         if value not in (None, "", True, False) and (secret or is_secret(name, value)):
-            if not KEY_OR_CODE.search(name):  # {"key": "PROJ-12345"} is often an ordinary id used in paths
-                self._found.add(str(value))
+            if secret or not KEY_OR_CODE.search(name):  # {"key": "PROJ-12345"}: as in field()
+                self.learn(name, str(value), below=secret)
             return HIDDEN
         if isinstance(value, str):
             return (self.json(value) if value.lstrip()[:1] in ("{", "[") else None) or self.text(value)
@@ -206,6 +299,11 @@ class Redactor:
                 h["value"] = HIDDEN
         for q in req.get("queryString", []):
             q["name"], q["value"] = self.text(q["name"]), self.field(q["name"], q["value"])
+        url = urlsplit(req["url"])
+        for name, value in parse_qsl(f"{url.query}&{url.fragment}", keep_blank_values=True):
+            self.field(name, value)  # only to learn it: har_capture_cdp.py leaves queryString empty
+        for name, value in pairs(req.get("postData", {}).get("params")):
+            self.field(name, value)
         for holder in (req.get("postData", {}), content):
             if holder.get("text"):
                 holder["text"] = self.body(holder.get("mimeType"), holder["text"])

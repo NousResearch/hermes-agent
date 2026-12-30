@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import threading
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -275,6 +276,157 @@ def test_a_credential_field_value_is_hidden_wherever_it_shows_up_again(tmp_path)
         assert value not in out
     saved = json.loads((tmp_path / "out.login.json").read_text(encoding="utf-8"))
     assert saved["GET https://api.example.com/v1/s/[hidden]"] == {"x-ref": issued}
+
+
+_API = "https://api.example.com/v1"
+
+
+def _echo(value: str, seen: str = "") -> dict:
+    """A later request that repeats ``value`` in its path, an ordinary header and a neutral field."""
+    return _entry(f"{_API}/s/{seen or value}/x", {"X-Ref": seen or value}, response=json.dumps({"ref": value, "n": "ok"}))
+
+
+def _with(entry: dict, *, request=None, response=None) -> dict:
+    entry["request"].update(request or {})
+    entry["response"].update(response or {})
+    return entry
+
+
+_T = "Tok7777Secret-TEST"
+
+
+@pytest.mark.parametrize("echo_first", [False, True])
+@pytest.mark.parametrize("source, value", [
+    (_entry(f"{_API}/check?access_token={_T}", {}), _T),  # as har_capture_cdp.py records it: no queryString
+    (_entry(f"{_API}/cb#access_token={_T}", {}), _T),
+    (_entry(f"{_API}/check?access_token=Ab3+7777Secret", {}), "Ab3+7777Secret"),
+    (_with(_entry(f"{_API}/a", {}), response={"headers": [{"name": "Set-Cookie", "value": f"s1={_T}; Path=/; Expires=Wed, 30 Dec 2026 10:00:00 GMT"}]}), _T),
+    (_with(_entry(f"{_API}/a", {}), response={"headers": [{"name": "set-cookie", "value": f"a=b; Expires=Wed, 30 Dec 2026 10:00:00 GMT, s1={_T}; Path=/"}]}), _T),
+    (_with(_entry(f"{_API}/a", {}), response={"headers": [{"name": "set-cookie", "value": f"a=b; Path=/\ns1={_T}"}]}), _T),
+    (_with(_entry(f"{_API}/a", {}), response={"headers": [{"name": "X-Subject-Token", "value": _T}]}), _T),
+    (_with(_entry(f"{_API}/a", {}), response={"headers": [{"name": "Location", "value": f"/cb?access_token={_T}#top"}]}), _T),
+    (_with(_entry(f"{_API}/a", {}), response={"cookies": [{"name": "s1", "value": _T}]}), _T),
+    (_with(_entry(f"{_API}/a", {}), request={"postData": {"mimeType": "multipart/form-data", "params": [{"name": "password", "value": _T}]}}), _T),
+    (_entry(f"{_API}/a", {"Cookie": f'lang=en-US; s1="{_T}"'}), _T),
+    (_entry(f"{_API}/a", {"Cookie": "user_id=12345678.Sig-TEST-99"}), "12345678.Sig-TEST-99"),
+    (_entry(f"{_API}/a", {"X-Auth-Info": f"access_token={_T}; uid=12345"}), _T),
+    (_entry(f"{_API}/a", {"X-Auth-Info": f"v2 {_T} web"}), _T),
+    (_entry(f"{_API}/a", {"X-Auth-Info": f"ticket={_T},uid=12345"}), _T),
+    (_entry(f"{_API}/a", {"Cookie": f"back=%2Fcb%3Faccess_token%3D{_T}%26page%3D2"}), _T),
+    (_entry(f"{_API}/a", {}, response=json.dumps({"next": f"/cb?access_token={_T}#done"})), _T),
+    (_entry(f"{_API}/a", {}, response=json.dumps({"log": f"(use Bearer {_T})"})), _T),
+    (_entry(f"{_API}/a", {}, response=json.dumps({"log": f"sent Bearer {_T}."})), _T),
+    (_entry(f"{_API}/a", {}, response=json.dumps({"log": f"token: {_T}"})), _T),
+    (_entry(f"{_API}/a", {}, response=json.dumps({"authorization": f"Bearer {_T}"})), _T),
+    (_entry(f"{_API}/a", {}, response=json.dumps({"authorization": f"Token {_T}"})), _T),
+    (_entry(f"{_API}/a", {}, post=("application/json", json.dumps({"query": '{ login(password: "pw\\"7777Secret") }'}))), 'pw"7777Secret'),
+    (_entry(f"{_API}/a", {}, response=json.dumps({"credentials": {"key": _T}})), _T),
+    (_entry(f"{_API}/a", {}, response=json.dumps({"token": {"value": _T}})), _T),
+    (_entry(f"{_API}/a", {}, response=json.dumps({"session": {"id": _T}})), _T),
+    (_entry(f"{_API}/a", {}, response=json.dumps({"credentials": {"url": "https://bob:pw7777Secret@git.example.com/r"}})), "https://bob:pw7777Secret@git.example.com/r"),
+    (_entry(f"{_API}/a", {}, response=json.dumps({"session": json.dumps({"v": _T})})), _T),
+    (_entry(f"{_API}/a", {}, response=json.dumps({"session": {"url": f"https://api.example.com/x?access_token={_T}"}})), _T),
+])
+def test_a_hidden_value_is_hidden_in_every_later_place(tmp_path, source, value, echo_first):
+    """Wherever a recording first shows a credential, its bare value is recognised, in either order."""
+    entries = [source, _echo(value, urllib.parse.quote(value, safe=""))]
+    out = _summary(tmp_path / "out.har", entries[::-1] if echo_first else entries)
+
+    assert "Secret" not in out and "Sig-TEST" not in out
+    assert f"=== GET {_API}/s/[hidden]/x  " in out
+    assert '{"ref": "[hidden]", "n": "ok"}' in out
+    saved = json.loads((tmp_path / "out.login.json").read_text(encoding="utf-8"))
+    assert saved[f"GET {_API}/s/[hidden]/x"] == {"x-ref": urllib.parse.quote(value, safe="")}
+
+
+@pytest.mark.parametrize("seen", [
+    "Ab3%2Bcd%2FEf9%3D%3Dxyz123", "Ab3%2bcd%2fEf9%3d%3dxyz123", "Ab3%2Bcd/Ef9%3D%3Dxyz123", "Ab3%252Bcd%252FEf9%253D%253Dxyz123"])
+def test_a_percent_encoded_copy_is_hidden_and_saved(tmp_path, seen):
+    login = {"access_token": "Ab3+cd/Ef9==xyz123", "session": "a%2C1%2C"}
+    out = _summary(tmp_path / "out.har", [
+        _entry(f"{_API}/login", {}, response=json.dumps(login)), _echo("Ab3+cd/Ef9==xyz123", seen),
+        _entry(f"{_API}/list", {"X-Cols": "a%2C1%2C"})])
+
+    assert "xyz123" not in out
+    assert "x-cols: a%2C1%2C" in out  # four characters once decoded: too short to look for
+    saved = json.loads((tmp_path / "out.login.json").read_text(encoding="utf-8"))
+    assert saved == {f"GET {_API}/s/[hidden]/x": {"x-ref": seen}}
+
+
+@pytest.mark.parametrize("echo_first", [False, True])
+@pytest.mark.parametrize("source", [
+    _entry(f"{_API}/me", {}, response=json.dumps({"session": {
+        "user_id": "usr_1234567", "user": {"id": "usr_7654321", "email": "alice1@example.com"}, "projectId": "PROJECT-12345",
+        "base": "https://api.example.com/v1", "updated_at": "2026-12-30T10:00:00Z", "expires_at": 1798660475}})),
+    _entry(f"{_API}/a", {"Cookie": "user_id=usr_1234567; uid=usr_7654321; last_project=PROJECT-12345; theme=dark-2026"}),
+    _with(_entry(f"{_API}/a", {}), response={"headers": [{"name": "Set-Cookie", "value": "user_id=usr_1234567; Path=/"}]}),
+    _entry(f"{_API}/a", {"Cookie": "home=https%3A%2F%2Fapi.example.com%2Fv1; user_id=usr%5F1234567"}),
+    _entry(f"{_API}/a?key=PROJECT-12345", {}, query=[("key", "PROJECT-12345"), ("code", "usr_1234567")]),
+    _entry(f"{_API}/a", {}, post=("application/x-www-form-urlencoded", "code=PROJECT-12345&key=usr_1234567")),
+    _entry(f"{_API}/a", {}, response=json.dumps({"next": "/x?key=PROJECT-12345&code=usr_1234567"})),
+    _entry(f"{_API}/a", {"X-Assignment-Id": "PROJECT-12345", "X-Session-User-Id": "usr_1234567"}),
+])
+def test_ordinary_ids_do_not_hide_the_endpoints(tmp_path, source, echo_first):
+    """Hidden where they stand at most: each user's endpoint stays readable and nothing is saved for it."""
+    body = json.dumps({"owner": "usr_1234567", "mail": "alice1@example.com", "at": "2026-12-30T10:00:00Z",
+                       "t": 1798660475, "next": "https://api.example.com/v1/more"})
+    later = [_entry(f"{_API}/users/usr_1234567/items", {"X-User": "usr_1234567", "X-Project": "PROJECT-12345"}, response=body),
+             _entry(f"{_API}/users/usr_7654321/items", {}), _entry(f"{_API}/projects/PROJECT-12345", {})]
+    out = _summary(tmp_path / "out.har", [*later, source] if echo_first else [source, *later])
+
+    for path in ("users/usr_1234567/items", "users/usr_7654321/items", "projects/PROJECT-12345"):
+        assert f"=== GET {_API}/{path}  (x1)" in out
+    for line in ("x-user: usr_1234567", "x-project: PROJECT-12345", body):
+        assert f"    {line}\n" in out
+    login_file = tmp_path / "out.login.json"
+    assert not login_file.exists() or list(json.loads(login_file.read_text(encoding="utf-8"))) == [f"GET {_API}/a"]
+
+
+@pytest.mark.parametrize("value", [None, [{"name": "x"}, {"name": "X-CSRF-Token", "value": None}, {"name": "password", "value": 12345678}, {"value": "v"}]])
+def test_a_recording_with_nulls_in_its_lists_is_summarised(tmp_path, value):
+    entry = _with(_entry(f"{_API}/a", {}), request={"cookies": value, "postData": {"params": value}}, response={"cookies": value, "headers": value})
+
+    assert f"=== GET {_API}/a  (x1)" in _summary(tmp_path / "out.har", [entry])
+
+
+def test_long_values_sent_with_every_request_do_not_slow_the_summary(tmp_path):
+    """4 KB cookies and tokens on 400 requests took 19 s when each was searched for a date every time."""
+    cookie = "; ".join(f"__Secure-s.{n}={'Ab3dEf9h' * 490}" for n in range(2))
+    done = _summary(tmp_path / "out.har", [_entry(f"{_API}/a", {"Cookie": cookie, "Authorization": "Bearer " + "Ab3dEf9h" * 490}, response=json.dumps({"session": {"data": "Ab3dEf9h" * 20000}}))] * 400)
+
+    assert "(x400)" in done  # _summary gives up after a minute
+
+
+def test_what_a_login_header_repeats_of_its_request_stays_readable(tmp_path):
+    """Digest names the path in every header: hiding it everywhere would merge the endpoints."""
+    paths = ["/v1/items/list", "/v1/network/interfaces", "/v1/items/7/log"]
+    out = _summary(tmp_path / "out.har", [
+        *(_entry(f"https://api.example.com{path}", {"Authorization": f'Digest username="alice-2024", realm="camera-2024-login", nonce="nonce-TEST-{n}",'
+                 f' uri="{path}", qop=auth, nc=0000000{n + 1}, algorithm=SHA-256-sess, response="resp-TEST-{n}"'}) for n, path in enumerate(paths)),
+        _entry(f"{_API}/teams/team-12345/PROJECT-12345", {"X-Auth-Groups": "team-12345,PROJECT-12345", "X-Auth-Info": '{"user_id": 12345678, "a": 1}'}),
+        _entry(f"{_API}/info", {}, response=json.dumps({"alg": "SHA-256-sess", "at": "camera-2024-login", "n": 100000001, "id": 12345678, "x": "resp-TEST-1 nonce-TEST-2"}))])
+
+    for path in ("/v1/items/list", "/v1/network/interfaces", "/v1/items/{id}/log", "/v1/teams/team-12345/PROJECT-12345"):
+        assert f"=== GET https://api.example.com{path}  (x1)" in out
+    assert '{"alg": "SHA-256-sess", "at": "camera-2024-login", "n": 100000001, "id": 12345678, "x": "[hidden] [hidden]"}' in out
+
+
+def test_two_users_keep_their_own_login_headers(tmp_path):
+    _summary(tmp_path / "out.har", [
+        _entry(f"{_API}/users/{user}/items", {"Cookie": f"user_id={user}; s1={token}"})
+        for user, token in (("usr_1234567", "tok-TEST-1"), ("usr_7654321", "tok-TEST-2"))])
+
+    saved = json.loads((tmp_path / "out.login.json").read_text(encoding="utf-8"))
+    assert saved == {f"GET {_API}/users/usr_1234567/items": {"cookie": "user_id=usr_1234567; s1=tok-TEST-1"},
+                     f"GET {_API}/users/usr_7654321/items": {"cookie": "user_id=usr_7654321; s1=tok-TEST-2"}}
+
+
+def test_a_graphql_type_name_is_not_looked_for_elsewhere(tmp_path):
+    out = _summary(tmp_path / "out.har", [
+        _entry(f"{_API}/g", {}, method="POST", post=("application/json", json.dumps({"query": "mutation($credentials: ProviderCredentialsInput!) { a }"}))),
+        _entry(f"{_API}/types", {}, response='{"name": "ProviderCredentialsInput"}')])
+
+    assert '{"name": "ProviderCredentialsInput"}' in out
 
 
 def test_every_one_of_many_issued_values_is_hidden(tmp_path):

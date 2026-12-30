@@ -82,6 +82,7 @@ class ShellHookSpec(_ToolMatcherMixin):
     async_rewake: bool = False
     max_consecutive_wakes: int = DEFAULT_MAX_CONSECUTIVE_WAKES
     compiled_matcher: Optional[re.Pattern] = field(default=None, repr=False)
+    _valid_fail_closed: bool = field(default=True, repr=False, compare=False)
 
 
 def iter_configured_hooks(cfg: Optional[dict[str, Any]]) -> list[ShellHookSpec]:
@@ -186,7 +187,8 @@ def _parse_single_entry(event: str, index: int, raw: Any,
     # ``fail_closed`` (canonical) wins over ``failClosed`` (Cursor/Claude-Code compat); an entry
     # that sets neither inherits the ``hooks.fail_closed_default`` policy (false by default).
     fail_closed = raw.get("fail_closed", raw.get("failClosed", fail_closed_default))
-    if not isinstance(fail_closed, bool):
+    valid_fail_closed = isinstance(fail_closed, bool)
+    if not valid_fail_closed:
         warn(".fail_closed must be a boolean (got %r); using the hooks.fail_closed_default policy (%s)",
              fail_closed, fail_closed_default)
         fail_closed = fail_closed_default
@@ -198,7 +200,8 @@ def _parse_single_entry(event: str, index: int, raw: Any,
         warn(".fail_closed=true is ignored with async_rewake: a background hook cannot block what fired it")
         fail_closed = False
     return ShellHookSpec(event=event, command=command.strip(), matcher=matcher, timeout=timeout,
-                         fail_closed=fail_closed, async_rewake=rewake[0], max_consecutive_wakes=rewake[1])
+                         fail_closed=fail_closed, async_rewake=rewake[0], max_consecutive_wakes=rewake[1],
+                         _valid_fail_closed=valid_fail_closed)
 
 
 def _parse_rewake(event: str, raw: dict, warn: Callable[..., None]) -> Optional[tuple[bool, int]]:

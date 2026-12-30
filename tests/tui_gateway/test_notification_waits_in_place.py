@@ -188,6 +188,10 @@ def test_a_result_reaches_the_session_of_the_profile_that_started_the_process(po
     wait_until(lambda: got("alice-tab", "two") and got("bob-tab", "three"), what="both results")
     passes(2)
     assert not [(sid, text) for sid, text in turns if ("three" in text) is (sid == "alice-tab")]
+    # Left in the queue for the open session, not parked by the other one.
+    evt = {"type": "completion", "session_key": "main", "owner_home": records["alice"]}
+    assert server._notification_event_belongs_elsewhere("bob-tab", server._sessions["bob-tab"], evt)
+    assert not server._notification_event_belongs_elsewhere("alice-tab", server._sessions["alice-tab"], evt)
 
 
 def test_judging_a_burst_reads_each_store_once_and_a_failed_read_is_judged_again(monkeypatch, tmp_path):

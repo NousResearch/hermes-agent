@@ -1494,8 +1494,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         if self._completion_notification_batches_stopping:
             return False
         # A route key alone is not ownership: /new can leave old and new pins
-        # in the same queue. Never settle one pin on another pin's acceptance.
-        key = self._event_route_key(evt, (*self._COMPLETION_BATCH_KEY_FIELDS, "parent_session_id", "origin_session_id"))
+        # in the same queue, and two profiles can share an API session's id. Never settle one on another's acceptance.
+        key = self._event_route_key(evt, (*self._COMPLETION_BATCH_KEY_FIELDS, "parent_session_id", "origin_session_id", "owner_home"))
         future = asyncio.get_running_loop().create_future()
         self._completion_notification_batches.setdefault(key, []).append((synth_text, evt, future))
         if key not in self._completion_notification_batch_tasks:
@@ -1801,7 +1801,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             "type": "completion",
             "session_id": session_id,
             **{k: watcher.get(k, "") for k in _WATCHER_ROUTE_FIELDS},
-            "owner_task_id": getattr(session, "owner_task_id", "") or "",
+            "owner_task_id": getattr(session, "owner_task_id", "") or "", "owner_home": getattr(session, "owner_home", "") or "",
             "task_id": getattr(session, "task_id", "") or "",
             "message_id": str(watcher.get("message_id") or "").strip() or None,
             "started_at": getattr(session, "started_at", None),

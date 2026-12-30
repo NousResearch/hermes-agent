@@ -548,7 +548,7 @@ When enabled, the bot recovers missed channel messages on each `@mention`. With 
 Behavior by surface:
 
 - **Server channels** (with `require_mention: true`): backfill scans the channel since the bot's last response. Useful when other participants posted while the bot wasn't addressed.
-- **Threads**: backfill scans the thread only — Discord's `channel.history()` on a thread returns only that thread's messages, not the parent channel. This is the right scope because threads are usually self-contained conversations.
+- **Threads**: Hermes scans only the thread. If the initial scan reaches a Discord thread starter before a previous bot response or the history limit, Hermes can include the single parent message that started the thread, including its embed fields. It uses Discord's embedded copy or fetches that one message, never the parent channel's history. Explicit replies skip this lookup. The usual bot and webhook filters apply, and messages from people outside the allowlist are marked `[unverified]` as background only. Setting `history_backfill: false` disables the lookup.
 - **DMs**: skipped. Every DM message triggers the bot, so the session transcript is already complete — there's no mention gap to fill.
 - **Free-response channels** and **bot's own auto-created threads**: skipped for the same reason — no mention gating means no gap.
 

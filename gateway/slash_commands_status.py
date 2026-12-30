@@ -861,8 +861,8 @@ class GatewayStatusCommandsMixin:
         return _AccountView.OWNER if self._is_private_owner_chat(source) else _AccountView.WITHHELD
 
     def _private_account_usage_on(self, source) -> bool:
-        """``privacy.private_account_usage`` of the profile that owns *source*."""
-        return privacy_setting_on("private_account_usage", lambda: self._profile_scope_for_source(source))
+        """``privacy.private_account_usage`` of the profile that owns *source*; a blank value has always been off."""
+        return privacy_setting_on("private_account_usage", lambda: self._profile_scope_for_source(source), blank_is_off=True)
 
     def _is_private_owner_chat(self, source) -> bool:
         """A one-to-one chat with the bot's owner: admin when slash gating is on, any allowed user otherwise."""

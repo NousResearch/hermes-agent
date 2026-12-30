@@ -20,10 +20,12 @@ logger = logging.getLogger("gateway.run")
 WITHHOLD_MEMORY_HEADER = "X-Hermes-Withhold-Memory"
 
 
-def privacy_setting_on(key: str, scope: Callable[[], AbstractContextManager] = nullcontext) -> bool:
+def privacy_setting_on(key: str, scope: Callable[[], AbstractContextManager] = nullcontext, *,
+                       blank_is_off: bool = False) -> bool:
     """``privacy.<key>`` of the profile *scope* binds (default: the one already bound). An absent file or
     key is off; a config that cannot be read (user file, managed overlay or config backend) or a
-    non-boolean value fails closed (on), so a broken config never exposes the owner's data."""
+    non-boolean value, a blank one included unless *blank_is_off*, fails closed (on), so a broken config
+    never exposes the owner's data."""
     from gateway.run import _gateway_config_home
     from hermes_cli import managed_scope
     from hermes_cli.config_backend import ConfigBackendUnavailable
@@ -37,12 +39,12 @@ def privacy_setting_on(key: str, scope: Callable[[], AbstractContextManager] = n
             config = load_user_config_effective(_gateway_config_home() / "config.yaml",
                                                 fail_closed=True, backup=False)
         privacy = config.get("privacy")
-        value = privacy.get(key) if isinstance(privacy, dict) else None
+        value = privacy.get(key, False) if isinstance(privacy, dict) else False
     # ConfigBackendUnavailable is a SystemExit, which ``except Exception`` would let escape.
     except (ConfigBackendUnavailable, Exception):  # health: allow BLE001 -- any unreadable config withholds
         logger.warning("privacy.%s unreadable; treating it as on", key, exc_info=True)
         return True
-    if value is None or isinstance(value, bool):
+    if isinstance(value, bool) or (value is None and blank_is_off):
         return value is True
     logger.warning("privacy.%s is not a boolean (%r); treating it as on", key, value)
     return True

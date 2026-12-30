@@ -95,11 +95,17 @@ def test_off_by_default(runner, home):
     assert _turn_kwargs(runner, _WITHHELD["guest-dm"])["withhold_saved_memory"] is False
 
 
-@pytest.mark.parametrize("text", ["privacy: [unterminated\n", 'privacy:\n  private_memory: "false"\n'],
-                         ids=["unreadable", "not-a-boolean"])
+@pytest.mark.parametrize("text", ["privacy: [unterminated\n", 'privacy:\n  private_memory: "false"\n',
+                                  "privacy:\n  private_memory:\n"], ids=["unreadable", "not-a-boolean", "blank"])
 def test_a_setting_that_cannot_be_read_withholds(runner, home, text):
     (home / "config.yaml").write_text(text, encoding="utf-8")
     assert _turn_kwargs(runner, _WITHHELD["guest-dm"])["withhold_saved_memory"] is True
+
+
+def test_a_blank_account_usage_setting_stays_off(runner, home):
+    """``private_account_usage`` shares the reader; a blank value there has always meant off."""
+    (home / "config.yaml").write_text("privacy:\n  private_account_usage:\n", encoding="utf-8")
+    assert runner._private_account_usage_on(_WITHHELD["guest-dm"]) is False
 
 
 def test_turning_the_setting_on_replaces_the_cached_agent(runner, home):

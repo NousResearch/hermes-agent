@@ -833,6 +833,21 @@ def test_add_shipped_distribution(shipped, key):
         assert job.get("enabled_toolsets") is None
 
 
+def test_x_pulse_setup_names_the_optional_xai_key(shipped, monkeypatch):
+    client, _ = shipped
+    monkeypatch.delenv("XAI_API_KEY", raising=False)
+    added = client.post(URL, json={"id": "x-pulse", "name": "pulse"})
+    assert added.status_code == 200, added.text
+    # An xAI sign-in works too, so a missing key is a setup row, never an Add warning.
+    assert not any("XAI_API_KEY" in text for text in added.json()["warnings"])
+    setup = client.get(f"{URL}/setup", params={"id": "x-pulse", "name": "pulse"})
+    rows = setup.json()["requirements"]
+    assert [(r["kind"], r["name"], r["required"], r["status"]) for r in rows] == [
+        ("env", "XAI_API_KEY", False, "needs_setup")
+    ]
+    assert "sign-in" in rows[0]["description"]
+
+
 @pytest.mark.parametrize(
     "section,address,mode",
     [

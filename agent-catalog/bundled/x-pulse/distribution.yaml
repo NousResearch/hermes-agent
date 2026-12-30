@@ -1,8 +1,12 @@
 name: x-pulse
 version: "1.0.0"
-description: "Catch up on X without scrolling. Follow a topic, see what people love and what frustrates them, and open the posts behind the story."
+description: "Catch up on X without scrolling. Needs an xAI sign-in or API key. Follow a topic, see what people love and what frustrates them, and open the posts behind the story."
 author: Mark (unsupportedpastels), Hermes Agent
 license: MIT
+env_requires:
+  - name: XAI_API_KEY
+    description: "X Search needs this xAI API key or an xAI sign-in. Skip the key if you are signed in to xAI in Hermes. To sign in, run: hermes auth add xai-oauth"
+    required: false
 marketplace:
   title: X Pulse
   category: research

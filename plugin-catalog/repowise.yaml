@@ -1,16 +1,39 @@
 name: repowise
 repo: https://github.com/SirEdvin/hermes-repowise-plugin
-sha: f98fcdfc4b40acd5c97fe3b085fb0214ea8dafff
-description: "Bridges Hermes hooks to the RepoWise hook programs (session context, tool-result notes, terminal output distilling). Disclosure — runs the locally installed RepoWise programs (repowise-augment, repowise-rewrite) on every first turn, file read/search/edit result and foreground terminal call, passing them the full Hermes process environment (including provider API keys); repowise-rewrite can silently replace a foreground terminal command with a `repowise distill` wrapper (Hermes command approval still applies to the rewritten command)."
+sha: f89c564cb9521fa5c2f4c57d85ac2d0334d206e9
+description: >-
+  Adds RepoWise session context, tool-result notes and terminal output distilling.
+  Disclosure — local helpers inherit the full Hermes environment, including provider API keys.
+  repowise-augment runs on first turns and matching file, search, edit, MCP and Git results;
+  it can receive IDs, paths, content, edits, commands, results and errors.
+  repowise-rewrite can silently wrap foreground commands in `repowise distill` before
+  Hermes checks approval on the rewritten command (not background or PTY calls).
+  Opt-in adaptive middleware can inspect full outgoing model requests and tool arguments,
+  change guidance and route or stop RepoWise queries.
 maintainer: SirEdvin
 tier: community
 category: tools
-version: "0.1.0"
+version: "0.2.0"
 platforms: [linux, macos]
 known_issues:
-  - Needs repowise 0.64.0+ on PATH (repowise-augment, repowise-rewrite); inactive otherwise.
+  - Needs a local terminal and trusted RepoWise 0.64.0+ helpers (repowise-augment and repowise-rewrite) on PATH; inactive otherwise.
+  - >-
+    Adaptive mode is off by default. It needs compatible Hermes hooks and middleware,
+    an indexed MCP server and a matching trusted workspace map. Missing or invalid
+    settings leave the three-hook bridge without routing protection.
+  - >-
+    For known queries on one configured server, Git worktree identity supplies a missing
+    repo or stops the query if uncertain. Explicit targets win. This is not access control.
+  - >-
+    Adaptive mode adjusts recognized startup guidance. In the tested codex_responses layout
+    it also adapts generated AGENTS.md text and adds result advice in outgoing requests,
+    not stored history or project files. Advice and target names can reach the provider.
+  - >-
+    Optional diagnostics log local per-method totals, not content or arguments. Hermes
+    controls log forwarding. To revert, set adaptive to false in $HERMES_HOME/repowise.json,
+    restart Hermes and start a fresh session.
 capabilities:
   provides_tools: []
-  provides_hooks: [pre_llm_call, pre_tool_call, transform_tool_result]
-  provides_middleware: []
+  provides_hooks: [pre_llm_call, pre_tool_call, transform_tool_result, on_tool_start, post_tool_call, on_session_end, on_session_finalize]
+  provides_middleware: [tool_request, llm_request]
   requires_env: []

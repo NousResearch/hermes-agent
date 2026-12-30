@@ -30,6 +30,13 @@ interface ServerRowProps {
   status: LocalModelsStatus
 }
 
+// A failed refresh must not offer a start, install or update based on stale data.
+export function LastKnownServerRow({ status }: { status: LocalModelsStatus }): ReactElement | null {
+  const scope = useLocalModelsActionScope()
+
+  return status.server_running ? <ServerRow scope={scope} status={status} /> : null
+}
+
 function ServerRow({ scope, status }: ServerRowProps): ReactElement {
   const { copy } = scope
   const [serverBusy, setServerBusy] = useState<boolean>(false)

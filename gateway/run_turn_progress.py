@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from agent.i18n import t
 from agent.interrupt_compat import _accepts_keyword
+from agent.memory_provider import RecallIndicator
 from agent.compaction.assembly import strip_stale_dangerous_confirmations
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
@@ -1399,6 +1400,11 @@ class GatewayTurnProgressMixin:
         from gateway.bot_peer_notices import automatic_notices_allowed
         if not automatic_notices_allowed(ctx.source):
             logger.debug("status_callback suppressed for bot-authored message: %s", event_type)
+            return
+        if isinstance(message, RecallIndicator) and not local_viewer_turn(self) and not callable(
+            getattr(ctx._status_adapter, "send_or_update_status", None)
+        ):
+            logger.debug("status_callback suppressed for recall indicator on non-editable adapter")
             return
         prepared = _prepare_gateway_status_message(ctx.source.platform, event_type, message, status_chat_type(ctx.source))
         if prepared is None:

@@ -42,6 +42,10 @@ def is_core_memory_provider(name: Optional[str]) -> bool:
     return str(name or "").strip().lower() in CORE_MEMORY_PROVIDER_SENTINELS
 
 
+class RecallIndicator(str):
+    """Deterministic prefetch status text, typed so adapters can handle it without matching prose."""
+
+
 @dataclass(frozen=True)
 class RecallStatus:
     """What the last prefetch injected, for the deterministic recall indicator

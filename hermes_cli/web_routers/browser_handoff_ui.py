@@ -45,9 +45,9 @@ _PAGE_CSS = """
   .pane { flex:1; min-height:0; display:none; flex-direction:column; background:var(--card-2);
            border-top:1px solid #3a465b; }
   .pane.active { display:flex; }
-  .viewport-wrap { flex:1; min-height:0; overflow:auto; display:flex; align-items:flex-start;
+  .viewport-wrap { flex:1; min-height:0; overflow:auto; display:flex; align-items:center;
                     justify-content:center; padding:8px; background:#090b0f; position:relative; touch-action:manipulation; }
-  #screen { max-width:100%; width:auto; height:auto; display:block; border-radius:8px; border:1px solid var(--border);
+  #screen { max-width:100%; max-height:100%; width:auto; height:auto; object-fit:contain; display:block; border-radius:8px; border:1px solid var(--border);
              box-shadow:0 8px 24px rgba(0,0,0,0.45); cursor:crosshair; user-select:none; -webkit-user-select:none; }
   .kbdbar { display:flex; flex-direction:column; gap:7px; padding:9px 10px; background:var(--card);
              border-top:1px solid var(--border); flex-shrink:0; padding-bottom:max(9px, env(safe-area-inset-bottom)); }
@@ -326,19 +326,19 @@ def render_completed_readonly_page(site: str, frame: dict) -> str:
 <title>Computer · Done</title>
 <style>
   body {{ margin:0; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;
-         background:#0d1015; color:#eef2f7; padding:16px; box-sizing:border-box; min-height:100dvh;
-         display:flex; flex-direction:column; justify-content:center; }}
-  .box {{ max-width:720px; width:100%; margin:0 auto; background:#151a22; border:1px solid #2a3342;
-          border-radius:16px; padding:18px; }}
+         background:#0d1015; color:#eef2f7; padding:14px; box-sizing:border-box; min-height:100dvh;
+         display:flex; flex-direction:column; justify-content:center; overflow-x:hidden; }}
+  .box {{ max-width:min(720px, 100%); width:100%; margin:0 auto; background:#151a22; border:1px solid #2a3342;
+          border-radius:16px; padding:16px; box-sizing:border-box; overflow:hidden; }}
   .hdr {{ display:flex; align-items:center; justify-content:space-between; gap:10px; }}
   .pill {{ background:rgba(34,197,94,0.16); color:#86efac; border:1px solid rgba(34,197,94,0.4);
-           border-radius:999px; padding:3px 10px; font-size:12px; font-weight:700; }}
+           border-radius:999px; padding:3px 10px; font-size:12px; font-weight:700; white-space:nowrap; }}
   .url {{ margin-top:8px; color:#c4cedd; font-size:12px; word-break:break-all; font-family:ui-monospace,monospace; }}
   p {{ color:#97a3b6; font-size:13px; line-height:1.45; margin:8px 0 0; }}
-  .snap-wrap {{ position:relative; margin-top:12px; border-radius:10px; overflow:hidden; border:1px solid #2a3342; }}
-  .snap-wrap img {{ display:block; width:100%; height:auto; opacity:0.86; filter:saturate(0.8); pointer-events:none; }}
-  .snap-badge {{ position:absolute; top:8px; right:8px; background:rgba(13,16,21,0.85); color:#c4cedd;
-                 border:1px solid #3a465b; border-radius:999px; padding:3px 9px; font-size:11px; font-weight:600; }}
+  .snap-wrap {{ position:relative; margin-top:12px; border-radius:10px; overflow:hidden; border:1px solid #2a3342; background:#090b0f; }}
+  .snap-wrap img {{ display:block; max-width:100%; width:100%; max-height:62dvh; object-fit:contain; opacity:0.88; filter:saturate(0.85); pointer-events:none; }}
+  .snap-badge {{ position:absolute; top:8px; right:8px; background:rgba(13,16,21,0.92); color:#eef2f7;
+                 border:1px solid #4b5d7a; border-radius:999px; padding:4px 10px; font-size:11px; font-weight:600; }}
 </style></head><body><div class="box">
   <div class="hdr"><strong>🖥 Computer</strong><span class="pill">Done (read-only)</span></div>
   <div class="url">{cur_url}</div>

@@ -83,6 +83,65 @@ def test_the_gateway_blocks_until_the_guard_is_approved_then_runs_it(home):
     assert (home / "ran").exists()
 
 
+def test_a_call_in_progress_stays_blocked_while_its_guard_is_approved(home):
+    """The call has collected its hooks, so the guard wired meanwhile does not judge it: the block must."""
+    command = _guard(home)
+    cfg = _cfg(command)
+
+    def approve_during_the_call(**_kwargs):
+        _approve(home, command)
+        registry.sync_from_config(lambda: cfg)
+
+    hooks = plugins.get_plugin_manager()._hooks
+    hooks["pre_tool_call"] = [approve_during_the_call]
+    registry.sync_from_config(lambda: cfg)
+    [message] = _blocks()
+    assert "not approved for this profile" in message
+    hooks["pre_tool_call"].remove(approve_during_the_call)
+    assert _blocks() == ["guard ran"]  # the next call has the guard alone
+
+
+def test_an_approval_landing_during_a_registration_leaves_no_block_beside_the_guard(home, monkeypatch):
+    """``register_from_config`` reads consent before it takes the lock; the gateway's sync can wire the guard between."""
+    command = _guard(home)
+    cfg = _cfg(command)
+    read = registry.allowlisted_pairs
+
+    def approved_right_after_the_read():
+        pairs = read()
+        _approve(home, command)
+        registry.sync_from_config(lambda: cfg)
+        return pairs
+
+    monkeypatch.setattr(registry, "allowlisted_pairs", approved_right_after_the_read)
+    registry.register_from_config(cfg)
+    assert _blocks() == ["guard ran"]
+
+
+def test_a_block_whose_registration_was_forgotten_gives_way_to_the_guard(home):
+    """A forced plugin reload forgets what is registered; a block wired meanwhile must not outlive the approval."""
+    command = _guard(home)
+    cfg = _cfg(command)
+    registry.register_from_config(cfg)
+    registry._forget_home_registrations(registry._registered, registry._registered_lock)
+    _approve(home, command)
+    registry.register_from_config(cfg)
+    assert _blocks() == ["guard ran"]
+
+
+def test_a_guard_approved_through_a_registration_blocks_again_once_revoked(home):
+    command = _guard(home)
+    cfg = _cfg(command)
+    registry.register_from_config(cfg)
+    _approve(home, command)
+    registry.register_from_config(cfg)
+    assert _blocks() == ["guard ran"]
+    _approve(home)
+    registry.sync_from_config(lambda: cfg)
+    [message] = _blocks()
+    assert "not approved for this profile" in message
+
+
 def test_a_revoked_guard_blocks_again(home):
     command = _guard(home)
     cfg = _cfg(command)

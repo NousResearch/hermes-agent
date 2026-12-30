@@ -52,15 +52,15 @@ def _make_callback(spec: ShellHookSpec) -> Callable[..., Optional[dict[str, Any]
     return _callback
 
 
-def _make_unapproved_callback(spec: ShellHookSpec, superseded: Callable[[], bool]) -> Callable[..., Optional[dict[str, Any]]]:
+def _make_unapproved_callback(spec: ShellHookSpec) -> Callable[..., Optional[dict[str, Any]]]:
     """Stand-in for a ``fail_closed`` guard nobody approved for this profile: "block when the guard cannot
     run" holds for the guard that may not run too, so it blocks the calls the guard would judge and never
-    runs the command. ``superseded`` turns true once the approved hook is wired; then it steps aside."""
+    runs the command. It never steps aside: a call that collected it before the approval has no guard to judge it."""
     def _callback(**kwargs: Any) -> Optional[dict[str, Any]]:
         from agent.safe_worker_policy import safe_worker_enabled
         from tools.context import host_feature_enabled
 
-        if safe_worker_enabled() or not host_feature_enabled("shell_hooks") or superseded():
+        if safe_worker_enabled() or not host_feature_enabled("shell_hooks"):
             return None
         if not spec.matches_tool(kwargs.get("tool_name")):
             return None

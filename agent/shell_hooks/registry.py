@@ -149,7 +149,7 @@ def sync_from_config(load_cfg: Callable[[], dict[str, Any]], *, remove: bool = T
         manager = get_plugin_manager()
         with _registered_lock:
             _wire(manager, home_key, wanted)
-            _wire(manager, home_key, unapproved, approved=False)
+            _wire(manager, home_key, unapproved, approved=False, revoke=remove and readable and complete)
             standins = {_key(home_key, spec, False) for spec in unapproved if spec.fail_closed}
             if complete:  # a stand-in holds no approval: it goes with its config entry even where nothing else does
                 _unwire(manager, {k for k in _registered if k[0] == home_key and k[4] is None and k not in standins})
@@ -279,18 +279,27 @@ def _key(home_key: str, spec: ShellHookSpec, approved: bool = True) -> tuple[str
     return (home_key, spec.event, spec.matcher, spec.command, spec.async_rewake if approved else None)
 
 
-def _wire(manager: Any, home_key: str, specs: list[ShellHookSpec], *, approved: bool = True) -> list[ShellHookSpec]:
+def _wire(manager: Any, home_key: str, specs: list[ShellHookSpec], *, approved: bool = True,
+          revoke: bool = False) -> list[ShellHookSpec]:
     """Register ``specs`` not yet wired for this home; caller holds ``_registered_lock``. ``approved=False``
-    wires, for each ``fail_closed`` guard among them, the stand-in that blocks instead of running it."""
+    wires, for each ``fail_closed`` guard among them, the stand-in that blocks instead of running it, but not
+    beside the approved guard (another thread wired it, or the allowlist cannot be read) unless ``revoke``."""
     registered = []
     for spec in specs:
         key = _key(home_key, spec, approved)
         if key in _registered or not (approved or spec.fail_closed):
             continue
-        callback = (_make_callback(spec) if approved else
-                    _make_unapproved_callback(spec, lambda real=_key(home_key, spec): real in _registered))
+        if not (approved or revoke) and _key(home_key, spec) in _registered:
+            continue
+        callback = _make_callback(spec) if approved else _make_unapproved_callback(spec)
         callback.shell_hook_key = key  # type: ignore[attr-defined]  # identifies it for sync_from_config
-        manager._hooks.setdefault(spec.event, []).append(callback)
+        hooks, standin = manager._hooks.setdefault(spec.event, []), _key(home_key, spec, False)
+        if approved and any(getattr(cb, "shell_hook_key", None) == standin for cb in hooks):
+            # Swapped in one assignment: a call collects the stand-in or the guard, never both or neither.
+            manager._hooks[spec.event] = [cb for cb in hooks if getattr(cb, "shell_hook_key", None) != standin] + [callback]
+            _registered.discard(standin)
+        else:
+            hooks.append(callback)
         _registered.add(key)
         registered.append(spec)
         if approved:

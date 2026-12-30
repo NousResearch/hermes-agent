@@ -59,26 +59,31 @@ class _Notes:
 
 @pytest.fixture
 def install(tmp_path, monkeypatch):
-    """``install(kind, storage)`` puts ``notes`` in the plugins folder, in a pip package or among the bundled."""
+    """``install(kind, storage)`` puts ``notes`` in the plugins folder, in a pip package, in a pip install that is
+    a single module (no folder, so no settings panel or sign-in) or among the bundled."""
     def _install(kind: str, storage: str = "flat_json") -> _Notes:
         import plugins.memory as memory_pkg
         from hermes_constants import get_hermes_home
 
         site, bundled = tmp_path / "site", tmp_path / "bundled"
-        folder = {"user": get_hermes_home() / "plugins" / "notes", "pip": site / "notes_pkg",
+        folder = {"user": get_hermes_home() / "plugins" / "notes", "pip": site / "notes_pkg", "module": site,
                   "bundled": bundled / "notes"}[kind]
         folder.mkdir(parents=True)
         (tmp_path / "ran").mkdir()
-        if kind == "pip":
+        if kind in ("pip", "module"):
             dist = site / "notes-1.0.dist-info"
             dist.mkdir()
             (dist / "METADATA").write_text("Metadata-Version: 2.1\nName: notes\nVersion: 1.0\n", encoding="utf-8")
             (dist / "entry_points.txt").write_text(
-                "[hermes_agent.memory_providers]\nnotes = notes_pkg\n", encoding="utf-8")
+                f"[hermes_agent.memory_providers]\nnotes = {'notes_pkg' if kind == 'pip' else 'notes_mod'}\n",
+                encoding="utf-8")
             monkeypatch.syspath_prepend(str(site))
         elif kind == "bundled":
             monkeypatch.setattr(memory_pkg, "_MEMORY_PLUGINS_DIR", bundled)
         notes = _Notes(folder, tmp_path / "ran")
+        if kind == "module":
+            notes.write("notes_mod.py", _PROVIDER)
+            return notes
         notes.write("__init__.py", _PROVIDER)
         notes.write("config_schema.py", _SCHEMA % storage)
         notes.write("oauth_flow.py", _OAUTH)
@@ -126,6 +131,39 @@ def test_the_sign_in_of_a_turned_off_provider_says_how_to_turn_it_on(client, ins
     assert resp.status_code == 503, resp.text
     assert "plugins.disabled lists it" in resp.json()["detail"]
     assert notes.ran() == set()
+
+
+@pytest.mark.parametrize("kind", ["user", "pip", "module"])
+@pytest.mark.parametrize(("path", "body", "status"), [
+    ("/api/memory/providers/notes/config", {"values": {"space": "x"}}, 503),
+    ("/api/memory/provider", {"provider": "notes"}, 400),
+    ("/api/dashboard/plugin-providers", {"memory_provider": "notes"}, 400),
+], ids=["save", "select", "select-in-dashboard"])
+def test_saving_or_selecting_a_turned_off_provider_says_how_to_turn_it_on(client, install, path, body, status, kind):
+    notes = install(kind)
+    config = _config(disabled=["notes"])
+    before = config.read_bytes()
+
+    resp = client.put(path, json=body)
+
+    assert resp.status_code == status, resp.text
+    detail = resp.json()["detail"]
+    assert "plugins.disabled lists it" in detail
+    assert ("plugins enable notes`" if kind == "user"
+            else f"by removing 'notes' from plugins.disabled in {config}.") in detail
+    assert notes.ran() == set()
+    assert config.read_bytes() == before
+
+
+def test_saving_or_selecting_a_provider_that_is_not_installed_answers_as_before(client):
+    """Control: an entry in ``plugins.disabled`` alone does not make a provider an installed one."""
+    _config(disabled=["notes"])
+
+    saved = client.put("/api/memory/providers/notes/config", json={"values": {}})
+    selected = client.put("/api/memory/provider", json={"provider": "notes"})
+
+    assert (saved.status_code, selected.status_code) == (404, 400)
+    assert "Unknown memory provider" in saved.json()["detail"] and "Unknown memory provider" in selected.json()["detail"]
 
 
 def test_a_turned_off_provider_without_a_settings_panel_answers_as_before(client, install):

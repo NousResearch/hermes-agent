@@ -586,6 +586,9 @@ async def update_memory_provider_config(
             return {"ok": True}
         provider = _load_memory_provider(name)
         if provider is None:
+            from plugins.memory import parked_provider_notice
+            if notice := parked_provider_notice(name):
+                raise HTTPException(status_code=503, detail=notice)
             raise _unknown_provider(name)
         # The settings and the activation are one save to a reader, so the readiness check between them holds
         # reads up too: each external dependency the provider declares can take its check's 20 s.

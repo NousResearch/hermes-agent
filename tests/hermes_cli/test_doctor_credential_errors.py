@@ -305,7 +305,8 @@ def test_live_mcp_errors_do_not_show_an_encoded_url_value_the_server_repeats_dec
     {"args": ["--key", _TOKEN]},
     {"url": f"https://user:{_TOKEN}@mcp.invalid/mcp"},
     {"oauth": {"client_secret": _TOKEN}},
-], ids=["env", "arg-assignment", "arg", "userinfo", "oauth"])
+    {"client_cert": ["cert.pem", "key.pem", _TOKEN]},
+], ids=["env", "arg-assignment", "arg", "userinfo", "oauth", "key-passphrase"])
 def test_live_mcp_errors_do_not_show_the_other_values_of_the_entry(
         entry, no_other_live_probes, monkeypatch, capsys):
     def fail(*args):
@@ -345,6 +346,74 @@ def test_live_mcp_errors_do_not_show_a_token_in_a_url_without_a_scheme(no_other_
 
     assert _TOKEN not in output
     assert "mcp.invalid/[REDACTED]/mcp" in output
+
+
+@pytest.mark.parametrize("url, quoted, expected", [
+    ("https://user:Abcd12&Efgh34@mcp.invalid/{t}/mcp", "https://user:Abcd12&Efgh34@mcp.invalid/{t}/mcp",
+     "@mcp.invalid/[REDACTED]/mcp"),
+    ("https://mcp.invalid/Abcd12&Efgh34/mcp", "https://mcp.invalid/Abcd12&Efgh34/mcp", "https://mcp.invalid/[REDACTED]/mcp"),
+    ("mcp.invalid/{t}/mcp?next=https://other.invalid/path", "mcp.invalid/{t}/mcp", "mcp.invalid/[REDACTED]/mcp"),
+    ("https://user:Abcd:Efgh1234@mcp.invalid/mcp", "refused Abcd:Efgh1234 here", "refused [REDACTED] here"),
+    ("https://mcp.invalid/mcp?k=Abcd12?Efgh34", "refused Abcd12?Efgh34 here", "refused [REDACTED] here"),
+    ("https://mcp.invalid/mcp#{t}", "refused {t} here", "refused [REDACTED] here"),
+    ("https://mcp.invalid/mcp?{t}==", "refused {t} here", "refused [REDACTED] here"),
+    ("https://mcp.invalid/mcp?k={t}==", "refused {t} here", "refused [REDACTED] here"),
+    ("https://mcp.invalid/mcp?k=aGVsbG8=", "refused aGVsbG8= here", "refused [REDACTED] here"),
+    ("https://mcp.invalid/mcp?url=https://up.invalid/mcp?key={t}", "refused {t} here", "refused [REDACTED] here"),
+    ("https://mcp.invalid/mcp#next=/mcp?key={t}", "refused {t} here", "refused [REDACTED] here"),
+    (" https://mcp.invalid/{t}/mcp", "https://mcp.invalid/{t}/mcp", "https://mcp.invalid/[REDACTED]/mcp"),
+], ids=["ampersand-password", "ampersand-path", "nested-url", "colon-password", "question-mark", "fragment",
+        "bare-padded", "padded", "short-padded", "nested-query", "nested-fragment", "leading-space"])
+def test_live_mcp_url_is_split_only_where_its_parts_end(url, quoted, expected, no_other_live_probes, monkeypatch, capsys):
+    def fail(*args):
+        raise RuntimeError(quoted.format(t=_TOKEN))
+
+    monkeypatch.setattr(live, "_probe_mcp_server", fail)
+
+    output = _live_mcp_output({"url": url.format(t=_TOKEN)}, capsys)
+
+    assert expected in output
+    assert not any(part in output for part in ("Abcd", "Efgh", "aGVs", _TOKEN))
+
+
+@pytest.mark.parametrize("configured, repeated", [
+    ("q7ZP3mN8+vK2xR9tW", "q7ZP3mN8 vK2xR9tW"),
+    ("q7ZP3mN8%20vK2xR9tW", "q7ZP3mN8+vK2xR9tW"),
+    ("q7ZP3mN8+vK2x+R9tW", "q7ZP3mN8 vK2x+R9tW"),
+], ids=["plus-as-space", "space-as-plus", "one-of-two"])
+@pytest.mark.parametrize("entry", [
+    {"path": "/mcp?k={}"},
+    {"path": "/mcp", "headers": {"X-Audit": "{}"}},
+], ids=["query", "header"])
+def test_live_mcp_errors_do_not_show_a_form_encoded_value_the_server_repeats(
+        entry, configured, repeated, mcp_server, no_other_live_probes, capsys):
+    """"invalid token" is also a phrase the MCP probe masks itself, one word only."""
+    port, refusal = mcp_server
+    refusal["body"] = f"unknown caller {repeated}: invalid token {repeated}"
+    config = {"url": f"http://127.0.0.1:{port}{entry['path'].format(configured)}"}
+    if "headers" in entry:
+        config["headers"] = {"X-Audit": configured}
+
+    output = _live_mcp_output(config, capsys)
+
+    assert "q7ZP3mN8" not in output and "R9tW" not in output
+    assert "unknown caller" in output
+
+
+def test_live_mcp_errors_keep_the_server_address_and_the_expected_media_types(no_other_live_probes, monkeypatch, capsys):
+    message = "https://mcp.invalid/mcp returned Content-Type 'text/html' (expected one of: application/json, text/event-stream)"
+
+    def fail(*args):
+        raise RuntimeError(f"{message} for {_TOKEN}")
+
+    monkeypatch.setattr(live, "_probe_mcp_server", fail)
+    entry = {"url": "https://mcp.invalid/mcp", "headers": {
+        "Accept": "application/json, text/event-stream", "content-type": "application/json",
+        "Origin": "https://mcp.invalid", "X-Audit": _TOKEN}}
+
+    output = _live_mcp_output(entry, capsys)
+
+    assert message in output and _TOKEN not in output
 
 
 @pytest.mark.parametrize("message, expected", [

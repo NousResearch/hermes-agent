@@ -14,7 +14,7 @@ from urllib.parse import unquote, urlsplit
 
 from hermes_cli.browser_runtime import chromium_executable
 from hermes_cli.doctor import _section, check_info
-from hermes_cli.doctor_report import check_fail, check_ok, check_warn, credential_parts, format_probe_error
+from hermes_cli.doctor_report import check_fail, check_ok, check_warn, credential_parts, format_probe_error, mask_credentials
 from utils import normalize_proxy_env_vars
 
 DEFAULT_PROBE_TIMEOUT = 10.0
@@ -85,7 +85,9 @@ def _launch_browser_probe(timeout: float) -> tuple:
 def _probe_mcp_server(name: str, config: dict, timeout: float):
     """initialize + tools/list against one configured MCP server."""
     from hermes_cli.mcp_config import _probe_single_server
-    return _probe_single_server(name, config, connect_timeout=timeout)
+    # The probe's own redaction shortens or cuts up a token, and the rest no longer matches the whole value.
+    return _probe_single_server(name, config, connect_timeout=timeout,
+                                mask=lambda text: mask_credentials(text, *_mcp_server_secrets(config)))
 
 
 # ── Per-backend probes. Each returns a ProbeResult; _run_one's catch-all handles crashes. ──
@@ -183,6 +185,10 @@ def _leaves(node: Any) -> list[str]:
     return [] if node is None else [str(node)]
 
 
+def _without_scheme(url: str) -> str:
+    return re.sub(r"^[a-zA-Z][\w+.-]*://", "", url)
+
+
 def _mcp_server_secrets(config: Any) -> list[str]:
     """Every value of one server entry that its errors may quote, resolved as the probe resolves them.
 
@@ -196,17 +202,26 @@ def _mcp_server_secrets(config: Any) -> list[str]:
     def text(value: str) -> str:
         return _ENV_VAR_PATTERN.sub(" ", value)  # still a reference: unset, and the error has to name it
 
-    oauth = config.get("oauth")
-    values = [part for leaf in _leaves([*map(config.get, ("headers", "identity_header", "env", "args")),
-                                        oauth.get("client_secret") if isinstance(oauth, dict) else None])
+    headers, oauth, cert = map(config.get, ("headers", "oauth", "client_cert"))
+    if isinstance(headers, dict):  # media types are no credentials, and an error names the expected ones
+        headers = {name: value for name, value in headers.items() if str(name).lower() not in ("accept", "content-type")}
+    values = [part for leaf in _leaves([headers, *map(config.get, ("identity_header", "env", "args")),
+                                        oauth.get("client_secret") if isinstance(oauth, dict) else None,
+                                        cert[2:] if isinstance(cert, list) else None])  # [cert, key, passphrase]
               for part in credential_parts(text(leaf))]
-    location, *query = re.split("[?#&]", text(str(config.get("url") or "")).split("://", 1)[-1])
+    url, _, fragment = _without_scheme(text(str(config.get("url") or "")).strip()).partition("#")
+    location, _, query = url.partition("?")
     authority, *segments = location.split("/")
     userinfo, _, host = authority.rpartition("@")
-    pairs = [pair.partition("=") for pair in query]
-    parts = [*segments, userinfo, *userinfo.split(":"), *(value or name for name, _, value in pairs)]
-    # A path such as /composio on mcp.composio.dev must not hide the host.
-    return [value for value in (*values, *parts, *map(unquote, parts)) if value not in host]
+    user, _, password = userinfo.partition(":")
+    # The second split finds the token of a URL inside a value, which a server can repeat on its own.
+    pairs = [pair.partition("=") for pair in (*query.split("&"), *fragment.split("&"),
+                                              *re.split("[?#&]", f"{query}&{fragment}"))]
+    # A bare token can end in base64 padding, so a pair without a value counts as a token.
+    values += [*segments, userinfo, user, password,
+               *(part for name, _, value in pairs for part in (value, value.rstrip("=") or name))]
+    # A path such as /composio on mcp.composio.dev or an Origin header must not hide the host.
+    return [value for value in (*values, *map(unquote, values)) if _without_scheme(value) not in host]
 
 
 def _report(result: ProbeResult, issues: list[str]) -> None:

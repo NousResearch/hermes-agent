@@ -9,7 +9,7 @@ import re
 import shlex
 import sys
 import time
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from agent.i18n import t
 from agent.redaction.cut import hidden_tail
@@ -204,11 +204,11 @@ def _server_output(server: Any, config: Mapping[str, Any]) -> str:
     return "\n".join(f"  {line}" for line in lines[-8:])
 
 
-def _redact_probe_exception(exc: BaseException, server_output: str = "") -> Exception:
+def _redact_probe_exception(exc: BaseException, server_output: str = "", mask: Callable[[str], str] = str) -> Exception:
     """Return a raise-able exception whose ``str()`` is safe to print. *server_output* (already masked) says
-    why a stdio server died or hung, which the bare transport error does not."""
+    why a stdio server died or hung, which the bare transport error does not; *mask* sees the original error text first."""
     root = _unwrap_exception_group(exc)
-    safe = redact_mcp_probe_text(root)
+    safe = redact_mcp_probe_text(mask(str(root)))
     if server_output and not isinstance(root, NodeAbiMismatchError):  # that one already explains the output
         safe += f"{_SERVER_WROTE}{server_output}"
     if safe == str(root) and isinstance(root, Exception):
@@ -495,6 +495,7 @@ def probe_connect_timeout(config: dict) -> float:
 def _probe_single_server(
     name: str, config: dict, connect_timeout: Optional[float] = None, *, details: Optional[dict] = None,
     inventory: bool = True, dropped_out: Optional[dict] = None, findings_out: Optional[dict] = None,
+    mask: Callable[[str], str] = str,
 ) -> list[tuple[str, str]]:
     """Temporarily connect to one MCP server, list its tools, disconnect.
 
@@ -502,6 +503,7 @@ def _probe_single_server(
     out-param filled with ``initialized`` and, with ``inventory``, ``schema_chars``/``prompts``/``resources``
     so the return shape stays stable; ``dropped_out`` gets the tools the listing guard skipped and
     ``findings_out`` what the phrase scan matched in each tool's text (tool name -> reasons).
+    ``mask`` hides the caller's known credentials in a connection error before the general redaction.
     """
     from hermes_cli.profiles_run_elsewhere import require_home_runs_here
     require_home_runs_here()
@@ -601,7 +603,7 @@ def _probe_single_server(
     if failure is None:
         return tools_found
     # Raised outside the handler: as its ``__context__`` the original would be quoted a second time.
-    redacted = _redact_probe_exception(failure, _server_output(claimed[0], config) if claimed else "")
+    redacted = _redact_probe_exception(failure, _server_output(claimed[0], config) if claimed else "", mask)
     with contextlib.suppress(Exception):
         redacted.interrupted = isinstance(failure, KeyboardInterrupt)  # ty: ignore[missing-attribute] -- read by the login
         redacted.failure_class = probe_failure_class(failure)

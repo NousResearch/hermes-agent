@@ -23,9 +23,22 @@ def credential_parts(value: str) -> list[str]:
 
 
 def _secret_pattern(value: str) -> str:
-    """Match *value* as written or as a URL carries it: any character may be percent-encoded."""
-    return "".join(c if c.isascii() and c.isalnum() else
+    """Match *value* as written or as a URL carries it: any character may be percent-encoded, and ``+`` is a
+    space in a query, so a server can repeat either one for the other."""
+    return "".join(c if c.isascii() and c.isalnum() else r"(?:[+ ]|%2[Bb]|%20)" if c in "+ " else
                    f"(?:{re.escape(c)}|(?i:{re.escape(quote(c, safe='', errors='replace'))}))" for c in value)
+
+
+def mask_credentials(message: str, *secrets: str | None) -> str:
+    """Replace each of *secrets* in *message*, in every form an error may quote it."""
+    # Exceptions may interpolate the value or its repr. Replace longer forms first
+    # so an overlapping credential cannot leave a suffix of another one visible.
+    # Shorter values are placeholders ("none", "x"): replacing them would only garble the message.
+    stripped = {secret.strip() for secret in secrets if secret}
+    values = {value for secret in stripped if len(secret) >= 8 for value in (secret, repr(secret)[1:-1])}
+    if not values:
+        return message
+    return re.sub("|".join(map(_secret_pattern, sorted(values, key=len, reverse=True))), "[REDACTED]", message)
 
 
 def format_probe_error(error: Exception | str, *secrets: str | None) -> str:
@@ -36,14 +49,7 @@ def format_probe_error(error: Exception | str, *secrets: str | None) -> str:
     # Matched on the text, not the type: the MCP client uses httpx2, whose class is a different one.
     if _REFUSED_HEADER_RE.search(message):
         return "Invalid HTTP header value; check configured credentials for line breaks or other invalid characters"
-    # Exceptions may interpolate the value or its repr. Replace longer forms first
-    # so an overlapping credential cannot leave a suffix of another one visible.
-    # Shorter values are placeholders ("none", "x"): replacing them would only garble the message.
-    stripped = {secret.strip() for secret in secrets if secret}
-    values = {value for secret in stripped if len(secret) >= 8 for value in (secret, repr(secret)[1:-1])}
-    if values:
-        message = re.sub("|".join(map(_secret_pattern, sorted(values, key=len, reverse=True))), "[REDACTED]", message)
-    return redact_debug_support_text(message) or type(error).__name__
+    return redact_debug_support_text(mask_credentials(message, *secrets)) or type(error).__name__
 
 
 def _mark(glyph: str, col: str):

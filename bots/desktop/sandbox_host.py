@@ -23,7 +23,7 @@ import shlex
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from agent.deadline import poll_until
 from hermes_constants import get_hermes_home
@@ -85,6 +85,11 @@ def _owner_identity(env: Any) -> dict[str, Any]:
         ident["container"] = container
         ident["docker"] = getattr(env, "_docker_exe", "docker")
     return ident
+
+
+def screen_name(owner: dict[str, Any]) -> Optional[str]:
+    """What the control lease calls a screen in this sandbox; None when the backend gives the sandbox no id."""
+    return f"sandbox:{owner['container']}" if owner.get("container") else None
 
 
 _ALIVE_CACHE: dict[str, tuple[float, bool]] = {}
@@ -258,16 +263,18 @@ def published_env(env: Any, profile: str) -> dict[str, str]:
 
 
 def start(env: Any, profile: str, *, geometry: str, wait_seconds: float = 20.0,
-          browser_exec: Optional[str] = None, browser_exec_line: Optional[str] = None) -> dict[str, str]:
+          browser_exec: Optional[str] = None, browser_exec_line: Optional[str] = None,
+          on_new_screen: Optional[Callable[[Optional[str]], None]] = None) -> dict[str, str]:
     """Bring the screen up inside ``env`` (idempotent); returns the published env. Raises RuntimeError naming
-    the blocker."""
+    the blocker. ``on_new_screen`` runs before a launch that found nothing of an earlier screen alive in this
+    sandbox, with its :func:`screen_name`: a screen in any other sandbox may still be up."""
     rdir = _remote_dir(env, profile)
     live = _published(env, rdir)
     if live.get("DISPLAY"):
         # Adopting a screen the sandbox kept while this host's state was lost (fresh HERMES_HOME, a stop()
         # whose kill missed): without the marker, status/thumbnail/stop would not know it is ours.
         return _record(env, rdir, profile, live)
-    stop(env, profile)  # a dead launcher may have left Xvnc holding :20; the relaunch needs it gone
+    leftovers = stop(env, profile)  # a dead launcher may have left Xvnc holding :20; the relaunch needs it gone
     missing = missing_binaries(env)
     if missing:
         advice = plugin_image_advice(getattr(env, "_hermes_backend_name", None)) or (
@@ -276,6 +283,8 @@ def start(env: Any, profile: str, *, geometry: str, wait_seconds: float = 20.0,
         raise RuntimeError(
             f"Bot Desktop needs {', '.join(missing)} inside the terminal backend's sandbox. The configured image "
             f"does not have them; {advice}, or set bot_desktop.placement: gateway.")
+    if on_new_screen is not None and not leftovers:
+        on_new_screen(screen_name(_owner_identity(env)))
     user = _user_for(env)
     launcher = (Path(__file__).with_name("launcher.sh").read_bytes())
     wallpaper = Path(__file__).with_name("wallpaper.png").read_bytes()
@@ -330,14 +339,15 @@ def _record(env: Any, rdir: str, profile: str, live: dict[str, str]) -> dict[str
 def stop(env: Any, profile: str) -> bool:
     """Kill the launcher's session (Xvnc, dbus, Xfce, anything the desktop spawned) and, as a backstop, every
     process still holding this profile's rfb.sock or Xauthority path (a launcher that lost its pid file left
-    an Xvnc that 'Server is already active for display 20' on the next start). True when something was live."""
+    an Xvnc that 'Server is already active for display 20' on the next start). True when something was live. The
+    search also lists the subshell it runs in, which names the path too and is gone once the list is read."""
     rdir = _remote_dir(env, profile)
     q = shlex.quote(rdir)
     script = f"""
 live=0
 p=$(cat {q}/launcher.pid 2>/dev/null)
 if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then live=1; kill -TERM -- -"$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null; fi
-for pid in $(pgrep -f -- {shlex.quote(rdir + "/")} 2>/dev/null); do [ "$pid" != "$$" ] && {{ live=1; kill -TERM "$pid" 2>/dev/null; }}; done
+for pid in $(pgrep -f -- {shlex.quote(rdir + "/")} 2>/dev/null); do [ "$pid" != "$$" ] && [ -e "/proc/$pid" ] && {{ live=1; kill -TERM "$pid" 2>/dev/null; }}; done
 sleep 0.5
 for pid in $(pgrep -f -- {shlex.quote(rdir + "/")} 2>/dev/null); do [ "$pid" != "$$" ] && kill -KILL "$pid" 2>/dev/null; done
 rm -f {q}/env {q}/launcher.pid {q}/rfb.sock

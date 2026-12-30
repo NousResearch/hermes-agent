@@ -7,7 +7,6 @@ import shutil
 import struct
 import subprocess
 import sys
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,6 +14,7 @@ import psutil
 import pytest
 
 from hermes_cli import process_identity
+from tests.waiting import wait_until
 
 ME = os.geteuid() if hasattr(os, "geteuid") else 0
 WAIT = "echo up; read line"
@@ -152,9 +152,7 @@ def test_unreadable_user_ids_are_unknown(start, monkeypatch):
 def test_exited_process_is_gone():
     proc = subprocess.Popen([sys.executable, "-c", ""], stdout=subprocess.PIPE)
     proc.stdout.read()
-    deadline = time.monotonic() + 10
-    while (account := process_identity.process_account(proc.pid)) != "gone" and time.monotonic() < deadline:
-        time.sleep(0.02)
-    assert account == "gone", "exited, not collected by its parent yet"
+    wait_until(lambda: process_identity.process_account(proc.pid) == "gone",
+               what="the exited process, not collected by its parent yet, to count as gone")
     proc.communicate()
     assert process_identity.process_account(proc.pid) == "gone"

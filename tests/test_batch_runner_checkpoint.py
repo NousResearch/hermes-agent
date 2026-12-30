@@ -172,3 +172,164 @@ class TestBatchWorkerResumeBehavior:
 
         assert filtered_entries == [], "discarded prompt was rescheduled on resume"
         assert skipped_indices == [0]
+
+
+@pytest.mark.parametrize(
+    "agent_result",
+    [
+        {
+            "final_response": "Invalid API response",
+            "messages": [
+                {"role": "system", "content": "sys"},
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "Your request was not processed."},
+            ],
+            "completed": False,
+            "partial": True,
+            "failed": True,
+            "api_calls": 1,
+            "error": "Invalid API response after 3 retries",
+        },
+        {
+            "final_response": "",
+            "messages": [
+                {"role": "system", "content": "sys"},
+                {"role": "user", "content": "hi"},
+            ],
+            "completed": False,
+            "partial": True,
+            "api_calls": 1,
+        },
+    ],
+    ids=["explicit_failed", "no_assistant_turn"],
+)
+def test_failed_or_assistantless_result_is_retryable_and_not_exported(
+    tmp_path, monkeypatch, agent_result
+):
+    """Regression for #179591 review: failed results must not become completed samples."""
+
+    class FakeAgent:
+        def __init__(self, **kwargs):
+            pass
+
+        def run_conversation(self, prompt, task_id=None):
+            return agent_result
+
+        def _convert_to_trajectory_format(self, messages, prompt, completed):
+            return [
+                {"role": message["role"], "value": message.get("content", "")}
+                for message in messages
+            ]
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("batch_runner.AIAgent", FakeAgent)
+    monkeypatch.setattr("batch_runner.sample_toolsets_from_distribution", lambda distribution: [])
+
+    result = _process_batch_worker((
+        1,
+        [(0, {"prompt": "hi"})],
+        tmp_path,
+        set(),
+        {
+            "distribution": "default",
+            "model": "test-model",
+            "max_iterations": 1,
+            "reasoning_config": {"enabled": False},
+            "verbose": False,
+        },
+    ))
+
+    assert result["completed_prompts"] == []
+    assert not (tmp_path / "batch_1.jsonl").exists()
+
+
+def test_partial_result_with_assistant_turn_is_still_exported(tmp_path, monkeypatch):
+    """Regression for #179591 review: legitimate partial output stays exportable."""
+
+    class FakeAgent:
+        def __init__(self, **kwargs):
+            pass
+
+        def run_conversation(self, prompt, task_id=None):
+            return {
+                "final_response": "partial answer",
+                "messages": [
+                    {"role": "system", "content": "sys"},
+                    {"role": "user", "content": "hi"},
+                    {"role": "assistant", "content": "partial answer"},
+                ],
+                "completed": False,
+                "partial": True,
+                "api_calls": 1,
+            }
+
+        def _convert_to_trajectory_format(self, messages, prompt, completed):
+            return [
+                {"from": "human", "value": prompt},
+                {"from": "gpt", "value": messages[-1]["content"]},
+            ]
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("batch_runner.AIAgent", FakeAgent)
+    monkeypatch.setattr("batch_runner.sample_toolsets_from_distribution", lambda distribution: [])
+
+    result = _process_batch_worker((
+        1,
+        [(0, {"prompt": "hi"})],
+        tmp_path,
+        set(),
+        {
+            "distribution": "default",
+            "model": "test-model",
+            "max_iterations": 1,
+            "reasoning_config": {"enabled": False},
+            "verbose": False,
+        },
+    ))
+
+    assert result["completed_prompts"] == [0]
+    lines = (tmp_path / "batch_1.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    entry = json.loads(lines[0])
+    assert entry["partial"] is True
+    assert entry["completed"] is False
+    assert "failed" not in entry
+
+
+def test_all_completed_resume_rebuilds_trajectories_without_rerunning(tmp_path, monkeypatch):
+    """Regression for #179591 review: finalize the export even when no prompts remain."""
+
+    row = {
+        "prompt_index": 0,
+        "conversations": [
+            {"from": "human", "value": "hi"},
+            {"from": "gpt", "value": "answer"},
+        ],
+        "metadata": {},
+        "completed": True,
+        "partial": False,
+        "api_calls": 1,
+        "toolsets_used": [],
+        "tool_stats": {},
+        "tool_error_counts": {},
+    }
+    (tmp_path / "batch_1.jsonl").write_text(json.dumps(row), encoding="utf-8")
+    runner = BatchRunner.__new__(BatchRunner)
+    runner.output_dir = tmp_path
+    runner.dataset = [{"prompt": "hi"}]
+
+    def fail_run_pool(*args, **kwargs):
+        raise AssertionError("all-completed resume must not start workers")
+
+    monkeypatch.setattr(runner, "_run_pool", fail_run_pool)
+    assert not (tmp_path / "trajectories.jsonl").exists()
+
+    runner.run(resume=True)
+
+    lines = (tmp_path / "trajectories.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    assert json.loads(lines[0]) == row

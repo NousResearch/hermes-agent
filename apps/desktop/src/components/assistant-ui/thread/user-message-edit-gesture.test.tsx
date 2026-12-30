@@ -8,6 +8,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
+import { $touchPointer } from '@/lib/touch-interaction'
+import { onThreadEditOpen } from '@/store/thread-scroll'
 
 import { assistantMessage, stubThreadEnvironment, stubThreadViewportSize, userMessage } from '../test-utils'
 
@@ -16,6 +18,9 @@ stubThreadEnvironment()
 
 afterEach(() => {
   cleanup()
+  $touchPointer.set(false)
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 stubThreadViewportSize()
@@ -56,6 +61,35 @@ function Harness({ onEdit }: { onEdit: (message: AppendMessage) => Promise<void>
 // it. Capture process-level uncaught exceptions for the duration of the gesture
 // instead — an unguarded throw registers here and fails the test.
 describe('edit send arrow — macOS click gesture (blur races cancel)', () => {
+  it('keeps touch prose outside the edit button and requires explicit Edit', async () => {
+    $touchPointer.set(true)
+    render(<Harness onEdit={vi.fn(async () => {})} />)
+    const text = await screen.findByText('edit me please')
+    expect(text.closest('button, [role="button"]')).toBeNull()
+    fireEvent.click(text)
+    expect(screen.queryByRole('textbox', { name: 'Edit message' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit message' }))
+    expect(await screen.findByRole('textbox', { name: 'Edit message' })).toBeTruthy()
+  })
+  it('takes the edit hold when the bubble is opened from the keyboard (Enter/Space, no pointerdown)', async () => {
+    const opened = vi.fn()
+    const off = onThreadEditOpen(opened)
+
+    try {
+      render(<Harness onEdit={vi.fn(async () => {})} />)
+      await screen.findByText('edit me please')
+      const bubble = screen
+        .getAllByRole('button', { name: 'Edit message' })
+        .find(button => button.dataset.slot !== 'aui_user-touch-edit')!
+
+      // A keyboard activation is a click with detail 0 and no pointer events before it.
+      fireEvent.click(bubble, { detail: 0 })
+      expect(await screen.findByRole('textbox', { name: 'Edit message' })).toBeTruthy()
+      expect(opened).toHaveBeenCalledTimes(1)
+    } finally {
+      off()
+    }
+  })
   it('sends without an uncaught "Composer is not available" when the arrow-click blurs the editor', async () => {
     const uncaught: unknown[] = []
 

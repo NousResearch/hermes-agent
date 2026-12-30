@@ -4,9 +4,6 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
-from hermes_cli.auth import PROVIDER_REGISTRY
-from hermes_cli.model_setup_flows_common import _existing_api_key_for_model_flow
-
 
 class _PoolEntry:
     access_token = "pool-secret"
@@ -19,18 +16,6 @@ class _AvailablePool:
 
     def peek(self):
         return _PoolEntry()
-
-
-class _ExhaustedPool:
-    def has_credentials(self) -> bool:
-        return True
-
-    def peek(self):
-        return None
-
-
-
-
 
 
 def test_generic_api_key_flow_passes_pool_key_to_existing_key_prompt(monkeypatch):
@@ -64,10 +49,11 @@ def test_bedrock_flow_sees_pool_key_when_no_env(monkeypatch, capsys):
     with (
         patch("hermes_cli.config.get_env_value", return_value=""),
         patch("agent.credential_pool.load_pool", return_value=_AvailablePool()),
-        patch("builtins.input", return_value="k"),
+        patch("hermes_cli.model_setup_flows_bedrock._pick_model_or_prompt", return_value=None) as pick,
     ):
         _model_flow_bedrock_api_key({}, "us-east-1")
 
+    assert pick.call_args.kwargs["confirm_api_key"] == _PoolEntry.access_token
     out = capsys.readouterr().out
-    # The flow should show the pool-backed key, not prompt for a new one
-    assert "pool-secret" in out[:200] or "pool-sec" in out[:200]
+    assert "pool-sec" not in out
+    assert "Bedrock API Key: configured" in out

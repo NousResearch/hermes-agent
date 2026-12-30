@@ -17,7 +17,9 @@ vi.mock('@hermes/plugin-sdk', async () => {
   const { onGatewayEvent } = await import('../../contrib/events')
 
   return {
-    Button: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) => <button {...props}>{children}</button>,
+    Button: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
+      <button {...props}>{children}</button>
+    ),
     Codicon: () => null,
     GlyphSpinner: () => null,
     resolveSiblingWsUrl: vi.fn(),
@@ -60,7 +62,6 @@ vi.mock('./i18n', () => ({
 
 import { host } from '@hermes/plugin-sdk'
 
-// eslint-disable-next-line no-restricted-imports
 import { emitGatewayEvent } from '../../contrib/events'
 
 import { ScreenInstallCard } from './screen-install'

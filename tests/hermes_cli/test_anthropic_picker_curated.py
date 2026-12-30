@@ -41,3 +41,14 @@ def test_anthropic_falls_back_to_curated_when_live_unavailable():
         result = M.provider_model_ids("anthropic")
 
     assert result == list(M._PROVIDER_MODELS["anthropic"])
+
+
+def test_anthropic_picker_offers_only_api_model_ids():
+    """#135448: native ids are hyphenated; a dotted curated id is one the picker offers twice
+    (next to the live id) or, on the static fallback, as the only spelling of the model."""
+    live = ["claude-fable-5-1", "claude-sonnet-5-5", "claude-haiku-5-5"]
+    with patch.object(M, "_fetch_anthropic_models", return_value=live):
+        result = M.provider_model_ids("anthropic")
+
+    assert [m for m in result if "." in m] == []
+    assert all(result.count(model) == 1 for model in live)

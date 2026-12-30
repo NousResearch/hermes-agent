@@ -8,10 +8,10 @@ import pytest
 from hermes_cli import profiles
 from hermes_cli.mcp_config import _probe_single_server
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-from tools import mcp_tool_config
+from tools.mcp import transport as mcp_tool_config
 
 
-@pytest.mark.windows_only
+@pytest.mark.platforms("windows")
 def test_delete_profile_after_stdio_probe(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     home = tmp_path / ".hermes"

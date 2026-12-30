@@ -19,9 +19,12 @@ vi.mock('@hermes/plugin-sdk', async () => {
   const { onGatewayEvent } = await import('../../contrib/events')
 
   return {
-    Button: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) => <button {...props}>{children}</button>,
+    Button: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
+      <button {...props}>{children}</button>
+    ),
     Codicon: () => null,
     GlyphSpinner: () => null,
+    onBrowserZoomSettled: () => () => {},
     Tip: ({ children }: { children: ReactNode }) => <>{children}</>,
     EmptyState: () => null,
     useValue: useStore,
@@ -41,7 +44,8 @@ vi.mock('./i18n', () => ({
       handBackForceHint: 'Force',
       takeOver: 'Take over',
       reconnect: 'Reconnect',
-      streamLost: 'Stream lost'
+      streamLost: 'Stream lost',
+      needsHttps: 'Needs HTTPS'
     }
   })
 }))
@@ -60,7 +64,6 @@ vi.mock('@novnc/novnc', () => ({
 }))
 
 // Real event bus, so the pane's listener path is the one under test.
-// eslint-disable-next-line no-restricted-imports
 import { emitGatewayEvent } from '../../contrib/events'
 
 import { displayRequest, viewerHash } from './screen-connection'
@@ -172,4 +175,19 @@ it('does not offer Take over while no server-minted viewer id exists, even once 
   })
   await waitFor(() => expect(view.getByText('Take over').closest('button')?.disabled).toBe(false))
   view.unmount()
+})
+
+it('says the screen needs HTTPS where an insecure origin has no crypto.subtle, before asking for a viewer', async () => {
+  Object.defineProperty(globalThis.crypto, 'subtle', { configurable: true, value: undefined })
+
+  try {
+    const view = render(<BotScreenPane bot={bot} />)
+    await waitFor(() => expect(vi.mocked(displayRequest)).toHaveBeenCalledWith(bot, 'display.status'))
+    await act(async () => {})
+    expect(view.getByText('Needs HTTPS')).toBeTruthy()
+    expect(vi.mocked(displayRequest)).not.toHaveBeenCalledWith(bot, 'display.observe', expect.anything())
+    view.unmount()
+  } finally {
+    Reflect.deleteProperty(globalThis.crypto, 'subtle')
+  }
 })

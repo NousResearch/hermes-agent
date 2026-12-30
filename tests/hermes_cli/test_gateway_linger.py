@@ -1,11 +1,14 @@
 """Tests for gateway linger auto-enable behavior on headless Linux installs."""
 
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-import hermes_cli.gateway as gateway
+from hermes_cli import gateway
+
+pytestmark = pytest.mark.platforms("linux")
 
 
 def _stub_linger_file(monkeypatch, tmp_path, *, exists: bool) -> None:
@@ -39,7 +42,6 @@ def _root_with_system_unit_pinned_home(monkeypatch, tmp_path) -> None:
 class TestEnsureLingerEnabled:
     def test_linger_already_enabled_via_file(self, monkeypatch, capsys, tmp_path):
         monkeypatch.setattr(gateway, "is_linux", lambda: True)
-        monkeypatch.setattr(gateway, "is_termux", lambda: False)
         monkeypatch.setattr("getpass.getuser", lambda: "testuser")
         _stub_linger_file(monkeypatch, tmp_path, exists=True)
 
@@ -53,7 +55,6 @@ class TestEnsureLingerEnabled:
 
     def test_loginctl_success_enables_linger(self, monkeypatch, capsys, tmp_path):
         monkeypatch.setattr(gateway, "is_linux", lambda: True)
-        monkeypatch.setattr(gateway, "is_termux", lambda: False)
         monkeypatch.setattr("getpass.getuser", lambda: "testuser")
         _stub_linger_file(monkeypatch, tmp_path, exists=False)
         monkeypatch.setattr(gateway, "get_systemd_linger_status", lambda username=None: (False, ""))
@@ -74,7 +75,6 @@ class TestEnsureLingerEnabled:
 
     def test_loginctl_failure_shows_manual_guidance(self, monkeypatch, capsys, tmp_path):
         monkeypatch.setattr(gateway, "is_linux", lambda: True)
-        monkeypatch.setattr(gateway, "is_termux", lambda: False)
         monkeypatch.setattr("getpass.getuser", lambda: "testuser")
         _stub_linger_file(monkeypatch, tmp_path, exists=False)
         _root_with_system_unit_pinned_home(monkeypatch, tmp_path)
@@ -139,7 +139,7 @@ class TestEnsureSystemServiceLinger:
         """Root installing a system unit waits for the TARGET user's bus (never adopting its own env) and
         tells the operator to restart only when a bus-less gateway is already active."""
         monkeypatch.setattr(gateway, "_ensure_linger_enabled", lambda username, system=False: True)
-        monkeypatch.setattr("pwd.getpwnam", lambda name: SimpleNamespace(pw_uid=1001))
+        monkeypatch.setattr("pwd.getpwnam", lambda name: SimpleNamespace(pw_name=name, pw_uid=1001, pw_gid=1001))
         waited = []
         monkeypatch.setattr(gateway, "_wait_for_target_user_bus", lambda uid, timeout=5.0: waited.append(uid) or True)
         adopted = []
@@ -204,6 +204,7 @@ def test_systemd_install_targets_linger_at_system_service_user(monkeypatch, tmp_
     monkeypatch.setattr(gateway, "_require_root_for_system_service", lambda action: None)
     monkeypatch.setattr(gateway, "has_legacy_hermes_units", lambda: False)
     monkeypatch.setattr(gateway, "get_systemd_unit_path", lambda system=False: unit_path)
+    monkeypatch.setattr(gateway, "_prepare_service_launcher", lambda **kwargs: None)
     monkeypatch.setattr(
         gateway,
         "generate_systemd_unit",
@@ -235,6 +236,10 @@ def test_existing_system_install_repairs_linger_for_configured_user(monkeypatch,
     monkeypatch.setattr(gateway, "refresh_systemd_unit_if_needed", lambda system=False: None)
     monkeypatch.setattr(gateway, "_run_systemctl", lambda *args, **kwargs: None)
     monkeypatch.setattr(gateway, "_ensure_system_service_linger", lambda username: helper_calls.append(username))
+    import pwd  # alice exists here: an install over a unit for an account with no entry is refused
+    by_name = pwd.getpwnam
+    monkeypatch.setattr(pwd, "getpwnam", lambda n: pwd.struct_passwd(
+        (n, "x", 31416, os.getgid(), "", str(tmp_path), "/bin/false")) if n == "alice" else by_name(n))
 
     gateway.systemd_install(system=True, run_as_user="alice")
 

@@ -1,25 +1,25 @@
+import type { BrowserWindow } from 'electron'
+
+/** Trailing reservation in CSS px: the 138px self-drawn cluster (`WindowControls`) plus the
+ *  portal card's 6px inset it sits inside. */
 export const OVERLAY_FALLBACK_WIDTH = 144
+
+export function isHexColor(value: unknown): value is string {
+  return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value)
+}
 
 interface TitleBarOverlayOptionsInput {
   platform?: 'linux' | 'mac' | 'windows' | 'wslg'
   darwinMajor?: number
   titlebarHeight?: number
-  color?: string
-  foreground?: string | null
-  dark?: boolean
 }
 
 /**
- * Static pre-layout reservation (px) for the right-side native window-controls
- * overlay (min/max/close). Only a FALLBACK — once laid out the renderer reads
- * the exact width from navigator.windowControlsOverlay
- * (use-window-controls-overlay-width.ts) and uses this value only when the WCO
- * API is unavailable.
- *
- * macOS uses traffic lights positioned via trafficLightPosition, not a WCO
- * overlay, so it reserves nothing here. Every other desktop platform reserves
- * the same right-side footprint: Electron paints it on Windows/plain Linux,
- * while the renderer paints larger controls on WSLg.
+ * Static reservation (px) for the right-side caption cluster. Only a FALLBACK —
+ * once laid out the renderer reads the exact width from
+ * navigator.windowControlsOverlay when a host exposes it and otherwise uses this
+ * value. Windows, Linux and WSLg all paint the same DOM cluster, so they reserve
+ * its CSS width; macOS seats traffic lights at the start and reserves nothing.
  *
  * @param {{ isMac?: boolean }} opts
  */
@@ -31,35 +31,40 @@ export function nativeOverlayWidth({ isWindows = false, isWsl = false, isMac = f
   return OVERLAY_FALLBACK_WIDTH
 }
 
+export type TitleBarOverlayOptions = false | { height: number }
+
 /**
- * Build Electron's Window Controls Overlay options for every desktop host.
- * With `titleBarStyle: hidden`, Windows and Linux show no window controls
- * unless an overlay object is provided. WSLg deliberately returns false so
- * the renderer can paint correctly scaled Windows-style controls instead.
+ * Electron's Window Controls Overlay options for every desktop host. Only macOS
+ * uses the API at all (to reserve the traffic-light band's height). Windows,
+ * Linux and WSLg return false: their windows carry no native caption buttons and
+ * the renderer draws the cluster itself, in CSS px that scale with page zoom.
  */
 export function titleBarOverlayOptions({
   platform = 'linux',
   darwinMajor = 0,
-  titlebarHeight = 0,
-  color,
-  foreground,
-  dark = false
+  titlebarHeight = 0
 }: TitleBarOverlayOptionsInput = {}) {
-  // Electron's Linux overlay keeps a narrow, unscaled three-button cluster
-  // under WSLg. The renderer owns larger Windows-shaped controls there while
-  // the host's RAIL local-move path continues to own edge dragging and Snap.
-  if (platform === 'wslg') {
+  if (platform !== 'mac') {
     return false
   }
 
-  if (platform === 'mac') {
-    return { height: macTitleBarOverlayHeight({ darwinMajor, titlebarHeight }) }
+  return { height: macTitleBarOverlayHeight({ darwinMajor, titlebarHeight }) }
+}
+
+/** Apply refreshed options, tolerating platforms/builds without native overlays. */
+export function applyTitleBarOverlay(
+  win: BrowserWindow | null | undefined,
+  options: TitleBarOverlayOptions | null | undefined
+) {
+  if (!options || typeof options !== 'object') {
+    return
   }
 
-  return {
-    color,
-    height: titlebarHeight,
-    symbolColor: foreground || (dark ? '#f7f7f7' : '#242424')
+  try {
+    win?.setTitleBarOverlay?.(options)
+  } catch {
+    // Overlay not supported on this platform/build — leave the frameless
+    // titlebar as-is.
   }
 }
 

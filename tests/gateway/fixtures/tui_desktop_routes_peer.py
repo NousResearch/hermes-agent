@@ -291,8 +291,16 @@ async def _connection_card(authority, ws, reader, sid, marker, receipt):
     failed = await rpc(ws, 'connectors.connect', owner=owner, connectors=['linear'], reconnect=True)
     assert failed['error']['code'] == 5034 and failed['error']['data']['reason'] == 'CONNECTOR_REQUEST_FAILED', failed
     connectors.connectors_available = lambda *a, **k: False
-    gated = await rpc(ws, 'connectors.connect', owner=owner, connectors=['linear'], reconnect=True)
+    with _profile_runtime_scope(Path(authority.profile_id)):
+        live.close(operation)
+        hosted_op = ConnectionOperation([Target('gmail', 'connector', 'connect')], session_key=authority.sessions[sid].route)
+        live.open(hosted_op)
+    hosted_op.transition('gmail', TargetState.failed, Actor.backend_watcher)
+    gated = await rpc(ws, 'connectors.connect', owner=owner, connectors=['gmail'], reconnect=True)
     assert gated['error']['code'] == 4031 and gated['error']['data']['reason'] == 'CONNECTORS_UNAVAILABLE', gated
+    with _profile_runtime_scope(Path(authority.profile_id)):
+        live.close(hosted_op)
+        live.open(operation)
     connectors.connectors_available = lambda *a, **k: True
     # A session whose tools leave out manage_connections cannot re-run a target, even with connectors on.
     toolless = (await rpc(ws, 'session.create', request_id='routes-toolless', source='gui', toolsets=[],

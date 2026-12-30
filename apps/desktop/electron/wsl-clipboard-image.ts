@@ -1,7 +1,8 @@
 // Pull a Windows-host clipboard image from inside WSL2 via PowerShell (WSLg
 // bridges text but not images). Returns PNG bytes or null; exec injectable.
 
-import { execFileSync } from 'node:child_process'
+import { execFile, type ExecFileOptionsWithStringEncoding } from 'node:child_process'
+import { promisify } from 'node:util'
 
 import { WSL_CLIPBOARD_IMAGE_SCRIPT } from './wsl-clipboard-script'
 
@@ -48,17 +49,20 @@ function decodeClipboardImageBase64(stdout) {
 // Read the Windows clipboard image from inside WSL. Returns a PNG Buffer, or
 // null when there's no image, PowerShell is unreachable, or output is invalid.
 // Linux-only by contract (caller gates on IS_WSL); never throws.
-function readWslWindowsClipboardImage({
-  exec = execFileSync,
+async function readWslWindowsClipboardImage({
+  exec = promisify(execFile),
   candidates = powershellCandidates()
-}: { exec?: typeof execFileSync; candidates?: string[] } = {}) {
+}: {
+  exec?: (cmd: string, args: string[], options: ExecFileOptionsWithStringEncoding) => Promise<{ stdout: string }>
+  candidates?: string[]
+} = {}) {
   const encoded = encodePowerShellCommand(WSL_CLIPBOARD_IMAGE_SCRIPT)
   // Keep the encoded-command marker out of the enterprise AV source signature fixed in #65439.
   const encodedCommandFlag = '\u002dEncodedCommand'
 
   for (const ps of candidates) {
     try {
-      const stdout = exec(
+      const { stdout } = await exec(
         ps,
         ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', encodedCommandFlag, encoded],
         {
@@ -66,9 +70,7 @@ function readWslWindowsClipboardImage({
           windowsHide: true,
           timeout: 8000,
           // A 4K screenshot base64s to a few MB; give stdout generous headroom.
-          maxBuffer: 64 * 1024 * 1024,
-          // PowerShell writes progress/CLIXML noise to stderr — ignore it.
-          stdio: ['ignore', 'pipe', 'ignore']
+          maxBuffer: 64 * 1024 * 1024
         }
       )
 

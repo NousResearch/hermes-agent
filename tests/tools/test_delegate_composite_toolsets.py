@@ -2,7 +2,7 @@
 
 import unittest
 
-from tools.delegate_tool import _expand_parent_toolsets, _strip_blocked_tools
+from agent.subagents.spawn import _expand_parent_toolsets, _strip_blocked_tools
 
 
 class TestExpandParentToolsets(unittest.TestCase):
@@ -41,8 +41,8 @@ def test_retired_platform_bundle_parent_still_grants_its_core_toolsets():
     ``terminal``/``web`` gets them; the retired name stays out of every listing."""
     from types import SimpleNamespace
 
-    from tools.delegate_tool_toolsets import _resolve_child_toolsets
-    from toolsets import get_toolset_names
+    from agent.subagents.toolsets import _resolve_child_toolsets
+    from tools.toolsets import get_toolset_names
 
     parent = SimpleNamespace(enabled_toolsets=["hermes-qqbot"], disabled_toolsets=[])
     child, _disabled = _resolve_child_toolsets(parent, ["terminal", "web"], "leaf")
@@ -56,7 +56,7 @@ def test_mcp_alias_named_like_a_platform_preset_grants_no_builtin_toolset(monkey
     from types import SimpleNamespace
 
     from tools import registry as registry_module
-    from tools.delegate_tool_toolsets import _resolve_child_toolsets
+    from agent.subagents.toolsets import _resolve_child_toolsets
 
     registry = registry_module.ToolRegistry()
     monkeypatch.setattr(registry_module, "registry", registry)
@@ -75,7 +75,7 @@ def test_left_core_platform_bundle_parent_still_grants_its_toolsets(monkeypatch,
 
     from hermes_constants import hermes_home_key, reset_hermes_home_override, set_hermes_home_override
     from tools import registry as registry_module
-    from tools.delegate_tool_toolsets import _resolve_child_toolsets
+    from agent.subagents.toolsets import _resolve_child_toolsets
 
     registry = registry_module.ToolRegistry()
     monkeypatch.setattr(registry_module, "registry", registry)

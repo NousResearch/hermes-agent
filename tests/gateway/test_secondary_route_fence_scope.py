@@ -211,7 +211,7 @@ async def test_a_shared_fence_an_earlier_release_wrote_still_guards_every_route(
         assert key not in json.loads((store.sessions_dir / 'sessions.json').read_text())
         store._save_sessions_json({key: store._entries.pop(key).to_dict()})  # an earlier release's unfiltered mirror
         with store._lock:
-            store._import_legacy_sessions_json(True)
+            store._import_legacy_sessions_json_into(store._entries, store._unparsed_routes, True)
         assert key not in store._entries, 'the sessions.json mirror restored a fenced route'
         assert _conflict(served.launch_db, 'gone') == ('session_deleted', 'Session was deleted; its id cannot be reused')
 

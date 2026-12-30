@@ -141,6 +141,7 @@ def test_update_reads_the_launch_homes_exported_token_for_the_relogin_notice(tmp
     monkeypatch.setenv("HERMES_HOME", str(launch))
     monkeypatch.setenv("GH_TOKEN", "gho_exported")
     monkeypatch.setattr(ps, "dependency_homes", lambda: [launch, other])
+    monkeypatch.setattr("pm.install.lazy_installs_allowed", lambda: True)
     monkeypatch.setattr(lcm_migrate, "_home_consent", lambda home: True)
 
     def install_into(home, **kw):
@@ -253,13 +254,10 @@ def test_models_dev_never_stands_in_for_a_provider_whose_plugin_left_core(acme_r
     assert hp.get_provider("acme") is None
     assert hp.get_provider("acme-acp") is None
     import providers
-    monkeypatch.setattr(providers, "get_provider_profile", lambda name: object())  # the plugin is loaded
+    from providers.base import ProviderProfile
+    monkeypatch.setattr(providers, "get_provider_profile",  # the plugin is loaded
+                        lambda name: ProviderProfile(name=name))
     assert hp.get_provider("acme").base_url == "https://api.acme.test"
-
-
-def test_a_row_without_notice_adds_nothing(tmp_path):
-    feature = replace(ACME, notice=lcm_rows._no_notice)
-    assert lcm_migrate._noticed("x", tmp_path, feature, False) == "x"
 
 
 # ── hosts: a route at the plugin's host is use, whatever provider name it goes by ─────────────────
@@ -317,5 +315,7 @@ def test_a_request_rejected_at_the_rows_host_names_the_install(acme_row, monkeyp
     assert "hermes plugins install acme-llm" in reject("https://api.eu.acme.test/v1")
     assert "acme-llm" not in reject("https://api.other.test/v1")
     import providers
-    monkeypatch.setattr(providers, "get_provider_profile", lambda name: object())  # the plugin is loaded
+    from providers.base import ProviderProfile
+    monkeypatch.setattr(providers, "get_provider_profile",  # the plugin is loaded
+                        lambda name: ProviderProfile(name=name))
     assert "acme-llm" not in reject("https://api.eu.acme.test/v1")

@@ -491,3 +491,120 @@ class TestBundleContextBanner:
         assert "bar" in sibling_line
         assert "baz" in sibling_line
         assert "foo" not in sibling_line
+
+
+# ── Offer-time gates on real, discovered plugins ──────────────────────────
+
+@pytest.mark.parametrize("extra_args", ["", ", 'Demo.', parse_frontmatter(md.read_text())[0]"],
+                         ids=["name-and-path", "with-frontmatter"])
+def test_gated_plugin_skills_are_hidden_from_offers_but_still_load(tmp_path, monkeypatch, extra_args):
+    """``skills_list`` and the prompt index offer the same plugin skills however they were registered:
+    ``platforms``/``environments``/``requires_apps`` hide them. An explicit ``skill_view`` of a skill
+    hidden only for relevance still loads."""
+    from agent.prompt_builder import build_skills_system_prompt
+    from hermes_cli import plugins as plugins_mod
+    from tools.skills_tool import skill_view, skills_list
+
+    home = tmp_path / ".hermes"
+    plugin = home / "plugins" / "demo"
+    gates = {"plain": "", "board": "environments: [kanban]\n", "app": "requires_apps: [no-such-app]\n",
+             "os": "platforms: [plan9]\n"}
+    for name, gate in gates.items():
+        md = plugin / "skills" / name / "SKILL.md"
+        md.parent.mkdir(parents=True)
+        md.write_text(f"---\nname: {name}\ndescription: Demo.\n{gate}---\nBody of {name}.\n")
+    (plugin / "plugin.yaml").write_text("name: demo\nversion: 1.0.0\n")
+    (plugin / "__init__.py").write_text(
+        "from pathlib import Path\nfrom agent.skill_utils import parse_frontmatter\ndef register(ctx):\n"
+        "    for md in (Path(__file__).parent / 'skills').glob('*/SKILL.md'):\n"
+        f"        ctx.register_skill(md.parent.name, md{extra_args})\n")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+    monkeypatch.delenv("HERMES_KANBAN_BOARD", raising=False)
+
+    def offered():
+        listed = {s["name"] for s in json.loads(skills_list())["skills"] if s["name"].startswith("demo:")}
+        rows = [line.strip().removeprefix("- ") for line in build_skills_system_prompt().splitlines()]
+        return listed, {f"demo:{n}" for n in gates if any(r == f"demo:{n}" or r.startswith(f"demo:{n}: ") for r in rows)}
+
+    plugins_mod._reset_plugin_managers_for_tests()
+    try:
+        for toolsets, expected in (("[]", {"demo:plain"}), ("[kanban]", {"demo:plain", "demo:board"}),
+                                   ("[]", {"demo:plain"})):
+            (home / "config.yaml").write_text(f"plugins:\n  enabled: [demo]\ntoolsets: {toolsets}\n")
+            assert offered() == (expected, expected)
+        for name in ("board", "app"):
+            assert f"Body of {name}." in json.loads(skill_view(f"demo:{name}"))["content"]
+    finally:
+        plugins_mod._reset_plugin_managers_for_tests()
+
+
+@pytest.mark.parametrize("conditions, shown", [
+    ("requires_tools: 5", True), ("requires_toolsets:", True), ("fallback_for_tools: true", True),
+    ("session_platforms: 5", True), ("requires_tools: read_file", True), ("requires_tools: [read_file]", True),
+    ("requires_tools: no_such_tool", False), ("requires_tools: [[no_such_tool]]", False),
+    ("fallback_for_tools: read_file", False),
+])
+def test_malformed_condition_never_hides_other_skills(tmp_path, monkeypatch, conditions, shown):
+    """A ``metadata.hermes`` condition that is no name or list of names is ignored, and a bare name is one
+    name. Whatever one SKILL.md says, every other plugin and on-disk skill stays in the prompt, also when
+    the on-disk conditions come back from the saved snapshot."""
+    from agent import prompt_builder
+    from hermes_cli import plugins as plugins_mod
+
+    home = tmp_path / ".hermes"
+    front = "---\nname: {}\ndescription: Demo.\n{}---\nBody.\n"
+    odd = f"metadata:\n  hermes:\n    {conditions}\n"
+    for plugin in ("aaa", "odd", "zzz"):
+        root = home / "plugins" / plugin
+        root.mkdir(parents=True)
+        (root / "SKILL.md").write_text(front.format("s", odd if plugin == "odd" else ""))
+        (root / "plugin.yaml").write_text(f"name: {plugin}\nversion: 1.0.0\n")
+        (root / "__init__.py").write_text(
+            "from pathlib import Path\ndef register(ctx):\n"
+            "    ctx.register_skill('s', Path(__file__).parent / 'SKILL.md')\n")
+    for name, extra in (("disk-odd", odd), ("disk-ok", "")):
+        (home / "skills" / name).mkdir(parents=True)
+        (home / "skills" / name / "SKILL.md").write_text(front.format(name, extra))
+    (home / "config.yaml").write_text("plugins:\n  enabled: [aaa, odd, zzz]\n")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_SESSION_PLATFORM", "telegram")
+
+    names = ("aaa:s", "odd:s", "zzz:s", "disk-odd", "disk-ok")
+    expected = {n for n in names if shown or "odd" not in n}
+    plugins_mod._reset_plugin_managers_for_tests()
+    try:
+        prompt_builder.build_skills_system_prompt()  # no tool filter: saves the raw conditions to the snapshot
+        assert prompt_builder._skills_prompt_snapshot_path().exists()
+        for _ in range(2):
+            prompt = prompt_builder.build_skills_system_prompt({"read_file"}, {"file"})
+            assert {n for n in names if f"- {n}: Demo." in prompt} == expected
+            prompt_builder.clear_skills_system_prompt_cache(clear_snapshot=True)  # then a fresh scan
+    finally:
+        plugins_mod._reset_plugin_managers_for_tests()
+
+
+@pytest.mark.parametrize("args, expected", [
+    ("", "From the file, " + "long " * 30 + "end."), (", ' '", "From the file, " + "long " * 30 + "end."),
+    (", 'Passed in.'", "Passed in."), (", '', {}", ""), (", '', {'description': 'Passed header.'}", "Passed header."),
+])
+def test_skills_list_describes_a_plugin_skill_from_its_file(tmp_path, monkeypatch, args, expected):
+    """Without a ``description`` argument ``skills_list`` shows the header's own, at the length on-disk skills
+    get; an explicit description or frontmatter still wins."""
+    from hermes_cli import plugins as plugins_mod
+    from tools.skills_tool import skills_list
+
+    root = tmp_path / ".hermes" / "plugins" / "demo"
+    root.mkdir(parents=True)
+    (root / "SKILL.md").write_text(f"---\nname: s\ndescription: From the file, {'long ' * 30}end.\n---\nBody.\n")
+    (root / "plugin.yaml").write_text("name: demo\nversion: 1.0.0\n")
+    (root / "__init__.py").write_text(
+        "from pathlib import Path\ndef register(ctx):\n"
+        f"    ctx.register_skill('s', Path(__file__).parent / 'SKILL.md'{args})\n")
+    (tmp_path / ".hermes" / "config.yaml").write_text("plugins:\n  enabled: [demo]\n")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    plugins_mod._reset_plugin_managers_for_tests()
+    try:
+        assert [s["description"] for s in json.loads(skills_list())["skills"] if s["name"] == "demo:s"] == [expected]
+    finally:
+        plugins_mod._reset_plugin_managers_for_tests()

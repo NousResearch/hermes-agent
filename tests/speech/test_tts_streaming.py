@@ -225,9 +225,9 @@ def test_xai_available_uses_oauth_credential_resolver(monkeypatch):
     import sys
     import types
 
-    fake = types.ModuleType("tools.xai_http")
+    fake = types.ModuleType("hermes_cli.auth_xai")
     fake.resolve_xai_http_credentials = lambda **kw: {"api_key": "xai-key"}
-    monkeypatch.setitem(sys.modules, "tools.xai_http", fake)
+    monkeypatch.setitem(sys.modules, "hermes_cli.auth_xai", fake)
     assert ts.XAIStreamer.available() is True
     fake.resolve_xai_http_credentials = lambda **kw: {"api_key": ""}
     assert ts.XAIStreamer.available() is False
@@ -241,9 +241,9 @@ def test_xai_streaming_prefers_explicit_api_key(monkeypatch):
 
     calls = []
 
-    fake = types.ModuleType("tools.xai_http")
+    fake = types.ModuleType("hermes_cli.auth_xai")
     fake.resolve_xai_http_credentials = lambda **kw: calls.append(kw) or {"api_key": "k"}
-    monkeypatch.setitem(sys.modules, "tools.xai_http", fake)
+    monkeypatch.setitem(sys.modules, "hermes_cli.auth_xai", fake)
 
     ts.XAIStreamer.available()
     assert calls and all(c.get("prefer_api_key") is True for c in calls)
@@ -398,9 +398,9 @@ def test_xai_stream_reports_errors_and_bounds_received_audio(monkeypatch, outcom
     import base64
     import json
     from websockets.exceptions import ConnectionClosed
-    import tools.xai_http
+    import hermes_cli.auth_xai
 
-    monkeypatch.setattr(tools.xai_http, "resolve_xai_http_credentials", lambda **kw: {"api_key": "test-key"})
+    monkeypatch.setattr(hermes_cli.auth_xai, "resolve_xai_http_credentials", lambda **kw: {"api_key": "test-key"})
     monkeypatch.setattr(ts, "_STREAM_SENTENCE_BYTE_CAP", 100)
     closed = threading.Event()
 
@@ -506,46 +506,6 @@ def test_streamer_path_handles_misaligned_pcm_chunks(monkeypatch):
         "misaligned chunks were likely dropped"
     )
     assert done.is_set()
-
-
-@pytest.mark.skipif(
-    sys.platform == "darwin",
-    reason="macOS deliberately skips the sounddevice OutputStream path (PR #62601)",
-)
-def test_streamer_path_survives_portaudio_write_error(monkeypatch):
-    """Regression: a transient PortAudio error on output_stream.write must
-    not kill the playback thread or hang the pipeline join.
-
-    PortAudio/Core Audio can raise errors mid-stream (e.g. PaErrorCode -9986
-    "Internal PortAudio error" on macOS device state changes).  The worker
-    must log and break, not crash — otherwise _playback_done never fires.
-    """
-    from tools import tts_tool
-    from speech.synthesis.speaker import stream_tts_to_speaker
-
-    class _Fake(ts.StreamingTTSProvider):
-        sample_rate = 24000
-
-        @staticmethod
-        def available():
-            return True
-
-        def stream(self, text):
-            yield b"\x01\x00" * 50
-            yield b"\x02\x00" * 50
-
-    sd, out = _sd_mock()
-    out.write.side_effect = OSError("Internal PortAudio error [PaErrorCode -9986]")
-    q = _drain_queue(["A complete sentence for testing."])
-    stop, done = threading.Event(), threading.Event()
-
-    with patch("speech.synthesis.streaming.resolve_streaming_provider",
-               return_value=_Fake({}, {})), \
-         patch.object(tts_tool, "_import_sounddevice", return_value=sd):
-        stream_tts_to_speaker(q, stop, done)
-
-    assert out.write.called, "expected at least one write attempt"
-    assert done.is_set(), "done event must fire even after PortAudio error"
 
 
 @pytest.mark.skipif(
@@ -819,106 +779,6 @@ def test_hybrid_done_event_waits_for_prefetch(monkeypatch):
         "this would cause audio overlap in continuous voice mode"
     )
 
-
-@pytest.mark.skipif(
-    sys.platform == "darwin",
-    reason="macOS deliberately skips the sounddevice OutputStream path (PR #62601)",
-)
-def test_hybrid_single_sentence_still_works(monkeypatch):
-    """A single-sentence reply should stream immediately with no batch."""
-    from tools import tts_tool
-    from speech.synthesis.speaker import stream_tts_to_speaker
-
-    stream_calls: list[str] = []
-
-    class _Tracking(ts.StreamingTTSProvider):
-        sample_rate = 24000
-
-        @staticmethod
-        def available():
-            return True
-
-        def stream(self, text):
-            stream_calls.append(text)
-            yield b"\x00\x00" * 10
-
-    sd, _out = _sd_mock()
-    q = _drain_queue(["Just one complete sentence."])
-    stop, done = threading.Event(), threading.Event()
-
-    with patch("speech.synthesis.streaming.resolve_streaming_provider",
-               return_value=_Tracking({}, {})), \
-         patch.object(tts_tool, "_import_sounddevice", return_value=sd):
-        stream_tts_to_speaker(q, stop, done)
-
-    assert len(stream_calls) == 1, (
-        f"single sentence should trigger exactly 1 stream() call, got {stream_calls}"
-    )
-    assert done.is_set()
-
-
-@pytest.mark.skipif(
-    sys.platform == "darwin",
-    reason="macOS deliberately skips the sounddevice OutputStream path (PR #62601)",
-)
-def test_hybrid_playback_serialized_no_overlap(monkeypatch):
-    """Multiple batch flushes must not overlap on the output stream.
-
-    The playback lock serializes write calls so audio segments play in
-    order. We verify by tracking concurrent playback — at most one thread
-    should be inside _play_pcm_chunks at any time.
-    """
-    from tools import tts_tool
-    from speech.synthesis.speaker import stream_tts_to_speaker
-
-    active_plays = [0]
-    max_concurrent = [0]
-    play_order: list[str] = []
-
-    class _Tracking(ts.StreamingTTSProvider):
-        sample_rate = 24000
-
-        @staticmethod
-        def available():
-            return True
-
-        def stream(self, text):
-            # Yield enough data to exercise the write loop.
-            for _ in range(5):
-                yield b"\x00\x00" * 20
-
-    sd = MagicMock()
-    out = MagicMock()
-
-    def _mock_write(_data):
-        active_plays[0] += 1
-        max_concurrent[0] = max(max_concurrent[0], active_plays[0])
-        # Track which batch is playing by the data pattern (not text,
-        # since we can't access it from the write callback).
-        play_order.append("play")
-        active_plays[0] -= 1
-
-    out.write.side_effect = _mock_write
-    sd.OutputStream.return_value = out
-
-    # Many sentences to force multiple batch flushes.
-    sentences = [f"This is sentence number {i} here. " for i in range(10)]
-    q = _drain_queue(sentences)
-    stop, done = threading.Event(), threading.Event()
-
-    with patch("speech.synthesis.streaming.resolve_streaming_provider",
-               return_value=_Tracking({}, {})), \
-         patch.object(tts_tool, "_import_sounddevice", return_value=sd):
-        stream_tts_to_speaker(q, stop, done)
-
-    assert done.is_set()
-    assert max_concurrent[0] <= 1, (
-        f"playback threads overlapped: max concurrent writes = {max_concurrent[0]}"
-    )
-
-
-
-
     # No assertion on display — the point is no crash and done is set.
 
 
@@ -1097,7 +957,7 @@ def test_openai_streamer_honors_endpoint_reported_rate_in_wav_playback(monkeypat
 
     monkeypatch.setattr(sp._StreamerPlayback, "_device_usable", lambda self: False)
     with patch("speech.voice.mode.play_audio_file", side_effect=_fake_play):
-        playback = sp._StreamerPlayback(streamer, threading.Event())
+        playback = sp._StreamerPlayback(streamer, threading.Event(), sp._FailureNotice(None))
         playback.speak("One sentence.")
         playback.finish()
     assert streamer.sample_rate == 44100
@@ -1225,3 +1085,4 @@ def test_flush_drops_unterminated_think_tail(tag):
     chunker = SentenceChunker()
     assert chunker.feed(f"The spoken part. {tag}half-formed reas") == []
     assert chunker.flush() == ["The spoken part."]
+

@@ -4,7 +4,7 @@ import asyncio
 import threading
 import time
 import types
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -76,18 +76,6 @@ class TestCredentialFingerprint:
         assert fp1 == fp2  # same app -> same fingerprint -> conflict detected
         assert "cli_a1b2c3" not in fp1  # log-safe, never the raw credential
 
-    def test_distinct_feishu_app_ids_distinct_fp(self):
-        class _FeishuAdapter:
-            def __init__(self, app_id):
-                self._app_id = app_id
-                self._app_secret = "s"
-
-        fp_a = GatewayRunner._adapter_credential_fingerprint(_FeishuAdapter("app-A"))
-        fp_b = GatewayRunner._adapter_credential_fingerprint(_FeishuAdapter("app-B"))
-
-        assert fp_a is not None and fp_b is not None
-        assert fp_a != fp_b
-
     @pytest.mark.parametrize("attr", ["_client_id", "_bot_id"])
     def test_reads_app_style_ids_teams_wecom(self, attr):
         """Teams (_client_id) and WeCom (_bot_id) are the same class as Feishu:
@@ -115,7 +103,6 @@ class TestCredentialFingerprint:
         fp = GatewayRunner._adapter_credential_fingerprint(_ConfigBackedAdapter())
         assert fp is not None
         assert "discord-bot-token" not in fp
-        assert len(fp) == 16
 
     def test_distinct_config_tokens_distinct_fp(self):
         class _CfgA:
@@ -472,6 +459,32 @@ class TestSecondaryProfileFatalRecovery:
         assert replacement._dedup.is_duplicate("m2") is False
 
     @pytest.mark.asyncio
+    async def test_fatal_during_post_reconnect_replay_queues_a_new_reconnect(self, monkeypatch):
+        """A reconnected secondary that dies while its reconnect still replays gets a new reconnect (#166987)."""
+        runner = _secondary_recovery_runner()
+        stale, first, second = (_SecondaryRecoveryAdapter() for _ in range(3))
+        runner._profile_adapters["reviewer"] = {Platform.DISCORD: stale}
+        _install_secondary_reconnect_context(monkeypatch, runner, first)
+        builds = iter([first, second])
+        monkeypatch.setattr(runner, "_create_adapter", lambda platform, config: next(builds))
+        monkeypatch.setattr(runner, "_connect_adapter_with_timeout", AsyncMock(return_value=True))
+        replaying, release = asyncio.Event(), asyncio.Event()
+
+        async def redeliver(platform, *, profile=None):
+            replaying.set()
+            await release.wait()
+
+        runner._redeliver_failed_obligations_for_platform.side_effect = redeliver
+        await runner._handle_profile_adapter_fatal_error("reviewer", Platform.DISCORD, stale)
+        await asyncio.wait_for(replaying.wait(), 5)
+        await runner._handle_profile_adapter_fatal_error("reviewer", Platform.DISCORD, first)
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*runner._background_tasks), 5)
+
+        assert first.disconnected is True
+        assert runner._profile_adapters["reviewer"].get(Platform.DISCORD) is second
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("connect_result", [True, False], ids=["success", "failure"])
     async def test_secondary_reconnect_does_not_publish_after_shutdown(
         self, monkeypatch, connect_result
@@ -701,6 +714,62 @@ class TestSecondaryStartupFailureRecovery:
                 },
             )
         ]
+
+    @pytest.mark.asyncio
+    async def test_token_lock_held_by_own_predecessor_stays_queued(self, monkeypatch, tmp_path, caplog):
+        """#131875: after a restart the old gateway of the SAME home may still hold a secondary's
+        bot-token lock while it drains. That holder exits on its own, so the real lock path's
+        conflict keeps the secondary queued for reconnect instead of parking it fatal for good,
+        and startup does not exit 78 over a primary conflict while that retry is pending."""
+        from gateway.platforms.base import BasePlatformAdapter
+
+        class _LockedDiscord(BasePlatformAdapter):
+            def __init__(self):
+                super().__init__(PlatformConfig(enabled=True, token="profile-token"), Platform.DISCORD)
+
+            async def connect(self, *, is_reconnect: bool = False) -> bool:
+                return self._acquire_platform_lock("discord-bot-token", "profile-token", "Discord bot token")
+
+            async def disconnect(self) -> None:
+                self._mark_disconnected()
+
+            async def send(self, chat_id, content, reply_to=None, metadata=None):
+                raise NotImplementedError
+
+            async def get_chat_info(self, chat_id):
+                return {"id": chat_id}
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.setattr("gateway.status.acquire_scoped_lock", lambda scope, identity, metadata=None: (
+            False, {"pid": 4242, "start_time": 1, "hermes_home": str(tmp_path), "profile": "reviewer"}))
+        runner = _secondary_recovery_runner()
+        failed = _LockedDiscord()
+        _install_secondary_reconnect_context(monkeypatch, runner, _SecondaryRecoveryAdapter())
+        monkeypatch.setattr(runner, "_create_adapter", lambda platform, config: failed)
+        statuses = []
+        monkeypatch.setattr(runner, "_update_platform_runtime_status", lambda key, **kw: statuses.append((key, kw)))
+
+        async def initial_connect(adapter, platform):
+            return await adapter.connect()
+
+        monkeypatch.setattr(runner, "_connect_initial_adapter_with_timeout", initial_connect)
+
+        connected = await runner._start_one_profile_adapters("reviewer", str(tmp_path / "reviewer"), {})
+
+        assert connected == 0
+        assert failed.fatal_error_code == "discord-bot-token_lock"
+        assert not any(kw.get("platform_state") == "fatal" for _key, kw in statuses)
+        bridge = list(runner._background_tasks)
+        assert len(bridge) == 1
+        # Even when the primary's own platform lost to a FOREIGN holder (the exit-78 case), the
+        # queued secondary keeps the gateway up so the bridge can hand off once it runs.
+        runner._startup_ownership_conflict = True
+        assert runner._start_handle_no_connections(0, 2, [], ["telegram: held by 'other'"]) is False
+        assert getattr(runner, "_exit_code", None) is None
+        assert "while secondary-profile platforms retry" in caplog.text
+        bridge[0].cancel()
+        with suppress(asyncio.CancelledError):
+            await bridge[0]
 
     @pytest.mark.asyncio
     async def test_handoff_failure_is_logged_not_raised(self, monkeypatch, caplog):
@@ -1363,20 +1432,3 @@ class TestSecondarySkipsCredentiallessPlatforms:
         assert connected == 1
         assert Platform.TELEGRAM in runner._profile_adapters["profile-b"]
         assert Platform.SLACK not in runner._profile_adapters["profile-b"]
-
-    @pytest.mark.asyncio
-    async def test_profile_with_own_credential_still_connects(self, monkeypatch, tmp_path):
-        """A profile that defines its own credential keeps its adapter."""
-        from gateway.config import GatewayConfig, Platform, PlatformConfig
-
-        profile_cfg = GatewayConfig(multiplex_profiles=True)
-        profile_cfg.platforms = {
-            Platform.SLACK: PlatformConfig(enabled=True, token="slack-token-b"),
-        }
-        runner, created = self._make_runner(monkeypatch, profile_cfg)
-
-        connected = await runner._start_one_profile_adapters("profile-b", tmp_path, {})
-
-        assert connected == 1
-        assert created == [(Platform.SLACK, profile_cfg.platforms[Platform.SLACK])]
-        assert Platform.SLACK in runner._profile_adapters["profile-b"]

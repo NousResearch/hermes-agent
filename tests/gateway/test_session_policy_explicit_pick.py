@@ -32,7 +32,7 @@ def test_a_named_mcp_server_stays_and_the_others_do_not(tmp_path, extensions, se
 
 
 def test_a_named_plugin_toolset_stays(tmp_path, extensions, monkeypatch):
-    monkeypatch.setattr('toolsets.validate_toolset', lambda name: True)
+    monkeypatch.setattr('tools.toolsets.validate_toolset', lambda name: True)
     monkeypatch.setattr('hermes_cli.toolset_validation.saved_toolset_resolver', lambda _cfg: lambda name: True)
     toolsets = _toolsets(tmp_path, extensions, ['session_search', 'fake_coding_plugin'])
     assert toolsets == {'session_search', 'fake_coding_plugin'}, toolsets
@@ -41,6 +41,14 @@ def test_a_named_plugin_toolset_stays(tmp_path, extensions, monkeypatch):
 def test_no_pick_still_gets_the_profile_extensions(tmp_path, extensions):
     toolsets = set(build_policy({'source': 'cli', 'cwd': str(tmp_path)}, extensions).toolsets)
     assert {'fake_coding_plugin', 'srv', 'other'} <= toolsets, toolsets
+
+
+@pytest.mark.parametrize('source', ['cli', 'tui', 'gui', 'acp'])
+def test_an_empty_pick_gets_no_toolset_at_all(tmp_path, extensions, monkeypatch, source):
+    # ``x_search`` joins every platform list while an xAI key is present; an empty pick names nothing.
+    monkeypatch.setenv('XAI_API_KEY', 'tok-TEST')
+    params = {'source': source, 'cwd': str(tmp_path), 'toolsets': []}
+    assert set(build_policy(params, extensions).toolsets) == set()
 
 
 @pytest.mark.parametrize('pick', ['all', '*'])

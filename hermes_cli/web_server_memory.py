@@ -10,6 +10,8 @@ from fastapi import HTTPException
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from utils.booleans import parse_bool_token
+
 # Same logger the code used before extraction (record parity).
 _log = logging.getLogger("hermes_cli.web_server")
 
@@ -91,7 +93,7 @@ def _memory_provider_setup_info(name: str) -> dict[str, Any]:
 def _memory_provider_setup_env() -> dict[str, str]:
     # External package-manager child (npm/uv/pip): exact env preservation —
     # scrubbing or HOME rewriting could break user tool auth/config.
-    from tools.environments.local import build_subprocess_env
+    from terminal_backends.local import build_subprocess_env
     env = build_subprocess_env(scrub_secrets=False, inherit_profile_home=False)
     home = Path.home()
     extra_bins = [home / ".local" / "bin", home / ".npm-global" / "bin", Path("/usr/local/bin")]
@@ -253,11 +255,9 @@ def _coerce_bool(value: Any, *, default: bool = False) -> bool:
         return default
     if isinstance(value, (int, float)):
         return bool(value)
-    text = str(value).strip().lower()
-    if text in {"1", "true", "yes", "on"}:
-        return True
-    if text in {"0", "false", "no", "off"}:
-        return False
+    parsed = parse_bool_token(str(value))
+    if parsed is not None:
+        return parsed
     raise ValueError(f"Invalid boolean value: {value}")
 
 
@@ -380,6 +380,9 @@ def _discover_memory_provider_statuses() -> list[dict[str, Any]]:
 def _require_memory_provider_ready(name: str) -> None:
     if not name:
         return
+    from plugins.memory import parked_provider_notice
+    if notice := parked_provider_notice(name):  # no setting makes it ready: name the way back on
+        raise HTTPException(status_code=400, detail=notice)
     row = next((r for r in _discover_memory_provider_statuses() if r["name"] == name), None)
     if row is None:
         raise HTTPException(status_code=400, detail=f"Unknown memory provider '{name}'.")

@@ -18,6 +18,7 @@ from persistence import (
 from persistence.conversation.messages import TranscriptRead, TranscriptView
 from persistence.conversation.sessions import (
     END_REASON_COMPRESSION,
+    PROVIDER_OUTAGE_PREFIX,
     RETAG_GATE_PREFIX,
     RETAG_SOURCE_FROM,
     RETAG_SOURCE_TO,
@@ -28,6 +29,7 @@ from session_rules.media import admission_media_references, hosted_document_refe
 
 from .._authority import RESULT_SCRUBBED, authority_state, record_retirement
 from .._lease_fence import lease_guarded
+from .._lineage_intent import pinned_tail
 from ..housekeeping.state_meta import state_meta_table
 from .sessions_titles_config import ascii_lower
 
@@ -96,8 +98,9 @@ class SessionDeleteMixin:
 
     @staticmethod
     def _retire_staged(staged_scope: dict[str, Any], staged_authority: dict[str, Any], doomed: Sequence[str], media_root: Optional[str]) -> None:
-        """Record the spillover archives their rows name, remove the rows, drop their routing entries, retire their admissions' media under ``media_root`` and publish their permanent retirement markers on one staged view (published as one atomic swap)."""
+        """Record the spillover archives their rows name, remove the rows, drop their routing entries, retire their admissions' media under ``media_root``, clear their queue holds and publish their permanent retirement markers on one staged view (published as one atomic swap)."""
         from ..authority.admissions import _identity_key, _terminal_key
+        from ..authority.admissions_rows import QUEUE_HOLD_PREFIX
 
         sessions: dict[str, dict[str, Any]] = staged_scope.get("sessions", {})
         doomed_set = set(doomed)
@@ -140,11 +143,18 @@ class SessionDeleteMixin:
                 table = usage.get(name, {})
                 for key in [k for k in table if isinstance(k, tuple) and k and k[0] == sid]:
                     del table[key]
+        # The chat's provider-outage records (one per route) leave with it, as SQLite's ``retire_routes`` drops them.
+        state_meta = staged_scope.get("state_meta", {})
+        for sid in doomed:
+            prefix = f"{PROVIDER_OUTAGE_PREFIX}{sid}:"
+            for key in [k for k in state_meta if k.startswith(prefix) and ":" not in k[len(prefix):]]:
+                del state_meta[key]
         # Routes whose entry points at a doomed id vanish with the row, in the same transition.
         for entries in staged_scope.get("routing", {}).values():
             for key in [k for k, entry in entries.items() if str(entry.session_id) in doomed_set]:
                 del entries[key]
         for sid in doomed:
+            meta.pop(QUEUE_HOLD_PREFIX + sid, None)
             record_retirement(staged_authority, SessionId(sid))
 
     def _delete_cascade(self, scope: ProfileScope, doomed: Sequence[str], media_root: str) -> None:
@@ -257,7 +267,11 @@ class SessionDeleteMixin:
             return list(dict.fromkeys(member for sid in ids for member in self._owned_lineage_ids(scope, sid)))
 
         # A root is kept when it, its lineage or any delegate child the cascade would take is guarded.
-        skipped = sorted(sid for sid in existing if skip_guarded and self._guarded(scope, self._with_delegates(table, expand([sid]))))
+        authority = authority_state(self._backend, scope).snapshot
+        # Live ledger work counts as guarded too: the cascade would refuse the whole batch on it.
+        skipped = sorted(sid for sid in existing if skip_guarded and (
+            self._guarded(scope, members := self._with_delegates(table, expand([sid])))
+            or not all(self._ledger_idle(authority, member) for member in members)))
         existing = [sid for sid in existing if sid not in skipped]
         doomed = list(dict.fromkeys(self._with_delegates(table, expand(existing)))) if existing else []
         if doomed:
@@ -295,12 +309,17 @@ class SessionDeleteMixin:
         return (session_id,)
 
     def _is_empty_ended(self, scope: ProfileScope, row: Mapping[str, Any]) -> bool:
-        """The empty-sweep predicate: ended, unarchived, no stored rows."""
+        """The empty predicate: ended, unarchived, no stored rows."""
         return row["ended_at"] is not None and not row["archived"] and self._message_count(scope, row) == 0
+
+    def _sweepable(self, scope: ProfileScope, table: Mapping[str, Mapping[str, Any]]) -> list[str]:
+        """The delete-empty sweep's rows: empty ones, never a pinned chat (a pinned row or a continuation its pinned segment covers)."""
+        kept = {sid for sid, row in table.items() if row.get("pinned")} | pinned_tail(table)
+        return [sid for sid, row in table.items() if sid not in kept and self._is_empty_ended(scope, row)]
 
     def count_empty(self) -> int:
         scope = self._backend.scope
-        return sum(1 for row in self._table(scope).values() if self._is_empty_ended(scope, row))
+        return len(self._sweepable(scope, self._table(scope)))
 
     def delete_empty(self, *, media_root: str) -> tuple[SessionId, ...]:
         scope = self._backend.scope
@@ -309,8 +328,8 @@ class SessionDeleteMixin:
             # Skip-busy polarity: one busy row must not abort the sweep; it survives untouched.
             doomed = sorted(
                 sid
-                for sid, row in staged.scope.get("sessions", {}).items()
-                if self._is_empty_ended(scope, row) and self._ledger_idle(staged.authority, sid)
+                for sid in self._sweepable(scope, staged.scope.get("sessions", {}))
+                if self._ledger_idle(staged.authority, sid)
             )
             self._retire_staged(staged.scope, staged.authority, doomed, media_root)
             for row in staged.scope.get("sessions", {}).values():
@@ -350,16 +369,6 @@ class SessionDeleteMixin:
         for row in unowned if stamp else ():
             row["profile_name"] = stamp
         return len(unowned) if stamp else 0
-
-    def backfill_acp_session_cwds(self) -> int:
-        scope = self._backend.scope
-        changed = 0
-        for row in self._table(scope).values():
-            recorded = row["model_config"].get("cwd")
-            if row["source"] == "acp" and not row["cwd"] and recorded not in (None, ""):
-                row["cwd"] = recorded
-                changed += 1
-        return changed
 
     def retag_worker_sessions(self, workspaces_root: str) -> int:
         scope = self._backend.scope

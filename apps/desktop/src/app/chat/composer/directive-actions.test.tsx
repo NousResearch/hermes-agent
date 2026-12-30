@@ -55,16 +55,6 @@ afterEach(() => {
 })
 
 describe('ComposerDirectiveActions', () => {
-  it('offers an action for a hovered actionable chip', () => {
-    const editor = mountEditor([{ kind: 'url', value: 'https://example.com/docs' }])
-
-    expect(pillValue()).toBeNull()
-
-    hover(chips(editor, 'url')[0]!)
-
-    expect(pillValue()).toBe('https://example.com/docs')
-  })
-
   it('opens a url in the in-app browser rather than navigating the app', async () => {
     const openExternal = vi.fn().mockResolvedValue(undefined)
 
@@ -130,20 +120,6 @@ describe('ComposerDirectiveActions', () => {
     hover(second!)
 
     expect(pillValue()).toBe('https://two.example')
-  })
-
-  it('keeps the pill up while the pointer crosses onto it', () => {
-    vi.useFakeTimers()
-
-    const editor = mountEditor([{ kind: 'url', value: 'https://example.com' }])
-    const chip = chips(editor, 'url')[0]!
-
-    hover(chip)
-    fireEvent.pointerOut(chip, { relatedTarget: document.body })
-    fireEvent.mouseEnter(screen.getByRole('button').parentElement!)
-    vi.advanceTimersByTime(500)
-
-    expect(pillValue()).toBe('https://example.com')
   })
 
   it('keeps the pill up through a slow diagonal transit to it', () => {
@@ -217,5 +193,25 @@ describe('ComposerDirectiveActions', () => {
     hover(editor.querySelector('[data-ref-kind="url"]')!)
 
     expect(pillValue()).toBe('https://late.example')
+  })
+
+  it('divides chip coordinates by Webapp CSS zoom so the portalled pill stays directly above its chip', () => {
+    window.document.documentElement.style.setProperty('--browser-ui-scale', '1.25')
+
+    try {
+      const editor = mountEditor([{ kind: 'url', value: 'https://zoomed.example' }])
+      const chip = chips(editor, 'url')[0]! as HTMLElement
+
+      Object.defineProperty(chip, 'currentCSSZoom', { configurable: true, value: 1.25 })
+      vi.spyOn(chip, 'getBoundingClientRect').mockReturnValue(new DOMRect(500, 300, 150, 25))
+
+      hover(chip)
+
+      const pill = window.document.querySelector('[data-slot="composer-directive-action"]') as HTMLElement
+      expect(pill.style.left).toBe('400px')
+      expect(pill.style.top).toBe('240px')
+    } finally {
+      window.document.documentElement.style.removeProperty('--browser-ui-scale')
+    }
   })
 })

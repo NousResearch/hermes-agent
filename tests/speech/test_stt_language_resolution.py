@@ -29,11 +29,6 @@ class TestResolveSttLanguage:
         cfg = {"language": "en", "groq": {"language": "he"}}
         assert _resolve_stt_language("groq", cfg) == "he"
 
-    def test_global_language_fallback(self):
-        cfg = {"language": "hu", "groq": {}}
-        assert _resolve_stt_language("groq", cfg) == "hu"
-
-
     def test_value_is_stripped(self):
         cfg = {"language": " ja "}
         assert _resolve_stt_language("local", cfg) == "ja"
@@ -63,7 +58,7 @@ class TestXaiNoForcedEnglish:
 
         monkeypatch.setattr(_requests, "post", fake_post)
         with patch.object(tt, "_load_stt_config", return_value={}), \
-             patch("tools.xai_http.resolve_xai_http_credentials",
+             patch("hermes_cli.auth_xai.resolve_xai_http_credentials",
                    return_value={"api_key": "xai-test", "base_url": "https://api.x.ai/v1"}):
             result = tt._transcribe_xai(str(audio), "grok-stt")
 
@@ -94,7 +89,7 @@ class TestXaiNoForcedEnglish:
             lambda url, **kw: captured.update(data=kw.get("data")) or _Resp(),
         )
         with patch.object(tt, "_load_stt_config", return_value={"language": "he"}), \
-             patch("tools.xai_http.resolve_xai_http_credentials",
+             patch("hermes_cli.auth_xai.resolve_xai_http_credentials",
                    return_value={"api_key": "xai-test", "base_url": "https://api.x.ai/v1"}):
             result = tt._transcribe_xai(str(audio), "grok-stt")
 

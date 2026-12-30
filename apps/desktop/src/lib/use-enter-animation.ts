@@ -57,7 +57,9 @@ function scheduleMicrotask(cb: () => void): void {
   void Promise.resolve().then(cb)
 }
 
-export function useEnterAnimation(enabled: boolean, animationKey?: string): (el: HTMLElement | null) => void {
+export type EnterAnimationRef = (el: HTMLElement | null) => void
+
+export function useEnterAnimation(enabled: boolean, animationKey?: string): EnterAnimationRef {
   const enabledRef = useRef(enabled)
   const keyRef = useRef(animationKey)
 

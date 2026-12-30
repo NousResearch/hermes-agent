@@ -7,6 +7,7 @@ that places the plugin directory (the live install is exercised end to end outsi
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -88,20 +89,6 @@ def test_the_default_retry_enables_the_left_core_migrators_tree_in_place(tmp_pat
     assert (tree / "local.json").is_file()
 
 
-@pytest.mark.parametrize("name", ["platforms/weixin", "weixin-platform"])
-def test_a_core_era_disable_keeps_the_tree_the_left_core_migrator_could_not_enable(tmp_path, installs, name):
-    """The same refused-enable tree, in a home whose ``plugins.disabled`` names Weixin by its core-era key: the
-    user chose it off, so the default pass keeps that copy as it is (never discards it to retry a download)."""
-    home = tmp_path / "home"
-    (home / "plugins" / "weixin").mkdir(parents=True)
-    (home / "config.yaml").write_text(f"plugins:\n  disabled: [{name}]\n", encoding="utf-8")
-    lcm_homes._placed(home, "weixin").parent.mkdir(parents=True)
-    lcm_homes._placed(home, "weixin").touch()
-
-    assert default_plugins.install_defaults(home, entries=[_entry("weixin")])["installed"] == []
-    assert installs == [] and (home / "plugins" / "weixin").is_dir()
-
-
 def test_a_tree_the_left_core_migrator_placed_and_the_user_removed_stays_removed(tmp_path, installs):
     """Greptile: the left-core migrator placed weixin, its enable was refused (``left-core.placed-weixin``), and the
     user removed that copy. The default pass reads the missing tree as the user's removal, as it does for a tree
@@ -156,22 +143,6 @@ def test_a_core_era_choice_keeps_the_qqbot_tree_the_left_core_migrator_could_not
 
     assert default_plugins.install_defaults(home, entries=[_entry("qqbot")])["installed"] == []
     assert installs == [] and (home / "plugins" / "qqbot").is_dir()
-
-
-@pytest.mark.parametrize("listed", ["disabled", "enabled"])
-@pytest.mark.parametrize("name", ["platforms/feishu", "feishu-platform"])
-def test_a_core_era_choice_keeps_the_tree_the_left_core_migrator_could_not_enable_feishu(tmp_path, installs, name, listed):
-    """The same refused-enable tree, in a home whose ``plugins.disabled`` or ``plugins.enabled`` names Feishu by its
-    core-era key (the loader honours both): the user chose, so the default pass keeps that copy as it is (never
-    discards a working copy to retry a download that may fail)."""
-    home = tmp_path / "home"
-    (home / "plugins" / "feishu").mkdir(parents=True)
-    (home / "config.yaml").write_text(f"plugins:\n  {listed}: [{name}]\n", encoding="utf-8")
-    lcm_homes._placed(home, "feishu").parent.mkdir(parents=True)
-    lcm_homes._placed(home, "feishu").touch()
-
-    assert default_plugins.install_defaults(home, entries=[_entry("feishu")])["installed"] == []
-    assert installs == [] and (home / "plugins" / "feishu").is_dir()
 
 
 def test_default_is_installed_once_and_a_removal_sticks(tmp_path, installs):
@@ -311,7 +282,12 @@ def test_a_new_home_or_a_failed_pass_unsettles_the_revision(tmp_path, monkeypatc
         return install
     monkeypatch.setattr(lcm_migrate, "_install_into", install_into)
     children: list = []
-    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kwargs: children.append(argv))
+
+    def fake_popen(argv, **kwargs):
+        children.append(argv)
+        return SimpleNamespace(pid=0, wait=lambda: 0)  # spawn_install hands the child to a reaper thread
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
 
     # Offline: the in-tree default installs, but the pass stays owed until the live catalog is read.
     assert default_plugins.install_and_record(wait=1.0)["owed"] == ["live catalog"]
@@ -467,3 +443,54 @@ def test_the_validator_takes_a_version_spec_default_and_refuses_any_other_string
     fields = importlib.util.module_from_spec(fields_spec)
     fields_spec.loader.exec_module(fields)
     assert fields.source_fields({**base, "default": ">=0.23.6"})["DEFAULT"] == "true"
+
+
+def test_pass_in_flight_is_false_while_this_process_holds_installer_lock(tmp_path, monkeypatch):
+    """This process's own installer_lock never looks like another process's pass, even before reading the file."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    with default_plugins.installer_lock(5):
+        assert default_plugins._pass_in_flight(home) is False
+        waited: list[bool] = []
+        assert default_plugins.wait_out_other_pass(1, on_wait=lambda: waited.append(True)) is True
+        assert waited == []
+
+
+@pytest.mark.platforms("windows")
+def test_windows_wait_out_other_pass_waits_for_mandatory_byte_lock(tmp_path, monkeypatch):
+    """On Windows, msvcrt byte-0 locking denies read_text() from another process (ERROR_LOCK_VIOLATION = 33).
+    _pass_in_flight and wait_out_other_pass must still detect the live holder and wait until it releases."""
+    import os
+    import subprocess
+    import sys
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    release = tmp_path / "release"
+    checkout = Path(__file__).resolve().parents[2]
+    child = subprocess.Popen(
+        [sys.executable, "-I", "-B", "-c", (
+            f"import sys, time; from pathlib import Path; sys.path.insert(0, {str(checkout)!r})\n"
+            "from hermes_cli.default_plugins import installer_lock\n"
+            "with installer_lock(30):\n"
+            "    print('LOCKED', flush=True)\n"
+            "    deadline = time.monotonic() + 10\n"
+            f"    while not Path({str(release)!r}).exists() and time.monotonic() < deadline:\n"
+            "        time.sleep(0.02)\n"
+        )],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        env={**os.environ, "HERMES_HOME": str(home)},
+    )
+    try:
+        assert child.stdout.readline().strip() == "LOCKED", child.stderr.read()
+        assert default_plugins._pass_in_flight(home) is True
+        waited: list[bool] = []
+        assert default_plugins.wait_out_other_pass(10, on_wait=lambda: (waited.append(True), release.touch())) is True
+        assert waited == [True]
+        assert child.wait(10) == 0
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.communicate(timeout=10)

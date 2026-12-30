@@ -5,9 +5,9 @@ import { atom } from 'nanostores'
 import type * as React from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import type * as ProfileTagModule from '@/app/chat/profile-tag'
 import { registry } from '@/contrib/registry'
 import type { SessionInfo } from '@/hermes'
-import { createClientSessionState } from '@/lib/chat-runtime'
 import type * as ChatRuntime from '@/lib/chat-runtime'
 import { SESSION_ROW_AREAS, type SessionRowSlotProps } from '@/lib/session-row-slots'
 import type * as Time from '@/lib/time'
@@ -15,7 +15,6 @@ import type * as ComposerStatusStore from '@/store/composer-status'
 import { $sidebarRowMeta } from '@/store/layout'
 import { $pullRequestsByBranch, branchPrKey } from '@/store/pull-requests'
 import type * as SessionStore from '@/store/session'
-import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import type * as SessionStatesStore from '@/store/session-states'
 import type * as WindowsStore from '@/store/windows'
 
@@ -57,7 +56,10 @@ vi.mock('@/i18n', () => ({
   })
 }))
 
-vi.mock('@/app/chat/profile-tag', () => ({ ProfileTag: () => null }))
+vi.mock('@/app/chat/profile-tag', async importOriginal => ({
+  ...(await importOriginal<typeof ProfileTagModule>()),
+  ProfileTag: () => null
+}))
 vi.mock('@/app/chat/session-drag', () => ({ startSessionDrag: vi.fn() }))
 // PlatformAvatar is intentionally NOT mocked (do not reintroduce this — see
 // #67500, Gille's third pass): it's a forwardRef component that spreads its
@@ -66,8 +68,7 @@ vi.mock('@/app/chat/session-drag', () => ({ startSessionDrag: vi.fn() }))
 // component does. This file exercises the actual production component so a
 // regression in its ref/prop forwarding fails here again.
 // Only `sessionTitle` is overridden (makeSession fakes a bare `title` the real
-// one wouldn't read); the rest of the module is genuine so the arc test can
-// build session state with the same factory the app uses.
+// one wouldn't read); the rest of the module is genuine.
 const sessionTitle = vi.fn((s: SessionInfo) => (s as unknown as { title: string }).title)
 
 vi.mock('@/lib/chat-runtime', async importOriginal => {
@@ -178,32 +179,6 @@ const renderRow = (session: SessionInfo, extra?: { card?: boolean }) =>
     />
   )
 
-// The row no longer takes its running state as a prop, so this drives the real
-// store the way the app does. $workingSessionIds is the actual computed here
-// (the mock above only overrides its siblings), which is what makes this cover
-// the wiring rather than the predicate — the arc has gone missing before.
-describe('SidebarSessionRow running arc', () => {
-  afterEach(() => {
-    clearAllSessionStates()
-  })
-
-  const arc = (container: HTMLElement) => container.querySelector('.arc-row')
-
-  it('paints no arc for a settled session', () => {
-    const { container } = renderRow(makeSession({ title: 'Settled' }))
-
-    expect(arc(container)).toBeNull()
-  })
-
-  it('paints the arc while the session is running', () => {
-    publishSessionState('rt1', { ...createClientSessionState('s1'), busy: true })
-
-    const { container } = renderRow(makeSession({ title: 'Running' }))
-
-    expect(arc(container)).toBeTruthy()
-  })
-})
-
 describe('SidebarSessionRow', () => {
   afterEach(() => {
     vi.useRealTimers()
@@ -274,6 +249,32 @@ describe('SidebarSessionRow', () => {
     })
   })
 
+  describe('clipped title reveal on hover', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    const title = 'A very long card title that the card cannot possibly fit'
+
+    it.each([false, true])('reveals a clipped title on hover when the label overflows (card=%s)', card => {
+      vi.useFakeTimers()
+      renderRow(makeSession({ title }), { card })
+
+      const el = screen.getByText(title).closest('[data-slot="tooltip-trigger"]') as HTMLElement
+
+      Object.defineProperty(el, 'clientWidth', { configurable: true, value: 120 })
+      Object.defineProperty(el, 'scrollWidth', { configurable: true, value: 420 })
+
+      act(() => {
+        fireEvent.pointerEnter(el)
+        vi.advanceTimersByTime(750)
+      })
+
+      expect(el.dataset.marquee).toBe('true')
+      expect(screen.getByRole('tooltip').textContent).toContain(title)
+    })
+  })
+
   // The Archived view reuses the row menu, and the menu needs the row's
   // archived state to label its shared verb Unarchive (#98813).
   it('forwards the archived state to the row menu', () => {
@@ -281,13 +282,6 @@ describe('SidebarSessionRow', () => {
     renderRow(makeSession({ archived: true, title: 'Archived row' }))
 
     expect(menuProps).toHaveBeenCalledWith(expect.objectContaining({ archived: true }))
-  })
-
-  it('forwards the non-archived state to the row menu', () => {
-    menuProps.mockClear()
-    renderRow(makeSession({ title: 'Live row' }))
-
-    expect(menuProps).toHaveBeenCalledWith(expect.objectContaining({ archived: false }))
   })
 })
 

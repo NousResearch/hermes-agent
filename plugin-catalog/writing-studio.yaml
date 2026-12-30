@@ -1,0 +1,32 @@
+name: writing-studio
+title: Writing Studio
+repo: https://github.com/rishiruben/hermes-writing-studio
+sha: a2f07dc3c1d8dd3bd0304372091a25019f3cd6ea
+description: "Long-form editorial writing canvas for Hermes Desktop with live agent collaboration, voice dictation, and three-tier AIP/0.1 provenance tracking (human-typed/dictated, human ideas reframed by an agent via humanReframed, non-overridable aiProvenance for net-new AI prose, and pastedProvenance for external copy-paste). Includes batch block editing, document versioning, >800-character replacement approval gating, SHA-256 hash-chained audit logs, and Markdown/HTML/DOCX exports. Disclosure — by default, documents, dictations, handoff notes, and audit logs are isolated per active profile under <HERMES_HOME>/writing-studio/studio.db, and a pre_llm_call hook injects up to 2,400 characters of live document context only for the active profile while Writing Studio is focused; cross-profile database and context sharing is off unless the per-profile shared_profiles setting is turned on; voice dictation goes only to Hermes' own /api/audio/transcribe route; exports write only to a confined save-dialog path outside the Hermes home."
+maintainer: rishiruben
+tier: community
+category: desktop
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/rishiruben/hermes-writing-studio#readme
+readme: true
+version: "0.1.0"
+image: https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/a2f07dc3c1d8dd3bd0304372091a25019f3cd6ea/assets/studio-human-reframed.jpg
+screenshots:
+  - https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/a2f07dc3c1d8dd3bd0304372091a25019f3cd6ea/assets/studio-full-dictation.jpg
+  - https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/a2f07dc3c1d8dd3bd0304372091a25019f3cd6ea/assets/studio-approval-gate.jpg
+  - https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/a2f07dc3c1d8dd3bd0304372091a25019f3cd6ea/assets/studio-human-reframed.jpg
+  - https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/a2f07dc3c1d8dd3bd0304372091a25019f3cd6ea/assets/studio-ai-provenance.jpg
+platforms: []
+capabilities:
+  provides_tools:
+    - writing_studio_get_active
+    - writing_studio_list_documents
+    - writing_studio_read
+    - writing_studio_insert
+    - writing_studio_replace
+    - writing_studio_create_document
+    - writing_studio_add_handoff_note
+  provides_hooks:
+    - pre_llm_call
+  provides_middleware: []
+  requires_env: []

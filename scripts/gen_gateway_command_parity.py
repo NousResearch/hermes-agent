@@ -1,5 +1,5 @@
 #!/usr/bin/env -S bash -c 'exec "$BASH" "$(dirname "$0")/run-in-hermes-env" python3 "$0" "$@"'
-"""Regenerate website/docs/developer-guide/gateway-command-parity.md from the code.
+"""Regenerate apps/docs/content/en/developer-guide/gateway-command-parity.md from the code.
 
 For every ``COMMAND_REGISTRY`` command it records what each local client does with it on the
 shared gateway -- the classic CLI (main's ``HermesCLI`` dispatch table, ``cli.py``), Ink
@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "website" / "docs" / "developer-guide" / "gateway-command-parity.md"
+OUT = ROOT / "apps" / "docs" / "content" / "en" / "developer-guide" / "gateway-command-parity.md"
 
 # Per-session settings: slash.exec runs their messaging handler, which applies a setting to the local
 # session it came from (gateway/session_setting_commands.py; tests/gateway/test_session_setting_commands.py).
@@ -28,7 +28,7 @@ TOGGLES = frozenset({"fast", "reasoning", "yolo", "footer", "personality", "busy
 # Why a command with a gateway handler is NOT a read for a local session (probe: the real handler
 # run through slash.exec against a local session, tests/gateway/test_session_read_commands.py).
 NOT_A_LOCAL_READ = {
-    "agents": "gateway-wide: lists every chat's running agents and the process's async jobs",
+    "agents": "messaging chats: lists the caller's own session; `--all` (every chat of the receiving bot's profile, and the async jobs) needs a messaging admin",
     "platform": "messaging adapters; `pause`/`resume` mutate them",
     "debug": "`/debug upload` uploads a summary to a public paste (bare `/debug` is the privacy notice)",
     "save": "the gateway handler writes its file on the gateway host; Desktop saves `session.export` text "

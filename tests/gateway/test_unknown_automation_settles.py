@@ -6,6 +6,7 @@ run, a ``local_automation_v1`` completion, a native automation envelope) has nob
 settles ``interrupted`` (never replayed), the transcript gets a notice, and the FIFO moves on.
 Real ``SessionStore`` SQLite, two real owner epochs; no store monkeypatching.
 """
+import logging
 import queue
 from types import SimpleNamespace
 
@@ -104,10 +105,12 @@ def _statuses(db):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('admit_head', [_automation_head, _cron_head, _webhook_head],
                          ids=['local_automation_v1', 'cron', 'webhook_delivery'])
-async def test_unknown_automation_settles_interrupted_and_fifo_moves_on(tmp_path, monkeypatch, admit_head):
+async def test_unknown_automation_settles_interrupted_and_fifo_moves_on(tmp_path, monkeypatch, caplog, admit_head):
     executed = []
-    store, authority, head_id, follower_id = await _lost_head_then_restart(tmp_path, monkeypatch, executed, admit_head)
+    with caplog.at_level(logging.WARNING):
+        store, authority, head_id, follower_id = await _lost_head_then_restart(tmp_path, monkeypatch, executed, admit_head)
     try:
+        assert 'unknown_execution' not in caplog.text  # settled, so no lost-turn barrier to warn about
         # The restart settled the lost automation turn: terminal/interrupted, never `unknown`.
         assert _statuses(authority.persistence)[head_id] == ('terminal', 'interrupted')
         authority._schedule(SessionRef('p', 's'))
@@ -125,10 +128,15 @@ async def test_unknown_automation_settles_interrupted_and_fifo_moves_on(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_a_persons_unknown_turn_still_pauses_the_fifo(tmp_path, monkeypatch):
+async def test_a_persons_unknown_turn_still_pauses_the_fifo(tmp_path, monkeypatch, caplog):
     executed = []
-    store, authority, head_id, follower_id = await _lost_head_then_restart(tmp_path, monkeypatch, executed, _person_head)
+    with caplog.at_level(logging.WARNING):
+        store, authority, head_id, follower_id = await _lost_head_then_restart(tmp_path, monkeypatch, executed, _person_head)
     try:
+        # Boot names the barrier even before any route or adapter recovers to send a pause notice.
+        warnings = [r.getMessage() for r in caplog.records if 'unknown_execution' in r.getMessage()]
+        assert len(warnings) == 1 and f'Session s admission {head_id}' in warnings[0], caplog.text
+        assert '/discard' in warnings[0] and 'not replayed' in warnings[0] and 'HEAD' not in warnings[0]
         assert _statuses(authority.persistence)[head_id] == ('unknown', None)
         authority._schedule(SessionRef('p', 's'))
         live = authority.sessions['s']
@@ -263,5 +271,110 @@ async def test_lost_automation_worker_settles_on_its_own_exit_and_runs_the_queue
         statuses = _statuses(db)
         assert statuses[head_id] == ('terminal', 'interrupted')
         assert statuses[follower.admission_id][0] == 'terminal'
+    finally:
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('lands', ['before_the_read', 'during_the_read', 'after_the_pause'])
+async def test_a_discard_during_the_lost_workers_own_exit_still_runs_the_queued_follower(tmp_path, monkeypatch, lands):
+    """A person's /discard resolves the lost turn while the drain that ran it is on its way out: its
+    wake only marks that drain, which must go on to the follower instead of ending with it queued."""
+    from gateway import session_ingress, session_unattended_unknown
+    from gateway.session_managed_worker import ManagedExecutionUnknown
+    from gateway.session_settlement_recovery import recover_failed_settlement
+    from gateway.slash_commands_session import discard_lost_turns
+    store, runner = _runner(tmp_path, monkeypatch, [])
+    db = store.persistence
+    seed_session(db, 's', 'telegram')
+    authority = await initialize_session_authority(runner, profile_id='p', instance_id='owner-1')
+    authority.sessions['s'] = LiveSession(SessionSource(platform=Platform.TELEGRAM, chat_id='gw10'), 's')
+    ref = SessionRef('p', 's')
+    actor = AuthorityConnection(authority, Peer(), {'user_id': 'human'}).actor
+    ran = []
+    try:
+        authority._schedule = lambda ref: None
+        head = await authority.submit(actor, Submission('head', ref, {'text': 'HEAD'}, 'queue'))
+        replies = []
+
+        async def discard():
+            if not replies:
+                replies.append(await discard_lost_turns(authority, 's'))
+        read, delivered = session_unattended_unknown.unknown_admission_current, session_ingress.fire_post_delivery
+
+        async def read_then_discard(owner, ref):
+            current = await read(owner, ref)
+            if lands == 'during_the_read':
+                assert current or replies  # the first read saw the turn unknown
+                await discard()
+            return current
+
+        async def discard_then_deliver(owner, admission_id):
+            if lands == 'after_the_pause' and admission_id == head.admission_id:
+                await discard()
+            return await delivered(owner, admission_id)
+        monkeypatch.setattr(session_unattended_unknown, 'unknown_admission_current', read_then_discard)
+        monkeypatch.setattr(session_ingress, 'fire_post_delivery', discard_then_deliver)
+        follower = await authority.submit(actor, Submission('follower', ref, {'text': 'FOLLOWER'}, 'queue'))
+
+        async def execute(owner, ref, row):
+            if row['admission_id'] == head.admission_id:
+                await recover_failed_settlement(owner, row)
+                if lands == 'before_the_read':
+                    await discard()
+                raise ManagedExecutionUnknown('managed_worker_unknown')
+            ran.append(row['payload']['text'])
+            return 'ACK'
+        monkeypatch.setattr('gateway.session_finite.execute_finite_admission', execute)
+        del authority._schedule
+        authority._schedule(ref)
+        live = authority.sessions['s']
+        await async_wait_until(lambda: live.task is not None and live.task.done(), what='drain finished')
+        assert '1' in replies[0] and ran == ['FOLLOWER']
+        statuses = _statuses(db)
+        assert statuses[head.admission_id] == ('terminal', 'interrupted')
+        assert statuses[follower.admission_id][0] == 'terminal'
+    finally:
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_a_lost_turn_nobody_resolved_pauses_the_queue_however_many_messages_arrive(tmp_path, monkeypatch):
+    """New input wakes the drain during every read; an unresolved turn must still pause it."""
+    from gateway import session_unattended_unknown
+    from gateway.session_managed_worker import ManagedExecutionUnknown
+    from gateway.session_settlement_recovery import recover_failed_settlement
+    store, runner = _runner(tmp_path, monkeypatch, [])
+    db = store.persistence
+    seed_session(db, 's', 'telegram')
+    authority = await initialize_session_authority(runner, profile_id='p', instance_id='owner-1')
+    authority.sessions['s'] = LiveSession(SessionSource(platform=Platform.TELEGRAM, chat_id='gw10'), 's')
+    ref = SessionRef('p', 's')
+    actor = AuthorityConnection(authority, Peer(), {'user_id': 'human'}).actor
+    ran = []
+    try:
+        authority._schedule = lambda ref: None
+        head = await authority.submit(actor, Submission('head', ref, {'text': 'HEAD'}, 'queue'))
+        follower = await authority.submit(actor, Submission('follower', ref, {'text': 'FOLLOWER'}, 'queue'))
+        del authority._schedule
+        settle = session_unattended_unknown.settle_unattended_unknown
+
+        async def busy_chat(owner, ref):
+            settled = await settle(owner, ref)
+            owner._schedule(ref)
+            return settled
+
+        async def execute(owner, ref, row):
+            ran.append(row['payload']['text'])
+            await recover_failed_settlement(owner, row)
+            raise ManagedExecutionUnknown('managed_worker_unknown')
+        monkeypatch.setattr(session_unattended_unknown, 'settle_unattended_unknown', busy_chat)
+        monkeypatch.setattr('gateway.session_finite.execute_finite_admission', execute)
+        authority._schedule(ref)
+        live = authority.sessions['s']
+        await async_wait_until(lambda: live.task is not None and live.task.done(), what='drain paused')
+        assert ran == ['HEAD']
+        statuses = _statuses(db)
+        assert statuses[head.admission_id][0] == 'unknown' and statuses[follower.admission_id][0] == 'queued'
     finally:
         store.close_all_db_handles()

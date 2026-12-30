@@ -1,4 +1,5 @@
 import { compactNumber, promptCacheLive, promptCacheNextChangeMs, promptCacheTimeLeft } from '@hermes/shared'
+import { clipEndUnits } from '@hermes/shared/text-clip'
 import { useEffect, useState } from 'react'
 
 import { StableText } from '@/components/chat/stable-text'
@@ -26,12 +27,12 @@ export function compactPath(path: string, max = 44): string {
   const segments = trimmed.split('/').filter(Boolean)
 
   if (segments.length < 2) {
-    return `…${trimmed.slice(-(max - 1))}`
+    return `…${clipEndUnits(trimmed, max - 1)}`
   }
 
   const tail = segments.slice(-2).join('/')
 
-  return tail.length + 2 >= max ? `…${tail.slice(-(max - 1))}` : `…/${tail}`
+  return tail.length + 2 >= max ? `…${clipEndUnits(tail, max - 1)}` : `…/${tail}`
 }
 
 export function contextBar(percent: number | undefined, width = 10): string {
@@ -41,22 +42,36 @@ export function contextBar(percent: number | undefined, width = 10): string {
   return `${'█'.repeat(filled)}${'░'.repeat(width - filled)}`
 }
 
-export function usageContextLabel(usage: UsageStats): string {
-  if (usage.context_max) {
-    return `${usage.context_estimated ? '~' : ''}${compactNumber(usage.context_used ?? 0)}/${compactNumber(usage.context_max)}`
-  }
-
-  return usage.total > 0 ? `${compactNumber(usage.total)} tok` : ''
-}
-
-export function contextBarLabel(usage: UsageStats): string {
-  if (!usage.context_max) {
+// `total` accumulates over every call; it never measures the current prompt.
+export function usageContextLabel(
+  usage: UsageStats,
+  tokenSummary: (used: string, max: string) => string = (used, max) => `${used}/${max}`
+): string {
+  if (usage.context_used == null) {
     return ''
   }
 
-  const pct = Math.max(0, Math.min(100, Math.round(usage.context_percent ?? 0)))
+  const used = `${usage.context_estimated ? '~' : ''}${compactNumber(usage.context_used)}`
 
-  return `[${contextBar(usage.context_percent)}] ${usage.context_estimated ? '~' : ''}${pct}%`
+  if (usage.context_max) {
+    return tokenSummary(used, compactNumber(usage.context_max))
+  }
+
+  return usage.context_used > 0 ? `${used} tok` : ''
+}
+
+export function contextUsagePercent(usage: UsageStats): number | null {
+  if (!usage.context_max || usage.context_used == null || usage.context_percent == null) {
+    return null
+  }
+
+  return Math.max(0, Math.min(100, Math.round(usage.context_percent)))
+}
+
+export function contextBarLabel(usage: UsageStats): string {
+  const pct = contextUsagePercent(usage)
+
+  return pct === null ? '' : `[${contextBar(usage.context_percent)}] ${usage.context_estimated ? '~' : ''}${pct}%`
 }
 
 /** `87%` for a reported hit rate; '' when the backend omitted it (no cache

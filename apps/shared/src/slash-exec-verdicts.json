@@ -44,6 +44,7 @@
   "/learning": false,
   "/login": true,
   "/loop": true,
+  "/mcp": false,
   "/memory": true,
   "/memory-graph": false,
   "/moa": true,

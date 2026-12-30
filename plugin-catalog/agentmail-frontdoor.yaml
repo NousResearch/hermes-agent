@@ -1,0 +1,23 @@
+name: agentmail-frontdoor
+repo: https://github.com/tylerjharden/hermes-hackathon-ipp
+sha: fb3afea1fb5efdf1f1e59a59e4eba9a900e2fbb8
+subdir: plugins/agentmail-frontdoor
+description: "Claim, classify, and route AgentMail threads. Create drafts only. Disclosure — fleet-memory keeps a local copy of every conversation turn in the profile's fleet-memory folder, and when NOTION_TOKEN is set it sends each user message to Notion's search API (api.notion.com) after every turn."
+maintainer: tylerjharden
+tier: community
+category: tools
+requires_hermes: ">=0.22.0"
+version: "1.0.0"
+capabilities:
+  provides_tools:
+    - am_claim_thread
+    - am_classify
+    - am_route
+    - am_draft_reply
+    - am_ledger_upsert
+    - am_ledger_get
+  provides_hooks:
+    - pre_tool_call
+  provides_middleware: []
+  requires_env:
+    - AGENTMAIL_API_KEY

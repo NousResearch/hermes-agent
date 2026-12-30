@@ -35,6 +35,7 @@ _ACTION_COMMAND_MAP: dict[str, tuple[str, str]] = {
 }
 
 _MANAGER_ACTIONS = frozenset({
+    "goal.edit",
     "subgoal.add",
     "subgoal.remove",
     "subgoal.clear",
@@ -56,7 +57,7 @@ def _safe_goal_snapshot(state) -> dict | None:
         "turns_used": state.turns_used,
         "max_turns": state.max_turns,
         "contract": state.contract.to_dict(),
-        "subgoals": list(state.subgoals),
+        "subgoals": state.display_subgoals(),
         "gates": [
             {
                 "command": gate.command,
@@ -75,7 +76,10 @@ def _safe_goal_snapshot(state) -> dict | None:
     if state.paused_reason:
         snapshot["paused_reason"] = state.paused_reason
     if state.last_verdict:
-        snapshot["last_verdict"] = state.last_verdict
+        # Desktop's snapshot parser rejects an unknown verdict (and with it the whole update), so an
+        # older Desktop would drop every goal row on ``needs_user``. It is a kind of block on the wire;
+        # the waiting-on-you state rides in ``paused_reason``, which every Desktop already reads.
+        snapshot["last_verdict"] = "blocked" if state.last_verdict in {"needs_user", "needs_external"} else state.last_verdict
     if state.last_reason:
         snapshot["last_reason"] = state.last_reason
     if barrier := _extract_wait_barrier(state):
@@ -320,16 +324,30 @@ def _(rid, params: dict) -> dict:
     # through the one publisher that records the revision the tool-completion gate compares against.
     if action not in _ACTION_COMMAND_MAP:
         _publish_session_control_snapshot(params.get("session_id") or "", session)
-    return _ok(rid, {"control": control, "dispatch": _dispatch_envelope(action_result)})
+    token = action_result["result"].get("goal_resume")
+    return _ok(rid, {"control": control, "dispatch": _dispatch_envelope(action_result),
+                     **({"goal_resume": token} if token else {})})
 
 
 def _validate_action_args(rid, action: str, args: dict):
     """Validate the only actions with input before any manager is constructed."""
+    created = args.get("expected_created_at")
+    if action in {"goal.edit", "subgoal.add"} and created is not None and (
+        isinstance(created, bool) or not isinstance(created, (int, float))
+    ):
+        return None, _err(rid, 4004, "goal round must be a number")  # ty: ignore[unresolved-reference]  # bound by method_ctx
+    if action == "goal.edit":
+        text, expected = args.get("text"), args.get("expected_title")
+        if not isinstance(text, str) or not text.strip() or not isinstance(expected, str):
+            return None, _err(rid, 4004, "goal text and original title are required")  # ty: ignore[unresolved-reference]  # bound by method_ctx
+        return {"text": text.strip(), "expected_title": expected, "expected_created_at": created}, None
     if action == "subgoal.add":
-        text = args.get("text")
+        text, expected = args.get("text"), args.get("expected_title")
         if not isinstance(text, str) or not (text := text.strip()):
             return None, _err(rid, 4004, "subgoal text is required")
-        return {"text": text}, None
+        if expected is not None and not isinstance(expected, str):
+            return None, _err(rid, 4004, "subgoal goal title must be a string")  # ty: ignore[unresolved-reference]  # bound by method_ctx
+        return {"text": text, "expected_title": expected, "expected_created_at": created}, None
     if action == "subgoal.remove":
         index = args.get("index")
         if type(index) is not int:
@@ -354,6 +372,11 @@ def _dispatch_command(rid, *, session_id: str, name: str, arg: str) -> dict:
 
 def _execute_manager_action(session_key: str, action: str, args: dict) -> dict:
     """Use manager APIs for controls that have no TUI command handler."""
+    if action == "goal.edit":
+        from hermes_cli.goals import GoalManager
+
+        GoalManager(session_key).edit(**args)
+        return {"result": {"type": "exec"}}
     if action.startswith("subgoal."):
         return _execute_subgoal_action(session_key, action, args)
     return _execute_heartbeat_action(session_key, action)
@@ -364,7 +387,8 @@ def _execute_subgoal_action(session_key: str, action: str, args: dict) -> dict:
 
     manager = GoalManager(session_id=session_key)
     if action == "subgoal.add":
-        text = manager.add_subgoal(args["text"])
+        guards = {k: args[k] for k in ("expected_title", "expected_created_at") if args.get(k) is not None}
+        text = manager.add_subgoal(args["text"], **guards)
         return {"result": {"type": "exec", "output": f"✓ Added subgoal {len(manager.state.subgoals)}: {text}"}}
     if action == "subgoal.remove":
         index = args["index"]

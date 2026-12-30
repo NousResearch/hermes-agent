@@ -9,15 +9,17 @@ through :func:`_origin` at call time.
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from typing import Any, Dict, Optional
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 from tools.managed_tool_gateway import resolve_managed_tool_gateway
 from tools.tool_backend_helpers import (
     NOUS_MANAGED_PROVIDER, managed_nous_tools_enabled, nous_tool_gateway_unavailable_message,
     read_selection, resolve_openai_audio_api_key, selection_error)
-from speech.synthesis.delivery import _origin, _section
+from speech.synthesis import openai_realtime
+from speech.synthesis.delivery import _origin, _section, _wrap_pcm_as_wav, _write_wav_bytes_as
 from speech.synthesis.providers import _tts_response_format_from_path
 
 logger = logging.getLogger("tools.tts_tool")
@@ -26,7 +28,11 @@ DEFAULT_OPENAI_MODEL = "gpt-4o-mini-tts"
 # Speech models the managed Nous audio gateway serves (it bills a model only when NAS has a priced
 # rule for it, so anything else fails closed). Others are coerced to DEFAULT_OPENAI_MODEL.
 MANAGED_OPENAI_TTS_MODELS = frozenset({"gpt-4o-mini-tts", "tts-1", "tts-1-hd"})
-DEFAULT_OPENAI_VOICE = "alloy"
+# An unset ``tts.openai.voice`` resolves per model and endpoint (default_openai_voice): marin is
+# OpenAI's newest voice but only gpt-*-tts at OpenAI itself (or the Nous gateway) has it.
+DEFAULT_OPENAI_VOICE = "marin"
+# The voice every OpenAI voice set has: tts-1, tts-1-hd and OpenAI-compatible servers.
+PORTABLE_OPENAI_VOICE = "alloy"
 DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
 # DeepInfra base URL is resolved via hermes_cli.models.deepinfra_base_url (shared).
 DEFAULT_DEEPINFRA_TTS_VOICE = "default"
@@ -92,6 +98,25 @@ def _openai_extra_body(oai_config: dict[str, Any]) -> dict[str, Any]:
     return extra_body
 
 
+# The model family that reads ``instructions`` (tone, pace). tts-1 does not, and a compatible server
+# with its own model names may reject an unknown field, so the configured default stays off there.
+_INSTRUCTED_TTS_MODEL = re.compile(r"^gpt-.*tts", re.IGNORECASE)
+
+
+def default_openai_voice(model: str, base_url: Optional[str], *, is_managed: bool = False) -> str:
+    """The voice an unset ``tts.openai.voice`` speaks in: marin for gpt-*-tts and gpt-realtime-* on OpenAI
+    itself or the Nous gateway (``is_managed``, its own URL), alloy for tts-1/tts-1-hd and any other server."""
+    official = is_managed or urlparse(base_url or DEFAULT_OPENAI_BASE_URL).hostname == "api.openai.com"
+    has_marin = _INSTRUCTED_TTS_MODEL.match(str(model or "")) or str(model or "").startswith("gpt-realtime")
+    return DEFAULT_OPENAI_VOICE if official and has_marin else PORTABLE_OPENAI_VOICE
+
+
+def openai_tts_instructions(oai_config: dict[str, Any], model: str) -> str:
+    """``tts.openai.instructions`` when ``model`` reads it, else ``""``."""
+    text = str(oai_config.get("instructions") or "").strip()
+    return text if text and _INSTRUCTED_TTS_MODEL.match(str(model or "")) else ""
+
+
 def _is_response_format_rejection(exc: Exception) -> bool:
     """True when a speech.create() error is a backend rejecting response_format.
 
@@ -141,12 +166,31 @@ def _openai_speech_create_with_format_fallback(client, create_kwargs: dict[str, 
         return client.audio.speech.create(**retry_kwargs)
 
 
+def _openai_synthesis_speeds(
+    speed: float, config: dict[str, Any], speed_mode: Optional[str],
+) -> tuple[float, float]:
+    """Resolve the endpoint speed and the tempo for a completed file."""
+    if speed_mode is None:
+        speed_mode = str(config.get("speed_mode", "forward")).strip().lower()
+    if speed_mode == "forward":
+        return speed, 1.0
+    if speed_mode == "local":
+        return 1.0, max(0.25, min(4.0, speed))
+    raise ValueError("tts.openai.speed_mode must be 'forward' or 'local'")
+
+
+def _finalize_openai_file(path: str, local_tempo: float) -> str:
+    if local_tempo != 1.0:
+        return _origin()._apply_local_tempo(path, local_tempo)
+    return path
+
+
 def _generate_openai_tts(
     text: str, output_path: str, tts_config: dict[str, Any], *, api_key: Optional[str] = None,
     base_url: Optional[str] = None, model: Optional[str] = None, voice: Optional[str] = None,
     speed: Optional[float] = None, speed_mode: Optional[str] = None,
     instructions: Optional[str] = None) -> str:
-    """Generate audio via the OpenAI ``audio.speech.create`` SDK shape.
+    """Generate a complete audio file through OpenAI Speech or Realtime.
 
     Explicit kwargs let OpenAI-compatible backends (DeepInfra) supply credentials/model/voice
     and skip the managed-gateway resolution; otherwise the OpenAI auth chain and ``tts.openai``
@@ -155,24 +199,20 @@ def _generate_openai_tts(
     fallback_base: Optional[str] = None
     is_managed = False
     explicit_base_url = base_url is not None
+    # tts.openai.instructions belongs to tts.openai's own model, not to a caller-chosen one (DeepInfra).
+    configured_model = model is None
     if api_key is None:
         api_key, fallback_base, is_managed = _resolve_openai_audio_client_config()
     oai_config = _section(tts_config, "openai")
     if model is None:
         model = oai_config.get("model", DEFAULT_OPENAI_MODEL)
-    if voice is None:
-        voice = oai_config.get("voice", DEFAULT_OPENAI_VOICE)
     config_base_url = oai_config.get("base_url")
     if base_url is None:  # config override beats the auth-chain fallback; explicit arg wins
         base_url = config_base_url or fallback_base or DEFAULT_OPENAI_BASE_URL
     if speed is None:
         speed_default = tts_config.get("speed", 1.0) if isinstance(tts_config, dict) else 1.0
         speed = float(oai_config.get("speed", speed_default))
-    speed = max(0.25, min(4.0, speed))
-    if speed_mode is None:
-        speed_mode = str(oai_config.get("speed_mode", "forward")).strip().lower()
-    if speed_mode not in {"forward", "local"}:
-        raise ValueError("tts.openai.speed_mode must be 'forward' or 'local'")
+    endpoint_speed, local_tempo = _openai_synthesis_speeds(speed, oai_config, speed_mode)
     # The managed gateway only serves MANAGED_OPENAI_TTS_MODELS; coerce any other model
     # unless the user redirected base_url to their own endpoint.
     if is_managed and not explicit_base_url and not config_base_url and model not in MANAGED_OPENAI_TTS_MODELS:
@@ -182,26 +222,43 @@ def _generate_openai_tts(
             "to use %r directly.",
             model, DEFAULT_OPENAI_MODEL, model)
         model = DEFAULT_OPENAI_MODEL
+    if voice is None:
+        on_gateway = is_managed and not explicit_base_url and not config_base_url
+        voice = oai_config.get("voice") or default_openai_voice(model, base_url, is_managed=on_gateway)
     create_kwargs: dict[str, Any] = {
         "model": model, "voice": voice, "input": text,
         "response_format": _tts_response_format_from_path(output_path),
         "extra_headers": {"x-idempotency-key": str(uuid.uuid4())}}
-    if speed_mode == "forward" and speed != 1.0:
-        create_kwargs["speed"] = speed
+    if endpoint_speed != 1.0:
+        create_kwargs["speed"] = max(0.25, min(4.0, endpoint_speed))
+    instructions = instructions or (openai_tts_instructions(oai_config, model) if configured_model else "")
     if instructions:
         create_kwargs["instructions"] = instructions
     if extra_body := _openai_extra_body(oai_config):
         create_kwargs["extra_body"] = extra_body
-    client = _origin()._import_openai_client()(api_key=api_key, base_url=base_url)
-    try:
-        _openai_speech_create_with_format_fallback(client, create_kwargs).stream_to_file(output_path)
-    finally:
-        close = getattr(client, "close", None)
-        if callable(close):
-            close()
-    if speed_mode == "local" and speed != 1.0:
-        return _origin()._apply_local_tempo(output_path, speed)
-    return output_path
+
+    def speak_realtime(realtime_model: str) -> str:
+        pcm = b"".join(openai_realtime.stream_realtime_pcm(
+            text, api_key=api_key, base_url=base_url, model=realtime_model, voice=voice, speed=endpoint_speed,
+            instructions=instructions or str(oai_config.get("instructions") or "").strip()))
+        return _write_wav_bytes_as(_wrap_pcm_as_wav(pcm, openai_realtime.REALTIME_SAMPLE_RATE), output_path)
+
+    completed_path = output_path
+    if realtime_model := openai_realtime.realtime_model_for(model, api_key, base_url):
+        completed_path = speak_realtime(realtime_model)
+    else:
+        client = _origin()._import_openai_client()(api_key=api_key, base_url=base_url)
+        try:
+            _openai_speech_create_with_format_fallback(client, create_kwargs).stream_to_file(output_path)
+        except Exception as exc:
+            if not openai_realtime.note_retired(exc, model, api_key, base_url):
+                raise
+            completed_path = speak_realtime(openai_realtime.REALTIME_SPEECH_MODEL)
+        finally:
+            close = getattr(client, "close", None)
+            if callable(close):
+                close()
+    return _finalize_openai_file(completed_path, local_tempo)
 
 
 def _generate_deepinfra_tts(text: str, output_path: str, tts_config: dict[str, Any]) -> str:

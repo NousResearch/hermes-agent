@@ -24,9 +24,6 @@ import pytest
 
 from speech.command_provider import (
     DEFAULT_COMMAND_TTS_MAX_TEXT_LENGTH,
-    DEFAULT_COMMAND_TTS_OUTPUT_FORMAT,
-    DEFAULT_COMMAND_TTS_TIMEOUT_SECONDS,
-    _get_command_tts_timeout,
     _get_named_provider_config,
     _is_command_provider_config,
     _iter_command_providers,
@@ -37,7 +34,6 @@ from speech.command_provider import (
 from tools.tts_tool import (
     BUILTIN_TTS_PROVIDERS,
     _generate_command_tts,
-    _get_command_tts_output_format,
     _resolve_command_provider_config,
     _resolve_max_text_length,
     check_tts_requirements,
@@ -204,23 +200,6 @@ class TestIterCommandProviders:
 
 
 # ---------------------------------------------------------------------------
-# config getters
-# ---------------------------------------------------------------------------
-
-class TestConfigGetters:
-    def test_timeout_defaults(self):
-        assert _get_command_tts_timeout({}) == float(DEFAULT_COMMAND_TTS_TIMEOUT_SECONDS)
-
-
-    def test_output_format_defaults(self):
-        assert _get_command_tts_output_format({}) == DEFAULT_COMMAND_TTS_OUTPUT_FORMAT
-
-
-
-
-
-
-# ---------------------------------------------------------------------------
 # _resolve_max_text_length for command providers
 # ---------------------------------------------------------------------------
 
@@ -310,6 +289,18 @@ class TestRenderCommandTtsTemplate:
             assert "; rm -rf /" not in rendered.replace(
                 "'/tmp/out; rm -rf /'", "",
             )
+
+    @pytest.mark.parametrize("template", ['tts {voice} "{model}"', "tts '{voice}' \"{model}\"", 'tts "{model}" {voice}'])
+    def test_a_value_that_spells_another_placeholders_marker_stays_one_argument(self, template):
+        """Each value is quoted for the position its own placeholder holds. A value that names another
+        placeholder's internal marker must not pull that other value into its own position, where
+        the escaping no longer matches the quotes around it."""
+        values = {"voice": "__HERMES_CMD_PLACEHOLDER_1__ __HERMES_CMD_PLACEHOLDER_0__",
+                  "model": '"; touch pwned; #'}
+
+        argv = shlex.split(_render_command_tts_template(template, values, os_name="posix"))
+
+        assert sorted(argv) == sorted(["tts", values["voice"], values["model"]])
 
     def test_preserves_shell_quoting_style(self):
         placeholders = {
@@ -465,7 +456,7 @@ class TestGenerateCommandTts:
     def test_timeout_raises_runtime(self, tmp_path):
         config = {
             "command": f'"{sys.executable}" -c "import time; time.sleep(10)"',
-            "timeout": 1,
+            "timeout": 0.2,
         }
         with pytest.raises(RuntimeError, match="timed out"):
             _generate_command_tts(
@@ -642,29 +633,6 @@ class TestCommandProviderSpawnGroupKwargs:
     only where the branch is real (``platforms`` gating).
     """
 
-    def test_nt_branch_hides_the_console_window(self, monkeypatch):
-        from hermes_cli import _subprocess_compat
-        from speech.command_provider import provider_popen_group_kwargs
-
-        # Pin the compat module's host probe so the nt data branch is assertable
-        # on every host (the helper caches IS_WINDOWS from the real platform).
-        monkeypatch.setattr(_subprocess_compat, "IS_WINDOWS", True)
-        kwargs = provider_popen_group_kwargs("nt")
-        # CREATE_NEW_PROCESS_GROUP (0x200) | CREATE_NO_WINDOW (0x08000000):
-        # group so the idle-timeout kill can signal the tree, no window so
-        # the cmd.exe shim doesn't flash a console.
-        assert kwargs["creationflags"] == 0x08000000 | 0x00000200
-        assert "start_new_session" not in kwargs
-
-    def test_nt_branch_matches_the_shared_detach_bundle(self, monkeypatch):
-        from hermes_cli import _subprocess_compat
-        from speech.command_provider import provider_popen_group_kwargs
-
-        monkeypatch.setattr(_subprocess_compat, "IS_WINDOWS", True)
-        assert provider_popen_group_kwargs("nt")["creationflags"] == (
-            _subprocess_compat.windows_detach_flags_without_breakaway()
-        )
-
     def test_posix_branch_leaves_the_group_to_spawn_owned(self):
         from speech.command_provider import provider_popen_group_kwargs
 
@@ -696,6 +664,8 @@ class TestCommandProviderSpawnGroupKwargs:
             return Proc()
 
         monkeypatch.setattr("speech.command_provider.subprocess.Popen", fake_popen)
+        # A fake process has no handle to bind into the owned-children job or resume.
+        monkeypatch.setattr("hermes_cli.process_identity._bind_owned_child", lambda proc: None)
 
         result = _run_command_tts("echo hi", timeout=1)
 

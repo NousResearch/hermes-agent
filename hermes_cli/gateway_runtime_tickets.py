@@ -18,7 +18,7 @@ from pathlib import Path
 
 TICKETS_PROTOCOL = 1
 # What ``--serve`` mints. The two profile purposes are the grants Desktop's Profiles screen uses: ``native-profile-create``
-# for ``POST /api/profiles``, ``native-profile-registry`` for ``PATCH``/``DELETE /api/profiles/<name>``
+# for ``POST /api/profiles`` and ``/api/profiles/import``, ``native-profile-registry`` for ``PATCH``/``DELETE /api/profiles/<name>``
 # (hermes_cli/dashboard_auth/native_http.py decides what each one may do).
 # ``interactive`` is the WebSocket's ticket as Desktop's local connection asks for it
 # (apps/desktop/electron/local-gateway.ts ``ticketScope``): scope ``host``, so the one socket selects
@@ -121,6 +121,7 @@ def _reply(line: bytes | None, mint) -> dict:
 
 def cmd_gateway_tickets(args) -> None:
     from hermes_constants import get_hermes_home
+    from hermes_cli.gateway_lock_repair import lock_decision
     from hermes_cli.gateway_runtime import attachable, discover_gateway_endpoint, gateway_profile_home
     from hermes_cli.gateway_runtime_attach import DISCOVER_TIMEOUT, TicketUnavailable, failure_message, mint_ticket
     from hermes_cli.gateway_runtime_cli import _verdict_payload, ensure_exit_code
@@ -132,7 +133,7 @@ def cmd_gateway_tickets(args) -> None:
                      "windows_service_session": windows_service_session()})
         return
     # Legacy imported utilities can print; protocol stdout belongs only to us.
-    with redirect_stdout(sys.stderr):
+    with redirect_stdout(sys.stderr), lock_decision(get_hermes_home()):  # one decision: resolve, then discover
         home = gateway_profile_home(get_hermes_home())
         receipt = discover_gateway_endpoint(home, timeout=DISCOVER_TIMEOUT)
         if not attachable(receipt):

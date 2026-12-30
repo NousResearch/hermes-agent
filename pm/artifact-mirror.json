@@ -1,4 +1,5 @@
 {
   "origin": "https://hermes-assets.nousresearch.com",
-  "prefix": "upstream/sha256/"
+  "prefix": "upstream/sha256/",
+  "signed_prefix": "signed/sha256/"
 }

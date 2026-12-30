@@ -149,6 +149,8 @@ import {
 } from './url-refs'
 import { VoiceActivity, VoicePlaybackActivity } from './voice-activity'
 
+
+
 /** The composer's layout branch, kept out of ChatBar's own branch count. */
 function composerInputWidthClassFor(redesigned: boolean, stacked: boolean) {
   return composerInputWidthClass(redesigned || stacked)
@@ -1968,7 +1970,6 @@ export const ChatBar = memo(function ChatBar({
               />
             </div>
           </ComposerPrimitive.Root>
-          {landing?.below}
           {/* Underside: chrome-free strip BELOW the composer. Outside the root
               for the same reason as the micro actions — it must not fall inside
               the pop-out drag region. Same px as the strip above, so the two

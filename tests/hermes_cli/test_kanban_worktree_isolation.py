@@ -133,9 +133,12 @@ def test_resolve_worktree_falls_back_when_path_occupied(kanban_home, tmp_path):
 
 
 
-def test_anchored_worktree_leaves_the_board_repo_clean(kanban_home, tmp_path):
+def test_anchored_worktree_leaves_the_board_repo_clean(kanban_home, tmp_path, monkeypatch):
     """A task worktree under ``<repo>/.worktrees/`` must not show in the repo's ``git status``
     (an untracked embedded repo that ``git add -A`` stages as a gitlink) nor edit ``.gitignore``."""
+    (tmp_path / "gitconfig").touch()  # a developer's core.excludesFile may already ignore .worktrees/
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     repo = _make_repo(tmp_path)
     kbw._anchored_worktree(repo, "t_one", "wt/t_one")
     kbw._anchored_worktree(repo, "t_two", "wt/t_two")

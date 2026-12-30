@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { test } from 'vitest'
+import { afterAll, beforeAll, test, vi } from 'vitest'
 
 import {
   addWorktree,
@@ -17,6 +17,22 @@ import {
   sanitizeBranch,
   switchBranch
 } from './git-worktree-ops'
+
+// A developer's core.excludesFile may already ignore `.worktrees/`.
+let gitConfigDir = ''
+
+beforeAll(() => {
+  gitConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-wt-gitconfig-'))
+  const empty = path.join(gitConfigDir, 'gitconfig')
+  fs.writeFileSync(empty, '')
+  vi.stubEnv('GIT_CONFIG_GLOBAL', empty)
+  vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1')
+})
+
+afterAll(() => {
+  vi.unstubAllEnvs()
+  fs.rmSync(gitConfigDir, { recursive: true, force: true })
+})
 
 test('sanitizeBranch: spaces → hyphens, forbidden chars dropped, edges trimmed', () => {
   assert.equal(sanitizeBranch('beach vibes'), 'beach-vibes')

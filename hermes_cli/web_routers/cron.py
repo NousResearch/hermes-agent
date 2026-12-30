@@ -993,6 +993,9 @@ async def cron_fire_webhook(request: Request):
     settings = await asyncio.to_thread(fire_verification_settings)
     claims = get_fire_verifier()(token=token, **settings)
     if claims is None:
+        # Req 10a: the fire token is the only credential on this route; a missing or invalid
+        # one is denied here with a WARN (never the token itself) before anything is forwarded.
+        _log.warning("cron fire webhook: rejected missing or invalid fire token")
         return JSONResponse({"error": "invalid fire token"}, status_code=401)
 
     try:

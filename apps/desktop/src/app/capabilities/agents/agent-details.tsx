@@ -120,9 +120,164 @@ function useStarters(recipe: AgentRecipe, installed: CatalogProfile | undefined,
   return installed.recalled ? [] : (own ?? [])
 }
 
+function RecipeCards({ recipe, starters }: { recipe: AgentRecipe; starters: readonly AgentStarter[] }) {
+  const copy = useMarketCopy()
+  const { t } = useI18n()
+  const { description, instructions, job, notMyJob, playbooks } = recipe
+  const skills = [...playbooks, ...recipe.skills.filter(row => !playbooks.some(book => book.name === row.name))]
+  return (
+    <>
+      <TextCard title={t.catalog.about}>
+        <SheetDescription>{description}</SheetDescription>
+        <SourceLinks recipe={recipe} />
+      </TextCard>
+      {(job || notMyJob) && (
+        <TextCard title={copy.what}>
+          {job && <p>{job}</p>}
+          {notMyJob && <p>{notMyJob}</p>}
+        </TextCard>
+      )}
+      {skills.length > 0 && (
+        <SectionCard info={copy.about.skills} title={t.skills.tabSkills} value={skills.length}>
+          <ChipList
+            items={skills.map(({ name, title, description }) => ({
+              key: name,
+              label: title || catalogLabel(name),
+              hint: description
+            }))}
+          />
+        </SectionCard>
+      )}
+      {starters.length > 0 && (
+        <SectionCard title={copy.starters} value={starters.length}>
+          <StarterChips starters={starters} />
+        </SectionCard>
+      )}
+      {instructions && (
+        <SectionCard
+          info={copy.about.instructions}
+          title={copy.instructions}
+          value={t.assistant.approval.access.readOnly}
+        >
+          <p className="market-instructions">{instructions}</p>
+        </SectionCard>
+      )}
+    </>
+  )
+}
+
+/** A successful add can precede the next roster read. Never retry the POST on a chat failure. */
+function copiesOf(id: string, listed: readonly CatalogProfile[], created: readonly CatalogProfile[]) {
+  const copies = listed.filter(row => row.id === id)
+  return [...copies, ...created.filter(row => !copies.some(copy => copy.name === row.name))]
+}
+
+type Setup = ReturnType<typeof useMarketSetup>
+type Market = ReturnType<typeof useMarketAgents>
+
+interface CopyLeadProps {
+  recipe: AgentRecipe
+  installed: CatalogProfile
+  setup: Setup
+  review: ReturnType<typeof useUpdateReview>
+  busy: boolean
+  setBusy: (value: boolean) => void
+}
+
+/** What an added copy still needs, or why the catalog removed it. It leads the sheet. */
+function CopyLead({ recipe, installed, setup, review, busy, setBusy }: CopyLeadProps) {
+  const copy = useMarketCopy()
+  const pack = useAppPackCopy()
+  if (installed.recalled) {
+    return (
+      <>
+        <div className="market-recall" role="alert">
+          <AlertTriangle aria-hidden />
+          <div>
+            <strong>{pack.recalled}</strong>
+            <p>{installed.recalled}</p>
+            <p>{installed.recalled_paused ? copy.recalledRoutines : copy.recalledSkills}</p>
+          </div>
+        </div>
+        {setup.owner && <RemovedRoutines owner={setup.owner} />}
+      </>
+    )
+  }
+  const hasStatus = setup.failed || setup.items.length > 0 || Boolean(setup.pack.failure)
+  return (
+    <>
+      {review?.trigger}
+      {setup.warnings.length > 0 && (
+        <div className="market-card market-update">
+          {setup.warnings.map(warning => (
+            <p key={warning} role="status">
+              {warning}
+            </p>
+          ))}
+        </div>
+      )}
+      {setup.managed && (
+        <>
+          <SetupTasks items={setup.items} setup={setup} />
+          {!review?.open && setup.guides}
+          {hasStatus && !setup.outdated && <div className="app-pack">{setup.pack.status}</div>}
+        </>
+      )}
+      <Routines busy={busy} installed={installed} recipe={recipe} setBusy={setBusy} setup={setup} />
+    </>
+  )
+}
+
+interface CopyNotesProps {
+  setup: Setup
+  /** What Add warned about. It stays until the sheet closes. */
+  warnings?: readonly string[]
+  /** Added while this sheet was open. */
+  isNew: boolean
+}
+
+function CopyNotes({ setup, warnings, isNew }: CopyNotesProps) {
+  const copy = useMarketCopy()
+  const connections = useConnectionsCopy()
+  return (
+    <>
+      {warnings?.map(warning => (
+        <p key={warning} role="status">
+          {warning}
+        </p>
+      ))}
+      {/* From the copy's own state, so a note goes away once its server is on. */}
+      {isNew &&
+        setup.off.map(item => (
+          <p key={item.name} role="status">
+            {copy.offNote(item.title || item.name, connections.page.title)}
+          </p>
+        ))}
+      {!setup.managed && <RequiredItems setup={setup} />}
+    </>
+  )
+}
+
+function CopyProblem({ market, outdated }: { market: Market; outdated: boolean }) {
+  const copy = useMarketCopy()
+  if (!outdated && !market.error) {
+    return null
+  }
+  return (
+    <p className="market-problem" role="alert">
+      {outdated ? copy.outdated : copy.offline}{' '}
+      {!outdated && (
+        <Button onClick={market.refresh} size="inline" variant="textStrong">
+          {copy.retry}
+        </Button>
+      )}
+    </p>
+  )
+}
+
 interface DetailsProps {
   recipe: AgentRecipe
-  market: ReturnType<typeof useMarketAgents>
+  market: Market
   /** False while the sheet slides out. */
   open: boolean
   busy: boolean
@@ -134,8 +289,6 @@ interface DetailsProps {
 export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: DetailsProps) {
   const copy = useMarketCopy()
   const pack = useAppPackCopy()
-  const connections = useConnectionsCopy()
-  const { t } = useI18n()
   const [selected, setSelected] = useState<string>()
   const [created, setCreated] = useState<CatalogProfile[]>([])
   const [naming, setNaming] = useState({ open: false, taken: true })
@@ -151,13 +304,7 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
     setUseKey(false)
   }
 
-  // A successful add can precede the next roster read. Never retry the POST on a chat failure.
-  const copies = market.installed.filter(row => row.id === recipe.id)
-  for (const row of created) {
-    if (!copies.some(copy => copy.name === row.name)) {
-      copies.push(row)
-    }
-  }
+  const copies = copiesOf(recipe.id, market.installed, created)
   const installed = copies.find(row => row.name === selected) ?? copies[0]
   const starters = useStarters(recipe, installed, market.connectionId)
   const setup = useMarketSetup(recipe, installed?.name, market, busy, setBusy)
@@ -270,7 +417,6 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
     </p>
   )
   const modelKey = <ModelKeyOption checked={useKey} disabled={busy} modelKey={market.modelKey} onChange={setUseKey} />
-  const skills = [...recipe.playbooks, ...recipe.skills.filter(row => !recipe.playbooks.some(p => p.name === row.name))]
 
   function renderFooter() {
     const blocker = problem()
@@ -307,21 +453,11 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
         installed={installed}
         market={market}
         notes={
-          <>
-            {warnings[installed.name]?.map(warning => (
-              <p key={warning} role="status">
-                {warning}
-              </p>
-            ))}
-            {/* From the copy's own state, so a note goes away once its server is on. */}
-            {created.some(row => row.name === installed.name) &&
-              setup.off.map(item => (
-                <p key={item.name} role="status">
-                  {copy.offNote(item.title || item.name, connections.page.title)}
-                </p>
-              ))}
-            {!setup.managed && <RequiredItems setup={setup} />}
-          </>
+          <CopyNotes
+            isNew={created.some(row => row.name === installed.name)}
+            setup={setup}
+            warnings={warnings[installed.name]}
+          />
         }
         onAnother={() => askName(suggestion.title !== recipe.name)}
         onChat={() => void chat()}
@@ -329,66 +465,11 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
         primary={primary}
         problem={
           <>
-            {(setup.outdated || market.error) && (
-              <p className="market-problem" role="alert">
-                {setup.outdated ? copy.outdated : copy.offline}{' '}
-                {!setup.outdated && (
-                  <Button onClick={market.refresh} size="inline" variant="textStrong">
-                    {copy.retry}
-                  </Button>
-                )}
-              </p>
-            )}
+            <CopyProblem market={market} outdated={setup.outdated} />
             {failure}
           </>
         }
       />
-    )
-  }
-
-  /** What an added copy still needs, or why the catalog removed it. It leads the sheet. */
-  function renderCopy() {
-    if (!installed) {
-      return null
-    }
-    if (recalled) {
-      return (
-        <>
-          <div className="market-recall" role="alert">
-            <AlertTriangle aria-hidden />
-            <div>
-              <strong>{pack.recalled}</strong>
-              <p>{recalled}</p>
-              <p>{installed.recalled_paused ? copy.recalledRoutines : copy.recalledSkills}</p>
-            </div>
-          </div>
-          {setup.owner && <RemovedRoutines owner={setup.owner} />}
-        </>
-      )
-    }
-    return (
-      <>
-        {review?.trigger}
-        {setup.warnings.length > 0 && (
-          <div className="market-card market-update">
-            {setup.warnings.map(warning => (
-              <p key={warning} role="status">
-                {warning}
-              </p>
-            ))}
-          </div>
-        )}
-        {setup.managed && (
-          <>
-            <SetupTasks items={setupItems} setup={setup} />
-            {!review?.open && setup.guides}
-            {(setup.failed || setupItems.length > 0 || setup.pack.failure) && !setup.outdated && (
-              <div className="app-pack">{setup.pack.status}</div>
-            )}
-          </>
-        )}
-        <Routines busy={busy} installed={installed} recipe={recipe} setBusy={setBusy} setup={setup} />
-      </>
     )
   }
 
@@ -407,42 +488,17 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
         {review?.open && <div className={cn('market-body', SHEET_INSET.x)}>{review.body}</div>}
         {/* Hidden, not removed: a half-typed key and the open cards are still there afterwards. */}
         <div className={cn('market-body', SHEET_INSET.x)} hidden={review?.open}>
-          {renderCopy()}
-          <TextCard title={t.catalog.about}>
-            <SheetDescription>{recipe.description}</SheetDescription>
-            <SourceLinks recipe={recipe} />
-          </TextCard>
-          {(recipe.job || recipe.notMyJob) && (
-            <TextCard title={copy.what}>
-              {recipe.job && <p>{recipe.job}</p>}
-              {recipe.notMyJob && <p>{recipe.notMyJob}</p>}
-            </TextCard>
+          {installed && (
+            <CopyLead
+              busy={busy}
+              installed={installed}
+              recipe={recipe}
+              review={review}
+              setBusy={setBusy}
+              setup={setup}
+            />
           )}
-          {skills.length > 0 && (
-            <SectionCard info={copy.about.skills} title={t.skills.tabSkills} value={skills.length}>
-              <ChipList
-                items={skills.map(({ name, title, description }) => ({
-                  key: name,
-                  label: title || catalogLabel(name),
-                  hint: description
-                }))}
-              />
-            </SectionCard>
-          )}
-          {starters.length > 0 && (
-            <SectionCard title={copy.starters} value={starters.length}>
-              <StarterChips key={installed?.name} starters={starters} />
-            </SectionCard>
-          )}
-          {recipe.instructions && (
-            <SectionCard
-              info={copy.about.instructions}
-              title={copy.instructions}
-              value={t.assistant.approval.access.readOnly}
-            >
-              <p className="market-instructions">{recipe.instructions}</p>
-            </SectionCard>
-          )}
+          <RecipeCards key={`about:${installed?.name}`} recipe={recipe} starters={starters} />
           {/* An older machine cannot set up an added copy. Its items then only say what the agent declares. */}
           {(!installed || !setup.managed) && !recalled && <OptionalSetup setup={setup} />}
           {!installed && <Routines busy={busy} recipe={recipe} setBusy={setBusy} setup={setup} />}

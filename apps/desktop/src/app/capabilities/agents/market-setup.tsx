@@ -117,6 +117,30 @@ function useDecisions(owner: AppPackOwner | null, id: string, items: AppPackDepe
   return { remember, present, retry: (item: AppPackDependency) => persist(item) }
 }
 
+/** Whether only a newer Hermes on that machine helps. Trying again cannot. */
+function useOutdated(
+  { id, bundled, requiresHermes }: AgentRecipe,
+  market: Market,
+  route: Market['setupRoute'],
+  installed: boolean,
+  noSetupRoute: boolean
+) {
+  // The gateway checks this too, but answers with the same error as for a broken package.
+  const hermes = useQuery({
+    queryKey: ['market-hermes', route?.connectionId],
+    queryFn: async () => (await getStatus(route)).version,
+    enabled: Boolean(requiresHermes && route && !installed),
+    networkMode: 'always',
+    retry: false,
+    gcTime: 0
+  })
+  if (market.outdated || noSetupRoute) {
+    return true
+  }
+  const unknownHere = bundled && market.entries?.some(row => row.name === id) === false
+  return !installed && (unknownHere || needsNewerHermes(requiresHermes, hermes.data))
+}
+
 /** Only the open sheet reads setup. A new copy starts with no status, even
  * when a previous copy has a request in flight or a review open. */
 export function useMarketSetup(
@@ -186,22 +210,7 @@ export function useMarketSetup(
     }
     return present(item)
   })
-  // The gateway checks this too, but answers with the same error as for a broken package.
-  const { requiresHermes } = recipe
-  const hermes = useQuery({
-    queryKey: ['market-hermes', route?.connectionId],
-    queryFn: async () => (await getStatus(route)).version,
-    enabled: Boolean(requiresHermes && route && !profile),
-    networkMode: 'always',
-    retry: false,
-    gcTime: 0
-  })
-  /** Only a newer Hermes on that machine helps. Trying again cannot. */
-  const outdated =
-    market.outdated ||
-    (failed && missingRoute(query.error)) ||
-    (!profile && recipe.bundled && market.entries?.some(row => row.name === id) === false) ||
-    (!profile && needsNewerHermes(requiresHermes, hermes.data))
+  const outdated = useOutdated(recipe, market, route, Boolean(profile), failed && missingRoute(query.error))
 
   function reviewUpdate() {
     const update =
@@ -463,8 +472,20 @@ export function useMarketSetup(
     update: preview
   })
 
+  function describeCopy() {
+    return {
+      owner: owner && isAppPackOwner(owner) ? owner : null,
+      /** The release this copy runs. */
+      installedVersion: owner ? data?.version : undefined,
+      /** Its servers that are switched off. */
+      off: owner ? current.filter(item => item.server?.enabled === false) : [],
+      /** Whether the agent cannot be added now. */
+      blocked: !profile && (waiting || failed || outdated || Boolean(pinned && !data))
+    }
+  }
+
   return {
-    owner: owner && isAppPackOwner(owner) ? owner : null,
+    ...describeCopy(),
     managed,
     pack,
     /** Permissions this machine can only grant from its command line. */
@@ -486,17 +507,13 @@ export function useMarketSetup(
     /** What this copy needs, and apart from it what only its update needs. */
     items: pack.items.slice(0, current.length),
     updateItems: pack.items.slice(current.length),
-    /** The release this copy runs. */
-    installedVersion: owner ? data?.version : undefined,
     warnings: notice?.route === hashKey(key) ? notice.warnings : [],
     waiting,
     failed,
     outdated,
     retrying: query.isFetching,
     retry: () => void query.refetch(),
-    blocked: !profile && (waiting || failed || outdated || Boolean(pinned && !data)),
     toolsets: data?.toolsets,
-    off: owner ? current.filter(item => item.server?.enabled === false) : [],
     release: reviewedRelease()
   }
 }

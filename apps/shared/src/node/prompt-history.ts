@@ -11,6 +11,17 @@ const file = join(dir, '.hermes_history')
 let cache: string[] | null = null
 let saves: Promise<void> = Promise.resolve()
 
+/** Who saves prompts typed on the gateway's own machine. Both leave out a prompt with a credential in it. */
+export interface PromptSaver {
+  gateway: (prompt: string) => Promise<unknown>
+  /** For prompts the gateway did not save: it refused, is down, or hangs while the user quits. */
+  local: (prompts: string[]) => Promise<unknown>
+}
+
+/** Prompts not known to be saved yet, oldest first. `local` is set once they were handed to `saver.local`. */
+interface Unsaved { local?: Promise<void>; prompt: string; saver: PromptSaver }
+const unsaved = new Set<Unsaved>()
+
 export function load() {
   if (cache) {
     return cache
@@ -48,11 +59,11 @@ export function load() {
 }
 
 /**
- * Recall `line` at once and save it. `ownerSaves` hands it to the gateway on this machine, which writes this
- * same file and leaves out a prompt with a credential in it; that prompt stays in this session's recall only.
- * Without an `ownerSaves`, or when it fails, the prompt is written here unchecked, so none goes missing.
+ * Recall `line` at once and save it. `saver` hands it to the gateway on this machine, which writes this same
+ * file and leaves out a prompt with a credential in it; that prompt stays in this session's recall only.
+ * Without a `saver` (a gateway elsewhere) the prompt is written here unchecked.
  */
-export function append(line: string, ownerSaves?: (text: string) => Promise<unknown>) {
+export function append(line: string, saver?: PromptSaver) {
   const trimmed = line.trim()
 
   if (!trimmed) {
@@ -71,21 +82,66 @@ export function append(line: string, ownerSaves?: (text: string) => Promise<unkn
     items.splice(0, items.length - MAX)
   }
 
-  if (!ownerSaves) {
+  if (!saver) {
     write(trimmed)
 
     return
   }
 
+  const entry: Unsaved = { prompt: trimmed, saver }
+  unsaved.add(entry)
+
   // One at a time, so the file keeps the order the prompts were sent in.
-  saves = saves.then(() => ownerSaves(trimmed)).then(
-    () => undefined,
-    () => write(trimmed)
-  )
+  saves = saves.then(() => save(entry))
 }
 
-/** Resolves once every save asked for so far is done; exit waits on it. */
-export const settled = () => saves
+async function save(entry: Unsaved) {
+  try {
+    if (!entry.local) {
+      await entry.saver.gateway(entry.prompt)
+    }
+  } catch {
+    // Quitting may have saved it meanwhile.
+    await (entry.local ?? saveLocally([entry]))
+  } finally {
+    unsaved.delete(entry)
+  }
+}
+
+/** Unchecked only when the check itself cannot run (no working Python), so no prompt goes missing. */
+function saveLocally(entries: Unsaved[]) {
+  const prompts = entries.map(entry => entry.prompt)
+
+  const done = entries[0]!.saver.local(prompts).then(
+    () => undefined,
+    () => prompts.forEach(write)
+  )
+
+  entries.forEach(entry => (entry.local = done))
+
+  return done
+}
+
+export const hasUnsaved = () => unsaved.size > 0
+
+/** Give `saver.local` every prompt the gateway has not saved. The handover is synchronous, so an exit that
+ *  waits for nothing (a second Ctrl+C) can call it last. */
+export function saveUnsavedLocally(): Promise<unknown> {
+  const started = [...unsaved].flatMap(entry => entry.local ?? [])
+  const left = [...unsaved].filter(entry => !entry.local)
+
+  return Promise.all(left.length ? [...started, saveLocally(left)] : started)
+}
+
+/** Before exit: give the gateway `graceMs` to finish, then save locally whatever it has not. */
+export async function finishSaving(graceMs: number) {
+  if (!unsaved.size) {
+    return
+  }
+
+  await Promise.race([saves, new Promise(resolve => setTimeout(resolve, graceMs))])
+  await saveUnsavedLocally()
+}
 
 function write(text: string) {
   try {

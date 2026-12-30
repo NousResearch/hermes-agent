@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 import asyncio
 import concurrent.futures
 import dataclasses
+import difflib
 import json
 import os
 import re
@@ -1117,7 +1118,10 @@ class GatewayInboundMixin(
             "Unrecognized slash command /%s from %s — replying with unknown-command notice",
             command, source.platform.value if source.platform else "?",
         )
-        return t("gateway.unknown_command", command=command)
+        # A typo of a built-in (/resuem) names the likely target, as the CLI does. Skills are not fuzzed: cold scan.
+        reply = t("gateway.unknown_command", command=command)
+        close = difflib.get_close_matches(command.replace("_", "-"), sorted(GATEWAY_KNOWN_COMMANDS), n=1, cutoff=0.6)
+        return f"{t('cli.command.did_you_mean_one', suggestion=f'/{close[0]}')} {reply}" if close else reply
 
     def _hm_skill_slash_rewrite(
         self, event: MessageEvent, source: SessionSource, _quick_key: str, command: Optional[str]

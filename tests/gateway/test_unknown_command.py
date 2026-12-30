@@ -102,7 +102,21 @@ async def test_unknown_slash_command_returns_guidance(monkeypatch):
     assert "Unknown command" in result
     assert "/definitely-not-a-command" in result
     assert "/help" in result
+    assert "Did you mean" not in result
     runner._run_agent.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_typo_of_a_built_in_command_names_the_intended_one(monkeypatch):
+    import gateway.run as gateway_run
+
+    runner = _make_runner()
+    runner._run_agent = AsyncMock(side_effect=AssertionError("typo leaked through to the agent"))
+    monkeypatch.setattr(gateway_run, "_resolve_runtime_agent_kwargs", lambda: {"api_key": "***"})
+
+    result = await runner._handle_message(_make_event("/resuem"))
+
+    assert result is not None and "Did you mean /resume?" in result and "Unknown command `/resuem`" in result
 
 
 @pytest.mark.asyncio

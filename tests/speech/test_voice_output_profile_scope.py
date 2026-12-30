@@ -9,6 +9,7 @@ import json
 import threading
 import time
 import types
+from pathlib import Path
 
 import pytest
 
@@ -71,30 +72,30 @@ def test_sync_sentence_replies_play_on_the_session_profiles_speaker(session_prof
     assert devices == ["B-speaker"]
 
 
-@pytest.mark.platforms("posix")
-def test_sync_sentence_replies_are_heard_for_an_agent_limited_to_a_project_folder(tmp_path, monkeypatch):
-    """The real TTS tool refuses a path outside the agent's own HERMES_WRITE_SAFE_ROOT, so the
-    per-sentence temp file must be created inside it."""
+def _speak_for_an_agent_limited_to(limit, tmp_path, monkeypatch):
+    """Speak one sentence through the real TTS tool for an agent whose own ``.env`` sets
+    HERMES_WRITE_SAFE_ROOT to ``limit``. Returns the played (folder, bytes), the errors, and the folder
+    the gateway picks for an automatic voice reply of that agent."""
     import speech.voice.mode as vm
     from agent.runtime_scope import bind_state, scope_for_profile
     from agent.secret_scope import set_multiplex_active
+    from gateway.platforms.base import build_auto_tts_output_path
     from speech.synthesis.speaker import _FailureNotice, _SyncSentencePipeline
 
-    root, project = tmp_path / "hermes", tmp_path / "project"
+    root = tmp_path / "hermes"
     home = root / "profiles" / "limited"
-    for folder in (home, project):
-        folder.mkdir(parents=True)
+    home.mkdir(parents=True)
     monkeypatch.setenv("HERMES_HOME", str(root))
     monkeypatch.delenv("HERMES_WRITE_SAFE_ROOT", raising=False)
     (tmp_path / "spoken.mp3").write_bytes(b"ID3audio")
-    (home / ".env").write_text(f"HERMES_WRITE_SAFE_ROOT='{project}'\n", encoding="utf-8")
+    (home / ".env").write_text(f"HERMES_WRITE_SAFE_ROOT='{limit}'\n", encoding="utf-8")
     (home / "config.yaml").write_text(json.dumps({"tts": {"provider": "copy", "providers": {"copy": {
         "type": "command", "command": f"cp '{tmp_path / 'spoken.mp3'}' {{output_path}}"}}}}), encoding="utf-8")
     played, errors = [], []
 
     def _play(path):
         with open(path, "rb") as fh:
-            played.append(fh.read())
+            played.append((Path(path).parent, fh.read()))
         return True
 
     monkeypatch.setattr(vm, "play_audio_file", _play)
@@ -104,10 +105,30 @@ def test_sync_sentence_replies_are_heard_for_an_agent_limited_to_a_project_folde
             pipeline = _SyncSentencePipeline(threading.Event(), _FailureNotice(errors.append))
             pipeline.speak("Hello there.")
             pipeline.close()
+            reply_dir = Path(build_auto_tts_output_path("discord")).parent
     finally:
         set_multiplex_active(False)
-    assert (played, errors) == ([b"ID3audio"], [])
+    return played, errors, reply_dir
+
+
+@pytest.mark.platforms("posix")
+def test_sync_sentence_replies_are_heard_for_an_agent_limited_to_a_project_folder(tmp_path, monkeypatch):
+    """The real TTS tool refuses a path outside the agent's own HERMES_WRITE_SAFE_ROOT, so the
+    per-sentence temp file must be created inside it."""
+    project = tmp_path / "project"
+    project.mkdir()
+    played, errors, reply_dir = _speak_for_an_agent_limited_to(project, tmp_path, monkeypatch)
+    assert (played, errors) == ([(reply_dir, b"ID3audio")], [])
+    assert reply_dir.is_relative_to(project)
     assert [p for p in project.rglob("*") if p.is_file()] == []
+
+
+@pytest.mark.platforms("posix")
+def test_voice_replies_use_the_agents_audio_folder_when_its_limit_is_the_whole_disk(tmp_path, monkeypatch):
+    """``/`` contains every path, so nothing may be moved to the ``/cache/hermes_voice`` fallback."""
+    played, errors, reply_dir = _speak_for_an_agent_limited_to("/", tmp_path, monkeypatch)
+    assert (played, errors) == ([(reply_dir, b"ID3audio")], [])
+    assert reply_dir.is_relative_to(tmp_path / "hermes" / "profiles" / "limited")
 
 
 @pytest.mark.platforms("linux")

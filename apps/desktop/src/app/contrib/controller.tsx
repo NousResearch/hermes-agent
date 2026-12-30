@@ -82,6 +82,7 @@ import {
   sidebarSide
 } from '@/store/layout'
 import { watchOpenChatRead } from '@/store/open-chat-read'
+import { $mainBoundOwner, MAIN_TAB_PANE, openTabChat } from '@/store/open-tab-chat'
 import { $overviewOpen, closeOverviewPane, openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $portalStatusBarOpen, setPortalStatusBarOpen } from '@/store/portal-status-bar'
 import { $profiles } from '@/store/profile'
@@ -585,7 +586,11 @@ const syncWorkspaceTitle = () => {
   // those sources), so a recents-only scan missed the row and fell through to
   // the NEW_SESSION_TITLE placeholder — a loaded gateway chat titled
   // "New session" in the tab while its sidebar row read correctly.
-  const stored = selected ? ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, selected)) : null
+  // The open copy's own row first: a profile copied to a second machine lists the same id twice.
+  const stored = selected
+    ? (openTabChat(selected, MAIN_TAB_PANE).row ??
+      ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, selected)))
+    : null
   // A canonical bot chat's face lives in its tab, so only that main tab gets a
   // lead; every other Portal main tab keeps today's icon-less width.
   const botChatTab = Boolean(selected && isCanonicalBotChatSession(selected))
@@ -654,6 +659,7 @@ const syncWorkspaceTitle = () => {
 
 $selectedStoredSessionId.listen(syncWorkspaceTitle)
 $sessions.listen(syncWorkspaceTitle)
+$mainBoundOwner.listen(syncWorkspaceTitle)
 // The cron and messaging slices arrive on their OWN fetch, after a restored
 // tab has already registered. Without these listens the workspace tab keeps
 // whatever it resolved at register time — "New session" for a gateway chat.

@@ -14,7 +14,6 @@ import {
 } from '@/lib/chat-messages'
 import { embeddedImageUrls, textWithoutEmbeddedImages } from '@/lib/embedded-images'
 import { parseErrorSurface } from '@/lib/error-surface'
-import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
 import { requestDesktopOnboardingForCredentialWarning } from '@/store/onboarding'
 import { reconcileRuntimeInfoPending } from '@/store/pending-submissions'
@@ -49,6 +48,7 @@ import {
   setWorkspaceCwdOwner,
   setYoloActive
 } from '@/store/session'
+import { isOtherCopy } from '@/store/session-copy'
 import {
   $removedSessionIds,
   captureSessionTombstoneGenerations,
@@ -79,6 +79,7 @@ import {
   replyAfterLastTool,
   settledReplyPastTool
 } from './committed-reply'
+import { listedSliceTarget } from './listed-rows'
 import { chatMessageArraysEquivalent, chatMessagesEquivalent } from './message-equivalence'
 import {
   isCommittedPrompt,
@@ -1672,73 +1673,6 @@ export function patchSessionWorkspace(sessionId: string, cwd: string | undefined
 
 export { sessionShouldHaveTranscript } from './transcript-expectation'
 
-export type ListedSessionSlice = 'cron' | 'messaging' | 'sessions'
-
-export function findListedSession(
-  storedSessionId: string
-): { session: SessionInfo; slice: ListedSessionSlice } | undefined {
-  const match = (session: SessionInfo) => sessionMatchesStoredId(session, storedSessionId)
-  const fromMessaging = $messagingSessions.get().find(match)
-
-  if (fromMessaging) {
-    return { session: fromMessaging, slice: 'messaging' }
-  }
-
-  const fromCron = $cronSessions.get().find(match)
-
-  if (fromCron) {
-    return { session: fromCron, slice: 'cron' }
-  }
-
-  const fromSessions = $sessions.get().find(match)
-
-  if (fromSessions) {
-    return { session: fromSessions, slice: 'sessions' }
-  }
-
-  return undefined
-}
-
-export function dropListedSession(storedSessionId: string): void {
-  const keep = (session: SessionInfo) => !sessionMatchesStoredId(session, storedSessionId)
-
-  setSessions(prev => prev.filter(keep))
-  setMessagingSessions(prev => prev.filter(keep))
-  setCronSessions(prev => prev.filter(keep))
-  setUnlistedSessionOwnerRows(prev => prev.filter(keep))
-}
-
-export function listedSliceTarget(session: SessionInfo): ListedSessionSlice {
-  return isMessagingSource(session.source)
-    ? 'messaging'
-    : normalizeSessionSource(session.source) === 'cron'
-      ? 'cron'
-      : 'sessions'
-}
-
-export function restoreListedSession(session: SessionInfo, slice?: ListedSessionSlice): void {
-  const target: ListedSessionSlice = slice ?? listedSliceTarget(session)
-
-  const prepend = (prev: SessionInfo[]) => [
-    session,
-    ...prev.filter(existing => !sessionMatchesStoredId(existing, session.id))
-  ]
-
-  if (target === 'messaging') {
-    setMessagingSessions(prepend)
-
-    return
-  }
-
-  if (target === 'cron') {
-    setCronSessions(prepend)
-
-    return
-  }
-
-  setSessions(prepend)
-}
-
 function upsertResolvedSession(
   session: SessionInfo,
   storedSessionId: string,
@@ -1782,7 +1716,9 @@ function upsertResolvedSession(
   if (session.hidden || session.archived) {
     setUnlistedSessionOwnerRows(prev => [
       session,
-      ...prev.filter(existing => (existing._lineage_root_id ?? existing.id) !== lineage)
+      ...prev.filter(
+        existing => (existing._lineage_root_id ?? existing.id) !== lineage || isOtherCopy(existing, session)
+      )
     ])
 
     return
@@ -1791,6 +1727,10 @@ function upsertResolvedSession(
   const prepend = (prev: SessionInfo[]) => [
     session,
     ...prev.filter(existing => {
+      if (isOtherCopy(existing, session)) {
+        return true
+      }
+
       if (sessionMatchesStoredId(existing, storedSessionId)) {
         return false
       }

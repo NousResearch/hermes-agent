@@ -1947,11 +1947,11 @@ export interface SessionTileDelegate {
   /** The sidebar's archive verb (incl. tile cleanup): restores the chat when `row` is archived. */
   archiveSession(storedSessionId: string, row?: SessionInfo): Promise<void>
   /** Branch a stored session into a new chat (the sidebar's branch). */
-  branchSession(storedSessionId: string): Promise<void>
+  branchSession(storedSessionId: string, row?: SessionInfo): Promise<void>
   /** Branch a tile's transcript through the clicked message (`row`: a history-page bubble's durable row). */
   branchSessionAtMessage(storedId: string, runtimeId: string, messageId: string, row?: null | number): Promise<boolean>
   /** Delete a stored session (the sidebar's delete, incl. tile cleanup). */
-  deleteSession(storedSessionId: string): Promise<void>
+  deleteSession(storedSessionId: string, row?: SessionInfo): Promise<void>
   executeSlash(command: string, id: string, options?: SubmitTextOptions & { typed?: boolean }): Promise<boolean | void>
   /** Interrupt a tile's running turn. */
   interruptSession(runtimeId: string): Promise<void>

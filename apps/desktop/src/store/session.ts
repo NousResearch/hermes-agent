@@ -36,6 +36,7 @@ import {
 } from './composer-scope'
 import { composerSpeed } from './composer-speed'
 import { rememberedWorkspaceCwd, rememberWorkspaceCwd } from './remembered-workspace'
+import { isOtherCopy } from './session-copy'
 import { $removedSessionIds, isSessionRemovalPending, tombstoneRowIds } from './session-removal'
 import type { SessionOwnerRoute, SessionOwnerScope } from './session-request-router'
 import { readOpenedChat } from './session-unread-remote'
@@ -1060,13 +1061,18 @@ function withUnlistedOwnerStubs(rows: SessionInfo[], stubs: readonly SessionInfo
     return rows
   }
 
-  const listed = new Set<string>()
+  const listed = new Map<string, SessionInfo[]>()
 
   for (const row of rows) {
-    listed.add(row.id)
+    const same = listed.get(row.id)
+    same ? same.push(row) : listed.set(row.id, [row])
   }
 
-  const visible = stubs.filter(stub => !listed.has(stub.id))
+  // An archived chat's parked row is a real one: another machine's copy of the id does not stand in
+  // for it, or that chat's open tab takes on the listed copy.
+  const visible = stubs.filter(stub =>
+    (listed.get(stub.id) ?? []).every(row => stub.archived === true && isOtherCopy(row, stub))
+  )
 
   return visible.length ? [...rows, ...visible] : rows
 }

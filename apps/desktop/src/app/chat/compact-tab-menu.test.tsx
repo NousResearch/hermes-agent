@@ -118,7 +118,7 @@ it('archives and deletes a background tab from the phone picker, delete behind i
   fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }))
   expect(delegate.deleteSession).not.toHaveBeenCalled()
   fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }))
-  await waitFor(() => expect(delegate.deleteSession).toHaveBeenCalledWith('s3'))
+  await waitFor(() => expect(delegate.deleteSession).toHaveBeenCalledWith('s3', expect.objectContaining({ id: 's3' })))
 
   // Neither verb touched the tab the user was on.
   expect($layoutTree.get()).toMatchObject({ active: 'workspace' })

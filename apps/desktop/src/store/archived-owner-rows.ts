@@ -7,15 +7,15 @@
 import type { SessionInfo } from '@/types/hermes'
 
 import { $selectedStoredSessionId, sessionMatchesStoredId, setUnlistedSessionOwnerRows } from './session'
-import { sessionRowMatchesOwner } from './session-row-owner'
+import { isOtherCopy, type SessionCopy } from './session-copy'
 import { hasSessionTile } from './session-states'
 
-type RowOwner = Pick<SessionInfo, 'connection_id' | 'profile'> | undefined
+type RowOwner = SessionCopy | undefined
 
 const parkedCopyOf = (storedSessionId: string, owner: RowOwner) => (row: SessionInfo) =>
   row.archived === true &&
   sessionMatchesStoredId(row, storedSessionId) &&
-  sessionRowMatchesOwner(row, { connectionId: owner?.connection_id, profile: owner?.profile })
+  !(owner && isOtherCopy(row, owner))
 
 /** The chat was restored: its parked archived copy must not outlive the archive. */
 export function retireArchivedOwnerRow(storedSessionId: string, owner: RowOwner): void {

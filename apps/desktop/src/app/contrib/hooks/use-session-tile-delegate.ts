@@ -279,9 +279,9 @@ function mergeTileTranscript(
 interface SessionTileDelegateParams {
   archiveSession: (storedSessionId: string, row?: SessionInfo) => Promise<unknown>
   branchLoadedSession: ReturnType<typeof useSessionActions>['branchLoadedSession']
-  branchStoredSession: (storedSessionId: string) => Promise<unknown>
+  branchStoredSession: (storedSessionId: string, profile?: null | string, row?: SessionInfo) => Promise<unknown>
   executeSlashCommand: ReturnType<typeof usePromptActions>['executeSlashCommand']
-  removeSession: (storedSessionId: string) => Promise<unknown>
+  removeSession: (storedSessionId: string, row?: SessionInfo) => Promise<unknown>
   requestGateway: GatewayRequester
   runtimeIdByStoredSessionIdRef: SessionStateCache['runtimeIdByStoredSessionIdRef']
   sessionStateByRuntimeIdRef: SessionStateCache['sessionStateByRuntimeIdRef']
@@ -550,8 +550,8 @@ export function useSessionTileDelegate({
       archiveSession: async (storedSessionId, row) => {
         await archiveSession(storedSessionId, row)
       },
-      branchSession: async storedSessionId => {
-        await branchStoredSession(storedSessionId)
+      branchSession: async (storedSessionId, row) => {
+        await branchStoredSession(storedSessionId, undefined, row)
       },
       branchSessionAtMessage: async (storedSessionId, runtimeId, messageId, historyRowId) => {
         const state = sessionStateByRuntimeIdRef.current.get(runtimeId)
@@ -574,8 +574,8 @@ export function useSessionTileDelegate({
           storedSessionId
         })
       },
-      deleteSession: async storedSessionId => {
-        await removeSession(storedSessionId)
+      deleteSession: async (storedSessionId, row) => {
+        await removeSession(storedSessionId, row)
       },
       executeSlash: async (rawCommand, sessionId, options) => {
         return await executeSlashCommand(rawCommand, { ...options, sessionId })

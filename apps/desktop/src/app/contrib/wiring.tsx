@@ -43,6 +43,7 @@ import { reconnectGateway } from '@/store/gateway-reconnect'
 import { $interfaceMode, $showsAdvancedChrome, shownInMode } from '@/store/interface-mode'
 import { $pinnedSessionIds, pinSession, restoreWorktree } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
+import { MAIN_TAB_PANE, openTabChat, openTabPane } from '@/store/open-tab-chat'
 import { $portalStatusBarOpen } from '@/store/portal-status-bar'
 import { $previewTarget } from '@/store/preview'
 import {
@@ -95,6 +96,7 @@ import { useComposerActions } from '../chat/hooks/use-composer-actions'
 import { openNewSessionTab as openNewSessionTabAction, openNewSessionTabFor } from '../chat/new-session-tab'
 import { PortalCreateProjectDialog } from '../chat/sidebar/portal/portal-create-project-dialog'
 import { type NewSessionOwner, newSessionOwnerRoute } from '../chat/sidebar/projects/gateway-project-rows'
+import { runOnTabChat } from '../chat/tab-chat-actions'
 import { CommandPalette } from '../command-palette'
 import { triggerAndRefreshCronJobs } from '../cron/cron-actions'
 import { useHeldPromptRun } from '../discovery/held-prompt-run'
@@ -1103,7 +1105,10 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // Single global listener for every rebindable hotkey plus the on-screen
   // keybind editor's capture mode (same as DesktopController).
   useKeybinds({
-    ...archiveSessionActions(archiveSession, unarchiveSession),
+    ...archiveSessionActions(
+      id => runOnTabChat(id, openTabChat(id, openTabPane(id)), 'archiveFailed', row => archiveSession(id, row)),
+      unarchiveSession
+    ),
     openNewSessionTab,
     requestGateway,
     startFreshSession: startFreshSessionDraft,
@@ -1159,7 +1164,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
       const id = $selectedStoredSessionId.get()
 
       if (id) {
-        void removeSession(id)
+        void runOnTabChat(id, openTabChat(id, MAIN_TAB_PANE), 'deleteFailed', row => removeSession(id, row))
       }
     },
     onDeleteSession: (sessionId, row) => void removeSession(sessionId, row),

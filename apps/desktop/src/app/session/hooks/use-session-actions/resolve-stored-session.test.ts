@@ -219,6 +219,16 @@ describe('resolveStoredSession profile ownership', () => {
     expect($unlistedSessionOwnerRows.get().find(s => s.id === 's1')?.title).toBe('Kept chat')
   })
 
+  it("lists a machine's own row beside another machine's copy of the same id", async () => {
+    const laptop = session({ id: 's1', profile: 'default', title: 'Laptop copy' })
+    $sessions.set([laptop])
+    mockGetSession.mockResolvedValueOnce(session({ id: 's1', title: 'Studio copy' }))
+
+    await resolveStoredSession('s1', { connectionId: 'studio', profile: 'default' })
+
+    expect($sessions.get().map(row => row.title)).toEqual(['Studio copy', 'Laptop copy'])
+  })
+
   it('does not recache a stale by-id row when its tombstone clears before the response', async () => {
     // A failed archive rolls the row back (untombstone) while the by-id
     // request is still in flight: the response raced the doomed row even

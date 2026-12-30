@@ -47,9 +47,11 @@ import type { ChatMessage } from '@/lib/chat-messages'
 import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
 import { useStoresSelector } from '@/lib/use-session-slice'
 import { createComposerAttachmentScope, draftTitleFor, takeSessionDraft } from '@/store/composer'
+import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $pinnedSessionIds, pinSession } from '@/store/layout'
 import { useMachineState } from '@/store/machine-status'
+import { $mainBoundOwner, openTabChat, ownTabRow } from '@/store/open-tab-chat'
 import { $activeGatewayProfile, $gatewaySwapTarget, $profiles } from '@/store/profile'
 import { $projectTree } from '@/store/projects'
 import { sessionAwaitingInput } from '@/store/prompts'
@@ -61,6 +63,8 @@ import {
   $gatewayState,
   $messagingSessions,
   $selectedStoredSessionId,
+  $sessionOwnerHintsVersion,
+  $sessionResumeRequest,
   $sessions,
   $unlistedSessionOwnerRows,
   ownerLookupSessionRows,
@@ -104,6 +108,7 @@ import { tileOwnerRoute } from './session-tile-owner'
 import { chatCwd, reasoningEffortPending, type SessionView, SessionViewProvider } from './session-view'
 import { PortalChatTabMark, PortalChatTabStatus } from './sidebar/portal/portal-live-mark'
 import { SessionActionsMenu, SessionContextMenu } from './sidebar/session-actions-menu'
+import { runOnTabChat } from './tab-chat-actions'
 import { lastVisibleMessageIsUser } from './thread-loading'
 
 import { ChatView } from '.'
@@ -725,9 +730,13 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
 
   const view = useMemo(() => buildTileView(storedSessionId, $heldRuntimeId), [$heldRuntimeId, storedSessionId])
 
+  // Another machine's copy of the id is not this tab's chat: its own row still has to be read.
   const storedSessionStillExists = useCallback(
-    () => $sessions.get().some(s => sessionMatchesStoredId(s, storedSessionId)),
-    [storedSessionId]
+    () =>
+      $sessions
+        .get()
+        .some(s => sessionMatchesStoredId(s, storedSessionId) && sessionRowMatchesOwner(s, ownerRoute)),
+    [ownerRoute, storedSessionId]
   )
 
   // A tab-strip "+"/⌘T tab is created UNLISTED — its session stays out of
@@ -1002,6 +1011,16 @@ export function tileStoredRow(storedSessionId: string): SessionInfo | undefined 
  *  shows the stored row has to hear about the row itself. */
 const TILE_ROW_STORES = [$sessions, $cronSessions, $messagingSessions, $unlistedSessionOwnerRows, $projectTree]
 
+/** What decides whose chat a tab shows (`openTabChat`). */
+const TAB_OWNER_STORES = [
+  $sessionTiles,
+  $selectedStoredSessionId,
+  $mainBoundOwner,
+  $sessionOwnerHintsVersion,
+  $sessionResumeRequest,
+  $primaryGatewayRoute
+]
+
 /** One-shot by-id title fill for restored tiles that never mount (#94167).
  *  A restored background tab has no runtimeId and does not mount its pane, so
  *  the resolution effect above never runs; when its row is outside the recents
@@ -1105,8 +1124,7 @@ export function startTileBackendIdentityGuard(activeConnection = () => $connecti
  *  per keystroke would re-render the strip, and holding the draft's text here
  *  would let the registered name already match the row that lands on send —
  *  skipping the re-register that hands the tab back to this string. */
-export function tileTitle(storedSessionId: string): string {
-  const stored = tileStoredRow(storedSessionId)
+export function tileTitle(storedSessionId: string, stored = tileStoredRow(storedSessionId)): string {
   const explicit = $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)?.workspaceTabTitle
 
   if (!stored) {
@@ -1244,8 +1262,12 @@ export function stackSessionTilesIntoMain(): void {
  *  updates in other sessions) — for a context menu that's almost never open.
  *  Same class as the TreeGroup fix (#72245): derive narrowly, bail out unless
  *  the derived values change. */
-function useTileMenuRow(storedSessionId: string): {
+function useTileMenuRow(
+  storedSessionId: string,
+  tabPaneId: string
+): {
   archived: boolean
+  certain: boolean
   ownerRoute?: SessionOwnerRoute
   pinId: string
   profile?: string
@@ -1259,7 +1281,7 @@ function useTileMenuRow(storedSessionId: string): {
   } | null>(null)
 
   const subscribe = useCallback((onChange: () => void) => {
-    const stops = [...TILE_ROW_STORES, $sessionTiles].map(store => store.listen(onChange))
+    const stops = [...TILE_ROW_STORES, ...TAB_OWNER_STORES].map(store => store.listen(onChange))
 
     // An untitled chat's name is in the app's language.
     stops.push(subscribeRuntimeI18nLocale(onChange))
@@ -1268,22 +1290,21 @@ function useTileMenuRow(storedSessionId: string): {
   }, [])
 
   return useSyncExternalStore(subscribe, () => {
-    const stored = tileStoredRow(storedSessionId)
+    // Owner and row are read together: the verb the menu shows and the chat it acts on are one chat's.
+    const { certain, ownerRoute, row: stored } = openTabChat(storedSessionId, tabPaneId)
     const pinId = stored ? sessionPinId(stored) : storedSessionId
-    const title = tileTitle(storedSessionId)
-    const profile = stored?.profile
+    const title = tileTitle(storedSessionId, stored)
+    const profile = stored?.profile ?? (ownerRoute?.targetProfile || ownerRoute?.profile)
     const archived = stored?.archived === true
     const renameable = workspaceSessionRenameable(tileWorkspaceScope(storedSessionId))
     // The menu's Pin/Unpin label follows the row's backend flag too (a server-flag-only pin the
     // local set never adopted), so a flip has to move the memo key or the open menu keeps the
     // stale verb.
     const rowPinned = stored?.pinned === true
-    // The tab's owner, resolved the way the pane's own RPCs are: without it the menu's project
-    // submenu reads this computer's projects for a chat owned by a remote machine.
-    const ownerRoute = tileOwnerRoute($sessionTiles.get(), stored ? [stored] : [], storedSessionId)
 
     const key = [
       archived,
+      certain,
       ownerRoute?.connectionId,
       ownerRoute?.profile,
       ownerRoute?.targetProfile,
@@ -1295,7 +1316,7 @@ function useTileMenuRow(storedSessionId: string): {
     ].join('\u0000')
 
     if (cache.current?.key !== key) {
-      cache.current = { key, value: { archived, ownerRoute, pinId, profile, renameable, rowPinned, title } }
+      cache.current = { key, value: { archived, certain, ownerRoute, pinId, profile, renameable, rowPinned, title } }
     }
 
     return cache.current.value
@@ -1318,22 +1339,45 @@ interface SessionTabMenuTarget {
  *  generic over stored ids, primary included). One source for the right-click
  *  menu and the phone picker's button menu, so the two never drift. */
 export function useSessionTabActions({ onClose, onHideTabBar, storedSessionId, tabPaneId }: SessionTabMenuTarget) {
-  const { archived, ownerRoute, pinId, profile, renameable, rowPinned, title } = useTileMenuRow(storedSessionId)
+  const { archived, certain, ownerRoute, pinId, profile, renameable, rowPinned, title } = useTileMenuRow(
+    storedSessionId,
+    tabPaneId
+  )
+
   const pinnedSessionIds = useStore($pinnedSessionIds)
-  const stored = tileStoredRow(storedSessionId)
+  const chat = { certain, ownerRoute }
   // A backend pin the local set has not adopted yet is still a pin: unpin it instead of re-pinning.
   const pinned = pinnedSessionIds.includes(pinId) || rowPinned
 
   return {
     archived,
-    // The row decides, as in the sidebar: an archived chat is restored, never archived twice.
-    onArchive: () => void sessionTileDelegate()?.archiveSession(storedSessionId, stored),
-    onBranch: () => void sessionTileDelegate()?.branchSession(storedSessionId),
+    // The row decides, as in the sidebar, but only for the verb shown: when another window got there
+    // first there is nothing left to do.
+    onArchive: certain
+      ? () =>
+          void runOnTabChat(storedSessionId, chat, archived ? 'unarchiveFailed' : 'archiveFailed', row =>
+            (row?.archived === true) === archived
+              ? sessionTileDelegate()?.archiveSession(storedSessionId, row)
+              : undefined
+          )
+      : undefined,
+    onBranch: certain
+      ? () =>
+          void runOnTabChat(storedSessionId, chat, 'branchFailed', row =>
+            sessionTileDelegate()?.branchSession(storedSessionId, row)
+          )
+      : undefined,
     onClose,
-    onDelete: () => void sessionTileDelegate()?.deleteSession(storedSessionId),
+    onDelete: certain
+      ? () =>
+          runOnTabChat(storedSessionId, chat, 'deleteFailed', row =>
+            sessionTileDelegate()?.deleteSession(storedSessionId, row)
+          )
+      : undefined,
     onHideTabBar,
-    onPin: () => (pinned ? unpinSessionDurable(pinId, stored) : pinSession(pinId)),
+    onPin: () => (pinned ? unpinSessionDurable(pinId, ownTabRow(storedSessionId, ownerRoute)) : pinSession(pinId)),
     ownerRoute,
+    ownerUnknown: !certain,
     pinned,
     profile,
     renameable,

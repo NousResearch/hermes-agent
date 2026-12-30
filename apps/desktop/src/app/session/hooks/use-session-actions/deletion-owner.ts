@@ -65,7 +65,7 @@ import {
   type ListedSessionSlice,
   listedSliceTarget,
   restoreListedSession
-} from './utils'
+} from './listed-rows'
 
 const listedStores = { sessions: $sessions, messaging: $messagingSessions, cron: $cronSessions }
 

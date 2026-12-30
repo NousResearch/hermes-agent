@@ -27,6 +27,19 @@ Outside `nousresearch.com`:
 - **X (Twitter):** [@NousResearch](https://x.com/NousResearch)
 - **Discord:** [discord.gg/NousResearch](https://discord.gg/NousResearch)
 
+## Official app store listings
+
+Nous Research publishes Hermes in these stores. Before you install, check that the publisher is **Nous Research**:
+
+| Store | App | What it is |
+|---|---|---|
+| [App Store](https://apps.apple.com/us/app/hermes-agent-by-nous-research/id6807440627) | Hermes Agent by Nous Research | [Hermes Mobile](../user-guide/mobile.md) for iPhone and iPad |
+| [Google Play](https://play.google.com/store/apps/details?id=ai.nousresearch.hermes.mobile) | Hermes Agent by Nous Research | [Hermes Mobile](../user-guide/mobile.md) for Android |
+| [Microsoft Store](https://apps.microsoft.com/detail/9PMXK8CZC7KR) | Hermes Agent | [Hermes Desktop](../user-guide/desktop.md) for Windows |
+| [Microsoft Marketplace](https://marketplace.microsoft.com/en-us/product/WA200013263) | Hermes Agent Enterprise | The Hermes app for Microsoft Teams |
+
+The official download pages are [hermesagent.com/mobile](https://hermesagent.com/mobile) and [hermesagent.com/desktop](https://hermesagent.com/desktop).
+
 ## Installing from an official source
 
 The script installers are served from `hermesagent.com`:
@@ -48,6 +61,7 @@ If an installer, download, image, or "portal" is hosted anywhere other than the 
 ## Not official
 
 - **Any domain that is not `hermesagent.com`, `nousresearch.com`, or a subdomain of `nousresearch.com`** (apart from the accounts listed above), even when it contains "hermes" or "hermes-agent" (`.icu`, `.org`, `.ai` and other variants), copies the branding, or says it "points to official docs". Only the exact host `hermesagent.com` is official; variations of it, such as an added hyphen or a different ending, are not. Read the whole host name: `hermes-agent.nousresearch.com.example.net` is not a Nous Research subdomain, and `hermesagent.com.example.net` is not ours either.
+- **Apps in any store that aren't published by Nous Research.** Some use the Hermes name, and some are community-built clients for a self-hosted gateway, but they aren't ours. Only sign in or enter API keys in apps published by Nous Research (see the [Hermes Mobile FAQ](../user-guide/mobile.md)).
 - **Cryptocurrency tokens.** There is **no Hermes Agent or Nous Research token**. Any account or site promoting one is a scam.
 - **GitHub accounts that mass-mention users** in discussions or issues with "community notice" posts and URL-shortener links (`goo.su`, `bit.ly`, etc.). Genuine project announcements never arrive as mass @-mentions with shortlinks.
 - **Unsolicited emails** offering credits, hosted "multiplayer Hermes" products, or partnership deals that name-drop the project to build trust.

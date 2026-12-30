@@ -15,6 +15,7 @@ TINYASR_SINCE_CONFIG = 67
 _ALIASES = {"nb": "no-Bokmål", "nn": "no-Nynorsk", "no": "no-Bokmål", "ku": "ku-Kurmanji", "ckb": "ku-Sorani",
             "uz": "uz-Latn", "fil": "tl", "iw": "he", "in": "id"}
 _TRADITIONAL = ("hant", "tw", "hk", "mo")
+_EXACT = {code.replace("_", "-").casefold(): code for code in PACK_OF}
 
 
 def language_code(value: object) -> Optional[str]:
@@ -25,6 +26,8 @@ def language_code(value: object) -> Optional[str]:
     parts = raw.split(".")[0].replace("_", "-").casefold().split("-")
     if parts[0] == "zh" or raw in ("繁體中文", "简体中文", "繁体中文", "簡體中文"):
         return "zh-Hant" if raw.startswith("繁") or any(p in _TRADITIONAL for p in parts) else "zh-Hans"
+    if exact := _EXACT.get("-".join(parts)):  # a script or dialect the user named: uz-Cyrl, no-Nynorsk
+        return exact
     base = _ALIASES.get(parts[0], parts[0])
     if base == "sr" and "latn" in parts:
         return "sr_latn"

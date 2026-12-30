@@ -57,7 +57,7 @@ def warm_stt_provider(
         from speech.transcription import tinyasr
         started = time.monotonic()
         try:
-            action = tinyasr.warm()
+            action = tinyasr.warm(stt_config)
         except Exception as exc:  # health: allow BLE001 -- reported in the result, recording must start anyway
             logger.warning("[STT] could not prepare local transcription: %s", exc)
             result.update(action="error", error=str(getattr(exc, "cause", None) or exc))

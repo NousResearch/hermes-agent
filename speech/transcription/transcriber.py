@@ -425,7 +425,7 @@ def _transcribe_local(
     """Transcribe on this machine (free): TinyASR, or faster-whisper for a Whisper size."""
     if model_name == TINYASR_MODEL:
         stt_config = _load_stt_config()
-        if tinyasr.covers(stt_config):
+        if tinyasr.covers(stt_config, language):
             return tinyasr.transcribe(file_path, stt_config, language=language, prompt=prompt)
         model_name = _whisper_model(model_name)
     if not _HAS_FASTER_WHISPER and whisper_cpp.supported():

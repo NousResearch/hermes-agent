@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import gzip
 import json
-import locale
 import logging
 import os
 import shutil
@@ -29,7 +28,7 @@ import threading
 import time
 import wave
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
@@ -82,27 +81,18 @@ def pinned_language(stt_config: dict[str, Any]) -> Optional[str]:
     return languages.pinned_language(stt_config, os.getenv(LOCAL_STT_LANGUAGE_ENV) or "")
 
 
-def covers(stt_config: dict[str, Any]) -> bool:
-    """Can TinyASR write the language this user set? True when none is set."""
-    pinned = pinned_language(stt_config)
+def covers(stt_config: dict[str, Any], language: Optional[str] = None) -> bool:
+    """Can TinyASR write the language this user (or *language*, a hook's override) set? True when none is set."""
+    pinned = language if language and language.casefold() != "auto" else pinned_language(stt_config)
     return pinned is None or language_code(pinned) is not None
 
 
 @lru_cache(maxsize=1)
 def _system_language() -> str:
-    """The OS language tag, or ""."""
-    try:
-        if sys.platform == "win32":
-            import ctypes
-            name = ctypes.create_unicode_buffer(85)
-            return name.value if ctypes.windll.kernel32.GetUserDefaultLocaleName(name, 85) else ""
-        if sys.platform == "darwin":  # an app started from the Dock has no LANG
-            asked = subprocess.run(["/usr/bin/defaults", "read", "-g", "AppleLocale"], capture_output=True,
-                                   stdin=subprocess.DEVNULL, timeout=5, check=False)
-            return asked.stdout.decode("utf-8", "replace").strip()
-        return next((v for v in map(os.environ.get, ("LC_ALL", "LC_MESSAGES", "LANG")) if v), locale.getlocale()[0] or "")
-    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
-        return ""
+    """The OS language tag, or "": on Linux the session's, which can differ from the machine's."""
+    from hermes_platform.host.summary import system_locale
+    session = next((v for v in map(os.environ.get, ("LC_ALL", "LC_MESSAGES", "LANG")) if v), "")
+    return (session if sys.platform not in ("win32", "darwin") and language_code(session) else "") or system_locale()
 
 
 def _learned_path() -> Path:
@@ -136,7 +126,8 @@ def _home_language() -> str:
     interface = language_code(get_language())
     if interface not in (None, "en"):
         return interface
-    return language_code(_system_language()) or "en"
+    system = language_code(_system_language()) or "en"
+    return "ar" if system.startswith("ar-") else system  # a region says where, not which dialect to write
 
 
 def _known_languages() -> list[str]:
@@ -167,11 +158,11 @@ def installable() -> bool:
     return get_package(ENGINE).missing_reason(current_target()) is None and lazy_installs_allowed()
 
 
-def ensure_engine() -> Path:
+def ensure_engine(*, explicit: bool = False) -> Path:
     found = engine_path()
     if found is None:
         import pm
-        pm.ensure(ENGINE)
+        pm.ensure(ENGINE, explicit=explicit)
         found = engine_path()
     if found is None:
         raise RuntimeError("the speech engine installed but could not be found; restart Hermes")
@@ -224,19 +215,18 @@ def _unpack(packed: Path, target: Path) -> None:
         Path(name).unlink(missing_ok=True)
         if not target.is_file():  # another process may have published it first (and Windows may hold it open)
             raise
-    packed.unlink(missing_ok=True)
+    with suppress(OSError):  # Windows: another process may still be reading it
+        packed.unlink(missing_ok=True)
 
 
-def warm() -> str:
-    """Fetch what the next clip is likely to need; ``"cached"`` when it was all there."""
-    ready = engine_path() is not None and ensure_models(*_base_files(), download=False)
-    ensure_engine()
-    ensure_models(*_base_files())
+def warm(stt_config: dict[str, Any], *, explicit: bool = False) -> str:
+    """Fetch what the next clip is likely to need; ``"cached"`` when it was all there. *explicit*: the user
+    asked for this install, so the lazy-install policy does not apply."""
+    files = (_LID, _VAD, _pack_file(language_code(pinned_language(stt_config)) or _home_language()))
+    ready = engine_path() is not None and ensure_models(*files, download=False)
+    ensure_engine(explicit=explicit)
+    ensure_models(*files)
     return "cached" if ready else "loaded"
-
-
-def _base_files() -> tuple[str, ...]:
-    return _LID, _VAD, _pack_file(_home_language())
 
 
 def _pack_file(code: str) -> str:

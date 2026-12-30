@@ -491,6 +491,11 @@ export function enumOptionsFor(
 ): string[] | undefined {
   let opts = dynamicOptions ?? (key === 'display.personality' ? personalityOptions(config) : ENUM_OPTIONS[key])
 
+  // A Hermes from before TinyASR runs only Whisper sizes: offer what this backend lists.
+  if (key === 'stt.local.model' && schemaOptions?.length) {
+    opts = schemaOptions.map(asText)
+  }
+
   // Merge command providers and plugin-registered providers from the backend
   // schema, keeping built-ins first (#136485).
   if (!dynamicOptions && opts && (key === 'tts.provider' || key === 'stt.provider')) {

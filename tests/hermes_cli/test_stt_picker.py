@@ -63,7 +63,7 @@ def test_picking_a_local_model_prepares_that_models_engine(tmp_path, monkeypatch
     prepared = []
     monkeypatch.setattr(tools_config, "_prompt_choice", lambda _title, choices, _default=0: choices.index(model))
     monkeypatch.setattr(setup, "_post_setup_python", lambda spec: prepared.append(spec["extra"]) or True)
-    monkeypatch.setattr(tinyasr, "warm", lambda: prepared.append("tinyasr"))
+    monkeypatch.setattr(tinyasr, "warm", lambda _config, explicit: prepared.append("tinyasr"))
     config = load_config()
     _configure_provider(_stt_provider_named("Local transcription"), config)
     assert prepared == [installs]

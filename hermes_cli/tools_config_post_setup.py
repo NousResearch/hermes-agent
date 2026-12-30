@@ -130,16 +130,20 @@ def _post_setup_python(spec: dict) -> bool:
 def _post_setup_local_stt(stt_config: dict | None = None) -> bool:
     """Fetch what local speech-to-text runs on: TinyASR's engine and models, or Whisper's packages for a
     config that needs Whisper. ``stt_config`` is a pick not saved yet; None reads the saved one."""
-    from speech.transcription import tinyasr, transcriber
+    from speech.transcription import tinyasr, transcriber, whisper_cpp
 
     config = transcriber._load_stt_config() if stt_config is None else stt_config
-    if not transcriber._uses_tinyasr(config):
+    if not transcriber._uses_tinyasr(config) and not whisper_cpp.supported():
         return _post_setup_python(_python_hook(
             "faster_whisper", "whisper", "faster-whisper", "Installing Whisper (its model downloads on first use)...",
             on_install=("Change the model via stt.local.model in config.yaml",)))
     _print_info("    Preparing local speech-to-text (about 40 MB, once)...")
     try:
-        tinyasr.warm()
+        if transcriber._uses_tinyasr(config):
+            tinyasr.warm(config, explicit=True)
+        else:
+            import pm
+            pm.ensure("whispercpp-cpu", explicit=True)
     except Exception as exc:  # health: allow BLE001 -- any download failure is reported with its retry
         _print_warning(f"    Local speech-to-text is not ready: {getattr(exc, 'cause', None) or exc}")
         _info_lines("Retry with: hermes tools")

@@ -11,12 +11,14 @@ These tests cover the delivery half that now lives in tui_gateway/server.py:
 unsubscribe) and ``_format_kanban_event_text``.
 """
 
+import threading
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_notify as kbn
+from tui_gateway import server
 from tui_gateway.server import (
     _collect_kanban_notifications,
     _format_kanban_event_text,
@@ -322,29 +324,98 @@ class TestNotificationPollerLoopKanbanWiring:
         assert session["running"] is True  # poller claimed the turn
         assert not session.get("_kanban_pending")
 
-    def test_busy_session_buffers_then_flushes_when_idle(self, monkeypatch):
+    def test_busy_session_keeps_the_cursor_then_delivers_when_idle(self, monkeypatch):
+        notice = "dispatched while another turn ran"
         tid = _create_subscribed_task()
-        _complete(tid, summary="buffered while busy")
+        _complete(tid, summary=notice)
+        before = _sub_rows(tid)[0]["last_event_id"]
         session = self._poller_session(running=True)
 
         stop, thread, emits, submits = self._start_poller(session, monkeypatch)
         try:
-            # Busy: the status line appears and the event is buffered, but no
-            # agent turn is dispatched while another turn is running.
-            assert self._wait_for(
-                lambda: any(e == "status.update" for e, _ in emits)
-                and session.get("_kanban_pending")
-            )
+            # Busy: the status line appears, and neither the board cursor nor an agent turn moves.
+            assert self._wait_for(lambda: any(e == "status.update" for e, _ in emits))
             assert not submits
+            assert _sub_rows(tid)[0]["last_event_id"] == before
+            assert not session.get("_kanban_pending")
 
             with session["history_lock"]:
                 session["running"] = False
 
-            assert self._wait_for(lambda: submits), "pending batch never flushed"
+            assert self._wait_for(lambda: submits), "the notice was never delivered once idle"
         finally:
             stop.set()
             thread.join(timeout=5)
 
-        assert any(tid in text for text in submits), submits
+        assert len(submits) == 1, submits
+        assert tid in submits[0] and notice in submits[0], submits
+        assert _sub_rows(tid)[0]["last_event_id"] > before
+        assert len([event for event, _ in emits if event == "status.update"]) == 1
         assert session["_kanban_pending"] == []
         assert session["running"] is True
+
+
+class TestKanbanCursorFollowsSubmission:
+    """The board's notify cursor is a delivery receipt: it moves only for a batch a turn took (#175035)."""
+
+    @staticmethod
+    def _session(running):
+        return {"session_key": SESSION_KEY, "history_lock": threading.RLock(), "running": running}
+
+    @staticmethod
+    def _seen(tid: str) -> int:
+        return _sub_rows(tid)[0]["last_event_id"]
+
+    def test_busy_session_leaves_the_notice_for_a_later_idle_session(self, monkeypatch):
+        tid = _create_subscribed_task()
+        _complete(tid, summary="ready while the chat was busy")
+        before = self._seen(tid)
+        emits, submits = [], []
+        monkeypatch.setattr(server, "_emit", lambda event, sid, payload=None: emits.append((event, payload)))
+        monkeypatch.setattr(
+            server, "_notif_submit",
+            lambda rid, sid, sess, text, _what, **_kw: submits.append(text) or True)
+        busy = self._session(running=True)
+
+        server._notif_poll_kanban("sid-busy", busy)
+        server._notif_poll_kanban("sid-busy", busy)
+
+        # The busy process may die here: it showed the status line, and nothing it kept in memory matters.
+        assert not submits
+        assert self._seen(tid) == before
+        assert not busy.get("_kanban_pending")
+        pings = [payload for event, payload in emits if event == "status.update"]
+        assert len(pings) == 1 and tid in pings[0]["text"], pings  # the second busy poll did not re-ping
+
+        server._notif_poll_kanban("sid-idle", self._session(running=False))
+
+        assert len(submits) == 1, submits
+        assert tid in submits[0] and "ready while the chat was busy" in submits[0]
+        assert self._seen(tid) > before
+
+    def test_refused_submit_leaves_the_notice_for_the_next_poll(self, monkeypatch):
+        tid = _create_subscribed_task()
+        _complete(tid, summary="refused once")
+        before = self._seen(tid)
+        attempts = []
+
+        def submit(rid, sid, session, text, **_kw):
+            attempts.append(text)
+            return len(attempts) > 1
+
+        monkeypatch.setattr(server, "_run_prompt_submit", submit)
+        session = self._session(running=False)
+
+        server._notif_poll_kanban("sid", session)
+
+        # The gate refused the turn: the notice stays on the board and nothing is buffered in memory.
+        assert len(attempts) == 1
+        assert not session.get("_kanban_pending")
+        assert not session.get("running")
+        assert self._seen(tid) == before
+
+        server._notif_poll_kanban("sid", session)
+
+        assert attempts == [attempts[0], attempts[0]], attempts
+        assert tid in attempts[1]
+        assert self._seen(tid) > before

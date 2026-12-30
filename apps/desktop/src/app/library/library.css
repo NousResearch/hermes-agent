@@ -748,6 +748,10 @@
     flex-wrap: wrap;
   }
 
+  .library-compare-pane {
+    height: 34vh;
+  }
+
   .library-lightbox {
     padding-inline: 0.75rem;
   }
@@ -884,6 +888,45 @@
 
 .library-media-stage audio {
   width: min(100%, 32rem);
+}
+
+/* ── Two images compared: side by side, or stacked where they do not fit ── */
+
+.library-compare {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 0.75rem;
+}
+
+.library-compare figure {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin: 0;
+}
+
+.library-compare figcaption {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.library-compare-pane {
+  display: grid;
+  height: 60vh;
+  min-height: 14rem;
+  overflow: auto;
+  place-items: safe center;
+  border-radius: var(--portal-radius-settings-card);
+  background: var(--portal-surface-card);
+}
+
+.library-compare-pane img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
 }
 
 /* ── The preview beside the list (wide windows only: breakpoints.ts) ── */

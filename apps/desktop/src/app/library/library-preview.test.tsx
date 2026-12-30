@@ -145,6 +145,35 @@ it('keeps the list beside the preview, swaps items from it, and remembers the ch
   expect(screen.getByRole('heading', { name: 'c.png' })).toBeTruthy()
 })
 
+it('compares two images, stepping and swapping the second one, and Escape leaves only the comparison', async () => {
+  mount('image')
+  fireEvent.click(await screen.findByRole('button', { name: /^c\.png/ }))
+  fireEvent.click(screen.getByRole('button', { name: 'Compare' }))
+  const title = screen.getByRole('heading', { level: 1 })
+
+  expect(screen.getByText('c.png compared with b.png')).toBeTruthy()
+  expect(await screen.findAllByRole('img', { name: /\.png$/ })).toHaveLength(2)
+
+  // Only the second image moves, and never onto the first.
+  fireEvent.keyDown(title, { key: 'ArrowRight' })
+  expect(screen.getByText('c.png compared with a.png')).toBeTruthy()
+  fireEvent.keyDown(title, { key: 'ArrowLeft' })
+  fireEvent.keyDown(title, { key: 'ArrowLeft' })
+  expect(screen.getByText('c.png compared with b.png')).toBeTruthy()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+  await waitFor(() =>
+    expect(screen.getAllByRole('img', { name: /\.png$/ }).map(image => image.style.width)).toEqual(['150%', '150%'])
+  )
+
+  fireEvent.click(screen.getByRole('button', { name: 'Swap images' }))
+  expect(screen.getByText('b.png compared with c.png')).toBeTruthy()
+
+  fireEvent.keyDown(title, { key: 'Escape' })
+  expect(screen.queryByText(/compared with/)).toBeNull()
+  expect(screen.getByRole('heading', { name: 'b.png' })).toBeTruthy()
+})
+
 it('reads quoted fields, line breaks inside them, and says when rows are left out', () => {
   expect(parseDelimited('\uFEFFa,b\r\n"x ""y""","1\n2"\r\n\r\nlast,', ',', 10)).toEqual({
     more: false,

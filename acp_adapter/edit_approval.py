@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import hashlib
 import json
 import logging
 import os
@@ -18,10 +19,11 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from itertools import count
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from hermes_constants import get_real_home, get_subprocess_home
-from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
+from tools.builtin.files.models import ReadResult, WriteResult
+from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, apply_v4a_operations, parse_v4a_patch, patch_shape
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +42,9 @@ class EditProposal:
     # set for auto-approve checks. Empty means "``path`` alone".
     paths: tuple[str, ...] = ()
 
+
+# One file on the card: (path, text now or None when absent, text after; "" once removed).
+FileChange = tuple[str, "str | None", str]
 
 EditApprovalRequester = Callable[[EditProposal], bool]
 
@@ -144,6 +149,108 @@ def _proposal_for_patch_v4a(arguments: dict[str, Any], local: bool) -> EditPropo
         _read_text_if_exists(paths[0]) if single and local else None, patch_body, dict(arguments),
         tuple(paths),
     )
+
+
+# Most text the per-file diffs may add to an approval event, whose transport limits are a few MB for
+# everything pending. A larger edit keeps the raw patch card.
+_MAX_PREVIEW_BYTES = 256 * 1024
+
+
+class _PreviewFiles:
+    """The patch tool's file operations over memory: its own applier runs on this copy, so the card
+    shows what the edit will do without touching disk. A file the card cannot show truthfully (a symlink,
+    a binary, a large file) fails the preview, which leaves the exact patch text on the card."""
+
+    def __init__(self, task_id: str) -> None:
+        self._task_id = task_id
+        self.before: dict[str, str | None] = {}
+        self.after: dict[str, str | None] = {}
+
+    def _expand_path(self, path: str) -> str:  # also keys the applier's own bookkeeping
+        from terminal_backends.workspace_paths import _resolve_entry_for_task
+        return str(_resolve_entry_for_task(path, self._task_id))
+
+    def _load(self, path: str) -> str:
+        entry = self._expand_path(path)
+        if entry not in self.before:
+            if os.path.islink(entry):
+                raise OSError(f"symlink: {entry}")
+            text = None
+            if os.path.lexists(entry):
+                if not os.path.isfile(entry) or os.path.getsize(entry) > _MAX_PREVIEW_BYTES:
+                    raise OSError(f"not shown: {entry}")
+                text = Path(entry).read_text(encoding="utf-8-sig")
+                if "\0" in text:
+                    raise OSError(f"binary: {entry}")
+            self.before[entry] = self.after[entry] = text
+        return entry
+
+    def read_file_raw(self, path: str) -> ReadResult:
+        try:
+            text = self.after[self._load(path)]
+        except (OSError, ValueError) as exc:  # ValueError: not UTF-8
+            return ReadResult(error=str(exc))
+        return ReadResult(error=f"File not found: {path}", not_found=True) if text is None else ReadResult(content=text)
+
+    def write_file(self, path: str, content: str, pre_content: str | None = None) -> WriteResult:
+        self.after[self._load(path)] = content
+        return WriteResult()
+
+    def delete_file(self, path: str) -> WriteResult:
+        self.after[self._load(path)] = None
+        return WriteResult()
+
+    def move_file(self, src: str, dst: str) -> WriteResult:
+        source, target = self._load(src), self._load(dst)
+        self.after[target], self.after[source] = self.after[source], None
+        return WriteResult()
+
+    def entry_write_denied(self, path: str, verb: str) -> str | None:
+        return None  # the card only shows the edit; the real one still meets the backend's refusal
+
+
+def edit_changes(proposal: EditProposal) -> tuple[FileChange, ...]:
+    """Every file a V4A patch will change, in first-touched order. Empty when the card's single payload
+    says it all, or when the result cannot be shown (another backend, a patch that will not apply, see
+    ``_PreviewFiles``): the card then keeps the exact patch text."""
+    from agent.display import edit_runs_on_local_backend
+
+    task_id = _EDIT_TASK_ID.get()
+    if (proposal.tool_name != "patch" or patch_shape(proposal.arguments) is not PatchShape.V4A
+            or not edit_runs_on_local_backend(proposal.arguments, task_id)):
+        return ()
+    operations, error = parse_v4a_patch(proposal.arguments["patch"])
+    files = _PreviewFiles(task_id)
+    if error or not operations or not apply_v4a_operations(operations, files).success:
+        return ()
+
+    changes = tuple((path, old, files.after[path] or "")
+                    for path, old in files.before.items() if files.after[path] != old)
+    return changes if len(json.dumps(changes)) <= _MAX_PREVIEW_BYTES else ()
+
+
+def _touched_files(tool_name: str, arguments: dict[str, Any], task_id: str) -> dict[str, tuple]:
+    """What is on disk now at every path this edit names, also one it rewrites with the same text or
+    whose result the card cannot show. A link counts by where it points and by what it opens."""
+    from agent.display import edit_runs_on_local_backend
+    from terminal_backends.workspace_paths import _resolve_entry_for_task
+
+    if not edit_runs_on_local_backend(arguments, task_id):
+        return {}
+    v4a = tool_name == "patch" and patch_shape(arguments) is PatchShape.V4A
+    names = _extract_v4a_patch_paths(arguments["patch"]) if v4a else [str(arguments["path"])]
+    return {entry: _on_disk(entry) for entry in (str(_resolve_entry_for_task(name, task_id)) for name in names)}
+
+
+def _on_disk(entry: str) -> tuple:
+    target = os.path.realpath(entry) if os.path.islink(entry) else None
+    if not os.path.isfile(entry):
+        return target, os.path.lexists(entry)
+    try:
+        with open(entry, "rb") as handle:
+            return target, hashlib.file_digest(handle, "sha256").hexdigest()
+    except OSError as exc:
+        return target, type(exc).__name__
 
 
 # (tool_name, patch shape or None) -> proposal builder.
@@ -317,6 +424,7 @@ def maybe_require_edit_approval(tool_name: str, arguments: dict[str, Any], task_
         return None
     try:
         proposal = build_edit_proposal(tool_name, arguments, task_id)
+        touched = _touched_files(tool_name, arguments, task_id) if proposal is not None else {}
     except Exception as exc:
         logger.warning("Could not build ACP edit approval proposal for %s: %s", tool_name, exc)
         return _denied(f"Edit approval denied: could not prepare diff ({exc})")
@@ -330,11 +438,19 @@ def maybe_require_edit_approval(tool_name: str, arguments: dict[str, Any], task_
         approved = False
     finally:
         _EDIT_TASK_ID.reset(task)
-    return None if approved else _denied("Edit approval denied by ACP client; file was not modified.")
+    if not approved:
+        return _denied("Edit approval denied by ACP client; file was not modified.")
+    # Names are resolved anew: a folder link may point elsewhere by now.
+    now = _touched_files(tool_name, arguments, task_id) if touched else touched
+    if changed := next((path for path, state in touched.items() if now.get(path) != state), None):
+        return _denied(f"Edit approval no longer applies: {changed} changed while the approval was open. "
+                       "Nothing was modified. Read the file again and propose the edit anew.")
+    return None
 
 
-def build_acp_edit_tool_call(proposal: EditProposal):
-    """Build the ToolCallUpdate payload for ACP request_permission."""
+def build_acp_edit_tool_call(proposal: EditProposal, changes: Iterable[FileChange] = ()):
+    """Build the ToolCallUpdate payload for ACP request_permission: one diff per entry of *changes*, or
+    the proposal's own single payload."""
     import acp
     from agent.redact import redact_approval_display
 
@@ -343,7 +459,8 @@ def build_acp_edit_tool_call(proposal: EditProposal):
         f"edit-approval-{next(_PERMISSION_REQUEST_IDS)}", title=f"Approve edit: {redact_approval_display(proposal.path)}",
         kind="edit",
         status="pending",
-        content=[acp.tool_diff_content(path=proposal.path, old_text=proposal.old_text, new_text=proposal.new_text)],
+        content=[acp.tool_diff_content(path=path, old_text=old, new_text=new)
+                 for path, old, new in changes or ((proposal.path, proposal.old_text, proposal.new_text),)],
         raw_input={"tool": proposal.tool_name, "arguments": proposal.arguments},
     )
 

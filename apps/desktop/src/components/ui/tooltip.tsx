@@ -164,7 +164,12 @@ interface TooltipContentProps extends React.ComponentProps<typeof TooltipPrimiti
  *  The tip is not a second hit area for the row (controls INSIDE it keep their
  *  own handlers — they run before the event reaches this boundary), and a
  *  middle click must land both its press and its release on the row itself. */
-const keepActivationInsideTip = (event: React.SyntheticEvent) => event.stopPropagation()
+function composeTipHandler<E extends React.SyntheticEvent>(handler?: (event: E) => void) {
+  return (event: E) => {
+    handler?.(event)
+    event.stopPropagation()
+  }
+}
 
 /** `display: contents` (and detached) elements report an all-zero rect. */
 function hasLayout(element: Element | null): boolean {
@@ -252,12 +257,12 @@ function PaneClippedContent({
       side={side ?? preferred.side}
       sideOffset={sideOffset}
       {...props}
-      onAuxClick={keepActivationInsideTip}
-      onClick={keepActivationInsideTip}
-      onMouseDown={keepActivationInsideTip}
-      onMouseUp={keepActivationInsideTip}
-      onPointerDown={keepActivationInsideTip}
-      onPointerUp={keepActivationInsideTip}
+      onAuxClick={composeTipHandler(props.onAuxClick)}
+      onClick={composeTipHandler(props.onClick)}
+      onMouseDown={composeTipHandler(props.onMouseDown)}
+      onMouseUp={composeTipHandler(props.onMouseUp)}
+      onPointerDown={composeTipHandler(props.onPointerDown)}
+      onPointerUp={composeTipHandler(props.onPointerUp)}
     >
       <div className="tooltip-bubble-label" data-slot="tooltip-label">
         {children}

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { middleClickHandlers } from '@/lib/middle-click'
 
-import { suppressNonKeyboardFocusOpen, Tip } from './tooltip'
+import { suppressNonKeyboardFocusOpen, Tip, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './tooltip'
 
 // Radix opens tooltips on ANY trigger focus; menus/dialogs restore focus to
 // their trigger on close, which left tips stuck open after a mouse pick (e.g.
@@ -113,6 +113,29 @@ describe('portaled tooltip content activation', () => {
 
     fireEvent.click(tip)
 
+    expect(onRow).not.toHaveBeenCalled()
+  })
+
+  it('runs a caller-supplied TooltipContent onClick without bubbling to the parent row', () => {
+    const onRow = vi.fn()
+    const onContentClick = vi.fn()
+
+    render(
+      <TooltipProvider>
+        <div onClick={onRow}>
+          <Tooltip open>
+            <TooltipTrigger asChild>
+              <span>Row label</span>
+            </TooltipTrigger>
+            <TooltipContent onClick={onContentClick}>Floating tip</TooltipContent>
+          </Tooltip>
+        </div>
+      </TooltipProvider>
+    )
+
+    fireEvent.click(screen.getByText('Floating tip'))
+
+    expect(onContentClick).toHaveBeenCalledTimes(1)
     expect(onRow).not.toHaveBeenCalled()
   })
 

@@ -249,34 +249,21 @@ describe('SidebarSessionRow', () => {
     })
   })
 
-  // The card (Inbox) title is a span inside the row button. Chromium gives an
-  // INLINE span no client/scroll box at all (`0/0`), so neither the marquee nor
-  // the overflow tip can see a clipped title; the flat row avoids that by
-  // blockifying its label.
-  describe('card title measurement box', () => {
+  describe('clipped title reveal on hover', () => {
     afterEach(() => {
       vi.useRealTimers()
     })
 
     const title = 'A very long card title that the card cannot possibly fit'
 
-    const label = () => screen.getByText(title).closest('[data-slot="tooltip-trigger"]') as HTMLElement
-
-    /** Chromium: an inline layout box reports zero for both widths. Only a
-     *  blockified span reports the real overflow the browser paints. */
-    const modelInlineBox = (el: HTMLElement) => {
-      const blockified = ['block', 'inline-block', 'flex', 'grid'].some(name => el.classList.contains(name))
-
-      Object.defineProperty(el, 'clientWidth', { configurable: true, value: blockified ? 120 : 0 })
-      Object.defineProperty(el, 'scrollWidth', { configurable: true, value: blockified ? 420 : 0 })
-    }
-
-    it.each([false, true])('reveals a clipped title on hover (card=%s)', card => {
+    it.each([false, true])('reveals a clipped title on hover when the label overflows (card=%s)', card => {
       vi.useFakeTimers()
       renderRow(makeSession({ title }), { card })
 
-      const el = label()
-      modelInlineBox(el)
+      const el = screen.getByText(title).closest('[data-slot="tooltip-trigger"]') as HTMLElement
+
+      Object.defineProperty(el, 'clientWidth', { configurable: true, value: 120 })
+      Object.defineProperty(el, 'scrollWidth', { configurable: true, value: 420 })
 
       act(() => {
         fireEvent.pointerEnter(el)

@@ -1307,7 +1307,7 @@ def _memory_turn_start_and_prefetch(
         with suppress(Exception):
             _recall_indicator = agent._memory_manager.describe_recall()
             if _recall_indicator:
-                agent._emit_status(_recall_indicator)
+                agent._emit_status_kind("memory_recall", _recall_indicator, origin="_memory_turn_start_and_prefetch")
     return ext_prefetch_cache
 
 

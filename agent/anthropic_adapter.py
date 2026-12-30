@@ -31,6 +31,7 @@ from agent.anthropic_message_convert import (
     convert_messages_to_anthropic, convert_tools_to_anthropic, wire_model_name,
 )
 from agent.errors import EmptyStreamError, RedirectRefusedError
+from agent.sdk_transform_bypass import bypass_anthropic_sdk_request_transform
 from agent.tool_history_as_text import tool_history_for_request
 
 from hermes_cli.version_info import get_version_info
@@ -1094,9 +1095,9 @@ def _is_stream_unavailable_error(exc: Exception) -> bool:
     return is_streaming_access_denied_error(exc)
 
 
-def _stream_final_message(stream_fn, api_kwargs, log_prefix, on_stream_event, on_response):
+def _stream_final_message(stream_fn, request_kwargs, log_prefix, on_stream_event, on_response):
     """``messages.stream()`` -> final Message, ticking the best-effort callbacks."""
-    with stream_fn(**{k: v for k, v in api_kwargs.items() if k != "stream"}) as stream:
+    with stream_fn(**request_kwargs) as stream:
         stream = normalize_stream_usage(stream)  # MiniMax usage:null (#60683), same as the main turn
         if callable(on_response):
             try:
@@ -1152,11 +1153,12 @@ def create_anthropic_message(
     ``on_response(httpx_response)`` exposes headers the parsed Message drops (Nous Portal's
     ``x-nous-credits-*`` balance family)."""
     sanitize_anthropic_kwargs(api_kwargs, log_prefix=log_prefix)
+    request_kwargs = bypass_anthropic_sdk_request_transform({k: v for k, v in api_kwargs.items() if k != "stream"}, client)
     messages_api = getattr(client, "messages", None)
     stream_fn = getattr(messages_api, "stream", None)
     if prefer_stream and callable(stream_fn):
         try:
-            return _stream_final_message(stream_fn, api_kwargs, log_prefix, on_stream_event, on_response)
+            return _stream_final_message(stream_fn, request_kwargs, log_prefix, on_stream_event, on_response)
         except TimeoutError:
             raise
         except Exception as exc:
@@ -1165,6 +1167,6 @@ def create_anthropic_message(
             logger.debug(
                 "%sAnthropic Messages stream unavailable; falling back to messages.create(): %s", log_prefix, exc
             )
-    message = messages_api.create(**{k: v for k, v in api_kwargs.items() if k != "stream"})
+    message = messages_api.create(**request_kwargs)
     _fold_stop_reason(message)
     return message

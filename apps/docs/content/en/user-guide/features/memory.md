@@ -277,6 +277,8 @@ The memory system automatically rejects exact duplicate entries. If you try to a
 
 Memory entries are scanned for injection and exfiltration patterns before being accepted, since they're injected into the system prompt. Content matching threat patterns (prompt injection, credential exfiltration, SSH backdoors) or containing invisible Unicode characters is blocked.
 
+Credentials are not refused, but the agent never reads them back: API keys, tokens, private keys, passwords and keys in URLs, and `NAME=value` secrets are masked in the system prompt and in memory tool replies. The file on disk keeps what was saved. The agent can still edit such an entry by the text it sees, but text that contains a mask is refused, so a mask never replaces the saved value. An agent told to use a key saved in memory cannot see it. Host names, SSH user names, emails and phone numbers stay readable. `security.redact_secrets: false` turns the masking off.
+
 ## Session Search
 
 Beyond MEMORY.md and USER.md, the agent can search its past conversations using the `session_search` tool:
@@ -353,6 +355,18 @@ guidance for a narrower profile-only block. The tool schema advertises only the
 `user` target, and direct or staged writes to disabled `MEMORY.md` are rejected.
 The inverse configuration advertises only `memory` and rejects `USER.md` writes.
 
+### Repeated and missing recall
+
+Recall from an external provider is not injected again while the model can still see it as the
+latest word: a fact recalled two turns in a row appears once, a corrected version appears right away,
+a value that changes back is shown again, the same note under a different heading (or with a changed
+detail, or nested under a different item) counts as new, a memory block you paste into a message never
+hides real recall (and an outdated one you paste is followed by the current fact), and an unchanged fact returns after compression drops the turn that showed it. When a turn recalls
+nothing, `agent.log` (`hermes logs`) says why in one line per turn, for example
+`Memory recall outcome: honcho=timed_out` (other codes: `recalled`, `no_match`, `truncated`,
+`skipped_stuck`, `failed`, `refused`, `skipped` for a short turn like "thanks", `already_visible`).
+The line never includes your message or what was remembered.
+
 ### External recall size
 
 External memory providers return their full prefetched context by default,
@@ -382,6 +396,10 @@ first, set `memory.write_approval: true`. It's a simple on/off gate applied to
 |------------------|-----------|
 | `false` (default) | Write freely — the gate is off (the pre-gate behaviour). |
 | `true` | Require approval before anything is saved. In the interactive CLI, foreground writes prompt you inline (entries are small enough to read in full). Everywhere else — messaging platforms, scripts, and the background self-improvement review — writes are **staged** for review with `/memory pending`. |
+
+If `config.yaml` can't be read or parsed and there is no last good copy of it, writes are staged
+when the file may turn the gate on, until you fix the file (`hermes config check`). The same holds
+for `skills.write_approval`. A value set in the administrator's managed config applies either way.
 
 > To turn memory off entirely (not just gate it), set both `memory_enabled: false` and `user_profile_enabled: false`. When both built-in stores are disabled, the built-in `memory` tool is automatically hidden.
 

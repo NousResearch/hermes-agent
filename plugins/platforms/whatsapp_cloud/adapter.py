@@ -42,6 +42,7 @@ except ImportError:
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms._shared import config_connected_extra
 from gateway.platforms._shared import secrets_match
+from agent.context_references import inert_references
 from agent.i18n import t
 from gateway.platforms.base import (
     BasePlatformAdapter, ExecApprovalPrompt, SendResult, approval_expired_text, approval_kind_scope, transcode_to_ogg_opus)
@@ -210,9 +211,8 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             extra, ("group_allow_from", "groupAllowFrom"), ("WHATSAPP_CLOUD_GROUP_ALLOW_FROM",), _get_wsecret)
         self._group_allow_from: set[str] = self._normalize_allow_ids(self._coerce_allow_list(raw_groups))
         self._mention_patterns = self._compile_mention_patterns()
-        # Webhook dedup state (in-memory, FIFO-evicted) and counters.
+        # Webhook dedup state (in-memory, FIFO-evicted).
         self._seen_wamids: OrderedDict[str, bool] = OrderedDict()
-        self._duplicate_count = self._accepted_count = self._rejected_signature_count = 0
         self._warned_no_ffmpeg: bool = False
         # Latest inbound wamid per chat: Meta's typing/read-receipt API needs a
         # message_id to attach to, and the base send_typing contract has none.
@@ -732,12 +732,11 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
 
     # ------------------------------------------------------------------ inbound
     async def _handle_health(self, request: web.Request) -> web.Response:
+        """Unauthenticated and reachable through the webhook tunnel: only whether settings are present,
+        never their values or traffic counts (whatsapp-cloud.md § Security notes)."""
         return web.json_response({
-            "status": "ok", "platform": self.platform.value, "phone_number_id": self._phone_number_id,
-            "webhook_path": self._webhook_path, "verify_token_configured": bool(self._verify_token),
+            "status": "ok", "platform": self.platform.value, "verify_token_configured": bool(self._verify_token),
             "app_secret_configured": bool(self._app_secret), "ffmpeg_present": _FFMPEG_PATH is not None,
-            "accepted": self._accepted_count, "duplicates": self._duplicate_count,
-            "rejected_signature": self._rejected_signature_count,
         })
 
     async def _handle_verify(self, request: web.Request) -> web.Response:
@@ -773,7 +772,6 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             return web.Response(status=503, text="app_secret not configured")
         signature_header = request.headers.get("X-Hub-Signature-256", "")
         if not self._verify_signature(raw, signature_header):
-            self._rejected_signature_count += 1
             logger.warning("[whatsapp_cloud] rejected webhook: invalid X-Hub-Signature-256 (header=%r, body_len=%d)", signature_header, len(raw))
             return web.Response(status=401)
         try:
@@ -795,9 +793,8 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
 
     # ------------------------------------------------------------------ dispatch
     def _dedup_wamid(self, wamid: str) -> bool:
-        """True if this wamid is new; False (and count a duplicate) if already seen."""
+        """True if this wamid is new; False if already seen."""
         if wamid in self._seen_wamids:
-            self._duplicate_count += 1
             return False
         if wamid:  # can't dedup without an id — let it through
             bounded_put(self._seen_wamids, wamid, True, WAMID_DEDUP_CACHE_SIZE)
@@ -857,7 +854,6 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             return
         if event is None:
             return
-        self._accepted_count += 1
         try:
             await self.handle_message(event)
         except Exception:
@@ -1088,10 +1084,12 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             media_urls, media_types, body = await self._collect_inbound_media(msg_type_str, raw_message, body)
             if msg_type_str == "document" and media_urls and not caption_is_command(body):
                 body, media_text_inlined = self._inject_document_text(media_urls, body)
+        context = raw_message.get("context") or {}
+        if context.get("forwarded") or context.get("frequently_forwarded"):
+            body = inert_references(body)  # somebody else's words (and file): ``@`` references stay literal
         # Meta's ``context`` gives only the quoted message's id (+ author), never its text or
         # bytes; resolve both from rich_sent_store so run.py can build "[Replying to: ...]" and
         # the quoted attachment reaches the vision/audio pipeline like a direct one.
-        context = raw_message.get("context") or {}
         reply_to_id = str(context.get("id") or "").strip() or None
         reply_to_text = rich_sent_store.lookup(chat_id, reply_to_id) if reply_to_id else None
         # context.from == our business number → user replied to the bot.

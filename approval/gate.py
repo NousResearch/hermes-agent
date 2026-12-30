@@ -1451,6 +1451,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
             command=command, description=description, pattern_key=pattern_key, pattern_keys=pattern_keys,
             session_key=session_key, allow_session=not one_shot, allow_permanent=allow_permanent,
             surface=approval_context.gateway_approval_surface() if (is_gateway or is_ask) else "cli",
+            is_command=spec.noun == "command",
         )
         choice, denied = _transport_choice(attempt, pattern_key=pattern_key, description=description)
         if denied is not None:
@@ -1466,7 +1467,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     if is_gateway or is_ask:
         # Redacted copies for user-visible rendering only (the gateway paints them into Discord/Slack); the raw
         # command still executes after approval and persistence keys off pattern_key.
-        display_command = redact_approval_display(command)
+        display_command = redact_approval_display(command, is_command=spec.noun == "command")
         display_description = redact_approval_display(description)
         notify_cb = _gateway_notify_cb(session_key)
         if notify_cb is not None:
@@ -1533,7 +1534,8 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     approval_context._fire_approval_hook("pre_approval_request", **hook_kwargs)
     choice = prompt_dangerous_approval(prompt_command, prompt_description, allow_permanent=allow_permanent,
                                        allow_session=not one_shot, smart_denied=smart_denied, kind=kind, jobs=jobs,
-                                       approval_callback=approval_callback, why=why_text, pattern_key=pattern_key)
+                                       approval_callback=approval_callback, why=why_text, pattern_key=pattern_key,
+                                       is_command=spec.noun == "command")
     approval_context._fire_approval_hook("post_approval_response", **hook_kwargs, choice=choice)
     if choice == "timeout":
         return deny(spec.cli_timeout, "timeout")
@@ -1953,10 +1955,10 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
     # on every execute_code call. Ask-mode still takes this path even with INTERACTIVE set (how gateway/smart tests
     # and messaging ask-mode drive whole-script approval); when that leaks into a CLI with no notify callback, the
     # engine falls through to the CLI Dangerous Command panel instead of a silent pending_approval.
-    # A gateway-run local CLI/TUI/Desktop session's own turns keep that interactive-CLI rule: the script's terminal()
-    # calls reach the session's own prompt per call, so no whole-script prompt. Injected and automation turns keep the
-    # gate (cron/-q resolved above; messaging/API unchanged).
-    if (not is_gateway and not is_ask) or _is_local_viewer_turn():
+    # A gateway-run local CLI/TUI/Desktop session's own turns keep that interactive-CLI rule (the script's terminal()
+    # calls reach the session's own prompt per call, so no whole-script prompt) unless approvals.ask_in_local_turns
+    # names the tool. Injected and automation turns keep the gate (cron/-q resolved above; messaging/API unchanged).
+    if (not is_gateway and not is_ask) or (_is_local_viewer_turn() and not approval_context.asks_in_local_turns(tool)):
         return _approved()
 
     session_key = get_current_session_key()

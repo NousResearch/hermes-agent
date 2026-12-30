@@ -5,8 +5,10 @@ import type { IndexedChat } from '@/app/artifacts/item-index-snapshot'
 import { translateNow } from '@/i18n'
 import type { FileOrigin } from '@/lib/local-file'
 import { downloadGatewayFileWithFeedback, isArtifactFilePath } from '@/lib/media'
+import { $activeConnectionId } from '@/store/connections'
 import { notifyError } from '@/store/notifications'
 import { setSessionOwnerHint } from '@/store/session'
+import type { SessionOwnerScope } from '@/store/session-request-router'
 
 import { openSessionFromPicker } from '../open-session'
 
@@ -14,7 +16,10 @@ import { openSessionFromPicker } from '../open-session'
 export function chatOfItem(chats: Record<string, IndexedChat>, item: ArtifactRecord): IndexedChat | undefined {
   const profile = item.profile || 'default'
 
-  return Object.values(chats).find(chat => chat.sessionId === item.sessionId && chat.profile === profile)
+  const found = Object.values(chats).filter(chat => chat.sessionId === item.sessionId && chat.profile === profile)
+
+  // Two machines can hold the same chat id and agent: the owner is the one listing this very record.
+  return found.length > 1 ? (found.find(chat => chat.items.includes(item)) ?? found[0]) : found[0]
 }
 
 /** Open the item's chat on the machine and profile that own it, not on whichever is in front. */
@@ -30,6 +35,21 @@ export function openItemChat(item: ArtifactRecord, chat: IndexedChat | undefined
 export const itemOwner = (chat: IndexedChat | undefined) =>
   chat && chat.connectionId !== 'local' ? { connectionId: chat.connectionId, profile: chat.profile } : undefined
 
+/** The exact machine and agent of an item's chat. `local` is this computer once the window's connection has a
+ *  name, also while that is another machine; with no named connection it is the window's own gateway. */
+export const itemRoute = ({ connectionId, profile }: IndexedChat): SessionOwnerScope =>
+  connectionId !== 'local' || $activeConnectionId.get() ? { connectionId, profile } : profile
+
+/** A save reads this computer's chat here, not on the other machine the window is connected to. */
+const saveOwner = (item: ArtifactRecord, chat: IndexedChat | undefined) => {
+  const active = $activeConnectionId.get()
+  const origin = owner(item, chat)
+
+  return chat?.connectionId === 'local' && active && active !== 'local'
+    ? { ...origin, owner: { connectionId: 'local', profile: chat.profile } }
+    : origin
+}
+
 const owner = (item: ArtifactRecord, chat: IndexedChat | undefined) => ({
   owner: itemOwner(chat) ?? { profile: chat?.profile ?? item.profile },
   profile: item.profile,
@@ -40,7 +60,7 @@ const owner = (item: ArtifactRecord, chat: IndexedChat | undefined) => ({
  *  image through the app's image save. */
 export async function downloadItem(item: ArtifactRecord, chat: IndexedChat | undefined): Promise<void> {
   if (isArtifactFilePath(item.value)) {
-    await downloadGatewayFileWithFeedback(item.value, owner(item, chat))
+    await downloadGatewayFileWithFeedback(item.value, saveOwner(item, chat))
 
     return
   }

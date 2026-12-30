@@ -94,6 +94,7 @@ import { closeWorkspaceTab } from '../chat/close-tab'
 import { requestComposerInsert } from '../chat/composer/focus'
 import { useComposerActions } from '../chat/hooks/use-composer-actions'
 import { openNewSessionTab as openNewSessionTabAction, openNewSessionTabFor } from '../chat/new-session-tab'
+import { PortalCreateProjectDialog } from '../chat/sidebar/portal/portal-create-project-dialog'
 import { type NewSessionOwner, newSessionOwnerRoute } from '../chat/sidebar/projects/gateway-project-rows'
 import { CommandPalette } from '../command-palette'
 import { triggerAndRefreshCronJobs } from '../cron/cron-actions'
@@ -471,6 +472,8 @@ function openStoredSessionFromWiring(
 
 // Mounted once per window (shared across main, HUD, and popped-out shells).
 function SharedWindowDialogs() {
+  const portal = usePortalShell()
+
   return (
     <>
       <SessionSwitcher />
@@ -478,6 +481,8 @@ function SharedWindowDialogs() {
       <McpInstallDeepLinkDialog />
       <PendingMemoryDialog />
       <RemoteFolderPicker />
+      {/* Not in the sidebar: the composer opens it too, with the sidebar hidden or a drawer. */}
+      {portal && <PortalCreateProjectDialog />}
       <FindBar />
     </>
   )

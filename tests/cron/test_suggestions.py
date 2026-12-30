@@ -286,3 +286,19 @@ class TestCommandHandler:
             with patch.dict("sys.modules"):
                 out = handle_suggestions_command("")
         assert "Daily thing" in out
+
+    def test_local_surface_names_where_the_write_forms_run(self, store):
+        """A local session (Desktop, Ink, ACP) refuses every /suggestions argument, so its
+        answer must not recommend those forms and must say where they do run."""
+        from hermes_cli.suggestions_cmd import handle_suggestions_command
+        with patch("cron.suggestions.list_pending", store.list_pending):
+            empty = handle_suggestions_command("", surface="local")
+            _add(store, key="local-forms", title="Daily thing")
+            pending = handle_suggestions_command("", surface="local")
+            gateway = handle_suggestions_command("", surface="gateway")
+        for text in (empty, pending):
+            assert "/suggestions catalog" not in text and "/suggestions accept" not in text, text
+            assert "messaging chat" in text, text
+        assert "No suggested automations" in empty and "Daily thing" in pending, pending
+        # A messaging chat still recommends the forms it can run, and still lists the pending set.
+        assert "/suggestions accept N" in gateway and "Daily thing" in gateway, gateway

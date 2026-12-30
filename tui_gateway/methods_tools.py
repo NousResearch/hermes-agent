@@ -449,11 +449,11 @@ def _(rid, params: dict) -> dict:
     session is actually in (#114359); a session-less draft is bound to ``params['profile']`` (#124651) and
     an unknown profile is 4064 like ``complete.slash`` — never a launch-profile palette.
     Every loader (quick, plugin, skill) runs inside the scope."""
-    from tui_gateway.command_discovery import command_catalog
+    from tui_gateway.command_discovery import command_catalog, standalone_desktop_catalog
     scope = _session_home_scope(_sessions.get(params.get("session_id", "")), cwd=_completion_cwd(params),
                                 profile=params.get("profile"))
-    return _ok(rid, command_catalog(
-        load_cfg=_load_cfg, module_loader=_tools_mod, scope=scope, on_refresh=_notify_catalog_refreshed))
+    return _ok(rid, standalone_desktop_catalog(command_catalog(
+        load_cfg=_load_cfg, module_loader=_tools_mod, scope=scope, on_refresh=_notify_catalog_refreshed)))
 
 
 @method("cli.exec")

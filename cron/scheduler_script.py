@@ -234,8 +234,14 @@ def _terminate_cron_script_process(proc: subprocess.Popen) -> None:
         _terminate_process_group(proc)
     else:
         try:
+            try:
+                from hermes_platform.resolver.windows_system import system_tool
+                taskkill = system_tool("taskkill")
+            except ImportError:  # partly updated install without the resolver: run it by name
+                taskkill = None
             subprocess.run(
-                ["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, timeout=10,
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"], executable=taskkill,
+                capture_output=True, timeout=10,
                 creationflags=windows_hide_flags(), check=False)
         except (OSError, subprocess.TimeoutExpired):
             proc.kill()

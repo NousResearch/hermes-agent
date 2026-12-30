@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 
 // Host-native: jsdom never reports a Mac platform, so `IS_MAC` is false here.
 // Mac-only Control/Cmd branches are not faked (tests/AGENTS.md "Don't fake the host OS").
-import { actionAllowedInInput, canonicalizeCombo, comboFromEvent } from './combo'
+import { actionAllowedInInput, canonicalizeCombo, codeEditorClaimsCombo, comboFromEvent } from './combo'
 
 function keydown(init: KeyboardEventInit): KeyboardEvent {
   return new KeyboardEvent('keydown', init)
@@ -68,6 +68,23 @@ describe('canonicalizeCombo', () => {
     expect(canonicalizeCombo('ctrl+shift+tab')).toBe('mod+shift+tab')
     // Non-ctrl combos are unchanged.
     expect(canonicalizeCombo('mod+k')).toBe('mod+k')
+  })
+})
+
+describe('codeEditorClaimsCombo', () => {
+  it('reserves Mod-/ for a focused CodeMirror file editor', () => {
+    const editor = document.createElement('div')
+    editor.className = 'cm-editor'
+    const content = document.createElement('div')
+    editor.append(content)
+    document.body.append(editor)
+
+    expect(codeEditorClaimsCombo(content, 'mod+/')).toBe(true)
+    expect(codeEditorClaimsCombo(content, 'mod+k')).toBe(false)
+    expect(codeEditorClaimsCombo(document.createElement('div'), 'mod+/')).toBe(false)
+    expect(codeEditorClaimsCombo(document, 'mod+/')).toBe(false)
+
+    editor.remove()
   })
 })
 

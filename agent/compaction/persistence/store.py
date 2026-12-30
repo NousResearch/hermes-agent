@@ -118,7 +118,7 @@ def _capture_authoritative_cooldown_under_lease(
     if authoritative is not True:
         return authoritative, None
     values = vars(compressor)
-    from agent.compaction.conversation_compression import _COMPRESSOR_COOLDOWN_STATE_FIELDS
+    from agent.compaction.attempt import _COMPRESSOR_COOLDOWN_STATE_FIELDS
     for name in _COMPRESSOR_COOLDOWN_STATE_FIELDS:
         if name in values:
             attempt_snapshot[name] = copy.deepcopy(values[name])

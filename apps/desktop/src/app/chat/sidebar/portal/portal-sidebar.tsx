@@ -45,7 +45,7 @@ import {
 } from '@/store/portal-projects'
 import { portalProjectSessionsEntry } from '@/store/portal-projects-local'
 import { $activeGatewayProfile, $newChatProfile } from '@/store/profile'
-import { refreshProjectTree, scanAndRecordRepos } from '@/store/projects'
+import { refreshProjects, refreshProjectTree, scanAndRecordRepos } from '@/store/projects'
 import { $gatewayState, $selectedStoredSessionId, knownSessionOwner, sessionPinId } from '@/store/session'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $archivedSessions } from '@/store/sidebar-archive'
@@ -460,7 +460,10 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       return
     }
 
-    const timer = window.setTimeout(() => void refreshProjectTree().finally(() => void scanAndRecordRepos()), 1_200)
+    const timer = window.setTimeout(() => {
+      void refreshProjects()
+      void refreshProjectTree().finally(() => void scanAndRecordRepos())
+    }, 1_200)
 
     return () => window.clearTimeout(timer)
   }, [activeConnection, activeProfile, gatewayState])

@@ -10,9 +10,19 @@ from __future__ import annotations
 
 import importlib
 import sys
+import threading
+import time
 import types
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 
 import pytest
+
+REAL_LOCK = threading.Lock
+
+
+def _google_expiry(seconds):
+    return datetime.now(UTC).replace(tzinfo=None) + timedelta(seconds=seconds)
 
 
 def _install_fake_google_auth(monkeypatch, *, adc_ok=True, adc_project="adc-project",
@@ -271,3 +281,81 @@ def test_metadata_preserving_rotation_invalidates_creds_cache(vertex_adapter, mo
     (key2,) = vertex_adapter._creds_cache
     assert key2 != key1, "content change must produce a new cache key"
     assert vertex_adapter._creds_cache[key2][0] is not creds_obj_1
+
+
+@pytest.mark.parametrize("lifetime, same_bearer", [(3600, False), (120, False), (270, True)],
+                         ids=["one-hour", "inside-the-refresh-window", "google-returns-the-same-token"])
+def test_concurrent_callers_share_one_token_exchange(vertex_adapter, monkeypatch, tmp_path, lifetime, same_bearer):
+    """The turn and its auxiliary calls resolve Vertex at the same moment in one gateway process."""
+    sa = tmp_path / "sa.json"
+    sa.write_text('{"project_id": "sa-project"}', encoding="utf-8")
+    monkeypatch.setenv("VERTEX_CREDENTIALS_PATH", str(sa))
+    creds_type = type(sys.modules["google.auth"].default()[0])
+    second_waits = threading.Event()
+    minted = []
+
+    def refresh(self, _request):
+        minted.append("ya29.0" if same_bearer else f"ya29.{len(minted)}")
+        token = minted[-1]
+        if overlap:
+            assert second_waits.wait(timeout=5), "the second caller never reached the lock"
+        self.token, self.expiry = token, _google_expiry(lifetime)
+
+    class Lock:
+        """The adapter's per-source lock, reporting a caller that has to wait for it."""
+
+        def __init__(self):
+            self._lock = REAL_LOCK()
+
+        def __enter__(self):
+            if not self._lock.acquire(blocking=False):
+                second_waits.set()
+                self._lock.acquire()
+
+        def __exit__(self, *_exc):
+            self._lock.release()
+
+    monkeypatch.setattr(vertex_adapter, "threading", types.SimpleNamespace(Lock=Lock), raising=False)
+    monkeypatch.setattr(creds_type, "refresh", refresh)
+    if same_bearer:
+        overlap = False
+        vertex_adapter.get_vertex_credentials()
+        minted.clear()
+    overlap = True
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        tokens = [f.result()[0] for f in [pool.submit(vertex_adapter.get_vertex_credentials) for _ in range(2)]]
+
+    assert tokens == ["ya29.0", "ya29.0"] and minted == ["ya29.0"]
+
+
+def test_an_expired_token_google_auth_loaded_is_refreshed_on_first_use(vertex_adapter, monkeypatch):
+    """A saved ``gcloud`` login can bring its last token along; it is not one this process just exchanged."""
+    creds = sys.modules["google.auth"].default()[0]
+    creds.token, creds.expiry, creds.expired = "ya29.OLD", _google_expiry(-60), True
+    monkeypatch.setattr(sys.modules["google.auth"], "default", lambda scopes=None: (creds, "adc-project"))
+    assert vertex_adapter.get_vertex_credentials() == ("ya29.FAKE", "adc-project")
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("zone", ["Europe/Paris", "America/Los_Angeles"])
+def test_a_token_lives_its_full_hour_whatever_the_machines_time_zone(vertex_adapter, monkeypatch, zone):
+    """google-auth reports expiry in UTC without a tzinfo; read as local time, a fresh token looked expired
+    east of UTC and was exchanged again on every call."""
+    creds_type = type(sys.modules["google.auth"].default()[0])
+    minted = []
+
+    def refresh(self, _request):
+        minted.append(1)
+        self.token, self.expiry = f"ya29.{len(minted)}", _google_expiry(3600)
+
+    monkeypatch.setattr(creds_type, "refresh", refresh)
+    monkeypatch.setenv("TZ", zone)
+    time.tzset()
+    try:
+        assert [vertex_adapter.get_vertex_credentials()[0] for _ in range(2)] == ["ya29.1", "ya29.1"]
+        (creds, _project), = vertex_adapter._creds_cache.values()
+        creds.expiry = _google_expiry(200)  # five minutes before the end it is renewed
+        assert vertex_adapter.get_vertex_credentials()[0] == "ya29.2"
+    finally:
+        monkeypatch.undo()
+        time.tzset()

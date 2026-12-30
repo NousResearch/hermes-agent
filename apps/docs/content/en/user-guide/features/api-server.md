@@ -153,7 +153,10 @@ identity there, such as a fresh request or a retry whose identity was pruned, is
 with `not_found`.
 
 A Chat Completions request without `X-Hermes-Session-Id` derives its session from the
-system prompt and first user message. A deleted session's id is never reused, so a new
+system prompt and first user message, plus `X-Hermes-Session-Key` when it is sent: two
+users with different keys get separate sessions even when their chats open the same way.
+Without either header, chats that open the same way share one session.
+A deleted session's id is never reused, so a new
 conversation that opens like a deleted one gets a new session, and its later turns land
 on that same session, including after a restart. An exact keyed retry of a turn from the
 deleted conversation is not moved; it replays as described above.

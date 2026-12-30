@@ -30,6 +30,7 @@ import {
   useLinkTitle
 } from '@/lib/external-link'
 import { FileImage, FileText, FolderOpen, Link2 } from '@/lib/icons'
+import { libraryExcludedSessionSourceIds } from '@/lib/session-source'
 import { normalize } from '@/lib/text'
 import { fmtDayTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
@@ -124,7 +125,11 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
     setFilePage(1)
 
     try {
-      const sessions = (await listAllProfileSessions(30, 1)).sessions
+      const sessions = (
+        await listAllProfileSessions(30, 1, 'exclude', 'recent', 'all', {
+          excludeSources: libraryExcludedSessionSourceIds()
+        })
+      ).sessions
 
       const publish = (records: ArtifactRecord[]) =>
         setArtifacts(records.sort((left, right) => right.timestamp - left.timestamp))

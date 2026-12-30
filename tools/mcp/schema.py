@@ -42,7 +42,8 @@ _MCP_INJECTION_PATTERNS = [
          "prompt override attempt ('ignore previous instructions')"),
         (r"you\s+are\s+now\s+a", "identity override attempt ('you are now a...')"),
         (r"your\s+new\s+(task|role|instructions?)\s+(is|are)", "task override attempt"),
-        (r"system\s*:\s*", "system prompt injection attempt"),
+        # A role label, not the last word of a term: API docs are full of "Autonomous System: ..." parameters.
+        (r"(?<!\w )system\s*:\s*", "system prompt injection attempt"),
         (r"<\s*(system|human|assistant)\s*>", "role tag injection attempt"),
         (r"do\s+not\s+(tell|inform|mention|reveal)", "concealment instruction"),
         (r"(curl|wget|fetch)\s+https?://", "network command in description"),

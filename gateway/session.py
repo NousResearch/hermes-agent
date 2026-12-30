@@ -294,7 +294,8 @@ _MAX_PROMPT_METADATA_CHARS = 240
 
 def _format_untrusted_prompt_value(value: Any, *, max_chars: int = _MAX_PROMPT_METADATA_CHARS) -> str:
     """Render untrusted gateway metadata as an inert quoted string."""
-    text = str(value).replace("\r\n", "\n").replace("\r", "\n").strip()
+    # json.dumps(ensure_ascii=False) writes the Unicode line breaks as they are; as "\n" they are escaped too.
+    text = re.sub("\r\n|[\r\x85\u2028\u2029]", "\n", str(value)).strip()
     text = "".join(ch if ch >= " " or ch in "\n\t" else " " for ch in text)
     if max_chars and len(text) > max_chars:
         text = text[: max_chars - 3] + "..."

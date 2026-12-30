@@ -265,6 +265,11 @@ Get your API key at [firecrawl.dev](https://firecrawl.dev), then select **Firecr
 The `.env` keys above supply **credentials only**. The active browser is chosen by the `browser.cloud_provider` selection written by `hermes tools` → Browser Automation (`local`, `browserbase`, `browser-use`, `firecrawl`, or `nous` for the Nous Subscription; provider plugins add their own names). Once a selection exists, adding or removing a key does not switch providers — and a selected provider with a missing key errors with guidance to run `hermes tools` instead of silently rerouting. Never-configured setups still autodetect from available credentials.
 :::
 
+If the provider can't start a session (rate limit, outage, missing or expired
+key), Hermes uses a local browser for that session instead, so its pages load from
+your own network. Each `browser_exec` result says so in `cloud_fallback`, with the
+provider's error, and asks the agent to tell you.
+
 Cloud sessions consume provider credits. Hermes releases them when the
 conversation ends, after `browser.inactivity_timeout`, and on process exit.
 

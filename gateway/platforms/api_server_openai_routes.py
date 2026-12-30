@@ -1030,10 +1030,12 @@ class OpenAICompatRoutesMixin:
                 history = []
         else:
             # Stable id from the conversation fingerprint so Open WebUI-style clients map onto
-            # one Hermes session; namespaced by the routed profile (#123989).
+            # one Hermes session; namespaced by the routed profile (#123989) and by the declared
+            # X-Hermes-Session-Key, so a multi-user frontend's users who open alike stay apart.
             first_user = next(
                 (cm.get("content", "") for cm in conversation_messages if cm.get("role") == "user"), "")
-            session_id = _derive_chat_session_id(system_prompt, first_user, _api_request_profile.get())
+            session_id = _derive_chat_session_id(
+                system_prompt, first_user, _api_request_profile.get(), gateway_session_key)
             session_id, lookup_error = await self._implicit_chat_session(request, session_id)
             if lookup_error is not None:
                 return lookup_error

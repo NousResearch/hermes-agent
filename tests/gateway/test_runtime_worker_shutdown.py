@@ -277,7 +277,7 @@ async def test_btw_side_question_does_not_hold_profile_retirement(monkeypatch, p
             release.set()
 
     def answer(question, history, *, parent_agent=None, main_runtime=None, on_fork=None, should_stop=None,
-               attachments=None):
+               attachments=None, memory=None):
         if path == 'fork':
             on_fork(Fork())
             started.set()

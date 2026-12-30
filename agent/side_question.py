@@ -20,17 +20,18 @@ from typing import Any, Callable, Optional
 
 from agent.background_review import _msg_text
 from agent.i18n import t
+from hermes_constants import hermes_home_key
 
 logger = logging.getLogger(__name__)
 
 # Free-form auxiliary task name (auxiliary.side_question.*), main-model-first.
 SIDE_QUESTION_TASK = "side_question"
 
-# Side exchanges as ``(question, answer)``, oldest first, by session id. In memory only: never a
-# transcript row, never state.db.
+# Side exchanges as ``(question, answer)``, oldest first, by (profile home, session id): profiles can
+# hold the same session id. In memory only: never a transcript row, never state.db.
 _MAX_SIDE_SESSIONS = 64
 _MAX_SIDE_EXCHANGES = 8
-_side_exchanges: OrderedDict[str, list[tuple[str, str]]] = OrderedDict()
+_side_exchanges: OrderedDict[tuple[str, str], list[tuple[str, str]]] = OrderedDict()
 _side_lock = threading.Lock()
 
 
@@ -57,31 +58,39 @@ _ONESHOT_INSTRUCTIONS = (
     "information to answer, say so plainly instead of guessing.\n- Be concise and direct."
 )
 
-def side_exchanges(session_id: Optional[str]) -> list[tuple[str, str]]:
-    """The remembered ``(question, answer)`` pairs of ``session_id``, oldest first."""
+def side_memory(session_id: Optional[str]) -> list[tuple[str, str]]:
+    """This profile's live memory of ``session_id``: the pairs, oldest first. A question holds the
+    list it started with; ``clear`` (or eviction) drops that list, so a late answer goes nowhere."""
+    if not session_id:
+        return []
+    key = (hermes_home_key(), session_id)
     with _side_lock:
-        return list(_side_exchanges.get(session_id or "", ()))
+        entries = _side_exchanges.setdefault(key, [])
+        _side_exchanges.move_to_end(key)
+        while len(_side_exchanges) > _MAX_SIDE_SESSIONS:
+            _side_exchanges.popitem(last=False)
+        return entries
 
 
-def record_side_exchange(session_id: Optional[str], question: str, answer: str) -> None:
+def record_side_exchange(entries: list[tuple[str, str]], question: str, answer: str) -> None:
     """Remember one exchange; the oldest go once a session passes the count or character budget
-    (the newest always stays), and the least recently used session past the session cap."""
-    if not session_id or not answer:
+    (the newest always stays)."""
+    if not answer:
         return
     with _side_lock:
-        entries = _side_exchanges.setdefault(session_id, [])
-        _side_exchanges.move_to_end(session_id)
         entries.append((question, answer))
         while len(entries) > _MAX_SIDE_EXCHANGES or (
                 len(entries) > 1 and sum(len(q) + len(a) for q, a in entries) > _TRANSCRIPT_CHAR_BUDGET):
             entries.pop(0)
-        while len(_side_exchanges) > _MAX_SIDE_SESSIONS:
-            _side_exchanges.popitem(last=False)
 
 
 def clear_side_exchanges(session_id: Optional[str]) -> None:
     with _side_lock:
-        _side_exchanges.pop(session_id or "", None)
+        _side_exchanges.pop((hermes_home_key(), session_id or ""), None)
+
+
+class _ForkFailed(RuntimeError):
+    """The fork's turn failed; the message is the failure text the user is shown."""
 
 
 def _prior_as_messages(prior: list[tuple[str, str]]) -> list[dict[str, Any]]:
@@ -222,6 +231,8 @@ def _answer_via_fork(parent_agent: Any, question: str, history: Optional[list[di
         answer = (result or {}).get("final_response", "") or ""
         if not answer and result and result.get("error"):
             raise RuntimeError(str(result["error"]))
+        if answer and (result.get("failed") or result.get("partial") or result.get("interrupted")):
+            raise _ForkFailed(answer.strip())
         return answer.strip()
     finally:
         clear_thread_tool_whitelist()
@@ -248,6 +259,7 @@ def answer_side_question(
     main_runtime: Optional[dict[str, Any]] = None, max_tokens: int = 2048, temperature: Optional[float] = 0.3,
     timeout: float = 180.0, on_fork: Optional[Callable[[Any], None]] = None,
     should_stop: Optional[Callable[[], bool]] = None, attachments: Optional[list[str]] = None,
+    memory: Optional[list[tuple[str, str]]] = None,
 ) -> str:
     """Fork when ``parent_agent`` is live, else (or on empty answer / failure) the one-shot
     digest. Raises on failure — callers surface the error on their own UI.
@@ -257,7 +269,8 @@ def answer_side_question(
     ``attachments`` are verified local media paths the caller already admitted.
 
     Earlier side exchanges of ``main_runtime["session_id"]`` are in view for follow-ups and the new
-    one is remembered on success; ``clear`` as the whole question forgets them instead."""
+    one is remembered on success; ``clear`` as the whole question forgets them instead. ``memory`` is
+    the session's :func:`side_memory`, from a caller with slow setup to do before this call."""
     question = (question or "").strip()
     if not question:
         raise ValueError("answer_side_question requires a non-empty question")
@@ -266,7 +279,10 @@ def answer_side_question(
     if question.lower() == "clear" and not attachments:
         clear_side_exchanges(session_id)
         return t("gateway.btw.cleared")
-    prior = side_exchanges(session_id)
+    if memory is None:
+        memory = side_memory(session_id)
+    with _side_lock:
+        prior = list(memory)
 
     answer = ""
     if parent_agent is not None:
@@ -278,6 +294,8 @@ def answer_side_question(
                       else _answer_via_fork(parent_agent, question, history, **extra))
             if not answer:
                 logger.warning("/btw fork returned an empty answer; falling back to one-shot")
+        except _ForkFailed as failed:
+            return str(failed)  # shown, never remembered as an answer
         except Exception:
             logger.warning("/btw cache-parity fork failed; falling back to one-shot", exc_info=True)
     if not answer:
@@ -287,5 +305,6 @@ def answer_side_question(
             raise RuntimeError("The side question could not read the attachments. Retry with a media-capable model.")
         answer = _answer_via_oneshot(question, history, prior, main_runtime=main_runtime, max_tokens=max_tokens,
                                      temperature=temperature, timeout=timeout)
-    record_side_exchange(session_id, question, (answer or "").strip())
+    if should_stop is None or not should_stop():
+        record_side_exchange(memory, question, (answer or "").strip())
     return answer

@@ -1,5 +1,6 @@
 """Tests for agent/side_question.py — the /btw context-aware side question engine."""
 
+import threading
 from unittest.mock import patch
 
 from agent.side_question import (
@@ -275,3 +276,44 @@ class TestSideConversationMemory:
         assert len(sent) == 2  # clear asks no model
         assert "Q: which file?\nA: foo.py" in sent[0]
         assert "foo.py" not in sent[1] and "line 3" not in sent[1]
+
+    def test_profiles_holding_the_same_session_id_keep_separate_memories(self, tmp_path):
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        def ask_in(profile, question):
+            token = set_hermes_home_override(tmp_path / profile)
+            try:
+                if question != "clear":
+                    return self._ask(question, "btw-shared", f"answer {profile}")[1][2:]
+                clear_side_exchanges("btw-shared")
+            finally:
+                reset_hermes_home_override(token)
+
+        try:
+            ask_in("a", "in a?")
+            assert ask_in("b", "in b?") == []
+            ask_in("b", "clear")
+            assert [m["content"] for m in ask_in("a", "again?")] == ["Side question: in a?", "answer a"]
+        finally:
+            ask_in("a", "clear")
+
+    def test_a_question_still_running_at_clear_is_not_remembered(self):
+        asked, release = threading.Event(), threading.Event()
+        runtime = {"session_id": "btw-late"}
+
+        def slow_run_oneshot(**_kwargs):
+            asked.set()
+            assert release.wait(30)
+            return "late answer"
+
+        with patch("agent.oneshot.run_oneshot", side_effect=slow_run_oneshot):
+            late = threading.Thread(target=answer_side_question, args=("q1?", []), kwargs={"main_runtime": runtime})
+            late.start()
+            assert asked.wait(30)
+            answer_side_question("clear", [], main_runtime=runtime)
+            release.set()
+            late.join(30)
+        try:
+            assert self._ask("q2?", "btw-late", "a2")[1] == self.SNAPSHOT
+        finally:
+            clear_side_exchanges("btw-late")

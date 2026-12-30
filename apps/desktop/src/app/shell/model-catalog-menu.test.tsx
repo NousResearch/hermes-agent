@@ -467,6 +467,64 @@ describe('the Daybreak switch', () => {
 
 // A minimal controller — these tests are about the CATALOG's own behaviour
 // (what it lists, what it offers), not about what any host does with a pick.
+describe('screen reader support for the highlighted row (#149793)', () => {
+  const activeRow = (input: HTMLElement) =>
+    document.getElementById(input.getAttribute('aria-activedescendant') ?? '')
+
+  it('names the highlighted row on the search field and follows the arrow keys', async () => {
+    renderMenu({ model: 'gemini-3.1-pro', provider: 'google' })
+    await screen.findByText('Gemini 2.5')
+
+    const input = screen.getByRole('textbox', { name: 'Search models' })
+
+    expect(activeRow(input)?.textContent).toContain('Gemini 3.1 Pro')
+    expect(document.getElementById(input.getAttribute('aria-controls') ?? '')?.contains(activeRow(input))).toBe(true)
+
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+
+    expect(activeRow(input)?.textContent).toContain('Gemini 2.5')
+    expect(activeRow(input)?.getAttribute('role')).toBe('menuitem')
+  })
+
+  it('names a row by the model, not by its favorite button', async () => {
+    renderMenu({ model: 'gemini-3.1-pro', provider: 'google' })
+    await screen.findByText('Gemini 2.5')
+
+    expect(screen.getByRole('menuitem', { name: /^Gemini 2\.5/ })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: /favorites/i })).toBeNull()
+  })
+
+  it('keeps the submenu label link and clears the reference when nothing matches', async () => {
+    renderMenu({ model: 'gemini-3.1-pro', provider: 'google' })
+    await screen.findByText('Gemini 2.5')
+
+    const input = screen.getByRole('textbox', { name: 'Search models' })
+    const row = activeRow(input)!
+
+    fireEvent.keyDown(input, { key: 'ArrowRight' })
+
+    const submenu = await waitFor(() => {
+      const open = document.querySelector('[data-slot="dropdown-menu-sub-content"]')
+      expect(open).toBeTruthy()
+
+      return open!
+    })
+
+    expect(submenu.getAttribute('aria-labelledby')).toBe(row.id)
+    cleanup()
+
+    renderMenu()
+    await screen.findByText('Gemini 2.5')
+
+    const again = screen.getByRole('textbox', { name: 'Search models' })
+
+    fireEvent.change(again, { target: { value: 'no such model' } })
+
+    await waitFor(() => expect(screen.queryByText('Gemini 2.5')).toBeNull())
+    expect(activeRow(again)?.textContent ?? '').not.toContain('Gemini')
+  })
+})
+
 function renderMenu(current: Partial<ModelMenuController['current']> = {}, host: Partial<ModelMenuController> = {}) {
   const select = vi.fn()
 

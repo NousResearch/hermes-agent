@@ -16,7 +16,8 @@ from urllib.parse import unquote_plus
 # Shared with agent/file_safety's read-block list so the two defenses can't
 # drift: a blocked file_tools read that falls back to ``cat`` is still caught.
 from agent.file_safety import is_project_env_basename
-from agent.redact_approval_display import sanitize_command_for_display  # re-exported: callers import it from agent.redact
+from agent.redact_approval_display import (  # sanitize_* re-exported: callers import it from agent.redact
+    SUBSTITUTION_MARK, is_glued_substitution, mask_around_substitutions, redact_shell_text, sanitize_command_for_display)
 from agent.redact_command_segments import _command_segments
 from agent.redact_connstr import _CONNSTR_SECRET_KEY_RE, _KV_CONNSTR_GATE_RE, _redact_kv_connection_strings
 from agent.redact_control_split import mask_control_split_tokens, mask_prefix_matches
@@ -887,15 +888,16 @@ def mask_secret(value: str, *, head: int = 4, tail: int = 4, floor: int = 12,
     return placeholder if len(value) < floor else f"{value[:head]}...{value[-tail:]}"
 
 
-def redact_approval_display(text: str | None, *, force: bool = False, prose: bool = False) -> str:
+def redact_approval_display(text: str | None, *, force: bool = False, prose: bool = False, is_command: bool = False) -> str:
     """Secret redaction plus :func:`sanitize_command_for_display`, for every approval surface."""
-    return sanitize_command_for_display(redact_sensitive_text(str(text or ""), force=force), prose=prose)
+    redact = redact_shell_text if is_command else (lambda part, mask: mask(part))
+    return sanitize_command_for_display(redact(str(text or ""), lambda t: redact_sensitive_text(t, force=force)), prose=prose)
 
 
 def _mask_token(token: str) -> str:
     """Mask a log token — 18-char floor, preserves 6 prefix / 4 suffix; empty → ``***``."""
-    if not token:
-        return "***"
+    if not token or SUBSTITUTION_MARK in token:
+        return mask_around_substitutions(token)
     return mask_secret(token, head=6, tail=4, floor=18)
 
 
@@ -922,7 +924,7 @@ def _mask_flag_value(match: "re.Match[str]", mask=None) -> str:
         return match.group(0)
     # ``--password=$DB_PASS`` / ``--token=${TOKEN}`` name a variable; the reference is
     # not the credential and masking it would make the command unreplayable.
-    if stripped[0] in "$<{%":
+    if stripped[0] in "$<{%" and not is_glued_substitution(stripped):
         return match.group(0)
     if stripped.isdigit():
         return match.group(0)  # ``--token 60`` is a timeout, not a credential

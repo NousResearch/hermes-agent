@@ -10,6 +10,7 @@ from typing import Any
 from .method_ctx import bind_module
 
 # Supplied by server.py when bind_module installs these functions.
+_emit: Any
 _session_profile_runtime_scope: Any
 _session_db: Any
 _persistence_for: Any

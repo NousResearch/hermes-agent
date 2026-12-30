@@ -575,6 +575,45 @@ describe('ZoomableImage zoomSrc', () => {
     await waitFor(expectClickedViewer)
   })
 
+  it('keeps the second message owning the viewer when two messages share one image', async () => {
+    const view = () => (
+      <div data-chat-surface="" data-composer-surface-id="pane">
+        <div data-message-id="first-message">
+          <ZoomableImage alt="first message copy" src={THUMB} zoomSrc={FULL} />
+        </div>
+        <div data-message-id="second-message">
+          <ZoomableImage alt="second message copy" src={THUMB} zoomSrc={FULL} />
+        </div>
+      </div>
+    )
+
+    const { unmount } = await renderWithI18n(view())
+    fireEvent.click(screen.getByAltText('second message copy').closest('button')!)
+
+    const expectSecondViewer = () => {
+      const dialogs = screen.getAllByRole('dialog', { hidden: true })
+      expect(dialogs).toHaveLength(1)
+      expect(within(dialogs[0]!).getByAltText('second message copy')).toBeTruthy()
+    }
+    await waitFor(expectSecondViewer)
+
+    // Both messages start their own copy count at 0; only the message id keeps
+    // the second one's ownership intact across a streaming remount.
+    unmount()
+    const { container } = await renderWithI18n(view())
+
+    await waitFor(expectSecondViewer)
+
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+
+    await waitFor(() => {
+      expect(screen.queryAllByRole('dialog', { hidden: true })).toHaveLength(0)
+      expect(globalThis.document.activeElement).toBe(
+        within(container).getByAltText('second message copy').closest('button')
+      )
+    })
+  })
+
   it('keeps only one preview open at a time and only the owning row can close it', async () => {
     await renderWithI18n(
       <>

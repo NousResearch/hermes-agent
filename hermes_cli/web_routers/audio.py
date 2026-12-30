@@ -805,11 +805,18 @@ async def speak_stream_ws(ws: WebSocket) -> None:
                 if not cleaned:
                     continue
                 for piece in _split_text_for_speak_stream(cleaned, cap):
-                    for chunk in streamer.stream(piece):
-                        if stop.is_set():
-                            return
-                        produced_audio = True
-                        loop.call_soon_threadsafe(chunks.put_nowait, chunk)
+                    try:
+                        for chunk in streamer.stream(piece):
+                            if stop.is_set():
+                                return
+                            produced_audio = True
+                            loop.call_soon_threadsafe(chunks.put_nowait, chunk)
+                    except Exception as exc:
+                        # One sentence failing (an Edge TTS 1006 drop, a provider hiccup) must not
+                        # silence the rest of the reply: log it and keep speaking what follows.
+                        _log.exception("speak-stream sentence synthesis failed (skipping): %s", exc)
+                        synthesis_failed = True
+                        synthesis_error = client_error(exc)
         except Exception as exc:
             _log.warning("speak-stream synthesis failed: %s", exc)
             synthesis_failed = True

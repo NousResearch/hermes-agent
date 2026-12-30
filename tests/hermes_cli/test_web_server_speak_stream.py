@@ -311,6 +311,41 @@ def test_edge_speak_stream_speaks_each_sentence_instead_of_whole_text_fallback(
     assert reply not in calls
 
 
+class _FailFirstSentenceStreamer(_FakeStreamer):
+    """Fails like an Edge TTS 1006 drop on the first sentence, then speaks the rest."""
+
+    def stream(self, text):
+        self.requests.append(text)
+        if len(self.requests) == 1:
+            raise RuntimeError("ConnectionClosedBeforeAudio: server closed the connection (1006)")
+        yield from self.chunks
+
+
+def test_one_failed_sentence_does_not_silence_the_rest(stream_client, monkeypatch):
+    streamer = _FailFirstSentenceStreamer([b"\x01\x02"])
+    _patch_provider(monkeypatch, streamer)
+
+    with stream_client.websocket_connect(_url()) as conn:
+        conn.send_text(json.dumps({
+            "text": "The first sentence dies on the wire. The second sentence still speaks.",
+            "done": True,
+        }))
+        frames = []
+        while True:
+            message = conn.receive()
+            if message.get("bytes") is not None:
+                frames.append(message["bytes"])
+                continue
+            frames.append(json.loads(message["text"]))
+            if frames[-1].get("type") in {"end", "fallback"}:
+                break
+
+    assert len(streamer.requests) == 2
+    assert frames[0]["type"] == "start"
+    assert frames[-1] == {"type": "end"}
+    assert b"\x01\x02" in frames
+
+
 class _RejectingStreamer(_FakeStreamer):
     def stream(self, text):
         raise RuntimeError("ElevenLabs HTTP 401: invalid_api_key")

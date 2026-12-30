@@ -88,7 +88,7 @@ export function useCapabilityScope({
     () => urlScope
   )
 
-  const urlScopeKey = profileScopeKey(urlScope)
+  const urlScopeKey = urlScope === null ? '' : profileScopeKey(urlScope)
   const [prevUrlScopeKey, setPrevUrlScopeKey] = useState(urlScopeKey)
 
   if (prevUrlScopeKey !== urlScopeKey) {

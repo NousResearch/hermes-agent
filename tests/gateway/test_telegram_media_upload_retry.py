@@ -94,15 +94,18 @@ async def test_unsent_retries_are_bounded(adapter, tmp_path, error):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("document_error,attempts,ambiguous", [
-    (_bad_gateway, 3, False),
-    (_read_error, 1, True),
-], ids=["telegram-502-outage", "lost-document-reply"])
-async def test_photo_fallback_classifies_its_own_document_error(adapter, tmp_path, document_error, attempts, ambiguous):
-    """A refused photo must not become the transport context of a new document upload (#175460)."""
+@pytest.mark.parametrize("photo_error,document_error,attempts,ambiguous", [
+    (_bad_gateway, _bad_gateway, 3, False),
+    (_bad_gateway, _read_error, 1, True),
+    (_connect_error, _read_error, 1, True),
+], ids=["telegram-502-outage", "lost-document-reply", "connect-error-then-lost-document-reply"])
+async def test_photo_fallback_classifies_its_own_document_error(
+    adapter, tmp_path, photo_error, document_error, attempts, ambiguous,
+):
+    """An unsent photo must not become the transport context of a new document upload (#175460)."""
     path = tmp_path / "chart.png"
     path.write_bytes(b"image-bytes")
-    photo_reads = _uploads(adapter, "send_photo", [_bad_gateway() for _ in range(3)])
+    photo_reads = _uploads(adapter, "send_photo", [photo_error() for _ in range(3)])
     document_reads = _uploads(adapter, "send_document", [document_error() for _ in range(3)])
 
     result = await adapter.send_image_file("123", str(path))

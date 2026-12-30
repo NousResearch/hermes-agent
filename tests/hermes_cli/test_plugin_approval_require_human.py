@@ -9,6 +9,7 @@ import json
 import pytest
 
 import hermes_cli.plugins as plugins_mod
+from approval.gate import approve_session
 from tools.calls import handle_function_call
 from tools.registry import registry
 
@@ -101,7 +102,7 @@ def test_no_approval_setting_answers_for_a_person(wire, approvals, env, require_
 @pytest.mark.parametrize("plugins", [
     lambda human: [_NATIVE % (_HUMAN if human else _ASK)],
     lambda human: [_SDK % human],
-    lambda human: [_NATIVE % _ASK, _NATIVE % (_HUMAN if human else _ASK)],  # the first answer wins, the field counts
+    lambda human: [_NATIVE % _ASK, _NATIVE % (_HUMAN if human else _ASK)],  # the field counts from any plugin
 ], ids=["native", "sdk", "second_plugin"])
 @pytest.mark.parametrize("require_human", [False, True])
 def test_every_kind_of_plugin_can_set_the_field(wire, plugins, isolation, require_human):
@@ -123,3 +124,35 @@ def test_a_person_is_asked_although_approvals_are_off(wire, answer, choice):
     assert prompts == ["Send the wire?"] and ran is (choice == "session")
     handle_function_call("wire_probe", {})
     assert len(prompts) == (1 if choice == "session" else 2)  # a person's session answer still covers the rule
+
+
+def _rule(name, require_human):
+    return _NATIVE % {"action": "approve", "message": f"Rule {name}", "rule_key": name, "require_human": require_human}
+
+
+@pytest.mark.parametrize("first_requires_human", [False, True])
+def test_an_answer_for_one_plugins_rule_does_not_cover_another_that_requires_a_person(
+        wire, answer, tmp_path, first_requires_human):
+    approve_session(str(tmp_path), "plugin_rule:broad")
+    prompts = answer("deny")
+    ran, _ = wire(_rule("broad", first_requires_human), _rule("strict", True), approvals={"mode": "off"},
+                  env={"HERMES_INTERACTIVE": "1"})
+    assert prompts == ["Rule strict"] and not ran
+    answer("session")
+    handle_function_call("wire_probe", {})
+    prompts = answer("deny")
+    assert "BLOCKED" not in handle_function_call("wire_probe", {}) and prompts == []  # both rules have an answer now
+
+
+def test_every_rule_that_requires_a_person_is_asked_about(wire, answer):
+    prompts = answer("once")
+    ran, _ = wire(_rule("plain", False), _rule("a", True), _rule("b", True), _rule("a", True), approvals={},
+                  env={"HERMES_INTERACTIVE": "1"})
+    assert prompts == ["Rule a", "Rule b"] and ran
+
+
+def test_one_refused_rule_blocks_the_call_whatever_the_next_rule_got(wire, answer, tmp_path):
+    approve_session(str(tmp_path), "plugin_rule:b")
+    prompts = answer("deny")
+    ran, _ = wire(_rule("a", True), _rule("b", True), approvals={}, env={"HERMES_INTERACTIVE": "1"})
+    assert prompts == ["Rule a"] and not ran

@@ -997,6 +997,7 @@ A provider plugin that drives Claude Code itself (for example the Claude Code su
 
 ### Security Considerations
 
+- A plugin's secrets are withheld as long as the plugin is installed, also while it is disabled. If your commands need such a variable, list it in `terminal.env_passthrough`
 - The passthrough only affects vars you or your skills explicitly declare — the default security posture is unchanged for arbitrary LLM-generated code
 - Credential files are mounted **read-only** into Docker containers
 - Skills Guard scans skill content for suspicious env access patterns before installation

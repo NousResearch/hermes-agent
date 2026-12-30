@@ -169,8 +169,8 @@ def check_gpu():
 ```python
 # Keep containers warm
 @app.function(
-    container_idle_timeout=600,  # Keep warm 10 min
-    keep_warm=1                  # Always keep 1 container ready
+    scaledown_window=600,       # Keep warm 10 min (was container_idle_timeout)
+    min_containers=1            # Always keep 1 container ready (was keep_warm)
 )
 def low_latency():
     pass

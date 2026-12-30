@@ -298,7 +298,7 @@ lora_config = LoraConfig(r=16, lora_alpha=32, target_modules="all-linear")
 
 trainer = SFTTrainer(
     model=model,
-    args=SFTConfig(output_dir="./output", max_seq_length=512),
+    args=SFTConfig(output_dir="./output", max_length=512),
     train_dataset=dataset,
     peft_config=lora_config,  # Pass LoRA config directly
 )

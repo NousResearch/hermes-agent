@@ -50,7 +50,7 @@ Start with the getting_started or tutorials reference files for foundational con
 Use the appropriate category reference file (api, guides, etc.) for detailed information.
 
 ### For Code Examples
-The quick reference section above contains common patterns extracted from the official docs.
+The common-patterns catalog in `references/common-patterns.md` holds the runnable examples extracted from the official docs.
 
 ## Resources
 

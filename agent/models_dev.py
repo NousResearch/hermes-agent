@@ -734,7 +734,14 @@ _BUILTIN_MODEL_METADATA: dict[tuple[str, str], dict[str, Any]] = {
     **{
         (prov, mid): _GEMINI4_VISION
         for prov in ("google", "google-vertex", "vertex")
-        for base in ("gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon")
+        for base in (
+            "gemini-4-hydrogen",
+            "gemini-4-neon",
+            "gemini-4-carbon",
+            "gemini-4-argon",
+            "gemini-helium",
+            "gemini-4-helium",
+        )
         for mid in (base, f"google/{base}")
     },
     # https://developers.openai.com/api/docs/models/gpt-6.2-astra (Sol shares these limits).

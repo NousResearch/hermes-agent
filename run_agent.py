@@ -90,12 +90,13 @@ def _gateway_origin_json(agent: "AIAgent") -> Optional[str]:
 
 
 from agent.iteration_budget import IterationBudget
+from agent.child_identity import ChildIdentity
 from hermes_cli.env_loader import load_hermes_dotenv
 import home_retirement
 from hermes_cli.mem_trim import note_agent_building
 from hermes_cli.timeouts import get_provider_default_stale_timeout, get_provider_request_timeout, get_provider_stale_timeout
 
-_hermes_home = get_hermes_home()  # read by agent_init via _ra()._hermes_home
+_hermes_home = get_hermes_home()
 _loaded_env_paths = load_hermes_dotenv(hermes_home=_hermes_home, project_env=Path(project_root_str()) / '.env')
 for _env_path in _loaded_env_paths:
     logger.info("Loaded environment variables from %s", _env_path)
@@ -104,9 +105,7 @@ if not _loaded_env_paths:
 
 
 from tools.schemas import get_toolset_for_tool
-from terminal_backends.lifecycle import cleanup_vm
 from tools.context import set_interrupt as _set_interrupt
-from browser.session_lifecycle import cleanup_browser
 from tools.connectors.turn import agent_connection_surface, scoped_connection_surface
 
 from agent.memory_provider import is_trivial_prompt
@@ -120,6 +119,7 @@ from agent.turn_explainers import TurnExplainersMixin
 from agent.activity_tracking import ActivityTrackingMixin
 from agent.rate_limit_credits import RateLimitCreditsMixin
 from agent.session_persistence import SessionPersistenceMixin
+from agent.compaction.host_defaults import CompactionHostDefaults
 from agent.compaction.turn.runtime_bridge import CompressionFacadeMixin
 from agent.turn_facade import TurnFacadeMixin
 from agent.turn_surface_tools import TurnSurfaceToolsMixin
@@ -128,11 +128,8 @@ from agent.reasoning_params import ReasoningParamsMixin
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static
 from agent.session_activity import ActivityProvenance, reset_session_activity_persist_window
 from agent.process_transport import implicit_non_stream_stale_timeout
-from agent.message_sanitization import (
-    deterministic_call_id as _codex_deterministic_call_id,
-    uniquify_tool_call_ids as _sanitize_uniquify_tool_call_ids,
-)
-from session_rules.turns import coalesce_tool_call_id as _sanitize_coalesce_tool_call_id
+from agent.message_sanitization import uniquify_tool_call_ids as _sanitize_uniquify_tool_call_ids
+from session_rules.turns import coalesce_tool_call_id
 from agent.codex_responses_adapter import (
     _derive_responses_function_call_id as _codex_derive_responses_function_call_id,
     _split_responses_tool_id as _codex_split_responses_tool_id,
@@ -145,10 +142,6 @@ from utils import base_url_host_matches, base_url_hostname, env_float
 
 
 _MAX_TOOL_WORKERS = 8
-
-
-# Spawn the OpenRouter pre-warm thread once per process, not per AIAgent (gateway thread leak).
-_openrouter_prewarm_done = threading.Event()
 
 
 def _quietly(fn: Callable, *args, **kwargs) -> None:
@@ -184,6 +177,12 @@ def _review_queue_key(agent: Any) -> str:
     return str(getattr(agent, "session_id", None) or id(agent))
 
 
+def _flush_memory_manager_session(agent: Any, messages: Optional[list]) -> None:
+    """End-of-segment memory extraction for the memory providers only; the context engine is not told."""
+    if agent._memory_manager:
+        _quietly(lambda: agent._memory_manager.on_session_end(messages or []))
+
+
 def _notify_context_engine_session_end(agent: Any, messages: Optional[list]) -> None:
     """Tell the context engine the session ended (flush DAG, close DBs) at the same lifecycle moment as the
     memory manager, so per-session engine state never leaks into the next session."""
@@ -192,18 +191,6 @@ def _notify_context_engine_session_end(agent: Any, messages: Optional[list]) -> 
         _quietly(lambda: engine.on_session_end(agent.session_id or "", messages or []))
         from agent.compaction.turn.runtime_bridge import reset_engine_compaction_session
         _quietly(lambda: reset_engine_compaction_session(engine))
-
-
-def _pool_may_recover_from_rate_limit(pool, model: Optional[str] = None) -> bool:
-    """Wait for credential-pool rotation (True) or fall back to ``fallback_model`` (False) after a 429.
-
-    Rotation only helps when the pool has somewhere to go; a single-credential pool would retry the same quota.
-    Asked for the failing *model*: a cooldown another model left on an entry does not stop it serving this one,
-    and the model-blind answer sent the turn to the fallback while a healthy entry sat idle (#120216).
-
-    See issues #11314 and #13636.
-    """
-    return pool is not None and pool.has_available(model=model) and len(pool.entries()) > 1
 
 
 class _StreamErrorEvent(Exception):
@@ -223,12 +210,14 @@ class _StreamErrorEvent(Exception):
 class AIAgent(
     ClientLifecycleMixin, StreamDeliveryMixin, StatusOutputMixin, ApiRequestHooksMixin, ApiErrorSummaryMixin,
     InterruptControlMixin, TurnExplainersMixin, ActivityTrackingMixin, RateLimitCreditsMixin,
-    SessionPersistenceMixin, CompressionFacadeMixin, TurnFacadeMixin, VisionMessagePrepMixin, ReasoningParamsMixin,
-    TurnSurfaceToolsMixin,
+    SessionPersistenceMixin, CompressionFacadeMixin, CompactionHostDefaults, TurnFacadeMixin, VisionMessagePrepMixin,
+    ReasoningParamsMixin, TurnSurfaceToolsMixin,
 ):
     """AI Agent with tool calling capabilities."""
 
     _pre_agent_fallback: bool = False
+    max_tokens: Optional[int] = None  # the user's output cap; None sends the route's default (which compaction reserves)
+    _inherited_sender_id: Optional[str] = None  # a delegated child: who asked for it ("" nobody), for hooks only
 
     _TOOL_CALL_ARGUMENTS_CORRUPTION_MARKER = (
         "[hermes-agent: tool call arguments were corrupted in this session and "
@@ -290,6 +279,7 @@ class AIAgent(
         capabilities: dict[str, bool] | None = None, cwd: str | None = None,
         side_agent: bool = False, memory_manager=None, memory_agent_context: str | None = None,
         tool_result_metadata_callback: Optional[Callable[..., dict]] = None,
+        *, child_identity: Optional[ChildIdentity] = None,
     ):
         """Forwarder — see ``agent.agent_init.init_agent`` (same keyword parameters, minus ``tool_delay``)."""
         init_kwargs = {k: v for k, v in locals().items() if k not in ("self", "tool_delay")}
@@ -881,6 +871,10 @@ class AIAgent(
         review_run = prepare_background_review_run(self)
         if review_run is None:
             return
+        if focus is None and not explicit:
+            self._owed_background_review = (False, False)  # this automatic review pays any owed one
+            if not _review_should_defer(self, task_cfg):  # the idle queue keeps a deferred one itself
+                review_run.owed_scope = (review_memory, review_skills)
         try:
             target, _prompt = spawn_background_review_thread(
                 self, messages_snapshot, review_memory=review_memory, review_skills=review_skills,
@@ -920,7 +914,7 @@ class AIAgent(
                 logger.info("Preempted background review dropped after %d requeues", self._REVIEW_REQUEUE_MAX_ATTEMPTS)
                 return
             if not _review_should_defer(self, kwargs.get("task_cfg")):
-                return
+                return  # already owed to the turn that superseded it (finish_background_review_run)
             from agent.review_idle_queue import QUEUE
             # kwargs carries the incremented _requeue_attempts through the queue so the cap survives.
             QUEUE.enqueue(self, _review_queue_key(self), dict(kwargs))
@@ -961,11 +955,18 @@ class AIAgent(
         _notify_context_engine_session_end(self, messages)
 
     def commit_memory_session(self, messages: list | None = None) -> None:
-        """Flush end-of-session extraction on session_id rotation (/new, compression) without tearing providers
-        down."""
-        if self._memory_manager:
-            _quietly(lambda: self._memory_manager.on_session_end(messages or []))
+        """End the session for memory and the context engine at a real boundary (/new, session switch,
+        eviction) without tearing providers down."""
+        self.flush_memory_session(messages)
         _notify_context_engine_session_end(self, messages)
+
+    def flush_memory_session(self, messages: list | None = None) -> None:
+        """Flush end-of-segment memory extraction while the session continues (an in-place compaction).
+
+        The context engine is not told the session ended: its per-session state (the anti-thrash and
+        rapid-refill latches among it) must survive a compaction, or every commit erases the evidence
+        the next decision needs (#175334)."""
+        _flush_memory_manager_session(self, messages)
 
     def _sync_external_memory_for_turn(self, *, original_user_message: Any, final_response: Any, interrupted: bool,
                                        messages: list | None = None) -> None:
@@ -1197,7 +1198,7 @@ class AIAgent(
 
         tool_calls = assistant_msg.get("tool_calls")
         return isinstance(tool_calls, list) and any(
-            cls._get_tool_call_id_static(tc) == tool_call_id and is_todo_tool_call(tc) for tc in tool_calls
+            coalesce_tool_call_id(tc) == tool_call_id and is_todo_tool_call(tc) for tc in tool_calls
         )
 
     @property
@@ -1206,17 +1207,6 @@ class AIAgent(
         return self._interrupt_requested
 
     _build_system_prompt = _forward("agent.system_prompt", "build_system_prompt")
-
-    # Call ID of a tool_call entry (dict or object); policy owner: ``session_rules.turns.coalesce_tool_call_id``.
-    _get_tool_call_id_static = staticmethod(_sanitize_coalesce_tool_call_id)
-
-    @staticmethod
-    def _get_tool_call_name_static(tc) -> str:
-        """Function name of a tool_call entry (dict or object); Gemini requires it on every ``role: tool`` message."""
-        if isinstance(tc, dict):
-            fn = tc.get("function")
-            return (fn.get("name", "") or "") if isinstance(fn, dict) else ""
-        return getattr(getattr(tc, "function", None), "name", "") or ""
 
     _VALID_API_ROLES = frozenset({"system", "user", "assistant", "tool", "function", "developer"})
     _sanitize_api_messages = _forward_static("agent.agent_runtime_helpers", "sanitize_api_messages")
@@ -1326,9 +1316,8 @@ class AIAgent(
     _repair_tool_call = _forward("agent.agent_runtime_helpers", "repair_tool_call")
     _invalidate_system_prompt = _forward("agent.system_prompt", "invalidate_system_prompt")
 
-    # Codex Responses id policy (agent.codex_responses_adapter): deterministic call ids when the API omits one
-    # (random UUIDs would break the provider prompt cache), split stored ids, derive valid ``fc_`` ids.
-    _deterministic_call_id = staticmethod(_codex_deterministic_call_id)
+    # Codex Responses id policy (agent.codex_responses_adapter): split stored ids, derive valid ``fc_`` ids.
+    # Blank-id fallbacks are owned by agent.turn_tool_validation.fallback_call_id.
     _split_responses_tool_id = staticmethod(_codex_split_responses_tool_id)
     _derive_responses_function_call_id = staticmethod(_codex_derive_responses_function_call_id)
 

@@ -59,7 +59,7 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes setup` | Interactive setup wizard for all or part of the configuration. |
 | `hermes whatsapp` | Configure and pair the WhatsApp bridge. |
 | `hermes whatsapp-cloud` | Configure the official Meta WhatsApp Business Cloud API adapter (Business account + public webhook required). Distinct from `hermes whatsapp` (Baileys personal-account bridge). |
-| `hermes slack` | Slack helpers (currently: generate the app manifest with every command as a native slash). |
+| `hermes slack` | Slack helpers (currently: generate the app manifest; the most-used commands become native slashes, the rest go through `/hermes <command>`). |
 | `hermes auth` | Manage credentials — add, list, remove, reset, status, logout. Handles OAuth flows for Codex/Nous/Anthropic. |
 | `hermes login` / `logout` | **Deprecated** — use `hermes auth` instead. |
 | `hermes send` | Send a one-shot message to a configured messaging platform (Telegram, Discord, Slack, Signal, SMS, …). Useful from shell scripts, cron jobs, CI hooks, and monitoring daemons — no agent loop, no LLM. |
@@ -149,7 +149,7 @@ Common options:
 | `--ignore-user-config` | Ignore `~/.hermes/config.yaml` and use built-in defaults. Credentials in `.env` are still loaded. Only commands that leave settings alone run (chat, `acp`, `config get`/`show`/`check`, `status`, `doctor` without `--fix` or `--ack`, `gateway run`/`status`, `logs`, `sessions list`/`browse`/`export`, …); the rest, `dashboard` included, and any settings change attempted inside them, stop with an error. `gateway run` still reads its messaging-platform and `gateway:` settings from config.yaml. Config migrations wait for a normal start. Useful for isolated CI runs, reproducible bug reports, and third-party integrations. |
 | `--ignore-rules` | Skip auto-injection of `AGENTS.md`, `SOUL.md`, `.cursorrules`, persistent memory, and preloaded skills. Combine with `--ignore-user-config` for a fully isolated run. |
 | `--safe-mode` | Troubleshooting mode: disable user customizations — user config, rules/memory injection, user and third-party plugins, shell hooks, and MCP servers (implies `--ignore-user-config` and `--ignore-rules`). Bundled provider profiles still run, so their request rules apply; a broken bundled provider cannot be isolated by safe mode. The gateway freezes code defaults plus your explicit options into the session and runs the turn in an isolated worker process that never reads the agent's config, so a broken `config.yaml` cannot block it. Requires an explicit `--model` (there is no agent default to inherit); pair with `--provider custom --base-url <url> --api-key <key>` for a fully explicit endpoint. |
-| `--base-url <url>` / `--api-key <key>` | Explicit OpenAI-compatible endpoint and launch-only key for `--provider custom`. The key is held in the running gateway's memory for this session and never written to disk. |
+| `--base-url <url>` / `--api-key <key>` | Explicit OpenAI-compatible endpoint and launch-only key for `--provider custom`. The key is held in the running gateway's memory for this session and never written to disk. `--base-url` alone picks the key by address: the endpoint of an entry in `providers:` gets that entry's key, an address on the scheme, host and port your default provider uses now gets its saved key, and any other address gets no saved key or sign-in token. To send one there, add `--api-key`, or name the provider, for example for a proxy: `--provider openrouter --base-url https://proxy.example.com/v1`. If you stored several keys for the provider, one entered for that address is used first. Two sign-ins stay home even then: an xAI sign-in works only at xAI's own address, and a ChatGPT sign-in is not sent to another known provider's address. A MiniMax or xAI sign-in named with `--provider` does not take a typed `--api-key`: the chat stays on the sign-in at its own address. To use your own key at a URL, leave `--provider` out. A `base_url` in `config.yaml` or an environment variable is not affected. |
 | `--source <tag>` | Session source tag for filtering (default: `cli`; one-shot runs default to `oneshot`, which pickers hide). Use `tool` for third-party integrations that should not appear in user session lists. An explicit `--source` is always stored as given, even for a one-shot run launched from inside a TUI or Desktop session. |
 | `--max-turns <N>` | Maximum tool-calling iterations per conversation turn (default: unlimited, or `agent.max_turns` in config). |
 
@@ -241,6 +241,10 @@ HERMES_INFERENCE_MODEL=anthropic/claude-sonnet-4.6 hermes -z "…"
 ```
 
 Same agent, same tools, same skills — just strips every interactive / cosmetic layer. If you need tool output in the transcript too, use `hermes chat --oneshot -q` instead; `-z` is explicitly for "I only want the final answer".
+
+Nobody can answer an approval prompt during the run, so `-z` approves flagged commands without asking. A `-z` that a
+Hermes turn started (for example from its terminal tool) follows `approvals.single_query_mode` instead, which blocks
+them by default; see [Security](../user-guide/security.md#remote-repository-writes-with-nobody-present).
 
 Exit codes: `0` the turn completed; `2` it failed or stopped partway (`partial`,
 iteration budget, `completed: false`) — even when an explanation was printed;
@@ -495,9 +499,11 @@ hermes slack manifest --long-description-file AGENTS.md --write
 hermes slack manifest --slashes-only  # just the features.slash_commands array
 ```
 
-Generates a Slack app manifest that registers every gateway command in
-`COMMAND_REGISTRY` (`/btw`, `/stop`, `/model`, …) as a first-class
-Slack slash command — matching Discord and Telegram parity. Paste the
+Generates a Slack app manifest that registers gateway commands
+(`/btw`, `/stop`, `/model`, …) as first-class Slack slash commands. Slack
+caps an app at 25 slash commands, so the manifest declares `/hermes` plus
+up to 24 of the most-used commands; every other command is reached as
+`/hermes <command>`. Paste the
 output into your Slack app config at
 [https://api.slack.com/apps](https://api.slack.com/apps) → your app →
 **Features → App Manifest → Edit**, then **Save**. Slack prompts for
@@ -1214,6 +1220,8 @@ The backup uses SQLite's `backup()` API for safe copying, so it works correctly 
 
 **Exit status:** `0` only when every selected file landed in the archive. If some files could not be added (`Backup incomplete: …`), the zip is kept so the rest can still be restored, but the command exits `1` — a cron or systemd timer will not report a partial archive as success, and `--keep` pruning is skipped so older complete archives survive. `2` means another backup was already running.
 
+When the selected memory provider is listed in `plugins.disabled`, the files it keeps outside your Hermes home are not in the archive, because only a loaded provider can name them. The summary says so and how to turn the provider back on; the exit status stays `0`.
+
 **What's excluded from the zip:**
 
 - `*.db-wal`, `*.db-shm`, `*.db-journal` — SQLite's WAL / shared-memory / journal sidecars. The `*.db` file already got a consistent snapshot via `sqlite3.backup()`; shipping the live sidecars alongside it would let a restore see a half-committed state.
@@ -1280,7 +1288,7 @@ hermes import <zipfile> [options]
 
 Restore a previously created Hermes backup into your Hermes home directory. All files in the archive overwrite existing files in your Hermes home; `--force` only skips the confirmation prompt that fires when the target already has a Hermes installation.
 
-A memory provider's files the backup carries from outside the Hermes home (the paths its `backup_paths()` names, such as `~/.honcho`) are restored only under paths that a memory provider installed on this machine declares (a declared path outside your home directory, or the home directory itself, never counts). Any other such file is left alone, listed under the import's warnings, and the import ends incomplete. On a new machine the first import installs the memory provider plugins the backup holds without running them. When it also left such files out, it names the plugin folders it added, leaves the gateway service stopped, and ends incomplete (exit status 1) saying that running the same import again may restore them, with the command to run (`hermes -p <profile> import --force -- <zipfile>`; under a custom `HERMES_HOME` root or on Windows, the instruction and the archive path). That second run loads the plugins as any start does, restores the files they declare and starts the gateway; files they do not declare stay listed under its warnings.
+A memory provider's files the backup carries from outside the Hermes home (the paths its `backup_paths()` names, such as `~/.honcho`) are restored only under paths that a memory provider installed on this machine declares (a declared path outside your home directory, or the home directory itself, never counts). Any other such file is left alone, listed under the import's warnings, and the import ends incomplete. When an installed provider is turned off (`plugins.disabled` lists it), the warning names it: turn it back on, then re-run the import. On a new machine the first import installs the memory provider plugins the backup holds without running them. When it also left such files out, it names the plugin folders it added, leaves the gateway service stopped, and ends incomplete (exit status 1) saying that running the same import again may restore them, with the command to run (`hermes -p <profile> import --force -- <zipfile>`; under a custom `HERMES_HOME` root or on Windows, the instruction and the archive path). That second run loads the plugins as any start does, restores the files they declare and starts the gateway; files they do not declare stay listed under its warnings.
 
 | Option | Description |
 |--------|-------------|
@@ -1387,7 +1395,7 @@ View, tail, and filter Hermes log files. All logs are stored in `~/.hermes/logs/
 | `gateway` | `gateway.log` | Messaging gateway activity — platform connections, message dispatch, webhook events |
 | `gui` | `gui.log` | Dashboard / TUI-gateway / PTY-bridge / websocket events |
 | `desktop` | `desktop.log` | Electron desktop app — boot, backend spawn output, and recent Python tracebacks |
-| `mcp` | `mcp-stderr.log` | stderr of every stdio MCP server, one `starting MCP server` banner per launch |
+| `mcp` | `mcp-stderr.log` | stderr of every stdio MCP server, credentials masked as in `agent.log`, one `starting MCP server` banner per launch |
 | `update` | `update.log` | Full stdout/stderr mirror of `hermes update` runs (append-only) — the root cause of update/dependency failures |
 | `handoff` | `desktop-update-handoff.log` | Desktop-driven update hand-off stages, including the Desktop rebuild retry output |
 
@@ -1749,7 +1757,7 @@ Subcommands:
 | `off` | Disable external provider (built-in only). |
 
 :::info[Provider-specific subcommands]
-When an external memory provider is active, it may register its own top-level `hermes <provider>` command for provider-specific management (e.g. `hermes honcho` when Honcho is active). Inactive providers do not expose their subcommands. Run `hermes --help` to see what's currently wired in.
+When an external memory provider is active, it may register its own top-level `hermes <provider>` command for provider-specific management (e.g. `hermes honcho` when Honcho is active). Inactive providers, and one listed in `plugins.disabled`, do not expose their subcommands. Run `hermes --help` to see what's currently wired in.
 :::
 
 ## `hermes acp`
@@ -2107,7 +2115,7 @@ hermes serve [options]
 
 **Deprecated as a way to host chats:** the gateway is the supported backend for Hermes Desktop, the Webapp and the mobile apps. Started from a terminal, the command says so once on stderr after its ready line (also in `--help`); the ready and port-in-use sentinels stay the first line, a refusal prints what it always did, and a backend an app starts for itself (`--isolated`, or `HERMES_DESKTOP` set) prints no notice.
 
-Start the Hermes **backend server** — the JSON-RPC/WebSocket gateway the [desktop app](../user-guide/desktop.md) and remote clients connect to. It is the same server `hermes dashboard` runs, but **headless**: it never opens a browser UI. The desktop app launches its own `hermes serve` backend; use this command directly when you want a headless backend on a remote host. Accepts the same `--host` / `--port` / `--insecure` / `--skip-build` / `--stop` / `--status` options as `hermes dashboard` below (a non-loopback bind engages the same auth gate). Requires the `[web]` extra; the embedded Chat socket additionally needs `[pty]` on a POSIX host.
+Start the Hermes **backend server** — the JSON-RPC/WebSocket gateway the [desktop app](../user-guide/desktop.md) and remote clients connect to. It is the same server `hermes dashboard` runs, but **headless**: it never opens a browser UI. The desktop app launches its own `hermes serve` backend; use this command directly when you want a headless backend on a remote host. Accepts the same `--host` / `--port` / `--insecure` / `--skip-build` / `--stop` / `--status` options as `hermes dashboard` below (a non-loopback bind engages the same auth gate). A client that signs in can run commands as the OS user Hermes runs as, whatever `terminal.backend` is set to (it can change that setting), so never run a server that other machines can reach as `root`. Requires the `[web]` extra; the embedded Chat socket additionally needs `[pty]` on a POSIX host.
 
 Chats a client opens over `/api/ws` run in the gateway for the same agent, which serve starts when none runs. That gateway also runs the agent's scheduled jobs and configured messaging platforms, and keeps running after serve exits when it has such work. Set `dashboard.sessions: legacy` to run them in serve's own process as before ([details](../user-guide/features/web-dashboard.md#dashboard-chats-run-in-the-gateway-dashboardsessions)). The same applies to `hermes dashboard`.
 

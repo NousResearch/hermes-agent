@@ -20,7 +20,7 @@ from pathlib import Path
 
 _IS_WINDOWS = platform.system() == "Windows"
 from terminal_backends.hosted_scope import hosted_scope, producer_fields
-from terminal_backends.local import _append_dropped_path_entries, _find_shell, _resolve_safe_cwd, _sanitize_subprocess_env, _terminal_env, routed_terminal_base
+from terminal_backends.local import _find_shell, _prepare_background_command, _resolve_safe_cwd, _sanitize_subprocess_env, _terminal_env, routed_terminal_base
 from hermes_cli._subprocess_compat import agent_job_prefix, windows_hide_flags
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
@@ -157,6 +157,7 @@ class ProcessSession:
     watcher_thread_id: str = ""
     watcher_message_id: str = ""                # Triggering message id — reply anchor for topic routing
     watcher_private_to: str = ""                # Asker of the private turn that started it
+    watcher_borrowed_sender: str = ""           # "1": watcher_user_id did not ask for the turn that started it
     watcher_interval: int = 0                   # 0 = no watcher configured
     # Session-db id of the spawning conversation: /new closes it, and its completions must not reach the NEW one.
     parent_session_id: str = ""
@@ -234,9 +235,8 @@ class ProcessSession:
 
 
 # Watcher routing fields, in event-dict key order (``watcher_<key>`` on the session).
-_WATCHER_ROUTE_KEYS = ("platform", "chat_id", "user_id", "user_name", "thread_id", "message_id", "private_to")
-# Session fields persisted verbatim in the crash-recovery checkpoint (plus
-# ``session_id``; ``command`` is redacted and ``owner_task_id`` defaulted on write).
+_WATCHER_ROUTE_KEYS = ("platform", "chat_id", "user_id", "user_name", "thread_id", "message_id", "private_to", "borrowed_sender")
+# Session fields persisted verbatim in the crash-recovery checkpoint (plus ``session_id``; ``command`` is redacted, ``owner_task_id`` defaulted).
 _CHECKPOINT_FIELDS = (
     "command", "pid", "pid_scope", "host_start_time", "systemd_unit", "wsl_chain", "cwd",
     "started_at", "task_id", "owner_task_id", "session_key",
@@ -722,8 +722,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         """Sanitized child env from the served profile's base, as foreground commands; PYTHONUNBUFFERED."""
         from agent.session_client_env import toolchain_environ
         env = _terminal_env(_sanitize_subprocess_env(toolchain_environ(routed_terminal_base()), env_vars))
-        env["PYTHONUNBUFFERED"] = "1"
-        return env
+        env.pop("HERMES_SESSION_REPLY_SURFACE", None)  # a fact about this turn, which the process outlives
+        return env | {"PYTHONUNBUFFERED": "1"}
 
     def _track_started(self, session: ProcessSession, reader_target, reader_name: str, extra_args=()) -> None:
         """Register before the reader can publish completion, even for an exited child."""
@@ -771,12 +771,12 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         persist_on_release: bool = False, restore_login_path: bool = False) -> ProcessSession:
         """Spawn a background process locally (TERMINAL_ENV=local; other backends: spawn_via_env()).
         ``use_pty`` asks ptyprocess/pywinpty for a pseudo-terminal; on failure: pipe + ``pty_fallback``.
-        ``persist_on_release``: no agent kill sweeps (#41225); ``restore_login_path``: re-add reset PATH dirs (#56634)."""
+        ``persist_on_release``: no agent kill sweeps (#41225); ``restore_login_path``: ``_prepare_background_command`` (#56634)."""
         # Bash runs ``A && B &`` as a subshell holding our stdout pipe open while a server B lives;
         # the rewriter makes it ``A && { B & }`` (#68915). Lazy: terminal_tool imports this module.
         from terminal_backends.sudo import _rewrite_compound_background as _rewrite_bg
 
-        safe_command = _append_dropped_path_entries(_rewrite_bg(command), self._spawn_env(env_vars).get("PATH", "") if restore_login_path else "")
+        safe_command = _prepare_background_command(_rewrite_bg(command), self._spawn_env(env_vars).get("PATH", ""), _find_shell()) if restore_login_path else _rewrite_bg(command)
         session = self._new_session(command, task_id, owner_task_id, session_key, _resolve_safe_cwd(cwd or os.getcwd()),
                                     persist_on_release=persist_on_release)
         pty_scope_attempted = False
@@ -871,7 +871,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         temp_dir, q = self._env_temp_dir(env), shlex.quote
         log_path, pid_path, exit_path = (f"{temp_dir}/hermes_bg_{session.id}.{ext}" for ext in ("log", "pid", "exit"))
         bg_command = (
-            f"mkdir -p {q(temp_dir)} && {{ set -m; ( nohup bash -lc {q(command)} > {q(log_path)} 2>&1; "  # own group
+            f"mkdir -p {q(temp_dir)} && {{ set -m; ( nohup bash -lc {q(_prepare_background_command(command, '', 'bash'))} > {q(log_path)} 2>&1; "  # own group
             f"rc=$?; printf '%s\\n' \"$rc\" > {q(exit_path)} ) </dev/null >/dev/null 2>&1 & "  # never holds exec's pipes
             f"echo $! > {q(pid_path)} && cat {q(pid_path)}; }}")
         result = env.execute(bg_command, cwd=cwd or "", timeout=timeout, rewrite_compound_background=False, allow_cwd_fallback=allow_cwd_fallback)
@@ -1144,6 +1144,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             # failed, so a waiter never parks forever). A duplicate leaves the event to it.
             if was_running or not session._finish_claimed:
                 session._completion_event.set()
+        session.env_ref = None  # a sandbox nobody else holds closes now (``retire_env``)
         return was_running
 
     def arm_completion_notice(self, session: ProcessSession) -> None:
@@ -1930,11 +1931,9 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             return any(not s.exited and predicate(s) for s in self._running.values())
 
     def has_active_processes(self, task_id: str) -> bool:
-        """Whether any process for ``task_id`` is still running. Ownership is
-        ``owner_task_id`` (the raw spawning id) like the other task-scoped queries:
-        ``task_id`` on a session is the collapsed container key, shared across
-        turns and delegate children, so a container-key match alone would miss a
-        delegate child's own background work (#120546)."""
+        """Whether any process for ``task_id`` is still running. Ownership is ``owner_task_id`` (the raw spawning id)
+        like the other task-scoped queries: ``task_id`` on a session is the collapsed container key, shared across turns
+        and delegate children, so a container-key match alone would miss a child's own background work (#120546)."""
         return self._any_running(lambda s: s.owner_task_id == task_id)
 
     def running_owned_by(self, owner_task_id: str) -> list[ProcessSession]:

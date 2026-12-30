@@ -19,7 +19,7 @@ import time
 import webbrowser
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from functools import partialmethod
+from functools import partial, partialmethod
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Generator
@@ -243,11 +243,14 @@ _reserved_sockets: dict[int, socket.socket] = {}
 _MAX_RESERVED_SOCKETS = 8
 
 
-def _bind_reserved(port: int) -> int | None:
+def _bind_reserved(port: int, *, reuse: bool = False) -> int | None:
     """Bind ``127.0.0.1:port`` (0 = ephemeral) and park it until the waiter adopts it; None if taken.
     The cap evicts ephemeral parks only: losing a pinned CIMD port (the only ones the published
-    document declares) mid-flow would reopen the race."""
+    document declares) mid-flow would reopen the race. *reuse* is for a port that listens at once: a parked
+    one must refuse a sibling, but a repeat sign-in must get past the last one's TIME_WAIT."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if reuse:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         sock.bind(("127.0.0.1", port))
     except OSError:
@@ -272,6 +275,14 @@ def _reserve_callback_port() -> int:
     if port is None:
         raise OSError("failed to bind an ephemeral OAuth callback port")
     return port
+
+def _listen_before_redirect(port: int) -> None:
+    """Accept connections on the callback port before the user sees the authorization URL. A provider that
+    needs no click redirects at once, and the waiter only starts listening after the browser call returned.
+    Early callbacks queue on the socket the waiter adopts. A port already taken is reported by the waiter."""
+    if port and (port in _reserved_sockets or _bind_reserved(port, reuse=True) is not None):
+        _reserved_sockets[port].listen()
+
 
 def _stdin_is_console() -> bool:
     """A human can type on stdin. ``isatty()`` alone is wrong on Windows: the CRT reports True for
@@ -377,13 +388,24 @@ def _claim_result(result: dict, lock: threading.Lock, **values: Any) -> bool:
         return True
 
 
+def _state_mismatch(expected: str | None, got: str | None) -> bool:
+    """True when this flow knows its ``state`` and *got* is not it. Applies to error-shaped callbacks
+    too: a stray ``?error=x`` with a foreign state must not end the login. Bytes compare, so a
+    non-ASCII value misses instead of raising (``compare_digest`` on str refuses non-ASCII)."""
+    if expected is None:
+        return False
+    return got is None or not secrets.compare_digest(expected.encode(), got.encode())
+
+
 class _OAuthCallbackHandler(BaseHTTPRequestHandler):
     result_lock: threading.Lock
 
 
-def _make_callback_handler() -> tuple[type[_OAuthCallbackHandler], dict]:
+def _make_callback_handler(expected_state: str | None = None) -> tuple[type[_OAuthCallbackHandler], dict]:
     """Fresh ``(HandlerClass, result_dict)`` per flow so concurrent flows don't stomp on each other. The
-    flow's writers share ``HandlerClass.result_lock``."""
+    flow's writers share ``HandlerClass.result_lock``. With *expected_state*, a callback carrying any
+    other state answers 400 and leaves the one-shot result unclaimed, so a stray or forged redirect
+    cannot end the login before the real one arrives."""
     result: dict[str, Any] = {"auth_code": None, "state": None, "error": None, "iss": None}
 
     class _Handler(_OAuthCallbackHandler):
@@ -400,6 +422,13 @@ def _make_callback_handler() -> tuple[type[_OAuthCallbackHandler], dict]:
                 body = render_oauth_callback_page(
                     heading="Not found.",
                     subtitle="Return to Hermes Agent to continue.",
+                    status="error",
+                )
+            elif _state_mismatch(expected_state, parsed["state"]):
+                status = 400
+                body = render_oauth_callback_page(
+                    heading="This sign-in link is for a different or expired login.",
+                    subtitle="Return to Hermes Agent and finish the sign-in it is waiting for.",
                     status="error",
                 )
             elif not _claim_result(result, self.result_lock, auth_code=parsed["code"], state=parsed["state"],
@@ -468,45 +497,54 @@ def release_stdin() -> None:
         reader.join(timeout=2.0)
 
 
-def _paste_callback_reader(result: dict, lock: threading.Lock | None = None, stop: threading.Event | None = None) -> None:
-    """Read one stdin line as an OAuth redirect (full URL, bare query, or a ``_SKIP_TOKENS`` word that
+def _paste_callback_reader(result: dict, lock: threading.Lock | None = None, stop: threading.Event | None = None,
+                           expected_state: str | None = None) -> None:
+    """Read stdin lines as an OAuth redirect (full URL, bare query, or a ``_SKIP_TOKENS`` word that
     exits without auth) into *result*. Parse failures, EOF and interrupts are swallowed — best-effort
     fallback racing the HTTP listener, which stays primary. *lock* is the flow's handler ``result_lock``;
-    *stop* ends the wait once the flow is over."""
+    *stop* ends the wait once the flow is over. When *expected_state* is known (this flow's authorization
+    URL), a pasted callback of another login is refused and the reader keeps waiting for the matching
+    one instead of claiming success (#134964)."""
     lock, stop = lock or threading.Lock(), stop or threading.Event()
-    try:
-        while not _stdin_ready(0.1) and not stop.is_set():
-            pass
-        if stop.is_set():
+    while True:
+        try:
+            while not _stdin_ready(0.1) and not stop.is_set():
+                pass
+            if stop.is_set():
+                return
+            line = sys.stdin.readline()
+        except (KeyboardInterrupt, OSError, ValueError):
             return
-        line = sys.stdin.readline()
-    except (KeyboardInterrupt, OSError, ValueError):
-        return
-    line = (line or "").strip()
-    if not line or _result_taken(result):
-        return
-    if line.lower() in _SKIP_TOKENS:
-        if not _claim_result(result, lock, error=_USER_SKIPPED_SENTINEL):
+        line = (line or "").strip()
+        if not line or _result_taken(result):
             return
-        print(
-            "  OAuth skipped. Run `hermes mcp login <server>` later to authenticate, "
-            "or set ``enabled: false`` on that server in config.yaml to disable persistently.",
-            file=sys.stderr)
+        if line.lower() in _SKIP_TOKENS:
+            if not _claim_result(result, lock, error=_USER_SKIPPED_SENTINEL):
+                return
+            print(
+                "  OAuth skipped. Run `hermes mcp login <server>` later to authenticate, "
+                "or set ``enabled: false`` on that server in config.yaml to disable persistently.",
+                file=sys.stderr)
+            return
+        query = line.split("?", 1)[1] if "?" in line else line
+        try:
+            parsed = _parse_redirect_query(query.removeprefix("?"))
+        except (ValueError, TypeError):
+            print("  Could not parse pasted input as an OAuth redirect — ignoring.", file=sys.stderr)
+            continue
+        if not parsed["code"] and not parsed["error"]:
+            print("  Pasted input did not contain ``code=`` or ``error=`` — ignoring.", file=sys.stderr)
+            continue
+        if _state_mismatch(expected_state, parsed["state"]):
+            print("  This redirect belongs to a different or expired login, so it was ignored. "
+                  "Paste the one from the sign-in page opened above.", file=sys.stderr)
+            continue
+        if not _claim_result(result, lock, auth_code=parsed["code"], state=parsed["state"], error=parsed["error"],
+                             iss=parsed["iss"]):
+            return
+        if parsed["code"]:
+            print("  Got authorization code from paste — completing flow.", file=sys.stderr)
         return
-    query = line.split("?", 1)[1] if "?" in line else line
-    try:
-        parsed = _parse_redirect_query(query.removeprefix("?"))
-    except (ValueError, TypeError):
-        print("  Could not parse pasted input as an OAuth redirect — ignoring.", file=sys.stderr)
-        return
-    if not parsed["code"] and not parsed["error"]:
-        print("  Pasted input did not contain ``code=`` or ``error=`` — ignoring.", file=sys.stderr)
-        return
-    if not _claim_result(result, lock, auth_code=parsed["code"], state=parsed["state"], error=parsed["error"],
-                         iss=parsed["iss"]):
-        return
-    if parsed["code"]:
-        print("  Got authorization code from paste — completing flow.", file=sys.stderr)
 
 
 _SSH_HINT_PROXY = (
@@ -550,23 +588,29 @@ def _announce_authorization_url(
     print(f"  ({note})\n", file=sys.stderr)
 
 
-def _make_redirect_handler(port: int, redirect_uri: str | None = None, redirect_host: str | None = None):
+def _make_redirect_handler(port: int, redirect_uri: str | None = None, redirect_host: str | None = None,
+                           state_sink: dict | None = None):
     """Redirect handler closing over this flow's port (a closure keeps concurrent flows isolated).
     ``redirect_uri`` is a configured proxy callback (None for loopback) and only tailors the hint;
     ``redirect_host`` is the loopback hostname the provider will actually redirect to (see
     :func:`_resolve_redirect_uri`).
 
     Using a closure instead of a module-level port avoids cross-server state pollution
-    when multiple MCP servers run OAuth concurrently (fixes #44588).
+    when multiple MCP servers run OAuth concurrently (fixes #44588). ``state_sink``, shared with the
+    callback waiter, receives this flow's ``state`` from the authorization URL (#134964).
     """
     async def _redirect_handler(authorization_url: str) -> None:
+        if state_sink is not None:
+            state_sink["expected"] = _parse_redirect_query(urlparse(authorization_url).query)["state"]
         dashboard_flow = get_dashboard_oauth_flow()
         if dashboard_flow is not None:
+            _listen_before_redirect(port)
             await dashboard_flow.publish_authorization_url(authorization_url)
             return
         _raise_if_non_interactive(
             "MCP OAuth requires browser authorization but no interactive session is available (non-interactive/background context)."
         )
+        _listen_before_redirect(port)
         _announce_authorization_url(authorization_url, port, redirect_uri, redirect_host)
 
     return _redirect_handler
@@ -651,7 +695,8 @@ async def _close_callback_server(server: HTTPServer) -> None:
         raise cancelled
 
 
-def _make_callback_waiter(port: int, cimd_url: str | None = None, timeout: float = 300.0):
+def _make_callback_waiter(port: int, cimd_url: str | None = None, timeout: float = 300.0,
+                          expected_state: dict | None = None):
     """Callback waiter bound to one flow's port. ``timeout`` is where ``oauth.timeout`` applies (mcp 2.0
     dropped the provider's own). ``cimd_url`` only tailors the timeout message: a server refusing the
     document aborts at the authorization endpoint, so no redirect arrives and a bare "timed out" would
@@ -668,7 +713,8 @@ def _make_callback_waiter(port: int, cimd_url: str | None = None, timeout: float
         _raise_if_non_interactive(
             "OAuth callback requires an interactive session but none is available (non-interactive/background "
             "context); skipping browser authorization without binding a callback listener.")
-        handler_cls, result = _make_callback_handler()
+        flow_state = expected_state.get("expected") if expected_state else None
+        handler_cls, result = _make_callback_handler(flow_state)
         server = _start_callback_server(port, handler_cls)
         # serve_forever/shutdown, not a bare handle_request thread: a thread parked in handle_request's
         # select() keeps the listening socket alive past server_close() (the kernel holds the file for
@@ -682,7 +728,7 @@ def _make_callback_waiter(port: int, cimd_url: str | None = None, timeout: float
                 "Type ``skip`` + Enter to continue without this server:",
                 file=sys.stderr, flush=True)
             reader = threading.Thread(
-                target=_paste_callback_reader, args=(result, handler_cls.result_lock, paste_done), daemon=True)
+                target=_paste_callback_reader, args=(result, handler_cls.result_lock, paste_done, flow_state), daemon=True)
             _paste_readers[reader] = paste_done
             reader.start()
         elapsed = 0.0
@@ -809,7 +855,7 @@ def _configure_callback_port(cfg: dict, storage: HermesTokenStorage | None = Non
     # A pre-registered client with a pinned ``redirect_port`` (no DCR; the vendor matches the registered
     # loopback URI exactly) keeps its loopback listener even under the dashboard/Desktop flow: the
     # dashboard's own callback URL was never registered with the vendor, so that flow could not complete.
-    pinned_loopback = bool(cfg.get("client_id") and cfg.get("redirect_port"))
+    pinned_loopback = bool(cfg.get("client_id") and cfg.get("redirect_port")) or cfg.get("_pinned_loopback", False)
     if dashboard_flow is not None and not pinned_loopback:
         cfg["_resolved_port"] = 0
         cfg["redirect_uri"] = cfg.get("redirect_uri") or dashboard_flow.redirect_uri
@@ -902,12 +948,39 @@ def _client_identity_changed(existing: Any, new_client_id: str, new_client_secre
     return existing["client_id"] != new_client_id or (existing.get("client_secret") or None) != (new_client_secret or None)
 
 
+def unset_client_refs(cfg: dict) -> list[str]:
+    """The ``${VAR}`` references in ``client_id`` / ``client_secret`` that name no set variable. A rendered
+    value says itself whether it resolved: a set variable may hold text that looks like a reference."""
+    from tools.mcp.transport import _ENV_VAR_PATTERN, _RenderedStr  # health: allow PLC0415 -- transport loads the MCP runtime
+    values = [value for key in ("client_id", "client_secret") if isinstance(value := cfg.get(key), str)
+              and not (isinstance(value, _RenderedStr) and not value.missed)]
+    return sorted({match.group(0) for value in values for match in _ENV_VAR_PATTERN.finditer(value)})
+
+
+def drop_unset_client(cfg: dict, server_name: str) -> dict:
+    """Drop the configured client from *cfg* when its id or secret references an unset variable.
+
+    A process that never loaded the profile's ``.env`` still sees the literal ``${VAR}``. That is not a
+    client: storing it would replace the registered one and discard its sign-in, and a login would send it
+    to the authorization server (#108253). Both keys go, because an id without its secret reads as a
+    changed client. A stored client keeps working; a new login takes the unconfigured path."""
+    if refs := unset_client_refs(cfg):
+        logger.warning("MCP OAuth '%s': oauth.client_id/client_secret reference %s, which is not set in this profile's "
+                       ".env or secret source; ignoring the configured client. A stored sign-in is kept.",
+                       server_name, ", ".join(refs))
+        # A card sign-in chose its callback receiver from the written config, before variables resolved.
+        cfg["_pinned_loopback"] = bool(cfg.get("client_id") and cfg.get("redirect_port"))
+        cfg.pop("client_id", None)
+        cfg.pop("client_secret", None)
+    return cfg
+
+
 def configured_client_drops_sign_in(storage: HermesTokenStorage, cfg: dict) -> bool:
     """True when the next connection discards *storage*'s tokens because the config now names another OAuth
     client (``_maybe_preregister_client``), so the stored sign-in is not one the user can keep using."""
     client_id = cfg.get("client_id")
     existing = _read_json(storage._client_info_path())
-    if not client_id or existing is None or not _client_identity_changed(existing, client_id, cfg.get("client_secret")):
+    if not client_id or existing is None or unset_client_refs(cfg) or not _client_identity_changed(existing, client_id, cfg.get("client_secret")):
         return False
     from tools.mcp.auth.coordinator import configured_client_owner_elsewhere  # health: allow PLC0415 -- coordinator imports flows
     issuer = existing.get("issuer") if existing.get("client_id") != client_id else None
@@ -1023,10 +1096,34 @@ def _device_oauth_metadata_cls():
 
         class DeviceOAuthMetadata(OAuthMetadata):
             authorization_endpoint: AnyHttpUrl | None = None  # ty: ignore[incompatible-attribute-override]  # RFC 8628 device-grant servers may omit authorization_endpoint
-            device_authorization_endpoint: AnyHttpUrl
+            device_authorization_endpoint: AnyHttpUrl | None = None  # a refresh does not need it
 
         _DEVICE_OAUTH_METADATA_CLS = DeviceOAuthMetadata
     return _DEVICE_OAUTH_METADATA_CLS
+
+
+def issuer_named_in(response) -> str:
+    """The issuer that a document names, also when nothing else in it is usable, spelled as the SDK's model does
+    (host in lower case, no default port), so it compares with a saved one."""
+    from pydantic import AnyHttpUrl  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    try:
+        named = str(response.json().get("issuer") or "") if response.status_code == 200 else ""
+    except (ValueError, AttributeError):
+        return ""
+    try:
+        return str(AnyHttpUrl(named)).rstrip("/") if named else ""
+    except ValueError:
+        return named  # no URL, so no server's name either
+
+
+def refresh_metadata(response) -> Any:
+    """The document when a refresh can use it: the endpoints only a new sign-in opens may be missing, unlike in
+    the SDK's model. None for anything else."""
+    try:
+        return _device_oauth_metadata_cls().model_validate_json(response.content)
+    except ValueError:
+        return None
+
 
 async def _discover(client, provider):
     from mcp.client.auth.exceptions import OAuthFlowError  # health: allow PLC0415 -- keep mcp SDK lazy on startup
@@ -1035,6 +1132,7 @@ async def _discover(client, provider):
         extract_resource_metadata_from_www_auth,
         handle_protected_resource_response,
     )
+    from tools.mcp.auth.coordinator import SignInServerPublishesNothing  # health: allow PLC0415 -- coordinator imports flows
     from tools.mcp.connection import sdk_httpx  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     context = provider.context
     response = await client.get(context.server_url)
@@ -1071,47 +1169,131 @@ async def _discover(client, provider):
     failures = []
     for auth_server_url in servers:
         try:
-            metadata = await _device_metadata(client, context.server_url, auth_server_url)
+            metadata, server, url = await _device_metadata(client, context.server_url, auth_server_url)
         except (RuntimeError, OAuthFlowError, ValueError) as exc:
             failures.append((auth_server_url, exc))
             continue
-        context.auth_server_url = auth_server_url
+        context.auth_server_url = server
         context.oauth_metadata = metadata
-        provider._hermes_metadata_label()
+        provider._hermes_metadata_label(url)
         return
     if len(failures) == 1:
         raise failures[0][1]
-    raise RuntimeError(
+    silent = [exc for _url, exc in failures if isinstance(exc, SignInServerPublishesNothing)]
+    error = partial(SignInServerPublishesNothing, servers=[url for exc in silent for url in exc.servers])
+    raise (error if len(silent) == len(failures) else RuntimeError)(
         "No advertised authorization server supports device login: "
         + "; ".join(f"{url}: {exc}" for url, exc in failures)
     )
 
 
-async def _device_metadata(client, server_url, auth_server_url):
+def _origin(url) -> tuple[str, str | None, int | None]:
+    """Scheme, host and port of *url*, with the scheme's default port filled in and any userinfo left out."""
+    parts = urlparse(str(url))
+    port = parts.port if parts.port is not None else {"http": 80, "https": 443}.get(parts.scheme)
+    return parts.scheme, parts.hostname, port
+
+
+def _endpoints_on_issuer_origin(metadata) -> bool:
+    """Whether every endpoint a device login or a later refresh uses is on the origin of the document's own issuer."""
+    endpoints = (getattr(metadata, f"{name}_endpoint") for name in ("token", "registration", "device_authorization"))
+    return all(_origin(url) == _origin(metadata.issuer) for url in endpoints if url)
+
+
+async def _named_issuer_metadata(client, server_url, metadata, document_url, *, owner=None):
+    """``(metadata, server, url)`` to use when no protected-resource metadata exists and the MCP host served
+    *metadata*. An issuer on another origin is the server the client gets bound to, so the endpoints must be
+    that issuer's: they are on its origin, or its own document lists them (Google's token host differs from its
+    issuer). *server* is the named issuer once its own document was read and accepted, else None: that document
+    may name only the origin of a path-scoped server (``metadata_issued_by_origin``). *url* is where the
+    returned document was read. ``SignInServerPublishesNothing`` when the issuer answered without a usable one.
+    *owner* is the issuer of a sign-in to refresh, which needs no device login, nor *metadata* of the MCP host."""
     from mcp.client.auth.exceptions import OAuthFlowError  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from mcp.client.auth.utils import build_oauth_authorization_server_metadata_discovery_urls  # health: allow PLC0415 -- keep mcp SDK lazy on startup
-    from tools.mcp.auth.coordinator import entra_issuer_template_matches, metadata_issued_by_origin  # health: allow PLC0415 -- keep mcp SDK lazy on startup
-    DeviceOAuthMetadata = _device_oauth_metadata_cls()
-    for url in build_oauth_authorization_server_metadata_discovery_urls(auth_server_url, server_url):
-        response = await client.get(url)
+    from tools.mcp.auth.coordinator import SignInServerPublishesNothing, fetch_server_metadata  # health: allow PLC0415 -- coordinator imports flows
+    from tools.mcp.connection import sdk_httpx  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    named = owner or str(metadata.issuer)
+    issuer, served_from = _origin(named), _origin(document_url or server_url)
+    if metadata and issuer == served_from:
+        return metadata, None, document_url
+    mismatch = f"Authorization server metadata issuer mismatch: {document_url.copy_with(userinfo=b'') if document_url else 'the sign-in'} names {named}"
+    if served_from[0] == "https" != issuer[0]:
+        raise OAuthFlowError(f"{mismatch}, which does not use https")
+    if metadata and _endpoints_on_issuer_origin(metadata):
+        if metadata.authorization_endpoint and _origin(metadata.authorization_endpoint) != issuer:
+            # Device login never opens it, but it would be saved, and a browser sign-in can start from saved metadata.
+            metadata = metadata.model_copy(update={"authorization_endpoint": None})
+        return metadata, None, document_url
+    httpx, reason, answered, servers = sdk_httpx(), "No OAuth authorization server metadata found", True, [named]
+    for url in build_oauth_authorization_server_metadata_discovery_urls(named, server_url):
+        try:
+            response, definite = await fetch_server_metadata(client, url)
+        except httpx.HTTPError:
+            reason, answered = "OAuth metadata network request failed; check the connection and try again", False
+            continue
+        answered = answered and definite
         if response.status_code == 404:
             continue
-        data = _payload(response, "OAuth metadata")
-        if not data.get("device_authorization_endpoint"):
-            raise RuntimeError("Server does not advertise device authorization; use --flow browser if supported")
-        metadata = DeviceOAuthMetadata.model_validate(data)
-        expected = auth_server_url.rstrip("/") if auth_server_url else auth_server_url
-        if expected and not metadata_issued_by_origin(metadata, expected, response):
-            if (
-                str(metadata.issuer).rstrip("/") != expected
-                and not entra_issuer_template_matches(metadata, expected)
-            ):
-                raise OAuthFlowError(f"Authorization server metadata issuer mismatch: {metadata.issuer} != {expected}")
-        grants = metadata.grant_types_supported
-        if grants is not None and DEVICE_GRANT not in grants:
-            raise RuntimeError("Server does not advertise the device_code grant")
-        return metadata
-    raise RuntimeError("No OAuth authorization server metadata found")
+        try:
+            own = _device_metadata_from(response, named)
+            servers.clear()  # it publishes what a refresh needs
+            if not owner:
+                _require_device_login(own)
+            return own, named, response.url
+        except (RuntimeError, OAuthFlowError) as exc:
+            reason = str(exc)
+        except ValueError:  # a validation error quotes the whole document
+            reason = "OAuth metadata has invalid fields"
+    failure = f"{mismatch} with endpoints on another host, and that issuer's own metadata could not be used: {reason}"
+    raise SignInServerPublishesNothing(failure, servers) if answered else OAuthFlowError(failure)
+
+
+def _device_metadata_from(response, auth_server_url):
+    """The metadata in *response*, which must name *auth_server_url* as its issuer when given."""
+    from mcp.client.auth.exceptions import OAuthFlowError  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    from tools.mcp.auth.coordinator import entra_issuer_template_matches, metadata_issued_by_origin  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    metadata = _device_oauth_metadata_cls().model_validate(_payload(response, "OAuth metadata"))
+    expected = auth_server_url.rstrip("/") if auth_server_url else auth_server_url
+    if expected and not metadata_issued_by_origin(metadata, expected, response):
+        if (
+            str(metadata.issuer).rstrip("/") != expected
+            and not entra_issuer_template_matches(metadata, expected)
+        ):
+            raise OAuthFlowError(f"Authorization server metadata issuer mismatch: {metadata.issuer} != {expected}")
+    return metadata
+
+
+def _require_device_login(metadata) -> None:
+    from tools.mcp.auth.coordinator import SignInServerPublishesNothing  # health: allow PLC0415 -- coordinator imports flows
+    if not metadata.device_authorization_endpoint:
+        raise SignInServerPublishesNothing("Server does not advertise device authorization; use --flow browser if supported")
+    grants = metadata.grant_types_supported
+    if grants is not None and DEVICE_GRANT not in grants:
+        raise SignInServerPublishesNothing("Server does not advertise the device_code grant")
+
+
+async def _device_metadata(client, server_url, auth_server_url):
+    """``(metadata, server, url)``: *server* is the advertised server, or the named issuer whose own document was
+    read, and *url* is where the document was read."""
+    from mcp.client.auth.utils import build_oauth_authorization_server_metadata_discovery_urls  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    from tools.mcp.auth.coordinator import SignInServerPublishesNothing, fetch_server_metadata  # health: allow PLC0415 -- coordinator imports flows
+    asked = [auth_server_url] if auth_server_url else []
+    for url in build_oauth_authorization_server_metadata_discovery_urls(auth_server_url, server_url):
+        response, definite = await fetch_server_metadata(client, url)
+        if response.status_code == 404:
+            continue
+        try:
+            metadata, server, url = _device_metadata_from(response, auth_server_url), auth_server_url, response.url
+        except (RuntimeError, ValueError) as exc:
+            if not definite:
+                raise
+            reason = "OAuth metadata has invalid fields" if isinstance(exc, ValueError) else str(exc)
+            raise SignInServerPublishesNothing(reason, asked) from None
+        if not auth_server_url:
+            metadata, server, url = await _named_issuer_metadata(client, server_url, metadata, url)
+        _require_device_login(metadata)
+        return metadata, server, url
+    raise SignInServerPublishesNothing("No OAuth authorization server metadata found", asked)
 
 
 def _payload(response, label):
@@ -1179,7 +1361,7 @@ async def _authorize(client, provider, cfg):
     if context.client_metadata.scope:
         data["scope"] = context.client_metadata.scope
     data.update(google_offline_access_params(context))
-    data, headers = context.prepare_token_auth(data, {})
+    data, headers = context.prepare_token_auth(data, {"Accept": "application/json"})  # GitHub: form-encoded otherwise
     response = await client.post(str(context.oauth_metadata.device_authorization_endpoint), data=data, headers=headers)
     authorization = _payload(response, "Device authorization")
     for key in ("device_code", "user_code", "verification_uri"):
@@ -1260,21 +1442,23 @@ async def login_device(name, server_url, oauth_config):
         raise RuntimeError("Device OAuth response has invalid fields") from None
     except httpx.HTTPError:
         raise RuntimeError("Device OAuth network request failed") from None
-    previous = storage.snapshot()
-    try:
-        if provider.context.client_info is not None:
-            await storage.set_client_info(provider.context.client_info)
-        if provider.context.oauth_metadata is not None:
-            known, server = provider._hermes_metadata_label()
-            storage.save_oauth_metadata(provider.context.oauth_metadata, server=server, known=known)
-        bind_issuer_from_context(provider.context)  # as the browser flow does: a refresh checks the issuer first
-        await storage.set_tokens(tokens)
-        if not provider._hermes_configured_client_refused:
-            bind_configured_client(provider.context, cfg.get("client_id"), provider._hermes_discovered_issuer(),
-                                   secret=cfg.get("client_secret"))
-    except OSError:
-        storage.restore(previous)
-        raise
+    with storage._binding_lock():  # a provider that is discovering metadata sees all of the new sign-in or none
+        previous = storage.snapshot()
+        try:
+            if provider.context.client_info is not None:
+                await storage.set_client_info(provider.context.client_info)
+            if provider.context.oauth_metadata is not None:
+                known, server = provider._hermes_metadata_label()
+                storage.save_oauth_metadata(provider.context.oauth_metadata, server=server, known=known,
+                                            served_from=provider._hermes_metadata_served_from)
+            bind_issuer_from_context(provider.context)  # as the browser flow does: a refresh checks the issuer first
+            await storage.set_tokens(tokens)
+            if not provider._hermes_configured_client_refused:
+                bind_configured_client(provider.context, cfg.get("client_id"), provider._hermes_discovered_issuer(),
+                                       secret=cfg.get("client_secret"))
+        except OSError:
+            storage.restore(previous)
+            raise
     get_manager().evict(name)
 
 

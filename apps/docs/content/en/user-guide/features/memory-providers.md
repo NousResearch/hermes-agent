@@ -18,6 +18,16 @@ hermes memory off        # disable external provider
 
 You can also select the active memory provider via `hermes plugins` → Provider Plugins → Memory Provider.
 
+Installed providers you have not turned on are listed by name and description only. Hermes loads one, and runs its
+dependency checks, when you pick it, open its settings or run `hermes memory setup <name>`.
+
+A provider listed in `plugins.disabled` is turned off, also when it was installed with pip: lists show it as
+unavailable, the agent starts without it, it adds no `hermes <provider>` command, and its settings say how to
+turn it back on: run `hermes plugins enable <name>`, or for a pip-installed provider remove its name from
+`plugins.disabled` in `config.yaml`. `hermes memory setup`, `hermes memory status` and `hermes doctor`
+show the same way back. While the selected provider is off, `hermes backup` says that the files it keeps outside
+your Hermes home are not in the archive.
+
 Or set manually in `~/.hermes/config.yaml`:
 
 ```yaml

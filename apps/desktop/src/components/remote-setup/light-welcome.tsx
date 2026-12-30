@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button'
 import { DialogPortalContainerContext } from '@/components/ui/dialog-portal-context'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { ChevronDown, Cloud, ExternalLink, Link, Monitor } from '@/lib/icons'
+import { Cloud, ExternalLink, Link, Monitor } from '@/lib/icons'
 
 import { FirstRunRemoteSetup } from './first-run'
 import { PortalProgress } from './light-portal-connect'
@@ -19,10 +19,9 @@ export function LightWelcome() {
   const { locale, t } = useI18n()
   const copy = lightSetupCopy(locale)
   const portal = usePortalSetup()
-  const [otherWays, setOtherWays] = useState(false)
   const [remote, setRemote] = useState(false)
   const [stage, setStage] = useState<HTMLDivElement | null>(null)
-  const options = useId()
+  const otherLabel = useId()
   const choosing = portal.team || portal.phase !== 'idle'
 
   if (remote) {
@@ -61,44 +60,39 @@ export function LightWelcome() {
                     {t.install.changeCloudAccount}
                   </Button>
                 )}
-                <div className="grid gap-3 border-t border-(--ui-stroke-tertiary) pt-5">
-                  <Button
-                    aria-controls={otherWays ? options : undefined}
-                    aria-expanded={otherWays}
-                    className="justify-between px-0 text-sm font-normal"
-                    onClick={() => setOtherWays(!otherWays)}
-                    variant="text"
-                  >
+                <div
+                  aria-labelledby={otherLabel}
+                  className="grid gap-3 border-t border-(--ui-stroke-tertiary) pt-5"
+                  role="group"
+                >
+                  <p className="text-sm text-muted-foreground" id={otherLabel}>
                     {copy.other}
-                    <ChevronDown className={otherWays ? 'rotate-180' : undefined} />
-                  </Button>
-                  {otherWays && (
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2" id={options}>
-                      <Tip label={copy.remoteHelp}>
-                        <Button
-                          className="gap-2 whitespace-normal"
-                          onClick={() => setRemote(true)}
-                          size="touch"
-                          variant="secondary"
-                        >
-                          <Link className="size-4" />
-                          {copy.selfHosted}
-                        </Button>
-                      </Tip>
-                      <Tip label={t.install.fullDesktopDownload}>
-                        <Button
-                          className="gap-2 whitespace-normal"
-                          onClick={() => void portal.open('https://hermesagent.com/desktop')}
-                          size="touch"
-                          variant="secondary"
-                        >
-                          <Monitor className="size-4" />
-                          {t.install.runLocally}
-                          <ExternalLink />
-                        </Button>
-                      </Tip>
-                    </div>
-                  )}
+                  </p>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <Tip label={copy.remoteHelp}>
+                      <Button
+                        className="gap-2 whitespace-normal"
+                        onClick={() => setRemote(true)}
+                        size="touch"
+                        variant="secondary"
+                      >
+                        <Link className="size-4" />
+                        {copy.selfHosted}
+                      </Button>
+                    </Tip>
+                    <Tip label={t.install.fullDesktopDownload}>
+                      <Button
+                        className="gap-2 whitespace-normal"
+                        onClick={() => void portal.open('https://hermesagent.com/desktop')}
+                        size="touch"
+                        variant="secondary"
+                      >
+                        <Monitor className="size-4" />
+                        {t.install.runLocally}
+                        <ExternalLink />
+                      </Button>
+                    </Tip>
+                  </div>
                 </div>
               </>
             )}

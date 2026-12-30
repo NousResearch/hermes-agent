@@ -39,6 +39,15 @@ pre-commit:
     - name: lint tui
       root: ui-tui/
       glob: "*.{js,ts,tsx}"
+      exclude:
+        - "ui-tui/packages/hermes-ink/**"
+      run: "{just} oxlint {staged_files}"
+
+    # Oxlint only accepts type-aware options in its root config. Treat Ink as
+    # its own lint workspace here, just as the package's check and pre-push do.
+    - name: lint hermes-ink
+      root: ui-tui/packages/hermes-ink/
+      glob: "*.{js,ts,tsx}"
       run: "{just} oxlint {staged_files}"
 
     - name: lint shared

@@ -128,6 +128,7 @@ def test_pre_api_gate_pauses_elective_but_never_overflow_recovery(overflow):
         compression_enabled=True, model="m", context_compressor=compressor, _compress_context=_compress,
         _emit_status=lambda _m: None, _interrupt_requested=False, _last_compression_skipped_due_to_lock=False,
         _last_compression_blocked_transiently=False, _last_compression_timed_out=False, max_tokens=None,
+        _compression_feasibility_checked=False, _compression_feasibility_route=None,
         _persist_session=lambda *_a, **_k: None, iteration_budget=SimpleNamespace(refund=lambda: None),
     )
     msgs = [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]
@@ -167,6 +168,7 @@ def test_paused_pre_api_gate_skips_only_requests_that_fit_with_output_reserve(re
         compression_enabled=True, model="m", context_compressor=compressor, _compress_context=_compress,
         _emit_status=lambda _m: None, _interrupt_requested=False, _last_compression_skipped_due_to_lock=False,
         _last_compression_blocked_transiently=False, _last_compression_timed_out=False, max_tokens=max_tokens,
+        _compression_feasibility_checked=False, _compression_feasibility_route=None,
         _persist_session=lambda *_a, **_k: None, iteration_budget=SimpleNamespace(refund=lambda: None),
         _emit_warning=lambda _m: None,
     )
@@ -194,6 +196,7 @@ def test_paused_post_tool_gate_compacts_a_request_above_the_window(monkeypatch):
         should_compress=lambda _t: True, should_compress_info=lambda _t: (True, None),
     )
     agent = SimpleNamespace(
+        _compression_feasibility_checked=False, _compression_feasibility_route=None,
         context_compressor=compressor, compression_enabled=True, _safe_print=lambda *_a: None,
         _compress_context=lambda *_a, **_k: calls.append(1) or ([{"role": "user", "content": "s"}], "sys"),
         _warn_context_overflow_blocked=lambda *_a: None, _emit_warning=lambda _m: None,
@@ -225,6 +228,7 @@ def test_post_tool_gate_pauses_elective_compaction(monkeypatch):
 
     warned: list[str] = []
     agent = SimpleNamespace(
+        _compression_feasibility_checked=False, _compression_feasibility_route=None,
         context_compressor=Compressor(), compression_enabled=True, _safe_print=lambda *_a: None,
         _compress_context=lambda *_a, **_k: calls.append(1) or ([], "sys"),
         _warn_context_overflow_blocked=lambda reason, *_a: warned.append(reason), max_tokens=None,
@@ -256,10 +260,11 @@ def test_unchanged_compaction_never_burns_a_strike(monkeypatch):
     guard = TurnCompactionGuard()
     warnings: list[str] = []
     agent = SimpleNamespace(
+        _compression_feasibility_checked=False, _compression_feasibility_route=None,
         context_compressor=Compressor(), compression_enabled=True, _safe_print=lambda *_a: None,
         _compress_context=lambda msgs, *_a, **_k: (msgs, "sys"),  # unchanged: no commit
         _emit_warning=warnings.append, _warn_context_overflow_blocked=lambda *_a: None,
-        _current_turn_message_uid=None,
+        _current_turn_message_uid=None, _compression_skipped_due_to_lock=None, _compression_blocked_transient=None,
     )
     monkeypatch.setattr("agent.compaction.turn.preflight_flow._proactive_tool_result_prune", lambda _a, _c, msgs, *_x, **_k: msgs)
     msgs = [{"role": "user", "content": "ask"}]

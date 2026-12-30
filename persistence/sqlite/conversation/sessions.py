@@ -209,6 +209,7 @@ def session_record(row: Mapping[str, Any]) -> SessionRecord:
         compression_ineffective_count=int(row.get("compression_ineffective_count") or 0),
         compression_recovery_deadline=row.get("compression_recovery_deadline"),
         compression_overload_streak=int(row.get("compression_overload_streak") or 0),
+        compression_count=int(row.get("compression_count") or 0),
         profile_name=row.get("profile_name"),
         transport_profile=row.get("transport_profile"),
         rewind_count=int(row.get("rewind_count") or 0),

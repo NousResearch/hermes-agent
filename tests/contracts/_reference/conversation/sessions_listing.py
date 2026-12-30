@@ -283,6 +283,7 @@ class SessionListingMixin:
             tool_call_count=tip.tool_call_count, title=tip.title if tip.title is not None else root.title, model=tip.model,
             system_prompt=tip.system_prompt, cwd=tip.cwd, git_branch=tip.git_branch, git_repo_root=tip.git_repo_root,
             transcript_revision=tip.transcript_revision, turn_started_at=tip.turn_started_at,
+            runtime_revision=tip.runtime_revision, runtime_generation=tip.runtime_generation,
         )
 
     def _entry(

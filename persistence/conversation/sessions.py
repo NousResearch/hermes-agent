@@ -167,7 +167,8 @@ SESSION_ROW_COLUMNS: tuple[str, ...] = (
     "pricing_version", "title", "title_source", "last_activity_at", "last_activity_description",
     "last_activity_provenance", "turn_started_at", "api_call_count", "handoff_state", "handoff_platform", "handoff_error",
     "compression_failure_cooldown_until", "compression_failure_error", "compression_fallback_streak",
-    "compression_ineffective_count", "compression_recovery_deadline", "compression_overload_streak", "profile_name",
+    "compression_ineffective_count", "compression_recovery_deadline", "compression_overload_streak", "compression_count",
+    "profile_name",
     "transport_profile", "rewind_count", "archived", "auto_archived", "pinned", "hidden", "last_read_at",
     "tool_names", "transcript_revision", "prompt_cache_clock", "project_id",
 )
@@ -458,6 +459,7 @@ class SessionRecord:
     compression_ineffective_count: int
     compression_recovery_deadline: Optional[float]
     compression_overload_streak: int
+    compression_count: int
     profile_name: Optional[str]
     transport_profile: Optional[str]
     rewind_count: int
@@ -953,7 +955,7 @@ class SessionRepository(Protocol):
     # ── writes ──
 
     def create(self, spec: NewSession) -> SessionId:
-        """Upsert the row and return its id. An existing row keeps every column an earlier writer set (a placeholder ``unknown`` source takes the spec's; ``user_id`` is never filled later) and fills the unset ones; a config holding only a ``_reset_from`` marker takes the spec's config with the marker kept. A child fills unset cwd and git columns from its parent, and its owner within the same ``agent:<ns>:`` key namespace; a compression continuation (parent ended by compression, not a delegate or branch fork of it) also fills its routing and peer columns. A retired absent id raises ``RetiredSessionError('not_found')``."""
+        """Upsert the row and return its id. An existing row keeps every column an earlier writer set (a placeholder ``unknown`` source takes the spec's; ``user_id`` is never filled later) and fills the unset ones; a config holding only a ``_reset_from`` marker takes the spec's config with the marker kept. A child fills unset cwd and git columns from its parent, and its owner within the same ``agent:<ns>:`` key namespace; a compression continuation (parent ended by compression, not a delegate or branch fork of it) also fills its routing and peer columns. A new branch child (``_branched_from`` naming its parent) also starts with the parent's ``ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY`` value under its own config keys: it replays the parent's copied transcript, so the signed thinking the parent retired stays retired. A retired absent id raises ``RetiredSessionError('not_found')``."""
         ...
 
     def create_exclusive(

@@ -489,7 +489,7 @@ class TestBridgeDispatch:
         })
         assert err is not None
 
-    @pytest.mark.parametrize("raw_args", ["", "  \n", None])
+    @pytest.mark.parametrize("raw_args", ["", "  \n", None, "null"])
     def test_resolve_underlying_call_treats_blank_arguments_as_no_arguments(self, raw_args):
         """An OpenAI-compatible gateway emitting ``arguments: ""`` for a parameterless deferred tool
         must execute with {} instead of looping on a JSON parse error (#83937); malformed
@@ -1053,6 +1053,40 @@ class TestDeferredCallSchemaProbe:
         }, calls)
 
         assert validate_deferred_call_args(name, {"payload": {"anything": True}}) is None
+
+    @pytest.mark.parametrize("shape", [
+        {"payload": {"$dynamicRef": "{url}/schema.json"}},
+        {"default": {"$ref": "{url}/schema.json"}},  # a parameter named like a schema keyword
+    ], ids=["dynamic-ref", "keyword-named-parameter"])
+    def test_external_reference_is_never_fetched(self, schema_server, shape):
+        from tools.deferral import validate_deferred_call_args
+
+        url, requests = schema_server
+        (parameter, node), = shape.items()
+        name = f"mcp_probe_never_fetched_{parameter}"
+        self._register_schema(name, f"mcp-probe-never-fetched-{parameter}", {
+            "type": "object",
+            "properties": {parameter: {key: ref.format(url=url) for key, ref in node.items()}},
+        }, [])
+
+        assert validate_deferred_call_args(name, {parameter: 42}) is None
+        assert requests == []
+
+    @pytest.mark.parametrize("keyword", ["$ref", "$dynamicRef"])
+    @pytest.mark.parametrize("ref", ["https://json-schema.org/draft/2020-12/schema", "payload.json", ""],
+                             ids=["bundled-meta-schema", "embedded-id", "empty"])
+    def test_reference_that_resolves_offline_is_still_checked(self, keyword, ref):
+        from tools.deferral import validate_deferred_call_args
+
+        name = f"mcp_probe_offline_ref_{keyword[1:]}"
+        self._register_schema(name, f"mcp-probe-offline-ref-{keyword[1:]}", {
+            "type": "object",
+            "properties": {"payload": {keyword: ref}},
+            "$defs": {"payload": {"$id": "payload.json", "type": "object"}},
+        }, [])
+
+        assert validate_deferred_call_args(name, {"payload": {}}) is None
+        assert json.loads(validate_deferred_call_args(name, {"payload": 42}))["path"] == "arguments.payload"
 
 
 class TestRegression_OpenClaw143729_FlatArgumentsBesideEmptyWrapper:

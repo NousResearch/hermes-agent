@@ -4,7 +4,7 @@ import type { RedesignOverlay } from './types'
 export const enRedesign: RedesignOverlay = {
   inbox: {
     emptyDesc:
-      "This Inbox shows results that this agent's routines send here. Check a routine's delivery settings and recent runs in Routines.",
+      "This Inbox shows results that routines send here. Check a routine's delivery settings and recent runs in Routines.",
     newResultsTitle: (count: number) => `${count} new routine results`
   },
   gatewayAutostart: {
@@ -721,6 +721,8 @@ export const enRedesign: RedesignOverlay = {
       showAllCount: count => `Show all ${count} chats`
     },
     row: {
+      pinFailed: "Couldn't pin chat",
+      unpinFailed: "Couldn't unpin chat",
       ownedByProfile: profile => `Agent: ${profile}`,
       copyIdFailed: 'Could not copy chat ID',
       sessionActions: 'Chat actions',

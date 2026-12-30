@@ -174,3 +174,8 @@ async def edit_streamed_message(consumer: Any, source: Any, response: dict, cont
         return
     response["already_sent"] = True
     logger.info(*ok)
+
+
+def shown_by_grow_only_stream(sc: Any, final: str) -> bool:
+    """The bubble of a ``NATIVE_STREAM_PREFIX_STABLE`` platform already shows ``final`` as a plugin transformed it."""
+    return getattr(sc, "grow_only_final_shown", lambda _final: False)(final) is True

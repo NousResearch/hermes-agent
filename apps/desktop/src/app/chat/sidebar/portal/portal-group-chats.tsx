@@ -46,6 +46,7 @@ import { $portalGroupChatsSectionOpen } from '@/store/agent-sidebar-preferences'
 import { confirm } from '@/store/confirm'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $seenGroupRooms } from '@/store/seen-group-rooms'
+import { noteUserSessionOpen } from '@/store/session-open-intent'
 
 import { PortalSectionHeader } from './portal-section-header'
 
@@ -141,6 +142,7 @@ export function PortalNewGroupChatAction({ variant = 'plus' }: PortalNewGroupCha
 
   const onCreated: typeof openGroupChat = (...args) => {
     created.current = true
+    noteUserSessionOpen()
     openGroupChat(...args)
   }
 
@@ -307,13 +309,19 @@ export function PortalGroupChats({ matches }: { matches: GroupChatMatches }) {
             <div className="portal-session-item" data-actions="" key={room.key}>
               <CanonicalGroupRow
                 active={active === room.key}
-                onOpen={() => openGroupChat(bindGatewayGroupRoom(room), 'key')}
+                onOpen={() => {
+                  noteUserSessionOpen()
+                  openGroupChat(bindGatewayGroupRoom(room), 'key')
+                }}
                 room={room}
               />
               <GroupChatRowActions
                 label={t.sidebar.row.sessionActions}
                 onDisband={() => requestDisband({ kind: 'canonical', room })}
-                onOpen={() => openGroupChat(bindGatewayGroupRoom(room), 'key')}
+                onOpen={() => {
+                  noteUserSessionOpen()
+                  openGroupChat(bindGatewayGroupRoom(room), 'key')
+                }}
               />
             </div>
           ))}
@@ -328,7 +336,10 @@ export function PortalGroupChats({ matches }: { matches: GroupChatMatches }) {
                 label={t.sidebar.row.sessionActions}
                 members={members}
                 onDisband={() => requestDisband({ kind: 'legacy', members, name })}
-                onOpen={() => openGroupChat(name, 'name')}
+                onOpen={() => {
+                  noteUserSessionOpen()
+                  openGroupChat(name, 'name')
+                }}
               />
             )
           })}

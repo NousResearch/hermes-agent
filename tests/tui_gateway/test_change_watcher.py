@@ -436,8 +436,12 @@ def test_rate_limit_churn_does_not_broadcast_pairing_changed(watcher_home):
     assert ("pairing.changed", {}) not in events
 
 
-def test_sessions_floor_coalesces_burst_but_keeps_trailing_edge(watcher_home):
+def test_sessions_floor_coalesces_burst_but_keeps_trailing_edge(watcher_home, monkeypatch):
     home, events = watcher_home
+    interval, read_sigs, *rest = server._CHANGE_WATCHES["sessions.changed"]
+    reads = []
+    counted = (interval, lambda: reads.append(1) or read_sigs(), *rest)
+    monkeypatch.setitem(server._CHANGE_WATCHES, "sessions.changed", counted)
     server._broadcast_watched_changes(now=0.0)
 
     _write_session_change(home / "state.db", "first")
@@ -447,14 +451,34 @@ def test_sessions_floor_coalesces_burst_but_keeps_trailing_edge(watcher_home):
     # A second write lands inside the 2s floor: no broadcast yet…
     time.sleep(0.02)
     _write_session_change(home / "state.db", "second")
+    reads.clear()
     server._broadcast_watched_changes(now=11.0)
     assert events == []
+    assert reads == []  # and no store read whose answer could not be sent
 
     # …but the change is not lost — it fires once the window opens.
     server._broadcast_watched_changes(now=13.0)
     payloads = _event_payloads(events, "sessions.changed")
     assert len(payloads) == 1
     assert payloads[0]["profiles"] == ["default"]
+
+
+def test_only_the_sessions_probe_waits_for_its_floor(watcher_home, monkeypatch):
+    """Other floored watches keep probing at their own interval while a broadcast is held back."""
+    probes = []
+
+    def watch(event, interval):
+        return interval, lambda: probes.append(event) or len(probes), dict
+
+    monkeypatch.setattr(server, "_CHANGE_WATCHES", {
+        "sessions.changed": watch("sessions.changed", 0.5), "platforms.changed": watch("platforms.changed", 0.5),
+    })
+    server._broadcast_watched_changes(now=0.0)
+    server._broadcast_watched_changes(now=10.0)  # both broadcast: their floors run to 12.0 and 15.0
+    probes.clear()
+
+    server._broadcast_watched_changes(now=11.0)
+    assert probes == ["platforms.changed"]
 
 
 def test_pet_sig_stays_off_without_a_renderable_pet(watcher_home):

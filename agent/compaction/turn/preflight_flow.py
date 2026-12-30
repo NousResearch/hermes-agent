@@ -264,13 +264,8 @@ class CompactionOutcome:
 def _clear_overflow_warn(agent: Any) -> None:
     """Re-arm the context-overflow warning dedup (test doubles may lack the method)."""
     # Compression is actually running (block cleared / was never blocked) — reset the blocked-overflow
-    # warning dedup so a future blocked-over-threshold turn can warn again. Mirrors the turn-context
-    # preflight reset (silent-overflow fix #62625). getattr guard: test doubles built via object.__new__
-    # lack the method (gateway test-double pitfall) — treat absence as no-op.
-    # Compression is actually running (block cleared / was never blocked) — reset the blocked-overflow
     # warning dedup so a future blocked-over-threshold turn can warn again (silent-overflow fix #62625).
-    # getattr guard: test doubles built via object.__new__ lack the method (gateway test-double pitfall) —
-    # treat absence as no-op.
+    # A host without the notice hooks (a test double built via object.__new__) has nothing to re-arm.
     _clear_warn = getattr(agent, "_clear_context_overflow_warn", None)
     if callable(_clear_warn):
         _clear_warn()
@@ -285,35 +280,51 @@ def _reset_retry_state_after_compaction(agent: Any) -> None:
     agent._mute_post_response = False
 
 
-def _blocked_compress_reason(
-    compressor: Any, tokens: int, attempts_spent: Optional[int] = None
-) -> Optional[str]:
-    """Why an over-threshold request is blocked (``None`` below threshold or when the
-    engine lacks ``should_compress_info`` / raises).
+def _awaiting_real_usage(compressor: Any) -> bool:
+    """A fresh compaction or native checkpoint must reach the provider before a local estimate counts
+    (``ContextEngine.awaiting_real_usage_after_compression``). The one read of it in this module: engines
+    outside the contract (duck-typed hosts) may still publish it."""
+    return bool(getattr(compressor, "awaiting_real_usage_after_compression", False))
 
-    ``attempts_spent``: when given and the engine says compression SHOULD run
-    (``(True, None)``) yet the caller skipped it, the per-turn attempt budget is
-    spent — name it ``attempts_exhausted:<n>`` instead of dropping the
-    ``(True, None)`` on the floor (silent-lockout case, #101889)."""
-    _info = getattr(compressor, "should_compress_info", None)
-    if not callable(_info):
-        return None
-    try:
-        _should_now, _reason = _info(tokens)
-    except Exception:
-        return None
-    if attempts_spent is not None and _should_now and not _reason:
-        return f"attempts_exhausted:{attempts_spent}"
-    return _reason
+
+def _active_cooldown(compressor: Any) -> Any:
+    """The engine's active summary-failure cooldown record, or None. The one read of it in this module: the
+    capability is optional (``CooldownEngine``), and an engine that publishes only this method keeps it."""
+    return getattr(compressor, "get_active_compression_failure_cooldown", lambda: None)()
+
+
+def _defers_to_real_usage(agent: Any, compressor: Any, tokens: int) -> bool:
+    """A whole-context rough estimate the provider's next real count must confirm. A usage-anchored figure
+    (real usage + the delta appended since) never defers; the anchor flag is stamped per request by the
+    request assembly."""
+    if vars(agent).get("_request_pressure_anchored") is True:
+        return False
+    return bool(getattr(compressor, "should_defer_preflight_to_real_usage", lambda _tokens: False)(tokens))
+
+
+def _request_verdict(
+    agent: Any, compressor: Any, tokens: int, *, overflow: bool = False, facts: Any = None,
+) -> tuple[Any, Any]:
+    """``(verdict, engine admission)`` for one request: the agent's ``CompactionSession.before_request``,
+    handed the engine's lazily-taken latch reading (``EngineAdmission``) and the host facts. The one place
+    every automatic site in this module decides whether to compact."""
+    from agent.compaction.guard import Trigger
+    from agent.compaction.turn.admission import EngineAdmission, decision_session, request_verdict
+
+    admission = EngineAdmission(compressor, tokens, overflow=overflow)
+    # ``CompactionSession.before_request``, through the leaf that implements it (rolling-update safe).
+    verdict = request_verdict(
+        decision_session(agent), tokens, now_monotonic=time.monotonic(), now_wall=time.time(),
+        trigger=Trigger.OVERFLOW if overflow else Trigger.PRE_API, admission=admission, facts=facts,
+    )
+    return verdict, admission
 
 
 def _apply_grown_window(agent: Any, compressor: Any, grown: int) -> None:
     """A managed local runtime granted a bigger window: recalibrate the compressor."""
     compressor.update_model(
-        agent.model, grown, base_url=getattr(agent, "base_url", "") or "",
-        api_key=getattr(agent, "api_key", "") or "",
-        provider=getattr(agent, "provider", "") or "",
-        api_mode=getattr(agent, "api_mode", "") or "",
+        agent.model, grown, base_url=agent.base_url or "", api_key=agent.api_key or "",
+        provider=agent.provider or "", api_mode=agent.api_mode or "",
     )
     agent._buffer_status(
         f"📈 Context window grown to {grown // 1024}K "
@@ -408,12 +419,13 @@ def idle_compaction_admission(
     """The idle gates (``_should_idle_compact``) for *messages* after *idle_gap* seconds, shared by the
     turn-start trigger and the gateway's background run: None when they refuse."""
     from agent import turn_context as _tc
+    from agent.compaction.turn.admission import compaction_config
 
     _compressor = agent.context_compressor
     # A live or restored native checkpoint must reach its issuer once so real usage,
     # rather than an opaque ciphertext estimate, decides whether local compression is
     # still needed.  Threshold and post-tool preflight honor the same latch.
-    if bool(getattr(_compressor, "awaiting_real_usage_after_compression", False)):
+    if _awaiting_real_usage(_compressor):
         return None
     # Route-aware pressure: on compacted native-Codex sessions the durable figure
     # overstates the wire, so reuse the preflight estimator.
@@ -422,7 +434,7 @@ def idle_compaction_admission(
     # without the built-in compressor's ratio).
     from agent.compaction.route_plan import summary_floor_tokens
     floor = summary_floor_tokens(_compressor)
-    cooldown = getattr(_compressor, "get_active_compression_failure_cooldown", lambda: None)()
+    cooldown = _active_cooldown(_compressor)
     # What the previous pass actually produced — the honest floor versus the theoretical
     # ``floor``. Type pin: compressor doubles expose truthy non-ints here; only a real
     # int may raise the floor, anything else falls back to 0 (original semantics).
@@ -431,7 +443,7 @@ def idle_compaction_admission(
         last = 0
     if not _tc._should_idle_compact(
         enabled=agent.compression_enabled,
-        idle_after_seconds=getattr(agent, "compression_idle_compact_after_seconds", 0),
+        idle_after_seconds=compaction_config(agent).compression_idle_compact_after_seconds,
         idle_gap_seconds=idle_gap, tokens=tokens, floor_tokens=floor,
         cooldown_active=bool(cooldown), last_compaction_tokens=last,
     ):
@@ -448,16 +460,20 @@ def _idle_compaction(
     ``_last_activity_ts`` only as a fallback); a cheap gap check gates the estimate.
     Returns True when a compaction pass ran and an interrupt is pending after it."""
     from agent.context_engine import automatic_compaction_status_message
-    from agent.compaction.conversation_compression import conversation_history_after_compression, IDLE_COMPACTION_STATUS_TEMPLATE
+    from agent.compaction.conversation_compression import IDLE_COMPACTION_STATUS_TEMPLATE
+    from agent.compaction.transcript_anchors import conversation_history_after_compression
     from agent.turn_interrupt_exit import is_interrupt_requested
     messages = out.messages
-    _idle_after = getattr(agent, "compression_idle_compact_after_seconds", 0)
+    from agent.compaction.turn.admission import compaction_config
+
+    _idle_after = compaction_config(agent).compression_idle_compact_after_seconds
     if not (agent.compression_enabled and _idle_after > 0 and messages):
         return False
     _now = time.time()
     _idle_ref = idle_reference_timestamp(messages, out.current_turn_user_idx)
     if _idle_ref is None:
-        _idle_ref = getattr(agent, "_last_activity_ts", _now)
+        # Stamped by the activity tracker once the agent did anything; a fresh agent has no stamp yet.
+        _idle_ref = vars(agent).get("_last_activity_ts", _now)
     _idle_gap = _now - _idle_ref
     if _idle_gap < _idle_after:
         return False
@@ -505,9 +521,9 @@ def _codex_native_auto_compaction(agent: Any) -> bool:
     initiates compaction in "hermes" mode."""
     from agent.compaction.route_plan import codex_app_server_owns_compaction
 
-    return codex_app_server_owns_compaction(
-        getattr(agent, "api_mode", None), getattr(agent, "codex_app_server_auto_compaction", "native"),
-    )
+    from agent.compaction.turn.admission import compaction_config
+
+    return codex_app_server_owns_compaction(agent.api_mode, compaction_config(agent).codex_app_server_auto_compaction)
 
 
 def _preflight_compression(
@@ -528,6 +544,11 @@ def _preflight_compression(
     _compressor = agent.context_compressor
     # A structural no-op ("nothing eligible among N messages") is a verdict about that transcript;
     # the gateway daemon keeps this compressor across turns, so a grown transcript re-arms it.
+    from agent.compaction.turn.admission import (
+        DEFER_TO_REAL_USAGE, HOST_OWNS_COMPACTION, RequestFacts, compaction_config, is_latch_block,
+    )
+
+    # Optional engine hooks, each checked on its own (a custom engine may publish one without the rest).
     _lift = getattr(_compressor, "lift_structural_backoff_if_grown", None)
     if callable(_lift):
         _lift(len(out.messages))
@@ -540,8 +561,8 @@ def _preflight_compression(
     _preflight_tokens = _tc._preflight_request_tokens(
         agent, out.messages, out.active_system_prompt or ""
     )
-    # getattr guard: compressor doubles and plugin engines lack this method — absence
-    # means no snapshot and the finalizer's rollback stays disarmed.
+    # Compressor doubles and plugin engines may lack the display hooks: no snapshot, and the
+    # finalizer's rollback stays disarmed.
     _snapshot_fn = getattr(_compressor, "snapshot_preflight_display_tokens", None)
     if callable(_snapshot_fn):
         _snapshot_val = _snapshot_fn()
@@ -549,53 +570,45 @@ def _preflight_compression(
         # snapshot may arm the interrupted-turn rollback.
         if isinstance(_snapshot_val, int) and not isinstance(_snapshot_val, bool):
             agent._turn_preflight_display_snapshot = _snapshot_val
-    # An anchored figure is real usage + delta: never deferred.
-    _preflight_deferred = not getattr(agent, "_request_pressure_anchored", False) and getattr(
-        _compressor, "should_defer_preflight_to_real_usage", lambda _tokens: False
-    )(_preflight_tokens)
+    _preflight_deferred = _defers_to_real_usage(agent, _compressor, _preflight_tokens)
     _codex_native_auto = plan.strategy == "native_codex"
 
-    if not _preflight_deferred:
+    _maybe_seed = getattr(_compressor, "maybe_seed_preflight_display_tokens", None)
+    if not _preflight_deferred and callable(_maybe_seed):
         # Display-only seed: a real provider reading wins and the -1 sentinel stays
         # protected. Also feeds the tool-loop gate on usage-less responses.
-        _maybe_seed = getattr(_compressor, "maybe_seed_preflight_display_tokens", None)
-        if callable(_maybe_seed):
-            _maybe_seed(_preflight_tokens)
+        _maybe_seed(_preflight_tokens)
 
-    _compression_cooldown = getattr(
-        _compressor, "get_active_compression_failure_cooldown", lambda: None
-    )()
-
-    _should_compress_now = False
-    _compress_block_reason = None
-    if _preflight_deferred:
+    _compression_cooldown = _active_cooldown(_compressor)
+    _facts = RequestFacts(
+        cooldown=_cooldown_block_reason(_compression_cooldown), defer_to_real_usage=_preflight_deferred,
+        host_owns_compaction=_codex_native_auto,
+    )
+    _verdict, _ = _request_verdict(agent, _compressor, _preflight_tokens, facts=_facts)
+    _should_compress_now = _verdict.allow
+    _compress_block_reason = _verdict.reason if is_latch_block(_verdict) else None
+    if _compress_block_reason == _facts.cooldown and _preflight_tokens < plan.threshold_tokens:
+        _compress_block_reason = None  # a cooldown under the threshold blocks nothing worth a warning
+    if _verdict.reason == DEFER_TO_REAL_USAGE:
         _turn_context_logger.info(
             "Skipping preflight compression: rough estimate ~%s >= %s is not anchored on "
             "real usage (last real provider prompt %s); deferring to the next response",
             f"{_preflight_tokens:,}", f"{plan.threshold_tokens:,}",
             f"{_compressor.last_real_prompt_tokens:,}",
         )
-    elif _compression_cooldown:
+    elif _compression_cooldown and _verdict.reason == _facts.cooldown:
         _turn_context_logger.info(
             "Skipping preflight compression: same-session cooldown active "
             "(~%s seconds remaining, session %s)",
             int(_compression_cooldown.get("remaining_seconds", 0.0)),
             agent.session_id or "none",
         )
-        if _preflight_tokens >= plan.threshold_tokens:
-            # Over threshold but blocked by the summary-LLM cooldown — surface a warning.
-            _cooldown_secs = _compression_cooldown.get("remaining_seconds", 0.0)
-            _compress_block_reason = f"cooldown:{_cooldown_secs:.0f}"
-    elif _codex_native_auto:
+    elif _verdict.reason == HOST_OWNS_COMPACTION:
         _turn_context_logger.info(
             "Skipping Hermes preflight compression for codex app-server "
             "(mode=%s); Hermes will not start thread compaction here.",
-            getattr(agent, "codex_app_server_auto_compaction", "native"),
+            compaction_config(agent).codex_app_server_auto_compaction,
         )
-    else:
-        _should_compress_now = _compressor.should_compress(_preflight_tokens)
-        if not _should_compress_now:
-            _compress_block_reason = _blocked_compress_reason(_compressor, _preflight_tokens)
     if _should_compress_now:
         # Managed local runtime: growing the window beats compressing (ladder order;
         # same seam as _maybe_grow_local_window in the loop).
@@ -608,7 +621,7 @@ def _preflight_compression(
         if _grown:
             _apply_grown_window(agent, _compressor, _grown)
             plan = route_plan_for_agent(agent, compressor=_compressor)  # the grown window re-resolves the route
-            _should_compress_now = _compressor.should_compress(_preflight_tokens)
+            _should_compress_now = _request_verdict(agent, _compressor, _preflight_tokens, facts=_facts)[0].allow
     if _should_compress_now:
         _run_preflight_passes(
             agent, out, _compressor, _preflight_tokens, system_message, effective_task_id,
@@ -643,8 +656,9 @@ def _run_preflight_passes(
     from agent.compaction.modes.prepared import defer_for_running_prepared
     from agent.context_engine import automatic_compaction_status_message
     from agent.compaction.conversation_compression import (
-        compression_skipped_due_to_lock, conversation_history_after_compression, PREFLIGHT_COMPRESSION_STATUS_TEMPLATE,
+        compression_skipped_due_to_lock, PREFLIGHT_COMPRESSION_STATUS_TEMPLATE,
     )
+    from agent.compaction.transcript_anchors import conversation_history_after_compression
     from agent.turn_interrupt_exit import is_interrupt_requested
     from agent import turn_context as _tc
 
@@ -686,7 +700,9 @@ def _run_preflight_passes(
     )
     if _preflight_status:
         agent._emit_status(_preflight_status)
-    _max_preflight_passes = max(1, int(getattr(agent, "max_compression_attempts", 3) or 3))
+    from agent.compaction.turn.admission import compaction_config
+
+    _max_preflight_passes = compaction_config(agent).max_compression_attempts
     for _pass in range(_max_preflight_passes):
         _preflight_input = out.messages
         _orig_len = len(_preflight_input)
@@ -730,7 +746,7 @@ def _run_preflight_passes(
             agent, out.messages, out.conversation_history
         )
         _reset_retry_state_after_compaction(agent)
-        if not _compressor.should_compress(_preflight_tokens):
+        if not _request_verdict(agent, _compressor, _preflight_tokens)[0].allow:
             break
         if not _tc._compression_warrants_another_preflight_pass(
             _orig_tokens, _preflight_tokens, _compressor.threshold_tokens
@@ -776,7 +792,10 @@ def _engine_preflight_maintenance(
     """Engine-driven sub-threshold preflight maintenance: engines overriding
     ``should_compress_preflight()`` get exactly ONE ``compress()`` pass; a no-op never
     touches ``blocked``."""
-    from agent.compaction.conversation_compression import conversation_history_after_compression
+    from agent.compaction.transcript_anchors import conversation_history_after_compression
+    from agent.context_engine.contract import ContextEngine
+
+    # An optional engine hook: duck-typed engines outside the contract may publish it too.
     _engine_preflight = getattr(_compressor, "should_compress_preflight", None)
     if not callable(_engine_preflight):
         return
@@ -795,8 +814,8 @@ def _engine_preflight_maintenance(
     _turn_context_logger.info(
         "Engine-driven preflight maintenance: %s requested "
         "compress() at ~%s tokens (below %s threshold)",
-        getattr(_compressor, "name", type(_compressor).__name__),
-        f"{_preflight_tokens:,}", f"{getattr(_compressor, 'threshold_tokens', 0):,}",
+        _compressor.name if isinstance(_compressor, ContextEngine) else type(_compressor).__name__,
+        f"{_preflight_tokens:,}", f"{_compressor.threshold_tokens if isinstance(_compressor, ContextEngine) else 0:,}",
     )
     _engine_input = out.messages
     from agent.turn_context import save_input_before_compaction
@@ -823,7 +842,7 @@ def _rearm_uncompressed_overflow_warn(
     here we only RE-ARM the dedup once back under the window."""
     from agent import turn_context as _tc
 
-    _ctx_len = getattr(getattr(agent, "context_compressor", None), "context_length", None)
+    _ctx_len = getattr(agent.context_compressor, "context_length", None)
     if not (isinstance(_ctx_len, int) and _ctx_len > 0):
         return
     _raw_chars = 0
@@ -927,45 +946,6 @@ def _relief_before_summary(
     return "continue"
 
 
-def _overflow_decision(
-    request_tokens: int, threshold: int, context_window: int, *, post_truncation_tokens: Optional[int] = None,
-) -> CompactionDecision:
-    """The threshold-only ``CompactionDecision`` for a provider-proven overflow of ~``request_tokens``.
-
-    No latches: this only asks whether the rebuilt request still needs a forced pass; the latches are read
-    once, by that pass's admission (``_should_compress_now``), and judged by ``overflow_noop_deferral_reason``."""
-    from agent.compaction.decision import CompactionGuard, CompactionSnapshot, evaluate_compaction_decision
-
-    return evaluate_compaction_decision(
-        CompactionSnapshot(
-            prompt_tokens=request_tokens, threshold_tokens=threshold,
-            context_window=context_window, strategy="sync",
-            prepared_enabled=False, lock_held=False, turn_fits_window=False,
-            has_pending_prepared=False, is_overflow=True, new_messages_since_last_compaction=0,
-            post_truncation_tokens=post_truncation_tokens,
-        ),
-        CompactionGuard(),
-    )
-
-
-def _should_compress_now(compressor: Any, tokens: int, overflow: bool) -> tuple[bool, Optional[str]]:
-    """The engine's admission for this request, read once: ``(should_compress, block_reason)``.
-
-    A provider-proven overflow asks past the elective cooldown and, when the engine names it, keeps the block
-    reason (``structural_backoff:<s>``, ``ineffective``...) so the overflow verdict can tell a lapsing latch
-    from a fatal one without reading the latches again."""
-    from agent.compaction.summary import accepts_keyword_argument
-    from agent.context_engine.contract import ContextEngine
-
-    if not overflow:
-        return compressor.should_compress(tokens), None
-    if isinstance(compressor, ContextEngine) and accepts_keyword_argument(compressor.should_compress_info, "ignore_cooldown"):
-        return compressor.should_compress_info(tokens, ignore_cooldown=True)
-    if accepts_keyword_argument(compressor.should_compress, "ignore_cooldown"):
-        return compressor.should_compress(tokens, ignore_cooldown=True), None
-    return compressor.should_compress(tokens), None
-
-
 def _cooldown_block_reason(cooldown: Any) -> Optional[str]:
     """The ``cooldown:<s>`` block reason for an active summary-failure cooldown record, or None."""
     if not cooldown:
@@ -992,59 +972,53 @@ def overflow_noop_deferral_reason(agent: Any, request_tokens: int, signal: Optio
     provider-proven overflow that *signal* left unshrunk is a benign deferral; None when it may exhaust.
 
     *signal* is ``"lock"`` (another path holds the compaction lock) or a block reason: the one the pass
-    published, or the one admission declined with. A held lock or a latch that lapses on its own clock is
-    never proof the request cannot shrink, so it must not end the turn as ``compression_exhausted`` (the
-    gateway resets the session on that); a block that can be re-armed every turn (``unread_rows``) defers
-    a bounded number of consecutive overflow turns. Only those deferrals count; a lock wait, a self-clearing
-    pause, a committed compaction on any path, an answered request (with usage or without) or a session-state
-    reset clears the streak; a pass that committed nothing does not (``note_overflow_progress``)."""
+    published, the one admission declined with, or the one the session's ``on_overflow`` verdict named. A
+    held lock or a latch that lapses on its own clock is never proof the request cannot shrink, so it must
+    not end the turn as ``compression_exhausted`` (the gateway resets the session on that); a block that can
+    be re-armed every turn (``unread_rows``) defers a bounded number of consecutive overflow turns. Only those
+    deferrals count, in the agent's ``CompactionTurnState`` under the current session stamp; a lock wait, a
+    self-clearing pause, a committed compaction on any path, an answered request (with usage or without) or a
+    session-state reset clears the streak; a pass that committed nothing does not (``note_overflow_progress``)."""
     if not signal:
         return None
     from agent.compaction.decision import CompactionSnapshot, self_clearing
-    from agent.compaction.policy import CompactionPolicy
-    from agent.compaction.session import CompactionSession
-    from agent.context_engine.contract import ContextEngine
+    from agent.compaction.turn.admission import compaction_turn_state, decision_session, session_stamp
 
-    # The engine's own session holds the latches; one outside the contract gets a one-shot session over its
-    # window (``admission`` is always given here, so no latch is read either way).
-    engine = agent.context_compressor
-    session = engine.compaction_session if isinstance(engine, ContextEngine) else CompactionSession(
-        CompactionPolicy.from_config(None, int(engine.context_length or 0)),
-    )
+    # ``admission`` is always given here, so the session reads no latch.
+    session = decision_session(agent)
+    state, stamp = compaction_turn_state(agent), session_stamp(agent)
     lock = signal == "lock"
     storage_block = not lock and not self_clearing(signal)  # re-armed every turn while rows cannot be read
-    streak = _overflow_deferral_streak(agent) if storage_block else 0
     decision = session.evaluate(
         CompactionSnapshot(
             prompt_tokens=request_tokens, threshold_tokens=session.policy.threshold,
             context_window=session.policy.context_length, strategy="sync", prepared_enabled=False, lock_held=lock,
             turn_fits_window=False, has_pending_prepared=False, is_overflow=True,
-            new_messages_since_last_compaction=0, overflow_deferrals=streak,
+            new_messages_since_last_compaction=0,
+            overflow_deferrals=state.deferral_streak(stamp) if storage_block else 0,
         ),
         now_monotonic=time.monotonic(), now_wall=time.time(), admission=(False, None if lock else signal),
     )
     if not decision.is_benign_deferral:
         return None
-    agent._overflow_deferral_streak = streak + 1 if storage_block else 0
-    agent._overflow_deferral_session = _session_stamp(agent)
+    state.note_overflow_deferral(stamp, storage_block=storage_block)
     return "lock" if decision.action == "defer_lock" else "transient_block"
 
 
 def _session_stamp(agent: Any) -> tuple[Any, int]:
-    """The session *and* the session-state reset that overflow bookkeeping was recorded in. The id alone
-    is not enough: switching to another chat and back (``/resume``) returns to the same id, but every
-    switch goes through ``reset_session_state``, which advances the epoch."""
-    return agent.session_id, int(vars(agent).get("_session_reset_epoch", 0) or 0)
+    """See ``admission.session_stamp`` (the one definition)."""
+    from agent.compaction.turn.admission import session_stamp
+
+    return session_stamp(agent)
 
 
 def _overflow_deferral_streak(agent: Any) -> int:
     """Consecutive ``unread_rows`` overflow deferrals counted since the agent's last session-state reset. A
     run counted before a ``/new``, ``/resume`` or ``/branch`` (or before a switch away and back) is not this
     session's run."""
-    state = vars(agent)
-    if state.get("_overflow_deferral_session") != _session_stamp(agent):
-        return 0
-    return int(state.get("_overflow_deferral_streak") or 0)
+    from agent.compaction.turn.admission import compaction_turn_state
+
+    return compaction_turn_state(agent).deferral_streak(_session_stamp(agent))
 
 
 def note_overflow_progress(agent: Any) -> None:
@@ -1052,17 +1026,22 @@ def note_overflow_progress(agent: Any) -> None:
     run of ``unread_rows`` overflow deferrals and forgets a request resent through a summary cooldown.
     Called by the one place each event happens (the compaction commit and the accepted-response ledger),
     so every compaction path and every reply, with usage or without, clears the same state."""
-    agent._overflow_deferral_streak = 0
-    agent._overflow_cooldown_resend = None
+    from agent.compaction.turn.admission import compaction_turn_state
+
+    compaction_turn_state(agent).note_overflow_progress()
 
 
 def _note_cooldown_resend(agent: Any, cooldown: Any) -> None:
     """A provider-rejected request is resent during a summary cooldown because the local estimate says it
     now fits. Remember the window it was judged against and when the cooldown lapses."""
+    from agent.compaction.turn.admission import compaction_turn_state
+
     remaining = cooldown.get("remaining_seconds") if isinstance(cooldown, dict) else None
     seconds = float(remaining) if isinstance(remaining, (int, float)) and not isinstance(remaining, bool) else 0.0
-    window = int(agent.context_compressor.context_length or 0)
-    agent._overflow_cooldown_resend = (_session_stamp(agent), window, time.monotonic() + max(0.0, seconds))
+    compaction_turn_state(agent).record_cooldown_resend(
+        _session_stamp(agent), int(agent.context_compressor.context_length or 0),
+        time.monotonic() + max(0.0, seconds),
+    )
 
 
 def cooldown_resend_deferral(
@@ -1073,14 +1052,15 @@ def cooldown_resend_deferral(
     was judged against, compressing now would buy the summary calls the cooldown exists to prevent, and
     exhausting would reset a chat that only has to wait: defer the turn (``transient_block``). Returns the
     deferred turn result, or None when recovery should proceed. Consumes the record either way."""
-    record = vars(agent).get("_overflow_cooldown_resend")
-    agent._overflow_cooldown_resend = None
-    if not isinstance(record, tuple) or len(record) != 3:
+    from agent.compaction.turn.admission import compaction_turn_state
+
+    state = compaction_turn_state(agent)
+    if state.overflow_cooldown_resend is None:
         return None
-    stamp, window, cooldown_until = record
-    if stamp != _session_stamp(agent) or time.monotonic() >= cooldown_until:
+    record = state.take_cooldown_resend(_session_stamp(agent), time.monotonic())
+    if record is None:
         return None
-    if int(agent.context_compressor.context_length or 0) < window:
+    if int(agent.context_compressor.context_length or 0) < record.window:
         return None  # the provider stated a smaller window: compressing to it is real progress
     from agent.conversation_loop import _compression_deferred_result
 
@@ -1108,8 +1088,9 @@ def run_preflight_compression(
     system_message: Any, user_message: Any, max_compression_attempts: int, effective_task_id: Any,
     turn_compaction_guard: TurnCompactionGuard, turn_start: Optional[int] = None,
 ) -> PreflightGateVerdict:
-    """Mirror of the turn-prologue guard chain (defer on noisy estimate → skip in failure
-    cooldown → ``should_compress``), rebinding the loop locals on ``v`` and setting
+    """The pre-API decision, asked of the agent's ``CompactionSession.before_request`` (host holds: attempt
+    budget, review fork, progress latch, noisy estimate, failure cooldown; then the engine's latches), rebinding
+    the loop locals on ``v`` and setting
     ``v.action``. A compression pass that never reaches the provider refunds the
     call/budget in every branch (skip, re-run, timeout) so ``api_call_count`` never
     over-reports; a lock/transient skip, or a proactive pass that timed out on a request
@@ -1123,9 +1104,9 @@ def run_preflight_compression(
     from agent.turn_context import _review_fork_first_request_pending, timed_out_request_fits_window
     from agent.compaction.modes.prepared import defer_for_running_prepared
     from agent.turn_interrupt_exit import is_interrupt_requested
-    from agent.compaction.conversation_compression import (
-        context_compression_timed_out, conversation_history_after_compression, PRE_API_COMPRESSION_STATUS_TEMPLATE,
-    )
+    from agent.compaction.conversation_compression import PRE_API_COMPRESSION_STATUS_TEMPLATE
+    from agent.compaction.persistence.locks import context_compression_timed_out
+    from agent.compaction.transcript_anchors import conversation_history_after_compression
     from agent.compaction.route_plan import route_plan_for_agent
     from agent.conversation_loop import (
         _COMPRESSION_TIMEOUT_FINAL_RESPONSE, _HANDOFF_SKIP_FINAL_RESPONSE,
@@ -1144,27 +1125,31 @@ def run_preflight_compression(
         )
 
     agent._deferred_prepared_pass = None
+    from agent.compaction.turn.admission import RequestFacts, is_latch_block
+
     _noop_signal: Optional[str] = None
-    _admission: tuple[bool, Optional[str]] = (False, None)
-    _eligible = (
-        agent.compression_enabled
-        and len(v.messages) > 1
-        and v.compression_attempts < max_compression_attempts
-    )
-    if _eligible:
+    _verdict = None
+    _many = len(v.messages) > 1
+    if _many and agent.compression_enabled and v.compression_attempts < max_compression_attempts:
         # Aux clamp must land before the first compaction fires on the main-window threshold (#114707).
         # Before the cooldown read: a moved compression route clears the previous summariser's cooldown.
         ensure_compression_feasibility_checked(agent, request_pressure_tokens)
-    _compression_cooldown = getattr(
-        compressor, "get_active_compression_failure_cooldown", lambda: None
-    )()
+    _compression_cooldown = _active_cooldown(compressor)
+    _facts = RequestFacts(
+        attempts_remaining=max_compression_attempts - v.compression_attempts,
+        cooldown=_cooldown_block_reason(_compression_cooldown),
+        review_fork_pending=_review_fork_first_request_pending(agent),
+        preflight_blocked=bool(v._preflight_compression_blocked),
+        defer_to_real_usage=bool(defer_preflight(request_pressure_tokens)),
+    )
+    _engine_reading = None
+    if _many:
+        # The session decides; a provider-proven overflow is re-checked past the elective holds and cooldown latch.
+        _verdict, _engine_reading = _request_verdict(
+            agent, compressor, request_pressure_tokens, overflow=provider_overflow_preflight, facts=_facts,
+        )
     if (
-        _eligible
-        and not _review_fork_first_request_pending(agent)
-        and (not v._preflight_compression_blocked or provider_overflow_preflight)
-        and (not defer_preflight(request_pressure_tokens) or provider_overflow_preflight)
-        and not _compression_cooldown
-        and (_admission := _should_compress_now(compressor, request_pressure_tokens, provider_overflow_preflight))[0]
+        _verdict is not None and _verdict.allow
         and not defer_for_running_prepared(
             agent, v.messages, request_pressure_tokens, provider_overflow=provider_overflow_preflight,
             active_system_prompt=v.active_system_prompt,
@@ -1289,25 +1274,24 @@ def run_preflight_compression(
         finally:
             reattach_undispatched_steer_rows(v.messages, _detached_steers)
     elif (
-        _eligible and not provider_overflow_preflight and not defer_preflight(request_pressure_tokens)
-        and _compression_cooldown
+        _verdict is not None and _engine_reading is not None and not provider_overflow_preflight
+        and _facts.cooldown and _verdict.reason == _facts.cooldown
+        and (_block_reason := _engine_reading()[1])
     ):
-        # Summary-LLM cooldown blocks compression: deduped warning only when over
-        # threshold (should_compress_info reason is None below it).
-        _block_reason = _blocked_compress_reason(compressor, request_pressure_tokens)
-        if _block_reason:
-            agent._warn_context_overflow_blocked(
-                _block_reason, request_pressure_tokens,
-                route_plan_for_agent(agent, compressor=compressor).threshold_tokens,
-            )
-    elif not agent.compression_enabled and len(v.messages) > 1:
+        # Summary-LLM cooldown blocks compression: deduped warning only when the engine says the request is
+        # over its threshold (it names no block reason below it).
+        agent._warn_context_overflow_blocked(
+            _block_reason, request_pressure_tokens,
+            route_plan_for_agent(agent, compressor=compressor).threshold_tokens,
+        )
+    elif _verdict is not None and _verdict.reason == "disabled":
         # Uncompressed session guard: compression is disabled, so warn (deduped) when
         # the request exceeds the context window; the turn-context preflight re-arms.
-        _ctx_len = getattr(getattr(agent, "context_compressor", None), "context_length", None)
-        if isinstance(_ctx_len, int) and _ctx_len > 0 and request_pressure_tokens > _ctx_len:
-            _warn_fn = getattr(agent, "_warn_uncompressed_context_overflow", None)
-            if callable(_warn_fn):
-                _warn_fn(request_pressure_tokens, _ctx_len)
+        from agent.compaction.protocols import NoticeSink
+
+        _ctx_len = compressor.context_length
+        if isinstance(_ctx_len, int) and _ctx_len > 0 and request_pressure_tokens > _ctx_len and isinstance(agent, NoticeSink):
+            agent._warn_uncompressed_context_overflow(request_pressure_tokens, _ctx_len)
 
     if provider_overflow_preflight:
         # Recovery passes spent, or another gate blocks the forced preflight (e.g. an uncompressible
@@ -1319,9 +1303,10 @@ def run_preflight_compression(
         # through it would buy another summary call on a route that just failed. Fit is checked first, so a
         # rebuilt request the model can read is sent rather than deferred.
         if not request_fits_with_output_reserve(agent, request_pressure_tokens):
+            _held = _verdict.reason if _verdict is not None and is_latch_block(_verdict) else None
             return _done("return", _overflow_noop_deferral(
                 agent, v, request_pressure_tokens,
-                _noop_signal or _admission[1] or _cooldown_block_reason(_compression_cooldown),
+                _noop_signal or _held or _cooldown_block_reason(_compression_cooldown),
             ) or _exhausted_result())
         if _compression_cooldown:
             # Sent on a local estimate: a second rejection while the cooldown holds defers rather than
@@ -1352,7 +1337,7 @@ def compress_after_tool_results(
     active_system_prompt: Any, conversation_history: Any, compression_attempts: int,
     max_compression_attempts: int, effective_task_id: Any, final_response: Any,
     turn_exit_reason: Any, current_turn_user_idx: int, turn_compaction_guard: TurnCompactionGuard,
-    plugin_user_context: Any = "", ext_prefetch_cache: Any = "",
+    plugin_user_context: Any = "", ext_prefetch_cache: Any = "", recall_state: Any = None,
 ) -> PostToolCompressionVerdict:
     """Post-tool-call compression decision. Pressure comes from API-reported
     ``prompt_tokens`` (a tight lower bound; thinking models inflate completion tokens),
@@ -1364,7 +1349,8 @@ def compress_after_tool_results(
     from agent.compaction._feasibility import ensure_compression_feasibility_checked
     from agent.compaction.modes.prepared import defer_for_running_prepared
     from agent.compaction.route_plan import route_plan_for_agent
-    from agent.compaction.conversation_compression import compression_skipped_due_to_lock, conversation_history_after_compression
+    from agent.compaction.conversation_compression import compression_skipped_due_to_lock
+    from agent.compaction.transcript_anchors import conversation_history_after_compression
     from agent.conversation_loop import (
         _HANDOFF_SKIP_FINAL_RESPONSE, _midturn_request_pressure_tokens,
         _should_skip_model_call_for_reference_handoff,
@@ -1384,7 +1370,7 @@ def compress_after_tool_results(
     _compressor = agent.context_compressor
     # A new checkpoint must reach the provider before stale usage can trigger
     # local compression, overflow warnings, or destructive tool-result pruning.
-    if bool(getattr(_compressor, "awaiting_real_usage_after_compression", False)):
+    if _awaiting_real_usage(_compressor):
         return _verdict(False)
     # Real usage decides: the anchor is the provider's last prompt count plus a rough delta for
     # ONLY the tool results appended since (the raw last_prompt_tokens ignores them). Right after
@@ -1408,20 +1394,19 @@ def compress_after_tool_results(
             estimate_request_tokens_rough(messages, tools=request_tools(agent, agent.tools) or None),
         )
 
+    from agent.compaction.turn.admission import ATTEMPTS_EXHAUSTED, TURN_GUARD_PAUSED, RequestFacts, is_latch_block
+
     if agent.compression_enabled and compression_attempts < max_compression_attempts:
         ensure_compression_feasibility_checked(agent, _real_tokens)
         # A mid-turn model switch or fallback re-derives a plugin engine's trigger: resolving the plan has
-        # an over-window one adopt the plan's again before ``should_compress`` below.
+        # an over-window one adopt the plan's again before the session asks the engine below.
         route_plan_for_agent(agent, compressor=_compressor)
-    if (
-        agent.compression_enabled
-        and compression_attempts < max_compression_attempts
-        and not bool(
-            getattr(_compressor, "awaiting_real_usage_after_compression", False)
-        )
-        and not turn_compaction_guard.admits_skip(agent, _real_tokens)
-        and _compressor.should_compress(_real_tokens)
-    ):
+    _decision, _admission = _request_verdict(agent, _compressor, _real_tokens, facts=RequestFacts(
+        attempts_remaining=max_compression_attempts - compression_attempts,
+        awaiting_real_usage=_awaiting_real_usage(_compressor),
+        turn_guard_paused=turn_compaction_guard.admits_skip(agent, _real_tokens),
+    ))
+    if _decision.allow:
         if defer_for_running_prepared(agent, messages, _real_tokens, active_system_prompt=active_system_prompt):
             return _verdict(False)
         _projected = _project_instead_of_summary(
@@ -1429,6 +1414,7 @@ def compress_after_tool_results(
             current_pressure_tokens=_real_tokens,
             request_context=_unstamped_request_context(
                 messages, current_turn_user_idx, ext_prefetch_cache or "", plugin_user_context or "",
+                agent=agent, recall_state=recall_state,
             ))
         if _projected is not messages:
             messages = _projected
@@ -1478,19 +1464,19 @@ def compress_after_tool_results(
                 turn_exit_reason = "compaction_handoff_not_actionable"
                 return _verdict(True)
             current_turn_user_idx = _reanchor(agent, messages, user_message)
-    elif agent.compression_enabled:
+    elif _decision.reason != "disabled":
         # Over threshold but compression blocked (cooldown/anti-thrash): deduped
-        # warning so context can't silently overflow. ``attempts_spent`` names the
-        # attempts_exhausted lockout when the engine says RUN but the per-turn
-        # budget is spent (#101889). A turn-paused guard already warned once: no attempts claim.
-        _block_reason = _blocked_compress_reason(
-            _compressor, _real_tokens,
-            attempts_spent=None if turn_compaction_guard.paused else compression_attempts,
-        )
+        # warning so context can't silently overflow. An exhausted per-turn budget is named
+        # ``attempts_exhausted:<n>`` when the engine would otherwise run (#101889); a turn-paused
+        # guard already warned once, so it makes no attempts claim.
+        _block_reason = _decision.reason if is_latch_block(_decision) else None
+        if _decision.reason in (ATTEMPTS_EXHAUSTED, TURN_GUARD_PAUSED):
+            _engine_allows, _engine_reason = _admission()
+            _block_reason = _engine_reason
+            if _engine_allows and _decision.reason == ATTEMPTS_EXHAUSTED and not turn_compaction_guard.paused:
+                _block_reason = f"attempts_exhausted:{compression_attempts}"
         if _block_reason:
-            agent._warn_context_overflow_blocked(
-                _block_reason, _real_tokens, int(getattr(_compressor, "threshold_tokens", 0) or 0)
-            )
+            agent._warn_context_overflow_blocked(_block_reason, _real_tokens, int(_compressor.threshold_tokens or 0))
         from agent.interrupt_control import (
             detach_undispatched_steer_rows,
             reattach_undispatched_steer_rows,
@@ -1566,7 +1552,7 @@ def _project_instead_of_summary(
             result = _proactive_tool_result_prune(
                 agent, compressor, messages, 0, turn_start=turn_start, effective_task_id=effective_task_id,
                 cold_cache=True, account_as_cold=prompt_cache_is_cold(agent),
-                accept=lambda projected: not compressor.should_compress(_projected_pressure(projected)))
+                accept=lambda projected: not _request_verdict(agent, compressor, _projected_pressure(projected))[0].allow)
             if result is not messages:
                 # Re-priced on the rows without staged steers, before they are reattached.
                 repriced = _repriced_anchors(agent, anchor if anchored_before is not None else None, messages, result)
@@ -1616,10 +1602,14 @@ def _commit_projected_sizes(agent: Any, compressor: Any, anchor: Any, usage: Opt
 
 def _unstamped_request_context(
     messages: list[dict[str, Any]], current_turn_user_idx: int,
-    ext_prefetch_cache: str, plugin_user_context: str,
+    ext_prefetch_cache: str, plugin_user_context: str, *, agent: Any = None, recall_state: Any = None,
 ) -> str:
-    """Return turn-injected context only when not already stamped onto the measured user row."""
-    from agent.turn_context import compose_multimodal_context_part
+    """Return turn-injected context only when not already stamped onto the measured user row. A stamp that is not the full
+    composition (recall the model can already see left out of it) is still what the next request sends: with the turn's
+    ``recall_state`` the measured row adds exactly ``request_context_increment`` (the recall a stamped string row still lacks,
+    else nothing); when that is undecidable (an unstamped row that composes live) or without the state, the whole composition
+    is counted as before."""
+    from agent.memory_context import compose_multimodal_context_part, request_context_increment
     ctx = compose_multimodal_context_part(ext_prefetch_cache, plugin_user_context) or ""
     if not ctx or not (0 <= current_turn_user_idx < len(messages)):
         return ctx
@@ -1635,6 +1625,11 @@ def _unstamped_request_context(
         for part in content
     ):
         return ""
+    if agent is not None and recall_state is not None:
+        increment = request_context_increment(agent, recall_state, messages, current_turn_user_idx, ext_prefetch_cache,
+                                              plugin_user_context)
+        if increment is not None:
+            return increment
     return ctx
 
 
@@ -1689,6 +1684,7 @@ def _prune_hook(compressor: Any, *, explicit_accept: bool = False) -> Any:
     """The engine's ``prune_tool_results_only`` hook, or None. ``explicit_accept``: only an engine that
     declares ``accept`` by name (a ``**kwargs`` hook would ignore the fit check and commit anyway)."""
     from agent.compaction.summary import accepts_keyword_argument
+    # An optional engine hook (``ContextEngine`` declares it; duck-typed engines may publish it too).
     prune = getattr(compressor, "prune_tool_results_only", None)
     if not callable(prune) or (explicit_accept and not accepts_keyword_argument(prune, "accept", explicit=True)):
         return None
@@ -1710,8 +1706,9 @@ def _proactive_tool_result_prune(
     tool iteration); the material stays in context for the checkpointed threshold compaction.
     """
     from agent.compaction.summary import accepts_keyword_argument
-    from agent.compaction.conversation_compression import _reset_read_dedup_caches
-    if getattr(agent, "compression_checkpoint_required", False) is True:
+    from agent.compaction.turn.admission import compaction_config
+
+    if compaction_config(agent).compression_checkpoint_required:
         from agent.compaction.persistence.store import (
             _prune_would_have_run, _record_checkpoint_gate_suppression,
         )
@@ -1748,9 +1745,22 @@ def _proactive_tool_result_prune(
     # _DB_PERSISTED_MARKER, and on a stale in-place flag the helper could seed unpersisted rows.
     if not pruned_n or pruned_msgs is messages:
         return messages
+    return publish_committed_prune(agent, messages, pruned_msgs, pruned_n, effective_task_id)
+
+
+def publish_committed_prune(
+    agent: Any, messages: list, pruned_msgs: list, pruned_n: int, effective_task_id: Any, *,
+    overflow_reason: str | None = None,
+) -> list:
+    """After a tool-result prune committed (proactive, or provider-overflow recovery with ``overflow_reason``):
+    publish it and reset the repeat-read dedup. Returns ``pruned_msgs``."""
+    from agent.tool_guardrails import _reset_read_dedup_caches
     from agent.compaction.ui.display import publish_prune
 
-    publish_prune(agent, messages, pruned_msgs, pruned_n)
+    # The proactive prune keeps the four-argument call: ``ui.display`` loads with the agent, so a process that
+    # outlived ``hermes update`` may hold a copy without ``overflow_reason`` while this module loads fresh.
+    reason = {} if overflow_reason is None else {"overflow_reason": overflow_reason}
+    publish_prune(agent, messages, pruned_msgs, pruned_n, **reason)
     if effective_task_id is not None:
         # A committed prune is a content-loss boundary like compaction: demoted skill_view / read_file
         # bodies survive only as one-line markers, so the repeat-read dedup must stop answering
@@ -1781,6 +1791,7 @@ def run_preflight_gate(
     from agent.turn_context import _compression_warrants_another_preflight_pass
     from agent.conversation_loop import _ollama_context_limit_error
     from agent.compaction.route_plan import route_plan_for_agent
+    from agent.compaction.turn.admission import decision_session, overflow_needs_pass
 
     v = PreflightGateVerdict(
         action="fallthrough", pending_moa_prepared_request=pending_moa_prepared_request,
@@ -1809,16 +1820,14 @@ def run_preflight_gate(
         return v
 
     # Pre-API pressure check: tool results grow a turn and last_prompt_tokens lags
-    # them. Mirror the turn-prologue guard chain: defer on noisy estimate, skip in
-    # failure cooldown, then should_compress().
+    # them. The session decides (``run_preflight_compression``).
     _compressor = agent.context_compressor
     _plan = route_plan_for_agent(agent, compressor=_compressor)
     _preflight_threshold = _plan.threshold_tokens
     # Post-truncation re-check: a rebuilt request already under the threshold needs no forced pass.
-    _provider_overflow_preflight = bool(_provider_overflow_recovery_pending) and _overflow_decision(
-        request_pressure_tokens, _preflight_threshold, _plan.context_window,
-        post_truncation_tokens=request_pressure_tokens if _preflight_threshold > 0 else None,
-    ).action != "none"
+    _provider_overflow_preflight = bool(_provider_overflow_recovery_pending) and overflow_needs_pass(
+        decision_session(agent), request_pressure_tokens,
+    )
     if _provider_overflow_recovery_pending and not _provider_overflow_preflight:
         # The outer-loop rebuild includes system prompt, request-only injections and
         # tool schemas; only that full request with output runway may be sent.
@@ -1846,10 +1855,7 @@ def run_preflight_gate(
         provider_overflow_preflight=_provider_overflow_preflight,
         # An anchored figure is real usage + delta: never deferred. Only a whole-context rough
         # estimate waits for the provider's count.
-        defer_preflight=(
-            (lambda _t: False) if getattr(agent, "_request_pressure_anchored", False)
-            else getattr(_compressor, "should_defer_preflight_to_real_usage", lambda _t: False)
-        ),
+        defer_preflight=lambda tokens: _defers_to_real_usage(agent, _compressor, tokens),
         moa_prepared_request=_moa_prepared_request, system_message=system_message,
         user_message=user_message, max_compression_attempts=max_compression_attempts,
         effective_task_id=effective_task_id, turn_compaction_guard=turn_compaction_guard,

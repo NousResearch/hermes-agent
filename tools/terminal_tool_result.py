@@ -296,6 +296,7 @@ def finalize_foreground_result(
     *, command: str, result: dict, env: Any, env_type: str, effective_task_id: str,
     task_id: Optional[str], session_id: Optional[str], session_key: str,
     workdir: Optional[str], command_cwd: Optional[str], approval_note: Optional[str],
+    run_budget_timeout: bool = False,
 ) -> str:
     """Turn a raw ``env.execute`` result into the tool's JSON result string."""
     from tools.terminal_tool import record_session_cwd
@@ -332,7 +333,10 @@ def finalize_foreground_result(
     output = model_facing_output(command, output, returncode, effective_task_id, env_type, at_least=cut_length)
 
     exit_note = _interpret_exit_code(command, returncode)
-    failure_hint = _failure_hint(command, returncode, output, exit_note)
+    failure_hint = (
+        "Command stopped at the run budget limit. Use the partial output to finish."
+        if run_budget_timeout else _failure_hint(command, returncode, output, exit_note)
+    )
     # cwd echo when the command changed directory (gated on the observation
     # flag so an interrupted command can't echo another session's cwd).
     changed_cwd = None

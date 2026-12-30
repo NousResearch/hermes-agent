@@ -21,10 +21,13 @@ Covers:
 3. Normalization of the config/CLI value
    (``agent.agent_init._normalize_run_budget_seconds``): dormant on
    null/invalid/non-positive input.
+
+4. Blocking terminal commands and process waits leave time for the final turn.
 """
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 
@@ -218,6 +221,152 @@ def test_local_stream_patience_is_independent_of_run_budget(monkeypatch, tmp_pat
     agent._run_budget_started_at = time.time() - 800
     call._resolve_stale_timeout()
     assert call._stream_stale_timeout == without_clock == 900.0
+
+
+# A call starts before the 80% wrap-up notice. Waiting for its whole tool
+# timeout would strand the agent inside the call until the harness kills it.
+@pytest.mark.parametrize(("budget", "elapsed", "requested", "approval_delay", "expected"), [
+    (100, 75, 60, 0, 20),
+    (100, 75, None, 0, 20),
+    (100, 75, 3, 0, 3),
+    (10, 4, 60, 0, 5),
+    (100, 75, 60, 8, 12),
+    (100, 75, 60, 20, None),
+    (100, 94.5, 60, 0, None),
+    (100, 95, 60, 0, None),
+    (None, 75, 60, 0, 60),
+    (100, None, 60, 0, 60),
+])
+def test_foreground_command_leaves_time_to_finish(
+    monkeypatch, tmp_path, budget, elapsed, requested, approval_delay, expected,
+):
+    from unittest.mock import Mock
+    from tests.agent.test_run_agent import _mock_assistant_msg, _mock_tool_call
+    from tools import terminal_tool
+
+    agent = _make_agent(tmp_path, monkeypatch, run_budget_seconds=budget, enabled_toolsets=["terminal"])
+    monkeypatch.setattr(time, "time", lambda: 1000.0)
+    agent._run_budget_started_at = None if elapsed is None else time.time() - elapsed
+    monkeypatch.setenv("TERMINAL_TIMEOUT", "180")
+    env = Mock(host_cwd=None, cwd=str(tmp_path))
+    env.execute.return_value = {"output": "partial", "returncode": 124, "hermes_timed_out": True}
+    monkeypatch.setattr(terminal_tool, "_acquire_env", lambda *_: env)
+    if approval_delay:
+        def approve(*args, **kwargs):
+            monkeypatch.setattr(time, "time", lambda: 1000.0 + approval_delay)
+            return terminal_tool._ApprovalVerdict(approved_run=True)
+
+        monkeypatch.setattr(terminal_tool, "_run_approval_guards", approve)
+
+    args = {"command": "echo partial"}
+    if requested is not None:
+        args["timeout"] = requested
+    call = _mock_tool_call("terminal", json.dumps(args))
+    messages = []
+    agent._execute_tool_calls_sequential(_mock_assistant_msg(tool_calls=[call]), messages, "budget-test")
+
+    if expected is None:
+        env.execute.assert_not_called()
+        assert "run budget" in messages[-1]["content"].lower()
+    else:
+        assert env.execute.call_args.kwargs["timeout"] == expected
+        content = messages[-1]["content"]
+        assert "partial" in content
+        if expected < (requested or 180):
+            assert "run budget" in content
+            assert "Raise timeout" not in content
+        else:
+            assert "run budget" not in content.lower()
+
+
+@pytest.mark.parametrize(("elapsed", "requested", "expected"), [
+    (75, None, 20),
+    (75, 50, 20),
+    (75, 3, 3),
+    (96, None, 0),
+    (105, 60, 0),
+])
+def test_process_wait_returns_partial_output_within_run_budget(
+    monkeypatch, tmp_path, elapsed, requested, expected,
+):
+    from types import SimpleNamespace
+    from terminal_backends import process_registry as pr
+    from tests.agent.test_run_agent import _mock_assistant_msg, _mock_tool_call
+    from tools import process_registry_wait_policy
+
+    agent = _make_agent(tmp_path, monkeypatch, run_budget_seconds=100, enabled_toolsets=["terminal"])
+    monkeypatch.setattr(time, "time", lambda: 1000.0)
+    agent._run_budget_started_at = time.time() - elapsed
+    monkeypatch.setenv("TERMINAL_TIMEOUT", "60")
+    session = pr.ProcessSession(id="proc_budget", command="build", task_id="budget-test", output_buffer="partial")
+    monkeypatch.setitem(pr.process_registry._running, session.id, session)
+    monkeypatch.setattr(process_registry_wait_policy, "_state", {})
+    # Advance only the registry's clock, so a broken cap never stalls the suite.
+    waited = 0.0
+
+    def advance(timeout):
+        nonlocal waited
+        waited += timeout
+
+    monkeypatch.setattr(pr, "time", SimpleNamespace(monotonic=lambda: waited, time=time.time))
+    monkeypatch.setattr(session._completion_event, "wait", advance)
+    args = {"action": "wait", "session_id": session.id}
+    if requested is not None:
+        args["timeout"] = requested
+    call = _mock_tool_call("process_manage", json.dumps(args))
+    messages = []
+    agent._execute_tool_calls_concurrent(_mock_assistant_msg(tool_calls=[call]), messages, "budget-test")
+
+    assert waited == expected
+    assert "partial" in messages[-1]["content"]
+    assert "process_running" in messages[-1]["content"]
+    if expected < (requested or 60):
+        assert "run budget" in messages[-1]["content"]
+    assert not session.exited
+
+
+@pytest.mark.parametrize("budget", [3.2, None])
+@pytest.mark.parametrize("mode", ["foreground", "wait"])
+def test_real_local_blocking_controls(monkeypatch, tmp_path, budget, mode):
+    """Same real command with and without a cutoff. A wait must not kill it."""
+    from types import SimpleNamespace
+    from agent.tool_executor_deadline import with_run_budget
+    from terminal_backends.process_registry import ProcessRegistry
+    from tools.context import tool_wait_deadline
+    from tools.terminal_tool import terminal_tool, _evict_environment_for_task
+
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
+    monkeypatch.setenv("TERMINAL_TIMEOUT", "10")
+    task = f"budget-{tmp_path.name}"
+    command = "echo started; sleep 5; echo finished"
+    registry = ProcessRegistry()
+    session = registry.spawn_local(command, cwd=str(tmp_path), task_id=task) if mode == "wait" else None
+
+    @with_run_budget
+    def invoke(agent):
+        if session:
+            return registry.wait(session.id, timeout=8)
+        return json.loads(terminal_tool(command, timeout=8, task_id=task, workdir=str(tmp_path)))
+
+    try:
+        before = tool_wait_deadline.get()
+        result = invoke(SimpleNamespace(run_budget_seconds=budget, _run_budget_started_at=time.time()))
+        assert tool_wait_deadline.get() == before
+        assert "started" in result["output"], result
+        assert ("finished" in result["output"]) == (budget is None)
+        assert ("run budget" in json.dumps(result)) == (budget is not None)
+        if session:
+            assert result["status"] == ("timeout" if budget else "exited")
+            if budget:
+                assert result["process_running"] and not session.exited
+                assert "finished" in registry.wait(session.id, timeout=8)["output"]
+        else:
+            assert result["exit_code"] == (124 if budget else 0)
+    finally:
+        if session and not session.exited:
+            registry.kill_process(session.id)
+        _evict_environment_for_task(task)
 
 
 # ── wrap-up injection one-time-ness ────────────────────────────────────────

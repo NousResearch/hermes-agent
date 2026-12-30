@@ -812,6 +812,8 @@ def _timed_sync_run(monkeypatch, sentences, *, synth_s=0.12, play_s=0.12,
 
     def fake_synth(text, output_path):
         t0 = time.monotonic() - origin
+        with lock:
+            events.append(("attempt", text, t0, t0))
         if _hit(synth_fail_on, text):
             raise RuntimeError("synth exploded")
         if _hit(synth_envelope_fail_on, text):
@@ -895,31 +897,36 @@ def test_sync_pipeline_gives_up_after_two_failures_in_a_row(monkeypatch):
 
 def test_sync_pipeline_failure_streak_resets_on_success(monkeypatch):
     """Failures that are not consecutive must not add up to the give-up: a spoken sentence in
-    between resets the streak, so an occasional hiccup does not mute the rest of the reply."""
+    between resets the streak, so an occasional hiccup (an exception or an error envelope) does
+    not mute the rest of the reply."""
     sentences = ["Alpha sentence spoken first. ", "Bravo sentence explodes here. ",
-                 "Charlie sentence spoken next. ", "Delta sentence explodes too. ",
+                 "Charlie sentence spoken next. ", "Delta sentence returns an error. ",
                  "Echo sentence still plays. "]
     events, _stop, done = _timed_sync_run(monkeypatch, sentences,
-                                          synth_fail_on=("Bravo", "Delta"))
+                                          synth_fail_on="Bravo",
+                                          synth_envelope_fail_on="Delta")
 
     synths = [e[1].split()[0] for e in events if e[0] == "synth"]
+    plays = [e for e in events if e[0] == "play"]
     assert synths == ["Alpha", "Charlie", "Echo"]
+    assert len(plays) == 3
     assert done.is_set()
 
 
 def test_sync_pipeline_envelope_failures_count_toward_give_up(monkeypatch):
-    """A failure envelope with no audio (bad key, provider error) counts like an exception:
-    two in a row stop the pipeline instead of grinding through the remaining sentences."""
-    sentences = ["Alpha sentence spoken first. ", "Bravo sentence returns an error. ",
-                 "Charlie sentence returns an error too. ", "Delta sentence never tried. ",
-                 "Echo sentence never tried either. "]
+    """A failure envelope with no audio (bad key, provider error) counts like an exception: two
+    in a row — from the very first sentence — stop the pipeline after two attempts, not one."""
+    sentences = ["Alpha sentence returns an error. ", "Bravo sentence returns an error too. ",
+                 "Charlie sentence never tried. ", "Delta sentence never tried either. "]
     events, _stop, done = _timed_sync_run(monkeypatch, sentences,
-                                          synth_envelope_fail_on=("Bravo", "Charlie"))
+                                          synth_envelope_fail_on=("Alpha", "Bravo"))
 
-    synths = [e[1].split()[0] for e in events if e[0] == "synth"]
+    attempts = [e[1].split()[0] for e in events if e[0] == "attempt"]
+    synths = [e for e in events if e[0] == "synth"]
     plays = [e for e in events if e[0] == "play"]
-    assert synths == ["Alpha"]
-    assert len(plays) == 1
+    assert attempts == ["Alpha", "Bravo"]
+    assert synths == []
+    assert plays == []
     assert done.is_set()
 
 

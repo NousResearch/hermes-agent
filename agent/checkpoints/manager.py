@@ -212,6 +212,24 @@ def _validate_file_path(file_path: str, working_dir: str) -> Optional[str]:
 # Path / hash helpers
 # ---------------------------------------------------------------------------
 
+def _selection_from_cwd(file_path: str, cwd_dir: str, abs_dir: str, ls_tree_out: str) -> str:
+    """``file_path`` from a project-subfolder cwd, as the checkpoint's root-relative name.
+
+    A name that exists there as printed by ``/rollback diff`` wins (a copied path always restores
+    that file); else the cwd-relative reading is used when it exists (``memo.txt`` in ``project/pkg``
+    names ``pkg/memo.txt``). Anything else is left root-relative, git's own reading.
+    """
+    tree_paths = {record.split("\t", 1)[1] for record in ls_tree_out.split("\x00") if "\t" in record}
+    if file_path in tree_paths:
+        return file_path
+    from_cwd = os.path.normpath(os.path.join(os.path.relpath(cwd_dir, abs_dir), file_path))
+    if from_cwd in tree_paths:
+        return from_cwd
+    if file_path.startswith(":") or not {"*", "?", "["} & set(file_path):
+        return file_path
+    return from_cwd  # a glob typed in the subfolder selects what is below it
+
+
 def _normalize_path(path_value: str) -> Path:
     """Return a canonical absolute path for checkpoint operations."""
     return Path(path_value).expanduser().resolve()
@@ -1321,6 +1339,10 @@ class CheckpointManager:
     ) -> dict:
         """Restore files to a checkpoint state.
 
+        ``file_path`` is relative to the chat's cwd; a name that exists in the
+        checkpoint as printed by ``/rollback diff`` (relative to the project
+        root a subfolder chat's checkpoints are filed under) selects that file.
+
         With ``safe=True`` (full-directory restores only), files the user
         hand-edited after Hermes' last write — per the agent-write ledger —
         are left untouched, and only Hermes-authored changes are reverted.
@@ -1345,16 +1367,10 @@ class CheckpointManager:
         if hash_err:
             return {"success": False, "error": hash_err}
 
-        # The caller names files relative to its own cwd, which may be a subdirectory of the
-        # project root the checkpoint was filed under.
+        # The chat's cwd may be a subdirectory of the project root the checkpoint was filed under:
+        # ``file_path`` is validated against it, then resolved onto the checkpoint's names below.
         cwd_dir = str(_normalize_path(working_dir))
         abs_dir = self.checkpoint_dir_for(working_dir)
-
-        if file_path:
-            path_err = _validate_file_path(file_path, cwd_dir)
-            if path_err:
-                return {"success": False, "error": path_err}
-            file_path = os.path.relpath(os.path.join(cwd_dir, file_path), abs_dir)
 
         store = _store_path()
 
@@ -1373,6 +1389,11 @@ class CheckpointManager:
         )
         if not ok:
             return {"success": False, "error": f"Could not inspect checkpoint: {err}"}
+        if file_path:
+            path_err = _validate_file_path(file_path, cwd_dir)
+            if path_err:
+                return {"success": False, "error": path_err}
+            file_path = _selection_from_cwd(file_path, cwd_dir, abs_dir, tree_out)
         nested_repos = _gitlink_paths(tree_out)
         selected_paths: Optional[list[str]] = None
         if nested_repos:

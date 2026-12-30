@@ -65,6 +65,36 @@ class TestSubfolderCwdReadsTheProject:
         assert result["success"] is True, result
         assert memo.read_text(encoding="utf-8") == "original\n"
 
+    def test_restore_accepts_the_path_rollback_diff_prints(self, mgr, project):
+        _root, sub, memo = project
+        _take_before_write(mgr, memo)
+        memo.write_text("edited\n", encoding="utf-8")
+        hash_ = mgr.list_checkpoints(str(sub))[0]["hash"]
+
+        diff = mgr.diff(str(sub), hash_)
+        assert "pkg/memo.txt" in diff["diff"], diff  # root-relative, the path the user copies
+
+        result = mgr.restore(str(sub), hash_, file_path="pkg/memo.txt")
+
+        assert result["success"] is True, result
+        assert memo.read_text(encoding="utf-8") == "original\n"
+
+    def test_a_diff_printed_root_name_wins_over_the_same_name_in_the_chat_folder(self, mgr, project):
+        root, sub, memo = project
+        (root / "note.txt").write_text("root original\n", encoding="utf-8")
+        (sub / "note.txt").write_text("sub original\n", encoding="utf-8")
+        _take_before_write(mgr, memo)
+        (root / "note.txt").write_text("root edited\n", encoding="utf-8")
+        (sub / "note.txt").write_text("sub edited\n", encoding="utf-8")
+        hash_ = mgr.list_checkpoints(str(sub))[0]["hash"]
+
+        assert "pkg/note.txt" in mgr.diff(str(sub), hash_)["diff"]
+        result = mgr.restore(str(sub), hash_, file_path="note.txt")  # the root file's diff path
+
+        assert result["success"] is True, result
+        assert (root / "note.txt").read_text(encoding="utf-8") == "root original\n"
+        assert (sub / "note.txt").read_text(encoding="utf-8") == "sub edited\n"
+
     def test_a_subfolder_cwd_does_not_see_another_project(self, mgr, project, tmp_path):
         _root, sub, memo = project
         other = tmp_path / "other" / "pkg"

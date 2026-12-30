@@ -923,7 +923,7 @@ async def local_models_delete(model_id: str):
     # A catalog model's delete is main's: its files, nothing else. A sideloaded model's fetched
     # companions (declared "<model_id>.<repo name>") go with it once its files are gone, unless a
     # remaining model still loads them (sideload.py); the user's own companions stay.
-    fetched: dict[str, Path] = {}
+    fetched: dict[str, tuple[Path, tuple[int, int]]] = {}
     if catalog.find_entry_for_model(model_id) is None:
         fetched = sideload.fetched_companions(model_id)
         sideload.forget(model_id)
@@ -1214,6 +1214,10 @@ def _fetch_browsed_companions(job: dict[str, Any], repo: str, model_path: str, m
     rows = {kind: (_hf_url(repo, urllib.parse.quote(path)),
                    bootstrap.assets_dir() / f"{model_id}.{path.rsplit('/', 1)[-1]}", 0)
             for kind, path in picked.items()}
+    # A file already at the fetched name is the user's own — the downloader has no hash to check
+    # it against and accepts it as-is — so only a file this fetch creates earns the size/mtime
+    # record that lets a later delete remove it (sideload.py).
+    already_there = {kind: dest.exists() or dest.is_symlink() for kind, (_, dest, _) in rows.items()}
     with _JOBS_LOCK:
         job.update(done_bytes=0, total_bytes=None, ranges={})
     _step(job, "downloading", "Downloading the vision projector and MTP head")
@@ -1222,7 +1226,11 @@ def _fetch_browsed_companions(job: dict[str, Any], repo: str, model_path: str, m
         return  # deleted while its companions downloaded: declare nothing for a model that is gone
     for kind, (_, dest, _) in rows.items():
         if dest.is_file():
-            sideload.declare(model_id, kind, dest.name)
+            fetched = None
+            if not already_there[kind]:
+                st = dest.stat()
+                fetched = (st.st_size, st.st_mtime_ns)
+            sideload.declare(model_id, kind, dest.name, fetched=fetched)
 
 
 def _refused_by_file_routes(src: Path) -> Optional[Path]:

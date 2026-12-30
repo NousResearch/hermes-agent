@@ -22,10 +22,14 @@ A sideloaded model's companions come from, in order:
    differs from the model's is skipped either way (``fits_model``).
 
 Deleting a sideloaded model removes its model file and its declaration entry. A companion Hermes
-fetched for it goes too: the fetch names it ``<model_id>.<name in the repo>`` in ``assets/`` and
-declares it by that relative name, while a companion of the user's own is declared by absolute
-path — so on disk the two are told apart after all. A fetched companion another staged model
-still loads is handed to that model instead, and goes when it does.
+fetched for it goes too, but only one the fetch itself created: the fetch names it
+``<model_id>.<name in the repo>`` in ``assets/``, declares it by that relative name, and records
+its size and mtime as ``<kind>_fetched`` beside the declaration. A file that was already at that
+path when the fetch ran gets no record, and a file whose size or mtime has changed since is no
+longer the one Hermes fetched — both stay, as does a companion of the user's own (declared by
+absolute path). A fetched companion another staged model still loads is handed to that model
+instead — the declaration and its record move, the file does not — and goes when the last model
+loading it does.
 """
 
 from __future__ import annotations
@@ -280,8 +284,12 @@ def _write_declared(data: dict) -> None:
                       tmp_prefix=f".{path.name}_")
 
 
-def declare(model_id: str, kind: str, value: str | Path) -> None:
-    """Record a companion for ``model_id``, keeping every other entry exactly as it is."""
+def declare(model_id: str, kind: str, value: str | Path,
+            fetched: tuple[int, int] | None = None) -> None:
+    """Record a companion for ``model_id``, keeping every other entry exactly as it is. ``fetched``
+    is the (size, mtime_ns) of a file the browsed download itself created: recorded beside the
+    declaration so the delete route can tell that file from one of the user's own. Declaring
+    without it drops any earlier record for the kind — it described a different file."""
     if kind not in KINDS:
         raise ValueError(f"unknown companion kind: {kind}")
     with _WRITE_LOCK:
@@ -289,8 +297,25 @@ def declare(model_id: str, kind: str, value: str | Path) -> None:
         if data is None:
             return
         entry = data.get(model_id)
-        data[model_id] = {**(entry if isinstance(entry, dict) else {}), kind: str(value)}
+        entry = {**(entry if isinstance(entry, dict) else {}), kind: str(value)}
+        if fetched is None:
+            entry.pop(f"{kind}_fetched", None)
+        else:
+            entry[f"{kind}_fetched"] = {"size": fetched[0], "mtime_ns": fetched[1]}
+        data[model_id] = entry
         _write_declared(data)
+
+
+def _fetched_stat(entry: dict, kind: str) -> tuple[int, int] | None:
+    """The (size, mtime_ns) recorded when the fetch created ``kind``'s file, or None when there is
+    no usable record (never recorded, or a hand edit that does not parse)."""
+    record = entry.get(f"{kind}_fetched")
+    if not isinstance(record, dict):
+        return None
+    size, mtime_ns = record.get("size"), record.get("mtime_ns")
+    if type(size) is int and type(mtime_ns) is int and size >= 0:
+        return size, mtime_ns
+    return None
 
 
 def forget(model_id: str) -> None:
@@ -302,19 +327,23 @@ def forget(model_id: str) -> None:
             _write_declared(data)
 
 
-def fetched_companions(model_id: str) -> dict[str, Path]:
-    """Companions Hermes fetched for ``model_id``, by kind: declared by the relative name the
-    browsed download gave them, ``<model_id>.<name in the repo>`` in ``assets/``. A companion of
-    the user's own is declared by absolute path (``adopt_beside``) and never matches, nor does a
-    hand-declared relative name that is not a companion file of the declared kind."""
+def fetched_companions(model_id: str) -> dict[str, tuple[Path, tuple[int, int]]]:
+    """Companions Hermes fetched for ``model_id``, by kind, each with the (size, mtime_ns) recorded
+    when the fetch created it: declared by a relative name in ``assets/`` and carrying that record.
+    A companion of the user's own is declared by absolute path (``adopt_beside``) and never
+    matches; neither does a relative name with no record — a file that was already there when the
+    fetch ran, or one fetched before records existed, cannot be told from the user's own."""
     from hermes_cli.local_runtime.bootstrap import assets_dir
 
-    prefix = f"{model_id}."
-    out: dict[str, Path] = {}
-    for kind, name in load_declared().get(model_id, {}).items():
-        if (name.startswith(prefix) and "/" not in name and "\\" not in name
-                and companion_kind(name[len(prefix):]) == kind):
-            out[kind] = assets_dir() / name
+    entry = (_load_raw() or {}).get(model_id)
+    if not isinstance(entry, dict):
+        return {}
+    out: dict[str, tuple[Path, tuple[int, int]]] = {}
+    for kind in KINDS:
+        name, stat = entry.get(kind), _fetched_stat(entry, kind)
+        if (stat is not None and isinstance(name, str) and name.lower().endswith(".gguf")
+                and "/" not in name and "\\" not in name and not name.startswith("~")):
+            out[kind] = (assets_dir() / name, stat)
     return out
 
 
@@ -325,14 +354,17 @@ def _same_file(a: Path, b: Path) -> bool:
         return False
 
 
-def delete_fetched_companions(model_id: str, fetched: dict[str, Path],
+def delete_fetched_companions(model_id: str, fetched: dict[str, tuple[Path, tuple[int, int]]],
                               also_in_use: list[Path] | tuple[Path, ...] = ()) -> None:
     """Remove ``fetched`` (from ``fetched_companions``, captured before ``forget``) now that
-    ``model_id``'s own files are gone. One a remaining staged model still loads — declared for
-    it, or lent by ``find_colocated`` to another quant — is handed to that model instead:
-    renamed to its fetched name and declared for it, so it goes when that model does. One in
-    ``also_in_use`` (a catalog model's asset of the same name) is left alone. Failures are
-    logged, never raised: the model is already deleted."""
+    ``model_id``'s own files are gone — but only a file still matching the size and mtime recorded
+    when the fetch created it; one the user has since replaced is theirs and stays. One a
+    remaining staged model still loads — declared for it, or lent by ``find_colocated`` to another
+    quant — is handed to every such model instead: declared for each with the record, the file
+    itself unmoved, so it goes when the last of them does and no model's declaration is left
+    pointing at a name the file no longer has. One in ``also_in_use`` (a catalog model's asset of
+    the same name) is left alone. Failures are logged, never raised: the model is already
+    deleted."""
     from hermes_cli.local_runtime.bootstrap import staged_models
     from hermes_cli.local_runtime.gguf import model_id_from_stem
 
@@ -341,24 +373,27 @@ def delete_fetched_companions(model_id: str, fetched: dict[str, Path],
     users: dict[str, list[str]] = {}  # fetched kind -> model ids still loading it
     for gguf in staged_models():
         loaded = list(companions_for(gguf).values())
-        for kind, path in fetched.items():
+        for kind, (path, _stat) in fetched.items():
             if any(_same_file(path, used) for used in loaded):
                 users.setdefault(kind, []).append(model_id_from_stem(gguf.stem))
-    for kind, path in fetched.items():
+    for kind, (path, recorded) in fetched.items():
         try:
             if any(_same_file(path, used) for used in also_in_use):
                 continue
-            heirs = users.get(kind) or []
+            try:
+                st = path.stat()
+            except FileNotFoundError:
+                continue
+            if (st.st_size, st.st_mtime_ns) != recorded:
+                logger.info("fetched %s for %s changed since the fetch, left as the user's own: %s",
+                            kind, model_id, path)
+                continue
+            heirs = list(dict.fromkeys(users.get(kind) or []))
             if not heirs:
                 path.unlink(missing_ok=True)
-                continue
-            heir = heirs[0]
-            handed = path.with_name(f"{heir}.{path.name[len(model_id) + 1:]}")
-            if handed == path or handed.exists():
-                declare(heir, kind, path.name)
             else:
-                path.rename(handed)
-                declare(heir, kind, handed.name)
+                for heir in heirs:
+                    declare(heir, kind, path.name, fetched=recorded)
         except OSError as exc:
             logger.warning("fetched %s for %s left behind: %s", kind, model_id, exc)
 

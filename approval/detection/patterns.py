@@ -456,7 +456,7 @@ def _hardline_fallback(command: str, wipes: list | None = None) -> str | None:
                 if pattern_re.search(variant):
                     return description
             if wipes is not None:
-                wipes += [text_rule_wipe(key, rule, variant, variant) for rule, key, _ in DISK_WIPE_PATTERNS if rule.search(variant)]
+                wipes += [text_rule_wipe(key, rule, variant) for rule, key, _ in DISK_WIPE_PATTERNS if rule.search(variant)]
     return None
 
 
@@ -519,23 +519,20 @@ def _detect_hardline_command(command: str, wipes: list) -> tuple:
     capped: list[str] = []
     for command_variant in hardline_detection_variants(command, capped=capped):
         variant_lower = command_variant.lower()
-        masked_lower: str | None = None
+        masked: str | None = None
         for pattern_re, description, quote_masked in (*patterns, *DISK_WIPE_PATTERNS):
-            matched = variant_lower
+            shown, matched = command_variant, variant_lower
             if quote_masked:
                 # Positionless rules see quoted prose as DATA, except under shell carriers
                 # (sh -c, eval, source) whose quoted argument is code — those scan raw. bash -c
                 # payloads also surface as their own raw variants via _execution_flag_findings.
-                if masked_lower is None:
-                    masked_lower = (
-                        variant_lower if _contains_shell_carrier(command_variant)
-                        else _mask_quoted_prose(command_variant).lower()
-                    )
-                matched = masked_lower
+                if masked is None:
+                    masked = command_variant if _contains_shell_carrier(command_variant) else _mask_quoted_prose(command_variant)
+                shown, matched = masked, masked.lower()
             if pattern_re.search(matched):
                 if description not in DISK_WIPE_DESCRIPTIONS:
                     return (True, description)
-                wipes.append(text_rule_wipe(description, pattern_re, matched, command_variant))
+                wipes.append(text_rule_wipe(description, pattern_re, shown))
     # eval code nested past _MAX_EVAL_NESTING was not inspected: fail closed like the other parser limits.
     return (True, _PARSER_LIMIT_DESCRIPTION) if capped else (False, None)
 

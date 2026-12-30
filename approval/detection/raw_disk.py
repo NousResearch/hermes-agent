@@ -11,6 +11,7 @@ backup, so it is an ordinary prompt.
 
 import posixpath
 import re
+import shlex
 from collections.abc import Callable, Iterator
 
 from approval.detection.parser_budget import DiskWipes, ParserBudgetExceeded, _scan_shell, parser_budget
@@ -33,6 +34,8 @@ _MAC_DISK_RE = re.compile(r"(?:/dev/)?r?disk\d+(?:s\d+)*")
 _MENTION_RE = re.compile(r"/dev/|diskutil")
 _WIPE_TOOL_RE = re.compile(r"wipefs|sgdisk|blkdiscard|shred|mke2fs|mkswap|newfs|diskutil", re.IGNORECASE)
 _WRITTEN_DEVICE_RE = re.compile(r"(?:of=|>\s*)(/dev/\w+)", re.IGNORECASE)
+_SIZE_RE = re.compile(r"\d+[skmgt]?", re.IGNORECASE)
+_OPERATORS = ";|&<>()`\n"
 _QUOTE_CHARS = str.maketrans("", "", "'\"\\")
 _INFO = frozenset({"--help", "--version", "-V"})
 _DISKUTIL_WRITES = frozenset({
@@ -132,17 +135,32 @@ def tool_wipes(command: str) -> DiskWipes:
         return ((WIPE_DESCRIPTION, ("command too complex to tell which disk",)),)
 
 
-def text_rule_wipe(key: str, rule: re.Pattern, matched: str, shown: str) -> tuple[str, tuple[str, ...]]:
-    """``(key, disks)`` for a `DISK_WIPE_PATTERNS` *rule* found in *matched*; the disks are read from
-    *shown*, the same text before it was lowercased and masked."""
+def _operands(text: str) -> list[str]:
+    """The arguments that are not options, up to the end of the command *text* starts in."""
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=_OPERATORS)
+    lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, ""
+    words: list[str] = []
+    try:
+        for word in lexer:
+            if word.startswith("#") or word and not word.strip(_OPERATORS):
+                break
+            words.append(word)
+    except ValueError:  # *text* starts inside a quoted payload, whose closing quote is unpaired here
+        words = [word.strip("'\"") for word in re.split(f"[{_OPERATORS}]", text, maxsplit=1)[0].split()]
+    return [word for word in words if word and not word.startswith("-")]
+
+
+def text_rule_wipe(key: str, rule: re.Pattern, text: str) -> tuple[str, tuple[str, ...]]:
+    """``(key, disks)`` for a `DISK_WIPE_PATTERNS` *rule* that matches *text*. The rules ignore case, so *text*
+    is not lowercased: that would change the names, and the length of a text with `İ`."""
     disks: list[str] = []
-    for found in rule.finditer(matched):
+    for found in rule.finditer(text):
         if key == FORMAT_DESCRIPTION:  # the rule ends at the program name, its operands follow
-            operands = [word.strip("'\"") for word in re.split(r"[\n;|&<>()`]", shown[found.end():], maxsplit=1)[0].split()]
-            operands = [word for word in operands if word and not word.startswith("-")]
-            disks += [word for word in operands if word.startswith("/dev/")] or operands[-1:]
+            operands = _operands(text[found.end():])
+            files = [word for word in operands if not _SIZE_RE.fullmatch(word)] or operands  # `disk.img 4096`: a block count
+            disks += [word.split()[0] for word in operands if word.startswith("/dev/")] or files[-1:]
         else:
-            disks += _WRITTEN_DEVICE_RE.findall(shown[found.start():found.end()])
+            disks += _WRITTEN_DEVICE_RE.findall(found[0])
     return key, tuple(disks) or ("no disk named",)
 
 

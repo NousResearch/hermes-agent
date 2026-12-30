@@ -100,6 +100,20 @@ def test_heredoc_text_asks_only_when_a_shell_runs_it(command, asks, person, monk
     ("mkfs.ext4 -L root /dev/mapper/vg-Home", "/dev/mapper/vg-Home"),
     ("mkfs.ext4 Disk.img", "Disk.img"),
     ("mkfs.ext4 --help", "no disk named"),
+    ("mkfs.ext4 'My Disk.img'", "My Disk.img"),
+    ("mkfs.ext4 disk.img 4096", "disk.img"),
+    ("sudo mkfs.ext4 -b 4096 'My Disk.img' 10M", "My Disk.img"),
+    ("mkfs.ext4 -L 'My Data' /dev/sda1 4096", "/dev/sda1"),
+    # A quoted payload that starts on its own line: the closing quote belongs to the shell around it.
+    ('sh -c "\nmkfs.ext4 /dev/sda" && echo "hi"', "/dev/sda"),
+    # `İ` lowercases to two characters.
+    ("cat İstanbul.img > /dev/sdb1", "/dev/sdb1"),
+    ("cat Istanbul.img > /dev/sdb1", "/dev/sdb1"),
+    ("mkfs.ext4 İstanbul.img", "İstanbul.img"),
+    ("echo İmaj; cat x.img > /dev/sda", "/dev/sda"),
+    ("echo 'İmaj İyi'; mkfs.ext4 /dev/sda", "/dev/sda"),
+    ("echo 'İmaj'; dd if=x.img of=/dev/sda", "/dev/sda"),
+    (f"echo '{chr(0x130) * 12}'; mkfs /dev/sda; mount /dev/sdb1 /mnt", "/dev/sda"),
 ])
 def test_the_card_names_every_disk_written(command, disks, person):
     _guard(command, person)

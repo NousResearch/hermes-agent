@@ -103,6 +103,27 @@ def test_a_momentary_managed_read_error_is_not_remembered(homes, monkeypatch):
     assert load_user_config_effective()["display"]["skin"] == "managed-skin"
 
 
+@pytest.mark.parametrize("failing_stat", range(6))
+def test_one_failed_stat_of_the_managed_file_is_not_remembered(homes, monkeypatch, failing_stat):
+    """Whichever of a read's looks at the managed file fails, the next read has the administrator's values."""
+    home, managed = homes
+    _write(home / "config.yaml", USER_YAML)
+    _write(managed / "config.yaml", MANAGED_YAML)
+    stat, seen = Path.stat, []
+
+    def one_failure(self, *args, **kwargs):
+        if self == managed / "config.yaml":
+            seen.append(self)
+            if len(seen) == failing_stat + 1:
+                raise OSError(5, "Input/output error")
+        return stat(self, *args, **kwargs)
+    with monkeypatch.context() as failing:
+        failing.setattr(Path, "stat", one_failure)
+        load_user_config_effective()
+    assert seen
+    assert load_user_config_effective()["display"]["skin"] == "managed-skin"
+
+
 def test_broken_yaml_serves_last_good_and_fail_closed_raises(homes):
     """A torn mid-edit write must not silently drop user overrides: the fail-open path serves the last
     successfully parsed user file through the same pipeline; ``fail_closed`` surfaces the error to

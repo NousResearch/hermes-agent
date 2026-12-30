@@ -21,6 +21,7 @@ managed service), live there only, and a named profile's copy may be stale or an
 from __future__ import annotations
 
 import copy
+import logging
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
@@ -32,6 +33,8 @@ from hermes_cli.config_backend import (
     config_cache_version_or_none, read_config_doc, user_config_ignored, versioned_cache_entry)
 from hermes_cli.config_env_refs import env_snapshot_current, expand_config_refs, one_override_scope_per_read
 from hermes_cli.config_read_errors import FailedConfigRead, _warn_config_parse_failure, section_mapping
+
+logger = logging.getLogger(__name__)
 
 # path -> raw user mapping from the last successful parse in this process; served (through the
 # normal pipeline) when the file is later found mid-edit as broken YAML.
@@ -104,11 +107,25 @@ def _unlocked_effective_hit(config_path: Path, path_key: str, fail_closed: bool,
     return copy.deepcopy(effective) if want_deepcopy else effective
 
 
-def _effective(raw: dict[str, Any]) -> dict[str, Any]:
+def _overlay_read_layer(user: dict[str, Any], managed: dict[str, Any]) -> dict[str, Any]:
+    """:func:`managed_scope.apply_managed_overlay` with the managed layer the caller has read. That function
+    reads the file itself, and an I/O error in a second read would drop the layer unnoticed."""
+    if not managed:
+        return user
+    try:
+        layer = _config._normalize_root_model_keys(expand_config_refs(managed))
+        return _config._deep_merge(*managed_scope.promote_bare_models(user, layer))
+    except Exception:  # health: allow BLE001 -- as in apply_managed_overlay: a bad managed value never stops a start
+        logger.warning("managed scope: failed to apply config overlay", exc_info=True)
+        return user
+
+
+def _effective(raw: dict[str, Any], managed: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     if "agent" in raw:  # a non-mapping `agent:` reads as {}, as in load_config (#144067)
         raw = {**raw, "agent": section_mapping(raw, "agent")}
     expanded = expand_config_refs(raw)
-    merged = managed_scope.apply_managed_overlay(expanded if isinstance(expanded, dict) else {})
+    user = expanded if isinstance(expanded, dict) else {}
+    merged = managed_scope.apply_managed_overlay(user) if managed is None else _overlay_read_layer(user, managed)
     return _config._normalize_root_model_keys(merged if isinstance(merged, dict) else {})
 
 
@@ -215,13 +232,15 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
         env_snapshot = _config._env_ref_snapshot(raw)
         try:
             managed = managed_scope.load_managed_config(strict=True)
-        except Exception as exc:  # health: allow BLE001 -- the overlay below logs it and goes on without the layer
+        except Exception as exc:  # health: allow BLE001 -- any failed read means no managed layer, never a failed start
+            logger.warning("managed scope: cannot read the managed config.yaml: %s — IGNORING it. "
+                           "Admin policy from this file is NOT being applied.", exc)
             managed = {}
             # After a momentary I/O error a result without the managed layer must not outlive this read.
             recovered = recovered or (isinstance(exc, OSError) and not isinstance(exc, PermissionError))
         if managed:
             _config._env_ref_snapshot(managed, env_snapshot)
-        effective = _effective(raw)
+        effective = _effective(raw, managed)
         # A ``backup=False`` read leaves the shared caches untouched so a later default read of
         # the active home still writes its last-good copy.
         _store_effective_cache(path_key, cache_sig, effective, env_snapshot, root_is_mapping, recovered, backup)

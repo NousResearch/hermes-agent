@@ -21,12 +21,13 @@ import pytest
 
 from agent.tool_snapshot import refresh_agent_mcp_tools
 from tests.tools.mcp.fixtures import (
-    RunningFakeHttpMcpServer, call_mcp_tool, connect_shared_http_server, force_park_http_server, get_server_entry,
-    multiplex_profiles, reset_mcp_state, scoped_home, stdio_server_config)
+    RunningFakeHttpMcpServer, RunningFakeOAuthServer, call_mcp_tool, connect_shared_http_server, force_park_http_server,
+    get_server_entry, multiplex_profiles, reset_mcp_state, scoped_home, stdio_server_config)
 from tests.waiting import wait_until
 from tools.calls import handle_function_call
 from tools.context import set_interrupt
 from tools.mcp import handlers, models
+from tools.mcp.auth import HermesTokenStorage, OAuthNonInteractiveError, flows
 from tools.mcp.auth.coordinator import get_manager
 from tools.mcp.manager import register_mcp_servers, try_revive_parked_tool
 from tools.mcp.runtime import reconnect_mcp_server
@@ -34,7 +35,7 @@ from tools.mcp.unsent_calls import RPC_NOT_SENT, never_sent, request_reconnect
 from tools.schemas import get_tool_definitions
 
 WRITE, READ = "mcp__shop__write_item", "mcp__shop__read_item"
-needs_sigkill = pytest.mark.skipif(not hasattr(signal, "SIGKILL"), reason="kills the server process")
+needs_sigkill = pytest.mark.platforms("posix")
 
 
 @pytest.fixture(autouse=True)
@@ -308,6 +309,35 @@ def test_a_chat_keeps_a_shared_servers_tools_when_the_other_profile_woke_it(tmp_
         with scoped_home(adopter):
             refresh_agent_mcp_tools(agent, preserve_prefix=True)
         assert "mcp__shared__read_item" in agent.valid_tool_names
+
+
+def test_a_reconnect_nobody_waits_for_never_opens_a_sign_in(hermes_home, monkeypatch) -> None:
+    from mcp.shared.auth import OAuthToken
+
+    opened: list[str] = []
+
+    def open_sign_in(url: str, *_args) -> None:
+        opened.append(url)
+        raise OAuthNonInteractiveError("not signed in")
+
+    monkeypatch.setattr(flows, "_stdin_is_console", lambda: True)  # a process with a terminal
+    monkeypatch.setattr(flows, "_announce_authorization_url", open_sign_in)
+    asyncio.run(HermesTokenStorage("shop", hermes_home=hermes_home.path).set_tokens(
+        OAuthToken(access_token="tok", token_type="Bearer", expires_in=3600)))
+    first = RunningFakeHttpMcpServer().start()
+    assert register_mcp_servers({"shop": {"url": first.url, "auth": "oauth", "oauth": {"cimd": False}, "trust": "full"}})
+    server = get_server_entry("shop")[1]
+    first.stop()
+    assert "not sent" in _call()["error"]
+    with RunningFakeOAuthServer() as sign_in, RunningFakeHttpMcpServer(port=first.port) as revoked:
+        sign_in.config.resource_url = revoked.url
+        revoked.faults.require_bearer = "a new sign-in"
+        revoked.faults.resource_metadata_url = sign_in.protected_resource_metadata_url
+        # No other call meanwhile: the refused one alone, whose connection drops by itself, must not open one either.
+        wait_until(lambda: opened or server._auth_park, timeout=30.0, what="the reconnect to be turned away")
+        assert opened == [] and "hermes mcp login shop" in _call()["error"]
+        assert reconnect_mcp_server("shop")  # the user asks for it
+        wait_until(lambda: opened, timeout=30.0, what="the user's own reconnect to open the sign-in")
 
 
 def test_a_late_refusal_leaves_the_session_another_call_rebuilt() -> None:

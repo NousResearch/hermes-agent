@@ -133,6 +133,7 @@ class MCPServerTask:
         self.name = name
         self._generation: int = 0
         self._oauth_suppressed_for_revival: bool = False
+        self._reconnect_unattended: bool = False  # the pending reconnect signal is ``unsent_calls.wake_unattended``'s
         self.session: Optional[Any] = None
         self.tool_timeout: float = _DEFAULT_TOOL_TIMEOUT
         self._task: Optional[asyncio.Task] = None
@@ -423,7 +424,6 @@ class MCPServerTask:
         if self._session_proven:
             return
         self._session_proven = True
-        self._oauth_suppressed_for_revival = False
         self._reconnect_retries = 0
         self._park_reason = None
         self._parked_probe_failures = 0
@@ -569,10 +569,10 @@ class MCPServerTask:
             self._advance_generation()
             self._fail_inflight_calls("shutdown")
             return "shutdown"
-        self._oauth_suppressed_for_revival = False
+        self._oauth_suppressed_for_revival = self._reconnect_unattended
         self._advance_generation()
         self._fail_inflight_calls("reconnect")
-        self._reconnect_event.clear()
+        self._drop_reconnect_signal()
         return "reconnect"
 
     async def _wait_for_reconnect_or_shutdown(self, timeout: Optional[float] = None) -> str:
@@ -585,8 +585,13 @@ class MCPServerTask:
             return "shutdown"
         if not self._reconnect_event.is_set():
             return "self-probe"
-        self._reconnect_event.clear()
+        self._oauth_suppressed_for_revival = self._reconnect_unattended
+        self._drop_reconnect_signal()
         return "reconnect"
+
+    def _drop_reconnect_signal(self) -> None:
+        self._reconnect_event.clear()
+        self._reconnect_unattended = False
 
     def _log_park(self, msg: str, *args) -> None:
         line = msg % args if args else msg
@@ -607,7 +612,7 @@ class MCPServerTask:
         if self._registered_tool_names:
             self._parked_tool_names.update(self._registered_tool_names)
         self._deregister_tools()
-        self._reconnect_event.clear()
+        self._drop_reconnect_signal()
         paused = False
         while True:
             # A park for a Retry-After past the connect timeout wakes when that wait ends, not at the
@@ -635,7 +640,8 @@ class MCPServerTask:
                 continue
             if not await self._wait_out_rate_limit():
                 return True
-            self._oauth_suppressed_for_revival = outcome == "self-probe"
+            if outcome == "self-probe":
+                self._oauth_suppressed_for_revival = True
             if not (scheduled and outcome == "self-probe"):
                 self._parked_probe_failures += 1
             self._park_quiet = False
@@ -776,7 +782,7 @@ class MCPServerTask:
                 self._header_auth_park = None
                 run_transport = self._run_http if self._is_http() else self._run_stdio
                 self._resolved_identity = None
-                self._reconnect_event.clear()
+                self._drop_reconnect_signal()
                 self._woken_by_call = False
                 self._in_connect_attempt = True
                 try:
@@ -1213,7 +1219,8 @@ class MCPServerTask:
         await self._discover_tools()
         self._in_connect_attempt = False
         self._http_rejection.clear()  # discovery succeeded too: the connect phase is over
-        self._reconnect_event.clear()
+        self._drop_reconnect_signal()
+        self._oauth_suppressed_for_revival = True  # should the connection drop by itself; a reconnect signal decides anew
         self._down = False
         self._ready.set()
         self._ever_connected = True

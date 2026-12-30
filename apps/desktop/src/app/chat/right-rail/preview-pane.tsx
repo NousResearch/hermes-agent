@@ -497,7 +497,7 @@ export function PreviewPane({
   const steerRef = useRef<AbortController | null>(null)
   const previewContentRef = useRef<HTMLDivElement | null>(null)
   const webviewRef = useRef<PreviewWebview | null>(null)
-  const pagePrompts = usePreviewPagePrompts(webviewRef)
+  const pagePrompts = usePreviewPagePrompts(webviewRef, tabId)
   usePreviewGuestTabs(webviewRef, tabId)
   const previewServerRestart = useStore($previewServerRestart)
   const consoleOpen = useStore(consoleState.$open)

@@ -55,7 +55,7 @@ const openTab = (visible = true) =>
 
 const request = { id: 3, origin: 'https://meet.test', wants: ['camera', 'microphone'] as ('camera' | 'microphone')[] }
 const say = (event: Partial<PreviewPermissionEvent>) =>
-  act(async () => emit({ inUse: [], request: null, webContentsId: 7, ...event }))
+  act(async () => emit({ inUse: [], request: null, site: 'https://meet.test', webContentsId: 7, ...event }))
 
 describe('PreviewPermission', () => {
   it('names the site and what it wants, and ignores a click that was already on its way to the page', async () => {

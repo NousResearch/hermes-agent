@@ -22,6 +22,13 @@ export const zhPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   permissionBlock: '阻止',
   permissionLasts: '允许仅对此网站有效，直到你退出应用。',
   permissionSystemRefused: '这台电脑不允许 Hermes 使用摄像头或麦克风。请在系统的隐私设置中允许，然后重新加载页面。',
+  captureAway: {
+    camera: (site: string) => `${site} 可以使用你的摄像头`,
+    microphone: (site: string) => `${site} 可以使用你的麦克风`,
+    both: (site: string) => `${site} 可以使用你的摄像头和麦克风`
+  },
+  captureShow: '显示页面',
+  captureEnd: '停止',
   captureStop: {
     camera: '此页面可以使用你的摄像头。点击即可停止并重新加载页面。',
     microphone: '此页面可以使用你的麦克风。点击即可停止并重新加载页面。',

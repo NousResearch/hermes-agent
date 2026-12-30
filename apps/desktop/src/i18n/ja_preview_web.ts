@@ -22,6 +22,13 @@ export const jaPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   permissionBlock: 'ブロック',
   permissionLasts: '許可はこのサイトに対して、アプリを終了するまで有効です。',
   permissionSystemRefused: 'このコンピューターは Hermes によるカメラまたはマイクの使用を許可していません。システムのプライバシー設定で許可してから、ページを再読み込みしてください。',
+  captureAway: {
+    camera: (site: string) => `${site} はカメラを使用できます`,
+    microphone: (site: string) => `${site} はマイクを使用できます`,
+    both: (site: string) => `${site} はカメラとマイクを使用できます`
+  },
+  captureShow: 'ページを表示',
+  captureEnd: '停止',
   captureStop: {
     camera: 'このページはカメラを使用できます。クリックすると停止してページを再読み込みします。',
     microphone: 'このページはマイクを使用できます。クリックすると停止してページを再読み込みします。',

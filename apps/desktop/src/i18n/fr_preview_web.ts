@@ -25,6 +25,13 @@ export const frPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   permissionLasts: 'L’autorisation vaut pour ce site jusqu’à ce que vous quittiez l’application.',
   permissionSystemRefused:
     'Cet ordinateur ne laisse pas Hermes utiliser la caméra ou le micro. Autorisez-le dans les réglages de confidentialité du système, puis rechargez la page.',
+  captureAway: {
+    camera: (site: string) => `${site} peut utiliser votre caméra`,
+    microphone: (site: string) => `${site} peut utiliser votre micro`,
+    both: (site: string) => `${site} peut utiliser votre caméra et votre micro`
+  },
+  captureShow: 'Afficher la page',
+  captureEnd: 'Arrêter',
   captureStop: {
     camera: 'Cette page peut utiliser votre caméra. Cliquez pour l’arrêter et recharger la page.',
     microphone: 'Cette page peut utiliser votre micro. Cliquez pour l’arrêter et recharger la page.',

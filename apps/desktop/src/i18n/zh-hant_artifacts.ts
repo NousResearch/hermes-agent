@@ -139,6 +139,13 @@ export const zhHantArtifacts = {
       permissionBlock: '封鎖',
       permissionLasts: '允許僅對此網站有效，直到你結束應用程式。',
       permissionSystemRefused: '這台電腦不允許 Hermes 使用攝影機或麥克風。請在系統的隱私權設定中允許，然後重新載入頁面。',
+      captureAway: {
+        camera: (site: string) => `${site} 可以使用你的攝影機`,
+        microphone: (site: string) => `${site} 可以使用你的麥克風`,
+        both: (site: string) => `${site} 可以使用你的攝影機和麥克風`
+      },
+      captureShow: '顯示頁面',
+      captureEnd: '停止',
       captureStop: {
         camera: '此頁面可以使用你的攝影機。點擊即可停止並重新載入頁面。',
         microphone: '此頁面可以使用你的麥克風。點擊即可停止並重新載入頁面。',

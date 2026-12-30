@@ -43,6 +43,8 @@ export interface PreviewPermissionEvent {
   /** What this page was given; it can use it without asking until it is reloaded or left. */
   inUse: PreviewCapture[]
   request: null | PreviewPermissionRequest
+  /** Who has what is `inUse`. */
+  site: string
   /** The user said yes, and the operating system said no to Hermes. */
   systemRefused?: boolean
   webContentsId: number
@@ -67,6 +69,7 @@ interface GuestPage {
   owner: WebContents
   /** The first one not `granting` is on screen; the rest wait their turn. */
   requests: CaptureRequest[]
+  site: string
   /** Frames whose page read its permission, and may be waiting to hear of a change. */
   watching: Set<WebFrameMain>
   webContentsId: number
@@ -137,6 +140,7 @@ function announce(page: GuestPage, systemRefused?: boolean): void {
   page.owner.send(PREVIEW_PERMISSION_CHANNEL, {
     inUse: [...page.inUse],
     request: open ? { id: open.id, origin: open.origin, wants: open.wants } : null,
+    site: page.site,
     systemRefused,
     webContentsId: page.webContentsId
   } satisfies PreviewPermissionEvent)
@@ -166,6 +170,7 @@ async function grant(guest: WebContents, page: GuestPage, request: CaptureReques
     allowed.set(guest.session, sites.set(request.origin, new Set([...(sites.get(request.origin) ?? []), ...request.kinds])))
   }
 
+  page.site = request.origin
   request.kinds.forEach(kind => (granted ? page.inUse : page.blocked).add(kind))
   settle(page, request, granted)
   settleWaiting(guest, page)
@@ -257,6 +262,7 @@ export function watchPreviewGuestPermissions(guest: WebContents, askSystem: Syst
     inUse: new Set(),
     owner,
     requests: [],
+    site: '',
     watching: new Set(),
     webContentsId
   }

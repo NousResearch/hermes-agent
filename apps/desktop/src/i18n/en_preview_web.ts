@@ -22,6 +22,13 @@ export const enPreviewWeb: Translations['preview']['web'] = {
   permissionLasts: 'Allow lasts for this site until you quit the app.',
   permissionSystemRefused:
     "This computer does not let Hermes use the camera or microphone. Allow it in the system's privacy settings, then reload the page.",
+  captureAway: {
+    camera: (site: string) => `${site} can use your camera`,
+    microphone: (site: string) => `${site} can use your microphone`,
+    both: (site: string) => `${site} can use your camera and microphone`
+  },
+  captureShow: 'Show page',
+  captureEnd: 'Stop',
   captureStop: {
     camera: 'This page can use your camera. Click to stop it and reload the page.',
     microphone: 'This page can use your microphone. Click to stop it and reload the page.',

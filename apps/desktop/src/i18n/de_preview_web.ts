@@ -25,6 +25,13 @@ export const dePreviewWeb: TranslationOverride<Translations['preview']['web']> =
   permissionLasts: 'Die Erlaubnis gilt für diese Website, bis du die App beendest.',
   permissionSystemRefused:
     'Dieser Computer lässt Hermes die Kamera oder das Mikrofon nicht verwenden. Erlaube es in den Datenschutzeinstellungen des Systems und lade die Seite neu.',
+  captureAway: {
+    camera: (site: string) => `${site} kann deine Kamera verwenden`,
+    microphone: (site: string) => `${site} kann dein Mikrofon verwenden`,
+    both: (site: string) => `${site} kann deine Kamera und dein Mikrofon verwenden`
+  },
+  captureShow: 'Seite anzeigen',
+  captureEnd: 'Beenden',
   captureStop: {
     camera: 'Diese Seite kann deine Kamera verwenden. Klicke, um das zu beenden und die Seite neu zu laden.',
     microphone: 'Diese Seite kann dein Mikrofon verwenden. Klicke, um das zu beenden und die Seite neu zu laden.',

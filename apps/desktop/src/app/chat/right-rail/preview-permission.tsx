@@ -4,9 +4,11 @@ import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
 import { notify } from '@/store/notifications'
+import type { CaptureUse } from '@/store/preview-captures'
 
 import type { PreviewCapture, PreviewPermissionEvent } from '../../../../electron/preview-guest-permissions'
 
+import { captureIcon } from './preview-capture-button'
 import type { OffscreenGuest } from './preview-guest-offscreen'
 import { type GuestPromptBridge, useGuestPrompt } from './preview-guest-prompt'
 
@@ -18,14 +20,10 @@ const bridge: GuestPromptBridge<PreviewPermissionEvent> = {
   subscribe: callback => window.hermesDesktop?.onPreviewPermission?.(callback)
 }
 
-export type CaptureUse = 'both' | PreviewCapture
-
 const captureUse = (kinds: PreviewCapture[] = []): CaptureUse | null => (kinds.length > 1 ? 'both' : (kinds[0] ?? null))
 
-export const captureIcon = (use: CaptureUse) => (use === 'microphone' ? 'mic' : 'device-camera-video')
-
 /** What the page in `webviewRef` asks to use, and what it was given. */
-export function usePreviewPermission(webviewRef: RefObject<null | OffscreenGuest>) {
+export function usePreviewPermission(webviewRef: RefObject<null | OffscreenGuest>, tabId = '') {
   const { t } = useI18n()
   const [event, setEvent] = useGuestPrompt(webviewRef, bridge)
   const refusedBySystem = event?.systemRefused ? t.preview.web.permissionSystemRefused : null
@@ -47,11 +45,13 @@ export function usePreviewPermission(webviewRef: RefObject<null | OffscreenGuest
     answer,
     inUse: captureUse(event?.inUse),
     request: event?.request ?? null,
+    site: event?.site ?? '',
     stop: () => {
       if (event) {
         void window.hermesDesktop?.stopPreviewCapture?.(event.webContentsId)
       }
-    }
+    },
+    tabId
   }
 }
 

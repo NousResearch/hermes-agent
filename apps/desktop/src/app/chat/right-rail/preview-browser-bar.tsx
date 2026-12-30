@@ -39,8 +39,8 @@ import { usePortalShell } from '@/store/shell-variant'
 import { canOpenBrowserWindow, isBrowserWindow } from '@/store/windows'
 
 import { PreviewAddressField } from './preview-address-field'
+import { type BarCapture, PreviewCaptureButton } from './preview-capture-button'
 import { type PageZoom, PageZoomMenuRow } from './preview-page-zoom'
-import { captureIcon, type CaptureUse } from './preview-permission'
 import { PreviewVaultButton } from './preview-vault-picker'
 
 export { normalizePreviewAddress } from './preview-address'
@@ -51,7 +51,7 @@ interface PreviewBrowserBarProps {
   canGoBack: boolean
   canGoForward: boolean
   /** The camera or microphone the page was given, and the way to take it back. */
-  capture?: { inUse: CaptureUse | null; stop: () => void }
+  capture?: BarCapture
   commentCount?: number
   consoleOpen: boolean
   devToolsOpen: boolean
@@ -138,7 +138,6 @@ export function PreviewBrowserBar({
   }
 
   const portal = usePortalShell()
-  const CaptureGlyph = portal ? PortalBarGlyph : PaneStripGlyph
 
   return (
     <div
@@ -175,14 +174,7 @@ export function PreviewBrowserBar({
         url={url}
       />
       {/* In both shells: a page must not hold the camera or microphone without a sign and a way out. */}
-      {capture?.inUse ? (
-        <CaptureGlyph
-          active
-          icon={<Codicon name={captureIcon(capture.inUse)} size="0.8125rem" />}
-          label={copy.captureStop[capture.inUse]}
-          onSelect={capture.stop}
-        />
-      ) : null}
+      {capture ? <PreviewCaptureButton capture={capture} glyph={portal ? PortalBarGlyph : PaneStripGlyph} /> : null}
       {portal ? (
         <PortalBrowserTrailingControls
           annotateMode={annotateMode}

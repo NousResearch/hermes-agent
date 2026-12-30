@@ -12,13 +12,13 @@ from tools.builtin.files.tool import read_file_tool, write_file_tool
 
 
 @pytest.mark.platforms("windows")
-@pytest.mark.parametrize("offset", [1, -50], ids=["whole-file", "tail"])
-def test_an_edited_file_can_be_rewritten_after_a_read_and_not_after_an_unseen_edit(tmp_path, monkeypatch, offset):
+@pytest.mark.parametrize("name, offset", [("notes.md", 1), ("notes.md", -50), ("build.cmd", 1)])
+def test_an_edited_file_can_be_rewritten_after_a_read_and_not_after_an_unseen_edit(tmp_path, monkeypatch, name, offset):
     """Windows only: ``os.stat`` reports the creation time as ctime and ``os.fstat`` the last change."""
     monkeypatch.setenv("TERMINAL_ENV", "local")
     monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
     monkeypatch.delenv("HERMES_DISABLE_FILE_STATE_GUARD", raising=False)
-    target = tmp_path / "notes.md"
+    target = tmp_path / name
     target.write_text("first\n", encoding="utf-8")
     created = target.stat().st_mtime_ns
 

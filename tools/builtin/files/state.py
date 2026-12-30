@@ -108,7 +108,9 @@ def host_snapshot(resolved: str) -> tuple | None:
         fd = os.open(resolved, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
         with os.fdopen(fd, "rb") as stream:
             handle = os.fstat(stream.fileno())
-            if any(getattr(handle, name) != getattr(before, name) for name in ("st_mode", *_VERSION_FIELDS[:-1])):
+            # Not the whole mode: Windows adds execute bits for .cmd/.bat/.exe names to the path's stat only.
+            if (not stat.S_ISREG(handle.st_mode)
+                    or any(getattr(handle, name) != getattr(before, name) for name in _VERSION_FIELDS[:-1])):
                 return None
             digest = hashlib.file_digest(stream, "sha256").digest()
         after = os.stat(resolved)

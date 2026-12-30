@@ -216,3 +216,38 @@ async def test_oversized_file_reference_reaches_gateway_as_tool_readable_path(
     assert "too large to inline safely" in result
     assert "FULL-CONTENT-MARKER" not in result
     assert "context injection refused" not in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["@file:a.md @file:b.md", "@file:b.md @file:a.md"])
+async def test_file_expansion_shares_the_configured_compression_budget(tmp_path, monkeypatch, order):
+    runner, source = _make_runner(), _source()
+    _patch_runtime_resolution(monkeypatch)
+    monkeypatch.setattr("gateway.run._load_gateway_config", lambda: {
+        "model": {"default": "openai/gpt-4.1-mini", "context_length": 1_000_000},
+        "compression": {"threshold_tokens": 96_000},
+    })
+    monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
+    for name, body in (("a.md", "A" * 230_000), ("b.md", "B" * 200_000)):
+        (tmp_path / name).write_text(body, encoding="utf-8")
+    ask = f"Compare {order}"
+    text = await runner._prepare_inbound_message_text(
+        event=MessageEvent(text=ask, source=source), source=source, history=[],
+    )
+    assert ask in text and "B" * 200_000 in text
+    assert "A" * 230_000 not in text
+    assert "read_file" in text and text.count("cache/pruned/") == 1
+
+
+@pytest.mark.asyncio
+async def test_disabled_compression_keeps_window_based_file_admission(tmp_path):
+    from gateway.session_context_refs import expand_references
+
+    body = "content " * 2000
+    (tmp_path / "notes.txt").write_text(body, encoding="utf-8")
+    text, refusal = await expand_references(
+        "Inspect @file:notes.txt", cwd=tmp_path, context_length=100_000,
+        config={"compression": {"enabled": False, "threshold_tokens": 2000}},
+    )
+    assert refusal is None
+    assert body in text and "read_file" not in text

@@ -919,6 +919,7 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     prompt = text
     if isinstance(prompt, str) and "@" in prompt:
         from agent.context_references import preprocess_context_references
+        from agent.compaction.route_plan import route_plan_for_agent
         from agent.compaction.host_views import compaction_config_of
         from agent.model_metadata import get_model_context_length
         ctx_len = get_model_context_length(
@@ -927,8 +928,10 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
             api_key=getattr(agent, "api_key", "") or "",
             provider=getattr(agent, "provider", "") or "",
             config_context_length=compaction_config_of(agent).config_context_length)
+        plan = route_plan_for_agent(agent) if "@file:" in prompt else None
         ctx = preprocess_context_references(
-            prompt, cwd=cwd, allowed_root=cwd, context_length=ctx_len)
+            prompt, cwd=cwd, allowed_root=cwd, context_length=ctx_len,
+            compression_threshold=plan.threshold_tokens if plan and plan.compacts_locally else None)
         if ctx.blocked:
             _emit(
                 "error", sid, {"message": "\n".join(ctx.warnings) or "Context injection refused."})

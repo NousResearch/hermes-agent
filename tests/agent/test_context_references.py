@@ -1415,3 +1415,39 @@ async def test_refused_url_reference_explains_the_refusal(tmp_path: Path, monkey
     assert "private or internal network address" in result.warnings[0]
     assert "API key or token" in result.warnings[1]
     assert "no content extracted" not in result.message
+
+
+def test_trigger_saves_exact_file_and_keeps_small_range_inline(tmp_path):
+    from agent.context_references import preprocess_context_references
+    from hermes_constants import get_hermes_home
+    from tools.builtin.files.tool import read_file_tool
+    import json
+
+    path = tmp_path / "report.txt"
+    original = "first line\nsecond line\n" + "normal line\n" * 39_997 + "last line\n"
+    path.write_text(original, encoding="utf-8")
+    result = preprocess_context_references(
+        "Compare @file:report.txt and @file:report.txt:1-2", cwd=tmp_path,
+        context_length=1_000_000, compression_threshold=96_000,
+    )
+    assert not result.blocked and result.injected_tokens < 500
+    assert "first line\nsecond line" in result.message and "last line" not in result.message
+    path.unlink()
+    saved, = [p for p in (get_hermes_home() / "cache/pruned").iterdir() if p.name in result.message]
+    assert saved.read_bytes() == original.encode()
+    part = json.loads(read_file_tool(str(saved), offset=40_000, limit=1))
+    assert "last line" in part["content"] and "first line" not in part["content"]
+    assert "read_file" in result.message and "offset" in result.message and "limit" in result.message
+
+
+def test_failed_snapshot_refuses_oversized_expansion_without_sending_it(tmp_path, monkeypatch):
+    from agent.context_references import preprocess_context_references
+
+    path = tmp_path / "notes.txt"
+    path.write_text("content " * 2000, encoding="utf-8")
+    monkeypatch.setattr("tools.results.write_pruned_original", lambda *args: None)
+    result = preprocess_context_references(
+        "Review @file:notes.txt", cwd=tmp_path, context_length=100_000, compression_threshold=2000,
+    )
+    assert result.blocked and result.message == "Review @file:notes.txt"
+    assert "snapshot" in " ".join(result.warnings) and path.is_file()

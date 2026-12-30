@@ -35,4 +35,16 @@ describe('createGatewayEventHandler tool.progress', () => {
     emit('tool.progress', { message: 'late', name: 'mcp__ci__deploy', progress: 3, tool_id: 'a' })
     expect(shown()).toEqual([undefined])
   })
+
+  it('stays responsive when a server sends a huge message full of unterminated escapes', () => {
+    const onEvent = createGatewayEventHandler(buildCtx())
+
+    onEvent({ payload: { name: 'mcp__ci__deploy', tool_id: 'a' }, type: 'tool.start' } as any)
+    // Stripped uncut, this message takes far longer than the test timeout.
+    onEvent({
+      payload: { message: `step 1${'\u001b]'.repeat(100_000)}`, name: 'mcp__ci__deploy', progress: 1, tool_id: 'a' },
+      type: 'tool.progress'
+    } as any)
+    expect(getTurnState().tools.map(tool => tool.progress)).toEqual(['step 1'])
+  })
 })

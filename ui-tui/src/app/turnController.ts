@@ -1101,8 +1101,9 @@ class TurnController {
   }
 
   recordToolProgress({ message, percent, tool_id: toolId }: ToolProgressPayload) {
-    // The text is a third-party server's: one line, no escape sequences.
-    const status = compactPreview(stripAnsi(message ?? ''), 64)
+    // A third-party server's text, of any length: cut first (stripping escapes from an unbounded
+    // message can block the UI for seconds), then one line without escape sequences.
+    const status = compactPreview(stripAnsi((message ?? '').slice(0, 512)), 64)
     const progress = [percent == null ? '' : `${Math.round(percent)}%`, status].filter(Boolean).join(' · ')
 
     if (!progress || !this.activeTools.some(tool => tool.id === toolId && tool.progress !== progress)) {

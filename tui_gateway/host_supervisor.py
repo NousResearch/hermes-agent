@@ -18,7 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from gateway.status import _read_process_cmdline, terminate_pid
+from gateway.status import _read_process_cmdline, get_process_start_time, terminate_pid
 from hermes_constants import get_hermes_home
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli._subprocess_compat import pid_exists_stdlib
@@ -508,12 +508,15 @@ class HostSupervisor:
     _pid_matches_compute_host = staticmethod(is_compute_host_identity)
 
     def _terminate_pid(self, pid: int, *, timeout: float = _SHUTDOWN_TIMEOUT_SECS) -> None:
+        """Ask *pid* to stop, then force it. The start time read first keeps the forced kill off
+        an unrelated process that took over the PID while we waited."""
+        started = get_process_start_time(pid)
         try:
             terminate_pid(pid)
             deadline = time.monotonic() + timeout
             while _pid_alive(pid):
                 if time.monotonic() >= deadline:
-                    terminate_pid(pid, force=True)
+                    terminate_pid(pid, force=True, expected_start_time=started)
                     return
                 time.sleep(0.05)
         except ProcessLookupError:

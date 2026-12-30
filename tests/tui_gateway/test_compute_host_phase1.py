@@ -8,6 +8,7 @@ import time
 
 import pytest
 
+from gateway import status
 from tests.fixtures.context_engine_doubles import HookEngine
 from tests.live_process_fixtures import sleeper_script_path
 from tui_gateway import compute_host, server
@@ -159,6 +160,30 @@ def test_startup_reconcile_stops_a_real_orphaned_host(tmp_path):
     finally:
         orphan.kill()
         orphan.wait(timeout=10)
+
+
+@pytest.mark.platforms("posix")  # Windows has no ignorable SIGTERM: the first stop already ends the process
+def test_forced_stop_spares_a_process_that_took_over_the_pid(tmp_path, monkeypatch):
+    stubborn = subprocess.Popen(
+        [sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                               "print('up', flush=True); time.sleep(120)"], stdout=subprocess.PIPE)
+    try:
+        assert stubborn.stdout is not None
+        assert stubborn.stdout.readline().strip() == b"up"
+        supervisor = HostSupervisor(
+            registry_path=tmp_path / "host.json", argv=[sys.executable, "-c", ""], autostart=False)
+        real_start = status._get_process_start_time
+        readings = iter([1])  # what the PID's previous owner reported; every later read is the live process
+        monkeypatch.setattr(status, "_get_process_start_time", lambda pid: next(readings, None) or real_start(pid))
+        supervisor._terminate_pid(stubborn.pid, timeout=0)
+        with pytest.raises(subprocess.TimeoutExpired):
+            stubborn.wait(timeout=2)
+        supervisor._terminate_pid(stubborn.pid, timeout=0)  # same process at both reads: forced
+        assert stubborn.wait(timeout=10) == -9
+    finally:
+        stubborn.kill()
+        stubborn.wait(timeout=10)
+        stubborn.stdout.close()
 
 
 def _make_compress_host_session(events: list) -> dict:

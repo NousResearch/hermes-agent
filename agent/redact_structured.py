@@ -13,10 +13,13 @@ from agent.redact_vault_values import redact_registered_vault_values
 _MASK = "***"
 _SENTINEL = "[redaction-unverified]"
 _CREDENTIAL_NAMES = frozenset({"jwt", "agent_key"})  # beside the names agent.redact and agent.redact_headers know
-_SCHEMA_NAME_LISTS = frozenset({"dependentRequired", "dependencies"})  # JSON Schema: lists of field names, no values
+# ``access_tokens`` holds credentials, ``stop_tokens`` and ``max_tokens`` are settings: the word before decides.
+_TOKENS_QUALIFIERS = frozenset({"access", "refresh", "auth", "api", "bearer", "session"})
+_SCHEMA_NAME_LISTS = frozenset({"dependentRequired", "dependencies"})  # JSON Schema: field name -> list of field names
+_MIN_ECHO_LENGTH = 8  # a shorter value (``error``, ``"``) is also ordinary text, replacing it would garble the message
 _BASE64_RUN_RE = re.compile(r"[A-Za-z0-9+/]{1024,}={0,2}")
 
-__all__ = ["mask_credential_fields", "omit_base64", "redact_structured"]
+__all__ = ["mask_credential_fields", "mask_error_fields", "omit_base64", "redact_structured"]
 
 
 def _redact(text: str) -> str:
@@ -40,34 +43,107 @@ def omit_base64(payload: Any) -> Any:
 def _names_a_credential(key: Any) -> bool:
     if not isinstance(key, str):
         return False
-    from agent.redact import is_secret_field_name
+    from agent.redact import _key_name_words, is_secret_field_name
     from agent.redact_headers import SECRET_HEADER_NAME_LIST
 
     name = key.casefold()
-    if name.endswith("s") and not name.endswith("tokens"):  # ``api_keys``; ``stop_tokens`` holds no credential
+    if name.endswith("tokens"):
+        *before, last = _key_name_words(key)
+        return last == "tokens" and (not before or before[-1] in _TOKENS_QUALIFIERS)
+    if name.endswith("s"):  # ``api_keys``
         key, name = key[:-1], name[:-1]
     return (name.endswith(("authorization", "cookie")) or (name.startswith("x-") and name.endswith("-key"))
             or name in _CREDENTIAL_NAMES or name in SECRET_HEADER_NAME_LIST or is_secret_field_name(key))
 
 
-def mask_credential_fields(payload: Any) -> Any:
-    """*payload* with every string under a credential name masked, also in a list. The text rules of
-    :func:`redact_structured` see one string at a time, and a key without a known format looks like any other there.
-    A dict under such a name keeps its shape: in a tool's schema ``password`` names a parameter."""
+def mask_credential_fields(payload: Any, found: set[str] | None = None) -> Any:
+    """*payload* with every string under a credential name masked, also in a list; *found* collects those strings.
+    The text rules of :func:`redact_structured` see one string at a time, and a key without a known format looks like
+    any other there. A dict under such a name keeps its shape: in a tool's schema ``password`` names a parameter."""
     if isinstance(payload, dict):
-        return {k: v if k in _SCHEMA_NAME_LISTS else _mask_strings(v) if _names_a_credential(k) else mask_credential_fields(v)
+        return {k: _mask_schema_lists(v, found) if k in _SCHEMA_NAME_LISTS and isinstance(v, dict) else _mask_field(k, v, found)
                 for k, v in payload.items()}
     if isinstance(payload, (list, tuple)):
-        return [mask_credential_fields(v) for v in payload]
+        return [mask_credential_fields(v, found) for v in payload]
     return payload
 
 
-def _mask_strings(value: Any) -> Any:
+def _mask_field(key: Any, value: Any, found: set[str] | None) -> Any:
+    return _mask_strings(value, found) if _names_a_credential(key) else mask_credential_fields(value, found)
+
+
+def _mask_schema_lists(entries: dict, found: set[str] | None) -> dict:
+    return {k: v if isinstance(v, list) and all(isinstance(name, str) for name in v) else _mask_field(k, v, found)
+            for k, v in entries.items()}
+
+
+def _mask_strings(value: Any, found: set[str] | None) -> Any:
     if isinstance(value, str):
+        if value and found is not None:
+            found.add(value)
         return _MASK if value else value
     if isinstance(value, (list, tuple)):
-        return [_mask_strings(v) for v in value]
-    return mask_credential_fields(value)
+        return [_mask_strings(v, found) for v in value]
+    return mask_credential_fields(value, found)
+
+
+def mask_error_fields(info: dict[str, Any], *, request: Any) -> dict[str, Any]:
+    """:func:`mask_credential_fields` for a provider error. The same reply is there up to three times: parsed, as JSON
+    text and as the ``repr`` in the message, and it can repeat values of *request* in a sentence. A value masked in
+    one place is masked in all of them."""
+    found: set[str] = set()
+    mask_credential_fields(request, found)
+    parsed = {k: data for k, v in info.items() if (data := _json_container(v)) is not None}
+    structured = {**{k: v for k, v in info.items() if isinstance(v, (dict, list, tuple))}, **parsed}
+    masked = mask_credential_fields(structured, found)
+    echo = _echo_pattern(found)
+    # Leaf by leaf, so the text form of a masked reply stays valid JSON.
+    clean = {k: _mask_echoes(v, echo) for k, v in masked.items()}
+    # The whole reply inside the message: exact for every value, however short or escaped. Outermost first.
+    reprs = sorted(((str(v), str(clean[k])) for k, v in structured.items() if clean[k] != v), key=lambda p: -len(p[0]))
+    result = {}
+    for key, value in info.items():
+        if key in parsed:
+            result[key] = value if clean[key] == parsed[key] else json.dumps(clean[key], ensure_ascii=False)
+        elif key in clean:
+            result[key] = clean[key]
+        elif isinstance(value, str):
+            for raw, safe in reprs:
+                value = value.replace(raw, safe)
+            result[key] = _mask_echoes(value, echo)
+        else:
+            result[key] = value
+    return result
+
+
+def _json_container(text: Any) -> Any:
+    if not isinstance(text, str) or not text.lstrip().startswith(("{", "[")):
+        return None
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+
+
+def _echo_pattern(values: set[str]) -> re.Pattern[str] | None:
+    """Matches each of *values* as it is and as JSON and ``repr`` escape it, longest first."""
+    forms: set[str] = set()
+    for value in values:
+        scheme, _, bare = value.partition(" ")  # a reply names the key of ``Bearer <key>`` without the scheme
+        for text in (value, bare) if scheme.casefold() in {"bearer", "basic", "token"} else (value,):
+            if len(text) >= _MIN_ECHO_LENGTH:
+                forms |= {text, repr(text)[1:-1], json.dumps(text)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]}
+    return re.compile("|".join(map(re.escape, sorted(forms, key=len, reverse=True)))) if forms else None
+
+
+def _mask_echoes(value: Any, echo: re.Pattern[str] | None) -> Any:
+    if echo is None:
+        return value
+    if isinstance(value, dict):
+        return {k: _mask_echoes(v, echo) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_mask_echoes(v, echo) for v in value]
+    return echo.sub(_MASK, value) if isinstance(value, str) else value
 
 
 def redact_structured(payload: Any) -> Any:

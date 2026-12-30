@@ -141,3 +141,95 @@ def test_request_dump_masks_credential_fields_without_a_known_key_format(monkeyp
     assert (body["max_tokens"], body["stop_tokens"]) == (4096, ["END"])
     assert dump["error"]["body"]["error"]["message"] == "refused"
     assert json.dumps(request) == before
+
+
+def _dump(monkeypatch, tmp_path, request, error):
+    import run_agent
+
+    monkeypatch.setattr("tools.schemas.get_tool_definitions", lambda **kwargs: [])
+    monkeypatch.setattr("tools.schemas.check_toolset_requirements", dict)
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)
+    monkeypatch.setenv("HERMES_DUMP_REQUEST_STDOUT", "1")
+    agent = run_agent.AIAgent(model="gpt-4o", base_url="http://127.0.0.1:9208/v1", api_key="test-key", quiet_mode=True,
+                              max_iterations=1, skip_context_files=True, skip_memory=True)
+    agent.logs_dir = tmp_path
+    path = agent._dump_api_request_debug({"model": "gpt-4o", "messages": [], **request},
+                                         reason="non_retryable_client_error", error=error)
+    return path.read_text(encoding="utf-8")
+
+
+def _refusal(text):
+    """The error the OpenAI SDK raises for a 400 reply with this body."""
+    import httpx
+    import openai
+
+    client = openai.OpenAI(api_key="test-key", base_url="http://127.0.0.1:9208/v1")
+    response = httpx.Response(400, text=text, request=httpx.Request("POST", "http://127.0.0.1:9208/v1/chat/completions"))
+    return client._make_status_error_from_response(response)
+
+
+_ECHOED = {
+    "agent_key": "opaque1é\\Val\nue\"7x'9Q3zz", "jwt": "opaque2\\Value7x9Q3zz", "api_key": ["opaque3Value7x9Q3zz"],
+    "x-functions-key": "opaque4Value7x9Q3zz", "Authorization": "Bearer opaque5Value7x9Q3zz",
+    "session_cookie": "opaque6Value7x9Q3zz",
+}
+_ECHOED_PARTS = [f"opaque{n}" for n in range(1, 7)]
+
+
+def test_request_dump_masks_credentials_repeated_in_the_error_text(monkeypatch, tmp_path, capsys):
+    # ``error`` and ``"`` are values and ordinary text at once; ``jwt`` beside ``error`` is not in the SDK's ``body``.
+    reply = {"error": {"message": "bad request for opaque5Value7x9Q3zz", "code": "error", "clientSecret": "error",
+                       "password": '"', **_ECHOED}, "jwt": "pin42"}
+
+    raw = _dump(monkeypatch, tmp_path, {}, _refusal(json.dumps(reply)))
+
+    printed = capsys.readouterr().out
+    assert [v for v in [*_ECHOED_PARTS, "pin42"] if v in raw or v in printed] == []
+    error = json.loads(raw)["error"]
+    text = json.loads(error["response_text"])
+    assert text["error"] == error["body"]
+    assert (text["error"]["message"], text["error"]["code"]) == ("bad request for ***", "error")
+    assert error["message"].startswith("Error code: 400 - {'error': {'message': 'bad request for ***', 'code': 'error', ")
+
+
+def test_request_dump_masks_request_credentials_in_an_unparseable_reply(monkeypatch, tmp_path, capsys):
+    cut = json.dumps({"detail": "bad request", "input": _ECHOED})[:-2]
+    unicode_kept = json.dumps(_ECHOED, ensure_ascii=False)[:-1]
+
+    raw = _dump(monkeypatch, tmp_path, {"extra_body": _ECHOED}, _refusal(f"{cut}\n{unicode_kept}\n{_ECHOED!r}"))
+
+    printed = capsys.readouterr().out
+    assert [v for v in _ECHOED_PARTS if v in raw or v in printed] == []
+    error = json.loads(raw)["error"]
+    assert all(error[k].startswith('{"detail": "bad request"') for k in ("message", "body", "response_text"))
+
+
+def test_request_dump_keeps_an_error_reply_without_credentials_as_sent(monkeypatch, tmp_path):
+    text = '{"error":  {"message": "max_tokens is too large: 9", "code": "invalid"}}'
+
+    error = json.loads(_dump(monkeypatch, tmp_path, {"extra_body": {"jwt": "invalid"}}, _refusal(text)))["error"]
+
+    assert error["response_text"] == text
+    assert error["body"] == {"message": "max_tokens is too large: 9", "code": "invalid"}
+
+
+def test_plural_token_names_are_credentials_and_token_settings_are_not():
+    from agent.redact_structured import mask_credential_fields
+
+    held = ["tokens", "access_tokens", "refresh_tokens", "auth_tokens", "api_tokens", "accessTokens", "X-Api-Tokens"]
+    settings = {"max_tokens": "9", "stop_tokens": ["END"], "input_tokens": "3", "maxTokens": "9", "subtokens": ["a"],
+                "xaccesstokens": ["a"], "tokens": [1, 2]}
+
+    assert mask_credential_fields({k: ["v"] for k in held}) == {k: ["***"] for k in held}
+    assert mask_credential_fields(settings) == settings
+
+
+def test_only_schema_name_lists_skip_masking_under_the_dependency_keys():
+    from agent.redact_structured import mask_credential_fields
+
+    for key in ("dependencies", "dependentRequired"):
+        schema = {key: {"password": ["username"], "token": {"properties": {"jwt": {"type": "string"}}}}}
+        assert mask_credential_fields(schema) == schema
+        assert mask_credential_fields({key: {"jwt": "v", "db": {"agent_key": "v"}, "all": [{"jwt": "v"}]}}) == {
+            key: {"jwt": "***", "db": {"agent_key": "***"}, "all": [{"jwt": "***"}]}}
+        assert mask_credential_fields({key: [{"name": "db", "agent_key": "v"}]}) == {key: [{"name": "db", "agent_key": "***"}]}

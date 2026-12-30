@@ -83,6 +83,7 @@ export const BROWSER_BRIDGE_STUBS = {
   onBootstrapEvent: noopUnsubscribe,
   onFoundInPage: noopUnsubscribe,
   probeConnectionConfig: async (remoteUrl: string) => ({
+    acceptsSessionToken: false,
     authMode: 'unknown' as const,
     baseUrl: remoteUrl,
     error: `${reconfiguration()} is unavailable in browser-hosted Desktop`,

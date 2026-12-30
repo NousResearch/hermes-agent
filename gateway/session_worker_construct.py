@@ -24,10 +24,11 @@ def construct_inputs(authority, policy, chat_id, source=None):
 def _fallback_chain(authority, policy):
     """The chain ``_build_fresh_agent`` gives an in-process turn. Ordinary sessions keep the
     profile refresh semantics (re-read per turn, last-known-good per home); a config-only session
-    takes its frozen explicit snapshot (never the profile); safe mode carries none."""
+    takes its frozen explicit snapshot (never the profile); a following session takes the turn's one
+    profile read, whose ``providers`` its entries name; safe mode carries none."""
     if policy.safe_mode:
         return None
-    if policy.ignore_user_config:
+    if policy.ignore_user_config or policy.followed_sections:
         from hermes_cli.fallback_config import get_fallback_chain
         return get_fallback_chain(policy.config(authority)) or None
     refresh = getattr(authority.runner, '_refresh_fallback_model', None)
@@ -240,6 +241,20 @@ def checkpoint_agent_kwargs(config):
         "checkpoint_max_snapshots": cp_cfg.get("max_snapshots", defaults["max_snapshots"]),
         "checkpoint_max_total_size_mb": cp_cfg.get("max_total_size_mb", defaults["max_total_size_mb"]),
         "checkpoint_max_file_size_mb": cp_cfg.get("max_file_size_mb", defaults["max_file_size_mb"])}
+
+
+def worker_disabled_toolsets(policy, config):
+    """``agent.disabled_toolsets`` of the frozen config, as the in-process turn passes it: a disabled
+    toolset's tools stay out even when another enabled toolset carries them. A card's worker always keeps
+    the tools it reports its result with, so an entry that would remove one is left out there."""
+    from agent.skill_utils import parse_config_string_list
+    from tools.toolsets import _select_tool_names, resolve_toolset
+    names = parse_config_string_list((config.get("agent") or {}).get("disabled_toolsets"))
+    if policy.kanban_json is not None:
+        card_tools = set(resolve_toolset("kanban"))
+        # Asked of the real subtraction: a platform bundle lists the Kanban tools but does not remove them.
+        names = [name for name in names if card_tools <= _select_tool_names(["kanban"], [name], quiet_mode=True)]
+    return names or None
 
 
 def routing_agent_kwargs(config, model, provider, base_url):

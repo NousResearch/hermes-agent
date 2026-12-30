@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
-import { useQuery } from '@tanstack/react-query'
-import { useMemo, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useMemo, useState } from 'react'
 import { useLocation } from 'react-router'
 
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -9,8 +9,9 @@ import { getProfiles, type ProfileScope, profileScopeKey } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { activeGatewayConnectionId } from '@/store/gateway'
-import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
+import { $activeGatewayProfile, escapedIdTitle, normalizeProfileKey, profileLabel } from '@/store/profile'
 import { usePortalShell } from '@/store/shell-variant'
+import type { ProfileInfo } from '@/types/hermes'
 
 import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
 
@@ -22,6 +23,10 @@ interface ScopeOption {
   label: string
   value: string
 }
+
+/** A name the user gave the agent; the host's own machine name is not one. */
+const configuredName = (profile: ProfileInfo) =>
+  Boolean(!profile.display_name_from_machine && profile.display_name?.trim())
 
 export interface CapabilityScope {
   /** Which profile's Skills/Tools/MCP config every tab reads and writes — and
@@ -125,6 +130,16 @@ export function useCapabilityScope({
     enabled: !fixedProfile && multiConnection
   })
 
+  // The sidebar's agents follow this event too: an agent created on another machine is offered in both.
+  const queryClient = useQueryClient()
+  useEffect(
+    () =>
+      window.hermesDesktop?.onAgentRosterChanged?.(
+        () => void queryClient.invalidateQueries({ queryKey: ['capabilities-agent-roster'] })
+      ),
+    [queryClient]
+  )
+
   // The redesign reads and writes a roster alias on the profile it serves from; classic keeps
   // addressing the alias by its own name.
   const scopeProfile: ProfileScope = useMemo(
@@ -146,19 +161,23 @@ export function useCapabilityScope({
     if (multiConnection && rosterData?.agents?.length) {
       const activeId = activeGatewayConnectionId() ?? 'local'
 
-      return rosterData.agents.map((agent: DesktopRosterAgent) => ({
-        key: `${agent.connectionId}::${agent.profile}`,
-        label:
-          agent.connectionId === activeId
-            ? `${agent.profile} — ${agent.connectionLabel} (current)`
-            : `${agent.profile} — ${agent.connectionLabel}`,
-        value: `${agent.connectionId}::${agent.profile}`
-      }))
+      return rosterData.agents.map((agent: DesktopRosterAgent) => {
+        const name = escapedIdTitle({ bot_title: agent.profileMetadata?.title, name: agent.profile }) || agent.profile
+
+        return {
+          key: `${agent.connectionId}::${agent.profile}`,
+          label:
+            agent.connectionId === activeId
+              ? `${name} — ${agent.connectionLabel} (current)`
+              : `${name} — ${agent.connectionLabel}`,
+          value: `${agent.connectionId}::${agent.profile}`
+        }
+      })
     }
 
     return (profilesData?.profiles ?? []).map(p => ({
       key: p.name,
-      label: p.is_default ? 'Hermes (default)' : p.name,
+      label: p.is_default && !configuredName(p) ? 'Hermes (default)' : profileLabel(p),
       value: p.name
     }))
   }, [multiConnection, profilesData, rosterData])

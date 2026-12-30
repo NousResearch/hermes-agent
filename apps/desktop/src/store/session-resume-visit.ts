@@ -67,6 +67,16 @@ export function beginResumeVisit(request: SessionResumeRequest, runtimeId?: stri
   $resumeVisit.set({ expiredSequence: $resumeVisit.get().expiredSequence, request, runtimeId })
 }
 
+/** After a reload, Back or Forward no request names the agent, only the pop-out's own URL. A pop-out opens
+ * with no owner in its hash, so one naming another profile on the same machine is a chat the user had moved
+ * to: resuming it on the window's own profile answers not_found until the retries give up (#168649). */
+export function restoreResumeVisit(storedId: string, route: null | SessionProfileRoute) {
+  if (route && route.connectionId === secondaryWindowOwnerRoute()?.connectionId) {
+    // Below every real sequence, so leaving the chat still retires it.
+    $resumeVisit.set({ expiredSequence: -1, request: { ownerRoute: route, sequence: 0, sessionId: storedId } })
+  }
+}
+
 /** The visit's original chat id for a verified compression tip. Selection can
  * advance a render before the route effect records the successor; use the
  * same live proof then, and only the recorded tip once the runtime drops. */

@@ -280,8 +280,8 @@ def test_a_truncated_reply_ends_the_episode_before_its_continuation(endpoint, fa
     assert _on_401(child) == (True, False)
     assert _on_401(child) == (True, False)
     unused = dict.fromkeys((
-        "_retry", "thinking_spinner", "messages", "api_messages", "api_kwargs", "active_system_prompt",
-        "conversation_history", "finish_reason", "retry_count", "max_retries", "compression_attempts",
+        "_retry", "thinking_spinner", "messages", "api_kwargs", "conversation_history",
+        "finish_reason", "retry_count", "max_retries", "compression_attempts",
         "max_compression_attempts", "length_continue_retries", "truncated_response_parts",
         "truncated_tool_call_retries", "current_turn_user_idx", "api_call_count", "api_request_id",
         "effective_task_id", "turn_id", "_preflight_compression_blocked", "_last_preflight_pressure"))

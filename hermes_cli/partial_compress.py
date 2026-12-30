@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
 
+from agent.message_metadata import data_use_requirement, stamp_data_use
+
 #: Recent exchanges preserved verbatim when ``/compress here`` has no explicit count.
 DEFAULT_KEEP_LAST = 2
 
@@ -181,6 +183,7 @@ def rejoin_compressed_head_and_tail(
         first_content = first.get("content")
         if isinstance(last_content, str) and isinstance(first_content, str):
             head[-1] = {**last, "content": f"{last_content}\n\n{first_content}"}
+            stamp_data_use(head[-1], sorted(data_use_requirement((last, first))))
             rest = rest[1:]
         else:
             head.append({"role": "assistant" if first_role == "user" else "user", "content": ""})

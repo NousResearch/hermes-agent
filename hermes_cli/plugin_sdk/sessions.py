@@ -6,21 +6,27 @@ the plugin's own profile store; chat operations read the session bound in the ca
 
 import hmac
 import json
+import logging
 import secrets
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .adapters import _ensure_active, _rebuilt
+from .adapters import _ensure_active, _names, _rebuilt, _sdk_error
 
 if TYPE_CHECKING:
     from cron.execution_identity import CronExecution
+    from persistence.conversation.messages import TranscriptRow, TranscriptView as StoredView
+    from persistence.conversation.sessions import SessionListEntry, SessionRecord
+    from persistence.core.identity import SessionId
     from persistence_assembly import Persistence, ProfileScope
 
     from hermes_cli.plugins_context import PluginContext
     from hermes_sdk.services import (
         Choice,
+        ClientInfo,
+        ClientPresence,
         PostedMessage,
         SessionHit,
         SessionInfo,
@@ -28,18 +34,100 @@ if TYPE_CHECKING:
         SessionOrigin,
         SessionService,
         SessionUsage,
+        TranscriptView,
     )
     from .activation import Registrar
+
+logger = logging.getLogger("hermes_cli.plugins")
 
 JsonRecord = dict[str, object]
 
 _MAX_ROWS = 100
+_SCAN_PAGE = 20  # rows read back at a time while looking for a shown message
 
 
 def _window(limit: int, name: str = "limit") -> int:
     if type(limit) is not int or not 1 <= limit <= _MAX_ROWS:
         raise ValueError(f"{name} must be an integer between 1 and {_MAX_ROWS}")
     return limit
+
+
+def _skip(offset: int) -> int:
+    if type(offset) is not int or offset < 0:
+        raise ValueError("offset must be a non-negative integer")
+    return offset
+
+
+def _view(view: str) -> "StoredView":
+    from persistence.conversation.messages import TranscriptView
+
+    if view not in ("display", "active"):
+        raise ValueError("view must be 'display' or 'active'")
+    return TranscriptView(view)
+
+
+def _info(record: "SessionRecord", last_active: float | None, preview: str | None = None) -> JsonRecord:
+    return {
+        "session_id": str(record.session_id),
+        "source": record.source,
+        "title": record.title,
+        "model": record.model,
+        "started_at": record.started_at,
+        "last_active": last_active,
+        "message_count": record.message_count,
+        "tool_call_count": record.tool_call_count or 0,
+        "transcript_revision": record.transcript_revision or 0,
+        "parent_session_id": str(record.parent_session_id) if record.parent_session_id else None,
+        "ended_at": record.ended_at,
+        "preview": preview,
+    }
+
+
+def _listed(reader: "Persistence", entry: "SessionListEntry", include_preview: bool) -> JsonRecord:
+    """A compressed conversation is listed under its newest session but keeps its first one's parent, which
+    the sidebar nests by. The plugin gets the newest session's own parent, as `get` answers."""
+    row = _info(entry.session, entry.last_active, entry.preview if include_preview else None)
+    if entry.lineage_root_id is not None and (tip := reader.sessions.list_row(entry.session.session_id)):
+        row["parent_session_id"] = str(tip.parent_session_id) if tip.parent_session_id else None
+    return row
+
+
+def _message(row: "TranscriptRow") -> JsonRecord:
+    return {
+        "role": row.role,
+        "text": _text(row.content),
+        "timestamp": row.timestamp,
+        "tool_name": row.tool_name,
+        "message_id": str(int(row.id)),
+    }
+
+
+def _shown(row: "TranscriptRow") -> JsonRecord | None:
+    """The message as a chat shows it, or `None` for a row it does not: the same rules, in the same order, as
+    the gateway's history projection. A summary is unwrapped first, since one marked hidden can hold a question."""
+    from session_rules.turns import (
+        STEER_DISPLAY_KIND,
+        describe_skill_invocation,
+        project_compaction_message_for_display,
+        steer_display_text,
+        withheld_prompt_text,
+    )
+
+    shown = project_compaction_message_for_display(row.as_wire_row())
+    if shown is None or row.role == "session_meta" or shown.get("display_kind") == "hidden":
+        return None
+    content = shown.get("content")
+    text = _text(content)
+    if row.role == "user":
+        if text.lstrip().startswith("[System:"):  # reserved for notices to the model
+            return None
+        steer = steer_display_text(shown) if shown.get("display_kind") == STEER_DISPLAY_KIND else None
+        text = steer or withheld_prompt_text(shown) or text
+        text = describe_skill_invocation(text, separator=" ") or text  # "/work fix it", not the skill's body
+    media = isinstance(content, list) and any(isinstance(part, dict) and part.get("type") != "text" for part in content)
+    if not text.strip() and not media and row.role != "tool":
+        return None
+    return {**_message(row), "text": text}
 
 
 def _text(content: object) -> str:
@@ -62,17 +150,81 @@ class HostSessions:
         self._receipt_key = secrets.token_bytes(32)
 
     def _scope(self) -> "ProfileScope | None":
-        from persistence_assembly import profile_scope, store_exists
+        from persistence.core.errors import StoreUnavailable
+        from persistence_assembly import profile_scope, store_exists, store_location
 
-        scope = profile_scope(home=self._home())
-        return scope if store_exists(scope) else None
+        home = self._home()
+        with self._store_errors():
+            try:
+                scope = profile_scope(home=home)
+                if store_exists(scope):
+                    return scope
+                # Since Python 3.14 an unreadable folder also reads as "no store": only a missing file is one.
+                store = store_location(scope)
+                if store is None:
+                    return None
+                store.stat()
+                return scope
+            except FileNotFoundError:
+                return None
+            except OSError as error:
+                raise StoreUnavailable(str(error)) from error
 
-    def _reader(self, scope: "ProfileScope") -> AbstractContextManager["Persistence"]:
+    @contextmanager
+    def _store_errors(self) -> Iterator[None]:
+        """A failing store reaches the plugin as one SDK error, without the path or schema it names."""
+        from hermes_sdk.services import SessionStoreError
+        from persistence.core.errors import AuthorityRefusal, PersistenceError
+
+        try:
+            yield
+        except AuthorityRefusal:  # a refused delete, already a ValueError callers handle
+            raise
+        except PersistenceError as error:
+            logger.warning("Plugin %s: the session store failed: %s", self._ctx.plugin_id, error)
+            raise SessionStoreError("The profile's session store is unavailable") from None
+
+    @contextmanager
+    def _reader(self, scope: "ProfileScope") -> Iterator["Persistence"]:
         from persistence_assembly import open_persistence_reader
 
-        return open_persistence_reader(scope.profile_dir)
+        with self._store_errors(), open_persistence_reader(scope.profile_dir) as reader:
+            yield reader
 
-    def list_sessions(self, limit: int = 20, offset: int = 0) -> list[JsonRecord]:
+    def get(self, session_id: str) -> JsonRecord | None:
+        from persistence.core.identity import SessionId
+
+        scope = self._scope()
+        if scope is None:
+            return None
+        target = SessionId(session_id)
+        with self._reader(scope) as reader:
+            record = reader.sessions.get(target) if reader.sessions.owns_session(target) else None
+            return None if record is None else _info(record, reader.sessions.last_active(target))
+
+    def lineage(self, session_id: str) -> list[str]:
+        from persistence.core.identity import SessionId
+
+        scope = self._scope()
+        if scope is None:
+            return []
+        target = SessionId(session_id)
+        with self._reader(scope) as reader:
+            if not reader.sessions.owns_session(target):
+                return []
+            return [str(sid) for sid in reader.lineage.rotation_lineage(target) if reader.sessions.owns_session(sid)]
+
+    def list_sessions(
+        self,
+        limit: int = 20,
+        offset: int = 0,
+        sources: Sequence[str] | None = None,
+        exclude_sources: Sequence[str] = (),
+        include_archived: bool = False,
+        include_hidden: bool = False,
+        include_internal: bool = False,
+        include_preview: bool = False,
+    ) -> list[JsonRecord]:
         from persistence.conversation.sessions import (
             INTERNAL_LISTING_SOURCES,
             SessionOrder,
@@ -81,51 +233,93 @@ class HostSessions:
         )
 
         _window(limit)
-        if type(offset) is not int or offset < 0:
-            raise ValueError("offset must be a non-negative integer")
+        _skip(offset)
         scope = self._scope()
-        if scope is None:
+        if scope is None or (sources is not None and not sources):  # the store reads an empty filter as none
             return []
-        query = SessionQuery(exclude_sources=INTERNAL_LISTING_SOURCES, order=SessionOrder.LAST_ACTIVE)
+        query = SessionQuery(
+            sources=None if sources is None else tuple(sources),
+            exclude_sources=(*(() if include_internal else INTERNAL_LISTING_SOURCES), *exclude_sources),
+            order=SessionOrder.LAST_ACTIVE,
+            include_archived=include_archived,
+            include_hidden=include_hidden,
+        )
         with self._reader(scope) as reader:
-            entries = [
-                entry
+            return [
+                _listed(reader, entry, include_preview)
                 for entry in reader.sessions.list_sessions(
-                    query, SessionWindow(limit, offset), compact_rows=True, include_preview=False
+                    query, SessionWindow(limit, offset), compact_rows=True, include_preview=include_preview
                 )
                 if reader.sessions.owns_session(entry.session.session_id)
             ]
-        return [
-            {
-                "session_id": str(entry.session.session_id),
-                "source": entry.session.source,
-                "title": entry.session.title,
-                "model": entry.session.model,
-                "started_at": entry.session.started_at,
-                "last_active": entry.last_active,
-                "message_count": entry.session.message_count,
-            }
-            for entry in entries
-        ]
 
-    def transcript(self, session_id: str, limit: int | None = None) -> list[JsonRecord]:
-        from persistence.conversation.messages import TranscriptRead, TranscriptView
+    def transcript(
+        self, session_id: str, limit: int | None = None, offset: int = 0, view: str = "display"
+    ) -> list[JsonRecord]:
+        from persistence.conversation.messages import TranscriptRead
         from persistence.core.identity import SessionId
 
         if limit is not None:
             _window(limit)
+        newest = _skip(offset) > 0 or limit is not None
+        request = TranscriptRead(view=_view(view), limit=limit, offset=offset, latest=newest)
         scope = self._scope()
         if scope is None:
             return []
-        request = TranscriptRead(view=TranscriptView.DISPLAY, limit=limit, latest=limit is not None)
         with self._reader(scope) as reader:
             if not reader.sessions.owns_session(SessionId(session_id)):
                 return []
-            rows = reader.messages.read_transcript(SessionId(session_id), request)
-        return [
-            {"role": row.role, "text": _text(row.content), "timestamp": row.timestamp, "tool_name": row.tool_name}
-            for row in rows
-        ]
+            return [_message(row) for row in reader.messages.read_transcript(SessionId(session_id), request)]
+
+    def last_messages(self, session_ids: Sequence[str], roles: Sequence[str] | None = None) -> dict[str, JsonRecord]:
+        from persistence.core.identity import SessionId
+
+        wanted = dict.fromkeys(session_ids)
+        if len(wanted) > _MAX_ROWS:
+            raise ValueError(f"session_ids must name at most {_MAX_ROWS} sessions")
+        scope = self._scope()
+        if scope is None or not wanted or (roles is not None and not roles):
+            return {}
+        found: dict[str, JsonRecord] = {}
+        with self._reader(scope) as reader:
+            for session_id in wanted:
+                target = SessionId(session_id)
+                message = self._last_shown(reader, target, roles) if reader.sessions.owns_session(target) else None
+                if message is not None:
+                    found[session_id] = message
+        return found
+
+    @classmethod
+    def _last_shown(cls, reader: "Persistence", session_id: "SessionId", roles: Sequence[str] | None) -> JsonRecord | None:
+        """A freshly compressed session can hold nothing but its summary: its earlier segments answer then."""
+        found = cls._newest(reader, session_id, roles)
+        if found is not None:
+            return found
+        segments = reader.lineage.resume_lineage_ids(session_id)
+        if len(segments) < 2 or not all(reader.sessions.owns_session(segment) for segment in segments):
+            return None
+        return cls._newest(reader, session_id, roles, include_lineage=True)
+
+    @staticmethod
+    def _newest(
+        reader: "Persistence", session_id: "SessionId", roles: Sequence[str] | None, *, include_lineage: bool = False
+    ) -> JsonRecord | None:
+        from persistence.conversation.messages import TranscriptRead, TranscriptView
+
+        # Tool output is most of a long transcript's bytes: the store cuts it when no tool row can be the answer.
+        cut = None if roles is None or "tool" in roles else 1
+        cursor, limit = None, 1 if roles is None else _SCAN_PAGE  # any role: the newest row is usually the answer
+        while True:
+            page = reader.messages.read_transcript_page(session_id, TranscriptRead(
+                view=TranscriptView.DISPLAY, limit=limit, latest=True, before_cursor=cursor,
+                include_lineage=include_lineage, tool_preview_chars=cut,
+            ))
+            for row in reversed(page.rows):
+                if (roles is None or row.role in roles) and (message := _shown(row)) is not None:
+                    return message
+            if page.next_cursor is None:
+                return None
+            cursor, limit = page.next_cursor, _SCAN_PAGE
 
     def usage(self, session_id: str) -> JsonRecord | None:
         from persistence.core.identity import SessionId
@@ -191,7 +385,7 @@ class HostSessions:
         if scope is None:
             return []
         target = SessionId(session_id)
-        with _plugin_home_scope(scope.profile_dir):
+        with _plugin_home_scope(scope.profile_dir), self._store_errors():
             store = open_persistence(scope)
             try:
                 if not store.sessions.owns_session(target):
@@ -231,7 +425,20 @@ class HostSessions:
                 "user_id": bound_session_env("HERMES_SESSION_USER_ID"),
                 "user_name": bound_session_env("HERMES_SESSION_USER_NAME"),
             }
-        return {"key": bound_session_key(), "origin": origin}
+        return {"key": bound_session_key(), "origin": origin, "platform": platform}
+
+    def kanban_task(self) -> str | None:
+        """Read here because a plugin host process does not carry the worker's own environment."""
+        from agent.delegation_context import owned_kanban_task
+
+        return owned_kanban_task() or None
+
+    def cli_prefix(self) -> str:
+        from hermes_cli.plugins_loader import _plugin_home_scope
+        from hermes_constants import profile_cli_selector
+
+        with _plugin_home_scope(self._home()):
+            return f"hermes {profile_cli_selector()}".rstrip()
 
     def _receipt(self, message_id: str) -> str:
         """Bind editing to this activation, conversation and message without retaining handles."""
@@ -266,44 +473,143 @@ class HostSessions:
         return self._ctx.inject_message(str(text), session_key=bound_session_key() or None)
 
 
+def _store_error() -> AbstractContextManager[None]:
+    from hermes_sdk.services import SessionStoreError
+
+    return _sdk_error(SessionStoreError)
+
+
 class _Sessions:
     def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
         self._ctx = ctx
         self._check = check
 
-    def list(self, *, limit: int = 20, offset: int = 0) -> "tuple[SessionInfo, ...]":
+    def get(self, session_id: str) -> "SessionInfo | None":
         from hermes_sdk.services import SessionInfo
 
         self._check()
-        rows = self._ctx.sessions.list_sessions(limit, offset)
+        with _store_error():
+            row = self._ctx.sessions.get(session_id)
+        return None if row is None else _rebuilt(SessionInfo, row)
+
+    def lineage(self, session_id: str) -> tuple[str, ...]:
+        self._check()
+        with _store_error():
+            return tuple(self._ctx.sessions.lineage(session_id))
+
+    def list(
+        self,
+        *,
+        limit: int = 20,
+        offset: int = 0,
+        sources: Sequence[str] | None = None,
+        exclude_sources: Sequence[str] | None = None,
+        include_archived: bool = False,
+        include_hidden: bool = False,
+        include_internal: bool = False,
+        include_preview: bool = False,
+    ) -> "tuple[SessionInfo, ...]":
+        from hermes_sdk.services import SessionInfo
+
+        self._check()
+        with _store_error():
+            rows = self._ctx.sessions.list_sessions(
+                limit, offset,
+                sources=None if sources is None else _names(sources), exclude_sources=_names(exclude_sources or ()),
+                include_archived=include_archived, include_hidden=include_hidden,
+                include_internal=include_internal, include_preview=include_preview,
+            )
         return tuple(_rebuilt(SessionInfo, row) for row in rows)
 
     def transcript(
-        self, session_id: str, *, limit: int | None = None
+        self, session_id: str, *, limit: int | None = None, offset: int = 0, view: "TranscriptView" = "display"
     ) -> "tuple[SessionMessage, ...]":
         from hermes_sdk.services import SessionMessage
 
         self._check()
-        rows = self._ctx.sessions.transcript(session_id, limit)
+        with _store_error():
+            rows = self._ctx.sessions.transcript(session_id, limit, offset=offset, view=view)
         return tuple(_rebuilt(SessionMessage, row) for row in rows)
+
+    def last_messages(
+        self, session_ids: Sequence[str], *, roles: Sequence[str] | None = None
+    ) -> "dict[str, SessionMessage]":
+        from hermes_sdk.services import SessionMessage
+
+        self._check()
+        with _store_error():
+            rows = self._ctx.sessions.last_messages(_names(session_ids), None if roles is None else _names(roles))
+        return {session_id: _rebuilt(SessionMessage, row) for session_id, row in rows.items()}
 
     def usage(self, session_id: str) -> "SessionUsage | None":
         from hermes_sdk.services import SessionUsage
 
         self._check()
-        row = self._ctx.sessions.usage(session_id)
+        with _store_error():
+            row = self._ctx.sessions.usage(session_id)
         return None if row is None else _rebuilt(SessionUsage, row)
 
     def search(self, query: str, *, limit: int = 20) -> "tuple[SessionHit, ...]":
         from hermes_sdk.services import SessionHit
 
         self._check()
-        rows = self._ctx.sessions.search(query, limit)
+        with _store_error():
+            rows = self._ctx.sessions.search(query, limit)
         return tuple(_rebuilt(SessionHit, row) for row in rows)
 
     def delete(self, session_id: str) -> tuple[str, ...]:
         self._check()
-        return tuple(str(removed) for removed in self._ctx.sessions.delete(session_id))
+        with _store_error():
+            return tuple(str(removed) for removed in self._ctx.sessions.delete(session_id))
+
+
+class _HostFacts:
+    """The running call's facts, each read by Hermes in the calling context."""
+
+    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
+        self._ctx = ctx
+        self._check = check
+
+    def source(self) -> str:
+        self._check()
+        return self._ctx.session_source()
+
+    def platform(self) -> str:
+        self._check()
+        return str(self._ctx.sessions.identity().get("platform") or "")
+
+    def fork_origin(self) -> str:
+        self._check()
+        return self._ctx.fork_origin()
+
+    def turn_origin(self) -> str | None:
+        self._check()
+        return self._ctx.turn_origin()
+
+    def turn_client(self) -> "ClientInfo | None":
+        from hermes_sdk.services import ClientInfo
+
+        self._check()
+        client = self._ctx.turn_client()
+        return None if client is None else _rebuilt(ClientInfo, client)
+
+    def viewers(self) -> "tuple[ClientPresence, ...]":
+        from hermes_sdk.services import ClientPresence
+
+        self._check()
+        return tuple(_rebuilt(ClientPresence, viewer) for viewer in self._ctx.session_viewers())
+
+    def webhook_delivery_platforms(self) -> tuple[str, ...] | None:
+        self._check()
+        return self._ctx.webhook_delivery_platforms()
+
+    def in_delegated_child(self, include_subprocesses: bool) -> bool:
+        self._check()
+        return bool(self._ctx.in_delegated_child(include_subprocesses=include_subprocesses))
+
+    def kanban_task_id(self) -> str | None:
+        self._check()
+        return self._ctx.sessions.kanban_task()
 
 
 def bind_session(
@@ -358,4 +664,4 @@ def bind_session(
         check()
         return bool(ctx.sessions.inject(text))
 
-    return SessionService(session_id, cwd, surface, cron, identity, post, ask, inject)
+    return SessionService(session_id, cwd, surface, cron, identity, post, ask, inject, _HostFacts(ctx, check))

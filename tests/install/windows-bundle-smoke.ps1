@@ -5,6 +5,9 @@ param(
     [Parameter(Mandatory=$true)][string]$Commit,
     [string]$Tag = '',
     [string]$ChannelRequest = '',
+    [ValidateSet('bundled','light')][string]$Variant = 'bundled',
+    # The interpreter Hermes Light's gateway runs on; Light itself has none.
+    [string]$Python = '',
     [Parameter(Mandatory=$true)][string]$Work,
     [Parameter(Mandatory=$true)][string]$Out
 )
@@ -13,6 +16,7 @@ Set-StrictMode -Version Latest
 if ($Commit -cnotmatch '^[a-f0-9]{40}$') { throw 'Expected exact lowercase full commit SHA' }
 if (-not [IO.Path]::IsPathRooted($Artifact) -or -not (Test-Path -LiteralPath $Artifact -PathType Leaf)) { throw 'Absolute artifact path required' }
 $Artifact = (Resolve-Path -LiteralPath $Artifact).Path
+if ($Variant -eq 'light' -and -not (Test-Path -LiteralPath $Python -PathType Leaf)) { throw 'Light smoke needs -Python for its gateway' }
 $processors = @(Get-CimInstance Win32_Processor)
 $nativeCode = @{ x64=9; arm64=12 }[$Arch]
 if (-not $processors.Count -or @($processors | Where-Object { $_.Architecture -ne $nativeCode }).Count) {
@@ -27,7 +31,7 @@ function Run-Node([string[]]$Argv) {
 }
 $nodeArch = Run-Node @('-p', 'process.arch')
 if ($nodeArch -cne $Arch) { throw 'Driver Node must also use the native architecture' }
-$identityArgs = @('--commit', $Commit)
+$identityArgs = @('--commit', $Commit, '--variant', $Variant)
 if ($Tag) { $identityArgs += @('--tag', $Tag) }
 if ($ChannelRequest) { $identityArgs += @('--channel-request', $ChannelRequest) }
 $Expected = (Run-Node (@($Metadata, 'identity') + $identityArgs)) | ConvertFrom-Json
@@ -71,7 +75,7 @@ try {
         -not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Installed manifest executable is absent or outside package' }
     $resources = Join-Path (Split-Path -Parent $exe) 'resources'
     $root = Join-Path $resources 'agent-payload'
-    if (-not (Test-Path -LiteralPath $root -PathType Container)) { throw 'Installed agent-payload missing' }
+    if ((Test-Path -LiteralPath $root -PathType Container) -ne ($Variant -eq 'bundled')) { throw "Installed agent-payload does not match a $Variant package" }
     $stampPath = Join-Path $resources 'install-stamp.json'
     $stamp = Get-Content -Raw -LiteralPath $stampPath | ConvertFrom-Json
     $displayVersion = (Run-Node (@($Metadata, 'stamp', '--platform', 'win32', '--stamp', $stampPath) + $identityArgs)) | ConvertFrom-Json
@@ -83,17 +87,26 @@ try {
     # A tagged package carries the release-time native quad (msix-shared.mjs nativeQuad), not its semver.
     # Stable admission checks that quad against the claim epoch; here it must only match the input manifest (above).
     $appInstaller = Suspend-SmokeAppInstallerOnLaunch $pkg.PackageFamilyName $pkg.PackageFullName
+    # Light finds its updates only through the feed Windows registered from the package.
+    if ($Variant -eq 'light' -and $Tag -and -not "$($appInstaller.uri)".EndsWith('/releases/win32/light/canary/canary.appinstaller')) {
+        throw "Hermes Light did not register its own update feed (got '$($appInstaller.uri)')"
+    }
     @{ packageFullName=$pkg.PackageFullName; publisher=$pkg.Publisher; architecture=$pkg.Architecture.ToString();
         version=$pkg.Version.ToString(); exe=$exe; root=$root; stamp=$stamp; appInstaller=$appInstaller } |
         ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $Out 'installed-identity.json')
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Artifact).Hash.ToLowerInvariant() -cne $beforeHash) { throw 'Input artifact changed during installation' }
     Push-Location $Work
     try {
-        Run-Node @((Join-Path $Assets 'desktop-smoke.ts'), '--exe', $exe, '--root', $root, '--origin', 'bundled',
-            '--home', $HomeDir, '--user-data', $UserData, '--out', $Out, '--phase', 'installed', '--expect-commit', $Commit)
+        if ($Variant -eq 'light') {
+            Run-Node @((Join-Path $Assets 'light-smoke.ts'), '--exe', $exe, '--python', $Python, '--work', $Work,
+                '--out', $Out, '--expect-commit', $Commit)
+        } else {
+            Run-Node @((Join-Path $Assets 'desktop-smoke.ts'), '--exe', $exe, '--root', $root, '--origin', 'bundled',
+                '--home', $HomeDir, '--user-data', $UserData, '--out', $Out, '--phase', 'installed', '--expect-commit', $Commit)
+        }
     } finally { Pop-Location }
     # Plugins whose Python dependencies PM builds must work inside the package (#135236).
-    Test-BundlePluginInstall $root $Out
+    if ($Variant -eq 'bundled') { Test-BundlePluginInstall $root $Out }
 } catch {
     $failed = $true
     $_ | Out-String | Set-Content -LiteralPath (Join-Path $Out 'native-install-error.txt')

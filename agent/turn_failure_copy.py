@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 import time
-from typing import Any, Dict, NamedTuple, Optional, Tuple
+from typing import Any, Dict, Literal, NamedTuple, Optional, Tuple
 
 from agent.error_classifier import FailoverReason
 from agent.stream_max_lifetime import StreamLifetimeExceeded
@@ -69,9 +69,16 @@ AUTOMATION_INTERRUPTED_NOTICE = (
     "An automated delivery was interrupted and was not run again. Some "
     "actions may already have run; verify their effects."
 )
-# A person's chat message (Telegram, Discord, Slack, ...) whose turn was lost when Hermes restarted
-# uncleanly: it settles interrupted, is never re-run, and the chat is told so and keeps going (#164405).
+# A person's chat message (Telegram, Discord, Slack, ...) whose turn was lost, across an unclean restart
+# or inside the running owner (a lost managed worker): it settles interrupted, is never re-run, and the
+# chat is told so and keeps going (#164405). Names no cause: the settlement does not know which it was.
 LOST_CHAT_TURN_NOTICE = (
+    "An earlier request in this chat was interrupted before Hermes finished it. It will not be run "
+    "again. It may have partly run: check what it did before you send it again. The conversation is "
+    "not paused, so your next message runs normally."
+)
+# The wording stored before the notice stopped blaming a restart; matched on read, never written.
+_STORED_LOST_CHAT_TURN_NOTICE = (
     "Hermes restarted before it finished your last message, so that request was stopped and will "
     "not be run again. It may have partly run: check what it did before you send it again. The "
     "conversation is not paused, so your next message runs normally."
@@ -94,6 +101,7 @@ def untyped_failed_turn_display_kind(role: Any, content: Any) -> Optional[str]:
     (exact notice text, so a real reply quoting it stays a reply); read-side only."""
     if role == "assistant" and isinstance(content, str) and content.strip() in (
         FAILED_TURN_NOTICE, PARTIAL_FAILED_TURN_NOTICE, AUTOMATION_INTERRUPTED_NOTICE, LOST_CHAT_TURN_NOTICE,
+        _STORED_LOST_CHAT_TURN_NOTICE,
     ):
         return FAILED_TURN_DISPLAY_KIND
     return None
@@ -199,6 +207,43 @@ def is_max_iteration_handoff(result: Any) -> bool:
     if not (isinstance(reason, str) and reason.startswith("max_iterations_reached(")):
         return False
     return bool(str(result.get("final_response") or "").strip())
+
+
+TurnOutcome = Literal["interrupted", "budget_handoff", "unfinished", "complete"]
+
+
+def classify_turn_outcome(result: Any) -> TurnOutcome:
+    """How a ``run_conversation`` result ended. ``unfinished`` covers failed turns and cut-off ones, which
+    carry ``partial``/``error`` but no ``failed`` key (``partial_result``); no result at all is unfinished."""
+    if not isinstance(result, dict):
+        return "unfinished"
+    if result.get("interrupted"):
+        return "interrupted"
+    if is_max_iteration_handoff(result):
+        return "budget_handoff"
+    if result.get("failed") or result.get("error") or result.get("partial") or result.get("completed") is False:
+        return "unfinished"
+    return "complete"
+
+
+def kept_answer_text(result: Any) -> bool:
+    """Whether an unfinished turn's ``final_response`` is model answer text worth showing as done.
+    A producer that states ``answer_kept`` decides; otherwise text equal to ``error`` is Hermes's own
+    copy, and a ``failed`` result's text is copy unless it is also ``partial``."""
+    if not isinstance(result, dict):
+        return False
+    text = result.get("final_response")
+    if not (isinstance(text, str) and text.strip()):
+        return False
+    if "answer_kept" in result:
+        return bool(result["answer_kept"])
+    error = str(result.get("error") or "")
+    return bool((result.get("partial") or not result.get("failed")) and text.strip() != error.strip())
+
+
+def is_goal_evidence_turn(result: Any) -> bool:
+    """Whether the turn's reply is an answer the ``/goal`` and ``/loop --until`` judges may grade."""
+    return classify_turn_outcome(result) in ("complete", "budget_handoff")
 
 
 # ---- chat copy tables -----------------------------------------------------------------------
@@ -369,7 +414,7 @@ _FAILURE_CODE_COPY: dict[str, str] = {
     "truncated": (
         "The model's reply was cut off before it finished (it hit its output length limit), so "
         "Hermes didn't run the incomplete action. Nothing was changed. Send `continue`, ask for "
-        "the work in smaller steps, or raise max_tokens for this model."
+        "the work in smaller steps, or lower reasoning effort with `/reasoning low`."
     ),
     "invalid_response": (
         "{label} sent back an empty or broken reply {attempts} times — it is probably overloaded "

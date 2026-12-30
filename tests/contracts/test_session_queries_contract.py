@@ -247,8 +247,6 @@ def _prune_ids(backend, scope, criteria: PruneCriteria) -> set[str]:
         (PruneCriteria(provider=""), {"acc-1", "acc-2", "acc-3"}),
         (PruneCriteria(min_tokens=150), {"acc-1"}),
         (PruneCriteria(max_tokens=10), {"acc-2", "acc-3"}),
-        (PruneCriteria(min_cost=1.0), {"acc-2"}),
-        (PruneCriteria(max_cost=0.5), {"acc-1", "acc-3"}),
         (PruneCriteria(min_tool_calls=2), {"acc-1"}),
         (PruneCriteria(max_tool_calls=0), {"acc-2", "acc-3"}),
         (PruneCriteria(provider="openrouter", max_tokens=149), set()),

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
+import copy
 import errno
 import importlib.util as _importlib_util
 import json
@@ -9,6 +11,7 @@ import logging
 import math
 import os
 import re
+import shutil
 import stat
 import sys
 import threading
@@ -29,8 +32,8 @@ except ImportError:
     msvcrt = None
 
 from hermes_cli.auth_store_read import read_store_text
-from hermes_constants import secure_parent_dir
-from utils.files import atomic_json_write, atomic_write_bytes
+from hermes_constants import get_hermes_home, secure_parent_dir
+from utils.files import atomic_json_write, atomic_replace, atomic_write_bytes
 
 if TYPE_CHECKING:
     from mcp.shared.auth import OAuthClientInformationFull, OAuthMetadata, OAuthToken
@@ -49,8 +52,9 @@ _CONFIGURED_CLIENT_MARK = "hermes_configured"
 # The authorization server a saved metadata document was fetched for (the PRM-advertised server). Its
 # ``issuer`` cannot stand in: path-scoped servers on one host may all name that host as their issuer.
 _METADATA_SERVER_KEY = "hermes_server"
-# The MCP server URL a token file was granted for. The file is keyed by the server's name, which
-# survives a ``url`` edit, so without this a grant made at one URL would be sent to the next one.
+# The MCP server URL a token file was granted for, or a metadata file was discovered from. The files are
+# keyed by the server's name, which survives a ``url`` edit, so without this a grant made at one URL would
+# be sent to the next one, and a sign-in to the next one could run at the first one's authorization server.
 _RESOURCE_KEY = "hermes_resource"
 _BINDING_LOCK_TIMEOUT_SECONDS = 30.0
 _binding_lock_holders: dict[str, threading.local] = {}
@@ -173,11 +177,20 @@ def _sdk_class(name: str) -> Any:
             logger.debug("MCP OAuth types not available -- OAuth MCP auth disabled")
     return _SDK_CLASSES.get(name)
 
+# Where the OAuth state of a sign-in in progress lives (``coordinator.staged_sign_in``). A ContextVar, so
+# only that sign-in's own connection sees it: live connections in this process keep the profile's files.
+_staged_home: contextvars.ContextVar[Path | None] = contextvars.ContextVar("_mcp_oauth_staged_home", default=None)
+
+
+def oauth_home(hermes_home: str | Path | None = None) -> Path:
+    """The home whose ``mcp-tokens/`` holds the OAuth state: *hermes_home* when given, else the staged one
+    of the sign-in in progress, else the profile's."""
+    return Path(hermes_home if hermes_home is not None else _staged_home.get() or get_hermes_home())
+
+
 def _get_token_dir(hermes_home: str | Path | None = None) -> Path:
     """``HERMES_HOME/mcp-tokens/`` — per-profile token directory."""
-    from hermes_constants import get_hermes_home
-
-    return Path(hermes_home if hermes_home is not None else get_hermes_home()) / "mcp-tokens"
+    return oauth_home(hermes_home) / "mcp-tokens"
 
 
 def _safe_filename(name: str) -> str:
@@ -278,7 +291,7 @@ class HermesTokenStorage:
     """Persist OAuth state as ``HERMES_HOME/mcp-tokens/<server_name>`` + ``.json`` (tokens),
     ``.client.json`` (client info), ``.meta.json`` (server metadata), ``.cimd-off`` (CIMD refused),
     ``.client-binding.json`` (the authorization server a configured ``oauth.client_id`` is bound to).
-    With *server_url*, tokens are stamped with it and tokens stamped with another URL read as absent."""
+    With *server_url*, tokens and metadata are stamped with it, and those of another URL read as absent."""
 
     def __init__(self, server_name: str, *, hermes_home: str | Path | None = None, server_url: str | None = None):
         self._server_name = _safe_filename(server_name)
@@ -501,19 +514,37 @@ class HermesTokenStorage:
         PRM-advertised server the document was fetched for (None without PRM); ``known=False`` keeps a
         document whose server is unknown unrecorded."""
         label = {_METADATA_SERVER_KEY: str(server) if server else None} if known else {}
+        if self._resource:
+            label[_RESOURCE_KEY] = self._resource
         _write_json(self._meta_path(), {**_model_json(metadata), **label})
         logger.debug("OAuth metadata saved for %s", self._server_name)
 
+    def _metadata_resource(self, data: dict) -> str | None:
+        """The server URL the metadata file *data* belongs to. One saved before the record existed belongs
+        to the sign-in beside it, so the token file's record speaks for it; None when neither has one."""
+        if recorded := _resource_key(data.get(_RESOURCE_KEY)):
+            return recorded
+        tokens = _read_json(self._tokens_path())
+        return _resource_key(tokens.get(_RESOURCE_KEY)) if isinstance(tokens, dict) else None
+
     def load_oauth_metadata(self) -> OAuthMetadata | None:
-        """Cached discovery, or None. Unlike the token and client files, an unreadable cache reads as
-        absent: it is replaceable by re-discovery, so it must not block a valid stored grant."""
+        """Cached discovery, or None (also when it was discovered from another server URL). Unlike the token
+        and client files, an unreadable cache reads as absent: it is replaceable by re-discovery, so it must
+        not block a valid stored grant."""
         labels: list[tuple[bool, str | None]] = []
+        resources: list[str | None] = []
 
         def fixup(data: dict) -> None:
+            resources.append(self._metadata_resource(data) if self._resource else None)
+            data.pop(_RESOURCE_KEY, None)
             known, server = _METADATA_SERVER_KEY in data, data.pop(_METADATA_SERVER_KEY, None)
             labels.append((known, server if isinstance(server, str) and server else None))
         try:
             meta = self._load_model(self._meta_path(), "OAuthMetadata", "OAuth metadata", fixup)
+            if resources and resources[0] not in (None, self._resource):
+                logger.info("MCP OAuth '%s': stored metadata belongs to a different server URL; not using it",
+                            self._server_name)
+                meta = None
             self.loaded_metadata_server = labels[0] if meta is not None and labels else (False, None)
             return meta
         except OSError as exc:
@@ -576,7 +607,11 @@ class HermesTokenStorage:
             return
         recorded = tokens.get("hermes_issuer")
         if not recorded:
-            meta = self.load_oauth_metadata()  # an unreadable cache reads as absent
+            # Whatever URL it was discovered from: this says where the client signed in, and a client left
+            # without that evidence after a ``url`` edit would hand its secret to the new URL's server.
+            any_url = copy.copy(self)
+            any_url._resource = None
+            meta = any_url.load_oauth_metadata()  # an unreadable cache reads as absent
             recorded = str(meta.issuer) if meta is not None else None
         if isinstance(recorded, str) and recorded:
             _write_json(self._client_binding_path(), {"client_id": client_id, "evidence": recorded})
@@ -592,10 +627,57 @@ class HermesTokenStorage:
         """True when this server has refused our metadata document before."""
         return self._cimd_rejected_path().exists()
 
-    def remove(self, *, keep_metadata: bool = False) -> None:
-        """Delete all stored OAuth state for this server; ``keep_metadata`` spares ``.meta.json`` so a
-        re-login can still announce the discovered ``authorization_endpoint`` when the authorization
-        server's metadata document cannot be re-fetched (#115329)."""
+    def seed_sign_in(self, staged: HermesTokenStorage) -> None:
+        """Give a new sign-in what it needs from this state: the configured-client binding, and the
+        discovered metadata, without which it cannot announce the ``authorization_endpoint`` when the
+        authorization server's document cannot be re-fetched (#115329). Tokens, the client registration
+        and the CIMD refusal stay behind: a stale registration is a common reason to sign in again."""
+        try:
+            self.record_configured_client_evidence()
+            metadata = _read_json(self._meta_path())
+            if isinstance(metadata, dict) and (resource := self._metadata_resource(metadata)):
+                metadata[_RESOURCE_KEY] = resource  # no token file is seeded that could speak for it
+        except OSError as exc:  # signing in again is how a user replaces unreadable files
+            logger.warning("New MCP OAuth sign-in for %s: stored state is unreadable: %s", self._server_name, exc)
+            metadata = None
+        for target, data in ((staged._meta_path(), metadata),
+                             (staged._client_binding_path(), _read_json(self._client_binding_path()))):
+            if data is not None:
+                _write_json(target, data)
+
+    def adopt_sign_in(self, staged: HermesTokenStorage) -> None:
+        """Replace this state with the finished sign-in in *staged*. The caller holds the refresh fence,
+        so a refresh of the old grant cannot land on top. The token file goes last: its change is what
+        makes a running process reload, and by then the client it belongs to is in place."""
+        binding = _read_json(staged._client_binding_path())
+        moves = [(staged._client_info_path(), self._client_info_path()), (staged._meta_path(), self._meta_path()),
+                 (staged._cimd_rejected_path(), self._cimd_rejected_path()),
+                 (staged._tokens_path(), self._tokens_path())]
+
+        def move(pairs: list[tuple[Path, Path]]) -> None:
+            for source, target in pairs:
+                if source.exists():
+                    atomic_replace(source, target)
+                else:
+                    target.unlink(missing_ok=True)
+
+        with self._binding_lock():
+            # A step that fails (a file held open, a full disk) puts back what the earlier ones replaced.
+            previous = [(staged._tokens_path().with_name(f"{path.name}.previous"), path)
+                        for path in (self._client_binding_path(), *(target for _, target in moves))]
+            for copy, path in previous:
+                if path.exists():
+                    shutil.copy2(path, copy)
+            try:
+                if isinstance(binding, dict) and binding.get("issuer"):
+                    self.bind_configured_client(binding["client_id"], binding["issuer"])
+                move(moves)
+            except OSError:
+                move(previous)
+                raise
+
+    def remove(self) -> None:
+        """Delete all stored OAuth state for this server."""
         # The ``.refresh.lock`` sidecar is deliberately kept: flock is inode-bound, so unlinking it
         # while a peer holds the fence would let the next acquirer lock a fresh inode (two holders).
         path = self._tokens_path()
@@ -607,8 +689,7 @@ class HermesTokenStorage:
             with self._binding_lock():
                 self.record_configured_client_evidence()
                 path.unlink(missing_ok=True)
-        for p in (self._client_info_path(), self._cimd_rejected_path(),
-                  *(() if keep_metadata else (self._meta_path(),))):
+        for p in (self._client_info_path(), self._cimd_rejected_path(), self._meta_path()):
             p.unlink(missing_ok=True)
 
     def snapshot(self) -> dict[str, bytes]:

@@ -6,6 +6,8 @@ The host pass treats a Windows junction as the link it is, as Electron's ``lstat
 so a check that only asks ``is_symlink()`` publishes whatever folder a junction points at. The
 real-junction tests run on the Windows lane; the stubbed ones run the same contract on every host.
 On macOS and Windows a ``Desktop/`` folder answers for ``desktop/``; that half must publish.
+A link may spell an agent's home differently from the pass (letter case there, a ``\\\\?\\`` prefix on
+Windows); it still leads into that home.
 """
 
 import json
@@ -15,7 +17,8 @@ from pathlib import Path
 import pytest
 
 from hermes_cli import desktop_plugin_halves as halves
-from hermes_cli.desktop_plugin_halves import PACKAGE_MARKER, reconcile_desktop_halves_report
+from hermes_cli.desktop_plugin_halves import PACKAGE_MARKER, adopt_desktop_half, reconcile_desktop_halves_report
+from hermes_cli.profiles_run_elsewhere import mark_profile_run_elsewhere
 
 
 def _package(folder: Path) -> None:
@@ -139,3 +142,76 @@ def test_a_desktop_folder_spelled_with_a_capital_publishes_on_a_case_insensitive
 
     assert reconcile_desktop_halves_report(root, app_root) == {"touched": [str(app_root / "media")], "refused": []}
     assert (app_root / "media" / "plugin.js").read_text(encoding="utf-8") == "export default {}"
+
+
+def _assert_marker_stops_the_copy(root: Path, app_root: Path, entry: Path) -> None:
+    """The default agent's ``media`` package is copied while ``work`` runs here. Once a plugin runs ``work``
+    elsewhere, the copy stays as it was, no new one is made, and an explicit pick is refused."""
+    copy = app_root / "media" / "plugin.js"
+    assert reconcile_desktop_halves_report(root, app_root) == {"touched": [str(app_root / "media")], "refused": []}
+    before = copy.read_text(encoding="utf-8")
+
+    mark_profile_run_elsewhere("work", "sandbox-plugin", root=root)
+    entry.write_text("export default { v: 2 }", encoding="utf-8")
+    assert reconcile_desktop_halves_report(root, app_root) == {"touched": [], "refused": []}
+    assert copy.read_text(encoding="utf-8") == before
+
+    halves.shutil.rmtree(app_root / "media")
+    assert reconcile_desktop_halves_report(root, app_root) == {"touched": [], "refused": []}
+    with pytest.raises(ValueError, match="runs elsewhere"):
+        adopt_desktop_half(root, app_root, "default", "media")
+
+
+@pytest.mark.platforms("macos", "windows")
+def test_a_link_in_another_letter_case_still_leads_into_the_agent_that_runs_elsewhere(tmp_path):
+    root = tmp_path / "hermes"
+    package = root / "profiles" / "work" / "plugins" / "media"
+    _package(package)
+    spelled = root / "profiles" / "Work" / "plugins" / "media"
+    if not spelled.is_dir():
+        pytest.skip("this temporary folder is on a case-sensitive volume")
+    (root / "plugins").mkdir()
+    link = root / "plugins" / "media"
+    if os.name == "nt":
+        _junction(spelled, link)
+    else:
+        link.symlink_to(spelled, target_is_directory=True)
+
+    _assert_marker_stops_the_copy(root, root / "desktop-plugins", package / "desktop" / "plugin.js")
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("prefix", ["", "\\\\?\\"])
+def test_a_junction_through_an_agent_that_runs_elsewhere_is_recognized(tmp_path, prefix):
+    """``os.readlink`` gives a junction's target with a ``\\\\?\\`` prefix, so the second link of the chain is
+    met under another spelling of the home than the pass uses, whichever of the two the root has."""
+    root, checkout = tmp_path / "hermes", tmp_path / "src" / "media"
+    _package(checkout)
+    through = root / "profiles" / "work" / "plugins" / "media"
+    through.parent.mkdir(parents=True)
+    (root / "plugins").mkdir()
+    _junction(checkout, through)
+    _junction(through, root / "plugins" / "media")
+
+    root = Path(f"{prefix}{root}")
+    _assert_marker_stops_the_copy(root, root / "desktop-plugins", checkout / "desktop" / "plugin.js")
+
+
+def test_a_filesystem_without_file_ids_falls_back_to_paths(tmp_path, monkeypatch):
+    """Every folder there has the id zero: that makes no folder an agent's home, and paths still tell."""
+    root, checkout = tmp_path / "hermes", tmp_path / "src" / "dev"
+    _package(checkout)
+    _package(root / "profiles" / "work" / "plugins" / "media")
+    (root / "plugins").mkdir()
+    (root / "plugins" / "dev").symlink_to(checkout, target_is_directory=True)
+    (root / "plugins" / "media").symlink_to(root / "profiles" / "work" / "plugins" / "media", target_is_directory=True)
+    mark_profile_run_elsewhere("work", "sandbox-plugin", root=root)
+    real = os.lstat
+
+    def lstat(path, **kwargs):
+        st = real(path, **kwargs)
+        return os.stat_result((st[0], 0, *st[2:]))
+
+    monkeypatch.setattr(halves.os, "lstat", lstat)
+    app_root = root / "desktop-plugins"
+    assert reconcile_desktop_halves_report(root, app_root) == {"touched": [str(app_root / "dev")], "refused": []}

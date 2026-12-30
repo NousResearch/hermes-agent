@@ -8,8 +8,10 @@ import os
 import posixpath
 import threading
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 from agent.subagents.registry import _active_subagents, _active_subagents_lock
+from agent.subagents.soul import load_persistent_soul
 from agent.subagents.steer_notice import missed_steer_note, missed_steer_of, without_missed_steer_note
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -196,14 +198,20 @@ _NESTED_CHILDREN_NOTE = (
 
 def _build_child_system_prompt(
     *, workspace_path: Optional[str] = None, role: str = "leaf", max_spawn_depth: int = 2, child_depth: int = 1,
+    soul_path: Optional[Path] = None,
 ) -> str:
     """Focused system prompt for a child agent. role='orchestrator' appends a delegation-capability block (modeled on
     OpenClaw's buildSubagentSystemPrompt); its depth note is literal truth grounded in the passed config so the LLM
-    can't confabulate nesting."""
+    can't confabulate nesting. ``soul_path`` (``delegation.persistent_agent``) puts that file's contract first."""
     # The goal and its context are the child's first user turn (``child_task_message``). Nothing
     # per-task belongs here: sibling children then send one identical system prompt, which is what
     # lets them read each other's prompt cache (tools included, on providers that order them after it).
-    parts = ["You are a focused subagent working on a specific delegated task."]
+    parts = []
+    if soul_path is not None:
+        soul = load_persistent_soul(soul_path)
+        if soul:
+            parts.append(f"{soul}\n\n---\n")
+    parts.append("You are a focused subagent working on a specific delegated task.")
     if workspace_path and str(workspace_path).strip():
         parts.append(
             "\nWORKSPACE PATH:\n"

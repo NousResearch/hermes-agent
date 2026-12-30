@@ -61,6 +61,8 @@ def test_a_reader_of_the_old_store_lists_and_exports_a_rotated_conversation():
         for compact in (False, True):
             [entry] = reader.sessions.list_sessions(SessionQuery(), SessionWindow(limit=5), compact_rows=compact)
             assert (entry.session.session_id, entry.session.turn_started_at) == ("tip", None)
+        [row] = reader.sessions.list_project_sessions(SessionQuery(), SessionWindow(limit=5), include_preview=False)
+        assert (row["id"], row["_lineage_ids"]) == ("tip", ["s", "tip"])
         assert [e.session.turn_started_at for e in reader.maintenance.export_session_lineage("s").segments] == [None, None]
         assert [e.session.turn_started_at for e in reader.maintenance.export_all()] == [None, None]
 

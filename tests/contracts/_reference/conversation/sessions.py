@@ -250,6 +250,7 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         """The one place a :class:`SessionRecord` is built from a stored row. Pins are stored content-addressed; a read that does not join ``tool_names`` to the prompt store (``resolve_tool_pin=False``) carries the hash, so its ``tool_pin`` is ``None``."""
         # A planted raw cell (text) reads as the store reads it: tolerant decode, with the corrupt flag.
         config = copy.deepcopy(parse_model_config(row["model_config"]))
+        fork = config.get("_fork_after_row_id")
         prompt = row["system_prompt"]
         pin = row["tool_pin"]
         return SessionRecord(
@@ -272,6 +273,7 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             lineage_kind=row["lineage_kind"],
             reset_from=_marker(config, "_reset_from"),
             branched_from=_marker(config, "_branched_from"),
+            fork_after_row_id=fork if type(fork) is int and fork >= 0 else None,
             started_at=epoch(stored_instant(row["started_at"], session_id=row["session_id"], field="started_at") or UNTRUSTED_INSTANT),
             ended_at=_instant(row, "ended_at"),
             end_reason=row["end_reason"],

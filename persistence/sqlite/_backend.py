@@ -44,6 +44,7 @@ from ._holder import StoreHolder
 logger = logging.getLogger("hermes_state")
 
 if TYPE_CHECKING:
+    from persistence.conversation.sessions import ProjectSessionRow
     from .admin import SQLiteProfileRepairAdmin, SQLiteStoreAdmin
     from .conversation.sessions import SQLiteSessionRepository
 
@@ -354,7 +355,7 @@ class SQLiteStore:
         self._backend = backend
         self._held: Optional[StoreHolder] = None
         self._project_lock = threading.Lock()
-        self._project_index: tuple[object, list[dict]] | None = None
+        self._project_index: tuple[object, tuple[ProjectSessionRow, ...]] | None = None
         self.aio = AwaitableStore(self)
         for attribute in CAPABILITY_ATTRIBUTES:
             factory = _REPOSITORY_FACTORIES.get(attribute)
@@ -375,7 +376,9 @@ class SQLiteStore:
         """Whether ``other`` reads and writes through this handle's holder: the same file and generation."""
         return isinstance(other, SQLiteStore) and self.holder() is other.holder()
 
-    def project_rows(self, reader: SQLiteStore, key: object, scan: Callable[[], list[dict]]) -> list[dict]:
+    def project_rows(
+        self, reader: SQLiteStore, key: object, scan: Callable[[], tuple[ProjectSessionRow, ...]],
+    ) -> tuple[ProjectSessionRow, ...]:
         """One listing per owner. A side read never borrows the writer to check freshness."""
         owner, side = self._held, reader._held
         if (owner is None or side is None or self.store_path != reader.store_path

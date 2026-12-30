@@ -215,7 +215,12 @@ def _session_matches_ids(session: dict[str, Any], target_ids: set[str]) -> bool:
 
 
 def _copy_session_row(session: dict[str, Any], running_ids: set[str]) -> dict[str, Any]:
+    # Page, shelf and lane responses own their copies. The full membership snapshot
+    # can be shared with another request, including its nested list of segment IDs.
     row = dict(session)
+    if row.get("_lineage_ids"):
+        row["_lineage_ids"] = list(row["_lineage_ids"])
+    row.setdefault("is_active", False)
     if _session_matches_ids(row, running_ids):
         row["is_active"] = True
         row["is_running"] = True

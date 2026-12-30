@@ -13,7 +13,7 @@ from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._schema_ddl import declared_columns
 from persistence.sqlite.conversation._store.core import _session_row_dict
 from persistence.sqlite.conversation._store.sql_common import (
-    _PREVIEW_ELIGIBLE_SQL, _PREVIEW_RAW_SELECT, _sql_last_message_at, _sql_preview_raw, _sql_session_last_active,
+    _PREVIEW_ELIGIBLE_SQL, _PREVIEW_RAW_SELECT, _SQL_IN_WINDOW, _sql_last_message_at, _sql_preview_raw, _sql_session_last_active,
     absent_optional_columns,
 )
 from persistence.sqlite.conversation._store.local import POLICY_PREFIX
@@ -69,9 +69,18 @@ _CRON_EXECUTION_SQL = (
     f" WHERE target_session_id = s.id AND {_CRON_ADMISSION_SQL} LIMIT 1)")
 
 
-def _compact_session_cols(holder) -> str:
+# The project list also needs end_reason for compression projection and
+# model_config for the reset, branch and fork markers lifted by _session_row_dict.
+_PROJECT_SESSION_COLUMNS = (
+    "id", "parent_session_id", "end_reason", "model_config", "title", "title_source", "started_at", "ended_at",
+    "source", "archived", "pinned", "last_read_at", "message_count", "tool_call_count", "input_tokens",
+    "output_tokens", "actual_cost_usd", "estimated_cost_usd", "model", "cwd", "git_branch", "git_repo_root", "project_id",
+)
+
+
+def _compact_session_cols(holder, *, project_rows: bool = False) -> str:
     """``s.``-prefixed SELECT list of every SCHEMA_SQL ``sessions`` column except
-    prompt storage internals (the compact_rows projection). An optional column the
+    prompt storage internals, or the project subset. An optional column the
     store of a read-only ``holder`` lacks is selected as NULL."""
     from persistence.sqlite.conversation._store.sessions import _SESSION_COMPACT_EXCLUDED
     global _session_compact_col_names
@@ -79,7 +88,8 @@ def _compact_session_cols(holder) -> str:
         _session_compact_col_names = tuple(
             name for name in declared_columns()["sessions"] if name not in _SESSION_COMPACT_EXCLUDED)
     missing = absent_optional_columns(holder, "sessions")
-    return ", ".join(f"NULL AS {name}" if name in missing else f"s.{name}" for name in _session_compact_col_names)
+    columns = _PROJECT_SESSION_COLUMNS if project_rows else _session_compact_col_names
+    return ", ".join(f"NULL AS {name}" if name in missing else f"s.{name}" for name in columns)
 
 
 def _rich_row(row) -> dict[str, Any]:
@@ -129,8 +139,12 @@ def distinct_session_cwds(holder: StoreHolder, include_archived: bool = False) -
     where = "cwd IS NOT NULL AND TRIM(cwd) != ''"
     if not include_archived:
         where += " AND archived = 0"
+    # Match the project's trusted timestamps before MAX: SQLite ranks text above numbers,
+    # so one damaged end time would otherwise shadow every valid row in that directory.
     rows = _read_rows(holder,
-        "SELECT cwd AS cwd, COUNT(*) AS sessions, MAX(COALESCE(ended_at, started_at, 0)) AS last_active "
+        "SELECT cwd, COUNT(*) AS sessions, "
+        f"MAX(CASE WHEN ended_at {_SQL_IN_WINDOW} THEN ended_at "
+        f"WHEN started_at {_SQL_IN_WINDOW} THEN started_at ELSE 0 END) AS last_active "
         f"FROM sessions WHERE {where} GROUP BY cwd"
     )
     return [{"cwd": r["cwd"], "sessions": int(r["sessions"] or 0), "last_active": float(r["last_active"] or 0)}
@@ -201,6 +215,7 @@ get_session_rich_row = _get_session_rich_row
 
 def _get_session_rich_rows_batch(
     holder: StoreHolder, session_ids, compact_rows: bool = False, *, include_preview: bool = True,
+    project_rows: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Enriched rows for many sessions in one query, keyed by id; missing ids are absent
     (a page of compression tips resolves in one round trip)."""
@@ -215,14 +230,16 @@ def _get_session_rich_rows_batch(
         for start in range(0, len(ids), _CHUNK):
             result.update(
                 _get_session_rich_rows_batch(
-                    holder, ids[start:start + _CHUNK], compact_rows=compact_rows, include_preview=include_preview,
+                    holder, ids[start:start + _CHUNK], compact_rows=compact_rows,
+                    include_preview=include_preview, project_rows=project_rows,
                 )
             )
         return result
     # Same read-your-writes guarantee as list_sessions_rich.
     holder.flush_token_counts()
     query = _rich_select(
-        _compact_session_cols(holder) if compact_rows else "s.*", f"s.id IN ({','.join('?' for _ in ids)})",
+        _compact_session_cols(holder, project_rows=project_rows) if compact_rows else "s.*",
+        f"s.id IN ({','.join('?' for _ in ids)})",
         prompt_select=None if compact_rows else f", {_PROMPT_RESOLVED_SQL}",
         include_preview=include_preview,
     )

@@ -21,12 +21,15 @@ import threading
 import weakref
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping, Optional
 
 from persistence import ProfileScope, StorageHealth
 from persistence.core.admin import PHYSICAL_ADMIN, AdminUnsupported, ProfileRepairAdmin, StoreAdmin
 from persistence.core.backend import PersistenceStore
 from persistence.core.context import _canonical_dir
+
+if TYPE_CHECKING:
+    from persistence.conversation.sessions import ProjectSessionRow
 
 __all__ = [
     "Persistence",
@@ -385,7 +388,9 @@ def open_long_read(db: Any, *, patience_s: Optional[float] = None) -> Iterator[A
             reader._long_read_owner = None
 
 
-def reuse_project_rows(reader: Persistence, key: object, scan: Callable[[], list[dict]]) -> list[dict]:
+def reuse_project_rows(
+    reader: Persistence, key: object, scan: Callable[[], tuple[ProjectSessionRow, ...]],
+) -> tuple[ProjectSessionRow, ...]:
     """Share the compact project listing only on a verified side reader of a live store."""
     if isinstance(reader, Persistence) and reader._long_read_owner is not None:
         return reader._long_read_owner.project_rows(reader._bound_store(), key, scan)

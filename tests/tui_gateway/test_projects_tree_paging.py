@@ -719,9 +719,11 @@ def test_off_page_compressed_conversation_skips_tip_preview_scan_until_paged(mon
         batch_calls: list[bool] = []
         orig_batch = session_list_mod._get_session_rich_rows_batch
 
-        def _spy_batch(db, sids, compact_rows=False, *, include_preview=True):
+        def _spy_batch(db, sids, compact_rows=False, *, include_preview=True, **kwargs):
             batch_calls.append(include_preview)
-            return orig_batch(db, sids, compact_rows=compact_rows, include_preview=include_preview)
+            tips = orig_batch(db, sids, compact_rows=compact_rows, include_preview=include_preview, **kwargs)
+            assert "origin_json" not in tips["comp-tip"]
+            return tips
 
         monkeypatch.setattr(session_list_mod, "_get_session_rich_rows_batch", _spy_batch)
 
@@ -740,7 +742,20 @@ def test_off_page_compressed_conversation_skips_tip_preview_scan_until_paged(mon
             "project"
         ]
         p2_rows = [s for r in p2["repos"] for g in r["groups"] for s in g["sessions"]]
-        assert next(s for s in p2_rows if s["id"] == "comp-tip")["preview"] == "compressed tip preview body"
+        tip = next(s for s in p2_rows if s["id"] == "comp-tip")
+        assert tip["preview"] == "compressed tip preview body"
+        assert tip["_lineage_ids"] == ["comp-root", "comp-tip"]
+        assert tip["title"] == "Compressed Chat"
+
+        # A caller may mutate its result. The same cursor must still read the original snapshot.
+        tip["_lineage_ids"].clear()
+        tip["preview"] = "edited"
+        again = _ok_rpc("projects.project_sessions", {"project_id": pid, "limit": 25, "cursor": node["nextCursor"]})
+        repeated = next(
+            s for r in again["project"]["repos"] for g in r["groups"] for s in g["sessions"] if s["id"] == "comp-tip"
+        )
+        assert repeated["_lineage_ids"] == ["comp-root", "comp-tip"]
+        assert repeated["preview"] == "compressed tip preview body"
 
 
 def test_project_without_folders_sends_an_empty_folder_list(monkeypatch, tmp_path):
@@ -765,11 +780,84 @@ def test_project_without_folders_sends_an_empty_folder_list(monkeypatch, tmp_pat
         assert [repo["path"] for repo in node["repos"]] == [str(outside)]
 
 
+def test_project_pages_reorder_equal_activity_by_id_even_when_start_order_differs(monkeypatch, tmp_path):
+    """SQL breaks an activity tie by start time. The page cursor breaks it by id."""
+    home = tmp_path / "launch"
+    home.mkdir()
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+    with _serve_home(home):
+        pid = _ok_rpc("projects.create", {"name": "Notes"})["project"]["id"]
+        ids = _seed_chats(home, 4, cwd=str(tmp_path), project_id=pid)
+        with closing(sqlite3.connect(home / "state.db")) as writer:
+            writer.executemany(
+                "UPDATE sessions SET started_at = ?, last_activity_at = 1750000000 WHERE id = ?",
+                [(1_700_000_000 + i, sid) for i, sid in enumerate(ids)],
+            )
+            writer.commit()
+
+        data = _ok_rpc("projects.tree", {"per_project_limit": 2})
+        node = next(p for p in data["projects"] if p["id"] == pid)
+        assert node["sessionIds"] == ids[:2]
+        page = _ok_rpc("projects.project_sessions", {"project_id": pid, "limit": 2, "cursor": node["nextCursor"]})
+        groups = [g for repo in page["project"]["repos"] for g in repo["groups"]]
+        assert [row["id"] for g in groups for row in g["sessions"]] == ids[2:]
+
+
+def test_first_project_page_does_not_fetch_unrelated_session_data(monkeypatch, tmp_path):
+    """Check the rows that actually crossed the SQLite boundary, including the off-page chats."""
+    home = tmp_path / "launch"
+    home.mkdir()
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+    with _serve_home(home):
+        pid = _ok_rpc("projects.create", {"name": "Notes"})["project"]["id"]
+        ids = _seed_chats(home, 6, cwd=str(tmp_path), project_id=pid)
+        holder = type(raw_holder(server._get_db()))
+        read_all = holder._read_all
+        columns = []
+
+        def observe(self, *args, **kwargs):
+            rows = read_all(self, *args, **kwargs)
+            if len(rows) == len(ids) and "project_id" in rows[0].keys():
+                columns.append(set(rows[0].keys()))
+            return rows
+
+        monkeypatch.setattr(holder, "_read_all", observe)
+        data = _ok_rpc("projects.tree", {"per_project_limit": 2})
+        node = next(p for p in data["projects"] if p["id"] == pid)
+        assert node["sessionCount"] == 6
+        assert node["sessionIds"] == ids[:2]
+        assert node["previewSessions"][0]["preview"] == f"message body for {ids[0]}"
+        assert len(columns) == 1
+        assert columns[0].isdisjoint({"origin_json", "tool_names", "billing_base_url", "system_prompt"})
+
+
+def test_project_discovery_uses_the_newest_valid_stamp_when_one_chat_is_damaged(monkeypatch, tmp_path):
+    home = tmp_path / "launch"
+    home.mkdir()
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+    with _serve_home(home):
+        pid = _ok_rpc("projects.create", {"name": "Notes"})["project"]["id"]
+        ids = _seed_chats(home, 3, cwd=str(tmp_path), project_id=pid, base_ts=1_700_000_000)
+        with closing(sqlite3.connect(home / "state.db")) as writer:
+            writer.execute("UPDATE sessions SET started_at = -9e122, ended_at = 'invalid' WHERE id = ?", (ids[0],))
+            writer.execute("UPDATE sessions SET ended_at = 9e122 WHERE id = ?", (ids[1],))
+            writer.commit()
+
+        data = _ok_rpc("projects.tree", {"per_project_limit": 2})
+        node = next(p for p in data["projects"] if p["id"] == pid)
+        assert node["sessionCount"] == 3 and node["sessionIds"] == ids[:2]
+        first = node["previewSessions"][0]
+        assert first["started_at"] == 0 and first["ended_at"] is None
+        assert first["last_active"] > 0  # the message still has a trusted timestamp
+        [usage] = server._get_db().sessions.distinct_session_cwds()
+        assert usage.sessions == 3 and usage.last_active == 1_700_000_010
+
+
 @pytest.fixture
 def scans(monkeypatch):
     """Count full listings without stubbing the backend or changing its results."""
     repo = session_repository_type()
-    original = repo.list_sessions
+    original = repo.list_project_sessions
     lengths = []
 
     def counted(*args, **kwargs):
@@ -777,7 +865,7 @@ def scans(monkeypatch):
         lengths.append(len(rows))
         return rows
 
-    monkeypatch.setattr(repo, "list_sessions", counted)
+    monkeypatch.setattr(repo, "list_project_sessions", counted)
     return lengths
 
 
@@ -859,11 +947,11 @@ def test_paged_project_waiter_observes_a_commit_during_the_first_listing(monkeyp
     _bind_profiles(monkeypatch, tmp_path, {"default": home})
     listed, release, waiting = Event(), Event(), Event()
     repo = session_repository_type()
-    list_sessions = repo.list_sessions
+    list_project_sessions = repo.list_project_sessions
     inputs = server._project_tree_inputs
 
     def hold_first_listing(*args, **kwargs):
-        rows = list_sessions(*args, **kwargs)
+        rows = list_project_sessions(*args, **kwargs)
         if not listed.is_set():
             listed.set()
             assert release.wait(30)
@@ -877,7 +965,7 @@ def test_paged_project_waiter_observes_a_commit_during_the_first_listing(monkeyp
     with _serve_home(home):
         pid = _ok_rpc("projects.create", {"name": "Notes"})["project"]["id"]
         ids = _seed_chats(home, 6, cwd=str(tmp_path), project_id=pid)
-        monkeypatch.setattr(repo, "list_sessions", hold_first_listing)
+        monkeypatch.setattr(repo, "list_project_sessions", hold_first_listing)
         monkeypatch.setattr(server, "_project_tree_inputs", signal_detail)
         with ThreadPoolExecutor(max_workers=2) as pool:
             first = pool.submit(copy_context().run, _ok_rpc, "projects.tree", {"per_project_limit": 2})

@@ -138,6 +138,12 @@ def _is_full_sha(value: Optional[str]) -> bool:
 
 def _github_compare(current_rev: str, target_rev: str, repository: str = OFFICIAL_REPOSITORY) -> Optional[dict]:
     # Do not memoize this separately: force must bypass failed AND successful network results.
+    from hermes_cli.update_repository import RepositoryUrlError, configured_repository_url
+    try:
+        if configured_repository_url() is not None:
+            return None  # configured mirror: shallow counts stay unknown; GitHub is not asked
+    except RepositoryUrlError:
+        return None
     if not (_is_full_sha(current_rev) and _is_full_sha(target_rev)):
         return None
     payload = _quiet(lambda: json.loads(_request(

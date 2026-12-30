@@ -548,3 +548,150 @@ def test_downgrade_guard_does_not_call_github(hermes_home, https_remote, tmp_pat
     monkeypatch.setattr("urllib.request.urlopen", _no_http)
     # The fixture tree has no runtime ledger, so a readable target predates it.
     assert repo.mirror_runtime_verdict(["git"], checkout, sha) is True
+
+
+_SHA_A = "a" * 40
+_SHA_B = "b" * 40
+_SET_URL = "updates:\n  repository_url: https://gitlab.example.com/group/hermes.git\n"
+_INVALID_URL = "updates:\n  repository_url: http://gitlab.example.com/group/hermes.git\n"
+_UNSET = "updates:\n  check: true\n"
+
+
+class _CompareResponse:
+    def __init__(self, payload: bytes):
+        self._payload = payload
+
+    def read(self, limit=None):
+        return self._payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _record_compare(monkeypatch):
+    calls = []
+
+    def _open(request, timeout=None):
+        calls.append(getattr(request, "full_url", request))
+        return _CompareResponse(b'{"ahead_by": 4, "status": "ahead", "commits": []}')
+
+    monkeypatch.setattr("urllib.request.urlopen", _open)
+    return calls
+
+
+def _forbid_github(monkeypatch):
+    def _no_http(*_args, **_kwargs):
+        raise AssertionError("GitHub must not be contacted")
+
+    monkeypatch.setattr("urllib.request.urlopen", _no_http)
+
+
+@pytest.mark.parametrize("config", [_SET_URL, _INVALID_URL])
+def test_github_compare_skips_github_when_repository_is_set_or_invalid(hermes_home, monkeypatch, config):
+    _write_config(hermes_home, config)
+    _forbid_github(monkeypatch)
+    from hermes_cli import source_check
+
+    assert source_check._github_compare(_SHA_A, _SHA_B) is None
+    assert source_check._github_compare_behind(_SHA_A, _SHA_B) is None
+
+
+def test_github_compare_still_asks_github_when_repository_is_unset(hermes_home, monkeypatch):
+    _write_config(hermes_home, _UNSET)
+    calls = _record_compare(monkeypatch)
+    from hermes_cli import source_check
+
+    payload = source_check._github_compare(_SHA_A, _SHA_B)
+    assert payload["ahead_by"] == 4
+    assert source_check._github_compare_behind(_SHA_A, _SHA_B) == 4
+    assert calls and all("api.github.com" in str(url) for url in calls)
+
+
+def _diverged_checkout(tmp_path):
+    """A depth-1 checkout whose target commit is not local, so a count needs the remote graph."""
+    source = tmp_path / "source"
+    _seed_repo(source, tag=None)
+    root = tmp_path / "checkout"
+    subprocess.run(
+        ["git", "clone", "--depth", "1", str(source), str(root)],
+        check=True, capture_output=True,
+    )
+    head = _git(root, "rev-parse", "HEAD")
+    (source / "README").write_text("two\n", encoding="utf-8")
+    _git(source, "add", "README")
+    _git(source, "commit", "-m", "two")
+    target = _git(source, "rev-parse", "HEAD")
+    return root, head, target
+
+
+@pytest.mark.parametrize("config", [_SET_URL, _INVALID_URL])
+def test_shallow_callers_skip_github_when_repository_is_set_or_invalid(
+    hermes_home, monkeypatch, tmp_path, config,
+):
+    """Apply count, --check verdict, passive behind count, and release ancestry."""
+    _write_config(hermes_home, config)
+    _forbid_github(monkeypatch)
+    root, head, target = _diverged_checkout(tmp_path)
+    from hermes_cli import source_check
+    from hermes_cli.source_releases import _head_containing
+    from hermes_cli.update_cmd_check import report_shallow_verdict
+
+    # update_cmd apply path and update --check both recover a shallow count here.
+    assert source_check._github_compare_behind(head, target) is None
+    report_shallow_verdict(["git"], root, target)
+
+    checkout = source_check._Checkout(
+        root, "git", None, head, "main", "https://github.com/NousResearch/hermes-agent.git",
+        "NousResearch/hermes-agent", False,
+    )
+    assert source_check._behind_count(checkout, target) == (source_check.UPDATE_AVAILABLE_NO_COUNT, [])
+    assert _head_containing(["git"], root, target, "NousResearch/hermes-agent") == (head, False)
+
+
+def test_shallow_callers_still_ask_github_when_repository_is_unset(hermes_home, monkeypatch, tmp_path):
+    _write_config(hermes_home, _UNSET)
+    calls = _record_compare(monkeypatch)
+    root, head, target = _diverged_checkout(tmp_path)
+    from hermes_cli import source_check
+    from hermes_cli.source_releases import _head_containing
+    from hermes_cli.update_cmd_check import report_shallow_verdict
+
+    assert source_check._github_compare_behind(head, target) == 4
+    report_shallow_verdict(["git"], root, target)
+    checkout = source_check._Checkout(
+        root, "git", None, head, "main", "https://github.com/NousResearch/hermes-agent.git",
+        "NousResearch/hermes-agent", False,
+    )
+    behind, _commits = source_check._behind_count(checkout, target)
+    assert behind == 4
+    _head_containing(["git"], root, target, "NousResearch/hermes-agent")
+    assert len(calls) >= 4
+
+
+def test_zip_fallback_stops_on_invalid_repository_url(hermes_home, monkeypatch, capsys):
+    _write_config(hermes_home, _INVALID_URL)
+    from hermes_cli import update_cmd_zip
+
+    monkeypatch.setattr(
+        "urllib.request.urlretrieve",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("GitHub was not contacted")),
+    )
+    with pytest.raises(SystemExit) as stopped:
+        update_cmd_zip._update_via_zip(type("Args", (), {"branch": None})())
+    assert stopped.value.code == 1
+    assert "GitHub was not contacted" in capsys.readouterr().out
+
+
+def test_zip_fallback_unset_repository_does_not_stop_for_the_key(hermes_home, monkeypatch, capsys):
+    _write_config(hermes_home, _UNSET)
+    from hermes_cli import update_cmd
+    from hermes_cli import update_cmd_zip
+
+    monkeypatch.setattr(update_cmd, "_resolve_update_branch", lambda _args: "not-main")
+    with pytest.raises(SystemExit) as stopped:
+        update_cmd_zip._update_via_zip(type("Args", (), {"branch": "not-main"})())
+    assert stopped.value.code == 1
+    assert "not supported on the Windows ZIP-fallback" in capsys.readouterr().out

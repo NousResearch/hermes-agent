@@ -77,7 +77,7 @@ describe('approval mode statusbar item', () => {
     ['manual', 'Manual', 'YOLO'],
     ['off', 'Off', 'Off']
   ])('follows restored and live YOLO state without changing profile mode %s', async (value, normal, bypass) => {
-    const requestGateway = vi.fn(async () => ({ value }))
+    const requestGateway = vi.fn(async (_method: string, _params?: Record<string, unknown>) => ({ value }))
     const previous = $sessionStates.get()
     const active = $activeSessionId.get()
 
@@ -96,7 +96,44 @@ describe('approval mode statusbar item', () => {
         writeSessionState('b', state => ({ ...state, yolo: false }))
       })
       expect(screen.getByRole('button', { name: normal })).toBeTruthy()
-      expect(requestGateway).toHaveBeenCalledTimes(1)
+      expect(requestGateway.mock.calls.filter(([, params]) => params?.key === 'approvals.mode')).toHaveLength(1)
+    } finally {
+      cleanup()
+      $activeSessionId.set(active)
+      $sessionStates.set(previous)
+    }
+  })
+
+  it("reads the open chat's own YOLO on attach and on return, for a gateway that never pushes it", async () => {
+    const active = $activeSessionId.get()
+    const previous = $sessionStates.get()
+    let saved = '1'
+
+    try {
+      $sessionStates.set({ a: createClientSessionState('one') })
+      $activeSessionId.set('a')
+      render(
+        <Harness
+          requestGateway={async (_method, params) =>
+            params?.key !== 'yolo' ? { value: 'smart' } : params.session_id === 'a' ? { value: saved } : {}
+          }
+        />
+      )
+      expect(await screen.findByRole('button', { name: 'YOLO' })).toBeTruthy()
+
+      // Another window turned it off, then on again.
+      for (const [value, label] of [
+        ['0', 'Smart'],
+        ['1', 'YOLO']
+      ]) {
+        saved = value
+        act(() => void window.dispatchEvent(new Event('focus')))
+        expect(await screen.findByRole('button', { name: label })).toBeTruthy()
+      }
+
+      // A restarted gateway's snapshot, applied after the read, puts the asking mode back.
+      act(() => void writeSessionState('a', state => ({ ...state, yolo: false })))
+      expect(await screen.findByRole('button', { name: 'YOLO' })).toBeTruthy()
     } finally {
       cleanup()
       $activeSessionId.set(active)

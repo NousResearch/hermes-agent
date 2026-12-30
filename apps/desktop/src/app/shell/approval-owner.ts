@@ -4,6 +4,7 @@ import { useCallback, useEffect } from 'react'
 
 import { gatewayRefusalDetail } from '@/lib/gateway-rpc'
 import { useStoresSelector } from '@/lib/use-session-slice'
+import { type GatewayRequester, syncSessionYolo } from '@/lib/yolo-session'
 import {
   $approvalModes,
   type ApprovalMode,
@@ -29,6 +30,7 @@ import { dismissNotification, notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $sessionOwnerHintsVersion, getSessionOwnerHints } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
+import { $focusedRuntimeId, $focusedSessionState } from '@/store/session-states'
 
 /** The owner named by `connectionId` + `profile`, completed from the window's active route: a
  *  missing profile is the active agent, a missing connection the active connection. */
@@ -182,6 +184,37 @@ export function useApprovalOwnerOpen(owner: ApprovalOwner): boolean {
   )
 }
 
+/** Read the front chat's own bypass when it is attached, when its gateway comes back, when its cached
+ *  value moves (a late snapshot can put an older one back), and on return to the window. */
+function useFrontChatYoloSync(requestGateway: ApprovalModeRequester, enabled: boolean): void {
+  const sessionId = useStore($focusedRuntimeId)
+  const shown = useStoresSelector([$focusedSessionState], () => $focusedSessionState.get()?.yolo)
+
+  useEffect(() => {
+    if (!enabled || !sessionId) {
+      return
+    }
+
+    // SAFETY: the requester returns the gateway's untyped answer; the read checks the value it uses.
+    const sync = () => void syncSessionYolo(requestGateway as GatewayRequester, sessionId).catch(() => undefined)
+
+    const onReturn = () => {
+      if (document.visibilityState === 'visible') {
+        sync()
+      }
+    }
+
+    sync()
+    window.addEventListener('focus', onReturn)
+    document.addEventListener('visibilitychange', onReturn)
+
+    return () => {
+      window.removeEventListener('focus', onReturn)
+      document.removeEventListener('visibilitychange', onReturn)
+    }
+  }, [enabled, requestGateway, sessionId, shown])
+}
+
 /**
  * Read `owner`'s mode while `enabled`, again whenever `routeIdentity` moves, and again each time
  * the owner's OWN socket comes up: a gateway other than the window's active one connects or
@@ -223,6 +256,8 @@ export function useApprovalOwnerSync(owner: ApprovalOwner, enabled: boolean, rou
       sync()
     }
   }, [enabled, ownerOpen, routeIdentity, sync])
+
+  useFrontChatYoloSync(requestGateway, enabled && ownerOpen)
 
   return ownerOpen
 }

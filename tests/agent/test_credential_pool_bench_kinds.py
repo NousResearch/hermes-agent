@@ -16,7 +16,14 @@ from types import SimpleNamespace
 import pytest
 
 from agent.agent_runtime_helpers import extract_api_error_context
-from agent.credential_pool import EXHAUSTED_TTL_429_SECONDS, _exhausted_until, load_pool
+from agent.credential_pool import (
+    _DEFAULT_EXHAUSTED_COOLDOWN_SECONDS,
+    EXHAUSTED_TTL_429_SECONDS,
+    _exhausted_ttl,
+    _exhausted_until,
+    _resolved_exhausted_cooldown_seconds,
+    load_pool,
+)
 from agent.credential_pool_errors import TRANSIENT_BACKOFF_SECONDS, TRANSIENT_STREAK_RESET_SECONDS
 from agent.credential_pool_model_cooldowns import pool_failure_reason
 from agent.error_classifier import classify_api_error
@@ -279,3 +286,65 @@ def test_an_epoch_unified_reset_header_is_an_instant_not_a_duration():
     error = _ProviderError(429, {"type": "error", "error": {"type": "rate_limit_error", "message": "Rate limited"}},
                            {"anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-5h-reset": str(reset)})
     assert extract_api_error_context(error)["reset_at"] == pytest.approx(reset, abs=1)
+
+
+def _patch_cooldown_config(monkeypatch, value):
+    monkeypatch.setattr(
+        "agent.credential_pool.providers._load_config_safe",
+        lambda: {"credential_pool": {"exhausted_cooldown_seconds": value}},
+    )
+
+
+@pytest.mark.parametrize(("value", "expected"), [
+    (200, 200),
+    (60, 60),
+    # YAML true/false parse to bool, an int subclass: never a 1s/0s bench
+    # clamped up to the minimum.
+    (True, _DEFAULT_EXHAUSTED_COOLDOWN_SECONDS),
+    (False, _DEFAULT_EXHAUSTED_COOLDOWN_SECONDS),
+    ("200", _DEFAULT_EXHAUSTED_COOLDOWN_SECONDS),
+    (200.0, _DEFAULT_EXHAUSTED_COOLDOWN_SECONDS),
+    ("nope", _DEFAULT_EXHAUSTED_COOLDOWN_SECONDS),
+    (None, _DEFAULT_EXHAUSTED_COOLDOWN_SECONDS),
+    (30, _DEFAULT_EXHAUSTED_COOLDOWN_SECONDS),
+    (0, _DEFAULT_EXHAUSTED_COOLDOWN_SECONDS),
+    (-5, _DEFAULT_EXHAUSTED_COOLDOWN_SECONDS),
+])
+def test_resolved_exhausted_cooldown_only_accepts_a_genuine_integer(value, expected):
+    config = {"credential_pool": {"exhausted_cooldown_seconds": value}}
+    assert _resolved_exhausted_cooldown_seconds(config) == expected
+    assert _resolved_exhausted_cooldown_seconds({}) == _DEFAULT_EXHAUSTED_COOLDOWN_SECONDS
+    assert _resolved_exhausted_cooldown_seconds(
+        {"credential_pool": "nope"}) == _DEFAULT_EXHAUSTED_COOLDOWN_SECONDS
+
+
+def test_configured_base_sizes_quota_and_billing_but_not_transient(monkeypatch):
+    _patch_cooldown_config(monkeypatch, 900)
+    # Spent allowance / billing / default failures take the configured base.
+    assert _exhausted_ttl(429, cooldown_kind="quota") == 900
+    assert _exhausted_ttl(402) == 900
+    assert _exhausted_ttl(403, failure_reason="billing") == 900
+    assert _exhausted_ttl(500) == 900
+    # A sole credential still caps a non-billing bench, never a billing one.
+    assert _exhausted_ttl(429, sole_credential=True, cooldown_kind="quota") == 60
+    assert _exhausted_ttl(402, sole_credential=True) == 900
+    assert _exhausted_ttl(403, failure_reason="billing_unverified") == 60
+    # Transient throttles keep the 30s/2m/5m schedule, whatever the base is.
+    assert _exhausted_ttl(429, cooldown_kind="transient", transient_strikes=1) == 30
+    assert _exhausted_ttl(429, cooldown_kind="transient", transient_strikes=2) == 120
+    assert _exhausted_ttl(429, cooldown_kind="transient", transient_strikes=3) == 300
+    assert _exhausted_ttl(
+        429, sole_credential=True, cooldown_kind="transient", transient_strikes=3) == 60
+    # 401 keeps its own short TTL.
+    assert _exhausted_ttl(401) == 300
+
+
+def test_provider_reset_still_overrides_the_configured_base(monkeypatch):
+    _patch_cooldown_config(monkeypatch, 900)
+    reset_at = time.time() + 7200
+    entry = SimpleNamespace(
+        last_status="exhausted", last_status_at=time.time(),
+        last_error_code=429, last_error_reset_at=reset_at,
+        failure_reason=None, cooldown_kind="quota", transient_strikes=None,
+    )
+    assert _exhausted_until(entry) == reset_at

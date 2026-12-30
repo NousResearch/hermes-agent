@@ -6,6 +6,8 @@ accepts that prefix back.
 """
 import pytest
 
+DATED_LABEL = "f9548451"
+
 
 def _seed(home, sid, tokens=(300, 60)):
     from persistence.conversation.usage import TokenCounts, UsageDelta
@@ -81,3 +83,28 @@ def test_branch_child_epilogue_counts_the_branched_conversation(home, capsys):
     out = capsys.readouterr().out
     assert f'--resume {child[:22]}' in out
     assert 'Tokens:         360 (in 300, out 60' in out
+
+
+def test_banner_label_resumes_the_session(home):
+    """The banner prints 8 characters: an id's first digits, or a digest of a dated id (``sessionLabel.ts``)."""
+    from hermes_cli.main import _resolve_session_by_name_or_id
+    local, dated = 'local-ff50b72d' + '0' * 56, '20261012_134501_abcdef'
+    _seed(home, local)
+    _seed(home, dated)
+    assert _resolve_session_by_name_or_id('ff50b72d') == local
+    assert _resolve_session_by_name_or_id(DATED_LABEL) == dated
+    # ``-c NAME --create-if-missing`` makes that title, and a date is no short id of the sessions made that day.
+    assert _resolve_session_by_name_or_id('ff50b72d', creating=True) is None
+    assert _resolve_session_by_name_or_id('20261012') is None
+
+
+def test_label_of_two_sessions_lists_them(home, capsys):
+    from argparse import Namespace
+    from hermes_cli.main import _resolve_chat_session_args
+    a, b = ('local-ff50b72d' + fill * 56 for fill in '01')
+    _seed(home, a)
+    _seed(home, b)
+    with pytest.raises(SystemExit):
+        _resolve_chat_session_args(Namespace(resume='ff50b72d', continue_last=None), use_tui=False)
+    err = capsys.readouterr().err
+    assert a in err and b in err

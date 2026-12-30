@@ -337,6 +337,17 @@ async def test_the_resume_hint_the_tui_prints_opens_the_session(tmp_path, monkey
         reply = await connection.dispatch({'id': 1, 'method': 'session.resume', 'params': {'session_id': hint}})
         assert 'error' not in reply, reply
         assert reply['result']['session_id'] == ref.session_id
+        label = ref.session_id.removeprefix('local-')[:8]  # the banner's id
+        for named in ({'session_id': label}, {'title': label}):
+            reply = await connection.dispatch({'id': 2, 'method': 'session.resume', 'params': named})
+            assert 'error' not in reply, reply
+            assert reply['result']['session_id'] == ref.session_id
+        titled = create_local_session(authority, connection.actor, {'request_id': 't', 'source': 'tui',
+                                                                    'cwd': str(tmp_path), 'model': 'm', 'toolsets': []})
+        authority.persistence.sessions.set_title(titled.session_id, label)  # another chat's title wins, as in the CLI
+        for named in ({'session_id': label}, {'title': label}):
+            reply = await connection.dispatch({'id': 3, 'method': 'session.resume', 'params': named})
+            assert reply['result']['session_id'] == titled.session_id
     finally:
         await connection.close()
         close_stores_under(authority.persistence.scope.profile_dir)

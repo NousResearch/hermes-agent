@@ -124,6 +124,23 @@ class TestHandleResumeCommand:
 
 
     @pytest.mark.asyncio
+    async def test_short_id_resumes_and_a_shared_one_names_only_this_chats_sessions(self, tmp_path):
+        """``/resume 47343480``: the banner's short id is no row number, and a twin elsewhere stays unnamed."""
+        db = _storage_handle(tmp_path)
+        mine, twin, foreign = ("local-47343480" + fill * 56 for fill in "012")
+        event = _make_event(text="/resume 47343480")
+        runner = _make_runner(session_db=db, event=event)
+        seed_session(db, mine, "telegram", user_id="12345", chat_id="67890")
+        seed_session(db, foreign, "telegram", user_id="999", chat_id="999")
+        await runner._handle_resume_command(event)
+        assert runner.session_store.switch_session.call_args.args[1] == mine
+
+        seed_session(db, twin, "telegram", user_id="12345", chat_id="67890")
+        result = await runner._handle_resume_command(event)
+        assert mine in result and twin in result and foreign not in result
+
+
+    @pytest.mark.asyncio
     async def test_resume_other_session_notices_paused_messages_left_behind(self, tmp_path, monkeypatch):
         """A /resume route switch must tell the chat about queued messages left behind (#145177)."""
         db = _storage_handle(tmp_path)

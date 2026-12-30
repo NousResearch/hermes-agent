@@ -30,6 +30,7 @@ from persistence.conversation.sessions import (
     SessionWindow,
     TitleConflict,
     TitleSource,
+    printed_label,
 )
 from tests.contracts.conftest import require_capability
 from tests.contracts.conversation._session_probes import is_retired
@@ -1058,6 +1059,41 @@ def test_resolve_session_id_prefixes(backend, scope_a):
     assert store_a.sessions.resolve_id("abc-one") == "abc-one"
     assert store_a.sessions.resolve_id("abd") == "abd-two"
     assert store_a.sessions.resolve_id("ab") is None
+    assert set(store_a.sessions.matching_ids("ab")) == {"abc-one", "abd-two"}
+
+
+def test_resolve_session_id_accepts_the_printed_label(backend, scope_a):
+    store_a = backend.open(scope_a)
+    local, dated = "local-ff50b72d" + "0" * 56, "20261012_134501_abcdef"
+    for sid in (local, dated):
+        store_a.sessions.create(_new(sid))
+    # CONTRACT: the 8 characters the terminal banner prints name the session; two sessions sharing them are ambiguous.
+    assert store_a.sessions.resolve_id("ff50b72d") == local
+    assert store_a.sessions.resolve_id(printed_label(dated)) == dated
+    twin = "local-ff50b72d" + "1" * 56
+    store_a.sessions.create(_new(twin))
+    assert store_a.sessions.resolve_id("ff50b72d") is None
+    assert set(store_a.sessions.matching_ids("ff50b72d")) == {local, twin}
+
+
+def test_a_short_id_that_is_another_sessions_title_names_neither(backend, scope_a):
+    store_a = backend.open(scope_a)
+    owner, titled = "local-76543210" + "0" * 56, "local-aaaa1111" + "0" * 56
+    for sid in (owner, titled):
+        store_a.sessions.create(_new(sid))
+    store_a.sessions.set_title(owner, "76543210")
+    assert store_a.sessions.resolve_id("76543210") == owner  # its own title is no conflict
+    store_a.sessions.set_title(owner, "first chat")
+    store_a.sessions.set_title(titled, "76543210")
+    # CONTRACT: resuming opens the titled session, so an id lookup never answers with the other one.
+    assert store_a.sessions.resolve_id("76543210") is None
+    assert store_a.sessions.matching_ids("76543210") == (titled, owner)
+    assert store_a.sessions.resolve_id(owner) == owner
+    # A printed label that also starts a dated id is as ambiguous.
+    labelled, dated = "local-20261012" + "0" * 56, "20261012_134501_abcdef"
+    for sid in (labelled, dated):
+        store_a.sessions.create(_new(sid))
+    assert store_a.sessions.matching_ids("20261012") == (labelled, dated)
 
 
 # ── Two-profile isolation through the public protocol ─────────────────────────

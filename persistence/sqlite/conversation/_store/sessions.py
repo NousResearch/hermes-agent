@@ -877,18 +877,6 @@ def get_recent_session_model_route(holder: StoreHolder, session_id: str) -> Opti
     return dict(row) if row else None
 
 
-def resolve_session_id(holder: StoreHolder, session_id_or_prefix: str) -> Optional[str]:
-    """Exact id, else the single unambiguous prefix match, else None."""
-    exact = get_session(holder, session_id_or_prefix)
-    if exact:
-        return exact["id"]
-    matches = holder._read_all(
-        "SELECT id FROM sessions WHERE id LIKE ? ESCAPE '\\' ORDER BY started_at DESC LIMIT 2",
-        (f"{_escape_like(session_id_or_prefix)}%",),
-    )
-    return matches[0]["id"] if len(matches) == 1 else None
-
-
 def backfill_null_session_profiles(holder: StoreHolder, profile_name: str) -> int:
     """Stamp this store's own profile onto legacy ``profile_name IS NULL`` rows, which the fail-closed
     owner ladder cannot route. Never overwrites a non-NULL owner. Returns rows stamped.

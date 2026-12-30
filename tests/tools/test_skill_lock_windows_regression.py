@@ -224,7 +224,7 @@ def test_windows_write_verbs_refused(locked_home, command):
     'New-Item -Name locked/new.md -Path {skills}',
     'New-Item -Path:{skills} -Name:locked/new.md',
     'New-Item {skills} -Name /locked/new.md -Force',
-    'New-Item -Path outside, {skills} -Name a, locked/new.md',
+    'New-Item -Path outside, {skills} -Name locked/new.md',
     'cd {skills} && New-Item -Name locked/new.md',
     'New-Item -Force {skills} -Name locked/new.md',
     'New-Item -Path:outside, {skills} -Name locked/new.md',
@@ -243,6 +243,10 @@ def test_windows_write_verbs_refused(locked_home, command):
     "powershell -Command 'copy -Destination {target} -Path outside'",
     "powershell -Command 'move outside -Destination:{target}'",
     "powershell -Command 'del {target} -Exclude a, b'",
+    "powershell -Command 'rm outside,{target}'",
+    # ... while another program gets `a,b` as one word
+    "powershell -Command 'rsync -a outside/ {skill}/ --chmod=D755,F644'",
+    "powershell -Command 'robocopy C:/new,old {skill} /E'",
 ])
 def test_windows_write_forms_refused(locked_home, command):
     assert _refusal(command, locked_home)
@@ -302,6 +306,7 @@ def test_windows_write_forms_refused(locked_home, command):
     "powershell -Command 'copy -Destination backup -Path outside.txt, {target}'",
     "powershell -Command 'cd {skill}; del ../../outside.txt -Exclude README.md, SKILL.md'",
     "powershell -Command 'cd {skill}; move ../../a ../../b -Exclude README.md, SKILL.md'",
+    "powershell -Command 'cd {skill}; rsync -a ./ /tmp/out/ --exclude=a,b'",
     'cd {skill} && New-Item -Path {home} -Name copy.md',
     'New-Item -Path {skills}/other -Name new.md',
     'cd {skill} && LOG_FD=3 && cat SKILL.md >&$LOG_FD',

@@ -424,6 +424,18 @@ def _arrays(args: list[str]) -> list[list[str]]:
     return groups
 
 
+# Verbs with no dash that PowerShell reads as a cmdlet. `cp` is left out: with a program's options after the
+# destination only the POSIX reading finds it.
+_CMDLET_ALIASES = frozenset({"copy", "del", "erase", "rd", "rmdir", "rm", "move", "mv", "ren", "mkdir", "tee"})
+
+
+def _powershell_arguments(verb: str, args: list[str]) -> list[str]:
+    """*args* as *verb* gets them: only a cmdlet takes arrays, another program gets `a,b` as one word."""
+    if "-" in verb or verb in _CMDLET_ALIASES:
+        return args
+    return [",".join(group) for group in _arrays(args)]
+
+
 def _parameter_value(group: list[str], following: Iterator[list[str]]) -> list[str]:
     """The value of the parameter *group* starts with: joined (`-Path:X`), else the next argument."""
     joined = group[0].partition(":")[2]
@@ -446,7 +458,7 @@ def _without_parameter_values(groups: list[list[str]]) -> list[list[str]]:
 
 
 def _new_item_paths(groups: list[list[str]]) -> list[str]:
-    """What ``New-Item [-Path] DIR -Name FILE`` creates: every name below every path. The value of any
+    """What ``New-Item [-Path] DIR -Name FILE`` creates: the name below every path. The value of any
     other parameter counts by itself: a hard link to `-Target` is a second way to write that file."""
     names: list[str] = []
     paths: list[str] = []
@@ -460,15 +472,15 @@ def _new_item_paths(groups: list[list[str]]) -> list[str]:
             value = _parameter_value(group, following)
             (names if "-name".startswith(name) else paths if "-path".startswith(name) else others).extend(value)
     if names:
-        paths = [re.sub(r"[/\\]*$", "/", path, count=1) + name if path else name for path in paths or [""] for name in names]
+        paths = [path.rstrip("/\\") + "/" + names[0] if path else names[0] for path in paths or [""]]
     return paths + others
 
 
 def _written_operands(verb: str, args: list[str], powershell: bool = False) -> list[str]:
     """The operands of a verb that writes all of them; *powershell*: its aliases take cmdlet parameters."""
-    if powershell or "-" in verb:
+    if "-" in verb or (powershell and verb in _CMDLET_ALIASES):
         groups = _without_parameter_values(_arrays(args if powershell else _mark_commas(args)))
-        if verb == "new-item" or verb == "mkdir":
+        if verb in ("new-item", "mkdir"):
             return [path for path in _new_item_paths(groups) if path]
         args = [word for group in groups for word in group]
     switches = {f"/{letter}" for letter in _CMD_LETTER_SWITCHES.get(verb, "")}
@@ -706,7 +718,8 @@ def _argv_refusal(argv: list[str], cwd: str, locked, record, depth: int,
     scope = _Scope(cwd, locked, record, depth, env, powershell)
     # WSL and Git Bash start Windows programs by their file name (powershell.exe, cmd.exe).
     verb = os.path.basename(argv[0]).lower().removesuffix(".exe")
-    return next((r for check in _ARGV_CHECKS if (r := check(verb, argv[1:], scope))), None)
+    args = _powershell_arguments(verb, argv[1:]) if powershell else argv[1:]
+    return next((r for check in _ARGV_CHECKS if (r := check(verb, args, scope))), None)
 
 
 def _code_refusal(code: str, locked, record, cwd: str = "") -> str | None:

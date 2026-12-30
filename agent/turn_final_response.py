@@ -454,6 +454,31 @@ def finish_text_response(
             exc_info=True,
         )
 
+    # A WebUI steer submitted while the last answer was streaming still needs its own
+    # response. Do not fold it into this already-published answer: append one user row
+    # after the answer, activate that row, and continue the loop. The drain is one at a
+    # time, so later steers remain pending for subsequent final-text passes.
+    _activated = getattr(agent, "_webui_steer_activated", None)
+    _drain_leftover = getattr(agent, "_drain_leftover_steer", None)
+    if (
+        not getattr(agent, "_interrupt_requested", False)
+        and callable(_activated)
+        and callable(_drain_leftover)
+        and all(hasattr(agent, name) for name in (
+            "max_iterations", "iteration_budget", "_budget_grace_call",
+        ))
+    ):
+        from agent.iteration_budget import allows_another_model_call
+        if allows_another_model_call(agent, api_call_count):
+            from agent.voice_turn_route import spoken_steer_row
+            steer_text = _drain_leftover()
+            if steer_text:
+                messages.append(spoken_steer_row(agent, steer_text))
+                agent._session_messages = messages
+                _activated(steer_text)
+                final_response = None
+                return _verdict("continue")
+
     _turn_exit_reason = f"text_response(finish_reason={finish_reason})"
     if not agent.quiet_mode:
         agent._safe_print(f"🎉 Conversation completed after {api_call_count} OpenAI-compatible API call(s)")

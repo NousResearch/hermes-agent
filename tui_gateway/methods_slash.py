@@ -401,21 +401,21 @@ _REASONING_HEADLINES = {"show": "headline_on", "hide": "headline_off", "full": "
                         "clamp": "headline_clamped"}
 
 
-def _live_setting(sid: str, key: str, value: str, scope: str = "") -> Optional[dict]:
-    res = _methods["config.set"]("slash", {"session_id": sid, "key": key, "value": value,
+def _live_setting(sid: str, key: str, value: str, scope: str = "") -> dict | None:
+    res = _methods["config.set"]("slash", {"session_id": sid, "key": key, "value": value,  # ty: ignore[unresolved-reference]  # rebound from server.py
                                            **({"scope": scope} if scope else {})})
     return None if "error" in res else res.get("result") or {}
 
 
-def _format_live_reasoning_output(sid: str, session: dict, arg: str) -> Optional[str]:
+def _format_live_reasoning_output(sid: str, session: dict, arg: str) -> str | None:
     from agent.i18n import t
-    if _session_uses_compute_host(session):
+    if _session_uses_compute_host(session):  # ty: ignore[unresolved-reference]  # rebound from server.py
         return None
     tokens = arg.strip().lower().split()
     value = " ".join(tok for tok in tokens if tok not in ("--global", "--session"))
     if not value:
-        got = _methods["config.get"]("slash", {"session_id": sid, "key": "reasoning"}).get("result") or {}
-        full = bool((_load_cfg().get("display") or {}).get("reasoning_full"))
+        got = _methods["config.get"]("slash", {"session_id": sid, "key": "reasoning"}).get("result") or {}  # ty: ignore[unresolved-reference]  # rebound from server.py
+        full = bool((_load_cfg().get("display") or {}).get("reasoning_full"))  # ty: ignore[unresolved-reference]  # rebound from server.py
         display = t("cli.commands.reasoning.display_on" if got.get("display") == "show"
                     else "cli.commands.reasoning.display_off")
         return "\n".join((t("cli.commands.reasoning.effort_line", level=got.get("value", "medium")),
@@ -434,12 +434,12 @@ def _format_live_reasoning_output(sid: str, session: dict, arg: str) -> Optional
     return t("cli.commands.reasoning.effort_set", effort=reported, scope=scope)
 
 
-def _format_live_yolo_output(sid: str, session: dict, arg: str) -> Optional[str]:
+def _format_live_yolo_output(sid: str, session: dict, arg: str) -> str | None:
     from agent.i18n import t
     from approval.gate import _YOLO_MODE_FROZEN
     if _YOLO_MODE_FROZEN:
         return t("cli.session.yolo_locked", state=t("cli.session.yolo_state_locked_on"))
-    if _session_uses_compute_host(session) or (result := _live_setting(sid, "yolo", arg.strip())) is None:
+    if _session_uses_compute_host(session) or (result := _live_setting(sid, "yolo", arg.strip())) is None:  # ty: ignore[unresolved-reference]  # rebound from server.py
         return None
     on = str(result.get("value")) == "1"
     return t("cli.session.yolo_on" if on else "cli.session.yolo_off",

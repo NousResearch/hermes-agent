@@ -84,6 +84,23 @@ export const zhHantSettings = {
     plugins: {
       openFolder: '開啟桌面外掛資料夾',
       installModal: {
+        sourceHeading: '原始碼',
+        viewRepository: '檢視儲存庫',
+        viewPluginFiles: '檢視外掛檔案',
+        includesHeading: '此套件包含',
+        agentLabel: '代理程式外掛',
+        desktopLabel: '桌面 UI',
+        profileLabel: '安裝到設定檔',
+        agentTargetLocal: (profile, dir) => `安裝到 ${profile} 後端（${dir}）`,
+        agentTargetRemote: profile => `安裝到已連線的 ${profile} 後端`,
+        desktopTarget: '安裝到此應用程式的本機 desktop-plugins 資料夾',
+        desktopTargetFromPackage: '從上方的套件載入此應用程式，所有設定檔共用',
+        desktopOnlyNote: '僅限桌面的套件不會安裝後端代理程式外掛。',
+        desktopUnavailable: '目前環境無法安裝桌面外掛。',
+        insecureWarning: '此 URL 使用不安全或本機的通訊協定。正式環境請優先使用 https:// 或 git@。',
+        install: '安裝',
+        installing: '正在安裝…',
+        probing: '正在檢查儲存庫…',
         runInBackground: '在背景執行',
         installUncertain:
           'Hermes 已停止等待安裝結果，但外掛可能仍在安裝中。請關閉此視窗，重新掃描外掛清單後再嘗試安裝。',

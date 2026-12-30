@@ -319,3 +319,67 @@ def test_a_path_named_like_ssh_or_cmd_does_not_change_the_reading(command):
 ])
 def test_a_path_to_ssh_or_cmd_itself_still_does(command):
     assert detect_hardline_command(command) == (True, "system shutdown/reboot")
+
+
+# An apostrophe in a comment, a heredoc body or a nested double-quoted substitution opens no quote of the text
+# around it, so what follows the substitution is a command.
+@pytest.mark.parametrize("before", [
+    "x=\"$(cat <<EOF\nit's\nEOF\n)\"; ",
+    "x=\"$(cat <<-'EOF' | wc -l\n\tit's\n\tEOF\n)\"; ",
+    "x=\"$(cat <<A <<'B'\none\nA\nit's )\nB\n)\"; ",
+    "x=\"$(cat <<EOF\nit's\nEOF)\"; ",  # bash ends the body here too, with a warning
+    "x=\"$(ls # it's\n)\"; ",
+    "x=\"`cat <<EOF\nit's\nEOF\n`\"; ",
+    "x=\"$(cat <<INFO\nI can't INFO\nINFO\n)\"; ",
+])
+@pytest.mark.parametrize(("command", "description"), [
+    ('bash -c "reboot"', "system shutdown/reboot"),
+    ("su -c 'reboot'", "system shutdown/reboot"),
+    ("eval reboot", "system shutdown/reboot"),
+    ("(reboot)", "system shutdown/reboot"),
+    ("watch reboot", "system shutdown/reboot"),
+    (r"find . -exec sh -c 'reboot' \;", "system shutdown/reboot"),
+    ("rm$IFS-rf$IFS/", "recursive delete of root filesystem"),
+])
+def test_an_apostrophe_inside_a_substitution_does_not_hide_the_next_command(before, command, description):
+    assert detect_hardline_command(before + command + "; echo ')'") == (True, description)
+
+
+@pytest.mark.parametrize("command", ['bash -c "reboot"', "su -c 'reboot'", "eval reboot"])
+@pytest.mark.parametrize("words", ["", '"a" ', "$(date) ", '"$((1+2))" ', '"%s (%s)" '])
+def test_an_apostrophe_in_a_nested_substitution_does_not_hide_the_next_command(words, command):
+    before = f"x=\"$(echo {words}\"$(echo \"it's\")\")\"; "
+    assert detect_hardline_command(before + command + "; echo ')'") == (True, "system shutdown/reboot")
+
+
+def test_a_program_name_built_at_run_time_is_still_read_beside_such_a_substitution():
+    before = "x=\"$(cat <<<\"it's\"; echo \"$(echo \\'; cat <<\"EOF\"\n\nEOF)\")\" && "
+    assert detect_hardline_command(before + "$(echo reboot); echo \"$(echo ')')\"") == (True, "system shutdown/reboot")
+
+
+@pytest.mark.parametrize("command", ["python3 -c 'import os'", "bash -c 'eval \"ls\"'"])
+@pytest.mark.parametrize("inner", ["cat <<EOF\nit's\nEOF", "ls # it's", 'echo "$(echo "it\'s")"'])
+def test_an_apostrophe_inside_a_substitution_does_not_hide_an_inline_script(inner, command):
+    assert detect_dangerous_command(f"x=\"$({inner}\n)\"; {command}; echo ')'")[0] is True
+
+
+def test_an_odd_double_quote_in_a_comment_does_not_hide_an_inline_script():
+    command = "echo \"$(ls # \"$(echo \"it's\")\" one \" two\necho \"a\\\"b\")\" # it's\nbash -c 'eval \"ls\"'"
+    assert detect_dangerous_command(command)[0] is True
+
+
+def test_a_commit_message_from_a_heredoc_keeps_its_text_as_data():
+    command = "git commit -m \"$(cat <<'EOF'\nfix: don't reboot; \"x; reboot\"\n\nreboot isn't (needed)\nEOF\n)\""
+    assert detect_hardline_command(command) == (False, None)
+
+
+@pytest.mark.parametrize("opener", ["cat > n.txt <<EOF", "mysql db <<'EOF'", "x=\"$(cat <<EOF"])
+def test_an_apostrophe_in_any_heredoc_body_hides_nothing_after_it(opener):
+    before = f"{opener}\nit's\nEOF\n" + (')"; ' if opener.startswith("x=") else "")
+    assert detect_hardline_command(before + "make && sudo reboot") == (True, "system shutdown/reboot")
+    assert detect_hardline_command(before + r'''grep -E "\"a|reboot\"" log''') == (False, None)
+
+
+def test_a_shift_is_not_the_start_of_a_heredoc():
+    command = "echo $((1<<3))\ngit commit -m 'v\n3\nreboot'"
+    assert detect_hardline_command(command) == (False, None)

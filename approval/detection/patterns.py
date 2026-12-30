@@ -1194,9 +1194,27 @@ def _shell_segment_tokens(segment: str, start: int, script: bool = False) -> lis
         return None
 
 
+# A heredoc with a quote or `)` before its terminator line (which may be masked onto the opener's line), a comment,
+# or a substitution inside a substitution, also behind balanced parentheses.
+_MISLEADING_QUOTE_PLACE_RE = re.compile(
+    r'''<<(?!-?[ \t]*["'\\]?([\w.-]++)["']?(?:[^"')]{0,4000}?\n\t*\1(?=[\n)]|\Z)|\s+\1\s*\)))'''
+    r"|(?:^|[\s;&|()])#"
+    r"|\$\((?:[^()`]|(?<!\$)\((?:[^()`]|(?<!\$)\([^()`]*+\))*+\)|\(\([^()`]*+\)\))*+(?:`|(?<=\$)\((?!\())")
+
+
+def _substitution_end_is_uncertain(command: str) -> bool:
+    """Whether a `$(…)` in *command* may seem to end later than it does. `_dollar_paren_end` knows no comments,
+    heredocs or nested quotes, so a quote in one of them can carry the end past the real `)` and hide the next
+    command. Such text is read a second time, as if it held no substitution."""
+    return (any(quote in command for quote in "'\"") and any(opener in command for opener in ("$(", "`"))
+            and _MISLEADING_QUOTE_PLACE_RE.search(command) is not None)
+
+
 def _iter_top_level_shell_segments(command: str, subst: str = ""):
     """Yield top-level command segments in one left-to-right pass. With *subst* ``"q"`` a double-quoted
     substitution stays in one piece: the `;` in `"$(sh -c "a; b")"` is no separator of *command*."""
+    if subst and _substitution_end_is_uncertain(command):
+        yield from _iter_top_level_shell_segments(command)
     start = 0
     for kind, i, j, quote in _scan_shell(command, subst=subst, comments=True):
         if kind == "comment" or (kind == "char" and quote is None and command[i] in ";&|\n"):
@@ -1699,9 +1717,9 @@ def _single_command_detection_variants(
     command_words = functools.cache(lambda: list(_iter_shell_command_word_spans(preserved)))
     # The payload of `pwsh -c "…"` no longer names pwsh, so the literal reading is passed on to it.
     literal_backslash = literal_backslash or _backslash_may_be_literal(preserved)
-    if literal_backslash:
+    if literal_backslash or _substitution_end_is_uncertain(preserved):
         yield from filter(fresh, escape_stripped_variants(normalized, eval_depth, capped))
-    elif not capped:
+    if not literal_backslash and not capped:
         for built in _built_program_commands(command, preserved, command_words):
             yield from filter(fresh, escape_stripped_variants(built, eval_depth, capped))
     if capped:  # the caller fails closed; the passes below would only rescan the chain
@@ -1871,7 +1889,7 @@ def _execution_flag_findings_both_reads(command: str):
     for text in dict.fromkeys((command, escape_bytes_as_text(command))):
         preserved = normalize_preserving_quotes(expand_ansi_c_quotes(text))
         yield from _execution_flag_findings(preserved, faithful=True)
-        if _backslash_may_be_literal(preserved):
+        if _backslash_may_be_literal(preserved) or _substitution_end_is_uncertain(preserved):
             yield from _execution_flag_findings(_normalize_command_for_detection(text))
 
 

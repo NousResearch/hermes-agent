@@ -87,7 +87,7 @@ def _reclone_plugin_update(target: Path, source: str, previous_revision: object,
     decision (*force* / *scan_decision_cb*), the same as the git-pull path. *allow_removed* is the
     install record's saved ``--allow-removed`` exemption; the core re-records it on publication.
     A re-clone that would turn the installed plugin on asks as a pull does (*interactive*, or *review*,
-    which also answers the install core's Python question at publication, and asks
+    which also answers the install core's Python question right before publication, and asks
     about changed packaging).
     """
     from hermes_cli.plugins_cmd_catalog import RepinConsentRequired, _carry_user_files
@@ -111,7 +111,7 @@ def _reclone_plugin_update(target: Path, source: str, previous_revision: object,
             consent_turning_on(target, tree, manifest, interactive=interactive)
         return _carry_user_files(target, tree, None)
 
-    def _settle_dependencies(manifest, tree) -> bool:
+    def _prepare_update(manifest, tree) -> bool:
         if review is None:
             return refresh_recloned_dependencies(target, tree, manifest, interactive=interactive)
         return _refresh_declared_dependencies(target, tree, manifest, interactive=False,
@@ -128,7 +128,7 @@ def _reclone_plugin_update(target: Path, source: str, previous_revision: object,
             scan_decision_cb=scan_decision_cb if review is None else _accepted_for_candidate,
             allow_removed=allow_removed,
             before_swap=_before_swap,
-            assume_deps_consent=_settle_dependencies,
+            prepare_update=_prepare_update,
         )
     except _pc().PluginScanBlocked as exc:
         exc.revision = candidate

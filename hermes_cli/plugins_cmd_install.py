@@ -556,7 +556,8 @@ def _install_plugin_core(
     reviewed_scan_findings: tuple = (),
     scan_notes: Optional[list] = None,
     python_deps: bool = True,
-    assume_deps_consent: bool | Callable[[dict, Path], bool] = False,
+    assume_deps_consent: bool = False,
+    prepare_update: Optional[Callable[[dict, Path], bool]] = None,
     catalog: Optional[dict] = None,
     allow_removed: bool = False,
     before_swap=None,
@@ -574,8 +575,8 @@ def _install_plugin_core(
     (the caller's result ``warnings``) instead of printed. *python_deps* False refuses active
     replacements; it never bypasses PM dependency admission. *assume_deps_consent* is the
     caller's ``--yes-deps`` answer carried into the publication consent gate, so a headless
-    install of an active replacement is not refused non-interactively (#122134); an update's
-    re-clone passes the check that settles it (``publish_plugin``). *catalog*
+    install of an active replacement is not refused non-interactively (#122134). *prepare_update*:
+    see :func:`_publish_install`. *catalog*
     (``{"name", "repo", "tier", "pin"}``) is recorded on the install-metadata record with the
     checked-out sha — provenance lives OUTSIDE the plugin tree, so a repo cannot forge it;
     its ``pin`` is kept only when the checkout satisfies it (a ``--ref`` install is off-pin).
@@ -719,7 +720,6 @@ def _install_plugin_core(
         if allow_removed:
             record["allow_removed"] = True
         new_metadata = {**old_metadata, plugin_name: record}
-        from hermes_cli.plugins_transaction import publish_plugin
 
         if tracked_edits:
             from hermes_cli.plugins_cmd_catalog import _stash_local_files
@@ -729,18 +729,32 @@ def _install_plugin_core(
             _pc()._console().print(
                 f"[yellow]Local edits to {len(tracked_edits)} tracked file(s) were not carried over; "
                 f"copies are under {backup} (re-apply by hand).[/yellow]")
-        try:
-            publish_plugin(tmp_target, target, old_metadata, new_metadata, require_consent=True,
-                           assume_consent=assume_deps_consent)
-        except Exception as exc:
-            raise _pc().PluginOperationError(f"Plugin '{plugin_name}' was not published: {exc}",
-                                             failure_class=_publish_failure_class(exc)) from exc
+        _publish_install(tmp_target, target, old_metadata, new_metadata, assume_deps_consent=assume_deps_consent,
+                         prepare_update=prepare_update)
 
     if not _pc()._looks_like_plugin_dir(target):
         logger.warning("%s has no plugin.yaml / __init__.py; may not be a valid plugin", plugin_name)
     _pc()._copy_example_files(target, _pc()._console())
     installed_manifest = _pc()._read_manifest(target)
     return target, installed_manifest, installed_manifest.get("name") or target.name
+
+
+def _publish_install(staged: Path, target: Path, old_metadata: dict, new_metadata: dict, *,
+                     assume_deps_consent: bool, prepare_update: Optional[Callable[[dict, Path], bool]]) -> None:
+    """Publish the scanned *staged* tree. *prepare_update(manifest, staged)* (an update's re-clone) runs as the
+    last step before publication: it settles the update's questions and its Node packages, raises to refuse,
+    and returns whether those packages were left for enable, which the install record then says."""
+    from hermes_cli.plugins_transaction import publish_plugin, record_node_deps
+
+    try:
+        if prepare_update is not None:
+            pending = prepare_update(_read_manifest_for_install(staged), staged)
+            new_metadata = {**new_metadata, target.name: record_node_deps(new_metadata[target.name], pending=pending)}
+        publish_plugin(staged, target, old_metadata, new_metadata, require_consent=prepare_update is None,
+                       assume_consent=assume_deps_consent)
+    except Exception as exc:
+        raise _pc().PluginOperationError(f"Plugin '{target.name}' was not published: {exc}",
+                                         failure_class=_publish_failure_class(exc)) from exc
 
 
 # ---- iuf c1 ----

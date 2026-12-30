@@ -169,24 +169,18 @@ def _consent_active_replacement(staged: Path, target: Path, *, node: bool = True
 
 def publish_plugin(staged: Path, target: Path, old_metadata: dict, new_metadata: dict,
                    *, target_digest: str | None = None, require_consent: bool = False,
-                   assume_consent: bool | Callable[[dict, Path], bool] = False) -> None:
+                   assume_consent: bool = False) -> None:
     """Publish *staged* into *target*. *assume_consent* is consent the caller
     already holds (``--yes-deps``, or a memory-provider migration under
     ``security.allow_lazy_installs``): the active-replacement consent veto is
     skipped, so an unattended install carries that decision instead of being
-    refused non-interactively. A callable (an update's re-clone) settles consent and the Node
-    packages itself on the final ``(manifest, staged)``: it raises to refuse and returns whether
-    the Node packages were left for enable."""
+    refused non-interactively. An update asks its own questions before it calls this
+    (:func:`_refresh_declared_dependencies`) and passes no *require_consent*."""
     from pm.client import sync_venv
     from pm.plugin_inputs import StagedUpdate
     from pm.store import tree_digest
 
-    if callable(assume_consent):
-        from hermes_cli import plugins_cmd
-
-        pending = assume_consent(plugins_cmd._read_manifest_for_install(staged), staged)
-        new_metadata = {**new_metadata, target.name: record_node_deps(new_metadata[target.name], pending=pending)}
-    elif require_consent and not assume_consent:
+    if require_consent and not assume_consent:
         _consent_active_replacement(staged, target)
 
     sync_venv(explicit=True, plugins=StagedUpdate({
@@ -236,7 +230,9 @@ def _refresh_declared_dependencies(
     assume_deps_consent: bool = False,
     settle: Callable[[], None] | None = None,
 ) -> bool:
-    """Dependency changes carried by an update clear the same gates as an install. Every question is
+    """The one step every update prepares its *staged* tree with, right before publication.
+
+    Dependency changes carried by an update clear the same gates as an install. Every question is
     settled before npm runs. Returns whether the plugin's Node packages were left for enable.
 
     New Python requirements install packages into the shared environment: install and

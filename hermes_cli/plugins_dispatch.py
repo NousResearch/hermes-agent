@@ -17,8 +17,9 @@ import re
 import threading
 import time
 import types
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Union
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Set, Union
 
 from hermes_cli.middleware import OBSERVER_SCHEMA_VERSION
 from hermes_cli.plugin_sdk.delivery import Delivery, SdkCallback, UninspectableEvent, on_event_delivered
@@ -322,10 +323,79 @@ def resolve_plugin_command_result(result: Any) -> Any:
 class PluginDispatchMixin:
     _system_prompt_sections: dict[str, PluginSystemPromptSection]
     _hooks: dict[str, list[Callable]]
+    _middleware: dict[str, list[Callable]]
     _hook_owners: dict[tuple[str, int], str]
+    _sweep_finished: bool
     _hook_running_callbacks: dict[tuple, threading.Event]
     _hook_abandoned: dict[tuple, set]
     _hook_slow_delivery: set[threading.Event]
+    _event_idle: threading.Condition
+    _event_generation: int
+    _unload_generation: int
+    _subscriptions: dict
+    # ``(generation, kept tables)``, always replaced as one value. The tables (by attribute name) are None except
+    # while a forced sweep rebuilds the live ones (:meth:`_callbacks_kept_during_sweep`).
+    _sweep_view: tuple[int, Optional[dict[str, dict[str, tuple[Callable, ...]]]]] = (0, None)
+    # ``(sweeping thread, generation of its own unload, teardowns)`` while a forced sweep keeps callbacks: what
+    # they still need (an SDK activation's services, the plugin host's references) is torn down once it ends.
+    _kept_teardown: Optional[tuple[int, int, list[Callable[[], Any]]]] = None
+
+    @contextmanager
+    def _callbacks_kept_during_sweep(self, force: bool) -> Iterator[None]:
+        """Entered under the discovery lock. A forced sweep empties ``_hooks`` and ``_middleware`` before the
+        plugins register again, and delivery does not take that lock, so a call on another thread would find no
+        ``pre_tool_call`` guard and run unchecked. Delivery reads a copy of the last complete tables until the
+        sweep ends, so a callback can still run after its plugin's ``on_unload``. A first sweep has nothing to
+        keep (``_delivery_manager`` waits for it), and a nested sweep leaves the outer one's copy."""
+        generation, kept = self._sweep_view
+        if not force or not self._sweep_finished or kept is not None:
+            yield
+            return
+        # dict() first: one atomic copy even while a shell-hook sync adds an event without the lock.
+        self._sweep_view = (generation + 1, {
+            table: {name: tuple(callbacks) for name, callbacks in dict(getattr(self, table)).items()}
+            for table in ("_hooks", "_middleware")})
+        self._kept_teardown = teardowns = (threading.get_ident(), self._unload_generation + 1, [])
+        try:
+            yield
+        finally:
+            self._sweep_view = (generation + 2, None)
+            self._kept_teardown = None
+            for teardown in teardowns[2]:
+                try:
+                    teardown()
+                except Exception:
+                    logger.warning("Plugin teardown after the reload failed", exc_info=True)
+
+    def _after_kept_callbacks(self, teardown: Callable[[], Any]) -> bool:
+        """Queue *teardown* of something a kept callback uses for the end of the sweep that keeps it. False when
+        the caller has to tear down now, as any unload outside a forced sweep does. Only that sweep's own unload
+        queues: it runs on the sweep's thread, is the next unload of everything, and ``_sweep_finished`` is still
+        set while it runs. A load that fails later in the sweep, also after a nested one, has no kept callback,
+        and the late unload of a timed-out load can outlast the sweep."""
+        thread, unload, teardowns = self._kept_teardown or (None, 0, [])
+        if thread != threading.get_ident() or unload != self._unload_generation or not self._sweep_finished:
+            return False
+        teardowns.append(teardown)
+        return True
+
+    def _registered_callbacks(self, table: str, name: str) -> tuple[Callable, ...]:
+        while True:
+            generation, kept = self._sweep_view
+            if kept is not None:
+                return kept[table].get(name, ())
+            callbacks = tuple(getattr(self, table).get(name, ()))
+            # A sweep that started since may already have emptied the live table: look again.
+            if self._sweep_view[0] == generation:
+                return callbacks
+
+    def hook_callbacks(self, hook_name: str) -> tuple[Callable, ...]:
+        """What a delivery of *hook_name* runs, also while a forced sweep rebuilds the table."""
+        return self._registered_callbacks("_hooks", hook_name)
+
+    def middleware_callbacks(self, kind: str) -> tuple[Callable, ...]:
+        """:meth:`hook_callbacks` for middleware *kind*."""
+        return self._registered_callbacks("_middleware", kind)
 
     @staticmethod
     def _hook_callback_kwargs(callback: Callable, payload: dict[str, Any], *,
@@ -373,7 +443,7 @@ class PluginDispatchMixin:
         # unrelated adapter payloads into one monolithic compatibility contract.
         if hook_name != "gateway_platform_event":
             kwargs.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
-        return self._run_hook_callbacks(Delivery(hook_name, self._hooks.get(hook_name, []), kwargs))
+        return self._run_hook_callbacks(Delivery(hook_name, self.hook_callbacks(hook_name), kwargs))
 
     def _tracked_hook_owner(self, hook_name: str, cb: Callable) -> Optional[str]:
         """Return the owning plugin id recorded by :meth:`track_hook`, or ``None`` if untracked."""
@@ -621,6 +691,25 @@ class PluginDispatchMixin:
         self._event_worker = worker
         worker.start()
 
+    def _stop_event_worker(self) -> None:
+        """End the event worker and drop what still waits in its queue; a later event starts a new one."""
+        with self._event_idle:
+            worker, dispatch_queue = self._event_worker, self._event_queue
+            self._event_worker, self._event_queue = None, queue.Queue(maxsize=_EVENT_PENDING_CAP)
+            self._subscriptions.clear()
+            self._event_generation += 1
+            self._event_pending_by_generation = {self._event_generation: 0}
+            self._event_idle.notify_all()
+        if worker is None:
+            return
+        while True:
+            try:
+                dispatch_queue.put_nowait(_EVENT_WORKER_STOP)
+                return
+            except queue.Full:
+                with suppress(queue.Empty):
+                    dispatch_queue.get_nowait()
+
     def _event_worker_loop(self, dispatch_queue: queue.Queue[Any]) -> None:
         while True:
             item = dispatch_queue.get()
@@ -711,7 +800,7 @@ class PluginDispatchMixin:
 
         if safe_worker_enabled():
             return False
-        return bool(self._hooks.get(hook_name))
+        return bool(self.hook_callbacks(hook_name))
 
     def track_hook(self, context: Any, hook_name: str, callback: Callable, *, hold_stream: bool = False):
         """Register ``callback`` for ``hook_name`` on behalf of ``context`` (unknown names warn but are
@@ -785,7 +874,7 @@ class PluginDispatchMixin:
         from hermes_cli.plugins import _resolve_hook_callback_timeout
         if hook_name != "gateway_platform_event":
             kwargs.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
-        delivery = Delivery(hook_name, self._hooks.get(hook_name, []), kwargs)
+        delivery = Delivery(hook_name, self.hook_callbacks(hook_name), kwargs)
         results = delivery.results
         timeout = _resolve_hook_callback_timeout()
         use_timeout = _hook_uses_callback_timeout(hook_name, timeout)
@@ -822,7 +911,7 @@ class PluginDispatchMixin:
 
         if safe_worker_enabled():
             return ()
-        return tuple(self._hooks.get(hook_name, ()))
+        return self.hook_callbacks(hook_name)
 
     def render_system_prompt_sections(
         self, session_info: Mapping[str, Any], context_length: Optional[int] = None
@@ -902,7 +991,7 @@ class PluginDispatchMixin:
 
         if safe_worker_enabled():
             return False
-        return bool(self._middleware.get(kind))
+        return bool(self.middleware_callbacks(kind))
 
     def invoke_middleware(
         self, kind: str, *, _payload_key: Optional[str] = None, **kwargs: Any
@@ -919,7 +1008,7 @@ class PluginDispatchMixin:
         if safe_worker_enabled():
             return []
         results: list[Any] = []
-        for cb in self._middleware.get(kind, []):
+        for cb in self.middleware_callbacks(kind):
             call_kwargs = kwargs
             if _payload_key:
                 original_key = "original_" + _payload_key

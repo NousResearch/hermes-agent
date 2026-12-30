@@ -18,6 +18,7 @@ from typing import Any, Optional
 from persistence import AuthorityRefusal, PermanentStoreError, ProfileScope, ProofRejected, SessionId
 from persistence.authority.bindings import (
     BindingMarks,
+    DeleteOwner,
     LegacyAdoptionScan,
     LocalLineage,
     NewSessionBinding,
@@ -41,6 +42,7 @@ from .bindings_lineage import (
     LEGACY_PREFIX,
     RECEIPT_PREFIX,
     decode,
+    delete_lineage_owner,
     local_conversation_ids,
     local_lineage_owner,
     local_physical_target,
@@ -371,6 +373,19 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
 
     def lineage_owner(self, session_id: SessionId) -> SessionId:
         return SessionId(local_lineage_owner(*self._committed(), str(session_id)))
+
+    def delete_owner(self, session_id: SessionId) -> DeleteOwner:
+        meta, sessions = self._committed()
+        owner = delete_lineage_owner(self._backend, self._backend.scope, meta, sessions, str(session_id))
+        try:
+            receipt = decode(meta[RECEIPT_PREFIX + owner]) if RECEIPT_PREFIX + owner in meta else None
+        except (TypeError, ValueError):
+            receipt = None
+        if not isinstance(receipt, dict):
+            return DeleteOwner(owner=SessionId(owner))
+        principal, route = receipt.get("principal_id"), receipt.get("route")
+        return DeleteOwner(owner=SessionId(owner), principal_id=principal if isinstance(principal, str) else None,
+                           route=route if isinstance(route, str) else None)
 
     def conversation_ids(self, session_id: SessionId) -> list[SessionId]:
         return [SessionId(sid) for sid in local_conversation_ids(*self._committed(), str(session_id))]

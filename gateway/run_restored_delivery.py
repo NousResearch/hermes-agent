@@ -1,10 +1,40 @@
 """Candidate selection for resumed sessions, including Relay fronted platforms."""
+import asyncio
 import logging
 from typing import Any, Optional
 
 from gateway.config import Platform
 
 logger = logging.getLogger("gateway.run")
+
+
+async def boot_owes_a_message(runner: Any) -> bool:
+    """Whether the start is about to message a chat: a /restart answer, a reply it still owes, a chat to resume,
+    a message queued while the platforms connected, or the state.db warning. Only such a start gives fresh
+    adapters a moment first. Read-only: a claim spends one of a reply's few attempts, so a start stopped during
+    that moment must not have claimed yet. Errs towards True: an extra second, never a lost thread."""
+    from gateway.delivery_ledger import ledger_enabled, pending_resume_sessions
+    from gateway.run import _restart_notification_pending
+    if (_restart_notification_pending() or getattr(runner, "_startup_restore_queue", None)
+            or getattr(runner, "_session_db_init_error", None)):
+        return True
+    try:
+        if await asyncio.to_thread(lambda: ledger_enabled() and bool(pending_resume_sessions())):
+            return True
+        store = runner.session_store
+        store._ensure_loaded()
+        with store._lock:
+            return any(entry.resume_pending and not entry.suspended for entry in store._entries.values())
+    except Exception:  # health: allow BLE001 -- the claim and resume_pending_candidates report the same failure next
+        return True
+
+
+def answers_interrupted_turn(store: Any, session_key: str, held_since: Optional[float]) -> bool:
+    """Whether an owed reply answers the session's interrupted turn. Only one that waited for its contact
+    (``held_since``, its creation time) can be older; without a recorded turn start every reply counts."""
+    entry = store.lookup_by_session_key(session_key) if held_since is not None and store is not None else None
+    started = getattr(entry, "resume_turn_started_at", None)
+    return started is None or held_since is None or held_since >= started.timestamp()
 
 
 def resume_pending_candidates(runner: Any, platform: Optional[Platform] = None) -> Optional[list]:
@@ -16,7 +46,10 @@ def resume_pending_candidates(runner: Any, platform: Optional[Platform] = None) 
         from gateway.delivery_ledger import ledger_enabled, pending_resume_sessions
         # A saved reply still owed for a session means its turn was answered: recovery delivers
         # that reply, and a resume here would generate a second one.
-        owed = pending_resume_sessions() if ledger_enabled() else set()
+        with runner.session_store._lock:
+            turn_starts = {key: entry.resume_turn_started_at.timestamp() for key, entry in
+                           runner.session_store._entries.items() if entry.resume_turn_started_at}
+        owed = pending_resume_sessions(turn_starts) if ledger_enabled() else set()
         with runner.session_store._lock:
             candidates = [
                 entry for entry in runner.session_store._entries.values()

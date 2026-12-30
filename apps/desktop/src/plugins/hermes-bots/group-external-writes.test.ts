@@ -181,4 +181,38 @@ describe('external writes into a member session', () => {
     ])
     expect(room.gateway.calls).toHaveLength(2)
   })
+
+  it('keeps a completed async delegation pending and publishes its settled turn once', async () => {
+    const gateway = createGroupGateway(options)
+    const room = await loadRoom(gateway)
+    const thread = await drive(room, 'start the async delegate')
+    const key = room.membership.groupSessionKey(thread, MEMBER)
+    const session = gateway.sessions.get(String(room.chat.$groupChats.get().Room.sessions?.[key]))!
+    const turns = await import('./group-turns')
+    const writes = await import('./group-external-writes')
+
+    // The group's first final response has already landed. The background
+    // child now settles and wakes the hidden member session; until the member
+    // answers that wake the delegation is still pending.
+    const asyncWake = '[ASYNC DELEGATION COMPLETE — d1]\n--- RESULT ---\nchild result'
+    session.messages.push({ content: asyncWake, display_kind: 'async_delegation_complete', role: 'user' })
+    const pendingMessages = [...session.messages]
+
+    expect(turns.groupSessionBusy({ messages: pendingMessages, running: false })).toBe(true)
+    expect(writes.externalGroupTranscriptRows(pendingMessages)).toEqual([])
+    expect(texts(room).some(text => text.includes('child result'))).toBe(false)
+
+    const settledText = 'settled delegate result'
+    session.messages.push({ content: settledText, role: 'assistant' })
+
+    expect(turns.groupSessionBusy({ messages: session.messages, running: false })).toBe(false)
+    expect(writes.externalGroupTranscriptRows(session.messages)).toEqual([settledText])
+
+    writes.mirrorExternalGroupWrites('Room', MEMBER, thread, session.messages)
+    expect(texts(room).filter(text => text === settledText)).toEqual([settledText])
+
+    // The session cursor makes the settled turn idempotent across sweeps.
+    writes.mirrorExternalGroupWrites('Room', MEMBER, thread, session.messages)
+    expect(texts(room).filter(text => text === settledText)).toHaveLength(1)
+  })
 })

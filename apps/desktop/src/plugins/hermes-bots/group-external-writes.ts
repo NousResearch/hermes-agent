@@ -75,6 +75,15 @@ export const SYNTHETIC_USER_ROW_PREFIXES = [
   'Cronjob Response:'
 ]
 
+/** The delegation wake is plumbing too, but unlike the other synthetic
+ *  user rows it opens an exchange: the member's settled assistant turn must
+ *  reach the room once the background child's result has been handled. */
+export const ASYNC_DELEGATION_ROW_PREFIX = '[ASYNC DELEGATION'
+
+export function isAsyncDelegationRow(row: GroupTranscriptRow, text = groupTranscriptRowText(row)): boolean {
+  return row.role === 'user' && text.startsWith(ASYNC_DELEGATION_ROW_PREFIX)
+}
+
 /** The Hermes-authored assistant row that closes a turn which failed before
  *  the model answered (a provider 401, retry exhaustion, a refusal), typed
  *  `display_kind: failed_turn` by `agent/turn_failure_copy.py`. A transcript
@@ -100,12 +109,14 @@ export function syntheticGroupUserRow(row: GroupTranscriptRow, text = groupTrans
  *  does not open with the room prompt header is external; an assistant row
  *  answers whichever user row preceded it, so it inherits that row's origin.
  *  Synthetic user rows are plumbing: neither they nor the assistant row
- *  reacting to them (a compaction handoff, a cron report, a finished
- *  delegation) is a member speaking to anyone, so they close the exchange
- *  instead of continuing it. Tool rows and empty rows are never mirrored. */
+ *  reacting to them (a compaction handoff, a cron report) is a member speaking
+ *  to anyone, so they close the exchange instead of continuing it. An async
+ *  delegation wake is the exception — its settled assistant turn is the reply
+ *  the room was waiting for. Tool rows and empty rows are never mirrored. */
 export function externalGroupTranscriptRows(rows: GroupTranscriptRow[]): string[] {
   const external: string[] = []
   let answeringExternal = false
+  let answeringAsyncDelegation = false
 
   for (const row of rows) {
     const text = groupTranscriptRowText(row)
@@ -115,14 +126,15 @@ export function externalGroupTranscriptRows(rows: GroupTranscriptRow[]): string[
     }
 
     if (row.role === 'user') {
+      answeringAsyncDelegation = isAsyncDelegationRow(row, text)
       answeringExternal = !syntheticGroupUserRow(row, text) && !text.startsWith(GROUP_PROMPT_HEADER_PREFIX)
 
-      if (!answeringExternal) {
+      if (answeringAsyncDelegation || !answeringExternal) {
         continue
       }
     }
 
-    if (answeringExternal) {
+    if (answeringExternal || answeringAsyncDelegation) {
       external.push(text)
     }
   }

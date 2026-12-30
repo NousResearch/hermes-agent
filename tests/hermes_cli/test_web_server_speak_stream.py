@@ -321,6 +321,15 @@ class _FailFirstSentenceStreamer(_FakeStreamer):
         yield from self.chunks
 
 
+class _AlwaysFailingStreamer(_FakeStreamer):
+    """Every sentence fails, like a provider that is down (bad key, rate limit)."""
+
+    def stream(self, text):
+        self.requests.append(text)
+        raise RuntimeError("ElevenLabs HTTP 401: invalid_api_key")
+        yield b""  # pragma: no cover - makes this a generator
+
+
 def test_one_failed_sentence_does_not_silence_the_rest(stream_client, monkeypatch):
     streamer = _FailFirstSentenceStreamer([b"\x01\x02"])
     _patch_provider(monkeypatch, streamer)
@@ -344,6 +353,24 @@ def test_one_failed_sentence_does_not_silence_the_rest(stream_client, monkeypatc
     assert frames[0]["type"] == "start"
     assert frames[-1] == {"type": "end"}
     assert b"\x01\x02" in frames
+
+
+def test_two_consecutive_failures_end_the_stream_with_fallback(stream_client, monkeypatch):
+    """When the provider is down, stop after two failed sentences instead of grinding through
+    the whole reply (each failure can cost a retry window) and fall back as before."""
+    streamer = _AlwaysFailingStreamer([])
+    _patch_provider(monkeypatch, streamer)
+
+    with stream_client.websocket_connect(_url()) as conn:
+        conn.send_text(json.dumps({
+            "text": "The first sentence fails. The second sentence fails. The third one is never tried.",
+            "done": True,
+        }))
+        frame = conn.receive_json()
+
+    assert frame["type"] == "fallback"
+    assert "invalid_api_key" in frame["error"]
+    assert len(streamer.requests) == 2
 
 
 class _RejectingStreamer(_FakeStreamer):

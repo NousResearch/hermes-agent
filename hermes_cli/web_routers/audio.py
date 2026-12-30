@@ -799,24 +799,34 @@ async def speak_stream_ws(ws: WebSocket) -> None:
                     return
                 yield from chunker.feed(delta)
 
+        consecutive_failures = 0
         try:
             for sentence in _sentences():
                 cleaned = _strip_markdown_for_tts(sentence)
                 if not cleaned:
                     continue
                 for piece in _split_text_for_speak_stream(cleaned, cap):
+                    if stop.is_set():
+                        return
                     try:
                         for chunk in streamer.stream(piece):
                             if stop.is_set():
                                 return
                             produced_audio = True
                             loop.call_soon_threadsafe(chunks.put_nowait, chunk)
-                    except Exception as exc:
+                    except Exception as exc:  # health: allow BLE001 -- per-sentence boundary: one failed sentence is logged and skipped
                         # One sentence failing (an Edge TTS 1006 drop, a provider hiccup) must not
                         # silence the rest of the reply: log it and keep speaking what follows.
-                        _log.exception("speak-stream sentence synthesis failed (skipping): %s", exc)
+                        # Two in a row means the provider is down — stop and let the outer handler
+                        # end the stream (fallback when nothing was spoken yet).
+                        consecutive_failures += 1
+                        if consecutive_failures >= 2:
+                            raise
+                        _log.exception("speak-stream sentence synthesis failed (skipping)")
                         synthesis_failed = True
                         synthesis_error = client_error(exc)
+                    else:
+                        consecutive_failures = 0
         except Exception as exc:
             _log.warning("speak-stream synthesis failed: %s", exc)
             synthesis_failed = True

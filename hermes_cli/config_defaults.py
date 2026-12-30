@@ -655,7 +655,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Anthropic prompt caching (Claude via OpenRouter or native API). cache_ttl: "auto" (default) | "5m" | "1h"
     # (auto = 1h for human-paced sessions, 5m for subagent/cron/oneshot/webhook/kanban/api_server/tool/batch/curator);
     # falsy ("off", null, ...) disables caching. route_ttl_ceilings {<provider>: "5m"|"1h"} overrides a profile's
-    # prompt_cache_max_ttl. openai_key_scope (api.openai.com): "session" = key per chat, "install" = shared by new chats.
+    # prompt_cache_max_ttl. openai_key_scope (prompt_cache_key): "session" = one per chat, "install" = shared by new chats.
     "prompt_caching": {"cache_ttl": "auto", "route_ttl_ceilings": {}, "openai_key_scope": "session"},
     # OpenRouter settings. response_cache: X-OpenRouter-Cache header — identical requests return
     # cached responses at zero billing; independent of Anthropic prompt caching. response_cache_ttl:

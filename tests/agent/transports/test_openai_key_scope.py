@@ -1,27 +1,57 @@
-"""``prompt_caching.openai_key_scope``: which conversations share one OpenAI ``prompt_cache_key``."""
+"""``prompt_caching.openai_key_scope``: which conversations share one body ``prompt_cache_key``."""
 
+from types import SimpleNamespace
+
+import pytest
+
+from agent.auxiliary_client import _CodexCompletionsAdapter, set_runtime_main
 from agent.transports import get_transport
 
+OPENAI, GATEWAY = "https://api.openai.com/v1", "https://litellm.example.com/v1"
 
-def test_install_key_scope_shares_one_key_only_on_openai(tmp_path, monkeypatch):
-    """``prompt_caching.openai_key_scope: install``: two unrelated sessions with one static prefix
-    share a key on api.openai.com (OpenAI shares a cached prefix only inside one key), while the
-    default stays per session and other hosts never get the install scope."""
-    home = tmp_path / "hermes"
-    home.mkdir()
-    monkeypatch.setenv("HERMES_HOME", str(home))
 
-    def keys(base_url):
-        return [get_transport("codex_responses").build_kwargs(
-            model="gpt-5.4", messages=[{"role": "user", "content": "Hi"}], tools=[],
-            session_id=sid, base_url=base_url,
-        )["prompt_cache_key"] for sid in ("session_alice_1", "session_bob_1")]
+def _responses(sid, url, system, model="gpt-5.4", **route):
+    return get_transport("codex_responses").build_kwargs(
+        model=model, tools=[], session_id=sid, base_url=url, **route,
+        messages=[{"role": "system", "content": system}, {"role": "user", "content": "Hi"}])
 
-    openai_url, proxy_url = "https://api.openai.com/v1", "https://proxy.example.com/v1"
-    a, b = keys(openai_url)
-    assert a != b  # default: per-session scope (#78941)
-    (home / "config.yaml").write_text("prompt_caching:\n  openai_key_scope: install\n", encoding="utf-8")
-    a, b = keys(openai_url)
-    assert a == b
-    c, d = keys(proxy_url)
-    assert c != d
+
+def _chat(sid, url, system):
+    return get_transport("chat_completions").build_kwargs(
+        model="gpt-5.4", session_id=sid, base_url=url, supports_prompt_cache_key=True,
+        messages=[{"role": "system", "content": system}, {"role": "user", "content": "Hi"}])
+
+
+def _auxiliary(sid, url, system):
+    set_runtime_main("openai", "gpt-5.4", session_id=sid)
+    return _CodexCompletionsAdapter(SimpleNamespace(base_url=url), "gpt-5.4")._build_responses_kwargs(
+        {"messages": [{"role": "system", "content": system}, {"role": "user", "content": "Hi"}]})[0]
+
+
+@pytest.fixture
+def set_scope(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    return lambda value: (tmp_path / "config.yaml").write_text(
+        f"prompt_caching:\n  openai_key_scope: {value}\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("build", [_responses, _chat, _auxiliary])
+@pytest.mark.parametrize("url", [OPENAI, GATEWAY])
+def test_install_scope_shares_one_key_between_sessions(set_scope, build, url):
+    def key(sid, system="You are Hermes."):
+        return build(sid, url, system)["prompt_cache_key"]
+
+    assert key("alice") != key("bob")  # default: one key per conversation (#78941)
+    set_scope("install")
+    assert key("alice") == key("bob") != key("bob", "Another prompt.")
+
+
+def test_install_scope_leaves_conversation_keyed_caches_alone(set_scope):
+    """Codex matches inside the session id and xAI keeps one slot per key: a shared key only evicts there."""
+    set_scope("install")
+    codex = dict(url="https://chatgpt.com/backend-api/codex", is_codex_backend=True, provider="openai-codex")
+    grok = dict(url="https://api.x.ai/v1", model="grok-4.6", is_xai_responses=True, provider="xai")
+    for route in (codex, grok):
+        a, b = (_responses(sid, system="You are Hermes.", **route) for sid in ("alice", "bob"))
+        assert a["extra_headers"] != b["extra_headers"]
+        assert (a.get("extra_body") or a)["prompt_cache_key"] != (b.get("extra_body") or b)["prompt_cache_key"]

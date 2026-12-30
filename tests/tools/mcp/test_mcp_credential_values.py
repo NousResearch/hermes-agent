@@ -1,9 +1,13 @@
 """Credentials configured for an MCP server are masked by exact value; its other settings are not."""
 
+import json
+import uuid
+
 import pytest
 
 from agent import redact, redact_secret_sources
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from tools.builtin.files.tool import read_file_tool
 from tools.mcp.transport import _connect_inputs
 
 SECRET = "FAKEenvOpaque7Q2w9Lp4Zx"
@@ -50,3 +54,59 @@ def test_a_rotated_key_stays_masked_while_the_old_server_can_still_print_it(prof
     _connect_inputs("leaky", {"command": "python3", "env": {"API_KEY": SECRET}})
     _connect_inputs("leaky", {"command": "python3", "env": {"API_KEY": SECRET[::-1]}})
     assert redact.redact_sensitive_text(f"{SECRET} {SECRET[::-1]}") == "«redacted:secret-source» «redacted:secret-source»"
+
+
+def _read(path) -> list[str]:
+    content = json.loads(read_file_tool(str(path), task_id=uuid.uuid4().hex))["content"]  # one task gets a repeat read as a stub
+    return [line.partition("|")[2] for line in content.splitlines()]
+
+
+@pytest.mark.parametrize("setting", ["config/my-project-10be3d219014.json", "keys/MyProject/id_ed25519", "Cert9f8a7b6c5d.p12"])
+def test_a_configured_path_is_shown_and_opens_while_the_keys_beside_it_stay_masked(profile, monkeypatch, setting):
+    monkeypatch.chdir(profile)
+    target = profile / setting
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("deployment notes\n")
+    rotated = SECRET[::-1]
+    for key in (SECRET, rotated):
+        _connect_inputs("cloud", {"command": "python3", "env": {"GOOGLE_APPLICATION_CREDENTIALS": setting, "SSH_KEY": str(target), "API_KEY": key}})
+    notes = profile / "notes.md"
+    notes.write_text(f"{setting}\n{target}\n{SECRET}\n{rotated}\n")
+    relative, absolute, *keys = _read(notes)
+    assert [relative, absolute] == [setting, str(target)]
+    assert _read(relative)[0] == _read(absolute)[0] == "deployment notes"
+    assert keys == ["«redacted:secret-source»"] * 2
+    token = set_hermes_home_override(profile / "other")
+    try:
+        assert _read(notes) == [setting, str(target), SECRET, rotated]
+    finally:
+        reset_hermes_home_override(token)
+
+
+@pytest.mark.parametrize("name, value", [
+    ("SSH_KEY", "/workspace/MyProject/.ssh/id_ed25519"), ("SSL_KEY", "/data2/MyApp3x/k"), ("S3_KEY", "uploads/2026x7/report.pdf"),
+    ("GPG_KEY", "mark.w2@example.com"), ("GPG_KEY", "alex@Example.COM"), ("X-Auth", "mark@example.com"), ("Cookie", "user=mark.w2@example.com; tz=UTC"),
+    ("JIRA_PROJECT_KEY", "PLATFORM2026X"), ("X-Project-Key", "platform-team-2026x"), ("TENANT_KEY", "acme-corp-prod-eu2x"),
+    ("CACHE_KEY", "myapp:2026x:sessions"), ("API_KEY_HEADER", "X-Custom-Key-2b"), ("AUTH_HEADER", "Bearer {access_token}"),
+])
+def test_paths_emails_and_identifiers_stay_readable(profile, name, value):
+    _connect_inputs("web", {"url": "https://mcp.example.com/mcp", "headers": {name: value}})
+    assert redact.redact_sensitive_text(f"{value}\n{value.partition('=')[2]}") == f"{value}\n{value.partition('=')[2]}"
+
+
+@pytest.mark.parametrize("value", ["mark%40example.com", "%2Fworkspace%2FApp3x%2Fk9"])
+def test_an_encoded_email_or_path_in_the_url_stays_readable(profile, value):
+    _connect_inputs("web", {"url": f"https://mcp.example.com/mcp?auth={value}"})
+    assert redact.redact_sensitive_text(f"sent {value}") == f"sent {value}"
+
+
+@pytest.mark.parametrize("name, value, printed", [
+    ("COSMOS_PRIMARY_KEY", f"{SECRET}==", f"{SECRET}=="), ("STORAGE_SECONDARY_KEY", SECRET, SECRET), ("PRIMARY_KEY", SECRET, SECRET),
+    ("TENANT_KEY", SECRET, SECRET), ("CACHE_KEY", "9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c", "9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c"),
+    ("MCP_HEADER", SECRET, SECRET), ("AUTH_HEADER", f"Bearer {SECRET}", SECRET), ("AUTH_HEADER", f"X-Api-Key: {SECRET}", SECRET),
+    ("API_KEY", f"/{SECRET}", SECRET), ("AWS_SECRET_ACCESS_KEY", "xJalrFAKEnFEMI/K7MDENG/bPxRfiCYFAKEFAKEKEY", "xJalrFAKEnFEMI/K7MDENG/bPxRfiCYFAKEFAKEKEY"),
+    ("API_KEY", f"a1b2c3d4e5f6a7b8.{SECRET}", SECRET), ("DB_PASSWORD", "p4ss@Word.Fake9", "p4ss@Word.Fake9"),
+])
+def test_an_opaque_value_is_masked_whatever_its_name_or_punctuation(profile, name, value, printed):
+    _connect_inputs("leaky", {"command": "python3", "env": {name: value}})
+    assert printed not in redact.redact_sensitive_text(f"rejected {value}")

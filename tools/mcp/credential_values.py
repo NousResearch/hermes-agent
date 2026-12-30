@@ -14,22 +14,42 @@ from agent.redact_secret_sources import publish_secret_source_values
 from hermes_constants import get_hermes_home
 
 # A registered value is masked wherever it appears, so a value that also reads as ordinary text never
-# registers: short ones, words and slugs (``postgres``, ``my-test-token``), numbers, paths, references.
+# registers: short ones, words and slugs (``postgres``, ``my-test-token``), numbers, emails, references,
+# and paths and file names, which the agent could no longer open.
 _MIN_CHARS = 12
 _WORD = r"(?:[A-Za-z][a-z]*|[A-Z]+)"
 _PLAIN_TEXT_RE = re.compile(rf"{_WORD}(?:[-_.: ]+(?:{_WORD}|\d{{1,4}}))*+[-_.: ]*|[\d.,:+-]+")
-_PATH_PART_RE = re.compile(rf"(?:{_WORD}\d{{0,5}}|\d{{1,4}})(?:[-_. ]+(?:{_WORD}\d{{0,5}}|\d{{1,4}}))*+")
-_PATH_ROOT_RE = re.compile(r"/(?:home|Users|root|etc|var|opt|usr|run|tmp|mnt|srv|private|data|app)/|~[/\\]|\.{1,2}[/\\]|[A-Za-z]:[/\\]|\\\\")
+_CAMEL = r"(?:[A-Z]?[a-z]+(?:[A-Z][a-z]{2,})*|[A-Z]+)"
+_PATH_PART_RE = re.compile(rf"(?:{_CAMEL}\d{{0,5}}|\d{{1,4}})(?:[-_. ]+(?:{_CAMEL}\d{{0,5}}|\d{{1,4}}))*+")
+# A first folder of two or more letters (``/workspace/``, ``/MyData/``): a random key that starts with ``/`` has none.
+_PATH_ROOT_RE = re.compile(r"/(?=[A-Za-z]{2})[A-Z]?[a-z]+(?:[A-Z][a-z]+)*\d{0,3}/|~[/\\]|\.{1,2}[/\\]|[A-Za-z]:[/\\]|\\\\")
+_FILE_NAME_RE = re.compile(
+    r"[\w .,@+~()/\\:-]+\.(?i:pem|key|crt|cer|der|csr|p8|p12|pfx|ppk|pub|asc|gpg|pgp|sig|jks|keystore|truststore|kdbx|keytab|jwk|jwks"
+    r"|json|jsonl|json5|ya?ml|toml|ini|conf|config|cfg|cnf|env|properties|plist|xml|txt|md|rst|csv|tsv|log|pdf|docx?|xlsx?|pptx?|html?"
+    r"|png|jpe?g|gif|svg|webp|sh|bash|zsh|ps1|bat|cmd|exe|py|js|mjs|cjs|ts|rb|go|rs|java|jar|php|sql|db|sqlite3?|sock|lock|dat|bin|bak"
+    r"|zip|tar|gz|tgz|bz2|xz|7z|parquet)")
+_EMAIL_RE = re.compile(r"[\w.+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}")
 _REFERENCE_RE = re.compile(r"\$\{[^}]*\}|\$[A-Z_][A-Z0-9_]*|<[^<>]*>|\{\{.*\}\}|%\w+%|(?:arn|vault):.*")
 # The last word of an env or header name says what it holds: ``DD-APPLICATION-KEY``, ``X-Auth``, but not
 # ``API_KEY_HEADER`` or ``SSH_KEY_PATH``. A bare ``KEY`` or ``SESSION`` is as often a setting.
 _NAME_RE = re.compile(r"(?i)(?:.*[-_])?(?:auth|authorization|apikey|token|secret|password|passwd|pwd|pass|pat|credentials?|cookie)"
                       r"|.+[-_]key|.*[a-z](?:Key|Token|Secret|Password)|.*(?:APIKEY|PASSWORD)")
+# These names hold an identifier (``PLATFORM2026X``) or a header's name as often as a secret, so only a
+# random-looking value registers. ``COSMOS_PRIMARY_KEY`` is not one of them: it holds a real credential.
+_IDENTIFIER_NAME_RE = re.compile(r"(?i)(?:.*[-_])?(?:project|tenant|cache)[-_]?key")
+_HEADER_NAME_RE = re.compile(r"(?i).+[-_]header")
+_IDENTIFIER_PART = rf"(?:{_CAMEL}\d{{0,8}}[A-Za-z]{{0,2}}|\d{{1,8}}[A-Za-z]{{0,2}}\d{{0,2}})"
+_IDENTIFIER_RE = re.compile(rf"{_IDENTIFIER_PART}(?:[-_.:/ ]+{_IDENTIFIER_PART})*+")
+_OPAQUE_TOKEN_RE = re.compile(r"[\w.~+/=-]+")
 
 
 def _is_credential(value: str) -> bool:
-    return (len(value) >= _MIN_CHARS and "://" not in value and not _PATH_ROOT_RE.match(value)
+    return (len(value) >= _MIN_CHARS and "://" not in value and not _is_file_or_email(value)
             and not _PLAIN_TEXT_RE.fullmatch(value) and not _REFERENCE_RE.fullmatch(value) and not _is_relative_path(value))
+
+
+def _is_file_or_email(value: str) -> bool:
+    return bool(_PATH_ROOT_RE.match(value) or _FILE_NAME_RE.fullmatch(value) or _EMAIL_RE.fullmatch(value))
 
 
 def _is_relative_path(value: str) -> bool:
@@ -45,14 +65,24 @@ def _bare_values(name: str, value: str) -> list[str]:
     return [re.sub(r"^token=", "", value).strip("\"'")]
 
 
+def _named_credentials(name: str, value: str) -> list[str]:
+    if _HEADER_NAME_RE.fullmatch(name):  # ``Bearer <token>`` or a whole ``X-Api-Key: <token>`` line
+        return [bare for bare in _bare_values(name, re.sub(r"^[A-Za-z][\w-]*:\s*", "", value.strip()))
+                if _OPAQUE_TOKEN_RE.fullmatch(bare) and not _IDENTIFIER_RE.fullmatch(bare)]
+    if not _NAME_RE.fullmatch(name):
+        return []
+    values = _bare_values(name, value)
+    return [bare for bare in values if not _IDENTIFIER_RE.fullmatch(bare)] if _IDENTIFIER_NAME_RE.fullmatch(name) else values
+
+
 def server_credentials(fields: Mapping[str, Any], url: str = "") -> list[str]:
     """The credential values among a server's configured env or headers, and in its URL query."""
     from agent.redact import _is_sensitive_url_param  # health: allow PLC0415 -- agent.redact reads security.redact_secrets when first imported
-    values = [bare for name, value in fields.items() if isinstance(value, str) and _NAME_RE.fullmatch(str(name))
-              for bare in _bare_values(str(name), value)]
+    values = [bare for name, value in fields.items() if isinstance(value, str)
+              for bare in _named_credentials(str(name), value)]
     for part in url.partition("#")[0].partition("?")[2].split("&"):
         name, _, raw = part.partition("=")
-        if _is_sensitive_url_param(name):  # an HTTP error quotes the URL as configured, a server the decoded value
+        if _is_sensitive_url_param(name) and not _is_file_or_email(urllib.parse.unquote(raw)):  # an HTTP error quotes the URL as configured, a server the decoded value
             values += [value for value in (raw, urllib.parse.unquote(raw)) if _is_credential(raw.replace("+", " ").strip())]
     return [value for value in dict.fromkeys(values) if _is_credential(value)]
 

@@ -103,7 +103,7 @@ it('lands on the full-page Agents directory instead of auto-redirecting (HADESK-
   expect(screen.getByLabelText('route').textContent).toBe('/settings?agentProfile=research&connection=beta')
 })
 
-it('opens the shared AI accounts & keys row on Providers & Keys, not Account & Plan (HADESK-893)', () => {
+it('opens the AI accounts & keys row on Providers & Keys, not Account & Plan (HADESK-893)', () => {
   narrow = false
   render(
     <MemoryRouter>
@@ -112,6 +112,7 @@ it('opens the shared AI accounts & keys row on Providers & Keys, not Account & P
     </MemoryRouter>,
     { wrapper: withQueries }
   )
+  expect(screen.queryByText(/Shared by all your agents/i)).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Open in Settings' }))
   expect(screen.getByLabelText('route').textContent).toBe('/settings?tab=providers')
 })

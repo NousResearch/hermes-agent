@@ -4,7 +4,6 @@ import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { PluginSettingsEntry } from '@/contrib/settings-pages'
-import type { HermesConnection } from '@/global'
 import { I18nProvider } from '@/i18n'
 import { en } from '@/i18n/en'
 import { DOCS_URL } from '@/lib/docs'
@@ -12,8 +11,9 @@ import type * as ExternalLinkModule from '@/lib/external-link'
 import { openExternalLink } from '@/lib/external-link'
 import { $commandPaletteOpen, $commandPalettePage, $commandPaletteSeed } from '@/store/command-palette'
 import { previewInterfaceMode } from '@/store/interface-mode'
-import { $activeGatewayProfile } from '@/store/profile'
+import { $activeGatewayProfile, $profiles } from '@/store/profile'
 import { $connection } from '@/store/session'
+import { $settingsScopeOverride } from '@/store/settings-scope'
 import { $shellChoice } from '@/store/shell-variant'
 
 import type * as PluginSettingsModule from './plugin-settings'
@@ -77,6 +77,8 @@ beforeEach(() => {
   $shellChoice.set(true)
   previewInterfaceMode(null)
   $activeGatewayProfile.set('default')
+  $profiles.set([])
+  $settingsScopeOverride.set(null)
   $connection.set(null)
   $settingsHomeBannerDismissed.set(false)
   $commandPaletteOpen.set(false)
@@ -98,6 +100,8 @@ afterEach(() => {
   $shellChoice.set(null)
   previewInterfaceMode(null)
   $activeGatewayProfile.set('default')
+  $profiles.set([])
+  $settingsScopeOverride.set(null)
   $connection.set(null)
   $settingsHomeBannerDismissed.set(false)
   $commandPaletteOpen.set(false)
@@ -125,6 +129,7 @@ describe('the full-page Settings home (HADESK-440)', () => {
     ['Chats & History', 'sessions'],
     ['Backup & Transfer', 'backup'],
     ['Models & fallbacks', 'config:model'],
+    ['Providers & Keys', 'providers'],
     ['Appearance', 'config:appearance'],
     ['Notifications', 'notifications'],
     ['Keyboard Shortcuts', 'keybinds'],
@@ -141,18 +146,81 @@ describe('the full-page Settings home (HADESK-440)', () => {
     expect(params.get('tab')).toBe(tab)
   })
 
-  it('opens Providers & Keys on the active agent page, preserving the active agent and connection', () => {
+  it('opens Providers & Keys on the standalone Providers page with a Settings breadcrumb and agent scope selector', async () => {
     $activeGatewayProfile.set('research')
-    $connection.set({ connectionId: 'studio-mac' } as HermesConnection)
-    renderSettings('/settings')
+    const profiles = [
+      {
+        has_env: true,
+        is_default: true,
+        model: null,
+        name: 'default',
+        path: '/test/default',
+        provider: null,
+        skill_count: 0
+      },
+      {
+        has_env: false,
+        is_default: false,
+        model: null,
+        name: 'research',
+        path: '/test/research',
+        provider: null,
+        skill_count: 0
+      }
+    ]
+    $profiles.set(profiles)
+    window.hermesDesktop = {
+      ...originalDesktop,
+      api: vi.fn(async (req: { path: string }) => {
+        if (req.path.startsWith('/api/env')) {
+          return {}
+        }
+
+        if (req.path.startsWith('/api/providers/oauth')) {
+          return { providers: [] }
+        }
+
+        if (req.path.startsWith('/api/profiles')) {
+          return { current: 'research', profiles }
+        }
+
+        return { ok: false, status: 503, error: 'offline' }
+      })
+    } as typeof window.hermesDesktop
+
+    const { container } = renderSettings('/settings')
     fireEvent.click(within(home()).getByRole('button', { name: /^Providers & Keys/ }))
 
     const { pathname, params } = location()
     expect(pathname).toBe('/settings')
-    expect(params.get('tab')).toBe('agent:providers')
-    expect(params.get('agentProfile')).toBe('research')
-    expect(params.get('connection')).toBe('studio-mac')
-    expect(params.get('panel')).toBe('settings')
+    expect(params.get('tab')).toBe('providers')
+    expect(params.get('agentProfile')).toBeNull()
+    expect(screen.getByRole('heading', { level: 1, name: en.settings.nav.providers })).toBeTruthy()
+
+    // Providers sub-view tabs and the multi-agent "Applies to" scope switcher are both rendered.
+    const viewTabs = await screen.findByRole('tablist', { name: en.settings.nav.providers })
+    expect(within(viewTabs).getByRole('tab', { name: en.settings.nav.providerCustomEndpoints })).toBeTruthy()
+    expect(await screen.findByText(en.settings.profileScope.appliesTo)).toBeTruthy()
+
+    const scopeBar = container.querySelector<HTMLElement>('[data-slot="settings-profile-scope"]')!
+    expect(scopeBar).toBeTruthy()
+    expect(within(scopeBar).getByRole('button', { name: 'research' }).getAttribute('aria-pressed')).toBe('true')
+    expect(within(scopeBar).getByRole('button', { name: 'Hermes' }).getAttribute('aria-pressed')).toBe('false')
+
+    // Switching agents remounts ProvidersSettings for the newly selected profile without leaving Settings.
+    fireEvent.click(within(scopeBar).getByRole('button', { name: 'Hermes' }))
+    expect(await screen.findByText(en.settings.profileScope.editsProfile('Hermes'))).toBeTruthy()
+    const switchedScopeBar = container.querySelector<HTMLElement>('[data-slot="settings-profile-scope"]')!
+    expect(within(switchedScopeBar).getByRole('button', { name: 'Hermes' }).getAttribute('aria-pressed')).toBe('true')
+    expect(within(switchedScopeBar).getByRole('button', { name: 'research' }).getAttribute('aria-pressed')).toBe(
+      'false'
+    )
+
+    const breadcrumb = screen.getByRole('navigation', { name: 'Settings' })
+    fireEvent.click(within(breadcrumb).getByRole('button', { name: 'Settings' }))
+    expect(location().pathname).toBe('/settings')
+    expect(location().params.toString()).toBe('')
+    expect(home()).toBeTruthy()
   })
 
   it('names Backup & Transfer as Backup on a Hermes Cloud-served Webapp, and opens its tab', () => {

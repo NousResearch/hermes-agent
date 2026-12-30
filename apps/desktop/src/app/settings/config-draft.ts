@@ -58,9 +58,9 @@ export function withOwnedFrom(
 }
 
 /** The owned keys an imported file sets (dotted key -> value; an explicit null unsets it) that it
- *  must write: a key the file leaves out stays untouched, like any key a snapshot merely lacks. A
- *  value is written when it differs from the page or a write of that key is still queued, so the
- *  import's choice lands after it (last intent wins; a refused pick cannot swallow it). */
+ *  must write: a key the file leaves out stays untouched, like any key a snapshot merely lacks. Each
+ *  is written even when the page already shows that value: the page can be behind the file on disk,
+ *  and a write still queued must not have the last word (last intent wins). */
 export function importedOwnedWrites(
   pending: ConfigSettingsDraft,
   imported: HermesConfigRecord
@@ -69,15 +69,7 @@ export function importedOwnedWrites(
     pending.ownedKeys.flatMap(key => {
       const entry = entryAt(imported, key.split('.'))
 
-      if (!entry) {
-        return []
-      }
-
-      const value = entry.value ?? null
-      const queued = key in pending.ownedIntent
-      const page = entryAt(pending.config, key.split('.'))?.value ?? null
-
-      return queued || !sameConfigValue(value, page) ? [[key, value]] : []
+      return entry ? [[key, entry.value ?? null]] : []
     })
   )
 }

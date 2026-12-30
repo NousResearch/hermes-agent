@@ -251,6 +251,28 @@ def test_silence_helpers_are_public_text_checks_and_the_rest_of_response_filters
     assert not is_intentional_silence_response("[SILENT] nothing new since the last run")
 
 
+def test_room_pass_check_is_public_and_the_rest_of_the_room_policy_is_not(tmp_path):
+    """A plugin that asks Hermes whether a group-room reply is a pass gets no private-import warning;
+    the room's policy functions in the same module still warn. The check answers what the docs row says."""
+    clean = _plugin(tmp_path / "notifier", {"room.py": (
+        "from gateway.hosted_room_discussion import is_pass_text\n"
+        "def notifies(reply):\n"
+        "    return not is_pass_text(reply)\n"
+    )})
+    assert _private_warnings(validate_plugin_dir(clean)) == []
+
+    sibling = _plugin(tmp_path / "router", {"route.py": "from gateway.hosted_room_discussion import resolve_mentions\n"})
+    [warning] = _private_warnings(validate_plugin_dir(sibling))
+    assert "gateway.hosted_room_discussion.resolve_mentions" in warning
+
+    from gateway.hosted_room_discussion import is_pass_text
+
+    for reply in ("(pass)", "pass", "(PASS).", "  (pass)\n", ""):
+        assert is_pass_text(reply), reply
+    for reply in ("I'll pass this to the build team.", "(pass) but one thing first: the deploy failed."):
+        assert not is_pass_text(reply), reply
+
+
 def test_private_method_calls_on_core_handles_warn_but_own_helpers_do_not(tmp_path):
     """opencode-sync calls SessionDB / GatewayRunner private methods on the objects it is handed;
     no import names them, so only the attribute pass can see it. The plugin's own ``_helper`` and

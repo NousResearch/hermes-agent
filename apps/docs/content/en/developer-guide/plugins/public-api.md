@@ -196,6 +196,7 @@ with a name allows that one name only.
 | `gateway.response_filters` | `is_autonomous_silence_response` | adding-platform-adapters.md § Public helpers for platform plugins |
 | `gateway.response_filters` | `is_intentional_silence_response` | adding-platform-adapters.md § Public helpers for platform plugins |
 | `gateway.response_filters` | `strip_trailing_silence_marker` | adding-platform-adapters.md § Public helpers for platform plugins |
+| `gateway.hosted_room_discussion` | `is_pass_text` | adding-platform-adapters.md § Public helpers for platform plugins |
 | `gateway.platforms.session_model` | `SessionModelPickerProvider` | adding-platform-adapters.md § Conversation model settings and picker providers (BasePlatformAdapter) |
 | `gateway.platforms.session_model` | `SessionModelSettings` | adding-platform-adapters.md § Conversation model settings and picker providers (BasePlatformAdapter) |
 | `tools.skills_tool` | `find_all_skills` | plugins/index.md § Read the skill catalog |

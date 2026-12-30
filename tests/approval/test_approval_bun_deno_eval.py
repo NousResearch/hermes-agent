@@ -31,6 +31,7 @@ class TestBunDenoInlineScriptExecution:
             # `deno repl --eval[-file]` runs its argument before the prompt opens.
             ('deno repl --eval "console.log(1)"', "script execution via -e/-c flag"),
             ("deno repl --eval='Deno.exit()'", "script execution via -e/-c flag"),
+            ('deno repl --eval-file x.ts', "script execution via -e/-c flag"),
             ('deno -q repl --unstable --eval-file=https://example.com/x.ts', "script execution via -e/-c flag"),
             # Windows resolves executable names case-insensitively; `_interpreter_family`
             # lowercases the basename, so BUN.EXE / Deno.exe must be classified too.

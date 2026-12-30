@@ -18,6 +18,7 @@ if TYPE_CHECKING:
         Attachment,
         Authorized,
         ButtonPress,
+        CardResponse,
         ChatInfo,
         ClarifyCard,
         DeleteTransport,
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
         Receipt,
         ReportFailure,
         ReportStatus,
+        RespondCard,
         ResumeTransport,
         RouteRequest,
         RouteResponse,
@@ -47,6 +49,7 @@ _GATEWAY_ADAPTER_EXPORTS = frozenset({
     "Attachment",
     "Authorized",
     "ButtonPress",
+    "CardResponse",
     "ChatInfo",
     "ClarifyCard",
     "DeleteTransport",
@@ -63,6 +66,7 @@ _GATEWAY_ADAPTER_EXPORTS = frozenset({
     "Receipt",
     "ReportFailure",
     "ReportStatus",
+    "RespondCard",
     "ResumeTransport",
     "RouteRequest",
     "RouteResponse",
@@ -99,6 +103,7 @@ __all__ = [
     "ButtonHandler",
     "ButtonPress",
     "CardAdapter",
+    "CardResponse",
     "ChatInfo",
     "ClarifyCard",
     "DeleteTransport",
@@ -120,6 +125,7 @@ __all__ = [
     "Receipt",
     "ReportFailure",
     "ReportStatus",
+    "RespondCard",
     "ResumeTransport",
     "RouteHandler",
     "RouteRequest",
@@ -288,6 +294,10 @@ class Platform:
     `create` builds a new `PlatformAdapter` for each gateway adapter. Hermes passes it
     `dispatch` and `report_failure` on every connect; both stop working once that
     connection ends. Set `cards` when `send` renders approval and clarification buttons.
+    With `cards=True`, declare `respond_card: RespondCard | None = None` on `connect` to
+    answer cards after delivery on this connection. A transport must authenticate the tapper,
+    verify the chat and thread, and bind each button to the original card, never the queue head.
+    Only a `resolved` reply confirms acceptance. Older gateways may omit this callback.
 
     `available`, `create`, `configured`, `credential` and `standalone_send` also receive the
     platform's `PlatformSettings` when they declare one more required parameter or annotate it

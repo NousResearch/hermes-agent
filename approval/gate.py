@@ -227,6 +227,16 @@ def _entry_for_request(session_key: str, request_id: Optional[str]):
     return next((e for e in _gateway_queues.get(session_key) or [] if e.data.get("request_id") == request_id), None)
 
 
+def pending_card_target(session_key: str, request_id: str) -> tuple[threading.Event, str] | None:
+    """Waiter identity and chat scope for binding a plugin card, never the command itself."""
+    with _lock:
+        entry = _entry_for_request(session_key, request_id)
+        if entry is None or entry not in live_entries(_gateway_queues.get(session_key, [])):
+            return None
+        scope = (entry.authority or {}).get("chat_type")
+        return (entry.event, scope) if scope else None
+
+
 def has_pending_request(session_key: str, request_id: Optional[str]) -> bool:
     """True while the request with this id is still waiting for an answer in *session_key*."""
     with _lock:
@@ -267,7 +277,7 @@ def approve_gateway_text_requests(session_key: str, choice: str, request_ids: li
 
 def resolve_gateway_approval_card(session_key: str, choice: str, request_id: Optional[str], *,
                                   actor_id: Any = None, admin_ids: Any = (), extra: Any = None,
-                                  admitted: bool = True) -> int:
+                                  admitted: bool = True, expected_event: threading.Event | None = None) -> int:
     """Resolve the approval a native button card was rendered for.
 
     Only the card's own request can resolve: a card whose request already settled (timed out, answered
@@ -285,6 +295,8 @@ def resolve_gateway_approval_card(session_key: str, choice: str, request_id: Opt
         return 0
     with _lock:  # re-entrant: the settle below takes it again
         target = _entry_for_request(session_key, request_id)
+        if expected_event is not None and (target is None or target.event is not expected_event):
+            return 0
         if target is not None and choice != "deny" and target.card_deny_only:
             return 0
         if target is not None and actor_id is not None:

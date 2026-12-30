@@ -110,11 +110,11 @@ def wait_for_response(clarify_id: str, timeout: float) -> Optional[str]:
     return entry.response
 
 
-def resolve_gateway_clarify(clarify_id: str, response: str) -> bool:
+def resolve_gateway_clarify(clarify_id: str, response: str, *, expected: _ClarifyEntry | None = None) -> bool:
     """Unblock the waiter on ``clarify_id``; False if already resolved/expired/unknown."""
     with _lock:
         entry = _entries.get(clarify_id)
-        if entry is None or entry.event.is_set():
+        if entry is None or entry.event.is_set() or (expected is not None and entry is not expected):
             return False
         entry.response = str(response) if response is not None else ""
         entry.event.set()

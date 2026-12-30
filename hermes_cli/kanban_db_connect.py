@@ -1027,6 +1027,18 @@ def _migrate_add_optional_columns(conn: sqlite3.Connection) -> None:
     # Build after the legacy event-table rebuild so upgrades keep this index too.
     conn.execute("CREATE INDEX IF NOT EXISTS idx_events_non_heartbeat "
                  "ON task_events(task_id, id) WHERE kind != 'heartbeat'")
+    # The dispatcher tick runs these reads on every board every interval (#167516). Without
+    # them ``reap_terminal_workers`` scans all of ``task_runs`` and ``_has_sticky_block``
+    # reads each blocked card's whole event history. The partial-index WHERE clauses must
+    # stay terms of those queries' WHERE clauses or SQLite will not use them; the run index
+    # covers the additive ``worker_started_at``, so it lives here, after the column exists.
+    if _table_exists(conn, "task_runs"):
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_terminal_worker ON task_runs(ended_at) "
+                     "WHERE worker_pid IS NOT NULL AND worker_started_at IS NOT NULL")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_events_block_toggle ON task_events(task_id, id) "
+                 "WHERE kind IN ('blocked', 'unblocked')")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_events_gave_up_unblocked "
+                 "ON task_events(task_id, kind, id) WHERE kind = 'gave_up' OR kind = 'unblocked'")
 
 
 def _backfill_legacy_inflight_runs(conn: sqlite3.Connection) -> None:

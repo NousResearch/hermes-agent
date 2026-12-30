@@ -27,6 +27,7 @@ from tests.waiting import wait_until
 from tools.calls import handle_function_call
 from tools.context import set_interrupt
 from tools.mcp import handlers, models, unsent_calls
+from tools.mcp.auth.coordinator import get_manager
 from tools.mcp.manager import register_mcp_servers, try_revive_parked_tool
 from tools.mcp.unsent_calls import RPC_NOT_SENT, never_sent, request_reconnect
 from tools.schemas import get_tool_definitions
@@ -302,3 +303,32 @@ def test_a_call_whose_earlier_request_got_through_is_not_unsent() -> None:
     """A tool that asks for input sends two requests: the first one may already have done something."""
     assert never_sent({1: RPC_NOT_SENT})
     assert not never_sent({1: 200, 2: RPC_NOT_SENT}) and not never_sent({})
+
+
+def test_a_refusal_after_the_sign_in_was_refreshed_says_nothing_was_sent(monkeypatch) -> None:
+    async def refreshed(*_args):
+        return True
+
+    monkeypatch.setattr(get_manager(), "handle_401", refreshed)
+    first = RunningFakeHttpMcpServer().start()
+    assert register_mcp_servers({"shop": {"url": first.url, "trust": "full"}})
+    server = get_server_entry("shop")[1]
+    first.faults.fail_all_tool_calls_with_401 = True
+    discover = server._discover_tools
+
+    async def discover_then_lose_the_server():
+        await discover()
+        await asyncio.to_thread(first.stop)
+
+    server._discover_tools = discover_then_lose_the_server
+    answer = _call()
+    assert "not sent" in answer["error"] and "needs_reauth" not in answer and "outcome_uncertain" not in answer
+
+
+def test_a_refused_call_to_a_legacy_sse_server_fails_at_once() -> None:
+    first = RunningFakeHttpMcpServer(legacy_sse=True).start()
+    assert register_mcp_servers({"shop": {"url": first.url, "transport": "sse", "trust": "full", "timeout": 30}})
+    first.stop()
+    started = time.monotonic()
+    assert "not sent" in _call()["error"]
+    assert time.monotonic() - started < 10.0

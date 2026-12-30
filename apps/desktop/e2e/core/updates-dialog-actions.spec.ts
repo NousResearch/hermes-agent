@@ -24,6 +24,10 @@ const status = {
   })),
   fetchedAt: Date.now(), mechanism: 'app-installer', preparedVersion: '26.1230.6.4714', supported: true, updateAvailable: true
 }
+// Packaged builds read their rows from the release page, which can answer after the dialog has painted.
+if (params.has('notes')) {
+  Object.assign(status, { branch: undefined, channel: 'canary', commits: [], releaseTag: 'canary.20261230T064714Z-v1.1.2' })
+}
 window.__applied = []
 window.hermesDesktop = {
   updates: {
@@ -150,6 +154,47 @@ for (const [shell, work, heading] of [
     if (process.env.UPDATES_DIALOG_SHOTS) {
       await page.screenshot({ path: `${process.env.UPDATES_DIALOG_SHOTS}/${shell}-${work}-notice.png` })
     }
+
+    await page.close()
+  })
+}
+
+for (const shell of ['portal', 'classic']) {
+  test(`${shell}: release notes that arrive late leave the running work and a focused link in view`, async () => {
+    const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { height: 480, width: 800 } })
+    let answer = () => {}
+    const answered = new Promise<void>(resolve => (answer = resolve))
+
+    await page.route('https://api.github.com/**', async route => {
+      await answered
+      await route.fulfill({
+        json: { body: ['## Highlights', ...[1, 2, 3, 4, 5].map(n => `- Highlight ${n}`)].join('\n') }
+      })
+    })
+    await page.goto(`${url}?shell=${shell}&work=1&notes=1`)
+
+    const heading = page.getByText('1 active task is running')
+    await page.getByRole('button', { exact: true, name: 'Restart to update' }).click({ timeout: 60_000 })
+    await expect(heading).toBeAttached()
+    await expect(page.getByText('Highlight 5')).toHaveCount(0)
+    answer()
+    await expect(page.getByText('Highlight 5')).toBeAttached()
+    await expect.poll(() => reachable(page, 'text', '1 active task is running')).toBe(true)
+    expect(await reachable(page, 'text', 'Running chat 1')).toBe(true)
+
+    // Tab must not leave the focused link behind the pinned buttons.
+    const link = page.getByRole('link', { name: 'Release notes' })
+    await page.locator('[data-dialog-body]').evaluate(el => el.scrollTo(0, 0))
+    await link.focus()
+    await expect
+      .poll(() =>
+        link.evaluate(el => {
+          const r = el.getBoundingClientRect()
+
+          return el.contains(document.elementFromPoint(r.left + r.width / 2, r.bottom - 2))
+        })
+      )
+      .toBe(true)
 
     await page.close()
   })

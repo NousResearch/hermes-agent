@@ -151,21 +151,22 @@ function UpdateChangeList({
 const THIS_MACHINE = { connectionId: 'local', profile: null }
 
 /** Work on this machine that keeps Hermes closed while Windows waits to install. */
-function RunningWorkNotice() {
+function RunningWorkNotice({ rows }: { rows?: readonly string[] }) {
   const { t } = useI18n()
   const items = useStore($updateRunningWork)
   const notice = useRef<HTMLDivElement>(null)
   const shown = items.length > 0
 
-  // The next press confirms, and the pinned buttons are in view with or without this notice.
+  // The next press confirms, and the pinned buttons are in view with or without this notice. The
+  // release notes above it can load after it does and push it down again.
   useEffect(() => {
     if (shown) {
       notice.current?.scrollIntoView({ block: 'nearest' })
     }
-  }, [shown])
+  }, [rows, shown])
 
   return shown ? (
-    <div className="scroll-mb-28" ref={notice}>
+    <div ref={notice}>
       <ActiveWorkNotice body={t.updates.wait.windowsAppBody} items={items} owner={THIS_MACHINE} ownerMode="local" />
     </div>
   ) : null
@@ -175,13 +176,14 @@ function buildPreflightPitch(
   target: UpdateTarget,
   backendWait: BackendUpdateWaitState,
   onForceInstall: (() => void) | undefined,
-  updateWhenIdleLabel: string
+  updateWhenIdleLabel: string,
+  rows: readonly string[] | undefined
 ): { installDisabled: boolean; installLabelOverride?: string; notice: React.ReactNode } {
   const hasError = Boolean(backendWait.preflightError)
   const installDisabled = target === 'backend' && (backendWait.preflightLoading || hasError)
 
   if (target !== 'backend') {
-    return { installDisabled, notice: <RunningWorkNotice /> }
+    return { installDisabled, notice: <RunningWorkNotice rows={rows} /> }
   }
 
   if ((!hasError && backendWait.preflightWork.length === 0) || !onForceInstall) {
@@ -515,7 +517,7 @@ export function UpdatesOverlayIdleView({
   )
   const readyToRestart = target === 'client' && Boolean(status.preparedVersion)
 
-  const preflight = buildPreflightPitch(target, backendWait, onForceInstall, u.wait.updateWhenIdle)
+  const preflight = buildPreflightPitch(target, backendWait, onForceInstall, u.wait.updateWhenIdle, notes.items)
 
   if (portal) {
     return (

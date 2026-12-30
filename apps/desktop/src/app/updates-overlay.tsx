@@ -303,8 +303,9 @@ export function UpdatesOverlay() {
           the close button and trigger its tooltip immediately on open. */}
       <DialogContent
         // Never `overflow-hidden`: every view can outgrow a short or zoomed window, and the
-        // body's own scroll is then the only way to its end.
-        bodyClassName="gap-0 p-0"
+        // body's own scroll is then the only way to its end. The scroll padding is the height of
+        // the pitch's pinned actions, so what focus or a script scrolls to stops above them.
+        bodyClassName="gap-0 p-0 scroll-pb-28"
         className={dialogClassName}
         onOpenAutoFocus={preventCloseButtonAutoFocus}
         showCloseButton={phase !== 'applying' || canCloseApplying}

@@ -2,6 +2,7 @@ import type { ModelOptionProvider } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
+import { providerSettingsRoute } from '@/app/settings/provider-settings-route'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -14,6 +15,7 @@ import { connectsWithApiKey } from '@/lib/model-options'
 import { isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
 import { cn } from '@/lib/utils'
 import { $desktopBoot, type DesktopBootState } from '@/store/boot'
+import { useLoginOwnerName } from '@/store/connection-names'
 import { $freeTierStatus, FREE_TIER_MODEL, freeTierSetupFailure } from '@/store/free-tier'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
 import { $setupReadyTick } from '@/store/live-sync'
@@ -70,7 +72,7 @@ export {
 } from './providers'
 
 import { $gateway, activeGatewayConnectionId } from '@/store/gateway'
-import { captureOnboardingScope, requestOnboardingGateway } from '@/store/onboarding-scope'
+import { captureOnboardingScope, type OnboardingScope, requestOnboardingGateway } from '@/store/onboarding-scope'
 
 interface DesktopOnboardingOverlayProps {
   enabled: boolean
@@ -435,6 +437,7 @@ export function DesktopOnboardingOverlay({
     <OnboardingSurface bare={bare} compact={compact} leaving={leaving} manual={onboarding.manual}>
       {showPicker || !ready ? <Header page={!onboarding.manual} /> : null}
       <div className="onboarding-body grid gap-3 p-5">
+        <SetupTarget manual={onboarding.manual} scope={scope} />
         {reason ? <ReasonNotice reason={reason} /> : null}
         {ready && showPicker && !freeTierIntro && !onboarding.manual ? <FreeTierSetupNotice ctx={ctx} /> : null}
         {ready ? (
@@ -542,6 +545,18 @@ export function FreeTierReadyPanel({
       </div>
     </div>
   )
+}
+
+/** "Applies to research (Studio)": the agent whose accounts, keys and endpoints this sheet writes. */
+function SetupTarget({ manual, scope }: { manual: boolean; scope: OnboardingScope }) {
+  const { t } = useI18n()
+  const name = useLoginOwnerName(scope.connectionId, scope.profile)
+
+  return manual && name ? (
+    <p className="text-[0.8125rem] leading-5 text-(--ui-text-tertiary)" data-slot="onboarding-target">
+      {t.settings.profileScope.appliesTo} <span className="font-medium text-foreground">{name}</span>
+    </p>
+  ) : null
 }
 
 // The launch reason is a prompt ("why am I seeing this"), not an error. Only
@@ -689,7 +704,9 @@ export function Picker({ ctx }: { ctx: OnboardingContext }) {
       dismissFirstRunOnboarding()
     }
 
-    window.location.hash = '#/settings?tab=providers&pview=local'
+    window.location.hash = manual
+      ? `#${providerSettingsRoute(ctx.scope ?? {}, { view: 'local' })}`
+      : '#/settings?tab=providers&pview=local'
   }
 
   return (

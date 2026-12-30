@@ -109,7 +109,7 @@ export function ModelMenuPanel({ onFollowDefaultModel, ...props }: ModelMenuPane
         </>
       }
       gateway={gateway}
-      header={<LocalSetupMenuRow />}
+      header={<LocalSetupMenuRow owner={{ connectionId: ownerConnectionId, profile }} />}
       includeMoa
       ownerConnectionId={ownerConnectionId}
       profile={profile}

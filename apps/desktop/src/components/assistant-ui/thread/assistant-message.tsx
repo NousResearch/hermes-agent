@@ -24,6 +24,7 @@ import { useComposerScope } from '@/app/chat/composer/scope'
 import { useSessionView } from '@/app/chat/session-view'
 import { SETTINGS_ROUTE } from '@/app/routes'
 import { useBillingApi } from '@/app/settings/billing/api'
+import { providerSettingsRoute } from '@/app/settings/provider-settings-route'
 import { dispatchedTo } from '@/components/assistant-ui/thread/agent-delivery'
 import { useBranchTip } from '@/components/assistant-ui/thread/branch-tip'
 import { ChangedFilesCard } from '@/components/assistant-ui/thread/changed-files-card'
@@ -109,7 +110,6 @@ import { replyExcerpt } from '@/store/reply-target'
 import { requestSendDiagnostics } from '@/store/send-diagnostics'
 import { $connection, $currentModel, setModelPickerOpen } from '@/store/session'
 import { sessionTileDelegate } from '@/store/session-states'
-import { setSettingsScope } from '@/store/settings-scope'
 import { notifyThreadEditOpen } from '@/store/thread-scroll'
 import { $voicePlayback } from '@/store/voice-playback'
 import { isWatchWindow } from '@/store/windows'
@@ -704,23 +704,26 @@ const useErrorFailedAt = () =>
 // Isolated because useNavigate() THROWS outside a <Router> (bare test
 // harnesses, embedded panes render threads router-free). The parent gates
 // these children's mount on useInRouterContext(), which is safe anywhere.
-// `scopeProfile` is the chat's owning profile: Settings then edits THAT profile, not whichever one the
-// settings scope last pointed at, so a key or account added here unblocks this chat.
-const SettingsLinkAction: FC<{ className: string; label: string; scopeProfile?: null | string; to: string }> = ({
-  className,
-  label,
-  scopeProfile,
-  to
-}) => {
+// `owner` is the agent and machine the chat runs on: a key or account added there unblocks this chat, whatever
+// the window or the settings scope last pointed at.
+const ProviderSettingsAction: FC<{
+  className: string
+  keyName?: string
+  label: string
+  owner: Pick<ErrorActionContext, 'ownerConnectionId' | 'ownerProfile'>
+  view?: 'keys'
+}> = ({ className, keyName, label, owner, view }) => {
   const navigate = useNavigate()
 
-  const open = () => {
-    if (scopeProfile) {
-      setSettingsScope(scopeProfile)
-    }
-
-    void navigate(to)
-  }
+  const open = () =>
+    void navigate(
+      owner.ownerProfile
+        ? providerSettingsRoute(
+            { connectionId: owner.ownerConnectionId, profile: owner.ownerProfile },
+            { key: keyName, view }
+          )
+        : `${SETTINGS_ROUTE}?tab=providers${view ? `&pview=${view}` : ''}`
+    )
 
   return (
     <button className={className} onClick={open} type="button">
@@ -753,20 +756,6 @@ const SwitchProviderAction: FC<{ className: string; label: string }> = ({ classN
       {label}
     </button>
   )
-}
-
-// Settings → Providers → API keys deep link for a rejected API key, plus
-// `&key=<ENV>` when the descriptor names the env var (providers-settings.tsx
-// scrolls to and expands that provider). Older backends omit `api_key_env`;
-// the API-keys list alone is still the right place.
-const updateApiKeyRoute = (surface: ErrorSurface | undefined) => {
-  const params = new URLSearchParams({ tab: 'providers', pview: 'keys' })
-
-  if (surface?.apiKeyEnv) {
-    params.set('key', surface.apiKeyEnv)
-  }
-
-  return `${SETTINGS_ROUTE}?${params.toString()}`
 }
 
 // "Edit message" for a safety refusal: opens the preceding user message in
@@ -1386,13 +1375,15 @@ const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) =>
   ),
   retry_at_reset: ({ className, surface }) =>
     surface?.resetsAt !== undefined ? <ScheduledRetryAction className={className} resetsAt={surface.resetsAt} /> : null,
-  update_api_key: ({ className, copy, inRouter, ownerProfile, surface }) =>
+  // Older backends omit `api_key_env`; the API-keys list alone is still the right place.
+  update_api_key: ({ className, copy, inRouter, surface, ...owner }) =>
     inRouter ? (
-      <SettingsLinkAction
+      <ProviderSettingsAction
         className={className}
+        keyName={surface?.apiKeyEnv}
         label={copy.errorUpdateApiKey}
-        scopeProfile={ownerProfile}
-        to={updateApiKeyRoute(surface)}
+        owner={owner}
+        view="keys"
       />
     ) : null,
   set_up_provider: ({ className, copy, ...owner }) =>
@@ -1410,15 +1401,8 @@ const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) =>
         )
       : null,
   sign_in_free_tier: ({ className, copy }) => textButton(className, openFreeTierSignIn, copy.errorSignInFreeTier),
-  connect_provider: ({ className, copy, inRouter, ownerProfile }) =>
-    inRouter ? (
-      <SettingsLinkAction
-        className={className}
-        label={copy.errorConnectProvider}
-        scopeProfile={ownerProfile}
-        to={`${SETTINGS_ROUTE}?tab=providers`}
-      />
-    ) : null,
+  connect_provider: ({ className, copy, inRouter, ...owner }) =>
+    inRouter ? <ProviderSettingsAction className={className} label={copy.errorConnectProvider} owner={owner} /> : null,
   switch_provider: ({ className, copy, inRouter }) =>
     inRouter ? <SwitchProviderAction className={className} label={copy.errorSwitchProvider} /> : null,
   open_model_settings: ({ className, copy, inRouter }) =>

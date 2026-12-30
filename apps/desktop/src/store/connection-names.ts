@@ -1,5 +1,6 @@
 import { translateNow } from '@/i18n'
 import { DEFAULT_AGENT_NAME } from '@/lib/machine-label'
+import { useStoresSelector } from '@/lib/use-session-slice'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
 
@@ -39,4 +40,12 @@ export function loginOwnerName(connectionId: null | string, profile: null | stri
   const machine = severalMachines ? savedRow(connectionId)?.label.trim() : ''
 
   return machine && machine !== name ? `${name} (${machine})` : name
+}
+
+/** `loginOwnerName`, live. */
+export function useLoginOwnerName(
+  connectionId: null | string | undefined,
+  profile: null | string | undefined
+): null | string {
+  return useStoresSelector([$connectionsRegistry, $fleetRoster], () => loginOwnerName(connectionId ?? null, profile))
 }

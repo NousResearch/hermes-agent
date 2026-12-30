@@ -7,8 +7,8 @@ import { sessionMatchesSearch } from '@/lib/session-search'
 import { allMessagingSessionSourceIds, normalizeSessionSource } from '@/lib/session-source'
 import { useRowHandlers } from '@/lib/use-row-handlers'
 import { useStoreSelector } from '@/lib/use-session-slice'
-import { $agentChatPages, agentChatPage } from '@/store/agent-chat-pages'
-import { $hiddenSidebarAgents, $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
+import { $agentChatDepths, $agentChatPages, agentChatPage } from '@/store/agent-chat-pages'
+import { $hiddenSidebarAgents, $sidebarAgentExpanded, agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
 import {
@@ -553,11 +553,14 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       // The agent's own list holds its messaging chats too. The platforms are paged for everyone only
       // while nothing says whose the unloaded ones are (an older backend).
       const known = owner && agentChatPage(pages, owner, agents.owner)?.messaging !== undefined
-      const platforms = props.onLoadMoreMessaging && !known ? pageableMessaging : []
-      await Promise.all([
-        props.onLoadMoreSessions(owner),
-        ...platforms.map(platform => props.onLoadMoreMessaging!(platform))
-      ])
+      const pagePlatforms = () =>
+        Promise.all(props.onLoadMoreMessaging ? pageableMessaging.map(platform => props.onLoadMoreMessaging!(platform)) : [])
+      await Promise.all([props.onLoadMoreSessions(owner), known ? undefined : pagePlatforms()])
+
+      // Without a depth of its own the agent was not read by itself: the shared page grew instead.
+      if (known && $agentChatDepths.get()[agentSidebarKey(owner)] === undefined) {
+        await pagePlatforms()
+      }
     } catch (error) {
       notifyError(error, t.errors.genericFailure)
     } finally {

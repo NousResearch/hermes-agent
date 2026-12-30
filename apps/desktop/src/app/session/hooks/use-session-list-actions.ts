@@ -11,8 +11,8 @@ import {
   LOCAL_SESSION_SOURCE_IDS,
   normalizeSessionSource
 } from '@/lib/session-source'
-import { $agentChatPages, agentChatPage, isOwnAgent, setAgentChatPages } from '@/store/agent-chat-pages'
-import type { AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
+import { $agentChatDepths, $agentChatPages, agentChatPage, isOwnAgent, setAgentChatPages } from '@/store/agent-chat-pages'
+import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { nextDeltaFenceTick } from '@/store/delta-refresh-watermarks'
 import { gatewayActivationEpoch } from '@/store/gateway'
 import { currentGatewaySwitchToken, isCurrentGatewaySwitch } from '@/store/gateway-switch'
@@ -73,7 +73,7 @@ import { windowCloudMachineParked } from '@/store/window-machine-redial'
 
 import { refreshCronJobs as refreshCronJobsStore } from '../../cron/cron-actions'
 
-import { deepenAgent, forgetAgentDepth, withAgentPages } from './agent-recents'
+import { deepenAgent, forgetAgentDepth, refusesAgentRead, restoreAgentDepth, withAgentPages } from './agent-recents'
 import {
   botModeFetchScope,
   sidebarFetchProfile,
@@ -934,11 +934,12 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       }
 
       const owner = getApiRequestConnection()
+      const opened = $agentChatDepths.get()[agentSidebarKey(agent)]
       deepenAgent(agent, owner)
       await refreshSessions()
       const failure = agentChatPage($agentChatPages.get(), agent, owner)?.error
 
-      if (failure && !own) {
+      if (failure && !own && refusesAgentRead(failure)) {
         // The other machine cannot list one agent (an older Hermes): page it with everyone's, as before.
         forgetAgentDepth(agent)
 
@@ -946,6 +947,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       }
 
       if (failure) {
+        restoreAgentDepth(agent, opened)
+
         throw new Error(failure)
       }
     },

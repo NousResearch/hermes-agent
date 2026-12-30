@@ -315,9 +315,8 @@ def test_summary_is_still_printed_when_the_login_file_cannot_be_written(tmp_path
 
 # --- behavioral: capture output is private ----------------------------------
 
-# Stands in for Playwright. Like the real driver, it records to a temporary file when the context
-# closes and copies that to the requested path the way Node's ``copyFile`` does: the destination is
-# opened for writing, takes the temporary file's mode, then receives the content.
+# Stands in for Playwright. Like the real driver (seen with 1.65), it opens the requested path itself when
+# the context closes: a new file is created under the process mask, an existing one keeps its mode.
 _FAKE_PLAYWRIGHT = '''
 class _Page:
     def goto(self, *args, **kwargs): pass
@@ -328,19 +327,8 @@ class _Context:
     def __init__(self, har_path): self.har_path, self.pages = har_path, []
     def new_page(self): return _Page()
     def close(self):
-        import os, tempfile
-        fd, recorded = tempfile.mkstemp()
-        os.close(fd)
-        os.unlink(recorded)
-        with open(recorded, "w", encoding="utf-8") as f:  # created under the process mask
+        with open(self.har_path, "w", encoding="utf-8") as f:
             f.write('{"log": {"entries": []}}')
-        mode = os.stat(recorded).st_mode & 0o777
-        out = os.open(self.har_path, os.O_WRONLY | os.O_CREAT, mode)
-        os.ftruncate(out, 0)
-        os.fchmod(out, mode)
-        with os.fdopen(out, "w", encoding="utf-8") as f, open(recorded, encoding="utf-8") as src:
-            f.write(src.read())
-        os.unlink(recorded)
 
 class _Browser:
     contexts = []
@@ -407,3 +395,4 @@ def test_capture_still_refuses_to_replace_a_read_only_file(tmp_path, script):
 
     assert done.returncode != 0
     assert har.read_text(encoding="utf-8") == "kept"
+    assert har.stat().st_mode & 0o777 == 0o400

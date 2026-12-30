@@ -458,6 +458,16 @@ up your profile.
 - **Security framing:** this is a consent-gated convenience, not an isolation
   boundary. A page the agent visits runs with your real logins, so only enable
   it when you want the agent acting as you. Off by default.
+- **Your browser and the agent's can share a login.** The copy holds your cookies, so
+  both browsers can be in the same session of a site at the same time. If the agent
+  signs out of a site, that can sign you out there too, and a site that renews a login
+  while it is used, or ends one it sees in two browsers, can sign your own browser out
+  as well. This applies on every system. On macOS it includes Chrome 158 and later,
+  where Hermes turns off the Chrome feature that would make the copy unable to read your
+  cookies (`KeychainKeyProviderUserDataDirProtection`). If it happens to you, give the agent
+  its own logins instead: turn `browser.use_real_profile` off, use the
+  [local Chromium](#local-chromium-default) with `browser.user_data_dir` set to an
+  empty folder, and sign in once in that browser with `browser.headed: true`.
 - **Desktop:** toggle it in **Capabilities → Tools → Browser → Use My Real
   Browser Profile** (the switch sits above the backend options), or in
   Settings → Config under the `browser` section.

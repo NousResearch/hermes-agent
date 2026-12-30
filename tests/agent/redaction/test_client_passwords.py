@@ -1,0 +1,213 @@
+"""``mysql -p<password>`` and ``sshpass -p <password>`` are masked; every other ``-p`` stays (#171212)."""
+
+import json
+import time
+
+import pytest
+
+from agent.redact import redact_for_egress, redact_sensitive_text, redact_terminal_output
+
+S = "Geheim" + "123Test"
+
+
+def _surfaces(text):
+    return (
+        redact_sensitive_text(text, force=True),
+        redact_sensitive_text(text, force=True, file_read=True),
+        redact_terminal_output(text, "cat backup.sh", force=True),
+        redact_for_egress(text),
+    )
+
+
+@pytest.mark.parametrize("text", [
+    f"mariadb-dump -u nextcloud -p'?!99x{S}!?' nextcloud",
+    f"mysql -u root -p{S} db",
+    f'mysql -u root -P 3306 -p"{S}" db',
+    f"/usr/bin/mysqldump -u backup -p{S} db",
+    f"docker exec db mariadb -uadmin -p'{S}' db",
+    f"mysqladmin -u root -p{S} status",
+    f"mysqldump mydb -u root -p{S} > dump.sql",
+    f"mysqlshow -uroot -p{S}",
+    f"docker exec -it db mysqldump -u root -p{S} app",
+    f"sudo -u root mysqladmin -h db -p{S} status",
+    f"17 4 * * * root mysqldump -u root -p{S} app",
+    f"ExecStart=/usr/bin/mysqldump --user=backup -p{S} app",
+    f"kubectl exec db-0 -- mysql -h 127.0.0.1 -p{S}",
+    f'mysql --user="backup user" -e "show tables" -p{S}',
+    f"backup.sh:12:mysql -uroot -p{S} db",
+    f"MYSQL_HOST=db sudo -E ./mysql -u root -p{S}",
+    f"ssh host mysql -u root -p{S} -e 'call nightly()'",
+    f"mysqlcheck -u root -p{S} --all-databases",
+    f"mysqlimport -u root -p{S} db table.txt",
+    f"mariadb-dump -u nextcloud \\\n  -p'{S}' nextcloud",
+    f"mysql -u root -p'+{S}' db",
+    f"# don't lose this: mysql -u root -p'{S}' db",
+    f"mysql -u root -p'{S}",  # cut inside the quotes
+    f'subprocess.run(["mysql", "-uroot", "-p{S}", "db"])',
+    f'os.system("mysql -u root -p{S} db")',
+    f"sshpass -p '{S}' ssh -p 2222 user@host",
+    f"sshpass -p{S} ssh user@host",
+    f"sshpass -v -p {S} ssh user@host",
+    f"sshpass -P 'Pass phrase' -p {S} ssh user@host",
+    f"sshpass \\\n  -p{S} ssh user@host",
+    f'["sshpass", "-p", "{S}", "ssh", "host"]',
+])
+def test_a_client_password_is_masked(text):
+    for out in _surfaces(text):
+        assert S not in out, out
+        assert "-p" in out
+
+
+@pytest.mark.parametrize("command", ["ssh host", "/usr/bin/scp a host:", "sudo -u me ssh host", "\\\n  rsync a host:"])
+def test_a_short_word_in_front_of_a_command_is_a_password(command):
+    assert "hunter" not in redact_sensitive_text(f"sshpass -p hunter {command}", force=True)
+
+
+def test_an_all_digit_sshpass_password_is_masked():
+    assert "84629" not in redact_sensitive_text("sshpass -p 84629 ssh -p 2222 host", force=True)
+    assert "-p 2222" in redact_sensitive_text("sshpass -p 84629 ssh -p 2222 host", force=True)
+
+
+@pytest.mark.parametrize("text", [
+    "ssh -p 2222 user@host",
+    "sshpass -e ssh -p 2222 user@host",
+    "docker run -p 8080:80 nginx",
+    "docker run -d --name mysql -p3306:3306 -p127.0.0.1:33060:33060 mysql:8",
+    "docker run --name mysql -p[::1]:3306:3306 mysql:8",
+    "docker run --name mysql -pweb:80 mysql:8",
+    "docker run mysql -p[::1]:3306:3306",
+    "kubectl logs mysql -p=true",
+    'docker run --name "mysql" -pweb:80 mysql:8',
+    "sudo -u mysql cp -pr /var/lib/mysql /backup/mysql",
+    "sudo -u mysql tar -pxzf backup.tgz",
+    "Stop mysql first, then run cp -pr /var/lib/mysql /backup",
+    "mvn clean install -P mysql -pl core -am",
+    "journalctl -u mysql -perr -b",
+    "journalctl -u mysql -S today -perr",
+    "docker exec db mysqldump -pr",
+    '<button data-copy="mysql -u root -p">Copy</button><i class="x">',
+    "systemctl show mysql -pMainPID",
+    'docker exec db sh -c "mysqldump -u root -p\\$MYSQL_ROOT_PASSWORD app"',
+    'ssh host "mysql -u root -p\\$(cat /root/pw) app"',
+    'run "mysqldump -u #{user} -p#{password} #{db}"',
+    'system("sshpass -p #{password} ssh host")',
+    "登录：mysql -u root -p，然后输入密码",
+    "登录：mysql -u root -p,然后输入密码",
+    "mysql -u root -pを実行してパスワードを入力します",
+    "Run “mysql -u root -p” and enter the password.",
+    "nmap -Pn --script mysql -h -p3306,33060 10.0.0.5",
+    "find / -name mysqldump -print",
+    "find / -type f -name mysqldump -perm -111",
+    "find / -name mysql -user root -print0 | xargs -0 ls -l",
+    'find . -name "mysql" -prune -o -print',
+    "find /usr/bin/mysql -printf '%s'",
+    "cp /usr/bin/mysqldump -pr /backup/",
+    "docker exec db ls mysql -pr",
+    "find / -name sshpass -print",
+    'Did you run "mysql -u root -p"?',
+    "Have you tried 'mysql -u root -p'? It's what I'd do.",
+    "\"mysql -u root -p'\" + pw + \"' db\"",
+    "\"sshpass -p '\" + self.password + \"' ssh host\"",
+    '["sshpass", "-p", self.password, "ssh", host]',
+    '["sshpass", "-p", password] + ssh_cmd',
+    'exec.Command("sshpass", "-p", cfg.Password, "ssh")',
+    '{"pattern": "sshpass -p", "path": "/srv"}',
+    '["sshpass -p", "sshpass -e", "expect"]',
+    "nmap --script mysql -p3306,33060 10.0.0.5",
+    "Don't run 'mysql -u root -p' on the server.",
+    "If it doesn't connect, run 'mysql -u root -p'\nand enter the password.",
+    'c="mysql -p"+pw+" db"',
+    'x={cmd:"mysql -p",n:1,s:"a"}',
+    "tar -C /var/lib/mysql -pxzf backup.tgz",
+    "mkdir -p /tmp/mysql",
+    'mysql -u root -p"$MYSQL_PASSWORD" db',
+    "mysql -u root -p$(cat pw) db",
+    "mysql -u root -p mydb",
+    "mysql -u root \\\n  -p mydb",
+    "mysql -u root db\ngrep -phunter2 notes.txt",
+    "mysql -u root db | grep -phunter2",
+    "Run `mysql -u root -p`, then `sshpass -p`.",
+    "Try mysql -u root -p, or sshpass -p.",
+    "mysql -u root -p*** db",
+    "Use sshpass -p to specify the password.",
+    "Use sshpass -p to ssh into the host without a prompt.",
+    "Use sshpass -p with ssh or scp.",
+    "The sshpass -p parameter exposes the password.",
+    "sshpass -p passwords are visible in ps output.",
+    "sshpass -p — password on the command line",
+    "SYNOPSIS: sshpass -p PASSWORD, or -e",
+    "mysql -p[password], --password[=password]",
+    "usage: mysql [-h host] -p[password]",
+    "mysql -h host -u user -p[password] [database]",
+    'subprocess.run("mysql -u root -p", shell=True)',
+    'cmd = "mysql -u root -p" + password + " db"',
+    "cmd = 'sshpass -p ' + password + ' ssh host'",
+    'cmd = f"mysql -u root -p{password} db"',
+    '["mysql", "-u", "root", "-p", "db"]',
+])
+def test_other_uses_of_the_flag_stay(text):
+    for out in _surfaces(text):
+        assert out == text
+
+
+@pytest.mark.parametrize("command", [
+    f"mysql -u root -p{S}",
+    f'mysql -u root -p"{S}" db',
+    f"cd /srv\nmysql -u root -p'{S}'",
+    'bash -c "mysql -u root -p"',
+    f'bash -c "mysql -u root -p{S}"',
+    f'sshpass -p "{S}" ssh host',
+    f"mysql -u root -p'{S}",  # cut inside the quotes
+    f'mysql -u root -p"{S}',
+])
+def test_a_command_inside_json_stays_json(command):
+    text = json.dumps({"command": command, "timeout": 5})
+    out = redact_sensitive_text(text, force=True)
+    assert S not in out
+    assert json.loads(out)["timeout"] == 5
+
+
+@pytest.mark.parametrize("command", [
+    "systemctl stop mysql\ncp -pr /var/lib/mysql /backup",
+    "mysql -u root db\ngrep -phunter2 notes.txt",
+    "alias m='mysql -u root -p'\nalias l='ls -la'",
+    'echo "mysql -u root -p"\nrm -rf build\necho "done"',
+    "CMD = 'sshpass -p'\nOTHER = 'x'",
+    "I don't have access. Run 'mysql -u root -p' and enter the password.",
+    "mysql -u root -pを実行してパスワードを入力します",
+    "登录：mysql -u root -p,然后输入密码",
+    "“mysql -u root -p” 然后",
+])
+def test_other_text_inside_json_stays(command):
+    text = json.dumps({"command": command, "note": "it's fine"})
+    assert redact_sensitive_text(text, force=True) == text
+
+
+@pytest.mark.parametrize("command", [
+    f'bash -c "mysql -u root -p{S}"',
+    f"mysql -u root -p{S}\nls -la",
+    f'mysql --user="backup user" -p{S} db',
+    f"mysqldump -u root \\\n  -p{S} app",
+    f"sshpass -p '{S}' ssh host\n",
+])
+def test_json_inside_json_stays_json(command):
+    text = json.dumps({"arguments": json.dumps({"command": command})})
+    out = redact_sensitive_text(text, force=True)
+    assert S not in out
+    inner = json.loads(json.loads(out)["arguments"])["command"]
+    assert inner.count("\n") == command.count("\n")
+
+
+def test_prose_inside_json_inside_json_stays():
+    for prose in ("mysql -u root -pを実行", 'Did you run "mysql -u root -p"?\n"yes"', 'run "mysql -u root -p"\nand wait'):
+        text = json.dumps({"arguments": json.dumps({"note": prose})})
+        assert redact_sensitive_text(text, force=True) == text
+
+
+def test_a_line_full_of_client_names_is_scanned_in_linear_time():
+    start = time.perf_counter()
+    for unit in ("mysql ", "mysql -u a ", '"mysql -p", ', "'sshpass -p ' ", "sshpass -v ", "mysql -p'a ", "mysql -p'a\\n", "\\n"):
+        redact_sensitive_text("mysql -p'" + unit * 10_000 + "-p x", force=True)
+    redact_sensitive_text(f"sshpass -p{S} " + "\\" * 100_000, force=True)
+    redact_sensitive_text("mysql -u root -p" + "\\" * 100_000 + "n", force=True)
+    assert time.perf_counter() - start < 10

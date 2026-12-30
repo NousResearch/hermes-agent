@@ -119,51 +119,116 @@ def test_the_printed_command_re_enables_the_plugin_in_the_refused_home(operator,
     assert "GATE PASSED" in _gate(operator, home).stdout
 
 
-@_POSIX
-@pytest.mark.parametrize("plugin", ["dashboard_auth/nous", "basic"])
-def test_a_list_the_administrator_pins_names_their_file_and_no_command(operator, plugin):
-    """The profile's own list disables the plugin too, but editing it would change nothing."""
-    home, managed = operator / ".hermes/profiles/work", operator / "managed"
-    managed.mkdir()
-    disabled = {"plugins": {"disabled": [plugin]}}
-    (managed / "config.yaml").write_text(yaml.safe_dump(disabled), encoding="utf-8")
-    (home / "config.yaml").write_text(yaml.safe_dump(disabled | {
-        "dashboard": {"basic_auth": {"username": "ops", "password": "example"}} if plugin == "basic" else {}}),
-        encoding="utf-8")
+_UNRELATED = ["disk-cleanup", "unrelated-secret", "nous-extra"]
+_BASIC_AUTH = {"dashboard": {"basic_auth": {"username": "ops", "password": "example"}}}
+# provider -> (config it needs, spellings of it in ``plugins.disabled``)
+_SPELLINGS = [
+    ("nous", ["nous"]), ("nous", ["dashboard_auth/nous", "nous"]),
+    ("basic", ["dashboard_auth/basic"]), ("basic", ["dashboard_auth/basic", "basic"]),
+]
 
-    refused = _run([sys.executable, "-c", _GATE], operator, HERMES_HOME=str(home))
+
+def _launch(user: Path, home: Path, provider: str, **env) -> subprocess.CompletedProcess:
+    return _gate(user, home, **env, **({"HERMES_DASHBOARD_OAUTH_CLIENT_ID": ""} if provider == "basic" else {}))
+
+
+def _named(stderr: str, instruction: str) -> list[str]:
+    """The quoted entries in the one printed line that matches *instruction*."""
+    (phrase,) = re.findall(instruction, stderr)
+    return re.findall(r"'([^']+)'", phrase)
+
+
+@_POSIX
+@pytest.mark.parametrize(("provider", "spellings"), _SPELLINGS)
+def test_a_list_the_administrator_pins_names_their_file_and_no_command(operator, provider, spellings):
+    """The profile's own list disables the plugin too, but editing it would change nothing."""
+    home, managed = operator / ".hermes/profiles/work", operator / "managed/config.yaml"
+    managed.parent.mkdir()
+    listed = [_UNRELATED[0], *spellings, *_UNRELATED[1:]]
+    managed.write_text(yaml.safe_dump({"plugins": {"disabled": listed}}), encoding="utf-8")
+    (home / "config.yaml").write_text(yaml.safe_dump(
+        {"plugins": {"disabled": ["dashboard_auth/nous", "dashboard_auth/basic"]}}
+        | (_BASIC_AUTH if provider == "basic" else {})), encoding="utf-8")
+
+    refused = _launch(operator, home, provider)
 
     assert "GATE PASSED" not in refused.stdout and refused.returncode != 0
-    assert f"plugins.disabled in {managed / 'config.yaml'}" in refused.stderr
+    assert f"plugins.disabled in {managed}" in refused.stderr
     assert "managed by your administrator" in refused.stderr
     assert str(home / "config.yaml") not in refused.stderr
     assert "plugins enable" not in refused.stderr
+    named = _named(refused.stderr, r"They need to remove (.+) from that list")
+    assert named == sorted(spellings)
+    assert not any(entry in refused.stderr for entry in _UNRELATED)
+
+    left = [entry for entry in listed if entry not in named]
+    managed.write_text(yaml.safe_dump({"plugins": {"disabled": left}}), encoding="utf-8")
+    assert left == _UNRELATED
+    assert "GATE PASSED" in _launch(operator, home, provider).stdout
 
 
 @_POSIX
-@pytest.mark.parametrize("lock", [None, "tenant"])
-@pytest.mark.parametrize("plugin", ["dashboard_auth/nous", "basic"])
-def test_a_list_from_remote_config_names_it_and_no_command(operator, plugin, lock):
+@pytest.mark.parametrize(("inherited", "lock"), [(False, None), (True, None), (True, "tenant")])
+@pytest.mark.parametrize(("provider", "spellings"), _SPELLINGS)
+def test_a_list_from_remote_config_names_its_entries_and_no_command(operator, provider, spellings, inherited, lock):
     """The profile's local config.yaml is not read there, and a shell without this deployment's environment would
-    edit that file and report success. Following the printed step instead lets the next launch start."""
+    edit that file and report success. Removing only the named entries instead lets the next launch start."""
     home = operator / ".hermes/profiles/work"
-    creds = {"dashboard": {"basic_auth": {"username": "ops", "password": "example"}}} if plugin == "basic" else {}
+    listed = [_UNRELATED[0], *spellings, *_UNRELATED[1:]]
     with StubPlane() as plane:
-        env = remote_env(plane) | ({"HERMES_DASHBOARD_OAUTH_CLIENT_ID": ""} if creds else {})
-        plane.upper = {"plugins": {"disabled": [plugin]}, **creds}
+        plane.upper = dict(_BASIC_AUTH) if provider == "basic" else {}
+        (plane.upper if inherited else plane.profile("work")["values"])["plugins"] = {"disabled": listed}
         plane.upper_locks = [{"path": "plugins.disabled", "level": lock}] if lock else []
-        refused = _gate(operator, home, **env)
+        refused = _launch(operator, home, provider, **remote_env(plane))
 
         assert "GATE PASSED" not in refused.stdout and refused.returncode != 0
         assert "plugins.disabled in Remote Config" in refused.stderr
         assert str(home / "config.yaml") not in refused.stderr
         assert "plugins enable" not in refused.stderr
-        assert ("the tenant level of Remote Config" in refused.stderr) == bool(lock)
-        assert ("Remote Config (profile 'work' level)" in refused.stderr) == (not lock)
+        where = "the tenant level of Remote Config" if lock else "Remote Config (profile 'work' level)"
+        named = _named(refused.stderr, rf"Set plugins\.disabled to its current entries without (.+) at {re.escape(where)}")
+        assert named == sorted(spellings)
+        assert not any(entry in refused.stderr for entry in _UNRELATED)
 
-        edited = plane.upper if lock else plane.profile("work")["values"]
-        edited["plugins"] = {"disabled": []}
-        assert "GATE PASSED" in _gate(operator, home, **env).stdout
+        left = [entry for entry in listed if entry not in named]
+        (plane.upper if lock else plane.profile("work")["values"])["plugins"] = {"disabled": left}
+        assert left == _UNRELATED
+        assert "GATE PASSED" in _launch(operator, home, provider, **remote_env(plane)).stdout
+
+
+@_POSIX
+def test_an_entry_that_names_another_installed_plugin_is_not_the_reason(operator):
+    """``nous`` is then that plugin's own key, so the loader never reads it as the bundled provider."""
+    home = operator / ".hermes/profiles/work"
+    (home / "plugins/nous").mkdir(parents=True)
+    (home / "plugins/nous/plugin.yaml").write_text("name: nous\nversion: 0.1.0\n", encoding="utf-8")
+    (home / "plugins/nous/__init__.py").write_text("def register(ctx):\n    pass\n", encoding="utf-8")
+    with StubPlane() as plane:
+        values = plane.profile("work")["values"]
+        values["plugins"] = {"disabled": ["nous", "dashboard_auth/nous"]}
+        refused = _gate(operator, home, **remote_env(plane))
+
+        assert _named(refused.stderr, r"current entries without (.+) at Remote") == ["dashboard_auth/nous"]
+        values["plugins"] = {"disabled": ["nous"]}
+        assert "GATE PASSED" in _gate(operator, home, **remote_env(plane)).stdout
+
+
+@_POSIX
+@pytest.mark.parametrize(("provider", "spellings"), _SPELLINGS[1::2])
+def test_the_local_file_line_names_its_entries_and_the_command_clears_them_all(operator, provider, spellings):
+    home = operator / ".hermes/profiles/work"
+    (home / "config.yaml").write_text(yaml.safe_dump(
+        {"plugins": {"disabled": ["disk-cleanup", *spellings]}} | (_BASIC_AUTH if provider == "basic" else {})),
+        encoding="utf-8")
+
+    refused = _launch(operator, home, provider)
+
+    assert "GATE PASSED" not in refused.stdout and refused.returncode != 0
+    assert _named(refused.stderr, r"turned off by (.+) in plugins\.disabled") == sorted(spellings)
+    done = _run(["/bin/sh", "-c", re.search(r"Run `([^`]+)`", refused.stderr).group(1)], operator)
+    assert done.returncode == 0, (done.stdout, done.stderr)
+    assert yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))["plugins"]["disabled"] == ["disk-cleanup"]
+    assert "GATE PASSED" in _launch(operator, home, provider).stdout
 
 
 _USERNAME, _PASSWORD = "HERMES_DASHBOARD_BASIC_AUTH_USERNAME", "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD"
@@ -191,7 +256,7 @@ def test_the_disabled_password_plugin_hint_is_pinned_too(operator, stored, env, 
     assert "GATE PASSED" not in refused.stdout and refused.returncode != 0
     command = f"`HERMES_HOME={shlex.quote(str(operator / '.hermes'))} hermes -p work plugins enable basic`"
     assert (command in refused.stderr) == configured
-    assert ("'basic' dashboard-auth plugin" in refused.stderr) == configured
+    assert ("The bundled password sign-in" in refused.stderr) == configured
     assert "example" not in refused.stderr
 
 
@@ -199,14 +264,14 @@ def test_the_disabled_password_plugin_hint_is_pinned_too(operator, stored, env, 
 def test_the_step_is_a_posix_command_on_a_posix_host():
     from hermes_cli import web_server
 
-    assert web_server._plugin_enable_step("x").startswith("Run `HERMES_HOME=")
+    assert web_server._plugin_enable_step("x", ["x"]).startswith("Run `HERMES_HOME=")
 
 
 @pytest.mark.platforms("windows")
 def test_the_step_says_which_windows_shell_the_command_is_for():
     from hermes_cli import web_server
 
-    assert web_server._plugin_enable_step("x").startswith("Run in PowerShell: `& { ")
+    assert web_server._plugin_enable_step("x", ["x"]).startswith("Run in PowerShell: `& { ")
 
 
 def test_the_powershell_command_pins_the_root_and_puts_the_session_value_back():

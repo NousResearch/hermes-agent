@@ -506,12 +506,15 @@ function claimPluginId(id: string, file?: string): DiskPlugin | undefined {
   const owner = $pluginRecords.get()[id]
   const folders = diskPluginFolders()
 
+  // A folder gives the id up once its text declares another one.
+  const keeps = (other: string) => folders[other]?.id === id && (disk.get(other)?.declaredId ?? id) === id
+
   const duplicate = (from: string) => new Error(`duplicate id "${id}", already loaded from ${from}`)
 
   if (owner && owner.file !== file) {
     const waiting = owner.file ? disk.get(owner.file) : undefined
 
-    if (!waiting?.off || folders[waiting.file]?.id === id) {
+    if (!waiting?.off || keeps(waiting.file)) {
       throw duplicate(owner.file ?? owner.kind)
     }
 
@@ -519,9 +522,7 @@ function claimPluginId(id: string, file?: string): DiskPlugin | undefined {
   }
 
   if (file && folders[file]?.id !== id && savedPluginChoice(id) === false) {
-    const keeper = Object.keys(folders).find(
-      other => other !== file && folders[other].id === id && rootOf(other) === rootOf(file)
-    )
+    const keeper = Object.keys(folders).find(other => other !== file && keeps(other) && rootOf(other) === rootOf(file))
 
     if (keeper) {
       throw duplicate(keeper)
@@ -854,6 +855,15 @@ async function readDiskFolder(entry: DiskPlugin) {
   return { identity: after?.identity, marker: after?.marker, problem, source }
 }
 
+/** The user turned a plugin on. The first read of its file serves that whatever is in it by then; a later one
+ *  only while the same plugin is in it. */
+interface EnableRequest {
+  /** A package's switch asked, not the plugin's own: a saved "off" of the plugin in the file wins. */
+  keepUserChoice: boolean
+  /** The plugin it is for, once the file was read: its id, and the text for when the id cannot be told. */
+  plugin?: { id: null | string; source: null | string }
+}
+
 interface DiskPlugin {
   /** The id its source text declares, when that is a plain literal. */
   declaredId?: null | string
@@ -870,7 +880,7 @@ interface DiskPlugin {
   /** Passes in a row that could not tell what the folder is. */
   unsettled?: number
   /** The user turned it on and no load has succeeded yet. */
-  wanted?: boolean
+  wanted?: EnableRequest
   /** Root posture, forwarded on every (re)load of this entry. */
   defaultEnabled?: boolean
   file: string
@@ -979,22 +989,30 @@ async function claimedByOther(id: string, entry: DiskPlugin): Promise<boolean | 
   }
 }
 
+/** The id of the plugin in the file, when a load told one: by its text once that declares another. */
+const lastId = (entry: DiskPlugin): string | undefined => {
+  const known = diskPluginFolders()[entry.file]?.id
+
+  return known && (entry.declaredId || known)
+}
+
 /** Whether a disk plugin is off, decided without importing it; null when it is to be loaded.
  *  A package's half loads only for a saved "on" that is its own. A standalone plugin loads unless a saved
  *  "off" is its own: only its module knows whether it ships off by default. The id read from the text can
- *  keep a plugin off, and is never a reason to load it. */
+ *  keep a plugin off, and is never a reason to load it. A file that declares another id than it exported last
+ *  time holds another plugin: an "off" of either counts, an "on" of the earlier one does not. */
 async function offReason(entry: DiskPlugin): Promise<'choice' | 'default' | 'unsettled' | null> {
   const known = diskPluginFolders()[entry.file]?.id
   const half = entry.defaultEnabled === false
 
   if (known) {
-    const choice = savedPluginChoice(known)
+    const own = lastId(entry) ?? known
 
-    if (choice === false) {
+    if ([known, own].some(id => savedPluginChoice(id) === false)) {
       return 'choice'
     }
 
-    return half && (choice !== true || isBundled(known)) ? 'default' : null
+    return half && (own !== known || savedPluginChoice(known) !== true || isBundled(known)) ? 'default' : null
   }
 
   const names = [entry.origin, entry.packageName].filter((name): name is string => Boolean(name))
@@ -1029,7 +1047,8 @@ async function offReason(entry: DiskPlugin): Promise<'choice' | 'default' | 'uns
 /** List a disk plugin that is off. Its row is drawn from the last load, else from the folder, and never takes
  *  the place of another plugin's row. */
 function publishOffDiskPlugin(entry: DiskPlugin): void {
-  const known = diskPluginFolders()[entry.file]
+  const last = diskPluginFolders()[entry.file]
+  const known = last && lastId(entry) === last.id ? last : undefined
   const handle = diskHandle(entry)
 
   if (entry.id && freeRowId(entry.id, entry.file) === entry.id) {
@@ -1074,7 +1093,8 @@ function publishOffDiskPlugin(entry: DiskPlugin): void {
 /** The switch of a disk plugin's row. It always goes through the file, so turning a plugin on loads what is on
  *  disk now. */
 function diskHandle(entry: DiskPlugin): PluginHandle {
-  const choose = (enabled: boolean) => (enabled ? turnOnDiskPlugin(entry) : turnOffDiskPlugin(entry))
+  const choose = (enabled: boolean, keepUserChoice = false) =>
+    enabled ? turnOnDiskPlugin(entry, keepUserChoice) : turnOffDiskPlugin(entry)
 
   return {
     activate: () => choose(true),
@@ -1085,22 +1105,43 @@ function diskHandle(entry: DiskPlugin): PluginHandle {
   }
 }
 
-async function turnOnDiskPlugin(entry: DiskPlugin): Promise<void> {
-  entry.wanted = true
+async function turnOnDiskPlugin(entry: DiskPlugin, keepUserChoice: boolean): Promise<void> {
+  entry.wanted = { keepUserChoice }
 
-  if (!(await loadDiskPlugin(entry, true))) {
+  if (!(await loadDiskPlugin(entry))) {
     void scanDiskPlugins()
   }
+}
+
+/** Tie the enable request, if any, to the plugin its first read finds. */
+function bindRequest(entry: DiskPlugin, source: Error | string, declared: null | string): void {
+  if (entry.wanted && !entry.wanted.plugin) {
+    const id = declared ?? entry.declaredId ?? diskPluginFolders()[entry.file]?.id ?? null
+    entry.wanted.plugin = { id, source: source instanceof Error ? null : source }
+  }
+}
+
+/** Whether the enable request, if any, is for what the file holds now. One that is not ends here. *first*: this
+ *  is the read it was made with. */
+function requested(entry: DiskPlugin, source: Error | string, first: boolean): boolean {
+  const { declaredId, wanted } = entry
+  const same = first || (declaredId ? declaredId === wanted?.plugin?.id : source === wanted?.plugin?.source)
+
+  if (!same || (wanted?.keepUserChoice && declaredId && savedPluginChoice(declaredId) === false)) {
+    entry.wanted = undefined
+  }
+
+  return Boolean(entry.wanted)
 }
 
 async function turnOffDiskPlugin(entry: DiskPlugin): Promise<void> {
   // A load still under way must not register.
   entry.pending = undefined
-  entry.wanted = false
+  entry.wanted = undefined
   entry.switchedOff = true
 
   // Under its own id, else the folder's name, but never under an id that is another plugin's.
-  const own = entry.id ?? diskPluginFolders()[entry.file]?.id
+  const own = entry.id ?? lastId(entry)
   const id = own && freeRowId(own, entry.file) === own ? own : entry.origin
 
   if (id === own || !takenByOther(id, entry.file)) {
@@ -1205,18 +1246,22 @@ async function importDiskPlugin(
   const failed = rowsOf(entry.file).some(row => row.status === 'error')
   const known = diskPluginFolders()[entry.file]?.id
 
-  if (options.turnOn && !id && failed && known && freeRowId(known, entry.file) === known) {
+  // Not when the file declares another id: the earlier plugin was not what they turned on.
+  if (options.turnOn && !id && failed && lastId(entry) === known && known && freeRowId(known, entry.file) === known) {
     savePluginChoice(known, true)
   }
 
   entry.off = !id && options.turnOn
-  entry.wanted = options.turnOn && !id && failed
+
+  if (!options.turnOn || id || !failed) {
+    entry.wanted = undefined
+  }
 }
 
 /** Load one disk plugin, or list it as off without importing it. Returns false when the entry file could not
  *  be read (vanished mid-read) so the caller can reconcile/unload the registration instead of retaining a
- *  live ghost for a missing entry. *turnOn*: the user is switching it on. */
-async function loadDiskPlugin(entry: DiskPlugin, turnOn = Boolean(entry.wanted)): Promise<boolean> {
+ *  live ghost for a missing entry. */
+async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
   const pending = Symbol(entry.origin)
   entry.pending = pending
   const current = () => disk.get(entry.file) === entry && entry.pending === pending
@@ -1226,13 +1271,18 @@ async function loadDiskPlugin(entry: DiskPlugin, turnOn = Boolean(entry.wanted))
     return true
   }
 
+  const declared = source instanceof Error ? null : staticPluginId(source, codeRanges(source))
+  const first = Boolean(entry.wanted && !entry.wanted.plugin)
+  bindRequest(entry, source, declared)
+
   if (problem || (source instanceof Error && !(source instanceof PluginSourceOversizeError))) {
-    return deferDiskPlugin(entry, { marker, problem, source }, turnOn)
+    return deferDiskPlugin(entry, { marker, problem, source }, Boolean(entry.wanted))
   }
 
   Object.assign(entry, identity)
-  entry.declaredId = source instanceof Error ? null : staticPluginId(source, codeRanges(source))
+  entry.declaredId = declared
 
+  const turnOn = requested(entry, source, first)
   const off = turnOn ? null : await offReason(entry)
 
   if (!current()) {
@@ -1562,16 +1612,17 @@ function mayBeOthers(id: string, file: string): boolean {
 
   return (
     Boolean(row && row.file !== file && !disk.has(row.file ?? '')) ||
-    Object.keys(folders).some(other => other !== file && folders[other].id === id) ||
+    Object.keys(folders).some(other => other !== file && folders[other].id === id && !disk.get(other)?.declaredId) ||
     [...disk.values()].some(
-      other => other.file !== file && (other.declaredId ?? folders[other.file]?.id ?? other.origin) === id
+      other =>
+        other.file !== file && [other.id, other.declaredId ?? folders[other.file]?.id ?? other.origin].includes(id)
     )
   )
 }
 
-/** The id whose grants are this folder's, or null when that cannot be told: the one it exported, else (not
- *  loaded since the app started keeping track) the one its text declares, else its folder's name when the
- *  choice saved under that name is what keeps it off. Never one that is, or may be, another plugin's. */
+/** The id whose grants are this folder's, or null when that cannot be told: that of the loaded plugin, else the
+ *  one its text declares, else the one it exported last time, else its folder's name when the choice saved
+ *  under that name is what keeps it off. Never one that is, or may be, another plugin's. */
 function grantId(record: DiskPlugin): null | string {
   const { declaredId, file, origin } = record
 
@@ -1580,7 +1631,7 @@ function grantId(record: DiskPlugin): null | string {
   }
 
   const named = record.off && record.switchedOff && savedPluginChoice(origin) === false ? origin : null
-  const id = diskPluginFolders()[file]?.id ?? declaredId ?? named
+  const id = declaredId ?? diskPluginFolders()[file]?.id ?? named
 
   return id && !mayBeOthers(id, file) ? id : null
 }
@@ -1590,10 +1641,7 @@ function knownId(record: DiskPlugin): string | undefined {
   const shadowed = rowsOf(record.file).find(row => row.id.endsWith(SHADOWED))
 
   return (
-    record.id ??
-    diskPluginFolders()[record.file]?.id ??
-    record.declaredId ??
-    shadowed?.id.slice(0, -SHADOWED.length)
+    record.id ?? record.declaredId ?? diskPluginFolders()[record.file]?.id ?? shadowed?.id.slice(0, -SHADOWED.length)
   )
 }
 

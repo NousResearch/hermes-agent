@@ -31,7 +31,7 @@ from persistence import MessageId
 from persistence.conversation.messages import NewMessage, RowStamp, RowUids
 from session_rules.tool_call_uids import tool_call_uid_map
 from session_rules.turns import (
-    STEER_DISPLAY_KIND, coalesce_tool_call_id, index_tool_call_uids, mint_uid, resolve_tool_call_uid,
+    MODEL_ONLY_DISPLAY_METADATA_KEY, STEER_DISPLAY_KIND, coalesce_tool_call_id, index_tool_call_uids, mint_uid, resolve_tool_call_uid,
 )
 
 from .. import sql_registry
@@ -295,6 +295,8 @@ def _parts(message: NewMessage, uids: RowUids) -> list[Part]:
         parts.append(Part(ordinal, kind, fmt, audience=audience, body=text))
     if message.api_content is not None and _cell_text(message.api_content) != content.body:
         parts[0] = replace(content, audience="display")
+    if isinstance(meta, Mapping) and meta.get(MODEL_ONLY_DISPLAY_METADATA_KEY):
+        parts[0] = replace(content, audience="model")    # displays leave the row out (legacy ``DISPLAY_VISIBLE_SQL``)
     if message.role not in _BASE_ROLES:
         parts.append(Part(_ROLE_SLOT, "annotation", "hermes.role", audience="display", body=message.role))
     tool_fields = {key: value for key, value in (("tool_call_id", message.tool_call_id),
@@ -542,9 +544,21 @@ def copy_tail(conn: Any, parent_sid: str, child_id: str, watermark: int, ceiling
     _insert(conn, child_id, entries, parts, call_seqs)
 
 
+def _for_model_only(parts: Sequence[Part]) -> bool:
+    meta = next((part.body for part in parts if part.ordinal == DISPLAY_METADATA_SLOT), None)
+    try:
+        value = json.loads(meta) if meta else None
+    except ValueError:
+        return False
+    return isinstance(value, dict) and bool(value.get(MODEL_ONLY_DISPLAY_METADATA_KEY))
+
+
 def _shown(parts: Sequence[Part]) -> list[Part]:
     """A carried copy's own parts with its hidden content part shown again: ``display`` when the row holds an
-    ``api_content`` part (the model reads that instead), else ``all``, as :func:`_parts` stores a fresh row's."""
+    ``api_content`` part (the model reads that instead), else ``all``, as :func:`_parts` stores a fresh row's. A row its
+    own display metadata keeps for the model stays hidden."""
+    if _for_model_only(parts):
+        return list(parts)
     api = any(part.ordinal == SLOT_OF_CELL["api_content"][0] for part in parts)
     return [replace(part, audience="display" if api else "all")
             if part.ordinal == CONTENT_SLOT and part.audience == "model" else part for part in parts]

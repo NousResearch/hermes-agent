@@ -19,6 +19,12 @@ from .._backend import SQLiteV2Store, register_repository, translated
 __all__ = ["SQLiteV2StateMetaRepository"]
 
 _GET = sql_registry.declare("state_meta.get", "maintenance", "SELECT value FROM state_meta WHERE key = ?")
+_GET_MANY = sql_registry.declare(
+    "state_meta.get_many", "maintenance",
+    "SELECT s.key, s.value FROM json_each(?1) k CROSS JOIN state_meta s ON s.key = k.value",
+    reason="fixed key list in ?1, each an exact seek of the key index",
+    expect="VIRTUAL TABLE INDEX",
+)
 _SET = sql_registry.declare(
     "state_meta.set", "maintenance",
     "INSERT INTO state_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -102,10 +108,22 @@ class SQLiteV2StateMetaRepository:
                 row = conn.execute(_GET, (key,)).fetchone()
         return None if row is None else row[0]
 
-    def set(self, key: str, value: str) -> None:
-        _require_key(key)
+    def get_many(self, keys: tuple[str, ...]) -> tuple[Optional[str], ...]:
+        if not keys:
+            raise ValueError("state_meta get_many requires at least one key")
+        if any(not key for key in keys):
+            raise ValueError("state_meta key must be non-empty")
         with translated():
-            with self._store.holder().write_txn() as conn:
+            with self._store.holder().read() as conn:
+                rows = conn.execute(_GET_MANY, (json.dumps(list(dict.fromkeys(keys))),)).fetchall()
+        found = dict(rows)
+        return tuple(found.get(key) for key in keys)
+
+    def set(self, key: str, value: str, *, patience_s: Optional[float] = None) -> None:
+        _require_key(key)
+        kwargs = {} if patience_s is None else {"patience_s": max(0.0, float(patience_s))}
+        with translated():
+            with self._store.holder().write_txn(**kwargs) as conn:
                 conn.execute(_SET, (key, value))
 
     def replace(self, key: str, expected: str, value: str) -> bool:

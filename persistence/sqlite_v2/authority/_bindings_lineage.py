@@ -17,7 +17,7 @@ from typing import Any, Iterable, Mapping, Optional
 from persistence import AuthorityRefusal, ProofRejected
 from persistence.authority.bindings import local_session_id
 from persistence.authority.vocabulary import OwnerRule
-from persistence.conversation.sessions import END_REASON_COMPRESSION
+from persistence.conversation.sessions import END_REASON_COMPRESSION, END_REASON_SESSION_RESET
 from persistence.core.canonical import canonical_json
 from session_rules.legacy_local import binding_names, client_history_row, validate_legacy_row
 
@@ -33,7 +33,8 @@ from ._bindings_store import (
 
 __all__ = [
     "LineageNodes", "adoptable_compression", "advance_local_target", "bind_legacy_target", "chain_step_of",
-    "commit_local_target", "conversation_ids", "hand_off_moved", "legacy_row", "lineage_owner", "routed_entry",
+    "commit_local_target", "conversation_ids", "delete_lineage_owner", "delete_owner_facts", "earlier_chat_segments",
+    "hand_off_moved", "legacy_row", "lineage_owner", "recovered_local_lineage", "routed_entry",
     "validate_local_lineage", "with_adopted_compression",
 ]
 
@@ -283,6 +284,101 @@ def conversation_ids(conn: Any, session_id: str) -> list[str]:
     if lineage is None:
         return [session_id]
     return list(dict.fromkeys([owner, *(sid for sid in lineage if isinstance(sid, str))]))
+
+
+def earlier_chat_segments(conn: Any, owner: str, tip: Optional[str]) -> list[str]:
+    """Every other id the local chat ``owner`` was stored under, oldest first, ``tip`` being its current one: the rows
+    an older version's compactions split off before the chat had a receipt, then the receipt's own segments."""
+    segments = conversation_ids(conn, owner)
+    cache = LineageNodes(conn)
+    while True:
+        first = cache.get(segments[0])
+        parent = first.parent_id if first is not None else None
+        parent_node = cache.get(parent) if parent and parent not in segments else None
+        if parent_node is None or cache.step(parent_node) != segments[0]:
+            return [sid for sid in segments if sid not in (owner, tip)]
+        segments.insert(0, parent)
+
+
+def _is_local_route(route: Any) -> bool:
+    return isinstance(route, str) and route.startswith("agent:") and ":local:" in route
+
+
+def recovered_local_lineage(conn: Any, owner: str) -> Optional[list[str]]:
+    """The segments of the local chat ``owner`` rebuilt from its rows, for a delete when its creation receipt is gone:
+    from ``owner`` (a local root carrying itself as ``chat_id``), each ``/new`` child naming its parent in
+    ``_reset_from`` and each compression chain step, carrying the owner's ``chat_id``, route and user. None for a row
+    that is not a local chat's root; ``storage_unavailable`` when the walk cannot be established."""
+    cache = LineageNodes(conn)
+    root = cache.get(owner)
+    if root is None or root["chat_id"] != owner or not _is_local_route(root["session_key"]):
+        return None
+    identity = (root["chat_id"], root["session_key"], root["user_id"])
+    lineage = [owner]
+    for _ in range(_CHAIN_CAP):
+        tip = cache.get(lineage[-1])
+        ended = tip.end_reason if tip is not None else None
+        steps: list[str] = []
+        if ended == END_REASON_SESSION_RESET and tip is not None:
+            steps = [c.id for c in children_of(conn, tip)
+                     if (c["chat_id"], c["session_key"], c["user_id"]) == identity
+                     and c.marker("_reset_from") == tip.id]
+        elif ended == END_REASON_COMPRESSION and tip is not None:
+            step = cache.step(tip)
+            if step is not None:
+                child = cache.get(step)
+                if child is not None and (child["chat_id"], child["session_key"], child["user_id"]) == identity:
+                    steps = [step]
+        if len(steps) > 1:
+            raise unavailable()
+        if not steps or steps[0] in lineage:
+            return lineage
+        lineage.append(steps[0])
+    raise unavailable()
+
+
+def delete_lineage_owner(conn: Any, session_id: str) -> str:
+    """The creation id a delete of ``session_id`` answers for: ``lineage_owner``, except that a segment of a local chat
+    (its ``chat_id`` names a root carrying itself) whose owner receipt cannot vouch for it still answers for that
+    owner: when the receipt is gone and ``recovered_local_lineage`` holds the segment, and whenever the receipt does
+    not read as a receipt."""
+    owner = lineage_owner(conn, session_id)
+    row = conn.execute(_ORIGIN_CHAT, (session_id,)).fetchone()
+    root = row[0] if row else None
+    if owner != session_id or not root or root == session_id:
+        return owner
+    root_row = conn.execute(_ORIGIN_CHAT, (str(root),)).fetchone()
+    if root_row is None or root_row[0] != root:
+        return session_id
+    saved = create_receipt(conn, str(root))
+    if saved is None:
+        try:
+            recovered = recovered_local_lineage(conn, str(root))
+        except AuthorityRefusal:
+            return str(root)
+        return str(root) if recovered and session_id in recovered else session_id
+    try:
+        receipt = decode(saved)
+        if not isinstance(receipt, dict):
+            return str(root)
+        validate_local_lineage(conn, receipt)
+    except (AuthorityRefusal, KeyError, TypeError, ValueError):
+        return str(root)
+    return session_id
+
+
+def delete_owner_facts(conn: Any, session_id: str) -> tuple[str, Optional[str], Optional[str]]:
+    """``(owner, principal_id, route)`` in one read: ``delete_lineage_owner`` and what its stored receipt names."""
+    owner = delete_lineage_owner(conn, session_id)
+    saved = create_receipt(conn, owner)
+    try:
+        receipt = decode(saved) if saved is not None else None
+    except (TypeError, ValueError):
+        receipt = None
+    if not isinstance(receipt, dict):
+        return owner, None, None
+    principal, route = receipt.get("principal_id"), receipt.get("route")
+    return owner, principal if isinstance(principal, str) else None, route if isinstance(route, str) else None
 
 
 # ── the target advance and the compression adoption ──────────────────────

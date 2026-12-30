@@ -131,6 +131,31 @@ describe('migrateTilesForProfile', () => {
     expect(storage.readJson<unknown[]>('hermes.desktop.sessionOwnerHints.v1')).toContainEqual(['s-9', remote])
   })
 
+  it('a rename on another machine moves only that machine\'s tabs', async () => {
+    const storage = await import('@/lib/storage')
+    const tile = (id: string, connectionId: string) => ({
+      dir: 'right',
+      ownerRoute: { connectionId, profile: 'nora' },
+      storedSessionId: id
+    })
+
+    storage.writeJson('hermes.desktop.sessionTiles.v2', { __window__: [tile('here', 'local'), tile('there', 'studio')] })
+    storage.writeJson('hermes.desktop.lastFocusedChat', { id: 'there', owner: { connectionId: 'studio', profile: 'nora' } })
+
+    const { migrateRemoteAgentTabs } = await import('@/store/session-states')
+    migrateRemoteAgentTabs({ connectionId: 'studio', from: 'nora', to: 'nadia' })
+
+    const saved = storage.readJson<Record<string, { ownerRoute: unknown }[]>>('hermes.desktop.sessionTiles.v2')
+    expect(saved?.__window__.map(t => t.ownerRoute)).toEqual([
+      { connectionId: 'local', profile: 'nora' },
+      { connectionId: 'studio', profile: 'nadia' }
+    ])
+    expect(storage.readJson('hermes.desktop.lastFocusedChat')).toEqual({
+      id: 'there',
+      owner: { connectionId: 'studio', profile: 'nadia' }
+    })
+  })
+
   it.each(['rename', 'delete'] as const)('%s keeps frame journals scoped and revokes the old profile', async operation => {
     // Fresh module instances are intentional: these tests exercise persisted profile ownership.
     const metrics = await import('@/store/desktop-metrics')

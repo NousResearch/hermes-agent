@@ -20,9 +20,10 @@ import { slug } from '@/lib/sanitize'
 import { migrateAgentSidebarPreferences } from '@/store/agent-sidebar-preferences'
 import { moveRecentPages, recentPagesOwner } from '@/store/browser-recents'
 import { retireLocalProfileGateways } from '@/store/gateway'
+import { readableError } from '@/store/notifications'
 import { rekeyPortalAgentProjects } from '@/store/portal-projects'
 import { renameProfileInRailPrefs } from '@/store/profile'
-import { migrateTilesForProfile } from '@/store/session-states'
+import { migrateRemoteAgentTabs, migrateTilesForProfile } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { isValidProfileName } from './create-profile-dialog'
@@ -50,23 +51,26 @@ async function migrateRenamedProfileState(
     return
   }
 
-  if (target.owner) {
-    const remoteFrom = { connectionId: target.owner.connectionId, profile: currentName }
-    migrateAgentSidebarPreferences(remoteFrom, nextName)
-    rekeyPortalAgentProjects(remoteFrom, { connectionId: target.owner.connectionId, profile: nextName })
+  const scope = target.owner ?? (typeof target.scope === 'object' ? target.scope : undefined)
+  const connectionId = scope?.connectionId?.trim()
 
-    return
+  if (connectionId && connectionId !== 'local') {
+    const from = { connectionId, profile: currentName }
+    migrateAgentSidebarPreferences(from, nextName)
+    rekeyPortalAgentProjects(from, { connectionId, profile: nextName })
+    migrateRemoteAgentTabs({ connectionId, from: currentName, to: nextName })
+  }
+}
+
+/** A refused rename in one plain sentence; the backend's own text for a taken name lists terminal commands. */
+function refusalText(error: unknown, fallback: string, nameTaken: string): string {
+  const { detail, message } = readableError(error, fallback)
+
+  if (/already exists/i.test(detail ?? message)) {
+    return nameTaken
   }
 
-  const scopedConnectionId =
-    target.scope && typeof target.scope === 'object' ? target.scope.connectionId?.trim() || null : null
-
-  if (scopedConnectionId && scopedConnectionId !== 'local') {
-    rekeyPortalAgentProjects(
-      { connectionId: scopedConnectionId, profile: currentName },
-      { connectionId: scopedConnectionId, profile: nextName }
-    )
-  }
+  return message === fallback && detail ? detail : message
 }
 
 /** Who the rename belongs to, as for DeleteProfileDialog. `scope` is a profile on a gateway other than
@@ -178,7 +182,7 @@ export function RenameProfileDialog({
       closing.current = window.setTimeout(onClose, 800)
     } catch (err) {
       setStatus('idle')
-      setError(err instanceof Error ? err.message : p.failedRename)
+      setError(refusalText(err, p.failedRename, t.connectorsPage.add.nameTaken))
     }
   }
 

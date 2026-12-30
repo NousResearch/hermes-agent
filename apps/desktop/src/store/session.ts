@@ -145,7 +145,7 @@ export function migrateRememberedNavigationForProfile(oldProfile: string, newPro
   }
 }
 
-export function migrateSessionOwnerHintsForProfile(oldProfile: string, newProfile: string): void {
+export function migrateSessionOwnerHintsForProfile(oldProfile: string, newProfile: string, machine = 'local'): void {
   const from = oldProfile.trim() || 'default'
   const to = newProfile.trim() || 'default'
   let changed = false
@@ -153,9 +153,8 @@ export function migrateSessionOwnerHintsForProfile(oldProfile: string, newProfil
   for (const [key, entry] of [...sessionOwnerHints]) {
     const { route } = entry
 
-    // Local-connection hints only, like every other rename family: a same-named
-    // profile on another connection was not renamed.
-    if (route.connectionId !== 'local' || (route.profile !== from && route.targetProfile !== from)) {
+    // A same-named profile on another connection was not renamed.
+    if (route.connectionId !== machine || (route.profile !== from && route.targetProfile !== from)) {
       continue
     }
 

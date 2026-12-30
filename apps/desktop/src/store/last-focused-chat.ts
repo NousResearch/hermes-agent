@@ -2,6 +2,7 @@ import { activeConnectionScopeSuffix } from '@/lib/connection-scoped'
 import { readJson, storedString, writeJson } from '@/lib/storage'
 import type { SessionInfo } from '@/types/hermes'
 
+import { type AgentRename, renameOwnerRoute } from './profile-owner-rename'
 import { sessionMatchesStoredId, sessionOwnerRouteFromRow } from './session'
 import type { SessionOwnerRoute } from './session-request-router'
 
@@ -60,6 +61,16 @@ export function setLastFocusedChat(id: null | string, row: OwnedRow | undefined)
     storageKey(),
     id && owner ? { id, owner: { connectionId: owner.connectionId, profile: owner.profile } } : null
   )
+}
+
+/** The remembered chat of an agent renamed on its machine resumes under the new name. */
+export function renameLastFocusedChat(rename: AgentRename): void {
+  const chat = getLastFocusedChat()
+  const owner = chat && renameOwnerRoute(chat.owner, rename)
+
+  if (chat && owner !== chat.owner) {
+    writeJson(storageKey(), { id: chat.id, owner })
+  }
 }
 
 /** The listed row a remembered chat may resume through: same stored id, same owner. */

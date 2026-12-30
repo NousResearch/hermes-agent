@@ -52,6 +52,7 @@ import { dropDesktopMetricsForProfile, migrateDesktopMetricsForProfile } from '.
 import { clearDurableStatusState } from './durable-status-holds'
 import { dialedGatewayModeFor } from './gateway'
 import { primaryConnectionForProfile } from './gateway-shared-route'
+import { renameLastFocusedChat } from './last-focused-chat'
 import { dropPortalAgentProjects, rekeyPortalAgentProjects } from './portal-projects'
 import {
   adoptPendingRuntimeTabs,
@@ -63,7 +64,7 @@ import { watchPreviewScope } from './preview-rail-scope'
 import { dropPreviewArtifactsForProfile, migratePreviewArtifactsForProfile } from './preview-status'
 import { $activeGatewayProfile, $profiles, $sessionListProfileScope, ALL_PROFILES, normalizeProfileKey } from './profile'
 import { dropProfileKeyedFamilies } from './profile-keyed-families'
-import { renameLocalOwnerRoute } from './profile-owner-rename'
+import { $agentRenamed, type AgentRename, renameAgentStorageKeys, renameTileBuckets, renameTileOwner } from './profile-owner-rename'
 import { $projectTree, allProjectTreeSessions } from './project-tree'
 import { clearAllProviderWaits, clearSessionProviderWait } from './provider-wait'
 import { matchesReconnectScope, type ReconcileBusyReconnectScope } from './reconnect-scope'
@@ -2512,6 +2513,31 @@ export function dropTilesForProfile(
   dropProfileKeyedFamilies(name, route)
 }
 
+/** Every tab the renamed agent owns, in all buckets, the live set and the recently closed ones. */
+function renameTiles(rename: AgentRename): void {
+  const renamed = <T extends StoredTile>(tile: T): T => renameTileOwner(tile, rename)
+  renameTileBuckets(tilesByProfile, rename)
+
+  const live = $sessionTiles.get()
+  const next = live.map(renamed)
+
+  if (next.some((t, i) => t.openedIn !== live[i].openedIn || t.ownerRoute !== live[i].ownerRoute)) {
+    $sessionTiles.set(next)
+  }
+
+  persistTiles()
+  renameClosedTabs(renamed)
+  renameLastFocusedChat(rename)
+  $agentRenamed.set(rename)
+}
+
+/** The tabs, cached transcripts and owner hints of an agent renamed on another machine. */
+export function migrateRemoteAgentTabs(rename: AgentRename & { connectionId: string }): void {
+  renameTiles(rename)
+  migrateTranscriptTailsForProfile(rename.from, rename.to, rename.connectionId)
+  migrateSessionOwnerHintsForProfile(rename.from, rename.to, rename.connectionId)
+}
+
 /**
  * Rename counterpart of dropTilesForProfile: the profile's sessions still exist
  * under the new name, so its persisted tabs, Bot tiles routed at it, cached
@@ -2532,36 +2558,9 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
   // below contiguous, so waiting for a frozen peer's coordinator cannot expose a half-rename.
   await migrateDesktopMetricsForProfile(from, to)
 
-  const renamed = <T extends StoredTile>(tile: T): T => ({
-    ...tile,
-    ...(tile.openedIn === from ? { openedIn: to } : {}),
-    ownerRoute: renameLocalOwnerRoute(tile.ownerRoute, from, to)
-  })
-
-  const moved = tilesByProfile[from]
-
-  if (moved) {
-    delete tilesByProfile[from]
-    tilesByProfile[to] = [...(tilesByProfile[to] ?? []), ...moved.map(renamed)]
-  }
-
-  for (const bucket of [BOTS_TILE_BUCKET, WINDOW_TILE_BUCKET]) {
-    const shared = tilesByProfile[bucket]
-
-    if (shared) {
-      tilesByProfile[bucket] = shared.map(renamed)
-    }
-  }
-
-  const live = $sessionTiles.get()
-  const next = live.map(renamed)
-
-  if (next.some((t, i) => t.openedIn !== live[i].openedIn || t.ownerRoute !== live[i].ownerRoute)) {
-    $sessionTiles.set(next)
-  }
-
-  persistTiles()
-  renameClosedTabs(renamed)
+  const rename = { from, to }
+  renameTiles(rename)
+  renameAgentStorageKeys(rename)
   migrateTranscriptTailsForProfile(from, to)
   migrateRememberedNavigationForProfile(from, to)
   migrateSessionOwnerHintsForProfile(from, to)

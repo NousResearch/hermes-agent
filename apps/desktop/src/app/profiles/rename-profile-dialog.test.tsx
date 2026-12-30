@@ -15,7 +15,8 @@ import {
   setPortalProjectSessionsLoaded
 } from '@/store/portal-projects'
 import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
-import { migrateTilesForProfile } from '@/store/session-states'
+import { $profileColors, $profileOrder } from '@/store/profile'
+import { migrateRemoteAgentTabs, migrateTilesForProfile } from '@/store/session-states'
 
 import { RenameProfileDialog } from './rename-profile-dialog'
 
@@ -54,6 +55,7 @@ vi.mock('@/store/gateway', async importOriginal => {
 })
 
 vi.mock('@/store/session-states', () => ({
+  migrateRemoteAgentTabs: vi.fn(),
   migrateTilesForProfile: vi.fn()
 }))
 
@@ -278,4 +280,39 @@ it('invalidates and rekeys remote Portal shelf/project state for scope-only call
 
   // Late reply for the pre-rename remote scope must not repopulate the old profile's shelf cache.
   expect($portalNonExplicitShelfSessions.get()[agentSidebarKey(remoteScope)]).toBeUndefined()
+})
+
+it('a remote rename moves its tabs and leaves the same-named local agent alone', async () => {
+  const owner = { connectionId: 'studio', profile: 'selena' }
+  $profileOrder.set(['selena'])
+  $profileColors.set({ selena: 'coral' })
+  render(<RenameProfileDialog currentName="selena" onClose={vi.fn()} open owner={owner} />)
+
+  fireEvent.change(screen.getByLabelText(/new name/i), { target: { value: 'renamed' } })
+  fireEvent.click(screen.getByRole('button', { name: /^rename$/i }))
+
+  await waitFor(() =>
+    expect(migrateRemoteAgentTabs).toHaveBeenCalledWith({ connectionId: 'studio', from: 'selena', to: 'renamed' })
+  )
+  expect(migrateTilesForProfile).not.toHaveBeenCalled()
+  expect(retireLocalProfileGateways).not.toHaveBeenCalled()
+  expect($profileOrder.get()).toEqual(['selena'])
+  expect($profileColors.get()).toEqual({ selena: 'coral' })
+})
+
+it.each([
+  [
+    `400: {"detail":"A profile named 'iris' already exists. Switch to it with \`hermes profile use iris\`, see all profiles with \`hermes profile list\`, or choose a different name."}`,
+    'That name is already used.'
+  ],
+  ['500: {"detail":"a running gateway still owns this profile"}', 'a running gateway still owns this profile']
+])('a refused rename says why in plain words and moves nothing', async (refusal, shown) => {
+  vi.mocked(renameProfile).mockRejectedValueOnce(new Error(`Error invoking remote method 'hermes:api': Error: ${refusal}`))
+  render(<RenameProfileDialog currentName="selena" onClose={vi.fn()} open owner={{ connectionId: 'local', profile: 'selena' }} />)
+
+  fireEvent.change(screen.getByLabelText(/new name/i), { target: { value: 'iris' } })
+  fireEvent.click(screen.getByRole('button', { name: /^rename$/i }))
+
+  expect(await screen.findByText(shown)).toBeTruthy()
+  expect(migrateTilesForProfile).not.toHaveBeenCalled()
 })

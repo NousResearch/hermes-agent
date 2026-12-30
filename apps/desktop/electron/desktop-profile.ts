@@ -214,6 +214,14 @@ export function createDesktopProfilePreferences(
       remember(newName || 'default')
     }
 
+    const lastUsed = readConnectionProfiles()
+
+    // A remote primary boots on this name: the old one would dial an agent that is gone.
+    if (connectionId && lastUsed[connectionId] === oldName) {
+      const { [connectionId]: _gone, ...rest } = lastUsed
+      write({ ...read(true), connectionProfiles: newName ? { ...rest, [connectionId]: newName } : rest })
+    }
+
     const route = getDefault()
 
     if (route?.connectionId !== connectionId || route?.profile !== oldName) {

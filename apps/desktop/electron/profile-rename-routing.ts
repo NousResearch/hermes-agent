@@ -14,7 +14,8 @@ export interface ProfileRename {
 export interface ProfileRenameLifecycleDeps {
   isValidProfileName: (profile: string) => boolean
   primaryProfileKey: () => string
-  reloadPrimaryWindow: () => void
+  /** Never a reload: the renaming window still has to move the agent's tabs and pins to the new name. */
+  reconnectPrimaryWindow: () => void
   restartPrimaryBackend: () => Promise<void>
   teardownPoolBackendAndWait: (profile: string) => Promise<void>
   teardownPrimaryBackendAndWait: () => Promise<void>
@@ -121,7 +122,7 @@ export async function prepareProfileRenameLifecycle(
       try {
         await deps.teardownPrimaryBackendAndWait()
       } finally {
-        deps.reloadPrimaryWindow()
+        deps.reconnectPrimaryWindow()
       }
     },
     kind: 'primary',
@@ -149,7 +150,7 @@ export interface ConnectionScopedProfileRenameDeps<T> {
   /** Post-success bookkeeping. A failure here must not roll back a rename the backend already made. */
   afterResponse: (result: T) => void
   connectionKind: (connectionId: string) => string
-  dispatch: (routeProfile: null) => Promise<T>
+  dispatch: (routeProfile: null, scope: { thisDeviceOnly: boolean }) => Promise<T>
   isValidProfileName: (profile: string) => boolean
   logRollbackError: (error: unknown) => void
   prepareLocal: (request: ProfileRenameRequest) => Promise<null | ProfileRenameLifecycle>
@@ -162,7 +163,9 @@ export interface ConnectionScopedProfileRenameDeps<T> {
  * the PATCH dispatches through a null route profile: dialling the old name
  * would trip the gate this call holds, which is how a registry-pinned rename
  * used to fail with `Profile "<name>" is being deleted.` A local rename also
- * re-homes the primary on success and restores it on failure.
+ * re-homes the primary on success and restores it on failure, and dispatches
+ * `thisDeviceOnly`: a null profile would otherwise follow the primary's route,
+ * which can be a remote host with a same-named profile.
  */
 export async function dispatchConnectionScopedProfileRename<T>(
   request: ConnectionScopedProfileRenameRequest,
@@ -186,7 +189,9 @@ export async function dispatchConnectionScopedProfileRename<T>(
   try {
     let lifecycle: null | ProfileRenameLifecycle = null
 
-    if (deps.connectionKind(connectionId) === 'local') {
+    const thisDeviceOnly = deps.connectionKind(connectionId) === 'local'
+
+    if (thisDeviceOnly) {
       lifecycle = await deps.prepareLocal(request)
     } else {
       await deps.teardownConnection(connectionId, String(request.profile ?? '').trim() || rename.oldName)
@@ -195,7 +200,7 @@ export async function dispatchConnectionScopedProfileRename<T>(
     let result: T
 
     try {
-      result = await deps.dispatch(null)
+      result = await deps.dispatch(null, { thisDeviceOnly })
     } catch (error) {
       try {
         await lifecycle?.rollback()

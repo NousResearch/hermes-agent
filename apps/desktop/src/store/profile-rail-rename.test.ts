@@ -35,7 +35,6 @@ const { $activeGatewayProfile, $profileColors, $profileOrder, renameProfileInRai
 // (#130397). The long-press colour is keyed the same way and dies with the old name.
 describe('renameProfileInRailPrefs', () => {
   beforeEach(() => {
-    window.localStorage.clear()
     $activeGatewayProfile.set('default')
     $profileOrder.set([])
     $profileColors.set({})

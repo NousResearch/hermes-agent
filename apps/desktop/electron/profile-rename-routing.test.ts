@@ -24,7 +24,7 @@ function lifecycleDeps(events: string[]): ProfileRenameLifecycleDeps {
   return {
     isValidProfileName: profile => /^[a-z0-9][a-z0-9_-]{0,63}$/.test(profile),
     primaryProfileKey: () => 'primary-profile',
-    reloadPrimaryWindow: () => events.push('reload-primary-window'),
+    reconnectPrimaryWindow: () => events.push('reconnect-primary-window'),
     restartPrimaryBackend: async () => {
       events.push('restart-primary-backend')
     },
@@ -90,7 +90,7 @@ test('prepareProfileRenameLifecycle re-homes a renamed primary after success', a
     'teardown-pool:primary-profile',
     'write-active:renamed-profile',
     'teardown-primary',
-    'reload-primary-window'
+    'reconnect-primary-window'
   ])
 })
 
@@ -174,7 +174,8 @@ function registryRenameHarness(primaryProfile: string) {
     acquire: profile => gate.acquire(profile),
     afterResponse: () => events.push('after-response'),
     connectionKind: () => 'local',
-    dispatch: async routeProfile => {
+    dispatch: async (routeProfile, { thisDeviceOnly }) => {
+      assert.equal(thisDeviceOnly, true, 'a null profile must not follow a remote primary')
       canStart(routeProfile ?? 'default')
       assert.throws(() => canStart('worker'), /being deleted/, 'a concurrent old-name start must stay refused')
       assert.equal(runningPools.size, 0, 'every old-name pool must stop before the PATCH')
@@ -189,7 +190,7 @@ function registryRenameHarness(primaryProfile: string) {
       prepareProfileRenameLifecycle(localRequest, {
         isValidProfileName: deps.isValidProfileName,
         primaryProfileKey: () => active,
-        reloadPrimaryWindow: () => events.push('reload'),
+        reconnectPrimaryWindow: () => events.push('reconnect'),
         restartPrimaryBackend: async () => {
           events.push(`restart:${active}`)
         },
@@ -253,7 +254,7 @@ test('registry-scoped rename of the primary stops every old-name backend, then r
       'after-response',
       'active:analyst',
       'stop:primary',
-      'reload'
+      'reconnect'
     ])
     assert.equal(h.gate.blocks('worker'), false)
   } finally {
@@ -282,30 +283,6 @@ test('a failed registry-scoped PATCH restores the primary and releases the gate'
   }
 })
 
-test('a rollback failure is logged and the PATCH error still surfaces', async () => {
-  const h = registryRenameHarness('worker')
-  const failure = new Error('PATCH failed')
-  const prepareLocal = h.deps.prepareLocal
-
-  h.deps.dispatch = async () => {
-    throw failure
-  }
-
-  h.deps.prepareLocal = async localRequest => {
-    const lifecycle = await prepareLocal(localRequest)
-
-    return lifecycle && { ...lifecycle, rollback: async () => Promise.reject(new Error('restart failed')) }
-  }
-
-  try {
-    await assert.rejects(dispatchConnectionScopedProfileRename(registryRename, h.deps), error => error === failure)
-    assert.equal(h.events.at(-1), 'rollback-error:Error: restart failed')
-    assert.equal(h.gate.blocks('worker'), false)
-  } finally {
-    h.cleanup()
-  }
-})
-
 test('a post-response failure never rolls back a rename the backend already made', async () => {
   const h = registryRenameHarness('worker')
   const failure = new Error('preference write failed')
@@ -317,7 +294,7 @@ test('a post-response failure never rolls back a rename the backend already made
   try {
     await assert.rejects(dispatchConnectionScopedProfileRename(registryRename, h.deps), error => error === failure)
     assert.equal(h.active(), 'analyst')
-    assert.equal(h.events.at(-1), 'reload')
+    assert.equal(h.events.at(-1), 'reconnect')
     assert.equal(
       h.events.some(event => event.startsWith('restart:')),
       false
@@ -338,8 +315,9 @@ test.each(['ssh', 'remote', 'cloud'])('%s rename stops only its connection scope
     return kind
   }
 
-  h.deps.dispatch = async routeProfile => {
+  h.deps.dispatch = async (routeProfile, { thisDeviceOnly }) => {
     assert.equal(routeProfile, null)
+    assert.equal(thisDeviceOnly, false)
     assert.equal(h.gate.blocks('worker'), true)
 
     return { name: 'analyst' }

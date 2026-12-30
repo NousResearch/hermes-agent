@@ -1,14 +1,28 @@
+import { backendScopeKey, LOCAL_CONNECTION_ID } from '@hermes/shared'
+import { atom } from 'nanostores'
+
+import { sessionRouteOwner } from '@/lib/route-owner'
+import { persistString, storedString } from '@/lib/storage'
+
 import { normalizeProfileKey } from './profile'
 import type { SessionProfileRoute } from './session-request-router'
+import type { StoredTile } from './session-tile-identity'
+import { BOTS_TILE_BUCKET, WINDOW_TILE_BUCKET } from './session-tile-window'
 
-/** A LOCAL owner route that named profile `from` (as its profile or backend target) names `to` after a rename;
- *  any other route, and one the rename does not touch, is returned as is. */
-export function renameLocalOwnerRoute(
-  owner: SessionProfileRoute | undefined,
-  from: string,
+/** An agent renamed on one machine (This device unless `connectionId` names another). */
+export interface AgentRename {
+  connectionId?: string
+  from: string
   to: string
+}
+
+/** An owner route on the renamed agent's machine that named it (as its profile or backend target) names the new
+ *  name; any other route, and one the rename does not touch, is returned as is. */
+export function renameOwnerRoute(
+  owner: SessionProfileRoute | undefined,
+  { connectionId = LOCAL_CONNECTION_ID, from, to }: AgentRename
 ): SessionProfileRoute | undefined {
-  if (!owner || (String(owner.connectionId ?? '').trim() || 'local') !== 'local') {
+  if (!owner || (String(owner.connectionId ?? '').trim() || LOCAL_CONNECTION_ID) !== connectionId) {
     return owner
   }
 
@@ -18,4 +32,65 @@ export function renameLocalOwnerRoute(
   return profile === owner.profile && targetProfile === owner.targetProfile
     ? owner
     : { ...owner, profile, ...(targetProfile === undefined ? {} : { targetProfile }) }
+}
+
+/** A tab of the renamed agent follows it: by its owner, or by the scope an ownerless one was opened in. */
+export function renameTileOwner<T extends StoredTile>(tile: T, rename: AgentRename): T {
+  const opened = tile.openedIn === backendScopeKey(rename.connectionId, rename.from)
+
+  return {
+    ...tile,
+    ...(opened ? { openedIn: backendScopeKey(rename.connectionId, rename.to) } : {}),
+    ownerRoute: renameOwnerRoute(tile.ownerRoute, rename)
+  }
+}
+
+/** The renamed agent's own bucket moves to its new scope; its tabs in the shared buckets are re-owned in place. */
+export function renameTileBuckets(buckets: Record<string, StoredTile[]>, rename: AgentRename): void {
+  const from = backendScopeKey(rename.connectionId, rename.from)
+  const to = backendScopeKey(rename.connectionId, rename.to)
+  const renamed = (tile: StoredTile) => renameTileOwner(tile, rename)
+  const { [from]: moved } = buckets
+
+  if (moved) {
+    delete buckets[from]
+    buckets[to] = [...(buckets[to] ?? []), ...moved.map(renamed)]
+  }
+
+  for (const shared of [BOTS_TILE_BUCKET, WINDOW_TILE_BUCKET]) {
+    if (buckets[shared]) {
+      buckets[shared] = buckets[shared].map(renamed)
+    }
+  }
+}
+
+/** The last agent this window renamed, for a page that remembers the chat address it was opened from. */
+export const $agentRenamed = atom<AgentRename | null>(null)
+
+/** A chat address (`/<id>?profile=<agent>`) of the renamed agent, under its new name. */
+export function renameChatPath(path: string, { connectionId = LOCAL_CONNECTION_ID, from, to }: AgentRename): string {
+  const [pathname, search = ''] = path.split('?')
+  const owner = sessionRouteOwner(search)
+
+  if (owner?.connectionId !== connectionId || owner.profile !== from) {
+    return path
+  }
+
+  const params = new URLSearchParams(search)
+  params.set('profile', to)
+
+  return `${pathname}?${params}`
+}
+
+/** What a This device agent saves under its bare name: the folder last picked, and reading positions. */
+export function renameAgentStorageKeys({ from, to }: AgentRename): void {
+  for (const base of ['hermes.desktop.workspace-cwd', 'hermes.desktop.threadScroll.v1']) {
+    const key = (profile: string) => `${base}.profile.${encodeURIComponent(profile)}`
+    const value = storedString(key(from))
+
+    if (value !== null) {
+      persistString(key(to), value)
+      persistString(key(from), null)
+    }
+  }
 }

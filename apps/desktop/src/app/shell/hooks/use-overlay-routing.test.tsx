@@ -2,6 +2,8 @@ import { act, cleanup, render } from '@testing-library/react'
 import { MemoryRouter, useLocation, useNavigate } from 'react-router'
 import { afterEach, expect, it } from 'vitest'
 
+import { $agentRenamed } from '@/store/profile-owner-rename'
+
 import { useOverlayRouting } from './use-overlay-routing'
 
 let routing: ReturnType<typeof useOverlayRouting>
@@ -56,4 +58,13 @@ it('a Settings deep link with nothing before it falls back to a new chat', () =>
   mount('/settings')
   close()
   expect(path).toBe('/')
+})
+
+it('closing the page an agent was renamed on returns to its chat under the new name', () => {
+  mount('/session-a?profile=nora')
+  go('/settings?agentProfile=nora')
+  act(() => $agentRenamed.set({ connectionId: 'studio', from: 'nora', to: 'nadia' }))
+  act(() => $agentRenamed.set({ from: 'nora', to: 'norma' }))
+  close()
+  expect(path).toBe('/session-a?profile=norma')
 })

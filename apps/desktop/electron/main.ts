@@ -10417,7 +10417,7 @@ function prepareProfileRenameRequest(request) {
   return prepareProfileRenameLifecycle(request, {
     isValidProfileName: profile => PROFILE_NAME_RE.test(profile),
     primaryProfileKey,
-    reloadPrimaryWindow: () => mainWindow?.reload(),
+    reconnectPrimaryWindow: sendConnectionApplied,
     restartPrimaryBackend: () => startHermes().then(() => undefined),
     teardownPoolBackendAndWait,
     teardownPrimaryBackendAndWait,
@@ -14739,7 +14739,7 @@ ipcMain.handle('hermes:api', withCloudSignInSentinel(async (_event, request) => 
         afterResponse: ({ connection, response }) =>
           desktopProfilePreferences.afterProfileRequest(registryConnectionId, request, response, connection.mode),
         connectionKind: connectionId => registryConnectionKind(connectionId),
-        dispatch: (routeProfile: null) => fetchRegistryApiRequest(request, registryConnectionId, routeProfile),
+        dispatch: (routeProfile: null, scope: { thisDeviceOnly: boolean }) => fetchRegistryApiRequest(request, registryConnectionId, routeProfile, mutatingProfile, scope),
         isValidProfileName: profile => PROFILE_NAME_RE.test(profile),
         logRollbackError: error => rememberLog(`Failed to restore primary profile after rename error: ${error}`),
         prepareLocal: prepareProfileRenameRequest,

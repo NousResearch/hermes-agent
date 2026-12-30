@@ -804,7 +804,7 @@ describe('PluginsTab catalog UX', () => {
     expect(screen.queryByText(weatherEntry.name)).toBeNull()
     expect(screen.queryByText('local-weather')).toBeNull()
 
-    const updates = TRANSLATIONS.en.catalog.updatesAvailable(1)
+    const updates = EN_CATALOG.catalog.updatesAvailable(1)
     fireEvent.click(screen.getByRole('button', { name: updates }))
     expect(await screen.findByRole('heading', { name: weatherEntry.name })).toBeTruthy()
     expect(screen.queryByText('other-plugin')).toBeNull()

@@ -272,8 +272,8 @@ So when a routine needs a choice from the user, put a check at the start of its 
 ```text
 First check the setup. You need the website to watch. Look only in this prompt and your memory. Saved memory is
 already in your context; if you see none there, it is empty, so don't open files to check. If there is no website,
-use no other tools, reply with this and stop: "I don't have a website to watch yet. Tell me in chat which one."
-Never pick one yourself or look for logins. Never answer a missing setup with [SILENT]. Otherwise continue.
+use no other tools; your whole answer is this message, with nothing added and never [SILENT]: "I don't have a website
+to watch yet. Tell me in chat which one." Never pick one yourself, search the disk or look for logins. Otherwise continue.
 ```
 
 Then write the task. The check does four things:

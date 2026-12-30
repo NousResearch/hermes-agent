@@ -1,6 +1,7 @@
 """Agents Marketplace: the authenticated copy, never the browsing profile, owns setup."""
 
 import json
+import shutil
 import sys
 from types import ModuleType
 from unittest.mock import Mock
@@ -345,28 +346,89 @@ def test_local_edits_are_not_a_new_review_or_a_new_source_of_plugin_pins(
     updates.preview_market_update.assert_not_called()
 
 
-def test_renamed_copy_must_match_its_history_and_recalled_agent_cannot_prepare(agent):
+def test_a_recalled_agent_cannot_prepare_setup_after_a_rename(agent):
     moved = agent.beta.rename(agent.beta.parent / "moved")
     renamed = {**COPY, "name": "moved"}
-    assert (
-        agent.client.get(SETUP, params=renamed, headers=agent.owner).status_code == 409
-    )
-    (moved / "profile.yaml").write_text(
-        "catalog_id: illustrator\nprevious_names: [beta]\n"
-    )
     (moved / "cache/agent-catalog.json").write_text(
         '{"entries": [], "removed": [{"name": "illustrator"}]}'
     )
-    assert (
-        agent.client.get(SETUP, params=renamed, headers=agent.owner).json()["version"]
-        == "1.0"
+    status = agent.client.get(SETUP, params=renamed, headers=agent.owner)
+    assert status.json()["version"] == "1.0"
+    prepared = agent.client.post(
+        SETUP, json={**REVIEW, **renamed}, headers=agent.owner
     )
-    assert (
-        agent.client.post(
-            SETUP, json={**REVIEW, **renamed}, headers=agent.owner
-        ).status_code
-        == 403
+    assert prepared.status_code == 403
+
+
+def _files(home):
+    return {p.relative_to(home): p.read_bytes() for p in home.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("how", ["full clone", "import"])
+def test_a_copy_under_another_name_opens_its_own_setup(agent, tmp_path, how):
+    from hermes_cli import profiles
+
+    (agent.beta / ".env").write_text("CANVAS_KEY=original-only\n")
+    if how == "full clone":
+        body = {"name": "gamma", "clone_from": "beta", "clone_all": True}
+        made = agent.client.post("/api/profiles", json=body, headers=agent.owner)
+        assert made.status_code == 200, made.text
+    else:
+        archive = profiles.export_profile("beta", str(tmp_path / "beta.tar.gz"))
+        profiles.import_profile(str(archive), name="gamma")
+    copy = agent.beta.parent / "gamma"
+    # An export leaves the cache out, and this test has no feed to download it from.
+    shutil.copytree(agent.beta / "cache", copy / "cache", dirs_exist_ok=True)
+    before = _files(agent.beta)
+    (copy / ".env").write_text("CANVAS_KEY=copy-only\nART_KEY=copy-only\n")
+    (agent.beta / ".env").unlink()
+    del before[(agent.beta / ".env").relative_to(agent.beta)]
+
+    mine = {**COPY, "name": "gamma"}
+    response = agent.client.get(SETUP, params=mine, headers=agent.owner)
+    assert response.status_code == 200, response.text
+    status = response.json()
+    assert status["requirements"][0]["status"] == "ready"
+    assert [(p["profile"], p["missing_env"]) for p in status["plugins"]] == [
+        ("gamma", [])
+    ]
+    row = agent.client.post(SETUP, json={**REVIEW, **mine}, headers=agent.owner)
+    assert row.status_code == 200 and row.json()["plugin"]["profile"] == "gamma"
+    assert _files(agent.beta) == before
+
+    # The receipt still has to vouch for the manifest, whatever the copy is called.
+    manifest = json.loads((copy / "distribution.yaml").read_text())
+    manifest["plugins"] = [{**ART, "ref": "b" * 40}]
+    (copy / "distribution.yaml").write_text(json.dumps(manifest))
+    changed = agent.client.get(SETUP, params=mine, headers=agent.owner)
+    assert changed.status_code == 409
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [("version", "2.0"), ("plugins", []), ("catalog_id", "other"), ("name", "delta")],
+)
+def test_a_foreign_receipt_or_manifest_is_still_refused(agent, field, value):
+    from hermes_cli.marketplace import ownership
+
+    path = agent.beta / "distribution.yaml"
+    manifest = {**json.loads(path.read_text()), field: value}
+    path.write_text(json.dumps(manifest))
+
+    def status():
+        return agent.client.get(SETUP, params=COPY, headers=agent.owner).status_code
+
+    assert status() == 409
+    if field == "name":
+        return
+    # Also when the receipt was made to list those very bytes.
+    receipt = agent.beta / ownership.RECEIPT
+    data = json.loads(receipt.read_text())
+    data["files"]["distribution.yaml"] = ownership.file_print(
+        "distribution.yaml", path.read_bytes()
     )
+    receipt.write_text(json.dumps(data))
+    assert status() in (400, 409)
 
 
 def test_a_normal_clone_of_an_agent_is_recalled_but_has_no_setup(agent):

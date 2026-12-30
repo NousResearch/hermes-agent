@@ -153,6 +153,22 @@ def test_update_only_the_reviewed_copy_preserving_local_work(catalog):
     assert len(catalog.stages) == 3 and all(not p.exists() for p in catalog.stages)
 
 
+def test_a_full_clone_updates_itself_and_never_the_original(catalog):
+    home = catalog.install()
+    clone = profiles.create_profile(
+        "a-clone", clone_from=COPY, clone_all=True, no_alias=True
+    )
+    before = snapshot(home)
+    catalog.release()
+    review = updates.preview_market_update(PULSE, clone.name)
+    assert review and review["can_apply"]
+    result = updates.apply_market_update(
+        PULSE, clone.name, expected_token=review["token"]
+    )
+    assert result["version"] == "2.0.0" and snapshot(home) == before
+    assert ownership.read_baseline(clone).version == "2.0.0"
+
+
 def test_studio_requires_new_review_and_real_profile_readiness(catalog):
     home = catalog.install(STUDIO)
     catalog.release(STUDIO)

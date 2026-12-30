@@ -1,0 +1,35 @@
+name: profile-backgrounds
+title: Profile Backgrounds
+repo: https://github.com/solutionengine/hermes-profile-backgrounds
+sha: e30ddfaf1c5b34f3c564d4173504ed692b9a0882
+description: >-
+  Give each Hermes profile its own background picture and opacity, so you can see at a glance which
+  profile a chat belongs to. Chats open side by side and new chats each show their own profile's
+  picture; the same profile name on two machines gets two pictures; a chat whose owner is not known
+  stays plain. The picture is a light tint in front of the chat, with opacity from 5% to 35%.
+  Disclosure — desktop-only (desktop/plugin.js, imports only @hermes/plugin-sdk and react): no backend,
+  agent tools, hooks, env vars, network calls or telemetry. The picture is drawn in the SDK's
+  chat.overlay slot; the plugin adds no stylesheet and selects none of the app's own markup. Chosen
+  pictures are copied into the plugin's own IndexedDB in the Desktop app's local profile and never
+  leave that computer.
+  ctx.storage keeps each profile's opacity and which profile owns each of the last 300 opened chats
+  (session id, machine id and profile name, no chat content).
+maintainer: solutionengine
+tier: community
+category: desktop
+requires_hermes: ">=1.1.2"
+version: "1.0.0"
+docs_url: https://github.com/solutionengine/hermes-profile-backgrounds/blob/e30ddfaf1c5b34f3c564d4173504ed692b9a0882/README.md
+screenshots:
+  - https://raw.githubusercontent.com/solutionengine/hermes-profile-backgrounds/e30ddfaf1c5b34f3c564d4173504ed692b9a0882/docs/screenshots/chats-light.png
+  - https://raw.githubusercontent.com/solutionengine/hermes-profile-backgrounds/e30ddfaf1c5b34f3c564d4173504ed692b9a0882/docs/screenshots/chats-dark.png
+  - https://raw.githubusercontent.com/solutionengine/hermes-profile-backgrounds/e30ddfaf1c5b34f3c564d4173504ed692b9a0882/docs/screenshots/settings.png
+platforms: []
+known_issues:
+  - "The picture is in front of the text. Over some pictures, links, quotes and code colours, and body text in low-contrast themes, can fall below 4.5:1 contrast at the highest opacity: lower it if text is hard to read."
+  - "While the message box is popped out of the chat, Desktop removes the layer the picture is drawn in, so pictures are hidden until it is docked again."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

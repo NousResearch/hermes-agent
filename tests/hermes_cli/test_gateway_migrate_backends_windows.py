@@ -170,7 +170,7 @@ def test_steps_never_use_posix_only_syntax_and_name_env_keys_without_values(tmp_
         joined = "\n".join(steps)
         assert "&&" not in joined and "chmod" not in joined and "sudo" not in joined
         assert steps[0].startswith("# these lines set HERMES_HOME")  # a home that is no profile: pinned per line
-        pinned = plan_mod.pin_hermes_home(str(tmp_path), "hermes", powershell=True)
+        pinned = plan_mod.pin_hermes_home(str(tmp_path), "hermes -p default", powershell=True)
         assert steps[-len(_TAIL):] == [s.replace(_H, pinned) for s in _TAIL]
         assert f"HERMES_DASHBOARD_BASIC_AUTH_PASSWORD from the old backend's environment into {tmp_path / '.env'}" \
             in joined

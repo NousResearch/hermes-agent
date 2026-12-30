@@ -133,5 +133,6 @@ def test_the_refusal_names_a_sign_in_plugin_the_config_disables(
     code, err = _run_gateway_through_the_listener(monkeypatch, capsys)
 
     assert code == 78, "only a config edit can clear this"
-    assert "hermes plugins enable dashboard_auth/nous" in err
+    assert "plugins enable dashboard_auth/nous`" in err
+    assert str(get_hermes_home() / "config.yaml") in err
     assert "disk-cleanup" not in err, "a plugin that provides no sign-in is not the reason"

@@ -1027,8 +1027,8 @@ def _no_auth_provider_message(host: str) -> str:
     except Exception:
         pass
     skip_reasons.extend(
-        f"  • {key}: turned off by plugins.disabled in config.yaml, so its settings are not read. "
-        f"Run `hermes plugins enable {key}`, then restart."
+        f"  • {key}: turned off by plugins.disabled in {_active_config_path()}, so its settings are not read. "
+        f"{_plugin_enable_step(key)}"
         for key in _disabled_sign_in_plugins())
 
     # A listener that declares its own public URL (the gateway's Webapp: webapp.public_url) is
@@ -1097,11 +1097,8 @@ def _no_auth_provider_message(host: str) -> str:
         if has_creds and (set(disabled) & _BASIC_AUTH_PLUGIN_KEYS):
             fix_hint = (
                 "The 'basic' dashboard-auth plugin is in "
-                "plugins.disabled but dashboard.basic_auth is "
-                "configured.\n"
-                "Remove 'basic' from plugins.disabled (or run "
-                "`hermes plugins enable basic`), then restart the "
-                "dashboard.\n\n"
+                f"plugins.disabled in {_active_config_path()} but dashboard.basic_auth is "
+                f"configured.\n{_plugin_enable_step('basic')}\n\n"
             ) + fix_hint
     except Exception:
         pass
@@ -1112,6 +1109,24 @@ def _no_auth_provider_message(host: str) -> str:
     if skip_reasons:
         msg += "Bundled providers reported these issues:\n" + "\n".join(skip_reasons) + "\n\n"
     return msg + fix_hint
+
+
+def _active_config_path() -> Path:
+    from hermes_cli.config import get_config_path
+    return get_config_path()
+
+
+def _plugin_enable_step(key: str) -> str:
+    """How to turn plugin *key* back on for this process's own home. The command names that home: a bare
+    ``hermes`` follows the sticky ``hermes profile use`` profile and would edit another config."""
+    from hermes_cli.config_store import managed_key_refusal
+    from hermes_cli.gateway_migrate_backends_plan import hermes_command
+    from hermes_constants import get_hermes_home
+
+    if refusal := managed_key_refusal("plugins.disabled", "change"):
+        return refusal
+    hermes = hermes_command(str(get_hermes_home()), powershell=sys.platform == "win32")
+    return f"Run `{hermes} plugins enable {key}`, then restart this gateway or dashboard."
 
 
 def _disabled_sign_in_plugins() -> list[str]:

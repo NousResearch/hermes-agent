@@ -278,7 +278,8 @@ def hermes_command(home: Optional[str], *, powershell: bool = False) -> str:
       one such as ``~/.hermes/team``): ``-p`` resolves against the root the shell's own ``HERMES_HOME``
       names (``profiles.resolve_profile_env``), so that root is pinned too: ``HERMES_HOME=ROOT hermes -p
       NAME`` (:func:`pin_hermes_home`).
-    - A home that is no profile: ``HERMES_HOME=HOME hermes``.
+    - A home that is no profile: ``HERMES_HOME=HOME hermes -p default``; without the ``-p`` a home inside the
+      standard root would still follow the sticky choice.
     *powershell* quotes the pin for PowerShell."""
     from hermes_constants import profile_name_for_home
     if not home:
@@ -286,7 +287,7 @@ def hermes_command(home: Optional[str], *, powershell: bool = False) -> str:
     name = profile_name_for_home(home)
     root = _profile_root(home, name)
     if not name or root is None:
-        return pin_hermes_home(home, "hermes", powershell=powershell)
+        return pin_hermes_home(home, "hermes -p default", powershell=powershell)
     command = f"hermes -p {name}"
     return command if _is_standard_root(root) else pin_hermes_home(root, command, powershell=powershell)
 

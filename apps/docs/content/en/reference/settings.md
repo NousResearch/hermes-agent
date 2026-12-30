@@ -136,6 +136,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 |---|---|---|---|---|
 | `auth.adopt_external_logins` | `true` |  |  | [Credential Pools](../user-guide/features/credential-pools.md) |
 | `auth.codex_login_flow` | `"device_code"` |  |  | [Credential Pools](../user-guide/features/credential-pools.md) |
+| `auth.inherit_default_logins` | `true` |  |  | [Agents: Running Multiple Agents (#profiles-running-multiple-agents)](../user-guide/profiles.md) |
 
 ## auxiliary [#auxiliary]
 

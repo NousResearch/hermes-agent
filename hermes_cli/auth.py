@@ -34,7 +34,7 @@ from agent.auxiliary_unavailable import no_provider_message_for_profile
 from hermes_cli._subprocess_compat import pid_exists_stdlib
 from hermes_constants import OPENROUTER_BASE_URL, display_hermes_home, hermes_home_key, mkdir_under_hermes_home, secure_parent_dir
 from agent.credential_persistence import sanitize_borrowed_credential_payload
-from hermes_cli.auth_store_paths import _resolved_key, open_lock_file, same_dir, store_lock_path
+from hermes_cli.auth_store_paths import _resolved_key, open_lock_file, store_lock_path
 from hermes_cli.auth_store_read import read_store_text
 from utils import atomic_json_write, env_float, file_cache_version, is_truthy_value
 from hermes_cli.auth_zai_kimi import (
@@ -93,8 +93,8 @@ from hermes_cli.auth_openrouter import _openrouter_pkce_login, get_openrouter_au
 from hermes_cli.guest_handoff import note_store_write
 from hermes_cli.auth_qwen import (
     _qwen_access_token_is_expiring, _qwen_base_url, _qwen_cli_auth_path, _read_qwen_cli_tokens,
-    _refresh_qwen_cli_tokens, _save_qwen_cli_tokens, get_qwen_auth_status,
-    resolve_qwen_runtime_credentials)
+    _refresh_qwen_cli_tokens, _save_qwen_cli_tokens, get_qwen_auth_status, resolve_qwen_runtime_credentials)
+from hermes_cli.login_inheritance import inherits_default_logins, login_setting_held, root_auth_file_path
 from hermes_cli.auth_constants import (
     _decode_jwt_claims, jwt_expiring, AUTH_STORE_VERSION, CLI_LOGIN_REFUSAL_CODES, AUTH_LOCK_TIMEOUT_SECONDS, DEFAULT_NOUS_PORTAL_URL,
     DEFAULT_NOUS_INFERENCE_URL, DEFAULT_NOUS_CLIENT_ID, NOUS_BILLING_MANAGE_SCOPE,
@@ -495,15 +495,11 @@ def _auth_file_path() -> Path:
 
 
 def _global_auth_file_path() -> Optional[Path]:
-    """Global-root auth.json in profile mode; None when profile and global root are the same dir.
+    """Global-root auth.json in profile mode; None at the root itself or with ``auth.inherit_default_logins: false``.
 
     Read-only fallback path, so no pytest seat belt here (it lives on ``_auth_file_path()``)."""
-    try:
-        from hermes_constants import get_default_hermes_root
-        global_root = get_default_hermes_root()
-    except Exception:
-        return None
-    return None if same_dir(get_hermes_home(), global_root) else global_root / "auth.json"
+    root = root_auth_file_path()
+    return root if root is not None and inherits_default_logins() else None
 
 
 def _load_global_auth_store() -> dict[str, Any]:
@@ -705,7 +701,7 @@ def _auth_store_lock(
     ``_nous_shared_store_lock`` SECOND (inner), else deadlock against a concurrent shared import."""
     auth_path = target_path if target_path is not None else _auth_file_path()
     lock_path = store_lock_path(auth_path)
-    with _file_lock(
+    with login_setting_held(), _file_lock(
         lock_path, _auth_lock_holder_for(auth_path), timeout_seconds,
         f"Timed out waiting for auth store lock ({lock_path})"):
         yield

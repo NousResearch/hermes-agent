@@ -181,7 +181,7 @@ def test_a_held_one_shot_runs_again_only_after_a_person_rearms_it(cron_store, mo
     path.write_text(_MARKER, encoding="utf-8")
     ok, _doc, _alert, error = _run(cron_store, job_id)
     cron_store.mark_job_run(job_id, ok, error)
-    assert ok is False and "resume the job from the command line and run it now" in error
+    assert ok is False and "from the command line and run it now, or ask Hermes to create it again as a new job" in error
     assert cron_store.effective_job_state(cron_store.get_job(job_id)) == "paused"
     cron_store.rearm_oneshot(job_id, (cron_store._hermes_now() + cron_store.timedelta(hours=1)).isoformat())
     assert _run(cron_store, job_id)[0] is True and path.with_name("ran").exists()

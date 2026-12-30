@@ -94,7 +94,7 @@ def hold_reason(job: dict[str, Any]) -> Optional[str]:
         return None
     names = " and ".join(dict.fromkeys(job[key] for key in changed))
     how = ("It is paused. To approve the new version, resume the job from the command line and run it now, "
-           "or ask Hermes to schedule it again." if runs_once(job)
+           "or ask Hermes to create it again as a new job." if runs_once(job)
            else "To approve the new version, ask Hermes to resume this job, or resume it from the command line. "
                 "If the approved version comes back, the job runs again.")
     return f"{_HELD}{names} changed after you approved it. {how}"

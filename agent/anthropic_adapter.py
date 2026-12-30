@@ -31,6 +31,7 @@ from agent.anthropic_message_convert import (
     convert_messages_to_anthropic, convert_tools_to_anthropic, wire_model_name,
 )
 from agent.errors import EmptyStreamError, RedirectRefusedError
+from agent.header_merge import merge_headers_ci
 from agent.sdk_transform_bypass import bypass_anthropic_sdk_request_transform
 from agent.tool_history_as_text import tool_history_for_request
 
@@ -553,7 +554,10 @@ def _new_sdk_client(sdk, kwargs: dict[str, Any], headers: dict[str, str], route:
     # Per-provider ``custom_providers[].extra_headers`` last: the most specific config level wins
     # over the SDK User-Agent and the attribution/beta sets above, on every builder path (init,
     # /model switch, rebuild, auxiliary) — the OpenAI-wire clients already do this (#24293, #9721).
-    merged.update(_custom_provider_extra_headers(route or kwargs.get("base_url"), *identity, kwargs.get("api_key") or kwargs.get("auth_token")))
+    extra = merge_headers_ci(_custom_provider_extra_headers(
+        route or kwargs.get("base_url"), *identity, kwargs.get("api_key") or kwargs.get("auth_token")))
+    replaced = {name.lower() for name in extra}  # case-insensitive; ``Omit()`` values above must survive as objects
+    merged = {**{k: v for k, v in merged.items() if k.lower() not in replaced}, **extra}
     if merged:
         kwargs["default_headers"] = merged
     client = install_llm_response_hook(sdk.Anthropic(**kwargs))

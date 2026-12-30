@@ -135,7 +135,10 @@ declareKeybindAvailability('nav.forward', $portalPreferred)
 // "New agent" is the redesign's Agents-page button; classic has no such action, so ⌘N stays New chat.
 declareKeybindAvailability('agents.new', $portalPreferred)
 // The redesigned shell has no Command Center overlay; its chord would open nothing.
-declareKeybindAvailability('nav.commandCenter', computed([$portalShell], portal => !portal))
+declareKeybindAvailability(
+  'nav.commandCenter',
+  computed([$portalShell], portal => !portal)
+)
 
 /** Live combos for an action: explicit binding → stored override → default. */
 export function bindingsFor(id: string, bindings: KeybindBindings = $bindings.get()): string[] {

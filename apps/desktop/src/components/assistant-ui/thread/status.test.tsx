@@ -5,7 +5,12 @@ import { __resetElapsedTimerRegistryForTests } from '@/components/chat/activity-
 import { I18nProvider } from '@/i18n'
 import { $hudMode } from '@/store/hud'
 import { type ApprovalRequest, clearAllPrompts, setApprovalRequest } from '@/store/prompts'
-import { $providerWaitSessions, $thinkingSessions, setSessionModelThinking, setSessionProviderWait } from '@/store/provider-wait'
+import {
+  $providerWaitSessions,
+  $thinkingSessions,
+  setSessionModelThinking,
+  setSessionProviderWait
+} from '@/store/provider-wait'
 import { $activeSessionId, $currentModel, $turnStartedAt } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -155,7 +160,11 @@ describe('ResponseLoadingIndicator timer', () => {
   it.each([
     ['a computer-use card in ordinary chat', false, COMPUTER_USE],
     ['a terminal card in the HUD', true, { command: 'rm -rf build', description: 'recursive delete' }],
-    ['a site card in the HUD', true, { command: '', description: '', kind: 'network', target: { host: 'example.com' } }],
+    [
+      'a site card in the HUD',
+      true,
+      { command: '', description: '', kind: 'network', target: { host: 'example.com' } }
+    ],
     ['a folder card in the HUD', true, { command: '', description: '', kind: 'access', target: { path: '/tmp' } }]
   ])('keeps the wait and its clock under %s', (_, hud, card) => {
     $hudMode.set(hud)

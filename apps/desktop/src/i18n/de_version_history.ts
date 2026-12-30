@@ -9,14 +9,17 @@ export const deVersionHistory: VersionHistoryTranslations = {
   emptyTitle: 'Noch keine gespeicherten Versionen',
   emptyBody: 'Hermes speichert eine Version, bevor es eine Datei ändert. Diese Datei ist noch in keiner enthalten.',
   disabledTitle: 'Checkpoints sind ausgeschaltet',
-  disabledBody: 'Schalte Checkpoints unter Einstellungen → Sicherheit ein, dann speichert Hermes eine Version, bevor es eine Datei ändert.',
+  disabledBody:
+    'Schalte Checkpoints unter Einstellungen → Sicherheit ein, dann speichert Hermes eine Version, bevor es eine Datei ändert.',
   openSettings: 'Checkpoint-Einstellungen öffnen',
   unsupportedTitle: 'Der Versionsverlauf ist hier nicht verfügbar',
-  unsupportedBody: 'Diese Unterhaltung läuft auf einem älteren Hermes. Aktualisiere es, um Dateiversionen anzusehen und wiederherzustellen.',
+  unsupportedBody:
+    'Diese Unterhaltung läuft auf einem älteren Hermes. Aktualisiere es, um Dateiversionen anzusehen und wiederherzustellen.',
   noSessionTitle: 'Öffne zuerst die Unterhaltung',
   noSessionBody: 'Öffne eine Unterhaltung im selben Projektordner, um die gespeicherten Versionen zu sehen.',
   sandboxTitle: 'Keine Versionen für diesen Ordner',
-  sandboxBody: 'Diese Unterhaltung arbeitet in einem Container oder über SSH. Hermes behält Versionen nur für Ordner auf dem Computer, auf dem es läuft.',
+  sandboxBody:
+    'Diese Unterhaltung arbeitet in einem Container oder über SSH. Hermes behält Versionen nur für Ordner auf dem Computer, auf dem es läuft.',
   current: 'Aktuell',
   beforeEdit: 'Vor einer Dateiänderung',
   beforeCommand: command => `Vor dem Ausführen von: ${command}`,
@@ -28,9 +31,12 @@ export const deVersionHistory: VersionHistoryTranslations = {
   restore: 'Diese Version wiederherstellen',
   restoring: 'Wird wiederhergestellt…',
   confirmTitle: name => `${name} wiederherstellen?`,
-  confirmBody: when => `Die Datei wird auf die Version vom ${when} zurückgesetzt. Ihr aktueller Inhalt wird ersetzt. Andere Dateien und diese Unterhaltung bleiben unverändert.`,
+  confirmBody: when =>
+    `Die Datei wird auf die Version vom ${when} zurückgesetzt. Ihr aktueller Inhalt wird ersetzt. Andere Dateien und diese Unterhaltung bleiben unverändert.`,
   restored: when => `Version vom ${when} wiederhergestellt.`,
-  conflict: 'Es wurde nichts wiederhergestellt, weil sich die Datei nach dem Öffnen dieses Vergleichs geändert hat. Der Vergleich ist jetzt aktuell: Prüfe ihn und stelle dann erneut wieder her.',
+  conflict:
+    'Es wurde nichts wiederhergestellt, weil sich die Datei nach dem Öffnen dieses Vergleichs geändert hat. Der Vergleich ist jetzt aktuell: Prüfe ihn und stelle dann erneut wieder her.',
   restoreFailed: reason => `Die Datei wurde nicht wiederhergestellt. ${reason}`,
-  unsaved: 'Diese Datei hat in der Vorschau ungespeicherte Änderungen. Speichere oder verwirf sie, bevor du eine Version wiederherstellst.'
+  unsaved:
+    'Diese Datei hat in der Vorschau ungespeicherte Änderungen. Speichere oder verwirf sie, bevor du eine Version wiederherstellst.'
 }

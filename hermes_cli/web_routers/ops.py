@@ -25,6 +25,7 @@ from hermes_cli.config import redact_key
 from hermes_cli.config_backend import ConfigBackendUnavailable, require_file_tooling
 from hermes_cli.profile_env import is_process_home
 from hermes_cli.web_deps import late
+from hermes_cli.web_server_dashboard import _invalidate_plugins_hub_cache
 from hermes_cli.web_server_files import _path_is_under
 from hermes_cli.web_server_gateway import _restart_gateway_after
 from hermes_cli.web_server_memory import _normalize_memory_provider_name, _require_memory_provider_ready
@@ -568,6 +569,7 @@ async def set_memory_provider(body: MemoryProviderSelect, profile: Optional[str]
                 cfg["memory"] = {}
             cfg["memory"]["provider"] = provider
             save_config(cfg)
+        _invalidate_plugins_hub_cache()
         return {"ok": True, "active": provider}
 
     return await asyncio.to_thread(_run)

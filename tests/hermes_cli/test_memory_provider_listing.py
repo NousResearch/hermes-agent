@@ -213,6 +213,74 @@ def test_selecting_a_listed_provider_loads_and_checks_only_that_one(client, inst
     assert row["status"] == "ready" and "not_loaded" not in row
 
 
+def _hub_shows(client, query="") -> tuple[str, dict[str, bool]]:
+    """The provider the Plugins page shows as active, and which of the listed ones it shows as loaded."""
+    providers = client.get(f"/api/dashboard/plugins/hub{query}").json()["providers"]
+    return providers["memory_provider"], {
+        row["name"]: "not_loaded" not in row for row in providers["memory_options"] if row["name"] in ("notes", "alpha")}
+
+
+@pytest.fixture
+def lasting_hub(monkeypatch):
+    """The Plugins page data stays cached for the whole test, however slow the machine is."""
+    from hermes_cli import web_server_dashboard
+
+    monkeypatch.setattr(web_server_dashboard, "_PLUGINS_HUB_CACHE_TTL_SECONDS", 3600.0)
+
+
+@pytest.mark.parametrize(("path", "body"), [
+    ("/api/memory/provider", {"provider": "notes"}),
+    ("/api/config", {"config": {"memory": {"provider": "notes"}}}),
+    ("/api/config/raw", {"yaml_text": "memory:\n  provider: notes\n"}),
+])
+def test_the_plugins_page_shows_a_provider_change_at_once(client, install, lasting_hub, path, body):
+    install("user", "notes")
+    install("user", "alpha")
+    _config(selected="alpha")
+    assert _hub_shows(client) == ("alpha", {"alpha": True, "notes": False})
+
+    resp = client.put(path, json=body)
+
+    assert resp.status_code == 200, resp.text
+    assert _hub_shows(client) == ("notes", {"alpha": False, "notes": True})
+
+
+def test_the_plugins_page_shows_a_provider_enabled_by_another_process_at_once(client, install, lasting_hub):
+    from hermes_constants import get_hermes_home
+
+    install("user")
+    _config()
+    assert _hub_shows(client) == ("", {"notes": False})
+
+    _config(enabled=["notes"])  # what `hermes plugins enable` saves before it calls the route
+    resp = client.post("/api/dashboard/agent-plugins/activate", json={"name": "notes", "home": str(get_hermes_home())})
+
+    assert resp.status_code == 200 and resp.json()["ok"] is True, resp.text
+    assert _hub_shows(client) == ("", {"notes": True})
+
+
+def test_the_plugins_page_of_a_named_profile_shows_a_provider_change_at_once(
+        client, install, lasting_hub, monkeypatch, tmp_path):
+    from hermes_cli import profiles
+    from hermes_constants import get_hermes_home
+
+    home = get_hermes_home()
+    beta = home / "profiles" / "beta"
+    monkeypatch.setattr(profiles, "_get_default_hermes_home", lambda: home)
+    monkeypatch.setattr(profiles, "_get_profiles_root", lambda: home / "profiles")
+    install("user", "notes")
+    _config(selected="notes")
+    _Install(tmp_path, "alpha").write(beta / "plugins" / "alpha")
+    (beta / "config.yaml").write_text(json.dumps({"memory": {"provider": ""}}))
+    assert _hub_shows(client, "?profile=beta") == ("", {"alpha": False})
+
+    resp = client.put("/api/memory/provider?profile=beta", json={"provider": "alpha"})
+
+    assert resp.status_code == 200, resp.text
+    assert _hub_shows(client, "?profile=beta") == ("alpha", {"alpha": True})
+    assert _hub_shows(client) == ("notes", {"notes": True})
+
+
 def test_opening_or_setting_up_one_provider_answers_for_that_one(client, install, alpha):
     notes = install("user", schema=[{"key": "token", "required": True}])
     _config()

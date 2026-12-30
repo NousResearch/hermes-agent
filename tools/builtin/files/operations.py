@@ -968,7 +968,7 @@ class ShellFileOperations(FileOperations):
         """Read ``path`` as UTF-16 transcoded to UTF-8, or None (caller falls back
         to the binary-file error). Skips known-binary extensions and files over
         10 MiB. ``path`` must already be expanded."""
-        if has_binary_extension(path) or file_size is None or file_size > self._UTF16_MAX_BYTES:
+        if has_binary_extension(path) or (file_size is not None and file_size > self._UTF16_MAX_BYTES):
             return None
         snippet = (
             "import sys, json, os\n"
@@ -1097,6 +1097,7 @@ class ShellFileOperations(FileOperations):
         status = _strip_terminal_fence_leaks(status_seg).split()
         try:
             sample_rc, read_rc = int(status[0]), int(status[1])
+            cut_adds_newline = self._newline_flag(status[2]) if len(status) > 2 else True
         except (IndexError, ValueError):
             logger.debug(
                 "read_file: compound probe for %s has unparseable status %r; "
@@ -1133,7 +1134,8 @@ class ShellFileOperations(FileOperations):
         lost_tail = file_ends_with_newline is None and total_lines <= end_line and (
             file_size or total_lines or page_seg)
         if lost_tail or self._page_is_short(
-                page_seg, offset, end_line, self._line_count(total_lines, file_size, file_ends_with_newline)):
+                page_seg, offset, end_line, self._line_count(total_lines, file_size, file_ends_with_newline),
+                file_ends_with_newline, cut_adds_newline):
             logger.debug("read_file: compound probe for %s returned %d of its page's lines; "
                          "falling back to sequential probes", path, page_seg.count("\n"))
             return self._read_file_sequential(path, offset, limit)
@@ -1301,7 +1303,7 @@ class ShellFileOperations(FileOperations):
             f" | cut -b1-{line_clamp_bytes} 2>/dev/null; __hr=$?; {mark}; "
             f"wc -l < {arg} 2>/dev/null; {mark}; "
             f"tail -c 1 {arg} 2>/dev/null | wc -l; {mark}; "
-            f'echo "$__hs $__hr"; '
+            f'echo "$__hs $__hr $(printf x | cut -b1-1 2>/dev/null | wc -l)"; '
             f"elif [ -e {arg} ] || [ -L {arg} ]; then echo {NOT_REGULAR_SENTINEL}; "
             f"else echo {MISSING_SENTINEL}; fi")
 
@@ -1357,20 +1359,14 @@ class ShellFileOperations(FileOperations):
         if is_binary:
             return self._read_binary_file(path, offset, limit, file_size, sample_bytes)
 
-        # Clamp each line to a byte budget IN THE SHELL so a 400MB single-line file
-        # never crosses the exec transport. 4*max+1 BYTES (not max+1): ``cut -b`` can
-        # split a multibyte codepoint, and a tighter byte clamp would yield fewer
-        # CHARS than max so the Python clamp in _add_line_numbers would never fire
-        # (silent truncation). UTF-8 codepoints are ≤4 bytes, so every over-long
-        # line still trips the char clamp, which also drops a boundary-split U+FFFD.
+        # 4*max+1 bytes: ``cut -b`` can split a multibyte codepoint; the char clamp still fires.
         from tools.results import get_max_line_length
         line_clamp_bytes = 4 * get_max_line_length() + 1
         end_line = offset + limit - 1
         page_cmd = f"sed -n '{offset},{end_line}p' {self._escape_shell_arg(path)} | cut -b1-{line_clamp_bytes}"
-        read_result = self._exec(page_cmd)
-        if read_result.exit_code != 0:
-            return ReadResult(error=f"Failed to read file: {read_result.stdout}")
-        read_output = read_result.stdout
+        read_output, failed = self._read_fenced_page(page_cmd)
+        if failed is not None:
+            return failed
 
         wc_result = self._exec(f"wc -l < {self._escape_shell_arg(path)}")
         try:
@@ -1378,9 +1374,7 @@ class ShellFileOperations(FileOperations):
         except ValueError:
             return self._incomplete_read_error("the line count was lost")
 
-        # Only the page reaching the file's final line can carry the ``cut`` newline
-        # artifact (see _assemble_read_result); probe the last byte just for that case. It also tells
-        # whether an empty or torn page lacks an unterminated last line. An empty file has no last byte.
+        # Last-byte probe only when the page can include the file's unterminated last line.
         file_ends_with_newline: Optional[bool] = None
         if total_lines <= end_line and (file_size or total_lines or read_output):
             tail_result = self._exec(f"tail -c 1 {self._escape_shell_arg(path)} | wc -l")
@@ -1388,17 +1382,33 @@ class ShellFileOperations(FileOperations):
             if tail_result.exit_code != 0 or file_ends_with_newline is None:
                 return self._incomplete_read_error("the end of the file was lost")
         known_lines = self._line_count(total_lines, file_size, file_ends_with_newline)
-        if self._page_is_short(read_output, offset, end_line, known_lines):
+        cut_adds_newline = self._cut_adds_newline(read_output)
+        if self._page_is_short(read_output, offset, end_line, known_lines,
+                               file_ends_with_newline, cut_adds_newline):
             # Lost lines, or a file that grew after the page was read: a second page is newer than the count.
-            read_result = self._exec(page_cmd)
-            if read_result.exit_code != 0:
-                return ReadResult(error=f"Failed to read file: {read_result.stdout}")
-            read_output = read_result.stdout
-            if self._page_is_short(read_output, offset, end_line, known_lines):
+            read_output, failed = self._read_fenced_page(page_cmd)
+            if failed is not None:
+                return failed
+            if self._page_is_short(read_output, offset, end_line, known_lines,
+                                   file_ends_with_newline, self._cut_adds_newline(read_output)):
                 return self._incomplete_read_error("some of the requested lines were lost")
         return self._assemble_read_result(
             read_output, offset=offset, end_line=end_line, total_lines=total_lines,
             file_size=file_size, file_ends_with_newline=file_ends_with_newline)
+
+    def _read_fenced_page(self, page_cmd: str) -> tuple[str, Optional[ReadResult]]:
+        segments, read_rc, result = self._fenced_read(page_cmd)
+        if segments is None:  # backend that does not echo the fence: keep the raw page
+            return (result.stdout, None) if result.exit_code == 0 else (
+                "", ReadResult(error=f"Failed to read file: {result.stdout}"))
+        if read_rc != 0:
+            return "", ReadResult(error=f"Failed to read file: {segments[0] or result.stdout}")
+        return segments[0], None
+
+    def _cut_adds_newline(self, page: str) -> Optional[bool]:
+        if not page or page.endswith("\n"):
+            return True
+        return self._newline_flag(self._exec("printf x | cut -b1-1 | wc -l").stdout)
 
     @staticmethod
     def _newline_flag(reply: str) -> Optional[bool]:
@@ -1408,18 +1418,22 @@ class ShellFileOperations(FileOperations):
     @staticmethod
     def _line_count(newlines: int, file_size: Optional[int], ends_with_newline: Optional[bool],
                     page: str = "") -> int:
-        """Lines in a file with ``newlines`` newline characters: a last line without one adds a line (#3907).
-        "The last byte is not a newline" is also what ``tail | wc -l`` says about no bytes at all, so that
-        line needs proof that the file has content."""
+        """``wc -l`` plus one when a nonempty file does not end with a newline (#3907)."""
         has_content = bool(newlines or file_size or page)
         return newlines + (1 if has_content and ends_with_newline is False else 0)
 
     @staticmethod
-    def _page_is_short(page: str, offset: int, end_line: int, known_lines: int) -> bool:
-        """Whether a raw ``sed | cut`` page lacks lines the file is known to have. ``cut`` ends every line with
-        a newline, the file's unterminated last one included, so a page that ends mid-line was torn."""
+    def _page_is_short(page: str, offset: int, end_line: int, known_lines: int,
+                       file_ends_with_newline: Optional[bool] = None,
+                       cut_adds_newline: Optional[bool] = True) -> bool:
+        """Whether a ``sed | cut`` page is missing lines. BSD ``cut`` may omit the last newline."""
+        expected = min(known_lines, end_line) - offset + 1
+        newlines = page.count("\n")
         tail = _strip_terminal_fence_leaks(page[page.rfind("\n") + 1:])
-        return bool(tail) or page.count("\n") < min(known_lines, end_line) - offset + 1
+        if (tail and cut_adds_newline is False and file_ends_with_newline is False
+                and known_lines <= end_line and newlines == expected - 1):
+            return False
+        return bool(tail) or newlines < expected
 
     @staticmethod
     def _incomplete_read_error(what: str) -> ReadResult:
@@ -1430,24 +1444,14 @@ class ShellFileOperations(FileOperations):
     def _assemble_read_result(self, read_output: str, *, offset: int, end_line: int,
                               total_lines: int, file_size: Optional[int],
                               file_ends_with_newline: Optional[bool]) -> ReadResult:
-        """Turn a raw ``sed | cut`` page into the final ``ReadResult``. Shared by every
-        read path so the BOM strip, pagination hint, ``cut`` newline-artifact fix and
-        the ambiguous-silence guards never drift apart. ``file_ends_with_newline`` is
-        None when the caller could not tell (artifact left alone, as before).
-        ``file_size`` is None when the backend gave no usable size."""
-        # ``wc -l`` counts newlines, not lines: a nonempty file whose last byte
-        # is not a newline holds one more line than the count (#3907). Adjust
-        # here — the single choke point — so total_lines, truncation, and the
-        # past-EOF guard agree on every read path (compound, sequential, native).
+        """Turn a raw ``sed | cut`` page into the final ``ReadResult``."""
+        read_output = _strip_terminal_fence_leaks(read_output)
         total_lines = self._line_count(total_lines, file_size, file_ends_with_newline, read_output)
-        # Empty content is indistinguishable from a broken tool: name the dead end. Every line of a page
-        # ends in a newline (``cut`` adds it), so an empty page is either an empty file, an offset past the
-        # end, or a page the transport lost (``sed`` failing is hidden behind ``cut``'s exit status).
+        # Empty page: empty file, past EOF, or a lost reply. Fence noise is stripped first.
         if not read_output and not offset > total_lines > 0:
             if file_size == 0 and total_lines == 0:
                 return ReadResult(content="", total_lines=0, file_size=0, hint="File is empty (0 bytes).")
             return self._incomplete_read_error("the requested lines were lost")
-        read_output = _strip_terminal_fence_leaks(read_output)
         if offset == 1:  # only the first chunk can carry a BOM (byte 0)
             read_output, _ = _strip_bom(read_output)
         truncated = total_lines > end_line
@@ -1455,8 +1459,7 @@ class ShellFileOperations(FileOperations):
         if truncated:
             hint = f"Use offset={end_line + 1} to continue reading (showing {offset}-{end_line} of {total_lines} lines)"
 
-        # ``cut`` always newline-terminates, so a file without a trailing newline
-        # would grow a phantom empty last line; strip it when the last byte says so.
+        # GNU ``cut`` adds a newline the file did not have; strip that artifact.
         if not truncated and read_output.endswith('\n') and file_ends_with_newline is False:
             read_output = read_output[:-1]
 
@@ -1541,12 +1544,14 @@ class ShellFileOperations(FileOperations):
             return self._not_regular_error(path)
         if status not in ("ok", "bad_size"):
             return self._env_unavailable_error(path, status)
+        if status == "bad_size":
+            file_size = None
         if self._is_image(path):
             return ReadResult(is_image=True, is_binary=True, file_size=file_size)
         is_binary, sample_bytes = self._detect_binary(path)
         if is_binary:
             return ReadResult(is_binary=True, file_size=file_size, error=describe_binary_file(sample_bytes, file_size))
-        if file_size > _RAW_READ_MAX_BYTES:
+        if file_size is not None and file_size > _RAW_READ_MAX_BYTES:
             return ReadResult(
                 file_size=file_size, _too_large=True,
                 error=(f"File is too large ({file_size:,} bytes, limit is "

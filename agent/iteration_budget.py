@@ -12,6 +12,17 @@ import math
 import threading
 
 
+def with_run_budget_notice(context: str, seconds: float | None) -> str:
+    """Add opening guidance only to turns with a wall-clock budget."""
+    if not seconds:
+        return context
+    notice = (
+        f"[SYSTEM NOTICE — run time budget] This turn has a {seconds:g}s wall-clock budget. "
+        "Produce a working result early, then use the remaining time to verify and refine it."
+    )
+    return f"{context}\n\n{notice}" if context else notice
+
+
 def normalize_budget_warning_ratio(value) -> float | None:
     """A finite ratio strictly between zero and one, or None (feature off)."""
     if value is None or isinstance(value, bool):

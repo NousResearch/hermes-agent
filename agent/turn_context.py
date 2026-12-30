@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from agent.compaction.conversation_compression import recover_rotated_compression_session
-from agent.iteration_budget import IterationBudget
+from agent.iteration_budget import IterationBudget, with_run_budget_notice
 from agent.request_tool_rows import tool_call_projection
 from agent.memory_context import build_memory_context_block, sanitize_context
 from agent.memory_provider import is_trivial_prompt
@@ -1200,13 +1200,7 @@ def _merge_gateway_notes(
         and isinstance(messages[current_turn_user_idx], dict)
         else None
     )
-    # Freeze the opening guidance in the same replayable user context as plugin notes.
-    if budget := getattr(agent, "run_budget_seconds", None):
-        guidance = (
-            f"[SYSTEM NOTICE — run time budget] This turn has a {budget:g}s wall-clock budget. "
-            "Produce a working result early, then use the remaining time to verify and refine it."
-        )
-        plugin_user_context = f"{plugin_user_context}\n\n{guidance}" if plugin_user_context else guidance
+    plugin_user_context = with_run_budget_notice(plugin_user_context, getattr(agent, "run_budget_seconds", None))
     _turn_notes = "\n\n".join(
         part for part in (spoken_note, consume_gateway_turn_context_notes(agent), pop_plugin_notices(agent),
                           consume_surface_switch_note(agent), consume_skills_index_note(agent),

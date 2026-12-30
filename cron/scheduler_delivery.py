@@ -813,8 +813,11 @@ def _deliver_to_bot_chat(job: dict, content: str, profile: str, *,
         home = (get_profile_dir(profile) if profile else source_home).resolve()
         from gateway.warning_notifications import warning_notifications_enabled
         from hermes_cli.config_effective import load_user_config_effective
-        suppress_notification = for_failure and not warning_notifications_enabled(
-            BOT_CHAT_POLICY_PLATFORM, load_user_config_effective(home / "config.yaml"))
+        suppress_notification = (
+            for_failure and not warning_notifications_enabled(
+                BOT_CHAT_POLICY_PLATFORM, load_user_config_effective(home / "config.yaml"))
+            or not for_failure and (not content.strip() or _sched._is_cron_silence_response(content))
+        )
         # run_one_job/claim_fire attach the durable execution id before delivery. The
         # transient fallback supports direct helper callers, never deduping recurring
         # runs by their (potentially identical) output or previous last_run timestamp.
@@ -829,9 +832,8 @@ def _deliver_to_bot_chat(job: dict, content: str, profile: str, *,
         receipt = read_delivery_result(home, key)
         target = f"bot-chat:{profile_label}"
         if receipt is None and suppress_notification:
-            # Suppression is a durable disposition, not a send: the failure notice is booked
-            # against the job and never handed to the owner (the target profile hides
-            # warning notifications).
+            # A hidden warning or a silent result (including an older queued payload) is
+            # a durable suppression, not a send. Preserve receipts that already exist.
             job.setdefault("_bot_chat_delivery_receipts", {})[target] = {
                 "status": "suppressed", "delivery_id": key}
             job["_notification_all_targets_suppressed"] = True

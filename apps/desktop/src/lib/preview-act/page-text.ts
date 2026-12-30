@@ -17,6 +17,12 @@ export interface FrameStep {
   of: number
 }
 
+/** What one tree must not say, and the elements around any of it. */
+interface Hidden {
+  around: Set<Node>
+  nodes: Set<Node>
+}
+
 /** Text, or a frame of another site and the hops from this document to it. */
 export type PageTextPart = string | { site: string; steps: FrameStep[] }
 
@@ -46,26 +52,50 @@ function pageTextInPage(doc: Document, secrets: SecretKit): PageTextPart[] {
 
     const held = tied(el)
 
-    return held.length > 0 && (secrets.repeats(held, raw(el)) || secrets.repeats(held, el.textContent || ''))
-  }
-
-  const withheld = (el: Element | null): boolean => {
-    for (let at = el; at; at = secrets.above(at)) {
-      if (secrets.isSecretControl(at)) {
-        return true
-      }
+    if (!held.length) {
+      return false
     }
 
-    return false
+    const shown = secrets.textOf(el)
+
+    return (
+      secrets.repeats(held, shown.text, !shown.whole) ||
+      secrets.repeats(held, raw(el)) ||
+      secrets.repeats(held, el.textContent || '')
+    )
+  }
+
+  const judged = new Map<Element, boolean>()
+
+  /** Is `node` secret, or inside something that is? */
+  const covered = (node: Node | null): boolean => {
+    const el = node && (node.nodeType === 1 ? (node as Element) : secrets.above(node))
+
+    if (!el) {
+      return false
+    }
+
+    let hide = judged.get(el)
+
+    if (hide === undefined) {
+      hide = secret(el) || covered(secrets.above(el))
+      judged.set(el, hide)
+    }
+
+    return hide
   }
 
   /** `node`'s text without that of the elements in `hidden`, taken apart the way
    *  `innerText` puts it together: words, and between them a number for how many
    *  line breaks belong there at least. */
-  const apart = (node: Element | ShadowRoot, hidden: Element[]): (number | string)[] => {
+  const apart = (node: Element | ShadowRoot, hidden: Hidden): (number | string)[] => {
     const text: (number | string)[] = []
 
     node.childNodes.forEach(child => {
+      if (hidden.nodes.has(child)) {
+        return
+      }
+
       if (child.nodeType === 3 && secrets.inked(child as Text)) {
         const { textTransform, whiteSpace } = styleOf(secrets.above(child)!)
         const words = /^(pre|break-spaces)/.test(whiteSpace) ? child.nodeValue! : child.nodeValue!.replace(/\s+/g, ' ')
@@ -123,14 +153,14 @@ function pageTextInPage(doc: Document, secrets: SecretKit): PageTextPart[] {
 
   /** Only an element around something hidden is taken apart, or one without a
    *  box; the rest is the browser's own answer. */
-  const read = (el: Element, hidden: Element[]): (number | string)[] => {
+  const read = (el: Element, hidden: Hidden): (number | string)[] => {
     const open = secrets.boxless(el)
 
-    if (hidden.indexOf(el) !== -1 || !(open || rendered(el))) {
+    if (hidden.nodes.has(el) || !(open || rendered(el))) {
       return []
     }
 
-    return open || hidden.some(node => el.contains(node)) ? apart(el, hidden) : [raw(el)]
+    return open || hidden.around.has(el) ? apart(el, hidden) : [raw(el)]
   }
 
   /** The hop to a frame, or null when the browser does not number it: a frame
@@ -156,8 +186,36 @@ function pageTextInPage(doc: Document, secrets: SecretKit): PageTextPart[] {
       box.height >= 3 &&
       rendered(frame) &&
       styleOf(frame).visibility !== 'hidden' &&
-      !withheld(frame)
+      !covered(frame)
     )
+  }
+
+  /** What `tree` shows that must stay out: its own secrets, and what it puts into
+   *  a component's slot that sits inside one. */
+  const hiddenIn = ({ inner, root }: PageTree): Hidden => {
+    const around = new Set<Node>()
+
+    // A field has no text for `innerText` to give away, so a page whose only
+    // secrets are its password boxes reads as any other page does.
+    const nodes = new Set<Node>(
+      Array.from(root.querySelectorAll(maybeSecret)).filter(el => (raw(el) + el.textContent).trim() && secret(el))
+    )
+
+    for (const { host, tree } of inner) {
+      for (const child of tree.root.nodeType === 11 ? Array.from(host.childNodes) : []) {
+        if (child.nodeType !== 8 && covered(child)) {
+          nodes.add(child)
+        }
+      }
+    }
+
+    nodes.forEach(node => {
+      for (let up = node.parentNode; up && !around.has(up); up = up.parentNode) {
+        around.add(up)
+      }
+    })
+
+    return { around, nodes }
   }
 
   /** `steps` leads to `tree`'s document, or is null when no list of hops does. */
@@ -165,18 +223,19 @@ function pageTextInPage(doc: Document, secrets: SecretKit): PageTextPart[] {
     const { root } = tree
     const body = root.nodeType === 9 ? (root as Document).body : null
 
-    // A field has no text for `innerText` to give away, so a page whose only
-    // secrets are its password boxes reads as any other page does.
-    const hidden = Array.from(root.querySelectorAll(maybeSecret)).filter(
-      el => (raw(el) + el.textContent).trim() && secret(el)
-    )
+    const hidden = hiddenIn(tree)
+    const top = body || (root as ShadowRoot).host
+
+    if (!top || covered(top)) {
+      return
+    }
 
     const text =
-      body && root === doc && !hidden.length && !secret(body)
-        ? raw(body)
-        : joined(body ? read(body, hidden) : root.nodeType === 11 ? apart(root as ShadowRoot, hidden) : [])
+      root === doc && !hidden.nodes.size
+        ? raw(top)
+        : joined(body ? read(body, hidden) : apart(root as ShadowRoot, hidden))
 
-    if (text.trim()) {
+    if (text.trim() && !secrets.repeats(tied(top), text)) {
       const at = root.nodeType === 9 && root !== doc ? (root as Document).location : null
 
       // The path only: a query or fragment can carry a sign-in token.
@@ -186,7 +245,7 @@ function pageTextInPage(doc: Document, secrets: SecretKit): PageTextPart[] {
     const inner = new Map(tree.inner.map(({ host, tree: below }) => [host, below]))
 
     tree.inner.forEach(({ host, tree: below }) => {
-      if (below.root.nodeType === 11 && (rendered(host) || secrets.boxless(host)) && !withheld(host)) {
+      if (below.root.nodeType === 11 && (rendered(host) || secrets.boxless(host))) {
         walk(below, steps)
       }
     })

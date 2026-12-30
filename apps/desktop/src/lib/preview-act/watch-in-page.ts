@@ -57,6 +57,8 @@ export interface WatchHolder {
   field?: Element[]
   /** The addressable subset, in document order. */
   nodes?: Element[]
+  /** Is this element still on the page, and every frame around it? */
+  live?: (el: Element) => boolean
   /** An element's box in this document's viewport, wherever its frame sits. */
   place?: (el: Element) => WatchSpot
 }
@@ -629,7 +631,7 @@ export function watchInPage(doc: Document, holder: WatchHolder, stage: WatchStag
 
       // A navigation or a re-render takes the element with it. The mark goes too
       // rather than hanging over whatever replaced it.
-      if (!mark.spec.a.isConnected) {
+      if (!(holder.live ? holder.live(mark.spec.a) : mark.spec.a.isConnected)) {
         if (mark.cell) {
           mark.cell.remove()
         }

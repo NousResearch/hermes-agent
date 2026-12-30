@@ -46,10 +46,8 @@ export function dropdownKit(doc: Document, secrets: SecretKit): DropdownKit {
    *  tied to the dropdown or to one of its options holds. Every answer below
    *  that quotes an option asks here first. */
   const readable = (el: Element): boolean => {
-    for (let up: Element | null = el; up; up = up.parentElement) {
-      if (secrets.isSecretControl(up)) {
-        return false
-      }
+    if (secrets.sheltered(el)) {
+      return false
     }
 
     const held = tied(el, true)

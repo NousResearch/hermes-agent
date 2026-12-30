@@ -77,13 +77,14 @@ export function buildActKit(doc: Document): ActKit {
   const visibility = visibilityKit(doc, doc.defaultView, secrets)
 
   const dropdown = dropdownKit(doc, secrets)
+  const targets = targetsKit(doc, secrets, visibility)
 
   return {
     dropdown,
     identity: identityKit(naming),
     naming,
-    sight: sightKit(doc, secrets, naming, visibility, dropdown, clickOnlyKit(naming, secrets, visibility)),
-    targets: targetsKit(doc, secrets, visibility),
+    sight: sightKit(doc, secrets, naming, visibility, dropdown, clickOnlyKit(naming, secrets, visibility), targets),
+    targets,
     visibility
   }
 }
@@ -105,6 +106,7 @@ export function actInPageCore(
   const { affinity, coin, shifted } = kit.identity
   const { bring, live, place, rectOf, visible } = kit.visibility
 
+  holder.live = live
   holder.place = place
 
   // Declared inside, not at module scope: this body is stringified and eval'd
@@ -132,6 +134,7 @@ export function actInPageCore(
     bound.name = entry.label || entry.value || ''
     bound.off = !!entry.disabled
     bound.options = kit.dropdown.keyOf(entry.options)
+    bound.selector = entry.selector
     bound.value = entry.value || ''
 
     return moved
@@ -213,6 +216,7 @@ export function actInPageCore(
 
       const now: PreviewActBinding = {
         el,
+        home: el.getRootNode(),
         label: entry.label,
         name: entry.label || entry.value || '',
         off: !!entry.disabled,
@@ -220,6 +224,7 @@ export function actInPageCore(
         path: anchorOf(el),
         ref: '',
         role: entry.role,
+        selector: entry.selector,
         stable: stableOf(el),
         value: entry.value || ''
       }
@@ -355,7 +360,7 @@ export function actInPageCore(
       return { error: 'Pass a ref from elements, or a CSS selector.' }
     }
 
-    return kit.targets.pick(selector)
+    return kit.targets.pick(selector, holder)
   }
 
   const describe = (el: Element) => {
@@ -641,12 +646,13 @@ export function actEngineSource(): string {
   var visibility = (${visibilityKit.toString()})(doc, doc.defaultView, secrets);
   var dropdown = (${dropdownKit.toString()})(doc, secrets);
   var clickOnly = (${clickOnlyKit.toString()})(naming, secrets, visibility);
+  var targets = (${targetsKit.toString()})(doc, secrets, visibility);
   var kit = {
     dropdown: dropdown,
     naming: naming,
     identity: (${identityKit.toString()})(naming),
-    sight: (${sightKit.toString()})(doc, secrets, naming, visibility, dropdown, clickOnly),
-    targets: (${targetsKit.toString()})(doc, secrets, visibility),
+    sight: (${sightKit.toString()})(doc, secrets, naming, visibility, dropdown, clickOnly, targets),
+    targets: targets,
     visibility: visibility
   };
   return (${actInPageCore.toString()})(doc, holder, action, kit);

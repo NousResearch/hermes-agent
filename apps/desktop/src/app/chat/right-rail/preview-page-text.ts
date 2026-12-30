@@ -54,8 +54,20 @@ async function sectionsOf(
   return (await Promise.all(sections)).flat()
 }
 
-export async function readPreviewPageText(guest: PreviewDriveGuest, signal: AbortSignal): Promise<string> {
-  const parts = partsOf(await runPreviewGuestScript(guest, pageTextSource(), signal))
+/** Which page this is, and which load of it. */
+const PAGE = "location.origin + location.pathname + location.search + ' ' + performance.timeOrigin"
 
-  return (await sectionsOf(guest, parts, [], 0, signal)).join('\n\n')
+export async function readPreviewPageText(guest: PreviewDriveGuest, signal: AbortSignal): Promise<string> {
+  const read = `({ page: ${PAGE}, parts: ${pageTextSource()} })`
+  const top = (await runPreviewGuestScript(guest, read, signal)) as null | { page?: unknown; parts?: unknown }
+  const parts = partsOf(top?.parts)
+  const sections = await sectionsOf(guest, parts, [], 0, signal)
+
+  // Frames of other sites are read one trip later. If the page moved on in
+  // between, their text and the address reported belong to another page.
+  if (parts.some(part => typeof part !== 'string') && (await runPreviewGuestScript(guest, PAGE, signal)) !== top?.page) {
+    throw new Error('The page changed while it was being read. Read it again.')
+  }
+
+  return sections.join('\n\n')
 }

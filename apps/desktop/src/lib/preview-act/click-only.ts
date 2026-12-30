@@ -15,8 +15,9 @@ import type { VisibilityKit } from './visibility'
 
 export interface ClickOnlyKit {
   /** Up to `room` click-only controls of a page whose ordinary ones match
-   *  `known`. */
-  find(tree: PageTree, known: string, room: number): Element[]
+   *  `known`. Those that also match `single` are one control with everything in
+   *  them; the others, such as a focusable box, can hold several. */
+  find(tree: PageTree, known: string, single: string, room: number): Element[]
 }
 
 export function clickOnlyKit(naming: NamingKit, secrets: SecretKit, visibility: VisibilityKit): ClickOnlyKit {
@@ -25,22 +26,40 @@ export function clickOnlyKit(naming: NamingKit, secrets: SecretKit, visibility: 
   /** Is there anything to `el` besides the ordinary controls inside it? They
    *  are listed already, so a box around them would only repeat them. */
   const adds = (el: Element, known: string): boolean => {
-    const inner = el.querySelectorAll(known)
-
     if (el.tagName === 'LABEL' && (el as HTMLLabelElement).control) {
       return false
     }
 
     let left = naming.labelOf(el)
 
-    for (let i = 0; i < inner.length && left; i++) {
-      left = left.replace(naming.labelOf(inner[i]), '')
+    let budget = 500
+
+    const without = (nodes: ArrayLike<Node>) => {
+      for (let i = 0; i < nodes.length && left && budget-- > 0; i++) {
+        if (nodes[i].nodeType === 1 && (nodes[i] as Element).matches(known)) {
+          left = left.replace(naming.labelOf(nodes[i] as Element), '')
+        } else {
+          without(secrets.inside(nodes[i]))
+        }
+      }
     }
+
+    without(secrets.inside(el))
 
     return /[^\s…]/.test(left)
   }
 
-  const find = (tree: PageTree, known: string, room: number): Element[] => {
+  const within = (el: Element, single: string): boolean => {
+    for (let up = secrets.above(el); up; up = secrets.above(up)) {
+      if (Element.prototype.matches.call(up, single)) {
+        return true
+      }
+    }
+
+    return false
+  }
+
+  const find = (tree: PageTree, known: string, single: string, room: number): Element[] => {
     const found: Element[] = []
     const hands = new Set<Element>()
 
@@ -57,11 +76,11 @@ export function clickOnlyKit(naming: NamingKit, secrets: SecretKit, visibility: 
       // control. One set on the whole page says nothing about anything on it.
       const up = secrets.above(el)
 
-      if ((up && hands.has(up)) || el.tagName === 'BODY' || el.tagName === 'HTML' || el.closest(known)) {
+      if ((up && hands.has(up)) || el.tagName === 'BODY' || el.tagName === 'HTML' || el.matches(known)) {
         continue
       }
 
-      if (adds(el, known) && visibility.visible(el)) {
+      if (!within(el, single) && adds(el, known) && visibility.visible(el)) {
         found.push(el)
       }
 

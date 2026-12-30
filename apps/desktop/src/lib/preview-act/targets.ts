@@ -6,20 +6,24 @@
  * factory shape.
  */
 
-import type { SecretKit } from '../preview-secret'
+import type { PageTree, SecretKit } from '../preview-secret'
 
+import type { PreviewActHolder } from './types'
 import type { VisibilityKit } from './visibility'
 
 export interface TargetsKit {
+  /** Would an action on `selector` land on `el`, and could it mean nothing in
+   *  another component or frame? Only then is the agent told the selector. */
+  leads(tree: PageTree, selector: string, el: Element): boolean
   /** What an inventory leaves out, in words: everything when it came back
    *  `empty`, and the controls of embedded pages of other sites. The browser
    *  keeps those from this page; unsaid, they are simply missing. */
   missing(empty: boolean): string | undefined
-  pick(selector: string): { el?: Element; error?: string }
+  pick(selector: string, holder: PreviewActHolder): { el?: Element; error?: string }
 }
 
 export function targetsKit(doc: Document, secrets: SecretKit, visibility: VisibilityKit): TargetsKit {
-  const { drawn, visible } = visibility
+  const { drawn, live, visible } = visibility
   // How many of a selector's matches may be asked whether they can be seen,
   // which forces layout.
   const most = 200
@@ -46,7 +50,27 @@ export function targetsKit(doc: Document, secrets: SecretKit, visibility: Visibi
     return (nothing + foreign()).trim() || undefined
   }
 
-  const pick = (selector: string): { el?: Element; error?: string } => {
+  // The first match a person could see, not the first in the markup: pages
+  // keep hidden copies of a control (a collapsed sidebar, an unopened menu).
+  // Failing that, one that is at least drawn: a see-through file input or
+  // checkbox still takes the click.
+  const first = (matches: Element[]): Element | undefined =>
+    matches.slice(0, most).find(visible) || matches.find(drawn)
+
+  const leads = (tree: PageTree, selector: string, el: Element): boolean => {
+    try {
+      const matches = secrets.search(tree, selector)
+      const home = el.getRootNode()
+
+      return matches.length > 1
+        ? matches.every(match => match.getRootNode() === home) && first(matches) === el
+        : matches[0] === el
+    } catch {
+      return false
+    }
+  }
+
+  const pick = (selector: string, holder: PreviewActHolder): { el?: Element; error?: string } => {
     let matches: Element[]
 
     try {
@@ -59,14 +83,19 @@ export function targetsKit(doc: Document, secrets: SecretKit, visibility: Visibi
       return { error: ('No element matches ' + selector + '. ' + foreign()).trim() }
     }
 
-    // The first match a person could see, not the first in the markup: pages
-    // keep hidden copies of a control (a collapsed sidebar, an unopened menu).
-    // Failing that, one that is at least drawn: a see-through file input or
-    // checkbox still takes the click.
-    const el = matches.slice(0, most).find(match => visible(match)) || matches.find(drawn)
+    const el = first(matches)
+    const told = (holder.book || []).find(bound => bound.selector === selector)
+
+    // The agent was told this selector for one control. If it now means one in
+    // another component or frame, the page changed under it.
+    if (el && told && told.el !== el && told.home !== el.getRootNode()) {
+      return live(told.el) && visible(told.el)
+        ? { el: told.el }
+        : { error: selector + ' now leads to another part of the page than when it was listed. Call elements again.' }
+    }
 
     return el ? { el } : { error: 'Only hidden elements match ' + selector + ', so nothing was done.' }
   }
 
-  return { missing, pick }
+  return { leads, missing, pick }
 }

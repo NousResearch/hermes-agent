@@ -11,6 +11,7 @@ import type { SecretKit } from '../preview-secret'
 import type { ClickOnlyKit } from './click-only'
 import type { DropdownKit } from './dropdown'
 import type { NamingKit } from './naming'
+import type { TargetsKit } from './targets'
 import type { PreviewElement } from './types'
 import type { VisibilityKit } from './visibility'
 
@@ -31,7 +32,8 @@ export function sightKit(
   naming: NamingKit,
   visibility: VisibilityKit,
   dropdown: DropdownKit,
-  clickOnly: ClickOnlyKit
+  clickOnly: ClickOnlyKit,
+  targets: TargetsKit
 ): SightKit {
   const { labelOf, selectorFor, stateOf, valueOf } = naming
   const { plant, search } = secrets
@@ -48,24 +50,31 @@ export function sightKit(
     // `at` is the place in the page's own order, which the answer keeps.
     const found: { at: number; el: Element; entry: PreviewElement }[] = []
 
-    const known =
+    const single =
       'a[href], button, input:not([type="hidden"]), select, textarea, summary, label[for], ' +
         '[role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="tab"], ' +
         '[role="menuitem"], [role="switch"], [role="option"], [role="combobox"], [role="searchbox"], ' +
-        '[role="textbox"], [contenteditable=""], [contenteditable="true"], [onclick], ' +
-        '[tabindex]:not([tabindex="-1"])'
+        '[role="textbox"], [contenteditable=""], [contenteditable="true"]'
+
+    const known = single + ', [onclick], [tabindex]:not([tabindex="-1"])'
 
     const tree = plant(doc)
     const candidates = search(tree, known)
 
-    const take = (el: Element, at: number, inView: boolean) => {
-      // Drawable from here on. The two lists diverge deliberately: the field is
-      // what is on screen to be outlined, the inventory is what the agent can
-      // name and reach — which includes things below the fold it will scroll to.
-      if (inView && field.length < maxMarks && onScreen(el)) {
+    // The two lists diverge deliberately: the field is what is on screen to be
+    // outlined, the inventory is what the agent can name and reach — which
+    // includes things below the fold it will scroll to.
+    const inView = (el: Element, reached: string): boolean => {
+      const seen = reached === 'now' && onScreen(el)
+
+      if (seen && field.length < maxMarks) {
         field.push(el)
       }
 
+      return seen
+    }
+
+    const take = (el: Element, at: number) => {
       if (found.length >= max) {
         return
       }
@@ -97,7 +106,7 @@ export function sightKit(
 
       const selector = selectorFor(el)
 
-      if (selector) {
+      if (selector && targets.leads(tree, selector, el)) {
         entry.selector = selector
       }
 
@@ -115,29 +124,31 @@ export function sightKit(
       found.push({ at, el, entry })
     }
 
+    // On a page with more controls than fit, what is on screen comes first, then
+    // what is further on, and last what takes a scroll back or in a box.
+    const below: number[] = []
     const later: number[] = []
 
     for (let at = 0; at < candidates.length && (found.length < max || field.length < maxMarks); at++) {
       const reached = reach(candidates[at])
 
-      if (reached === 'now') {
-        take(candidates[at], at, true)
+      if (inView(candidates[at], reached)) {
+        take(candidates[at], at)
       } else if (reached) {
-        later.push(at)
+        ;(reached === 'now' ? below : later).push(at)
       }
     }
 
+    below.forEach(at => take(candidates[at], at))
+
     // After the ordinary controls, and only for the room they left: a page that
     // puts a hand cursor on everything must not push out what is surely one.
-    clickOnly
-      .find(tree, known, max - found.length)
-      .forEach((el, nth) => take(el, candidates.length + nth, reach(el) === 'now'))
+    clickOnly.find(tree, known, single, max - found.length).forEach((el, nth) => {
+      inView(el, reach(el))
+      take(el, candidates.length + nth)
+    })
 
-    // What takes a scroll to see comes last for the room, so that on a page with
-    // more controls than fit, the ones in front of the reader are the ones told.
-    for (const at of later) {
-      take(candidates[at], at, false)
-    }
+    later.forEach(at => take(candidates[at], at))
 
     found.sort((a, b) => a.at - b.at)
 

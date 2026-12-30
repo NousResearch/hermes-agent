@@ -32,7 +32,8 @@ interface Stand {
 export interface VisibilityKit {
   /** Scroll the page so that `el` is in the middle of it. */
   bring(el: Element): void
-  /** Drawn with a size of its own, however small, see-through or covered. */
+  /** Drawn where a scroll can show it, however small or covered. Only a tick
+   *  box, radio or file input may be see-through. */
   drawn(el: Element): boolean
   /** Still on the page: attached, and so is every frame around it, each still
    *  showing the document the element belongs to. */
@@ -58,6 +59,7 @@ export function visibilityKit(doc: Document, win: null | Window, secrets: Secret
   // Frames already judged. A kit lives for one trip into the page, and an
   // embedded form asks about the same frame once per control.
   const frames = new Map<Element, '' | 'now' | 'scroll'>()
+  const unusable = new Map<Element, boolean>()
 
   const viewOf = (el: Element) => (el.ownerDocument === doc ? win : el.ownerDocument.defaultView)
 
@@ -66,10 +68,7 @@ export function visibilityKit(doc: Document, win: null | Window, secrets: Secret
       return { by: el, el, rect: el.getBoundingClientRect() }
     }
 
-    const slotted = el.localName === 'slot' ? (el as HTMLSlotElement).assignedNodes() : []
-    const inside = slotted.length ? slotted : Array.from((el.shadowRoot || el).childNodes)
-
-    for (const node of inside) {
+    for (const node of Array.from(secrets.inside(el))) {
       const at = node.nodeType === 1 ? stand(node as Element) : node.nodeType === 3 ? written(el, node as Text) : null
 
       if (at && at.rect.width >= 3 && at.rect.height >= 3 && shown(at.by)) {
@@ -106,7 +105,10 @@ export function visibilityKit(doc: Document, win: null | Window, secrets: Secret
   /** The elements that have a box among `els` and, for one that has none, what
    *  is inside it. */
   const boxes = (els: Element[]): Element[] =>
-    els.reduce<Element[]>((all, el) => all.concat(secrets.boxless(el) ? boxes(Array.from(el.children)) : el), [])
+    els.reduce<Element[]>((all, el) => all.concat(secrets.boxless(el) ? boxes(drawnIn(el)) : el), [])
+
+  const drawnIn = (el: Element): Element[] =>
+    Array.from(secrets.inside(el)).filter((node): node is Element => node.nodeType === 1)
 
   const rectOf = (el: Element): DOMRect => {
     const at = stand(el)
@@ -275,26 +277,25 @@ export function visibilityKit(doc: Document, win: null | Window, secrets: Secret
     return false
   }
 
-  /** Inside an `aria-hidden` or `inert` subtree. `closest` stops at a shadow
-   *  root, so ask again from each host. */
+  /** Inside an `aria-hidden` or `inert` subtree. */
   const withheld = (el: Element): boolean => {
-    for (let at: Element | null = el; at; ) {
-      if (at.closest('[aria-hidden="true"], [inert]')) {
-        return true
-      }
+    let off = unusable.get(el)
 
-      const root = Node.prototype.getRootNode.call(at) as ShadowRoot
+    if (off === undefined) {
+      const up = secrets.above(el)
 
-      at = root.nodeType === 11 ? root.host : null
+      off = Element.prototype.matches.call(el, '[aria-hidden="true"], [inert]') || (!!up && withheld(up))
+      unusable.set(el, off)
     }
 
-    return false
+    return off
   }
 
+  /** `above`, but not out of the frame: coordinates stop at its edge. */
   const climb = (el: Element): Element | null => {
-    const root = Node.prototype.getRootNode.call(el) as ShadowRoot
+    const up = secrets.above(el)
 
-    return el.assignedSlot || el.parentElement || (root.nodeType === 11 ? root.host : null)
+    return up && up.ownerDocument === el.ownerDocument ? up : null
   }
 
   const styleOf = (el: Element) => (viewOf(el) || win!).getComputedStyle(el)
@@ -381,7 +382,7 @@ export function visibilityKit(doc: Document, win: null | Window, secrets: Secret
     const top = around[0] ? box.getBoundingClientRect().top : 0
     const middle = top + box.clientHeight / 2
     // What is still to come below: how far the contents reach past the view.
-    const content = boxes(Array.from((around[0] ? box : el.ownerDocument.body).children))
+    const content = boxes(drawnIn(around[0] ? box : el.ownerDocument.body))
     const end = Math.max(...content.map(node => node.getBoundingClientRect().bottom))
 
     return edge.bottom <= middle
@@ -467,11 +468,16 @@ export function visibilityKit(doc: Document, win: null | Window, secrets: Secret
       const view = viewOf(at)
       const style = view && view.getComputedStyle ? view.getComputedStyle(at) : null
       const { rect } = spot
+      // Pages lay a see-through one of these over the button they draw.
+      const checkOpacity = !(one === el && /^(checkbox|file|radio)$/.test((el as HTMLInputElement).type))
 
       if (
-        (typeof seen === 'function' && !seen.call(at, { checkVisibilityCSS: true })) ||
-        (style && (style.display === 'none' || style.visibility === 'hidden')) ||
-        (!rect.width && !rect.height)
+        (typeof seen === 'function' && !seen.call(at, { checkOpacity, checkVisibilityCSS: true })) ||
+        (style &&
+          (style.display === 'none' || style.visibility === 'hidden' || (checkOpacity && style.opacity === '0'))) ||
+        (!rect.width && !rect.height) ||
+        withheld(one) ||
+        parked(one)
       ) {
         return false
       }

@@ -66,6 +66,13 @@ export function namingKit(doc: Document, secrets: SecretKit): NamingKit {
 
     labels.push(...(labelled ? [labelled] : []), ...(field || []))
 
+    // A component can put its label around the slot the field is given to.
+    for (let up = field && !labels.length ? secrets.above(el) : null; up; up = secrets.above(up)) {
+      if (up.localName === 'label' && up.getRootNode() !== root) {
+        labels.push(up)
+      }
+    }
+
     // The page pointing elsewhere for the name leaves the control's own text out.
     return labelled || secrets.isSecretControl(el) ? labels : labels.concat(el)
   }
@@ -116,28 +123,14 @@ export function namingKit(doc: Document, secrets: SecretKit): NamingKit {
   }
 
   /** The strongest identity signal the page offers, if it offers one. Nothing a
-   *  re-render does to the surrounding markup disturbs these. An id inside a
-   *  shadow tree is not one: every instance of a component repeats it. Inside
-   *  a frame it only says anything together with which frame that is. */
+   *  re-render does to the surrounding markup disturbs these. It says something
+   *  within one tree only: every instance of a component repeats it. */
   const stableOf = (el: Element): string => {
+    // An id inside a component says which part of the template this is, and the
+    // template can put another field there.
     const id = Node.prototype.getRootNode.call(el).nodeType === 11 ? '' : el.id
-    const own = id || el.getAttribute('data-testid') || el.getAttribute('name') || el.getAttribute('aria-label') || ''
 
-    return own && frameOf(el) + own
-  }
-
-  /** Which frame an element is in, as a prefix; empty in the top document. */
-  const frameOf = (el: Element): string => {
-    const view = el.ownerDocument === doc ? null : el.ownerDocument.defaultView
-    const frame = view ? view.frameElement : null
-
-    if (!frame) {
-      return ''
-    }
-
-    const nth = Array.from(frame.ownerDocument.querySelectorAll('iframe, frame')).indexOf(frame)
-
-    return frameOf(frame) + 'frame#' + (frame.id || frame.getAttribute('name') || nth) + '/'
+    return id || el.getAttribute('data-testid') || el.getAttribute('name') || el.getAttribute('aria-label') || ''
   }
 
   /** Handle stems by role, so a handle says what it is before it says which
@@ -215,12 +208,12 @@ export function namingKit(doc: Document, secrets: SecretKit): NamingKit {
     )
 
     if (!near) {
-      return frameOf(el) + 'root'
+      return 'root'
     }
 
     const named = near.getAttribute('aria-label') || ''
 
-    return frameOf(el) + near.tagName.toLowerCase() + (named ? '#' + slug(named) : '')
+    return near.tagName.toLowerCase() + (named ? '#' + slug(named) : '')
   }
 
   /** The element's own selector, when the page gives it one worth having.

@@ -119,6 +119,8 @@ export interface PreviewActResult {
 /** One element the agent has a handle on, remembered across actions. */
 export interface PreviewActBinding {
   el: Element
+  /** The document or shadow tree it lives in. */
+  home?: Node
   /** What it read as last time. Kept field by field rather than as one hash so
    *  a change can be reported as only the part that moved. */
   label: string
@@ -133,6 +135,8 @@ export interface PreviewActBinding {
   path: string
   ref: string
   role: string
+  /** The selector the agent was last told, if any. */
+  selector?: string
   /** `id` / `name` / `data-testid` / `aria-label`, if the page provides one.
    *  The strongest re-bind signal there is, and the only one a rewrite of the
    *  surrounding markup cannot disturb. */
@@ -159,6 +163,8 @@ export interface PreviewActHolder {
   /** An element's box in the top viewport, for the overlay: one inside a frame
    *  measures itself against the frame. */
   place?: (el: Element) => { height: number; left: number; top: number; width: number }
+  /** Is this element still on the page, and every frame around it? */
+  live?: (el: Element) => boolean
   /** URL the snapshot was taken on; a navigation retires every handle. */
   url?: string
 }

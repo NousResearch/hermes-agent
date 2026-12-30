@@ -162,3 +162,101 @@ test('controls without a box are judged, aimed at and picked by what is in them'
   expect(told.labels).toEqual(['Boxed', 'Card link', 'Just words', 'Low link', 'Click-only', 'Bare click-only'])
   expect(told.hits).toEqual(['Boxed', 'Just words', 'Low link'])
 })
+
+/** Put `shadow` into every `<x-box>` and let the engine and the reader answer. */
+async function told(light: string, shadow: string) {
+  await page.setContent(`<!doctype html><title>Slots</title><body><p>Around</p>${light}</body>`)
+
+  return page.evaluate(
+    ([html, engine, reader]) => {
+      document.querySelectorAll('x-box').forEach(host => (host.attachShadow({ mode: 'open' }).innerHTML = html))
+
+      for (const frame of document.querySelectorAll('iframe')) {
+        frame.contentDocument!.body.innerHTML = frame.dataset.words || ''
+      }
+
+      const seen = (0, eval)(engine)(document, {}, { kind: 'elements' })
+
+      return {
+        labels: seen.elements.map((entry: { label: string }) => entry.label) as string[],
+        // `chosen` is what picking an unknown option answers, which quotes the options there are.
+        said: JSON.stringify([
+          seen,
+          (0, eval)(reader),
+          ...Array.from(document.querySelectorAll('x-box > select'), () =>
+            (0, eval)(engine)(document, {}, { kind: 'type', selector: 'select', text: 'nope' })
+          )
+        ])
+      }
+    },
+    [shadow, actEngineSource(), pageTextSource()]
+  )
+}
+
+const PUT_IN: [string, string][] = [
+  ['bare text', SECRET],
+  ['span', `<span>${SECRET}</span>`],
+  ['button', `<button>${SECRET}</button>`],
+  ['button value', `<button value="${SECRET}">Go</button>`],
+  ['input', `<input value="${SECRET}">`],
+  ['textarea', `<textarea>${SECRET}</textarea>`],
+  ['select', `<select><option>${SECRET}</option><option>${SECRET}2</option></select>`],
+  ['hand cursor', `<div style="cursor:pointer">${SECRET}</div>`],
+  ['frame', `<iframe data-words="<p>${SECRET}</p><button>${SECRET}</button>"></iframe>`],
+  ['two halves', `<b>${SECRET.slice(0, 5)}</b><i>${SECRET.slice(5)}</i>`]
+]
+
+for (const [name, light] of PUT_IN) {
+  test(`${name} put into a component's protected slot stays out of everything the agent gets`, async () => {
+    for (const slot of ['<div data-secret><slot></slot></div>', '<slot data-secret></slot>', '<div autocomplete="one-time-code"><p><slot></slot></p></div>']) {
+      const { said } = await told(`<x-box>${light}</x-box>`, slot)
+
+      expect(said).toContain('Around')
+      expect(said).not.toContain(SECRET.slice(0, 5))
+      expect(said).not.toContain(SECRET.slice(5))
+    }
+
+    // The same words in an ordinary slot are there to be read.
+    if (!light.includes('value=')) {
+      expect((await told(`<x-box>${light}</x-box>`, '<div><slot></slot></div>')).said).toContain(SECRET.slice(0, 5))
+    }
+  })
+}
+
+test('a component inside a protected slot is not entered', async () => {
+  const { said } = await told(`<x-box><x-box></x-box></x-box>`, `<div data-secret><slot></slot><p>${SECRET}</p></div>`)
+
+  expect(said).not.toContain(SECRET)
+})
+
+for (const [name, light, shadow] of [
+  ['a hint component', '<input type="password" aria-describedby="h" value="PW"><x-box id="h"></x-box>', '<p>You typed PW</p>'],
+  ['a hint around a component', '<input type="password" aria-describedby="h" value="PW"><div id="h"><x-box></x-box></div>', '<b>PW1</b><i>PW2</i>'],
+  ['a label put into a slot', '<x-box>PW</x-box>', '<label for="pw"><slot></slot></label><input id="pw" type="password" value="PW">'],
+  ['a label around the slot of its field', '<x-box><input type="password" value="PW"></x-box>', '<label>Now PW <slot></slot></label>'],
+  ['a frame in the label', '<label for="p">Secret <iframe data-words="<p>PW</p>"></iframe></label><input id="p" type="password" value="PW">', '']
+] as const) {
+  test(`${name} that repeats a typed password is not read out`, async () => {
+    const fill = (html: string) =>
+      html.replaceAll('PW1', SECRET.slice(0, 5)).replaceAll('PW2', SECRET.slice(5)).replaceAll('PW', SECRET)
+    const { said } = await told(fill(light), fill(shadow))
+
+    expect(said).toContain('Around')
+    expect(said).not.toContain(SECRET)
+    expect(said).not.toContain(SECRET.slice(5))
+  })
+}
+
+test('controls that get their words through a slot are listed once, by those words', async () => {
+  const button = '<style>button{color:red}</style><button><slot>Fallback</slot></button>'
+
+  expect((await told('<x-box>Save</x-box><x-box></x-box>', button)).labels).toEqual(['Save', 'Fallback'])
+  expect((await told('<x-box style="cursor:pointer"><b style="cursor:pointer">Save</b></x-box>', button)).labels).toEqual(['Save'])
+  expect((await told('<x-box><input></x-box>', '<label>Full name <slot></slot></label>')).labels).toEqual(['Full name'])
+})
+
+test('a control put into an inert or aria-hidden wrapper is not offered', async () => {
+  for (const attr of ['inert', 'aria-hidden="true"']) {
+    expect((await told('<x-box><button>Off</button></x-box>', `<div ${attr}><slot></slot></div>`)).labels).toEqual([])
+  }
+})

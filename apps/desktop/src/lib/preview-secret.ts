@@ -24,8 +24,9 @@ export interface PageTree {
 }
 
 export interface SecretKit {
-  /** The element above `node`, stepping from an open shadow tree to its host
-   *  and from a same-origin frame's document to the frame. */
+  /** The element around `node` as the page is drawn: the slot it is put into,
+   *  else its parent, else the component or same-origin frame it is the top of.
+   *  Every question about what surrounds a node goes up this way. */
   above(node: Node): Element | null
   /** Has no box of its own (`display: contents`, the default of a slot). The
    *  browser calls it not visible, yet what is inside it is on show. */
@@ -38,6 +39,10 @@ export interface SecretKit {
   echoes(node: Element, text: string): boolean
   /** A form control or node whose contents must never leave the page. */
   isSecretControl(node: Element): boolean
+  /** What `node` is drawn with, the way back from `above`: a slot shows what was
+   *  put into it, else its own fallback, and a component its shadow tree. Every
+   *  question about what sits inside a node goes down this way. */
+  inside(node: Node): ArrayLike<Node>
   /** Is this text on the page to be read, whatever its parents are? */
   inked(text: Text): boolean
   /** Does a name, id, or autocomplete token read like a credential? */
@@ -49,6 +54,8 @@ export interface SecretKit {
   repeats(held: string[], text: string, cut?: boolean): boolean
   /** `deepQuery` over trees already found. */
   search(tree: PageTree, selector: string): Element[]
+  /** Is `node` marked as secret, or anything around it? */
+  sheltered(node: Node): boolean
   /** The origin a frame was pointed at, never its path or query, which can
    *  carry a sign-in token. Empty for a frame with no address of its own. */
   siteOf(frame: Element): string
@@ -134,15 +141,18 @@ export function secretKit(): SecretKit {
     return view ? view.frameElement : null
   }
 
-  // A component is marked on its host, not on the control it builds inside the
-  // host's shadow tree; an embedded form, on its frame or around it.
-  const hostMarked = (node: Element): boolean => {
-    for (let host = holderOf(node.getRootNode()); host; host = holderOf(host.getRootNode())) {
-      if (
-        host.closest('[data-secret]') ||
-        (host.getAttribute('type') || '').toLowerCase() === 'password' ||
-        looksSecret(host.getAttribute('autocomplete') || '')
-      ) {
+  // A form answers `getAttribute` with its control of that name, and any
+  // element's surroundings can be a form.
+  const attr = (node: Element, name: string): null | string => Element.prototype.getAttribute.call(node, name)
+
+  const marked = (node: Element): boolean =>
+    attr(node, 'data-secret') !== null || looksSecret(attr(node, 'autocomplete') || '')
+
+  // A component is marked on its host or on what it wraps its slot in, not on
+  // the control inside; an embedded form, on its frame or around it.
+  const surrounded = (node: Element): boolean => {
+    for (let up = above(node); up; up = above(up)) {
+      if (marked(up) || (attr(up, 'type') || '').toLowerCase() === 'password') {
         return true
       }
     }
@@ -157,25 +167,48 @@ export function secretKit(): SecretKit {
     if (
       wasPasswordBox(node) ||
       (tag === 'input' && type === 'hidden') ||
-      node.hasAttribute('data-secret') ||
-      looksSecret(node.getAttribute('autocomplete') || '')
+      marked(node)
     ) {
       return true
     }
 
-    if (tag === 'input' || tag === 'textarea' || tag === 'select') {
-      return looksSecret(node.getAttribute('name') || '') || looksSecret(node.id || '') || hostMarked(node)
+    if (
+      (tag === 'input' || tag === 'textarea' || tag === 'select') &&
+      (looksSecret(node.getAttribute('name') || '') || looksSecret(node.id || ''))
+    ) {
+      return true
+    }
+
+    // Whatever has a value to report answers for what is around it too.
+    return typeof (node as HTMLInputElement).value === 'string' && surrounded(node)
+  }
+
+  const sheltered = (node: Node): boolean => {
+    for (let at = node.nodeType === 1 ? (node as Element) : above(node); at; at = above(at)) {
+      if (isSecretControl(at)) {
+        return true
+      }
     }
 
     return false
   }
 
   const above = (node: Node): Element | null => {
-    if (node.parentElement) {
-      return node.parentElement
+    const near = (node as Element).assignedSlot || node.parentElement
+
+    return near || (node.parentNode ? holderOf(node.parentNode) : null)
+  }
+
+  const inside = (node: Node): ArrayLike<Node> => {
+    const { localName, shadowRoot } = node as Element
+
+    if (localName === 'slot') {
+      const given = (node as HTMLSlotElement).assignedNodes()
+
+      return given.length ? given : node.childNodes
     }
 
-    return node.parentNode ? holderOf(node.parentNode) : null
+    return shadowRoot && shadowRoot.nodeType === 11 ? shadowRoot.childNodes : node.childNodes
   }
 
   const styleOf = (el: Element) => el.ownerDocument.defaultView!.getComputedStyle(el)
@@ -190,11 +223,11 @@ export function secretKit(): SecretKit {
       return false
     }
 
-    const near = text.assignedSlot || above(text)
+    const near = above(text)
     let box = near
 
     while (box && boxless(box)) {
-      box = box.assignedSlot || above(box)
+      box = above(box)
     }
 
     if (!near || !box || styleOf(near).visibility !== 'visible' || styleOf(box).contentVisibility === 'hidden') {
@@ -278,46 +311,40 @@ export function secretKit(): SecretKit {
   // The walk stops after a fixed number of nodes, so a huge subtree costs
   // about what reading its `textContent` did. A cut-short text is flagged: it
   // can hold part of a mirrored value that the whole text would give away.
-  const textOf = (node: Node, except?: Node): { text: string; whole: boolean } => {
-    for (let up = above(node); up; up = above(up)) {
-      if (isSecretControl(up)) {
-        return { text: '', whole: true }
-      }
-    }
-
+  const gather = (node: Node, skip: (el: Element) => boolean): { text: string; whole: boolean } => {
     let text = ''
     let budget = 2000
-    let at: Node | null = node
 
-    while (at && budget-- > 0) {
-      const secret: boolean = at.nodeType === 1 && isSecretControl(at as Element)
+    const take = (at: Node) => {
+      budget--
 
       if (at.nodeType === 3) {
         text += at.nodeValue || ''
-      }
+      } else if (at.nodeType !== 1 || !(/^(script|style)$/.test((at as Element).localName) || skip(at as Element))) {
+        const nodes = inside(at)
 
-      let next: Node | null = secret || (at === except && at !== node) ? null : at.firstChild
-
-      while (!next && at && at !== node) {
-        next = at.nextSibling
-
-        if (!next) {
-          at = at.parentNode
+        for (let i = 0; i < nodes.length && budget >= 0; i++) {
+          take(nodes[i])
         }
       }
-
-      at = next
     }
 
-    return { text, whole: !at }
+    take(node)
+
+    return { text, whole: budget >= 0 }
   }
+
+  const textOf = (node: Node, except?: Node): { text: string; whole: boolean } =>
+    sheltered(node)
+      ? { text: '', whole: true }
+      : gather(node, el => isSecretControl(el) || (el === except && el !== node))
 
   const flat = (text: string): string => text.replace(/\s+/g, ' ').trim().toLowerCase()
 
   const holds = (node: Element): string => {
     const held = (node as HTMLInputElement).value
 
-    return flat(typeof held === 'string' ? held : node.textContent || '')
+    return flat(typeof held === 'string' ? held : gather(node, () => false).text)
   }
 
   const echoes = (node: Element, text: string): boolean => {
@@ -354,8 +381,8 @@ export function secretKit(): SecretKit {
   // name often holds a short ordinary value that unrelated text repeats.
   //
   // The index is built once per pass, on first use, from the fields outward,
-  // and costs one tree walk and three fast queries on a page with no such field. Ids are looked
-  // up with `getElementById`, never through a selector built from them, so no
+  // and costs one tree walk and three fast queries on a page with no such
+  // field. Ids are looked up with `getElementById`, never through a selector built from them, so no
   // id can make the lookup throw. Walks up the tree stop after `reach` steps.
   const ties = (doc: Document): SecretTies => {
     const reach = 256
@@ -363,8 +390,7 @@ export function secretKit(): SecretKit {
     // any other space, a no-break space for one, is part of an id.
     const spaces = /[ \t\n\f\r]+/
     const none: never[] = []
-    const up = Element.prototype.closest
-    let marked: Map<Element, Element[]> | undefined
+    let index: Map<Element, Element[]> | undefined
     const around = new Map<Element, Element[]>()
 
     const note = (map: Map<Element, Element[]>, at: Element, field: Element) => {
@@ -407,9 +433,8 @@ export function secretKit(): SecretKit {
 
         const password =
           wasPasswordBox(node) ||
-          node.hasAttribute('data-secret') ||
-          looksSecret(node.getAttribute('autocomplete') || '') ||
-          hostMarked(node)
+          marked(node) ||
+          surrounded(node)
 
         if (!password || (input && type === 'hidden') || guarded.has(node) || !holds(node)) {
           return
@@ -421,7 +446,6 @@ export function secretKit(): SecretKit {
           mark(label, node)
         }
 
-        mark(node.closest('label'), node)
 
         // Ids are scoped to the tree the field lives in.
         const home = node.getRootNode() as Document
@@ -432,8 +456,14 @@ export function secretKit(): SecretKit {
           }
         }
 
-        for (let set: Element | null = node.closest('fieldset'); set; set = set.parentElement && up.call(set.parentElement, 'fieldset')) {
-          mark(set.querySelector(':scope > legend'), node)
+        let up = above(node)
+
+        for (let n = 0; up && n < reach; n++, up = above(up)) {
+          if (up.localName === 'label') {
+            mark(up, node)
+          } else if (up.localName === 'fieldset') {
+            mark(up.querySelector(':scope > legend'), node)
+          }
         }
       }
 
@@ -459,9 +489,9 @@ export function secretKit(): SecretKit {
     }
 
     return (node, inner) => {
-      marked = marked || build()
+      index = index || build()
 
-      if (!marked.size) {
+      if (!index.size) {
         return none
       }
 
@@ -469,7 +499,7 @@ export function secretKit(): SecretKit {
       let up: Element | null = node
 
       for (let n = 0; up && n < reach; n++, up = above(up)) {
-        for (const field of marked.get(up) || none) {
+        for (const field of index.get(up) || none) {
           if (fields.indexOf(field) === -1) {
             fields.push(field)
           }
@@ -486,11 +516,13 @@ export function secretKit(): SecretKit {
     deepQuery,
     echoes,
     inked,
+    inside,
     isSecretControl,
     looksSecret,
     plant,
     repeats,
     search,
+    sheltered,
     siteOf,
     textOf,
     ties

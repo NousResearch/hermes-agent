@@ -1581,3 +1581,115 @@ describe('scrolled controls', () => {
     vi.unstubAllGlobals()
   })
 })
+
+/** Two components of one kind, each with the same field inside, told apart by its label. */
+function twins(field: (name: string) => string) {
+  const holder = page('<shop-card></shop-card><shop-card></shop-card>')
+
+  document.querySelectorAll('shop-card').forEach((host, n) => {
+    host.attachShadow({ mode: 'open' }).innerHTML = field(['Billing', 'Shipping'][n])
+  })
+
+  return holder
+}
+
+describe('one control per handle, across components and frames', () => {
+  it.each(['id', 'name', 'data-testid', 'aria-label'])('never leads to the twin that repeats the %s', attr => {
+    const holder = twins(name => `<label for="email">${name}</label><input ${attr}="email" id="email">`)
+    const [billing, shipping] = inventory(holder).elements!.filter(entry => entry.role === 'input:text')
+    const fields = () =>
+      Array.from(document.querySelectorAll('shop-card'), host => host.shadowRoot!.querySelector('input')!)
+
+    // Both answer to `#email`, so neither is told it.
+    expect([billing.selector, shipping.selector]).toEqual([undefined, undefined])
+    expect(actInPage(document, holder, { kind: 'type', ref: shipping.ref, text: 'Ada' }).success).toBe(true)
+    expect(fields().map(field => field.value)).toEqual(['', 'Ada'])
+
+    // Billing goes and Shipping is built again: neither old ref may land there.
+    const cards = document.querySelectorAll('shop-card')
+    const again = document.createElement('shop-card')
+
+    again.attachShadow({ mode: 'open' }).innerHTML = `<label for="email">Shipping</label><input ${attr}="email" id="email">`
+    cards[0].remove()
+    cards[1].replaceWith(again)
+    inventory(holder)
+
+    expect(actInPage(document, holder, { kind: 'type', ref: billing.ref, text: 'Oops' }).success).toBe(false)
+    expect(fields().map(field => field.value)).toEqual([''])
+  })
+
+  it('tells a selector only when it leads to that very control', () => {
+    const holder = page('<button id="go" style="display: none">Old</button><button id="go">New</button><button id="one">One</button><div id="slot"></div>')
+
+    frameIn(document.getElementById('slot')!, '<button id="one">Framed</button><button data-testid="only">Only</button>')
+
+    expect(inventory(holder).elements!.map(entry => [entry.label, entry.selector])).toEqual([
+      ['New', '#go'],
+      ['One', undefined],
+      ['Framed', undefined],
+      ['Only', '[data-testid="only"]']
+    ])
+  })
+
+  it('does not follow a told selector into another component', () => {
+    const holder = page('<shop-card></shop-card>')
+    const build = (host: Element, label: string) =>
+      (host.attachShadow({ mode: 'open' }).innerHTML = `<input id="email" aria-label="${label}">`)
+
+    build(document.querySelector('shop-card')!, 'Billing')
+    expect(inventory(holder).elements![0].selector).toBe('#email')
+
+    const other = document.createElement('shop-card')
+
+    build(other, 'Shipping')
+    document.querySelector('shop-card')!.before(other)
+    expect(actInPage(document, holder, { kind: 'type', selector: '#email', text: 'Ada' }).acted).toContain('Billing')
+
+    document.querySelectorAll('shop-card')[1].remove()
+    expect(actInPage(document, holder, { kind: 'type', selector: '#email', text: 'Oops' }).error).toContain('another part')
+    expect(other.shadowRoot!.querySelector('input')!.value).toBe('')
+  })
+
+  it.each([['Item', 'Item', 'Item 1'], ['Item 1', 'Item', 'Item']])('gives %s, %s and %s a ref each', (...labels) => {
+    const refs = inventory(page(labels.map(label => `<button>${label}</button>`).join(''))).elements!.map(entry => entry.ref)
+
+    expect(new Set(refs).size).toBe(3)
+  })
+})
+
+it.each(['tabindex="0"', 'onclick="1"'])('lists the options in a box with %s one by one', attr => {
+  const hand = 'style="cursor: pointer"'
+  const holder = page(`<div ${attr}><span ${hand}>Yes</span><span ${hand}>No</span></div><button><i ${hand}>Save</i></button>`)
+
+  expect(inventory(holder).elements!.map(entry => entry.label)).toEqual(['YesNo', 'Save', 'Yes', 'No'])
+})
+
+it.each([
+  ['opacity: 0', '', false],
+  ['', 'inert', false],
+  ['', 'aria-hidden="true"', false],
+  ['opacity: 0', 'type="file"', true]
+])('a selector with only a %s %s match: acted on is %s', (style, attr, ok) => {
+  const holder = page(`<input id="x" aria-label="X" style="${style}" ${attr}>`)
+
+  expect(actInPage(document, holder, { kind: 'locate', selector: '#x' }).success).toBe(ok)
+})
+
+it('keeps a control on screen in the list when a component further down fills it', () => {
+  const holder = page('<shop-list></shop-list><button data-on>Save</button>')
+
+  document.querySelector('shop-list')!.attachShadow({ mode: 'open' }).innerHTML = Array.from(
+    { length: 150 },
+    (_, n) => `<button>Row ${n}</button>`
+  ).join('')
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    const top = this.hasAttribute('data-on') ? 10 : 5000
+
+    return { bottom: top + 40, height: 40, left: 0, right: 40, top, width: 40 } as DOMRect
+  })
+
+  const labels = inventory(holder).elements!.map(entry => entry.label)
+
+  expect(labels).toHaveLength(120)
+  expect(labels).toContain('Save')
+})

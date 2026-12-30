@@ -2,6 +2,8 @@
   "title": "media",
   "pages": [
     "media-gif-search",
-    "media-songsee"
+    "media-media-transcoding",
+    "media-songsee",
+    "media-web-to-video"
   ]
 }

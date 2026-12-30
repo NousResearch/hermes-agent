@@ -1,7 +1,8 @@
 """When memory runs out, the kernel kills a command an agent runs before the Hermes process that
 started it, also where no systemd runs the machine (a container). At an equal score it picks the
-largest process, which is often the gateway with every chat in it. On a systemd machine only a
-command in its own scope gets the mark: a unit's default is to stop as a whole after one such kill."""
+largest process, which is often the gateway with every chat in it. No mark where one kill would end
+more than the command: on a systemd machine (a unit stops as a whole by default; a command in its
+own scope is still marked) and in a cgroup with ``memory.oom.group`` (Kubernetes)."""
 
 import os
 import re
@@ -34,6 +35,7 @@ def real_check(tmp_path, monkeypatch):
     from gateway import systemd_scope
 
     monkeypatch.setattr(systemd_scope, "_SYSTEMD_RUNTIME_DIR", str(tmp_path / "no-systemd"), raising=False)
+    monkeypatch.setattr(systemd_scope, "_CGROUP_ROOT", tmp_path / "no-cgroup", raising=False)
     monkeypatch.setattr(systemd_scope, "_unscoped_oom_prefix", None, raising=False)
     monkeypatch.setattr(systemd_scope, "_unscoped_oom_retry_at", 0.0, raising=False)
     monkeypatch.setattr(systemd_scope, "_scope_degraded_warned", set())
@@ -101,6 +103,20 @@ def test_the_machine_that_systemd_runs_is_recognised(monkeypatch):
 
     monkeypatch.setattr(systemd_scope, "_unscoped_oom_prefix", None, raising=False)
     assert systemd_scope.unscoped_oom_prefix() == []
+
+
+@needs_choom
+@pytest.mark.parametrize("group, marked", [("0", True), ("1", False)])
+def test_no_mark_where_one_kill_takes_the_whole_cgroup(group, marked, own_score, tmp_path, monkeypatch):
+    """Kubernetes sets ``memory.oom.group`` on its containers. A marked idle command would be picked
+    when another pod used the node's memory, and the kernel would then end the whole container."""
+    from gateway import systemd_scope
+
+    (tmp_path / "cgroup").mkdir()
+    (tmp_path / "cgroup" / "memory.oom.group").write_text(f"{group}\n", encoding="utf-8")
+    monkeypatch.setattr(systemd_scope, "_CGROUP_ROOT", tmp_path / "cgroup", raising=False)
+    found = re.search(r"OOM=(-?\d+)", _foreground(SHOW, tmp_path, monkeypatch))
+    assert found and int(found[1]) == (1000 if marked else own_score)
 
 
 @pytest.mark.spawns_gateway_lookalike  # a stub named hermes that prints its score and exits

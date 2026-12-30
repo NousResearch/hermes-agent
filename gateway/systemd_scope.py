@@ -59,10 +59,11 @@ _SERVER_OOM_SCORE_ADJ = 200
 _OOM_PREFERENCE_PREFIX: list[str] = []
 # The same prefix for a command that gets no scope; None until ``unscoped_oom_prefix`` has an answer.
 _unscoped_oom_prefix: Optional[list[str]] = None
-# It exists where systemd runs the machine (``sd_booted``). Every process is then in a unit, and a unit
-# other than a container's (``Delegate=yes``) or a login session's stops as a whole after one OOM kill
-# (``OOMPolicy=stop``): a command marked to die first would take the gateway or a terminal tab with it.
+# It exists where systemd runs the machine (``sd_booted``). A systemd service or user scope then stops as
+# a whole after one OOM kill by default (``OOMPolicy=stop``): a command marked to die first would take
+# the gateway or a terminal tab with it, also when another program used the memory.
 _SYSTEMD_RUNTIME_DIR = "/run/systemd/system"
+_CGROUP_ROOT = Path("/sys/fs/cgroup")
 _UNSCOPED_OOM_LOCK = threading.Lock()
 _UNSCOPED_OOM_CHECK_SECONDS = 3
 _UNSCOPED_OOM_RETRY_SECONDS = 60
@@ -87,13 +88,14 @@ def drop_inherited_oom_preference() -> None:
 
 
 def unscoped_oom_prefix() -> list[str]:
-    """argv prefix that raises a command's OOM score where no systemd runs the machine (a container):
-    the kernel then kills the command, not the larger gateway. Set before the command starts, so it
-    cannot allocate first. Empty off Linux, on a systemd machine (there only a command in its own
-    scope is marked, ``_OOM_PREFERENCE_PREFIX``) and where ``choom`` is missing or refused: it would
-    exit without running the command."""
+    """argv prefix that raises a command's OOM score where the command gets no scope of its own, in a
+    container: the kernel then kills the command, not the larger gateway. Set before the command
+    starts, so it cannot allocate first. Empty off Linux; where one kill would end more than the
+    command (a systemd machine, where only a command in its own scope is marked,
+    ``_OOM_PREFERENCE_PREFIX``, and a cgroup with ``memory.oom.group``); and where ``choom`` is
+    missing or refused: it would exit without running the command."""
     global _unscoped_oom_prefix
-    if not _IS_LINUX or os.path.isdir(_SYSTEMD_RUNTIME_DIR):
+    if not _IS_LINUX or os.path.isdir(_SYSTEMD_RUNTIME_DIR) or _oom_kill_takes_the_whole_cgroup():
         return []
     with _UNSCOPED_OOM_LOCK:
         if _unscoped_oom_prefix is None and time.monotonic() >= _unscoped_oom_retry_at:
@@ -158,22 +160,37 @@ def _memory_overrides() -> list[int]:
     return limits
 
 
-def _enclosing_cgroup_limits() -> list[int]:
-    """Finite cgroup-v2 ``memory.max`` values of this process's cgroup and every ancestor: the
-    limit may sit on a parent slice or a container's root instead of the gateway's own unit."""
-    root = Path("/sys/fs/cgroup")
-    limits: list[int] = []
+def _own_cgroup_dirs() -> list[Path]:
+    """This process's cgroup-v2 directory and every ancestor up to the mount (a container sees its own
+    cgroup there); [] where it cannot be read."""
     try:
         lines = Path("/proc/self/cgroup").read_text(encoding="utf-8").splitlines()
     except (OSError, ValueError):
-        return limits
+        return []
     relative = next((line[3:].lstrip("/") for line in lines if line.startswith("0::")), None)
     if relative is None:
-        return limits
-    leaf = root / relative
-    for directory in (leaf, *leaf.parents):
-        if not directory.is_relative_to(root):
-            break
+        return []
+    leaf = _CGROUP_ROOT / relative
+    return [directory for directory in (leaf, *leaf.parents) if directory.is_relative_to(_CGROUP_ROOT)]
+
+
+def _oom_kill_takes_the_whole_cgroup() -> bool:
+    """``memory.oom.group``: one OOM kill then ends every process of the cgroup, the gateway with the
+    command. Kubernetes sets it on its containers on cgroup v2."""
+    for directory in _own_cgroup_dirs():
+        try:
+            if (directory / "memory.oom.group").read_text(encoding="utf-8-sig").strip() == "1":
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def _enclosing_cgroup_limits() -> list[int]:
+    """Finite cgroup-v2 ``memory.max`` values of this process's cgroup and every ancestor: the
+    limit may sit on a parent slice or a container's root instead of the gateway's own unit."""
+    limits: list[int] = []
+    for directory in _own_cgroup_dirs():
         try:
             raw_limit = (directory / "memory.max").read_text(encoding="utf-8-sig").strip()
         except (OSError, ValueError):

@@ -548,6 +548,57 @@ def custom_provider_aliases(display_name: str, provider_key: str = "") -> frozen
     return frozenset(aliases)
 
 
+def _custom_provider_group_slugs(
+        custom_providers: list[dict[str, Any]]) -> dict[str, ProviderDef]:
+    """Map each picker-emitted group slug back to that group's own endpoint.
+
+    The picker groups legacy entries by (endpoint, credential identity,
+    api_mode, extra headers, display prefix) and suffixes later groups that
+    share a base slug (``custom:lab``, ``custom:lab-2``, ...). Replaying the
+    same grouping and suffix assignment here keeps every emitted row
+    resolving to its own configured group, including when a grouped prefix
+    collides with an exact provider name in either config order. The
+    returned def keeps the representative entry's canonical identity, so
+    downstream credential and request-override lookups still find that
+    exact entry.
+    """
+    groups: dict[tuple, tuple[str, ProviderDef]] = {}
+    for entry in custom_providers:
+        if not isinstance(entry, dict):
+            continue
+        display_name = str(entry.get("name") or "").strip()
+        api_url = str(entry.get("base_url", "") or entry.get("url", "")
+                      or entry.get("api", "") or "").strip()
+        if not display_name or not api_url:
+            continue
+        provider_key = str(entry.get("provider_key") or "").strip()
+        prefix = custom_provider_display_prefix(display_name)
+        key_env = str(entry.get("key_env") or "").strip()
+        api_key = str(entry.get("api_key") or "").strip()
+        key_cmd = str(entry.get("key_cmd") or "").strip()
+        cred_identity = (f"cmd:{display_name}:{key_cmd}" if key_cmd
+                         else api_key or (f"env:{key_env}" if key_env else ""))
+        api_mode = str(entry.get("api_mode") or entry.get("transport") or "").strip().lower() or None
+        raw_headers = entry.get("extra_headers")
+        headers = (tuple(sorted((str(k), str(v)) for k, v in raw_headers.items()))
+                   if isinstance(raw_headers, dict) else ())
+        group_key = (api_url.rstrip("/"), cred_identity, api_mode, headers, prefix.lower())
+        if group_key not in groups:
+            pdef = _user_pdef(custom_provider_slug(display_name, provider_key),
+                              display_name, api_url, key_env)
+            groups[group_key] = (custom_provider_slug(prefix or display_name, provider_key), pdef)
+    assigned: dict[str, ProviderDef] = {}
+    used: set[str] = set()
+    for base_slug, pdef in groups.values():
+        slug, n = base_slug, 2
+        while slug.lower() in used:
+            slug = f"{base_slug}-{n}"
+            n += 1
+        used.add(slug.lower())
+        assigned[slug.lower()] = pdef
+    return assigned
+
+
 def resolve_custom_provider(name: str, custom_providers: Optional[list[dict[str, Any]]]) -> Optional[ProviderDef]:
     """Resolve a provider from the user's config.yaml ``custom_providers`` list. A stored bare
     ``"custom"`` (corrupt state from a prior model-switch bug) falls back to the first valid entry
@@ -555,8 +606,13 @@ def resolve_custom_provider(name: str, custom_providers: Optional[list[dict[str,
     requested = (name or "").strip().lower()
     if not requested or not custom_providers or not isinstance(custom_providers, list):
         return None
+    # An emitted picker group slug (including numeric suffixes for colliding
+    # groups) belongs to that group, even when another entry's exact name
+    # spells the same slug.
+    grouped = _custom_provider_group_slugs(custom_providers).get(requested)
+    if grouped is not None:
+        return grouped
     first_valid: Optional[ProviderDef] = None
-    grouped_fallback: Optional[ProviderDef] = None
     # If the stored provider is the bare string "custom" (corrupt state from a prior model-switch bug), fall
     # back to the first custom provider entry so existing configs self-heal. (GH #17478)
     for entry in custom_providers:
@@ -573,13 +629,9 @@ def resolve_custom_provider(name: str, custom_providers: Optional[list[dict[str,
             first_valid = pdef
         if requested in custom_provider_aliases(display_name, provider_key):
             return pdef
-        if grouped_fallback is None and not provider_key:
-            prefix = custom_provider_display_prefix(display_name)
-            if prefix and requested == custom_provider_slug(prefix):
-                grouped_fallback = pdef
     if requested == "custom" and first_valid:
         return first_valid
-    return grouped_fallback
+    return None
 
 
 def _lossy_alias_registry_pdef(raw: str, canonical: str) -> Optional[ProviderDef]:

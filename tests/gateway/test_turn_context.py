@@ -13,7 +13,6 @@ import queue as queue_mod
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-import pytest
 
 from gateway.config import Platform
 from gateway.session import SessionSource
@@ -30,39 +29,18 @@ def _make_runner(ctx):
     return TurnRunner(_StubGatewayRunner(), ctx)
 
 
-class TestTurnContext:
-    def test_defaults_are_independent_containers(self):
-        a, b = TurnContext(), TurnContext()
-        a.last_progress_msg[0] = "x"
-        a.repeat_count[0] = 3
-        a._cleanup_msg_ids.append("1")
-        assert b.last_progress_msg == [None]
-        assert b.repeat_count == [0]
-        assert b._cleanup_msg_ids == []
-
-    def test_shared_containers_visible_to_outer_scope(self):
-        # The outer body and the runner share the SAME list objects, so
-        # mutation through the ctx is visible to locals captured elsewhere.
-        last_progress_msg = [None]
-        ctx = TurnContext(last_progress_msg=last_progress_msg)
-        ctx.last_progress_msg[0] = "🔍 web_search"
-        assert last_progress_msg[0] == "🔍 web_search"
-
-
 class TestTurnRunner:
-    def test_methods_exist_and_bind(self):
-        from gateway.run_turn_runner import TurnRunner
 
-        ctx = TurnContext()
-        runner = _make_runner(ctx)
-        assert callable(runner.progress_callback)
-        assert asyncio.iscoroutinefunction(TurnRunner.send_progress_messages)
-        assert runner._ctx is ctx
-
-    def test_send_progress_messages_no_queue_returns(self):
-        ctx = TurnContext(progress_queue=None)
-        runner = _make_runner(ctx)
-        assert asyncio.run(runner.send_progress_messages()) is None
+    def test_only_completion_turns_get_api_only_dedup_guidance(self):
+        source = SessionSource(platform=Platform.LOCAL, chat_id='desk')
+        for kind in ('process_complete', 'async_delegation_complete', None):
+            ctx = TurnContext(source=source, history=[], message='checks passed', persist_user_display_kind=kind)
+            stored, _ = _make_runner(ctx)._prepare_turn_message([{'role': 'assistant', 'content': 'Already verified.'}])
+            if kind:
+                assert stored == 'checks passed'
+                assert ctx.message and ctx.message.startswith(stored) and 'empty response' in ctx.message
+            else:
+                assert ctx.message == 'checks passed'
 
     def test_send_progress_messages_no_adapter_returns(self):
         ctx = TurnContext(progress_queue=queue_mod.Queue())

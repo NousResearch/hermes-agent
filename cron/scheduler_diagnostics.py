@@ -1,9 +1,11 @@
 """Private run-document diagnostics, kept separate from delivery summaries."""
 
+from functools import partial
 from pathlib import Path
 from traceback import format_exception
 
 from agent.redact import redact_sensitive_text
+from agent.redaction.cut import hidden_tail
 
 # Enough for a Python traceback's last frames plus the exception line.
 _WORKER_STDERR_TAIL_CHARS = 1500
@@ -26,13 +28,13 @@ def external_worker_stderr_tail(path: Path) -> str:
     Returns an empty string when nothing was captured.
     """
     try:
-        text = path.read_text(encoding="utf-8", errors="replace").strip()
+        text = path.read_text(encoding="utf-8-sig", errors="replace").strip()
     except OSError:
         return ""
     if not text:
         return ""
-    tail = text[-_WORKER_STDERR_TAIL_CHARS:]
+    tail = hidden_tail(text, _WORKER_STDERR_TAIL_CHARS,
+                       partial(redact_sensitive_text, force=True, redact_url_credentials=True))
     if len(text) > _WORKER_STDERR_TAIL_CHARS:
         tail = "…" + tail
-    tail = redact_sensitive_text(tail, force=True, redact_url_credentials=True)
     return f"; worker stderr: {tail}"

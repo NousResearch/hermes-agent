@@ -63,7 +63,7 @@ def _load_filter_file_values(path_value: Any) -> list[Any]:
     if path is None:
         return []
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw = path.read_text(encoding="utf-8-sig")
     except OSError as exc:
         logger.warning("[webhook] filter in_file read failed for %s: %s", path, exc)
         return []
@@ -181,18 +181,19 @@ class WebhookRouteProcessor:
         if is_shell:
             # ``shutil.which("bash")`` inherits PATH order and returns System32's WSL stub on
             # Windows hosts where System32 precedes Git (#116818); ``_find_bash`` probes Git Bash first.
-            from tools.environments.local import _find_bash
+            from terminal_backends.local import _find_bash
             try:
                 interpreter = _find_bash()
             except RuntimeError as exc:
                 logger.warning("[webhook] script ignored webhook: %s", exc)
                 return False, None
         try:
-            from tools.environments.local import build_subprocess_env
+            from terminal_backends.local import build_subprocess_env
             popen_kwargs = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
             result = subprocess.run(
                 [interpreter, str(path)], input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8", errors="replace",
                 timeout=self.script_timeout_seconds, cwd=str(path.parent), env=build_subprocess_env(), **popen_kwargs,
+                check=False,
             )
         except subprocess.TimeoutExpired:
             logger.warning("[webhook] script timed out: %s", path)

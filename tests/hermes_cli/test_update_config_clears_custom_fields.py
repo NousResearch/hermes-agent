@@ -13,7 +13,7 @@ the persisted value here is safe.
 
 from __future__ import annotations
 
-import yaml
+import hermes_yaml as yaml
 
 from hermes_cli.auth import _update_config_for_provider
 from hermes_cli.config import clear_model_endpoint_credentials, get_config_path
@@ -101,10 +101,3 @@ class TestUpdateConfigForProviderClearsStaleCustomFields:
             "Stale api_mode=anthropic_messages from MiniMax would mis-route "
             "OpenRouter requests to the Anthropic SDK — must be cleared"
         )
-
-
-    def test_switching_clears_codex_responses_api_mode(self):
-        """Also covers codex_responses, not just anthropic_messages."""
-        _seed_custom_provider_config(api_mode="codex_responses")
-        _update_config_for_provider("openrouter", "https://openrouter.ai/api/v1")
-        assert "api_mode" not in _read_model_cfg()

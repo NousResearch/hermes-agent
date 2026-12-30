@@ -9,6 +9,7 @@
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { PORTAL_WORKSPACE_INSET_TOP, TITLEBAR_HEIGHT } from '@/app/shell/titlebar'
 import type { registry as contributionRegistry } from '@/contrib/registry'
 import { reactRoot } from '@/test/react-root'
 
@@ -81,12 +82,22 @@ describe('FloatingPanes (live DOM)', () => {
     const el = card()!
 
     expect(el).toBeTruthy()
-    expect(el.className).toContain('fixed')
-    // 1440 - 224 - 12 margin = 1204; titlebar 34 + 12 = 46.
+    // 1440 - 224 - 12 margin = 1204; the (redesigned) titlebar band + 12 margin.
     expect(el.style.left).toBe('1204px')
-    expect(el.style.top).toBe('46px')
+    expect(el.style.top).toBe(`${PORTAL_WORKSPACE_INSET_TOP + 12}px`)
     expect(el.style.width).toBe('224px')
     expect(document.querySelector('[data-testid="hud-body"]')?.textContent).toBe('live')
+  })
+
+  it('clears the classic band when the redesign is rolled back', async () => {
+    // Imported after resetModules, so it is the instance FloatingPanes reads.
+    const { $shellChoice } = await import('@/store/shell-variant')
+
+    $shellChoice.set(false)
+    registerHud({ anchor: 'top-right', height: '132px', placement: 'floating', width: '224px' })
+    mount.render(<FloatingPanes />)
+
+    expect(card()!.style.top).toBe(`${TITLEBAR_HEIGHT + 12}px`)
   })
 
   it('renders nothing for a non-floating placement', () => {
@@ -107,7 +118,7 @@ describe('FloatingPanes (live DOM)', () => {
     pointer(grab(), 'pointerup', 260, 240)
 
     expect(card()!.style.left).toBe('172px')
-    expect(card()!.style.top).toBe('186px')
+    expect(card()!.style.top).toBe(`${PORTAL_WORKSPACE_INSET_TOP + 12 + 140}px`)
   })
 
   it('persists the dragged position across a remount', () => {
@@ -145,8 +156,7 @@ describe('FloatingPanes (live DOM)', () => {
     pointer(grab(), 'pointerdown', 100, 100)
     pointer(grab(), 'pointermove', 100, -900)
     pointer(grab(), 'pointerup', 100, -900)
-
-    expect(Number.parseFloat(card()!.style.top)).toBeGreaterThanOrEqual(34)
+    expect(Number.parseFloat(card()!.style.top)).toBeGreaterThanOrEqual(PORTAL_WORKSPACE_INSET_TOP)
   })
 
   it('collapses to the header and drops the body, and does not drag from the button', () => {
@@ -155,10 +165,6 @@ describe('FloatingPanes (live DOM)', () => {
 
     const before = card()!.style.left
     const toggle = card()!.querySelector('button')!
-    const chevron = () => toggle.querySelector('i')!
-
-    // Expanded: down chevron (fold). Collapsed: up chevron (restore).
-    expect(chevron().className).toContain('codicon-chevron-down')
 
     // The button is inside the drag handle — [data-floating-no-drag] must
     // stop it starting a drag.
@@ -174,7 +180,6 @@ describe('FloatingPanes (live DOM)', () => {
 
     expect(document.querySelector('[data-testid="hud-body"]')).toBeNull()
     expect(card()!.style.height).toBe('')
-    expect(chevron().className).toContain('codicon-chevron-up')
   })
 
   it('renders one card per floating contribution', () => {

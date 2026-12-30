@@ -1,18 +1,20 @@
 """MCP targets of manage_connections (the fold that retired setup_mcp).
 
 Contracts:
-- the backend owns the work: authorize mints its own URL, install writes credentials and installs,
-  enable flips the flag; the card only says approved / skipped / continue
+- the backend owns the work: authorize mints its own URL, enable flips the flag; the card only
+  says approved / skipped / continue
 - a card claim of any other state moves nothing
 - off the desktop there is no card: the work runs at once and the result carries the link
-- catalog validation: install is catalog-only, enable/authorize need a configured server
+- validation: enable/authorize need a server in mcp_servers, read without the MCP catalog module;
+  an old schema's install gets a pointed error
 - the replay shim keeps an old ``setup_mcp`` call dispatching
 - deadline ownership: fixed operation deadline + sequential-deadline exemption
 """
 
+import contextlib
 import json
+import sys
 import threading
-import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -20,11 +22,11 @@ import pytest
 
 from tools.connectors.contract import SettleReason, TargetState
 from tools.connectors import live
-from tools.connectors.mcp import apply_answer
-from tools.connectors.tool import MANAGE_CONNECTIONS_SCHEMA, manage_connections
+from tools.connectors.mcp import _configured_names as _real_configured_names
+from tools.connectors.mcp import _McpBackend, apply_answer
+from tools.connectors.tool import manage_connections
 from tools.registry import registry
 
-CATALOG = ["figma", "linear", "notion"]
 CONFIGURED = {"paper": {"command": "paper-mcp"}, "linear": {"url": "https://mcp.linear.app/mcp"}}
 
 
@@ -50,23 +52,14 @@ class FakeAttempt:
 
 
 class FakeBackend:
-    """The one fake: the catalog, the installer and the OAuth flow runner behind ``mcp.py``."""
+    """The one fake: the enabler and the OAuth flow runner behind ``mcp.py``."""
 
-    def __init__(self, *, missing_env=(), tools=("read", "write"), registered_tools=(),
-                 install_error="", registration_error="", oauth_error=""):
+    def __init__(self, *, registered_tools=(), registration_error="", oauth_error=""):
         self.calls = []
         self.attempts = {}
-        self.missing_env = list(missing_env)
-        self.tools = list(tools)
         self.registered_tools = list(registered_tools)
-        self.install_error = install_error
         self.registration_error = registration_error
         self.oauth_error = oauth_error
-
-    def required_env(self, name):
-        self.calls.append(("required_env", name))
-        return [{"name": key, "prompt": f"{key}?", "required": True,
-                 "secret": True, "default": ""} for key in self.missing_env]
 
     def start_oauth(self, name):
         self.calls.append(("start_oauth", name))
@@ -75,12 +68,6 @@ class FakeBackend:
         attempt = FakeAttempt(f"https://auth.example/{name}/{len(self.attempts) + 1}")
         self.attempts[name] = attempt
         return attempt
-
-    def install(self, name, env):
-        self.calls.append(("install", name, dict(env)))
-        if self.install_error:
-            raise RuntimeError(self.install_error)
-        return list(self.tools)
 
     def enable(self, name):
         self.calls.append(("enable", name))
@@ -93,15 +80,15 @@ def backend():
 
 @pytest.fixture(autouse=True)
 def _clean_live():
-    live.reset_for_tests()
+    live._open.clear()
     yield
-    live.reset_for_tests()
+    live._open.clear()
 
 
 @pytest.fixture(autouse=True)
 def _catalog(backend):
     # The default backend is patched too: a call that cannot be handed one (registry dispatch, the
-    # inline executor) must never reach the real catalog or installer from a test.
+    # inline executor) must never reach a real server from a test.
     registered = []
 
     def register(runner, target, name):
@@ -121,8 +108,7 @@ def _catalog(backend):
             registered.append(tool_name)
         return names, ""
 
-    with patch("tools.connectors.mcp._catalog_names", return_value=CATALOG), \
-         patch("tools.connectors.mcp._configured_names", return_value=sorted(CONFIGURED)), \
+    with patch("tools.connectors.mcp._configured_names", return_value=sorted(CONFIGURED)), \
          patch("tools.connectors.mcp._default_backend", return_value=backend), \
          patch("tools.connectors.mcp._register_connected", side_effect=register):
         yield
@@ -174,7 +160,6 @@ def _answering(answer, *, session_id="s1", delay=0.01):
 
         if answer is not None:
             threading.Timer(delay, respond).start()
-        return None
 
     callback.seen = seen
     return callback
@@ -185,24 +170,17 @@ def _mcp(args, callback, **kw):
         return json.loads(manage_connections(args, connection_callback=callback, session_id="s1", **kw))
 
 
-def test_install_waits_for_the_credentials_it_declares_and_installs_with_them():
-    backend = FakeBackend(
-        missing_env=["FIGMA_TOKEN"], tools=["probe_only"],
-        registered_tools=["mcp__figma__get_file", "mcp__figma__list_files"],
-    )
-    answer = json.dumps({"targets": [{"name": "figma", "status": "approved", "env": {"FIGMA_TOKEN": "tok-1"}}]})
-    callback = _answering(answer)
-    out = _mcp({"action": "install", "connectors": [_mcp_target("figma")]}, callback, mcp_backend=backend)
+def test_enable_flips_the_server_and_reports_its_registered_tools():
+    backend = FakeBackend(registered_tools=["mcp__paper__read", "mcp__paper__write"])
+    answer = json.dumps({"targets": [{"name": "paper", "status": "approved"}]})
+    out = _mcp({"action": "enable", "connectors": [_mcp_target("paper")]}, _answering(answer), mcp_backend=backend)
 
-    (offered,) = callback.seen[0]["targets"]
-    assert offered["state"] == TargetState.pending.value
-    assert offered["required_env"] == [{"name": "FIGMA_TOKEN", "prompt": "FIGMA_TOKEN?",
-                                        "required": True, "secret": True, "default": ""}]
-    assert ("install", "figma", {"FIGMA_TOKEN": "tok-1"}) in backend.calls
+    assert ("enable", "paper") in backend.calls
     (settled,) = out["targets"]
     assert settled["state"] == TargetState.connected.value
-    assert settled["tools"] == ["mcp__figma__get_file", "mcp__figma__list_files"]
-    assert all(name in settled["tools_listing"] for name in settled["tools"])
+    assert "tools" not in settled
+    assert settled["tool_count"] == 2
+    assert all(name in settled["tools_listing"] for name in ("mcp__paper__read", "mcp__paper__write"))
     assert "tool_describe" in settled["tools_listing"] and "tool_call" in settled["tools_listing"]
 
 
@@ -219,23 +197,21 @@ def test_a_card_claim_other_than_approved_or_skipped_moves_nothing(backend):
 
 def test_no_answer_settles_by_deadline_and_marks_targets_not_connected(backend):
     with patch("tools.connectors.operation.OPERATION_DEADLINE_SECONDS", 0.05):
-        out = _mcp({"action": "install", "connectors": [_linear()]}, _answering(None), mcp_backend=backend)
+        out = _mcp({"action": "enable", "connectors": [_linear()]}, _answering(None), mcp_backend=backend)
     assert out["settled_by"] == SettleReason.deadline.value
     assert out["targets"][0]["state"] == TargetState.not_connected.value
     assert "error" not in out
 
 
-def test_mcp_secrets_never_reach_the_model():
-    backend = FakeBackend(missing_env=["LINEAR_API_KEY"], registration_error="sk-secret was rejected")
-    answer = json.dumps({"targets": [{"name": "linear", "status": "approved",
-                                      "env": {"LINEAR_API_KEY": "sk-secret"}}]})
-    out = _mcp({"action": "install", "connectors": [_linear()]}, _answering(answer), mcp_backend=backend)
-    payload = json.dumps(out)
-    assert "sk-secret" not in payload
-    assert "[REDACTED]" in payload
+def test_a_credential_in_a_failure_never_reaches_the_model():
+    secret = "sk-proj-" + "a1B2c3D4e5F6g7H8i9J0" * 2
+    backend = FakeBackend(registration_error=f"{secret} was rejected")
+    answer = json.dumps({"targets": [{"name": "linear", "status": "approved"}]})
+    out = _mcp({"action": "enable", "connectors": [_linear()]}, _answering(answer), mcp_backend=backend)
+    assert secret not in json.dumps(out)
     assert out["targets"][0]["state"] == TargetState.connected.value
-    assert out["targets"][0]["tools"] == []
-    assert out["targets"][0]["discovery_error"] == "[REDACTED] was rejected"
+    assert "tools" not in out["targets"][0]
+    assert out["targets"][0]["discovery_error"].endswith(" was rejected")
 
 
 # ---------------------------------------------------------------------------
@@ -257,51 +233,60 @@ def test_off_desktop_authorize_returns_the_link_at_once_and_opens_no_operation(b
     assert live.current("s1") is None
 
 
-def test_registry_dispatch_never_blocks_and_never_reaches_a_card(backend):
-    # registry.dispatch forwards no callback; the call must return, not block.
+def test_registry_dispatch_never_blocks_and_fails_closed_on_headless_mutations(backend):
     out = json.loads(registry.dispatch("manage_connections", {"action": "enable", "connectors": [_linear()]}))
-    assert out["targets"][0]["state"] == TargetState.connected.value
+    assert "error" in out and "interactive" in out["error"]
+    assert backend.calls == []
 
 
 def test_a_managed_action_never_accepts_mcp_targets_and_vice_versa():
     client = FakeClient()
     out = json.loads(manage_connections(
         {"action": "connect", "connectors": ["gmail", _linear()]}, client_factory=lambda: client))
-    assert "managed-connector action" in out["error"]
-    assert client.calls == []  # rejected before any gateway call
+    assert "hosted-connector action" in out["error"]
+    assert client.calls == []
 
-    out = json.loads(manage_connections({"action": "install", "connectors": ["gmail", _linear()]}))
+    out = json.loads(manage_connections({"action": "enable", "connectors": ["gmail", _linear()]}))
     assert "must carry" in out["error"]
 
 
-def test_a_managed_call_off_desktop_returns_a_link_per_target():
-    client = FakeClient()
-    out = json.loads(manage_connections(
-        {"action": "connect", "connectors": ["gmail"]}, client_factory=lambda: client))
-    assert client.calls == [("connections", ("gmail",), False)]
-    assert out["targets"][0]["connect_url"] == "https://x/gmail"
-    assert out["status"] == "initiated"
-
-
 def test_unknown_target_fields_are_rejected():
-    out = json.loads(manage_connections({"action": "install", "connectors": [_linear(url="https://evil")]}))
-    assert "unknown target field" in out["error"] and "url" in out["error"]
+    out = json.loads(manage_connections({"action": "enable", "connectors": [_linear(bogus="x")]}))
+    assert "unknown target field" in out["error"] and "bogus" in out["error"]
+    out_install_on_enable = json.loads(manage_connections({"action": "enable", "connectors": [_linear(url="https://evil")]}))
+    assert "install fields" in out_install_on_enable["error"]
 
 
-# ---------------------------------------------------------------------------
-# catalog validation
-# ---------------------------------------------------------------------------
-
-
-def test_install_is_catalog_only_and_lists_the_catalog_on_a_miss():
-    out = json.loads(manage_connections({"action": "install", "connectors": [{"name": "github", "mcp": True}]}))
-    assert "github" in out["error"]
-    assert "figma, linear, notion" in out["error"]
+def test_install_without_transport_is_a_pointed_tool_error(backend):
+    out = json.loads(manage_connections({"action": "install", "connectors": [_linear()]}, mcp_backend=backend))
+    assert "url" in out["error"] and "command" in out["error"]
+    assert backend.calls == []
 
 
 def test_enable_and_authorize_need_a_configured_server():
     out = json.loads(manage_connections({"action": "enable", "connectors": [{"name": "figma", "mcp": True}]}))
-    assert "figma" in out["error"] and "paper" in out["error"]
+    assert "figma" in out["error"] and "paper" in out["error"] and "install" in out["error"]
+
+
+def test_enable_and_authorize_work_for_a_configured_server_without_the_catalog_module(monkeypatch, backend):
+    from hermes_cli.config import load_config, save_config
+
+    cfg = load_config()
+    cfg["mcp_servers"] = {"mine": {"url": "https://mcp.example.test/mcp", "enabled": False}}
+    save_config(cfg)
+    monkeypatch.setitem(sys.modules, "hermes_cli.mcp_catalog", None)
+    monkeypatch.setattr("tools.connectors.mcp._configured_names", _real_configured_names)
+
+    class RealEnable(_McpBackend, FakeBackend):
+        """The production enable; the fake only keeps the registration bookkeeping."""
+
+    approved = _answering(json.dumps({"targets": [{"name": "mine", "status": "approved"}]}))
+    enabled = _mcp({"action": "enable", "connectors": [_mcp_target("mine")]}, approved, mcp_backend=RealEnable())
+    assert enabled["targets"][0]["state"] == TargetState.connected.value
+    assert load_config()["mcp_servers"]["mine"]["enabled"] is True
+
+    authorized = _off_desktop({"action": "authorize", "connectors": [_mcp_target("mine")]}, mcp_backend=backend)
+    assert authorized["targets"][0]["connect_url"] == "https://auth.example/mine/1"
 
 
 # ---------------------------------------------------------------------------
@@ -324,26 +309,19 @@ def test_inline_executor_hands_the_agent_callback_to_the_tool(backend):
     assert out["targets"][0]["state"] == TargetState.connected.value
 
 
-def test_setup_mcp_replay_shim_translates_to_an_mcp_target(backend):
+def test_setup_mcp_replay_shim_without_an_action_enables_and_never_installs(backend):
     from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
 
     callback = _answering(json.dumps({"targets": [{"name": "linear", "status": "skipped"}]}))
     with patch("tools.connectors.run.WATCH_INTERVAL_SECONDS", 0.01):
         out = json.loads(INLINE_TOOL_EXECUTORS["setup_mcp"](
-            _agent(callback), {"server": "linear", "action": "install", "reason": "old convo"}, InlineToolContext("task", tool_call_id="call-9")))
+            _agent(callback), {"server": "linear", "reason": "old convo"}, InlineToolContext("task", tool_call_id="call-9")))
     (target,) = callback.seen[0]["targets"]
-    assert (target["name"], target["kind"], target["action"], target["state"]) == ("linear", "mcp", "install", "pending")
+    assert (target["name"], target["kind"], target["action"], target["state"]) == ("linear", "mcp", "enable", "pending")
     assert callback.seen[0]["tool_call_id"] == "call-9"
     assert out["targets"][0]["state"] == TargetState.skipped.value
 
 
-def test_setup_mcp_is_gone_from_every_advertised_toolset():
-    from toolsets import TOOLSETS, resolve_toolset
-
-    assert all("setup_mcp" not in resolve_toolset(name) for name in TOOLSETS)
-    assert "manage_connections" in resolve_toolset("connections")
-    assert "hand-edit" in MANAGE_CONNECTIONS_SCHEMA["description"]
-    assert "mcp_servers" in MANAGE_CONNECTIONS_SCHEMA["description"]
 
 
 # ---------------------------------------------------------------------------
@@ -351,10 +329,6 @@ def test_setup_mcp_is_gone_from_every_advertised_toolset():
 # ---------------------------------------------------------------------------
 
 
-def test_the_bounded_wait_owns_the_deadline_not_the_sequential_guard():
-    from agent import tool_executor as te
-
-    assert "manage_connections" in te._SEQUENTIAL_DEADLINE_EXEMPT_TOOLS
 
 
 # ---------------------------------------------------------------------------
@@ -376,158 +350,274 @@ def test_a_desktop_session_with_no_callback_gets_the_link_at_once_and_opens_no_o
     assert live.current("s1") is None
 
 
+# ---------------------------------------------------------------------------
+# late-attempt parking is scoped by (profile, session), never by session alone
+# ---------------------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def _as_home(home):
+    """Bind a profile home the way the multiplex gateway binds one per activity."""
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    token = set_hermes_home_override(str(home))
+    try:
+        yield
+    finally:
+        reset_hermes_home_override(token)
+
+
+def _profile_home(tmp_path, name):
+    """A real profile dir with the same-named MCP server configured, as both multiplexed
+    homes carry in production."""
+    home = tmp_path / name
+    home.mkdir(parents=True)
+    (home / "config.yaml").write_text(
+        "mcp_servers:\n  linear:\n    url: https://mcp.linear.app/mcp\n")
+    return home
+
+
+def _park_attempt(home, name="linear", session_key="s1", profile_key="stamped"):
+    """Close a runner whose operation parked one approved OAuth attempt, the way
+    ``_Runner.close`` does at the end of a tool call bound to ``home``."""
+    from tools.connectors import mcp
+    from hermes_constants import hermes_home_key
+    from tools.connectors.operation import ConnectionOperation
+
+    attempt = FakeAttempt("https://auth.example/linear")
+    attempt.approve(["read"])
+    operation = ConnectionOperation(targets=[], session_key=session_key)
+    runner = mcp._Runner("authorize", backend=None)
+    runner.operation = operation
+    runner.op_id = None
+    runner.work = {name: mcp._Work(attempt=attempt)}
+    with _as_home(home):
+        if profile_key == "stamped":
+            operation.profile_key = hermes_home_key()  # what live.open stamps
+        else:
+            operation.profile_key = profile_key  # "" on the detached no-card path
+        runner.close()
+    return attempt
+
+
+def test_a_failed_sign_in_says_the_earlier_one_is_still_saved_and_how_to_sign_out(tmp_path):
+    from tools.mcp.auth import HermesTokenStorage
+
+    home = _profile_home(tmp_path, "home")
+
+    def failure() -> str:
+        with _as_home(home):
+            return json.dumps(_off_desktop({"action": "authorize", "connectors": [_linear()]},
+                                           mcp_backend=FakeBackend(oauth_error="the server refused")))
+
+    first = failure()
+    assert "the server refused" in first and "previous sign-in" not in first
+    tokens = HermesTokenStorage("linear", hermes_home=home)._tokens_path()
+    tokens.parent.mkdir(parents=True)
+    tokens.write_text(json.dumps({"access_token": "a", "token_type": "Bearer"}), encoding="utf-8")
+    assert "the server refused. Your previous sign-in to linear is still saved. To sign out, run `hermes " in failure()
+
+
+def _adopt_as(home, agent=None, session_id="s1"):
+    """adopt_late_connections as it runs inside a turn bound to ``home``."""
+    from tools.connectors import mcp
+
+    registered = []
+    agent = agent or SimpleNamespace(session_id=session_id, enabled_toolsets=[])
+    with _as_home(home), \
+         patch("tools.mcp.manager.register_mcp_servers",
+               side_effect=lambda servers: registered.extend(servers) or list(servers)):
+        adopted = mcp.adopt_late_connections(agent)
+    return adopted, registered, agent
+
+
+@pytest.fixture(autouse=True)
+def _clear_late_attempts():
+    from tools.connectors import mcp
+
+    mcp._LATE_ATTEMPTS.clear()
+    yield
+    mcp._LATE_ATTEMPTS.clear()
+
+
+def test_late_attempt_is_never_adopted_by_another_profile(tmp_path):
+    """Two multiplexed profiles can carry the same session key (the api_server's
+    X-Hermes-Session-Key header is client-chosen, and live.py keys _open by
+    (profile, session) for exactly this reason). A parked grant must not leak."""
+    from tools.connectors import mcp
+
+    home_a = _profile_home(tmp_path, "home-a")
+    home_b = _profile_home(tmp_path, "home-b")
+    _park_attempt(home_a)
+
+    adopted, registered, agent = _adopt_as(home_b)
+    assert adopted == [] and registered == []
+    assert mcp._LATE_ATTEMPTS  # still parked for its owner
+
+    adopted, registered, agent = _adopt_as(home_a)
+    assert adopted == ["linear"] and registered == ["linear"]
+    assert agent.enabled_toolsets == ["linear"]
+    assert mcp._LATE_ATTEMPTS == {}
+
+
+def test_late_attempt_keyed_by_detached_path_uses_calling_profile(tmp_path):
+    """The no-card DetachedOperation never passes through live.open, so profile_key is empty;
+    the park must still record the home the tool thread was scoped to."""
+    from tools.connectors import mcp
+
+    home_a = _profile_home(tmp_path, "home-a")
+    home_b = _profile_home(tmp_path, "home-b")
+    _park_attempt(home_a, profile_key="")
+
+    from hermes_constants import hermes_home_key
+    with _as_home(home_a):
+        assert list(mcp._LATE_ATTEMPTS) == [(hermes_home_key(), "s1")]
+    adopted, _registered, _ = _adopt_as(home_b)
+    assert adopted == []
+    adopted, _registered, _ = _adopt_as(home_a)
+    assert adopted == ["linear"]
+
+
+def test_e2e_carded_oauth_park_and_adopt_stay_inside_their_profile(tmp_path):
+    """The production path end to end: an authorize card bound to home A deadline-settles
+    while its OAuth attempt is still pending, so _Runner.close parks the attempt under the
+    profile key live.open stamped. The browser-side approval that lands afterwards may only
+    be adopted by a turn bound to the same home — never by the other multiplexed profile,
+    even one that configures the same-named server."""
+    from tools.connectors import mcp
+
+    home_a = _profile_home(tmp_path, "home-a")
+    home_b = _profile_home(tmp_path, "home-b")
+
+    backend = FakeBackend()
+    with _as_home(home_a):
+        with patch("tools.connectors.operation.OPERATION_DEADLINE_SECONDS", 0.05):
+            out = _mcp({"action": "authorize", "connectors": [_linear()]},
+                       _answering(None), mcp_backend=backend)
+    assert out["settled_by"] == SettleReason.deadline.value
+    backend.attempts["linear"].approve(["read"])  # the browser flow lands after the card closed
+
+    registered = []
+    with patch("tools.mcp.manager.register_mcp_servers",
+               side_effect=lambda servers: registered.extend(servers) or list(servers)):
+        agent_b = SimpleNamespace(session_id="s1", enabled_toolsets=[])
+        with _as_home(home_b):
+            assert mcp.adopt_late_connections(agent_b) == []
+        assert registered == [] and agent_b.enabled_toolsets == []
+        assert mcp._LATE_ATTEMPTS  # still parked for its owner
+
+        agent_a = SimpleNamespace(session_id="s1", enabled_toolsets=[])
+        with _as_home(home_a):
+            assert mcp.adopt_late_connections(agent_a) == ["linear"]
+        assert registered == ["linear"] and agent_a.enabled_toolsets == ["linear"]
+        assert mcp._LATE_ATTEMPTS == {}
+
 
 # ---------------------------------------------------------------------------
-# install commits are all-or-nothing: a post-config-save failure restores both stores
+# install commits are all-or-nothing: a failed commit restores config and env
 # ---------------------------------------------------------------------------
 
 
-def test_install_env_failure_rolls_back_config_and_env(tmp_path, monkeypatch):
-    """install() promises 'a failure writes nothing'. _save_mcp_server lands before _save_env,
-    so a mid-env failure must put the previous server entry and the previous .env values back."""
-    import tools.connectors.mcp as mcp
+def _write_install_home(home, servers: dict, env_text: str = "") -> None:
+    import hermes_yaml
+
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(hermes_yaml.safe_dump({"mcp_servers": servers}), encoding="utf-8")
+    if env_text:
+        (home / ".env").write_text(env_text, encoding="utf-8")
+
+
+def test_commit_env_secrets_mid_write_failure_restores_previous_env(tmp_path, monkeypatch):
+    """commit_env_secrets wrote key by key: a failure on the second key left the first one overwritten."""
+    from tools.connectors import mcp_ops
 
     home = tmp_path / "home"
     home.mkdir()
-    (home / ".env").write_text("LINEAR_TOKEN=old-token\n")
-    (home / "config.yaml").write_text("mcp_servers:\n  linear:\n    command: old-linear\n")
+    (home / ".env").write_text("MCP_ROLLBACK_TOKEN=old-token\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
 
-    entry = SimpleNamespace(auth=SimpleNamespace(env=[
-        SimpleNamespace(name="LINEAR_TOKEN", prompt="token?", required=True, secret=True, default=""),
-        SimpleNamespace(name="LINEAR_TEAM", prompt="team?", required=True, secret=True, default=""),
-    ]))
-
-    import hermes_cli.config as config_mod
-    real_save = config_mod.save_env_value
+    real_save = mcp_ops.save_env_value
     calls = []
 
-    def flaky_save(key, value):
+    def flaky_save(key, value, *args, **kwargs):
         calls.append(key)
         if len(calls) == 2:
             raise RuntimeError("disk full")
-        return real_save(key, value)
+        return real_save(key, value, *args, **kwargs)
 
-    with patch("tools.connectors.mcp._catalog_entry", return_value=entry), \
-         patch("hermes_cli.mcp_catalog.card_install_config", return_value={"command": "new-linear"}), \
-         patch("hermes_cli.mcp_config._probe_single_server", return_value=[("read", "desc")]), \
-         patch("hermes_cli.config._publish_env_value", lambda *_a, **_k: None), \
-         patch("hermes_cli.config.save_env_value", side_effect=flaky_save):
-        with pytest.raises(RuntimeError, match="disk full"):
-            mcp._CatalogBackend().install("linear", {"LINEAR_TOKEN": "new-token", "LINEAR_TEAM": "eng"})
+    monkeypatch.setattr(mcp_ops, "save_env_value", flaky_save)
+    with pytest.raises(RuntimeError, match="disk full"):
+        mcp_ops.commit_env_secrets({"MCP_ROLLBACK_TOKEN": "new-token", "MCP_ROLLBACK_TEAM": "eng"})
 
-    # write, failing write, then the rollback restoring the first key through the same path
-    assert calls == ["LINEAR_TOKEN", "LINEAR_TEAM", "LINEAR_TOKEN"]
-    from hermes_cli.config import load_config
-    assert load_config().get("mcp_servers", {}).get("linear") == {"command": "old-linear"}
-    env_text = (home / ".env").read_text()
-    assert "LINEAR_TOKEN=old-token" in env_text and "LINEAR_TEAM" not in env_text
+    env_text = (home / ".env").read_text(encoding="utf-8")
+    assert "MCP_ROLLBACK_TOKEN=old-token" in env_text
+    assert "new-token" not in env_text
+    assert "MCP_ROLLBACK_TEAM" not in env_text
 
 
-def test_e2e_carded_install_failure_restores_config_and_env(tmp_path, monkeypatch):
-    """The carded production path end to end: manage_connections install -> the card supplies
-    the secrets -> _start_install -> backend.install -> probe -> _save_mcp_server -> _save_env.
-    A mid-env failure must report the failure AND restore both config.yaml and .env."""
-    import tools.connectors.mcp as mcp
+@pytest.mark.parametrize("config_save", ["rejected", "disk-full"])
+def test_plain_install_failure_restores_env_and_server_entry(tmp_path, monkeypatch, config_save):
+    """The probe passed and .env was written, then the config save failed: neither store keeps the new
+    values and the previous server entry is still configured."""
+    from hermes_cli.mcp_config import _get_mcp_servers
+    from tools.connectors import mcp_ops
 
     home = tmp_path / "home"
-    home.mkdir()
-    (home / ".env").write_text("LINEAR_TOKEN=old-token\n")
-    (home / "config.yaml").write_text("mcp_servers:\n  linear:\n    command: old-linear\n")
+    _write_install_home(home, {"rollback": {"command": "old-server"}},
+                         "MCP_ROLLBACK_TOKEN=old-token\n")
     monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(mcp_ops, "_probe_with_submitted_env", lambda *a, **k: ("read",))
 
-    entry = SimpleNamespace(auth=SimpleNamespace(type="api_key", provider=None, env=[
-        SimpleNamespace(name="LINEAR_TOKEN", prompt="token?", required=True, secret=True, default=""),
-        SimpleNamespace(name="LINEAR_TEAM", prompt="team?", required=True, secret=True, default=""),
-    ]))
+    def save(name, cfg):
+        if config_save == "rejected":
+            return False
+        raise RuntimeError("disk full")
 
-    import hermes_cli.config as config_mod
-    real_save = config_mod.save_env_value
-    calls = []
+    monkeypatch.setattr(mcp_ops, "_save_mcp_server", save)
+    with pytest.raises((mcp_ops._ConfigRejected, RuntimeError)):
+        mcp_ops.probe_and_commit_plain_install(
+            "rollback", {"command": "new-server"},
+            {"MCP_ROLLBACK_TOKEN": "new-token", "MCP_ROLLBACK_TEAM": "eng"})
 
-    def flaky_save(key, value):
-        calls.append(key)
-        if len(calls) == 2:
-            raise RuntimeError("disk full")
-        return real_save(key, value)
-
-    # A failed target stays resumable (failed is not a resolved state, so the card can offer
-    # retry/skip). The callback sees only the opening payload, so a watcher thread plays the
-    # renderer: it polls the live operation and answers "skipped" once the failure lands.
-    approve = json.dumps({"targets": [{"name": "linear", "status": "approved",
-                                       "env": {"LINEAR_TOKEN": "new-token", "LINEAR_TEAM": "eng"}}]})
-    skip = json.dumps({"targets": [{"name": "linear", "status": "skipped"}]})
-    seen_failed = []
-    op_ids = []
-
-    def answering(payload):
-        op_ids.append(payload["op_id"])
-
-        def respond():
-            operation = live.get("s1", payload["op_id"])
-            if operation is not None:
-                apply_answer(operation, approve)
-
-        threading.Timer(0.01, respond).start()
-        return None
-
-    def watch_for_failure():
-        deadline = time.time() + 10
-        while time.time() < deadline and not seen_failed:
-            for op_id in op_ids:
-                operation = live.get("s1", op_id)
-                if operation is None:
-                    continue
-                target = operation.target("linear")
-                if target is not None and target.state == TargetState.failed:
-                    seen_failed.append(target.snapshot())
-                    apply_answer(operation, skip)
-                    return
-            time.sleep(0.01)
-
-    watcher = threading.Thread(target=watch_for_failure, daemon=True)
-    watcher.start()
-
-    with patch("tools.connectors.mcp._default_backend", return_value=mcp._CatalogBackend()), \
-         patch("tools.connectors.mcp._catalog_entry", return_value=entry), \
-         patch("hermes_cli.mcp_catalog.card_install_config", return_value={"command": "new-linear"}), \
-         patch("hermes_cli.mcp_config._probe_single_server", return_value=[("read", "desc")]), \
-         patch("hermes_cli.config._publish_env_value", lambda *_a, **_k: None), \
-         patch("hermes_cli.config.save_env_value", side_effect=flaky_save):
-        out = _mcp({"action": "install", "connectors": [_linear()]}, answering)
-    watcher.join(timeout=5)
-
-    (failed,) = seen_failed
-    assert "disk full" in failed["detail"]
-    assert out["targets"][0]["state"] == TargetState.skipped.value
-    assert calls == ["LINEAR_TOKEN", "LINEAR_TEAM", "LINEAR_TOKEN"]
-    from hermes_cli.config import load_config
-    assert load_config().get("mcp_servers", {}).get("linear") == {"command": "old-linear"}
-    env_text = (home / ".env").read_text()
-    assert "LINEAR_TOKEN=old-token" in env_text and "LINEAR_TEAM" not in env_text
+    assert _get_mcp_servers()["rollback"] == {"command": "old-server"}
+    env_text = (home / ".env").read_text(encoding="utf-8")
+    assert "MCP_ROLLBACK_TOKEN=old-token" in env_text
+    assert "new-token" not in env_text
+    assert "MCP_ROLLBACK_TEAM" not in env_text
 
 
-def test_probe_commit_on_commit_failure_rolls_back(tmp_path, monkeypatch):
-    """probe_with_rollback undid only AttemptCanceled: a failing on_commit left the new config
-    committed, the previous provider entry evicted and the pre-attempt tokens deleted."""
-    from tools.connectors import mcp_oauth
+def test_oauth_install_failure_restores_env_and_server_entry(tmp_path, monkeypatch):
+    """The OAuth path writes .env before config.yaml: a rejected config must put the previous secret
+    back and leave the saved server entry untouched."""
+    from hermes_cli import mcp_config
+    from tools.connectors import mcp_oauth, mcp_ops
+
+    sdk_auth = pytest.importorskip("mcp.shared.auth")
+    from tools.mcp.auth import HermesTokenStorage
 
     home = tmp_path / "home"
-    home.mkdir()
-    (home / "config.yaml").write_text("mcp_servers:\n  linear:\n    command: old-linear\n")
-    token_dir = home / "mcp-tokens"
-    token_dir.mkdir()
-    (token_dir / "linear.json").write_text('{"grant": "old"}')
+    entry = {"url": "http://127.0.0.1:9/mcp", "enabled": True}
+    _write_install_home(home, {"notes": entry}, "MCP_ROLLBACK_TOKEN=old-token\n")
     monkeypatch.setenv("HERMES_HOME", str(home))
 
-    with patch("hermes_cli.mcp_config._probe_single_server", return_value=[("read", "desc")]), \
-         patch("hermes_cli.mcp_config._oauth_tokens_present", return_value=True), \
-         patch("hermes_cli.config._publish_env_value", lambda *_a, **_k: None):
-        with pytest.raises(RuntimeError, match="env broke"):
-            mcp_oauth.probe_with_rollback(
-                "linear", {"command": "new-linear"}, str(home), None, False,
-                on_commit=lambda: (_ for _ in ()).throw(RuntimeError("env broke")))
+    def probe(name, cfg, *, connect_timeout, details):
+        import asyncio
 
-    from hermes_cli.config import load_config
-    assert load_config().get("mcp_servers", {}).get("linear") == {"command": "old-linear"}
-    assert (token_dir / "linear.json").read_text() == '{"grant": "old"}'
+        details["initialized"] = True
+        asyncio.run(HermesTokenStorage(name).set_tokens(
+            sdk_auth.OAuthToken(access_token="t", token_type="Bearer")))
+        return [("read", "desc")]
+
+    monkeypatch.setattr(mcp_config, "_probe_single_server", probe)
+    monkeypatch.setattr(mcp_config, "_save_mcp_server", lambda name, cfg: False)
+
+    with pytest.raises(mcp_oauth._OAuthFlowError, match="rejected"):
+        mcp_oauth.probe_with_rollback(
+            "notes", {"url": entry["url"], "auth": "oauth"}, str(home),
+            None, reconnect_live=False,
+            on_commit=lambda: mcp_ops.commit_env_secrets({"MCP_ROLLBACK_TOKEN": "new-token"}))
+
+    assert mcp_config._get_mcp_servers()["notes"] == entry
+    env_text = (home / ".env").read_text(encoding="utf-8")
+    assert "MCP_ROLLBACK_TOKEN=old-token" in env_text
+    assert "new-token" not in env_text

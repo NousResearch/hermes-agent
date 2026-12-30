@@ -1775,18 +1775,19 @@ def redact_terminal_output(output: str, command: str | None = None, *, force: bo
     secret_file = _command_reads_secret_file(command)
     code_file = not (secret_file or is_env_dump_command(command))
     file_text = code_file and prints_a_file(command)
+    raw_env = is_env_dump_command(command)
     # ``/proc/<pid>/environ`` and ``printenv -0`` end each record with NUL, not a newline: a masked value ends there
     # too. (UTF-16 text has a NUL after every character and is read as a whole.)
     records = output.split("\0") if _NUL_RECORD_RE.search(output) else [output]
-    return "\0".join(_redact_terminal_text(record, force, code_file, secret_file, file_text) for record in records)
+    return "\0".join(_redact_terminal_text(record, force, code_file, secret_file, file_text, raw_env) for record in records)
 
 
 _NUL_RECORD_RE = re.compile(r"(?:^|\0)[A-Za-z_]\w+=[^\0]*\0(?:[A-Za-z_]\w*=|\0|$)")
 
 
-def _redact_terminal_text(output: str, force: bool, code_file: bool, secret_file: bool, file_text: bool) -> str:
+def _redact_terminal_text(output: str, force: bool, code_file: bool, secret_file: bool, file_text: bool, raw_env: bool) -> str:
     if not code_file and (force or _redact_enabled()):  # registered values first: a masked one is not found again
-        output = mask_env_values_with_spaces(_redact_exact_values(output), _should_redact_assignment, env_file=secret_file)
+        output = mask_env_values_with_spaces(_redact_exact_values(output), _should_redact_assignment, env_file=not raw_env)
     redacted = redact_sensitive_text(output, force=force, code_file=code_file, secret_file=secret_file)
     # Source-preserving output still gets the Python-repr pass on high-confidence
     # diagnostic lines (pytest ``E   `` introspection, final exception lines): that is

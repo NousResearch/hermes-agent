@@ -1,7 +1,8 @@
 """A credential whose value has a space in it is masked to the end of its line in env dumps and .env reads."""
 import pytest
 
-from agent.redact import redact_terminal_output, register_vault_redaction_value
+from agent.redact import _should_redact_assignment, redact_terminal_output, register_vault_redaction_value
+from agent.redaction.env_lines import mask_env_values_with_spaces
 
 SECRET = "live-token-should-not-leak"
 KEY_BODY = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj"
@@ -24,6 +25,10 @@ KEY_BODY = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj"
     f'DB_PASSWORD="first # {SECRET}"',
     f'DB_PASSWORD="no {SECRET}"',
     f"_API_SECRET=first {SECRET}",
+    # A value may start with blanks: ``env`` prints them, and a .env reader drops them.
+    f"DB_PASSWORD= first {SECRET}",
+    f"DB_PASSWORD=\t first {SECRET}",
+    f'DB_PASSWORD= "first {SECRET}"',
 ])
 def test_value_is_masked_to_end_of_line(command, line):
     masked = redact_terminal_output(f"{line}\nPATH=/usr/bin\nHOME=/home/u", command, force=True)
@@ -41,6 +46,19 @@ def test_value_is_masked_to_end_of_line(command, line):
 def test_raw_env_value_that_opens_with_a_quoted_plain_word_is_masked_whole(command, line):
     # ``env`` prints the value raw: the quotes belong to it, so the first word is not the plain ``yes``.
     assert redact_terminal_output(f"{line}\nPATH=/usr/bin", command, force=True) == "DB_PASSWORD=***\nPATH=/usr/bin"
+
+
+@pytest.mark.parametrize("command", ["printenv; cat .env", "printenv && cat .env", "env; cat ~/.bashrc"])
+def test_env_dump_next_to_a_file_read_is_judged_as_raw_env(command):
+    text = f'DB_PASSWORD=first # {SECRET}\nMY_SECRET="yes"; {SECRET}\nPATH=/usr/bin'
+    assert redact_terminal_output(text, command, force=True) == "DB_PASSWORD=***\nMY_SECRET=***\nPATH=/usr/bin"
+
+
+@pytest.mark.parametrize("line", ["DB_PASSWORD=  # set in the vault", "DB_PASSWORD="])
+def test_empty_file_value_gets_no_mask_from_the_line_pass(line):
+    text = f"{line}\n\n# next section"
+    assert "next section" in redact_terminal_output(text, "cat .env", force=True)
+    assert mask_env_values_with_spaces(text, _should_redact_assignment, env_file=True) == text
 
 
 def test_hash_starts_a_comment_only_after_one_word_in_a_file():
@@ -89,6 +107,17 @@ def test_registered_value_with_spaces_is_replaced_as_a_whole():
     masked = redact_terminal_output(f"NOTE={value}\nDB_PASSWORD={value}", "env", force=True)
     assert "vault pass" not in masked and "phrase" not in masked
     assert masked.count("«redacted-vault-secret»") == 2
+
+
+@pytest.mark.parametrize("command", ["env", "cat .env"])
+@pytest.mark.parametrize("key", ["DB_PASSWORD", "GITHUB_TOKEN"])
+@pytest.mark.parametrize("form", ["{} {}", '"{} {}"', "Bearer {} {}"])
+def test_words_after_a_registered_value_are_masked(command, key, form):
+    register_vault_redaction_value("made-up-registered-value")
+    text = f"{key}={form.format('made-up-registered-value', SECRET)}\nNOTE=made-up-registered-value tail note"
+    masked = redact_terminal_output(text, command, force=True)
+    assert SECRET not in masked and "made-up" not in masked
+    assert masked.endswith("\nNOTE=«redacted-vault-secret» tail note")
 
 
 def test_other_commands_keep_their_assignments():

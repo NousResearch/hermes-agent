@@ -200,6 +200,23 @@ class TestSubfolderCwdReadsTheProject:
         assert (bracketed / "page.txt").read_text(encoding="utf-8") == "bracket orig\n"
         assert (sibling / "page.txt").read_text(encoding="utf-8") == "sibling hand edit\n"
 
+    @pytest.mark.parametrize("selection", ["a[12].txt", "./a[12].txt"])
+    def test_exact_bracketed_filename_from_subfolder_does_not_glob_sibling(self, mgr, project, selection):
+        _root, sub, memo = project
+        bracket = sub / "a[12].txt"
+        sibling = sub / "a1.txt"
+        bracket.write_text("bracket orig\n", encoding="utf-8")
+        sibling.write_text("a1 orig\n", encoding="utf-8")
+        _take_before_write(mgr, memo)
+        bracket.write_text("bracket edited\n", encoding="utf-8")
+        sibling.write_text("a1 hand edit\n", encoding="utf-8")
+
+        ref = mgr.list_checkpoints(str(sub))[0]["hash"]
+        result = mgr.restore(str(sub), ref, file_path=selection)
+        assert result["success"], result
+        assert bracket.read_text(encoding="utf-8") == "bracket orig\n"
+        assert sibling.read_text(encoding="utf-8") == "a1 hand edit\n"
+
     def test_ledger_empty_restore_from_subfolder_keeps_sibling_edits(self, mgr, project):
         root, sub, memo = project
         sibling = root / "other" / "b.txt"

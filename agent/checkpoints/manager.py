@@ -215,29 +215,27 @@ def _tree_has(candidate: str, tree_paths: set[str]) -> bool:
     return bool(name) and name != "." and (name in tree_paths or any(p.startswith(name + "/") for p in tree_paths))
 
 
-def _escape_git_glob(path: str) -> str:
-    return re.sub(r"([\\*?\[\]])", r"\\\1", path)
-
-
 def _selection_from_cwd(file_path: str, cwd_dir: str, abs_dir: str, ls_tree_out: str) -> tuple[str, str]:
     """Return ``(fs_path, git_pathspec)`` at ``abs_dir`` for a subfolder selection."""
     if cwd_dir == abs_dir or file_path.startswith(":"):
         return file_path, file_path
     raw = file_path.replace("\\", "/")
     rel = Path(os.path.relpath(cwd_dir, abs_dir)).as_posix()
-    esc_rel = _escape_git_glob(rel)
+    esc_rel = re.sub(r"([\\*?\[\]])", r"\\\1", rel)
+    tree_paths = {record.split("\t", 1)[1] for record in ls_tree_out.split("\x00") if "\t" in record}
     if raw == "." or raw.startswith("./") or ".." in PurePosixPath(raw).parts:
         local = posixpath.normpath(raw)
         if local == ".." or local.startswith(("../", "/")):
             return "", ""
-        return (PurePosixPath(rel) / local).as_posix(), (f":(literal){rel}" if local == "." else f"{esc_rel}/{local}")
-    tree_paths = {record.split("\t", 1)[1] for record in ls_tree_out.split("\x00") if "\t" in record}
+        target = (PurePosixPath(rel) / local).as_posix()
+        return target, (f":(literal){target}" if local == "." or _tree_has(target, tree_paths) else f"{esc_rel}/{local}")
     text = PurePosixPath(raw).as_posix()
     if _tree_has(text, tree_paths):
-        # An exact preview name may contain Git wildcards, e.g. routes/[id]/page.tsx.
         return text, f":(literal){text}"
     from_cwd = (PurePosixPath(rel) / text).as_posix()
-    return (from_cwd, f"{esc_rel}/{text}") if _tree_has(from_cwd, tree_paths) or {"*", "?", "["} & set(text) else (text, text)
+    if _tree_has(from_cwd, tree_paths):
+        return from_cwd, f":(literal){from_cwd}"
+    return (from_cwd, f"{esc_rel}/{text}") if {"*", "?", "["} & set(text) else (text, text)
 
 
 def _normalize_path(path_value: str) -> Path:

@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { findGroupOfPane, group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, declareDefaultTree, moveTreePane, watchContributedPanes } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
+import { rememberForward } from '@/lib/preview-origin'
+import { startGuestAt } from '@/lib/preview-reach'
 import { noteBrowserPage } from '@/store/browser-pages'
 import {
   $previewTabs,
@@ -16,14 +18,17 @@ import {
   getPreviewScope,
   newBrowserTab,
   openPreview,
+  popOutBrowserTab,
   previewTabIdsVisibleTo,
   previewTabOwnerProfile,
   previewTabsFor,
-  setPreviewScope
+  setPreviewScope,
+  setPreviewTabPinned
 } from '@/store/preview'
 import { watchPreviewDraftScope } from '@/store/preview-draft-scope'
+import { ownerIdentity } from '@/store/preview-ownership'
 import { $activeGatewayProfile, $newChatRoute } from '@/store/profile'
-import { $activeSessionId, $selectedStoredSessionId, setSessionOwnerHint } from '@/store/session'
+import { $activeSessionId, $connection, $selectedStoredSessionId, setSessionOwnerHint } from '@/store/session'
 
 import { publishCreatedSessionView } from '../session/hooks/use-session-actions/publish-created-view'
 
@@ -72,6 +77,7 @@ afterEach(() => {
   $activeSessionId.set(null)
   $selectedStoredSessionId.set(null)
   $newChatRoute.set(null)
+  $connection.set(null)
   setPreviewScope('default')
   $previewTabs.set([])
   dropPreviewTabsForProfile('scout')
@@ -117,6 +123,29 @@ describe('a page opened in a new chat', () => {
   })
 })
 
+it('files a page opened while the app starts under the agent it starts for', async () => {
+  vi.resetModules()
+  vi.stubGlobal('hermesDesktop', { localProfile: 'scout' })
+  const preview = await import('@/store/preview')
+  const session = await import('@/store/session')
+  const { $activeGatewayProfile: $gateway } = await import('@/store/profile')
+  ;(await import('@/store/preview-draft-scope')).watchPreviewDraftScope()
+
+  // No gateway has answered: its stores still name the default agent.
+  expect($gateway.get()).toBe('default')
+  preview.newBrowserTab()
+  const { connectionId, id } = preview.$previewTabs.get().at(-1)!
+  expect(connectionId).toBe('local')
+  expect(preview.previewTabOwnerProfile(id)).toBe('scout')
+
+  session.$connection.set({ connectionId: 'local', mode: 'local' } as never)
+  $gateway.set('scout')
+  session.$freshDraftReady.set(true)
+  expect(preview.$visiblePreviewTabs.get().map(tab => tab.id)).toEqual([id])
+  vi.unstubAllGlobals()
+  vi.resetModules()
+})
+
 describe('a new chat for the same agent name on another machine', () => {
   // Box and this device both have a `default`; the gateway was on either before.
   const machines = ['local', 'box'] as const
@@ -157,6 +186,42 @@ describe('a new chat for the same agent name on another machine', () => {
   })
 })
 
+it("shows a remote chat the tab an older version stamped with this window's machine", () => {
+  setSessionOwnerHint('box-chat', { connectionId: 'box', profile: 'default' })
+  $selectedStoredSessionId.set('box-chat')
+  $activeSessionId.set('box-runtime')
+  $previewTabs.set([{ connectionId: 'local', id: 'url:browser-old', pinned: false, sessionId: 'box-chat', target: url('https://kept.example/') }])
+
+  const asker = { connectionId: 'box', profile: 'default', runtimeId: 'box-runtime', sessionId: 'box-chat' }
+  expect($visiblePreviewTabs.get()).toHaveLength(1)
+  expect(previewTabsFor(asker)).toHaveLength(1)
+  expect(previewTabIdsVisibleTo(asker)).toEqual(['url:browser-old'])
+  // Its id names the chat, so no other chat gets it, on either machine.
+  expect(previewTabsFor({ ...asker, runtimeId: 'other', sessionId: 'other' })).toEqual([])
+})
+
+it('gives a page to the chat it is unpinned in, on another machine too', () => {
+  showNewChat('default', 'local')
+  newBrowserTab()
+  const { id } = lastTab()
+  openPreview(url('https://pinned.example/'))
+  setPreviewTabPinned(id, true)
+
+  setSessionOwnerHint('box-chat', { connectionId: 'box', profile: 'default' })
+  $selectedStoredSessionId.set('box-chat')
+  $activeSessionId.set('box-runtime')
+  setPreviewTabPinned(id, false)
+
+  const asker = { connectionId: 'box', profile: 'default', runtimeId: 'box-runtime', sessionId: 'box-chat' }
+  expect($visiblePreviewTabs.get().map(tab => tab.id)).toEqual([id])
+  expect(previewTabsFor(asker).map(tab => tab.id)).toEqual([id])
+})
+
+it('keeps the machine of an agent whose identity is resolved twice', () => {
+  const asker = { connectionId: 'box', profile: 'default', runtimeId: 'box-runtime', sessionId: null }
+  expect(ownerIdentity(ownerIdentity(asker)).connectionId).toBe('box')
+})
+
 describe('saving where a page went', () => {
   const saved = () => JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as Record<string, { id: string }[]>
   const row = (id: string, address: string) => ({ connectionId: 'local', id, pinned: false, sessionId: id, target: url(address) })
@@ -186,6 +251,85 @@ describe('saving where a page went', () => {
     vi.advanceTimersByTime(1000)
     commitBrowserTabLocation(mine.id, 'https://a.example/5')
     expect(saved()).toEqual({ scout: [other] })
+  })
+
+  it('never saves a page that is no place to come back to, nor a temporary forwarded port', () => {
+    openPreview(url('https://docs.example/guide'))
+    const { id } = lastTab()
+    const address = () => (saved().default as { id: string; target: { url: string } }[]).find(tab => tab.id === id)?.target.url
+
+    const go = (to: string) => {
+      noteBrowserPage(id, { title: 'T', url: to })
+      vi.advanceTimersByTime(1000)
+      const moved = address()
+      // The whole list and the pane that goes away save the same address.
+      newBrowserTab()
+      expect(address()).toBe(moved)
+      commitBrowserTabLocation(id, to)
+      expect(address()).toBe(moved)
+
+      return moved
+    }
+
+    for (const nowhere of ['about:blank', 'chrome-error://chromewebdata/', 'data:text/html,x', 'blob:https://docs.example/1']) {
+      expect(go(nowhere)).toBe('https://docs.example/guide')
+    }
+
+    rememberForward('http://localhost:5173/', 'http://127.0.0.1:45173/')
+    expect(go('http://127.0.0.1:45173/form?step=2#name')).toBe('http://localhost:5173/form?step=2#name')
+    expect(go('http://127.0.0.1:3000/mine')).toBe('http://127.0.0.1:3000/mine')
+  })
+
+  it('opens a saved remote address through a new forward, once the machine is connected', async () => {
+    const reachPreviewUrl = vi.fn(async () => 'http://127.0.0.1:46001/form')
+    vi.stubGlobal('hermesDesktop', { reachPreviewUrl })
+    const guest = window.document.body.appendChild(window.document.createElement('div'))
+
+    startGuestAt(guest, 'http://localhost:6006/form', 'box')
+    expect(guest.getAttribute('src')).toBeNull()
+    $connection.set({ connectionId: 'box', mode: 'remote' } as never)
+    await vi.waitFor(() => expect(guest.getAttribute('src')).toBe('http://127.0.0.1:46001/form'))
+
+    $connection.set(null)
+    startGuestAt(guest, 'http://localhost:6007/', 'local')
+    expect(guest.getAttribute('src')).toBe('http://localhost:6007/')
+    guest.remove()
+    vi.unstubAllGlobals()
+  })
+
+  it('pops out a page another window dropped from the saved list, and keeps that window\'s tabs', async () => {
+    const openBrowserWindow = vi.fn(async () => ({ ok: true }))
+    vi.stubGlobal('hermesDesktop', { openBrowserWindow })
+    rememberForward('http://localhost:7007/', 'http://127.0.0.1:47007/')
+    openPreview(url('http://127.0.0.1:47007/start'))
+    const { id } = lastTab()
+    const peer = row('url:browser-peer', 'https://b.example/')
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ default: [peer] }))
+    noteBrowserPage(id, { title: 'Next', url: 'http://127.0.0.1:47007/next' })
+    vi.advanceTimersByTime(1000)
+    expect(saved().default.map(tab => tab.id)).toEqual([peer.id])
+
+    popOutBrowserTab(id)
+    expect(openBrowserWindow).toHaveBeenCalledWith(id)
+    expect(saved().default.map(tab => tab.id)).toEqual([peer.id, id])
+
+    // The pop-out is a renderer of its own: only storage reaches it.
+    vi.resetModules()
+    window.sessionStorage.clear()
+    window.history.replaceState(null, '', '?win=browser')
+    const popped = await import('@/store/preview')
+    const { forwardedPageUrl } = await import('@/lib/preview-origin')
+    const target = popped.$previewTabs.get().find(tab => tab.id === id)?.target
+    expect(target?.url).toBe('http://localhost:7007/next')
+    expect(forwardedPageUrl(target!.url)).toBe('http://127.0.0.1:47007/next')
+
+    // Reloading that window finds the same page, with no connection to ask.
+    vi.resetModules()
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ default: saved().default.map(tab => ({ ...tab, forward: undefined })) }))
+    await import('@/store/preview')
+    expect((await import('@/lib/preview-origin')).forwardedPageUrl(target!.url)).toBe('http://127.0.0.1:47007/next')
+    window.history.replaceState(null, '', window.location.pathname)
+    vi.unstubAllGlobals()
   })
 
   it('writes once for many moves, within a second, and at once when the window goes', () => {
@@ -274,6 +418,52 @@ describe('the hidden-page limit', () => {
     await visit('e')
     await visit('f')
     expect(kept()).toEqual(['c', 'd', 'e', 'f'])
+  })
+
+  it('lets a newer check cancel one that is still waiting', async () => {
+    const { atom } = await import('nanostores')
+    const $shown = atom<{ id: string }[]>([])
+    const answers: ((held: boolean) => void)[] = []
+    let typed = false
+
+    paneMirror({
+      close: () => undefined,
+      // `a` is a form, `b` is slow to answer, the others are in use.
+      held: key => (key === 'a' ? typed : key === 'b' ? new Promise(resolve => answers.push(resolve)) : true),
+      heldLimit: 9,
+      key: tile => tile.id,
+      minWidth: '1rem',
+      prefix: 'stays-stale',
+      render: () => null,
+      retain: () => true,
+      retainLimit: 2,
+      source: $shown,
+      title: key => key
+    })()
+
+    const kept = () => registry.getArea('panes').some(pane => pane.id === 'stays-stale:a')
+    ;['a', 'b', 'c', 'd'].forEach(id => $shown.set([{ id }]))
+    // Back to the form while `b` is still thinking, type, and away again.
+    $shown.set([{ id: 'a' }])
+    typed = true
+    $shown.set([{ id: 'd' }])
+
+    answers[0]!(true)
+    answers.forEach(answer => answer(true))
+    await new Promise(resolve => setTimeout(resolve))
+    expect(kept()).toBe(true)
+  })
+
+  it('counts a page that has not answered yet as in use', async () => {
+    vi.useFakeTimers()
+    const guest = window.document.createElement('div') as HoldableGuest
+    guest.executeJavaScript = () => new Promise(resolve => setTimeout(resolve, 2_100, true))
+    const stop = watchPreviewPageUse(guest, 'slow')
+    const held = previewPageHeld('slow')
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(await held).toBe(true)
+    stop()
+    vi.useRealTimers()
   })
 
   it('asks the page itself, and never waits for one that is gone', async () => {

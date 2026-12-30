@@ -1,5 +1,7 @@
 import { atom } from 'nanostores'
 
+import { originalPageUrl } from '@/lib/preview-origin'
+
 export interface BrowserPage {
   title: string
   url: string
@@ -34,7 +36,13 @@ export function forgetBrowserPage(tabId: string) {
 
 /** The address to save for a Browser tab: the page it is showing, else the one it was opened with. */
 export function shownPageUrl(tab: { id: string; target: { url: string } }): string {
-  return $browserPages.get()[tab.id]?.url || tab.target.url
+  return addressToSave($browserPages.get()[tab.id]?.url ?? '') ?? originalPageUrl(tab.target.url)
+}
+
+/** `url` as a tab may keep it, or null when it is no place to come back to: a
+ *  blank or failed page, or a document that lives only in this page's memory. */
+export function addressToSave(url: string): null | string {
+  return !url || /^(about|blob|chrome-error|data):/i.test(url) ? null : originalPageUrl(url)
 }
 
 /** `tab` is being sent to `url`: the page it showed is no longer the address to save for it. */

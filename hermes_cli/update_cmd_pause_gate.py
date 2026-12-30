@@ -69,6 +69,20 @@ def _settle_checkout_move(token: dict, baseline: dict, found: dict, root, step: 
     torn = _pause_record.torn_by_move(root, found, now["dirty_at_pause"]) if moved else None
     if moved and torn is not None:  # unknown stays unjudged: the gate judges it at resume time
         baseline.setdefault("landed", {})[now["pre_sha"]] = torn
+    # A pause's original baseline can also name the final target of a later
+    # move. Judge it before a stash restore changes the working tree; a verdict
+    # on the later step alone is lost when that step's baseline is retired.
+    if moved:
+        for prior in token.get("baselines", []):
+            if prior is baseline or prior.get("pause_id") != token["pause_id"]:
+                continue
+            if now["pre_sha"] not in prior.get("move_targets", []):
+                continue
+            if now["pre_sha"] in prior.get("landed", {}):
+                continue
+            verdict = _pause_record.torn_by_move(root, prior, now["dirty_at_pause"])
+            if verdict is not None:
+                prior.setdefault("landed", {})[now["pre_sha"]] = verdict
     whole = torn == [] if moved else step.get("whole") or all(now[key] == found[key] for key in found)
     if baseline["pause_id"] != token["pause_id"] and whole:
         token["baselines"] = [b for b in token["baselines"] if b is not baseline]

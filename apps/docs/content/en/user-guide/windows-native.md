@@ -189,6 +189,8 @@ Hermes's entry points (the CLI, gateway, TUI and desktop backend) import `hermes
 
 Child processes inherit the variable, including MCP stdio servers. bash (Hermes's terminal tool) never searched the current folder for its own lookups, so nothing changes there. Inside `cmd.exe` children, including npm/npx lifecycle scripts, a program in the current folder must be called as `.\foo`, not `foo`, if its folder is not already on `PATH`; the tools npm puts in `node_modules\.bin` are on `PATH` and keep working.
 
+Most Windows tools Hermes runs for its own work (PowerShell for the clipboard, `taskkill`, `icacls` and similar) are started by their full path in the Windows system folder, so a same-named program elsewhere on `PATH` is not picked up. A few are still looked up by name, including the ones the gateway uses to list its processes and manage its Scheduled Task.
+
 ## The editor (`Ctrl-X Ctrl-E`, `/edit`)
 
 Pre-#21561, pressing `Ctrl-X Ctrl-E` or typing `/edit` silently did nothing on Windows. prompt_toolkit has a hardcoded POSIX-absolute fallback list (`/usr/bin/nano`, `/usr/bin/pico`, `/usr/bin/vi`, …) that never resolves on Windows — even with full Git for Windows installed.

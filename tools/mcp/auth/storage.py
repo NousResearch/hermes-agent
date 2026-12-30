@@ -16,6 +16,7 @@ import stat
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import partialmethod
 from pathlib import Path
@@ -34,6 +35,7 @@ except ImportError:
 from hermes_cli.auth_store_read import read_store_text
 from hermes_constants import get_hermes_home, secure_parent_dir
 from utils.files import atomic_json_write, atomic_replace, atomic_write_bytes
+from utils.urls import base_url_origin
 
 if TYPE_CHECKING:
     from mcp.shared.auth import OAuthClientInformationFull, OAuthMetadata, OAuthToken
@@ -52,6 +54,9 @@ _CONFIGURED_CLIENT_MARK = "hermes_configured"
 # The authorization server a saved metadata document was fetched for (the PRM-advertised server). Its
 # ``issuer`` cannot stand in: path-scoped servers on one host may all name that host as their issuer.
 _METADATA_SERVER_KEY = "hermes_server"
+# The origin the document was read from, taken from the response URL. ``save_oauth_metadata`` always writes
+# it, so a key of this name in the document itself never counts.
+_SERVED_FROM_KEY = "hermes_served_from"
 # The MCP server URL a token file was granted for, or a metadata file was discovered from. The files are
 # keyed by the server's name, which survives a ``url`` edit, so without this a grant made at one URL would
 # be sent to the next one, and a sign-in to the next one could run at the first one's authorization server.
@@ -282,6 +287,38 @@ def _resource_key(url: Any) -> str | None:
     return parsed._replace(netloc=userinfo + at + host, path=parsed.path.rstrip("/")).geturl()
 
 
+def served_by_advertised_server(auth_server_url: str | None, response_url: str) -> bool:
+    """Whether *response_url* is on the advertised server's origin, or is its https upgrade: http to https
+    on the same host, both on their default ports. The MCP SDK follows discovery redirects by the same rule
+    (``mcp.shared._httpx_utils._within_origin``, private there)."""
+    advertised, served = base_url_origin(str(auth_server_url or "")), base_url_origin(response_url)
+    scheme, host, port = advertised
+    return bool(host) and (served == advertised
+                           or ((scheme, port) == ("http", 80) and served == ("https", host, 443)))
+
+
+def _saved_metadata_usable(metadata: Any, known: bool, server: str | None, served_from: str | None) -> bool:
+    """Whether a saved document may be used without fetching it again. An issuer that is exactly the
+    advertised server needs nothing more. In any other spelling (root slash, origin of a path-scoped server,
+    Entra template) the document counts when that server served it, as for a live one. A document without
+    that record counts while every endpoint is the server's own, so nothing can be sent elsewhere.
+
+    Without an advertised server (no protected-resource metadata, or saved before the server was recorded)
+    the issuer stands in for it, as in device login (``flows._named_issuer_metadata``): the endpoints are
+    its own, or it served the document."""
+    issuer = str(metadata.issuer)
+    if known and issuer == server:
+        return True
+    if server and urlsplit(server).path.strip("/") and issuer.rstrip("/") == server.rstrip("/"):
+        return True  # a slash after a path: only device login accepts it, from the server's own URLs
+    endpoints = (getattr(metadata, f"{name}_endpoint", None)
+                 for name in ("authorization", "token", "registration", "device_authorization"))
+    if server and served_from:
+        return served_by_advertised_server(server, served_from)
+    return (all(served_by_advertised_server(server or issuer, str(url)) for url in endpoints if url)
+            or served_by_advertised_server(issuer, served_from or ""))
+
+
 def _model_json(model: Any) -> dict:
     """The on-disk JSON shape of an SDK pydantic model."""
     return model.model_dump(mode="json", exclude_none=True)
@@ -306,6 +343,10 @@ class HermesTokenStorage:
         # (recorded at all, the PRM-advertised server or None without PRM). A cache from before the
         # record existed reads (False, None): which server it belongs to is unknown.
         self.loaded_metadata_server: tuple[bool, str | None] = (False, None)
+        self.loaded_metadata_served_from: str | None = None
+        # The saved document ``load_oauth_metadata`` last declined to use (``_saved_metadata_usable``), and
+        # the advertised server recorded with it.
+        self.declined_metadata: tuple[OAuthMetadata, str | None] | None = None
         self._bound_issuer: str | None = None
 
     def _path(self, suffix: str) -> Path:
@@ -332,6 +373,16 @@ class HermesTokenStorage:
                         f"Timed out waiting for the MCP OAuth client binding lock ({lock_path})"):
             yield
 
+    @contextmanager
+    def holding(self, tokens: Any) -> Iterator[bool]:
+        """Under the lock that every save, removal and adoption of tokens takes: whether the token file still has
+        the pair *tokens*. When another sign-in, refresh or removal replaced it, nothing decided for *tokens*
+        applies to these files."""
+        with self._binding_lock():
+            data = _read_json(self._tokens_path())
+            stored = (data.get("access_token"), data.get("refresh_token") or None) if isinstance(data, dict) else None
+            yield stored == (tokens.access_token, tokens.refresh_token or None)
+
     def _state_paths(self) -> tuple[Path, Path, Path]:
         return self._tokens_path(), self._client_info_path(), self._meta_path()
 
@@ -346,7 +397,7 @@ class HermesTokenStorage:
             return None
         cls = _sdk_class(sdk_name) if data is not None else None
         if (cls is not None and sdk_name == "OAuthMetadata" and isinstance(data, dict)
-                and data.get("device_authorization_endpoint")):
+                and (data.get("device_authorization_endpoint") or not data.get("authorization_endpoint"))):
             from tools.mcp.auth.flows import _device_oauth_metadata_cls  # health: allow PLC0415 -- avoid flows<->storage cycle
             cls = _device_oauth_metadata_cls()
         if cls is None:
@@ -439,32 +490,39 @@ class HermesTokenStorage:
         """Set the authorization-server issuer stamped on future token writes."""
         self._bound_issuer = str(issuer) if issuer else None
 
-    def stamp_issuer(self, issuer: str) -> None:
+    def stamp_issuer(self, issuer: str, tokens: Any, *, renamed_from: str | None = None) -> None:
         """Backfill ``hermes_issuer`` onto a pre-binding token file: adopt the currently discovered
-        issuer once instead of forcing a re-login, so the *next* read is protected."""
+        issuer once instead of forcing a re-login, so the *next* read is protected. A stamp that is
+        *renamed_from*, a server whose own document spells its issuer as *issuer*, is replaced too. A file that
+        already says it is left alone: a write makes every process read the sign-in again. Only while the file
+        has the pair *tokens*: ``loaded_issuer`` speaks for the grant the caller holds."""
         try:
-            data = _read_json(self._tokens_path())
-            if data is None or data.get("hermes_issuer"):
-                return
-            data["hermes_issuer"] = str(issuer)
-            _write_json(self._tokens_path(), data)
+            with self.holding(tokens) as held:
+                data = _read_json(self._tokens_path()) if held else None
+                stamped, wanted = str((data or {}).get("hermes_issuer") or "").rstrip("/"), str(issuer).rstrip("/")
+                if data is None or (stamped and stamped not in (wanted, (renamed_from or "").rstrip("/"))):
+                    return
+                if stamped != wanted:
+                    data["hermes_issuer"] = str(issuer)
+                    _write_json(self._tokens_path(), data)
         except OSError as exc:
             logger.debug("Could not stamp issuer on tokens for %s: %s", self._server_name, exc)
             return
         self.loaded_issuer = str(issuer)
 
-    def strip_refresh_token(self) -> None:
+    def strip_refresh_token(self, tokens: Any) -> None:
         """Drop the refresh token (and its issuer record) from disk, keeping the access token: the
         unexpired access token may still be used, but a refresh token must never go to a different
-        issuer than the one that granted it."""
+        issuer than the one that granted it. Only while the file has the pair *tokens*."""
         try:
-            data = _read_json(self._tokens_path())
-            if data is None or not data.get("refresh_token"):
-                return
-            data.pop("refresh_token", None)
-            data.pop("hermes_issuer", None)
-            self.loaded_issuer = None
-            _write_json(self._tokens_path(), data)
+            with self.holding(tokens) as held:
+                data = _read_json(self._tokens_path()) if held else None
+                if data is None or not data.get("refresh_token"):
+                    return
+                data.pop("refresh_token", None)
+                data.pop("hermes_issuer", None)
+                self.loaded_issuer = None
+                _write_json(self._tokens_path(), data)
         except OSError as exc:
             logger.warning("Could not strip refresh token for %s: %s", self._server_name, exc)
             return
@@ -508,14 +566,18 @@ class HermesTokenStorage:
         _write_json(self._client_info_path(), data)
         logger.debug("OAuth client info saved for %s", self._server_name)
 
-    def save_oauth_metadata(self, metadata: OAuthMetadata, *, server: str | None, known: bool = True) -> None:
+    def save_oauth_metadata(self, metadata: OAuthMetadata, *, server: str | None, known: bool = True,
+                            served_from: str | None = None) -> None:
         """Persist server metadata so a restarted process can refresh without re-discovery;
         otherwise the SDK guesses ``{server_url}/token`` (404) and forces re-auth. *server* is the
         PRM-advertised server the document was fetched for (None without PRM); ``known=False`` keeps a
-        document whose server is unknown unrecorded."""
+        document whose server is unknown unrecorded. *served_from* is the URL the document was read from;
+        its origin is recorded, so a restart can judge the document as the live flow did."""
         label = {_METADATA_SERVER_KEY: str(server) if server else None} if known else {}
         if self._resource:
             label[_RESOURCE_KEY] = self._resource
+        parts = urlsplit(served_from or "")
+        label[_SERVED_FROM_KEY] = f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}" if served_from else None
         _write_json(self._meta_path(), {**_model_json(metadata), **label})
         logger.debug("OAuth metadata saved for %s", self._server_name)
 
@@ -528,10 +590,13 @@ class HermesTokenStorage:
         return _resource_key(tokens.get(_RESOURCE_KEY)) if isinstance(tokens, dict) else None
 
     def load_oauth_metadata(self) -> OAuthMetadata | None:
-        """Cached discovery, or None (also when it was discovered from another server URL). Unlike the token
-        and client files, an unreadable cache reads as absent: it is replaceable by re-discovery, so it must
-        not block a valid stored grant."""
+        """Cached discovery, or None (also when it was discovered from another server URL, or when nothing
+        shows that the server it was fetched for served it: ``declined_metadata`` then holds it). Unlike the
+        token and client files, an unreadable cache reads as absent: it is replaceable by re-discovery, so it
+        must not block a valid stored grant."""
         labels: list[tuple[bool, str | None]] = []
+        served_from: list[str | None] = []
+        self.declined_metadata = self.loaded_metadata_served_from = None
         resources: list[str | None] = []
 
         def fixup(data: dict) -> None:
@@ -539,17 +604,39 @@ class HermesTokenStorage:
             data.pop(_RESOURCE_KEY, None)
             known, server = _METADATA_SERVER_KEY in data, data.pop(_METADATA_SERVER_KEY, None)
             labels.append((known, server if isinstance(server, str) and server else None))
+            origin = data.pop(_SERVED_FROM_KEY, None)
+            served_from.append(origin if isinstance(origin, str) and origin else None)
         try:
             meta = self._load_model(self._meta_path(), "OAuthMetadata", "OAuth metadata", fixup)
             if resources and resources[0] not in (None, self._resource):
                 logger.info("MCP OAuth '%s': stored metadata belongs to a different server URL; not using it",
                             self._server_name)
                 meta = None
+            if meta is not None and not _saved_metadata_usable(meta, *labels[0], served_from[0]):
+                logger.info("MCP OAuth '%s': stored metadata does not show that its server served it; "
+                            "discovering it again before the next refresh", self._server_name)
+                self.declined_metadata, meta = (meta, labels[0][1]), None
             self.loaded_metadata_server = labels[0] if meta is not None and labels else (False, None)
+            self.loaded_metadata_served_from = served_from[0] if meta is not None and served_from else None
             return meta
         except OSError as exc:
             logger.warning("Unreadable OAuth metadata cache for %s (re-discovering): %s", self._server_name, exc)
             return None
+
+    def sign_in_servers(self) -> list[str]:
+        """The names of the server that the sign-in with the declined document belongs to: the document's, unless
+        the token file names another one."""
+        if self.declined_metadata is None:
+            return []
+        declined, server = self.declined_metadata
+        names, recorded = [url for url in (server, str(declined.issuer)) if url], self.loaded_issuer
+        return names if not recorded or recorded.rstrip("/") in {url.rstrip("/") for url in names} else [recorded]
+
+    def declined_login_flow(self) -> str:
+        """The option for ``hermes mcp login`` that can replace the declined document: only device login saves a
+        device endpoint, and the browser flow may not accept such a server."""
+        declined = self.declined_metadata
+        return " --flow device" if declined and getattr(declined[0], "device_authorization_endpoint", None) else ""
 
     def mark_cimd_rejected(self) -> None:
         """Durably record that this server refused our CIMD document so a restart does not re-present
@@ -611,7 +698,9 @@ class HermesTokenStorage:
             # without that evidence after a ``url`` edit would hand its secret to the new URL's server.
             any_url = copy.copy(self)
             any_url._resource = None
-            meta = any_url.load_oauth_metadata()  # an unreadable cache reads as absent
+            # An unreadable cache reads as absent. Only the issuer is taken, never an endpoint, so a document
+            # that must be discovered again still says it.
+            meta = any_url.load_oauth_metadata() or (any_url.declined_metadata or (None,))[0]
             recorded = str(meta.issuer) if meta is not None else None
         if isinstance(recorded, str) and recorded:
             _write_json(self._client_binding_path(), {"client_id": client_id, "evidence": recorded})

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+
+import { test } from 'vitest'
 
 import { expandWindowsEnvRefs, parseRegQueryValue, readWindowsUserEnvVar } from './windows-user-env'
 
@@ -54,7 +55,7 @@ test('readWindowsUserEnvVar returns null off Windows without spawning', () => {
 })
 
 test('readWindowsUserEnvVar queries HKCU\\Environment and expands the value', () => {
-  const calls = []
+  const calls: Array<[string, string[]]> = []
 
   const exec = (cmd, args) => {
     calls.push([cmd, args])

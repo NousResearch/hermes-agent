@@ -67,19 +67,14 @@ describe('formatToolResultSummary', () => {
 })
 
 describe('extractToolErrorMessage', () => {
-  it('finds nested error messages through wrappers', () => {
-    const error = extractToolErrorMessage({
-      success: false,
-      result: {
-        output: {
-          error: {
-            message: 'Permission denied writing /tmp/demo.txt'
-          }
-        }
-      }
-    })
+  it('requires a failure envelope before interpreting returned data as an error', () => {
+    const payload = { output: { error: { message: 'Connection refused' } } }
 
-    expect(error).toBe('Permission denied writing /tmp/demo.txt')
+    for (const result of [payload, { meta: payload }, { success: true, result: payload }]) {
+      expect(extractToolErrorMessage(result)).toBe('')
+    }
+
+    expect(extractToolErrorMessage({ success: false, result: payload })).toBe('Connection refused')
   })
 
   it('does not treat successful payload messages as errors', () => {

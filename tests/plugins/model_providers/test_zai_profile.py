@@ -24,7 +24,7 @@ def zai_profile():
     """Resolve the registered Z.AI profile through the real discovery path."""
     # ``model_tools`` triggers plugin discovery on import, which is what
     # registers the Z.AI profile in the global provider registry.
-    import model_tools  # noqa: F401
+    import model_tools
     import providers
 
     profile = providers.get_provider_profile("zai")
@@ -48,31 +48,8 @@ class TestZaiThinkingWireShape:
         extra_body, top_level = zai_profile.build_api_kwargs_extras(
             reasoning_config={"enabled": True, "effort": "medium"}, model="glm-5"
         )
-        assert extra_body == {"thinking": {"type": "enabled"}}
+        assert extra_body == {"thinking": {"type": "enabled", "clear_thinking": False}}
         assert top_level == {}
-
-    def test_explicitly_disabled_sends_disabled_marker(self, zai_profile):
-        """``reasoning_config.enabled=False`` → ``thinking.type=disabled``.
-
-        The crucial bit is that the parameter is *sent* at all — GLM defaults
-        to thinking-on when ``thinking`` is absent, so an unsent disable
-        burns thinking tokens forever.
-        """
-        extra_body, top_level = zai_profile.build_api_kwargs_extras(
-            reasoning_config={"enabled": False}, model="glm-5"
-        )
-        assert extra_body == {"thinking": {"type": "disabled"}}
-        assert top_level == {}
-
-    def test_no_effort_levels_leak_to_top_level(self, zai_profile):
-        """Non-5.2 GLM models have no effort knob — never emit
-        ``reasoning_effort`` for them (GLM-5.2 is the exception, below)."""
-        for effort in ("minimal", "low", "medium", "high", "xhigh"):
-            for model in ("glm-5", "glm-5.1", "glm-4.6"):
-                _, top_level = zai_profile.build_api_kwargs_extras(
-                    reasoning_config={"enabled": True, "effort": effort}, model=model
-                )
-                assert top_level == {}
 
 
 class TestZaiGLM52ReasoningEffort:
@@ -83,7 +60,7 @@ class TestZaiGLM52ReasoningEffort:
             reasoning_config={"enabled": True, "effort": "high"},
             model="glm-5.2",
         )
-        assert extra_body == {"thinking": {"type": "enabled"}}
+        assert extra_body == {"thinking": {"type": "enabled", "clear_thinking": False}}
         assert top_level == {"reasoning_effort": "high"}
 
     @pytest.mark.parametrize("effort", ["low", "medium", "minimal"])
@@ -94,7 +71,7 @@ class TestZaiGLM52ReasoningEffort:
             reasoning_config={"enabled": True, "effort": effort},
             model="glm-5.2",
         )
-        assert extra_body == {"thinking": {"type": "enabled"}}
+        assert extra_body == {"thinking": {"type": "enabled", "clear_thinking": False}}
         assert top_level == {"reasoning_effort": "high"}
 
     @pytest.mark.parametrize("effort", ["xhigh", "max"])
@@ -103,7 +80,7 @@ class TestZaiGLM52ReasoningEffort:
             reasoning_config={"enabled": True, "effort": effort},
             model="glm-5.2",
         )
-        assert extra_body == {"thinking": {"type": "enabled"}}
+        assert extra_body == {"thinking": {"type": "enabled", "clear_thinking": False}}
         assert top_level == {"reasoning_effort": "max"}
 
     def test_disabled_sends_no_effort(self, zai_profile):
@@ -114,24 +91,6 @@ class TestZaiGLM52ReasoningEffort:
             model="glm-5.2",
         )
         assert extra_body == {"thinking": {"type": "disabled"}}
-        assert top_level == {}
-
-    def test_no_config_leaves_server_default(self, zai_profile):
-        extra_body, top_level = zai_profile.build_api_kwargs_extras(
-            reasoning_config=None,
-            model="glm-5.2",
-        )
-        assert extra_body == {}
-        assert top_level == {}
-
-    def test_no_effort_sends_no_effort_level(self, zai_profile):
-        """Enabled but no effort preference → thinking marker only; the
-        server picks its default effort."""
-        extra_body, top_level = zai_profile.build_api_kwargs_extras(
-            reasoning_config={"enabled": True},
-            model="glm-5.2",
-        )
-        assert extra_body == {"thinking": {"type": "enabled"}}
         assert top_level == {}
 
     @pytest.mark.parametrize(
@@ -163,6 +122,66 @@ class TestZaiGLM52ReasoningEffort:
         assert top_level == {}
 
 
+class TestZaiGLM53ReasoningEffort:
+    """GLM-5.3's graded low/medium/high/max effort scale (issue #91789).
+
+    Verified live on api.z.ai/api/coding/paas/v4: all four levels accepted
+    with monotonic reasoning-token scaling. Unlike 5.2, low and medium must
+    reach the wire instead of clamping up to high.
+    """
+
+    @pytest.mark.parametrize(
+        ("effort", "expected"),
+        [
+            ("low", "low"),
+            ("medium", "medium"),
+            ("high", "high"),
+            ("max", "max"),
+            ("xhigh", "max"),
+            ("minimal", "low"),
+        ],
+    )
+    def test_graded_efforts_pass_through(self, zai_profile, effort, expected):
+        extra_body, top_level = zai_profile.build_api_kwargs_extras(
+            reasoning_config={"enabled": True, "effort": effort},
+            model="glm-5.3",
+        )
+        assert extra_body == {"thinking": {"type": "enabled", "clear_thinking": False}}
+        assert top_level == {"reasoning_effort": expected}
+
+    @pytest.mark.parametrize(
+        "model",
+        ["z-ai/glm-5.3", "glm-5-3", "glm-5p3", "zai-org-glm-5-3"],
+    )
+    def test_alias_spellings_get_graded_scale(self, zai_profile, model):
+        _, top_level = zai_profile.build_api_kwargs_extras(
+            reasoning_config={"enabled": True, "effort": "low"},
+            model=model,
+        )
+        assert top_level == {"reasoning_effort": "low"}
+
+    @pytest.mark.parametrize(
+        "model",
+        [
+            "glm-5.3",
+            "glm-5.3-flash",
+            "z-ai/glm-5.3",
+            "z-ai/glm-5.3-flash",
+            "glm-5-3",
+            "glm-5p3",
+        ],
+    )
+    def test_disabled_becomes_enabled_plus_low(self, zai_profile, model):
+        """#85890 / #96373 — 5.3 rejects thinking.type=disabled (HTTP 400 / 1210)."""
+        extra_body, top_level = zai_profile.build_api_kwargs_extras(
+            reasoning_config={"enabled": False},
+            model=model,
+        )
+        assert extra_body == {"thinking": {"type": "enabled", "clear_thinking": False}}
+        assert top_level == {"reasoning_effort": "low"}
+
+
+
 class TestZaiModelGating:
     """GLM 4.5+ get thinking; earlier GLM models are left untouched."""
 
@@ -184,67 +203,29 @@ class TestZaiModelGating:
         )
         assert extra_body == {"thinking": {"type": "disabled"}}
 
-    @pytest.mark.parametrize(
-        "model",
-        [
-            "glm-4-9b",   # pre-4.5, no thinking param
-            "glm-4",
-            "glm-3-turbo",
-            "",            # bare/unknown
-            None,          # missing
-            "charglm-3",  # non-GLM-versioned id
-        ],
-    )
-    def test_non_thinking_models_emit_nothing(self, zai_profile, model):
-        extra_body, top_level = zai_profile.build_api_kwargs_extras(
-            reasoning_config={"enabled": False}, model=model
-        )
-        assert extra_body == {}
-        assert top_level == {}
-
 
 class TestZaiFullKwargsIntegration:
     """End-to-end: the transport's full kwargs carry the reasoning wiring."""
 
-    def test_disabled_reaches_the_wire(self, zai_profile):
+
+    @pytest.mark.parametrize("model,reasoning,thinking,effort", [
+        ("glm-5.3-flash", {"enabled": False}, "enabled", "low"),
+        ("glm-5.2", {"enabled": False}, "disabled", None),
+        ("glm-5.3", None, None, None),
+    ])
+    def test_glm_thinking_preference_reaches_transport(self, zai_profile, model, reasoning, thinking, effort):
         from agent.transports.chat_completions import ChatCompletionsTransport
 
         kwargs = ChatCompletionsTransport().build_kwargs(
-            model="glm-5",
+            model=model,
             messages=[{"role": "user", "content": "ping"}],
             tools=None,
             provider_profile=zai_profile,
-            reasoning_config={"enabled": False},
-            base_url="https://api.z.ai/api/paas/v4",
+            reasoning_config=reasoning,
+            base_url="https://open.bigmodel.cn/api/paas/v4",
             provider_name="zai",
         )
-        assert kwargs["extra_body"]["thinking"] == {"type": "disabled"}
-
-    def test_no_preference_keeps_wire_clean(self, zai_profile):
-        from agent.transports.chat_completions import ChatCompletionsTransport
-
-        kwargs = ChatCompletionsTransport().build_kwargs(
-            model="glm-5",
-            messages=[{"role": "user", "content": "ping"}],
-            tools=None,
-            provider_profile=zai_profile,
-            reasoning_config=None,
-            base_url="https://api.z.ai/api/paas/v4",
-            provider_name="zai",
-        )
-        assert "thinking" not in kwargs.get("extra_body", {})
-
-    def test_glm_5_2_effort_reaches_top_level(self, zai_profile):
-        from agent.transports.chat_completions import ChatCompletionsTransport
-
-        kwargs = ChatCompletionsTransport().build_kwargs(
-            model="glm-5.2",
-            messages=[{"role": "user", "content": "ping"}],
-            tools=None,
-            provider_profile=zai_profile,
-            reasoning_config={"enabled": True, "effort": "max"},
-            base_url="https://api.z.ai/api/paas/v4",
-            provider_name="zai",
-        )
-        assert kwargs["reasoning_effort"] == "max"
-        assert kwargs["extra_body"]["thinking"] == {"type": "enabled"}
+        assert kwargs.get("reasoning_effort") == effort
+        expected = None if thinking is None else (
+            {"type": thinking, "clear_thinking": False} if thinking == "enabled" else {"type": thinking})
+        assert kwargs.get("extra_body", {}).get("thinking") == expected

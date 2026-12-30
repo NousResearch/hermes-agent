@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { resolveDirectoryForIpc } from './hardening'
+import { resolveLocalReadPath } from './wsl-path-bridge'
 
 const FS_READDIR_STAT_CONCURRENCY = 16
 
@@ -81,13 +82,19 @@ async function readDirForIpc(dirPath, options: any = {}) {
   const fsImpl = options.fs || fs
   let resolved
 
+  // On a Windows host with a WSL backend, a WSL/POSIX cwd (`/home/...`,
+  // `/mnt/c/...`) isn't readable as-is; bridge it to a UNC/drive form first.
+  const readPath = await resolveLocalReadPath(String(dirPath ?? ''))
+
   try {
-    ;({ resolvedPath: resolved } = await resolveDirectoryForIpc(dirPath, {
+    ;({ resolvedPath: resolved } = await resolveDirectoryForIpc(readPath, {
       fs: fsImpl,
       purpose: 'Directory read'
     }))
   } catch (error) {
-    return { entries: [], error: error?.code || 'read-error' }
+    const code = error instanceof Object && 'code' in error && error.code ? String(error.code) : ''
+
+    return { entries: [], error: code || 'read-error' }
   }
 
   try {
@@ -99,7 +106,9 @@ async function readDirForIpc(dirPath, options: any = {}) {
 
     return { entries }
   } catch (error) {
-    return { entries: [], error: error?.code || 'read-error' }
+    const code = error instanceof Object && 'code' in error && error.code ? String(error.code) : ''
+
+    return { entries: [], error: code || 'read-error' }
   }
 }
 

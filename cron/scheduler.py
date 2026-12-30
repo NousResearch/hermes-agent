@@ -547,7 +547,7 @@ from cron.fire_claim_loss import adopt_worker_fire_claim, record_discarded_resul
 from cron.cancellation import (CancelRequest, _CancelEventLike, _CombinedCancelEvent, cancel_reason,
                                clear_cancel, finish_lost_execution,
                                run_job_unless_cancelled as _run_job_unless_cancelled)
-from cron.script_pin import hold_reason
+from cron.script_pin import hold_reason, skipped_run_notice
 from cron.scheduler_turn_verdict import CRON_FAILURE_MARKER, _cron_failure_marker_error, refused_turn_error
 
 # Response marker that suppresses delivery (output is still saved locally for audit).
@@ -2787,7 +2787,7 @@ def _compose_run_delivery(
             ) + _failure_streak_nudge(job)
         else:
             from cron.quota_hold import hold_notice
-            deliver_content = (
+            deliver_content = skipped_run_notice(job, error) or (
                 _summarize_cron_failure_for_delivery(job, error) + _failure_streak_nudge(job)
                 # The one alert on entering a provider-window hold says so (#89376).
                 + hold_notice(job, job.get("_quota_hold_seconds"))

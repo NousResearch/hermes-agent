@@ -335,7 +335,18 @@ OPENAI_QUOTA = "You exceeded your current quota, please check your plan and bill
                   type="invalid_request_error"),
     _status_error(429, OPENAI_QUOTA, code="insufficient_quota"),
     _status_error(403, "Workspace monthly budget of $30.00 exceeded. Contact your org admin.", code=403),
-], ids=["openrouter", "openrouter-max-tokens", "deepseek", "anthropic", "openai", "openrouter-budget"])
+    _status_error(429, "Request refused", code="terminal_quota_exhausted"),
+    _status_error(429, "Add credits and try again", code="credit_balance_exhausted"),
+    _status_error(429, "Request refused", code="project_spend_limit_exceeded"),
+    _status_error(429, "Request refused", code="organization_spend_limit_exceeded"),
+    _status_error(429, "Request refused", code="organization_usage_limit_exceeded"),
+    _status_error(429, "Request refused", code="insufficient_credits"),
+    _status_error(403, "You have run out of credits", type="permission_error", code="personal-team-blocked:spending-limit"),
+    _status_error(403, "Budget limit exceeded (monthly limit)", type="permission_error", code="insufficient_quota"),
+    _status_error(402, "Request refused", type="permission_error", code="insufficient_credits"),
+], ids=["openrouter", "openrouter-max-tokens", "deepseek", "anthropic", "openai", "openrouter-budget", "code-terminal-quota",
+        "code-credit-balance", "code-project-spend", "code-org-spend", "code-org-usage", "code-credits", "xai",
+        "permission-budget", "permission-402"])
 async def test_side_question_says_that_the_balance_is_used_up(error):
     text = await _btw_text(side_effect=error)
     assert "balance or quota is used up" in text and "/model" in text, text
@@ -355,10 +366,41 @@ async def test_side_question_says_that_the_balance_is_used_up(error):
     (_status_error(402, "Too many running requests", metadata={"reason": "in_flight_budget_exhausted"}), "kept failing"),
     (_status_error(400, "The prompt is 402 tokens too long"), "kept failing"),
     (_status_error(401, "Your account is deactivated"), "/login"),
-], ids=["retry-named", "window-named", "window-field", "window-field-429", "429-retry", "credit-on-hold", "402-tokens", "deactivated"])
+    (_status_error(402, "Workspace refused", code="deactivated_workspace"), "kept failing"),
+    (_status_error(402, "Your plan does not include this model"), "kept failing"),
+    (_status_error(402, "Request refused", code="model_not_supported_on_free_tier"), "kept failing"),
+    (_status_error(402, "This model is not supported on the free tier"), "kept failing"),
+    (_status_error(402, "You're out of extra usage"), "kept failing"),
+    (_status_error(403, 'Combo "a" is not allowed for this API key', type="permission_error", code="insufficient_quota"), "rate-limiting"),
+    (_status_error(403, "Not allowed for this API key", type="permission_denied", code="payment_required"), "kept failing"),
+    (_status_error(429, OPENAI_QUOTA, reset_at=1999999999), "rate-limiting"),
+    (_status_error(429, OPENAI_QUOTA, resets_at="2033-05-18T03:33:19Z"), "rate-limiting"),
+    (_status_error(429, f"{OPENAI_QUOTA} TPM exhausted"), "rate-limiting"),
+    (_status_error(402, "Spending limit reached, try again in 5 minutes"), "resets in ~5 min"),
+    (_status_error(403, "Workspace monthly budget exceeded", resets_in_seconds=7200), "resets in ~2h"),
+    (_status_error(403, "Refused", code="organization_spend_limit_exceeded", resets_in_seconds=7200), "resets in ~2h"),
+    (_status_error(403, "Refused", code="member_spend_cap_exceeded", resets_in_seconds=7200), "resets in ~2h"),
+    (_status_error(403, "Workspace monthly budget exceeded", type="permission_error", resets_in_seconds=7200), "resets in ~2h"),
+    (_status_error(402, "Usage limit reached. Please try again later."), "rate-limiting"),
+], ids=["retry-named", "window-named", "window-field", "window-field-429", "429-retry", "credit-on-hold", "402-tokens", "deactivated",
+        "deactivated-workspace", "plan-without-model", "free-tier", "free-tier-prose", "extra-usage", "permission-quota-code", "permission-denied",
+        "reset-at", "resets-at", "minute-window", "spending-limit-window", "monthly-budget-window",
+        "spend-code-window", "spend-cap-window", "permission-budget-window", "later"])
 def test_an_error_that_is_not_about_a_spent_balance_keeps_its_reply(error, reply):
     text = _sanitize_gateway_final_response(Platform.TELEGRAM, str(error))
     assert reply in text and "balance" not in text, text
+
+
+@pytest.mark.parametrize("error", [
+    _status_error(402, "Insufficient credits. Add more and try again."),
+    _status_error(402, "Insufficient credits, 0 requests remaining"),
+    _status_error(402, "Budget limit exceeded. Add credits and try again."),
+    _status_error(429, "Insufficient credits. Top up and retry.", code=429),
+    _status_error(429, "Request refused. Do not wait.", code="credit_balance_exhausted"),
+    _status_error(429, "Request refused", code="insufficient_credits", resets_at=None),
+], ids=["credits", "no-requests-left", "budget-limit", "429", "billing-code", "empty-reset-field"])
+def test_advice_to_retry_after_paying_is_not_a_reset(error):
+    assert "balance or quota is used up" in _sanitize_gateway_final_response(Platform.TELEGRAM, str(error))
 
 
 @pytest.mark.asyncio

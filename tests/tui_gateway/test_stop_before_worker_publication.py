@@ -180,6 +180,93 @@ def test_publication_is_the_point_of_no_return(monkeypatch):
         server._sessions.pop(sid, None)
 
 
+def test_stale_submit_publication_cannot_strand_or_release_a_successor(monkeypatch):
+    """Candidate 3: after A publishes its worker, Stop + a successor B (admitted, published and
+    started), then A reaches its publish->start gap. A must not start over B, overwrite B's handle,
+    adopt B's claim or release B's running/claim on a start failure."""
+    sid = "stale-publish-start"
+    session = _stop_session(sid)
+    _patch_submit_path(monkeypatch)
+    published, allow_first_start = threading.Event(), threading.Event()
+    b_entered, b_release = threading.Event(), threading.Event()
+    threads: dict[str, threading.Thread] = {}
+    claims: dict[str, object] = {}
+    started = []
+
+    real_publish = server._publish_submit_worker
+    phase = {"first": True}
+
+    def publish_gate(sess, run_thread, turn_token):
+        owns = real_publish(sess, run_thread, turn_token)
+        if owns and phase["first"]:
+            phase["first"] = False
+            threads["first"] = run_thread
+            claims["first"] = turn_token
+            published.set()
+            assert allow_first_start.wait(10)
+        elif owns:
+            threads["second"] = run_thread
+            claims["second"] = turn_token
+        return owns
+
+    def fake_wait(sess, rid, sid_, *, turn_token=None):
+        return None
+
+    def fake_run_prompt(rid, sid_, sess, text, **kwargs):
+        started.append(text)
+        if text == "second":
+            b_entered.set()
+            assert b_release.wait(10)
+
+    monkeypatch.setattr(server, "_publish_submit_worker", publish_gate)
+    monkeypatch.setattr(server, "_wait_agent_for_prompt", fake_wait)
+    monkeypatch.setattr(server, "_run_prompt_submit", fake_run_prompt)
+    try:
+        replies: dict = {}
+        submit_first = threading.Thread(
+            target=lambda: replies.setdefault(
+                "first", server._methods["prompt.submit"]("r1", {"session_id": sid, "text": "first"})),
+            daemon=True)
+        submit_first.start()
+        assert published.wait(10)
+        # Stop settles A (published, not started yet), then B claims and is started.
+        assert server._methods["session.interrupt"](2, {"session_id": sid})["result"]["status"] == "interrupted"
+        assert session["running"] is False
+        replies["second"] = server._methods["prompt.submit"]("r2", {"session_id": sid, "text": "second"})
+        assert replies["second"]["result"]["status"] == "streaming"
+        assert b_entered.wait(10)
+        assert session["_run_thread"] is threads["second"]
+        assert session["_turn_claim"] is claims["second"]
+        assert session["running"] is True
+
+        allow_first_start.set()  # A now reaches _start_submit_turn_thread while B owns the session
+        submit_first.join(10)
+        assert replies["first"]["result"]["status"] == "streaming"
+        assert threads["first"].ident is None, "stale A's worker was started after B took over"
+        assert session["_run_thread"] is threads["second"]
+        assert session["_turn_claim"] is claims["second"]
+        assert session["running"] is True
+
+        # Even a start failure on A's path must not clear B's running/claim.
+        class _FailingThread:
+            def start(self):
+                raise RuntimeError("can't start new thread")
+
+            def is_alive(self):
+                return False
+
+        server._start_submit_turn_thread("rA", sid, session, _FailingThread(), claims["first"],
+                                         session.get("_run_thread"))
+        assert session["_run_thread"] is threads["second"]
+        assert session["_turn_claim"] is claims["second"]
+        assert session["running"] is True
+        assert started == ["second"]
+    finally:
+        b_release.set()
+        allow_first_start.set()
+        server._sessions.pop(sid, None)
+
+
 def test_superseded_worker_never_writes_over_the_successor(monkeypatch):
     successor_turn = {"assistant": "", "user": "second", "streaming": True, "started_at": 1.0, "updated_at": 1.0}
     session = {

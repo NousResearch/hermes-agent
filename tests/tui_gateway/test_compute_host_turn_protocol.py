@@ -170,9 +170,18 @@ def test_isolated_queue_retries_rejected_batch_on_rotated_generation(turn_env, m
         assert len(sent) == 2
         retry = sent[1][0]
         assert retry["queued_prompt_generation"] == 1
-        assert retry["text"] == "next" and retry["attached_images"] == ["photo.png"]
-        assert retry["attached_media"] == (["voice.mp4"] if staged else [])
-        assert not parent["attached_images"] and not parent.get("attached_media")
+        assert retry["text"] == "next"
+        if staged:
+            # A queued text-only prompt never consumes media staged for the user's next message:
+            # the first frame and the generation-retry frame carry no attachments, and the staged
+            # files are still waiting on the session.
+            assert frame["attached_images"] == [] and frame["attached_media"] == []
+            assert retry["attached_images"] == [] and retry["attached_media"] == []
+            assert parent["attached_images"] == ["photo.png"]
+            assert parent["attached_media"] == ["voice.mp4"]
+        else:
+            assert retry["attached_images"] == ["photo.png"] and retry["attached_media"] == []
+            assert not parent["attached_images"] and not parent.get("attached_media")
         parent["_turn_cancel_requested"] = True
         sent[1][1]({"type": "turn.end", "queue_generation": 2, "queue_rejected": True, "interrupted": True})
         assert len(sent) == 2 and not parent.get("queued_prompt")

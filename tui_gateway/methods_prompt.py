@@ -756,6 +756,15 @@ def _run_submit_turn_thread(rid, sid, session, *args, turn_token) -> None:
 
 def _start_submit_turn_thread(rid, sid, session, run_thread, claim, previous_thread) -> None:
     """Start the published handle without republishing it over a successor."""
+    with session["history_lock"]:
+        owner_claim = session.get("_turn_claim")
+        owner_token = session.get("_turn_token")
+        superseded = ((owner_claim is not None and owner_claim is not claim)
+                      or (owner_token is not None and owner_token is not claim))
+    if superseded:
+        # Stop settled this admission and a successor owns the session now: never start the stale
+        # worker (the successor's state/claim is not ours to touch).
+        return
     try:
         run_thread.start()
     except BaseException as exc:

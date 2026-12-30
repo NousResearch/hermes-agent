@@ -921,6 +921,9 @@ def _interrupt_session_turn(
     compressing = bool(session.get("_manual_compress_active"))
     should_interrupt = bool(session.get("running")) and not compressing
     if use_compute_host:
+        with session["history_lock"]:
+            inflight_at_interrupt = session.get("inflight_turn")
+        interrupt_failed = False
         # The dispatch lock orders a concurrent Stop after the frame. A reentrant Stop on the
         # sending thread must defer its interrupt until submit_turn finishes writing.
         with _compute_host_dispatch_lock(session):  # ty: ignore[unresolved-reference]  # server globals
@@ -929,9 +932,26 @@ def _interrupt_session_turn(
                 session["_compute_host_pending_interrupt"] = (pending, request_id)
             elif session.get("_compute_host_active") or session.get("_compute_host_turn_id") or (
                     should_interrupt and session.get("_turn_claim") is None):
-                _get_compute_host_supervisor().interrupt(sid, request_id=request_id)
+                try:
+                    _get_compute_host_supervisor().interrupt(sid, request_id=request_id)
+                except Exception as exc:  # health: allow BLE001 -- an exiting/dead host must not skip the Stop latch; its pending turn fails on its own or is recovered below
+                    logger.warning("compute-host interrupt failed sid=%s: %s", sid, exc)  # ty: ignore[unresolved-reference]  # server globals
+                    interrupt_failed = True
             with _turn_stop_latch(session, advance_queue_generation=advance_queue_generation) as claim:
                 pass
+        if interrupt_failed:
+            # The host could not take the Stop (exiting/dead). If it owes no completion for a turn this
+            # Stop saw, clear the stuck busy flag here: callers like lease takeover never re-run recovery.
+            try:
+                pending_turn = _get_compute_host_supervisor().has_pending_turn(sid)  # ty: ignore[unresolved-reference]  # server globals
+            except Exception:  # health: allow BLE001 -- an unreadable supervisor is not proof the turn ended; fail closed
+                pending_turn = True
+            if not pending_turn:
+                with session["history_lock"]:
+                    if (session.get("running") and inflight_at_interrupt is not None
+                            and session.get("inflight_turn") is inflight_at_interrupt):
+                        session["running"] = False
+                        _clear_inflight_turn(session)  # ty: ignore[unresolved-reference]  # server globals
     else:
         with _turn_stop_latch(session, advance_queue_generation=advance_queue_generation) as claim:
             run_thread_alive = (rt := session.get("_run_thread")) is not None and rt.is_alive()

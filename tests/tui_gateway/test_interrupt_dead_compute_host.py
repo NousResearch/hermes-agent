@@ -114,6 +114,42 @@ def test_a_successor_turn_that_replaced_inflight_is_not_clobbered(monkeypatch):
     assert session["_turn_cancel_requested"] is True
 
 
+def test_exiting_host_interrupt_still_latches_stop_and_cancels_claim(monkeypatch):
+    """Candidate 4: ``HostSupervisor.start`` raising "compute host is exiting" must not abort the
+    Stop before ``_turn_stop_latch``: the queue is cleared, generation advances, and the claim is
+    cancelled (lease-takeover/teardown callers never re-run the RPC recovery)."""
+    from tui_gateway.turn_claim import TurnClaim
+
+    class _ExitingComputeHost:
+        def interrupt(self, sid, *, request_id=None):
+            raise RuntimeError("compute host is exiting")
+
+        def has_pending_turn(self, sid):
+            return False
+
+    claim = TurnClaim()
+    inflight = {"user": "old", "assistant": "", "streaming": True}
+    session = _isolated_session(
+        "iso-exiting", monkeypatch, _ExitingComputeHost(),
+        queued_prompt={"text": "stale next", "transport": None},
+        queued_prompts=[{"text": "stale later", "transport": None}],
+        _queued_prompt_generation=0,
+        _turn_claim=claim,
+        inflight_turn=inflight,
+    )
+    try:
+        assert server._interrupt_session_turn("iso-exiting", session) is True
+    finally:
+        server._sessions.pop("iso-exiting", None)
+
+    assert session.get("queued_prompt") is None and not session.get("queued_prompts")
+    assert session["_queued_prompt_generation"] == 1
+    assert claim.reason is not None
+    assert session["_turn_cancel_requested"] is True
+    # The exiting host owed no completion for the inflight this Stop saw: no stuck busy flag.
+    assert session["running"] is False and session.get("inflight_turn") is None
+
+
 def test_supervisor_reports_pending_turns_per_session():
     from tui_gateway.host_supervisor import HostSupervisor
 

@@ -23,7 +23,7 @@ export interface AutoArchiveConfig {
 // only edits the config keys, so CLI / gateway / Desktop all honour one
 // setting. Pins are exempt on the backend, so pinned chats survive regardless.
 // Null until the config is read: the control stays unmounted if it cannot be.
-export function useAutoArchiveConfig(failedMessage: string): AutoArchiveConfig | null {
+export function useAutoArchiveConfig(failedMessage: string, profile: string | undefined): AutoArchiveConfig | null {
   const [config, setConfig] = useState<HermesConfigRecord | null>(null)
   const [enabled, setEnabled] = useState(false)
   const [days, setDays] = useState(DEFAULT_AUTO_ARCHIVE_DAYS)
@@ -37,7 +37,7 @@ export function useAutoArchiveConfig(failedMessage: string): AutoArchiveConfig |
 
     let alive = true
 
-    void getHermesConfigRecord()
+    void getHermesConfigRecord(profile)
       .then(record => {
         if (!alive) {
           return
@@ -56,7 +56,7 @@ export function useAutoArchiveConfig(failedMessage: string): AutoArchiveConfig |
     return () => {
       alive = false
     }
-  }, [])
+  }, [profile])
 
   const save = useCallback(
     (autoArchive: boolean, archiveDays: number) => {

@@ -328,10 +328,13 @@ function ComboboxAgentPicker({
  *  request keeps its unscoped default shape. */
 export function SettingsProfileScope({
   badgeForProfile,
-  className
+  className,
+  settingLabel
 }: {
   badgeForProfile?: (profileName: string) => string | undefined
   className?: string
+  /** Name the one scoped setting on pages that also have cross-profile actions. */
+  settingLabel?: string
 }) {
   const owner = useSettingsOwner()
   const activeConnectionId = useStore($connection)?.connectionId ?? null
@@ -411,7 +414,7 @@ export function SettingsProfileScope({
           data-scope-loud={editingNonDefault ? 'true' : undefined}
           role="status"
         >
-          {scope.editsProfile(selectedName)}
+          {settingLabel ? `${settingLabel} · ${selectedName}` : scope.editsProfile(selectedName)}
         </p>
       ) : null}
     </div>

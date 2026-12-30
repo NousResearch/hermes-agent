@@ -18,18 +18,21 @@ import { purgeInFlightTurnJournals } from '@/lib/inflight-turn-journal'
 import { formatCombo } from '@/lib/keybinds/combo'
 import { forgetArchivedSession } from '@/store/archive-undo'
 import { confirm } from '@/store/confirm'
+import { $activeConnectionId } from '@/store/connections'
 import { bindingsFor } from '@/store/keybinds'
 import { notify, notifyError } from '@/store/notifications'
 import { $connection, applyConfiguredDefaultProjectDir, ensureDefaultWorkspaceCwd } from '@/store/session'
 import { untombstoneSessions } from '@/store/session-removal'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { forgetSessionUnread } from '@/store/session-unread'
+import { $settingsRequestProfile } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
 import { listEveryArchivedSession } from '@/store/sidebar-archive'
 import type { SessionInfo } from '@/types/hermes'
 
 import { AUTO_ARCHIVE_PERIODS, useAutoArchiveConfig } from './auto-archive'
 import { EmptyState, ListRow, SectionHeading, SettingsContent, SettingsSkeleton, ToggleRow } from './primitives'
+import { SettingsProfileScope } from './profile-scope'
 import {
   SettingsCard,
   SettingsDisclosure,
@@ -109,6 +112,11 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
   const pages = settingsPagesCopy(locale)
   const s = t.settings.sessions
   const redesign = usePortalShell()
+  // Only the retention policy belongs to one profile. Drop its draft and pending read on a
+  // switch without closing or reloading the archive, which spans every profile.
+  const profile = useStore($settingsRequestProfile)
+  const connectionId = useStore($activeConnectionId)
+  const archiveKey = JSON.stringify([connectionId, profile])
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const [archiveOpen, setArchiveOpen] = useState(false)
   const archiveListId = useId()
@@ -257,10 +265,11 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
         {includeDefaultDirectory && !redesign && <DefaultProjectDirSetting />}
 
         <SettingsGroup title={pages.archive}>
+          <SettingsProfileScope className="mb-3" settingLabel={s.autoArchiveTitle} />
           {redesign ? (
             <>
               <SettingsCard>
-                <AutoArchivePeriodRow />
+                <AutoArchivePeriodRow key={archiveKey} profile={profile} />
                 <ListRow
                   action={
                     <Button
@@ -285,7 +294,7 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
           ) : (
             <>
               <SettingsCard classicClassName="">
-                <AutoArchiveSetting />
+                <AutoArchiveSetting key={archiveKey} profile={profile} />
               </SettingsCard>
 
               <SettingsDisclosure
@@ -320,10 +329,10 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
   )
 }
 
-function AutoArchiveSetting() {
+function AutoArchiveSetting({ profile }: { profile: string | undefined }) {
   const { t } = useI18n()
   const s = t.settings.sessions
-  const archive = useAutoArchiveConfig(s.autoArchiveFailed)
+  const archive = useAutoArchiveConfig(s.autoArchiveFailed, profile)
 
   if (!archive) {
     return null
@@ -364,11 +373,11 @@ function AutoArchiveSetting() {
 }
 
 /** The redesign's auto-archive row (856:5981): one period select, "Never" turning the sweep off. */
-function AutoArchivePeriodRow() {
+function AutoArchivePeriodRow({ profile }: { profile: string | undefined }) {
   const { t, locale } = useI18n()
   const s = t.settings.sessions
   const copy = settingsPagesCopy(locale).archiveChats
-  const archive = useAutoArchiveConfig(s.autoArchiveFailed)
+  const archive = useAutoArchiveConfig(s.autoArchiveFailed, profile)
 
   if (!archive) {
     return null

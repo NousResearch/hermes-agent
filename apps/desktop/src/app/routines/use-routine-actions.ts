@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { cancelCronJobRun, type CronJob, pauseCronJob, resumeCronJob, triggerCronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
@@ -60,7 +60,7 @@ export function useRoutineActions(source: RoutineSource): RoutineActions {
   const { triggerControllerRef, triggeringJobKeys: triggering } = useCronTriggerController()
   const [busy, setBusy] = useKeySet()
   const [stopping, setStopping] = useKeySet()
-  const { mutate, refresh, scopeFor } = source
+  const { mutate, refreshFor, scopeFor } = source
 
   async function runNow(job: CronJob) {
     const controller = triggerControllerRef.current
@@ -72,7 +72,7 @@ export function useRoutineActions(source: RoutineSource): RoutineActions {
     try {
       const run = await controller.run(
         routineKey(job),
-        () => mutate(() => triggerCronJob(job.id, scopeFor(job))),
+        () => mutate(job.connection_id, () => triggerCronJob(job.id, scopeFor(job))),
         () => notify({ kind: 'info', title: c.triggerNow, message: title(job) })
       )
 
@@ -101,7 +101,7 @@ export function useRoutineActions(source: RoutineSource): RoutineActions {
 
     try {
       const scope = scopeFor(job)
-      const done = await mutate(() => (paused ? resumeCronJob(job.id, scope) : pauseCronJob(job.id, scope)))
+      const done = await mutate(job.connection_id, () => (paused ? resumeCronJob(job.id, scope) : pauseCronJob(job.id, scope)))
 
       if (done) {
         notify({ kind: 'success', title: paused ? c.resumed : c.paused, message: title(job) })
@@ -119,7 +119,7 @@ export function useRoutineActions(source: RoutineSource): RoutineActions {
     setStopping(key, true)
 
     try {
-      const result = await mutate(() => cancelCronJobRun(job.id, scopeFor(job)))
+      const result = await mutate(job.connection_id, () => cancelCronJobRun(job.id, scopeFor(job)))
 
       if (result) {
         notify(
@@ -136,7 +136,11 @@ export function useRoutineActions(source: RoutineSource): RoutineActions {
   }
 
   const isLive = (job: CronJob) => jobRunInFlight(job) || triggering.has(routineKey(job))
-  const anyLive = source.jobs.some(isLive) || stopping.size > 0
+  // The routines still moving: only their machines are asked again this often.
+  const moving = source.jobs.filter(job => isLive(job) || stopping.has(routineKey(job)))
+  const movingRef = useRef(moving)
+  movingRef.current = moving
+  const anyLive = moving.length > 0
 
   // While anything runs here, re-read until it settles; the backend's own events refresh the rest.
   useEffect(() => {
@@ -146,12 +150,12 @@ export function useRoutineActions(source: RoutineSource): RoutineActions {
 
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        void refresh()
+        void refreshFor(movingRef.current)
       }
     }, LIVE_RUN_POLL_MS)
 
     return () => window.clearInterval(timer)
-  }, [anyLive, refresh])
+  }, [anyLive, refreshFor])
 
   return {
     isBusy: job => busy.has(routineKey(job)) || triggering.has(routineKey(job)),

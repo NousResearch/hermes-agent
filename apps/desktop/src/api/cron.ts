@@ -1,4 +1,6 @@
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
+import { sshRemoteProfile } from '@/store/connection-registry-state'
+import { noteUnreadAgents } from '@/store/cron'
 import type {
   AutomationBlueprint,
   CronCancelResult,
@@ -15,6 +17,7 @@ import {
   getApiRequestConnection,
   hermesApi,
   hermesApiAs,
+  hermesApiFresh,
   profileScoped,
   type ResolvedOwner,
   resolveOwnerNow,
@@ -26,10 +29,18 @@ import {
  *  profile; without it they keep the ambient scope, exactly as before. */
 export interface CronOwnerScope {
   connectionId?: null | string
+  /** `profile` is the name the machine's own job list gave, not this app's name for an agent. */
+  listed?: true
   profile?: null | string
 }
 
 function cronScoped(owner?: CronOwnerScope) {
+  // An SSH connection pinned to one agent serves every app-side name as that agent: naming a listed
+  // owner as the route would turn its `?profile=` into the pinned agent's. The path alone names it.
+  if (owner?.listed && owner.connectionId && sshRemoteProfile(owner.connectionId)) {
+    return capabilityScoped({ connectionId: owner.connectionId })
+  }
+
   return owner ? capabilityScoped(owner) : { ...profileScoped(), ...connectionScoped() }
 }
 
@@ -51,15 +62,52 @@ const CRON_TRIGGER_REQUEST_TIMEOUT_MS = 24 * 60 * 60 * 1000
 // list just that profile's jobs, or 'all' for the unified cross-profile view.
 // Omitting the arg keeps the legacy 'all' default for non-profile callers.
 // profileScoped() still rides along for backend-process routing.
-export function getCronJobs(profile?: string): Promise<CronJob[]> {
-  const suffix = profile ? `?profile=${encodeURIComponent(profile)}` : ''
+export async function getCronJobs(profile?: string): Promise<CronJob[]> {
+  const suffix = profile === 'all' ? ALL_JOBS_QUERY : profile ? `?profile=${encodeURIComponent(profile)}` : ''
 
-  return hermesApi<CronJob[]>({
-    ...profileScoped(),
-    ...connectionScoped(),
-    path: `/api/cron/jobs${suffix}`,
-    timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
-  })
+  return listedJobs(
+    await hermesApi<CronJobsAnswer>({
+      ...profileScoped(),
+      ...connectionScoped(),
+      path: `/api/cron/jobs${suffix}`,
+      timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
+    })
+  )
+}
+
+// A list across agents also names the agents it could not read. A backend that predates
+// `include_errors` ignores it and answers the plain array.
+const ALL_JOBS_QUERY = '?profile=all&include_errors=true'
+
+type CronJobsAnswer = CronJob[] | { errors?: { profile: string }[]; jobs: CronJob[] }
+
+function listedJobs(answer: CronJobsAnswer): CronJob[] {
+  if (Array.isArray(answer) || !answer?.jobs) {
+    return answer as CronJob[]
+  }
+
+  noteUnreadAgents(
+    answer.jobs,
+    (answer.errors ?? []).map(error => error.profile)
+  )
+
+  return answer.jobs
+}
+
+/** Every agent's jobs on one saved machine, whichever machine the window is on. `passive` never
+ *  connects a machine that is not connected. */
+export async function getMachineCronJobs(
+  connectionId: string,
+  { passive = false }: { passive?: boolean } = {}
+): Promise<CronJob[]> {
+  return listedJobs(
+    await hermesApiFresh<CronJobsAnswer>({
+      connectionId,
+      path: `/api/cron/jobs${ALL_JOBS_QUERY}`,
+      timeoutMs: STARTUP_REQUEST_TIMEOUT_MS,
+      ...(passive ? { passive } : {})
+    })
+  )
 }
 
 export function getCronJob(jobId: string): Promise<CronJob> {

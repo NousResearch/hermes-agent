@@ -36,7 +36,7 @@ import { RUNS_BATCH } from './routine-runs'
 import { routinesByAgent } from './routines-by-agent'
 import { routinesCopy } from './routines-copy'
 import { RoutinesPage } from './routines-page'
-import { $routineSelection, $routineSheet, closeRoutineSheet, openRoutineSheet, selectRoutine } from './routines-store'
+import { $routineSelection, $routineSheet, closeRoutineSheet, openRoutineSheet, refOf, selectRoutine } from './routines-store'
 
 const api = vi.hoisted(() => ({
   createCronJob: vi.fn(),
@@ -226,6 +226,7 @@ describe('the first routine saved', () => {
 
   afterEach(() => {
     resetDesktopMetricsForTests()
+    $apiRequestScope.set({ connectionId: null, profile: null })
     // Only the metrics lock stub: the page's IntersectionObserver stub stays for the other tests.
     vi.stubGlobal('navigator', realNavigator)
   })
@@ -352,7 +353,7 @@ describe('the Routines page', () => {
 
   it('opens the routine a link picked, and lands on the list when Routines is visited again later', async () => {
     // A link selects its routine before navigating; React's development remount check keeps it.
-    selectRoutine({ id: brief.id, profile: 'default' })
+    selectRoutine(refOf({ id: brief.id, profile: 'default' }))
     const { unmount } = renderPage('/cron', { strict: true })
     expect(heading().textContent).toContain('Daily brief')
     unmount()
@@ -454,7 +455,7 @@ describe('the Routines page', () => {
   })
 
   it('offers Run now and Pause on a routine that is on, Run routine and Resume on a paused one', async () => {
-    selectRoutine({ id: brief.id, profile: 'default' })
+    selectRoutine(refOf({ id: brief.id, profile: 'default' }))
     const { unmount } = renderPage()
 
     expect(screen.getByRole('button', { name: copy.actions.runNow })).toBeTruthy()
@@ -462,7 +463,7 @@ describe('the Routines page', () => {
     await waitFor(() => expect(api.pauseCronJob).toHaveBeenCalledWith(brief.id, { profile: 'default' }))
     unmount()
 
-    selectRoutine({ id: paused.id, profile: 'default' })
+    selectRoutine(refOf({ id: paused.id, profile: 'default' }))
     renderPage()
 
     expect(screen.getByRole('button', { name: copy.actions.runRoutine })).toBeTruthy()
@@ -474,7 +475,7 @@ describe('the Routines page', () => {
   it('offers neither Pause nor Resume on a routine that has finished its runs', () => {
     const finished = { ...brief, enabled: false, id: 'job-done', name: 'One-off report', state: 'completed' } as CronJob
     setCronJobs([brief, finished])
-    selectRoutine({ id: finished.id, profile: 'default' })
+    selectRoutine(refOf({ id: finished.id, profile: 'default' }))
     renderPage()
 
     expect(screen.getByRole('button', { name: en.cron.edit })).toBeTruthy()
@@ -490,18 +491,18 @@ describe('the Routines page', () => {
       { ...failed, schedule: { kind: 'once' } },
       { ...failed, id: 'job-stuck', schedule: { kind: 'cron' } }
     ])
-    selectRoutine({ id: 'job-failed', profile: 'default' })
+    selectRoutine(refOf({ id: 'job-failed', profile: 'default' }))
     const view = renderPage()
     expect(screen.queryByRole('button', { name: en.cron.pause })).toBeNull()
     view.unmount()
 
-    selectRoutine({ id: 'job-stuck', profile: 'default' })
+    selectRoutine(refOf({ id: 'job-stuck', profile: 'default' }))
     renderPage()
     expect(screen.getByRole('button', { name: en.cron.pause })).toBeTruthy()
   })
 
   it('explains each header action in a tooltip that keyboard focus opens too', async () => {
-    selectRoutine({ id: brief.id, profile: 'default' })
+    selectRoutine(refOf({ id: brief.id, profile: 'default' }))
     renderPage()
 
     const tips: [string, string][] = [
@@ -520,7 +521,7 @@ describe('the Routines page', () => {
 
   it('says which run failed and why, and retries it', async () => {
     api.triggerCronJob.mockResolvedValue(failing)
-    selectRoutine({ id: failing.id, profile: 'ops' })
+    selectRoutine(refOf({ id: failing.id, profile: 'ops' }))
     renderPage()
 
     expect(screen.getByText(copy.banner.failed.yesterday(''))).toBeTruthy()
@@ -540,7 +541,7 @@ describe('the Routines page', () => {
     $cronJobs.set([before, failing, paused])
     api.getCronJobs.mockResolvedValue([before, failing, paused])
     api.triggerCronJob.mockResolvedValue({ ...before, ...outcome })
-    selectRoutine({ id: brief.id, profile: 'default' })
+    selectRoutine(refOf({ id: brief.id, profile: 'default' }))
     renderPage()
     await runNowAndSettle()
 
@@ -548,7 +549,7 @@ describe('the Routines page', () => {
   })
 
   it('shows what the routine does beside when it runs and where results go', async () => {
-    selectRoutine({ id: brief.id, profile: 'default' })
+    selectRoutine(refOf({ id: brief.id, profile: 'default' }))
     renderPage()
     const summary = screen.getByRole('region', { name: 'Daily brief' })
 
@@ -560,7 +561,7 @@ describe('the Routines page', () => {
   })
 
   it('keeps the status chip beside the H1, out of the heading’s own name', () => {
-    selectRoutine({ id: brief.id, profile: 'default' })
+    selectRoutine(refOf({ id: brief.id, profile: 'default' }))
     renderPage()
 
     // PageHeader's badge (DESIGN.md §Page header): the chip shares the H1's row, never its name.
@@ -590,7 +591,7 @@ describe('the run history', () => {
         title: 'FAILED · Script exited 1'
       }
     ])
-    selectRoutine({ id: brief.id, profile: 'default' })
+    selectRoutine(refOf({ id: brief.id, profile: 'default' }))
     render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter>
@@ -612,7 +613,7 @@ describe('the run history', () => {
     api.getCronJobRuns.mockImplementation(async (_id: string, limit: number) =>
       Array.from({ length: limit }, (_, index) => run(`cron_job-brief_${index}`, { started_at: 1_700_000_000 - index }))
     )
-    selectRoutine({ id: brief.id, profile: 'default' })
+    selectRoutine(refOf({ id: brief.id, profile: 'default' }))
     renderPage()
     await screen.findByRole('table')
 
@@ -695,7 +696,7 @@ describe('creating a routine', () => {
     )
     expect(vi.mocked(notify)).toHaveBeenCalledWith(expect.objectContaining({ kind: 'success', title: en.cron.created }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect($routineSelection.get()).toEqual({ id: 'job-new', profile: 'default' })
+    expect($routineSelection.get()).toEqual(refOf({ id: 'job-new', profile: 'default' }))
   })
 
   it('starts from a template: searched by category, everything it can fill already filled', async () => {
@@ -744,7 +745,7 @@ describe('creating a routine', () => {
       first.unmount()
       await waitFor(() => expect($routineSheet.get().mode).toBe('closed'))
     }
-    const selection = { id: failing.id, profile: 'ops' }
+    const selection = refOf({ id: failing.id, profile: 'ops' })
     act(() => {
       selectRoutine(selection)
       openRoutineSheet({ mode: 'edit', ref: selection })
@@ -801,7 +802,7 @@ describe('creating a routine', () => {
       expect.objectContaining({ message: `Inbox sweep · ${copy.savedPaused}`, title: en.cron.created })
     )
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect($routineSelection.get()).toEqual({ id: 'job-staged', profile: target.profile })
+    expect($routineSelection.get()).toEqual(refOf({ id: 'job-staged', profile: target.profile }))
   })
 
   it('keeps the paused draft in its sheet when the save fails, and never sends an armed copy', async ({ onTestFinished }) => {
@@ -888,7 +889,7 @@ describe('creating a routine', () => {
     const first = renderPage()
     await openNewRoutine()
     first.unmount()
-    const selection = { id: failing.id, profile: 'ops' }
+    const selection = refOf({ id: failing.id, profile: 'ops' })
     selectRoutine(selection)
     openRoutineSheet({ mode: 'edit', ref: selection })
     await act(() => new Promise(resolve => setTimeout(resolve)))
@@ -911,7 +912,7 @@ describe('creating a routine', () => {
 describe('editing a routine', () => {
   it('opens its sheet from the pencil, keeps the agent fixed, and saves to its owner', async () => {
     api.updateCronJob.mockResolvedValue({ ...failing, name: 'Flights' })
-    selectRoutine({ id: failing.id, profile: 'ops' })
+    selectRoutine(refOf({ id: failing.id, profile: 'ops' }))
     renderPage()
     fireEvent.click(screen.getByRole('button', { name: en.cron.edit }))
     const edit = await screen.findByRole('dialog', { name: copy.editTitle('Flight price monitor') })
@@ -941,7 +942,7 @@ describe('deleting a routine', () => {
   }
 
   it('asks in the footer first, and Keep it changes nothing', async () => {
-    selectRoutine({ id: brief.id, profile: 'default' })
+    selectRoutine(refOf({ id: brief.id, profile: 'default' }))
     renderPage()
     const edit = await confirmDelete('Daily brief')
 
@@ -956,7 +957,7 @@ describe('deleting a routine', () => {
   it('holds it paused and out of the list, lands on the next routine, and Undo brings it back as it was', async () => {
     setCronJobs([brief, review, paused])
     api.getCronJobs.mockResolvedValue([brief, review, paused])
-    selectRoutine({ id: brief.id, profile: 'default' })
+    selectRoutine(refOf({ id: brief.id, profile: 'default' }))
     renderPage()
     const edit = await confirmDelete('Daily brief')
     await act(async () => fireEvent.click(within(edit).getByRole('button', { name: copy.actions.delete })))
@@ -975,7 +976,7 @@ describe('deleting a routine', () => {
   })
 
   it('makes it final when the banner is dismissed, or the page left', async () => {
-    selectRoutine({ id: paused.id, profile: 'default' })
+    selectRoutine(refOf({ id: paused.id, profile: 'default' }))
     const { unmount } = renderPage()
     let edit = await confirmDelete('Candidate follow-ups')
     await act(async () => fireEvent.click(within(edit).getByRole('button', { name: copy.actions.delete })))
@@ -985,7 +986,7 @@ describe('deleting a routine', () => {
     await act(async () => fireEvent.click(screen.getByRole('button', { name: en.common.close })))
     expect(api.deleteCronJob).toHaveBeenCalledWith(paused.id, { connectionId: null, profile: 'default' })
 
-    selectRoutine({ id: brief.id, profile: 'default' })
+    selectRoutine(refOf({ id: brief.id, profile: 'default' }))
     edit = await confirmDelete('Daily brief')
     await act(async () => fireEvent.click(within(edit).getByRole('button', { name: copy.actions.delete })))
     await act(async () => unmount())

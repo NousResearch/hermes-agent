@@ -187,6 +187,7 @@ import {
   SidebarStorageCorruptNotice
 } from './section-states'
 import { buildSessionByAnyId } from './session-index'
+import { SessionSearchOrder } from './session-search-order'
 import { SidebarSessionsSection, VIRTUALIZE_THRESHOLD } from './sessions-section'
 import { CONTEXT_SPLIT_KIT, SplitSubmenu } from './split-submenu'
 import { useEnteredProjectSessions } from './use-entered-project-sessions'
@@ -654,8 +655,7 @@ export function ChatSidebar({
     [isHiddenRow, isPinnedSession, filtersNarrow, sessionMatchesFilters]
   )
 
-  const { searchPending, serverMatches } = useServerSessionSearch(trimmedQuery, searchScope)
-
+  const { searchPending, serverMatches, newest, setNewest } = useServerSessionSearch(trimmedQuery, searchScope)
   const searchResults = useMemo(
     () => filterRows(mergeSearchResults(sortedSessions, trimmedQuery, serverMatches, sessionByAnyId, searchPending)),
     [filterRows, sortedSessions, trimmedQuery, serverMatches, sessionByAnyId, searchPending]
@@ -1608,6 +1608,7 @@ export function ChatSidebar({
               inputRef={searchInputRef}
               onChange={setSearchQuery}
               placeholder={s.searchPlaceholder}
+              trailingAction={<SessionSearchOrder newest={newest} onChange={setNewest} query={trimmedQuery} />}
               value={searchQuery}
             />
           </div>

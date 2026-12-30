@@ -9,7 +9,7 @@ import { StableNavigateProvider } from '@/app/stable-navigate'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { en } from '@/i18n/en'
-import { $sidebarShowArchived } from '@/store/layout'
+import { $sidebarOrdering, $sidebarShowArchived, setSidebarOrdering } from '@/store/layout'
 import { $profiles } from '@/store/profile'
 import { $sessions, $sessionsLoading } from '@/store/session'
 import { setPortalPreferred } from '@/store/shell-variant'
@@ -95,6 +95,25 @@ describe('sidebar search with the Archived filter off', () => {
     expect(within(archivedRow).getByText(en.sidebar.filter.archived)).toBeTruthy()
     expect(within(archivedRow).getByRole('button', { name: /Budget archived.*Archived/ })).toBeTruthy()
     expect(container.querySelectorAll('[data-slot="session-archived-tag"]')).toHaveLength(1)
+  })
+
+  it('keeps match order within each group even when the resting list sorts by tokens', () => {
+    const previous = $sidebarOrdering.get()
+    try {
+      setSidebarOrdering('tokens')
+      $sessions.set([
+        makeSessionInfo({ id: 'old', archived: true, last_active: 900, title: 'Budget old', profile: 'default' }),
+        makeSessionInfo({ id: 'recent', last_active: 800, title: 'Budget recent', profile: 'default' }),
+        makeSessionInfo({ id: 'large', input_tokens: 9000, last_active: 100, title: 'Budget large', profile: 'default' })
+      ])
+      const { container } = mount()
+
+      searchFor('Budget')
+
+      expect(listedTitles(container)).toEqual(['Budget recent', 'Budget large', 'Budget old'])
+    } finally {
+      setSidebarOrdering(previous)
+    }
   })
 
   it('leaves the Archived view as it was: no tag on rows that are all archived', () => {

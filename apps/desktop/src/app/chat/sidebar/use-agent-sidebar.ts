@@ -257,6 +257,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     [messaging, messagingProfile, messagingTotals, messagingTruncated]
   )
 
+  const [newest, setNewest] = useState(false)
   const [query, setQuery] = useState('')
   const expanded = useStore($sidebarAgentExpanded)
   const hiddenAgents = useStore($hiddenSidebarAgents)
@@ -350,7 +351,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     [trimmedQuery]
   )
 
-  const search = useSimplifiedSessionSearch(trimmedQuery)
+  const search = useSimplifiedSessionSearch(trimmedQuery, newest)
   const restingPool = showArchived ? archivedCandidates : all
   const searchRows = useMemo(() => {
     if (!isSearching) {
@@ -675,6 +676,8 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     all,
     query,
     setQuery,
+    newest,
+    setNewest,
     search,
     rows,
     shared,

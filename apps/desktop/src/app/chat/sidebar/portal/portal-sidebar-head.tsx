@@ -17,6 +17,8 @@ import { $portalSidebarStyle, isCondensedSidebarStyle } from '@/store/portal-sid
 import { $remoteLaunchActive } from '@/store/remote-launch'
 import { $gatewayState } from '@/store/session'
 
+import { SessionSearchOrder } from '../session-search-order'
+
 import { PortalFilterMenu, usePortalFilterCustomized } from './portal-filter-menu'
 
 interface PortalSidebarSearch {
@@ -142,6 +144,8 @@ export function PortalSidebarHead({
 interface PortalSidebarSearchFieldProps {
   search: PortalSidebarSearch
   query: string
+  newest?: boolean
+  onNewestChange?: (value: boolean) => void
   pending: boolean
   onChange: (query: string) => void
 }
@@ -150,7 +154,14 @@ interface PortalSidebarSearchFieldProps {
  *  fill — the shortcut's keycaps at its end while it rests. Held in New chat's own place, so the
  *  sections under it never move when it comes out or goes away. Escape on an empty field puts it
  *  away, back on its button. */
-export function PortalSidebarSearchField({ search, query, pending, onChange }: PortalSidebarSearchFieldProps) {
+export function PortalSidebarSearchField({
+  search,
+  query,
+  pending,
+  onChange,
+  newest = false,
+  onNewestChange
+}: PortalSidebarSearchFieldProps) {
   const { t } = useI18n()
   const bindings = useStore($bindings)
   // The keycaps name the shortcut while the field rests; typing hands the end of the row to Clear.
@@ -194,6 +205,7 @@ export function PortalSidebarSearchField({ search, query, pending, onChange }: P
             {shortcut && (
               <KbdCombo aria-hidden className="portal-kbd" combo={shortcut} data-slot="session-search-shortcut" />
             )}
+            {onNewestChange && <SessionSearchOrder newest={newest} onChange={onNewestChange} query={query} />}
             {filterInField && <PortalFilterMenu />}
           </>
         }

@@ -11,13 +11,23 @@ import { $unreadFinishedMarkers } from '@/store/session-unread'
 import { PortalSidebarHead, PortalSidebarSearchField, usePortalSidebarSearch } from './portal-sidebar-head'
 
 function SearchHarness() {
+  const [newest, setNewest] = useState(false)
   const [query, setQuery] = useState('')
   const search = usePortalSidebarSearch(setQuery)
 
   return (
     <>
       <PortalSidebarHead search={search} />
-      {search.open && <PortalSidebarSearchField onChange={setQuery} pending={false} query={query} search={search} />}
+      {search.open && (
+        <PortalSidebarSearchField
+          newest={newest}
+          onChange={setQuery}
+          onNewestChange={setNewest}
+          pending={false}
+          query={query}
+          search={search}
+        />
+      )}
       <output data-testid="query">{query}</output>
     </>
   )
@@ -41,6 +51,16 @@ afterEach(() => {
   cleanup()
   $unreadFinishedSessionIds.set([])
   $unreadFinishedMarkers.set({})
+})
+
+it('switches the order without clearing the search', () => {
+  const { input } = mountSearch()
+  fireEvent.change(input, { target: { value: 'migration' } })
+  const button = screen.getByRole('button', { name: en.catalog.newest })
+  expect(button.getAttribute('aria-pressed')).toBe('false')
+  fireEvent.click(button)
+  expect(button.getAttribute('aria-pressed')).toBe('true')
+  expect(screen.getByTestId('query').textContent).toBe('migration')
 })
 
 describe('the chats header is the window-drag band', () => {

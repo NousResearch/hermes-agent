@@ -44,12 +44,18 @@ it('searches the ambient local backend once, even when the roster spells the sam
   const search = vi.spyOn(api, 'hermesApi').mockResolvedValue({
     results: [{ ...hit, session_id: 'local-hit', profile: 'default' }]
   })
-  const { result } = renderHook(() => useSimplifiedSessionSearch('found'))
+  const { result, rerender } = renderHook((newest: boolean) => useSimplifiedSessionSearch('found', newest), {
+    initialProps: false
+  })
   await waitFor(() => expect(result.current.rows).toHaveLength(1))
 
   // One answer for one backend: the ambient profile row and the roster agent are the same owner,
   // so a second search would only return the same chats under a conflicting owner tag (HADESK-608).
   expect(search).toHaveBeenCalledTimes(1)
+  expect(search.mock.calls[0][0].path).not.toContain('sort=')
+  rerender(true)
+  await waitFor(() => expect(search).toHaveBeenCalledTimes(2))
+  expect(search.mock.calls[1][0].path).toBe('/api/sessions/search?q=found&profile=default&sort=newest')
   // The hit keeps the ambient (bare) stamp the loaded list uses, so it collapses onto a loaded row.
   expect(result.current.rows[0]).toMatchObject({ connection_id: undefined, id: 'local-hit', profile: 'default' })
 })

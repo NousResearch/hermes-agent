@@ -102,6 +102,7 @@ class _FakeStore:
         exclude_sources=None,
         limit=20,
         fields=None,
+        sort=None,
     ):
         assert query == "20260603*"
         type(self).requested_fields = fields
@@ -268,7 +269,7 @@ class _DeepLineageStore(_FakeStore):
         return []  # pragma: no cover - content-hit path only in this test
 
     def search_messages(self, query, source_filter=None, exclude_sources=None,
-                        limit=20, fields=None):
+                        limit=20, fields=None, sort=None):
         return [{
             "session_id": self.MID,
             "snippet": "content hit inside a deep lineage",

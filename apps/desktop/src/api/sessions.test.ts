@@ -427,6 +427,8 @@ describe('searchSessions profile scope', () => {
     vi.mocked(client.profileScoped).mockImplementation(profile => (profile ? { priority: 'foreground', profile } : {}))
 
     await searchSessions('zebra', 'research')
+    await searchSessions('zebra', 'research', true)
+    expect(hermesApi.mock.calls[1][0].path).toBe('/api/sessions/search?q=zebra&profile=research&sort=newest')
 
     expect(hermesApi.mock.calls[0][0]).toMatchObject({
       path: '/api/sessions/search?q=zebra&profile=research',

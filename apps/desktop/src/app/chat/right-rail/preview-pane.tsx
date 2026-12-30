@@ -153,6 +153,18 @@ function steerPreview(
   load()
 }
 
+/** A failed `loadURL` rejects with Electron's wrapper around the network error
+ *  `did-fail-load` reports, and lands after it. Unwrap it, so a typed address
+ *  and a clicked link that fail alike show the same page. */
+function steerError(error: unknown, url: string, fallback: string): PreviewLoadErrorState {
+  const message = error instanceof Error ? error.message : fallback
+  const network = /\b(ERR_[A-Z0-9_]+) \((-\d+)\) loading '([^']+)'/.exec(message)
+
+  return network
+    ? { code: Number(network[2]), description: network[1]!, url: network[3]! }
+    : { description: message, url }
+}
+
 /** Escape only claims the key when the guest can actually go back. */
 function stepHistory(webview: PreviewWebview | null, direction: 'back' | 'forward'): boolean {
   try {
@@ -913,7 +925,7 @@ export function PreviewPane({
       // Show progress during the reach probe, before `did-start-loading` can fire.
       setLoading(true)
       const onError = (error: unknown) => {
-        setLoadError({ description: error instanceof Error ? error.message : copyRef.current.unreachableDescription, url })
+        setLoadError(steerError(error, url, copyRef.current.unreachableDescription))
         setLoading(false)
       }
 

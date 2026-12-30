@@ -40,6 +40,8 @@ export interface ConversationListener {
   ensureMic: (copy: MicRecorderErrorCopy, isCurrent: () => boolean) => Promise<SharedMic>
   currentMic: () => null | SharedMic
   releaseMic: () => void
+  /** Off: the open mic hears silence from now on, while what it already heard is delivered. */
+  setMicEnabled: (enabled: boolean) => void
   beginTake: (owner: ResolvedOwner) => ListenTake
 }
 
@@ -66,6 +68,11 @@ export function createConversationListener(voiceAudible: () => boolean): Convers
     mic?.release()
     mic = null
   }
+
+  const setMicEnabled = (enabled: boolean) =>
+    mic?.stream.getTracks().forEach(track => {
+      track.enabled = enabled
+    })
 
   const ensureMic: ConversationListener['ensureMic'] = async (copy, isCurrent) => {
     if (mic && !mic.failed) {
@@ -202,7 +209,8 @@ export function createConversationListener(voiceAudible: () => boolean): Convers
     ensureMic,
     liveTranscript,
     probeStreaming,
-    releaseMic
+    releaseMic,
+    setMicEnabled
   }
 }
 

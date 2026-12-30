@@ -399,8 +399,10 @@ export function useVoiceConversation({
   useEffect(() => {
     busyRef.current = busy
     // Hermes' work is not quiet: the count stops with it and starts over when it is done. Nor is a
-    // user still being heard over it.
-    const waiting = !busy && statusRef.current === 'listening' && !bargeCapturePendingRef.current
+    // user still being heard over it, or a muted call.
+    const waiting =
+      !busy && !mutedRef.current && statusRef.current === 'listening' && !bargeCapturePendingRef.current
+
     quietRef.current.since = waiting ? Date.now() : null
   }, [busy])
 
@@ -448,8 +450,8 @@ export function useVoiceConversation({
     bargeTakeRef.current = null
   }
 
-  /** Stop listening AND let go of the device: End, mute, unmount. The barge
-   *  monitor taps the same mic, so it stops too (a muted user cannot barge). */
+  /** Stop listening AND let go of the device: End, unmount, mute with nothing being heard. The
+   *  barge monitor taps the same mic, so it stops too (a muted user cannot barge). */
   const releaseCapture = useCallback(() => {
     handle.cancel()
     takeRef.current?.cancel()
@@ -611,6 +613,10 @@ export function useVoiceConversation({
         const result = await handle.stop()
         const takeEndedAt = Date.now()
 
+        if (mutedRef.current) {
+          listener.releaseMic()
+        }
+
         if (!conversation || !live()) {
           take?.cancel()
 
@@ -716,6 +722,7 @@ export function useVoiceConversation({
       consumePendingResponse,
       consumeStopPhrase,
       handle,
+      listener,
       meterGaveUp,
       onSubmit,
       onTranscribeAudio,
@@ -1126,7 +1133,7 @@ export function useVoiceConversation({
   const ensureBargeMonitor = useCallback(() => {
     // `voice.barge_in: false` disarms the listener entirely, mirroring the
     // gateway's `_arm_barge_listener_if_enabled` gate.
-    if (!$bargeInEnabled.get()) {
+    if (!$bargeInEnabled.get() || mutedRef.current) {
       return
     }
 
@@ -1135,13 +1142,21 @@ export function useVoiceConversation({
     }
 
     const conversation = conversationRef.current
+    const mic = listener.currentMic()
+
+    if (!mic) {
+      void reopenMicRef.current()
+
+      return
+    }
 
     stopBargeMonitorRef.current = monitorSpeechDuringPlayback({
       isPlaying: () => $voicePlayback.get().status === 'speaking',
       thresholdMultiplier: $bargeInThresholdMultiplier.get(),
       // Tap the conversation's mic instead of opening a second capture stream.
-      mic: listener.currentMic(),
-      silenceMs: () => bargeTakeRef.current?.holdMs() ?? $voiceSilenceMs.get(),
+      mic,
+      // Muted mid-interruption: nothing more is heard, so what was said is complete.
+      silenceMs: () => (mutedRef.current ? 0 : (bargeTakeRef.current?.holdMs() ?? $voiceSilenceMs.get())),
       // The mic heard the user over the reply: mute it now, ahead of the barge-in confirming.
       silencePlayback: silenced => silenceVoicePlayback(silenced),
       onSpeech: duringPlayback => {
@@ -1165,9 +1180,7 @@ export function useVoiceConversation({
 
         // Stream the interruption from its onset (the shared mic's pre-roll
         // holds the words that tripped the monitor).
-        const mic = listener.currentMic()
-
-        if (conversation && mic && !bargeTakeRef.current) {
+        if (conversation && !bargeTakeRef.current) {
           const take = listener.beginTake(conversation.owner)
           bargeTakeRef.current = take
           take.speechStarted()
@@ -1185,10 +1198,37 @@ export function useVoiceConversation({
         stopBargePcmRef.current = null
         bargeCapturePendingRef.current = false
         stopBargeMonitorRef.current = null
+
+        if (mutedRef.current) {
+          listener.releaseMic()
+        }
+
         void submitCapturedUtterance(audio, take)
       }
     })
   }, [ackGate, listener, pendingResponse, submitCapturedUtterance])
+
+  // Unmuted while the turn runs: mute closed the mic. Open it again, then listen for interruptions
+  // on it. A mic that will not open is reported by the next listening start.
+  const micReopeningRef = useRef(false)
+  const reopenMicRef = useRef<() => Promise<void>>(async () => undefined)
+
+  reopenMicRef.current = async () => {
+    const conversation = conversationRef.current
+    const current = () => conversationRef.current === conversation && enabledRef.current && !mutedRef.current
+
+    if (micReopeningRef.current || !conversation) {
+      return
+    }
+
+    micReopeningRef.current = true
+    const mic = await listener.ensureMic(voiceCopy, current).catch(() => null)
+    micReopeningRef.current = false
+
+    if (mic && current() && (statusRef.current === 'thinking' || statusRef.current === 'speaking')) {
+      ensureBargeMonitor()
+    }
+  }
 
   // `voice.barge_in` flipping off MID-TURN disarms the live monitor too: the
   // gate above only covers creation, so a config refresh that says barge-in is
@@ -1577,28 +1617,24 @@ export function useVoiceConversation({
     }
   }, [handleTurn])
 
-  const resumeRunningTurn = useCallback(async () => {
-    // Unmuted mid-task: mute closed the mic and the interruption listener. Reopen the mic and go
-    // back to the turn's phase with the listener armed, so speech can steer or cancel it again.
-    const conversation = conversationRef.current
-    const current = () => conversationRef.current === conversation && enabledRef.current && !mutedRef.current
+  /** Mute turns the microphone off and changes nothing else: what was said before it is still
+   *  transcribed and sent, and the answer is still worked on and read aloud. */
+  const muteMicrophone = useCallback(() => {
+    clearTurnTimeout()
 
-    // A mic that will not open is reported by the next listening start; the reply is still spoken.
-    await listener.ensureMic(voiceCopy, current).catch(() => null)
-
-    if (!current() || !awaitingSpokenResponseRef.current || statusRef.current !== 'idle') {
-      return
-    }
-
-    if (responseIdRef.current) {
-      // The reply is already being spoken: openLiveSpeech will not run again to re-arm the listener.
-      setStatus('speaking')
-      ensureBargeMonitor()
+    if (bargeCapturePendingRef.current) {
+      // Words said over the reply: the capture ends on the silence and its utterance closes the mic.
+      listener.setMicEnabled(false)
+    } else if (takeRef.current && statusRef.current === 'listening') {
+      listener.setMicEnabled(false)
+      void handleTurn()
+    } else if (turnClosingRef.current) {
+      // The take is closing already; cancelling the recorder here would lose the question.
+      listener.releaseMic()
     } else {
-      // The drive effect arms the listener from 'thinking'.
-      setStatus('thinking')
+      releaseCapture()
     }
-  }, [ensureBargeMonitor, listener, voiceCopy])
+  }, [handleTurn, listener, releaseCapture])
 
   const toggleMute = useCallback(() => {
     const next = !mutedRef.current
@@ -1607,18 +1643,22 @@ export function useVoiceConversation({
     setMuted(next)
 
     if (next) {
-      // Muted means no audio leaves the device: the shared mic closes too and reopens on unmute.
       quietRef.current.since = null
-      clearTurnTimeout()
-      releaseCapture()
-      setStatus('idle')
-    } else if (enabledRef.current && statusRef.current === 'idle' && awaitingSpokenResponseRef.current) {
-      void resumeRunningTurn()
-    } else if (enabledRef.current && statusRef.current === 'idle') {
+      muteMicrophone()
+
+      return
+    }
+
+    listener.setMicEnabled(true)
+
+    if (enabledRef.current && statusRef.current === 'idle') {
       // Listening starts now, or once a running typed turn ends.
       pendingStartRef.current = true
+    } else if (enabledRef.current && statusRef.current === 'speaking') {
+      // The reply is being read: speech can interrupt it again (the drive effect covers 'thinking').
+      ensureBargeMonitor()
     }
-  }, [releaseCapture, resumeRunningTurn])
+  }, [ensureBargeMonitor, listener, muteMicrophone])
 
   useEffect(() => {
     if (!enabled) {
@@ -1643,12 +1683,12 @@ export function useVoiceConversation({
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true })
   }, [enabled, stopTurn])
 
-  useVoiceThinkingSound($ackPhase, enabled, muted, status)
+  useVoiceThinkingSound($ackPhase, enabled, status)
 
   // A card the turn is blocked on is asked out loud once, between other speech.
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- records which card was asked (a key), not an atom mirror
   useEffect(() => {
-    if (!enabled || muted) {
+    if (!enabled) {
       return undefined
     }
 
@@ -1666,14 +1706,14 @@ export function useVoiceConversation({
     }, VOICE_PROMPT_POLL_MS)
 
     return () => window.clearInterval(timer)
-  }, [ackGate, enabled, muted])
+  }, [ackGate, enabled])
 
   // An aside's follow-up turn (OwedVoiceSpeech.aside) started after the loop settled: await it.
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const settled = status === 'idle' || status === 'listening'
 
-    if (!enabled || muted || !busy || !settled || !owedRef.current.aside || awaitingSpokenResponseRef.current) {
+    if (!enabled || !busy || !settled || !owedRef.current.aside || awaitingSpokenResponseRef.current) {
       return
     }
 
@@ -1685,14 +1725,15 @@ export function useVoiceConversation({
     takeRef.current = null
     awaitingSpokenResponseRef.current = true
     setStatus('thinking')
-  }, [busy, enabled, handle, muted, status])
+  }, [busy, enabled, handle, status])
 
   // Drive the loop: when a voice-submitted reply appears, open a live speech
   // session (which feeds itself from then on). Otherwise start listening when
-  // idle between turns.
+  // idle between turns. Mute is about the microphone only (startListening and
+  // the barge monitor check it): a muted user still gets the answer.
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
-    if (!enabled || muted) {
+    if (!enabled) {
       return
     }
 

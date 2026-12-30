@@ -3929,7 +3929,7 @@ export const en: Translations = {
     hermesTalking: agent => `${agent} is talking…`,
     announceListening: agent => `${agent} is listening`,
     announceTalking: agent => `${agent} is talking`,
-    hermesMuted: agent => `${agent} is muted`,
+    micMuted: 'Your microphone is muted',
     voiceConversationEnded: 'Voice conversation ended',
     fileAdded: name => `${name} added`,
     voiceOptions: 'Voice options',

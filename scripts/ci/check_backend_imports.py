@@ -61,6 +61,8 @@ _HOME_READERS = frozenset({
 _HOME_READS: dict[tuple[str, str], str] = {
     ("persistence/sqlite/conversation/_store/sessions.py", "get_default_hermes_root"):
         "the owner name the store stamps: default for the install root, the profile name under <root>/profiles",
+    ("persistence/sqlite/conversation/_store/linked_profile_homes.py", "get_default_hermes_root"):
+        "the linked home's fallback root: the profiles/<name> entry lives under the platform default once a scoped home is its own root",
     ("persistence/sqlite/admin/_reconcile.py", "get_default_hermes_root"):
         "the repair command the reconciler prints targets the install the operator's shell resolves",
     ("persistence/sqlite/_state/holders.py", "profile_cli_selector"):

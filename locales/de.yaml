@@ -1557,6 +1557,7 @@ platform:
       active: "✅ Die native Anhangszustellung ist für `{who}` **aktiv**.\nToken: `{token_path}`\nSenden Sie `/setup-files revoke`, um sie zu deaktivieren."
       not_authorized_yet: "🔧 Client-Zugangsdaten sind gespeichert, aber Sie haben noch nicht autorisiert. Senden Sie `/setup-files start`, um zu beginnen."
       no_client_credentials: "⚠️ Für dieses Profil sind keine Client-Zugangsdaten gespeichert. Senden Sie `/setup-files` (ohne Argumente) für die Einrichtungsanleitung."
+      revoke_older_left: "⚠️ Eine ältere Anmeldung ist möglicherweise noch aktiv.\n```\n{output}\n```"
       done_output: "✅ Fertig.\n```\n{output}\n```"
       authorized: "✅ Autorisiert! Die native Anhangszustellung ist jetzt aktiv. Bitten Sie mich zum Test, Ihnen ein PDF zu senden."
       exchanged_not_loaded: "⚠️ Token ausgetauscht, aber das Gateway konnte die neuen Zugangsdaten nicht in den Speicher laden. Starten Sie das Gateway neu, dann wird das Token unter `{token_path}` übernommen.\nHelfer-Ausgabe:\n```\n{output}\n```"

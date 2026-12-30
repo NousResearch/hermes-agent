@@ -1557,6 +1557,7 @@ platform:
       active: "✅ A entrega nativa de anexos está **ativa** para `{who}`.\nToken: `{token_path}`\nEnvie `/setup-files revoke` para desativar."
       not_authorized_yet: "🔧 As credenciais de cliente estão armazenadas, mas você ainda não autorizou. Envie `/setup-files start` para começar."
       no_client_credentials: "⚠️ Nenhuma credencial de cliente armazenada para este perfil. Envie `/setup-files` (sem argumentos) para ver as instruções de configuração."
+      revoke_older_left: "⚠️ Um login anterior ainda pode estar ativo.\n```\n{output}\n```"
       done_output: "✅ Concluído.\n```\n{output}\n```"
       authorized: "✅ Autorizado! A entrega nativa de anexos agora está ativa. Experimente me pedir para enviar um PDF."
       exchanged_not_loaded: "⚠️ O token foi trocado, mas o gateway não conseguiu carregar as novas credenciais em memória. Reinicie o gateway e o token em `{token_path}` será carregado.\nSaída do auxiliar:\n```\n{output}\n```"

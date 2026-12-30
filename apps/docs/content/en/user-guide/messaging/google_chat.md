@@ -314,11 +314,19 @@ Each user runs the flow once, in their own DM with the bot:
    refresh token.
 
 The token lands at `~/.hermes/google_chat_user_tokens/<sanitized_email>.json`.
+An address with characters outside `a-z 0-9 . _ @ -` (an apostrophe or `+`, for
+example) gets a short hash appended to the file name, so it does not end up in
+the file of a similar address. A token file that such an address got before the
+hash was added is no longer used, because it may belong to the similar address:
+the bot asks that user to run `/setup-files` once more.
 Subsequent file requests in that user's DM use *their* token, so the bot
 uploads as them and the message lands in their space.
 
 To revoke later: `/setup-files revoke` deletes only that user's token. Other
-users' tokens are untouched.
+users' tokens are untouched. If the reply warns about an older token file, that
+file was left alone because it may be another user's. If it is yours, remove the
+app's access in your [Google Account Connections](https://myaccount.google.com/connections)
+and have the file deleted.
 
 ### Scope
 
@@ -332,7 +340,8 @@ on purpose.
 When the asker has no per-user token yet, the bot falls back to a legacy
 single-user token at `~/.hermes/google_chat_user_token.json` (if present from
 a pre-multi-user install). When neither is available, the bot posts a clear
-text notice telling the asker to run `/setup-files`.
+text notice telling the asker to run `/setup-files`. An asker who may have an
+older token file (see above) gets the notice instead of the fallback.
 
 A user revoking only clears their own slot. A 401/403 from one user's token
 evicts only that user's cache. Users don't disrupt each other.

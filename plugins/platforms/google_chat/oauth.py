@@ -13,10 +13,10 @@ in ``google_chat_user_oauth_pending[/<email>].json``; ``google_chat_user_client_
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import os
-import re
 import stat
 import sys
 from importlib.metadata import version as _distribution_version
@@ -28,12 +28,10 @@ from packaging.requirements import Requirement
 from hermes_constants import display_hermes_home, get_hermes_home, secure_parent_dir
 from utils import atomic_write_text
 
+from .token_names import _EMAIL_FS_RE, ambiguous_name, older_token_file
+
 # Pinned legacy logger name so operator log filters keep matching (see adapter.py).
 logger = logging.getLogger("gateway.platforms.google_chat_user_oauth")
-
-# Filesystem-safe key: lowercase, keep ``[a-z0-9._-@]`` so token files stay
-# human-readable under ``ls ~/.hermes/google_chat_user_tokens/``.
-_EMAIL_FS_RE = re.compile(r"[^a-z0-9._@-]+")
 
 # Least privilege: chat.messages.create covers BOTH media.upload and the
 # subsequent messages.create; no drive.file or other scopes.
@@ -58,7 +56,11 @@ _REDIRECT_URI = "http://localhost:1"
 
 
 def _sanitize_email(email: str) -> str:
-    cleaned = _EMAIL_FS_RE.sub("_", (email or "").strip().lower())
+    key = (email or "").strip().lower()
+    cleaned = _EMAIL_FS_RE.sub("_", key)
+    # A digest of the full key keeps two users out of one token file.
+    if ambiguous_name(key):
+        cleaned += "-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
     return cleaned or "_unknown_"
 
 
@@ -384,11 +386,21 @@ def exchange_auth_code(code: str, email: Optional[str] = None) -> None:
     print(f"Profile path: {display_hermes_home()}/{_token_rel(email)}")
 
 
+def _warn_older_token(email: Optional[str]) -> None:
+    older = older_token_file(email)
+    if older is not None:
+        print(
+            f"WARNING: {older.parent.name}/{older.name} was saved under an older file name that similar "
+            "addresses share. It may be another user's, so it was not revoked or deleted. If it is yours, "
+            "remove the app's access at https://myaccount.google.com/connections and have the file deleted.")
+
+
 def revoke(email: Optional[str] = None) -> None:
     """Revoke the stored token with Google and delete it locally."""
     token_path = _token_path(email)
     if not token_path.exists():
         print("No token to revoke.")
+        _warn_older_token(email)
         return
     _ensure_deps()
     from google.oauth2.credentials import Credentials
@@ -411,6 +423,7 @@ def revoke(email: Optional[str] = None) -> None:
     token_path.unlink(missing_ok=True)
     _pending_auth_path(email).unlink(missing_ok=True)
     print(f"Deleted {token_path}")
+    _warn_older_token(email)
 
 
 def main() -> None:

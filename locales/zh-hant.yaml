@@ -1557,6 +1557,7 @@ platform:
       active: "✅ 原生附件傳送已為 `{who}` **啟用**。\nToken：`{token_path}`\n傳送 `/setup-files revoke` 可停用。"
       not_authorized_yet: "🔧 已儲存用戶端憑證，但你尚未授權。傳送 `/setup-files start` 開始。"
       no_client_credentials: "⚠️ 此設定檔未儲存任何用戶端憑證。傳送 `/setup-files`（不帶參數）查看設定說明。"
+      revoke_older_left: "⚠️ 較早的登入可能仍然有效。\n```\n{output}\n```"
       done_output: "✅ 完成。\n```\n{output}\n```"
       authorized: "✅ 授權成功！原生附件傳送現已啟用。試著請我傳一份 PDF 給你。"
       exchanged_not_loaded: "⚠️ Token 已交換，但閘道無法在記憶體中載入新憑證。請重新啟動閘道，位於 `{token_path}` 的 token 就會被載入。\n輔助程式輸出：\n```\n{output}\n```"

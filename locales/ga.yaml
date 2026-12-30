@@ -1557,6 +1557,7 @@ platform:
       active: "✅ Tá seachadadh dúchasach ceangaltán **gníomhach** do `{who}`.\nToken: `{token_path}`\nSeol `/setup-files revoke` chun é a dhíchumasú."
       not_authorized_yet: "🔧 Tá dintiúir chliaint stóráilte ach níor údaraigh tú fós. Seol `/setup-files start` chun tosú."
       no_client_credentials: "⚠️ Níl aon dintiúir chliaint stóráilte don phróifíl seo. Seol `/setup-files` (gan argóintí) le haghaidh treoracha suiteála."
+      revoke_older_left: "⚠️ Seans go bhfuil síniú isteach níos sine fós gníomhach.\n```\n{output}\n```"
       done_output: "✅ Déanta.\n```\n{output}\n```"
       authorized: "✅ Údaraithe! Tá seachadadh dúchasach ceangaltán gníomhach anois. Iarr orm PDF a sheoladh chugat mar thriail."
       exchanged_not_loaded: "⚠️ Malartaíodh an token ach níorbh fhéidir leis an gateway na dintiúir nua a lódáil sa chuimhne. Atosaigh an gateway agus glacfar leis an token ag `{token_path}`.\nAschur an chúntóra:\n```\n{output}\n```"

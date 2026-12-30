@@ -2,7 +2,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { _resetItemIndexForTests } from '@/store/item-index'
+import { _resetItemHistoryForTests } from '@/store/item-history'
+import { _resetItemIndexForTests, persistOwner } from '@/store/item-index'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -71,6 +72,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
   window.localStorage.clear()
   _resetItemIndexForTests()
+  _resetItemHistoryForTests()
   $removedSessionIds.set(new Set())
 })
 
@@ -133,7 +135,7 @@ it("shows a Docker agent's image from a chat on this computer that was never ope
   const { container } = mount('/?tab=image')
 
   await waitFor(() => expect(container.querySelector('[data-slot="library-thumb"] img')?.getAttribute('src')).toBe(src))
-  expect(api.mock.calls[0]?.[0]).toMatchObject({
+  expect(api.mock.calls.map(([request]) => request).find(request => request.path.startsWith('/api/fs/'))).toMatchObject({
     path: '/api/fs/stat?path=%2Fworkspace%2Fchart.png&session_id=art',
     profile: 'design'
   })
@@ -410,4 +412,55 @@ it('keeps the item details copy path control on the path row, not in the left pa
   expect(within(pathRow).getByText(/brief\.md/)).toBeTruthy()
   expect(meta.querySelectorAll('.library-preview-actions')).toHaveLength(1)
   expect(copy.closest('.library-preview-meta')).toBe(meta)
+})
+
+it('finds an item of an older chat once Search older chats has looked there', async () => {
+  const chat = (id: string, last_active: number) => ({ id, title: id, profile: 'design', last_active, message_count: 2 })
+  const recent = Array.from({ length: 30 }, (_, index) => chat(`recent${index}`, 1000 - index))
+  listAllProfileSessions.mockImplementation(async (...args: unknown[]) => ({
+    sessions: args[6] ? [chat('attic', 1)] : recent,
+    total: 31
+  }))
+  getSessionMessages.mockImplementation(async (id: string) => ({
+    session_id: id,
+    messages: [{ role: 'assistant', timestamp: 1000, content: `MEDIA:/out/${id}.pdf` }]
+  }))
+  mount('/?tab=file')
+
+  fireEvent.change(await screen.findByLabelText('Search files'), { target: { value: 'attic' } })
+  expect(await screen.findByText('No matches')).toBeTruthy()
+  expect(screen.getByText('Showing items from 30 chats')).toBeTruthy()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Search older chats' }))
+
+  expect(await screen.findByRole('button', { name: 'attic.pdf' })).toBeTruthy()
+  expect(await screen.findByText('Showing items from all 31 chats')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Search older chats' })).toBeNull()
+})
+
+it('still offers older chats after a reload that paints a list checked moments ago', async () => {
+  listAllProfileSessions.mockResolvedValue({
+    sessions: Array.from({ length: 30 }, (_, index) => ({
+      id: `recent${index}`,
+      title: `recent${index}`,
+      profile: 'design',
+      last_active: 1000 - index,
+      message_count: 2
+    })),
+    total: 31
+  })
+  mount()
+  await screen.findByText('Showing items from 30 chats')
+
+  persistOwner('local')
+  cleanup()
+  _resetItemIndexForTests()
+  _resetItemHistoryForTests()
+  listAllProfileSessions.mockClear()
+  mount()
+
+  expect(await screen.findByRole('button', { name: 'Search older chats' })).toBeTruthy()
+  // The kept list has no total, so the reload asks for one however fresh the list is.
+  await waitFor(() => expect(listAllProfileSessions).toHaveBeenCalled())
+  expect(await screen.findByText('Showing items from 30 chats')).toBeTruthy()
 })

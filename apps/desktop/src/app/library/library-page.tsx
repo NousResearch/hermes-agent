@@ -44,6 +44,7 @@ import {
 import { ImageGrid, ItemGrid, ItemTable, Pager } from './library-collections'
 import { useLibraryCopy } from './library-copy'
 import { filePreviewKind } from './library-file-kind'
+import { LibraryHistory } from './library-history'
 import { forgetImageReads } from './library-image-reads'
 import { ItemPreview, usePreviewedItem } from './library-item-preview'
 import { useLibraryPreviewCopy } from './library-preview-copy'
@@ -550,6 +551,12 @@ export function LibraryPage(props: ComponentProps<'section'>) {
             noMatches={query ? searchText : ''}
             onRetry={() => void refreshItems()}
             shown={images.length + rows.length}
+          />
+          <LibraryHistory
+            checkedAt={index.checkedAt}
+            history={index.history}
+            loading={loading}
+            onRetry={refreshItems}
           />
         </div>
       )}

@@ -1,15 +1,15 @@
 name: activity-sidebar
 title: Activity Sidebar
 repo: https://github.com/Zacaria/hermes-activity
-sha: 68beeb313a84cd92a4b942e840e5b2e3bddee004
-version: "0.5.0"
+sha: 7d90a509bb324fcf3bbcaf24873737c602bbc324
+version: "0.5.1"
 description: "A pane under the Hermes Desktop chat list groups recent conversations by status, with their subagents and linked Kanban cards. Right-click a conversation to rename, pin, mark read, color, branch, export, move, archive or delete it; delete asks for confirmation. Disclosure: reads the active profile's state.db, other profiles when enabled, and all Kanban boards and projects.db read-only. User actions send chat changes to the row's profile and server, write exports and clipboard contents, and store view preferences and colors in Desktop. No hooks, tools, credentials, telemetry or third-party network calls."
 maintainer: Zacaria
 tier: community
 category: desktop
 requires_hermes: ">=1.1.0"
 docs_url: https://github.com/Zacaria/hermes-activity#readme
-image: https://raw.githubusercontent.com/Zacaria/hermes-activity/68beeb313a84cd92a4b942e840e5b2e3bddee004/docs/banner.png
+image: https://raw.githubusercontent.com/Zacaria/hermes-activity/7d90a509bb324fcf3bbcaf24873737c602bbc324/docs/banner.png
 platforms: [linux, macos]
 capabilities:
   provides_tools: []

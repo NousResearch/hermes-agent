@@ -257,10 +257,11 @@ def test_a_reply_the_sandbox_cannot_take_answers_once_with_an_error(tmp_path, mo
                                   capture_output=True, text=True, check=False)
             return {"output": done.stdout, "returncode": done.returncode}
 
+    log = []
     request, reply, stop = tmp_path / "req_000001", tmp_path / "res_000001", threading.Event()
     request.write_text(json.dumps({"seq": 1, "tool": "terminal", "args": {"command": "x"}, "token": "t"}), encoding="utf-8")
     poller = threading.Thread(target=_rpc_poll_loop, daemon=True, args=(
-        SmallUploads(), str(tmp_path), "owner", [], [0], 5, frozenset({"terminal"}), stop, "t"))
+        SmallUploads(), str(tmp_path), "owner", log, [0], 5, frozenset({"terminal"}), stop, "t"))
     poller.start()
     try:
         deadline = time.monotonic() + 10
@@ -268,6 +269,7 @@ def test_a_reply_the_sandbox_cannot_take_answers_once_with_an_error(tmp_path, mo
             stop.wait(.02)
         assert "could not be sent back" in json.loads(reply.read_text(encoding="utf-8"))["error"]
         assert not request.exists() and ran == ["terminal"]
+        assert "could not be sent back" in log[0]["error"]  # shown to the agent when the script ignores it
     finally:
         stop.set()
         poller.join(timeout=10)

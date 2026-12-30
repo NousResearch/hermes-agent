@@ -35,6 +35,7 @@ from utils import atomic_write_text, file_cache_version
 
 if TYPE_CHECKING:
     from agent.skill_utils import SkillTree
+    from hermes_cli.marketplace.ownership import Origin
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,7 @@ LIVE_URLS = (
     "https://hermes-agent.nousresearch.com/docs/api/revoked-skills.json",
 )
 MARKET_RECEIPT = ".market-ownership.json"  # what a Marketplace agent shipped to the profile holding it
+MARKET_ORIGIN = ".market-origin.json"  # the same for an ordinary clone of one, which is not an installed agent
 MARKET_PENDING = ".market-update.json"  # what an unfinished update of that agent added, and the user deleted since
 REFRESH_SECONDS = 60 * 60
 # An install or update check asks for a copy at most this old.
@@ -236,10 +238,15 @@ def refresh_in_background(home: Optional[Path] = None, skill_md: Optional[Path] 
                          kwargs={"max_age": REFRESH_SECONDS}).start()
 
 
+def _market_record(home: str | Path) -> bool:
+    """Whether *home* says which Marketplace agent its skills came from."""
+    return any(os.path.isfile(os.path.join(home, name)) for name in (MARKET_RECEIPT, MARKET_ORIGIN))
+
+
 def _refresh_recalls_in_background(home: Path) -> None:
-    """Start an agent catalog download when *home*'s Marketplace agent has no current copy: chat reads
+    """Start an agent catalog download when *home* has Marketplace skills and no current copy: chat reads
     recalls offline, so an agent that is only chatted with would otherwise never learn of a new one."""
-    if _recall_lock.locked() or not (home / MARKET_RECEIPT).is_file():
+    if _recall_lock.locked() or not _market_record(home):
         return
     from hermes_cli import agent_catalog  # health: allow PLC0415 -- only Marketplace profiles check recalls
 
@@ -370,15 +377,16 @@ def _recall_watch_paths(owner: Path, home: Path) -> tuple[Path, ...]:
     )
 
 
-def _recall_revocation(owner: Path, home: Path) -> Optional[Revocation]:
-    """Offline recall entry for *owner*'s Marketplace agent, else None."""
+def _recall_revocation(owner: Path, home: Path, origin: Origin) -> Optional[Revocation]:
+    """Offline recall entry for the Marketplace agent *owner*'s skills came from, else None."""
+    from hermes_cli import agent_catalog  # health: allow PLC0415 -- only Marketplace profiles check recalls
     from hermes_cli.marketplace import recall  # health: allow PLC0415 -- only Marketplace profiles check recalls
 
     for candidate in _recall_homes(owner, home):
         # health: allow HX016 -- a read-only cache lookup binds only the home, not secrets or terminal policy
         token = set_hermes_home_override(str(candidate)) if candidate != get_hermes_home() else None
         try:
-            removed = recall.find_recall(owner, live=False)
+            removed = agent_catalog.is_removed(origin.catalog_id, origin.catalog_repo, live=False, home=owner)
         finally:
             if token is not None:
                 reset_hermes_home_override(token)
@@ -394,9 +402,9 @@ def _recall_revocation(owner: Path, home: Path) -> Optional[Revocation]:
 def list_version(home: Optional[Path] = None) -> tuple:
     """Changes when either list or a profile's Marketplace ownership/recall state does."""
     root = _home(home)
-    receipt = root / MARKET_RECEIPT
-    paths: list[Path] = [SHIPPED_LIST, _saved_path(root), root / "profile.yaml", receipt]
-    if receipt.is_file():
+    paths: list[Path] = [SHIPPED_LIST, _saved_path(root), root / "profile.yaml", root / MARKET_RECEIPT,
+                         root / MARKET_ORIGIN]
+    if _market_record(root):
         paths.extend(_recall_watch_paths(root, root))
     return tuple(map(_version, paths))
 
@@ -458,52 +466,46 @@ def _profile_meta(home: Path) -> dict[str, Any]:
 
 
 def market_owner(skill_dir: Path) -> Optional[Path]:
-    """The home of the Marketplace agent whose ``skills`` tree holds *skill_dir*, else None."""
+    """The home whose ``skills`` tree holds *skill_dir*, when it has a Marketplace record, else None."""
     return next((tree.parent for tree in skill_dir.resolve().parents
-                 if tree.name == "skills" and (tree.parent / MARKET_RECEIPT).is_file()), None)
+                 if tree.name == "skills" and _market_record(tree.parent)), None)
 
 
-def _baseline_skill_dirs(owner: Path) -> list[Path]:
-    """Skill directories shipped by *owner*'s Marketplace agent, never user-created skills. An edited or
-    retired skill stays listed; a deleted one does not, so a skill created in its place is the user's."""
-    from hermes_cli.marketplace import ownership  # health: allow PLC0415 -- only Marketplace profiles have a baseline
+def _skill_origin(owner: Path) -> Optional[Origin]:
+    """Which skills *owner*'s Marketplace agent shipped, never user-created ones. An edited or retired skill
+    stays listed; a deleted one does not, so a skill created in its place is the user's."""
+    from hermes_cli.marketplace import ownership  # health: allow PLC0415 -- only Marketplace profiles have a record
 
     try:
-        return [owner / folder for folder in ownership.covered_skills(owner)]
+        return ownership.skill_origin(owner)
     except (OSError, ownership.LifecycleError):
-        return []
+        return None
 
 
 def _market_installs(tree: str, home: Path) -> list[_Install]:
-    """Shipped baseline skills under ``<owner>/skills`` whose agent's ``catalog_repo`` is revoked."""
+    """Shipped skills under ``<owner>/skills`` whose agent was recalled or whose repository is revoked."""
     skills = Path(tree)
-    if skills.name != "skills":
-        return []
     owner = skills.parent
-    profile_yaml = owner / "profile.yaml"
-    receipt = owner / MARKET_RECEIPT
-    if not profile_yaml.is_file() or not receipt.is_file():
+    if skills.name != "skills" or not _market_record(owner):
         return []
     saved_owner = _saved_path(owner)
     versions = tuple(map(_version, (
-        profile_yaml, receipt, SHIPPED_LIST, _saved_path(home), saved_owner, *_recall_watch_paths(owner, home),
+        owner / "profile.yaml", owner / MARKET_RECEIPT, owner / MARKET_ORIGIN, SHIPPED_LIST, _saved_path(home),
+        saved_owner, *_recall_watch_paths(owner, home),
     )))
     cached = _market_memo.get((tree, home))
     if cached is not None and cached[0] == versions:
         return cached[1]
-    meta = _profile_meta(owner)
-    repo = meta.get("catalog_repo")
     entry: Optional[Revocation] = None
-    if isinstance(repo, str) and repo.strip():
-        entries = revocations(home) + (_read(saved_owner) if owner != home else [])
-        entry = _match(entries, source_repos(repo.strip()), "")
-    if entry is None and isinstance(meta.get("catalog_id"), str) and meta.get("catalog_id"):
-        entry = _recall_revocation(owner, home)
-    found = (
-        [_Install(str(folder), os.path.realpath(folder), folder.name, entry, source="market")
-         for folder in _baseline_skill_dirs(owner)]
-        if entry is not None else []
-    )
+    if (origin := _skill_origin(owner)) is not None:
+        if origin.catalog_repo:
+            entries = revocations(home) + (_read(saved_owner) if owner != home else [])
+            entry = _match(entries, source_repos(origin.catalog_repo), "")
+        entry = entry or _recall_revocation(owner, home, origin)
+    found = [
+        _Install(str(folder), os.path.realpath(folder), folder.name, entry, source="market")
+        for folder in map(owner.joinpath, origin.skills)
+    ] if origin is not None and entry is not None else []
     _market_memo[tree, home] = (versions, found)
     return found
 
@@ -612,11 +614,11 @@ class _Installed:
         return found
 
     def market_trees(self, folder: str) -> tuple[str, ...]:
-        """The ``skills`` trees at or above *folder* whose profile holds a Marketplace ownership receipt."""
+        """The ``skills`` trees at or above *folder* whose profile holds a Marketplace record."""
         if (found := self._market_trees.get(folder)) is None:
             parent, base = os.path.split(folder)
             above = self.market_trees(parent) if parent != folder else ()
-            owns = base == "skills" and os.path.isfile(os.path.join(parent, MARKET_RECEIPT))
+            owns = base == "skills" and _market_record(parent)
             found = self._market_trees[folder] = (folder, *above) if owns else above
         return found
 

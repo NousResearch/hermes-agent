@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 from collections.abc import Collection, Iterable, Iterator
@@ -30,14 +31,17 @@ from pm.filesystem import is_junction, lock_path
 from utils import atomic_write_bytes
 
 RECEIPT = ".market-ownership.json"
+ORIGIN = ".market-origin.json"  # in an ordinary clone, instead of the receipt
 STORE = "cron/jobs.json"
 # Both belong to marketplace.lifecycle: its writer lock, and the marker of an unfinished update.
 _WRITER_LOCK = ".market-update.lock"
 _PENDING = ".market-update.json"
+_SAVED_CATALOG = "cache/agent-catalog.json"
 _HASH = re.compile(r"[0-9a-f]{64}")
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 Job = dict[str, Any]
 Prints = dict[str, str | None]
+logger = logging.getLogger(__name__)
 
 # Coupled knobs must move together: a personalized time must not silently
 # change zones, or an edited prompt lose the skills it relies on.
@@ -233,6 +237,72 @@ def read_baseline(home: Path) -> Baseline | None:
     return Baseline.parse(data, catalog_id) if data is not None else None
 
 
+@dataclass(frozen=True)
+class Origin:
+    """The Marketplace agent that skills in a home came from: all that a recall needs."""
+
+    catalog_id: str
+    catalog_repo: str
+    skills: tuple[str, ...]
+
+
+def _read_origin(home: Path) -> Origin | None:
+    data = read_bytes(home, ORIGIN)
+    if data is None:
+        return None
+    try:
+        raw = json.loads(data)
+        origin = Origin(raw["catalog_id"], raw["catalog_repo"], tuple(raw["skills"]))
+        if (
+            not PROFILE_ID_RE.fullmatch(origin.catalog_id)
+            or not isinstance(origin.catalog_repo, str)
+            or not all(_asset(f"{folder}/SKILL.md") for folder in origin.skills)
+        ):
+            raise ValueError
+        return origin
+    except (KeyError, TypeError, ValueError):
+        raise LifecycleError("Invalid Marketplace skill origin") from None
+
+
+def skill_origin(home: Path) -> Origin | None:
+    """The agent installed in *home*, or the one a clone's skills came from, with the skills a recall of
+    it blocks here."""
+    if read_bytes(home, RECEIPT) is None:
+        return _read_origin(home)
+    meta = profile_meta(home)
+    repo = meta.get("catalog_repo")
+    return Origin(
+        meta["catalog_id"],
+        repo.strip() if isinstance(repo, str) else "",
+        covered_skills(home),
+    )
+
+
+def carry_origin(source: Path, clone: Path) -> None:
+    """Keep the Marketplace skills copied from *source* to *clone* covered by a recall.
+
+    The clone gets no receipt and no catalog ID, so it is not an installed agent: no setup, no updates,
+    and its routines are the user's."""
+    try:
+        origin = skill_origin(source)
+        if origin is None:
+            return
+        copied = tuple(k for k in origin.skills if (clone / k / "SKILL.md").is_file())
+        if not copied:
+            return
+        atomic_write_bytes(
+            clone / ORIGIN, encoded(asdict(replace(origin, skills=copied))) + b"\n"
+        )
+        # The source may be the only home that has saved the recall.
+        saved = read_bytes(source, _SAVED_CATALOG)
+        if saved is not None:
+            (clone / _SAVED_CATALOG).parent.mkdir(exist_ok=True)
+            atomic_write_bytes(clone / _SAVED_CATALOG, saved)
+    except LifecycleError as exc:
+        # A recall cannot read a damaged record in the source either.
+        logger.warning("Could not record where the cloned skills came from: %s", exc)
+
+
 @contextmanager
 def writer_lock(home: Path) -> Iterator[None]:
     """Keep Marketplace updates and rollbacks out of *home* while the user removes shipped content.
@@ -259,6 +329,13 @@ def release_skill(home: Path, skill_dir: Path) -> None:
         pending = json.loads(marker)
         pending["released"] = sorted({*released_skills(marker), folder})
         atomic_write_bytes(home / _PENDING, encoded(pending), fsync_dir=True)
+        return
+    if read_bytes(home, RECEIPT) is None:
+        origin = _read_origin(home)
+        left = unreleased(origin.skills, {folder}) if origin is not None else ()
+        if origin is not None and left != origin.skills:
+            kept = encoded(asdict(replace(origin, skills=left))) + b"\n"
+            atomic_write_bytes(home / ORIGIN, kept, fsync_dir=True)
         return
     baseline = read_baseline(home)
     if baseline is None:

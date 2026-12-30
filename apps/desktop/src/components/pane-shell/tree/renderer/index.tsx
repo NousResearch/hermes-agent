@@ -51,7 +51,7 @@ export function LayoutTreeRoot({ children, titlebar = false, view = $layoutTree 
 
   useLayoutEditHotkey(true)
   useTabKeyHints()
-  useExpandedPane()
+  const workArea = useExpandedPane()
   // Track the interacted zone so ⌘W closes the right tab even when nothing is
   // DOM-focused.
   useEffect(trackActiveTreeGroup, [])
@@ -81,7 +81,7 @@ export function LayoutTreeRoot({ children, titlebar = false, view = $layoutTree 
           display: none;
         }
       `}</style>
-      <div aria-hidden className="pointer-events-none absolute inset-0" style={WORK_AREA_ANCHOR} />
+      <div aria-hidden className="pointer-events-none absolute inset-0" ref={workArea} style={WORK_AREA_ANCHOR} />
       <KeepAlivePanes>
         {tree && (
           <TreeNode

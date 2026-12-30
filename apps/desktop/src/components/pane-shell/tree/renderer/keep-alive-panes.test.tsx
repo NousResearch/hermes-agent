@@ -529,3 +529,20 @@ it('gives up focus before a closed body leaves the document', () => {
   expect(guest()).toBeNull()
   expect(left).toEqual([true])
 })
+
+// The browser scrolls the app's `overflow: hidden` root to show a focused chat that does not fit.
+it('holds the shell still while a zone fills it, and returns the scroll offset', () => {
+  registerPane('live')
+  setTree(group(['live'], { id: 'side' }))
+  const { container } = render(<LayoutTreeRoot />)
+  container.style.overflow = 'hidden'
+  container.scrollLeft = 350
+
+  act(() => toggleExpandedPane('live', () => false))
+  expect(container.scrollLeft).toBe(0)
+  expect(container.style.overflow).toBe('clip')
+
+  act(() => toggleExpandedPane('live', () => false))
+  expect(container.scrollLeft).toBe(350)
+  expect(container.style.overflow).toBe('hidden')
+})

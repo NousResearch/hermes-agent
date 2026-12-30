@@ -77,6 +77,7 @@ import { $focusedTreePaneId } from '@/store/session-focus'
 import { $portalShell } from '@/store/shell-variant'
 import { canOpenBrowserWindow } from '@/store/windows'
 
+import { watchCoveredChatRequests } from './covered-chat-requests'
 import { paneMirror } from './pane-mirror'
 import { isPreviewPutAway, watchPutAwayPreviews } from './preview-put-away'
 import { PreviewTilePane } from './right-rail/preview'
@@ -354,6 +355,7 @@ function dockPoppedBrowserTab(tabId: string): void {
 export function watchPreviewTiles(): void {
   watchPreviewDraftScope()
   watchPutAwayPreviews()
+  watchCoveredChatRequests()
   watchPreviewTileMirror()
   window.hermesDesktop?.onBrowserPopoutClosed?.(dockPoppedBrowserTab)
 

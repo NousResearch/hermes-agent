@@ -1,7 +1,7 @@
 /** How the renderer draws `$expandedPane` (tree/expanded-pane.ts). */
 
 import { useStore } from '@nanostores/react'
-import { type CSSProperties, useEffect } from 'react'
+import { type CSSProperties, type RefObject, useEffect, useLayoutEffect, useRef } from 'react'
 
 import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape-layers'
 
@@ -43,12 +43,42 @@ export function useZoneExpansion(paneId: string | undefined, minimized = false):
   return { covered: grown !== null && !expanded, expanded, style: expanded ? EXPANDED_ZONE : undefined }
 }
 
-/** Mounted once at the tree root: ends the expansion when its pane leaves the screen, and on Escape
+/** Chats that do not fit make the app's own `overflow: hidden` root scrollable by focus, which moves the
+ *  whole shell sideways. Nothing around the layout may scroll while a zone fills it: `clip` takes the
+ *  offset away and allows no new one. Returns what puts both back. */
+function holdShellStill(layout: HTMLElement): () => void {
+  const held: { box: HTMLElement; left: number; overflow: string; top: number }[] = []
+
+  for (let box = layout.parentElement; box && box !== document.body; box = box.parentElement) {
+    if (/hidden|auto|scroll/.test(getComputedStyle(box).overflow)) {
+      held.push({ box, left: box.scrollLeft, overflow: box.style.overflow, top: box.scrollTop })
+    }
+  }
+
+  for (const { box } of held) {
+    box.scrollLeft = 0
+    box.scrollTop = 0
+    box.style.overflow = 'clip'
+  }
+
+  return () => {
+    for (const { box, left, overflow, top } of held) {
+      box.style.overflow = overflow
+      box.scrollLeft = left
+      box.scrollTop = top
+    }
+  }
+}
+
+/** Mounted once at the tree root, on the work area's box: ends the expansion when its pane leaves the screen, and on Escape
  *  pressed in the app. A key pressed inside a page never reaches this window. */
-export function useExpandedPane(): void {
+export function useExpandedPane(): RefObject<HTMLDivElement | null> {
   const active = useStore($expandedPane) !== null
+  const workArea = useRef<HTMLDivElement>(null)
 
   useEffect(watchExpandedPane, [])
+
+  useLayoutEffect(() => (active && workArea.current ? holdShellStill(workArea.current) : undefined), [active])
 
   useEffect(() => {
     if (!active) {
@@ -71,4 +101,6 @@ export function useExpandedPane(): void {
       releaseLayer()
     }
   }, [active])
+
+  return workArea
 }

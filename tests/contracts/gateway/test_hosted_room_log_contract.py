@@ -595,14 +595,50 @@ def test_a_kept_seat_without_a_target_may_only_gain_its_own_local_target(backend
     store = backend.open(scope_a)
     legacy = [{"member_id": "m1", "profile": "p1", "handle": "one"}, {"member_id": "m2", "profile": "p2", "handle": "two"}]
     _create(store, members=legacy)
-    peer = {"kind": "peer", "profile": "p2", "peer_id": "peer", "installation_id": "peer", "capability_digest": "a" * 64}
-    # CONTRACT: an older seat with no stored target keeps its id but cannot become a Bot on another gateway.
-    with pytest.raises(RoomMembershipPeerError, match="another gateway"):
-        _replace(store, "to-peer", [legacy[0], {**legacy[1], "target": peer}])
+    # CONTRACT: an older seat with no stored target keeps its id; it may gain its own local target or be
+    # re-pointed at a Bot on another gateway, but never a local target belonging to a different profile.
     with pytest.raises(RoomMembershipIdentityError):
         _replace(store, "other-local", [legacy[0], {**legacy[1], "target": {"kind": "local", "profile": "p9"}}])
     adopted = [{**member, "target": {"kind": "local", "profile": member["profile"]}} for member in legacy]
     assert [member["target"] for member in _replace(store, "adopt", adopted)["members"]] == [m["target"] for m in adopted]
+
+
+def _peer(member_id: str, profile: str, handle: str, digest: str = "b" * 64):
+    return {"member_id": member_id, "profile": profile, "handle": handle,
+            "target": {"kind": "peer", "peer_id": member_id, "installation_id": "install-" + member_id,
+                       "profile": profile, "capability_digest": digest}}
+
+
+def test_a_new_peer_may_be_seated_after_creation(backend, scope_a):
+    store = backend.open(scope_a)
+    _create(store, members=[{"member_id": "m1", "profile": "p1", "handle": "one"}])
+    # CONTRACT: a Bot on another gateway can be seated into an established room, not only at creation.
+    seated = _replace(store, "seat-peer", [{"member_id": "m1", "profile": "p1", "handle": "one"},
+                                            _peer("m2", "p2", "two")])
+    assert [member["member_id"] for member in seated["members"]] == ["m1", "m2"]
+    assert seated["members"][1]["target"]["kind"] == "peer"
+
+
+def test_a_local_seat_may_become_a_peer_after_creation(backend, scope_a):
+    store = backend.open(scope_a)
+    local = [{"member_id": "m1", "profile": "p1", "handle": "one"},
+             {"member_id": "m2", "profile": "p2", "handle": "two"}]
+    _create(store, members=local)
+    # CONTRACT: an existing local seat may be re-pointed to a Bot on another gateway once the room exists.
+    converted = _replace(store, "to-peer", [local[0], {**local[1], "target": {
+        "kind": "peer", "peer_id": "m2", "installation_id": "install-m2",
+        "profile": "p2", "capability_digest": "c" * 64}}])
+    assert converted["members"][1]["target"]["kind"] == "peer"
+
+
+def test_a_seated_peer_cannot_be_removed_yet(backend, scope_a):
+    store = backend.open(scope_a)
+    _create(store, members=[{"member_id": "m1", "profile": "p1", "handle": "one"}])
+    _replace(store, "seat-peer", [{"member_id": "m1", "profile": "p1", "handle": "one"},
+                                   _peer("m2", "p2", "two")])
+    # CONTRACT: a peer can be seated after creation but not removed from it yet.
+    with pytest.raises(RoomMembershipPeerError, match="cannot be removed"):
+        _replace(store, "drop-peer", [{"member_id": "m1", "profile": "p1", "handle": "one"}])
 
 
 def _claim(store, *, expected: str = "gw", epoch: int = 1, new: str = "gw-b", event_id: str = "claim-b", now: float = 120.0):

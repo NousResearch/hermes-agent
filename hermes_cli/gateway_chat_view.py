@@ -327,9 +327,10 @@ class GatewayChatView:
         # close that segment so `_complete` measures only the final's own stream.
         if admission in self.cut:
             self.cut[admission] = ""
-        shown = self.shown.pop(admission, None)
-        if self.streams.pop(admission, None) and not self.quiet:
-            print(shown.feed("", final=True) if shown else "", flush=True)
+        # Held text is still owed after a replay gap moved the segment out of ``streams``.
+        held = self.shown.pop(admission, TerminalText()).feed("", final=True)
+        if (self.streams.pop(admission, None) and not self.quiet) or held:
+            print(held, flush=True)
         if self.emitter is not None:
             self.emitter.on_tool_progress("tool.started", payload.get("tool_name"), None, payload.get("args"),
                                           tool_call_id=payload.get("tool_call_id") or None)
@@ -367,8 +368,13 @@ class GatewayChatView:
         if cut is not None:
             from hermes_cli.gateway_replay_gap import owed_reply
             payload = {**payload, "replay_gap": True}
-            if not self.quiet and text:
-                print(shown.feed(owed_reply(cut, text), final=True), flush=True)
+            owed = owed_reply(cut, text)
+            if text and not text.endswith(owed):  # another reply, not the rest of this one: it finishes nothing
+                owed = shown.feed("", final=True) + terminal_text(owed)
+            else:
+                owed = shown.feed(owed if text else "", final=True)
+            if not self.quiet and (text or owed):  # without text only a terminal's held-back text is owed
+                print(owed, flush=True)
         elif not self.quiet:
             # The final's deltas carry the agent's segment break (leading blank lines after a
             # tool call) that the settled text has trimmed; a match modulo that edge whitespace
@@ -380,7 +386,7 @@ class GatewayChatView:
             elif text.strip() == streamed.strip():
                 print(shown.feed("", final=True), flush=True)
             else:
-                print("\n" + terminal_text(text), flush=True)
+                print(shown.feed("", final=True) + "\n" + terminal_text(text), flush=True)
         # A turn the owner's restart/stop interrupted names that cause (#134889 F1), and a reply a full
         # disk left unsaved says so; other message.complete warnings stay Ink/Desktop-only as before.
         warning = payload.get("warning")

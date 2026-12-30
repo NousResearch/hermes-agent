@@ -1338,13 +1338,12 @@ class _CodexResponseAssembler:
         # Successful completion orders all output, even when no calls remain pending.
         # Done items stay authoritative; only successful streams settle missing done events.
         output: list[Any] = self._settled_output() if self.saw_response_completed else list(self.output_items)
-        # Plain text deltas with no output at all: synthesize one message item. Beside tool calls and commentary
-        # items, only an ANNOUNCED answer message whose done event never came is recovered, or the text said around
-        # a call is dropped from the turn (#143893); bare output_text beside commentary stays narration (length).
-        # The recovery needs a terminal frame: a stream cut mid-turn (no terminal, a call still pending) must raise
-        # below and retry, never end the turn on the cut-off sentence with the call silently lost.
+        # Bare deltas can stand alone. Once an answer is announced, require a terminal frame to
+        # recover its missing done item, or a cut-off sentence can look like a finished turn.
+        # Beside tools or commentary, only recover announced answers (#143893). Bare text there
+        # is narration, and an unfinished call must still reach the retry guard below.
         if self.text_deltas and (
-                (not output and not self.has_tool_calls)
+                (not output and not self.has_tool_calls and not self.saw_answer_item_added)
                 or (self.saw_terminal and self.saw_answer_item_added and not any(
                     _event_field(item, "type", "") == "message"
                     and _message_phase(item) not in ("commentary", "analysis") for item in output))):
@@ -1353,9 +1352,12 @@ class _CodexResponseAssembler:
             first_call = next((i for i, item in enumerate(output)
                                if "function_call" in str(_event_field(item, "type", ""))), len(output))
             output.insert(first_call, message)
-        # No terminal frame AND no usable content = truncated / rejected stream.
-        if not self.saw_terminal and not output:
-            raise RuntimeError("Codex Responses stream did not emit a terminal response")
+        if not self.saw_terminal:
+            # A reasoning item can finish before the answer starts. Without an answer
+            # item, the normalizer would use the partial output_text as the final reply.
+            reasoning_only = all(_event_field(item, "type", "") == "reasoning" for item in output)
+            if not output or (self.saw_answer_item_added and reasoning_only):
+                raise RuntimeError("Codex Responses stream did not emit a terminal response")
         return SimpleNamespace(
             output=output, output_text="".join(self.text_deltas), usage=self.terminal_usage, status=self.terminal_status,
             id=self.terminal_response_id, model=self.model, incomplete_details=self.terminal_incomplete_details,
@@ -1367,7 +1369,7 @@ def _consume_codex_event_stream(
     on_first_delta=None, on_event=None, interrupt_check=None, abort_degenerate_args=False, on_reasoning_started=None,
 ) -> SimpleNamespace:
     """Consume a Codex Responses SSE stream into a Response-shaped ``SimpleNamespace`` (see
-    :class:`_CodexResponseAssembler`; ``status`` is ``completed`` when the stream ended with content but no
+    :class:`_CodexResponseAssembler`; ``status`` is ``completed`` for done items or bare deltas even without a
     terminal frame; ``model`` comes from kwargs).
 
     Callbacks: ``on_text_delta`` per output_text delta, suppressed once a function_call is seen;

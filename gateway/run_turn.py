@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from pm import install_hint
 import logging
-from typing import TYPE_CHECKING
 import asyncio
 import codecs
 import dataclasses
@@ -41,6 +40,7 @@ from gateway.warning_notifications import diagnostic_metadata, diagnostic_turn_m
 from gateway.session import (
     SessionSource, _session_key_namespace, build_channel_continuity_note, build_session_context,
 )
+from gateway.session_api_turn import api_execution
 from gateway.session_transcript import TranscriptReadError
 from gateway.session_worker_return import mark_worker_returned, worker_completed
 from gateway.run_turn_bubble_cleanup import register_bubble_cleanup, settle_turn_senders
@@ -50,7 +50,7 @@ from gateway.turn_lease import DEFAULT_LEASE_WAIT, TurnLeaseTimeoutError
 from gateway.run_turn_runner import run_turn_stream_consumer
 from hermes_constants import get_hermes_home_override
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 from utils import base_url_hostname
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
@@ -619,7 +619,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             headers["Authorization"] = f"Bearer {proxy_key}"
         if session_id:
             headers["X-Hermes-Session-Id"] = session_id
-        body = {"model": "hermes-agent", "messages": api_messages, "stream": True}
+        body = {"model": "hermes-agent", "messages": api_messages, "stream": True, **({"tool_choice": "none"} if (api_execution.get() or {}).get("tools_disabled") else {})}
 
         _thread_metadata: Optional[dict[str, Any]] = self._thread_metadata_for_source(source, event_message_id)
         _stream_consumer = (

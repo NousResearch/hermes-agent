@@ -75,6 +75,12 @@ def _request_agent_overrides(
     return overrides
 
 
+def _request_tool_kwargs(body: Any) -> dict[str, Any]:
+    """``tools_disabled`` for ``_run_agent`` when the request sent ``tool_choice: "none"``: the turn
+    then runs no tool. Every other value, and no value, keeps today's call shape and tools."""
+    return {"tools_disabled": True} if isinstance(body, dict) and body.get("tool_choice") == "none" else {}
+
+
 def resolve_agent_runtime(
     adapter: Any, *, session_id: Optional[str], gateway_session_key: Optional[str], requested_model: Optional[str],
     requested_provider: Optional[str], route: Optional[dict[str, Any]], session_model: Optional[str] = None,

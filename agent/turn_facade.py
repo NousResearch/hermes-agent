@@ -66,6 +66,7 @@ class TurnFacadeMixin:
 
     _adopted_turn: list[dict] | None = None
     _turn_origin: str | None = None  # Review forks set this before starting their turn.
+    _turn_tools_disabled: bool = False  # the request said ``tool_choice: "none"``; set by every turn
 
     def run_conversation(
         self, user_message: Any, system_message: str | None=None,
@@ -79,9 +80,12 @@ class TurnFacadeMixin:
         relay_metadata: Optional[dict[str, Any]] = None,
         title_user_message: Optional[str]=None,
         prelude: Optional[Generator]=None,
-        *, hold_silence_reply: bool = False,
+        *, hold_silence_reply: bool = False, tools_disabled: bool = False,
     ) -> dict[str, Any]:
         """Forwarder — see ``agent.conversation_loop.run_conversation``."""
+        # Set on every turn, so a reused agent never keeps an earlier request's restriction. The tool
+        # list stays as it is (prompt cache); ``agent.tool_executor`` refuses each call instead.
+        self._turn_tools_disabled = tools_disabled
         # An agent built before a plugin began running its profile elsewhere (a cached gateway or
         # dashboard session agent) runs no further turn on this host: same refusal as ``__init__``.
         from hermes_cli.profiles_run_elsewhere import require_home_runs_here

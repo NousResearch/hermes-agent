@@ -260,6 +260,8 @@ def finish_text_response(
         tool_results_this_turn, trailing_continue_intent,
     )
 
+    # A turn whose request turned tools off is never asked to call one: its text is the answer.
+    _tools_disabled = agent._turn_tools_disabled
     _ack_mode = intent_ack_continuation_mode(agent)
     # Said-continue-but-stopped guard: no tool calls but the short reply TAILS with an
     # announced next action. Reuses the SAME bounded continuation counter (max 2 per turn).
@@ -270,6 +272,7 @@ def finish_text_response(
     _stall_text = agent._strip_think_blocks(final_response or "")
     _stall_continue_intent = (
         bool(getattr(agent, "_stall_guards", True))
+        and not _tools_disabled
         and agent.valid_tool_names
         and codex_ack_continuations < 2
         and (
@@ -295,6 +298,7 @@ def finish_text_response(
         _continuation_kind = "degenerate"
     elif (
         _ack_mode != "off"
+        and not _tools_disabled
         and agent.valid_tool_names
         and codex_ack_continuations < 2
         and agent._looks_like_codex_intermediate_ack(
@@ -375,6 +379,7 @@ def finish_text_response(
     # tool_calls would end the turn unstarted; re-prompt (max 3 CONSECUTIVE stalls).
     if (
         finish_reason == "tool_calls"
+        and not _tools_disabled
         and not assistant_message.tool_calls
         and getattr(agent, "_dropped_toolcall_retries", 0) < 3
     ):

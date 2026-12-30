@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional
 
 from agent.i18n import t
 from agent.turn_failure_copy import TurnOutcome, classify_turn_outcome
+from gateway.platforms.api_server_request_options import _request_tool_kwargs
 from persistence.conversation.messages import ConversationRequest
 from session_rules.api_payloads import history_without_audio
 
@@ -103,8 +104,10 @@ def _settled(record):
 
 def _responses_fingerprint_keys(body):
     """``truncation`` joins the fingerprint only when sent, so an exact retry of a request
-    recorded before it was fingerprinted keeps matching its stored key."""
-    return _RESPONSES_FINGERPRINT_KEYS + (("truncation",) if body.get("truncation") is not None else ())
+    recorded before it was fingerprinted keeps matching its stored key. ``tool_choice`` joins it
+    only as ``"none"``, the one value that changes the turn."""
+    return (_RESPONSES_FINGERPRINT_KEYS + (("truncation",) if body.get("truncation") is not None else ())
+            + (("tool_choice",) if _request_tool_kwargs(body) else ()))
 
 
 async def _response_identity(store, durable_key):
@@ -1048,7 +1051,7 @@ class OpenAICompatRoutesMixin:
             user_message=user_message, conversation_history=history,
             ephemeral_system_prompt=system_prompt, session_id=session_id,
             gateway_session_key=gateway_session_key, **agent_overrides, route=route,
-            relay_metadata=relay_metadata,
+            relay_metadata=relay_metadata, **_request_tool_kwargs(body),
             # #98619: only an explicitly provided X-Hermes-Session-Id is wake-capable (the
             # header is 403-gated on API_SERVER_KEY, so the wake self-post can authenticate
             # and the client can resume the session by sending it again). A fingerprint-derived

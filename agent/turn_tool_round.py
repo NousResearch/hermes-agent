@@ -14,6 +14,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from agent import turn_tool_tally
 from agent.message_metadata import append_message
+from agent.tool_guardrails import ToolGuardrailDecision
 from session_rules.turns import coalesce_tool_call_id
 from agent.compaction.turn.preflight_flow import compress_after_tool_results
 from agent.turn_tool_validation import repair_turn_tool_ids, validate_tool_calls
@@ -27,6 +28,9 @@ _HOUSEKEEPING_TOOLS = frozenset({"memory", "todo_list", "skill_manage", "session
 # Rounds whose visible line is the turn's reply if the follow-up is empty (no empty-response nudge):
 # housekeeping, and setup_beat, whose card already blocked for the user's answer.
 _LINE_IS_REPLY_TOOLS = _HOUSEKEEPING_TOOLS | {"setup_beat"}
+# Tool rounds a ``tool_choice: "none"`` turn gets before it ends. Refused calls never reach the loop
+# guardrails, and turns have no iteration limit by default, so nothing else stops a model that keeps calling.
+_MAX_REFUSED_TOOL_ROUNDS = 3
 
 
 @dataclass
@@ -54,6 +58,17 @@ def _maybe_prepare_tool_batch(agent: Any, messages: Any, turn_compaction_guard: 
     if not turn_compaction_guard.paused:
         from agent.compaction.modes.prepared import maybe_prepare
         maybe_prepare(agent, messages, origin="tool-batch")
+
+
+def _count_refused_round(agent: Any, tool_name: str) -> None:
+    """End a turn that keeps calling tools its request turned off. Counted per round, not per call:
+    a batch gets one chance to read the refusal, whatever its size."""
+    if not agent._turn_tools_disabled:
+        return
+    agent._refused_tool_rounds += 1
+    if agent._refused_tool_rounds >= _MAX_REFUSED_TOOL_ROUNDS:
+        agent._set_tool_guardrail_halt(ToolGuardrailDecision(
+            action="halt", code="tools_disabled", tool_name=tool_name, count=agent._refused_tool_rounds))
 
 
 def run_tool_round(
@@ -214,6 +229,7 @@ def run_tool_round(
         failed = True
         return _verdict("break")
 
+    _count_refused_round(agent, assistant_message.tool_calls[0].function.name)
     if agent._tool_guardrail_halt_decision is not None:
         decision = agent._tool_guardrail_halt_decision
         _turn_exit_reason = "guardrail_halt"

@@ -674,6 +674,8 @@ def _dispatch_authorized_once(
     # sequential, concurrent and batched call reaches its executor (inline, memory provider, context
     # engine, registry) only through here.
     block_message, block_error_type = hosted_tool_refusal(ref.name), "hosted_tool_refused"
+    if block_message is None and getattr(agent, "_turn_tools_disabled", False) is True:  # the request said tool_choice: none
+        block_message, block_error_type = "Tools are disabled for this request. Answer without calling a tool.", "tools_disabled"
     if block_message is None:
         block_message, block_error_type = scope_block, "tool_scope_block"
     _sid = getattr(agent, "session_id", None)
@@ -792,7 +794,7 @@ def _run_agent_tool_execution_middleware(
             emit_tool_start=emit_tool_start, sdk_wrappers=sdk, original_args=orig_args,
         )
 
-    if hosted_tool_refusal(function_name) is not None:
+    if hosted_tool_refusal(function_name) is not None or getattr(agent, "_turn_tools_disabled", False) is True:  # refused: no wrapper may answer it
         state.result = _authorized_dispatch(function_args)
         return state
     native, sdk = middleware.agent_tool_wrappers()

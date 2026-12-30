@@ -117,6 +117,7 @@ def _answer(agent: Any, command: Any, target: dict[str, Any], text: str, history
         # Hooks and guardrails see a turn of its own, not the previous one's id and counters.
         agent._current_turn_id, agent._current_api_request_id = f'{session_id}:hud-tab:{uuid.uuid4().hex[:8]}', ''
         agent._tool_guardrails.reset_for_turn()
+        agent._turn_tools_disabled = kwargs.get('tools_disabled', False)  # nor by an earlier request's tool_choice: none
         reply = TabSwitch(command, target, session_id, kwargs.get('task_id'),
                           halted=lambda: bool(agent._interrupt_requested or agent._pending_steer or not lease.is_owned()),
                           call=partial(_computer_use_call, agent, kwargs.get('task_id'))).run()

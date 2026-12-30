@@ -521,15 +521,17 @@ def _detect_hardline_command(command: str, wipes: list) -> tuple:
         variant_lower = command_variant.lower()
         masked_lower: str | None = None
         for pattern_re, description, quote_masked in (*patterns, *DISK_WIPE_PATTERNS):
-            if quote_masked and masked_lower is None:
+            matched = variant_lower
+            if quote_masked:
                 # Positionless rules see quoted prose as DATA, except under shell carriers
                 # (sh -c, eval, source) whose quoted argument is code — those scan raw. bash -c
                 # payloads also surface as their own raw variants via _execution_flag_findings.
-                masked_lower = (
-                    variant_lower if _contains_shell_carrier(command_variant)
-                    else _mask_quoted_prose(command_variant).lower()
-                )
-            matched = masked_lower if quote_masked else variant_lower
+                if masked_lower is None:
+                    masked_lower = (
+                        variant_lower if _contains_shell_carrier(command_variant)
+                        else _mask_quoted_prose(command_variant).lower()
+                    )
+                matched = masked_lower
             if pattern_re.search(matched):
                 if description not in DISK_WIPE_DESCRIPTIONS:
                     return (True, description)

@@ -1562,7 +1562,9 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             if not (isinstance(path, str) and os.path.isabs(path) and _is_allowed_bridge_path(path)):
                 print(f"[{self.name}] Rejected quoted-media path outside cache dir: {path}", flush=True)
                 continue
-            accepted.append((path, _QUOTED_MIME_BY_BRIDGE_KIND.get(quoted_type, "application/octet-stream")))
+            mime = _QUOTED_MIME_BY_BRIDGE_KIND.get(quoted_type, "application/octet-stream")
+            # An animated sticker is a zip: labelled as a picture it would go to the model as one.
+            accepted.append((path, "application/was" if path.endswith(".was") else mime))
         if not accepted and raw_reply_id is not None:
             from gateway import rich_sent_store
             accepted = rich_sent_store.lookup_media(data.get("chatId", ""), str(raw_reply_id))

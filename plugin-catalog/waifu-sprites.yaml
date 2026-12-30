@@ -1,15 +1,15 @@
 name: waifu-sprites
 repo: https://github.com/waifuai/waifu-sprites
-sha: 143e960984f5d108fcb537cfb523f3b1946e5011
-description: "Video waifu companion that reacts to agent activity in real time — 12 states, 12 emotions, draggable dashboard overlay. Disclosure — by default the dashboard overlay downloads its video clips from jsDelivr (cdn.jsdelivr.net, a pinned commit of waifuai/waifuai.github.io), so jsDelivr sees your IP when the dashboard is open; set Clip source to local to serve your own clips. No agent text leaves the host."
+sha: 13ab48e057e9563511e8a4ea42ae07cc77dd4c72
+description: "AI companion that reacts to agent activity in real time — video sprites by default, optional Live2D renderer; 12 states, 12 emotions, draggable dashboard overlay. Disclosure — by default the dashboard overlay downloads its video clips from jsDelivr (cdn.jsdelivr.net, a pinned commit of waifuai/waifuai.github.io), so jsDelivr sees your IP when the dashboard is open; set Clip source to local to serve your own clips. Live2D mode (Settings → Renderer → Live2D) additionally downloads pinned PixiJS/Cubism scripts, 56 Live2D models and thumbnails from cdn.jsdelivr.net (exact versions/commits + SRI in the repo's dashboard/assets.json; see docs/THIRD_PARTY.md — rights for 52 roster models are not established). No agent text leaves the host."
 maintainer: thewaifuai
 tier: community
 category: desktop
 requires_hermes: ">=0.13"
-version: "3.2.0"
+version: "3.3.0"
 screenshots:
-  - https://raw.githubusercontent.com/waifuai/waifu-sprites/143e960984f5d108fcb537cfb523f3b1946e5011/docs/screenshots/dashboard-overlay.png
-  - https://raw.githubusercontent.com/waifuai/waifu-sprites/143e960984f5d108fcb537cfb523f3b1946e5011/docs/screenshots/docked-tab.png
+  - https://raw.githubusercontent.com/waifuai/waifu-sprites/13ab48e057e9563511e8a4ea42ae07cc77dd4c72/docs/screenshots/dashboard-overlay.png
+  - https://raw.githubusercontent.com/waifuai/waifu-sprites/13ab48e057e9563511e8a4ea42ae07cc77dd4c72/docs/screenshots/docked-tab.png
 capabilities:
   provides_tools: []
   provides_hooks:

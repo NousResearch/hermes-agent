@@ -37,9 +37,10 @@ export function useSurfaceDictation({
   const { cancel, dictate, stopAndSend, voiceActivityState, voiceStatus } = useVoiceRecorder({
     focusInput,
     onTranscribeAudio: transcribeVoiceClip,
-    onTranscript,
+    onTranscript: text => onTranscript(text),
     // Without a send of its own, ↑ still keeps the words: they land like a plain stop.
-    onTranscriptAndSend: onTranscriptAndSend ?? (text => text.trim() && onTranscript(text)),
+    onTranscriptAndSend: text =>
+      onTranscriptAndSend ? onTranscriptAndSend(text) : text.trim() && onTranscript(text),
     owner
   })
 

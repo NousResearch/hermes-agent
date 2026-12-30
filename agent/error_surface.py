@@ -226,11 +226,11 @@ def _build_result_surface(result: dict, provider: str, model: str) -> Optional[d
             # A window plan's limit, not an empty account: the card shows the stop-line sentence.
             # Retry is the natural next click once Keep going / a top-up is on, and at the reset.
             surface = _surface(LAYER_BILLING, "usage_window", True, provider, model)
-            surface["message"] = window_message
+            surface["message"] = _shown_error(window_message)
             if isinstance(limit := result.get("usage_limit"), dict):
                 # What ran out, the plan's recommended models that still work, and the credits
                 # option: the card's one-click buttons (agent/plan_limits.py).
-                surface["usage_limit"] = limit
+                surface["usage_limit"] = {k: _shown_error(v) if k == "message" else v for k, v in limit.items()}
             return _with_limit_details(surface, result)
         return _surface(LAYER_BILLING, reason or "billing", False, provider, model)
     # The Nous free tier refused or could not serve the turn (``agent/turn_recovery.py``

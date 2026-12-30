@@ -220,6 +220,17 @@ def test_the_error_card_text_hides_the_credential(client, session, text):
     assert old_row["display_metadata"]["error_surface"]["message"] == text
 
 
+def test_a_plan_limit_card_hides_the_credential_in_both_copies(client):
+    from agent.error_surface import build_error_surface_from_result
+
+    limit = {"gauge_id": "day", "scope": "all", "limit_name": "daily", "message": LEAK, "suggestions": []}
+    surface = build_error_surface_from_result({"error": "402", "failed": True, "failure_reason": "billing",
+                                               "usage_window_message": LEAK, "usage_limit": limit})
+    assert surface["code"] == "usage_window" and surface["message"].startswith("401 for key")
+    assert surface["usage_limit"] == {**limit, "message": surface["message"]} and BODY not in str(surface)
+    assert limit["message"] == LEAK
+
+
 def test_a_stale_provider_card_hides_the_credential(client):
     from agent.error_surface import build_error_surface_from_exception
     from hermes_cli.auth import AuthError

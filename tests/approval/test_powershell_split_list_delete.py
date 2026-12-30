@@ -97,14 +97,19 @@ def _delete_over(items):
     _delete_over(r"'C:\a', $env:LOCALAPPDATA + '\b'").replace("$p =", r"dir C:\x[1; $p =", 1),
     _delete_over(r"'C:\a', $env:LOCALAPPDATA + '\b'").replace("$p =", '$t = "{0}" -f 1, 2; $p =', 1),
     r"""pwsh -c "Remove-Item -Recurse -f @('C:\a', $env:LOCALAPPDATA + '\b')" """,
+    _delete_over(r"'C:\a', $env:LOCALAPPDATA + '\b'").replace("$p =", "dir C:\\x[1\n$p =", 1),
+    r"""pwsh -c '$dirs.ForEach{ Remove-Item "C:\a", $_ + "\b" }'""",
     # The command starts or ends on a continued line.
     "cd /tmp && \\\n" + _delete_over(r"'C:\a', $env:LOCALAPPDATA + '\b'"),
     _delete_over(r"'C:\a', $env:LOCALAPPDATA + '\b'") + " \\\n && echo ok",
-    # The script comes in on stdin.
+    _delete_over(r"'C:\a', $env:LOCALAPPDATA + '\b'").replace("pwsh", '"$PWSH"', 1),
+    # The script is a substituted heredoc whose body has an apostrophe, or comes in on stdin.
+    "pwsh -c \"$(cat <<'EOF'\n$p = 'C:\\a', $env:LOCALAPPDATA + '\\b'\nrm $p\nWrite-Host \"Couldn't\"\nEOF\n)\"",
     "pwsh -NoProfile -Command - <<'EOF'\n$p = 'C:\\a', $env:LOCALAPPDATA + '\\b'\nRemove-Item $p -Recurse\nEOF",
     "pwsh -NoProfile -Command - <<EOF\n\\$p = 'C:\\a', \\$env:LOCALAPPDATA + '\\b'\nRemove-Item \\$p -Recurse\nEOF",
     "cat <<'EOF' | pwsh -NoProfile -Command -\n$p = 'C:\\a', $env:LOCALAPPDATA + '\\b'\nRemove-Item $p -Recurse\nEOF",
     r"""echo "Remove-Item -Recurse @('C:\a', \$env:LOCALAPPDATA + '\b')" | pwsh -NoProfile -Command -""",
+    r"""echo "Remove-Item -Recurse @('C:\a', \$env:LOCALAPPDATA + '\b')" |& pwsh -NoProfile -Command -""",
 ])
 def test_a_person_decides_however_the_list_is_written(smart_cli, command):
     assert smart_cli(command) == (False, 1)
@@ -117,6 +122,7 @@ def test_a_person_decides_however_the_list_is_written(smart_cli, command):
     '$m = $a -replace "x", $b + "c"',
     '$m = $a -split ",", $n + 1',
     "$o = New-Object Foo(1, $x + 1)",
+    "$o = New-Object -TypeName Foo -ArgumentList (1, $x + 1)",
     '$t = $t.Replace("a(b", $b + "c")',
     "# 'a', $b + 'c'",
 ])
@@ -151,6 +157,7 @@ def test_other_deletes_stay_with_the_reviewer(smart_cli, command):
     # Not a PowerShell script: another program's name, a script file's arguments, text that is only written out.
     r"""./lint-powershell "Remove-Item 'C:\a', $env:X + '\b'" """,
     r"""pwsh -NoProfile -ep Bypass -File ./lint.ps1 "Remove-Item 'C:\a', $env:X + '\b'" """,
+    r"""pwsh ./lint.ps1 "Remove-Item 'C:\a', $env:X + '\b'" """,
     "cat <<'EOF' > notes.txt\npwsh -c \"Remove-Item 'C:\\a', $env:X + '\\b'\"\nEOF",
     "cat <<'EOF' > notes.txt; pwsh -c \"Get-Date\"\nRemove-Item 'C:\\a', $env:X + '\\b'\nEOF",
 ])

@@ -14,12 +14,12 @@ from approval.detection.shell_heredoc import _scan_heredoc_command_unit, iter_he
 PS_SPLIT_LIST_DELETE_DESCRIPTION = "PowerShell delete over a list that splits joined paths into their parent folders"
 
 _DELETE_VERB_RE = re.compile(r"(?i)(?<![\w-])(?:remove-item|rmdir|erase|del|rd|ri|rm)(?![\w-])")
-# After white space too: the word reader keeps the newline of a continued line. `@` is a makefile's or a batch file's.
-_POWERSHELL_WORD_RE = re.compile(r"(?i)(?:^@?|[\\/\s])(?:powershell|pwsh)(?:\.exe)?$")
-# `-File x.ps1 ...` among PowerShell's own options: what follows are that script's arguments, not code.
+# The word reader keeps the newline of a continued line. `@pwsh` is a makefile's or a batch file's, `$PWSH` a variable.
+_POWERSHELL_WORD_RE = re.compile(r"(?i)(?:^[@$]?|[\\/\n])(?:powershell|pwsh)(?:\.exe)?$")
+# `-File x.ps1 ...` or `x.ps1 ...` after PowerShell's own options: what follows are that script's arguments, not code.
 _FILE_OPTION_RE = re.compile(
     rf"(?i)(?:\s*[-/]{{1,2}}(?:(?:{_PS_NO_VALUE_SWITCH})(?=\s)|(?:{_PS_VALUE_OPTION})\s+\S+))*+"
-    rf"\s*[-/]{{1,2}}(?:{_ps_prefixes(('file', 1))})\s")
+    rf"\s*(?:[-/]{{1,2}}(?:{_ps_prefixes(('file', 1))})\s|[^\s-]\S*\.ps1\s[^;|&\n]*\Z)")
 # PowerShell tokens. An unclosed comment or here-string runs to the end, as in PowerShell. The shell may have left the
 # backslash of `\$` and "\`" in place.
 _TOKEN_RE = re.compile(r"""
@@ -27,7 +27,7 @@ _TOKEN_RE = re.compile(r"""
         | '[^']*+(?:''[^']*+)*' | "(?:[^"`]++|`(?s:.)|"")*")
     | (?P<blank>[^\S\n]+ | \\?`\r?\n | <\#(?s:.*?)(?:\#>|\Z) | (?<![^\s(){},;|&])\#[^\n]*)
     | (?P<variable>\\?\$(?:\{[^}\n]{1,100}\}|[\w:?^$]+))
-    | (?P<open>(?P<call>(?:\??\.|::)\w+|(?i:new-object)\s+(?:(?i:-typename)\s+)?[\w.]+)?(?:\\?\$|@)?[(\[{])
+    | (?P<open>(?P<call>(?:\??\.|::)\w+|(?i:new-object\s+(?:-typename\s+)?[\w.]+\s*(?:-argumentlist\s+)?))?(?:\\?\$|@)?[(\[{])
     | (?P<close>[)\]}])
     | (?P<member>(?:\??\.|::)\w*)
     | (?P<comma>,)
@@ -45,7 +45,6 @@ class _Bracket:
     arguments: bool = False  # a method call or an index: its commas build no list
     operands: bool = False  # after -f, -replace or -split: neither do these, up to the end of the statement
     item: int = _NO_ITEM  # where the item after the last list comma stands
-    value: bool = False  # the last token was a value, so `-f` is the format operator and not `-Force`
 
     def read(self, kind: str) -> None:
         """Move on by one token that opens or closes no bracket."""
@@ -54,12 +53,11 @@ class _Bracket:
             return
         if kind == "end":
             self.operands = False
-        elif kind == "operator" and self.value:
+        elif kind == "operator":
             self.operands = True
-        self.value = kind in ("string", "variable", "member")
         if kind == "comma":
             self.item = _NO_ITEM if self.arguments or self.operands else _ITEM_EXPECTED
-        elif not (self.item == _IN_ITEM and self.value):
+        elif self.item != _IN_ITEM or kind not in ("string", "variable", "member"):
             self.item = _IN_ITEM if self.item == _ITEM_EXPECTED and kind in ("string", "variable") else _NO_ITEM
 
 
@@ -76,16 +74,15 @@ def deletes_over_split_list(script: str) -> bool:
         if kind == "open":
             in_item = text[-1] != "{" and current.item in (_ITEM_EXPECTED, _IN_ITEM)
             current.item = _IN_ITEM if in_item else _NO_ITEM
-            brackets.append(_Bracket(text[-1], arguments=text[-1] == "[" or token["call"] is not None))
+            brackets.append(_Bracket(text[-1], arguments=text[-1] == "[" or (text[-1] == "(" and token["call"] is not None)))
             continue
         # A `[` in a bare path (`C:\a[1`) opens nothing: it does not outlive its statement or the bracket around it.
-        while text in (")", "}", ";") and brackets[-1].opener == "[":
+        while text in (")", "}", ";", "\n") and brackets[-1].opener == "[":
             brackets.pop()
         if kind != "close":
             brackets[-1].read(kind)
         elif brackets[-1].opener + text in ("()", "[]", "{}"):
             brackets.pop()
-            brackets[-1].value = True
     return False
 
 
@@ -102,9 +99,10 @@ def _powershell_scripts(command: str):
 
     def arguments(start: int) -> str:
         segment = _shell_command_segment(command, start)
-        # The backslash of a continued line may end the segment.
+        # The backslash of a continued line may end the segment. shlex cannot read the quotes of a `"$(cat <<'EOF'`
+        # argument when its body has an apostrophe: the script then starts inside the substitution.
         tokens = _shell_segment_tokens(segment, 0) or _shell_segment_tokens(segment.rstrip("\\"), 0)
-        return " ".join(tokens[1:]) if tokens else segment
+        return " ".join(tokens[1:]) if tokens else segment.partition("$(")[2] or segment
 
     # Text that `cat` only writes out is no command.
     command = mask_heredoc_bodies_for_shell_scan(command, code_consumers=False)
@@ -114,7 +112,7 @@ def _powershell_scripts(command: str):
             script = arguments(start)
             if not _FILE_OPTION_RE.match(script):
                 yield script
-            if previous_word in ("echo", "printf") and re.search(r"(?<!\|)\|\s*$", command[previous:start]):
+            if previous_word in ("echo", "printf") and re.search(r"(?<!\|)\|&?\s*$", command[previous:start]):
                 yield arguments(previous)
         previous, previous_word = start, word
     for unit, body in iter_heredoc_bodies(command):

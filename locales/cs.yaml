@@ -56,6 +56,7 @@ approval:
     second_other: '{count} sekund'
   schedule_edit_header: "⏰  Změnit tuto úlohu? {description}"
   schedule_header: "⏰  Naplánovat tuto úlohu? {description}"
+  spend_header: '💳  Vytvořit toto video za poplatek? {description}'
 gateway:
   nous_grant:
     expiring: '⚠️ Přihlášení tohoto gatewaye do Nous Portal vyprší {when} (přibližně za {days} dní). Poté tu modely Nous a nástroje Tool Gateway přestanou fungovat. Pro obnovení mi pošlete /login v přímé zprávě nebo na hostiteli spusťte `hermes auth add nous --type oauth`.'
@@ -124,12 +125,13 @@ gateway:
     session_plural: '✅ Příkazy schváleny (vzor schválen pro tuto relaci; počet: {count}). Agent pokračuje...'
     always_singular: '✅ Příkaz schválen (vzor schválen trvale). Agent pokračuje...'
     always_plural: '✅ Příkazy schváleny (vzor schválen trvale; počet: {count}). Agent pokračuje...'
-    choose_card: "Čeká na vás schválení příkazu i návrh úlohy, takže nebylo nic schváleno. Upřesněte, co chcete: /approve command (nebo tlačítka karty příkazu) schválí příkaz, /approve jobs nebo /approve 1,3 schválí úlohy. /deny příkaz stále zamítne."
+    choose_card: "Na schválení čeká příkaz i návrh úloh, takže se nic neschválilo. Příkaz schválíte pomocí /approve command nebo tlačítky na kartě příkazu. Úlohy schválíte pomocí /approve jobs nebo /approve jobs 1,3. Pomocí /deny i nadále zamítnete příkaz."
     job_allowed: "✅ Povoleno. Agent pokračuje..."
     kept_jobs: "Ponechány všechny úlohy ({count}): {names}."
     kept_some_jobs: "Ponecháno {kept} z {total} úloh: {names}."
     no_such_jobs: "Tato karta nemá úlohu {numbers}; nic nebylo zodpovězeno."
-    suggestion_waiting: "Návrh úlohy stále čeká: /approve jobs (nebo /approve 1,3) úlohy ponechá, /deny jobs jej odmítne."
+    suggestion_waiting: "Návrh úloh stále čeká na schválení. Pomocí /approve jobs (nebo /approve jobs 1,3) úlohy ponecháte, pomocí /deny jobs návrh zamítnete."
+    choose_command: 'Nic se neschválilo, protože není jasné, kterou žádost máte na mysli. Použijte její tlačítka, pokud je má, nebo pošlete `{approve} {number}` s číslem žádosti z tohoto seznamu. Všechny schválíte příkazem `{approve} all`. Příkaz `{deny}` nadále zamítne nejstarší žádost.'
   background:
     usage: "Použití: /bg <prompt>\nPříklad: /bg Shrňte dnešní nejzajímavější články na HN\n\nSpustí zadání v samostatné relaci. Můžete pokračovat v chatu – výsledek se zobrazí po dokončení."
     started: "🔄 Úloha na pozadí spuštěna: \"{preview}\"\nID úlohy: {task_id}\nMůžete pokračovat v chatu – výsledky se zobrazí po dokončení."
@@ -163,7 +165,7 @@ gateway:
     branched_thread_many: "⑂ Vytvořena větev **{title}** v novém vlákně (počet zkopírovaných zpráv: {count})\nVlákno: {thread}\nPůvodní: `{parent}` — tento chat v něm zůstává\nVětev: `{new}`\nChcete-li vytvořit větev v tomto chatu, použijte `/branch --here`."
     thread_fallback: 'Zde se nepodařilo vytvořit vlákno, proto větev nahradila relaci tohoto chatu.'
   commands:
-    usage: 'Použití: `/commands [page]`'
+    usage: 'Použití: `/help [page]`'
     skill_header: '⚡ **Příkazy dovedností**:'
     default_desc: 'Dovednostní příkaz'
     none: 'Žádné příkazy nejsou k dispozici.'
@@ -189,16 +191,16 @@ gateway:
     codex_compacted: '🗜️ Vlákno Codex app-server zhuštěno (thread/compact). Zrcadlo přepisu zůstává záměrně nezměněno — zhuštěný kontext nyní nese app-server.'
     codex_incomplete: '⚠️ Zhuštění Codex app-server se nedokončilo — vlákno zůstává nezměněno. Zkontrolujte protokoly app-server, zkuste znovu /compress nebo /reset pro čistou relaci.'
   debug:
-    upload_failed: '✗ Nepodařilo se nahrát zprávu o ladění: {error}'
-    header: '**Hlášení ladění nahráno:**'
-    auto_delete: '⏱ Vložené položky se automaticky odstraní za 6 hodin.'
-    full_logs_hint: 'Pro nahrání celého protokolu použijte `hermes debug share` ze CLI.'
-    share_hint: 'Sdílejte tyto odkazy s týmem Hermes pro podporu.'
-    report_label: 'Hlášení'
-    local_refused: '`/debug local` nechává zprávu na počítači, kde Hermes běží, takže z chatu není dostupný. Pošlete `/debug`, ať se souhrnná zpráva nahraje.'
-    nous_refused: 'Nic nebylo nahráno. Soukromá nahrání do Nous odsud nejsou dostupná: spusťte `hermes debug share --nous` v terminálu, nebo použijte Odeslat diagnostiku v desktopové aplikaci. `/debug upload` nahraje souhrn do veřejné vložené stránky.'
-    upload_hint: 'Nic nebylo nahráno. Pošlete `/debug upload` pro nahrání souhrnné zprávy.'
-    upload_hint_local: 'Nic nebylo nahráno. Pošlete `/debug upload` pro nahrání souhrnné zprávy, nebo `/debug local` pro zobrazení zde.'
+    upload_failed: '✗ Diagnostickou zprávu se nepodařilo nahrát: {error}'
+    header: '**Diagnostická zpráva byla nahrána:**'
+    auto_delete: '⏱ Zveřejněné zprávy se po 6 hodinách automaticky smažou.'
+    full_logs_hint: 'Tento souhrn neobsahuje text protokolů. Pokud podpora potřebuje úplné protokoly, spusťte v terminálu `hermes debug share --nous`. Odešlou se do neveřejného úložiště.'
+    share_hint: 'Tyto odkazy pošlete týmu podpory Hermesu.'
+    report_label: 'Zpráva'
+    local_refused: 'Příkaz `/debug local` ponechá zprávu na počítači, kde běží Hermes. Z chatu ho proto nelze použít. Souhrn nahrajete příkazem `/debug upload`.'
+    nous_refused: 'Nic se neodeslalo. Odsud nelze odeslat diagnostiku soukromě týmu Nous. V terminálu spusťte `hermes debug share --nous` nebo v desktopové aplikaci zvolte Odeslat diagnostiku. Příkaz `/debug upload` naopak zveřejní souhrn.'
+    upload_hint: 'Nic se neodeslalo. Souhrn nahrajete příkazem `/debug upload`.'
+    upload_hint_local: 'Nic se neodeslalo. Příkazem `/debug upload` souhrn nahrajete, příkazem `/debug local` ho zobrazíte zde.'
   deny:
     stale: '❌ Příkaz zamítnut (schválení bylo zastaralé).'
     no_pending: 'Žádný čekající příkaz k odmítnutí.'
@@ -223,8 +225,8 @@ gateway:
     choice_normal: 'normal — standardní zpracování'
     choice_auto: 'auto — rychle během prvních sekund každého kroku'
     choice_cold: 'cold — rychle jen pro první krok relace'
-    choice_ultrafast: 'ultrafast — OpenAI Ultrafast (GPT-6 Astra, 6násobná cena)'
-    ultrafast_not_supported: '⚡ Ultrafast je dostupný jen pro GPT-6 Astra (aktuální model: `{model}`).'
+    choice_ultrafast: 'ultrafast — OpenAI Ultrafast, 6× vyšší cena'
+    ultrafast_not_supported: '⚡ Pro model `{model}` není na tomto účtu nebo při tomto způsobu připojení režim Ultrafast dostupný.'
   footer:
     status: "📎 Zápatí za běhu: **{state}**\nPole: `{fields}`\nPlatforma: `{platform}`"
     usage: 'Použití: `/footer [on|off|status]`'
@@ -246,7 +248,7 @@ gateway:
   help:
     header: "📖 **Příkazy Hermes**\n"
     skill_header: "\n⚡ **Příkazy dovedností** ({count} aktivních):"
-    more_use_commands: "\n... a dalších {count}. Úplný stránkovaný seznam zobrazíte pomocí `/commands`."
+    more_use_commands: "\n… a dalších {count}. Celý seznam po stránkách zobrazíte příkazem `/help 1`."
   insights:
     invalid_days: 'Neplatná hodnota --days: {value}'
     error: 'Chyba při generování přehledů: {error}'
@@ -295,6 +297,7 @@ gateway:
       board_tag: '[{board}] '
       assignee_tag: '@{assignee} '
       head: '{board_tag}{assignee_tag}Kanban {task_id}'
+      missing_files: '⚠️ Tyto soubory se nepodařilo přiložit, protože v pracovním prostoru úlohy chybí: {files}'
   personality:
     none_configured: 'V `{path}/config.yaml` nejsou nakonfigurovány žádné osobnosti'
     header: "🎭 **Dostupné osobnosti**\n"
@@ -336,9 +339,9 @@ gateway:
     more_lines: "\n_... (dalších {count} řádků)_"
     block: "💭 **Uvažování:**\n```\n{reasoning}\n```\n\n{response}"
   reload_mcp:
-    cancelled: '🟡 /reload-mcp zrušeno. Nástroje MCP beze změny.'
-    always_followup: 'ℹ️ Budoucí hovory `/reload-mcp` budou probíhat bez potvrzení. Znovu povolte přes `approvals.mcp_reload_confirm: true` v config.yaml.'
-    confirm_prompt: "⚠️ **Potvrdit /reload-mcp**\n\nOpětovné načtení serverů MCP znovu sestaví sadu nástrojů pro tuto relaci a **zneplatní mezipaměť promptů poskytovatele** – další zpráva znovu odešle všechny vstupní tokeny. U modelů s dlouhým kontextem nebo náročným uvažováním to může být nákladné.\n\nVyberte:\n• **Schválit jednou** – načíst znovu\n• **Vždy schválit** – načíst znovu a trvale vypnout tuto výzvu k potvrzení\n• **Zrušit** – ponechat nástroje MCP beze změny\n\n_Textová alternativa: odpovězte `/approve`, `/always` nebo `/cancel`._"
+    cancelled: '🟡 Příkaz /reload mcp byl zrušen. Nástroje MCP zůstaly beze změny.'
+    always_followup: 'ℹ️ Příště se `/reload mcp` spustí bez potvrzení. Potvrzování znovu zapnete nastavením `approvals.mcp_reload_confirm: true` v souboru config.yaml.'
+    confirm_prompt: "⚠️ **Potvrdit /reload mcp**\n\nOpětovné načtení serverů MCP znovu sestaví sadu nástrojů pro tuto relaci a **zneplatní mezipaměť promptů poskytovatele** – další zpráva znovu odešle všechny vstupní tokeny. U modelů s dlouhým kontextem nebo náročným uvažováním to může být nákladné.\n\nVyberte:\n• **Schválit jednou** – načíst znovu\n• **Vždy schválit** – načíst znovu a trvale vypnout tuto výzvu k potvrzení\n• **Zrušit** – ponechat nástroje MCP beze změny\n\n_Textová alternativa: odpovězte `/approve`, `/always` nebo `/cancel`._"
     header: "🔄 **Servery MCP znovu načteny**\n"
     reconnected: '♻️ Znovu připojeno: {names}'
     added: '➕ Přidáno: {names}'
@@ -614,8 +617,6 @@ gateway:
     label_output_tokens: 'Výstupní tokeny: {count}'
     label_total: 'Celkem: {count}'
     label_api_calls: 'Volání API: {count}'
-    label_cost: 'Cena: {prefix}${amount}'
-    label_cost_included: 'Cena: v ceně'
     label_context: 'Kontext: {used} / {total} ({pct} %)'
     label_compressions: 'Komprese: {count}'
     breakdown_header: '🧩 **Rozpis kontextu** _(odhad)_'
@@ -749,6 +750,10 @@ gateway:
     schedule_timed_out_notice: "⌛ Časový limit schválení vypršel po {window} — úloha nebyla vytvořena. Pokud ji stále chcete, požádejte mě o nový pokus, nebo zvyšte approvals.timeout v config.yaml."
     schedule_truncated_deny_only: "Náhled byl zkrácen ({total} znaků) a celou úlohu zde nebylo možné zobrazit, proto je nabídnuto pouze Odmítnout. Zkontrolujte ji v CLI nebo v aplikaci Desktop."
     schedule_truncated_full_above: "Náhled byl zkrácen: celá úloha ({total} znaků) je ve zprávě výše."
+    spend_deadline: 'Pokud neodpovíte do {window}, vytváření videa se NESPUSTÍ.'
+    spend_header: 'Hermes chce za poplatek vytvořit video'
+    spend_text_choice_once: 'Vytváření videa spustíte odpovědí `{prefix}approve`'
+    spend_timed_out_notice: '⌛ Čas na schválení ({window}) vypršel. Vytváření videa se nespustilo a nic se vám neúčtovalo. Pokud o video stále stojíte, požádejte mě o nový pokus.'
   notify:
     media_kind:
       audio: 'zvuk'
@@ -817,6 +822,7 @@ gateway:
     launch_credentials_unavailable: '⚠️ Tento chat už nemůže použít API klíč, se kterým byl spuštěn{detail}, takže v něm nic neběží. Otevřený chat nikdy sám nepřejde na jiný klíč, proto /retry selže stejně. Spusťte nový chat přes /new, aby se použil váš aktuální klíč.'
     workspace_unavailable: '⚠️ Pracovní složka tohoto chatu už neexistuje ({path}), proto se vaše zpráva nespustila. Složku obnovte, nebo chat přesuňte do jiné (`/worktree new` v CLI, Přesunout do projektu v aplikaci) a zprávu odešlete znovu.'
     workspace_recreated: '⚠️ Worktree tohoto chatu zmizel, takže Hermes vytvořil nový v {path}. Necommitnuté změny z původního v něm nejsou.'
+    empty_response_final: 'Model {model} ani po opakovaných pokusech neposkytl konečnou odpověď. Pošlete `continue` pro další pokus nebo změňte model pomocí /model.'
   skills:
     disabled: "Dovednost **{name}** je nainstalována, ale je zakázána.\nPovolte ji pomocí: `hermes skills config`"
     not_installed: "Dovednost **{name}** je dostupná, ale není nainstalována.\nNainstalujte ji pomocí: `hermes skills install {install_name}`"
@@ -841,13 +847,13 @@ gateway:
     ack_detail_wrap: ' ({detail})'
     ack_detail_joiner: ','
     ack: '{head}{detail}{tail}'
-    steered_subagents_head: '⏩ Nasměrováno do aktuálního běhu a jeho aktivních podagentů'
+    steered_subagents_head: '⏩ Pokyn dostal běžící agent i jeho aktivní subagenti'
     steered_subagents_tail: '. Vaše zpráva dorazí po jejich dalším volání nástroje.'
     steered_head: '⏩ Nasměrováno do aktuálního běhu'
     steered_tail: '. Vaše zpráva dorazí po dalším volání nástroje.'
     redirected_head: '↪ Aktuální běh přesměrován'
     redirected_tail: '. Upravím to podle vaší opravy.'
-    subagent_working_head: '⏳ Podagent pracuje'
+    subagent_working_head: '⏳ Subagent pracuje'
     compressing_head: '⏳ Zhutňuji kontext'
     queued_head: '⏳ Zařazeno do dalšího tahu'
     queued_tail: '. Odpovím, jakmile současný úkol skončí.'
@@ -888,7 +894,7 @@ gateway:
     queued_no_agent: 'Žádný aktivní agent — /steer zařazeno pro další tah.'
     failed: '⚠️ Nasměrování selhalo: {error}'
     rejected_empty: 'Nasměrování odmítnuto (prázdný obsah).'
-    target_subagents: 'běh a jeho aktivní podagenty'
+    target_subagents: 'běh a jeho aktivní subagenty'
     target_run: 'běh'
     queued: "⏩ Nasměrování zařazeno do aktuálního {target} — dorazí po dalším volání nástroje: '{preview}'"
   suggestions:
@@ -927,7 +933,7 @@ gateway:
     no_command: "Rychlý příkaz '/{command}' nemá definovaný žádný příkaz."
     unsupported_type: "Rychlý příkaz '/{command}' má nepodporovaný typ (podporované: 'exec', 'alias')."
     no_target: "Rychlý příkaz '/{command}' nemá definovaný žádný cíl."
-  unknown_command: 'Neznámý příkaz `/{command}`. Napište /commands pro zobrazení dostupných možností, nebo odešlete znovu bez úvodního lomítka jako běžnou zprávu.'
+  unknown_command: 'Neznámý příkaz `/{command}`. Dostupné příkazy zobrazíte pomocí /help. Pokud chcete odeslat běžnou zprávu, pošlete ji znovu bez úvodního lomítka.'
   session:
     auto_reset_notice: "◐ Relace byla po zastavení resetována. Historie konverzace vymazána.\nPomocí /resume procházejte a obnovte předchozí relaci.\n"
     auto_reset_context_exhausted: "\n\n🔄 Relace automaticky resetována — konverzace překročila maximální velikost kontextu a už ji nebylo možné dále zhušťovat. Vaše další zpráva spustí novou relaci."
@@ -992,19 +998,19 @@ gateway:
     tier_admin: "Úroveň: **admin**\nSlash příkazy: všechny dostupné"
     tier_user: "Úroveň: uživatel\nSlash příkazy, které můžete spustit: {commands}"
   platform:
-    usage: "Použití: /platform <list|pause|resume> [name]\n  /platform list — zobrazí stav platforem\n  /platform pause <name> — zastaví opakování pokusů u selhávající platformy\n  /platform resume <name> — zařadí pozastavenou platformu zpět do fronty"
+    usage: "Použití: /platforms <list|pause|resume> [name]\n  /platforms list — zobrazí stav platforem\n  /platforms pause <name> — zastaví opakování pokusů u selhávající platformy\n  /platforms resume <name> — zařadí pozastavenou platformu zpět do fronty"
     header: '**Platformy brány**'
     connected: 'Připojeno: {platforms}'
     reason_default: 'pozastaveno'
-    reason_manual: 'pozastaveno přes /platform pause'
-    item_paused: '  · {name} — POZASTAVENO ({reason}). Obnovte pomocí `/platform resume {name}`.'
+    reason_manual: 'pozastaveno přes /platforms pause'
+    item_paused: "  · {name} — POZASTAVENO ({reason}). Obnovte pomocí `/platforms resume {name}`."
     item_retrying: '  · {name} — probíhá opakovaný pokus č. {attempts}'
     none_failed: 'Selhalo/pozastaveno: (žádné)'
-    usage_action: 'Použití: /platform {action} <name>'
+    usage_action: 'Použití: /platforms {action} <name>'
     unknown: 'Neznámá platforma: {name}'
     not_queued_pause: 'Platforma {name} není ve frontě opakovaných pokusů (je buď připojená, nebo není povolená).'
     already_paused: 'Platforma {name} je již pozastavená.'
-    paused: '✓ Platforma {name} pozastavena. Obnovte ji pomocí `/platform resume {name}` nebo resetujte pomocí `hermes gateway restart`.'
+    paused: '✓ Platforma {name} pozastavena. Obnovte ji pomocí `/platforms resume {name}` nebo resetujte pomocí `hermes gateway restart`.'
     not_queued_resume: '{name} není ve frontě opakování — není co obnovit.'
     already_retrying: '{name} již opakuje pokus — není třeba obnovovat.'
     resumed: '✓ Platforma {name} obnovena — další pokus proběhne při příštím cyklu watcheru.'
@@ -1036,8 +1042,8 @@ gateway:
     start_failed: '/review se nepodařilo spustit: {error}'
   subgoal:
     no_goal: 'Žádný aktivní cíl. Nastavte jej pomocí /goal <text>.'
-    usage_remove: 'Použití: /subgoal remove <n>'
-    remove_not_int: '/subgoal remove: <n> musí být celé číslo (index od 1).'
+    usage_remove: 'Použití: /goal remove <n>'
+    remove_not_int: '/goal remove: <n> musí být celé číslo (index od 1).'
     removed: '✓ Odebrán podcíl {index}: {text}'
     cleared_one: '✓ Vymazán {count} podcíl.'
     cleared_other: '✓ Počet vymazaných podcílů: {count}'
@@ -1054,7 +1060,7 @@ gateway:
     complete: 'Export dokončen.'
     failed: 'Chyba při exportu relace: {error}'
   sessions:
-    usage_search: 'Použití: `/sessions search <query>`'
+    usage_search: 'Použití: `/resume search <query>`'
     all_requires_admin: '_Poznámka: `all` (výpis napříč chaty) vyžaduje nastaveného administrátora; zobrazují se pouze relace tohoto chatu._'
     title_matching: 'Relace odpovídající „{query}“'
     title_all: 'Relace'
@@ -1145,6 +1151,8 @@ platform:
       schedule_edit_question: "Chcete, aby Hermes změnil tuto naplánovanou úlohu?"
       schedule_question: "Chcete, aby Hermes vytvořil tuto naplánovanou úlohu?"
       schedule_requested_command_label: "Úloha:"
+      spend_question: 'Chcete, aby Hermes za poplatek vytvořil toto video?'
+      spend_requested_command_label: 'Cena:'
     slash_confirm:
       already_resolved: 'Tato výzva již byla vyřešena~'
       approve_once: 'Schválit jednou'
@@ -1438,6 +1446,7 @@ platform:
       schedule_batch_fallback_text: "⚠️ Hermes chce naplánovat tyto úlohy: {command}"
       schedule_edit_fallback_text: "⚠️ Hermes chce změnit naplánovanou úlohu: {command}"
       schedule_fallback_text: "⚠️ Hermes chce naplánovat úlohu: {command}"
+      spend_fallback_text: '⚠️ Hermes chce za poplatek vytvořit video: {command}'
     confirm:
       default_title: 'Potvrdit'
       approve_once: 'Schválit jednou'
@@ -1504,6 +1513,7 @@ platform:
       schedule_typed_hint_always: "Odpovězte `!approve session` pro povolení nových úloh po zbytek tohoto chatu, `!approve always` pro trvalé povolení nových úloh, `!approve` pro vytvoření úlohy nebo `!deny` pro zrušení."
       schedule_typed_hint_once: "Odpovězte `!approve` pro vytvoření úlohy nebo `!deny` pro zrušení."
       schedule_typed_hint_session: "Odpovězte `!approve session` pro povolení nových úloh po zbytek tohoto chatu, `!approve` pro vytvoření úlohy nebo `!deny` pro zrušení."
+      spend_typed_hint_once: 'Odpovědí `!approve` spustíte vytváření videa, odpovědí `!deny` ho zrušíte.'
     picker:
       no_models: 'Pro tuto relaci nejsou k dispozici žádné modely s ověřeným přístupem.'
       title: '⚙ **Konfigurace modelu**'
@@ -1597,6 +1607,8 @@ slash:
     status-egress: 'Zobrazit stav odchozí proxy v Dockeru'
     reload-mcp: 'Znovu načíst servery MCP z konfigurace'
     reload-skills: 'Znovu prohledat {home}/skills/ kvůli novým nebo odebraným dovednostem'
+    memory approval: 'Zobrazit nebo změnit schvalování zápisů do paměti'
+    skills approval: 'Zobrazit nebo změnit schvalování zápisů do dovedností'
   billing:
     description: 'Váš zůstatek a tarif Nous; `topup` přidá kredity, `upgrade` změní tarif'
   backup:
@@ -1688,7 +1700,7 @@ slash:
   refine:
     description: 'Projít tuto konverzaci a uložit poznatky do paměti/dovedností'
   review:
-    description: 'Spustit nezávislého podagenta, který zkontroluje právě probíranou práci (PR, kód, dokumenty)'
+    description: 'Spustit nezávislého subagenta, který zkontroluje právě probíranou práci (PR, kód, dokumenty)'
   loop:
     description: 'Opakovaně spouštět zadání v pravidelném intervalu v této relaci'
   plan:
@@ -1790,7 +1802,7 @@ slash:
   version:
     description: 'Zobrazit verzi Hermes Agent'
   debug:
-    description: 'Nahrát diagnostické hlášení (informace o systému + protokoly) a získat odkazy ke sdílení'
+    description: 'Diagnostický souhrn (verze, názvy nastavení a počty chyb, bez textu protokolů). Zobrazí informace o soukromí. Příkaz /debug upload vytvoří odkazy ke sdílení.'
   quit:
     description: 'Ukončit CLI (pomocí --delete odstraníte i historii relace)'
   rewind:
@@ -1828,28 +1840,28 @@ cli:
     bar_topup: '{label}[{bar}]  ${remaining} · nikdy nevyprší'
     total_spendable: 'Celkem k utracení: ${amount}'
     one_time_setup: '! Jednorázové nastavení'
-    allow_remote_spending_title: 'Povolit vzdálené utrácení'
+    allow_remote_spending_title: 'Povolit vzdálené platby'
     allow_remote_spending_detail: 'Otevře váš prohlížeč pro autorizaci tohoto terminálu.'
-    choice_allow_remote_spending: 'Povolit vzdálené utrácení'
+    choice_allow_remote_spending: 'Povolit vzdálené platby'
     desc_allow_remote_spending: 'otevře prohlížeč pro autorizaci'
     choice_not_now: 'Teď ne'
     desc_not_now: 'zrušit'
-    opening_browser_remote_spending: 'Otevírám prohlížeč pro povolení vzdáleného utrácení…'
-    couldnt_allow_remote_spending: 'Nepodařilo se povolit vzdálené utrácení: {error}'
-    remote_spending_allowed: 'Vzdálené utrácení povoleno.'
+    opening_browser_remote_spending: 'Otevírám prohlížeč pro povolení vzdálených plateb…'
+    couldnt_allow_remote_spending: 'Nepodařilo se povolit vzdálené platby: {error}'
+    remote_spending_allowed: 'Vzdálené platby povoleny.'
     portal_line: 'Portál: {url}'
     open_this_url: 'Otevřete tuto URL: {url}'
     manage_on_portal_url: 'Spravovat na portálu: {url}'
     no_manage_url: 'Není k dispozici žádná URL pro správu — máte nakonfigurovaný portál?'
-    stepup_stale: 'Vzdálené utrácení pro tento terminál stále není aktivní — autorizace se neprojevila. Zkuste to znovu nebo tuto změnu proveďte na portálu.'
+    stepup_stale: 'Vzdálené platby pro tento terminál stále nejsou aktivní — autorizace se neprojevila. Zkuste to znovu nebo tuto změnu proveďte na portálu.'
     something_went_wrong: 'Něco se pokazilo.'
     under_five: 'pod $5'
     plan_free: 'Zdarma'
     renews_suffix: ' · obnovuje se {date}'
     plan_line: 'Plán: {plan}{renews}'
-    free_models_only_hint: '> Zdarma · jen bezplatné modely. Spusťte /subscription pro přístup k placeným modelům.'
-    low_balance_usage: '! Nízký zůstatek · zbývá {amount}. Spusťte /topup nebo /subscription.'
-    usage_cta: 'Spusťte /subscription pro změnu plánu · /topup pro navýšení zůstatku'
+    free_models_only_hint: '> Zdarma · pouze bezplatné modely. Přístup k placeným modelům získáte příkazem /billing upgrade.'
+    low_balance_usage: '! Nízký zůstatek · zbývá {amount}. Spusťte /billing topup nebo /billing upgrade.'
+    usage_cta: 'Změna tarifu: /billing upgrade · Dobití kreditu: /billing topup'
     choice_cancel: 'Zrušit'
     choice_back: 'Zpět'
     choice_go_back: 'Vrátit se'
@@ -1865,7 +1877,7 @@ cli:
     card_line: 'Karta: {card}'
     no_saved_card_add_funds_hint: 'Nemáte uloženou kartu — „Přidat prostředky“ vás provede jejím přidáním.'
     actions_require_admin: 'Akce fakturace vyžadují správce nebo vlastníka organizace.'
-    remote_spending_off_for_org: 'Vzdálené utrácení je pro tuto organizaci vypnuté.'
+    remote_spending_off_for_org: 'Vzdálené platby jsou pro tuto organizaci vypnuté.'
     killswitch_reason_overview: 'Správce fakturace ho může zapnout na stránce Hermes Agent na portálu, aby zde šlo přidat prostředky.'
     killswitch_reason_buy: 'Správce fakturace ho může zapnout na stránce Hermes Agent na portálu před přidáním prostředků.'
     add_funds_now_hint: 'Přidat prostředky nyní — jednorázová platba, jejíž částka se ještě dnes připíše k zůstatku.'
@@ -1923,27 +1935,27 @@ cli:
     charge_failed_card_declined: '🔴 Vaše karta byla zamítnuta. Zkuste jinou kartu na portálu.'
     charge_failed_generic: '🔴 Platba neproběhla ({reason}).'
     charge_error_no_payment_method: '💳 Nemáte uloženou kartu — dobijte zůstatek a spravujte fakturaci na portálu.'
-    charge_error_remote_spending_disabled: 'Vzdálené utrácení je pro tento účet vypnuté — správce fakturace ho může zapnout na stránce Hermes Agent na portálu.'
+    charge_error_remote_spending_disabled: 'Vzdálené platby jsou pro tento účet vypnuté — správce fakturace je může zapnout na stránce Hermes Agent na portálu.'
     charge_error_role_required: 'Přidání prostředků vyžaduje správce nebo vlastníka organizace. Požádejte správce nebo to spravujte na portálu.'
     charge_error_idempotency_conflict: '🔴 Tento klíč platby byl již použit pro jinou částku. Zahajte nové dobití.'
-    revoked_by_admin: 'Správce zastavil utrácení tohoto terminálu.'
-    revoked_by_you: 'Zastavili jste utrácení tohoto terminálu.'
+    revoked_by_admin: 'Správce zastavil vzdálené platby pro tento terminál.'
+    revoked_by_you: 'Zastavili jste vzdálené platby pro tento terminál.'
     revoked_reconnect: '🔴 {who} Pro obnovení se znovu připojte — spusťte `hermes portal` pro opětovnou autorizaci.'
     session_logged_out: '🔴 Vaše relace byla odhlášena. Spusťte `hermes portal` pro opětovné přihlášení.'
     monthly_cap_reached_headroom: '🔴 Byl dosažen měsíční limit útraty — zbývající rezerva: ${remaining}.'
     monthly_cap_reached: '🔴 Byl dosažen měsíční limit útraty.'
     try_again_in_min: ' (zkuste to znovu za ~{minutes} min)'
     too_many_charges: '🟡 Příliš mnoho plateb právě teď{mins}. Nejde o selhání platby.'
-    remote_spending_needs_approval: '🔴 Vzdálené utrácení vyžaduje schválení — povolte ho pomocí /topup a zkuste to znovu.'
+    remote_spending_needs_approval: '🔴 Vzdálené platby vyžadují souhlas. Povolte je příkazem /billing topup a zkuste to znovu.'
     your_topup: 'vaše dobití'
-    charge_stepup_explain: 'Abyste mohli z tohoto terminálu provést platbu, povolte jednou vzdálené utrácení. Otevře se prohlížeč pro autorizaci; poté můžete v platbě ({amount}) pokračovat přímo zde.'
-    charge_stepup_noninteractive: 'Spusťte `hermes portal`, povolte vzdálené utrácení a zkuste to znovu.'
-    charge_stepup_declined: 'Platba neproběhla. Až budete chtít povolit vzdálené utrácení, spusťte /topup.'
-    charge_stepup_not_granted: 'Vzdálené utrácení se nepodařilo povolit — musí ho schválit správce nebo vlastník organizace. Z vaší karty nebylo nic strženo.'
-    allowed_but_org_off: 'Vzdálené utrácení je pro tento terminál povolené, ale pro tuto organizaci je stále vypnuté. Správce fakturace ho může zapnout na stránce Hermes Agent na portálu a poté znovu spustit /topup.'
-    allowed_no_card: 'Vzdálené utrácení povoleno — ale zatím nemáte uloženou žádnou kartu.'
+    charge_stepup_explain: 'Abyste mohli z tohoto terminálu provést platbu, povolte jednou vzdálené platby. Otevře se prohlížeč pro autorizaci; poté můžete v platbě ({amount}) pokračovat přímo zde.'
+    charge_stepup_noninteractive: 'Spusťte `hermes portal`, povolte vzdálené platby a zkuste to znovu.'
+    charge_stepup_declined: 'Nic se nestrhlo. Až budete chtít povolit vzdálené platby, spusťte /billing topup.'
+    charge_stepup_not_granted: 'Vzdálené platby se nepodařilo povolit — musí je schválit správce nebo vlastník organizace. Z vaší karty nebylo nic strženo.'
+    allowed_but_org_off: 'Vzdálené platby jsou pro tento terminál povolené, ale vaše organizace je má stále vypnuté. Správce fakturace je může zapnout na portálu na stránce Hermes Agent. Poté znovu spusťte /billing topup.'
+    allowed_no_card: 'Vzdálené platby povoleny — ale zatím nemáte uloženou žádnou kartu.'
     topup_on_portal_to_continue: 'Pro pokračování dobijte zůstatek a spravujte fakturaci na portálu.'
-    allowed_run_topup: 'Vzdálené utrácení povoleno. Pokračujte spuštěním /topup.'
+    allowed_run_topup: 'Vzdálené platby jsou povolené. Pokračujte příkazem /billing topup.'
     choice_resume_topup: 'Pokračovat v dobití {amount}'
     desc_resume_topup: 'dokončit pozdržený nákup'
     resume_topup_title: 'Pokračovat v dobití'
@@ -1996,7 +2008,7 @@ cli:
     load_failed_label: 'Nepodařilo se načíst předplatné'
     team_header: 'Týmové předplatné'
     a_team_org: 'týmová organizace'
-    team_connected: 'Tento terminál je připojen k {org}. Týmy fungují na sdíleném zůstatku · pro přidání prostředků použijte /topup.'
+    team_connected: 'Tento terminál je připojen k organizaci {org}. Tým sdílí jeden zůstatek. Kredit doplníte příkazem /billing topup.'
     personal_note: 'Osobní předplatná jsou vázána na váš osobní účet.'
     your_plan: 'váš plán'
     cancels: 'se ruší'
@@ -2017,7 +2029,7 @@ cli:
     low_balance: '! Nízký zůstatek · zbývá {amount}. Dobijte ho nebo přejděte na vyšší plán, abyste předešli přerušení běhu.'
     plan_changes_need_admin: 'Změny plánu vyžadují správce nebo vlastníka organizace.'
     manage_url_line: 'Správa předplatného: {url}'
-    open_then_rerun: 'Otevřete ji v prohlížeči a poté znovu spusťte /subscription.'
+    open_then_rerun: 'Otevřete ji v prohlížeči a poté znovu spusťte /billing upgrade.'
     start_subscription: 'Zahájit předplatné'
     choose_plan: 'Zvolte plán'
     start_opens_portal: 'Zahájením předplatného se otevře portál pro přidání vaší karty.'
@@ -2026,7 +2038,7 @@ cli:
     cancelled_no_plan_started: '🟡 Zrušeno. Žádný plán nebyl zahájen.'
     opening_portal_to_start: 'Otevírám portál pro zahájení {plan}…'
     open_url_to_start: 'Otevřete tuto URL pro zahájení {plan}: {url}'
-    finish_in_browser: 'Dokončete to v prohlížeči a poté znovu spusťte /subscription.'
+    finish_in_browser: 'Dokončete to v prohlížeči a poté znovu spusťte /billing upgrade.'
     manage_your_subscription: 'Spravovat předplatné'
     desc_open_subscription_page: 'otevře stránku předplatného v prohlížeči'
     choice_copy_link: 'Zkopírovat odkaz'
@@ -2082,14 +2094,14 @@ cli:
     pending_scheduled: 'Naplánováno — váš plán se dnes nemění. Zůstane vám do konce fakturačního období a poté se přepne.'
     pending_cancel_scheduled: 'Naplánováno — váš plán zůstane aktivní do konce fakturačního období a poté se zruší. Dnes se nic nemění.'
     pending_resumed: 'Naplánovaná změna byla zrušena — zůstáváte u svého stávajícího plánu.'
-    rerun_to_review: 'Pro kontrolu kdykoli znovu spusťte /subscription.'
-    stepup_explain: 'Chcete-li změnit plán z terminálu, jednou povolte vzdálené utrácení. Otevře se prohlížeč k autorizaci a poté se změna provede přímo zde.'
-    stepup_noninteractive: 'Spusťte `hermes portal`, povolte vzdálené utrácení a poté znovu spusťte /subscription.'
-    stepup_declined: 'Nebyla provedena žádná změna. Vzdálené utrácení povolte, až budete připraveni.'
-    stepup_not_granted: 'Nepodařilo se povolit vzdálené utrácení — musí ho pro tuto organizaci schválit správce nebo vlastník organizace.'
-    remote_spending_not_allowed_yet: '🟡 Vzdálené utrácení zatím není povoleno. Povolte ho a zkuste to znovu.'
+    rerun_to_review: 'Pro kontrolu kdykoli znovu spusťte /billing upgrade.'
+    stepup_explain: 'Chcete-li změnit plán z terminálu, jednou povolte vzdálené platby. Otevře se prohlížeč k autorizaci a poté se změna provede přímo zde.'
+    stepup_noninteractive: 'Spusťte `hermes portal`, povolte vzdálené platby a pak znovu spusťte /billing upgrade.'
+    stepup_declined: 'Nebyla provedena žádná změna. Vzdálené platby povolte, až budete připraveni.'
+    stepup_not_granted: 'Nepodařilo se povolit vzdálené platby — musí je pro tuto organizaci schválit správce nebo vlastník organizace.'
+    remote_spending_not_allowed_yet: '🟡 Vzdálené platby zatím nejsou povoleny. Povolte je a zkuste to znovu.'
     upgrade_ambiguous: '🟡 Přechod na vyšší plán se nepodařilo potvrdit — částka z vaší karty mohla být stržena, ale také nemusela.'
-    rerun_to_check_plan: 'Před dalším pokusem znovu spusťte /subscription pro kontrolu svého plánu.'
+    rerun_to_check_plan: 'Před dalším pokusem si ověřte tarif příkazem /billing upgrade.'
   model:
     switched: '✓ Model přepnut: {model}'
     acting_model: 'Použitý model (účtován za běh): {model}'
@@ -2279,6 +2291,8 @@ cli:
     approval_title_schedule: "⏰  Naplánovat tuto úlohu?"
     approval_title_schedule_batch: "⏰  Naplánovat tyto úlohy?"
     approval_title_schedule_edit: "⏰  Změnit tuto úlohu?"
+    approval_title_spend: '💳  Vytvořit toto video za poplatek?'
+    suspend_no_job_control: 'Zde nelze pomocí Ctrl+Z pozastavit {agent_name}. Při spuštění (např. přes tmux new-session nebo ssh -t) nebyl k dispozici shell s řízením úloh, takže by nešlo pokračovat příkazem `fg`. Chcete-li používat Ctrl+Z, spusťte aplikaci přímo z příkazového řádku shellu.'
   voice:
     err_termux_app_missing: "Byl zjištěn balíček příkazů Termux:API, ale chybí aplikace pro Android.\nNainstalujte nebo aktualizujte aplikaci Termux:API pro Android a poté zkuste znovu /voice on."
     err_mic_access: "Hlasový režim potřebuje přístup k mikrofonu.\nSpusťte pkg install termux-api a nainstalujte aplikaci Termux:API pro Android a poté zkuste znovu /voice on."
@@ -2389,7 +2403,7 @@ cli:
     goal_paused: 'cíl pozastaven'
     goal_active: 'cíl aktivní'
     title_live_work: 'Aktivní práce'
-    title_subagents: 'Podagenti'
+    title_subagents: 'Subagenti'
     title_processes: 'Procesy'
     last_tool: 'naposledy: {tool}'
     starting: 'spouští se'
@@ -2399,8 +2413,8 @@ cli:
     heading_compact: '{count} · Ctrl+T · Ctrl+R'
     heading_session_restore: '{count} · Ctrl+R obnovit'
     heading_session_compact: '{count} · Ctrl+R'
-    subagents_heading: 'Podagenti · aktivní: {count} · Ctrl+T rozbalit · Ctrl+R sbalit'
-    more_subagents: '+{count} dalších · Ctrl+T zobrazit všechny podagenty'
+    subagents_heading: 'Subagenti · aktivní: {count} · Ctrl+T rozbalit · Ctrl+R sbalit'
+    more_subagents: '+{count} dalších · Ctrl+T zobrazit všechny subagenty'
     controls_expand_collapse: ' · Ctrl+T rozbalit · Ctrl+R sbalit'
     processes_heading: 'Procesy · {summary}{controls}'
     more_processes: '+{count} dalších · Ctrl+T zobrazit všechny procesy'
@@ -2410,10 +2424,10 @@ cli:
     transcript_unavailable: 'Živý přepis zatím není k dispozici.'
     control_pending: 'Odesílám…'
     steer_prompt: 'Pokyn: '
-    roster_empty: 'Žádní aktivní podagenti ani procesy na pozadí. Výsledky dorazí do konverzace.'
+    roster_empty: 'Žádní aktivní subagenti ani procesy na pozadí. Výsledky dorazí do konverzace.'
     entry_gone: 'Tento záznam už není aktivní.'
     noun_process: 'proces'
-    noun_subagent: 'podagent'
+    noun_subagent: 'subagent'
     footer_confirm_stop: 'Zastavit vybraný {noun}? y potvrdit · Esc zrušit'
     footer_confirm_stop_compact: 'Zastavit? y ano · Esc zrušit'
     footer_steering: 'Enter zařadí pokyn · Esc zruší (nepřeruší)'
@@ -2454,6 +2468,9 @@ cli:
     schedule_timeout: "⏱ Časový limit vypršel — úloha nebyla vytvořena."
     schedule_timeout_batch: "⏱ Časový limit vypršel — úlohy nebyly vytvořeny."
     schedule_truncated_enlarge: "… (zvětšete výšku terminálu, abyste viděli celou úlohu)"
+    spend_label: 'Placené vytvoření videa'
+    spend_outcome_deny: 'zamítnuto – vytváření videa se nespustilo'
+    spend_timeout: '⏱ Čas vypršel. Vytváření videa se nespustilo.'
   clarify:
     bell_context: 'upřesnění'
     label: 'Upřesnění'
@@ -2663,7 +2680,7 @@ cli:
     delivering_leftover_steer: "⏩ Doručuji zbývající /steer jako další tah: '{preview}'"
     reasoning_label: 'Uvažování'
     reasoning_more_lines: '... (dalších {count} řádků — zobrazíte pomocí /reasoning full)'
-    billing_cta_nous: 'Spusťte [bold]/topup[/] pro doplnění kreditů nebo [bold]/subscription[/] pro změnu tarifu.'
+    billing_cta_nous: 'Spusťte [bold]/billing topup[/] pro doplnění kreditů nebo [bold]/billing upgrade[/] pro změnu tarifu.'
     billing_cta_provider: 'Doplňte kredity přes {provider}'
     your_provider: 'váš poskytovatel'
     billing_cta_switch: 'Nebo přepněte poskytovatele pomocí [bold]/model <model> --provider <provider>[/].'
@@ -2759,7 +2776,7 @@ cli:
     battery_none_nothing_shown: 'nebyla zjištěna baterie, takže se zde nic nezobrazí'
     battery_currently: ' — nyní {reading}'
     battery_state: 'Indikátor baterie {state}{detail}'
-    battery_usage: 'Použití: /battery [on|off|status]'
+    battery_usage: 'Použití: /statusbar battery [on|off|status]'
     battery_on: 'Indikátor baterie zapnutý{detail}'
     battery_off: 'Indikátor baterie vypnutý'
     latency_label: '{value}s'
@@ -2864,7 +2881,7 @@ cli:
       valid_scope: 'Rozsah:       ve výchozím stavu pro relaci, --global pro trvalé uložení'
       effort_set: "✓ Úsilí uvažování nastaveno na '{effort}' {scope}"
     indicator:
-      usage: 'Použití: /indicator [{styles}]'
+      usage: 'Použití: /statusbar indicator [{styles}]'
       status: 'Styl indikátoru zaneprázdnění: {style}'
       unknown_style: '(._.) Neznámý styl indikátoru: {arg}'
       label: 'Styl indikátoru zaneprázdnění'
@@ -2875,7 +2892,7 @@ cli:
       feature_anthropic: 'Rychlý režim Anthropic'
       feature_openai: 'Prioritní zpracování'
       feature_ultrafast: 'Ultrarychlý režim OpenAI'
-      ultrafast_not_supported: '(._.) Ultra rychlý režim je dostupný jen pro GPT-6 Astra (aktuální model: {model}).'
+      ultrafast_not_supported: '(._.) Pro model {model} není na tomto účtu nebo při tomto způsobu připojení režim Ultrafast dostupný.'
       usage: 'Použití: /fast [normal|fast|auto|cold|ultrafast|status] [--global]'
       status: '{feature}: {status}'
       set_to: '✓ {feature} nastaveno na {value} {scope}'
@@ -2884,7 +2901,7 @@ cli:
       progress_save: '┊ ukládám…'
       progress_drawing: '┊ kreslím {state}…'
       describe_prompt: '(o_o) Popište svého mazlíčka: '
-      usage: '(o_o) Použití: /hatch <description>  (např. /hatch malá kyber liška)'
+      usage: '(o_o) Použití: /pet hatch <description>  (např. /pet hatch malá kybernetická liška)'
       default_name: 'Mazlíček'
       designing: "(o_o) Navrhuji '{concept}'… (minuta volání obrazového modelu)"
       base_failed: '(x_x) Nepodařilo se vygenerovat základní vzhled: {error}'
@@ -2924,9 +2941,9 @@ cli:
       chat_turn_undone: 'Tah chatu byl vrácen, aby odpovídal obnovenému stavu souborů.'
     snapshot:
       unknown_subcommand: 'Neznámý podpříkaz: {subcommand}'
-      usage: 'Použití: /snapshot [list|create [label]|restore <id>|prune [N]]'
+      usage: 'Použití: /backup snapshot [list|create [label]|restore <id>|prune [N]]'
       none_yet: 'Zatím žádné snímky stavu.'
-      create_hint: 'Vytvořte jeden: /snapshot create [label]'
+      create_hint: 'Snímek vytvoříte příkazem /backup snapshot create [label]'
       list_header: 'Snímky stavu ({dir}/state-snapshots/):'
       col_num: '#'
       col_id: 'ID'
@@ -2935,21 +2952,21 @@ cli:
       col_label: 'Popisek'
       created: 'Snímek vytvořen: {snapshot_id}'
       nothing_to_snapshot: 'Nebyly nalezeny žádné soubory stavu ke snímku.'
-      usage_restore: 'Použití: /snapshot restore <snapshot-id>'
+      usage_restore: 'Použití: /backup snapshot restore <snapshot-id>'
       most_recent: 'Nejnovější: {snapshot_id}'
       invalid_number: 'Neplatné číslo snímku. Použijte 1-{max}.'
       restored: 'Stav obnoven z: {snapshot_id}'
       restart_recommended: 'Doporučuje se restart procesů gateway/dashboard, aby se projevily změny v state.db.'
       not_found: 'Snímek nenalezen: {snapshot_id}'
       restore_incomplete: 'Snímek {snapshot_id} nebyl obnoven celý; některé soubory byly odmítnuty (viz protokoly)'
-      usage_prune: 'Použití: /snapshot prune [keep-count]'
+      usage_prune: 'Použití: /backup snapshot prune [keep-count]'
       pruned: 'Odstraněno {deleted} starých snímků (zachováno {keep}).'
     export:
-      usage: 'Použití: /export [profile] [-o output.tar.gz]'
+      usage: 'Použití: /backup export [profile] [-o output.tar.gz]'
       exported: "✓ Profil '{name}' exportován do {path}"
-      share_hint: 'Sdílejte jej: druhý uživatel spustí /import nebo `hermes profile import <archive>`.'
+      share_hint: 'Archiv můžete předat jinému uživateli. Načte ho příkazem /backup import nebo `hermes profile import <archive>`.'
     import:
-      usage: 'Použití: /import <archive.tar.gz> [--name <name>]'
+      usage: 'Použití: /backup import <archive.tar.gz> [--name <name>]'
       imported: "✓ Profil '{name}' importován do {path}"
       wrapper_created: 'Vytvořen wrapper: {path}'
       use_it: 'Použijte jej: hermes -p {name}'
@@ -3035,7 +3052,7 @@ cli:
       resumed_other: '↻ Relace obnovena {session_id}{title} (počet uživatelských zpráv: {count}, celkem: {total})'
       resumed_empty: '↻ Relace obnovena {session_id}{title} — žádné zprávy, začínám znovu.'
       not_found: 'Relace nenalezena: {target}'
-      not_found_hint: 'Pomocí /sessions nebo `hermes sessions list` zobrazíte dostupné relace.'
+      not_found_hint: 'Pomocí /resume nebo `hermes sessions list` zobrazíte dostupné relace.'
       compressed_redirect: 'Relace {session_id} byla zkomprimována do {resolved_id}; obnovuji odvozenou relaci s vaším přepisem.'
     sessions:
       none_yet: '(._.) Zatím žádné předchozí relace.'
@@ -3197,7 +3214,7 @@ cli:
       already_default: 'Prohlížeč není připojen k živému prohlížeči řady Chromium (již se používá výchozí režim)'
       disconnected: '🌐 Prohlížeč odpojen od živého prohlížeče řady Chromium'
       reverted: 'Nástroje prohlížeče vráceny do výchozího režimu (místní headless nebo poskytovatel cloudu)'
-      status_lightpanda: '🌐 Prohlížeč: místní Lightpanda (agent-browser --engine lightpanda)'
+      status_lightpanda: '🌐 Prohlížeč: místní Lightpanda (lightpanda serve)'
       status_lightpanda_note: '⚡ Lightpanda: rychlejší navigace, bez podpory snímků obrazovky'
       status_auto: '🌐 Prohlížeč: místní headless Chromium (agent-browser)'
       status_connected: '🌐 Prohlížeč: připojen k živému prohlížeči řady Chromium přes CDP'
@@ -3231,8 +3248,8 @@ cli:
       goal_defers_note: 'Poznámka: tuto relaci řídí aktivní /goal — probuzení smyčky se odkládají, dokud cíl neskončí, nepozastaví se nebo nebude odložen.'
     subgoal:
       no_goal: 'Žádný aktivní cíl. Nastavte jej pomocí /goal <text>.'
-      usage_remove: 'Použití: /subgoal remove <n>'
-      remove_needs_int: '/subgoal remove: <n> musí být celé číslo (index od 1).'
+      usage_remove: 'Použití: /goal remove <n>'
+      remove_needs_int: '/goal remove: <n> musí být celé číslo (index od 1).'
       removed: '✓ Odebrán podcíl {index}: {text}'
       cleared_one: '✓ Vymazán {count} podcíl.'
       cleared_other: '✓ Počet vymazaných podcílů: {count}.'
@@ -3255,7 +3272,7 @@ cli:
       editor_failed: '(>_<) Nepodařilo se otevřít editor: {error}'
       empty: '(._.) Prázdný prompt — nic nebylo odesláno.'
     focus:
-      usage: 'Použití: /focus [on|off|status]'
+      usage: 'Použití: /verbose focus [on|off|status]'
     toggle:
       save_failed: 'Nepodařilo se uložit nastavení {setting} do config.yaml'
     footer:
@@ -3393,7 +3410,7 @@ cli:
   mcp_watch:
     changed_reload_skipped: '🔄 Konfigurace serveru MCP se změnila — opětovné načtení přeskočeno (automatické načítání je vypnuto).'
     not_applied_run: 'Nová nastavení zatím NEJSOU použita. Chcete-li je použít nyní, spusťte:'
-    cache_note: '⚠️  Poznámka: /reload-mcp znovu sestaví sadu nástrojů a zneplatní mezipaměť zadání poskytovatele (další zpráva znovu odešle všechny vstupní tokeny).'
+    cache_note: '⚠️  Poznámka: /reload mcp znovu sestaví sadu nástrojů a zneplatní mezipaměť promptů u poskytovatele. S další zprávou se znovu odešlou všechny vstupní tokeny.'
     changed_reloading: '🔄 Konfigurace serveru MCP se změnila — znovu načítám připojení...'
   plugin:
     command_error: 'Chyba příkazu pluginu: {error}'
@@ -3405,7 +3422,7 @@ cli:
     timed_out: 'Rychlému příkazu vypršel časový limit (30 s)'
     error: 'Chyba rychlého příkazu: {error}'
   reload_mcp:
-    title: '⚠️  /reload-mcp — Upozornění na zneplatnění mezipaměti zadání'
+    title: '⚠️  /reload mcp — Upozornění na zneplatnění mezipaměti promptů'
     detail: "Opětovné načtení serverů MCP znovu sestaví sadu nástrojů pro tuto relaci a\nzneplatní mezipaměť zadání poskytovatele. Další zpráva znovu\nodešle všechny vstupní tokeny (může být nákladné u modelů s dlouhým kontextem nebo\nvysokou mírou uvažování)."
     choice_once: 'Schválit jednou'
     choice_once_hint: 'načíst nyní'
@@ -3527,6 +3544,15 @@ cli:
     stopped: 'Čekání na restart Hermese ukončeno; nic nebylo spuštěno.'
     timed_out: 'Hermes se po restartu včas nevrátil. Zkontrolujte `hermes gateway status` a poté znovu spusťte `hermes`.'
     waiting: 'Hermes se restartuje kvůli dokončení aktualizace nebo restartu; čekám, až se vrátí…'
+  mcp_sign_in:
+    all_still_in_use: 'U těchto serverů se dál používá předchozí přihlášení: {names}.'
+    cancelled: 'přihlášení bylo zrušeno'
+    how_to_sign_out: 'Pro odhlášení spusťte příkaz `{command}`.'
+    question: 'Chcete dál používat předchozí přihlášení k serveru {name}?'
+    sign_out_failed: 'Ze serveru {name} se nepodařilo odhlásit: {error}'
+    signed_out: 'Odhlášení ze serveru {name} proběhlo úspěšně.'
+    still_in_use: 'Hermes dál používá vaše předchozí přihlášení k serveru {name}.'
+    still_saved: 'Vaše předchozí přihlášení k serveru {name} je stále uložené.'
 display:
   verb:
     web_search: 'Prohledávám web'
@@ -3735,13 +3761,13 @@ tips:
   t017: '/model --global trvale změní váš výchozí model.'
   t018: '/personality pirate nastaví zábavnou osobnost — 14 vestavěných možností od kawaii po shakespeare.'
   t019: '/skin změní téma CLI — zkuste ares, mono, slate, poseidon nebo charizard.'
-  t020: '/statusbar přepíná trvalý pruh zobrazující model, tokeny, % zaplnění kontextu, náklady a trvání.'
+  t020: '/statusbar zobrazí nebo skryje trvalý stavový řádek s modelem, počtem tokenů, zaplněním kontextu v % a dobou trvání.'
   t021: '/tools disable browser dočasně odebere nástroje prohlížeče pro aktuální relaci.'
   t022: '/browser connect připojí nástroje prohlížeče k vašemu běžícímu prohlížeči z rodiny Chromium přes CDP.'
   t023: '/plugins vypíše nainstalované pluginy a jejich stav.'
   t024: '/cron spravuje naplánované úlohy — nastavte opakující se výzvy s doručením na libovolnou platformu.'
-  t025: '/reload-mcp za běhu znovu načte konfiguraci serveru MCP bez restartu.'
-  t026: '/usage zobrazí využití tokenů, rozpis nákladů a trvání relace.'
+  t025: 'Příkaz /reload mcp znovu načte nastavení serverů MCP bez restartu.'
+  t026: '/usage zobrazí využití tokenů a dobu trvání relace.'
   t027: '/insights zobrazí analytiku využití za posledních 30 dní.'
   t028: '/paste zkontroluje schránku, zda neobsahuje obrázek, a připojí jej k vaší další zprávě.'
   t029: '/profile zobrazí, který profil je aktivní, a jeho domovský adresář.'
@@ -3823,7 +3849,7 @@ tips:
   t105: 'Vlastní osobnosti lze definovat v config.yaml pod agent.personalities.'
   t106: 'provider_routing řídí řazení, zařazování na bílou a černou listinu poskytovatelů OpenRouter.'
   t107: 'execute_code spouští skripty Python, které programově volají nástroje Hermes — výsledky zůstávají mimo kontext.'
-  t108: 'delegate_task ve výchozím stavu spouští až 10 souběžných podagentů (delegation.max_concurrent_children) s izolovanými kontexty pro paralelní práci.'
+  t108: 'delegate_task ve výchozím stavu spouští až 10 souběžných subagentů (delegation.max_concurrent_children) s izolovanými kontexty pro paralelní práci.'
   t109: 'web_extract pracuje i s adresami PDF: předejte mu libovolný odkaz na PDF a převede jeho obsah do Markdownu.'
   t110: 'search_files je postaven na ripgrepu a je rychlejší než grep — používejte ho místo grep v terminálu.'
   t111: 'patch používá 9 strategií přibližného porovnávání, takže drobné rozdíly v prázdných znacích nerozbijí úpravy.'
@@ -3831,7 +3857,7 @@ tips:
   t113: 'read_file navrhne podobné názvy souborů, když soubor není nalezen.'
   t114: 'read_file automaticky odstraňuje duplicity — opětovné čtení nezměněného souboru vrátí odlehčený zástupný text.'
   t115: 'browser_vision pořídí snímek obrazovky a analyzuje ho pomocí AI — funguje pro CAPTCHA a vizuální obsah.'
-  t116: 'browser_console umí vyhodnocovat výrazy JavaScript v kontextu stránky.'
+  t116: 'Nastavením browser.chromium_args můžete místnímu prohlížeči Chromium předat další parametry, například --lang=de.'
   t117: 'image_generate vytváří obrázky pomocí FLUX 2 Pro s automatickým 2× zvětšením.'
   t118: 'text_to_speech převádí text na zvuk — na Telegramu se přehrává jako hlasové bubliny.'
   t119: 'send_message dosáhne z relace na jakoukoli připojenou platformu pro zasílání zpráv.'
@@ -3899,7 +3925,7 @@ tips:
   t181: 'Camofox je prohlížeč navržený proti detekci — odvozená verze Firefoxu s podvrhováním otisku prohlížeče v C++.'
   t182: 'browser_navigate automaticky vrací snímek stránky — není třeba poté volat browser_snapshot.'
   t183: 'browser_vision s annotate=true překryje interaktivní prvky očíslovanými štítky.'
-  t184: 'hermes mcp otevře interaktivní výběr MCP serverů schválených společností Nous, které lze nainstalovat jediným stiskem klávesy.'
+  t184: 'Příkaz hermes mcp add <name> --url <url> --auth oauth připojí vzdálený server MCP a přihlásí vás přes OAuth.'
   t185: 'hermes mcp catalog vypíše MCP servery schválené Nous, dodávané s repozitářem.'
   t186: 'hermes mcp install <name> nainstaluje položku katalogu, vyžádá si přihlašovací údaje a umožní vybrat, které nástroje serveru chcete povolit.'
   t187: 'MCP servery se konfigurují v config.yaml — podporovány jsou přenosy stdio i HTTP.'
@@ -3951,9 +3977,9 @@ tips:
   t233: 'MCP servery mohou pomocí mechanismu sampling žádat agenta o odpovědi LLM — agent se tak stává nástrojem pro server.'
   t234: 'MCP servery posílají notifications/tools/list_changed, aby spustily automatickou opětovnou registraci nástrojů bez restartu.'
   t235: "delegate_task s acp_command: 'claude' spustí Claude Code jako podřízeného agenta z jakékoli platformy."
-  t236: 'Delegování používá vlákno heartbeat: aktivita podagenta se předává nadřazenému agentovi, což brání vypršení časového limitu brány.'
+  t236: 'Delegování používá vlákno heartbeat: aktivita subagenta se předává nadřazenému agentovi, což brání vypršení časového limitu brány.'
   t237: 'Když poskytovatel vrátí HTTP 402 (payment required), pomocný klient se automaticky přepne na dalšího.'
-  t238: 'agent.tool_use_enforcement usměrňuje modely, které místo volání nástrojů jen popisují akce. U většiny hlavních rodin modelů se používá režim auto.'
+  t238: 'Nastavení agent.tool_use_enforcement vede modely k tomu, aby nástroje skutečně použily, místo aby akce jen popisovaly. U většiny hlavních řad modelů se zapíná automaticky.'
   t239: 'agent.restart_after_turn_timeout umožňuje dokončit běžící tahy, než /restart přejde do stop(); restart_drain_timeout je jen rozpočet pro vynucené přerušení po zahájení stop().'
   t240: 'agent.api_max_retries (výchozí hodnota 3) určuje, kolikrát agent zopakuje neúspěšné volání API, než zobrazí chybu — snižte počet pokusů pro rychlejší přechod na záložní řešení.'
   t241: 'Gateway ukládá instance AIAgent do mezipaměti pro každou relaci — zničení této mezipaměti rozbije prompt caching Anthropic.'
@@ -3964,20 +3990,20 @@ tips:
   t246: 'Proměnná prostředí HERMES_HOME_MODE (osmičkově, např. 0701) nastavuje vlastní oprávnění adresáře, aby jím mohl procházet webový server.'
   t247: 'Režim kontejneru: umístěte .container-mode do HERMES_HOME a CLI na hostiteli se automaticky spustí uvnitř kontejneru.'
   t248: 'Ctrl+C má 5 úrovní priority: zrušit nahrávání → zrušit výzvy → zrušit výběr → přerušit agenta → ukončit.'
-  t249: 'Každé přerušení během běhu agenta se zaznamená do ~/.hermes/interrupt_debug.log s časovými razítky.'
+  t249: 'Přerušení během práce agenta se zaznamenávají do agent.log. Protokol zobrazíte příkazem `hermes logs`. Podrobné záznamy zapnete pomocí HERMES_DEBUG_INTERRUPT=1.'
   t250: 'BROWSER_CDP_URL připojí nástroje prohlížeče k libovolnému běžícímu prohlížeči z řady Chromium — přijímá WebSocket, HTTP nebo host:port.'
   t251: 'BROWSERBASE_ADVANCED_STEALTH=true zapíná pokročilou anti-detekci s vlastním Chromium (Scale Plan).'
   t252: 'CLI se automaticky přepne do kompaktního režimu v terminálech užších než 80 sloupců.'
   t253: 'Rychlé příkazy podporují dva typy: exec (spustí příkaz shellu přímo) a alias (přesměruje na jiný příkaz).'
-  t254: 'Model delegování pro jednotlivé úlohy: delegation.model a delegation.provider v konfiguraci směrují podagenty na levnější modely.'
-  t255: 'delegation.reasoning_effort nezávisle řídí hloubku uvažování pro podagenty.'
+  t254: 'Model delegování pro jednotlivé úlohy: delegation.model a delegation.provider v konfiguraci směrují subagenty na levnější modely.'
+  t255: 'delegation.reasoning_effort nezávisle řídí hloubku uvažování pro subagenty.'
   t256: 'display.platforms v config.yaml umožňuje přepsání zobrazení pro jednotlivé platformy: {telegram: {tool_progress: all}}.'
   t257: 'human_delay.mode v konfiguraci simuluje rychlost lidského psaní — nastavitelný rozsah min_ms/max_ms.'
   t258: 'Migrace verzí konfigurace probíhají automaticky při načtení — nové klíče konfigurace se objeví bez ručního zásahu.'
   t259: 'Modely GPT a Codex dostávají zvláštní pokyny v systémovém promptu pro kázeň nástrojů a povinné používání nástrojů.'
   t260: 'Modely Gemini dostávají přizpůsobené direktivy pro absolutní cesty, paralelní volání nástrojů a neinteraktivní příkazy.'
   t261: 'context.engine v config.yaml lze nastavit na název pluginu pro alternativní strategie správy kontextu.'
-  t262: 'Snímky stránek prohlížeče nad 15 000 znaků se zkrátí nebo automaticky shrnou; úplný snímek se uloží do cache/web pro stránkování pomocí read_file.'
+  t262: 'I při použití cloudového prohlížeče se adresy localhost a místní sítě otevírají v místním prohlížeči Chromium. Řídí to volba browser.auto_local_for_private_urls, která je ve výchozím nastavení zapnutá.'
   t263: 'Kompresor provádí levný předběžný průchod: výstupy nástrojů nad 200 znaků se nahradí zástupnými symboly, než se spustí LLM.'
   t264: 'Když komprese selže, další pokusy se pozastaví na 10 minut, aby se zabránilo zahlcení API.'
   t265: "Dlouhé nebezpečné příkazy (>70 znaků) dostanou ve výzvě ke schválení možnost 'view' pro zobrazení celého textu."
@@ -4001,7 +4027,7 @@ tips:
   t283: 'Karanténa dovedností na ~/.hermes/skills/.hub/quarantine/ uchovává dovednosti čekající na bezpečnostní kontrolu.'
   t284: '/steer <prompt> vloží poznámku po dalším volání nástroje — můžete tak změnit směr úlohy, aniž byste ji přerušili.'
   t285: '/goal <text> nastaví trvalý cíl Ralph-loop — Hermes automaticky pokračuje tah za tahem, dokud rozhodčí neřekne hotovo.'
-  t286: '/snapshot create [label] uloží úplný snímek stavu konfigurace Hermes; /snapshot restore <id> později obnoví konfiguraci podle daného snímku.'
+  t286: 'Příkaz /backup snapshot create [label] uloží úplný snímek konfigurace Hermesu. Obnovíte ho příkazem /backup snapshot restore <id>.'
   t287: '/copy [N] zkopíruje poslední odpověď asistenta do schránky; po zadání čísla N zkopíruje N-tou odpověď od konce.'
   t288: '/redraw vynutí úplné překreslení UI a opraví posun terminálu po změně velikosti tmux nebo artefakty výběru myší.'
   t289: '/agents (alias /tasks) zobrazí aktivní agenty a běžící úlohy na pozadí v rámci aktuální relace.'
@@ -4056,12 +4082,12 @@ tips:
   t338: '/status zobrazí informace o relaci na první pohled: ID, název, model, spotřebu tokenů a uplynulý čas.'
   t339: '/image <path> připojí místní obrázkový soubor pro váš další prompt bez vkládání nebo přetažení.'
   t340: '/platforms zobrazí stav připojení brány a chatovacích platforem přímo z chatu.'
-  t341: '/commands zobrazí úplný seznam lomítkových příkazů a nainstalovaných dovedností po stránkách — užitečné na platformách bez doplňování klávesou Tab.'
+  t341: '/help zobrazí úplný seznam lomítkových příkazů a nainstalovaných dovedností po stránkách — užitečné na platformách bez doplňování klávesou Tab.'
   t342: '/toolsets vypíše všechny dostupné sady nástrojů, abyste věděli, jaké hodnoty přijímá volba -t/--toolsets.'
   t343: '/voice tts přepíná režim pouze TTS — agent odpovídá nahlas, ale prompty stále píšete vy.'
-  t344: '/reload-skills znovu prohledá ~/.hermes/skills/, takže dovednosti přidané za běhu se objeví bez restartu relace.'
-  t345: '/indicator kaomoji|emoji|unicode|ascii vybere styl indikátoru aktivity TUI zobrazovaného během běhu agenta.'
-  t346: '/debug nahraje diagnostický balíček (info o systému + logy) a vrátí odkazy ke sdílení — funguje i v chatu.'
+  t344: '/reload skills znovu prohledá ~/.hermes/skills/, takže dovednosti přidané za běhu se objeví bez restartu relace.'
+  t345: '/statusbar indicator kaomoji|emoji|unicode|ascii vybere styl indikátoru aktivity TUI zobrazovaného během běhu agenta.'
+  t346: 'Příkaz /debug upload nahraje souhrn (verze, názvy nastavení a počty chyb, bez textu protokolů) a vrátí odkaz ke sdílení. Funguje i v chatu.'
   t347: 'hermes -z "<prompt>" je nejčistší jednorázový režim: konečná odpověď na stdout, nic jiného — ideální pro předávání rourou ve skriptech.'
   t348: 'hermes chat --pass-session-id vloží ID relace do systémového promptu, aby na něj agent mohl odkazovat.'
   t349: 'hermes chat --image path/to/pic.png připojí místní obrázek k jednomu dotazu -q bez samostatného kroku nahrání.'

@@ -133,6 +133,19 @@ const COPY: Record<BundledLocale, ProjectTabCopy> = {
     empty: 'لا توجد مشاريع مطابقة',
     list: 'المشاريع',
     failed: 'تعذّر تغيير المشروع'
+  },
+  cs: {
+    choose: 'Vybrat projekt',
+    trigger: n => `Projekt pro tento chat: ${n}`,
+    search: 'Hledat projekty',
+    newProject: 'Nový projekt…',
+    newNamed: n => `Nový projekt „${n}“…`,
+    openFolder: 'Otevřít složku…',
+    none: 'Bez projektu',
+    noFolder: 'Bez složky',
+    empty: 'Žádné odpovídající projekty',
+    list: 'Projekty',
+    failed: 'Projekt se nepodařilo změnit'
   }
 }
 

@@ -51,7 +51,15 @@ const copy = {
     needsKey: (vendor: string) => `Vyžaduje klíč API: ${vendor}`,
     menuLive: (engine: string) => `Volání použijí živý hlas (${engine})`,
     menuChat: 'Volání použijí hlasový chat (ne živý hlas)',
-    menuLiveHint: 'Živý hlas vyžaduje přihlášení k ChatGPT nebo klíč API OpenAI, xAI či Gemini'
+    menuLiveHint: 'Živý hlas vyžaduje přihlášení k ChatGPT nebo klíč API OpenAI, xAI či Gemini',
+    autoOrder:
+      'Automatická volba vyzkouší postupně GPT-Live, Grok Voice a Gemini Live. Pokud není připravena žádná z těchto služeb, hlasový chat přepíše vaši řeč a přečte odpovědi nahlas. Služby živého hlasu předávají úlohy Hermesu.',
+    billingOrder:
+      'Pokud hovor nelze uskutečnit přes účet, ke kterému jste přihlášeni, Hermes ve výchozím nastavení vyzkouší váš klíč API a poté kredity Nous (jen pro GPT-Live).',
+    elevenTerms:
+      'Klíč API ElevenLabs a kredity z tarifu (0,08 USD/min plus tokeny modelu). Automatická volba tuto službu nikdy nepoužije.',
+    gptTerms: (nous: boolean) =>
+      `${nous ? 'Placený účet Nous (kredity se účtují po sekundách), přihlášení' : 'Přihlášení'} k ChatGPT nebo klíč API OpenAI (0,05 USD/min za hlas)`
   },
   en,
   fr: {

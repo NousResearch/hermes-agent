@@ -336,7 +336,9 @@ const COPY: Record<BundledLocale, MachineVersionCopy> = { cs: {
     updateAllDesc:
       'Hermes aktualizuje a restartuje zastaralé stroje. Běžící chaty se na nich zastaví, dokud nebudou zpět.',
     updateAllNothing: 'Všechny stroje jsou aktuální.',
-    updateAllUnknown: 'Nepodařilo se zkontrolovat, proto zůstává beze změny'
+    updateAllUnknown: 'Nepodařilo se zkontrolovat, proto zůstává beze změny',
+    machineUpdates: 'Aktualizace počítačů',
+    updateOnRemote: 'Spusťte na daném počítači příkaz `hermes update`'
   },
   en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar }
 

@@ -166,7 +166,9 @@ export const GROUP_SURFACE_CS = {
     openGateways: 'Otevřít brány',
     chatEmpty: 'Začněte tím, že něco napíšete.',
     chatEmptyAsk: name => `Na čem má bot ${name} pracovat?`,
-    kickoff: 'Ahoj, řekni mi něco o sobě!'
+    kickoff: 'Ahoj, řekni mi něco o sobě!',
+    openReasonUpdating: machine =>
+      `Na počítači ${machine} probíhá aktualizace Hermesu. Zkuste to znovu po jejím dokončení.`
   },
   avatar: {
     classicShapes: 'Klasické tvary',
@@ -306,7 +308,8 @@ export const GROUP_SURFACE_CS = {
     rosterUnavailable: reason =>
       `Seznam není dostupný: ${reason}. Pokud vaše brána nezná profiles.list, aktualizujte Hermes a restartujte bránu.`,
     loadingGatewayBots: 'Načítání botů brány',
-    waitingForGateway: 'Čeká se na připojení k bráně… U vzdálených bran to může chvíli trvat. Pokus se automaticky opakuje.'
+    waitingForGateway:
+      'Čeká se na připojení k bráně… U vzdálených bran to může chvíli trvat. Pokus se automaticky opakuje.'
   },
   sections: {
     newSection: 'Nová sekce',
@@ -333,7 +336,8 @@ export const GROUP_SURFACE_CS = {
   },
   tools: {
     filterSkills: 'Filtrovat dovednosti…',
-    noMcpServers: 'Nejsou nastavené žádné servery MCP. Přidejte server v části Připojení nebo příkazem `hermes mcp add`.'
+    noMcpServers:
+      'Nejsou nastavené žádné servery MCP. Přidejte server v části Připojení nebo příkazem `hermes mcp add`.'
   },
   screen: {
     title: 'Obrazovka',
@@ -349,7 +353,8 @@ export const GROUP_SURFACE_CS = {
     install: 'Nainstalovat na hostitelský počítač',
     installing: 'Instalace…',
     installCancelled: 'Instalace byla zrušena, protože jste nezadali heslo pro sudo.',
-    installFailed: 'Instalace se nezdařila. Projděte si protokol výše nebo spusťte příkaz na hostitelském počítači ručně.',
+    installFailed:
+      'Instalace se nezdařila. Projděte si protokol výše nebo spusťte příkaz na hostitelském počítači ručně.',
     noPackageManager: 'Na počítači s bránou se nenašel podporovaný správce balíčků (apt, dnf, pacman).',
     portalTitle: 'Obrazovka',
     portalOpen: 'Otevřít',
@@ -428,13 +433,15 @@ export const GROUP_SURFACE_CS = {
     failed: 'Nezdařilo se',
     deliveryFailed: 'Úloha proběhla, ale výsledek se nepodařilo doručit',
     blockedConfig: 'Nastavení brání spuštění (úloha neproběhla)',
-    legacyUnsafe: 'Z bezpečnostních důvodů pozastaveno. Před dalším spuštěním tuto starší úlohu smažte a vytvořte znovu.',
+    legacyUnsafe:
+      'Z bezpečnostních důvodů pozastaveno. Před dalším spuštěním tuto starší úlohu smažte a vytvořte znovu.',
     filterHint:
       'Tento profil má naplánované úlohy, ale žádná není označena pro tohoto bota. Pokud ji zde chcete zobrazit, pojmenujte ji „[bot:<name>] …“. Všechny úlohy najdete níže v části Cron.',
     needsRosterFirst: 'Bot se musí nejprve objevit v seznamu.',
     staleNotice: 'Naplánované úlohy se nepodařilo aktualizovat. Zobrazuje se poslední dostupný seznam.',
     readFailure: 'Seznam se nepodařilo načíst. To neznamená, že byl smazán.',
-    createDesc: bot => `Opakovaná úloha, kterou bot ${bot} spouští podle plánu. Spuštění se zaznamenávají do jeho chatu.`,
+    createDesc: bot =>
+      `Opakovaná úloha, kterou bot ${bot} spouští podle plánu. Spuštění se zaznamenávají do jeho chatu.`,
     instruction: 'Pokyn',
     whenToRun: 'Kdy spustit',
     dayOfMonth: 'Den v měsíci',

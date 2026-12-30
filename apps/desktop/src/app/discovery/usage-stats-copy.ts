@@ -287,7 +287,7 @@ const COPY: Record<BundledLocale, UsageStatsCopy> = { cs: {
       intro:
         'Sdílejte statistiky používání, abychom mohli hledat chyby a zjistit, co funguje. Vaše chaty a soubory se nikdy nesdílejí.',
       sending:
-        'Statistiky zahrnují rozvržení aplikace Desktop, styl postranního panelu a rozestupy, i když používáte výchozí nastavení. Odesílají se jednou denně s náhodným identifikátorem. Sdílení můžete kdykoli vypnout v nastavení. Abychom mohli porovnat výsledky, v nové instalaci se zapnutým sdílením můžete některé funkce získat později než ostatní.',
+        'Statistiky zahrnují rozložení aplikace, styl postranního panelu a rozestupy, i když ponecháte výchozí nastavení. Odesílají se jednou denně s náhodným identifikátorem. Sdílení můžete kdykoli vypnout v nastavení. Pokud ho zapnete po nové instalaci, můžete kvůli porovnání dostat některé nové funkce později než ostatní.',
       seeShared: 'Zobrazit, co se sdílí',
       share: 'Sdílet statistiky',
       notNow: 'Teď ne'

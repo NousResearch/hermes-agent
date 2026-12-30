@@ -1593,7 +1593,10 @@ const COPY: Record<BundledLocale, RoutinesCopy> = { cs: {
       runRoutine: 'Spustit naplánovanou úlohu',
       runNowHint: 'Spustí se jednou teď. Plán zůstane stejný.',
       viewError: 'Zobrazit chybu',
-      undo: 'Zpět'
+      undo: 'Zpět',
+      dismiss: 'Skrýt chybu',
+      dismissHint:
+        'Skryje tuto chybu. Rutina i její plán zůstanou beze změny. Případná další chyba se zde znovu zobrazí.'
     },
     sendResultsTo: 'Posílat výsledky na',
     keptInRuns: 'Ukládá se jen v části Běhy',

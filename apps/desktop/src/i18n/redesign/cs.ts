@@ -3,7 +3,7 @@ import type { RedesignOverlay } from './types'
 export const csRedesign: RedesignOverlay = {
   inbox: {
     emptyDesc:
-      'Tato schránka zobrazuje výsledky, které sem posílají rutiny tohoto agenta. Nastavení doručování a nedávná spuštění rutin zkontrolujte v sekci Rutiny.',
+      'Tato schránka zobrazuje výsledky, které sem posílají rutiny. Nastavení doručování a poslední spuštění rutiny najdete v části Rutiny.',
     newResultsTitle: count => `Nové výsledky rutin: ${count}`
   },
   gatewayAutostart: { changeLater: 'Kdykoli to můžete změnit v Nastavení → Systém → Spouštění.' },
@@ -654,7 +654,9 @@ export const csRedesign: RedesignOverlay = {
       renameTitle: 'Přejmenovat chat',
       untitledPlaceholder: 'Chat bez názvu',
       deleteTitle: 'Smazat chat?',
-      deleted: 'Chat smazán'
+      deleted: 'Chat smazán',
+      pinFailed: 'Chat se nepodařilo připnout',
+      unpinFailed: 'Chat se nepodařilo odepnout'
     },
     searchAria: 'Hledat chaty',
     searchPlaceholder: 'Hledat chaty…',

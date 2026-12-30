@@ -99,8 +99,7 @@ export const cs = defineLocale({
     webUi: 'webové uživatelské rozhraní',
     managingProfile: 'Správa profilu',
     currentProfileOption: 'tento řídicí panel ({name})',
-    managingProfileBanner:
-      'Spravujete profil „{name}“ – jeho nastavení, klíče, dovednosti, MCP, model a nové chaty.',
+    managingProfileBanner: 'Spravujete profil „{name}“ – jeho nastavení, klíče, dovednosti, MCP, model a nové chaty.',
     memoryOomRestartBanner:
       'Váš agent se neočekávaně restartoval, nejspíš proto, že mu došla paměť. Dlouhé relace a mnoho souběžných úloh zvyšují její spotřebu.',
     memoryCriticalBanner:
@@ -110,7 +109,8 @@ export const cs = defineLocale({
     diskElevatedBanner:
       'Na disku vašeho agenta ubývá volné místo. Zvažte odstranění starých relací nebo rozšíření úložiště.',
     dismiss: 'Zavřít',
-    dashboardDeprecatedBanner: 'Webový panel končí. Nahrazují ho webová aplikace brány (`hermes webapp`) a Hermes Desktop. Dopady přechodu zjistíte příkazem `hermes gateway migrate --backends`.',
+    dashboardDeprecatedBanner:
+      'Webový panel končí. Nahrazují ho webová aplikace brány (`hermes webapp`) a Hermes Desktop. Dopady přechodu zjistíte příkazem `hermes gateway migrate --backends`.',
     dashboardMovingTitle: 'Váš panel se přesouvá',
     dashboardMovingMeta: 'Původní panel / ukončení provozu',
     dashboardMovingNotice: 'Od {date} najdete tento panel ve webové aplikaci Hermes.',
@@ -271,7 +271,6 @@ export const cs = defineLocale({
 
   models: {
     modelsUsed: 'Použité modely',
-    estimatedCost: 'Odhadované náklady',
     tokens: 'tokeny',
     sessions: 'relace',
     avgPerSession: 'prům./relace',
@@ -958,5 +957,11 @@ export const cs = defineLocale({
       confirmTitle: 'Smazat úlohu?',
       confirmManyTitle: 'Smazat úlohy (počet: {n})?'
     }
+  },
+  mcpSignIn: {
+    keep: 'Zachovat přihlášení',
+    kept: name => `Hermes dál používá vaše předchozí přihlášení k serveru ${name}.`,
+    signOut: 'Odhlásit se',
+    signedOut: name => `Odhlášení ze serveru ${name} proběhlo úspěšně.`
   }
 })

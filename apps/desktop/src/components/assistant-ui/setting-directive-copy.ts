@@ -73,6 +73,14 @@ const copy = {
     newChatsDefault: 'تغيير النموذج الافتراضي للمحادثات الجديدة',
     onlyThisChat: 'تتغير هذه المحادثة فقط.',
     openInSettings: 'فتح في الإعدادات'
+  },
+  cs: {
+    chooseModel: 'Vybrat model pro tento chat',
+    locked: 'Tuto hodnotu nastavil správce, proto ji zde nelze změnit.',
+    newChatsDefault: 'Změnit výchozí model pro nové chaty',
+    notKept: 'Na daném počítači se změna neuložila. Zde vidíte aktuální hodnotu.',
+    onlyThisChat: 'Změna se týká jen tohoto chatu.',
+    openInSettings: 'Otevřít v nastavení'
   }
 } satisfies Record<BundledLocale, Record<string, string>>
 

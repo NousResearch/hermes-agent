@@ -40,7 +40,16 @@ const COPY: Record<BundledLocale, RareFieldsCopy> = {
     notShown: count =>
       `Не ${RU_PLURAL(count, 'показана', 'показаны', 'показано')} ${count} ${RU_PLURAL(count, 'редкая настройка', 'редкие настройки', 'редких настроек')}.`
   },
-  ar: { show: 'إظهار', notShown: count => `عدد الإعدادات الأقل استخدامًا غير المعروضة: ${count}.` }
+  ar: { show: 'إظهار', notShown: count => `عدد الإعدادات الأقل استخدامًا غير المعروضة: ${count}.` },
+  cs: {
+    show: 'Zobrazit',
+    notShown: count =>
+      count === 1
+        ? '1 méně běžné nastavení je skryté.'
+        : count >= 2 && count <= 4
+          ? `${count} méně běžná nastavení jsou skrytá.`
+          : `${count} méně běžných nastavení je skryto.`
+  }
 }
 
 export const rareFieldsCopy = redesignCopy('rareFields', COPY)

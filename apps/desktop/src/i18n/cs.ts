@@ -68,37 +68,36 @@ export const csOverrides = {
     labels: 'Štítky'
   },
   sharedMetrics: {
-    consentTitle: 'Chcete pomoci vylepšit Hermes?',
+    consentTitle: 'Sdílet statistiky používání?',
     dialogTitle: 'Statistiky používání',
     consentBody:
-      'Sdílené metriky obsahují jen omezené čítače. Nikdy prompty, soubory, cesty ani text chyb. Sběr probíhá lokálně. Jejich odesílání do Nous je samostatný souhlas.',
-    whatIsCollected: 'Co se sbírá',
-    collectedActivity:
-      'Aktivita, délka relací, výsledky a kategorie chyb, včetně důvodu z pevně daného seznamu při odmítnutí, selhání nebo přeskočení zápisu do paměti či komprese kontextu.',
+      'Hermes může sledovat, jak dlouho trvají vaše relace, které modely a nástroje používáte a kdy se něco nezdaří. Do statistik nikdy neukládá vaše zprávy, soubory, cesty k souborům ani text chyb.',
+    whatIsCollected: 'Co se započítává',
+    collectedActivity: 'Relace: délka, výsledek, typ chyby a doba aktivního používání za den',
     collectedModels:
-      'Modely, součty tokenů, trasy Welcome nebo Portal, opakování a náhradní trasy. Dále: co spustilo instalace, přerušené úlohy a stav doručení metrik',
+      'Modely, celkové počty tokenů, směrování přes Welcome nebo Portal, opakované pokusy a náhradní řešení. Také co spustilo instalace, které úlohy se přerušily a zda se podařilo doručit statistiky.',
     collectedNames:
-      'Funkce: použité vestavěné nástroje, příkazy a části aplikace, změněná nebo vypnutá nastavení. Denní přehled rozvržení: klasické nebo nové rozhraní, uložený styl postranního panelu a hustota rozhraní a seznamu chatů včetně výchozích hodnot. Testování funkcí: v nové instalaci se zapnutým sdílením můžete některé funkce získat později než ostatní. Započítává se také, do které ze dvou skupin instalace patří.',
-    collectedMilestones: 'Počty související s nastavením, seskupené do pásem',
+      'Funkce: použité vestavěné nástroje, příkazy a části aplikace, změněná nebo vypnutá nastavení. Denní údaje o rozložení: klasické nebo nové rozhraní, uložený styl postranního panelu a hustota zobrazení v rozhraní a v seznamu chatů (včetně výchozích hodnot). Testování funkcí: nové instalace se zapnutým sdílením mohou některé funkce získat později než ostatní. Zaznamenává se, do které ze dvou skupin instalace patří.',
+    collectedMilestones: 'Nastavení: dokončené kroky, připojení k poskytovatelům a počty dovedností, pluginů a úloh',
     collectedReliability:
-      'Výsledky a časové údaje aktualizací a instalací (při selhání také důvod z pevně daného seznamu a fáze, ve které k němu došlo; včetně záznamu nové instalace na tomto počítači, který se započítá až po vašem souhlasu), pády, rychlost spuštění a odpovědí a stav platforem pro zasílání zpráv',
-    collectedUsage:
-      'Jak se Hermes používá: přesnost a efektivita agenta (shody při úpravách, smyčky, obnovení, tokeny a volání nástrojů na úlohu, narušení cache), aktivní čas podle rozhraní a režimu Desktop, používání jednotlivých částí aplikace, akcí a nastavení, jejich rychlé zavírání či vypínání a výsledky nastavení poskytovatelů',
+      'Stav aplikace: pády, rychlost spuštění a odpovědí, aktualizace a připojení ke komunikačním službám. U bran také počet připojených bran podle typu, způsob přihlašování a spouštění a úspěšnost připojení.',
+    collectedUsage: 'Kvalita práce agenta: neprovedené úpravy, neúspěšná volání nástrojů, zacyklení a náklady na úlohu',
     collectedMachine:
-      'Orientační údaje o počítači: rozsah RAM, typ GPU, stáří verze Hermes a kanál vydání, počet chybějících aktualizací, zda se používá místní server modelů',
+      'Počítač: operační systém, přibližná velikost paměti RAM, typ grafického procesoru, verze Hermesu a používání místních modelů',
     sending:
-      'Statistiky zůstávají v tomto počítači, dokud nezvolíte Sdílet. Sdílené statistiky se odesílají Nous jednou denně s náhodným ID tohoto profilu. Kromě jednorázové informace o instalaci Hermese, započtené až po vašem souhlasu, se statistiky z doby před souhlasem nikdy neodesílají. Kdykoli to můžete změnit v Nastavení.',
+      'Pokud sdílení zapnete, Hermes jednou denně odešle statistiky týmu Nous s náhodným identifikátorem tohoto profilu. Kromě jednorázové informace o instalaci Hermesu se údaje z doby před vaším souhlasem nikdy neodesílají. Volbu můžete kdykoli změnit v nastavení.',
     readDocs: 'Přečíst úplné podrobnosti',
-    share: 'Sbírat a odesílat do Nous',
+    share: 'Sdílet s týmem Nous',
     off: 'Ne, děkuji',
     saveFailed: 'Vaši volbu se nepodařilo uložit',
-    sendLabel: 'Odesílat statistiky používání do Nous',
+    sendLabel: 'Sdílet statistiky používání s týmem Nous',
     sendDesc:
-      'Nahrávat každý denní balíček do telemetrické služby Nous. Odesílají se jen data z okna souhlasu. Vyžaduje zapnutý sběr.',
+      'Jednou denně se s náhodným identifikátorem tohoto profilu odešlou jen souhrnné počty. Nikdy vaše zprávy, soubory, cesty k souborům ani text chyb.',
     unavailable: 'Chcete-li toto nastavení změnit, aktualizujte backend Hermes.',
-    stripBody: 'Pouze omezené čítače, nikdy prompty ani soubory.',
-    stripReaskBody: 'Ptáme se znovu: starší verze mohla uložit „Ne, díky“ dřív, než jste tuto otázku uviděli.',
-    stripChoices: { share: 'Odeslat do Nous', off: 'Ne, děkuji' },
+    stripBody: 'Jen souhrnné počty. Nikdy vaše zprávy ani soubory.',
+    stripReaskBody:
+      'Ptáme se znovu, protože starší verze mohla uložit volbu „Ne, děkuji“ ještě před zobrazením této otázky.',
+    stripChoices: { share: 'Sdílet s týmem Nous', off: 'Ne, děkuji' },
     stripDetails: 'Podrobnosti'
   },
   sandbox: {
@@ -167,7 +166,7 @@ export const csOverrides = {
     loadFailed: 'Schránku nelze načíst',
     emptyTitle: 'Zatím žádné výsledky',
     emptyDesc:
-      'Tato schránka zobrazuje výsledky, které sem posílají naplánované úlohy tohoto profilu. Nastavení doručení a poslední běhy úlohy zkontrolujte v Naplánovaných úlohách.',
+      'Tato schránka zobrazuje výsledky, které sem posílají naplánované úlohy. Nastavení doručování a poslední spuštění úlohy najdete v části Naplánované úlohy.',
     running: 'Běží',
     unread: 'Nepřečtené',
     noPreview: 'Dokončeno bez odpovědi.',
@@ -286,7 +285,7 @@ export const csOverrides = {
       allApps: 'Všechny aplikace',
       receiptConnected: apps => `Připojeno: ${apps}`,
       receiptNone: 'Nepřipojily se žádné nové aplikace',
-      receiptTimedOut: 'Zavřeno po 5 minutách',
+      receiptTimedOut: 'Zavřeno po 10 minutách',
       finishInBrowser: 'Dokončete v prohlížeči',
       signInFailed: 'Připojení se nezdařilo. Kliknutím zkuste znovu'
     }
@@ -529,7 +528,7 @@ export const csOverrides = {
       reason: {
         finishSignIn: 'Dokončete přihlášení v prohlížeči.',
         reconnect: 'Aby aplikace fungovala, připojte ji znovu.',
-        serverError: 'Server připojení odmítl.',
+        serverError: 'Hermes se k tomuto serveru nedokázal připojit.',
         serverNeedsAuth: 'Přihlaste se, aby mohl server odpovídat.'
       }
     },
@@ -887,7 +886,11 @@ export const csOverrides = {
       gatewaySignInRequired: 'Vzdálený Hermes vás odhlásil',
       gatewaySignInRequiredDetail: 'Znovu se přihlaste a obnovte připojení. Vaše chaty i nastavení jsou v bezpečí.',
       signInAgain: 'Znovu se přihlásit',
-      ipcBridgeUnavailable: 'Hermes Desktop se nemohl spojit s vlastní vrstvou na pozadí. Restartujte aplikaci.'
+      ipcBridgeUnavailable: 'Hermes Desktop se nemohl spojit s vlastní vrstvou na pozadí. Restartujte aplikaci.',
+      machineSignedOut: machine => `Došlo k odhlášení z počítače ${machine}`,
+      machineUpdating: machine => `Na počítači ${machine} probíhá aktualizace Hermesu`,
+      machineUpdatingDetail:
+        'Po dokončení aktualizace se Hermes sám znovu připojí a chaty na tomto počítači půjdou opět otevřít.'
     },
     causes: {
       exitedEarly: 'Služba Hermesu na pozadí se ihned po spuštění zastavila.',
@@ -896,7 +899,7 @@ export const csOverrides = {
       diskFull: 'Disk je plný, takže Hermes nemohl nastartovat.',
       portInUse: 'Síťový port potřebný pro Hermes používá jiný program.',
       installMissing: 'Část instalace Hermesu chybí. Obnovte ji volbou Opravit instalaci.',
-      savedState: 'Tato verze Hermesu nedokáže přečíst část vaší uložené práce, a proto se nespustila.'
+      savedState: 'Hermes se nespustil, protože tato verze nedokáže přečíst část vaší uložené práce.'
     },
     failure: {
       title: 'Hermes se nepodařilo spustit',
@@ -918,7 +921,7 @@ export const csOverrides = {
       bundledReinstallHint:
         'Tato přibalená instalace se z aplikace nedokáže opravit sama — přeinstalujte aplikaci a obnovte tak její backend.',
       reinstallApp: 'Přeinstalovat aplikaci',
-      savedStateGuide: 'Otevřít návod k obnově',
+      savedStateGuide: 'Otevřít návod k obnovení',
       savedStateHint:
         'Pokud jste nedávno přešli na starší verzi Hermesu, nainstalujte znovu tu novější. Jinak podle návodu obnovte chaty do stavu před aktualizací.',
       remoteSignInHint: signInLabel =>
@@ -1154,7 +1157,9 @@ export const csOverrides = {
       turnErrorTitle: 'Tah se nezdařil',
       backgroundDoneTitle: 'Úloha na pozadí byla dokončena',
       backgroundFailedTitle: 'Úloha na pozadí se nezdařila',
-      creditsTitle: 'Kredity'
+      creditsTitle: 'Kredity',
+      spendTitle: 'Hermes chce za poplatek vytvořit video',
+      spendTitleNamed: session => `Hermes chce za poplatek vytvořit video – ${session}`
     }
   },
   remoteDisplayBanner: {
@@ -1292,7 +1297,7 @@ export const csOverrides = {
   sendDiagnostics: {
     title: 'Odeslat diagnostiku společnosti Nous',
     privacyNotice:
-      'Tímto odešlete ladicí balíček do interního úložiště Nous, nikoli do veřejného úložiště. Obsahuje systémové informace (operační systém, verze, poskytovatele a údaj o tom, které API klíče jsou nastavené, nikdy však samotné klíče) a úplné protokoly agenta, brány a Desktopu (každý nejvýše 512 KB). Ty mohou obsahovat obsah konverzací, výstupy nástrojů a cesty k souborům. Tajné údaje jsou před odesláním zamaskovány. Balíček mohou zobrazit pouze pracovníci Nous a pověření moderátoři Discordu a po 14 dnech se automaticky odstraní.',
+      'Diagnostický balíček se odešle do interního úložiště Nous. Nebude veřejně dostupný. Obsahuje údaje o systému (operační systém, verze, poskytovatel a informace o tom, které klíče API jsou nastavené, nikdy však samotné klíče) a úplné protokoly agenta, brány a desktopové aplikace (každý až 512 KB). Protokoly pravděpodobně obsahují části konverzací, výstupy nástrojů a cesty k souborům. Před odesláním Hermes skryje tajné údaje. Balíček mohou zobrazit jen pracovníci Nous a pověření moderátoři Discordu. Po 14 dnech se automaticky smaže.',
     upload: 'Odeslat',
     uploading: 'Odesílání…',
     cancel: 'Zrušit',
@@ -1350,7 +1355,8 @@ export const csOverrides = {
       profiles: 'Profily',
       session: 'Relace',
       navigation: 'Navigace',
-      view: 'Zobrazení'
+      view: 'Zobrazení',
+      editor: 'Editor souborů (pevné klávesové zkratky)'
     },
     actions: {
       'keybinds.openPanel': 'Otevřít klávesové zkratky',
@@ -1462,7 +1468,16 @@ export const csOverrides = {
       'composer.slash': 'Paleta lomítkových příkazů',
       'composer.help': 'Rychlá nápověda',
       'composer.history': 'Procházet místní nabídku nebo historii',
-      'composer.cancel': 'Zavřít místní nabídku nebo zrušit běh'
+      'composer.cancel': 'Zavřít místní nabídku nebo zrušit běh',
+      'editor.cancel': 'Zrušit úpravy',
+      'editor.comment': 'Přidat nebo odebrat komentář na řádcích',
+      'editor.deleteLine': 'Smazat řádek',
+      'editor.indent': 'Zvětšit odsazení řádků',
+      'editor.moveLine': 'Přesunout řádek nahoru nebo dolů',
+      'editor.outdent': 'Zmenšit odsazení řádků',
+      'editor.redo': 'Znovu',
+      'editor.save': 'Uložit soubor',
+      'editor.undo': 'Zpět'
     }
   },
   findInPage: { next: 'Další výskyt', previous: 'Předchozí výskyt' },
@@ -2255,7 +2270,9 @@ export const csOverrides = {
       'stt.elevenlabs.languageCode':
         'Volitelný kód jazyka ISO-639-3. Prázdná hodnota umožní ElevenLabs automatické rozpoznání.',
       'updates.nonInteractiveLocalChanges':
-        'Při aktualizaci Hermes z aplikace (bez dotazu v terminálu) zvolte, zda místní úpravy zdrojů zachovat (stash), nebo zahodit (discard). Aktualizace z terminálu se vždy zeptají.'
+        'Při aktualizaci Hermes z aplikace (bez dotazu v terminálu) zvolte, zda místní úpravy zdrojů zachovat (stash), nebo zahodit (discard). Aktualizace z terminálu se vždy zeptají.',
+      'memory.memoryCharLimit': 'Poznámky Hermesu o jeho práci a vašem nastavení. Limit se počítá ve znacích.',
+      'memory.userCharLimit': 'Co o vás Hermes ví. Limit se počítá ve znacích.'
     }),
     uninstallSection: {
       dangerZone: 'Nebezpečná zóna',
@@ -2380,9 +2397,10 @@ export const csOverrides = {
       noProvider: 'Žádný — pouze vestavěná paměť',
       noProviderDesc:
         'Hermes používá jen vestavěnou vrstvu níže. Externího poskytovatele přidáte v Nastavení › Paměť a kontext.',
-      providerDesc: name => `${name} přidává do každé relace vlastní vybavování vzpomínek, nad vestavěnou vrstvou.`,
+      providerDesc: name =>
+        `Kromě vestavěné paměti vyhledává v každé relaci uložené informace také poskytovatel ${name}.`,
       providerNotReadyDesc: name =>
-        `${name} je uložený poskytovatel, ale dokud není připraven, nic nevybavuje. Vestavěná vrstva funguje v obou případech.`,
+        `Vybrali jste poskytovatele ${name}. Dokud nebude připravený, nebude vyhledávat uložené informace. Vestavěná paměť funguje nezávisle na něm.`,
       providerUnknownDesc: name => `${name} je uložený poskytovatel; Hermes nedokázal zjistit, zda je připraven.`,
       statusUnavailable: 'Stav paměti není dostupný',
       statusUnavailableDesc: 'Nepodařilo se zjistit, který poskytovatel paměti je aktivní ani zda je připraven.',
@@ -2399,15 +2417,16 @@ export const csOverrides = {
       off: 'Vypnuto',
       onlyFile: file => `pouze ${file}`,
       builtinDesc:
-        'Soubory MEMORY.md a USER.md tvoří vlastní paměť Hermesu nezávislou na externích poskytovatelích. Ve výchozím nastavení se do relací načítají oba. Načítání každého z nich můžete vypnout zvlášť v části Nastavení › Paměť a kontext pomocí přepínačů paměti a uživatelského profilu. Poskytovatel tuto vrstvu doplňuje, nikdy ji nenahrazuje.',
+        'Soubory MEMORY.md a USER.md tvoří vlastní paměť Hermesu, která je nezávislá na externím poskytovateli. Ve výchozím nastavení se do každé relace načítají oba soubory. V části Nastavení › Paměť a kontext můžete paměť i uživatelský profil vypnout samostatně. Externí poskytovatel vestavěnou paměť doplňuje, nikdy ji nenahrazuje.',
       pendingMemory: {
         title: 'Změny v paměti čekající na schválení',
-        description: 'Než se změny projeví, zkontrolujte, co chce Hermes uložit do paměti.',
-        loading: 'Načítání navrhovaných změn v paměti…',
+        description: 'Zkontrolujte změny, které chce Hermes uložit do paměti, než se projeví.',
+        loading: 'Načítám změny v paměti čekající na schválení…',
         emptyTitle: 'Žádné změny v paměti nečekají na schválení',
-        emptyDescription: 'Hermes teď nemá nic ke kontrole. Když je schvalování zapnuté, objeví se tu nové návrhy zápisu do paměti.',
+        emptyDescription:
+          'Hermes teď nemá nic ke kontrole. Když je schvalování zapnuté, objeví se tu nové návrhy změn v paměti.',
         originBackground: 'Kontrola na pozadí',
-        originForeground: 'Navrhovaná úprava',
+        originForeground: 'Navržená úprava',
         originUnknown: 'Změna v paměti',
         targetMemory: 'Paměť agenta (MEMORY.md)',
         targetUser: 'Váš profil (USER.md)',
@@ -2416,19 +2435,20 @@ export const csOverrides = {
         actionRemove: 'Odstranit',
         before: 'Před změnou',
         after: 'Po změně',
-        stale: 'Neaktuální',
+        stale: 'Neaktuální návrh',
         unpinned: 'Nelze ověřit',
-        staleWhy: 'Záznam se od vytvoření návrhu změnil, takže návrh už nelze v této podobě použít. Zahoďte ho a požádejte Hermes o nový.',
-        unpinnedWhy: 'Hermes nemůže najít záznam, ze kterého návrh vychází. Zahoďte návrh a požádejte Hermes o nový.',
+        staleWhy:
+          'Záznam se od vytvoření návrhu změnil, takže návrh už nelze použít v původní podobě. Zahoďte ho a požádejte Hermese o nový návrh.',
+        unpinnedWhy: 'Hermes nemůže najít záznam, ze kterého návrh vychází. Zahoďte návrh a požádejte Hermese o nový.',
         approve: 'Schválit',
         discard: 'Zahodit',
         approveAll: 'Schválit vše',
         discardAll: 'Zahodit vše',
         done: 'Hotovo',
         retry: 'Zkusit znovu',
-        approvalGateOn: 'Schvalování: zapnuto',
-        approvalGateOff: 'Schvalování: vypnuto',
-        loadFailed: 'Navrhované změny v paměti se nepodařilo načíst.',
+        approvalGateOn: 'Schvalování změn: zapnuto',
+        approvalGateOff: 'Schvalování změn: vypnuto',
+        loadFailed: 'Změny v paměti čekající na schválení se nepodařilo načíst.',
         approveFailed: 'Tuto změnu se nepodařilo schválit.',
         discardFailed: 'Tuto změnu se nepodařilo zahodit.',
         partialFailure: count =>
@@ -2767,7 +2787,8 @@ export const csOverrides = {
       save: 'Uložit připojení',
       saving: 'Ukládání…',
       cancel: 'Zrušit',
-      empty: 'Zatím nejsou přidána žádná připojení.'
+      empty: 'Zatím nejsou přidána žádná připojení.',
+      updateSkippedRunningWork: 'Zatím neaktualizováno: stále zde probíhá práce'
     },
     managedUpdates: {
       title: 'Spravované aktualizace',
@@ -2794,7 +2815,7 @@ export const csOverrides = {
       webappHostTitle: 'Hostitel Hermes',
       webappHostDesc:
         'Webová aplikace běží vždy na počítači, ze kterého ji Hermes poskytuje. Níže vidíte připojení uložená na tomto počítači. Stejný seznam používá i aplikace Hermes Desktop. K ostatním branám se připojujete přes tento počítač.',
-      useTokenInstead: 'Použít místo toho token relace',
+      useTokenInstead: 'Místo toho použít token relace',
       signInInstead: 'Místo toho se přihlásit',
       webappOauthPaste: {
         title: 'Dokončení přihlášení',
@@ -2849,7 +2870,10 @@ export const csOverrides = {
           `Adresa HTTPS, kterou už provozujete, například Tailscale Serve nebo tunel, přesměrovaná na http://127.0.0.1:${port}.`,
         multiAccount: providers =>
           `Přihlášení přes ${providers} může pustit dovnitř víc účtů. Každý, kdo se přihlásí, jedná jako vy, se stejnými chaty, pamětí, agentem a terminálem. Dejte každému vlastní profil nebo instanci Hermes.`,
-        multiAccountDocs: 'Jeden vlastník na Hermes'
+        multiAccountDocs: 'Jeden vlastník na Hermes',
+        lanMoved: origin =>
+          `Přihlášení je stále zaregistrované pro adresu ${origin}, kterou už tento počítač nemá. Z jiných zařízení se proto nelze přihlásit. Novou adresu zaregistrujete volbou „Zastavit“ a poté „Spustit“.`,
+        lanMovedTitle: 'Adresa se změnila'
       },
       userDevice: {
         section: 'Tento počítač',
@@ -3058,7 +3082,10 @@ export const csOverrides = {
       deepLinkErrorConfig: 'Konfigurace v odkazu není platný JSON kódovaný v base64.',
       deepLinkErrorShape: 'Konfigurace musí být objekt JSON s textovým polem `url` nebo `command`.',
       deepLinkErrorUrl: 'Povoleny jsou pouze URL serverů http:// a https://.',
-      deepLinkErrorTooLarge: 'Konfigurační zatížení přesahuje limit 32KB.'
+      deepLinkErrorTooLarge: 'Konfigurační zatížení přesahuje limit 32KB.',
+      keepSignIn: 'Zachovat přihlášení',
+      signInKept: server => `Hermes dál používá vaše předchozí přihlášení k serveru ${server}.`,
+      signedOut: server => `Odhlášení ze serveru ${server} proběhlo úspěšně.`
     },
     model: {
       setupProviderFallback: 'poskytovatel',
@@ -3749,7 +3776,8 @@ export const csOverrides = {
         description:
           'Nasměrujte Hermes na libovolný koncový bod kompatibilní s OpenAI (Zyphra, vLLM, llama.cpp, Ollama atd.).'
       },
-      loading: 'Načítání poskytovatelů…'
+      loading: 'Načítání poskytovatelů…',
+      signInCheckFailed: 'Přihlášení se nepodařilo ověřit'
     },
     sessions: {
       loading: 'Načítám archivované relace...',
@@ -4100,7 +4128,7 @@ export const csOverrides = {
       updateToPin: sha => `Aktualizovat na ${sha}`,
       updateFailed: name => `${name} se nepodařilo aktualizovat`,
       updateDesktopHalfFailed: (name, reason) =>
-        `Plugin ${name} se v Hermesu aktualizoval, ale jeho stránku v této aplikaci se aktualizovat nepodařilo: ${reason}`,
+        `Hermes aktualizoval plugin ${name}, ale jeho stránku v této aplikaci se aktualizovat nepodařilo: ${reason}`,
       updated: name => `${name} byl aktualizován na aktuální připnutí katalogu. Použijte restart brány.`,
       updateConsentTitle: name => `${name} žádá o další oprávnění`,
       updateConsentBody: (name, sha) =>
@@ -4178,6 +4206,15 @@ export const csOverrides = {
         secretSet: '•••••••• (nastaveno)',
         secretStoredAs: env =>
           `Uloženo do .env profilu jako ${env}, nikdy do config.yaml; ponechte prázdné pro zachování současné hodnoty.`
+      },
+      leftoverAccess: {
+        clear: 'Odebrat přístup',
+        clearFailed: 'Uložené oprávnění k přístupu se nepodařilo odebrat',
+        cleared: 'Uložené oprávnění k přístupu bylo odebráno.',
+        message: (name, ids) =>
+          `Plugin ${name} byl odstraněn, ale oprávnění k přístupu ke složce nebo stránce zůstalo uložené pro: ${ids}. Podle dostupných informací ho žádný nainstalovaný plugin nepoužívá.`,
+        title: 'Oprávnění k přístupu zůstalo uložené',
+        uncertain: 'Může patřit jinému pluginu.'
       }
     },
     officialCatalog: 'Dostupné pro instalaci',
@@ -4310,7 +4347,12 @@ export const csOverrides = {
     ageDays: days => `před ${days} d`,
     durationSeconds: seconds => `${seconds} s`,
     durationMinutes: (minutes, seconds) => `${minutes} min ${seconds} s`,
-    tokens: value => `${value} tok`
+    tokens: value => `${value} tok`,
+    requestUnconfirmed: 'Doručení se nepotvrdilo. Než zprávu pošlete znovu, zkontrolujte, jak subagent postupuje.',
+    steerUnavailable:
+      'Verze Hermesu, ve které tento chat běží, nepodporuje předávání pokynů běžícím subagentům. Aktualizujte ji na příslušném počítači.',
+    stopUnavailable:
+      'Tato verze Hermesu neumí zastavit jednoho subagenta. Aktualizujte Hermes tam, kde tento chat běží, nebo zastavte celý tah.'
   },
   commandCenter: {
     close: 'Zavřít příkazové centrum',
@@ -4426,11 +4468,11 @@ export const csOverrides = {
       },
       system: {
         title: 'Systémový panel',
-        detail: 'Stav brány, záznamy, restart /update'
+        detail: 'Stav brány, protokoly a diagnostika'
       },
       usage: {
         title: 'Panel použití',
-        detail: 'Využití tokenů, náklady a aktivita dovedností'
+        detail: 'Využití tokenů a dovedností'
       }
     },
     providerNavigate: 'Navigovat',
@@ -4468,8 +4510,6 @@ export const csOverrides = {
     statSessions: 'Relace',
     statApiCalls: 'Volání API',
     statTokens: 'Vstupní/výstupní tokeny',
-    statCost: 'Odhadované náklady',
-    actualCost: cost => `skutečný ${cost}`,
     loadingUsage: 'Načítám použití...',
     noUsage: period => `Za poslední ${period}denní období nebylo zaznamenáno žádné použití.`,
     retry: 'Znovu se snažte',
@@ -4493,18 +4533,18 @@ export const csOverrides = {
       securityAuditDesc: 'Skenovat konfiguraci a dovednosti pro riskantní nastavení',
       backup: 'Vytvořit zálohu',
       backupDesc: 'Zabalit do ZIPu konfiguraci, vzpomínky, dovednosti a relace',
-      debugShare: 'Ladění podílu',
+      debugShare: 'Sdílet diagnostiku',
       debugShareDesc:
-        'Nahrát diagnostickou zprávu se zamaskovanými citlivými údaji a protokoly a získat odkazy ke sdílení (automaticky se smažou za 6 hodin)',
-      debugShareConfirm: 'Nahrát diagnostickou zprávu na veřejné úložiště?',
+        'Odeslat týmu Nous neveřejný diagnostický balíček s úplnými protokoly. Po 14 dnech se automaticky smaže.',
+      debugShareConfirm: 'Odeslat diagnostiku soukromě týmu Nous?',
       debugShareConfirmDesc:
-        'Nahraje souhrn na veřejnou službu pro sdílení textu: verze Hermese, Pythonu a operačního systému, názvy připojených platforem a sad nástrojů, názvy konfiguračních klíčů (bez hodnot) a počty varování a chyb. Neobsahuje žádné řádky protokolů ani text zpráv. Sdílené texty se po 6 hodinách samy smažou; pokud je paste.rs nedostupný, záložní dpaste.com je nechá veřejné 1 den a nelze je smazat dřív.',
+        'Diagnostický balíček se odešle do interního úložiště Nous. Nebude veřejně dostupný. Obsahuje údaje o systému (operační systém, verze Pythonu a Hermesu, poskytovatel a informace o tom, které klíče API jsou nastavené, nikdy však samotné klíče) a úplné protokoly agenta, služby Hermes a desktopové aplikace (každý až 512 KB). Pokud jsou k dispozici protokoly aktualizací, přiloží se také. Protokoly pravděpodobně obsahují části konverzací, výstupy nástrojů a cesty k souborům. Před odesláním Hermes skryje tajné údaje. Balíček mohou zobrazit jen pracovníci Nous a pověření moderátoři Discordu. Po 14 dnech se automaticky smaže.',
       debugShareSend: 'Odeslat do Nous',
-      debugShareRunning: 'Odesílání ladicího hlášení…',
+      debugShareRunning: 'Odesílám diagnostiku týmu Nous…',
       debugShareSent: 'Odesláno soukromě týmu Nous',
       debugShareSentDesc:
-        'Tento odkaz může otevřít jen personál Nous. Sdílejte ho, nebo referenční ID, ve svém vlákně podpory. Balíček se po 14 dnech automaticky smaže.',
-      debugShareViewLink: 'Odkaz pro personál',
+        'Tento odkaz mohou otevřít jen pracovníci Nous. Pošlete ho nebo referenční ID do svého vlákna podpory. Balíček se po 14 dnech automaticky smaže.',
+      debugShareViewLink: 'Odkaz pro tým podpory',
       debugShareReference: 'Referenční ID',
       debugShareFailed: 'Sdílení diagnostiky selhalo',
       debugShareBackendTooOld:
@@ -5308,7 +5348,6 @@ export const csOverrides = {
       updated: 'Aktualizováno',
       created: 'Vytvořeno',
       tokens: 'Tokeny',
-      cost: 'Cena',
       manual: 'Ruční',
       preview: 'Náhled',
       pr: 'PR',
@@ -5562,7 +5601,9 @@ export const csOverrides = {
       ageNow: 'Teď',
       ageDay: 'd',
       ageHour: 'h',
-      ageMin: 'm'
+      ageMin: 'm',
+      pinFailed: 'Relaci se nepodařilo připnout',
+      unpinFailed: 'Relaci se nepodařilo odepnout'
     },
     dateDivider: {
       today: 'Dnes',
@@ -5747,18 +5788,19 @@ export const csOverrides = {
       '/tools': 'Spravovat nástroje: /tools [list|disable|enable] [název…]',
       '/memory': 'Zkontrolovat čekající zápisy do paměti nebo přepnout schvalování',
       '/bundles': 'Vypsat balíčky dovedností (aliasy /<name> pro více dovedností)',
-      '/pet': 'Přepnout nebo adoptovat maskota Petdexu',
+      '/pet': 'Zobrazit, skrýt nebo adoptovat maskota Petdex (/pet, /pet list, /pet boba)',
       '/hatch': 'Vygenerovat nového mazlíčka',
       '/learn': 'Naučit se opakovaně použitelnou dovednost z popisu, adresáře, URL, chatu či poznámek',
       '/init': 'Vygenerovat nebo aktualizovat projektové pokyny AGENTS.md z kontroly repozitáře',
-      '/suggestions': 'Zkontrolovat navržené automatizace',
+      '/suggestions': 'Prohlédnout navržené automatizace',
       '/blueprint': 'Nastavit automatizaci ze šablony plánu',
       '/browser': 'Spravovat prohlížeč agenta [connect|disconnect|status|use]',
       '/palette': 'Otevřít paletu příkazů s přibližným hledáním (také Ctrl+P)',
       '/usage': 'Zobrazit využití tokenů a limity; reset uplatní uložený reset limitu Codexu',
       '/platform': 'Pozastavit, obnovit nebo vypsat selhávající platformu brány',
       '/version': 'Zobrazit verzi Hermes Agent',
-      '/debug': 'Nahrát diagnostickou zprávu a získat odkazy ke sdílení',
+      '/debug':
+        'Diagnostický souhrn (verze, názvy nastavení a počty chyb, bez textu protokolů). Zobrazí informace o soukromí. Příkaz /debug upload vytvoří odkazy ke sdílení.',
       '/model': 'Přepnout model této relace'
     },
     hotkeyDescs: {
@@ -5833,7 +5875,7 @@ export const csOverrides = {
     queueDroppedBody:
       'Tato položka fronty na pozadí byla zahozena, protože její relaci nešlo po opakovaných pokusech obnovit. Ostatní položky ve frontě zůstaly nedotčeny.',
     imageAttachmentLimit: limit =>
-      `Do jedné zprávy můžete přidat nejvýše ${limit} ${limit === 1 ? 'obrázek' : limit >= 2 && limit <= 4 ? 'obrázky' : 'obrázků'}. Odeberte přebytečné obrázky a odešlete zprávu znovu.`,
+      `Limit obrázků na zprávu: ${limit}. Odeberte přebytečné obrázky a odešlete zprávu znovu.`,
     terminalSelectionMissingTitle: 'Výběr terminálu není k dispozici',
     terminalSelectionMissingBody:
       'Před odesláním znovu vyberte řádky terminálu (Ctrl/Cmd+L) — tento štítek nemá původní text.',
@@ -5914,7 +5956,11 @@ export const csOverrides = {
         description: 'Vysvětlete, jak vybraný kód funguje, a odkažte na důležité soubory.',
         text: 'Vysvětlete mi, jak to funguje a nasměrujte mě na klíčové soubory.'
       }
-    }
+    },
+    placeholderPreparingPlugins: 'Připravuji pluginy po aktualizaci. Může to trvat několik minut…',
+    queueUnsavedBody:
+      'Hermes nedokázal na tomto zařízení uložit zprávu ve frontě. Přesto ji odešle. Do té doby nechte aplikaci otevřenou, jinak o zprávu přijdete.',
+    queueUnsavedTitle: 'Zpráva ve frontě se neuložila'
   },
   statusStack: {
     hideStack: 'Skrýt zásobník stavů',
@@ -6055,7 +6101,7 @@ export const csOverrides = {
       viewAsTree: 'Pohled jako strom',
       viewAsList: 'Zobrazit jako seznam',
       revert: 'Vrátit',
-      revertAll: 'Vraťte vše zpět.',
+      revertAll: 'Vrátit vše zpět',
       revertConfirm:
         'Zahodit změny v tomto souboru a obnovit jej do stavu posledního commitu? Tuto akci nelze vrátit zpět.',
       revertAllConfirm:
@@ -6090,8 +6136,25 @@ export const csOverrides = {
       sessionBranches: count => (count === 1 ? '1 větev' : `${count} ${count >= 2 && count <= 4 ? 'větve' : 'větví'}`),
       sessionBranchesTitle: 'Větve, na kterých tento chat pracuje',
       mainLane: 'Tento chat',
-      worktrees: 'Pracovní stromy'
-    }
+      worktrees: 'Pracovní stromy',
+      readOnlyTurnDiff: 'Přehled je jen ke čtení. Zachycuje úpravy provedené v tomto tahu.',
+      returnToChatFolder: 'Vrátit se do složky chatu',
+      switchRepo: 'Přepnout repozitář',
+      turnDiffLabel: 'Změny v tahu · Jen ke čtení',
+      listTruncated: (shown, total) =>
+        `Zobrazeno ${shown} z ${total} změn. Volby „Přidat vše do indexu“, „Vrátit vše zpět“ a „Vytvořit commit“ se vztahují i na nezobrazené změny.`,
+      revertFolderConfirm: 'Celá tato složka je nová. Smazat ji i se vším, co obsahuje? Tuto akci nelze vrátit zpět.',
+      revertAllCount: (count, newFolders) => {
+        const changes = count === 1 ? '1 změnu' : count >= 2 && count <= 4 ? `${count} změny` : `${count} změn`
+        if (newFolders > 0) {
+          const folders =
+            newFolders === 1 ? '1 nové složky a jejího obsahu' : `${newFolders} nových složek a jejich obsahu`
+          return `Zahodí ${changes} včetně ${folders}.`
+        }
+        return `Zahodí ${changes}.`
+      }
+    },
+    rosterDelayed: seconds => `Aktualizace stavu subagentů mají zpoždění · ${seconds} s`
   },
   updates: {
     discontinuedTitle: 'Toto sestavení Hermes už není podporováno',
@@ -6240,7 +6303,16 @@ export const csOverrides = {
       kindRoutine: 'Naplánovaná úloha',
       kindSubagent: 'Pomocný subagent',
       kindProcess: 'Příkaz na pozadí',
-      kindWork: 'Aktivní úloha'
+      kindWork: 'Aktivní úloha',
+      kindApi: 'Požadavek API',
+      kindBackgroundPrompt: 'Zadání na pozadí',
+      kindDeferred: 'Nedokončená práce z předchozího tahu',
+      kindMutation: 'Změna v chatu',
+      kindNotice: 'Doručení výsledku od subagenta',
+      kindPreviewRestart: 'Restart náhledu',
+      kindSideQuestion: 'Doplňující otázka',
+      windowsAppBody:
+        'Hermes se zavře a počká až 10 minut na dokončení práce. Pak se aktualizuje a znovu otevře. Vše, co po uplynutí této doby stále poběží, se zastaví.'
     },
     applyStatus: {
       preparing: 'Aktualizuji backend…',
@@ -6516,7 +6588,8 @@ export const csOverrides = {
       remove: label => `Odebrat ${label}`,
       removeDetail:
         'Hermes přestane tento účet používat a zapomene jeho přihlášení na tomto počítači. Samotný účet se nezmění.'
-    }
+    },
+    runOnMachine: machine => `Spusťte příkaz na počítači ${machine}, ne na tomto počítači.`
   },
   freeTier: {
     providerRowTitle: 'Nous · bezplatná úroveň',
@@ -7045,7 +7118,7 @@ export const csOverrides = {
     largeBody: (label, size) => `${label} je ${size}. Velké soubory se mohou načítat chvíli.`,
     previewAnyway: 'Přesto zobrazit náhled',
     truncated: 'Náhled byl zkrácen kvůli limitu velikosti.',
-    notUtf8: 'Soubor není v kódování UTF-8. Některé znaky proto nelze zobrazit a soubor je zde jen pro čtení.',
+    notUtf8: 'Soubor není v kódování UTF-8. Některé znaky proto nelze zobrazit a soubor je zde jen ke čtení.',
     noInlineTitle: 'Žádný inline náhled',
     noInlineBody: mimeType => `${mimeType || 'Tento typ souboru'} lze stále přiložit jako kontext.`,
     edit: 'Upravit',
@@ -7102,7 +7175,7 @@ export const csOverrides = {
       goForward: 'Vpřed',
       reload: 'Znovu načíst stránku',
       address: 'Adresa',
-      addressPlaceholder: 'Zadejte adresu',
+      addressPlaceholder: 'Hledat nebo zadat adresu',
       blankPageBody: 'Zadejte výše adresu pro procházení, nebo požádejte Hermes o otevření stránky.',
       finishedRestarting: message => `Hermes dokončil restart serveru náhledu${message ? `: ${message}` : ''}`,
       failedRestarting: message => `Restart serveru selhal: ${message}`,
@@ -7143,7 +7216,27 @@ export const csOverrides = {
       vaultFilled: label => `Vyplněno ${label}. Zkontrolujte formulář a poté se přihlaste.`,
       vaultFillFailed: 'Přihlášení se nepodařilo vyplnit',
       vaultLoadFailed: 'Uložená přihlášení se nepodařilo načíst',
-      vaultPageNotReady: 'Stránka se stále načítá. Zkuste to znovu, až se dokončí.'
+      vaultPageNotReady: 'Stránka se stále načítá. Zkuste to znovu, až se dokončí.',
+      certificateBody: 'Na tomto počítači se nepodařilo ověřit identitu webu, proto se stránka neotevřela.',
+      certificateLocalBody:
+        'Tento počítač certifikátu nedůvěřuje. U serverů na vlastním počítači nebo v místní síti je to běžné. Stránku otevřete jen v případě, že server znáte. Výjimka platí do ukončení aplikace.',
+      certificateOpenAnyway: 'Přesto otevřít',
+      certificateTitle: 'Certifikát tohoto webu není důvěryhodný',
+      clearRecentPages: 'Vymazat vše',
+      recentPages: 'Nedávné stránky',
+      removeRecentPage: page => `Odebrat ${page}`,
+      resetZoom: percent => `Obnovit výchozí přiblížení (${percent} %)`,
+      searchWeb: text => `Vyhledat „${text}“ na webu`,
+      siteSignInBody: 'Tento web vyžaduje uživatelské jméno a heslo. Žádá o ně web, nikoli Hermes.',
+      siteSignInPassword: 'Heslo',
+      siteSignInRetry: 'Web zadané uživatelské jméno a heslo nepřijal. Zkuste to znovu.',
+      siteSignInSubmit: 'Přihlásit se',
+      siteSignInTitle: 'Přihlášení k tomuto webu',
+      siteSignInUser: 'Uživatelské jméno',
+      stopLoading: 'Zastavit načítání',
+      zoom: 'Přiblížení',
+      zoomIn: 'Přiblížit',
+      zoomOut: 'Oddálit'
     },
     reportExport: {
       button: 'Exportovat',
@@ -7177,7 +7270,50 @@ export const csOverrides = {
       openCopy: 'Otevřít kopii',
       showInFolder: 'Zobrazit ve složce',
       failedTitle: 'Export selhal'
-    }
+    },
+    versionHistory: {
+      restore: 'Obnovit tuto verzi',
+      restoring: 'Obnovuji…',
+      emptyBody:
+        'Hermes před úpravou souboru ukládá jeho aktuální verzi. Tento soubor zatím není v žádném kontrolním bodě.',
+      unsaved: 'V náhledu souboru máte neuložené změny. Před obnovením verze je uložte nebo zrušte.',
+      loadFailed: reason => `Verze se nepodařilo načíst: ${reason}`,
+      loading: 'Načítám verze…',
+      restoreFailed: reason => `Soubor se nepodařilo obnovit. ${reason}`,
+      beforeRestore: 'Před obnovením',
+      noSessionTitle: 'Nejprve otevřete konverzaci',
+      unavailable: 'Náhled této verze nelze zobrazit.',
+      emptyTitle: 'Zatím žádné uložené verze',
+      changes: 'Změny',
+      conflict:
+        'Od otevření porovnání se soubor změnil, takže se nic neobnovilo. Zkontrolujte aktualizované porovnání a zkuste soubor obnovit znovu.',
+      disabledBody:
+        'V části Nastavení → Bezpečnost zapněte Kontrolní body. Hermes pak před každou úpravou souboru uloží jeho aktuální verzi.',
+      title: 'Historie verzí',
+      beforeCommand: command => `Před spuštěním příkazu: ${command}`,
+      sandboxBody:
+        'V této konverzaci se pracuje v kontejneru nebo přes SSH. Hermes uchovává verze jen pro složky na počítači, na kterém sám běží.',
+      changesHint: 'Při obnovení se zelené řádky vrátí a červené zmizí.',
+      openSettings: 'Otevřít nastavení kontrolních bodů',
+      previewFile: 'Zobrazit náhled souboru',
+      same: 'Shoduje se s aktuálním obsahem souboru.',
+      unsupportedBody:
+        'Tato konverzace běží ve starší verzi Hermesu. Po aktualizaci budete moct zobrazovat a obnovovat verze souborů.',
+      noSessionBody: 'Uložené verze zobrazíte tak, že otevřete konverzaci ve stejné složce projektu.',
+      sandboxTitle: 'Pro tuto složku nejsou k dispozici žádné verze',
+      disabledTitle: 'Kontrolní body jsou vypnuté',
+      retry: 'Zkusit znovu',
+      current: 'Aktuální',
+      beforeEdit: 'Před úpravou souboru',
+      restored: when => `Obnovila se verze uložená ${when}.`,
+      confirmTitle: name => `Obnovit soubor „${name}“?`,
+      confirmBody: when =>
+        `Aktuální obsah souboru nahradí verze uložená ${when}. Ostatní soubory i tato konverzace zůstanou beze změny.`,
+      unsupportedTitle: 'Historie verzí zde není dostupná'
+    },
+    diskChangedKeepBoth:
+      'Během vašich úprav tento soubor změnil také Hermes nebo jiný program. Úpravy se týkají různých míst, takže je možné zachovat obě změny.',
+    keepBoth: 'Zachovat obě změny'
   },
   interfaceMode: {
     title: 'Režim rozhraní',
@@ -7286,7 +7422,6 @@ export const csOverrides = {
       processingPrompt: 'Zpracování zadání',
       waitingForModel: model => `Čeká se na ${model}`,
       waitingForResponse: 'Čeká se na odpověď',
-      waitingFirstToken: model => `Čeká se na ${model} · první token`,
       waitingSlowModel: model => `Čeká se na ${model} · trvá to déle než obvykle`,
       waitingSlowResponse: 'Trvá to déle než obvykle',
       stillThinking: 'Stále přemýšlí',
@@ -7380,11 +7515,11 @@ export const csOverrides = {
       errorCodes: {
         auth: {
           title: provider => `${provider} odmítl váš API klíč`,
-          body: () => 'Uložený klíč je neplatný nebo byl zrušen. Aktualizujte jej a zprávu odešlete znovu.'
+          body: () => 'Uložený klíč API je neplatný nebo byl zrušen. Aktualizujte ho a zprávu odešlete znovu.'
         },
         auth_permanent: {
           title: provider => `${provider} odmítl váš API klíč`,
-          body: () => 'Uložený klíč je neplatný nebo byl zrušen. Aktualizujte jej a zprávu odešlete znovu.'
+          body: () => 'Uložený klíč API je neplatný nebo byl zrušen. Aktualizujte ho a zprávu odešlete znovu.'
         },
         billing: {
           title: provider => `Na ${provider} došly kredity`,
@@ -7553,13 +7688,13 @@ export const csOverrides = {
         },
         usage_window: {
           title: 'Zahrnuté využití je vyčerpané',
-          body: 'Zahrnuté využití vašeho tarifu je vyčerpané do obnovení limitu. Chcete-li pokračovat, přidejte kredity v /topup.'
+          body: 'Zahrnuté využití vašeho tarifu je vyčerpané do obnovení limitu. Chcete-li pokračovat, přidejte kredity v /billing topup.'
         }
       },
       errorAuthKinds: {
         api_key: {
           title: provider => `${provider} odmítl váš API klíč`,
-          body: () => 'Uložený klíč je neplatný nebo byl zrušen. Aktualizujte jej a zprávu odešlete znovu.'
+          body: () => 'Uložený klíč API je neplatný nebo byl zrušen. Aktualizujte ho a zprávu odešlete znovu.'
         },
         oauth: { title: provider => `Přihlaste se znovu k ${provider}` }
       },
@@ -7632,7 +7767,13 @@ export const csOverrides = {
       restoreNext: 'Obnovit další kontrolní bod',
       goForward: 'Přejít vpřed',
       sendEdited: 'Odeslat upravenou zprávu',
-      attachingFile: 'Připojování…'
+      attachingFile: 'Připojování…',
+      errorProviderMissing: {
+        action: 'Připojit poskytovatele',
+        body: 'Připojte poskytovatele a pak zprávu odešlete znovu.',
+        title: 'Zatím není připojen žádný poskytovatel AI'
+      },
+      finishingUp: 'Dokončuji'
     },
     approval: {
       gatewayDisconnected:
@@ -7696,11 +7837,13 @@ export const csOverrides = {
           'Může zde spouštět příkazy, upravovat soubory a používat aplikace, přes vaše obvyklé schvalování příkazů. „Nepovolit“ to pro daného agenta vypne; zapnout to zase můžete na jeho stránce.',
         allow: 'Povolit',
         deny: 'Nepovolit',
-        askFailed: 'Vaši odpověď se nepodařilo uložit'
+        askFailed: 'Vaši odpověď se nepodařilo uložit',
+        askBodyUnsaved:
+          'Na tomto zařízení může spouštět příkazy, upravovat soubory a používat aplikace. Příkazy budete schvalovat jako obvykle. Vaše volba se neuloží: „Povolit“ platí pro tento chat, „Nepovolit“ jen pro tuto žádost.'
       },
       fileEdit: {
         title: 'Povolit tuto změnu souboru?',
-        partial: 'Změna je příliš dlouhá na to, aby se zobrazila celá. Prostřední část je vynechaná.'
+        partial: 'Změna je příliš dlouhá, proto se její prostřední část nezobrazuje.'
       },
       schedule: {
         title: 'Naplánovat tuto úlohu?',
@@ -7765,6 +7908,13 @@ export const csOverrides = {
           configured: 'nastaveno',
           unknown: 'neznámé'
         }
+      },
+      alreadyAnswered: 'Na žádost už někdo odpověděl. Vaše volba nebyla potvrzena.',
+      permanentUnconfirmed: 'Na žádost už někdo odpověděl. Trvalý přístup nebyl potvrzen.',
+      spend: {
+        timedOutSystemLine:
+          'Čas na schválení vypršel. Vytváření videa se nespustilo a nic se vám neúčtovalo. Pokud o video stále stojíte, požádejte Hermes o nový pokus.',
+        title: 'Vytvořit toto video za poplatek?'
       }
     },
     clarify: {
@@ -7783,7 +7933,9 @@ export const csOverrides = {
       oneQuestion: '1 otázka',
       questionProgress: (answered, total) => `Zodpovězeno ${answered} z ${total}`,
       notDelivered:
-        'Tato otázka se do aplikace nedostala, takže na ni zde nelze odpovědět. Stiskněte Zastavit pro ukončení tahu a odpovězte v chatu.'
+        'Tato otázka se do aplikace nedostala, takže na ni zde nelze odpovědět. Stiskněte Zastavit pro ukončení tahu a odpovězte v chatu.',
+      alreadyClosed:
+        'Otázka už byla uzavřená, takže Hermes možná vaši odpověď nezohlednil. Pokud je stále důležitá, pošlete ji jako zprávu.'
     },
     themePicker: {
       accent: 'Barva zvýraznění',
@@ -7938,7 +8090,8 @@ export const csOverrides = {
         ran: 'Spuštěno',
         running: 'Probíhá',
         ranCode: 'Kód byl spuštěn',
-        runningCode: 'Spouštění kódu'
+        runningCode: 'Spouštění kódu',
+        blocked: 'Zablokováno'
       },
       prefixes: { browser: 'Prohlížeč', web: 'Web' },
       titleTemplates: {
@@ -8086,6 +8239,116 @@ export const csOverrides = {
           done: 'Soubor upraven',
           pending: 'Editace souboru',
           pendingAction: 'Úprava'
+        }
+      },
+      copyInput: 'Kopírovat vstup',
+      drafting: {
+        browser: 'Připravuji akci v prohlížeči…',
+        command: 'Píšu příkaz…',
+        delegate: 'Připravuji úlohu…',
+        edit: 'Připravuji úpravu…',
+        lookup: 'Připravuji vyhledání souboru…',
+        other: 'Připravuji volání nástroje…',
+        page: 'Připravuji otevření stránky…',
+        search: 'Připravuji vyhledávání…'
+      },
+      inputLabel: 'Vstup',
+      inputTruncated: (shown, total) =>
+        `… (zobrazeno ${shown} z ${total} znaků – celý obsah získáte volbou „Kopírovat vstup“)`,
+      noOutput: 'Bez výstupu.',
+      outputLabel: 'Výstup',
+      usedIntegration: service => `Použito: ${service}`,
+      usedIntegrationsMore: (first, second, extra) => `Použito: ${first}, ${second} a další (${extra})`,
+      usedIntegrationsTwo: (first, second) => `Použito: ${first} a ${second}`,
+      usingIntegration: service => `Používám ${service}`,
+      nativeTitles: {
+        delegate_task: {
+          done: 'Úloha předána',
+          pending: 'Předávám úlohu'
+        },
+        desktop_project: {
+          done: 'Pracovní prostor aktualizován',
+          pending: 'Aktualizuji pracovní prostor'
+        },
+        kanban_attach: {
+          done: 'Soubor přiložen k úloze',
+          pending: 'Přikládám soubor k úloze'
+        },
+        kanban_attach_url: {
+          done: 'Odkaz přiložen k úloze',
+          pending: 'Přikládám odkaz k úloze'
+        },
+        kanban_attachments: {
+          done: 'Přílohy úlohy zkontrolovány',
+          pending: 'Kontroluji přílohy úlohy'
+        },
+        kanban_block: {
+          done: 'Úloha zablokována',
+          pending: 'Blokuji úlohu'
+        },
+        kanban_comment: {
+          done: 'Komentář k úloze přidán',
+          pending: 'Přidávám komentář k úloze'
+        },
+        kanban_complete: {
+          done: 'Úloha dokončena',
+          pending: 'Dokončuji úlohu'
+        },
+        kanban_create: {
+          done: 'Úloha vytvořena',
+          pending: 'Vytvářím úlohu'
+        },
+        kanban_heartbeat: {
+          done: 'Průběh úlohy aktualizován',
+          pending: 'Aktualizuji průběh úlohy'
+        },
+        kanban_link: {
+          done: 'Úlohy propojeny',
+          pending: 'Propojuji úlohy'
+        },
+        kanban_list: {
+          done: 'Úlohy zkontrolovány',
+          pending: 'Kontroluji úlohy'
+        },
+        kanban_request_changes: {
+          done: 'Vyžádány změny úlohy',
+          pending: 'Žádám o změny úlohy'
+        },
+        kanban_request_review: {
+          done: 'Vyžádána kontrola úlohy',
+          pending: 'Žádám o kontrolu úlohy'
+        },
+        kanban_schedule: {
+          done: 'Úloha naplánována',
+          pending: 'Plánuji úlohu'
+        },
+        kanban_show: {
+          done: 'Úloha otevřena',
+          pending: 'Otevírám úlohu'
+        },
+        kanban_unblock: {
+          done: 'Úloha odblokována',
+          pending: 'Odblokovávám úlohu'
+        },
+        manage_connections: {
+          done: 'Připojení zkontrolována',
+          pending: 'Kontroluji připojení'
+        },
+        session_search: {
+          done: 'Dřívější chaty prohledány',
+          pending: 'Prohledávám dřívější chaty'
+        },
+        skill_manage: {
+          done: 'Dovednost aktualizována',
+          pending: 'Aktualizuji dovednost'
+        },
+        skill_view: {
+          done: 'Dovednost načtena',
+          pending: 'Načítám dovednost'
+        },
+        skills_list: {
+          done: 'Dovednosti zkontrolovány',
+          pending: 'Kontroluji dovednosti'
         }
       }
     }
@@ -8335,6 +8598,11 @@ export const csOverrides = {
       description: 'Zobrazuje postranní panel pro mobilní rozhraní.',
       toggle: open => `${open ? 'Zobrazit' : 'Skrýt'} postranní panel`
     }
+  },
+  previewDraft: {
+    discardBody: label => `V souboru „${label}“ máte neuložené změny. Pokud je zahodíte, nepůjde je obnovit.`,
+    discardConfirm: 'Zahodit změny',
+    discardTitle: 'Zahodit neuložené změny?'
   }
 } satisfies TranslationOverrides
 

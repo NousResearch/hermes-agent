@@ -1,7 +1,7 @@
 name: hermes-mesh
 title: Hermes Mesh
 repo: https://github.com/MeshChiefOfficial/hermes-mesh
-sha: "3c901de12637f55751e66ee70214c7cc213c18a5"
+sha: "2d7942eb45f6e9caa7157005c93b7e9cb096c9e3"
 version: "2.5.4"
 description: |
   Mobile and web companion host for Hermes Agent with per-project chats, stylized
@@ -25,7 +25,7 @@ tier: community
 category: platform
 docs_url: https://meshchief.com/hermes/
 requires_hermes: ">=0.23.0"
-image: https://raw.githubusercontent.com/MeshChiefOfficial/hermes-mesh/3c901de12637f55751e66ee70214c7cc213c18a5/assets/icon.png
+image: https://raw.githubusercontent.com/MeshChiefOfficial/hermes-mesh/2d7942eb45f6e9caa7157005c93b7e9cb096c9e3/assets/icon.png
 readme: true
 platforms:
   - linux

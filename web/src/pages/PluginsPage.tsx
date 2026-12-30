@@ -6,7 +6,13 @@ import { externalUrlTarget } from "@hermes/shared";
 import { api } from "@/lib/api";
 import { runDashboardPluginUpdate } from "@/lib/plugin-update";
 import { InstalledPluginsHeader } from "@/pages/PluginsPage_updateAll";
-import { setupHasDetails, setupHasInstallableSteps } from "@/lib/memory-provider-setup";
+import {
+  isNotActiveYet,
+  needsCredentials,
+  setupHasDetails,
+  setupHasInstallableSteps,
+  withOpenedSetup,
+} from "@/lib/memory-provider-setup";
 import type {
   CatalogEntry,
   CatalogRemovedEntry,
@@ -489,6 +495,8 @@ export default function PluginsPage() {
     try {
       const result = await api.setupMemoryProvider(provider, currentVisibleMemoryValues());
       setMemorySetupResults(result.results);
+      const setup = result.status?.setup;
+      if (setup) setMemoryConfig((current) => (current ? { ...current, setup } : current));
       const failed = result.results.filter((row) => row.status === "failed");
       if (failed.length) {
         const names = Array.from(new Set(failed.map((row) => row.name))).join(", ");
@@ -584,8 +592,12 @@ export default function PluginsPage() {
                     <div className="flex flex-wrap items-center gap-2">
                       <Label htmlFor="mem-provider">{t.pluginsPage.memoryProviderLabel}</Label>
                       {selectedMemoryName && selectedMemoryInfo && (
-                        <Badge tone={MEMORY_STATUS_TONE[selectedMemoryInfo.status]}>
-                          {MEMORY_STATUS_LABEL[selectedMemoryInfo.status]}
+                        <Badge
+                          tone={isNotActiveYet(selectedMemoryInfo) ? "secondary" : MEMORY_STATUS_TONE[selectedMemoryInfo.status]}
+                        >
+                          {isNotActiveYet(selectedMemoryInfo)
+                            ? "not active yet"
+                            : MEMORY_STATUS_LABEL[selectedMemoryInfo.status]}
                         </Badge>
                       )}
                       {selectedMemoryName && selectedMemoryName === providers.memory_provider && (
@@ -636,12 +648,12 @@ export default function PluginsPage() {
                     <MemoryProviderSetupHint
                       installing={memorySetupBusy}
                       onInstall={() => void onSetupMemoryProvider()}
-                      provider={selectedMemoryInfo}
+                      provider={withOpenedSetup(selectedMemoryInfo, memoryConfig)}
                       results={memorySetupResults}
                     />
                   )}
 
-                  {selectedMemoryName && selectedMemoryInfo?.status === "needs_config" && (
+                  {selectedMemoryName && selectedMemoryInfo && needsCredentials(selectedMemoryInfo, memoryConfig) && (
                     <p className="border border-warning/50 px-3 py-2 text-xs text-warning">
                       Provider dependencies are installed. Add the required credentials or self-hosted URL below, then save the provider.
                     </p>

@@ -1648,6 +1648,8 @@ export interface MemoryProviderInfo {
   configured: boolean;
   status: "ready" | "needs_config" | "unavailable" | "missing";
   setup?: MemoryProviderSetupInfo;
+  /** Listed without loading it: its real readiness comes from its settings, once opened. */
+  not_loaded?: boolean;
 }
 
 export interface MemoryStatus {

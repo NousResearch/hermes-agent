@@ -42,6 +42,7 @@ from hermes_cli.browser_connect import (
     launch_chrome_debug, local_port_in_use, manual_chrome_debug_command)
 from hermes_cli.cli_browser_gateway import _normalize_cdp_url
 from hermes_cli.cli_loops_mixin import AutomaticPrompt, queue_slash_turn
+from hermes_cli.cli_stream_mixin import expand_paste_references
 from hermes_cli.cli_commands_handoff import CLIHandoffMixin, _db_unavailable_line
 
 
@@ -1507,6 +1508,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             mgr, _command_arg(cmd), authorize_gate=lambda: None,
             progress=lambda text: _cp(_dim_line(text)),
             last_user_message=last_user_message_content(getattr(self, "conversation_history", None)),
+            expand=expand_paste_references,
         )
         for line in result.output.splitlines():
             _cp(f"  {line}")

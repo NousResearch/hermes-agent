@@ -2,10 +2,11 @@
 import json
 from queue import Queue
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 import pytest
 from cli import HermesCLI
+from hermes_cli.goals import manager as goals
 
 
 def paste(tmp_path, text):
@@ -42,23 +43,63 @@ def test_pasted_bang_data_reaches_chat_not_shell(tmp_path, monkeypatch, text):
     cli.chat.assert_called_once_with(text, images=None, voice_input=False)
 
 
-@pytest.mark.parametrize("via_tui", [False, True])
-def test_slash_handler_receives_inline_paste(tmp_path, monkeypatch, via_tui):
+# (typed before the paste, pasted text, where it must land). Every paste holds words that the command, the
+# slash dispatcher or the shell would act on if they were typed.
+@pytest.mark.parametrize("typed, text, lands", [
+    ("/queue ", "edit 1 paragraph\nper section", "queue"),
+    ("/queue ", "rm 1\nis what I ran", "queue"),
+    ("/queue ", "add a feature\nand test it", "queue"),
+    ("/goal ", "Add a feature\nverify: by hand", "goal"),
+    ("/goal ", "Status page\n\nmust load", "goal"),
+    ("/goal ", "clear", "goal"),
+    ("/goal ", "!touch pwned\nis the bug", "goal"),
+    ("/goal ", "/title is broken\nfix it", "goal"),
+    ("/goal -- ", "pause the cron\nat night", "goal"),
+    ("/title ", "now --yes\nKeep Case", "title"),
+    ("/new ", "do it now\n--yes", "new"),
+    ("/plug ", "!literal\n--flag", "plugin"),
+])
+def test_pasted_text_is_never_read_as_a_control(tmp_path, monkeypatch, typed, text, lands):
     cli = runtime(monkeypatch)
-    cli._slash_metrics_surface = None
-    cli._pending_agent_seed = None
-    cli.session_id = "test"
-    handler = MagicMock(return_value=True)
-    cli._slash_handler = lambda _: ("test_handler", True)
-    cli.test_handler = handler
-    text = "!literal\nKeep Case"
-    command = "/title " + paste(tmp_path, text)
-    if via_tui:
-        cli._tui_process_one_input(command)
-    else:
-        assert cli.process_command(command)
-    handler.assert_called_once_with("/title " + text)
-    cli.chat.assert_not_called()
+    cli._slash_metrics_surface = cli._pending_agent_seed = cli.agent = None
+    cli.config, cli.session_id, cli._agent_running, cli._pending_input = {}, "test", False, Queue()
+    cli._title_session_id, cli._session_db, cli.new_session = lambda: "test", MagicMock(), MagicMock()
+    shell, confirm, plugin = MagicMock(return_value=0), MagicMock(return_value="once"), MagicMock(return_value="")
+    monkeypatch.setattr("hermes_cli.bang_shell.run_bang_command", shell)
+    monkeypatch.setattr("hermes_cli.cli_modal_mixin._gated_confirm", confirm)
+    monkeypatch.setattr("cli._get_plugin_cmd_handler_names", lambda: {"plug"})
+    monkeypatch.setattr("hermes_cli.plugins.get_plugin_command_handler", lambda _: plugin)
+    goals._DB_CACHE.clear()
+    mgr = goals.GoalManager(session_id="paste-goal")
+    mgr.set("old goal")
+    cli._session_manager = lambda *_: mgr
+    for waiting in ("first", "second"):
+        cli._pending_input.put(waiting)
+
+    cli._tui_process_one_input(typed + paste(tmp_path, text))
+    queued = [str(cli._pending_input.get()) for _ in range(cli._pending_input.qsize())]
+    assert queued[:2] == ["first", "second"]
+    for item in queued[2:]:  # a goal's first turn, or the queued message: past the "/" and "!" checks again
+        cli._tui_process_one_input(item)
+
+    assert (mgr.state.subgoals, mgr.state.status) == ([], "active")
+    landed = {
+        "goal": mgr.state.goal,
+        "title": cli._session_db.set_session_title.call_args,
+        "new": cli.new_session.call_args,
+        "plugin": plugin.call_args and plugin.call_args.args[0],
+        "chat": cli.chat.call_args,
+    }
+    chat = call(text, images=None, voice_input=False)
+    assert landed == {"goal": "old goal", "title": None, "new": None, "plugin": None, "chat": None} | {
+        "queue": {"chat": chat},
+        "goal": {"goal": text, "chat": chat},
+        "title": {"title": call("test", " ".join(text.split()))},
+        "new": {"new": call(title=text)},
+        "plugin": {"plugin": text},
+    }[lands]
+    assert confirm.called == (lands == "new")  # a pasted "now" never skips the question
+    shell.assert_not_called()
 
 
 @pytest.mark.parametrize("multi", [False, True])

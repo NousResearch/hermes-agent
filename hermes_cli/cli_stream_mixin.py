@@ -70,6 +70,27 @@ def _pop_call_entry(entries_by_name: dict, name, call_id):
     return value
 
 
+def expand_paste_references(text: str | None) -> str:
+    """Expand [Pasted text #N -> file] placeholders into file contents."""
+    from cli import logger
+    if not isinstance(text, str) or "[Pasted text #" not in text:
+        return text or ""
+    paste_ref_re = re.compile(r'\[Pasted text #\d+: \d+ lines \u2192 (.+?)\]')
+
+    def _expand_ref(match):
+        path = Path(match.group(1))
+        # try/except rather than path.exists(): the paste file may be deleted between
+        # check and read (TOCTOU), silently dropping the input.
+        try:
+            # See #17666.
+            return path.read_text(encoding="utf-8-sig")
+        except OSError:
+            logger.warning("Paste file gone or unreadable, returning placeholder: %s", path)
+            return match.group(0)
+
+    return paste_ref_re.sub(_expand_ref, text)
+
+
 class CLIStreamMixin:
     """Streaming output, reasoning preview, tool progress callbacks, and busy-command spinner for the interactive CLI"""
 
@@ -236,24 +257,7 @@ class CLIStreamMixin:
         return "\n".join(preview_lines)
 
     def _expand_paste_references(self, text: str | None) -> str:
-        """Expand [Pasted text #N -> file] placeholders into file contents."""
-        from cli import logger
-        if not isinstance(text, str) or "[Pasted text #" not in text:
-            return text or ""
-        paste_ref_re = re.compile(r'\[Pasted text #\d+: \d+ lines \u2192 (.+?)\]')
-
-        def _expand_ref(match):
-            path = Path(match.group(1))
-            # try/except rather than path.exists(): the paste file may be deleted between
-            # check and read (TOCTOU), silently dropping the input.
-            try:
-                # See #17666.
-                return path.read_text(encoding="utf-8-sig")
-            except OSError:
-                logger.warning("Paste file gone or unreadable, returning placeholder: %s", path)
-                return match.group(0)
-
-        return paste_ref_re.sub(_expand_ref, text)
+        return expand_paste_references(text)
 
     def _print_user_message_preview(self, user_input: str) -> None:
         """Render a user message using the normal chat scrollback style."""

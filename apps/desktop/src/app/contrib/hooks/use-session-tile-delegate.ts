@@ -48,7 +48,7 @@ import {
 } from '@/store/session-states'
 import { showProvisionalTileMessages } from '@/store/tile-provisional-transcript'
 import { loadTranscriptTail, saveTranscriptTail } from '@/store/transcript-tail-cache'
-import type { SessionMessagesResponse, SessionResumeResult, SessionRuntimeInfo } from '@/types/hermes'
+import type { SessionInfo, SessionMessagesResponse, SessionResumeResult, SessionRuntimeInfo } from '@/types/hermes'
 
 import { refreshCronRunWriteGate } from '../../cron/open-cron-run'
 import { modelPickKey } from '../../session/hooks/model-pick-ledger'
@@ -277,7 +277,7 @@ function mergeTileTranscript(
 }
 
 interface SessionTileDelegateParams {
-  archiveSession: (storedSessionId: string) => Promise<unknown>
+  archiveSession: (storedSessionId: string, row?: SessionInfo) => Promise<unknown>
   branchLoadedSession: ReturnType<typeof useSessionActions>['branchLoadedSession']
   branchStoredSession: (storedSessionId: string) => Promise<unknown>
   executeSlashCommand: ReturnType<typeof usePromptActions>['executeSlashCommand']
@@ -547,8 +547,8 @@ export function useSessionTileDelegate({
     }
 
     setSessionTileDelegate(trackDesktopChats({
-      archiveSession: async storedSessionId => {
-        await archiveSession(storedSessionId)
+      archiveSession: async (storedSessionId, row) => {
+        await archiveSession(storedSessionId, row)
       },
       branchSession: async storedSessionId => {
         await branchStoredSession(storedSessionId)

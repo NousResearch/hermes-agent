@@ -886,10 +886,26 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   useBackgroundQueueDrain({ enabled: true, runtimeIdByStoredSessionIdRef, selectedStoredSessionId, submitText })
   useOwnerQueueReconcile(requestGateway)
 
+  // The row and tab menus reuse this verb on archived chats, so it restores
+  // there (#98813). The clicked row's flag is what the menu showed, so it decides;
+  // the caches are only a fallback for callers that pass no row. The row
+  // also carries the owner, so either verb reaches the machine that owns it.
+  const archiveOrRestoreSession = useCallback(
+    (sessionId: string, row?: SessionInfo): Promise<unknown> => {
+      const isArchived = row
+        ? row.archived === true
+        : ownerLookupSessionRows().some(r => r.archived === true && sessionMatchesStoredId(r, sessionId)) ||
+          $archivedSessions.get().some(r => sessionMatchesStoredId(r, sessionId))
+
+      return isArchived ? unarchiveSession(sessionId, row) : archiveSession(sessionId, row)
+    },
+    [archiveSession, unarchiveSession]
+  )
+
   // Session-tile delegate (resume/submit/interrupt/slash + the session verbs
   // the tile TAB menu needs, without touching the primary view).
   useSessionTileDelegate({
-    archiveSession,
+    archiveSession: archiveOrRestoreSession,
     branchLoadedSession,
     branchStoredSession,
     executeSlashCommand,
@@ -1148,18 +1164,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   const nextActions: WiringActions = {
     onAddContextRef: composer.addContextRefAttachment,
     onAddUrl: url => composer.addContextRefAttachment(`@url:${formatRefValue(url)}`, url),
-    // The row menu reuses this verb on archived rows, so it restores there
-    // (#98813). The clicked row's flag is what the menu showed, so it decides;
-    // the caches are only a fallback for callers that pass no row. The row
-    // also carries the owner, so either verb reaches the machine that owns it.
-    onArchiveSession: (sessionId, row) => {
-      const isArchived = row
-        ? row.archived === true
-        : ownerLookupSessionRows().some(r => r.archived === true && sessionMatchesStoredId(r, sessionId)) ||
-          $archivedSessions.get().some(r => sessionMatchesStoredId(r, sessionId))
-
-      void (isArchived ? unarchiveSession(sessionId, row) : archiveSession(sessionId, row))
-    },
+    onArchiveSession: (sessionId, row) => void archiveOrRestoreSession(sessionId, row),
     onAttachDroppedItems: composer.attachDroppedItems,
     onAttachImageBlob: composer.attachImageBlob,
     onAttachPastedText: composer.attachPastedText,

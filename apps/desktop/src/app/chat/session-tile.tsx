@@ -1245,6 +1245,7 @@ export function stackSessionTilesIntoMain(): void {
  *  Same class as the TreeGroup fix (#72245): derive narrowly, bail out unless
  *  the derived values change. */
 function useTileMenuRow(storedSessionId: string): {
+  archived: boolean
   ownerRoute?: SessionOwnerRoute
   pinId: string
   profile?: string
@@ -1271,6 +1272,7 @@ function useTileMenuRow(storedSessionId: string): {
     const pinId = stored ? sessionPinId(stored) : storedSessionId
     const title = tileTitle(storedSessionId)
     const profile = stored?.profile
+    const archived = stored?.archived === true
     const renameable = workspaceSessionRenameable(tileWorkspaceScope(storedSessionId))
     // The menu's Pin/Unpin label follows the row's backend flag too (a server-flag-only pin the
     // local set never adopted), so a flip has to move the memo key or the open menu keeps the
@@ -1281,6 +1283,7 @@ function useTileMenuRow(storedSessionId: string): {
     const ownerRoute = tileOwnerRoute($sessionTiles.get(), stored ? [stored] : [], storedSessionId)
 
     const key = [
+      archived,
       ownerRoute?.connectionId,
       ownerRoute?.profile,
       ownerRoute?.targetProfile,
@@ -1292,7 +1295,7 @@ function useTileMenuRow(storedSessionId: string): {
     ].join('\u0000')
 
     if (cache.current?.key !== key) {
-      cache.current = { key, value: { ownerRoute, pinId, profile, renameable, rowPinned, title } }
+      cache.current = { key, value: { archived, ownerRoute, pinId, profile, renameable, rowPinned, title } }
     }
 
     return cache.current.value
@@ -1315,14 +1318,16 @@ interface SessionTabMenuTarget {
  *  generic over stored ids, primary included). One source for the right-click
  *  menu and the phone picker's button menu, so the two never drift. */
 export function useSessionTabActions({ onClose, onHideTabBar, storedSessionId, tabPaneId }: SessionTabMenuTarget) {
-  const { ownerRoute, pinId, profile, renameable, rowPinned, title } = useTileMenuRow(storedSessionId)
+  const { archived, ownerRoute, pinId, profile, renameable, rowPinned, title } = useTileMenuRow(storedSessionId)
   const pinnedSessionIds = useStore($pinnedSessionIds)
   const stored = tileStoredRow(storedSessionId)
   // A backend pin the local set has not adopted yet is still a pin: unpin it instead of re-pinning.
   const pinned = pinnedSessionIds.includes(pinId) || rowPinned
 
   return {
-    onArchive: () => void sessionTileDelegate()?.archiveSession(storedSessionId),
+    archived,
+    // The row decides, as in the sidebar: an archived chat is restored, never archived twice.
+    onArchive: () => void sessionTileDelegate()?.archiveSession(storedSessionId, stored),
     onBranch: () => void sessionTileDelegate()?.branchSession(storedSessionId),
     onClose,
     onDelete: () => void sessionTileDelegate()?.deleteSession(storedSessionId),

@@ -5,6 +5,7 @@ import type { SessionInfo } from '@/hermes'
 import { setSessionArchived } from '@/hermes'
 import { translateNow, useI18n } from '@/i18n'
 import { forgetArchivedSession, rememberArchivedSession, undoArchiveEntry } from '@/store/archive-undo'
+import { retireArchivedOwnerRow } from '@/store/archived-owner-rows'
 import { currentGatewaySwitchToken, isCurrentGatewaySwitch } from '@/store/gateway-switch'
 import { $pinnedSessionIds } from '@/store/layout'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
@@ -144,6 +145,9 @@ export function useArchiveActions({
         $archivedSessions.set(
           $archivedSessions.get().filter(session => !sessionMatchesStoredId(session, storedSessionId))
         )
+
+        // Its open tab reads the parked archived copy; a listed row takes over from here.
+        retireArchivedOwnerRow(storedSessionId, archived)
 
         if (archived) {
           // Lift any optimistic eviction so the grouped tree shows it again,

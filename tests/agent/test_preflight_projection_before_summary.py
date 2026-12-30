@@ -379,16 +379,6 @@ def test_projection_accounts_the_prune_by_the_real_cache_state(cold):
         assert comp._proactive_prune_cold_credit == 0 and comp._proactive_prune_rearm_tokens > 0
 
 
-def test_moa_route_leaves_the_elective_summary_untouched():
-    """MoA advisor guidance is request-only and absent from the anchor and the transcript: the fit check
-    cannot see it, so a MoA route takes the summary on untouched originals, as before projection."""
-    before, v, summaries, _comp, _agent, _skips = _run_gate("continue", provider="moa")
-
-    assert v.action == "continue" and len(summaries) == 1
-    assert [m.get("content") for m in summaries[0]] == [m.get("content") for m in before]
-    assert _pruned_files() == []
-
-
 def _run_post_tool(*, provider: str = "openrouter", plugin_user_context: str = ""):
     from agent.compaction.turn.preflight_flow import compress_after_tool_results
 

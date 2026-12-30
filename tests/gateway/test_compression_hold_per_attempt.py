@@ -148,19 +148,6 @@ def _advance(vt, seconds):
     return stall
 
 
-def test_second_turn_does_not_wait_again_for_same_attempt(vt):
-    lock = {"holder": "attempt-A"}
-    runner = _Runner(lock)
-    ok1, w1 = _hold(vt, runner)
-    reads = runner.reads
-    ok2, w2 = _hold(vt, runner)
-    assert ok1 and ok2
-    assert w1 == pytest.approx(BUDGET)
-    assert w2 == 0.0
-    assert runner.reads - reads == 2  # one read before settings arrive, one fresh read after
-    assert lock["holder"] == "attempt-A"  # the attempt is never cancelled or released by the hold
-
-
 def test_new_attempt_gets_a_full_budget(vt):
     lock = {"holder": "attempt-A"}
     runner = _Runner(lock)

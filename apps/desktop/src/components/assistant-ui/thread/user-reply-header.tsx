@@ -131,7 +131,7 @@ export const UserReplyActionButton: FC<{ label: string; onReply: () => void; tou
   <Tip label={label}>
     <button
       aria-label={label}
-      className={cn('pointer-events-auto', touch ? 'size-8' : 'size-5', USER_ACTION_ICON_BUTTON_CLASS)}
+      className={cn('pointer-events-auto', touch ? 'size-8' : 'size-6', USER_ACTION_ICON_BUTTON_CLASS)}
       onClick={event => {
         event.preventDefault()
         event.stopPropagation()
@@ -143,7 +143,7 @@ export const UserReplyActionButton: FC<{ label: string; onReply: () => void; tou
       }}
       type="button"
     >
-      <Codicon name="reply" size={USER_ACTION_ICON_SIZE} />
+      <Codicon name="reply" size="0.875rem" />
     </button>
   </Tip>
 )

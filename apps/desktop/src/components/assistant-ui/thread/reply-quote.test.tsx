@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { markActiveComposer } from '@/app/chat/composer/focus'
@@ -23,7 +23,7 @@ stubThreadViewportSize()
 
 const SCOPE = { ...MAIN_COMPOSER_SCOPE, sessionKey: 'chat-1' }
 
-function Harness({ messages }: { messages: ThreadMessage[] }) {
+function Harness({ messages, onRestoreToMessage }: { messages: ThreadMessage[]; onRestoreToMessage?: () => void }) {
   const runtime = useExternalStoreRuntime<ThreadMessage>({
     messages,
     isRunning: false,
@@ -33,7 +33,7 @@ function Harness({ messages }: { messages: ThreadMessage[] }) {
   return (
     <ComposerScopeProvider value={SCOPE}>
       <AssistantRuntimeProvider runtime={runtime}>
-        <Thread sessionKey="chat-1" />
+        <Thread onRestoreToMessage={onRestoreToMessage} sessionKey="chat-1" />
       </AssistantRuntimeProvider>
     </ComposerScopeProvider>
   )
@@ -61,6 +61,19 @@ describe('reply / quote-reply (HADESK-838)', () => {
       expect(replyTargetFor('chat-1')).toMatchObject({ author: 'user', excerpt: 'first question', messageId: 'user-1' })
     )
     expect(replyTargetFor('chat-2')).toBeUndefined()
+  })
+
+  it('draws Reply and Restore at one size, with arrows that do not look alike (#179083)', async () => {
+    render(<Harness messages={[userMessage('user-1', 'first question'), assistantMessage()]} onRestoreToMessage={vi.fn()} />)
+
+    const restore = await screen.findByRole('button', { name: 'Restore checkpoint' })
+    const reply = within(restore.parentElement!).getByRole('button', { name: 'Reply' })
+    const glyph = (button: HTMLElement) => button.querySelector<HTMLElement>('.codicon')!
+
+    expect(reply.className).toBe(restore.className)
+    expect(glyph(reply).style.fontSize).toBe(glyph(restore).style.fontSize)
+    // `discard` is the other left-pointing arrow, in both icon sets.
+    expect(glyph(restore).classList).not.toContain('codicon-discard')
   })
 
   it('renders the persisted quote header and pulses the target on click', async () => {

@@ -326,7 +326,7 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
       {showStop ? (
         <button
           aria-label={copy.stop}
-          className={cn('pointer-events-auto', touch ? 'size-11' : 'size-5', USER_ACTION_ICON_BUTTON_CLASS)}
+          className={cn('pointer-events-auto', touch ? 'size-11' : 'size-6', USER_ACTION_ICON_BUTTON_CLASS)}
           onClick={event => {
             event.preventDefault()
             event.stopPropagation()
@@ -356,7 +356,8 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
             }}
             type="button"
           >
-            <Codicon name="discard" size="0.875rem" />
+            {/* Not `discard`: beside Reply, its arrow reads as a second Reply. */}
+            <Codicon name="debug-restart" size="0.875rem" />
           </button>
         </Tip>
       ) : null}

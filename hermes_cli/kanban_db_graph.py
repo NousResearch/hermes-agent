@@ -3,12 +3,9 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from typing import TYPE_CHECKING, Any, Optional
+from typing import Any, Callable, Optional
 
 from hermes_cli.kanban_triage.hold import is_loop_parked, release_loop_park
-
-if TYPE_CHECKING:
-    from hermes_cli.kanban_triage.promote import ProposalInput
 
 
 def inherit_creator_origin(
@@ -96,7 +93,7 @@ def _validate_children_graph(children: list) -> None:
 def decompose_triage_task(
     conn: sqlite3.Connection, task_id: str, *, root_assignee: Optional[str], children: list[dict],
     author: Optional[str] = None, auto_promote: bool = True, allow_loop_parked: bool = False,
-    expected: Optional[ProposalInput] = None,
+    accept: Optional[Callable[[sqlite3.Row], bool]] = None,
 ) -> Optional[list[str]]:
     """Fan a triage task out into children and move the root to ``todo``; the root
     waits on every child and wakes (``ready``) when all are done.
@@ -128,7 +125,7 @@ def decompose_triage_task(
         ).fetchone()
         if root_row is None or root_row["status"] != "triage" or (not allow_loop_parked and is_loop_parked(conn, task_id)):
             return None
-        if expected is not None and not expected.matches(root_row):
+        if accept is not None and not accept(root_row):
             return None
         # Dependency links alone do not imply lineage. The completion event is
         # committed with the graph, and survives re-triage or unlinking.

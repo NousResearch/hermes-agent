@@ -4,27 +4,16 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from typing import Any, NamedTuple, Optional
+from typing import Any, Callable, Optional
 
 from hermes_cli import kanban_db as kb
 from hermes_cli.kanban_triage.hold import is_loop_parked, release_loop_park
 
 
-class ProposalInput(NamedTuple):
-    """Card fields that determine the prompt and routing for automatic decomposition."""
-
-    title: str
-    body: Optional[str]
-    assignee: Optional[str]
-
-    def matches(self, row: sqlite3.Row) -> bool:
-        return self == (row["title"], row["body"], row["assignee"])
-
-
 def specify_triage_task(
     conn: sqlite3.Connection, task_id: str, *, title: Optional[str] = None,
     body: Optional[str] = None, assignee: Optional[str] = None, author: Optional[str] = None,
-    allow_loop_parked: bool = False, expected: Optional[ProposalInput] = None,
+    allow_loop_parked: bool = False, accept: Optional[Callable[[sqlite3.Row], bool]] = None,
 ) -> bool:
     """Update title/body/assignee (when given) and move ``triage -> todo`` in one
     txn; False when no longer in triage or the proposal is stale. Lands in ``todo`` (not ``ready``) so parent
@@ -41,7 +30,7 @@ def specify_triage_task(
         ).fetchone()
         if existing is None or (not allow_loop_parked and is_loop_parked(conn, task_id)):
             return False
-        if expected is not None and not expected.matches(existing):
+        if accept is not None and not accept(existing):
             return False
         sets: list[str] = ["status = 'todo'"]
         params: list[Any] = []

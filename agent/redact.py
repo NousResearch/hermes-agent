@@ -47,6 +47,7 @@ from agent.redact_pattern_shape import _pattern_structure
 from agent.redact_secret_sources import redact_secret_source_values
 from agent.redact_spaced_cfg import redact_spaced_cfg_assignments
 from agent.redact_zhipu import _ZHIPU_API_KEY_RE
+from agent.redaction.sent_key import hide_logged_keys
 from agent.redact_vault_values import (  # re-exported: callers import these from agent.redact
     clear_vault_redaction_values,
     redact_registered_vault_values,
@@ -1977,9 +1978,10 @@ class RedactingFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         # Other handlers must receive the original message and exception cache.
         safe_record = copy.copy(record)
-        safe_record.msg = _LOG_UNSAFE_CHARS.sub(" ", redact_sensitive_text(record.getMessage()))
+        hide = hide_logged_keys(redact_sensitive_text, record)
+        safe_record.msg = _LOG_UNSAFE_CHARS.sub(" ", hide(record.getMessage()))
         safe_record.args = None
-        formatted = redact_log_urls(redact_sensitive_text(super().format(safe_record)))
+        formatted = redact_log_urls(hide(super().format(safe_record)))
         # aiohttp's access line carries the raw request target, and webhook platforms that cannot
         # send headers authenticate in the query string (BlueBubbles ``?password=``). An adapter's
         # own ``access_log=None`` does not reach the shared listener that serves multiplexed

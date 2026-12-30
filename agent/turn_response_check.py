@@ -13,6 +13,7 @@ import logging
 import time
 from typing import Any, Dict, Optional
 
+from agent.api_error_summary import without_sent_key
 from agent.codex_persistent_turn import (
     PERSISTENT_REJECTED, refused_persistent_response, refused_persistent_result, refused_response_status,
     request_accepted,
@@ -357,6 +358,7 @@ def retry_invalid_response(
         status_code=getattr(getattr(response, "error", None), "code", None),
         retry_count=retry_count, max_retries=max_retries, retryable=True, reason="invalid_response",
     )
+    error_details = [without_sent_key(agent, detail) for detail in error_details]  # the hook above gets the exact text
     # Retry status is buffered and only surfaced if every retry+fallback exhausts.
     thinking_spinner = stop_thinking_spinner(agent, thinking_spinner)
 
@@ -391,7 +393,7 @@ def retry_invalid_response(
     )
     agent._buffer_vprint(f"⚠️  Invalid API response (attempt {retry_count}/{max_retries}): {', '.join(error_details)}")
     agent._buffer_vprint(f"   🏢 Provider: {provider_name}")
-    agent._buffer_vprint(f"   📝 Provider message: {agent._clean_error_message(error_msg)}")
+    agent._buffer_vprint(f"   📝 Provider message: {agent._clean_error_message(without_sent_key(agent, error_msg))}")
     agent._buffer_vprint(f"   ⏱️  {_failure_hint}")
 
     if retry_count >= max_retries:

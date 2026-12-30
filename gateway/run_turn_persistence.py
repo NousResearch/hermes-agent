@@ -1082,7 +1082,9 @@ class GatewayTurnPersistenceMixin:
             return record_unexecuted_failure(launch_credentials_copy(e), 'launch_credentials_unavailable')
         # A local client (CLI, TUI, Desktop) is the operator at this host: its result carries the
         # real cause, so its details line is not the chat apology with the log pointer cut off.
-        local_error = f"{error_type_name(e)}: {e}"[:500] if source.platform == Platform.LOCAL else None
+        from agent.api_error_summary import without_sent_key
+        local_error = (without_sent_key(None, f"{error_type_name(e)}: {e}", e, 500)
+                       if source.platform == Platform.LOCAL else None)
         return record_unexecuted_failure(self._hmwa_add_failed_turn_notice(
             t("gateway.errors.generic_failed_with_hint", hint=status_hint), PARTIAL_FAILED_TURN_NOTICE,
         ), error=local_error)
@@ -1119,7 +1121,8 @@ class GatewayTurnPersistenceMixin:
         provider = getattr(turn_agent, "provider", None)
         label = provider_label_for(provider) if provider else "The provider"
         return record_unexecuted_failure(
-            "⚠️ " + content_policy_copy(label=label, summary=ApiErrorSummaryMixin._summarize_api_error(e)),
+            "⚠️ " + content_policy_copy(label=label, summary=ApiErrorSummaryMixin._summarize_api_error(
+                e, api_key=getattr(turn_agent, "api_key", None))),
             "content_policy_blocked")
 
     def _hmwa_discard_stale_result(self, source, _quick_key, run_generation):

@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.compaction.conversation_compression import COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE
+from agent.api_error_summary import without_sent_key
 from agent.audio_eviction_policy import recover_audio_too_large
 from agent.image_replay import recover_replay_too_large
 from agent.native_video import recover_video_refused
@@ -372,7 +373,7 @@ def _print_nous_401_diagnostics(agent: Any, api_error: Exception) -> None:
     try:
         _body = getattr(api_error, "body", None) or getattr(api_error, "response", None)
         if _body is not None:
-            _body_text = str(_body)[:200]
+            _body_text = without_sent_key(agent, str(_body), api_error, 200)
     except Exception:
         pass
     _plines(agent, "🔐 Nous 401 — Portal authentication failed.")
@@ -1428,10 +1429,8 @@ def log_api_error_attempt(
             f"   🌐 Endpoint: {_base}",
         )
         if status_code and status_code < 500:
-            _err_body = getattr(api_error, "body", None)
-            _err_body_str = str(_err_body)[:300] if _err_body else None
-            if _err_body_str:
-                _blines(agent, f"   📋 Details: {_err_body_str}")
+            if _err_body := getattr(api_error, "body", None):
+                _blines(agent, f"   📋 Details: {without_sent_key(agent, str(_err_body), api_error, 300)}")
         _blines(agent, f"   ⏱️  Elapsed: {elapsed_time:.2f}s  Context: {len(api_messages)} msgs, ~{approx_tokens:,} tokens")
 
     if agent._is_openrouter_url() and "support tool use" in error_msg:
@@ -1590,7 +1589,7 @@ def validate_response_shape(agent: Any, response: Any) -> tuple[bool, list[str]]
             )
             logger.warning(
                 "Codex response status='%s' (error=%s). Routing to fallback. %s",
-                _codex_resp_status, _codex_error_msg, agent._client_log_context(),
+                _codex_resp_status, without_sent_key(agent, str(_codex_error_msg)), agent._client_log_context(),
             )
             return True, [f"response.status={_codex_resp_status}: {_codex_error_msg}"]
         # Stream backfill may have failed but normalize can still recover from output_text.

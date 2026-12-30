@@ -44,6 +44,7 @@ from agent.provider_error_resets import (
 )
 from agent.retry_utils import in_flight_credit_hold, reset_delay_from_message, reset_envelope, retry_error_source
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
+from agent.api_error_summary import error_debug_info
 from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot, live_pool_entry
 from utils import base_url_host_matches, base_url_hostname, env_var_enabled, atomic_json_write
 logger = logging.getLogger(__name__)
@@ -1049,22 +1050,6 @@ def extract_reasoning(agent, assistant_message) -> Optional[str]:
     return "\n\n".join(parts) if parts else None
 
 
-def _api_error_debug_info(error: Exception) -> dict[str, Any]:
-    info: dict[str, Any] = {"type": type(error).__name__, "message": str(error)}
-    info.update({
-        k: v for k in ("status_code", "request_id", "code", "param", "type", "body")
-        if (v := getattr(error, k, None)) is not None
-    })
-    response_obj = getattr(error, "response", None)
-    if response_obj is not None:
-        try:
-            info["response_status"] = getattr(response_obj, "status_code", None)
-            info["response_text"] = response_obj.text
-        except Exception as e:
-            run_agent_logger.debug("Could not extract error response details: %s", e)
-    return info
-
-
 def dump_api_request_debug(
     agent, api_kwargs: dict[str, Any], *, reason: str, error: Optional[Exception] = None
 ) -> Optional[Path]:
@@ -1095,7 +1080,7 @@ def dump_api_request_debug(
             },
         }
         if error is not None:
-            dump_payload["error"] = _api_error_debug_info(error)
+            dump_payload["error"] = error_debug_info(agent, error)
         # Sanitize the session ID (may come from an untrusted X-Hermes-Session-Id header) so a
         # "../"-shaped ID cannot write outside logs_dir.
         safe_sid = safe_session_filename_component(agent.session_id)

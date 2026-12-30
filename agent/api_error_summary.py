@@ -6,14 +6,18 @@ Extracted from ``run_agent.py``; every method resolves through ``AIAgent``'s MRO
 """
 import functools
 import json
+import logging
 import re
+import sys
 from collections.abc import Callable
 from typing import Any, Dict, Optional
 
 from agent.redact import redact_sensitive_text
-from agent.redaction.cut import hidden_head
+from agent.redaction.cut import hidden_head, hidden_strings
 from agent.redaction.sent_key import hide_sent_keys
 from agent.retry_utils import _status_of, unwrap_error_list
+
+logger = logging.getLogger("run_agent")
 
 # Substrings of the plain ``ValueError`` jiter (the openai/anthropic SDKs' SSE JSON parser)
 # raises for a truncated/corrupted event-stream frame — wire trouble, not local validation
@@ -46,6 +50,29 @@ class ReportedCauseError(RuntimeError):
     def __init__(self, message: str, *, display_text: str):
         super().__init__(message)
         self.display_text = display_text
+
+
+def without_sent_key(agent: Any, text: str, error: Optional[BaseException] = None, limit: int = sys.maxsize) -> str:
+    """The first *limit* characters of *text*, provider wording to show or keep, without the key *agent* or
+    *error*'s request was sent with. ``_summarize_api_error`` does this for its one-liner."""
+    return hidden_head(text, limit, hide_sent_keys(redact_sensitive_text, error, getattr(agent, "api_key", None)))
+
+
+def error_debug_info(agent: Any, error: Exception) -> dict[str, Any]:
+    """*error* for the request dump, without the key the request was sent with."""
+    info: dict[str, Any] = {"type": type(error).__name__, "message": str(error)}
+    info.update({
+        k: v for k in ("status_code", "request_id", "code", "param", "type", "body")
+        if (v := getattr(error, k, None)) is not None
+    })
+    response_obj = getattr(error, "response", None)
+    if response_obj is not None:
+        try:
+            info["response_status"] = getattr(response_obj, "status_code", None)
+            info["response_text"] = response_obj.text
+        except Exception:
+            logger.debug("Could not extract error response details", exc_info=True)
+    return hidden_strings(info, sys.maxsize, hide_sent_keys(redact_sensitive_text, error, getattr(agent, "api_key", None)))
 
 
 def is_provider_stream_parse_error(error: BaseException) -> bool:
@@ -269,14 +296,14 @@ class ApiErrorSummaryMixin:
         Cloudflare HTML pages → ``<title>``; connect failures (even SDK-wrapped) → what failed and where;
         transport timeouts → connect/read phase plus the setting to raise; else truncated str(error).
         """
-        if isinstance(error, ReportedCauseError):
-            return error.display_text
-        raw = str(error)
         hide = hide_sent_keys(redact_sensitive_text, error, api_key)
+        if isinstance(error, ReportedCauseError):
+            return hide(error.display_text)
+        raw = str(error)
 
         connect_failure = _connect_failure_summary(error)
         if connect_failure:
-            return connect_failure
+            return hide(connect_failure)
 
         from agent.timeout_error_summary import summarize_timeout_error
         timeout_summary = summarize_timeout_error(error, provider)

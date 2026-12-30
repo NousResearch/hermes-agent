@@ -19,6 +19,10 @@ from collections import OrderedDict
 from contextvars import ContextVar
 from typing import Any, Dict, List, Optional
 
+from agent.redact import redact_sensitive_text
+from agent.redaction.cut import hidden_head
+from agent.redaction.sent_key import hide_sent_keys
+
 logger = logging.getLogger(__name__)
 
 # Lowercased upstream headers captured per attempt for post-hoc analysis.
@@ -333,9 +337,11 @@ def flatten_exception_chain(error: BaseException) -> str:
             break
         link = nxt
 
+    hide = hide_sent_keys(redact_sensitive_text, error)
+
     def render(e: BaseException) -> str:
         msg = str(e).strip().replace("\n", " ")
-        msg = msg[:140] + "…" if len(msg) > 140 else msg
+        msg = hidden_head(msg, 140, hide) + ("…" if len(msg) > 140 else "")
         return f"{type(e).__name__}({msg})" if msg else type(e).__name__
 
     return " <- ".join(render(e) for e in seen) if seen else type(error).__name__

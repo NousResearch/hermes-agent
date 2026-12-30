@@ -5,10 +5,11 @@ neither, and an error may repeat it percent-encoded (``my%2Dkey``) or JSON-escap
 value itself is known: it is in the request the error carries, or on the agent that sent it.
 """
 
+import logging
 import re
 from collections.abc import Callable
 from contextlib import suppress
-from typing import Any
+from typing import Any, Optional
 
 _AUTH_HEADERS = ("authorization", "x-api-key", "api-key", "x-goog-api-key")
 _SCHEME_RE = re.compile(r"(?:bearer|basic|token)\s+", re.IGNORECASE)
@@ -16,20 +17,28 @@ _SCHEME_RE = re.compile(r"(?:bearer|basic|token)\s+", re.IGNORECASE)
 # remove it from the provider's sentence and protect nothing.
 _WORDS_RE = re.compile(r"(?:[A-Z]?[a-z]{1,15}|[A-Z]{1,15})(?:[-_ ](?:[A-Z]?[a-z]{1,15}|[A-Z]{1,15}))*")
 _MIN_CHARS = 8
-_MAX_PREVIEW_CHARS = 16  # ``sk-pro...w8Vu``
+_MIN_PREVIEWED_CHARS = 18  # the shortest key ``agent.redact`` shows the ends of
 
 
-def _request_headers(error: BaseException) -> Any:
-    with suppress(Exception):  # httpx's ``request`` property raises when the error or response was built without one
-        request = getattr(error, "request", None) or getattr(getattr(error, "response", None), "request", None)
-        return getattr(request, "headers", None) or {}
-    return {}
+def _header_values(error: Optional[BaseException]) -> list[Any]:
+    """The credential headers of every request *error* or an exception it was raised from carries."""
+    values: list[Any] = []
+    seen: set[int] = set()
+    link: Any = error
+    while link is not None and id(link) not in seen:
+        seen.add(id(link))
+        # httpx's ``request`` property raises when the error or response was built without one.
+        with suppress(Exception):
+            values += [link.request.headers.get(name) for name in _AUTH_HEADERS]
+        with suppress(Exception):
+            values += [link.response.request.headers.get(name) for name in _AUTH_HEADERS]
+        link = link.__cause__ or link.__context__
+    return values
 
 
-def sent_keys(error: BaseException, api_key: Any = None) -> list[str]:
+def sent_keys(error: Optional[BaseException], api_key: Any = None) -> list[str]:
     """The credentials *error*'s request was sent with, and *api_key* when it is a string; longest first."""
-    headers = _request_headers(error)
-    values = [headers.get(name) for name in _AUTH_HEADERS] if hasattr(headers, "get") else []
+    values = _header_values(error)
     keys = {_SCHEME_RE.sub("", value.strip(), count=1) for value in (*values, api_key) if isinstance(value, str)}
     return sorted((key for key in keys if len(key) >= _MIN_CHARS and not _WORDS_RE.fullmatch(key)),
                   key=len, reverse=True)
@@ -42,14 +51,18 @@ def _spelled(key: str) -> "re.Pattern[str]":
         for char in key))
 
 
-def hide_sent_keys(hide: Callable[[str], str], error: BaseException, api_key: Any = None) -> Callable[[str], str]:
+def hide_sent_keys(hide: Callable[[str], str], error: Optional[BaseException], api_key: Any = None) -> Callable[[str], str]:
     """*hide* that also masks the credentials *error*'s request was sent with, whatever ``security.redact_secrets``
     says. They go first: a shape rule that masks part of a key would leave the rest unrecognised. A key *hide*
     knows keeps the short form it gives it, which tells the user which of their keys was refused."""
     masks = []
     for key in sent_keys(error, api_key):
         shown = hide(key)
-        masks.append((_spelled(key), shown if shown != key and len(shown) <= _MAX_PREVIEW_CHARS else "***"))
+        # Only the short form of the whole key: a rule that knows part of it (``name=value``) leaves the rest readable.
+        previewed = len(key) >= _MIN_PREVIEWED_CHARS and shown == f"{key[:6]}...{key[-4:]}"
+        masks.append((_spelled(key), shown if previewed else "***"))
+    if not masks:
+        return hide
 
     def hidden(text: str) -> str:
         for pattern, mask in masks:
@@ -57,3 +70,14 @@ def hide_sent_keys(hide: Callable[[str], str], error: BaseException, api_key: An
         return hide(text)
 
     return hidden
+
+
+def hide_logged_keys(hide: Callable[[str], str], record: logging.LogRecord) -> Callable[[str], str]:
+    """*hide* that also masks the credentials of the failed requests *record* logs: exceptions among its arguments
+    and the one its traceback is of."""
+    args = record.args if isinstance(record.args, tuple) else ()
+    with suppress(Exception):  # an argument or exception with odd attributes must not cost the log line
+        for error in (*args, record.exc_info[1] if record.exc_info else None):
+            if isinstance(error, BaseException):
+                hide = hide_sent_keys(hide, error)
+    return hide

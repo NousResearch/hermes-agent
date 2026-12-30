@@ -1351,14 +1351,30 @@ def _gateway_code_root(pid: int, home: Path) -> Optional[Path]:
 
 
 EXTERNAL_STATE = "external"
+# A manually started gateway of another account, left running on purpose (``update_fleet_scope``).
+OTHER_ACCOUNT_STATE = "other_account"
 # A gateway this updater runs INSIDE that accepted a self-restart request: it is still on the
 # pre-update code by construction and restarts once the updater exits (#100179 / #119597).
 RESTART_PENDING_STATE = "restart_pending"
 
 
 def row_is_external(row: Any) -> bool:
-    """Whether a fleet row serves a checkout this update did not touch."""
-    return isinstance(row, dict) and row.get("state") == EXTERNAL_STATE
+    """Whether a fleet row is a gateway this update does not restart: it serves a checkout the update
+    did not touch, or it runs as another account."""
+    return isinstance(row, dict) and row.get("state") in (EXTERNAL_STATE, OTHER_ACCOUNT_STATE)
+
+
+def _settle_other_account(row: dict[str, Any]) -> dict[str, Any]:
+    """*row*, marked ``other_account`` when its live gateway was left to another account. Older code
+    there is neither a missed restart nor a gateway to signal, so that state changes as well; a
+    ``current`` row keeps its state, which the pending-restart checks read."""
+    if row["state"] in ("current", "stale", "unknown"):
+        from hermes_cli.update_fleet_scope import split_gateway_pids_by_account
+        if split_gateway_pids_by_account([row["pid"]])[1]:
+            row["other_account"] = True
+            if row["state"] != "current":
+                row["state"] = OTHER_ACCOUNT_STATE
+    return row
 
 
 def _fleet_row(
@@ -1441,7 +1457,7 @@ def collect_fleet_versions(
                     code_root=_gateway_code_root(pid, home), expected_root=expected_root,
                     self_restart_pending=_pending,
                 )
-                results.append({**row, "source": "socket"})
+                results.append({**_settle_other_account(row), "source": "socket"})
                 continue
             record = read_runtime_status(home / "gateway_state.json")
             if not record:
@@ -1454,14 +1470,14 @@ def collect_fleet_versions(
             # its own PID only when the profile's canonical identity resolver
             # verifies that same live gateway.
             if live_gateway_pid_for_home(home) == pid:
-                results.append(
+                results.append(_settle_other_account(
                     _fleet_row(
                         profile, pid, record.get("code_sha"), record.get("code_version"), expected_sha,
                         served_profiles=record.get("served_profiles"),
                         code_root=_gateway_code_root(pid, home), expected_root=expected_root,
                         self_restart_pending=_pending,
                     )
-                )
+                ))
                 continue
             # A live non-gateway (or a gateway for another profile) can write a
             # plausible state file. Keep the fail-open visibility row, but never
@@ -1491,6 +1507,7 @@ _FLEET_ROW_LINES = {
     "stale": "  ✗ {profile} (pid {pid}) @ {short} — STALE (pre-update code)",
     "down": "  ✗ {profile} — DOWN (gateway was running before the update; pid {pid} is gone and nothing replaced it)",
     "external": "  ◆ {profile} (pid {pid}) @ {short} — separate checkout, not updated by this run",
+    OTHER_ACCOUNT_STATE: "  ◆ {profile} (pid {pid}) @ {short} — runs as another account, not restarted by this run",
     RESTART_PENDING_STATE: (
         "  ↻ {profile} (pid {pid}) @ {short} — restart pending (it restarts itself once its live work"
         " is done, or once this update exits when the update runs inside it)"
@@ -1526,7 +1543,7 @@ def print_fleet_version_matrix(fleet: list[dict[str, Any]]) -> bool:
     for entry in fleet:
         sha = entry.get("code_sha")
         states.add(entry.get("state"))
-        if row_is_external(entry) and entry.get("code_root"):
+        if entry.get("state") == EXTERNAL_STATE and entry.get("code_root"):
             external_roots.append(f"{entry.get('profile')}: {entry.get('code_root')}")
         fallback = _FLEET_ROW_IDENTITY_PENDING if entry.get("identity_pending") else _FLEET_ROW_UNKNOWN
         print(_FLEET_ROW_LINES.get(entry.get("state"), fallback).format(

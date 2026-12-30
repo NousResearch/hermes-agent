@@ -104,6 +104,7 @@ def fleet(tmp_path, monkeypatch):
     from hermes_cli import gateway as gw
     from hermes_cli import gateway_migrate_guards as guards
     monkeypatch.setattr(guards, "_pid_uid", lambda pid: root.stat().st_uid if pid in state.pids.values() else None)
+    monkeypatch.setattr("hermes_cli.process_identity.process_account", lambda pid: "own")
     _unit_path = gw.get_systemd_unit_path
     monkeypatch.setattr(gw, "get_systemd_unit_path", lambda system=False: _unit_path(system=True) if system
                         else tmp_path / "user-units" / f"{gw.get_service_name()}.service")
@@ -460,6 +461,73 @@ def test_serves_profile_prefix_is_read_from_adapter_classes():
         assert gm.platform_serves_profile_prefix(platform) is True, platform
     # An outbound-only adapter never declares it (and never needs to).
     assert gm.platform_serves_profile_prefix("telegram") is False
+
+
+def _run_as(monkeypatch, account: str) -> None:
+    """Every gateway of the fleet runs as *account*, and no service manager runs any of them."""
+    monkeypatch.setattr("hermes_cli.process_identity.process_account", lambda pid: account)
+    monkeypatch.setattr("hermes_cli.gateway._get_service_pids", lambda **kw: set())
+    monkeypatch.setattr(update_cmd_posix_pause, "_respawning_service", lambda pid: None)
+
+
+@pytest.mark.parametrize("account", ["other", "unknown"])
+def test_update_leaves_manual_fleet_of_another_account_running(fleet, monkeypatch, capsys, account):
+    """The profiles share one UID with each other, but not with the updater."""
+    fleet.services.clear()
+    fleet.pids["default"] = 4100
+    before = dict(fleet.pids)
+    monkeypatch.setattr("hermes_cli.gateway_migrate_guards._pid_uid", lambda pid: fleet.root.stat().st_uid + 1)
+    _run_as(monkeypatch, account)
+    monkeypatch.setattr(gm, "_wait_for_served", lambda home, names, timeout: names)
+    monkeypatch.setattr(update_receipt, "_profile_homes", lambda: list(gm._profile_homes()))
+    monkeypatch.setattr(update_receipt, "_socket_identity", lambda home: (before[_name(home)], {"code_sha": "old"}))
+    monkeypatch.setattr(update_receipt, "_code_identity", lambda **kw: {"sha": "new"})
+    monkeypatch.setattr(update_receipt, "_gateway_code_root", lambda pid, home: None)
+    monkeypatch.setattr(fleet_verify, "_print_legacy_units_warning", lambda: None)
+    monkeypatch.setattr("hermes_cli.update_cmd_maint._refresh_dashboard_after_update", lambda **kw: [])
+    restart = update_cmd_fleet._GatewayRestartOutcome(
+        incomplete=False, phase_errors=[], pre_restart_gateway_pids=[], restarted_services=[],
+        failed_or_stale_units=[], relaunched_profiles=[], externally_supervised_profiles=[], killed_pids=set(),
+    )
+    with update_receipt.update_receipt_scope():
+        update_receipt.begin_update_receipt()
+        fleet_verify._verify_fleet_after_update(
+            restart, _pre_update_plan=None, _windows_gateway_resume=None, update_complete=True,
+        )
+    assert fleet.pids == before
+    assert _config_flag(fleet.root) is None and not (fleet.root / gm.MANIFEST_NAME).exists()
+    out = capsys.readouterr().out
+    assert "Per-profile gateways kept" in out and "coder (pid 4101, " in out and gm.MIGRATE_COMMAND in out
+
+
+def test_update_does_not_resume_a_migration_over_another_accounts_gateway(fleet, monkeypatch):
+    """A recorded migration waits as well, and its record stays for the explicit command."""
+    fleet.services.clear()
+    manifest = fleet.root / gm.MANIFEST_NAME
+    manifest.write_text(json.dumps({"version": 1, "flag_was": False, "default": {}, "secondaries": []}), encoding="utf-8")
+    recorded, before = manifest.read_bytes(), dict(fleet.pids)
+    _run_as(monkeypatch, "other")
+    monkeypatch.setattr(gm, "_wait_for_served", lambda home, names, timeout: names)
+    gm.maybe_auto_migrate_after_update()
+    assert fleet.pids == before and _config_flag(fleet.root) is None and manifest.read_bytes() == recorded
+
+    assert gm.apply_migration(gm.build_migration_plan())  # what the explicit command runs
+    assert not fleet.pids and _config_flag(fleet.root) is True
+
+
+def test_update_hook_still_folds_manual_gateways_of_this_account(fleet, monkeypatch):
+    fleet.services.clear()
+    monkeypatch.setattr(gm, "_wait_for_served", lambda home, names, timeout: names)
+    gm.maybe_auto_migrate_after_update()
+    assert not fleet.pids and _config_flag(fleet.root) is True
+
+
+def test_update_hook_still_folds_s6_slots_that_run_as_another_account(fleet, monkeypatch):
+    """A container's slots run their gateways as the service account while root runs the update."""
+    fleet.services.update({name: ("s6", False) for name in ("default", "coder", "ops")})
+    _run_as(monkeypatch, "other")
+    gm.maybe_auto_migrate_after_update()
+    assert ("coder", "stop") in fleet.ops and _config_flag(fleet.root) is True
 
 
 def test_update_defers_multiplex_migration_until_secondary_restart_finishes(fleet, monkeypatch, capsys):

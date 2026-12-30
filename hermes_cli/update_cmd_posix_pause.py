@@ -140,9 +140,10 @@ def _unit_cgroup(scope_cmd: list, unit: str) -> str | None:
 def _pid_cgroup(pid: int | str = "self") -> str | None:
     """The systemd cgroup path of *pid*: the unified (v2) line, else the v1 ``name=systemd``
     hierarchy, which systemd names units in identically. ``None``: not Linux or unreadable, which
-    callers must treat as unknown, never as outside a unit."""
+    callers must treat as unknown, never as outside a unit. A name that is not UTF-8 is no unit's
+    (those are ASCII): it is replaced, and the unit names in the rest of the path still match."""
     with suppress(OSError):
-        lines = Path(f"/proc/{pid}/cgroup").read_text(encoding="utf-8").splitlines()
+        lines = Path(f"/proc/{pid}/cgroup").read_text(encoding="utf-8", errors="replace").splitlines()
         unified = next((line[3:].strip() for line in lines if line.startswith("0::")), "")
         legacy = next((line.split(":", 2)[2].strip() for line in lines if ":name=systemd:" in line), "")
         return unified or legacy or None
@@ -219,7 +220,7 @@ def _discover_launchd() -> list[dict]:
 
 def _home_of(pid: int) -> str | None:
     """The Hermes home *pid* serves from launch identity or birth-verified witnesses, never sticky profile."""
-    from gateway.status import _GATEWAY_KIND, _pid_from_record, _read_pid_record, _same_hermes_home, get_process_start_time
+    from gateway.status import get_process_start_time
     from gateway.webapp_listener import has_isolated_owner_marker
     from hermes_cli.dashboard_procs import _hermes_home_for_pid
     from hermes_cli.update_fleet_scope import _ledger_gateway_home, update_scope_homes
@@ -229,20 +230,24 @@ def _home_of(pid: int) -> str | None:
             return str(home)
     if home := _ledger_gateway_home(pid):
         return str(home)
-    ct = get_process_start_time(pid)
-    if ct is None:
+    if get_process_start_time(pid) is None:
         return None
     for scoped in sorted(update_scope_homes(), key=str):
-        with suppress(Exception):
-            record = _read_pid_record(scoped / "gateway.pid") or {}
-            recorded_home = record.get("hermes_home")
-            if (record.get("kind") == _GATEWAY_KIND and _pid_from_record(record) == pid
-                    and record.get("start_time") == ct
-                    and isinstance(recorded_home, str) and _same_hermes_home(recorded_home, scoped)):
-                return str(scoped)
-        if has_isolated_owner_marker(scoped, pid):
+        if _pid_file_names(scoped, pid) or has_isolated_owner_marker(scoped, pid):
             return str(scoped)
     return None
+
+
+def _pid_file_names(home: Path, pid: int) -> bool:
+    """Whether *home*'s own ``gateway.pid`` records exactly this live process."""
+    from gateway.status import _GATEWAY_KIND, _pid_from_record, _read_pid_record, _same_hermes_home, get_process_start_time
+    with suppress(Exception):
+        record = _read_pid_record(home / "gateway.pid") or {}
+        recorded_home, ct = record.get("hermes_home"), get_process_start_time(pid)
+        return (record.get("kind") == _GATEWAY_KIND and _pid_from_record(record) == pid
+                and ct is not None and record.get("start_time") == ct
+                and isinstance(recorded_home, str) and _same_hermes_home(recorded_home, home))
+    return False
 
 
 def _supervisor_markers(pid: int) -> str | None:
@@ -288,6 +293,14 @@ def _respawning_service(pid: int) -> str | None:
     return None
 
 
+def _other_account_entries(pids) -> list[dict]:
+    """Entries for the gateways among *pids* that are left to another account: seen by the isolated
+    listener guard, never stopped or replayed."""
+    from hermes_cli.update_fleet_scope import gateways_of_other_accounts
+    return [_note_discovered({"pid": pid, "home": str(home), "unpausable": True, "other_account": True})
+            for pid in gateways_of_other_accounts(pids) if (home := _home_of(pid))]
+
+
 def _discover_bare(service_pids: set[int]) -> tuple[list[dict], list[str]]:
     """``(bare gateways, notices)``: this install's ``gateway run`` processes outside any unit."""
     from gateway.status import get_process_start_time
@@ -301,9 +314,12 @@ def _discover_bare(service_pids: set[int]) -> tuple[list[dict], list[str]]:
         for pid in _scoped_manual_gateway_pids(extra, quiet=True):
             if home := _home_of(int(pid)):
                 bare.append(_note_discovered({"pid": int(pid), "home": str(home), "unpausable": True}))
-    pids = _scoped_manual_gateway_pids(find_gateway_pids(exclude_pids=exclude, all_profiles=True))
+    found = find_gateway_pids(exclude_pids=exclude, all_profiles=True)
+    pids = _scoped_manual_gateway_pids(found)
+    bare.extend(_other_account_entries([pid for pid in found if pid not in pids]))
     for pid in pids:
         pid = int(pid)
+        born = get_process_start_time(pid)
         marker = _supervisor_markers(pid)
         argv, home = _capture_gateway_argv(pid), _home_of(pid)
         if marker or not argv or not home:
@@ -313,9 +329,12 @@ def _discover_bare(service_pids: set[int]) -> tuple[list[dict], list[str]]:
             if home:
                 bare.append(_note_discovered({"pid": pid, "home": str(home), "unpausable": True}))
             continue
-        bare.append(_note_discovered(
-            {"pid": pid, "argv": list(argv), "home": str(home), "ct": get_process_start_time(pid)}
-        ))
+        # Scope is judged again after the argv read, between two equal start times: the argv kept for
+        # the restart then belongs to the very process that passed.
+        if not _scoped_manual_gateway_pids([pid]) or get_process_start_time(pid) != born:
+            bare.extend(_other_account_entries([pid]))
+            continue
+        bare.append(_note_discovered({"pid": pid, "argv": list(argv), "home": str(home), "ct": born}))
     return bare, notices
 
 
@@ -516,6 +535,8 @@ def _isolated_owner(entry: dict) -> bool:
         identity.get("state") != "draining" or identity.get("api_origin")
     ):
         return False
+    if entry.get("other_account") and identity.get("pid") != pid and not _pid_file_names(home, pid):
+        return False  # only its own environment names this home; the setting below is not about it
     # Avoid initializing a legacy home (including a read-only one) to discover an absent opt-in.
     return config_exists(home / "config.yaml") and webapp_settings(home).isolate_listener
 

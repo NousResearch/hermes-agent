@@ -79,6 +79,7 @@ def test_manual_gateway_of_another_home_is_not_stopped(monkeypatch, own_home):
     """Of two ``gateway run`` processes on the host, only the one on the updating home is SIGTERMed;
     a process whose home cannot be read is spared as well."""
     _pid_homes(monkeypatch, {111: str(own_home), 222: FOREIGN_HOME, 333: None})
+    monkeypatch.setattr("hermes_cli.process_identity.process_account", lambda pid: "own")  # no real processes
     monkeypatch.setattr("hermes_cli.gateway._get_service_pids", lambda **k: set())
     monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda **k: [111, 222, 333])
     monkeypatch.setattr("hermes_cli.gateway.find_profile_gateway_processes", lambda **k: [])

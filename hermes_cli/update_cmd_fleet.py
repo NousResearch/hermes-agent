@@ -734,20 +734,25 @@ def _systemd_unit_owned_by_update(scope_cmd: list, svc_name: str) -> bool:
 
 def _scoped_manual_gateway_pids(pids, *, keep=(), quiet: bool = False) -> list[int]:
     """*pids* whose live home this update owns (plus *keep*, PIDs already mapped to this
-    install's profile PID files); every other gateway process is named and left running."""
+    install's profile PID files) and that run as this account or under a service manager. The others
+    are left running and named, those of another account once the restart phase is over."""
     from hermes_cli.update_fleet_scope import (
         announce_skipped_runtime, gateway_pid_foreign_checkout, partition_gateway_pids_by_scope,
+        split_gateway_pids_by_account,
     )
     keep = set(keep)
     owned, foreign = partition_gateway_pids_by_scope([pid for pid in pids if pid not in keep])
     # Same home is not same install: a gateway running another checkout is not this update's.
     other_checkout = {pid: root for pid in [*keep, *owned] if (root := gateway_pid_foreign_checkout(pid))}
+    # *keep* included: the account that owns the home writes its PID files.
+    ours, _other_account = split_gateway_pids_by_account(
+        [pid for pid in pids if (pid in keep or pid in owned) and pid not in other_checkout])
     if not quiet:
         for pid, home in foreign:
             announce_skipped_runtime("gateway process", f"PID {pid}", home)
         for pid, root in other_checkout.items():
             announce_skipped_runtime("gateway process", f"PID {pid}", None, checkout=root)
-    return [pid for pid in pids if (pid in keep or pid in owned) and pid not in other_checkout]
+    return ours
 
 
 def _is_serve_or_dashboard_unit(unit: str) -> bool:
@@ -1910,6 +1915,9 @@ def _restart_gateway_fleet_after_update(_pre_update_plan, gateway_mode: bool):
         )
 
     out.restarted_scoped_units = set(restarted_scoped_units)
+    with _best_effort("Could not name the gateways of other accounts: %s"):
+        from hermes_cli.update_fleet_scope import announce_gateways_of_other_accounts
+        announce_gateways_of_other_accounts()
     if not out.incomplete:
         # Stamp the HOST obligation so every other profile's CLI knows this update's restart
         # already happened; without it each profile re-kills the one shared multiplexer.

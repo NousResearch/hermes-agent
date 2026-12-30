@@ -1388,6 +1388,15 @@ def maybe_auto_migrate_after_update(*, restart_pending: bool = False) -> str | N
         print("  ℹ Multiplex migration check deferred while a gateway restart is pending."
               f" A later update will check again, or run `{MIGRATE_COMMAND}` once idle.")
         return None
+    # The profiles sharing one account does not make it this account's: folding stops their gateways and
+    # starts the default as this one, on a resume too. s6 runs its slots as the account the slot names.
+    from hermes_cli.update_fleet_scope import split_gateway_pids_by_account
+    manual = {p.pid: p.name for p in plan.profiles if p.pid is not None and ("s6", False) not in p.services}
+    if others := split_gateway_pids_by_account(manual)[1]:
+        print("  ℹ Per-profile gateways kept: started by hand, but not from this account: "
+              + ", ".join(f"{manual[pid]} (pid {pid}, {account})" for pid, account in others.items())
+              + f".\n    To fold them into one gateway, run `{MIGRATE_COMMAND}` from the account that runs them.")
+        return None
     print("→ Migrating per-profile gateways onto one multiplexed default gateway...")
     _print(format_plan(plan, dry_run=False))
     apply_migration(plan)

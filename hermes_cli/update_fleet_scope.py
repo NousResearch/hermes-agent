@@ -17,6 +17,10 @@ A runtime is also owned only when it runs the CHECKOUT this update is updating: 
 update shares the account's homes and units, and used to repoint the live unit at the worktree's
 launcher and restart the gateway another checkout serves. A runtime whose code root is provably
 another checkout is left alone; an unreadable code root falls back to the home rule.
+
+A manually started gateway is owned only when it is a process of the updater's own account
+(``process_identity.process_account``): each account restarts the gateways it started by hand. A
+gateway under a service manager is exempt.
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ from __future__ import annotations
 import plistlib
 import re
 import shlex
+import sys
 from contextlib import suppress
 from pathlib import Path
 
@@ -114,6 +119,76 @@ def partition_gateway_pids_by_scope(pids, scope: set[Path] | None = None) -> tup
                     home = _hermes_home_for_pid(pid)
             foreign.append((pid, home))
     return owned, foreign
+
+
+_ACCOUNT_LABELS = {"other": "another account", "unknown": "an account that could not be read",
+                   "set_id": "a program started with set-user-ID or similar permissions"}
+
+
+def _wraps_gateway_of_another_account(pid: int) -> bool:
+    """Whether *pid* is a wrapper such as ``runuser -u svc -- hermes gateway run``: it matches the
+    gateway scan, but the gateway is its child, which is left to the other account and would stop with
+    the wrapper. A process that a home of this update records as its gateway is no wrapper."""
+    if sys.platform == "win32":
+        return False
+    import psutil
+    from gateway.status import looks_like_gateway_command_line
+    from hermes_cli.process_identity import process_account
+    from hermes_cli.update_cmd_posix_pause import _pid_file_names
+    children = []
+    with suppress(psutil.Error, OSError):
+        children = psutil.Process(pid).children(recursive=True)
+    for child in children:
+        with suppress(psutil.Error, OSError):
+            if looks_like_gateway_command_line(shlex.join(child.cmdline())) and process_account(child.pid) in _ACCOUNT_LABELS:
+                return not any(_pid_file_names(home, pid) for home in update_scope_homes())
+    return False
+
+
+def split_gateway_pids_by_account(pids) -> tuple[list[int], dict[int, str]]:
+    """``(kept, left)`` split of *pids*: *left* maps each manually started gateway that does not run
+    as this updater's account, or only wraps one, to a label for the notice. Processes that already
+    exited are in neither.
+
+    A gateway its service manager starts stays in *kept* whatever its account (a system unit's
+    ``User=``). That is judged by the service manager alone, not by the process's own environment."""
+    from hermes_cli.process_identity import process_account
+    accounts = {pid: process_account(pid) for pid in pids}
+    left = {pid: _ACCOUNT_LABELS[account] for pid, account in accounts.items() if account in _ACCOUNT_LABELS}
+    left |= {pid: _ACCOUNT_LABELS["other"] for pid, account in accounts.items()
+             if account == "own" and _wraps_gateway_of_another_account(pid)}
+    if left:
+        from hermes_cli.gateway import _get_service_pids
+        from hermes_cli.update_cmd_posix_pause import _respawning_service
+        services = _get_service_pids(all_profiles=True)
+        left = {pid: label for pid, label in left.items() if pid not in services and not _respawning_service(pid)}
+    return [pid for pid, account in accounts.items() if account != "gone" and pid not in left], left
+
+
+def gateways_of_other_accounts(pids, keep=()) -> dict[int, str]:
+    """Those of *pids* that serve this update's homes and checkout but are left to the account that
+    started them, with the label for the notice. *keep*: PIDs known to be on these homes."""
+    owned, _foreign = partition_gateway_pids_by_scope([pid for pid in pids if pid not in keep])
+    return split_gateway_pids_by_account(
+        [pid for pid in pids if (pid in keep or pid in owned) and not gateway_pid_foreign_checkout(pid)])[1]
+
+
+def announce_gateways_of_other_accounts() -> None:
+    """Name the gateways left to another account that are still running once the restart phase is over.
+
+    A ``sudo``/``runuser`` wrapper matches the gateway scan as well; the gateway it started is named,
+    not the wrapper. A gateway below one this update handles stops and starts with it: not named."""
+    from hermes_cli.dashboard_procs import _process_ancestors
+    from hermes_cli.gateway import find_gateway_pids, find_profile_gateway_processes
+    found = set(find_gateway_pids(all_profiles=True))
+    left = gateways_of_other_accounts(sorted(found), {proc.pid for proc in find_profile_gateway_processes()} & found)
+    if not left:
+        return
+    ancestors = {pid: set(_process_ancestors(pid)) for pid in found}
+    wrappers = set().union(*ancestors.values())
+    for pid, account in left.items():
+        if pid not in wrappers and not (found - left.keys()) & ancestors[pid]:
+            announce_skipped_runtime("gateway process", f"PID {pid}", None, account=account)
 
 
 def systemd_unit_hermes_home(scope_cmd: list, svc_name: str) -> str | None:
@@ -285,9 +360,13 @@ def launchd_label_skip_notice(label: str, scope: set[Path] | None = None) -> str
     return None
 
 
-def describe_skipped_runtime(kind: str, name: str, home: str | None, *, checkout: str | None = None) -> str:
-    """One notice line for a runtime the update leaves alone (foreign home or checkout, or
+def describe_skipped_runtime(kind: str, name: str, home: str | None, *, checkout: str | None = None,
+                             account: str | None = None) -> str:
+    """One notice line for a runtime the update leaves alone (foreign home, checkout or account, or
     unreadable ownership)."""
+    if account is not None:
+        return (f"  ↷ {name}: {kind} of {account} — left alone (not restarted); "
+                "restart it from its own account to pick up the update")
     if checkout is not None:
         return f"  ↷ {name}: {kind} of another Hermes checkout ({checkout}) — left alone (not restarted)"
     if home is None:
@@ -295,7 +374,8 @@ def describe_skipped_runtime(kind: str, name: str, home: str | None, *, checkout
     return f"  ↷ {name}: {kind} of another Hermes home ({home}) — left alone (not restarted)"
 
 
-def announce_skipped_runtime(kind: str, name: str, home: str | None, *, checkout: str | None = None) -> None:
+def announce_skipped_runtime(kind: str, name: str, home: str | None, *, checkout: str | None = None,
+                             account: str | None = None) -> None:
     """Print :func:`describe_skipped_runtime` once per update run, and name the runtime on its receipt.
 
     The pre-swap pause and the post-swap restart phase each scope the same host-wide gateway list,
@@ -303,10 +383,10 @@ def announce_skipped_runtime(kind: str, name: str, home: str | None, *, checkout
     that process) knows what the pause already announced. No open receipt: every call prints.
     """
     from hermes_cli import update_receipt
-    entry = [kind, name, checkout or home]
+    entry = [kind, name, checkout or account or home]
     current = update_receipt._current.get()
     announced = list((current.data if current is not None else {}).get("runtimes_left_alone") or [])
     if entry in announced:
         return
-    print(describe_skipped_runtime(kind, name, home, checkout=checkout))
+    print(describe_skipped_runtime(kind, name, home, checkout=checkout, account=account))
     update_receipt.record_fact("runtimes_left_alone", [*announced, entry])

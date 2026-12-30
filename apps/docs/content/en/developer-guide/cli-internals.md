@@ -48,7 +48,9 @@ it guards. `plan → snapshot → apply → restart-per-kind → verify → repo
   `hermes_cli/update_fleet_scope.py` judges every unit/label/process by the home it actually runs on
   (live environ, unit `Environment=`, plist `HERMES_HOME`), and a runtime of another `HERMES_HOME` on the
   same account — a sibling install, the real `hermes-gateway.service` seen from a scratch home — is named and
-  left alone, never restarted (#93349).
+  left alone, never restarted (#93349). A manually started gateway must also run as the updater's account
+  (real, effective and saved uid); a program started with set-user-ID permissions is not restarted from its
+  recorded command line. A gateway under a service manager is exempt.
 - **Verify**: gateways stamp `code_sha`/`code_version` into `gateway_state.json` on every
   runtime-status write (`gateway/status.py`); the updater compares each live gateway against the
   fresh checkout and prints a fleet version matrix. After the commit point (the tree moved) nothing

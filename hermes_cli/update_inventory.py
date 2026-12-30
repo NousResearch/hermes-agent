@@ -604,9 +604,10 @@ def report_unaccounted_runtimes(outcomes: list[dict[str, Any]]) -> bool:
             print(f"    • {o['kind']} [{o['profile']}] pid {o['pid']}")
     external = [o for o in outcomes if o.get("outcome") == "external"]
     if external:
-        # Surfaced but not escalated: another install's updater owns these restarts. See #120240.
+        # Surfaced but not escalated: another install's updater, or the account that started the
+        # gateway, owns these restarts. See #120240.
         print()
-        print("  ℹ Left to their own install (separate checkout, not restarted by this update):")
+        print("  ℹ Left to their own install or account (not restarted by this update):")
         for o in external:
             print(f"    • {o['kind']} [{o['profile']}] pid {o['pid']}")
     missed = [o for o in outcomes if o.get("outcome") == "unaccounted"]

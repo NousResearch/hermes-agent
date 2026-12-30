@@ -1372,6 +1372,13 @@ class GatewaySessionCommandsMixin:
             logger.debug("Failed to resolve resume continuation for %s: %s", target_id, e)
         return target_id, name
 
+    def _resume_refused(self, source, name: str) -> str:
+        """The reply for a session the caller may not resume: the same words as for one that does not
+        exist, or any caller could learn which titles and ids other people's sessions have. A configured
+        admin can list them all with ``/resume all`` and is told the real reason."""
+        return t("gateway.resume.blocked_not_owner" if self._resume_caller_is_admin(source)
+                 else "gateway.resume.not_found", name=name)
+
     async def _resume_access_denied_reply(self, source, target_id: str, name: str, allow_all: bool,
                                           allow_cross_room: bool) -> Optional[str]:
         """IDOR guard: a session id/title is a routing handle, not authority — bind /resume to the
@@ -1383,7 +1390,7 @@ class GatewaySessionCommandsMixin:
                 return None
             # Decided before the hints below: they name the target's room and suggest the flag.
             if not await self._matrix_cross_room_allowed(source, target_origin, stored):
-                return t("gateway.resume.blocked_not_owner", name=name)
+                return self._resume_refused(source, name)
             if allow_cross_room:
                 return None
             if target_origin is None or stored is None or stored[0].chat_id != target_origin.chat_id:
@@ -1392,7 +1399,7 @@ class GatewaySessionCommandsMixin:
                      room=target_origin.chat_name or target_origin.chat_id)
         if await self._resume_target_allowed(source, target_id, allow_override=(allow_all or allow_cross_room)):
             return None
-        return t("gateway.resume.blocked_not_owner", name=name)
+        return self._resume_refused(source, name)
 
     async def _handle_resume_command(self, event: MessageEvent) -> str:
         """Handle /resume [all|full|search <q>|<number|id|title>] — list sessions or switch to one."""

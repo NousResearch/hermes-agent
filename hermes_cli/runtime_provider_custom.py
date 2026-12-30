@@ -808,13 +808,14 @@ def provider_removed(provider: str) -> bool:
     that is here but not serving. Reads no credential; never derived from the picker's rows, which fold
     several entries on one endpoint into one (``model_switch_providers._lap_user_provider_rows``)."""
     from hermes_cli.config import get_config_path
+    from hermes_cli.config_backend import config_exists
     from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError
     from hermes_cli.left_core_migration import provider_install_hint
     rp = _rp()
     name = _normalize_custom_provider_name(provider)
     if name in {"", "auto", "custom", "moa", *_LLAMACPP_ALIASES, *_DIRECT_API_BASE_URLS, *rp._VERTEX_NAMES}:
         return False
-    if not get_config_path().is_file():
+    if not config_exists(get_config_path()):
         return False
     ConfigStore.active().read(ConfigLayer.RAW, on_error=OnReadError.RAISE, readonly=True)
     config = rp.load_config()

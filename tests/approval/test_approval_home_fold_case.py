@@ -54,6 +54,9 @@ class TestHomePrefixCaseFold:
         r"type 'C:\Users\CaseFoldProbe\secrets\a.txt'",
         r"& 'c:\users\casefoldprobe\secrets\run.exe' --now",
         r"type 'c:\users\casefoldprobe\sec''rets\a.txt'",
+        "> 'c:/users/casefoldprobe/secrets/a.txt' echo x",
+        "FOO='c:/users/casefoldprobe/secrets' type a",
+        r'''bash -c "type $'c:\\\\users\\\\casefoldprobe\\\\secrets\\\\a.txt'"''',
     ])
     def test_a_deny_rule_naming_a_folder_under_the_home_matches_any_case(self, monkeypatch, command):
         """The rule spells the folder out, so the home folded to ``~`` must not be the only text it sees."""

@@ -54,10 +54,14 @@ def _deny_projection_variants(command: str, capped: list[str]):
             if work < 0:
                 capped.append(source)
                 return
-        if facts.os_family() == "win32" and re.search(r"[A-Za-z]:\\", source):
+        if facts.os_family() == "win32":
             # A rule may name a folder below the home with `/`; the detection variants fold that home to `~`.
-            # Continuations go first: `\<newline>` must not become a slash.
-            yield re.sub(r"''|\"\"", "", re.sub(r"\\\r?\n", "", source).replace("\\", "/"))
+            # Continuations go first: `\<newline>` must not become a slash, nor may an escape in a command without
+            # a drive path (`rm -rf \$x`).
+            text = re.sub(r"\\\r?\n", "", expand_ansi_c_quotes(source))
+            if re.search(r"[A-Za-z]:\\", text):
+                text = text.replace("\\", "/")
+            yield re.sub(r"''|\"\"", "", text)
         for start, end, word in _iter_shell_command_word_spans(source):
             segment = _shell_command_segment(source, start)
             executable = _deobfuscate_shell_word_for_detection(word)

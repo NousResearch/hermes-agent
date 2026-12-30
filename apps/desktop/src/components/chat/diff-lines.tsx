@@ -323,6 +323,7 @@ function PreviewDiffRows({
               <span
                 className={cn(PREVIEW_DIFF_LINE_BASE, DIFF_KIND_TINT[line.kind])}
                 data-find-row={index}
+                data-source-line={line.newNo}
                 key={`${index}-${line.text}`}
               >
                 {rowTokens.length > 0

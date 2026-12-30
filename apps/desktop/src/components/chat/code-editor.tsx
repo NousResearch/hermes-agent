@@ -11,6 +11,7 @@ import { useTheme } from '@/themes/context'
 
 import { keepLineEndings } from './code-editor-line-endings'
 import { type ParkedEditor, parkEditor } from './code-editor-parking'
+import { type LinePlace, openEditorAt } from './code-editor-place'
 import { githubEditorTheme } from './code-editor-theme'
 
 type FormatOutcome = { ok: true } | { ok: false; error: string }
@@ -71,6 +72,8 @@ interface CodeEditorProps {
   onSaveAndClose?: () => void
   /** Read once at mount, like `initialValue`, and ignored when its text differs from that. */
   parked?: null | ParkedEditor
+  /** Where to open instead of at the top. Read once at mount. */
+  startAt?: LinePlace | null
   /** Soft-wrap long lines in a pane editor. `framed` editors always wrap. */
   wrap?: boolean
 }
@@ -204,6 +207,7 @@ export function CodeEditor({
   onSave,
   onSaveAndClose,
   parked,
+  startAt,
   wrap = false
 }: CodeEditorProps) {
   const { renderedMode } = useTheme()
@@ -350,6 +354,10 @@ export function CodeEditor({
           view.focus()
         }
       }
+    }
+
+    if (startAt) {
+      openEditorAt(view, startAt)
     }
 
     // Focus on mount so entering edit mode (button or double-click) lands the

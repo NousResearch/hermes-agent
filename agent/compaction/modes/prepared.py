@@ -73,7 +73,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Protocol, runtime_checkable
 
 logger = logging.getLogger(__name__)
 
@@ -505,6 +505,77 @@ def _worker_copy(compressor: Any) -> Any:
     return worker
 
 
+_LOCAL_SINGLE_GPU_PROVIDERS = frozenset({"ollama", "ollama-launch", "llama.cpp", "lmstudio"})
+
+
+@runtime_checkable
+class _ProviderHost(Protocol):
+    provider: Any
+
+
+@runtime_checkable
+class _BaseUrlHost(Protocol):
+    base_url: Any
+
+
+@runtime_checkable
+class _PrunablePreparedEngine(Protocol):
+    prune_needs_session_store: bool
+    _session_db: Any
+    _session_id: str
+    protect_last_n: int
+    context_length: int
+
+    def _prune_old_tool_results(
+        self,
+        messages: list[dict[str, Any]],
+        protect_tail_count: int,
+        protect_tail_tokens: int | None = None,
+    ) -> tuple[list[dict[str, Any]], int]: ...
+
+
+def _is_local_single_gpu_route(agent: Any) -> bool:
+    """True for local single-GPU backends where a concurrent background summary contends with the foreground turn."""
+    if isinstance(agent, _ProviderHost):
+        provider = str(agent.provider or "").strip().lower()
+        if provider in _LOCAL_SINGLE_GPU_PROVIDERS:
+            return True
+    if isinstance(agent, _BaseUrlHost):
+        base_url = str(agent.base_url or "").strip().lower()
+        if ":11434" in base_url:
+            return True
+    return False
+
+
+def _prune_absorbs_prepare_band(agent: Any, compressor: Any, messages: list[dict[str, Any]], threshold: int) -> bool:
+    """True when deterministic tool-result pruning alone drops *messages* below the prepare band floor.
+
+    Only consulted when pre-summary tool-result projection can actually run at the crossing (not under
+    ``checkpoint_required``, and with a session store when the engine requires one), so a background
+    summary is never skipped when the crossing will still need an LLM summary.
+    """
+    if threshold <= 0 or not messages or not isinstance(compressor, _PrunablePreparedEngine):
+        return False
+    from agent.compaction.turn.admission import compaction_config
+
+    if compaction_config(agent).compression_checkpoint_required:
+        return False
+    if compressor.prune_needs_session_store and not (compressor._session_db is not None and compressor._session_id):
+        return False
+    from agent.compaction.policy import compute_tail_budget
+    from agent.model_metadata import estimate_messages_tokens_rough
+
+    pruned_msgs, pruned_n = compressor._prune_old_tool_results(
+        messages,
+        protect_tail_count=max(0, int(compressor.protect_last_n or 0)),
+        protect_tail_tokens=compute_tail_budget(int(compressor.context_length or 0), threshold),
+    )
+    if not pruned_n:
+        return False
+    after = estimate_messages_tokens_rough(pruned_msgs)
+    return after < int(threshold * (1.0 - PREPARE_BAND_RATIO))
+
+
 def _blocked_for_platform(agent: Any, origin: str) -> bool:
     """A turn-end pass in a session that ends with its turn (a cron run, a delegated child, a one-shot) is never
     used."""
@@ -849,7 +920,7 @@ class PreparedCompaction:
             return True  # compression off, or another path (Codex app-server, server-side) owns compaction
         if agent._persist_disabled:
             return True  # a background-review fork of the live session
-        if self._needs_provider_context or _blocked_for_platform(agent, origin):
+        if self._needs_provider_context or _blocked_for_platform(agent, origin) or _is_local_single_gpu_route(agent):
             return True
         if (
             compressor.awaiting_real_usage_after_compression
@@ -937,6 +1008,12 @@ class PreparedCompaction:
                 thread = spawn_context_thread(
                     self._run_checkpoint_pass, name="compaction-prepare", args=(request, token, origin))
             else:
+                from agent.compaction.route_plan import route_plan_for_agent
+
+                if _prune_absorbs_prepare_band(
+                    agent, compressor, messages, route_plan_for_agent(agent, compressor=compressor).threshold_tokens
+                ):
+                    return None
                 plan = self._plan_summary(compressor, messages)
                 token = self._claim(plan[0], origin) if plan is not None else None
                 if plan is None or token is None:

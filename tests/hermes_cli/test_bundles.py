@@ -51,6 +51,16 @@ class TestBundlesCli:
         assert "Invoke with" not in out
         assert not bundles_env.exists() or not any(bundles_env.iterdir())
 
+    def test_list_notes_an_existing_bundle_a_builtin_command_shares(self, bundles_env, capsys):
+        bundles_env.mkdir()
+        (bundles_env / "review.yaml").write_text("name: review\nskills:\n  - s1\n")
+        bundles_command(_parse(["create", "backend", "--skill", "s1"]))
+        capsys.readouterr()
+        bundles_command(_parse(["list"]))
+        out = capsys.readouterr().out
+        assert out.count("shadowed by built-in") == 1
+        assert "shadowed by built-in /review" in out
+
     def test_create_requires_skills(self, bundles_env, capsys, monkeypatch):
         # Simulate user pressing Ctrl-D immediately at the interactive prompt.
         monkeypatch.setattr("builtins.input", lambda *_a, **_kw: (_ for _ in ()).throw(EOFError()))

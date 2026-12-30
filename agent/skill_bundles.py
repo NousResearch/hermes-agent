@@ -77,8 +77,6 @@ def _load_bundle_file(path: Path) -> Optional[dict[str, Any]]:
     slug = _slugify(name)
     if not slug:
         return _skip("yielded empty slug")
-    if core_command_slug(name) is not None:
-        return _skip(f"is named /{slug}, which is a built-in command and always runs instead")
     return {
         "name": name, "slug": slug, "skills": skills, "path": str(path),
         "description": str(data.get("description") or "").strip() or f"Load {len(skills)} skills as a bundle",

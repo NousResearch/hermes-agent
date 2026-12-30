@@ -100,14 +100,12 @@ class TestScanBundles:
         assert "/good" in result
         assert "/broken" not in result
 
-    @pytest.mark.parametrize("name", ["review", "Plan", "compact"])
-    def test_skips_a_bundle_a_builtin_command_would_shadow(self, bundles_env, name):
+    @pytest.mark.parametrize("name", ["review", "browser", "start"])
+    def test_existing_bundle_named_after_a_builtin_still_loads(self, bundles_env, name):
         bundles_dir, _ = bundles_env
-        _make_bundle_yaml(bundles_dir, name.lower(), ["skill-a"], name=name)
-        _make_bundle_yaml(bundles_dir, "backend", ["skill-a"])
-        result = scan_bundles()
-        assert list(result) == ["/backend"]
-        assert resolve_bundle_command_key(name.lower()) is None
+        _make_bundle_yaml(bundles_dir, name, ["skill-a"])
+        assert resolve_bundle_command_key(name) == f"/{name}"
+        assert get_bundle(name)["skills"] == ["skill-a"]
 
 
 class TestResolveBundleCommandKey:
@@ -237,12 +235,12 @@ class TestReloadBundles:
         # would refresh the cache mid-way). reload_bundles() diffs the
         # in-memory cache against the freshly-scanned disk state.
         (bundles_dir / "old.yaml").unlink()
-        _make_bundle_yaml(bundles_dir, "fresh", ["s2"])
+        _make_bundle_yaml(bundles_dir, "new", ["s2"])
 
         diff = reload_bundles()
         added_names = {e["name"] for e in diff["added"]}
         removed_names = {e["name"] for e in diff["removed"]}
-        assert "fresh" in added_names
+        assert "new" in added_names
         assert "old" in removed_names
         assert diff["total"] == 1
 

@@ -14,6 +14,7 @@ from hermes_cli.cli_output import line_input
 from agent.skill_bundles import (
     _bundles_dir, delete_bundle, get_bundle, list_bundles, reload_bundles, save_bundle, scan_bundles
 )
+from agent.skill_commands import core_command_slug
 
 
 def _console() -> Console:
@@ -42,8 +43,11 @@ def _cmd_list(args) -> None:
     table.add_column("Description")
 
     for info in bundles:
+        command = f"/{info['slug']}"
+        if (taken := core_command_slug(info["name"])) is not None:
+            command += f"\n[yellow]shadowed by built-in /{taken}[/]"
         table.add_row(
-            f"/{info['slug']}",
+            command,
             info["name"],
             str(len(info.get("skills", []))),
             info.get("description") or "")

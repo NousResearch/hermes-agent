@@ -105,7 +105,8 @@ def _windows_powershell() -> str:
         from hermes_platform.resolver.windows_system import system_tool
     except ImportError:
         return "powershell"
-    return system_tool("powershell")
+    # The subfolder is spelled out: a process started before an update may hold a resolver that only joins names.
+    return system_tool(r"WindowsPowerShell\v1.0\powershell.exe")
 
 
 def _write_clipboard_commands(data: bytes) -> list:

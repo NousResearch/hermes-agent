@@ -1,14 +1,16 @@
-"""Windows process cleanup on a partly updated install, without the resolver. What only Windows can show
-runs there, against the real taskkill."""
+"""Windows cleanup, clipboard and process listing on a partly updated install, and in a process that
+loaded the resolver before the update. What only Windows can show runs there, against the real tools."""
 
 from __future__ import annotations
 
+import ntpath
 import os
 import subprocess
 import sys
 import time
 from contextlib import suppress
 from pathlib import Path
+from types import ModuleType
 
 import psutil
 import pytest
@@ -28,6 +30,13 @@ def no_resolver(monkeypatch):
     monkeypatch.setitem(sys.modules, _RESOLVER, None)  # importing it raises ModuleNotFoundError
 
 
+def _earlier_resolver(system_directory: str) -> ModuleType:
+    """The resolver as first shipped: it only joins the name to the system directory."""
+    module = ModuleType(_RESOLVER)
+    module.system_tool = lambda name: ntpath.join(system_directory, name.lower().removesuffix(".exe") + ".exe")
+    return module
+
+
 def test_every_caller_imports_without_the_resolver(tmp_path):
     code = (f"import importlib, sys\nsys.modules[{_RESOLVER!r}] = None\n"
             f"for name in {_CALLERS!r}: importlib.import_module(name)\nprint('imported')")
@@ -38,11 +47,19 @@ def test_every_caller_imports_without_the_resolver(tmp_path):
 
 
 def test_tools_run_by_name_without_the_resolver(no_resolver):
-    from hermes_cli import update_cmd_windows
+    from hermes_cli import clipboard, update_cmd_windows
     from hermes_cli.bundle_migration import services
 
     assert update_cmd_windows._system_tool("taskkill") is None  # no ``executable=``: argv[0] is what runs
     assert services._system_tool("schtasks") is None
+    assert clipboard._windows_powershell() == "powershell"
+
+
+def test_powershell_subfolder_is_spelled_out_for_the_earlier_resolver(monkeypatch):
+    from hermes_cli import clipboard
+
+    monkeypatch.setitem(sys.modules, _RESOLVER, _earlier_resolver(r"C:\Windows\System32"))
+    assert clipboard._windows_powershell().lower() == r"c:\windows\system32\windowspowershell\v1.0\powershell.exe"
 
 
 def _kill_probe(proc):
@@ -125,3 +142,25 @@ def test_real_dashboard_process_stops_without_the_resolver(no_resolver, process_
     _kill_pids_windows([proc.pid], killed, failed)  # this one stops single processes, not trees
     assert (killed, failed) == ([proc.pid], [])
     proc.wait(timeout=30)
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("resolver", ["earlier", "current", "missing"])
+def test_real_clipboard_and_process_listing(monkeypatch, resolver):
+    from hermes_cli import clipboard, dashboard_procs
+    from hermes_platform.resolver import windows_system
+
+    system = Path(windows_system._system_directory())
+    expected = str(system / "WindowsPowerShell" / "v1.0" / "powershell.exe").lower()
+    if resolver == "missing":
+        monkeypatch.setitem(sys.modules, _RESOLVER, None)
+        expected = "powershell"
+    else:
+        monkeypatch.setenv("PATH", str(Path(sys.executable).parent))  # only the full path can find them
+        if resolver == "earlier":
+            monkeypatch.setitem(sys.modules, _RESOLVER, _earlier_resolver(str(system)))
+    monkeypatch.setattr(clipboard, "_ps_exe", False)
+    assert (clipboard._get_ps_exe() or "").lower() == expected
+    assert clipboard.write_clipboard_text("hermes")
+    if (system / "wbem" / "WMIC.exe").exists():  # removed from newer Windows
+        assert os.getpid() in {pid for pid, _ in dashboard_procs._iter_process_table()}

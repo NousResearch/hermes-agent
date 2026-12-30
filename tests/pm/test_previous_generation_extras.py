@@ -107,20 +107,28 @@ def test_windows_sync_carries_plain_matrix_from_an_incomplete_ledger(legacy_tree
     assert "matrix-e2ee" not in recorded
 
 
-def test_an_update_keeps_matrix_e2ee_for_a_generation_holding_python_olm(legacy_tree):
-    """#139398 moved E2EE out of [matrix]: a ledger recording only [matrix] must not drop python-olm."""
+@pytest.mark.parametrize(("held", "recorded", "kept"), [
+    (["vodozemac"], ["matrix"], {"matrix-e2ee"}), (["olm"], ["matrix"], {"matrix-e2ee"}),
+    (["olm"], ["matrix", "matrix-libolm"], {"matrix-libolm"}),
+    (["olm", "vodozemac"], ["matrix", "matrix-libolm"], {"matrix-libolm", "matrix-e2ee"})])
+def test_an_update_carries_e2ee_but_never_the_libolm_fallback(legacy_tree, held, recorded, kept):
+    """#139398 moved E2EE out of [matrix]: a ledger recording only [matrix] must not drop it. Every
+    E2EE venv from before vodozemac holds python-olm, which must not read as the [matrix-libolm]
+    fallback (each update would compile libolm again) but as [matrix-e2ee], or a bot that cannot
+    install packages at connect loses encryption. A recorded [matrix-libolm] is a choice: it stays alone."""
     import tomllib
     from pathlib import Path
 
     import pm
 
     real = tomllib.loads((Path(__file__).resolve().parents[2] / "pyproject.toml").read_text(encoding="utf-8-sig"))
-    matrix = {name: real["project"]["optional-dependencies"][name] for name in ("matrix", "matrix-e2ee")}
-    _committed(legacy_tree, "mautrix", "asyncpg", "aiosqlite", "markdown", "aiohttp_socks", "olm", "unpaddedbase64",
-               "Crypto", "base58", recorded=["all", "matrix"])
+    names = ("matrix", "matrix-e2ee", "matrix-libolm")
+    matrix = {name: real["project"]["optional-dependencies"][name] for name in names}
+    _committed(legacy_tree, "mautrix", "asyncpg", "aiosqlite", "markdown", "aiohttp_socks", *held, "unpaddedbase64",
+               "Crypto", "base58", recorded=["all", *recorded])
     (legacy_tree / "pyproject.toml").write_text(
         PYPROJECT + "".join(f"{name}={json.dumps(specs)}\n" for name, specs in matrix.items()), encoding="utf-8")
 
     pm.sync_venv(["slack"], explicit=True)
 
-    assert "matrix-e2ee" in set(_recorded(legacy_tree) or ()), _recorded(legacy_tree)
+    assert set(_recorded(legacy_tree) or ()) & {"matrix-e2ee", "matrix-libolm"} == kept

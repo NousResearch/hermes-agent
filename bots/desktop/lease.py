@@ -42,6 +42,7 @@ logger = logging.getLogger(__name__)
 
 AGENT = "agent"
 HUMAN = "human"
+SANDBOX = "sandbox:"  # how the name of a screen inside a terminal sandbox starts
 
 
 class HumanHasControl(RuntimeError):
@@ -202,7 +203,7 @@ def acquire(viewer_id: str, *, profile_key: Optional[str] = None, reason: str = 
     RFB bridge closes the evicted socket so its UI drops to view-only. ``screen`` names the running screen
     (``runtime.screen_instance()``), None when there is none or it cannot be told."""
     def _m(lease: Lease) -> bool:
-        if lease.holder == HUMAN and lease.viewer_id == viewer_id and lease.screen == screen:
+        if lease.holder == HUMAN and lease.viewer_id == viewer_id and screen in (None, lease.screen):
             return False  # already theirs: no epoch bump, `since` and the reason on screen stay put
         # The agent's ask ("please log in to X") stays as the takeover reason: the human needs it
         # on screen WHILE they act, not only before they clicked Take over.
@@ -254,7 +255,9 @@ def screen_replaced(gone: Optional[str], *, booted: Optional[float] = None) -> L
     with _locked(path):
         lease = _read(path)
         dropped = lease.holder == HUMAN
-        older = booted is not None and isinstance(lease.since, (int, float)) and lease.since < booted
+        elsewhere = str(lease.screen or "").startswith(SANDBOX)  # not on this machine: its boot says nothing
+        older = (booted is not None and not elsewhere and isinstance(lease.since, (int, float))
+                 and lease.since < booted)
         if dropped and not older and (gone is None or lease.screen != gone):
             return lease
         lease = Lease(epoch=lease.epoch + int(dropped))

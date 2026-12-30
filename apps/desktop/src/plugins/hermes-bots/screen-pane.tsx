@@ -199,6 +199,10 @@ function ScreenHolderBadge({
   )
 }
 
+/** What went wrong with the stream or a button comes first. A status check keeps its own error, so that its
+ *  answer, which can come late, never takes away the reason a connection failed. */
+const shownError = (failure: null | string, statusError: null | string) => failure ?? statusError
+
 export function BotScreenPane({ bot }: { bot: RosterRow }) {
   const t = useBots()
   const screen = useValue($screenState)
@@ -219,7 +223,9 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
   // Removes the current attach's DOM listeners (paste + zoom settle); torn down on every detach/disconnect.
   const domCleanup = useRef<(() => void) | null>(null)
   const [conn, setConn] = useState<ConnState>('idle')
-  const [error, setError] = useState<null | string>(null)
+  const [failure, setError] = useState<null | string>(null)
+  const [statusError, setStatusError] = useState<null | string>(null)
+  const error = shownError(failure, statusError)
   const [busy, setBusy] = useState(false)
   // Caption after a 4000 eviction; cleared once the watch-mode re-attach paints live frames.
   const [evicted, setEvicted] = useState(false)
@@ -227,8 +233,7 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
   const dialedAt = useRef(0)
   const rapidEvictions = useRef(0)
 
-  // `keepError`: a check made because the stream failed must not erase what the pane says about it.
-  const refresh = useCallback(async (keepError = false) => {
+  const refresh = useCallback(async () => {
     // A reply that a newer request, a start result or a pushed event overtook is dropped by
     // the store; otherwise a slow `running: true` from before a stop repaints a dead screen.
     const request = beginScreenStatusRequest(bot)
@@ -236,16 +241,13 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
     try {
       const next = await displayRequest<DisplayStatus>(bot, 'display.status')
       setScreenStatus(bot, next, request)
-
-      if (!keepError) {
-        setError(null)
-      }
+      setStatusError(null)
     } catch (err) {
       if (isDisplayUnavailable(err)) {
         setScreenUnavailable(bot, request)
       }
 
-      setError(err instanceof Error ? err.message : String(err))
+      setStatusError(err instanceof Error ? err.message : String(err))
     }
   }, [bot])
 
@@ -422,7 +424,7 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
             setError(reason || t.screen.streamLost)
           }
 
-          void refresh(true)
+          void refresh()
         })
         rfb.current = client
         // Explicit user paste (forwarded as noVNC ClientCutText while holding), fallback cursor tag, and zoom settle.
@@ -437,7 +439,7 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
           setConn('error')
           setError(err instanceof Error ? err.message : String(err))
           // The usual reason is a screen that stopped meanwhile: its status brings the Start button.
-          void refresh(true)
+          void refresh()
         }
       }
     },

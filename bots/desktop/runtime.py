@@ -617,10 +617,10 @@ def screen_instance() -> Optional[str]:
     # health: allow PLC0415 -- lazy like every use in this module: a host-only screen never loads the terminal backends
     from bots.desktop import sandbox_host
     try:
+        if marker := sandbox_host._read_marker():
+            return sandbox_host.screen_name(marker)  # without asking the sandbox, which can take seconds
         if not is_running():
             return None
-        if marker := sandbox_host._read_marker():
-            return sandbox_host.screen_name(marker)
         # health: allow PLC0415 -- Linux only (fcntl)
         from bots.desktop import screen_lock
         identity = _launcher_identity()
@@ -808,7 +808,10 @@ def start(*, wait_seconds: float = 15.0) -> DesktopStatus:
         lock, gone = screen_lock.claim(sd)  # before anything of a screen running elsewhere is replaced
         try:
             if not survived:
-                _hand_new_screen_to_agent(gone, screen_lock.booted_at(sd))
+                # health: allow PLC0415 -- lazy like every use in this module
+                from bots.desktop import sandbox_host
+                on_host = not sandbox_host._read_marker()  # else the last screen was in a sandbox
+                _hand_new_screen_to_agent(gone, screen_lock.booted_at(sd) if on_host else None)
             _ALLOC_LOCK.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             return _spawn_and_wait(sd, wait_seconds, lock)
         except RuntimeError:
@@ -962,6 +965,8 @@ def stop(still_due: Optional[Callable[[], bool]] = None) -> bool:
         # whatever the placement setting says now. A marker whose sandbox is gone is simply dropped.
         env = _owned_sandbox_env()
         stopped = sandbox_host.stop(env, _profile_name()) if env is not None else False
+        if stopped is None:  # no answer from the sandbox: its screen may still be up
+            return False
         sandbox_host._marker().unlink(missing_ok=True)
         for name in ("env", "activity"):
             (state_dir() / name).unlink(missing_ok=True)

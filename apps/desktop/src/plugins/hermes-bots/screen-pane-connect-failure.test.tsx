@@ -120,6 +120,33 @@ it('names a viewer file that is gone in words, not by its URL', async () => {
   expect(observes()).toBe(0)
 })
 
+it('a status check that answers late, or fails, leaves the reason and Reconnect in place', async () => {
+  const late: ((value: DisplayStatus) => void)[] = []
+  let checks = 0
+  vi.mocked(displayRequest).mockImplementation((_bot, method) => {
+    if (method === 'display.observe') {
+      return Promise.reject(new Error('Observe failed'))
+    }
+
+    checks += 1
+
+    // The first answer starts the connection, the second is still on its way when that fails, the rest fail.
+    return checks === 1
+      ? Promise.resolve(status)
+      : checks === 2
+        ? new Promise(resolve => late.push(resolve))
+        : Promise.reject(new Error('Status failed'))
+  })
+  const view = render(<BotScreenPane bot={bot} />)
+  await act(() => vi.advanceTimersByTimeAsync(1_000))
+  expect(checks).toBeGreaterThan(2)
+  expect(view.getByText('Observe failed')).toBeTruthy()
+
+  await act(async () => late.forEach(answer => answer(status)))
+  expect(view.getByText('Observe failed')).toBeTruthy()
+  expect(view.getByText('Reconnect')).toBeTruthy()
+})
+
 it('a first check that fails is shown and Reconnect repeats it', async () => {
   vi.mocked(displayRequest).mockRejectedValueOnce(new Error('The machine is not reachable'))
   const view = render(<BotScreenPane bot={bot} />)

@@ -55,8 +55,9 @@ def fit_name_component(prefix: str, name: str) -> str:
 
     Inbound display names are unbounded (percent-encoded CJK triples their size), and an
     oversized component raises ENAMETOOLONG on write, dropping the attachment. The stem is cut
-    on a codepoint boundary; an extension of up to 32 bytes is kept for MIME/preview checks."""
-    name = re.sub("[\ud800-\udfff]", "_", name)  # a malformed header's lone surrogate cannot be encoded
+    on a codepoint boundary; an extension of up to 32 bytes is kept for MIME/preview checks.
+    Path syntax becomes ``_``: a separator leaves the folder, and a colon opens a hidden stream on NTFS."""
+    name = re.sub(r"[\ud800-\udfff/\\:\x00]", "_", name)  # a malformed header's lone surrogate cannot be encoded
     stem, dot, ext = name.rpartition(".")
     if not stem or len(ext.encode()) > 32:
         stem, dot, ext = name, "", ""

@@ -16,6 +16,7 @@ import os
 import threading
 import time
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Callable, Optional
 
 from agent.codex_responses_adapter import _format_responses_error
@@ -387,9 +388,11 @@ class CodexAppServerSession:
         return accepted_turn_id in {None, turn_id}
 
     def _format_error_with_stderr(self, prefix: str, exc: Any = "", *, tail_lines: int = _STDERR_TAIL_LINES) -> str:
-        """User-facing error string plus the force-redacted stderr tail (keeps secrets out of chat output)."""
+        """User-facing error string plus the stderr tail, all of it force-redacted: provider errors echo auth headers
+        and keyed URLs in the JSON-RPC message as well as on stderr (keeps secrets out of chat output)."""
+        redact = partial(redact_sensitive_text, force=True, redact_url_credentials=True)
         exc_str = "" if exc is None else str(exc)
-        base = f"{prefix}: {exc_str}" if exc_str else prefix
+        base = redact(f"{prefix}: {exc_str}" if exc_str else prefix)
         try:
             tail = self._client.stderr_tail(tail_lines) if self._client is not None else []
         except Exception:  # pragma: no cover - diagnostic best-effort
@@ -397,7 +400,7 @@ class CodexAppServerSession:
         joined = "\n".join(line.rstrip() for line in tail if line)
         if not joined.strip():
             return base
-        return f"{base}\ncodex stderr (last {len(tail)} lines):\n{redact_sensitive_text(joined, force=True)}"
+        return f"{base}\ncodex stderr (last {len(tail)} lines):\n{redact(joined)}"
 
     def _stderr_blob(self, n: int) -> str:
         client = self._client

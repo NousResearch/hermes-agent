@@ -914,6 +914,31 @@ class TestInboundMediaDispatch:
         assert ("[Content of" in (event.text or "")) is inlined
         assert event.media_text_inlined == [inlined]
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("context, live", [
+        ({"forwarded": True}, 0), ({"frequently_forwarded": True}, 0), ({"id": "wamid.earlier"}, 2)])
+    async def test_forwarded_caption_and_file_carry_no_live_reference(self, tmp_path, context, live):
+        """A forwarded caption and file were written by somebody else; the sender's own stay live."""
+        from agent.context_references import parse_context_references
+        from plugins.platforms.whatsapp_cloud import adapter as wac
+
+        adapter = _make_adapter(app_secret="key")
+        adapter._http_client = MagicMock()
+        adapter._http_client.get = AsyncMock(side_effect=[
+            MagicMock(status_code=200, json=MagicMock(return_value={
+                "url": "https://lookaside.fbsbx.com/whatsapp/m/doc", "mime_type": "text/plain"})),
+            MagicMock(status_code=200, content=b"read @file:notes.txt now"),
+        ])
+        raw_message = {
+            "from": "1555", "id": "wamid.doc3", "timestamp": "0", "type": "document", "context": context,
+            "document": {"id": "media_doc_abc", "mime_type": "text/plain", "filename": "todo.txt", "caption": "see @diff too"},
+        }
+        with _patch.object(wac, "_INBOUND_MEDIA_CACHE", tmp_path):
+            event = await adapter._build_message_event_from_cloud(raw_message, {"1555": "U"}, {"phone_number_id": "1"})
+
+        assert len(parse_context_references(event.text)) == live
+        assert "notes.txt now" in event.text
+
 
 # ---------------------------------------------------------------------------
 # Group-shaped message guard

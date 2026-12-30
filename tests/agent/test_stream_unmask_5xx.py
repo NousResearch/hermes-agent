@@ -17,6 +17,7 @@ Gating invariants (from cross-vendor review):
   see deltas after the failed attempt's terminal on_stream_end)
 - user interrupts re-raise; never swallowed
 """
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -107,11 +108,33 @@ def test_stream_5xx_unmasked_by_probe_4xx(monkeypatch):
     assert call.result["response"] is None
 
 
+@pytest.mark.parametrize("error", [
+    {"code": "empty_answer", "message": "The model finished without writing an answer."},
+    {"message": "The same request to the same model will likely end the same way."},
+], ids=["code", "message"])
+def test_stream_5xx_that_rules_out_replay_sends_one_request(fake_llm, error):
+    from run_agent import AIAgent
+    from tests.fakes.fake_llm_provider import Raw
+
+    fake_llm.push(Raw(status=502, body=json.dumps({"error": error})))
+    agent = AIAgent(base_url=fake_llm.base_url, api_key="sk-fake-test", provider="custom", model="fake-model",
+                    quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["todo"],
+                    save_trajectories=False, stream_delta_callback=lambda _delta: None)
+    try:
+        result = agent.run_conversation("hi")
+    finally:
+        agent.close()
+
+    requests = fake_llm.main_requests()
+    assert [request.get("stream", False) for request in requests] == [True]
+    assert result["failure_retryable"] is False
+    assert error["message"] in result["final_response"]
+
+
 def _probe_turn(fake_llm, caplog, message, finish, *after, answer_in_reasoning=False):
     """One real turn whose stream dies on a 5xx and whose non-streaming probe answers with ``message``
     verbatim; returns the turn result, visible deltas, reasoning deltas and the turn timing line.
     ``answer_in_reasoning`` opts the fake route into reasoning-only clean-stop promotion."""
-    import json
     import logging
     from agent.stream_diag import TURN_TRACE, TurnTrace
     from run_agent import AIAgent

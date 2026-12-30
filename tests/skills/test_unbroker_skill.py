@@ -535,10 +535,15 @@ _DECLARED_ADDRESS_ROWS = [
     ("https://www.acme.example?optout=1", None, "https://www.acme.example/optout/verify", True),
     ("https://www.acme.example:443/optout", None, "https://www.acme.example/optout/verify", True),
     ("Visit https://www.acme.example/optout", None, "https://www.acme.example/optout/verify", True),
+    ("Opt out (https://www.acme.example/optout)", None, "https://www.acme.example/optout/verify", True),
+    ("URL:https://www.acme.example/optout", None, "https://www.acme.example/optout/verify", True),
     ("www.acme.example/optout", None, "https://www.acme.example/optout/verify", True),
+    ("acme.example/optout?next=https://other.example/", None, "https://www.acme.example/optout/verify", True),
+    ("acme.example/optout?next=https://other.example/", None, "https://other.example/optout/verify", False),
     ("https://[www.acme.example/optout", None, "https://www.acme.example/optout/verify", False),
     ("https://www.acme.example:443/optout", None, "https://other.example/optout/verify", False),
     (None, "privacy@acmemail.example?subject=OptOut", "https://links.acmemail.example/verify/1", True),
+    (None, "privacy@acmemail.example?body=https://a.example/", "https://links.acmemail.example/verify/1", True),
 ]
 
 

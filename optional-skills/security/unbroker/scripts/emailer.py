@@ -345,8 +345,7 @@ def link_from_messages(messages: list[dict], broker: dict) -> dict | None:
 
     A message is only considered if its From domain OR any contained link matches
     the broker's own domains; the link itself must pass the anti-phishing scorer.
-    The best-scoring link wins, so a later newsletter cannot hide the confirmation;
-    messages come newest first, and the newest wins a tie.
+    Messages come newest first; the best-scoring link of all of them wins, the newest on a tie.
     """
     best_score, best = 0, None
     domains = email_modes.broker_domains(broker)

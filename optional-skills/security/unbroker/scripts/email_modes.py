@@ -60,7 +60,8 @@ def render_request_draft(broker: dict, fields: dict, kind: str = "generic",
 def _host(address: str) -> str:
     """Lower-case hostname of a URL or email address, without port, path or query; "" when it has none."""
     try:
-        host = (urlsplit(address if "://" in address else "//" + address).hostname or "").rstrip(".")
+        absolute = re.match(r"https?://", address, re.IGNORECASE)
+        host = (urlsplit(address if absolute else "//" + address).hostname or "").rstrip(".")
     except ValueError:
         return ""
     return host if re.fullmatch(r"[a-z0-9.-]+\.[a-z0-9-]+", host) else ""
@@ -82,7 +83,7 @@ def broker_domains(broker: dict) -> list[str]:
     hosts: list[str] = []
     for section in ("optout", "search"):
         url = ((broker.get(section) or {}).get("url")) or ""
-        m = re.search(r"https?://\S+", url, re.IGNORECASE)
+        m = re.search(r"(?<![=/])https?://\S+", url, re.IGNORECASE)  # not one inside a query or path
         hosts.append(_host(m.group(0) if m else url))
     opt_email = (broker.get("optout") or {}).get("email") or ""
     mail_host = _host(opt_email) if "@" in opt_email else ""

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { resetLibraryItemsCapability } from '@/hermes'
 
 import { $itemHistory, _resetItemHistoryForTests, forgetItemHistoryOwner, loadOlderItems, refreshAllItems } from './item-history'
+import { resetItemHistory } from './item-history-reset'
 import { $itemIndex, _resetItemIndexForTests } from './item-index'
 import { $removedSessionIds, tombstoneSessions, untombstoneSessions } from './session-removal'
 
@@ -334,4 +335,15 @@ it('keeps a chat that a resumed one pushed onto the next page', async () => {
 
   expect(files(Object.values(history()!.chats))).toContain('/work/c30-v1.md')
   expect(files(Object.values(history()!.chats))).toContain('/work/c39-v1.md')
+})
+
+it('clears the older history when the gateway switch wipe runs', async () => {
+  gateway(40)
+  await refreshAllItems()
+  await loadOlderItems()
+  expect(history()).toBeDefined()
+
+  resetItemHistory()
+
+  expect($itemHistory.get().local).toBeUndefined()
 })

@@ -16,6 +16,7 @@ import { libraryExcludedSessionSourceIds } from '@/lib/session-source'
 import type { SessionInfo } from '@/types/hermes'
 
 import { readChatItems } from './chat-item-read'
+import { onResetItemHistory } from './item-history-reset'
 import {
   activeItemIndexOwner,
   chatFromRow,
@@ -122,6 +123,8 @@ export function clearItemHistory(): void {
     forgetOwner(owner)
   }
 }
+
+onResetItemHistory(clearItemHistory)
 
 /** A chat whose removal lifecycle moved while this run was listing or reading: never published under this run,
  *  even after the optimistic set prunes. The snapshot is taken before the list is asked, so a delete that begins

@@ -83,14 +83,19 @@ def queue_admitted_turn(cli, store) -> None:
             continue
         if params.get("type") != "message.start" or not params.get("admission_id"):
             continue
-        queued_text = state.queued_inputs.get(params["admission_id"])
+        batch_ids = params.get("batch_ids") or ()
+        matched_admission = next(
+            (aid for aid in (params["admission_id"], *batch_ids) if aid in state.queued_inputs),
+            None,
+        )
+        queued_text = state.queued_inputs.get(matched_admission) if matched_admission is not None else None
         if queued_text is not None:
             # A ``/queue`` prompt this viewer admitted (#134889 N5): the owner runs it now, and main's
             # input path paints and pumps it as a typed turn. Literal: it is a prompt, never a command.
             # Adopted by admission id (the item carries it), never by text: the input path may rewrite
             # the text, and a second ``prompt.submit`` would run the prompt twice.
             from cli import _SeededQueryMessage
-            _adopt(cli, state, {"admission_id": params["admission_id"],
+            _adopt(cli, state, {"admission_id": matched_admission,
                                 "execution_generation": params.get("execution_generation")}, queued_text)
             return
         card = _card(params)
@@ -178,8 +183,11 @@ def recover_queued(cli, store) -> None:
 def missed_start(state, params) -> None:
     """A frame dropped outside its turn: a ``/queue`` admission's ``message.start`` is remembered so
     the idle tick paints that turn from its receipt instead of losing it."""
-    if params.get("type") == "message.start" and params.get("admission_id") in state.queued_inputs:
-        state.missed.add(params["admission_id"])
+    if params.get("type") != "message.start":
+        return
+    for aid in (params.get("admission_id"), *(params.get("batch_ids") or ())):
+        if aid and aid in state.queued_inputs:
+            state.missed.add(aid)
 
 
 def _put_first(pending, item):

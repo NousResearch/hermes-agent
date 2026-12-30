@@ -1694,9 +1694,12 @@ class SessionAuthority:
         retirement's join) ever sees a committed claim that no execution stamp names."""
         if row:  # None or False (the head changed under the write) claimed nothing
             with live.event_stream.lock:
-                live.event_stream.execution = {
+                execution = {
                     'authority_epoch': self.epoch, 'execution_generation': row['generation'],
                     'admission_id': row['admission_id']}
+                if row.get('batch_ids'):
+                    execution['batch_ids'] = list(row['batch_ids'])
+                live.event_stream.execution = execution
                 self.executing[ref.session_id] = row['generation']
                 from gateway.session_display import claim_start_fields
                 from tui_gateway.stream_segments import TurnSegments, stamp_reply_frame

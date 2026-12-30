@@ -216,17 +216,17 @@ it('refreshes group rectangles on scroll before activating a group that moved in
   const promptRect = vi.spyOn(prompt, 'getBoundingClientRect').mockReturnValue(rect(1000, 40))
   const replyRect = vi.spyOn(reply, 'getBoundingClientRect').mockReturnValue(rect(990, 100))
 
-  let intersection: IntersectionObserverCallback
+  let queued: IntersectionObserverEntry[] = []
   let frame: FrameRequestCallback | undefined
   vi.stubGlobal(
     'IntersectionObserver',
     class {
-      constructor(callback: IntersectionObserverCallback) {
-        intersection = callback
-      }
       observe() {}
       unobserve() {}
       disconnect() {}
+      takeRecords() {
+        return queued.splice(0)
+      }
     }
   )
   vi.stubGlobal(
@@ -262,32 +262,25 @@ it('refreshes group rectangles on scroll before activating a group that moved in
     })
   )
 
-  act(() =>
-    intersection(
-      [
-        {
-          target: group,
-          isIntersecting: true,
-          intersectionRatio: 1,
-          boundingClientRect: rect(1000, 500),
-          intersectionRect: rect(1000, 0),
-          rootBounds: rect(0, 500),
-          time: 0
-        }
-      ],
-      {} as IntersectionObserver
-    )
-  )
-  flush()
-
   groupRect.mockReturnValue(rect(0, 500))
   promptRect.mockReturnValue(rect(0, 40))
   replyRect.mockReturnValue(rect(-10, 100))
+  queued = [
+    {
+      target: group,
+      isIntersecting: true,
+      intersectionRatio: 1,
+      boundingClientRect: rect(0, 500),
+      intersectionRect: rect(0, 500),
+      rootBounds: rect(0, 500),
+      time: 0
+    } as IntersectionObserverEntry
+  ]
 
   void act(() => viewport.dispatchEvent(new Event('scroll')))
   flush()
 
-  expect(groupRect).toHaveBeenCalledTimes(2)
+  expect(groupRect).toHaveBeenCalledTimes(1)
   expect(promptRect).toHaveBeenCalled()
   expect(reply.hasAttribute('data-sticky-prompt-clip')).toBe(true)
 })

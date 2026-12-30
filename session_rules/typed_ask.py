@@ -5,20 +5,24 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from session_rules.turns import TYPED_ASK, _IMAGE_PART_TYPES, _display_metadata_str, flatten_message_text
+from session_rules.steer_media import carries_steered_image
+from session_rules.turns import (
+    TYPED_ASK, _IMAGE_PART_TYPES, _display_metadata_str, flatten_message_text, steer_display_text)
 
 # The placeholder turns._image_marker writes in place of each image in a flattened row.
 _IMAGE_MARKER_LINE_RE = re.compile(r"\[screenshot(?: detail=(?:low|high|auto))?\]")
 
 
 def typed_ask_view(message: Any) -> dict[str, Any] | None:
-    """Return a display copy of a stamped user row, or None when the stamp does not apply.
+    """Return a display copy of a stamped user row or of a steer that carried images, else None.
 
     The turn records its ask before appending recalled memory, plugin context and gateway notes.
     Keep the parts up to that boundary, including the images following the last line of the ask.
     A TUI submit-time row can store different text from its stamp. Show the stamp in that case.
     """
     ask = _display_metadata_str(message, TYPED_ASK)
+    if ask is None and carries_steered_image(message):
+        return {**message, "content": steer_display_text(message)}
     if ask is None or message.get("role") != "user":
         return None
 

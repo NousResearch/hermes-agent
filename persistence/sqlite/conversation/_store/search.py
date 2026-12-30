@@ -20,6 +20,7 @@ from persistence.sqlite._schema_ddl import (
     FTS_STALE_KEY, FTS_TOOL_CONTENT_PREFIX_CHARS, FTS_TRIGRAM_EXCLUDED_SOURCES, fts_trigram_session_sql,
 )
 from persistence.sqlite.conversation._store.messages import _decode_content, _row_to_message_dict, get_messages_around
+from persistence.sqlite.conversation._store.steer_snippets import show_steer_words
 from persistence.sqlite.conversation._store.uid_projection import has_uid_index, recall_visible_sql, search_representative_sql, search_timestamp_sql
 from persistence.sqlite.conversation._store.sessions import list_sessions_rich
 from persistence.sqlite.conversation._store.sql_common import (
@@ -717,6 +718,9 @@ def _finalize_search_matches(
                         for row in contexts.get(match["id"], [])]
                 except Exception:  # health: allow BLE001 -- an undecodable context is empty
                     match["context"] = []
+    if matches and (result_fields is None or "snippet" in result_fields):
+        with holder._read_ctx() as conn:
+            show_steer_words(conn, matches)
     # No route selects full content; the pop guards any future one that does.
     for match in matches:
         match.pop("content", None)

@@ -123,7 +123,7 @@ def _prompt_text(content, display_kind, summary, display_metadata, api_content=N
         return ""
     content = message.get("content")
     if display_kind == STEER_DISPLAY_KIND:  # the user's words, not the marker wrapping them
-        content = steer_display_text({"content": content, "api_content": api_content})
+        content = steer_display_text({**message, "api_content": api_content})
     elif for_display:
         content = (typed_ask_view(message) or message).get("content")
     if isinstance(content, list):

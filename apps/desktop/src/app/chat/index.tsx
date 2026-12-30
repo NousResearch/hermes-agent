@@ -69,6 +69,7 @@ import {
   useComposerSurfaceId
 } from './composer/scope'
 import { useSwitchSendTarget } from './composer/send-target-hint'
+import type { ChatBarProps } from './composer/types'
 import { useChatConnectionStatus } from './connection-status'
 import { whenWritable, writableActions } from './free-tier-composer'
 import { useFreeTierChatSurface } from './free-tier-surface'
@@ -121,7 +122,7 @@ interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
   onPickFolders: () => void
   onPickImages: () => void
   onRemoveAttachment: (id: string) => void
-  onSteer: (text: string, mode?: 'interrupt' | 'steer', voiceAside?: VoiceAside) => Promise<boolean> | boolean
+  onSteer: NonNullable<ChatBarProps['onSteer']>
   onSteerHidden?: (text: string, voiceAside?: VoiceAside) => Promise<boolean> | boolean
   onStartVoiceChat?: (said: string) => Promise<null | string>
   onSubmit: (text: string, options?: SubmitTextOptions) => Promise<boolean> | boolean

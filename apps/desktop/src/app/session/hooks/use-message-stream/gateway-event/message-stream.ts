@@ -1,5 +1,6 @@
 import { type BillingBlock, mergeUsage } from '@hermes/shared'
 
+import { settleImageSteers } from '@/app/session/hooks/use-prompt-actions/unread-steers'
 import { noteTurnSettled } from '@/app/session/hooks/use-session-actions/settled-turns'
 import type { ClientSessionState } from '@/app/types'
 import { burstVibeHearts } from '@/components/chat/vibe-hearts'
@@ -697,6 +698,18 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
       payload?.response_reused === true,
       typeof payload?.failure_reason === 'string' ? payload.failure_reason : undefined,
       footer
+    )
+
+    const settled = deps.sessionStateByRuntimeIdRef.current.get(sessionId)
+    // Paused is an interrupt to be continued, not a Stop.
+    const stopped = Boolean(settled?.interrupted) || (payload?.status === 'interrupted' && payload.paused !== true)
+    void settleImageSteers(
+      { runtimeId: sessionId, stopped, storedSessionId: settled?.storedSessionId ?? null },
+      bubbleId =>
+        deps.updateSessionState(sessionId, state => ({
+          ...state,
+          messages: state.messages.filter(message => message.id !== bubbleId)
+        }))
     )
 
     // The continuation a pause waited for has ended: sends held for it go now. Interrupted to be continued

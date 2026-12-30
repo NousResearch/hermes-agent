@@ -79,6 +79,8 @@ export interface QueuedPromptEntry {
    *  whose ack was lost resends that exact batch, so an entry queued after it never changes it. */
   drainBatch?: string[]
   interruptTurn?: boolean
+  /** A message a Stop took back unread: only the user sends it, also after a restart ({@link parkStopped}). */
+  stopped?: true
   /** The message this queued prompt replies to; sent as `reply_to` when it drains. */
   replyTo?: ReplyTarget
   attachments: ComposerAttachment[]
@@ -91,6 +93,8 @@ export const queuedSubmissionId = (entry: Pick<QueuedPromptEntry, 'id' | 'submis
 
 export interface EnqueueQueuedPromptPayload {
   interruptTurn?: boolean
+  /** Hold the queue with this entry in it, as a Stop does (see `QueuedPromptEntry.stopped`). */
+  stopped?: true
   /** Stable id to reuse (a canonical submission id), else one is minted. */
   id?: string
   text: string
@@ -194,9 +198,13 @@ const toPersistedEntry = (entry: QueuedPromptEntry): QueuedPromptEntry => {
   return persisted
 }
 
-/** Whether a queued entry can ride a mid-turn redirect: text-only, non-empty,
- *  not a slash command — the same gate `steerDraft` applies to the live draft
- *  (attachments can't ride a redirect; slash commands execute, not steer).
+/** Whether a steer can carry these files into the running turn: images only (none is fine too). */
+export const steerCarries = (attachments: readonly ComposerAttachment[]): boolean =>
+  attachments.every(attachment => attachment.kind === 'image')
+
+/** Whether a queued entry can ride a mid-turn steer: words or images, no other
+ *  files, not a slash command — the same gate `steerDraft` applies to the live
+ *  draft (slash commands execute, not steer).
  *  A quote reply can't either: the steer wire has no reply target. */
 export const isSteerableEntry = (
   entry: Pick<QueuedPromptEntry, 'attachments' | 'replyTo' | 'text' | 'serverStatus'>
@@ -205,8 +213,8 @@ export const isSteerableEntry = (
 
   return (
     !entry.serverStatus &&
-    Boolean(text) &&
-    entry.attachments.length === 0 &&
+    (Boolean(text) || entry.attachments.length > 0) &&
+    steerCarries(entry.attachments) &&
     !entry.replyTo &&
     !SLASH_COMMAND_RE.test(text)
   )
@@ -438,14 +446,16 @@ export const simulateComposerQueueReloadForTests = (): void => {
   frozenQueuedTransportById.clear()
   unsavedSessions.clear()
   $queuedPromptsBySession.set(load())
+  $parkedQueueSessions.set({})
+  parkStopped($queuedPromptsBySession.get())
 }
 
 /**
  * Sessions whose queue the user explicitly halted (Stop button / Esc). A parked
  * queue is skipped by both auto-drain paths until the user acts on it again —
  * resume, send-now, a manual drain, queueing a fresh prompt, or emptying the
- * queue all unpark. Deliberately in-memory only: a fresh app process starts
- * unparked, so restored-entry semantics stay a separate concern.
+ * queue all unpark. In-memory only: a fresh app process starts unparked, except
+ * for a queue holding a message a Stop took back unread (`stopped`).
  */
 export const $parkedQueueSessions = atom<Record<string, true>>({})
 
@@ -466,6 +476,18 @@ const setParked = (sid: string, parked: boolean) => {
 
   $parkedQueueSessions.set(next)
 }
+
+/** Park every queue whose `stopped` entry this window has not seen yet: at startup, and when another
+ *  window stored it. One already seen was parked then, and stays released once the user resumed it. */
+const parkStopped = (state: QueueState, seen: QueueState = {}) => {
+  for (const [sid, queue] of Object.entries(state)) {
+    if (queue.some(entry => entry.stopped && !(seen[sid] ?? []).some(known => known.id === entry.id))) {
+      setParked(sid, true)
+    }
+  }
+}
+
+parkStopped($queuedPromptsBySession.get())
 
 /** The stored queues, with the changes this window could not store merged in. */
 const current = (): QueueState => {
@@ -541,7 +563,9 @@ if (typeof window !== 'undefined') {
       return
     }
 
-    publish(current())
+    const next = current()
+    parkStopped(next, $queuedPromptsBySession.get())
+    publish(next)
   })
 }
 
@@ -615,6 +639,7 @@ export const enqueueQueuedPrompt = (
   const entry: QueuedPromptEntry = {
     id: payload.id ?? nextId(),
     ...(payload.interruptTurn && { interruptTurn: true }),
+    ...(payload.stopped && { stopped: true as const }),
     text: payload.text,
     ...(payload.displayText ? { displayText: payload.displayText } : {}),
     ...(payload.displayKind ? { displayKind: payload.displayKind } : {}),
@@ -637,8 +662,8 @@ export const enqueueQueuedPrompt = (
   mutateSession(sid, queue => [...queue.map(e => (e.drainFailures ? { ...e, drainFailures: undefined } : e)), entry])
   // Queueing a new prompt is fresh intent to keep the conversation moving —
   // a park from an earlier Stop must not hold this (or the entries ahead of
-  // it) back.
-  setParked(sid, false)
+  // it) back. A message a Stop took back is no such intent.
+  setParked(sid, Boolean(payload.stopped))
 
   return entry
 }

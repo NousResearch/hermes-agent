@@ -105,6 +105,7 @@ def _message(row: "TranscriptRow") -> JsonRecord:
 def _shown(row: "TranscriptRow") -> JsonRecord | None:
     """The message as a chat shows it, or `None` for a row it does not: the same rules, in the same order, as
     the gateway's history projection. A summary is unwrapped first, since one marked hidden can hold a question."""
+    from session_rules.steer_media import carries_steered_image
     from session_rules.turns import (
         STEER_DISPLAY_KIND,
         describe_skill_invocation,
@@ -121,7 +122,8 @@ def _shown(row: "TranscriptRow") -> JsonRecord | None:
     if row.role == "user":
         if text.lstrip().startswith("[System:"):  # reserved for notices to the model
             return None
-        steer = steer_display_text(shown) if shown.get("display_kind") == STEER_DISPLAY_KIND else None
+        steer = steer_display_text(shown) if (
+            shown.get("display_kind") == STEER_DISPLAY_KIND or carries_steered_image(shown)) else None
         text = steer or withheld_prompt_text(shown) or text
         text = describe_skill_invocation(text, separator=" ") or text  # "/work fix it", not the skill's body
     media = isinstance(content, list) and any(isinstance(part, dict) and part.get("type") != "text" for part in content)

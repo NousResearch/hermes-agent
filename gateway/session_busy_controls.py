@@ -283,11 +283,13 @@ def person_input_joined(authority, ref, *, client=None):
 
 
 def deliver_latched_steers(authority, session_id, agent, steers):
-    """Deliver latched ``(text, voice, client)`` steers to *agent* under ``live.event_stream.lock``."""
+    """Deliver latched ``(text, voice, client, submission)`` steers to *agent* under ``live.event_stream.lock``."""
     from gateway.session_contract import SessionRef
     ref = SessionRef(authority.profile_id, session_id)
-    for text, voice, client in steers:
-        agent.steer(text, **({'voice': voice} if voice else {}))
+    from agent.interrupt_control import InterruptControlMixin
+    names = isinstance(agent, InterruptControlMixin)
+    for text, voice, client, submission in steers:
+        agent.steer(text, **({'voice': voice} if voice else {}), **({'submission': submission} if names else {}))
         person_input_joined(authority, ref, client=client)
 
 
@@ -306,14 +308,12 @@ def steer_media_text(text, paths, mimes):
     fallback a text-mode inbound turn gets: images point at ``vision_analyze``, audio files and videos
     reuse the inbound path notes (``GatewayInboundMixin._prepend_inbound_media_file_notes``)."""
     from gateway.run_inbound import GatewayInboundMixin
+    from session_rules.steer_media import steer_image_note
     images = [path for path, mime in zip(paths, mimes) if mime.startswith('image/')]
     audio = [path for path, mime in zip(paths, mimes) if mime.startswith('audio/')]
     video = [path for path, mime in zip(paths, mimes) if mime.startswith('video/')]
     notes = GatewayInboundMixin._prepend_inbound_media_file_notes('', audio, video).strip()
-    image_notes = '\n\n'.join(
-        f"[The user attached an image with this message. It is saved at: {path}. Its content is not "
-        f"inlined here: look at it yourself with vision_analyze using image_url: {path} instead of asking "
-        f"the user to describe it.]" for path in images)
+    image_notes = '\n\n'.join(map(steer_image_note, images))
     return '\n\n'.join(part for part in (image_notes, notes, text.strip()) if part)
 
 
@@ -358,10 +358,13 @@ async def correct(connection, ref, params, *, verb):
     generation = params['execution_generation']
     from gateway.session_control_actions import has_running_goal, pause_interrupted_goal
     yield_goal = verb == 'steer' and not voice and await asyncio.to_thread(has_running_goal, authority, ref)
-    delivered_text = params['text']
+    from session_rules.steer_media import steer_submission_id
+    delivered_text, submission = params['text'], steer_submission_id(images=False)
     if attachments is not None:
         # Captured before delivery: the agent reads bytes no later staging-file change can alter.
-        delivered_text = steer_media_text(params['text'], *await steer_attachments(authority, attachments))
+        paths, mimes = await steer_attachments(authority, attachments)
+        delivered_text = steer_media_text(params['text'], paths, mimes)
+        submission = steer_submission_id(images=any(mime.startswith('image/') for mime in mimes))
     def apply():
         # A viewer's optional card waits after the last steer drain. No agent took
         # this text: let the client submit it as the next prompt, exactly once.
@@ -376,13 +379,13 @@ async def correct(connection, ref, params, *, verb):
         # the agent this generation adopts, never a later one.
         client = getattr(connection, 'client', None) if verb == 'steer' else None
         agent, latched = authority.steer_agent(
-            ref, generation, delivered_text if verb == 'steer' else None, voice,
+            ref, generation, delivered_text if verb == 'steer' else None, voice, submission,
             **({'client': client} if client is not None else {}),
         )
         if latched:
             notify_person_joined(authority, ref, connection)
             return {'status': 'queued', 'text': params['text'], 'execution_generation': generation,
-                    'authority_epoch': authority.epoch}
+                    'authority_epoch': authority.epoch, 'submission_id': submission}
         # A claim can outlive the agent that carried it (a reaped turn the client still believes is
         # running), and a redirect in the build window has no agent to queue behind. Nothing live can
         # take the text, so answer 'rejected' — the wire contract's "not corrected, queue it as the
@@ -400,7 +403,7 @@ async def correct(connection, ref, params, *, verb):
         redirect = getattr(agent, 'redirect', None) if yield_goal else None
         # The row this becomes carries the id, so the client knows its own bubble by it, never by the words.
         from agent.interrupt_control import InterruptControlMixin
-        named = {'submission': uuid.uuid4().hex} if isinstance(agent, InterruptControlMixin) else {}
+        named = {'submission': submission} if isinstance(agent, InterruptControlMixin) else {}
         accepted = (callable(redirect) and redirect(delivered_text, **named)) or method(
             delivered_text, **spoken, **named)
         if accepted:

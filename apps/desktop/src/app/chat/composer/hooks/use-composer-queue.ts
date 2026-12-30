@@ -90,6 +90,13 @@ export function freezeQueuedDraftText(
 const queueDrainTarget = (queueKey: string, runtimeSessionId: null | string) =>
   isFreshDraftScope(queueKey) ? {} : { sessionId: runtimeSessionId, storedSessionId: queueKey }
 
+// Images join the running turn only in steer mode; elsewhere a second Enter keeps sending them now.
+const enterSteersEntry = (entry: QueuedPromptEntry, mode?: BusyInputMode | null) =>
+  !entry.displayKind &&
+  !entry.displayText &&
+  isSteerableEntry(entry) &&
+  (!entry.attachments.length || mode === 'steer')
+
 interface UseComposerQueueArgs {
   activeQueueSessionKey: string | null
   attachments: ComposerAttachment[]
@@ -813,7 +820,16 @@ export function useComposerQueue({
 
       // Only `interrupt` may cut the reply being written; under the other modes it joins the turn.
       const mode = busyInputMode === 'steer' || busyInputMode === 'queue' ? 'steer' : 'interrupt'
-      const accepted = await Promise.resolve(onSteer(resolved.transportText, mode))
+      // Images ride `session.steer` only; a redirect refuses them.
+      const accepted = await Promise.resolve(
+        entry.attachments.length
+          ? onSteer(resolved.transportText, 'steer', undefined, entry.attachments, key => {
+              const { attachments, displayText, text } = entry
+              const frozenTransport = resolved.transportText === text ? undefined : resolved.transportText
+              enqueueQueuedPrompt(key, { attachments, displayText, frozenTransport, stopped: true, text })
+            })
+          : onSteer(resolved.transportText, mode)
+      )
 
       // Rejected (turn already settling, gateway said no): leave the entry
       // queued exactly where it was — the settle drain picks it up, so the
@@ -823,7 +839,8 @@ export function useComposerQueue({
       }
 
       drainFailuresRef.current.delete(id)
-      removeQueuedPrompt(activeQueueSessionKey, id)
+      // The bubble still shows the images' previews.
+      removeQueuedPrompt(activeQueueSessionKey, id, { retainPreviewUrls: true })
       // A steer is the same "keep it moving" intent as a manual send — a park
       // from an earlier Stop must not hold back what's left of the queue.
       unparkQueuedPrompts(activeQueueSessionKey)
@@ -850,7 +867,7 @@ export function useComposerQueue({
   // Double-Enter while busy. The entry usually sits in the queue because the
   // first Enter's steer didn't land, so retry that: the words join the live
   // turn as a bubble, with no interrupt and no settle wait. A payload a steer
-  // can't carry (attachments, hidden notes, expanded skills) or a refused
+  // can't carry (files other than images, hidden notes, expanded skills) or a refused
   // steer falls back to send-now's interrupt. A row the gateway holds goes through
   // the gateway's own steer, like its Steer button: refused, it stays queued.
   const busyRef = useRef(busy)
@@ -885,7 +902,7 @@ export function useComposerQueue({
         )
       }
 
-      if (!busy || !entry || entry.displayKind || entry.displayText || !isSteerableEntry(entry)) {
+      if (!busy || !entry || !enterSteersEntry(entry, busyInputMode)) {
         return sendQueuedUnlessPaused(id)
       }
 
@@ -900,7 +917,7 @@ export function useComposerQueue({
           sendQueuedUnlessPaused(id))
       )
     },
-    [activeQueueSessionKey, backendSwitching, busy, queueEdit, sendQueuedUnlessPaused, sessionId, sessionLoading, steerQueuedUnlessPaused, t]
+    [activeQueueSessionKey, backendSwitching, busy, busyInputMode, queueEdit, sendQueuedUnlessPaused, sessionId, sessionLoading, steerQueuedUnlessPaused, t]
   )
 
   // Edge-independent auto-drain: send the head (and everything queued behind it,

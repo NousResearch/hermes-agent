@@ -26,6 +26,7 @@ from session_rules.summary_markers import (
 from session_rules.replay_blocks import (
     ORDERED_REPLAY_SIDECARS, carry_into_codex_items, carry_into_ordered_sidecar, drop_replayed_reasoning, resync_ordered_sidecar,
 )
+from session_rules.steer_media import carries_steered_image, show_steer_images
 from session_rules.timestamps import strip_leading_timestamp_prefixes
 from session_rules.tool_result_order import (
     drop_stray_tool_results, order_tool_results_by_call, prune_unanswered_tool_calls,
@@ -178,10 +179,11 @@ def steer_display_text(message: Mapping[str, Any]) -> Optional[str]:
     """The user's words in a stored steer row: from the marker in its ``content``, else from its sidecar.
 
     Rows written while the current-turn anchor sat on the steer (#132165) hold the turn's prompt in ``content``
-    and the marker only in the ``api_content`` sidecar."""
-    sidecar = message.get("api_content")
-    return steer_marker_text(flatten_message_text(message.get("content"))) or (
-        steer_marker_text(sidecar) if isinstance(sidecar, str) else None)
+    and the marker only in the ``api_content`` sidecar. A steer with images also reads here once it became the
+    next prompt (no marker), and shows each image as its ref, not as the note the model reads."""
+    sidecar, text = message.get("api_content"), flatten_message_text(message.get("content"))
+    words = steer_marker_text(text) or (steer_marker_text(sidecar) if isinstance(sidecar, str) else None)
+    return show_steer_images(words or text) if carries_steered_image(message) else words
 
 
 def sidecar_steer_text(message: Mapping[str, Any]) -> Optional[str]:
@@ -357,7 +359,9 @@ def typed_prompt_content(content: Any, message: Any) -> Any:
     to the composer. Never the placeholder as a new prompt."""
     typed = withheld_prompt_text(message)
     if typed is None:
-        return content
+        # A steer: the user's words and images, never the marker and note around them.
+        steer = message.get("display_kind") == STEER_DISPLAY_KIND or carries_steered_image(message)
+        return (steer and steer_display_text({**message, "content": content})) or content
     if isinstance(content, str):
         return content.replace(PRE_LLM_BLOCK_WITHHELD_PROMPT, typed)
     if isinstance(content, list):

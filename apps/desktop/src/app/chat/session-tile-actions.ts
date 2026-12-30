@@ -12,16 +12,18 @@ import type { AppendMessage, ThreadMessage } from '@assistant-ui/react'
 import { isUndeliveredCorrectionRefusal } from '@hermes/shared'
 import { useCallback, useMemo, useRef } from 'react'
 
+import { refusesParams } from '@/api/method-wire-rules'
 import type { ClientSessionState, SessionRedirectResponse } from '@/app/types'
 import type { WorkspaceMode } from '@/contrib/types'
 import { useI18n } from '@/i18n'
 import { type ChatMessage, textPart } from '@/lib/chat-messages'
-import { isSlashCommandText } from '@/lib/chat-runtime'
+import { isSlashCommandText, sentAttachmentRefs } from '@/lib/chat-runtime'
 import { rejectsSlashAttachments } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
 import { isGatewayStagedKind } from '@/lib/media-attachments'
 import type { VoiceAside } from '@/lib/voice-aside'
 import type { ComposerAttachment, ComposerAttachmentPatch } from '@/store/composer'
+import { serverOwnsComposerQueue } from '@/store/composer-queue'
 import { resetSessionBackground } from '@/store/composer-status'
 import { confirm } from '@/store/confirm'
 import { notify, notifyError } from '@/store/notifications'
@@ -65,6 +67,7 @@ import {
   sealAcceptedCorrection,
   type SurvivorUserRowIds
 } from '../session/hooks/use-prompt-actions/rewind'
+import { stageSteerImages } from '../session/hooks/use-prompt-actions/steer-images'
 import {
   beginStop,
   claimStopRetry,
@@ -76,6 +79,7 @@ import {
   stopInterruptParams
 } from '../session/hooks/use-prompt-actions/stop-turn'
 import { useSubmitPrompt } from '../session/hooks/use-prompt-actions/submit'
+import { noteImageSteer } from '../session/hooks/use-prompt-actions/unread-steers'
 import {
   isDeepTruncateRefusal,
   markSessionRecentlyInterrupted,
@@ -488,11 +492,23 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
   )
 
   const steerPrompt = useCallback(
-    async (rawText: string, mode: 'interrupt' | 'steer' = 'interrupt', voiceAside?: VoiceAside): Promise<boolean> => {
+    async (
+      rawText: string,
+      mode: 'interrupt' | 'steer' = 'interrupt',
+      voiceAside?: VoiceAside,
+      images: ComposerAttachment[] = [],
+      onUnread?: (queueKey: string) => void
+    ): Promise<boolean> => {
       const text = rawText.trim()
       const sessionId = runtimeIdRef.current
 
-      if (!text || !sessionId) {
+      if ((!text && !images.length) || !sessionId) {
+        return false
+      }
+
+      // As in the main chat (use-prompt-actions redirectPrompt): an older `hermes serve` would send a
+      // staged image again with the next prompt.
+      if (images.length && !serverOwnsComposerQueue(storedIdRef.current ?? sessionId)) {
         return false
       }
 
@@ -501,6 +517,8 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
       const mutate = (updater: (state: ClientSessionState) => ClientSessionState) =>
         sessionTileDelegate()?.updateSession(sessionId, updater)
 
+      const attachmentRefs = sentAttachmentRefs(images)
+
       // Reserve the correction's arrival position without sealing the stream.
       // Deltas arriving during a refused RPC must keep their live bubble.
       mutate(state => {
@@ -508,6 +526,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
           id: messageId,
           role: 'user' as const,
           parts: [textPart(text)],
+          ...(attachmentRefs.length && { attachmentRefs }),
           ...(voiceAside && { voiceAside: true as const })
         }
 
@@ -533,12 +552,33 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
         const { result } = await withSessionNotFoundResume(
           sessionId,
           storedIdRef.current,
-          liveId =>
-            requestSessionGateway<SessionRedirectResponse>(mode === 'steer' ? 'session.steer' : 'session.redirect', {
-              session_id: liveId,
-              text,
-              ...(voiceAside && { voice_aside: voiceAside })
-            }),
+          async liveId => {
+            const staged = images.length
+              ? await stageSteerImages({
+                  images,
+                  onStaged: refs =>
+                    mutate(state => ({
+                      ...state,
+                      messages: state.messages.map(row =>
+                        row.id === messageId ? { ...row, attachmentRefs: refs } : row
+                      )
+                    })),
+                  requestGateway: requestSessionGateway,
+                  sessionId: liveId,
+                  storedSessionId: storedIdRef.current,
+                  sync: syncAttachmentsForSubmit,
+                  text
+                })
+              : { session_id: liveId, text }
+
+            // Not staged: nothing was sent, and the composer queues the message.
+            return staged
+              ? requestSessionGateway<SessionRedirectResponse>(
+                  mode === 'steer' ? 'session.steer' : 'session.redirect',
+                  { ...staged, ...(voiceAside && { voice_aside: voiceAside }) }
+                )
+              : null
+          },
           {
             requestGateway: requestSessionGateway,
             onRecovered: bindRecoveredRuntime
@@ -547,6 +587,11 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
 
         if (result?.status === 'redirected' || result?.status === 'queued') {
           mutate(state => bindAcceptedCorrection(state, messageId, result.submission_id))
+
+          if (onUnread) {
+            const [runtimeId, storedSessionId] = [runtimeIdRef.current ?? sessionId, storedIdRef.current]
+            noteImageSteer({ bubbleId: messageId, onUnread, runtimeId, storedSessionId, submissionId: result.submission_id })
+          }
         }
 
         if (result?.status === 'redirected') {
@@ -578,7 +623,8 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
         discardOptimisticMessage()
 
         // Refused before any agent saw it: the composer re-queues the words (#141644).
-        if (isUndeliveredCorrectionRefusal(err)) {
+        // A gateway older than image steers refuses the `attachments` key the same way.
+        if (isUndeliveredCorrectionRefusal(err) || (images.length && refusesParams(err))) {
           return false
         }
 
@@ -590,7 +636,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
 
       return false
     },
-    [bindRecoveredRuntime, copy.promptFailed, requestSessionGateway]
+    [bindRecoveredRuntime, copy.promptFailed, requestSessionGateway, syncAttachmentsForSubmit]
   )
 
   // Rewind primitive (interrupt-first for live turns, busy-retry) — shared with

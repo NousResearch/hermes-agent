@@ -4,6 +4,7 @@ import type { ReactNode } from 'react'
 import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
 import type { HermesGateway, ResolvedOwner } from '@/hermes'
 import type { VoiceAside } from '@/lib/voice-aside'
+import type { ComposerAttachment } from '@/store/composer'
 
 import type { ChatConnectionStatus } from '../connection-status'
 import type { DroppedFile } from '../hooks/use-composer-actions'
@@ -80,8 +81,16 @@ export interface ChatBarProps {
   onPickFolders?: () => void
   onPickImages?: () => void
   onRemoveAttachment?: (id: string) => void
-  /** `voiceAside`: a voice chat heard the correction said aloud (lib/voice-aside.ts). */
-  onSteer?: (text: string, mode?: 'interrupt' | 'steer', voiceAside?: VoiceAside) => Promise<boolean> | boolean
+  /** `voiceAside`: a voice chat heard the correction said aloud (lib/voice-aside.ts). `attachments`: images
+   *  the running turn gets with the words; only the `steer` mode carries them. `onUnread`: a Stop dropped
+   *  them before the turn read them, so put the message back in the queue at this key. */
+  onSteer?: (
+    text: string,
+    mode?: 'interrupt' | 'steer',
+    voiceAside?: VoiceAside,
+    attachments?: ComposerAttachment[],
+    onUnread?: (queueKey: string) => void
+  ) => Promise<boolean> | boolean
   /** Delivers words to the running turn mid-turn with no new user turn (gateway session.steer);
    *  `voiceAside` when a voice chat heard them said aloud (lib/voice-aside.ts). */
   onSteerHidden?: (text: string, voiceAside?: VoiceAside) => Promise<boolean> | boolean

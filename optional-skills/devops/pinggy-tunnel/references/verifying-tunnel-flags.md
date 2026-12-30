@@ -72,7 +72,8 @@ A single-IP whitelist is normalised to a `/32` entry. An empty list means no
 
 Free tier concurrency is not capped at one tunnel per source IP. To measure it,
 launch N tunnels in parallel and probe each URL — a plain sequential loop gives
-false negatives because each short-lived session closes before you probe:
+false negatives because each short-lived session closes before you probe. Every
+tunnel forwards to `echo_server.py` from above, so start that first:
 
 ```python
 import subprocess, concurrent.futures as cf, re, time
@@ -81,7 +82,7 @@ def launch(i):
     p = subprocess.Popen(
         ["ssh", "-p", "443", "-o", "StrictHostKeyChecking=no",
          "-o", "UserKnownHostsFile=/dev/null", "-o", "ServerAliveInterval=30",
-         "-o", "ConnectTimeout=8", "-R0:localhost:18000", "free@a.pinggy.io", "-T"],
+         "-o", "ConnectTimeout=8", "-R0:localhost:18001", "free@a.pinggy.io", "-T"],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     url, t0 = None, time.time()
     while time.time() - t0 < 12:

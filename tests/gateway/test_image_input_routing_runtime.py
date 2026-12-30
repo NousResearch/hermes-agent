@@ -12,9 +12,7 @@ def _make_runner() -> GatewayRunner:
         platforms={Platform.TELEGRAM: PlatformConfig(enabled=True, token="fake")}
     )
     runner.adapters = {}
-    runner._pending_native_image_paths_by_session = {}
     runner._session_model_overrides = {}
-    runner._session_reasoning_overrides = {}
     return runner
 
 
@@ -26,24 +24,6 @@ def _source() -> SessionSource:
         user_id="42",
         user_name="Maxim",
     )
-
-
-def _image_event(text: str = "look") -> MessageEvent:
-    return MessageEvent(
-        text=text,
-        message_type=MessageType.PHOTO,
-        source=_source(),
-        media_urls=["/tmp/cashback.png"],
-        media_types=["image/png"],
-    )
-
-
-def _auto_config() -> dict:
-    return {
-        "agent": {"image_input_mode": "auto"},
-        "auxiliary": {"vision": {"provider": "auto", "model": "", "base_url": ""}},
-        "model": {"provider": "xiaomi", "default": "mimo-v2.5-pro"},
-    }
 
 
 def test_pre_turn_named_custom_provider_identity_selects_vision_override(monkeypatch):

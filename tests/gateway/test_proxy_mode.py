@@ -17,7 +17,6 @@ def _make_runner(proxy_url=None):
     runner.config = MagicMock()
     runner.config.streaming = StreamingConfig()
     runner._running_agents = {}
-    runner._session_run_generation = {}
     runner._session_model_overrides = {}
     runner._agent_cache = {}
     runner._agent_cache_lock = None
@@ -42,12 +41,14 @@ class _FakeSSEResponse:
         self._sse_chunks = sse_chunks or []
         self._error_text = error_text
         self.content = self
+        self.chunks_requested = 0
 
     async def text(self):
         return self._error_text
 
     async def iter_any(self):
         for chunk in self._sse_chunks:
+            self.chunks_requested += 1
             if isinstance(chunk, str):
                 chunk = chunk.encode("utf-8")
             yield chunk
@@ -165,13 +166,13 @@ class TestMacosProxyProbeCache:
 
     @pytest.fixture(autouse=True)
     def _isolate(self):
-        import gateway.platforms.base as base
+        from gateway.platforms import base
         base.reset_macos_proxy_cache()
         yield
         base.reset_macos_proxy_cache()
 
     def _count_forks(self, monkeypatch):
-        import gateway.platforms.base as base
+        from gateway.platforms import base
         calls = []
 
         def fake(*a, **kw):
@@ -391,6 +392,28 @@ class TestStreamingResilience:
                     )
 
         assert result["final_response"] == "Hello"
+
+        # Fetching the next chunk already waits on the peer; dropping it after
+        # arrival is too late when the peer leaves the completed stream open.
+        assert resp.chunks_requested == 2
+
+    @pytest.mark.asyncio
+    async def test_multibyte_char_split_across_chunks_survives(self, monkeypatch):
+        """Network chunks split anywhere, including inside a UTF-8 sequence: per-chunk decoding
+        turned the CJK/emoji halves into U+FFFD in the delivered reply."""
+        monkeypatch.setenv("GATEWAY_PROXY_URL", "http://host:8642")
+        monkeypatch.delenv("GATEWAY_PROXY_KEY", raising=False)
+        raw = 'data: {"choices":[{"delta":{"content":"你好 🚀"}}]}\n\ndata: [DONE]\n\n'.encode()
+        cut1, cut2 = raw.index("你".encode()) + 1, raw.index("🚀".encode()) + 2
+        resp = _FakeSSEResponse(status=200, sse_chunks=[raw[:cut1], raw[cut1:cut2], raw[cut2:]])
+
+        with patch("gateway.run._load_gateway_config", return_value={}):
+            with _patch_aiohttp(_FakeSession(resp)):
+                with patch("aiohttp.ClientTimeout"):
+                    result = await _make_runner()._run_agent_via_proxy(
+                        message="hi", context_prompt="", history=[], source=_make_source(), session_id="test")
+
+        assert result["final_response"] == "你好 🚀"
 
     @pytest.mark.asyncio
     async def test_residual_buffer_flushed_after_eof(self, monkeypatch):

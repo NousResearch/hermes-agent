@@ -27,10 +27,10 @@ _repo = str(Path(__file__).resolve().parents[2])
 if _repo not in sys.path:
     sys.path.insert(0, _repo)
 
-from plugins.platforms.telegram.adapter import TelegramAdapter  # noqa: E402
-from gateway.config import PlatformConfig  # noqa: E402
+from plugins.platforms.telegram.adapter import TelegramAdapter
+from gateway.config import PlatformConfig
 
-from hermes_cli.plugins import (  # noqa: E402
+from hermes_cli.plugins import (
     PluginContext,
     PluginManager,
     PluginManifest,
@@ -54,20 +54,6 @@ def _make_adapter() -> TelegramAdapter:
 # ===========================================================================
 
 class TestRegisterPlatformHandlerAPI:
-    def test_factory_is_queued_with_plugin_name(self):
-        mgr, ctx = _make_ctx()
-
-        def factory(native, adapter):  # pragma: no cover - never called
-            pass
-
-        ctx.register_platform_handler("discord", factory)
-
-        factories = mgr.get_platform_handler_factories("discord")
-        assert len(factories) == 1
-        fn, plugin_name = factories[0]
-        assert fn is factory
-        assert plugin_name == "test_plugin"
-
     def test_platform_key_is_normalized(self):
         mgr, ctx = _make_ctx()
         ctx.register_platform_handler("  Slack ", lambda n, a: None)

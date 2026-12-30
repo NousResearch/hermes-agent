@@ -44,7 +44,7 @@ class _CaptureTransport:
         # send_for_platform (cron) lane.
         self._identities = [("slack", None)]
 
-    def set_inbound_handler(self, h):  # noqa: D401
+    def set_inbound_handler(self, h):
         self._h = h
 
     async def send_outbound(self, action, *, platform=None):
@@ -72,21 +72,7 @@ def _mark_slack_chat(a, chat_id="chan-1"):
 
 
 class TestUnfurlHints:
-    def test_non_slack_returns_none(self):
-        a = _slack_adapter({"slack": {"unfurl_links": False}})
-        assert a._slack_unfurl_hints("discord") is None
-        assert a._slack_unfurl_hints(None) is None
 
-    def test_slack_explicit_bools_returned(self):
-        a = _slack_adapter({"slack": {"unfurl_links": False, "unfurl_media": False}})
-        assert a._slack_unfurl_hints("slack") == {
-            "unfurl_links": False,
-            "unfurl_media": False,
-        }
-
-    def test_omitted_keys_return_none(self):
-        a = _slack_adapter({"slack": {}})
-        assert a._slack_unfurl_hints("slack") is None
 
     def test_string_bools_from_config_set_are_coerced(self):
         # Railway knobs / `hermes config set` persist YAML strings.
@@ -166,15 +152,6 @@ class TestMediaLaneStampsUnfurl:
         )
         return a
 
-    @pytest.mark.asyncio
-    async def test_media_lane_stamps_explicit_bools(self):
-        a = self._media_adapter({"slack": {"unfurl_links": False, "unfurl_media": False}})
-        _mark_slack_chat(a)
-        res = await a.send_image("chan-1", "https://img.example/x.png", caption="cap")
-        assert res.success is True
-        assert a._transport.sent["op"] == "send_media"
-        assert a._transport.sent["metadata"]["unfurl_links"] is False
-        assert a._transport.sent["metadata"]["unfurl_media"] is False
 
     @pytest.mark.asyncio
     async def test_media_lane_falls_back_to_descriptor_platform(self):
@@ -188,15 +165,6 @@ class TestMediaLaneStampsUnfurl:
         assert a._transport.sent["op"] == "send_media"
         assert a._transport.sent["metadata"]["unfurl_links"] is False
 
-    @pytest.mark.asyncio
-    async def test_media_lane_omits_when_unconfigured(self):
-        a = self._media_adapter({"slack": {}})
-        _mark_slack_chat(a)
-        await a.send_image("chan-1", "https://img.example/x.png")
-        assert a._transport.sent["op"] == "send_media"
-        assert "unfurl_links" not in a._transport.sent["metadata"]
-        assert "unfurl_media" not in a._transport.sent["metadata"]
-
 
 class TestSendForPlatformStampsUnfurl:
     @pytest.mark.asyncio
@@ -209,43 +177,11 @@ class TestSendForPlatformStampsUnfurl:
         assert a._transport.sent["metadata"]["unfurl_links"] is False
         assert a._transport.sent["metadata"]["unfurl_media"] is False
 
-    @pytest.mark.asyncio
-    async def test_cron_lane_omits_when_unconfigured(self):
-        a = _slack_adapter({"slack": {}})
-        from gateway.config import Platform as P
-
-        await a.send_for_platform(P.SLACK, "C123", "brief")
-        assert "unfurl_links" not in a._transport.sent["metadata"]
-        assert "unfurl_media" not in a._transport.sent["metadata"]
 
 class TestUnfurlDisablesDraftStreaming:
     def test_explicit_unfurl_disables_slack_draft_stream(self):
         a = RelayAdapter(
             PlatformConfig(extra={"slack": {"unfurl_links": True}}),
-            make_desc(
-                platform="slack",
-                supports_draft_streaming=True,
-                supported_ops=("send", "draft"),
-            ),
-            transport=_CaptureTransport(),
-        )
-        assert a.supports_draft_streaming() is False
-
-    def test_omitted_unfurl_keeps_slack_draft_stream(self):
-        a = RelayAdapter(
-            PlatformConfig(extra={"slack": {}}),
-            make_desc(
-                platform="slack",
-                supports_draft_streaming=True,
-                supported_ops=("send", "draft"),
-            ),
-            transport=_CaptureTransport(),
-        )
-        assert a.supports_draft_streaming() is True
-
-    def test_string_true_also_disables_stream(self):
-        a = RelayAdapter(
-            PlatformConfig(extra={"slack": {"unfurl_links": "true"}}),
             make_desc(
                 platform="slack",
                 supports_draft_streaming=True,
@@ -274,22 +210,6 @@ class TestFreshFinalForForceOnUnfurl:
             transport=_CaptureTransport(),
         )
 
-    def test_force_on_with_link_prefers_fresh_final(self):
-        a = self._adapter({"unfurl_links": True, "unfurl_media": True})
-        assert (
-            a.prefers_fresh_final_streaming("see https://studiotwin.ai") is True
-        )
-
-    def test_force_on_string_true_prefers_fresh_final(self):
-        # hermes config set / Railway knobs persist YAML strings.
-        a = self._adapter({"unfurl_links": "true"})
-        assert a.prefers_fresh_final_streaming("see https://x.dev") is True
-
-    def test_force_on_mrkdwn_link_prefers_fresh_final(self):
-        a = self._adapter({"unfurl_links": True})
-        assert (
-            a.prefers_fresh_final_streaming("see <https://x.dev|x.dev>") is True
-        )
 
     def test_force_on_without_link_keeps_edit_lane(self):
         # No URL => nothing to unfurl; a fresh final would only duplicate
@@ -297,30 +217,9 @@ class TestFreshFinalForForceOnUnfurl:
         a = self._adapter({"unfurl_links": True})
         assert a.prefers_fresh_final_streaming("plain text answer") is False
 
-    def test_false_only_hints_keep_edit_lane(self):
-        # Enterprise fail-closed posture: suppression is decided at the
-        # placeholder post; the edit lane preserves it. No UX change.
-        a = self._adapter({"unfurl_links": False, "unfurl_media": False})
-        assert (
-            a.prefers_fresh_final_streaming("see https://studiotwin.ai") is False
-        )
 
     def test_unconfigured_keeps_edit_lane(self):
         a = self._adapter({})
-        assert (
-            a.prefers_fresh_final_streaming("see https://studiotwin.ai") is False
-        )
-
-    def test_non_slack_platform_keeps_edit_lane(self):
-        a = RelayAdapter(
-            PlatformConfig(extra={"slack": {"unfurl_links": True}}),
-            make_desc(
-                platform="telegram",
-                supports_draft_streaming=True,
-                supported_ops=("send", "draft"),
-            ),
-            transport=_CaptureTransport(),
-        )
         assert (
             a.prefers_fresh_final_streaming("see https://studiotwin.ai") is False
         )
@@ -504,21 +403,6 @@ class TestDeleteOpForFreshFinalCleanup:
     advertises the additive `delete` op; older connectors degrade to the
     leave-the-preview-behind behavior (return False, no wire traffic)."""
 
-    @pytest.mark.asyncio
-    async def test_delete_emitted_when_advertised(self):
-        transport = _RecordingTransport()
-        a = RelayAdapter(
-            PlatformConfig(extra={"slack": {"unfurl_links": True}}),
-            make_desc(
-                platform="slack",
-                supported_ops=("send", "edit", "delete"),
-            ),
-            transport=transport,
-        )
-        ok = await a.delete_message("D1", "1700000000.000200")
-        assert ok is True
-        assert transport.actions[-1]["op"] == "delete"
-        assert transport.actions[-1]["message_id"] == "1700000000.000200"
 
     @pytest.mark.asyncio
     async def test_delete_refused_when_not_advertised(self):

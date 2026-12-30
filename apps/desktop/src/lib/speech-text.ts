@@ -18,6 +18,73 @@ const THINKING_PREFIX_RE =
 
 const URL_RE = /\bhttps?:\/\/\S+/gi
 
+// --- Identifier-dense tokens (#119207) --------------------------------------
+// Filenames with extensions, hashes, UUIDs, dense model/version IDs and paths
+// are read character-by-character ("peyton-sample-20260922.wav" becomes
+// "peyton dash sample dash two zero two six..."), making clean audio sound
+// corrupted. They become silence, never a hardcoded English placeholder word
+// (#86602: the reply may be in any language). Mirrored token-for-token by
+// speech/synthesis/text_normalize.py (`prune_identifier_tokens_for_tts`) — keep both
+// in lockstep and extend the shared corpus
+// (tests/fixtures/identifier_speech_corpus.json) first.
+const FILENAME_EXT_RE =
+  /[\w.-]{0,60}\.(?:wav|ogg|mp3|flac|m4a|aac|py|pyc|ts|tsx|js|jsx|mjs|cjs|json|yaml|yml|toml|md|mdx|txt|csv|xlsx|xls|pdf|png|jpg|jpeg|gif|webp|svg|log|sql|sh|bash|zsh|rs|go|java|rb|php|html|css|lock|tar|gz|zip|db|sqlite|sqlite3|onnx|pt|bin|env|ini|conf|cfg|xml)\b/i
+
+const UUID_RE = /[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/
+const HASH_PREFIX_HEX_RE = /\b(?:sha(?:-?256|-?512|-?1|3)?|blake2[ab]?|md5|crc32?)[:\s]+[0-9a-fA-F]{7,64}/gi
+const HEX_RUN_RE = /[0-9a-fA-F]{7,64}/
+const IDENTIFIER_TOKEN_RE = /[A-Za-z0-9_./~@-]+/g
+const DATE_TOKEN_RE = /^\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?$/
+const PHONE_TOKEN_RE = /^(?:1[-.])?\d{3}[-.]\d{3}[-.]\d{4}\.?$/
+
+function isDenseIdentifier(token: string): boolean {
+  if (token.includes('@') || DATE_TOKEN_RE.test(token)) {
+    return false // email addresses, dates ("2026-09-28", "2026/06/02")
+  }
+
+  if (PHONE_TOKEN_RE.test(token)) {
+    return false // phone numbers ("941-555-8319", "1-800.555.3135"); the two
+    // hyphens ARE the format, not an identifier — TTS backends speak them.
+  }
+
+  if (/^(?:~\/|\.\.?\/|\/)/.test(token)) {
+    return true // filesystem paths
+  }
+
+  if (token.includes('/') && (FILENAME_EXT_RE.test(token) || /\d/.test(token))) {
+    return true // paths and dense model IDs ("meta-llama/Llama-3.3-70B-Instruct")
+  }
+
+  if (FILENAME_EXT_RE.test(token) || UUID_RE.test(token)) {
+    return true
+  }
+
+  // Hex-hash runs ("73688014f78", "e3b0c442...") — digit-free runs
+  // ("defaced") are legitimate words and stay.
+  if (HEX_RUN_RE.test(token) && /\d/.test(token)) {
+    return true
+  }
+
+  if (!/\d/.test(token)) {
+    return false
+  }
+
+  const seps = ['_', '.', '/'].filter(char => token.includes(char)).length
+  const hyphens = (token.match(/-/g) ?? []).length
+
+  if (seps >= 2 || hyphens >= 2) {
+    return true // v2.1.0-beta.3, Llama-3.3-70B, dated filename slugs
+  }
+
+  return token.includes('/') || (hyphens >= 1 && seps >= 1)
+}
+
+function pruneIdentifierTokens(text: string): string {
+  return text
+    .replace(HASH_PREFIX_HEX_RE, ' ')
+    .replace(IDENTIFIER_TOKEN_RE, token => (isDenseIdentifier(token) ? ' ' : token))
+}
+
 const MARKDOWN_TABLE_DELIMITER_CELL_RE = /^:?-{3,}:?$/
 
 interface MarkdownTableRow {
@@ -235,6 +302,45 @@ export function cutSentences(
   return { sentences, rest }
 }
 
+// A clause ends on , ; : or a spaced dash, followed by whitespace ("1,000" and
+// "well-known" never cut).
+const CLAUSE_CUT_RE = /(?:[,;:，；、]|\s[—–-])\s+/g
+const FIRST_CLAUSE_MIN_WORDS = 4
+const FIRST_CLAUSE_MIN_CHARS = 20
+
+/**
+ * cutSentences, except the reply's FIRST chunk may end at a clause boundary
+ * once it holds at least four words and 20 characters: speech starts on
+ * "Right now in Lisbon," instead of waiting for the whole first sentence.
+ */
+export function cutSpeechChunks(
+  buffer: string,
+  flush: boolean,
+  minSentenceChars: null | number | undefined,
+  firstChunk: boolean
+): { sentences: string[]; rest: string } {
+  const cut = cutSentences(buffer, flush, minSentenceChars)
+
+  if (!firstChunk || cut.sentences.length > 0) {
+    return cut
+  }
+
+  CLAUSE_CUT_RE.lastIndex = 0
+
+  for (let match = CLAUSE_CUT_RE.exec(buffer); match; match = CLAUSE_CUT_RE.exec(buffer)) {
+    const end = match.index + match[0].length
+    const clause = buffer.slice(0, end).trim()
+
+    if (clause.length >= FIRST_CLAUSE_MIN_CHARS && clause.split(/\s+/).length >= FIRST_CLAUSE_MIN_WORDS) {
+      const rest = cutSentences(buffer.slice(end), flush, minSentenceChars)
+
+      return { sentences: [clause, ...rest.sentences], rest: rest.rest }
+    }
+  }
+
+  return cut
+}
+
 /** Incremental wrapper over cutSentences() for the sync (non-streaming
  *  provider) fallback. Deliberately a pure accumulator — like the streaming
  *  session's ingest (voice-playback.ts) — because the reply text it is fed is
@@ -257,10 +363,19 @@ export class IncrementalSpeechSentenceBuffer {
   }
 }
 
+// The agent loop's own status lines ("Operation interrupted: waiting for model response (3s).")
+// land in the reply bubble when a turn is interrupted. They are runtime state, not speech.
+const RUNTIME_STATUS_LINE_RE = /^[ \t]*Operation interrupted\b[^\n]*(?:\n|$)/gim
+
+/** The text without the agent runtime's status lines. */
+export function stripRuntimeStatusLines(text: string): string {
+  return text.replace(RUNTIME_STATUS_LINE_RE, '')
+}
+
 export function sanitizeTextForSpeech(text: string): string {
   // Tables first: their right-align marker is a trailing colon (":-"), and
   // closing colons before the table detector runs would mangle it.
-  const withoutTables = summarizeMarkdownTables(String(text))
+  const withoutTables = summarizeMarkdownTables(stripRuntimeStatusLines(String(text)))
 
   // Close line-final colons BEFORE newlines are flattened: "the regex list:"
   // followed by a code block keeps its colon if this runs after the flatten,
@@ -269,14 +384,22 @@ export function sanitizeTextForSpeech(text: string): string {
 
   // Unspeakable tokens are silence, never a placeholder word: an English
   // "code block omitted" / "link" is wrong for every non-English voice.
-  return normalizeLineBreaks(pre)
-    .replace(FENCED_CODE_RE, '')
-    .replace(THINKING_PREFIX_RE, ' ')
-    .replace(MARKDOWN_LINK_RE, '$1')
-    .replace(INLINE_CODE_RE, '$1')
-    .replace(URL_RE, '')
-    .replace(MEDIA_PATH_RE, '')
-    .replace(EMOJI_RE, ' ')
+  // Identifier-dense tokens (filenames, hashes, model IDs, paths — #119207)
+  // run AFTER code fences/inline code/links are consumed so their contents
+  // are not double-processed, and AFTER URLs/MEDIA: tokens, which own
+  // themselves.
+  const withoutIdentifiers = pruneIdentifierTokens(
+    normalizeLineBreaks(pre)
+      .replace(FENCED_CODE_RE, '')
+      .replace(THINKING_PREFIX_RE, ' ')
+      .replace(MARKDOWN_LINK_RE, '$1')
+      .replace(INLINE_CODE_RE, '$1')
+      .replace(URL_RE, '')
+      .replace(MEDIA_PATH_RE, '')
+      .replace(EMOJI_RE, ' ')
+  )
+
+  return withoutIdentifiers
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/[*_~>#]/g, '')
     .replace(/^\s*[-+*]\s+/gm, '')

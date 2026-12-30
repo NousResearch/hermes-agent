@@ -158,6 +158,33 @@ async def test_exec_approval_participants_scope_falls_back_to_all_when_nobody_ma
     assert channel.sent_kwargs["content"].startswith("<@111> <@222>\n")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["all", "participants"])
+async def test_exec_approval_resolves_the_channel_once(monkeypatch, scope):
+    monkeypatch.setenv("DISCORD_APPROVAL_MENTIONS", "true")
+    monkeypatch.setenv("DISCORD_APPROVAL_MENTIONS_SCOPE", scope)
+    channel = _thread([_message("111")])
+    adapter = object.__new__(DiscordAdapter)
+    adapter._client = _FakeClient(channel)
+    adapter._allowed_user_ids = {"111"}
+    adapter._allowed_role_ids = set()
+    adapter.config = SimpleNamespace(extra=None)
+    lookups = []
+
+    async def resolve(channel_id):
+        lookups.append(channel_id)
+        return channel
+
+    monkeypatch.setattr(adapter, "_resolve_channel", resolve)
+
+    result = await adapter.send_exec_approval(
+        chat_id="99", command="make check", session_key="session-1", description="dangerous command",
+    )
+
+    assert result.success is True
+    assert len(lookups) == 1
+
+
 def test_yaml_config_seeds_approval_mentions_scope(monkeypatch):
     monkeypatch.delenv("DISCORD_APPROVAL_MENTIONS_SCOPE", raising=False)
 

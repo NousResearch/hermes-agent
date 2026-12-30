@@ -20,7 +20,7 @@ import pytest
 
 
 def _jwt(email: str) -> str:
-    b64 = lambda raw: base64.urlsafe_b64encode(raw).rstrip(b"=").decode()  # noqa: E731
+    b64 = lambda raw: base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
     return f"{b64(b'{}')}.{b64(json.dumps({'email': email}).encode())}.sig"
 
 
@@ -112,6 +112,25 @@ def test_browser_flag_runs_loopback_pkce_and_stores_loopback_source(tmp_path, mo
     assert authorize["code_challenge_method"] == "S256" and authorize["response_type"] == "code"
     assert authorize["redirect_uri"].startswith("http://localhost:") and authorize["redirect_uri"].endswith("/auth/callback")
     assert token["redirect_uri"] == authorize["redirect_uri"] and token["client_id"] == authorize["client_id"]
+
+
+def test_a_callback_with_a_non_ascii_state_is_a_state_mismatch(monkeypatch):
+    from hermes_cli import auth_codex_browser as browser_mod
+    from hermes_cli.auth_constants import AuthError
+
+    monkeypatch.setattr(browser_mod, "CODEX_BROWSER_CALLBACK_PORT", 0)
+    monkeypatch.setattr(browser_mod, "_can_open_graphical_browser", lambda: True)
+
+    def _browser(url):
+        redirect = parse_qs(urlparse(url).query)["redirect_uri"][0]
+        callback = f"{redirect}?{urlencode({'code': 'AC-1', 'state': 'é'})}"
+        threading.Thread(target=lambda: urllib.request.urlopen(callback, timeout=5).read(), daemon=True).start()
+        return True
+    monkeypatch.setattr(browser_mod.webbrowser, "open", _browser)
+
+    with pytest.raises(AuthError) as refused:
+        browser_mod._codex_browser_login(timeout_seconds=10)
+    assert refused.value.code == "codex_browser_state_mismatch"
 
 
 def test_default_is_device_code_and_busy_callback_port_falls_back(tmp_path, monkeypatch):

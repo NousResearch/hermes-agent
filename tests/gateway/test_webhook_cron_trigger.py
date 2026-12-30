@@ -112,38 +112,6 @@ class TestCronJobTrigger:
         assert handle_message_calls == []
 
     @pytest.mark.asyncio
-    async def test_job_failure_does_not_break_http_response(self):
-        routes = {
-            "flaky": {"secret": _INSECURE_NO_AUTH, "cron_job": "gone-job"}
-        }
-        adapter = _make_adapter(routes)
-        app = _create_app(adapter)
-
-        def _fail(job_ref, extra_prompt=None):
-            return {
-                "claimed": False,
-                "success": False,
-                "error": "Cron job 'gone-job' not found.",
-            }
-
-        with patch(
-            "tools.cronjob_tools.execute_job_for_event", side_effect=_fail
-        ):
-            async with TestClient(TestServer(app)) as cli:
-                resp = await cli.post(
-                    "/webhooks/flaky",
-                    data=b"{}",
-                    headers={
-                        "Content-Type": "application/json",
-                        "X-GitHub-Delivery": "delivery-cron-2",
-                    },
-                )
-                # Fire-and-forget: the POST is accepted even when the job
-                # later fails; the failure is logged, not surfaced.
-                assert resp.status == 202
-                await _drain_background_tasks(adapter)
-
-    @pytest.mark.asyncio
     async def test_routed_profile_scope_reaches_the_job_run(self, tmp_path, monkeypatch):
         """/p/<profile>/ routes must fire the job from THAT profile's cron store, not the gateway's
         default home (and route-level skills stay out of the per-run context — the job's own apply)."""

@@ -2,7 +2,7 @@
 
 The bare bracketed truncation idiom those renderers used to compose was imitated
 from replayed context into new durable writes (see #83435/#83714). All elision now
-routes through ``agent.compression_marker.elide`` / ``elide_middle``; this file pins
+routes through ``agent.compaction.stubs.elide`` / ``elide_middle``; this file pins
 guard parity and that the real renderers emit a guard-visible marker, never the idiom.
 """
 from __future__ import annotations
@@ -10,12 +10,12 @@ from __future__ import annotations
 import json
 import re
 
-from agent.compression_marker import (
+from agent.compaction.stubs import (
     _COMPRESSION_MARKER_RE,
     elide,
     elide_middle,
 )
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     ContextCompressor,
     _build_verbatim_user_section,
     _compact_fallback_turn,
@@ -39,7 +39,7 @@ def test_real_renderers_emit_a_guard_visible_marker_never_the_imitable_idiom():
     the marker's own apostrophe out of the guard's reach.
     """
     quoted = "a'b\"c " * 400
-    clarify = json.dumps({"user_response": "A" * 5000})
+    clarify = json.dumps({"responses": [{"status": "answered", "user_response": "A" * 5000}]})
     outputs = {
         "clarify": _summarize_tool_result("clarify", "{}", clarify),
         "fallback_turn": _compact_fallback_turn("z " * 5000),

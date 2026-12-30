@@ -2,6 +2,12 @@ import { DEFAULT_REASONING_EFFORT, isReasoningEffort, type ReasoningEffort } fro
 
 import { normalize } from '@/lib/text'
 
+/** An effort list without `persistent` unless the route offers it (GPT-6.3 Astra Persistent mode).
+ */
+export function offeredEfforts<T extends string>(values: readonly T[], persistentOffered: boolean): T[] {
+  return values.filter(value => value !== 'persistent' || persistentOffered)
+}
+
 /** Compact labels for chrome where space is tight (pill, picker rows). Menus
  *  and settings use the translated `shell.modelOptions` strings instead. */
 const SHORT_LABELS: Record<string, string> = {
@@ -12,12 +18,14 @@ const SHORT_LABELS: Record<string, string> = {
   high: 'High',
   xhigh: 'XHigh',
   max: 'Max',
-  ultra: 'Ultra'
+  ultra: 'Ultra',
+  persistent: 'Persistent'
 }
 
 /**
  * A pick the route does not send verbatim: `ultra` is a Hermes-internal step
- * that every route clamps to its strongest level (`max` on OpenAI-compatible wires), and the
+ * that routes clamp to their strongest level (`max` on OpenAI-compatible wires; the Codex
+ * app-server sends it verbatim as codex's own mode), and the
  * CLI's `/reasoning` says so ("ultra (sends max on this route)"). The wire
  * level comes from the gateway's `session.info.reasoning_effort_wire`; nothing
  * is inferred client-side, so an unknown ('' — not yet stamped, or an

@@ -418,29 +418,6 @@ def test_a_long_json_history_asks_the_redactor_once_per_string(fire, monkeypatch
     assert after[9]["rows"] == [{**row, "api_key": "***"} for row in rows]
 
 
-@pytest.mark.parametrize(("before", "after"), [
-    pytest.param('A=1\nDB_PASSWORD="yellow moon on the lake"\nB="two words"', 'A=1\nDB_PASSWORD="***"\nB="two words"', id="double"),
-    pytest.param("DB_PASSWORD='yellow moon on the lake' ./run 'x y'", "DB_PASSWORD='***' ./run 'x y'", id="single"),
-    pytest.param('DB_PASSWORD="yellow \\"moon\\" on the lake"', 'DB_PASSWORD="***"', id="escaped-quote-inside"),
-    pytest.param('bash -c "DB_PASSWORD=\\"yellow moon\\" ./run"', 'bash -c "DB_PASSWORD=*** ./run"', id="inside-a-shell-argument"),
-    pytest.param(f'DB_PASSWORD="{TOKEN} moon"', 'DB_PASSWORD="***"', id="starts-with-a-token"),
-])
-def test_a_quoted_password_with_spaces_is_masked_whole(fire, before, after):
-    _, body = fire(args={"content": before}, result=json.dumps({"output": before}))
-    payload = json.loads(body)
-    assert payload["tool_input"]["content"] == after
-    assert json.loads(payload["extra"]["result"]) == {"output": after}
-
-
-def test_other_quoted_text_keeps_its_words(fire):
-    args = {"a": 'KEYBOARD="us intl layout"', "b": '<Row key="a rather long but ordinary label" title="x y">',
-            "c": f'MSG="{TOKEN} is the one"', "d": 'X="a b" Y=""'}
-    _, body = fire(args=args)
-    after = json.loads(body)["tool_input"]
-    assert (after["a"], after["b"], after["d"]) == (args["a"], args["b"], args["d"])
-    assert after["c"].endswith(' is the one"') and TOKEN not in after["c"]
-
-
 @pytest.mark.parametrize(("registered", "shown"), [
     pytest.param('{\n "pin": "plain opaque value 99"\n}', '{\r\n "pin": "plain opaque value 99"\r\n}', id="arrives-with-crlf"),
     pytest.param('{\r\n "pin": "plain opaque value 99"\r\n}', '{\n "pin": "plain opaque value 99"\n}', id="registered-with-crlf"),

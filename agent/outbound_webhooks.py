@@ -60,11 +60,6 @@ _MEDIA_MAGIC = (b"RIFF", b"OggS", b"ID3", b"\xff\xfb", b"\xff\xf3", b"\xff\xf2",
 _FIRST_MEDIA_MARK = 0x100000
 _MEDIA_MARK_RE = re.compile("[\U00100000-\U0010fffd]")
 
-# A ``\\"`` pair is the same assignment inside a double-quoted shell argument.
-_QUOTED_ASSIGNMENT_RE = re.compile(
-    r"""(?<![\w.-])(?P<name>[\w.-]++)=(?:(?P<quote>\\?")(?P<double>(?:(?!(?P=quote))(?:\\.|[^\\\n]))*+)(?P=quote)"""
-    r"""|'(?P<single>[^'\n]*+)')""")
-
 _Secrets = tuple[tuple[str, str], ...]  # (exact value, its mask)
 
 # (home, event, url) triples already wired in this process. Home is part of the key so a
@@ -399,7 +394,7 @@ def _scrub(text: str, secrets: _Secrets, short: _Secrets) -> str:
     # numbers stay: they are the chat and sender ids of WhatsApp, Signal and SMS events, not credentials.
     text, media = _take_out_media(_mask_exact(text, secrets) if secrets else text)
     text = _mask_exact(text, short) if short else text
-    text = redact_for_egress(_mask_quoted_assignments(text), urls=True, keep_phone_numbers=True)
+    text = redact_for_egress(text, urls=True, keep_phone_numbers=True)
     return _MEDIA_MARK_RE.sub(lambda mark: media[ord(mark[0]) - _FIRST_MEDIA_MARK], text) if media else text
 
 
@@ -426,22 +421,6 @@ def _is_base64_media(run: str) -> bool:
     except ValueError:
         return False
     return raw.startswith(_MEDIA_MAGIC) or raw[4:8] == b"ftyp" or _sniff_mime_from_bytes(raw) is not None
-
-
-def _mask_quoted_assignments(text: str) -> str:
-    """``DB_PASSWORD="two words"``: the redactor's assignment rules end the value at its first space."""
-    def mask(assignment: re.Match) -> str:
-        name, quote = assignment["name"], assignment["quote"] or "'"
-        first, *rest = (assignment["double"] or assignment["single"] or "").split() or [""]
-        if not rest:
-            return assignment[0]
-        # The redactor decides, by the name. A first word that is a token of its own says nothing about the name.
-        word = first if redact_credential_shapes(first, force=True) == first else _OPAQUE_SAMPLE
-        if redact_credential_shapes(f"{name}={word}", force=True) == f"{name}={word}":
-            return assignment[0]
-        return f"{name}={quote}***{quote}"
-
-    return _QUOTED_ASSIGNMENT_RE.sub(mask, text) if "=" in text else text
 
 
 def _is_json_document(text: str) -> bool:

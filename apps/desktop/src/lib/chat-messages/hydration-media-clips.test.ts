@@ -67,7 +67,9 @@ describe('toChatMessages with audio and video clips', () => {
   })
 
   it('plays the clips the history projection names after a reload', () => {
-    const { message, text } = bubbleText(`Listen.\n\n[Audio attached at: ${AUDIO}]\n[Video attached at: ${VIDEO} | 4.0s]`)
+    const { message, text } = bubbleText(
+      `Listen.\n\n[Audio attached at: ${AUDIO}]\n[Video attached at: ${VIDEO} | 4.0s]`
+    )
 
     expect(text).toBe('Listen.')
     expect(message.attachmentRefs).toEqual([`@file:${AUDIO}`, `@file:${VIDEO}`])

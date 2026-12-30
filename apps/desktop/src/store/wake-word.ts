@@ -110,7 +110,14 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
     }
 
     stopClientCapture()
-    $wakeWord.set({ ...$wakeWord.get(), engineFailing: false, listening: false, notice: error.message, pending: false, unheard: [] })
+    $wakeWord.set({
+      ...$wakeWord.get(),
+      engineFailing: false,
+      listening: false,
+      notice: error.message,
+      pending: false,
+      unheard: []
+    })
 
     // Refused or failed feeds are the link (a backend restart, sleep, a Wi-Fi blip, a lease lost
     // to a reconnect), not the mic: keep the home and its reconnect re-arm, and no hold.
@@ -352,7 +359,10 @@ async function wakeHome(socket?: WakeRequester, expected?: WakeHome): Promise<Wa
     return wakeRequester
   }
 
-  if (expected && (gateway !== expected.socket || route.profile !== expected.profile || route.connectionId !== expected.connectionId)) {
+  if (
+    expected &&
+    (gateway !== expected.socket || route.profile !== expected.profile || route.connectionId !== expected.connectionId)
+  ) {
     release()
 
     return wakeRequester
@@ -636,7 +646,11 @@ function movedFrom(issuer: WakeIssuer): boolean {
 
   const route = activeGatewayRoute()
 
-  return $gateway.get() !== issuer.socket || route.profile !== issuer.route.profile || route.connectionId !== issuer.route.connectionId
+  return (
+    $gateway.get() !== issuer.socket ||
+    route.profile !== issuer.route.profile ||
+    route.connectionId !== issuer.route.connectionId
+  )
 }
 
 let wakeClick = 0
@@ -684,7 +698,11 @@ export async function toggleWakeWord(socket?: WakeRequester): Promise<void> {
           ? { home, route: activeGatewayRoute(), socket: $gateway.get() }
           : { home, route: { connectionId, profile }, socket: home.socket as WakeSocket }
       }
-      const result = await request<WakeStartResponse>('wake.start', { persist: true, surface: 'gui', client_capture: true })
+      const result = await request<WakeStartResponse>('wake.start', {
+        persist: true,
+        surface: 'gui',
+        client_capture: true
+      })
       // Timeout dropped the route hold and reconnect watcher. Restore both before the
       // feeder starts, or the next agent switch redirects every subsequent request.
       if (result?.started && issuer && !home && !movedFrom(issuer)) {

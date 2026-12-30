@@ -38,6 +38,26 @@ import { ruVersionHistory } from './ru_version_history'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const ruOverrides = {
+  citationLink: {
+    source: 'Источник',
+    quoted: 'Цитата из списка источников'
+  },
+  reportReader: {
+    outline: 'Структура',
+    evidence: 'Источники в этом разделе',
+    noEvidence: 'Этот раздел не ссылается на источники из списка.',
+    citedIn: 'Цитируется в',
+    goToParagraph: 'К абзацу',
+    fetched: 'Прочитано в этом чате:',
+    notFetched: 'В загруженных сообщениях этого чата нет чтения этого адреса через web_extract.',
+    partialNotFetched: 'Более ранние сообщения этого чата здесь не загружены; в загруженных нет чтения этого адреса через web_extract.',
+    chatNotLoaded: 'Откройте чат этого отчёта, чтобы увидеть его чтения этого адреса.',
+    read: 'Прочитано',
+    failed: 'ошибка',
+    pending: 'загрузка',
+    unknown: 'результат недоступен',
+    quoteFound: 'цитата найдена на странице'
+  },
   githubPrLink: {
     stateMerged: 'Слит',
     stateOpen: 'Открыт',

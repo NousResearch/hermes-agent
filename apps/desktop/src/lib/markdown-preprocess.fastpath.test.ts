@@ -1,6 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import type * as markdownBlocks from '@/lib/markdown-blocks'
+import { parseMarkdownIntoBlocksCached, referenceParser } from '@/lib/markdown-blocks'
 import { preprocessMarkdown } from '@/lib/markdown-preprocess'
+
+vi.mock('@/lib/markdown-blocks', async importOriginal => {
+  const actual = await importOriginal<typeof markdownBlocks>()
+
+  return { ...actual, parseMarkdownIntoBlocksCached: vi.fn(actual.parseMarkdownIntoBlocksCached) }
+})
 
 describe('preprocessMarkdown fast paths and settled prose cache', () => {
   it('returns plain prose unchanged without mangling punctuation', () => {
@@ -33,10 +41,45 @@ describe('preprocessMarkdown fast paths and settled prose cache', () => {
     const beforeSources = preprocessMarkdown(`${prefix}Tail prose.`)
     expect(beforeSources).not.toContain('[1]')
 
-    // Once Sources lands, the exact same settled prose segments must preserve [1].
+    // Once Sources lands, the exact same settled prose segments must keep [1],
+    // now as the citation link to the listed source.
     const withSources = preprocessMarkdown(`${prefix}## Sources\n\n[1] https://example.com/ref`)
-    expect(withSources).toContain('Claim one[1].')
-    expect(withSources).toContain('Claim two[1].')
+    expect(withSources).toContain('Claim one[\\[1\\]](#cite/1).')
+    expect(withSources).toContain('Claim two[\\[1\\]](#cite/1).')
+  })
+
+  it('does not reuse cached settled prose across a change in escaped-bracket encoding', () => {
+    const prefix = 'Use \\[x here.\n\n```ts\nconst a = 1\n```\n\n'
+
+    // Escaped `[` outside code becomes `&#x5B;` while the reply holds none.
+    expect(preprocessMarkdown(`${prefix}Tail.`)).toContain('Use &#x5B;x here.')
+
+    // A reply that already holds the reference keeps every escape as written.
+    const withReference = preprocessMarkdown(`${prefix}Tail &#x5B;.`)
+    expect(withReference).toContain('Use \\[x here.')
+    expect(withReference).not.toContain('Use &#x5B;x')
+  })
+
+  it('parses a cited reply only where a marker can sit inside raw HTML or math (#170322)', () => {
+    const tail = '\n\n## Sources\n\n[1] https://example.com/a — A\n'
+    const parse = vi.spyOn(referenceParser, 'parse')
+    const split = vi.mocked(parseMarkdownIntoBlocksCached)
+
+    split.mockClear()
+
+    try {
+      // Inline code, a currency amount and a tag after the markers read right
+      // without the block split or the parser.
+      preprocessMarkdown(`Claim \`items[1]\` costs $5.[1] Then a<br>break.\n\nNext claim.[1]${tail}`)
+      expect(split).not.toHaveBeenCalled()
+      expect(parse).not.toHaveBeenCalled()
+
+      // A marker after a tag opener may sit inside the element.
+      expect(preprocessMarkdown(`Use <code>items[1]</code> here.[1]${tail}`)).toContain('<code>items[1]</code>')
+      expect(parse).toHaveBeenCalled()
+    } finally {
+      parse.mockRestore()
+    }
   })
 
   it('reuses cached settled prose between fences instead of re-running prose rewrites on tail growth', () => {

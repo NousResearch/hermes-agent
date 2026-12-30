@@ -17,6 +17,7 @@ import type { BillingTranslations } from './types_billing'
 import type { BootTranslations } from './types_boot'
 import type { CatalogTranslations } from './types_catalog'
 import type { CatalogInstallTranslations } from './types_catalog_install'
+import type { CitationLinkCopy } from './types_citation_link'
 import type { ClarifyCopy } from './types_clarify'
 import type { CloudBrowserSignInCopy } from './types_cloud_sign_in'
 import type { ConnectorAccountsTranslations, ConnectorCardTranslations } from './types_connectors'
@@ -45,6 +46,7 @@ import type {
 } from './types_plugin_update'
 import type { SidebarProjectsTranslations } from './types_projects'
 import type { PromptCacheCopy } from './types_prompt_cache'
+import type { ReportReaderCopy } from './types_report_reader'
 import type { ReviewContextCopy } from './types_review_context'
 import type { RightSidebarTranslations } from './types_right_sidebar'
 import type { SandboxCopy } from './types_sandbox'
@@ -124,7 +126,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   inbox: InboxCopy
   firstRun: FirstRunCopy
   externalOpenFailed: ExternalOpenFailedCopy
+  citationLink: CitationLinkCopy
   githubPrLink: GithubPrLinkCopy
+  reportReader: ReportReaderCopy
   linearIssueLink: LinearIssueLinkCopy
   intro: {
     stock: Record<string, string[]>

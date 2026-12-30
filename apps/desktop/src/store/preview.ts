@@ -45,15 +45,9 @@ import {
   setPendingRuntime,
   tabsOnSameMachine
 } from './preview-ownership'
+import { resolveOpenPreviewOwner, restampRenamedOwners, sessionConnectionOwner } from './preview-tab-owner'
 import { normalizeProfileKey } from './profile'
-import {
-  $activeSessionId,
-  $connection,
-  $selectedStoredSessionId,
-  $sessions,
-  getSessionOwnerHint,
-  sessionMatchesStoredId
-} from './session'
+import { $activeSessionId, $connection, $selectedStoredSessionId } from './session'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from './session-focus'
 import { $portalShell } from './shell-variant'
 import { canOpenBrowserWindow, isBrowserWindow, openBrowserInNewWindow, windowBrowserTabId } from './windows'
@@ -120,6 +114,10 @@ export interface PreviewTab {
    *  rename on gateway A never retargets a tab pointing at the same path on gateway B. */
   connectionId?: string
   id: RightRailTabId
+  /** Profile of the owner on `connectionId`, recorded from the same source
+   *  when the tab was opened; with it the tab names its owner's exact route.
+   *  Absent on tabs written by earlier builds and on tabs with no connection. */
+  ownerProfile?: string
   target: PreviewTarget
   /** Stored id of the session that owns the tab. Absent on a tab opened in a
    *  fresh draft (adopted when the draft becomes a session) and on legacy rows
@@ -407,10 +405,12 @@ export function migratePreviewTabsForProfile(oldProfile: string, newProfile: str
     viewKey = to
   }
 
+  const restampedView = restampRenamedOwners(tabsByProfile, from, to).has(viewKey)
+
   persistTabs()
 
-  if (wasInView) {
-    $previewTabs.set(tabsByProfile.get(to) ?? [])
+  if (wasInView || restampedView) {
+    $previewTabs.set(tabsByProfile.get(viewKey) ?? [])
   }
 
   // P2-7 (#150283): move the imported sign-ins record + per-profile cookie jar (Electron main,
@@ -1151,24 +1151,7 @@ function stripTrailingRenameSeparator(path: string): string {
 }
 
 function sessionConnectionId(sessionId: null | string | undefined): string | undefined {
-  if (!sessionId) {
-    return undefined
-  }
-
-  const sid = currentSessionId(sessionId)
-
-  if (!sid) {
-    return undefined
-  }
-
-  const row = $sessions.get().find(session => sessionMatchesStoredId(session, sid))
-  const rowConnection = row?.connection_id?.trim()
-
-  if (rowConnection) {
-    return rowConnection
-  }
-
-  return getSessionOwnerHint(sid)?.connectionId?.trim() || undefined
+  return sessionConnectionOwner(sessionId)?.connectionId
 }
 
 function tabMatchesRenameConnection(
@@ -1322,35 +1305,6 @@ export function applyPreparedPreviewTarget(
   } finally {
     silentPreviewTabUpdate = false
   }
-}
-
-function resolveOpenPreviewConnectionId(
-  owner: null | string,
-  focusedOwner: null | string,
-  runtimeId: null | string,
-  activeRuntimeId: null | string,
-  existingConnectionId: string | undefined,
-  explicitConnectionId: null | string | undefined
-): string | undefined {
-  const explicit = explicitConnectionId?.trim()
-
-  if (explicit) {
-    return explicit
-  }
-
-  const ownerConnectionId = sessionConnectionId(owner)
-
-  if (ownerConnectionId) {
-    return ownerConnectionId
-  }
-
-  const isForeground = owner !== null ? owner === focusedOwner : !runtimeId || runtimeId === activeRuntimeId
-
-  if (isForeground) {
-    return existingConnectionId ?? ($connection.get()?.connectionId?.trim() || undefined)
-  }
-
-  return existingConnectionId
 }
 
 function retargetSinglePreviewTab(
@@ -1544,17 +1498,19 @@ export function openPreview(
   const id =
     existing?.id ?? (target.kind === 'url' ? mintBrowserTabId() : unusedTabId(previewTabId(target, owner), current))
 
-  const tabConnectionId = resolveOpenPreviewConnectionId(
-    owner,
+  const ownerStamp = resolveOpenPreviewOwner({
+    activeRuntimeId: $activeSessionId.get(),
+    existing,
+    explicitConnectionId: ownerConnectionId,
+    explicitProfile: profile,
     focusedOwner,
+    owner,
     runtimeId,
-    $activeSessionId.get(),
-    existing?.connectionId,
-    ownerConnectionId
-  )
+    viewedProfile: viewKey
+  })
   const tab: TrackedPreviewTab = {
-    ...(tabConnectionId ? { connectionId: tabConnectionId } : {}),
-    ...trackedPreviewTabMeta(existing, tabConnectionId),
+    ...ownerStamp,
+    ...trackedPreviewTabMeta(existing, ownerStamp.connectionId),
     id,
     pinned: pin || Boolean(existing?.pinned),
     ...(who.room && { room: who.room }),

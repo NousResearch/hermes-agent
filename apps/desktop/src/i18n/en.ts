@@ -8,6 +8,7 @@ import { enBilling } from './en_billing'
 import { enBoot } from './en_boot'
 import { enCatalog } from './en_catalog'
 import { enCatalogInstall } from './en_catalog_install'
+import { enCitationLink } from './en_citation_link'
 import { enClarify } from './en_clarify'
 import { enCloudSignIn } from './en_cloud_sign_in'
 import { enConnectorAccounts } from './en_connector_accounts'
@@ -39,6 +40,7 @@ import { enPreviewWeb } from './en_preview_web'
 import { enProjects } from './en_projects'
 import { enPromptCache } from './en_prompt_cache'
 import { enReportExport } from './en_report_export'
+import { enReportReader } from './en_report_reader'
 import { enReviewContext } from './en_review_context'
 import { enSandbox } from './en_sandbox'
 import { enSharedMetrics } from './en_shared_metrics'
@@ -53,7 +55,9 @@ import type { Translations } from './types'
 export const en: Translations = {
   simplifiedAgents: simplifiedAgentsCopy['en'],
   externalOpenFailed: enExternalOpenFailed,
+  citationLink: enCitationLink,
   githubPrLink: enGithubPrLink,
+  reportReader: enReportReader,
   linearIssueLink: enLinearIssueLink,
   sharedMetrics: enSharedMetrics,
   sandbox: enSandbox,

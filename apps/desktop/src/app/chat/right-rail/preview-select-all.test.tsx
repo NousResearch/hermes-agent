@@ -6,7 +6,7 @@ import type { ArtifactRecord } from '@/app/artifacts/artifact-utils'
 import { resolveDomTarget } from '@/app/context-menu/target'
 import { MarkdownPreviewView } from '@/app/library/library-markdown-view'
 
-import { MarkdownPreview, PreviewSelectAllScroller, SourceView } from './preview-file'
+import { RenderedMarkdown, SourceView } from './preview-file'
 import { usePreviewSelectAll } from './preview-select-all'
 
 vi.mock('@/components/chat/shiki-highlighter', () => ({
@@ -64,15 +64,6 @@ function Chrome({ children }: { children: React.ReactNode }) {
       <textarea aria-label="Composer" defaultValue="chat draft" />
       <section>{children}</section>
     </>
-  )
-}
-
-function RenderedMarkdown({ text }: { text: string }) {
-  // The rendered-mode scroll container of LocalFilePreview.
-  return (
-    <PreviewSelectAllScroller className="min-h-0 flex-1 overflow-auto">
-      <MarkdownPreview text={text} />
-    </PreviewSelectAllScroller>
   )
 }
 

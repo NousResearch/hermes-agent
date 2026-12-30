@@ -1,6 +1,27 @@
 import { normalizeMathDelimiters } from '@assistant-ui/react-streamdown'
 
+import {
+  citationMarkerIds,
+  citationMarkerMarkdown,
+  type CitationSource,
+  collectCitationSources,
+  LINK_LABEL,
+  LINK_LABEL_BODY,
+  markdownCodeLines,
+  replaceProseCitationMarkers,
+  splitInlineCode
+} from '@/lib/citation-sources'
+import {
+  referenceParser as markdownParser,
+  parseMarkdownIntoBlocksCached,
+  referenceBlocks
+} from '@/lib/markdown-blocks'
 import { isLikelyProseFence, sanitizeLanguageTag } from '@/lib/markdown-code'
+import {
+  escapeCjkProseDollars,
+  escapeCurrencyDollarsPreservingMath,
+  INLINE_CODE_SPLIT_RE
+} from '@/lib/markdown-dollars'
 import { clampHtmlNestingDepth } from '@/lib/markdown-html-depth'
 import { isLocalFilesystemImageTarget, mediaImageMarkdownHref, mediaKind, mediaMarkdownHref } from '@/lib/media'
 import { previewMarkdownHref } from '@/lib/preview-targets'
@@ -31,9 +52,8 @@ const PARTIAL_OPEN_REASONING_TAG_RE = new RegExp(`(^|\\n)[ \\t]*<(?:${REASONING_
 const PREVIEW_MARKER_RE = /\[Preview:[^\]]+\]\(#preview[:/][^)]+\)/gi
 
 const FENCE_LINE_RE = /^([ \t]*)(`{3,}|~{3,})([^\n]*)$/
-const FENCE_OPEN_LINE_RE = /^([ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d+[.)])[ \t]+)?[ \t]*)(`{3,}|~{3,})([^\n]*)$/
+const FENCE_OPEN_LINE_RE = /^([ \t]*(?:(?:>|(?:[-+*]|\d+[.)])(?=[ \t]))[ \t]*)*)(`{3,}|~{3,})([^\n]*)$/
 const FENCE_CLOSE_LINE_RE = /^[ \t]*(?:>[ \t]*)*(`{3,}|~{3,})[ \t]*\r?$/
-const INLINE_CODE_SPLIT_RE = /(`[^`\n]+`)/g
 // Math spans as remark-math will see them: a `$$…$$` block, which may span
 // lines, or a same-line `$…$`. A delimiter escaped as `\$` is prose — that is
 // exactly how escapeCurrencyDollarsPreservingMath marks a price, so the
@@ -41,8 +61,8 @@ const INLINE_CODE_SPLIT_RE = /(`[^`\n]+`)/g
 //
 // The inline body steps over escape pairs (`\\[^\n]`) rather than excluding
 // `$` outright, because `\$` is a literal dollar INSIDE math (`$x + \$5$`) and
-// must not end the span — the same distinction findClosingSingleDollar draws
-// via isEscapedAt. The two alternatives are disjoint on their first character,
+// must not end the span — the same distinction findClosingSingleDollar (in
+// markdown-dollars.ts) draws via isEscapedAt. The two alternatives are disjoint on their first character,
 // so the body cannot backtrack ambiguously.
 //
 // The inline branch deliberately has NO lookbehind on its CLOSING `$`: the
@@ -83,9 +103,6 @@ const URL_TRAILING_PUNCTUATION = '.,;:!?'
 // the rest of its line, so the tail repair sees the link it is building instead
 // of a wrapped fragment. Only the outer group captures, so split() leaves the
 // owned spans at odd indices.
-const LINK_LABEL_BODY = String.raw`(?:[^[\]\\\n]|\\.|\[(?:[^[\]\\\n]|\\.)*\])*`
-const LINK_LABEL = String.raw`\[${LINK_LABEL_BODY}\]`
-
 const MARKDOWN_LINK_SPLIT_RE = new RegExp(
   `(${[
     String.raw`!?${LINK_LABEL}\((?:[^()\n]|\([^()\n]*\))*(?:\)|$)`,
@@ -174,7 +191,7 @@ const SAFE_HTML_TAG_NAMES = new Set([
   'wbr'
 ])
 
-const CITATION_MARKER_RE = /(?<=[\p{L}\p{N})\].,!?:;"'”’])\[(?:\d+(?:\s*,\s*\d+)*)\](?!\()/gu
+type CitationSources = Map<string, CitationSource | null>
 
 // Web-citation transport markers (Gemini-style grounding): private-use
 // delimiters U+E200/U+E201 wrap a `citeturn<n>search<m>` id list, with U+E202
@@ -189,29 +206,9 @@ const CITATION_MARKER_RE = /(?<=[\p{L}\p{N})\].,!?:;"'”’])\[(?:\d+(?:\s*,\s*
 const CITATION_TRANSPORT_MARKER_RE =
   /\uE200(?:cite)?(?:\uE202?turn\d+search\d+)+\uE201?|citeturn\d+search\d+(?:turn\d+search\d+)*/gu
 
-// The `Sources` section header the bundled grounded-citations skill renders —
-// `## Sources` (ATX, 1-6 hashes) or plain `Sources:`, case-insensitive,
-// optionally bolded, colon optional. Mirrors the skill's own header pattern
-// (`_SOURCES_HEADER_RE` in scripts/sources.py) so only the section shape it
-// actually emits is recognized.
-const SOURCES_HEADER_RE = /^[ \t]*(?:#{1,6}[ \t]*)?(?:\*\*)?sources:?(?:\*\*)?[ \t]*\r?$/i
-const SOURCES_QUICK_RE = /sources/i
-const EMPTY_SOURCE_LIST_IDS = new Set<string>()
 const SETTLED_PROSE_CACHE_MAX = 256
 const SETTLED_PROSE_CACHE_MAX_LEN = 32_768
 const settledProseCache = new Map<string, string>()
-// Numbered source-list entries inside a `Sources` section — a `[3] https://…`
-// line (optionally behind a list marker or a `-`/`–`/`:` separator), as the
-// bundled grounded-citations skill renders its entries. Such an entry anchors
-// the bare `[3]` marker in prose: the marker cites a listed source, so it
-// must survive the orphan-marker strip (#110370). Entries only count after
-// the LAST `Sources` header and never inside a fenced block, so ordinary
-// `[7] todo` lines or fenced examples can't anchor anything.
-const SOURCE_LIST_ENTRY_RE = /^[ \t]*(?:[-*+][ \t]+)?\[((?:\d+(?:\s*,\s*\d+)*))\][ \t]*(?:[-–:][ \t]*)?https?:\/\/\S/
-// Any fence line toggles code-block state while scanning for the `Sources`
-// section — the same toggle the bundled skill uses to drop fenced code from
-// a draft's prose.
-const FENCE_TOGGLE_RE = /^[ \t]*(?:```|~~~)/
 
 // Markdown links whose target is a filesystem path on the agent's machine:
 // `[report](/home/user/report.md)`, `[notes](file:///srv/notes.txt)`,
@@ -547,17 +544,40 @@ function scrubBacktickNoise(text: string): string {
 
   protectedRanges.sort((a, b) => a.start - b.start)
 
-  const fenceNoiseRe = /`{3,}/g
   let out = ''
   let cursor = 0
 
   for (const range of protectedRanges) {
-    out += text.slice(cursor, range.start).replace(fenceNoiseRe, '')
+    out += scrubProseBacktickNoise(text.slice(cursor, range.start))
     out += text.slice(range.start, range.end)
     cursor = range.end
   }
 
-  out += text.slice(cursor).replace(fenceNoiseRe, '')
+  return out + scrubProseBacktickNoise(text.slice(cursor))
+}
+
+// A double-backtick code span with content (`` ``a` b`` ``): how Markdown
+// quotes a backtick, never noise.
+const isDoubleBacktickSpan = (span: string) => /^``[^`]/.test(span) && Boolean(span.slice(2, -2).trim())
+
+function scrubProseBacktickNoise(text: string): string {
+  let out = ''
+  let prose = ''
+
+  splitInlineCode(text).forEach((part, index) => {
+    if (index % 2 === 1 && isDoubleBacktickSpan(part)) {
+      out += scrubBacktickRuns(prose) + part
+      prose = ''
+    } else {
+      prose += part
+    }
+  })
+
+  return out + scrubBacktickRuns(prose)
+}
+
+function scrubBacktickRuns(text: string): string {
+  let out = text.replace(/`{3,}/g, '')
 
   for (let pass = 0; pass < 2; pass += 1) {
     // Match EXACTLY 2 backticks (not part of a longer run) on each side.
@@ -606,7 +626,8 @@ export interface MarkdownSegment {
 const hasFenceMarker = (text: string): boolean => text.includes('```') || text.includes('~~~')
 
 // Prose and fenced-code segments in order; joined, they are `text` exactly. A
-// fence opens only on its own line (after any blockquote / list-item prefix)
+// fence opens only on its own line (after any mix of blockquote and list-item
+// prefixes, `- > ~~~`)
 // and closes only on a line holding the same character at least as long — the
 // rule normalizeFenceBlocks applies. A ``` inside a code line, or the inner
 // fences of a ````-fenced markdown example, is code, not a boundary: treating it
@@ -787,66 +808,12 @@ function routeFileLinksToPreview(text: string): string {
   })
 }
 
-// Mirror of the bundled grounded-citations skill's `_split_draft()`: find the
-// LAST `Sources` header, then collect entry ids only from the section that
-// header opens (fenced code excluded). A marker survives only when this
-// response actually lists a corresponding `[n] url` entry.
-function collectSourceListIds(text: string): Set<string> {
-  if (!SOURCES_QUICK_RE.test(text)) {
-    return EMPTY_SOURCE_LIST_IDS
-  }
-
-  const ids = new Set<string>()
-  const lines = text.split('\n')
-  let inFence = false
-  let headerIndex = -1
-
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index]
-
-    if (FENCE_TOGGLE_RE.test(line)) {
-      inFence = !inFence
-
-      continue
-    }
-
-    if (!inFence && SOURCES_HEADER_RE.test(line)) {
-      headerIndex = index
-    }
-  }
-
-  if (headerIndex === -1) {
-    return ids
-  }
-
-  inFence = false
-
-  for (let index = headerIndex + 1; index < lines.length; index += 1) {
-    const line = lines[index]
-
-    if (FENCE_TOGGLE_RE.test(line)) {
-      inFence = !inFence
-
-      continue
-    }
-
-    if (inFence) {
-      continue
-    }
-
-    const match = line.match(SOURCE_LIST_ENTRY_RE)
-
-    if (match) {
-      for (const id of match[1].split(',')) {
-        ids.add(id.trim())
-      }
-    }
-  }
-
-  return ids
-}
-
-function rewriteProseSegment(segment: string, sourceListIds: Set<string>): string {
+// A marker survives only when this response's `Sources` section lists every id
+// it names (#110370), and then each id with a safe address becomes a citation
+// link carrying its listed title, host and quote (see lib/citation-sources).
+// Each pass runs only when its trigger character is present: this runs on
+// every prose segment of every streaming flush.
+function rewriteProseSegment(segment: string, sources: CitationSources, linksParked: boolean): string {
   let out = segment.includes('\\') ? preserveWindowsPaths(segment) : segment
 
   if (out.includes('```')) {
@@ -858,14 +825,16 @@ function rewriteProseSegment(segment: string, sourceListIds: Set<string>): strin
   }
 
   if (out.includes('[')) {
-    out = out.replace(CITATION_MARKER_RE, marker => {
-      const ids = marker
-        .slice(1, -1)
-        .split(',')
-        .map(id => id.trim())
+    out = replaceProseCitationMarkers(out, marker => {
+      const ids = citationMarkerIds(marker)
 
-      return ids.every(id => sourceListIds.has(id)) ? marker : ''
+      return ids.every(id => sources.has(id)) ? citationMarkerMarkdown(ids, sources) : ''
     })
+  }
+
+  // Unparked only when parking ran: otherwise a U+E005 is the author's own.
+  if (linksParked) {
+    out = unparkLinkMarkers(out)
   }
 
   if (out.includes('<')) {
@@ -887,12 +856,64 @@ function rewriteProseSegment(segment: string, sourceListIds: Set<string>): strin
   return linkifySessionRefs(out)
 }
 
+// An escaped `[` is literal text, but the streaming repair (remend) counts
+// every `[` as a link opener: `[foo\[]: url` or `Use \[x` gained a
+// `](streamdown:incomplete-link)` tail. Outside code, math and URLs it becomes
+// the character reference `&#x5B;`, which every Markdown context that decodes
+// escapes (text, labels, destinations, titles) reads as the same `[`. A reply
+// already holding that reference keeps its escapes, so no reference label can
+// start matching a definition it did not match as written.
+const ESCAPED_OPEN_BRACKET_RE = /(?<!\\)((?:\\\\)*)\\\[/g
+const OPEN_BRACKET_REFERENCE = '&#x5B;'
+const OPEN_BRACKET_REFERENCE_RE = /&#x5B;/i
+
+function encodeEscapedOpenBrackets(text: string): string {
+  if (!text.includes('\\[')) {
+    return text
+  }
+  const lines = text.split('\n')
+  const code = markdownCodeLines(lines)
+  // Keep multiline inline code and math together between indented examples.
+  const out: string[] = []
+  let start = 0
+  for (let i = 1; i <= lines.length; i++) {
+    if (i === lines.length || code[i] !== code[start]) {
+      const block = lines.slice(start, i).join('\n')
+      out.push(code[start] ? block : encodeProseBrackets(block))
+      start = i
+    }
+  }
+  return out.join('\n')
+}
+
+function encodeProseBrackets(text: string): string {
+  return splitInlineCode(text)
+    .map((part, codeIndex) =>
+      codeIndex % 2 === 1 || !part.includes('\\[')
+        ? part
+        : part
+            .split(MATH_SPAN_SPLIT_RE)
+            .map((segment, mathIndex) =>
+              mathIndex % 2 === 1
+                ? segment
+                : segment
+                    .split(URL_LIKE_SPLIT_RE)
+                    .map((piece, urlIndex) =>
+                      urlIndex % 2 === 1 ? piece : piece.replace(ESCAPED_OPEN_BRACKET_RE, `$1${OPEN_BRACKET_REFERENCE}`)
+                    )
+                    .join('')
+            )
+            .join('')
+    )
+    .join('')
+}
+
 /**
  * Lift every directive outside inline code out of `text`, leaving a slot the
  * prose rewrites cannot match. `restore` puts each back shielded: inline
  * markdown backslash-escaped so the parser yields it as plain text.
  */
-function liftDirectives(text: string): { text: string; restore: (rewritten: string) => string } {
+function liftDirectives(text: string, escapeMarkdown = true): { text: string; restore: (rewritten: string) => string } {
   const lifted: string[] = []
 
   if (text.includes('::') && !text.includes('\uE000')) {
@@ -910,9 +931,436 @@ function liftDirectives(text: string): { text: string; restore: (rewritten: stri
       lifted.length === 0
         ? rewritten
         : rewritten.replace(DIRECTIVE_SLOT_RE, (_slot, index: string) =>
-            lifted[Number(index)].replace(MARKDOWN_INLINE_META_RE, '\\$&')
+            escapeMarkdown ? lifted[Number(index)].replace(MARKDOWN_INLINE_META_RE, '\\$&') : lifted[Number(index)]
           )
   }
+}
+
+const BRACKETED_NUMBER_RE = /\[(?=[\d\s,]+\])/g
+// Inside an authored link, raw HTML, math or other verbatim text a bracketed
+// number keeps its brackets, so every pass still reads the shape, and gains a
+// private-use mark after `[` that no marker pattern accepts. The mark comes off
+// right after the citation pass, before file routing could encode it into a
+// destination. Text already holding the mark is left as it is.
+const LINK_MARKER_PARK = '\uE005'
+type MarkdownRoot = ReturnType<typeof markdownParser.parse>
+type MarkdownNode = MarkdownRoot | MarkdownRoot['children'][number]
+
+// AUTHORED_LINK_TYPES nodes the author wrote with brackets or angle brackets
+// (a bare URL the GFM autolinker reads is not one).
+const AUTHORED_LINK_TYPES = new Set(['definition', 'image', 'imageReference', 'link', 'linkReference'])
+// Nodes whose text is never Markdown prose, so a bracketed number in one is
+// never a citation: code, math and raw HTML. A bare URL the GFM autolinker
+// reads (a `link` whose source does not open with `[`, `!` or `<`) joins them.
+const VERBATIM_TYPES = new Set(['code', 'html', 'inlineCode', 'inlineMath', 'math'])
+// Containers whose `html` children are whole HTML blocks; anywhere else they
+// are inline tags, and an element's content between its tags is HTML too.
+const FLOW_CONTAINER_TYPES = new Set(['blockquote', 'footnoteDefinition', 'list', 'listItem', 'root'])
+const HTML_TAG_EDGE_RE = /^<(\/)?([A-Za-z][A-Za-z0-9-]*)\b[^>]*?(\/)?>$/
+const VOID_HTML_TAGS = new Set([
+  'area',
+  'base',
+  'br',
+  'col',
+  'embed',
+  'hr',
+  'img',
+  'input',
+  'link',
+  'meta',
+  'source',
+  'track',
+  'wbr'
+])
+
+type Span = [number, number]
+
+interface ParsedSpans {
+  /** Links the author wrote, each whole. */
+  links: Span[]
+  /** Code, math, raw HTML (an inline element from its opening tag to its
+   *  matching close, or to the end of its paragraph while still open) and
+   *  bare URLs. */
+  verbatim: Span[]
+}
+
+/** [start, end) of each inline HTML element among `children` (one phrasing
+ *  parent): outermost opening tag to its matching close, same-name nesting
+ *  counted; an element still open (mid-stream) runs to the parent's end. */
+function inlineHtmlElementSpans(children: MarkdownNode[], parentEnd: number): Span[] {
+  const spans: Span[] = []
+  const open: { name: string; start: number }[] = []
+
+  for (const child of children) {
+    const start = child.position?.start.offset
+    const end = child.position?.end.offset
+
+    if (child.type !== 'html' || start === undefined || end === undefined) {
+      continue
+    }
+
+    const tag = (child as { value: string }).value.match(HTML_TAG_EDGE_RE)
+
+    if (!tag || tag[3] || VOID_HTML_TAGS.has(tag[2].toLowerCase())) {
+      continue
+    }
+
+    const name = tag[2].toLowerCase()
+
+    if (!tag[1]) {
+      open.push({ name, start })
+      continue
+    }
+
+    const match = open.findLastIndex(entry => entry.name === name)
+
+    if (match === -1) {
+      continue
+    }
+
+    if (match === 0) {
+      spans.push([open[0].start, end])
+    }
+
+    open.length = match
+  }
+
+  if (open.length > 0) {
+    spans.push([open[0].start, parentEnd])
+  }
+
+  return spans
+}
+
+// Every link the author wrote in `doc` that ends by `limit`, and every
+// verbatim range starting before it (clipped there), as the renderer's own
+// Markdown parser reads them.
+function parsedSpans(doc: string, limit: number): ParsedSpans {
+  const links: Span[] = []
+  const verbatim: Span[] = []
+
+  const visit = (node: MarkdownNode) => {
+    const start = node.position?.start.offset
+    const end = node.position?.end.offset
+
+    if (start === undefined || end === undefined) {
+      return
+    }
+
+    if (AUTHORED_LINK_TYPES.has(node.type) && /[[!<]/.test(doc[start])) {
+      if (end <= limit) {
+        links.push([start, end])
+      }
+    } else if (VERBATIM_TYPES.has(node.type) || node.type === 'link') {
+      if (start < limit) {
+        verbatim.push([start, Math.min(end, limit)])
+      }
+    } else if ('children' in node) {
+      const children = node.children as MarkdownNode[]
+
+      if (!FLOW_CONTAINER_TYPES.has(node.type)) {
+        for (const [from, to] of inlineHtmlElementSpans(children, children.at(-1)?.position?.end.offset ?? end)) {
+          if (from < limit) {
+            verbatim.push([from, Math.min(to, limit)])
+          }
+        }
+      }
+
+      children.forEach(visit)
+    }
+  }
+
+  visit(markdownParser.parse(doc))
+
+  return { links, verbatim }
+}
+
+// Spans per block document (the block plus the definitions it uses), keyed by
+// that exact text so an unchanged block never parses again, and a block whose
+// definitions change (one arriving late) misses. The last block, the one still
+// streaming, is never stored. Bounded by total characters, least recent first.
+const BLOCK_SPAN_CACHE_MAX_CHARS = 1 << 20
+const blockSpanCache = new Map<string, ParsedSpans>()
+let blockSpanCacheChars = 0
+
+function blockSpans(doc: string, limit: number, remember: boolean): ParsedSpans {
+  const hit = blockSpanCache.get(doc)
+
+  if (hit) {
+    blockSpanCache.delete(doc)
+    blockSpanCache.set(doc, hit)
+
+    return hit
+  }
+
+  const spans = parsedSpans(doc, limit)
+
+  if (remember && doc.length <= BLOCK_SPAN_CACHE_MAX_CHARS) {
+    blockSpanCache.set(doc, spans)
+    blockSpanCacheChars += doc.length
+
+    for (const key of blockSpanCache.keys()) {
+      if (blockSpanCacheChars <= BLOCK_SPAN_CACHE_MAX_CHARS) {
+        break
+      }
+
+      blockSpanCache.delete(key)
+      blockSpanCacheChars -= key.length
+    }
+  }
+
+  return spans
+}
+
+// Authored links and verbatim ranges in the reply, as the renderer reads it:
+// block by block (the library splitter's blocks), each with the definitions it
+// uses appended wherever in the reply they sit. That covers an inline link or
+// image (whose label may span lines or hold inline code), a reference link
+// whose label has a definition (`[manual][3]` with `[3]: url`, even one that
+// arrives later), and the definition itself. A bracketed number the parser
+// leaves as text (`[docs][ref][2]` with no `[2]:`) is still a citation. When
+// the blocks do not join back to the reply byte for byte (the splitter folds
+// `\r\n`), offsets are unknowable and the whole reply parses at once.
+function replySpans(text: string, blockNeedsParse: (block: string) => boolean): ParsedSpans {
+  const raw = parseMarkdownIntoBlocksCached(text)
+  let offset = 0
+
+  for (const block of raw) {
+    if (!text.startsWith(block, offset)) {
+      return parsedSpans(text, text.length)
+    }
+
+    offset += block.length
+  }
+
+  const docs = referenceBlocks(raw)
+
+  if (offset !== text.length || docs.length !== raw.length || docs.some((doc, i) => !doc.startsWith(raw[i]))) {
+    return parsedSpans(text, text.length)
+  }
+
+  const spans: ParsedSpans = { links: [], verbatim: [] }
+
+  offset = 0
+  raw.forEach((block, i) => {
+    if (!blockNeedsParse(docs[i])) {
+      offset += block.length
+
+      return
+    }
+
+    const parsed = blockSpans(docs[i], block.length, i < raw.length - 1)
+
+    for (const [start, end] of parsed.links) {
+      spans.links.push([offset + start, offset + end])
+    }
+
+    for (const [start, end] of parsed.verbatim) {
+      spans.verbatim.push([offset + start, offset + end])
+    }
+
+    offset += block.length
+  })
+
+  return spans
+}
+
+const BRACKETED_NUMBER_TEST_RE = /\[[\d\s,]+\]/
+// Inside a label, what the marker pass reads apart from the parser: a line
+// break, a code / math / HTML / autolink delimiter, an escape, a directive.
+// A code span or tag hiding the label's opening bracket closes in here too.
+const LABEL_SPLIT_RE = /[\n`$\\<>]|::/
+// A destination the shield's single-paren-level pattern may misread: a title
+// (which may hold `)`), an angle-bracket destination, a line break or a code,
+// math or escape delimiter.
+const DESTINATION_SPLIT_RE = /[\n`$\\<"']/
+// Inline content never crosses a blank (or bare `>`) line or a bullet item.
+const INLINE_BLOCK_BREAK_RE = /\n(?=[ \t>]*\n|[ \t>]*[-*+][ \t]+\S)/
+const SCHEME_AUTOLINK_RE = /<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>/g
+const PLAIN_HTTP_AUTOLINK_RE = /^<https?:\/\/[^\s<>`$\\]*>$/
+
+/** True when an inline link or image whose label closes at `close` (the `]` of
+ *  `](`) may hold a bracketed number the marker pass's own shield cannot see:
+ *  its label spans lines, nests past one level, crosses code, math, HTML, an
+ *  escape or a directive, or opens on an escaped bracket; or its destination
+ *  spans lines or holds a title. Conservative: a window that may hold such a
+ *  link and holds any bracketed number counts. */
+function inlineLinkNeedsParser(paragraph: string, close: number): boolean {
+  let depth = 1
+  let maxDepth = 1
+  let open = close - 1
+
+  for (; open >= 0 && depth > 0; open -= 1) {
+    const char = paragraph[open]
+
+    if (char === ']') {
+      maxDepth = Math.max(maxDepth, (depth += 1))
+    } else if (char === '[') {
+      depth -= 1
+    }
+  }
+
+  open += 1
+
+  let end = close + 2
+  let parens = 1
+
+  for (; end < paragraph.length && parens > 0; end += 1) {
+    parens += paragraph[end] === '(' ? 1 : paragraph[end] === ')' ? -1 : 0
+  }
+
+  const destination = paragraph.slice(close + 1, end)
+
+  // Unclosed with no title or angle-bracket destination to hold a `)`: no link
+  // yet (the usual mid-stream cut), and the shield already covers to line end.
+  if (parens > 0 && !/["'<]/.test(destination)) {
+    return false
+  }
+
+  const labelSplit =
+    depth > 0 || maxDepth > 2 || paragraph[open - 1] === '\\' || LABEL_SPLIT_RE.test(paragraph.slice(open, close))
+
+  const destinationSplit = parens > 0 || DESTINATION_SPLIT_RE.test(destination) || /\(.*\(/s.test(destination.slice(1))
+
+  if (!labelSplit && !destinationSplit) {
+    return false
+  }
+
+  return BRACKETED_NUMBER_TEST_RE.test(
+    paragraph.slice(labelSplit ? 0 : open, destinationSplit ? paragraph.length : end)
+  )
+}
+
+function paragraphNeedsParser(paragraph: string): boolean {
+  if (!BRACKETED_NUMBER_TEST_RE.test(paragraph)) {
+    return false
+  }
+
+  for (let close = paragraph.indexOf(']('); close !== -1; close = paragraph.indexOf('](', close + 1)) {
+    if (inlineLinkNeedsParser(paragraph, close)) {
+      return true
+    }
+  }
+
+  return Array.from(paragraph.matchAll(SCHEME_AUTOLINK_RE), match => match[0]).some(
+    link => BRACKETED_NUMBER_TEST_RE.test(link) && !PLAIN_HTTP_AUTOLINK_RE.test(link)
+  )
+}
+
+/** Whether the renderer's parser could read a bracketed number as part of an
+ *  authored link where `replaceProseCitationMarkers`' own shield would not.
+ *  Ordinary citations and single-line links (the usual Sources list) answer
+ *  no without a parse. Any definition (`[3]: url`, arriving late or not) makes
+ *  reference links possible anywhere in the reply, so it always parses. */
+function authoredLinksNeedParser(text: string): boolean {
+  return (
+    text.includes(']:') ||
+    splitFencedCode(text).some(
+      ({ code, text: part }) => !code && part.split(INLINE_BLOCK_BREAK_RE).some(paragraphNeedsParser)
+    )
+  )
+}
+
+// Raw HTML (a tag or comment) and math, whose extent only the parser knows:
+// an HTML block or element can hold code or math the per-segment split cuts
+// through, and an inline `$…$` may wrap lines. Code spans, fences, indented
+// code and bare URLs the segment passes already read the parser's way. A
+// currency `$` is escaped by now, so a bare one opens math.
+const VERBATIM_OPEN_RE = /<[A-Za-z/!?]|(?<!\\)\$/
+
+/** True when `text` holds a bracketed number after a tag or math opener: the
+ *  only way one can sit inside raw HTML or math. Ordinary cited prose, and a
+ *  paragraph whose tags all come after its markers, skip the parse. */
+function markerAfterVerbatimOpener(text: string): boolean {
+  const open = text.search(VERBATIM_OPEN_RE)
+
+  return open !== -1 && BRACKETED_NUMBER_TEST_RE.test(text.slice(open))
+}
+
+// HTML and math that may run past a blank line: a `<pre>`-like or comment HTML
+// block and display math. Everything else verbatim ends with its paragraph.
+const MULTI_PARAGRAPH_VERBATIM_RE = /<(?:pre|script|style|textarea)\b|<!--|\$\$/i
+const BLANK_LINE_SPLIT_RE = /\n[ \t>]*\n/
+
+/** Whether some paragraph holds a marker after a tag or math opener. Checked
+ *  per paragraph, so a reply whose tags trail their markers (`fact.[1]
+ *  Line<br>two`) never pays for the block split on a streaming flush. */
+function verbatimNeedsParser(text: string): boolean {
+  if (!markerAfterVerbatimOpener(text)) {
+    return false
+  }
+
+  const multi = text.search(MULTI_PARAGRAPH_VERBATIM_RE)
+
+  return (
+    (multi !== -1 && BRACKETED_NUMBER_TEST_RE.test(text.slice(multi))) ||
+    text.split(BLANK_LINE_SPLIT_RE).some(markerAfterVerbatimOpener)
+  )
+}
+
+/** Park every bracketed number the citation pass must not read as a marker:
+ *  inside an authored link, raw HTML, math, code or a bare URL as the
+ *  renderer's parser reads the whole reply, before any per-segment split.
+ *  `unparkLinkMarkers` restores each as written. Only a block holding a
+ *  bracketed number and a link, HTML or math the segment passes could misread
+ *  pays for a parse, and a settled block parses once. */
+function parkNonProseMarkers(text: string, sources: CitationSources): string {
+  if (text.includes(LINK_MARKER_PARK) || !BRACKETED_NUMBER_TEST_RE.test(text)) {
+    return text
+  }
+
+  // Any reference definition or tricky link needs every block's parse.
+  const parseAll = authoredLinksNeedParser(text)
+
+  if (!parseAll && !verbatimNeedsParser(text)) {
+    return text
+  }
+
+  const { links, verbatim } = replySpans(text, parseAll ? () => true : markerAfterVerbatimOpener)
+  const spans: Span[] = [
+    ...verbatim,
+    // A colon-form source is also a Markdown definition. Only its bare numeric
+    // shortcut is a citation; leave explicit [title][n] and [n](url) links alone.
+    ...links.filter(([start, end]) => {
+      const link = text.slice(start, end)
+
+      return !(/^\[[\d\s,]+\]$/.test(link) && citationMarkerIds(link).every(id => sources.has(id)))
+    })
+  ].sort((a, b) => a[0] - b[0])
+
+  let out = ''
+  let cursor = 0
+
+  for (const [start, end] of spans) {
+    if (end <= cursor) {
+      continue
+    }
+
+    const from = Math.max(start, cursor)
+
+    out += text.slice(cursor, from) + text.slice(from, end).replace(BRACKETED_NUMBER_RE, `[${LINK_MARKER_PARK}`)
+    cursor = end
+  }
+
+  return out + text.slice(cursor)
+}
+
+const unparkLinkMarkers = (text: string) => text.replaceAll(LINK_MARKER_PARK, '')
+
+// Bracketed numbers on indented-code lines are code (`    items[1] = 2`): park
+// them in private-use slots the marker rewrite cannot match, then put them back.
+const PARKED_MARKER_RE = /\uE003([\d\s,]+)\uE004/g
+function parkIndentedCodeMarkers(text: string): string {
+  if (!text.includes('[') || text.includes('\uE003')) {
+    return text
+  }
+
+  const lines = text.split('\n')
+  const code = markdownCodeLines(lines)
+
+  return code.some(Boolean)
+    ? lines.map((line, index) => (code[index] ? line.replace(/\[([\d\s,]+)\]/g, '\uE003$1\uE004') : line)).join('\n')
+    : text
 }
 
 /**
@@ -928,237 +1376,32 @@ function liftDirectives(text: string): { text: string; restore: (rewritten: stri
  * `startsWith('$')` test, so a prose segment that merely opens with a stray
  * dollar can't be mistaken for math.
  */
-function rewriteOutsideMath(part: string, sourceListIds: Set<string>): string {
+function rewriteOutsideMath(part: string, sources: CitationSources, linksParked: boolean): string {
   if (!part.includes('$')) {
-    return rewriteProseSegment(part, sourceListIds)
+    return rewriteProseSegment(part, sources, linksParked)
   }
 
   return part
     .split(MATH_SPAN_SPLIT_RE)
-    .map((segment, index) => (index % 2 === 1 ? segment : rewriteProseSegment(segment, sourceListIds)))
+    .map((segment, index) => (index % 2 === 1 ? segment : rewriteProseSegment(segment, sources, linksParked)))
     .join('')
 }
 
-function normalizeVisibleProse(text: string, sourceListIds: Set<string>): string {
+function normalizeVisibleProseParts(text: string, sources: CitationSources, linksParked: boolean): string {
   if (!text.includes('`')) {
-    return rewriteOutsideMath(text, sourceListIds)
+    return rewriteOutsideMath(text, sources, linksParked)
   }
 
-  return text
-    .split(INLINE_CODE_SPLIT_RE)
-    .map(part => (part.startsWith('`') ? part : rewriteOutsideMath(part, sourceListIds)))
+  return splitInlineCode(text)
+    .map((part, codeIndex) => (codeIndex % 2 === 1 ? part : rewriteOutsideMath(part, sources, linksParked)))
     .join('')
 }
 
-function isEscapedAt(text: string, index: number): boolean {
-  let slashCount = 0
-
-  for (let cursor = index - 1; cursor >= 0 && text[cursor] === '\\'; cursor -= 1) {
-    slashCount += 1
-  }
-
-  return slashCount % 2 === 1
-}
-
-// Inline code renders verbatim, so a `\$` inserted inside a span shows as a
-// literal backslash (`$260.02` read `\$260.02`). The dollar escapes still
-// read the whole line, because the math parser pairs `$` across code spans,
-// but they never write inside one.
-function insideInlineCode(text: string): (index: number) => boolean {
-  const spans = [...text.matchAll(INLINE_CODE_SPLIT_RE)].map(m => [m.index, m.index + m[0].length] as const)
-
-  return index => spans.some(([start, end]) => index > start && index < end)
-}
-
-/**
- * True when the `$` at `index` opens a currency amount rather than math.
- *
- * Two shapes, and the second is why this helper exists. The US shape `$5`
- * hugs its digits, so "followed by a digit" identifies it. Most of the rest
- * of the world writes a currency PREFIX plus a space — `R$ 12.345` (BRL),
- * `US$ 1,200`, `AU$ 40`. Treating only the hugging shape as currency left
- * `R$ 12.345 … R$ 98.765` with two bare dollars on one line, so remark-math
- * (`singleDollarTextMath: true`) paired them and painted the whole sentence
- * between two prices as an equation.
- *
- * The spaced shape additionally requires a letter immediately before the `$`
- * — that prefix is what makes it a currency symbol. A bare `$ 5` keeps its
- * old behavior, so spaced inline math like `$ x^2 $` is untouched.
- */
-function isCurrencyOpenerAt(text: string, index: number): boolean {
-  if (text[index] !== '$' || isEscapedAt(text, index) || text[index - 1] === '$' || text[index + 1] === '$') {
-    return false
-  }
-
-  if (/\d/u.test(text[index + 1] || '')) {
-    return true
-  }
-
-  return /^[ \u00a0]\d/u.test(text.slice(index + 1, index + 3)) && /^[A-Za-z]$/u.test(text[index - 1] || '')
-}
-
-function findClosingSingleDollar(text: string, openingIndex: number): number {
-  for (let cursor = openingIndex + 1; cursor < text.length && text[cursor] !== '\n'; cursor += 1) {
-    if (text[cursor] !== '$' || isEscapedAt(text, cursor)) {
-      continue
-    }
-
-    // A `$$` run belongs to display math, not to this inline candidate.
-    if (text[cursor - 1] === '$' || text[cursor + 1] === '$') {
-      continue
-    }
-
-    return cursor
-  }
-
-  return -1
-}
-
-function isLikelyNumericInlineMath(body: string, followingCharacter: string): boolean {
-  const value = body.trim()
-
-  if (!/^\d/u.test(value)) {
-    return false
-  }
-
-  // Currency ranges and prose fragments can sit between two price openers,
-  // e.g. `$5-$10` or `$5, then $10`. They are not balanced math spans.
-  if (/[+\-*/=<>^_,;:(]$/u.test(value)) {
-    return false
-  }
-
-  if (/https?:\/\//iu.test(value)) {
-    return false
-  }
-
-  // A dollar immediately followed by a letter/number is more likely the next
-  // opener in prose such as `$5 and $10` or `$5 and $x$`. Preserve it only
-  // when the candidate body itself carries an unambiguous math signal.
-  if (/^\p{N}/u.test(followingCharacter)) {
-    return false
-  }
-
-  if (/^[\p{L}\\]/u.test(followingCharacter)) {
-    return /\\[A-Za-z]+|[+*/=<>^_{}]/u.test(value)
-  }
-
-  return true
-}
-
-function opensCompleteInlineMath(text: string, openingIndex: number): boolean {
-  const closingIndex = findClosingSingleDollar(text, openingIndex)
-
-  if (closingIndex === -1) {
-    return false
-  }
-
-  const body = text.slice(openingIndex + 1, closingIndex)
-
-  return /^[\p{L}\p{N}\\{([|+\-=_^]/u.test(body)
-}
-
-/**
- * Escape price openers without corrupting balanced numeric inline math.
- *
- * The upstream helper deliberately treats every `$` followed by a digit as
- * currency. That turns `$4\in A$` into `\$4\in A$`; remark-math then pairs
- * the orphan closing dollar with a later formula and renders the intervening
- * prose as math. We retain the price behavior for `$5 and $10` and `$5-$10`,
- * but preserve balanced, same-line numeric math spans.
- */
-function escapeCurrencyDollarsPreservingMath(text: string): string {
-  let out = ''
-  let copiedThrough = 0
-
-  const inCode = insideInlineCode(text)
-
-  for (let cursor = 0; cursor < text.length; cursor += 1) {
-    if (!isCurrencyOpenerAt(text, cursor) || inCode(cursor)) {
-      continue
-    }
-
-    const closingIndex = findClosingSingleDollar(text, cursor)
-
-    if (
-      closingIndex !== -1 &&
-      // A second amount on the same line is the NEXT opener, never this
-      // span's closer: `R$ 12.345 … R$ 98.765` is two prices, not one
-      // equation wrapping the prose between them.
-      !isCurrencyOpenerAt(text, closingIndex) &&
-      !opensCompleteInlineMath(text, closingIndex) &&
-      isLikelyNumericInlineMath(text.slice(cursor + 1, closingIndex), text[closingIndex + 1] || '')
-    ) {
-      cursor = closingIndex
-
-      continue
-    }
-
-    out += `${text.slice(copiedThrough, cursor)}\\$`
-    copiedThrough = cursor + 1
-  }
-
-  return out + text.slice(copiedThrough)
-}
-
-// East Asian script and punctuation ranges: CJK Symbols/Punctuation, Hiragana,
-// Katakana, Han (incl. Extension A and compatibility ideographs), Hangul, and
-// the fullwidth/halfwidth forms. Fullwidth punctuation (（） ， ：) is
-// near-universal in CJK prose and is included so a `$foo（bar）$`-shaped span
-// with no Han glyph in its body still classifies as prose.
-const CJK_RE = /[\u3000-\u303f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af\uff00-\uffef]/u
-
-/**
- * Escape the opening `$` of any same-line single-dollar span whose body
- * contains East Asian script or punctuation, so remark-math reads it as a
- * literal dollar instead of pairing it with the later `$` and typesetting the
- * intervening prose as one KaTeX inline formula (#103546).
- *
- * A bare `$identifier` in CJK prose (written twice in one sentence) is the
- * classic false positive of `singleDollarTextMath: true`: the whole sentence
- * renders through KaTeX — CJK glyphs in a serif fallback face at 1.21em, and
- * copy-out yields per-character math-italic codepoints, not the source text.
- * CJK prose sets no inter-word spaces and rarely writes `$…$` math around
- * non-Latin text, so a CJK body is prose with near certainty.
- *
- * Escaping only the OPENING `$` is enough: the closing `$` loses its partner
- * and renders literally. Real math is untouched — its body carries no CJK —
- * and `$$` display runs are skipped by the same `$$`-run guard the currency
- * escape uses. A non-CJK span is consumed through its closer: otherwise that
- * closer is scanned as the next opener, and CJK prose between two formulas
- * makes the escape land on the first equation's real closing `$`. The one
- * accepted tradeoff: genuine inline math whose body names a CJK variable
- * (`$x = 变量$`) renders as literal prose. Losing one equation is far cheaper
- * than corrupting a sentence's copy-out.
- */
-function escapeCjkProseDollars(text: string): string {
-  let out = ''
-  let copiedThrough = 0
-  const inCode = insideInlineCode(text)
-
-  for (let cursor = 0; cursor < text.length; cursor += 1) {
-    if (text[cursor] !== '$' || text[cursor - 1] === '$' || isEscapedAt(text, cursor) || inCode(cursor)) {
-      continue
-    }
-
-    const closingIndex = findClosingSingleDollar(text, cursor)
-
-    if (closingIndex === -1) {
-      continue
-    }
-
-    const body = text.slice(cursor + 1, closingIndex)
-
-    if (!CJK_RE.test(body)) {
-      cursor = closingIndex
-
-      continue
-    }
-
-    out += `${text.slice(copiedThrough, cursor)}\\$`
-    copiedThrough = cursor + 1
-  }
-
-  return out + text.slice(copiedThrough)
+function normalizeVisibleProse(text: string, sources: CitationSources, linksParked: boolean): string {
+  return normalizeVisibleProseParts(parkIndentedCodeMarkers(text), sources, linksParked).replace(
+    PARKED_MARKER_RE,
+    '[$1]'
+  )
 }
 
 /**
@@ -1464,7 +1707,13 @@ function normalizeFenceBlocks(text: string): string {
   return out.join('\n')
 }
 
-function preprocessProseSegment(part: string, sourceListIds: Set<string>, cacheable: boolean): string {
+function preprocessProseSegment(
+  part: string,
+  sources: CitationSources,
+  linksParked: boolean,
+  encodeBrackets: boolean,
+  cacheable: boolean
+): string {
   if (cacheable) {
     const cached = settledProseCache.get(part)
 
@@ -1474,8 +1723,9 @@ function preprocessProseSegment(part: string, sourceListIds: Set<string>, cachea
   }
 
   const { text: prose, restore } = liftDirectives(part)
-  const visible = normalizeVisibleProse(stripPreviewTargets(normalizeProseMath(prose)), sourceListIds)
-  const result = restore(visible.includes('<') ? clampHtmlNestingDepth(visible) : visible)
+  const normalized = normalizeVisibleProse(stripPreviewTargets(prose), sources, linksParked)
+  const visible = normalized.includes('<') ? clampHtmlNestingDepth(normalized) : normalized
+  const result = restore(encodeBrackets ? encodeEscapedOpenBrackets(visible) : visible)
 
   if (cacheable) {
     settledProseCache.set(part, result)
@@ -1488,7 +1738,10 @@ function preprocessProseSegment(part: string, sourceListIds: Set<string>, cachea
   return result
 }
 
-export function preprocessMarkdown(text: string): string {
+/** The reply as the renderer reads it: reasoning and preview markers gone,
+ *  backtick noise scrubbed, fences repaired and empty ones dropped, with its
+ *  fenced-code split. Each step runs only when its marker is present. */
+function normalizedReplySegments(text: string): { segments: MarkdownSegment[]; text: string } {
   const stripped = stripReasoningBlocks(text)
   const cleaned = stripped.includes('[') && stripped.includes('#') ? stripped.replace(PREVIEW_MARKER_RE, '') : stripped
   const scrubbed = scrubBacktickNoise(cleaned)
@@ -1503,21 +1756,53 @@ export function preprocessMarkdown(text: string): string {
     }
   }
 
-  const strippedEmptyFences = hasEmptyFence
-    ? initialSegments
-        .filter(segment => !segment.empty)
-        .map(segment => segment.text)
-        .join('')
-    : normalizedFences
-  const segments = hasEmptyFence ? splitFencedCode(strippedEmptyFences) : initialSegments
+  if (!hasEmptyFence) {
+    return { segments: initialSegments, text: normalizedFences }
+  }
+
+  const strippedEmptyFences = initialSegments
+    .filter(segment => !segment.empty)
+    .map(segment => segment.text)
+    .join('')
+
+  return { segments: splitFencedCode(strippedEmptyFences), text: strippedEmptyFences }
+}
+
+/** The Sources a reply's citation links resolve against, read from the same
+ *  normalized text `preprocessMarkdown` links markers in, so a link it makes
+ *  always finds its source. */
+export function replyCitationSources(text: string): Map<string, CitationSource | null> {
+  return collectCitationSources(normalizedReplySegments(text).text)
+}
+
+export function preprocessMarkdown(text: string): string {
+  const { segments: replySegments, text: strippedEmptyFences } = normalizedReplySegments(text)
   // Anchors come from the response's `Sources` section only: a marker
   // survives the orphan strip exactly when this response lists a matching
-  // `[n] url` entry there (see collectSourceListIds).
-  const sourceListIds = collectSourceListIds(strippedEmptyFences)
-  const canCacheSettledProse = sourceListIds.size === 0
-  const lastIndex = segments.length - 1
+  // `[n] url` entry there (see collectCitationSources).
+  const sources = collectCitationSources(strippedEmptyFences)
+  // Parse links on the same math-normalized prose the renderer sees. Otherwise
+  // two prices can hide a whole link inside a spurious inline math span.
+  const segments = replySegments.map(segment => {
+    if (segment.code) {
+      return segment
+    }
+    const { text: prose, restore } = liftDirectives(segment.text, false)
+    return { ...segment, text: restore(normalizeProseMath(prose)) }
+  })
+  const normalized = segments.map(segment => segment.text).join('')
+  const parked = parkNonProseMarkers(normalized, sources)
+  const linksParked = parked !== normalized
 
-  return segments
+  const encodeBrackets = strippedEmptyFences.includes('\\[') && !OPEN_BRACKET_REFERENCE_RE.test(strippedEmptyFences)
+  // Keyed by its text, a settled prose segment's rewrite also reads the reply's
+  // Sources and its escaped-bracket choice; cache it only when neither applies.
+  // (Parking shows in the segment text itself.)
+  const canCacheSettledProse = sources.size === 0 && !encodeBrackets
+  const proseSegments = linksParked ? splitFencedCode(parked) : segments
+  const lastIndex = proseSegments.length - 1
+
+  const rewritten = proseSegments
     .map(({ code, text: part }, index) => {
       // Fence blocks pass through untouched.
       if (code) {
@@ -1531,11 +1816,16 @@ export function preprocessMarkdown(text: string): string {
       // Directives sit out the rewrites entirely (see liftDirectives).
       return preprocessProseSegment(
         part,
-        sourceListIds,
+        sources,
+        linksParked,
+        encodeBrackets,
         canCacheSettledProse && index < lastIndex && part.length <= SETTLED_PROSE_CACHE_MAX_LEN
       )
     })
     .join('')
+
+  // A mark can also ride inline code or a lifted directive the prose pass skips.
+  return linksParked ? unparkLinkMarkers(rewritten) : rewritten
 }
 
 /**

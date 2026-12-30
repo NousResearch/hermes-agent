@@ -1,5 +1,6 @@
 import { parseMarkdownIntoBlocks } from '@assistant-ui/react-streamdown'
 import type * as ReactStreamdown from '@assistant-ui/react-streamdown'
+import { unified } from 'unified'
 import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('@assistant-ui/react-streamdown', async importActual => {
@@ -8,7 +9,7 @@ vi.mock('@assistant-ui/react-streamdown', async importActual => {
   return { ...actual, parseMarkdownIntoBlocks: vi.fn(actual.parseMarkdownIntoBlocks) }
 })
 
-import { parseMarkdownIntoBlocksCached } from './markdown-blocks'
+import { parseMarkdownIntoBlocksCached, referenceBlocks, referenceParser, splitFaithfully } from './markdown-blocks'
 
 // The contract: streaming through the cached splitter (one call per growing
 // prefix, exactly how Streamdown calls it per flush) must produce, at every
@@ -120,9 +121,14 @@ describe('parseMarkdownIntoBlocksCached', () => {
 
   it.each(Object.entries(FENCE_TAILS))('matches a full lex through %s', (_name, tail) => {
     // As the first block, after one line, and deep in a reply. A reply with a
-    // footnote or a link definition is one block to a full lex; the append
-    // cache keeps its settled blocks apart, so those start at the first block.
-    const leads = /\[\^|\]:/.test(tail) ? [''] : ['', 'Intro line.\n\n', 'settled paragraph one.\n\n'.repeat(3)]
+    // footnote is one block to a full lex; the append cache keeps its settled
+    // blocks apart, so those start at the first block. A reply with a link
+    // definition keeps its blocks (`referenceBlocks` resolves references
+    // across them), so its full lex is the module's own full split.
+    const footnote = /\[\^/.test(tail)
+    const definition = !footnote && /\]:/.test(tail)
+    const fullLex = definition ? splitFaithfully : parseMarkdownIntoBlocks
+    const leads = footnote ? [''] : ['', 'Intro line.\n\n', 'settled paragraph one.\n\n'.repeat(3)]
 
     for (const lead of leads) {
       const code = tail.startsWith('```\n') || tail.startsWith('~~~') ? 'filler line of code\n'.repeat(120) : ''
@@ -132,7 +138,16 @@ describe('parseMarkdownIntoBlocksCached', () => {
       for (let end = 0; end <= tail.length - open; end += 1) {
         const text = long + tail.slice(open, open + end)
 
-        expect(parseMarkdownIntoBlocksCached(text)).toEqual(parseMarkdownIntoBlocks(text))
+        expect(parseMarkdownIntoBlocksCached(text)).toEqual(fullLex(text))
+      }
+
+      if (definition) {
+        // The library alone would keep the whole reply as one block.
+        const whole = long + tail.slice(open)
+
+        expect(parseMarkdownIntoBlocks(whole)).toHaveLength(1)
+        expect(splitFaithfully(whole).length).toBeGreaterThan(1)
+        expect(splitFaithfully(whole).join('')).toBe(whole)
       }
     }
   })
@@ -285,5 +300,256 @@ describe('parseMarkdownIntoBlocksCached', () => {
     } finally {
       splitSpy.mockRestore()
     }
+  })
+})
+
+describe('referenceBlocks', () => {
+  it('keeps encoded labels distinct and uses the first definition even inside a quote', () => {
+    const refs = '[manual][A&B] and [other][A&amp;B]'
+    const defs = '[A&amp;B]: https://example.org/one\n[A&B]: https://example.org/two'
+    const [block] = referenceBlocks([refs, defs])
+    expect(block.toLowerCase()).toContain('[a&b]: <https://example.org/two>')
+    expect(block.toLowerCase()).toContain('[a&amp;b]: <https://example.org/one>')
+    const duplicate = ['[3]: https://example.org/a\n\n', '> [manual][3]\n>\n> [3]: https://example.org/b']
+    expect(referenceBlocks(duplicate)).toEqual([duplicate.join('')])
+  })
+
+  it('never reuses normalized block offsets in a growing CRLF reply', () => {
+    const initial = 'Long CRLF block.\r\n\r\n'.repeat(140) + 'Tail\r\n\r\nBody.'
+    parseMarkdownIntoBlocksCached(initial)
+    expect(parseMarkdownIntoBlocksCached(`${initial}[1]`)).toEqual(parseMarkdownIntoBlocks(`${initial}[1]`))
+  })
+
+  it('appends only the definitions a block uses, keeping the raw split and identities intact', () => {
+    const text = [
+      'Read the [manual][3] and [Guide].',
+      '',
+      'Untouched `[3]` and [unknown].',
+      '',
+      '[3]: https://example.net/manual "The manual"',
+      '[guide]: <https://example.net/a b>',
+      '[spare]: https://example.net/spare',
+      ''
+    ].join('\n')
+
+    const raw = parseMarkdownIntoBlocksCached(text, false)
+    const rawCopy = [...raw]
+    const blocks = referenceBlocks(raw)
+
+    // The raw split is not mutated and still reconstructs the text.
+    expect(raw).toEqual(rawCopy)
+    expect(raw.join('')).toBe(text)
+    expect(blocks).toHaveLength(raw.length)
+    expect(blocks[0]).toBe(
+      `${raw[0].trimEnd()}\n\n[3]: <https://example.net/manual> "The manual"\n[guide]: <https://example.net/a b>\n`
+    )
+    expect(blocks.slice(1)).toEqual(raw.slice(1))
+    // Same raw array → same decorated array (Streamdown's block memos).
+    expect(referenceBlocks(parseMarkdownIntoBlocksCached(text, false))).toBe(blocks)
+
+    // No borrowing at all hands back the raw array itself.
+    const plain = parseMarkdownIntoBlocksCached('One [x].\n\n```\n[x]: https://example.net/code\n```\n', false)
+
+    expect(referenceBlocks(plain)).toBe(plain)
+  })
+
+  it('reuses settled borrowing blocks across streaming ticks at any message length (#170322)', () => {
+    const parse = vi.spyOn(Object.getPrototypeOf(unified()), 'parse')
+
+    try {
+      for (const count of [200, 600, 1200]) {
+        let prefix = ''
+
+        for (let index = 0; index < count; index += 1) {
+          prefix += `P${count}-${index} on [the manual][m] ${'lorem '.repeat(30)}\n\n`
+        }
+
+        prefix += '[m]: https://manual.test\n\n'
+        referenceBlocks(parseMarkdownIntoBlocksCached(prefix))
+        parse.mockClear()
+
+        for (let tick = 1; tick <= 5; tick += 1) {
+          const blocks = referenceBlocks(parseMarkdownIntoBlocksCached(`${prefix}Tail ${'word '.repeat(tick * 5)}`))
+
+          expect(blocks.find(block => block.startsWith(`P${count}-${count - 1} `))).toContain(
+            '[m]: <https://manual.test>'
+          )
+        }
+
+        // A tick re-checks only the blocks the append touched, never all N.
+        expect(parse.mock.calls.length).toBeLessThanOrEqual(5 * 3)
+      }
+    } finally {
+      parse.mockRestore()
+    }
+  })
+
+  it('matches labels like the renderer: only ASCII whitespace folds, so NBSP labels stay distinct (#170322)', () => {
+    // What each borrowing block's own parse resolves, via the renderer's parser.
+    const resolved = (block: string) => {
+      const urls = new Map<string, string>()
+      const refs: string[] = []
+      const visit = (node: { children?: unknown[]; identifier?: string; type: string; url?: string }) => {
+        if (node.type === 'definition' && !urls.has(node.identifier!)) {
+          urls.set(node.identifier!, node.url!)
+        }
+
+        if (node.type === 'linkReference') {
+          refs.push(node.identifier!)
+        }
+
+        node.children?.forEach(child => visit(child as typeof node))
+      }
+
+      visit(referenceParser.parse(block))
+
+      return refs.map(id => urls.get(id))
+    }
+
+    const cases: [string, string[]][] = [
+      ['[x][a\u00a0b]', ['[a\u00a0b]: https://nbsp.test']],
+      ['[x][a\u00a0b] [y][a b] [z][A \t B]', ['[a b]: https://space.test', '[a\u00a0b]: https://nbsp.test']],
+      ['[x][\u00a0a] [y][a] [z][ a ]', ['[a]: https://plain.test', '[\u00a0a]: https://nbsp.test']]
+    ]
+
+    const expected = [
+      ['https://nbsp.test'],
+      ['https://nbsp.test', 'https://space.test', 'https://space.test'],
+      ['https://nbsp.test', 'https://plain.test', 'https://plain.test']
+    ]
+
+    cases.forEach(([body, defs], index) => {
+      const text = `${body}\n\n${defs.join('\n')}\n`
+      const raw = parseMarkdownIntoBlocksCached(text, false)
+      const blocks = referenceBlocks(raw)
+
+      // The splitter's `\s` folding must not drop the distinct NBSP definition.
+      expect(raw.join('')).toBe(text)
+      expect(resolved(blocks[0])).toEqual(expected[index])
+      expect(referenceBlocks(raw)).toBe(blocks)
+    })
+  })
+
+  it('resolves every reference a whole-reply parse resolves, block by block, while a reply streams', () => {
+    type Node = { children?: Node[]; identifier?: string; type: string; url?: string }
+    // Each link reference's URL as one Markdown document resolves it, in order.
+    const resolvedUrls = (doc: string): (string | undefined)[] => {
+      const urls = new Map<string, string>()
+      const refs: string[] = []
+      const visit = (node: Node) => {
+        if (node.type === 'definition' && !urls.has(node.identifier!)) {
+          urls.set(node.identifier!, node.url!)
+        }
+        if (node.type === 'linkReference') {
+          refs.push(node.identifier!)
+        }
+        node.children?.forEach(visit)
+      }
+
+      visit(referenceParser.parse(doc) as Node)
+
+      return refs.map(id => urls.get(id))
+    }
+
+    const reply = [
+      'Intro cites the [manual][m] and [Guide].',
+      '',
+      '- a list item reads [the spec][s]',
+      '- [q]: https://in-list.test',
+      '',
+      '> quoted [manual][m] and [q]',
+      '>',
+      '> [g2]: https://in-quote.test',
+      '',
+      '```',
+      '[m]: https://not-a-definition.test',
+      '```',
+      '',
+      '[m]: https://manual.test "Manual"',
+      '[guide]: <https://guide.test/a b>',
+      '',
+      'After the definitions, [manual][m] again and [g2].',
+      '',
+      '[s]:',
+      '  https://spec.test',
+      ''
+    ].join('\n')
+
+    for (let end = reply.indexOf('[m]: https://manual'); end <= reply.length; end += 7) {
+      const text = reply.slice(0, end)
+      const raw = parseMarkdownIntoBlocksCached(text)
+      const rendered = referenceBlocks(raw).flatMap(resolvedUrls)
+
+      expect(raw.join('')).toBe(text)
+      expect(rendered).toEqual(resolvedUrls(text))
+    }
+
+    // The split is real: the settled reply is not one block.
+    expect(parseMarkdownIntoBlocksCached(reply, false).length).toBeGreaterThan(4)
+  })
+
+  it('resolves reference labels that wrap inside a blockquote, streaming and settled (#170322)', () => {
+    type Node = { children?: Node[]; identifier?: string; type: string; url?: string }
+    // Each link reference's URL as one Markdown document resolves it, in order.
+    const resolvedUrls = (doc: string): (string | undefined)[] => {
+      const urls = new Map<string, string>()
+      const refs: string[] = []
+      const visit = (node: Node) => {
+        if (node.type === 'definition' && !urls.has(node.identifier!)) {
+          urls.set(node.identifier!, node.url!)
+        }
+        if (node.type === 'linkReference') {
+          refs.push(node.identifier!)
+        }
+        node.children?.forEach(visit)
+      }
+
+      visit(referenceParser.parse(doc) as Node)
+
+      return refs.map(id => urls.get(id))
+    }
+
+    const definition = '\n\n[user guide]: https://example.org\n'
+
+    const replies = [
+      '> See [manual][user\n> guide].',
+      '> See [manual][user\n>guide].',
+      '> > See [manual][user\n> > guide].',
+      '> - See [manual][user\n>   guide].',
+      '- > See [manual][user\n  > guide].',
+      '> See [manual][user\n>\tguide] and [user\n>  guide].',
+      '> See [manual][user\nguide].'
+    ].map(body => body + definition)
+
+    replies.push('> See [manual][user\r\n> guide].\r\n\r\n[user guide]: https://example.org\r\n')
+
+    for (const reply of replies) {
+      // The whole-document parser links the wrapped label (positive control).
+      expect(resolvedUrls(reply)).toContain('https://example.org')
+
+      for (let end = reply.indexOf('[user guide]:'); end <= reply.length; end += 3) {
+        const text = reply.slice(0, end)
+        const streaming = parseMarkdownIntoBlocksCached(text)
+
+        expect(referenceBlocks(streaming).flatMap(resolvedUrls)).toEqual(resolvedUrls(text))
+      }
+
+      const settled = parseMarkdownIntoBlocksCached(reply, false)
+
+      // The definition lives in another block, so only borrowing can link it.
+      expect(settled.length).toBeGreaterThan(1)
+      expect(referenceBlocks(settled).flatMap(resolvedUrls)).toEqual(resolvedUrls(reply))
+    }
+  })
+
+  it('re-decorates cached blocks when the definition they borrow changes', () => {
+    const body = 'Cached block [on the manual][m] stays.\n\nAnother [on the manual][m].\n\n'
+    const first = referenceBlocks(parseMarkdownIntoBlocksCached(`${body}[m]: https://one.test\n`, false))
+    const second = referenceBlocks(parseMarkdownIntoBlocksCached(`${body}[m]: https://two.test\n`, false))
+
+    expect(first[0]).toContain('<https://one.test>')
+    expect(second[0]).toContain('<https://two.test>')
+    expect(second[0]).not.toContain('one.test')
+    expect(second.find(block => block.startsWith('Another'))).toContain('<https://two.test>')
   })
 })

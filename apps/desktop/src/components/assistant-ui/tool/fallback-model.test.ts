@@ -5,6 +5,7 @@ import { setRuntimeI18nLocale } from '@/i18n'
 import {
   buildToolView,
   clampForDisplay,
+  cleanVisibleText,
   countDiffLineStats,
   inlineDiffFromResult,
   isPreviewableTarget,
@@ -14,6 +15,33 @@ import {
   type ToolPart,
   toolPreviewOutcome
 } from './fallback-model'
+
+it('strips the same prose citations as the reader without changing inline code', () => {
+  expect(cleanVisibleText('**Ice**[1] rose 5%[2]…[3] `items[1]`')).toBe('**Ice** rose 5%… `items[1]`')
+
+  for (const kept of [
+    'values_[1] = 3',
+    'a = b*[1]',
+    '``a` items[1]``',
+    '    items[1]',
+    '- Example:\n\n      items[1] = 3'
+  ]) {
+    expect(cleanVisibleText(kept)).toBe(kept)
+  }
+})
+
+it('cleans wrapped link labels, cut-off fences, bare URLs and HTML in tool text like the base did (#170322)', () => {
+  expect(cleanVisibleText('See [long\nlabel](https://example.com/a) now')).toBe(
+    'See long\nlabel https://example.com/a now'
+  )
+  expect(cleanVisibleText('snippet\n```js\nclaim[1] and [docs](https://example.com/d)')).toBe(
+    'snippet\njs\nclaim and docs https://example.com/d'
+  )
+  // A closed fence and bare-URL / raw-HTML brackets stay as written.
+  expect(cleanVisibleText('```\nitems[1]\n```')).toBe('```\nitems[1]\n```')
+  expect(cleanVisibleText('Open https://x.test/?q=a[1] now')).toBe('Open https://x.test/?q=a[1] now')
+  expect(cleanVisibleText('Wow![1] done')).toBe('Wow! done')
+})
 
 const part = (overrides: Partial<ToolPart>): ToolPart => ({
   args: {},

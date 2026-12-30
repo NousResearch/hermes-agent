@@ -204,13 +204,14 @@ function CopyLead({ recipe, installed, setup, review, busy, setBusy }: CopyLeadP
       </>
     )
   }
+  const updateWarnings = setup.warnings.filter(warning => !isAnswered(warning, setup.items))
   const hasStatus = setup.failed || setup.items.length > 0 || Boolean(setup.pack.failure)
   return (
     <>
       {review?.trigger}
-      {setup.warnings.length > 0 && (
+      {updateWarnings.length > 0 && (
         <div className="market-card market-update">
-          {setup.warnings.map(warning => (
+          {updateWarnings.map(warning => (
             <p key={warning} role="status">
               {warning}
             </p>
@@ -231,10 +232,16 @@ function CopyLead({ recipe, installed, setup, review, busy, setBusy }: CopyLeadP
 
 interface CopyNotesProps {
   setup: Setup
-  /** What Add warned about. It stays until the sheet closes. */
+  /** What Add warned about. It stays until the sheet closes, or until the key it asks for is there. */
   warnings?: readonly string[]
   /** Added while this sheet was open. */
   isNew: boolean
+}
+
+/** Whether a warning asks for a key that this copy has by now. */
+function isAnswered(warning: string, items: Setup['items']) {
+  const key = /(?:environment variable|model needs) ([A-Za-z_][A-Za-z0-9_]*)/.exec(warning)?.[1]
+  return items.some(item => item.kind === 'env' && item.name === key && item.status === 'ready')
 }
 
 function CopyNotes({ setup, warnings, isNew }: CopyNotesProps) {
@@ -242,11 +249,13 @@ function CopyNotes({ setup, warnings, isNew }: CopyNotesProps) {
   const connections = useConnectionsCopy()
   return (
     <>
-      {warnings?.map(warning => (
-        <p key={warning} role="status">
-          {warning}
-        </p>
-      ))}
+      {warnings
+        ?.filter(warning => !isAnswered(warning, setup.items))
+        .map(warning => (
+          <p key={warning} role="status">
+            {warning}
+          </p>
+        ))}
       {/* From the copy's own state, so a note goes away once its server is on. */}
       {isNew &&
         setup.off.map(item => (
@@ -527,7 +536,13 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
         error={error}
         // Once added, the copy itself has the name. The closing dialog says nothing about that.
         isTaken={id => naming.open && names.some(name => name.toLowerCase() === id)}
-        onCancel={() => setNaming(old => ({ ...old, open: false }))}
+        onCancel={() => {
+          setNaming(old => ({ ...old, open: false }))
+          // The choice was made in this dialog. A first Add makes it in the footer and keeps it.
+          if (installed) {
+            setUseKey(false)
+          }
+        }}
         onClosed={() => (naming.taken && !installed ? primary : another.current ? another : primary).current?.focus()}
         onSubmit={name => void add(name)}
         open={naming.open}

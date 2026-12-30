@@ -1245,3 +1245,24 @@ it('gives up on a setup check that gets no answer, and really asks again', async
   expect(checks()).toHaveLength(2)
   expect(screen.queryByText('Hermes didn’t answer on this machine.')).toBeNull()
 })
+
+it('drops the warning about a missing key once that key is saved, and keeps the others', async () => {
+  let saved = false
+  mount([], name => ({
+    ...setup(name),
+    requirements: [need(name && saved ? { status: 'ready', missing_env: [] } : {})]
+  }))
+  const missing = 'Set required environment variable TEAM_KEY before using this agent.'
+  const model = 'The selected model needs OTHER_TEAM_KEY. Set it for this agent before starting a chat.'
+  const answer = api.getMockImplementation()!
+  api.mockImplementation(async req => {
+    const result = await answer(req)
+    return req.path === catalog && req.method === 'POST' ? { ...result, warnings: [missing, model] } : result
+  })
+  await click('Add agent')
+  await screen.findByText(missing)
+  saved = true
+  await click('Refresh')
+  await waitFor(() => expect(screen.queryByText(missing)).toBeNull())
+  expect(screen.getByText(model)).toBeTruthy()
+})

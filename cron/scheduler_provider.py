@@ -588,6 +588,10 @@ class InProcessCronScheduler(CronScheduler):
                 logger.warning(
                     "Marked %d interrupted cron execution(s) unknown after restart", recovered
                 )
+            # Fence files for jobs that no longer exist accumulate one per job id
+            # ever fired (#179580).
+            from cron.jobs import sweep_orphaned_fire_locks
+            sweep_orphaned_fire_locks()
             # Heartbeat before the first sleep so `hermes cron status` sees a live ticker
             # immediately.
             record_ticker_heartbeat()
@@ -714,6 +718,10 @@ class InProcessCronScheduler(CronScheduler):
                             "Marked %d interrupted cron execution(s) for profile at %s",
                             recovered, home,
                         )
+                    # Fence files for jobs that no longer exist accumulate one per
+                    # job id ever fired (#179580).
+                    from cron.jobs import sweep_orphaned_fire_locks
+                    sweep_orphaned_fire_locks()
                     record_ticker_heartbeat()
             except BaseException as e:
                 logger.error(

@@ -7,15 +7,16 @@ description: "Step-by-step guide to building a complete Hermes plugin with tools
 
 # Build a Hermes Plugin
 
-:::caution[Legacy native API — use the Python SDK for new plugins]
-`register(ctx)` and direct `ctx.register_*` registration are **deprecated for new Python plugins**. Start with the [Python SDK guide](./sdk-guide.md) (`hermes_sdk`) and the [SDK reference](./sdk/index.md).
+:::caution[Legacy native API — use the Python SDK]
+`register(ctx)` and direct `ctx.register_*` registration are **deprecated for Python plugins**. Start with the [Python SDK guide](./sdk-guide.md) (`hermes_sdk`) and the [SDK reference](./sdk/index.md).
 
-- **Existing native plugins keep loading.** No removal date is scheduled. Under the [deprecation policy](#deprecation-policy), removal requires migration guidance and coverage across at least two minor releases. It also needs at least one full calendar month of notice. To move a plugin, see [Migrate a native plugin](./sdk-guide.md#migrate-a-native-plugin).
+- **Catalog deadline: January 31, 2027.** Starting then, plugin catalog CI rejects Python plugins that do not use `hermes_sdk`, both new submissions and updates to plugins already in the catalog. Until then, CI only warns. [Migrate your plugin](./sdk-guide.md#migrate-a-native-plugin) now and finish before that date.
+- **Missing a seam?** If the SDK lacks something your plugin needs, [open an issue](https://github.com/NousResearch/hermes-agent/issues/new?template=feature_request.yml) and reach out on [Discord](https://discord.gg/NousResearch) early. See [what to include](./sdk-guide.md#outside-the-current-sdk).
+- **Installed legacy plugins still load.** Removing the legacy API from Hermes follows the [deprecation policy](#deprecation-policy).
 - **Not deprecated:**
   - The [Desktop Plugin SDK](../desktop-plugin-sdk.md) (`@hermes/plugin-sdk`).
   - Web dashboard extensions (`dashboard/manifest.json`).
   - Config-driven and drop-in surfaces: MCP servers, shell hooks, `HOOK.yaml` gateway hooks and custom TTS/STT commands.
-  - The narrow capabilities listed under [Outside the current SDK](./sdk-guide.md#outside-the-current-sdk).
 :::
 
 This page documents the native registration API for existing plugins.

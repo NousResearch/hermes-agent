@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import sys
 import threading
 import time
 from collections.abc import Iterable
@@ -688,6 +689,15 @@ def _human_holds_shared_browser(cache_key: str) -> bool:
     return bool(session_info) and bs.human_holds_shared_browser(session_info)
 
 
+def _human_holds_browser_handoff() -> bool:
+    """True while an active ``browser_handoff`` session owns a tab under the current profile."""
+    handoff_mod = sys.modules.get("browser.handoff")
+    registry = getattr(handoff_mod, "HANDOFF_REGISTRY", None) if handoff_mod is not None else None
+    if registry is None or not hasattr(registry, "has_active_for_profile"):
+        return False
+    return bool(registry.has_active_for_profile(str(get_hermes_home())))
+
+
 def _force_reap(cache_key: str) -> None:
     """Janitor last resort after repeated failures (#100738): drop the record, release the backend."""
     bs = _bs()
@@ -733,7 +743,7 @@ def cleanup_inactive_sessions() -> None:
                 if now - last > bs.BROWSER_SESSION_INACTIVITY_TIMEOUT]
     for key, elapsed in idle:
         with _session_owner_scope(key):
-            if _human_holds_shared_browser(key):
+            if _human_holds_shared_browser(key) or _human_holds_browser_handoff():
                 update_session_activity(key)
                 continue
         _cleanup_one_inactive(key, elapsed)

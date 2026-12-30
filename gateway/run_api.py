@@ -33,6 +33,19 @@ logger = logging.getLogger(__name__)
 
 # One listener per process: the dashboard routers share one process-local app.
 _ACTIVE_RUNNER: Any = None
+_ACTIVE_API_ORIGIN: str | None = None
+_ACTIVE_PUBLIC_URL: str | None = None
+
+
+def get_active_handoff_origin() -> tuple[str, bool] | None:
+    """Return ``(origin, is_https)`` for the live gateway HTTP listener, or None if not running."""
+    pub = (_ACTIVE_PUBLIC_URL or "").strip().rstrip("/")
+    if pub:
+        return pub, pub.lower().startswith("https://")
+    origin = (_ACTIVE_API_ORIGIN or "").strip().rstrip("/")
+    if origin:
+        return origin, origin.lower().startswith("https://")
+    return None
 # A fixed port (the Webapp's) has to bind again while the last gateway's closed connections sit in
 # TIME_WAIT. POSIX allows that with SO_REUSEADDR; on Windows that option lets another process bind
 # the same port, and a rebind there does not wait on TIME_WAIT anyway.
@@ -280,7 +293,7 @@ def _listener_public_url(webapp) -> str | None:
 
 
 async def start_gateway_api(runner, *, host: str = "127.0.0.1", port: int = 0, webapp=None) -> GatewayAPIHandle:
-    global _ACTIVE_RUNNER
+    global _ACTIVE_RUNNER, _ACTIVE_API_ORIGIN, _ACTIVE_PUBLIC_URL
     from gateway.webapp_listener import dial_origin, loopback_companion
     from hermes_cli.web_server_boundary import (
         _dashboard_public_hosts, listener_auth_required, public_hosts_engage_gate, public_url_hosts,
@@ -369,11 +382,17 @@ async def start_gateway_api(runner, *, host: str = "127.0.0.1", port: int = 0, w
         if companion is not None:
             companion.close()
         _ACTIVE_RUNNER = None
+        _ACTIVE_API_ORIGIN = None
+        _ACTIVE_PUBLIC_URL = None
         await mount.close()
         raise
 
+    live_api_origin = dial_origin(bound_ip, state.bound_port)
+    _ACTIVE_API_ORIGIN = live_api_origin
+    _ACTIVE_PUBLIC_URL = public_url
+
     async def serve():
-        global _ACTIVE_RUNNER
+        global _ACTIVE_RUNNER, _ACTIVE_API_ORIGIN, _ACTIVE_PUBLIC_URL
         try:
             await server.main_loop()
         finally:
@@ -392,12 +411,14 @@ async def start_gateway_api(runner, *, host: str = "127.0.0.1", port: int = 0, w
                     await mount.close()
                 finally:
                     _ACTIVE_RUNNER = None
+                    _ACTIVE_API_ORIGIN = None
+                    _ACTIVE_PUBLIC_URL = None
 
     task = asyncio.create_task(serve(), name="gateway-api")
     return GatewayAPIHandle(
         # The address the socket bound, never a name: native clients accept only a numeric loopback
         # origin, and ``localhost`` may resolve to either family.
-        api_origin=dial_origin(bound_ip, state.bound_port),
+        api_origin=live_api_origin,
         server=server, task=task, app=mount, socket=listener, companion=companion, acceptor=acceptor,
     )
 

@@ -309,11 +309,16 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin, HandoffSupervisi
             return self._page_session_id if self._active else None
 
     def current_page_target_id(self) -> Optional[str]:
-        """The CDP targetId of the page the supervisor is currently attached to, if known."""
+        """The CDP targetId of the page the supervisor is currently driving/attached to, if known.
+
+        Prefers ``_driven_target_id`` (the tab ``browser_exec`` most recently created/drove) over
+        ``_page_target_id`` (which starts on Tab 0 ``about:blank`` at initial attach) so handoffs
+        lock and stream the real login tab rather than Tab 0.
+        """
         with self._state_lock:
             if not self._active:
                 return None
-            return self._page_target_id or self._driven_target_id
+            return self._driven_target_id or self._page_target_id
 
     def active_human_control(self) -> Any:
         """Return the active ``HandoffSession`` locking this supervisor's task/target, if any."""
@@ -493,6 +498,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin, HandoffSupervisi
             return False
         logger.warning("CDP supervisor %s: stopped after %s failed reconnect attempts: %s",
                        self.task_id, failures, _redact_cdp_error_text(e))
+        HANDOFF_REGISTRY.cancel_task(self.task_id, reason="reconnect_exhausted")
         if SUPERVISOR_REGISTRY.get(self.task_id) is self:
             SUPERVISOR_REGISTRY._pop(self.task_id)
         return True

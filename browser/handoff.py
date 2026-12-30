@@ -297,7 +297,9 @@ class HandoffRegistry:
         self._create_lock = threading.Lock()
         self._by_id: dict[str, HandoffSession] = {}
         self._by_token_hash: dict[str, HandoffSession] = {}
-        self._active_by_task: dict[str, HandoffSession] = {}
+        # Keyed by (profile_home, task_id) so multiplexed secondary profiles never collide with
+        # or supersede another profile's active handoff.
+        self._active_by_task: dict[tuple[str, str], HandoffSession] = {}
         self._generation = 0
 
     def create(
@@ -331,24 +333,25 @@ class HandoffRegistry:
         # Serialize check -> optional screen_lease acquire -> commit on a dedicated lock distinct
         # from ``self._lock`` so ``is_active()`` expiry callbacks never self-deadlock on ``_lock``
         # and concurrent ``create()`` calls cannot race or invert screen_lease epochs.
+        task_key = (effective_home, effective_task)
         with self._create_lock:
             now = time.monotonic()
             with self._lock:
                 self._prune_locked(now)
-                prev = self._active_by_task.get(effective_task)
+                prev = self._active_by_task.get(task_key)
                 peers = [
-                    (other_task, other_sess)
-                    for other_task, other_sess in self._active_by_task.items()
-                    if other_task != effective_task
+                    (other_key, other_sess)
+                    for other_key, other_sess in self._active_by_task.items()
+                    if other_key != task_key and other_key[0] == effective_home
                 ]
 
-            # Check peer expiry OUTSIDE ``self._lock`` so ``_on_session_settled`` cannot deadlock.
-            if clean_target:
-                for _other_task, other_sess in peers:
-                    if other_sess.target_id == clean_target and other_sess.is_active(now=now):
-                        raise HandoffConflictError(
-                            f"Another human handoff ({other_sess.handoff_id}) already controls target {clean_target}."
-                        )
+            # Check ALL active peer handoffs in the same profile OUTSIDE ``self._lock`` (including
+            # unscoped target_id="" peers via ``_targets_conflict``) so two tasks never share control.
+            for _other_key, other_sess in peers:
+                if _targets_conflict(other_sess.target_id, clean_target) and other_sess.is_active(now=now):
+                    raise HandoffConflictError(
+                        f"Another human handoff ({other_sess.handoff_id}) already controls this browser target."
+                    )
 
             prev_id = prev.handoff_id if (prev is not None and prev.is_active(now=now)) else None
 
@@ -401,19 +404,20 @@ class HandoffRegistry:
                     screen_lease_epoch=screen_lease_epoch,
                     owns_screen_lease=owns_screen_lease,
                 )
-                prev = self._active_by_task.get(sess.task_id)
+                prev = self._active_by_task.get(task_key)
                 self._by_id[handoff_id] = sess
                 self._by_token_hash[token_hash] = sess
-                self._active_by_task[sess.task_id] = sess
+                self._active_by_task[task_key] = sess
             if prev is not None and prev is not sess:
                 prev.cancel(reason="superseded")
             sess.add_settle_callback(self._on_session_settled)
             return sess, raw_token
 
     def _on_session_settled(self, sess: HandoffSession) -> None:
+        task_key = (sess.profile_home, sess.task_id)
         with self._lock:
-            if self._active_by_task.get(sess.task_id) is sess:
-                self._active_by_task.pop(sess.task_id, None)
+            if self._active_by_task.get(task_key) is sess:
+                self._active_by_task.pop(task_key, None)
 
     def _prune_locked(self, now: float) -> None:
         cutoff = now - COMPLETED_VIEW_TTL_S
@@ -446,42 +450,67 @@ class HandoffRegistry:
             return None
         return sess
 
-    def active_for_task(self, task_id: str) -> Optional[HandoffSession]:
-        """Return the active handoff lease locking ``task_id``, or None."""
+    def active_for_task(self, task_id: str, *, profile_home: str = "") -> Optional[HandoffSession]:
+        """Return the active handoff lease locking ``(profile_home, task_id)``, or None."""
+        eff_home = (profile_home or "").strip() or str(get_hermes_home())
+        eff_task = task_id or "default"
         with self._lock:
-            sess = self._active_by_task.get(task_id or "default")
+            sess = self._active_by_task.get((eff_home, eff_task))
         if sess is None:
             return None
         if not sess.is_active():
             return None
         return sess
 
-    def active_for_target(self, target_id: str) -> Optional[HandoffSession]:
-        """Return the active handoff lease bound to CDP ``target_id``, or None."""
+    def active_for_target(self, target_id: str, *, profile_home: str = "") -> Optional[HandoffSession]:
+        """Return the active handoff lease bound to CDP ``target_id`` in ``profile_home``, or None."""
         clean = (target_id or "").strip()
         if not clean:
             return None
+        eff_home = (profile_home or "").strip() or str(get_hermes_home())
         with self._lock:
-            sessions = list(self._active_by_task.values())
+            sessions = [s for (home, _task), s in self._active_by_task.items() if home == eff_home]
         for sess in sessions:
-            if sess.target_id == clean and sess.is_active():
+            if (sess.target_id == clean or not sess.target_id) and sess.is_active():
                 return sess
         return None
 
-    def active_for_resource(self, *, task_id: str = "", target_id: str = "") -> Optional[HandoffSession]:
-        """Unified ownership check matching by ``task_id`` or bound CDP ``target_id``."""
+    def active_for_resource(
+        self,
+        *,
+        task_id: str = "",
+        target_id: str = "",
+        profile_home: str = "",
+    ) -> Optional[HandoffSession]:
+        """Unified ownership check matching by ``task_id`` or bound CDP ``target_id`` within ``profile_home``."""
+        eff_home = (profile_home or "").strip() or str(get_hermes_home())
         if task_id:
-            by_task = self.active_for_task(task_id)
+            by_task = self.active_for_task(task_id, profile_home=eff_home)
             if by_task is not None:
                 return by_task
         if target_id:
-            return self.active_for_target(target_id)
+            return self.active_for_target(target_id, profile_home=eff_home)
         return None
 
-    def cancel_task(self, task_id: str, *, reason: str = "browser_closed") -> None:
-        sess = self.active_for_task(task_id)
-        if sess is not None:
-            sess.cancel(reason=reason)
+    def has_active_for_profile(self, profile_home: str = "") -> bool:
+        """True if any active human handoff exists under ``profile_home`` (protects against janitor reap)."""
+        eff_home = (profile_home or "").strip() or str(get_hermes_home())
+        with self._lock:
+            sessions = [s for (home, _task), s in self._active_by_task.items() if home == eff_home]
+        return any(s.is_active() for s in sessions)
+
+    def cancel_task(self, task_id: str, *, reason: str = "browser_closed", profile_home: str = "") -> None:
+        eff_task = task_id or "default"
+        if profile_home:
+            sess = self.active_for_task(eff_task, profile_home=profile_home)
+            if sess is not None:
+                sess.cancel(reason=reason)
+            return
+        with self._lock:
+            matches = [s for (_home, t), s in self._active_by_task.items() if t == eff_task]
+        for sess in matches:
+            if sess.is_active():
+                sess.cancel(reason=reason)
 
     def clear_all(self) -> None:
         with self._lock:
@@ -631,8 +660,16 @@ _BLIND_FILL_JS_TEMPLATE = r"""
 """
 
 
-def _save_login_to_profile_vault(supervisor: Any, payload: dict[str, str]) -> tuple[bool, str]:
-    """Save a filled login to the owning profile's encrypted VaultStore."""
+def _save_login_to_profile_vault(
+    supervisor: Any,
+    payload: dict[str, str],
+    *,
+    expected_url: str = "",
+) -> tuple[bool, str]:
+    """Save a filled login to the owning profile's encrypted VaultStore.
+
+    Refuses to save if the tab navigated to a different origin during injection.
+    """
     identifier = (payload.get("identifier") or "").strip()
     password = payload.get("password") or ""
     if not identifier or not password:
@@ -644,6 +681,10 @@ def _save_login_to_profile_vault(supervisor: Any, payload: dict[str, str]) -> tu
         origin = normalize_origin(url)
         if not origin:
             return False, "Could not determine page origin for Vault save."
+        if expected_url:
+            expected_origin = normalize_origin(expected_url)
+            if expected_origin and expected_origin != origin:
+                return False, "Page origin changed during fill; login was not saved to Vault."
         id_type = "email" if "@" in identifier else "username"
         store = VaultStore()
         store.add_item(
@@ -662,6 +703,51 @@ def _save_login_to_profile_vault(supervisor: Any, payload: dict[str, str]) -> tu
         return False, "Could not save login to Vault (check Vault unlock/configuration)."
 
 
+def complete_handoff_with_snapshot(
+    sess: HandoffSession,
+    *,
+    completed_by: str = "user",
+    supervisor: Any = None,
+) -> bool:
+    """Capture one frozen completion snapshot (best-effort) and settle ``sess`` as completed.
+
+    Shared by HTTP ``/done``, Desktop card ``I'm done``, and Telegram inline ``I'm done`` so
+    State-3 ``Open computer`` always renders the frozen browser frame.
+    """
+    frozen: Optional[dict[str, Any]] = None
+    if sess.is_active():
+        sup = supervisor
+        if sup is None:
+            sup_mod = sys.modules.get("browser.supervisor")
+            reg = getattr(sup_mod, "SUPERVISOR_REGISTRY", None) if sup_mod is not None else None
+            sup = reg.get(sess.task_id) if reg is not None else None
+        if sup is not None and hasattr(sup, "capture_handoff_frame"):
+            try:
+                snap = sup.capture_handoff_frame()
+                if snap.get("ok"):
+                    frozen = {
+                        "ok": True,
+                        "url": snap.get("url", ""),
+                        "title": snap.get("title", ""),
+                        "jpeg_b64": snap.get("jpeg_b64", ""),
+                    }
+            except Exception:  # health: allow BLE001 -- snapshot failure must never block completion
+                logger.debug("handoff completion snapshot failed", exc_info=True)
+    return sess.complete(completed_by=completed_by, snapshot=frozen)
+
+
+def register_live_typed_secret(text: str, *, profile_home: str = "") -> None:
+    """Register live keyboard text typed during takeover for exact profile-scoped redaction."""
+    if not text or len(text.strip()) < 2:
+        return
+    try:
+        with _scoped_profile_home(profile_home):
+            from agent.redact import register_vault_redaction_value
+            register_vault_redaction_value(text)
+    except Exception:  # health: allow BLE001 -- redaction registration must not echo typed text
+        logger.debug("handoff live keyboard redaction registration failed", exc_info=True)
+
+
 def inject_blind_secrets_into_supervisor(
     supervisor: Any,
     *,
@@ -678,8 +764,16 @@ def inject_blind_secrets_into_supervisor(
 
     Every secret value is registered with ``register_vault_redaction_value`` inside
     ``profile_home`` BEFORE injection so no subsequent browser read/log can reveal it.
+    Only saves to Vault when a password field was actually filled and the page origin did not change.
     """
     from agent.redact import register_vault_redaction_value
+
+    before_url = ""
+    if save_to_vault and hasattr(supervisor, "get_page_state"):
+        try:
+            before_url = str((supervisor.get_page_state(timeout=2.5) or {}).get("url") or "")
+        except Exception:  # health: allow BLE001 -- best-effort pre-fill origin capture
+            before_url = ""
 
     payload: dict[str, str] = {}
     with _scoped_profile_home(profile_home):
@@ -723,8 +817,8 @@ def inject_blind_secrets_into_supervisor(
 
         saved = False
         save_error = ""
-        if save_to_vault and payload.get("password"):
-            saved, save_error = _save_login_to_profile_vault(supervisor, payload)
+        if save_to_vault and "password" in filled and payload.get("password"):
+            saved, save_error = _save_login_to_profile_vault(supervisor, payload, expected_url=before_url)
 
     return {
         "ok": bool(filled),

@@ -18,7 +18,7 @@ import logging
 import threading
 from typing import Any
 
-from browser.handoff import HandoffSession
+from browser.handoff import HandoffSession, complete_handoff_with_snapshot
 from tools.browser_handoff_tool import (
     HandoffPromptUnavailable,
     get_handoff_prompt_callback,
@@ -103,9 +103,11 @@ def _local_viewer_handoff_scope(turn: Any, agent: Any):
             if isinstance(res, dict):
                 val = str(res.get("value") or "").strip().lower()
                 if val in ("done", "completed", "ok"):
-                    sess.complete(completed_by="desktop_card")
-                elif val in ("cancel", "cancelled"):
-                    sess.cancel(reason="user_cancelled")
+                    complete_handoff_with_snapshot(sess, completed_by="desktop_card")
+                else:
+                    # Explicit cancel OR empty ValueResult (dismissed card) must release the lock
+                    # immediately instead of hanging until timeout_s.
+                    sess.cancel(reason="user_cancelled" if val in ("cancel", "cancelled") else "desktop_dismissed")
 
         from agent.memory_provider import spawn_context_thread
 

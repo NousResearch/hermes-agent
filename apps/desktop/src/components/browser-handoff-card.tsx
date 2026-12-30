@@ -12,6 +12,7 @@ import {
   DialogHeader,
   DialogTitle
 } from '@/components/ui/dialog'
+import { openExternalLink } from '@/lib/external-open'
 import { triggerHaptic } from '@/lib/haptics'
 import { ExternalLink, Loader2, Monitor, ShieldLock } from '@/lib/icons'
 import {
@@ -154,7 +155,7 @@ export function BrowserHandoffDialog({ sessionId }: { sessionId: string | null }
             </div>
             <div className="flex shrink-0 items-center gap-2">
               <Button
-                onClick={() => window.open(request.takeoverUrl, '_blank', 'noopener,noreferrer')}
+                onClick={() => openExternalLink(request.takeoverUrl)}
                 size="sm"
                 type="button"
                 variant="ghost"

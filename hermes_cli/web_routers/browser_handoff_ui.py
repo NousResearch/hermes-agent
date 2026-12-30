@@ -189,7 +189,11 @@ _PAGE_CSS = """
 """
 
 _PAGE_JS = r"""
-const BASE = '/api/browser-handoff/' + encodeURIComponent(TOKEN);
+// Derive BASE from the current pathname so reverse-proxy subpaths (X-Forwarded-Prefix / public_url)
+// keep /ws, /frame, /input, /secret, and /done under the exact mounted prefix.
+const BASE = (location.pathname && location.pathname.includes('/api/browser-handoff/'))
+  ? location.pathname.replace(/\/+$/, '')
+  : ('/api/browser-handoff/' + encodeURIComponent(TOKEN));
 if (new URLSearchParams(location.search).get('embed') === '1') {
   document.body.classList.add('embedded');
 }

@@ -6588,6 +6588,17 @@ export interface VaultCodeRequestParams {
   site?: string | null
   hint?: string | null
 }
+export interface BrowserHandoffRequestParams {
+  session_id: string
+  handoff_id: string
+  site: string
+  reason: string
+  mode?: string
+  takeover_url: string
+  is_https?: boolean
+  security_note?: string
+  timeout_s?: number
+}
 export interface ReadRangeRequestParams {
   session_id: string
   start?: number | null
@@ -8369,6 +8380,8 @@ export type CanonicalRpcNamespace = keyof CanonicalRpcNamespaces
 export interface ServerRequestMap {
   /** A dangerous command, or a sandbox's folder or site request, awaits the user's decision. */
   approval: { params: ApprovalRequestParams; result: ApprovalResult }
+  /** Hand live browser control (and blind secret fill) to the user until they return control. */
+  'browser.handoff': { params: BrowserHandoffRequestParams; result: ValueResult }
   /** The clarify tool: ask the user 1-5 questions. */
   clarify: { params: ClarifyRequestParams; result: ClarifyResult }
   /** Ask (or, with Always allow, grant at once) before a tool call acts on the user's computer. */
@@ -8415,6 +8428,7 @@ export interface ServerRequestMap {
 export type ServerRequestMethod = keyof ServerRequestMap
 export const SERVER_REQUEST_METHODS = [
   'approval',
+  'browser.handoff',
   'clarify',
   'device.authorize',
   'device.cancel',

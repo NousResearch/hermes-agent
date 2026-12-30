@@ -19,7 +19,9 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from browser.handoff import (
     HANDOFF_REGISTRY,
     HandoffSession,
+    complete_handoff_with_snapshot,
     inject_blind_secrets_into_supervisor,
+    register_live_typed_secret,
 )
 from hermes_cli.web_routers.browser_handoff_ui import (
     render_completed_readonly_page,
@@ -38,7 +40,7 @@ _CSP_HEADER = (
     "connect-src 'self' ws: wss:; "
     "base-uri 'none'; "
     "form-action 'self'; "
-    "frame-ancestors 'self' http://127.0.0.1:* http://localhost:* https://web.telegram.org https://*.telegram.org"
+    "frame-ancestors 'self' file: http://127.0.0.1:* http://localhost:* https://web.telegram.org https://*.telegram.org"
 )
 
 _NO_STORE_HEADERS = {
@@ -78,8 +80,54 @@ def _safe_int(raw: Any, default: int = 0) -> Optional[int]:
         return None
 
 
+def _origin_is_allowed_for_handoff(headers: Any, state: Any) -> bool:
+    """Validate Origin/Sec-Fetch-Site for mutating handoff HTTP & WebSocket calls.
+
+    Explicitly rejects ``Origin: null`` (sandboxed iframes) and cross-site origins while
+    permitting same-origin, packaged Electron ``file:``, and listener-trusted hosts.
+    """
+    origin = (headers.get("origin") or "").strip()
+    if origin.lower() == "null":
+        return False
+    sec_fetch = (headers.get("sec-fetch-site") or "").strip().lower()
+    if sec_fetch == "cross-site" and not origin.startswith("file:"):
+        return False
+    if not origin or origin.startswith("file:"):
+        return True
+    try:
+        from urllib.parse import urlparse
+
+        parsed = urlparse(origin)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return False
+        host_header = (headers.get("host") or "").strip().lower()
+        if host_header and parsed.netloc.lower() == host_header:
+            return True
+        if parsed.hostname in ("127.0.0.1", "localhost", "::1"):
+            return True
+        trusted = getattr(state, "trusted_public_hosts", frozenset()) if state is not None else frozenset()
+        return bool(parsed.hostname and parsed.hostname.lower() in {h.lower() for h in trusted})
+    except Exception:  # health: allow BLE001 -- fail closed on origin parse error
+        return False
+
+
+def _mutating_request_error(request: Request, *, require_json: bool = True) -> Optional[JSONResponse]:
+    """Reject cross-site/null-origin POSTs and non-JSON simple CORS POSTs."""
+    state = getattr(request.app, "state", None)
+    if not _origin_is_allowed_for_handoff(request.headers, state):
+        return JSONResponse({"error": "origin_not_allowed"}, status_code=403, headers=_NO_STORE_HEADERS)
+    if require_json:
+        ct = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+        if ct != "application/json":
+            return JSONResponse({"error": "content_type_must_be_json"}, status_code=415, headers=_NO_STORE_HEADERS)
+    return None
+
+
 def _ws_origin_allowed(websocket: WebSocket) -> bool:
-    """Enforce Host/Origin checks on WebSocket upgrades (mirrors web_server_chat)."""
+    """Enforce Host/Origin checks on WebSocket upgrades and explicitly reject ``Origin: null``."""
+    origin = (websocket.headers.get("origin") or "").strip()
+    if origin.lower() == "null":
+        return False
     try:
         from hermes_cli.web_server_boundary import ws_host_origin_reason
         state = getattr(websocket.app, "state", None)
@@ -186,6 +234,8 @@ def _apply_input_payload(sup: Any, msg: dict[str, Any]) -> dict[str, Any]:
 
 @router.post("/api/browser-handoff/{token}/input")
 async def post_handoff_input(token: str, request: Request):
+    if err := _mutating_request_error(request, require_json=True):
+        return err
     sess = HANDOFF_REGISTRY.verify_token(token, require_active=True)
     if sess is None:
         return JSONResponse({"error": "handoff_ended"}, status_code=410, headers=_NO_STORE_HEADERS)
@@ -198,6 +248,8 @@ async def post_handoff_input(token: str, request: Request):
         return JSONResponse({"error": "invalid_json"}, status_code=400, headers=_NO_STORE_HEADERS)
     if not isinstance(payload, dict):
         return JSONResponse({"error": "invalid_payload"}, status_code=400, headers=_NO_STORE_HEADERS)
+    if payload.get("type") == "text":
+        await asyncio.to_thread(register_live_typed_secret, str(payload.get("text") or ""), profile_home=sess.profile_home)
     res = await asyncio.to_thread(_apply_input_payload, sup, payload)
     if res.get("ok"):
         await asyncio.to_thread(sess.touch)
@@ -207,6 +259,8 @@ async def post_handoff_input(token: str, request: Request):
 @router.post("/api/browser-handoff/{token}/secret")
 async def post_handoff_secret(token: str, request: Request):
     """Model-blind secret injection: registers values for redaction, writes directly to CDP."""
+    if err := _mutating_request_error(request, require_json=True):
+        return err
     sess = HANDOFF_REGISTRY.verify_token(token, require_active=True)
     if sess is None:
         return JSONResponse({"error": "handoff_ended"}, status_code=410, headers=_NO_STORE_HEADERS)
@@ -239,16 +293,14 @@ async def post_handoff_secret(token: str, request: Request):
 
 
 @router.post("/api/browser-handoff/{token}/done")
-async def post_handoff_done(token: str):
+async def post_handoff_done(token: str, request: Request):
+    if err := _mutating_request_error(request, require_json=False):
+        return err
     sess = HANDOFF_REGISTRY.verify_token(token, require_active=False)
     if sess is None:
         return JSONResponse({"error": "invalid_token"}, status_code=403, headers=_NO_STORE_HEADERS)
-    frozen: dict[str, Any] | None = None
-    if sess.is_active():
-        sup = _get_supervisor_for(sess)
-        if sup is not None:
-            frozen = await asyncio.to_thread(sup.capture_handoff_frame)
-    changed = sess.complete(completed_by="webapp", snapshot=frozen)
+    sup = _get_supervisor_for(sess) if sess.is_active() else None
+    changed = await asyncio.to_thread(complete_handoff_with_snapshot, sess, completed_by="webapp", supervisor=sup)
     return JSONResponse({"ok": True, "completed": changed, "status": sess.status}, headers=_NO_STORE_HEADERS)
 
 
@@ -296,6 +348,12 @@ async def ws_handoff_stream(websocket: WebSocket, token: str):
             except ValueError:
                 continue
             if isinstance(msg, dict) and sess.is_active():
+                if msg.get("type") == "text":
+                    await asyncio.to_thread(
+                        register_live_typed_secret,
+                        str(msg.get("text") or ""),
+                        profile_home=sess.profile_home,
+                    )
                 res = await asyncio.to_thread(_apply_input_payload, sup, msg)
                 if res.get("ok"):
                     await asyncio.to_thread(sess.touch)

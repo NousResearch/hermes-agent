@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 from contextvars import ContextVar
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 from browser.handoff import (
@@ -22,7 +24,7 @@ from browser.handoff import (
     HandoffConflictError,
 )
 from gateway.session_context import get_session_env
-from gateway.webapp_listener import webapp_settings
+from gateway.webapp_listener import dial_origin, webapp_settings
 from hermes_constants import get_hermes_home
 from tools.browser_vault_tool import _check_vault_available, _ensure_supervisor
 from tools.registry import registry
@@ -49,18 +51,37 @@ def set_handoff_prompt_callback(cb: Optional[Callable[..., str]]) -> None:
     _handoff_prompt_callback.set(cb)
 
 
+def _root_gateway_home() -> Path:
+    """Resolve the root Hermes home (never a multiplexed secondary profile subdir) for webapp config."""
+    cur = Path(get_hermes_home()).resolve()
+    if cur.parent.name == "profiles":
+        return cur.parent.parent
+    return cur
+
+
 def resolve_handoff_base_url() -> tuple[str, bool]:
-    """Return ``(base_url, is_https)`` for the gateway Webapp listener serving ``/api/browser-handoff/``."""
+    """Return ``(base_url, is_https)`` for the live gateway listener serving ``/api/browser-handoff/``.
+
+    Resolution order:
+    1. Active in-process gateway listener (``gateway.run_api.get_active_handoff_origin()``) —
+       handles default Desktop ephemeral ports (``webapp.enabled: false``), live ``public_url``,
+       and multiplexed secondary profiles automatically.
+    2. Root gateway home's ``webapp`` settings (formatting IPv6 hosts with ``dial_origin``).
+    """
+    run_api = sys.modules.get("gateway.run_api")
+    if run_api is not None and hasattr(run_api, "get_active_handoff_origin"):
+        live = run_api.get_active_handoff_origin()
+        if live is not None:
+            return live
+
     try:
-        settings = webapp_settings(get_hermes_home())
+        settings = webapp_settings(_root_gateway_home())
         pub = (settings.public_url or "").strip().rstrip("/")
         if pub:
             return pub, pub.lower().startswith("https://")
         host = settings.host or "127.0.0.1"
-        if host in ("0.0.0.0", "::"):
-            host = "127.0.0.1"
         port = int(settings.port or 9120)
-        return f"http://{host}:{port}", False
+        return dial_origin(host, port), False
     except Exception:  # health: allow BLE001 -- degraded config falls back to loopback URL
         logger.debug("browser_handoff could not read webapp settings", exc_info=True)
         return "http://127.0.0.1:9120", False
@@ -105,9 +126,21 @@ def browser_handoff(
             "message": "Open a page with browser_exec first before requesting a human handoff.",
         })
 
+    # Focus the driven page tab first (same path as browser_vault) so we lock, stream, and inject
+    # into the actual login/target tab rather than Tab 0 (about:blank).
+    if hasattr(supervisor, "focus_page"):
+        try:
+            supervisor.focus_page(origins=[""], timeout=5.0)
+        except Exception:  # health: allow BLE001 -- fall back to current attached tab if focus_page fails
+            logger.debug("browser_handoff focus_page skipped", exc_info=True)
+
     before_state = supervisor.get_page_state(timeout=4.0)
     before_url = str(before_state.get("url") or "")
-    effective_site = site.strip() if site and site.strip() else before_url
+    # Pin card site label to the live tab URL whenever it is an http(s) page (prevents model-spoofed domain).
+    if before_url.startswith(("http://", "https://")):
+        effective_site = before_url
+    else:
+        effective_site = site.strip() if site and site.strip() else before_url
 
     session_id = (get_session_env("HERMES_SESSION_ID", "") or "").strip()
     owner_user_id = (get_session_env("HERMES_SESSION_USER_ID", "") or "").strip()

@@ -25,7 +25,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Optional, TYPE_CHECKING
 
-from browser.handoff import SECURITY_DISCLOSURE, HandoffSession
+from browser.handoff import SECURITY_DISCLOSURE, HandoffSession, complete_handoff_with_snapshot
 from gateway.platforms.base import SendResult
 
 logger = logging.getLogger(__name__)
@@ -124,9 +124,14 @@ class TelegramBrowserHandoffMixin:
     ) -> SendResult:
         from telegram.constants import ParseMode
 
-        # Fail closed in group/supergroup chats: an inline WebAppInfo button in a shared room
-        # would be tappable by any group member, not just the turn's owner.
-        if not user_id or str(chat_id) != str(user_id):
+        # Fail closed in groups, supergroups, AND Telegram channels (where adapter sets both
+        # chat_id and user_id to negative "-100..."): only positive 1:1 DM user IDs are allowed.
+        try:
+            chat_id_num = int(str(chat_id).strip())
+            user_id_num = int(str(user_id).strip())
+        except (ValueError, TypeError):
+            chat_id_num, user_id_num = -1, -2
+        if chat_id_num <= 0 or chat_id_num != user_id_num:
             return SendResult(
                 success=False,
                 error="Browser handoff Mini App cards are restricted to private direct messages.",
@@ -180,7 +185,13 @@ class TelegramBrowserHandoffMixin:
         from telegram.constants import ParseMode
 
         try:
-            done_markup = _build_done_keyboard(takeover_url=card.takeover_url, is_https=card.is_https)
+            # Only attach the read-only "Open computer" button when completed with snapshot;
+            # cancelled/expired sessions return 410 and must not leave a dead button on the card.
+            done_markup = (
+                _build_done_keyboard(takeover_url=card.takeover_url, is_https=card.is_https)
+                if card.session.status == "completed"
+                else None
+            )
             await self._bot.edit_message_text(
                 chat_id=int(card.chat_id),
                 message_id=int(card.message_id),
@@ -205,6 +216,6 @@ class TelegramBrowserHandoffMixin:
         if card.user_id and tapper_id != card.user_id:
             await query.answer("Only the user who started this turn can finish the handoff.", show_alert=True)
             return True
-        changed = card.session.complete(completed_by="telegram_card")
+        changed = await asyncio.to_thread(complete_handoff_with_snapshot, card.session, completed_by="telegram_card")
         await query.answer("Control returned to the agent." if changed else "Already finished.", show_alert=False)
         return True

@@ -4329,9 +4329,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         # DM Topics can omit the tapped card (#162919); edits of our DM cards keep its index current.
         query = self._dm_prompt_index.track(query, self._bot)
         data = query.data or ""
-        if await self.handle_browser_handoff_callback(query):
-            return
         cb = self._callback_ctx(query)
+        if data.startswith("bh_done:"):
+            if await self._callback_authorized(query, cb, _unauthorized()):
+                await self.handle_browser_handoff_callback(query)
+            return
         # Model picker / generic choice picker (/reasoning, /fast) need a chat id.
         for prefixes, handler, states in (
             (("mp:", "mpg:", "mpv:", "mm:", "mc:", "mb", "mx", "mg:"), self._handle_model_picker_callback, "_model_picker_state"),

@@ -258,6 +258,7 @@ def test_telegram_3_state_handoff_card_uses_mini_app_button_and_enforces_author_
         adapter = _FakeTelegramAdapter()
         sess, _tok = HANDOFF_REGISTRY.create(
             task_id="task-tg",
+            target_id="TG_TAB_1",
             reason="Confirm GitHub access via authenticator",
             site="github.com",
             owner_user_id="42",
@@ -293,7 +294,12 @@ def test_telegram_3_state_handoff_card_uses_mini_app_button_and_enforces_author_
         assert grp_res.success is False
 
         # HTTP-only fallback must NEVER paste the raw capability token into Telegram history.
-        sess_http, _ = HANDOFF_REGISTRY.create(task_id="task-tg-http", reason="Sign in", site="github.com")
+        sess_http, _ = HANDOFF_REGISTRY.create(
+            task_id="task-tg-http",
+            target_id="TG_TAB_2",
+            reason="Sign in",
+            site="github.com",
+        )
         http_res = await adapter.send_browser_handoff_prompt(
             "42",
             handoff_session=sess_http,
@@ -665,6 +671,146 @@ def test_expired_peer_no_deadlock_unrelated_target_preserves_screen_lease_and_co
     assert fake_sl.viewer_id == active.handoff_id
     active.complete()
     assert fake_sl.holder == "agent"
+
+
+def test_audit_regressions_tab_binding_origin_security_telegram_channel_and_snapshot(monkeypatch, tmp_path):
+    """Regression suite covering all 7 audit findings from @s8ncc on PR #180056."""
+    from agent.redact_vault_values import clear_vault_redaction_values, redact_registered_vault_values
+    from browser.handoff import (
+        HandoffConflictError,
+        active_handoff_refusal,
+        complete_handoff_with_snapshot,
+        inject_blind_secrets_into_supervisor,
+    )
+    from browser.session_lifecycle import _human_holds_browser_handoff
+    from browser.supervisor import CDPSupervisor
+    from gateway import run_api
+    from gateway.session_prompt_hooks import _redacted
+    from plugins.platforms.telegram.telegram_browser_handoff import TelegramBrowserHandoffMixin
+    from tools.browser_handoff_tool import resolve_handoff_base_url
+
+    # 1. Supervisor prefers _driven_target_id (Tab 1) over initial _page_target_id (Tab 0).
+    sup_obj = CDPSupervisor(task_id="t-driven", cdp_url="ws://127.0.0.1:1/devtools/browser/x")
+    sup_obj._active = True
+    sup_obj._page_target_id = "TAB_0_BLANK"
+    sup_obj._driven_target_id = "TAB_1_GITHUB"
+    assert sup_obj.current_page_target_id() == "TAB_1_GITHUB"
+
+    # 2. resolve_handoff_base_url uses live gateway origin, root home for secondary profiles, and brackets IPv6.
+    monkeypatch.setattr(run_api, "_ACTIVE_API_ORIGIN", "http://127.0.0.1:54321")
+    monkeypatch.setattr(run_api, "_ACTIVE_PUBLIC_URL", None)
+    assert resolve_handoff_base_url() == ("http://127.0.0.1:54321", False)
+    monkeypatch.setattr(run_api, "_ACTIVE_API_ORIGIN", None)
+    root_home = tmp_path / ".hermes"
+    sec_home = root_home / "profiles" / "secondary"
+    sec_home.mkdir(parents=True)
+    (root_home / "config.yaml").write_text("webapp:\n  host: '::1'\n  port: 9125\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(sec_home))
+    base_ipv6, is_https = resolve_handoff_base_url()
+    assert base_ipv6 == "http://[::1]:9125"
+    assert is_https is False
+
+    # 3. on_session_prompt _redacted scrubs takeover_url and /api/browser-handoff/<token>.
+    scrubbed = _redacted({
+        "takeover_url": "https://example.com/api/browser-handoff/SECRET_CAPABILITY_TOKEN_123456",
+        "note": "open https://example.com/api/browser-handoff/SECRET_CAPABILITY_TOKEN_123456 now",
+    })
+    assert "SECRET_CAPABILITY_TOKEN_123456" not in json.dumps(scrubbed)
+    assert scrubbed["takeover_url"] == "[REDACTED]"
+
+    # 4. Cross-profile isolation + unscoped peer conflict + browser_cdp target_id lock.
+    prof_a = str(tmp_path / "prof_a")
+    prof_b = str(tmp_path / "prof_b")
+    sa, _ = HANDOFF_REGISTRY.create(task_id="default", target_id="", profile_home=prof_a, reason="A", site="a.com")
+    # Another profile using same task_id="default" does NOT cancel prof_a's active handoff.
+    sb, _ = HANDOFF_REGISTRY.create(task_id="default", target_id="T_B", profile_home=prof_b, reason="B", site="b.com")
+    assert sa.is_active() is True
+    assert sb.is_active() is True
+    # Unscoped active peer in prof_a blocks another task in prof_a even with explicit target_id.
+    with pytest.raises(HandoffConflictError):
+        HANDOFF_REGISTRY.create(task_id="task-2", target_id="T_X", profile_home=prof_a, reason="X", site="x.com")
+    # Another task passing target_id="T_B" under prof_b is blocked by active_handoff_refusal.
+    monkeypatch.setenv("HERMES_HOME", prof_b)
+    assert active_handoff_refusal("other-task", target_id="T_B") is not None
+    # Active handoff protects profile from browser inactivity janitor.
+    assert _human_holds_browser_handoff() is True
+    sa.cancel()
+    sb.cancel()
+    assert _human_holds_browser_handoff() is False
+
+    # 4b. HTTP POST rejects non-JSON Content-Type (415) & Origin: null (403); WS rejects Origin: null;
+    #     live typed keyboard text is registered for exact vault redaction.
+    clear_vault_redaction_values()
+    sup = _FakeSupervisor()
+    monkeypatch.setattr("browser.supervisor.SUPERVISOR_REGISTRY.get", lambda _tid: sup)
+    sess, raw_tok = HANDOFF_REGISTRY.create(task_id="t-sec", reason="Login", site="github.com")
+    app = FastAPI()
+    app.include_router(handoff_router)
+    client = TestClient(app)
+
+    assert client.post(
+        f"/api/browser-handoff/{raw_tok}/input",
+        content=json.dumps({"type": "text", "text": "x"}),
+        headers={"content-type": "text/plain"},
+    ).status_code == 415
+    assert client.post(
+        f"/api/browser-handoff/{raw_tok}/input",
+        json={"type": "text", "text": "x"},
+        headers={"origin": "null"},
+    ).status_code == 403
+
+    r_txt = client.post(
+        f"/api/browser-handoff/{raw_tok}/input",
+        json={"type": "text", "text": "LiveTypedSecret!88"},
+    )
+    assert r_txt.status_code == 200
+    assert "LiveTypedSecret!88" not in redact_registered_vault_values("echo LiveTypedSecret!88")
+
+    # 4c. save_to_vault=True does NOT save when filled == [] (no matching password field).
+    class _EmptyFillSup(_FakeSupervisor):
+        def evaluate_runtime(self, js, return_by_value=True, timeout=6.0):
+            return {"ok": True, "result": {"filled": []}}
+
+    empty_res = inject_blind_secrets_into_supervisor(
+        _EmptyFillSup(),
+        identifier="u@example.com",
+        password="NeverSaveOnZeroFill!99",
+        save_to_vault=True,
+        profile_home=str(tmp_path / "vault-empty"),
+    )
+    assert empty_res["ok"] is False
+    assert empty_res["saved_to_vault"] is False
+
+    # 6. complete_handoff_with_snapshot populates frozen snapshot even when completed via Desktop/Telegram card.
+    assert complete_handoff_with_snapshot(sess, completed_by="desktop_card") is True
+    assert sess.completed_snapshot is not None
+    assert sess.completed_snapshot.get("jpeg_b64")
+
+    # 5. Telegram rejects channels where chat_id == user_id == "-100..." (negative ID).
+    class _DummyTG(TelegramBrowserHandoffMixin):
+        name = "Telegram"
+
+        def _metadata_thread_id(self, metadata):
+            return None
+
+        async def _send_prompt(self, *a, **kw):
+            raise AssertionError("channel send must be blocked before _send_prompt")
+
+    tg = _DummyTG()
+    chan_sess, _ = HANDOFF_REGISTRY.create(task_id="t-chan", reason="Login", site="github.com")
+    res_chan = asyncio.run(
+        tg.send_browser_handoff_prompt(
+            "-1001234567890",
+            handoff_session=chan_sess,
+            takeover_url="https://example.com/api/browser-handoff/tok",
+            is_https=True,
+            user_id="-1001234567890",
+            timeout_s=60,
+        )
+    )
+    assert res_chan.success is False
+    chan_sess.cancel()
+
 
 
 

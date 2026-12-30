@@ -485,6 +485,8 @@ async def _requested_profile_secrets(request: Request, call_next):
         request.method != "OPTIONS"
         and path.startswith("/api/")
         and path not in _PUBLIC_API_PATHS
+        and not path.startswith("/api/mcp/oauth/callback/")
+        and not path.startswith("/api/browser-handoff/")
         and (profile := request.query_params.get("profile"))
     ):
         from hermes_cli.web_server_profiles import _PULLED_FOR_REQUEST, prepare_requested_profile_secrets

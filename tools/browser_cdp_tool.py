@@ -381,7 +381,7 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
     hit signed-URL expiry (Browserbase). Both paths share the same private-page/SSRF guard. Returns JSON
     ``{"success": True, "method", "result"}`` or ``{"error": ...}``."""
     effective_task_id = task_id or "default"
-    if handoff_block := active_handoff_refusal(effective_task_id):
+    if handoff_block := active_handoff_refusal(effective_task_id, target_id=(target_id or frame_id or "")):
         return json.dumps({"success": False, "error": handoff_block})
 
     if frame_id:

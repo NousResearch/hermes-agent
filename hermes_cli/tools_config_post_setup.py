@@ -102,6 +102,11 @@ _PYTHON_POST_SETUP_HOOKS: dict = {
         "kittentts", "kittentts", "kittentts", "Installing kittentts (~25-80MB model, CPU-only)...",
         on_install=("Voices: Jasper, Bella, Luna, Bruno, Rosie, Hugo, Kiki, Leo",
                     "Models: KittenML/kitten-tts-nano-0.8-int8 (25MB), micro (41MB), mini (80MB)")),
+    "phonon": _python_hook(
+        "ptts", "phonon", "phonon", "Installing ptts (~7MB wheel, ~64MB weights downloaded on first use)...",
+        always=("102 voices across English, French, German, Spanish and Portuguese",
+                "Weights: gradium/phonon-31m-en (ungated) or the gated 40m-* checkpoints",
+                "Switch voices with tts.phonon.voice / tts.phonon.model in config.yaml")),
     "piper": _python_hook(
         "piper", "piper", "piper-tts", "Installing piper-tts (~14MB wheel, voices downloaded on first use)...",
         always=("Default voice: en_US-lessac-medium (downloaded on first TTS call)",

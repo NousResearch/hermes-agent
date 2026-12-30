@@ -155,7 +155,7 @@ def _found(job):
     return job
 
 
-def _list_cron_jobs_sync(profile: str = "all"):
+def _list_cron_jobs_sync(profile: str = "all", include_errors: bool = False):
     requested = (profile or "all").strip()
     if requested.lower() != "all":
         return _call_cron_for_profile(requested, "list_jobs", True)
@@ -167,14 +167,16 @@ def _list_cron_jobs_sync(profile: str = "all"):
     # then resolve duplicates by id with default-profile priority, rather than
     # keeping whichever copy happened to be seen first during the profile loop.
     all_jobs: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
     for item in scope_to_launch_profile(_cron_profile_dicts(), lambda row: row.get("name")):
         name = str(item.get("name") or "")
         if not name:
             continue
         try:
             all_jobs.extend(_call_cron_for_profile(name, "list_jobs", True))
-        except Exception:
+        except Exception as exc:  # health: allow BLE001 -- one unreadable profile never hides the others; logged with traceback
             _log.exception("Failed to list cron jobs for profile %s", name)
+            errors.append({"profile": name, "error": str(exc)})
 
     by_id: dict[str, dict[str, Any]] = {}
     unkeyed: list[dict[str, Any]] = []
@@ -195,7 +197,8 @@ def _list_cron_jobs_sync(profile: str = "all"):
             job.get("is_default_profile") and not existing.get("is_default_profile")
         ):
             by_id[jid] = job
-    return list(by_id.values()) + unkeyed
+    jobs = list(by_id.values()) + unkeyed
+    return {"jobs": jobs, "errors": errors} if include_errors else jobs
 
 
 def _get_cron_job_sync(job_id: str, profile: Optional[str] = None):
@@ -806,8 +809,9 @@ _CRON_FIRE_RETRY_AFTER_SECONDS = 60
 
 
 @router.get("/api/cron/jobs")
-async def list_cron_jobs(profile: str = "all"):
-    return await _run_cron_dashboard_io(_list_cron_jobs_sync, profile)
+async def list_cron_jobs(profile: str = "all", include_errors: bool = False):
+    """``include_errors`` (across profiles): also name the profiles whose jobs could not be read."""
+    return await _run_cron_dashboard_io(_list_cron_jobs_sync, profile, include_errors)
 
 
 @router.get("/api/cron/jobs/{job_id}")

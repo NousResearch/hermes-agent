@@ -1209,6 +1209,22 @@ class TestCronJobsCrossProfileDedup:
 
         assert prompts == {"legacy job in default", "legacy job in worker"}
 
+    def test_include_errors_names_the_profile_that_could_not_be_read(self, isolated_profiles):
+        self._write_jobs_file(isolated_profiles["default"], [{
+            "id": "brief", "name": "brief", "prompt": "hi",
+            "enabled": True, "schedule": {"type": "interval", "every": "1h"},
+        }])
+        broken = isolated_profiles["worker_alpha"] / "cron" / "jobs.json"
+        broken.parent.mkdir(parents=True, exist_ok=True)
+        broken.write_text("{ broken", encoding="utf-8")
+
+        answer = _rt_cron._list_cron_jobs_sync("all", include_errors=True)
+
+        assert [job["id"] for job in answer["jobs"]] == ["brief"]
+        assert [error["profile"] for error in answer["errors"]] == ["worker_alpha"]
+        # Without it the answer keeps the shape older apps read.
+        assert [job["id"] for job in _rt_cron._list_cron_jobs_sync("all")] == ["brief"]
+
 
 class TestCronRunHistoryFallback:
     """Script-only (no_agent) jobs deliberately skip SessionDB, so their run

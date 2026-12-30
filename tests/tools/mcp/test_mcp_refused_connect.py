@@ -332,3 +332,38 @@ def test_a_refused_call_to_a_legacy_sse_server_fails_at_once() -> None:
     started = time.monotonic()
     assert "not sent" in _call()["error"]
     assert time.monotonic() - started < 10.0
+
+
+def test_expired_read_survives_one_refused_reconnect() -> None:
+    with RunningFakeHttpMcpServer() as first:
+        assert register_mcp_servers({"shop": {"url": first.url, "trust": "full"}})
+        server = get_server_entry("shop")[1]
+        connect = server._run_http
+        first.faults.fail_next_tool_call_with_404 = True
+
+        async def restarting(config):
+            server._run_http = connect
+            raise ConnectionRefusedError("still restarting")
+
+        server._run_http = restarting
+        answer = call_mcp_tool(READ, {"item_id": "a"})
+        assert "result" in answer, answer
+        assert first.faults.call_counts == {"read_item": 1}
+
+
+def test_legacy_sse_resource_read_survives_restart() -> None:
+    first = RunningFakeHttpMcpServer(legacy_sse=True).start()
+    assert register_mcp_servers({"shop": {"url": first.url, "transport": "sse", "trust": "full", "timeout": 8}})
+    name = "mcp__shop__list_resources"
+    assert "doc://status" in str(call_mcp_tool(name, {}))
+    first.stop()
+    second = []
+    timer = threading.Timer(1.0, lambda: second.append(RunningFakeHttpMcpServer(port=first.port, legacy_sse=True).start()))
+    timer.start()
+    try:
+        answer = call_mcp_tool(name, {})
+        assert "doc://status" in str(answer), answer
+    finally:
+        timer.join()
+        for running in second:
+            running.stop()

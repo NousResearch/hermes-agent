@@ -497,12 +497,10 @@ def scan_profile_flag_quietly(argv: list) -> tuple | None:
         return None
 
 
-def gateway_run_no_supervise(argv) -> bool:
-    """True when the CLI would parse ``argv`` (no program name) as ``gateway run --no-supervise``.
+def parse_gateway_argv(argv):
+    """``argv`` (no program name) as the CLI would parse it when it is a ``gateway`` command, else None.
 
-    The one decision for "this command is a foreground, unsupervised gateway run", shared by the
-    early profile pre-parse (``main._s6_supervised_gateway_run``) and the container boot
-    reconciler so both agree: the real parsers decide, so accepted abbreviations
+    For decisions taken before the real parse: the real parsers decide, so accepted abbreviations
     (``--no-supervis``) and flag placement count exactly as they do when the command runs.
     """
     import contextlib
@@ -513,7 +511,7 @@ def gateway_run_no_supervise(argv) -> bool:
     args = list(argv)
     scanned = scan_profile_flag_quietly(args)
     if scanned is None:  # the CLI rejects this -p value and runs nothing
-        return False
+        return None
     _, consumed, index = scanned
     if index is not None:  # stripped before argparse, as main._apply_profile_override does
         args = args[:index] + args[index + consumed:]
@@ -525,6 +523,16 @@ def gateway_run_no_supervise(argv) -> bool:
         with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
             parsed = parser.parse_args(args)
     except SystemExit:
-        return False
-    return (parsed.command == "gateway" and getattr(parsed, "gateway_command", None) == "run"
-            and bool(getattr(parsed, "no_supervise", False)))
+        return None
+    return parsed if parsed.command == "gateway" else None
+
+
+def gateway_run_no_supervise(argv) -> bool:
+    """True when the CLI would parse ``argv`` (no program name) as ``gateway run --no-supervise``.
+
+    The one decision for "this command is a foreground, unsupervised gateway run", shared by the
+    early profile pre-parse (``main._s6_supervised_gateway_run``) and the container boot
+    reconciler so both agree.
+    """
+    parsed = parse_gateway_argv(argv)
+    return getattr(parsed, "gateway_command", None) == "run" and bool(getattr(parsed, "no_supervise", False))

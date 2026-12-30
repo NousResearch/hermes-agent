@@ -374,6 +374,12 @@ def _apply_profile_override() -> None:
     from hermes_cli._parser import scan_profile_flag
 
     profile_name, consume, profile_index = scan_profile_flag(argv)
+    if consume > 0:  # strip the flag so argparse doesn't choke; every decision below reads the full ``argv``
+        _explicit_cli_profile = profile_name
+        sys.argv = [*sys.argv[:1], *argv[:profile_index], *argv[profile_index + consume:]]
+    from hermes_cli.gateway_user_restart import restarts_another_account
+    if restarts_another_account(argv):  # ACCOUNT's store holds the profile: its re-executed child resolves it
+        return
     from_sticky_profile = False
 
     # HERMES_HOME already set with no explicit flag: trust it only when it
@@ -432,12 +438,6 @@ def _apply_profile_override() -> None:
         print(f"Error: profile override failed ({exc})", file=sys.stderr)
         sys.exit(1)
     os.environ["HERMES_HOME"] = hermes_home
-    if consume > 0:
-        _explicit_cli_profile = profile_name
-    # Strip the flag from argv so argparse doesn't choke
-    if consume > 0 and profile_index is not None:
-        start = profile_index + 1  # +1 because argv is sys.argv[1:]
-        sys.argv = sys.argv[:start] + sys.argv[start + consume :]
 
 
 if __name__ == "__main__" and getattr(sys.modules.get("__main__"), "__file__", None) == __file__:

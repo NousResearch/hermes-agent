@@ -16,6 +16,7 @@ def _surfaces(text):
         redact_sensitive_text(text, force=True, file_read=True),
         redact_terminal_output(text, "cat backup.sh", force=True),
         redact_for_egress(text),
+        redact_sensitive_text(text, force=True, code_file=True),
     )
 
 
@@ -38,6 +39,11 @@ def _surfaces(text):
     f"MYSQL_HOST=db sudo -E ./mysql -u root -p{S}",
     f"ssh host mysql -u root -p{S} -e 'call nightly()'",
     f"mysqlcheck -u root -p{S} --all-databases",
+    f"mysql --socket=/run/m.sock -p{S} db",
+    f"mysql -S /run/m.sock -p{S} db",
+    f"sshpass -p {S} sftp host",
+    f"sshpass -p {S} autossh host",
+    f"sshpass -p {S} git clone host:repo",
     f"mysqlimport -u root -p{S} db table.txt",
     f"mariadb-dump -u nextcloud \\\n  -p'{S}' nextcloud",
     f"mysql -u root -p'+{S}' db",
@@ -139,6 +145,10 @@ def test_an_all_digit_sshpass_password_is_masked():
     "mysql -p[password], --password[=password]",
     "usage: mysql [-h host] -p[password]",
     "mysql -h host -u user -p[password] [database]",
+    "Run mysql -u root -p,then enter the password.",
+    'cmd = "mysql -u root -p".split(" ")',
+    'cmd = "mysql -u root -p".replace("root", user)',
+    'same = "mysql -u root -p"=="mysql -u root"',
     'subprocess.run("mysql -u root -p", shell=True)',
     'cmd = "mysql -u root -p" + password + " db"',
     "cmd = 'sshpass -p ' + password + ' ssh host'",

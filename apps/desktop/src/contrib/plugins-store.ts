@@ -205,7 +205,7 @@ export function dropPlugin(id: string): void {
  *  opt-in to match its inert agent half, so turning the package on (the
  *  install dialog's "Enable after install", the hub's Agent switch) turns the
  *  half on too instead of leaving a second switch to find. *keepUserChoice*
- *  leaves a half the user explicitly switched off alone. */
+ *  leaves a half the user explicitly switched off, or may have, alone. */
 export async function enablePackageDesktopHalf(packageName: string, { keepUserChoice = false } = {}): Promise<void> {
   await enableDesktopPlugins(record => record.packageName === packageName, keepUserChoice)
 }
@@ -237,6 +237,16 @@ export async function enableCatalogDesktopPlugin(catalogName: string): Promise<v
   await enableDesktopPlugins(record => standaloneCatalogName(record) === catalogName, false)
 }
 
+/** Whether some plugin was switched off under an id that no known plugin has. */
+function hasUnclaimedOff(): boolean {
+  const known = new Set([
+    ...Object.keys($pluginRecords.get()).map(pluginGrantId),
+    ...Object.values(diskPluginFolders()).map(folder => folder.id)
+  ])
+
+  return Object.entries($pluginDecisions.get()).some(([id, on]) => !on && !known.has(id))
+}
+
 async function enableDesktopPlugins(matches: (record: PluginRecord) => boolean, keepUserChoice: boolean) {
   for (const record of Object.values($pluginRecords.get())) {
     if (!matches(record) || record.status !== 'disabled') {
@@ -245,6 +255,12 @@ async function enableDesktopPlugins(matches: (record: PluginRecord) => boolean, 
 
     const id = pluginGrantId(record.id)
     const switchedOff = handles.get(record.id)?.switchedOff?.() || (id !== null && savedPluginChoice(id) === false)
+
+    // The id is only known once it has loaded: a saved "off" that is no known plugin's may be this one's, and
+    // is left to its own switch.
+    if (keepUserChoice && id === null && hasUnclaimedOff()) {
+      continue
+    }
 
     if (!keepUserChoice || !switchedOff) {
       await setPluginEnabled(record.id, true)

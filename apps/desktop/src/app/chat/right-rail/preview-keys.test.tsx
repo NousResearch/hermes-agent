@@ -39,6 +39,9 @@ afterEach(() => {
   prunePreviewDrafts(new Set())
   $connection.set(null)
   vi.unstubAllGlobals()
+  // Test files share one page: a stub left here cannot be replaced by the next file.
+  Reflect.deleteProperty(Range.prototype, 'getBoundingClientRect')
+  Reflect.deleteProperty(Range.prototype, 'getClientRects')
 })
 
 function Shortcuts() {

@@ -111,8 +111,10 @@ describe('notices while a sheet or dialog is open', () => {
     vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(72)
     const root = document.documentElement
     const floor = () => root.style.getPropertyValue(TOAST_FLOOR_HEIGHT)
+    const stackHeight = () => root.style.getPropertyValue('--notice-stack-height')
     const { rerender } = render(<Page />)
     expect(floor()).toBe('')
+    expect(stackHeight()).toBe('72px')
 
     for (const dialog of [false, true]) {
       rerender(<Page dialog={dialog} sheet />)
@@ -123,5 +125,9 @@ describe('notices while a sheet or dialog is open', () => {
     rerender(<Page />)
     await waitFor(() => expect(floor()).toBe(''))
     expect(root.hasAttribute('data-sheet-open')).toBe(false)
+
+    act(clearNotifications)
+    await waitFor(() => expect(stackHeight()).toBe(''))
+    expect(root.hasAttribute('data-notice-stack')).toBe(false)
   })
 })

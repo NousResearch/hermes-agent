@@ -81,3 +81,11 @@
   left: auto;
   width: min(24rem, calc(100% - 2rem));
 }
+
+/* Actions can end the scrolling content instead of standing in a footer: let it scroll clear of the notices. */
+:root[data-notice-stack] [data-sheet-side='right'] :is([data-sheet-scroll], .agent-sheet-body)::after {
+  display: block;
+  flex: none;
+  height: calc(var(--notice-stack-height, 0px) + 1rem);
+  content: '';
+}

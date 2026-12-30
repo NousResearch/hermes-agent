@@ -227,14 +227,22 @@ def _refresh_tui_before_print(cli) -> None:
 
 
 # /browser sub-handlers.
-def _print_lightpanda_engine_status() -> None:
+def _lightpanda_engine_probe() -> tuple[bool, str] | None:
+    """``(used, reason)`` for the configured Lightpanda engine, or None when it has no verdict."""
+    if not _probe("browser.lightpanda", "using_lightpanda_engine", False):
+        return None
+    used, reason = _probe("browser.lightpanda", "lightpanda_engine_status", (None, None))
+    return (used, reason) if reason is not None else None
+
+
+def _print_lightpanda_engine_status(status: tuple[bool, str] | None = None) -> None:
     """``/browser status`` line(s) about ``browser.engine: lightpanda`` — silent unless set;
     says whether it is in use or which higher-precedence setting shadows it."""
-    if not _probe("browser.lightpanda", "using_lightpanda_engine", False):
+    if status is None:
+        status = _lightpanda_engine_probe()
+    if status is None:
         return
-    used, reason = _probe("browser.lightpanda", "lightpanda_engine_status", (None, None))
-    if reason is None:
-        return
+    used, reason = status
     if not used:
         return print(f"   {_t('browser.engine_not_in_use', reason=reason)}")
     print(f"   {_t('browser.engine_lightpanda', reason=reason)}")
@@ -372,9 +380,11 @@ def _browser_status() -> None:
             _print_lightpanda_engine_status()
         else:
             engine = _probe("browser.session_cloud", "get_browser_engine", "auto")
-            _pr(*_local_engine_lines(engine))
-            if engine == "lightpanda":
-                _print_lightpanda_engine_status()
+            lightpanda = _lightpanda_engine_probe() if engine == "lightpanda" else None
+            shadowed = lightpanda is not None and not lightpanda[0]
+            _pr(*_local_engine_lines("auto" if shadowed else engine))
+            if lightpanda is not None:
+                _print_lightpanda_engine_status(lightpanda)
     _say_block(f"   {_t('browser.status_connect_hint')}", f"   {_t('browser.status_disconnect_hint')}")
 
 

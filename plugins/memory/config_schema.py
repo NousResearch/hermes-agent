@@ -92,13 +92,14 @@ _SCHEMA_FAILURES_LOGGED: set[str] = set()
 
 
 def get_provider_config_schema(name: str) -> ProviderConfigSchema | None:
-    """``CONFIG_SCHEMA`` of provider ``name``; None (no panel) without a ``config_schema.py``.
+    """``CONFIG_SCHEMA`` of provider ``name``; None (no panel) without a ``config_schema.py``, or when
+    ``plugins.disabled`` lists the provider (its schema file stays unloaded like the rest of it).
     Cached by resolved file path, not name: user plugins are per-profile."""
-    from plugins.memory import find_provider_dir
+    from plugins.memory import _explicitly_disabled, find_provider_dir
 
     provider_dir = find_provider_dir(name)
     path = provider_dir / "config_schema.py" if provider_dir else None
-    if path is None or not path.is_file():
+    if path is None or not path.is_file() or _explicitly_disabled(name, provider_dir):
         return None
 
     key = str(path)

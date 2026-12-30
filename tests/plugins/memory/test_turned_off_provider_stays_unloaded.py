@@ -154,6 +154,27 @@ def test_the_notice_names_the_enable_command_for_a_provider_in_a_plugins_folder(
     assert "plugins enable notes`" in parked_provider_notice("notes")
 
 
+@pytest.mark.parametrize("read_before", [False, True])
+@pytest.mark.parametrize("kind", WITH_FOLDER)
+def test_the_settings_schema_of_a_turned_off_provider_stays_unloaded(install, tmp_path, kind, read_before):
+    from plugins.memory.config_schema import get_provider_config_schema
+
+    notes = install(kind)
+    marker = tmp_path / "schema.loaded"
+    (notes.folder / "config_schema.py").write_text(
+        "import pathlib\nfrom plugins.memory.config_schema import ProviderConfigSchema\n"
+        f"pathlib.Path({str(marker)!r}).write_text('x')\n"
+        "CONFIG_SCHEMA = ProviderConfigSchema(name='notes', label='Notes')\n", encoding="utf-8")
+    if read_before:
+        _config(selected="notes")
+        assert get_provider_config_schema("notes").label == "Notes"
+        marker.unlink()
+    _config(selected="notes", disabled=["notes"])
+
+    assert get_provider_config_schema("notes") is None
+    assert not marker.exists()
+
+
 @pytest.mark.parametrize("kind", ALL_KINDS)
 def test_the_warm_up_import_skips_a_turned_off_provider(install, kind):
     from plugins.memory import import_memory_provider_module

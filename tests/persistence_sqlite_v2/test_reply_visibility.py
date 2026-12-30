@@ -12,6 +12,7 @@ import pytest
 
 from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import NewSession
+from tests.persistence_sqlite_v2.test_stmt_budgets import store
 
 
 @pytest.mark.parametrize('hidden', [True, False])

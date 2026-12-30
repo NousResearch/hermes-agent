@@ -51,6 +51,11 @@ REWRITTEN = (
 _ALIAS_OR_SEGMENT = re.compile(r"session_aliases|\bsegment\b|from_segment|origin_segment", re.IGNORECASE)
 
 
+@pytest.mark.parametrize("name", REWRITTEN)
+def test_the_statement_names_no_alias_and_no_segment_column(name: str):
+    assert _ALIAS_OR_SEGMENT.findall(sql_registry.get(name).sql) == []
+
+
 @pytest.fixture
 def holder(tmp_path: Path) -> Iterator[StoreHolder]:
     h = StoreHolder(tmp_path / "state.db")

@@ -14,7 +14,7 @@ import re
 import sqlite3
 import time
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping, Optional, Sequence, cast
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping, Optional, Sequence
 
 from persistence import PermanentStoreError, SessionId
 from persistence.authority.vocabulary import CRON_PRINCIPAL_ID, OwnerRule
@@ -1066,8 +1066,6 @@ def _recent_in(repo: SQLiteV2SessionRepository, conn: Any, query: RecentBrowseQu
     check_deadline()
     if query.sender_scope is not None and not query.sender_scope.user_id:
         return ()                                       # a blank sender admits no session
-    # RecentBrowseQuery.__post_init__ sets both limits.
-    candidate_limit, lineage_limit = cast(int, query.candidate_limit), cast(int, query.lineage_limit)
     graph = Graph.lazy(conn)
     # A sender scope holds on each candidate (``refine``: one read per batch) and on the shown tip.
     def refine(batch: list[Node]) -> list[Node]:
@@ -1075,18 +1073,18 @@ def _recent_in(repo: SQLiteV2SessionRepository, conn: Any, query: RecentBrowseQu
         return [n for n in batch if n.id in admitted]
     # Walked by the rank key itself, so the candidates are settled once ``candidate_limit`` admitted nodes key above
     # the walk's floor; their compression components are then read in one statement for the lineage walks below.
-    candidates = _stream(conn, graph, recent=True, want=candidate_limit, activity=True, archived=False,
+    candidates = _stream(conn, graph, recent=True, want=query.candidate_limit, activity=True, archived=False,
                          hidden=False, exclude_delegates=True, exclude_sources=tuple(query.exclude_sources), admit=lambda n: (
         not n.archived and not n["hidden"] and n.config.get("_delegate_from") is None
         and n.source not in query.exclude_sources), key=lambda n: n.activity_or_start(),
         refine=None if query.sender_scope is None else refine)
     candidates.sort(key=lambda n: (n.activity_or_start(), n.started, n.id), reverse=True)
-    candidates = candidates[:candidate_limit]
+    candidates = candidates[:query.candidate_limit]
     graph.prefetch_components(n.id for n in candidates)
     check_deadline()
     ancestors = _bounded_walk([n.id for n in candidates],
                               lambda s: [p] if (p := graph.continued_parent(graph.get(s))) else [],
-                              lineage_limit)
+                              query.lineage_limit)
     roots = [s for s in ancestors if graph.continued_parent(graph.get(s)) is None]
 
     def continuations(sid: str) -> list[str]:
@@ -1094,7 +1092,7 @@ def _recent_in(repo: SQLiteV2SessionRepository, conn: Any, query: RecentBrowseQu
         if node is None or node.end_reason != END_REASON_COMPRESSION:
             return []
         return [c for c in graph.continuation_kids(sid) if graph.continued_parent(graph.by_id[c]) == sid]
-    chain = _bounded_walk(roots, continuations, lineage_limit)
+    chain = _bounded_walk(roots, continuations, query.lineage_limit)
     check_deadline()
     tips_by_root: dict[str, list[str]] = {}
     for sid, root_id in chain.items():

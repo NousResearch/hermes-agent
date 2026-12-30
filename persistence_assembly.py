@@ -17,6 +17,7 @@ import inspect
 import logging
 import queue
 import re
+import sys
 import threading
 import weakref
 from contextlib import contextmanager
@@ -50,11 +51,25 @@ __all__ = [
     "transcript_write_patience_s",
 ]
 
-_KNOWN_PROVIDERS = ("sqlite",)
+_KNOWN_PROVIDERS = ("sqlite", "sqlite-v2")
+# The sqlite-v2 provider's store registry, when this process loaded the provider: a process that never opened a
+# sqlite-v2 store holds none, and the shutdown and profile-delete sweeps need not import the package to learn it.
+_V2_REGISTRY = "persistence.sqlite_v2._registry"
 
 
 def store_schema_version() -> int | None:
-    """Return the active store backend's integer schema version, or None if unavailable."""
+    """Return the active store backend's integer schema version, or None if unavailable: the version of the provider
+    the current home configures, so a sqlite-v2 profile answers sqlite-v2's."""
+    from hermes_constants import get_hermes_home
+
+    try:
+        provider = _provider_for_home(get_hermes_home())
+    except ValueError:
+        return None
+    if provider == "sqlite-v2":
+        from persistence.sqlite_v2._ddl import SCHEMA_VERSION as V2_SCHEMA_VERSION
+
+        return int(V2_SCHEMA_VERSION)
     from persistence.sqlite._schema_ddl import SCHEMA_VERSION
 
     return int(SCHEMA_VERSION)
@@ -346,7 +361,7 @@ def open_long_read(db: Any, *, patience_s: Optional[float] = None) -> Iterator[A
     the store's file, or ``db`` itself when one is not safe or cannot open.
 
     ``db`` is yielded when it is not a writable ``Persistence``, its store has no file yet or is not a SQLite store, or
-    ``persistence.sqlite.long_read.side_reader`` yields no reader (not WAL, no free side-reader slot or descriptors,
+    the provider's ``long_read.side_reader`` (``persistence.sqlite`` or ``persistence.sqlite_v2``) yields no reader (not WAL, no free side-reader slot or descriptors,
     or the open failed). A closed ``db`` raises ``RuntimeError`` as its own reads do. A failed open is logged at debug
     and is never recorded as the store's init error. ``patience_s`` is the side reader's lock wait (see
     ``open_persistence_reader``). The side reader closes when the block exits."""
@@ -361,10 +376,13 @@ def open_long_read(db: Any, *, patience_s: Optional[float] = None) -> Iterator[A
     except (OSError, ValueError):
         yield db
         return
-    if provider != "sqlite":
+    if provider == "sqlite":
+        from persistence.sqlite.long_read import side_reader
+    elif provider == "sqlite-v2":
+        from persistence.sqlite_v2.long_read import side_reader
+    else:
         yield db
         return
-    from persistence.sqlite.long_read import side_reader
 
     with side_reader(
         path,
@@ -428,7 +446,16 @@ def store_location(scope: ProfileScope) -> Optional[Path]:
 
 
 def storage_health(scope: ProfileScope) -> StorageHealth:
-    """The health latch and readiness probe of ``scope``'s store, answered without opening it."""
+    """The health latch and readiness probe of ``scope``'s store under its configured provider, answered without
+    opening it. A provider that cannot be read (an unreadable or unknown setting) answers through the default one."""
+    try:
+        provider = _provider_for_home(scope.profile_dir)
+    except (OSError, ValueError):
+        provider = "sqlite"
+    if provider == "sqlite-v2":
+        from persistence.sqlite_v2._registry import V2StorageHealth
+
+        return V2StorageHealth(_state_db(scope))
     from persistence.sqlite.services import SQLiteStorageHealth
 
     return SQLiteStorageHealth(_state_db(scope))
@@ -447,11 +474,18 @@ def live_stores() -> Iterator[list[Persistence]]:
     store as it is held and never opens it again. The handles close when the block exits."""
     from persistence.sqlite import SQLiteBackend, _registry
 
-    with _registry.borrow_live_shared_session_dbs() as holders:
+    v2_registry = sys.modules.get(_V2_REGISTRY)
+    with _registry.borrow_live_shared_session_dbs() as holders, (
+            v2_registry.borrow_live() if v2_registry is not None else _no_holders()) as v2_holders:
         handles = []
-        for holder in holders:
+        lent = [(holder, SQLiteBackend) for holder in holders]
+        if v2_holders:
+            from persistence.sqlite_v2 import SQLiteV2Backend
+
+            lent += [(holder, SQLiteV2Backend) for holder in v2_holders]
+        for holder, backend_cls in lent:
             scope = profile_scope(home=Path(holder.db_path).parent)
-            backend = SQLiteBackend.lending(scope.hermes_home_key, holder)
+            backend = backend_cls.lending(scope.hermes_home_key, holder)
             handles.append(Persistence(scope, read_only=False, bind=lambda backend=backend, scope=scope: backend.open(scope),
                                        release=backend.close))
         try:
@@ -461,16 +495,29 @@ def live_stores() -> Iterator[list[Persistence]]:
                 handle.close()
 
 
+@contextmanager
+def _no_holders() -> Iterator[list[Any]]:
+    yield []
+
+
 def close_stores_under(directory: str | Path) -> int:
     """Force-close every store this process holds under ``directory`` (profile delete); returns how many closed. A
     backend that held one acquires it again on its next touch."""
     from persistence.sqlite import _registry
 
-    return _registry.close_all_under(directory)
+    closed = _registry.close_all_under(directory)
+    v2_registry = sys.modules.get(_V2_REGISTRY)
+    if v2_registry is not None:
+        closed += v2_registry.close_all_under(directory)
+    return closed
 
 
 def close_all_stores() -> int:
     """Close every store this process holds, regardless of references (gateway shutdown); returns how many closed."""
     from persistence.sqlite import _registry
 
-    return _registry.close_all()
+    closed = _registry.close_all()
+    v2_registry = sys.modules.get(_V2_REGISTRY)
+    if v2_registry is not None:
+        closed += v2_registry.close_all()
+    return closed

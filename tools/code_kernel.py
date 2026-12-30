@@ -65,8 +65,10 @@ _RUNNER_CAPTURE_BYTES = 1_000_000
 # Runner-side cap on a cell's full-stdout spill, in characters (the runner slices str).
 _RUNNER_SPILL_CHARS = 5_000_000
 
-# Where a running cell's printed text is mirrored, in the kernel's own directory.
+# Where a running cell's printed text is mirrored, in the kernel's own directory. At most this many
+# characters are shown from it; the runner keeps 8192 more, to spot a secret the cut goes through.
 _LIVE_OUTPUT_NAME = "cell_live_output.txt"
+_LIVE_OUTPUT_CHARS = 1_000_000
 
 # Read bound for a cell spill file, in bytes: the runner writes at most _RUNNER_SPILL_CHARS
 # characters as UTF-8 (<= 4 bytes each) plus a short marker, so anything larger at that
@@ -159,38 +161,41 @@ class _CappedText(io.StringIO):
         return len(text)
 
 
+class _Mirror:
+    """The start of what a cell prints, stdout and stderr together, on disk as it is printed: a cell
+    killed at its time limit never replies, so the host reads it from there."""
+    def __init__(self):
+        self._file, self._room = None, 1_000_000 + 8192
+        try:
+            self._file = os.fdopen(os.open(_LIVE_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb", buffering=0)
+        except OSError:
+            self._room = 0
+
+    def add(self, text):
+        if self._room > 0:
+            try:
+                self._file.write(text[:self._room].encode("utf-8", "replace"))
+                self._room -= len(text)
+            except Exception:  # closed, or disk full: the capture still holds the text
+                self._room = 0
+
+    def drop(self):
+        try:
+            self._file.close()
+            os.unlink(_LIVE_PATH)
+        except Exception:
+            pass
+
+
 class _LiveText(_CappedText):
-    """Captured cell text, mirrored to a file as it is printed: a cell killed at its time limit
-    never replies, so the host reads what it printed from there."""
     def __init__(self, mirror):
         super().__init__()
-        self._mirror, self._room = mirror, 1_000_000
+        self._mirror = mirror
 
     def write(self, text):
         written = super().write(text)
-        if self._room > 0:
-            try:
-                self._mirror.write(text[:self._room].encode("utf-8", "replace"))
-                self._room -= len(text)
-            except Exception:  # no mirror, closed, or disk full: the capture above still holds the text
-                self._room = 0
+        self._mirror.add(text)
         return written
-
-
-def _open_mirror():
-    try:
-        fd = os.open(_LIVE_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        return os.fdopen(fd, "wb", buffering=0)
-    except OSError:
-        return None
-
-
-def _drop_mirror(mirror):
-    try:
-        mirror.close()
-        os.unlink(_LIVE_PATH)
-    except Exception:
-        pass
 
 
 def _clip(text):
@@ -249,7 +254,7 @@ def _starting_directory():
 def run_cell(request, execution_count):
     """Exec one cell; returns (response payload, stdout text up to _KEEP_LIMIT)."""
     global _LAST_TERMINAL_CWD
-    mirror = _open_mirror()
+    mirror = _Mirror()
     out, err = _LiveText(mirror), _LiveText(mirror)
     status, trace = "ok", ""
     # An imported module keeps the code it was loaded with: name the ones edited on disk since
@@ -275,7 +280,7 @@ def run_cell(request, execution_count):
     except BaseException as exc:
         # Drop this runner frame: the model should see its own code, not the kernel's exec call.
         status, trace = "error", "".join(traceback.format_exception(type(exc), exc, exc.__traceback__.tb_next))
-    _drop_mirror(mirror)
+    mirror.drop()
     _scan_edited_modules(False)  # modules this cell imported are watched from now on
     stdout_text, stdout_clipped = _clip(out.getvalue())
     stderr_text, stderr_clipped = _clip(err.getvalue())
@@ -569,10 +574,14 @@ class SessionKernel:
         dead made every racer replace it, orphaning the winner's process outside the registry."""
         return self.proc is not None and self.proc.poll() is not None
 
-    def teardown(self) -> None:
+    def stop(self) -> None:
+        """End the cell and its tool calls; the kernel's directory stays until teardown."""
         self.stop_event.set()
         if self.alive():
             _kill_process_group(self.proc)
+
+    def teardown(self) -> None:
+        self.stop()
         if self.proc is not None and not _IS_WINDOWS:
             from hermes_cli.process_identity import release_process_group_once_empty
             release_process_group_once_empty(self.proc.pid, proc=self.proc)
@@ -1166,6 +1175,15 @@ def _sanitize_cell_spill(kernel: SessionKernel, cell_spill: str, after: str = ""
         return ""
 
 
+def live_output_payload(text: str) -> dict[str, Any]:
+    """The reply a killed cell never sent, from the *text* it mirrored; says so when more was printed."""
+    shown, after = text[:_LIVE_OUTPUT_CHARS], text[_LIVE_OUTPUT_CHARS:]
+    if after:
+        shown = captured_stream({"stdout": shown, "stdout_after": after}, "stdout")
+        shown += f"\n\n... [OUTPUT TRUNCATED - only the first {_LIVE_OUTPUT_CHARS:,} chars were kept] ...\n"
+    return {"stdout": shown}
+
+
 def _read_live_output(kernel: SessionKernel) -> str:
     """What a cell that never replied had printed. Cell code can replace the file, so only a
     bounded regular file is read (a FIFO would park this thread)."""
@@ -1192,7 +1210,8 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
     in_flight = in_flight_fields(kernel.tool_call_log)  # snapshot before teardown can finish a call
     if status in ("timeout", "interrupted"):
         # No safe way to interrupt one cell in place: kill the kernel, report the loss, respawn next call.
-        payload = {**payload, "stdout": _read_live_output(kernel)}  # before the teardown removes the file
+        kernel.stop()  # first: nothing may run past the limit while its output is read
+        payload = {**payload, **live_output_payload(_read_live_output(kernel))}
         _REGISTRY.discard(key, kernel)
     duration = round(time.monotonic() - exec_start, 2)
     kernel.execution_count = int(payload.get("execution_count", kernel.execution_count + 1))

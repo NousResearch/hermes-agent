@@ -3,6 +3,7 @@ import argparse
 import errno
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -130,6 +131,28 @@ def test_failed_forced_rebuild_keeps_the_waiting_build(desktop_dir, builder, par
     assert _installed(desktop_dir) == "NEW"
 
 
+def test_failed_repark_keeps_the_waiting_build(desktop_dir, builder, parked_under_running_desktop, monkeypatch):
+    parked = desktop_parked_update.parked_dir(desktop_dir)
+    rename = os.rename
+    failed = False
+
+    def fail_once(src, dst):
+        nonlocal failed
+        if Path(dst) == parked and not failed:
+            failed = True
+            raise OSError(errno.EIO, "simulated parking failure")
+        rename(src, dst)
+
+    monkeypatch.setattr(os, "rename", fail_once)
+    with pytest.raises(SystemExit) as error:
+        _force_build()
+    assert failed and error.value.code == 1
+    assert parked_under_running_desktop.poll() is None
+    _quit(parked_under_running_desktop)
+    assert desktop_parked_update._install_after_quit(desktop_dir) == 0
+    assert _installed(desktop_dir) == "NEW"
+
+
 def test_rebuild_supersedes_the_waiting_build_and_says_when_it_installs(
         desktop_dir, builder, parked_under_running_desktop, capsys):
     capsys.readouterr()
@@ -166,6 +189,20 @@ def test_failed_install_is_reported_and_the_build_kept_for_the_next_try(
 
     desktop_parked_update.install_before_launch(desktop_dir, builds_nothing=True)
     assert _installed(desktop_dir) == "NEW"
+
+
+def test_installer_survives_deleted_profile(desktop_dir, parked_under_running_desktop, tmp_path, monkeypatch):
+    _quit(parked_under_running_desktop)
+    home = tmp_path / "profiles" / "gone"
+    home.parent.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(sys, "argv", ["installer", "--install", str(desktop_dir)])
+    monkeypatch.delitem(sys.modules, desktop_parked_update.__name__)
+    with pytest.raises(SystemExit) as done:
+        runpy.run_module(desktop_parked_update.__name__, run_name="__main__")
+    assert done.value.code == 0
+    assert _installed(desktop_dir) == "NEW"
+    assert not home.exists()
 
 
 def test_waiter_stops_after_one_failed_install(desktop_dir, parked_under_running_desktop, tmp_path, monkeypatch):

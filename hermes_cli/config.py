@@ -2226,9 +2226,7 @@ def _env_line_defines_key(line: str, key: str, *, is_windows: Optional[bool] = N
     ``load_env()`` accepts the bash-compatible ``export KEY=value`` form (#6659), so the writers must
     recognise the same shape.
     """
-    stripped = line.strip()
-    if stripped.startswith("export "):
-        stripped = stripped[7:].lstrip()
+    stripped = re.sub(r"^export\s+", "", line.strip())  # a tab counts, as in python-dotenv
     assigned_key, separator, _value = stripped.partition("=")
     if not separator:
         return False
@@ -2313,19 +2311,16 @@ def save_env_value(key: str, value: str, env_path: Optional[Path] = None):
     value = normalize_env_value_for_write(key, value)
     ensure_hermes_home()
     env_path = Path(env_path) if env_path is not None else get_env_path()
+    from hermes_cli.env_loader import save_whole_dotenv_assignment
     with _env_write_lock(env_path):
-        lines = _read_env_lines(env_path) if env_path.exists() else []
-        serialized_value = _quote_env_value(value)
-
-        idx = next((i for i, line in enumerate(lines) if _env_line_defines_key(line, key)), None)
-        if idx is not None:
-            lines[idx] = f"{key}={serialized_value}\n"
-        else:
-            if lines and not lines[-1].endswith("\n"):
-                lines[-1] += "\n"
-            lines.append(f"{key}={serialized_value}\n")
-
-        _write_env_lines(env_path, lines, preserve_mode=env_path.exists())
+        exists, new_line = env_path.exists(), f"{key}={_quote_env_value(value)}\n"
+        if not (exists and save_whole_dotenv_assignment(env_path, key, new_line, _write_env_lines)):
+            lines = _read_env_lines(env_path) if exists else []
+            # The loader is last-wins: keep the first line of the key, drop its later ones (#8270).
+            hits = [i for i, line in enumerate(lines) if _env_line_defines_key(line, key)]
+            lines = [line for i, line in enumerate(lines) if i not in hits]
+            lines.insert(hits[0] if hits else len(lines), new_line)
+            _write_env_lines(env_path, lines, preserve_mode=exists)
     _publish_env_value(key, value)
     invalidate_env_cache()
 

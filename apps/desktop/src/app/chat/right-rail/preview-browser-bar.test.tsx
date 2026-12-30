@@ -94,6 +94,22 @@ describe('PreviewBrowserBar', () => {
     expect(address(rendered).value).toBe(baseProps.url)
   })
 
+  it('keeps an address typed during a prompt, and drops it when its load ends without a page', () => {
+    const rendered = render(<PreviewBrowserBar {...baseProps} loading signInUrl="https://asking.test/" />)
+    fireEvent.focus(address(rendered))
+    fireEvent.change(address(rendered), { target: { value: 'https://other.test/' } })
+    fireEvent.keyDown(address(rendered), { key: 'Enter' })
+
+    rendered.rerender(<PreviewBrowserBar {...baseProps} loading />)
+    expect(address(rendered).value).toBe('https://other.test/')
+
+    rendered.rerender(<PreviewBrowserBar {...baseProps} loadFailed />)
+    expect(address(rendered).value).toBe('https://other.test/')
+
+    rendered.rerender(<PreviewBrowserBar {...baseProps} />)
+    expect(address(rendered).value).toBe(baseProps.url)
+  })
+
   it('names the asking site after a typed address redirects to the one already on screen', () => {
     const rendered = render(<PreviewBrowserBar {...baseProps} />)
     fireEvent.focus(address(rendered))

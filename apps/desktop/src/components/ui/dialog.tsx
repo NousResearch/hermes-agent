@@ -100,7 +100,6 @@ function DialogContent({
   banner,
   bannerTone = 'error',
   chrome,
-  container,
   overlayClassName,
   onOpenAutoFocus,
   onCloseAutoFocus,
@@ -108,9 +107,6 @@ function DialogContent({
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
-  // Portal target for a dialog that belongs to one pane instead of the window. It
-  // must be a containing block for `fixed` (e.g. `contain: layout`).
-  container?: HTMLElement | null
   // Backdrop skin, e.g. a heavier scrim for media viewers.
   overlayClassName?: string
   // Controls pinned to the shell rather than the scrolling body (e.g. prev/next
@@ -205,7 +201,7 @@ function DialogContent({
   // dialog's rounded bottom edge.
   if (banner) {
     return (
-      <DialogPortal container={container}>
+      <DialogPortal>
         {overlay}
         <DialogPrimitive.Content
           className={cn(
@@ -264,7 +260,7 @@ function DialogContent({
   }
 
   return (
-    <DialogPortal container={container}>
+    <DialogPortal>
       {overlay}
       <DialogPrimitive.Content
         className={cn(

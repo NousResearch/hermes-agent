@@ -117,6 +117,36 @@ describe('certificates the system store trusts on Linux', () => {
     ])
   })
 
+  it('leaves the offer of the page on screen alone when a check for a page the user left ends late', async () => {
+    systemVerdict(false)
+    let finish!: (proxy: string) => void
+    const slow = new Promise<string>(resolve => (finish = resolve))
+    const { guest, load } = openTab({ resolveProxy: (url: string) => (url.includes(':9443') ? slow : 'DIRECT') } as never, 'linux')
+    const navigate = () => guest.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+
+    navigate()
+    const left = load('https://localhost:9443/', 'sha256/left')
+    navigate()
+    expect(await load(DEV)).toBe(false)
+    finish('DIRECT')
+    expect(await left).toBe(false)
+
+    expect(acceptPreviewCertificate(owner, guest)).toBe(true)
+    expect(await load(DEV)).toBe(true)
+    expect(await load('https://localhost:9443/', 'sha256/left')).toBe(false)
+  })
+
+  it('asks the store again after a check that failed', async () => {
+    systemVerdict(true)
+    vi.mocked(tls.getCACertificates).mockImplementationOnce(() => {
+      throw new Error('store unreadable')
+    })
+    const { load } = openTab(jar(), 'linux')
+
+    expect(await load('https://flaky.example/', served)).toBe(false)
+    expect(await load('https://flaky.example/', served)).toBe(true)
+  })
+
   it('refuses when the store does not vouch for it, and never goes around a proxy', async () => {
     systemVerdict(false)
     expect(await openTab(jar(), 'linux').load('https://unknown.example/', served)).toBe(false)

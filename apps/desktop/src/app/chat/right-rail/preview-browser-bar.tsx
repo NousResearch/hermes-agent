@@ -67,6 +67,8 @@ interface PreviewBrowserBarProps {
   onToggleDevTools: () => void
   /** The Browser tab this bar drives; set = offer the saved-login key button. */
   tabId?: string
+  /** The load failed: its error page is on screen, and the field keeps the address it is about. */
+  loadFailed?: boolean
   /** The site asking for a password before its page can open; the address field names it. */
   signInUrl?: string
   /** The page's CURRENT address (it moves as the user navigates), not the
@@ -138,6 +140,7 @@ export function PreviewBrowserBar({
   commentCount = 0,
   consoleOpen,
   devToolsOpen,
+  loadFailed = false,
   loading,
   nativeControls = true,
   onBack,
@@ -173,9 +176,17 @@ export function PreviewBrowserBar({
   const shown = draft ?? pending ?? url
 
   // The page moved (or a redirect landed somewhere else entirely), so the real
-  // address supersedes what we asked for. So does a site asking for a password,
-  // even at the address the page on screen already has.
-  useEffect(() => setPending(null), [pageUrl, signInUrl])
+  // address supersedes what we asked for.
+  useEffect(() => setPending(null), [pageUrl])
+
+  // So does a site asking for a password, even at the address the page on screen
+  // already has, and a load that ended without a page (stopped, a download).
+  // Not the end of a prompt: typing another address ends it too.
+  useEffect(() => {
+    if (signInUrl || (!loading && !loadFailed)) {
+      setPending(null)
+    }
+  }, [loadFailed, loading, signInUrl])
 
   const commit = (value: string) => {
     const address = normalizePreviewAddress(value)

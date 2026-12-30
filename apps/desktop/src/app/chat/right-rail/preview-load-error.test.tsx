@@ -97,4 +97,26 @@ describe('preview certificate error', () => {
     expect(await rendered.findByRole('button', { name: 'Open anyway' })).toBeTruthy()
     expect(rendered.container.textContent).not.toContain('GUEST_VIEW_MANAGER_CALL')
   })
+
+  it.each([
+    ['ERR_FAILED (-2)', 'stopped'],
+    ['ERR_ABORTED (-3)', 'replaced']
+  ])('shows no error page for a typed address whose load ends with %s: it was %s', async code => {
+    const rendered = render(
+      <PreviewPane target={{ kind: 'url', label: 'Preview', source: 'http://localhost:5174', url: 'http://localhost:5174' }} />
+    )
+    const loadURL = vi.fn(() => Promise.reject(new Error(`Error: ${code} loading 'https://slow.test/'`)))
+    Object.assign(rendered.container.querySelector('webview')!, { loadURL })
+    const address = rendered.getByRole('textbox', { name: 'Address' })
+
+    await act(async () => {
+      fireEvent.focus(address)
+      fireEvent.change(address, { target: { value: 'https://slow.test/' } })
+      fireEvent.keyDown(address, { key: 'Enter' })
+    })
+    await vi.waitFor(() => expect(loadURL).toHaveBeenCalledOnce())
+    await act(async () => undefined)
+
+    expect(rendered.container.textContent).not.toContain('Preview failed to load')
+  })
 })

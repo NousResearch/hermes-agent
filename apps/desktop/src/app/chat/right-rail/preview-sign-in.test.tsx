@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
+import { composerFocusBlockedBySurface } from '@/lib/keybinds/composer-focus-keys'
 
 import type { PreviewSignInEvent } from '../../../../electron/preview-guest-sign-in'
 
@@ -59,7 +60,7 @@ describe('PreviewSignIn', () => {
     openTab()
     await ask(7, true)
 
-    expect(screen.getByRole('dialog').textContent).toContain('https://staging.test:8443')
+    expect(screen.getByRole('form').textContent).toContain('https://staging.test:8443')
     expect(screen.getByText(/did not accept/)).toBeTruthy()
 
     const password = screen.getByLabelText('Password') as HTMLInputElement
@@ -69,7 +70,7 @@ describe('PreviewSignIn', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
 
     expect(answer).toHaveBeenCalledExactlyOnceWith(7, 3, { password: 's3cret', username: 'me' })
-    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByRole('form')).toBeNull()
   })
 
   it("names the next site and hides the page on screen until the next site's page is there", async () => {
@@ -82,7 +83,7 @@ describe('PreviewSignIn', () => {
     expect(cover()?.className).toContain('bg-background')
 
     fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
-    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByRole('form')).toBeNull()
     expect(cover()).not.toBeNull()
 
     await act(async () => emit({ request: null, webContentsId: 7 }))
@@ -94,21 +95,62 @@ describe('PreviewSignIn', () => {
     expect(screen.getByRole('status').textContent).toBe('page on screen')
   })
 
+  it('takes Escape only while it has the focus, and leaves it to the chat otherwise', async () => {
+    const heard = vi.fn((event: KeyboardEvent) => event.defaultPrevented)
+    window.addEventListener('keydown', heard)
+    const listeners: (typeof emit)[] = []
+    Object.assign(window.hermesDesktop, {
+      onPreviewSignIn: (callback: typeof emit) => {
+        listeners.push(callback)
+
+        return () => undefined
+      }
+    })
+    render(
+      <>
+        <button>chat</button>
+        <Tab webviewRef={{ current: { getWebContentsId: () => 1 } }} />
+        <Tab webviewRef={{ current: { getWebContentsId: () => 2 } }} />
+      </>
+    )
+
+    for (const webContentsId of [1, 2]) {
+      const request = { coversPage: false, id: webContentsId, origin: `http://site${webContentsId}.test`, retry: false }
+      await act(async () => listeners.forEach(listener => listener({ request, webContentsId })))
+    }
+
+    // Nothing covers the chat, so its own Escape-to-stop is not switched off either.
+    expect(composerFocusBlockedBySurface()).toBe(false)
+    fireEvent.keyDown(screen.getByRole('button', { name: 'chat' }), { key: 'Escape' })
+    expect(heard).toHaveLastReturnedWith(false)
+    expect(answer).not.toHaveBeenCalled()
+
+    const [first] = screen.getAllByLabelText('User name')
+    fireEvent.keyDown(first!, { isComposing: true, key: 'Escape' })
+    expect(answer).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(first!, { key: 'Escape' })
+    expect(answer).toHaveBeenCalledExactlyOnceWith(1, 1, null)
+    expect(screen.getAllByRole('form')).toHaveLength(1)
+    expect(heard).toHaveBeenCalledOnce()
+    window.removeEventListener('keydown', heard)
+  })
+
   it('leaves another tab alone, refuses while hidden, and closes when the page stops asking', async () => {
     openTab()
     await ask(8)
-    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByRole('form')).toBeNull()
 
     await ask(7)
-    expect(screen.queryByRole('dialog')).not.toBeNull()
+    expect(screen.queryByRole('form')).not.toBeNull()
     await act(async () => emit({ request: null, webContentsId: 7 }))
-    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByRole('form')).toBeNull()
     expect(answer).not.toHaveBeenCalled()
 
     cleanup()
     openTab(false)
     await ask(7)
-    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByRole('form')).toBeNull()
     expect(answer).toHaveBeenCalledExactlyOnceWith(7, 3, null)
   })
 })

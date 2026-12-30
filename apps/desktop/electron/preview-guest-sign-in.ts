@@ -48,8 +48,8 @@ interface Prompt extends PreviewSignInRequest {
 interface GuestRequests {
   /** The areas the user gave a password for since the page started loading. */
   answered: Set<string>
-  /** The user said no on this page; its remaining requests do not ask again. */
-  declined: boolean
+  /** The user said no, to the page on screen or to the one being opened; that page's requests do not ask again. */
+  declined: 'next' | 'shown' | null
   /** Same-origin addresses that another site's frame asked for. */
   foreign: Set<string>
   /** A password was sent for the page being opened, which has not arrived yet. */
@@ -79,6 +79,11 @@ function addressOf(url: string): string {
   return parsed ? parsed.origin + parsed.pathname + parsed.search : url
 }
 
+/** The committed page, the one on screen. `getURL()` may already name one that is still loading. */
+function shownOrigin(guest: WebContents): string | undefined {
+  return parseHttp(guest.mainFrame.url)?.origin
+}
+
 /** The `login` event does not say which frame asked, so note it as requests leave. */
 function watchRequestOrigins(session: Session): void {
   if (watchedSessions.has(session)) {
@@ -100,7 +105,7 @@ function watchRequestOrigins(session: Session): void {
       return
     }
 
-    const pageOrigin = parseHttp(guest.getURL())?.origin
+    const pageOrigin = shownOrigin(guest)
     // A frame's own document is asked for by the page around it.
     const asking = details.resourceType === 'subFrame' ? details.frame?.parent : details.frame
 
@@ -139,7 +144,7 @@ export function watchPreviewGuestSignIn(guest: WebContents): void {
   const { hostWebContents: owner, id, session } = guest
   const requests: GuestRequests = {
     answered: new Set(),
-    declined: false,
+    declined: null,
     foreign: new Set(),
     opening: false,
     prompts: [],
@@ -174,20 +179,32 @@ export function watchPreviewGuestSignIn(guest: WebContents): void {
     announce(owner, id, requests.prompts[0])
   }
 
+  const drop = () => {
+    release(() => true)
+    settle()
+  }
+
   guest.on('login', (event, details, authInfo: AuthInfo, callback: Answer) => {
     const origin = parseHttp(details.url)?.origin
-    const pageOrigin = parseHttp(guest.getURL())?.origin
+    const pageOrigin = shownOrigin(guest)
     const address = addressOf(details.url)
     const topLevel = details.isRequestForNavigation && address === requests.topLevelUrl
 
+    // Once the next page has asked, the one on screen is on its way out.
+    const leaving = requests.opening || requests.prompts.some(prompt => prompt.address)
+
     const ownRequest =
-      !requests.declined && origin === pageOrigin && !requests.foreign.has(address)
+      !requests.declined && !leaving && origin === pageOrigin && !requests.foreign.has(address)
 
     if (authInfo.isProxy || !origin || isPreviewGuestHidden(guest) || !(topLevel || ownRequest)) {
       return
     }
 
     event.preventDefault()
+
+    if (topLevel) {
+      release(prompt => !prompt.address)
+    }
 
     // A page's parallel requests to one protected area share one question.
     const open = requests.prompts.find(prompt => prompt.origin === origin && prompt.realm === authInfo.realm)
@@ -217,10 +234,11 @@ export function watchPreviewGuestSignIn(guest: WebContents): void {
   guest.on('did-start-navigation', details => {
     if (details.isMainFrame && !details.isSameDocument) {
       requests.answered.clear()
-      requests.declined = false
+      requests.declined = null
       requests.foreign.clear()
-      release(() => true)
-      settle()
+      // Until the new page's own request leaves, a late challenge can only be the previous one's.
+      requests.topLevelUrl = ''
+      drop()
     }
   })
   // Stop pressed while the page itself was waiting for the password.
@@ -230,9 +248,22 @@ export function watchPreviewGuestSignIn(guest: WebContents): void {
       settle()
     }
   })
-  guest.on('did-navigate', settle)
-  guest.on('render-process-gone', () => release(() => true))
-  guest.once('destroyed', () => release(() => true))
+
+  // The next page is on screen: what the previous one still asked, and a no to it, went with it.
+  const arrive = () => {
+    requests.declined = requests.declined === 'next' ? 'shown' : null
+    drop()
+  }
+
+  guest.on('did-navigate', arrive)
+  guest.on('did-fail-load', (_event, code, _description, _url, isMainFrame) => {
+    // An aborted load (-3) leaves the page on screen where it was.
+    if (isMainFrame && code !== -3) {
+      arrive()
+    }
+  })
+  guest.on('render-process-gone', drop)
+  guest.once('destroyed', drop)
 }
 
 /** The answer from the window that shows `guest`; null credentials mean Cancel. */
@@ -249,10 +280,11 @@ export function answerPreviewSignIn(
   }
 
   const prompt = requests.prompts.shift()!
-  requests.declined ||= !credentials
 
   if (credentials) {
     requests.answered.add(areaOf(prompt))
+  } else {
+    requests.declined = prompt.address ? 'next' : 'shown'
   }
 
   prompt.answers.forEach(answer => (credentials ? answer(credentials.username, credentials.password) : answer()))

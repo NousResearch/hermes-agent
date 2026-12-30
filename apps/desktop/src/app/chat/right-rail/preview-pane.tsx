@@ -931,7 +931,15 @@ export function PreviewPane({
       // Show progress during the reach probe, before `did-start-loading` can fire.
       setLoading(true)
       const onError = (error: unknown) => {
-        setLoadError(steerError(error, url, copyRef.current.unreachableDescription))
+        const failure = steerError(error, url, copyRef.current.unreachableDescription)
+
+        // Replaced by another load, or stopped (-3, or a generic -2): `did-stop-loading` ends it. A
+        // real -2 failure has its own `did-fail-load`.
+        if (steer.signal.aborted || navigationRef.current !== navigation || failure.code === -3 || failure.code === -2) {
+          return
+        }
+
+        setLoadError(failure)
         setLoading(false)
       }
 
@@ -1553,6 +1561,7 @@ export function PreviewPane({
             commentCount={annotate.stack.pins.length}
             consoleOpen={consoleOpen}
             devToolsOpen={devtoolsOpen}
+            loadFailed={Boolean(loadError)}
             loading={loading}
             onBack={goBack}
             onClose={onClose}

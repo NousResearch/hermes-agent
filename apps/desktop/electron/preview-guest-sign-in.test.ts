@@ -20,6 +20,7 @@ function openTab(page = `${SITE}/`) {
     id: ++nextGuestId,
     isDestroyed: () => false,
     isLoadingMainFrame: () => false,
+    mainFrame: { url: page },
     session: { webRequest: { onSendHeaders: (_filter: unknown, listener: typeof sent) => (sent = listener) } }
   }) as unknown as EventEmitter & WebContents
 
@@ -48,7 +49,15 @@ function openTab(page = `${SITE}/`) {
   const shown = () => (owner.send.mock.lastCall?.[1] as PreviewSignInEvent | undefined)?.request ?? null
   const sender = owner as unknown as WebContents
 
-  return { challenge, guest, sender, shown }
+  /** The next page is on screen. */
+  const arrive = (url: string) => {
+    Object.assign(guest.mainFrame, { url })
+    guest.emit('did-navigate')
+  }
+
+  const leave = () => guest.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+
+  return { arrive, challenge, guest, leave, sender, shown }
 }
 
 describe('watchPreviewGuestSignIn', () => {
@@ -99,6 +108,54 @@ describe('watchPreviewGuestSignIn', () => {
     expect(shown()).not.toBeNull()
 
     guest.emit('did-navigate')
+    expect(shown()).toBeNull()
+  })
+
+  it('hides the page on screen when another site asks, even if getURL() already names that site', () => {
+    const { challenge, guest, shown } = openTab()
+    guest.getURL = () => 'http://next.test/secret'
+    challenge('http://next.test/secret')
+
+    expect(shown()).toMatchObject({ address: 'http://next.test/secret', coversPage: true })
+  })
+
+  it('takes a prompt of the page the user left away with it, and the no it got', () => {
+    const { arrive, challenge, guest, leave, sender, shown } = openTab()
+    leave()
+    const late = challenge(`${SITE}/poll`, { type: 'xhr' })
+    expect(shown()).not.toBeNull()
+    arrive('http://next.test/')
+    expect(late.callback).toHaveBeenCalledExactlyOnceWith()
+    expect(shown()).toBeNull()
+
+    leave()
+    challenge('http://next.test/poll', { frame: 'http://next.test', type: 'xhr' })
+    answerPreviewSignIn(sender, guest, shown()!.id, null)
+    arrive(`${SITE}/`)
+    expect(challenge(`${SITE}/api`, { type: 'xhr' }).held).toBe(true)
+  })
+
+  it('ignores a late challenge for an address the user already replaced', () => {
+    const { challenge, guest, leave, shown } = openTab()
+    challenge('http://slow.test/')
+    leave()
+
+    // Its server answers now, before the new page's own request has left.
+    const preventDefault = vi.fn()
+    const details = { isRequestForNavigation: true, url: 'http://slow.test/' }
+    guest.emit('login', { preventDefault }, details, { isProxy: false, realm: 'admin' }, vi.fn())
+
+    expect(preventDefault).not.toHaveBeenCalled()
+    expect(shown()).toBeNull()
+  })
+
+  it.each(['render-process-gone', 'destroyed'])('uncovers the tab on %s while a sent password is on its way', event => {
+    const { challenge, guest, sender, shown } = openTab()
+    challenge('http://next.test/')
+    answerPreviewSignIn(sender, guest, shown()!.id, { password: 'p', username: 'u' })
+    expect(shown()).not.toBeNull()
+
+    guest.emit(event)
     expect(shown()).toBeNull()
   })
 

@@ -75,18 +75,26 @@ async function trustedBySystem(session: Session, url: URL, fingerprint: string):
   const check = systemChecks.get(key) ?? systemStoreTrusts(url, fingerprint)
   systemChecks.set(key, check)
 
-  const trusted = await check
+  let trusted = false
 
-  if (!trusted) {
-    systemChecks.delete(key)
+  try {
+    trusted = await check
+
+    return trusted
+  } finally {
+    // Only a yes is kept: a refusal or a failed check is asked again next time.
+    if (!trusted) {
+      systemChecks.delete(key)
+    }
   }
-
-  return trusted
 }
 
 export function watchPreviewGuestCertificates(guest: WebContents, platform = process.platform): void {
+  let navigation = 0
+
   guest.on('did-start-navigation', details => {
     if (details.isMainFrame && !details.isSameDocument) {
+      navigation++
       offers.delete(guest)
     }
   })
@@ -96,6 +104,7 @@ export function watchPreviewGuestCertificates(guest: WebContents, platform = pro
     (event, rawUrl: string, error: string, certificate: Certificate, callback, isMainFrame) => {
       const url = new URL(rawUrl)
       const key = certificateKey(url, certificate.fingerprint)
+      const askedBy = navigation
 
       event.preventDefault()
 
@@ -106,7 +115,10 @@ export function watchPreviewGuestCertificates(guest: WebContents, platform = pro
       }
 
       const refuse = () => {
-        if (isMainFrame && !guest.isDestroyed() && mayOpenUntrustedCertificate(rawUrl, error)) {
+        // A slow check may end after the user went on to another page, whose offer must stand.
+        const current = askedBy === navigation && !guest.isDestroyed()
+
+        if (isMainFrame && current && mayOpenUntrustedCertificate(rawUrl, error)) {
           offers.set(guest, key)
         }
 

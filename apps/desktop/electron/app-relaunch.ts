@@ -54,7 +54,27 @@ export function createAppRelauncher(
   env: NodeJS.ProcessEnv = process.env
 ): AppRelauncher {
   if (platform !== 'linux') {
-    return app
+    // Electron's app.relaunch() only appends: every call starts one more process when this one
+    // exits, and a launched copy cannot be recalled. A process that asks twice (a superseded start
+    // reaching its own relaunch after the live one, or two fallbacks in one boot) would therefore
+    // come back as duplicate windows, so the first request is the only one that is handed over.
+    let requested = false
+
+    return {
+      commandLine: app.commandLine,
+      releaseSingleInstanceLock: () => app.releaseSingleInstanceLock(),
+      relaunch: options => {
+        if (requested) {
+          console.warn('[hermes] a relaunch is already scheduled for this process; ignoring the duplicate request')
+
+          return
+        }
+
+        requested = true
+        app.relaunch(options)
+      },
+      exit: code => app.exit(code)
+    }
   }
 
   let helper: ChildProcess | null = null

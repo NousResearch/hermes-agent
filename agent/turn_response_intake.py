@@ -20,6 +20,7 @@ from agent.think_scrubber import THINK_TAG_NAMES
 from agent.trajectory import has_incomplete_scratchpad
 from agent.turn_truncation import (
     CODEX_FALLBACK_ACTIVATED, continue_codex_incomplete, normalize_response_for_agent, partial_result,
+    transform_held_text,
 )
 
 logger = logging.getLogger("agent.conversation_loop")
@@ -45,10 +46,8 @@ def end_turn_on_expired_deadline(
     agent._codex_reasoning_only_streak = 0
     interim_msg = agent._build_assistant_message(assistant_message, finish_reason)
     partial_text = (interim_msg.get("content") or "").strip() if isinstance(interim_msg.get("content"), str) else ""
-    if partial_text and getattr(agent, "_hold_stream", False) is True:
-        from agent.turn_finalizer import apply_llm_output_transform
-        partial_text, _, _ = apply_llm_output_transform(agent, partial_text, turn_id=getattr(agent, "_current_turn_id", "") or "")
-        interim_msg["content"] = partial_text
+    if (sent := transform_held_text(agent, partial_text)) != partial_text:
+        partial_text = interim_msg["content"] = sent
     if partial_text or interim_msg.get("reasoning") or interim_msg.get("codex_reasoning_items"):
         append_message(messages, interim_msg)
     logger.warning("%sPersistent reasoning deadline exceeded; ending turn without continuation.", agent.log_prefix)

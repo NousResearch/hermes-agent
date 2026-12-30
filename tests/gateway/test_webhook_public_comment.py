@@ -93,6 +93,13 @@ def test_what_a_turn_stores_does_not_depend_on_the_public_comment_rule(posted):
 
 
 @pytest.mark.platforms('posix')
+def test_a_follow_on_turn_with_a_rejected_key_posts_only_the_neutral_line(posted):
+    """A finished background job starts a turn on the same PR, without a new webhook delivery."""
+    turn = posted('agent')['follow-on-401']
+    assert turn['calls'] >= 1 and turn['comments'] == [NEUTRAL]
+
+
+@pytest.mark.platforms('posix')
 def test_a_follow_on_turn_over_the_session_limit_posts_no_limit_notice(posted):
     assert posted('limit')['follow-on']['comments'] == [NEUTRAL]
 
@@ -280,6 +287,13 @@ async def _probe(mode, home):
         def mark():
             return len(comments.read_text().splitlines()), len(log.read_text()), send.await_count
 
+        async def follow_on(entry, since):
+            assert await runner._inject_watch_notification('Background job finished', {
+                'session_key': entry.session_key, 'platform': 'webhook', 'chat_type': 'webhook',
+                'chat_id': entry.origin.chat_id, 'session_id': 'p1', 'type': 'completion', 'exit_code': 0,
+                'parent_session_id': entry.session_id, 'started_at': 1.0, 'output': 'done'})
+            await async_wait_until(lambda: mark()[0] > since[0], timeout=30, what='the follow-on turn to answer')
+
         outcomes = {}
         async with ClientSession() as client:
             if mode == 'limit':
@@ -289,11 +303,7 @@ async def _probe(mode, home):
                 await deliver(client, 'github_comment', 'HOLD this one')
                 await async_wait_until(lambda: calls == 2, timeout=30, what='the second run to reach the model')
                 since = mark()
-                assert await runner._inject_watch_notification('Background job finished', {
-                    'session_key': entry.session_key, 'platform': 'webhook', 'chat_type': 'webhook',
-                    'chat_id': entry.origin.chat_id, 'session_id': 'p1', 'type': 'completion', 'exit_code': 0,
-                    'parent_session_id': entry.session_id, 'started_at': 1.0, 'output': 'done'})
-                await async_wait_until(lambda: mark()[0] > since[0], timeout=30, what='the follow-on turn to answer')
+                await follow_on(entry, since)
                 outcomes['follow-on'] = outcome(since)
                 gate.set()
                 await settled()
@@ -307,6 +317,15 @@ async def _probe(mode, home):
                     await deliver(client, route or 'github_comment', f'review {name}')
                     await settled()
                     outcomes[name] = outcome(since)
+                if mode == 'agent':
+                    scenario, calls = 'answered', 0
+                    await deliver(client, 'github_comment', 'review that starts a background job')
+                    await settled()
+                    entry = max(runner.session_store._entries.values(), key=lambda kept: kept.updated_at)
+                    scenario, calls, since = 'plain-401', 0, mark()
+                    await follow_on(entry, since)
+                    await settled()
+                    outcomes['follow-on-401'] = {**outcome(since), 'calls': calls}
         (home / 'outcomes.json').write_text(json.dumps(outcomes))
         await adapter.disconnect()
 

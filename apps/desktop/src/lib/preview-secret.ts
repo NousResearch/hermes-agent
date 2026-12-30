@@ -54,6 +54,9 @@ export interface SecretKit {
   repeats(held: string[], text: string, cut?: boolean): boolean
   /** `deepQuery` over trees already found. */
   search(tree: PageTree, selector: string): Element[]
+  /** The open shadow trees of one document, in the order the page text tells
+   *  them. Those in frames are not among them. */
+  shadows(doc: Document): ShadowRoot[]
   /** Is `node` marked as secret, or anything around it? */
   sheltered(node: Node): boolean
   /** The origin a frame was pointed at, never its path or query, which can
@@ -316,6 +319,13 @@ export function secretKit(): SecretKit {
     return found
   }
 
+  const shadows = (doc: Document): ShadowRoot[] => {
+    const under = ({ inner }: PageTree): ShadowRoot[] =>
+      inner.flatMap(({ tree }) => (tree.root.nodeType === 11 ? [tree.root as ShadowRoot, ...under(tree)] : []))
+
+    return under(plant(doc))
+  }
+
   const deepQuery = (root: Document | ShadowRoot, selector: string): Element[] => search(plant(root), selector)
 
   const siteOf = (frame: Element): string => {
@@ -542,6 +552,7 @@ export function secretKit(): SecretKit {
     plant,
     repeats,
     search,
+    shadows,
     sheltered,
     siteOf,
     textOf,

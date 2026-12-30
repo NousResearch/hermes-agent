@@ -10,6 +10,7 @@ from typing import Optional, Sequence
 from hermes_cli._parser import (
     PRE_ARGPARSE_INHERITED_FLAGS, build_top_level_parser
 )
+from hermes_cli._startup_fast import project_root_str
 
 
 def _build_inherited_flag_table() -> list[tuple[str, bool]]:
@@ -61,12 +62,10 @@ def _extract_inherited_flags(argv: Sequence[str]) -> list[str]:
 
 def resolve_hermes_bin() -> Optional[str]:
     """Hermes entry point: ``sys.argv[0]`` if a real executable, else ``which hermes``, else ``None``
-    (caller falls back to ``python -m hermes_cli.main``).
+    (caller supplies the interpreter).
 
-    Python launchers are never returned: on Windows a ``.py`` can't be exec'd directly, and on
-    POSIX the git installer runs the extensionless source launcher under the managed venv
-    interpreter while its ``#!/usr/bin/env python3`` shebang would pick the system Python and
-    lose the venv. Falling through to ``sys.executable -m hermes_cli.main`` keeps the venv.
+    On Windows a ``.py`` can't be exec'd directly. On POSIX the source launcher's
+    ``#!/usr/bin/env python3`` shebang could select a Python outside the running venv.
     """
     argv0 = sys.argv[0]
     _is_windows = sys.platform == "win32"
@@ -104,7 +103,16 @@ def build_relaunch_argv(
 ) -> list[str]:
     """Construct an argv list for replacing the current process with hermes."""
     bin_path = resolve_hermes_bin()
-    argv = [bin_path] if bin_path else [sys.executable, "-m", "hermes_cli.main"]
+    if bin_path:
+        argv = [bin_path]
+    else:
+        # Running `python /checkout/hermes` puts the checkout on sys.path only for
+        # that process. Outside it, `-m` may not find hermes_cli on the next exec.
+        script = os.path.join(project_root_str(), "hermes")
+        if os.path.isfile(script) and os.path.realpath(sys.argv[0]) == script:
+            argv = [sys.executable, script]
+        else:
+            argv = [sys.executable, "-m", "hermes_cli.main"]
     src = list(original_argv) if original_argv is not None else list(sys.argv[1:])
     if preserve_inherited:
         argv.extend(_extract_inherited_flags(src))

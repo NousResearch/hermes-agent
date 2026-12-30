@@ -764,6 +764,9 @@ assert.deepEqual(envelopeFailures, [], `envelope cases that failed:\n  ${envelop
   const edit = { protocolMessage: { type: 14, editedMessage: text } };
   for (const notice of [
     edit, { editedMessage: { message: edit } }, { editedMessage: { message: text } },
+    // An event's cover picture belongs to the event: it is no message of its own.
+    { associatedChildMessage: { message: { imageMessage: media({}) } },
+      messageContextInfo: { messageAssociation: { associationType: 3 } } },
     // A disappearing voice note is never saved.
     { viewOnceMessageV2Extension: { message: { audioMessage: media({ ptt: true, mimetype: 'audio/ogg' }) } } },
     { groupStatusMessageV2: { message: text } }, { albumMessage: { expectedImageCount: 2 } },

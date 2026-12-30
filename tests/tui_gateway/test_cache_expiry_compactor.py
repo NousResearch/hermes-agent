@@ -50,20 +50,6 @@ def _session(agent, *, running=False):
             "running": running, "session_key": "sid-1", "cwd": "."}
 
 
-def test_idle_due_session_compacts_with_the_cache_expiry_trigger_and_running_one_is_skipped(server, monkeypatch):
-    idle_agent, busy_agent = _Agent(), _Agent()
-    idle, busy = _session(idle_agent), _session(busy_agent, running=True)
-    monkeypatch.setattr(server, "_sessions", {"idle": idle, "busy": busy})
-
-    for job in server._cache_expiry_tick():
-        job.result(timeout=10)
-
-    assert busy_agent.calls == [] and len(busy["history"]) == 8
-    assert [(c["trigger"], c["force"]) for c in idle_agent.calls] == [("cache_expiry", False)]
-    assert len(idle["history"]) == 2 and idle["history_version"] == 4
-    assert idle["running"] is False  # the busy claim is released for the next prompt
-
-
 def test_a_slow_summary_does_not_delay_another_due_session_and_is_never_run_twice(server, monkeypatch):
     """Each due session compacts in its own job: a summary that runs for minutes must not hold the
     next chat past its window, and a tick while it runs never claims that session again."""

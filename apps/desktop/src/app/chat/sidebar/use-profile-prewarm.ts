@@ -1,62 +1,19 @@
-import { useCallback, useEffect, useRef } from 'react'
-
 import { prewarmProfileBackend } from '@/store/profile'
 
-// Dwell before firing: long enough that sweeping the pointer across the rail
-// or a mixed-profile session list doesn't dial a route for every element
-// passed through, short enough to beat the click by hundreds of ms.
-export const PREWARM_DWELL_MS = 120
+import { HOVER_DWELL_MS, useHoverDwell } from './use-hover-dwell'
+
+export const PREWARM_DWELL_MS = HOVER_DWELL_MS
 
 /**
- * pointerenter/pointerleave/pointermove handlers that pre-warm `profile`'s
- * route after a short hover dwell (see prewarmProfileBackend). Rows
- * that pick a profile on the current source pass prewarmProfilePick, so the
- * warm follows the same route as the click.
- *
- * `pointerenter` alone is not intent: virtualized session lists and running-arc
- * re-renders fire it when a *stationary* cursor sits over the sidebar and a
- * different profile's row slides under the pointer (#100548). Arm on enter,
- * start the dwell only after a real pointermove on that visit, cancel on leave.
- * Consumers merge these with their own pointer handlers.
+ * useHoverDwell handlers that pre-warm `profile`'s route (see
+ * prewarmProfileBackend). Rows that pick a profile on the current source pass
+ * prewarmProfilePick, so the warm follows the same route as the click.
  */
 export function useProfilePrewarm(
   profile: string | null | undefined,
   warm: (profile: string) => void = prewarmProfileBackend
 ) {
-  const timer = useRef<null | number>(null)
-  const armed = useRef(false)
-  const profileRef = useRef(profile)
-  profileRef.current = profile
-  const warmRef = useRef(warm)
-  warmRef.current = warm
+  const { armDwell, cancelDwell, noteDwellMove } = useHoverDwell(() => warm(profile || 'default'))
 
-  const cancelPrewarm = useCallback(() => {
-    armed.current = false
-
-    if (timer.current != null) {
-      clearTimeout(timer.current)
-      timer.current = null
-    }
-  }, [])
-
-  useEffect(() => cancelPrewarm, [cancelPrewarm])
-
-  const startPrewarm = useCallback(() => {
-    cancelPrewarm()
-    armed.current = true
-  }, [cancelPrewarm])
-
-  const notePointerMove = useCallback(() => {
-    if (!armed.current || timer.current != null) {
-      return
-    }
-
-    timer.current = window.setTimeout(() => {
-      timer.current = null
-      armed.current = false
-      warmRef.current(profileRef.current || 'default')
-    }, PREWARM_DWELL_MS)
-  }, [])
-
-  return { cancelPrewarm, notePointerMove, startPrewarm }
+  return { cancelPrewarm: cancelDwell, notePointerMove: noteDwellMove, startPrewarm: armDwell }
 }

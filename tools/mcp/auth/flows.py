@@ -1088,6 +1088,16 @@ def _device_oauth_metadata_cls():
         _DEVICE_OAUTH_METADATA_CLS = DeviceOAuthMetadata
     return _DEVICE_OAUTH_METADATA_CLS
 
+
+def device_only_metadata(response) -> Any:
+    """The document of a server that offers device login and no ``authorization_endpoint``, which the SDK's
+    model refuses; None for anything else."""
+    try:
+        return _device_oauth_metadata_cls().model_validate_json(response.content)
+    except ValueError:
+        return None
+
+
 async def _discover(client, provider):
     from mcp.client.auth.exceptions import OAuthFlowError  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from mcp.client.auth.utils import (  # health: allow PLC0415 -- keep mcp SDK lazy on startup
@@ -1377,9 +1387,16 @@ async def login_device(name, server_url, oauth_config):
         token_user_agent=cfg.get("user_agent"),
     )
     httpx = sdk_httpx()
+    read_from: list[str] = []
+
+    async def _remember_url(response) -> None:
+        read_from.append(str(response.url))
+
     try:
-        async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+        async with httpx.AsyncClient(timeout=10, follow_redirects=False,
+                                     event_hooks={"response": [_remember_url]}) as client:
             await _discover(client, provider)
+            provider._hermes_metadata_served_from = read_from[-1]  # it stops at the document it accepts
             await _register(client, provider, cfg)
             tokens = await _authorize(client, provider, cfg)
     except (ValueError, TypeError, KeyError):
@@ -1392,7 +1409,8 @@ async def login_device(name, server_url, oauth_config):
             await storage.set_client_info(provider.context.client_info)
         if provider.context.oauth_metadata is not None:
             known, server = provider._hermes_metadata_label()
-            storage.save_oauth_metadata(provider.context.oauth_metadata, server=server, known=known)
+            storage.save_oauth_metadata(provider.context.oauth_metadata, server=server, known=known,
+                                        served_from=provider._hermes_metadata_served_from)
         bind_issuer_from_context(provider.context)  # as the browser flow does: a refresh checks the issuer first
         await storage.set_tokens(tokens)
         if not provider._hermes_configured_client_refused:

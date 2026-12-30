@@ -3,6 +3,7 @@ import { afterEach, expect, it } from 'vitest'
 
 import type { ArtifactRecord } from '@/app/artifacts/artifact-utils'
 
+import { announceAgentChange } from './agent-change'
 import {
   $libraryKeep,
   _resetLibraryKeepForTests,
@@ -10,6 +11,8 @@ import {
   addRecent,
   decodeLibraryKeep,
   EMPTY_LIBRARY_KEEP,
+  forgetDeletedChat,
+  forgetLibraryKeep,
   itemsInView,
   keepKey,
   loadLibraryKeep,
@@ -141,4 +144,62 @@ it('brings a deleted collection back with its items and searches', () => {
 
   apply(restoreCollection('c', before))
   expect($libraryKeep.get().studio).toEqual(before)
+})
+
+it('keeps a cleanable marker for an inline image too large to store', () => {
+  const inline = record(`data:image/png;base64,${'A'.repeat(5000)}`, { kind: 'image' })
+
+  updateLibraryKeep('studio', setListed('favorites', 'studio', inline, true))
+  _resetLibraryKeepForTests()
+  loadLibraryKeep('studio')
+
+  const key = keepKey('studio', inline)
+  const keep = $libraryKeep.get().studio
+
+  expect(key in keep.favorites).toBe(true)
+  expect(keep.records[key]).toMatchObject({ connectionId: 'studio', valueOmitted: true })
+  expect(window.localStorage.getItem(KEY)).not.toContain('AAAA')
+  expect(itemsInView(keep, 'favorites', NOTHING_INDEXED)).toMatchObject({ items: [], missing: 1 })
+
+  forgetDeletedChat(['chat'], (connectionId, profile) => connectionId === 'studio' && profile === 'design')
+  expect(key in keeper('studio').favorites).toBe(false)
+  expect(keeper('studio').records[key]).toBeUndefined()
+})
+
+/** The lists this window holds for an owner. */
+const keeper = (owner: string) => $libraryKeep.get()[owner]
+
+it('an Undo holding lists from before an agent rename cannot bring a deleted chat back', () => {
+  const apply = (change: Parameters<typeof updateLibraryKeep>[1]) => updateLibraryKeep('studio', change)
+
+  apply(addCollection({ id: 'c', items: {}, name: 'Launch' }))
+  apply(setInCollection('c', 'studio', record('/out/brief.md'), true))
+  const before = $libraryKeep.get().studio
+
+  apply(removeCollection('c'))
+  // The chat is deleted, then its agent is renamed while the collection's Undo still waits.
+  forgetDeletedChat(['chat'], (connectionId, profile) => connectionId === 'studio' && profile === 'design')
+  announceAgentChange('studio', 'design', 'writer')
+
+  apply(restoreCollection('c', before))
+
+  expect(keeper('studio').collections[0]?.items).toEqual({})
+  expect(keeper('studio').records).toEqual({})
+  expect(decodeLibraryKeep(window.localStorage.getItem(KEY)).records).toEqual({})
+})
+
+it('removing a connection leaves nothing kept about it in any connection lists', () => {
+  const mine = record('/out/mine.md')
+  const theirs = record('/out/theirs.md')
+
+  updateLibraryKeep('local', setListed('favorites', 'local', mine, true))
+  updateLibraryKeep('local', setListed('favorites', 'studio', theirs, true))
+  updateLibraryKeep('studio', setListed('favorites', 'studio', theirs, true))
+
+  forgetLibraryKeep('studio')
+
+  expect(keepKey('studio', theirs) in keeper('local').favorites).toBe(false)
+  expect(keepKey('studio', theirs) in keeper('local').records).toBe(false)
+  expect(keepKey('local', mine) in keeper('local').favorites).toBe(true)
+  expect(window.localStorage.getItem('hermes:library-keep:v1:studio')).toBeNull()
 })

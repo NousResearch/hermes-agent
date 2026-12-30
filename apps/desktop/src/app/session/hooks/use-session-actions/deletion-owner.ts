@@ -268,10 +268,17 @@ export function captureLibraryRecords(
   const named = isSessionOwnerRoute(owner) ? owner.profile : owner
   const profile = named?.trim() || removed?.profile?.trim() || getApiRequestProfile() || 'default'
 
-  const target = ownerRoute(isSessionOwnerRoute(owner) ? owner : profile) ?? {
-    connectionId: ownerKeyOf($activeConnectionId.get()),
-    profile
-  }
+  // A row with no connection of its own deletes through the window's current gateway, so the
+  // Library's lists are cleaned there. Resolving it to the primary would clean 'local' for a
+  // remote delete, leaving the remote's kept records behind and taking a local twin's with it.
+  const target: SessionOwnerRoute =
+    isSessionOwnerRoute(owner) && owner.connectionId.trim()
+      ? owner
+      : {
+          connectionId: ownerKeyOf($activeConnectionId.get()),
+          profile,
+          ...(isSessionOwnerRoute(owner) && owner.targetProfile ? { targetProfile: owner.targetProfile } : {})
+        }
 
   return ids => {
     const deleted = { target, ids: Array.from(ids).filter((id): id is string => !!id) }

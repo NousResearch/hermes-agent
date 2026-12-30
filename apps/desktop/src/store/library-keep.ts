@@ -39,6 +39,9 @@ export type KeepList = Record<string, number>
 export interface KeptRecord {
   connectionId: string
   item: ArtifactRecord
+  /** An inline image's bytes were too large to store: only its identity and chat are kept, so the
+   *  lists can still report it missing and a deleted chat still takes it away. */
+  valueOmitted?: true
 }
 
 export interface LibraryCollection {
@@ -62,7 +65,8 @@ export interface LibraryKeep {
   favorites: KeepList
   hidden: KeepList
   recent: KeepList
-  /** The record of every item a list names (an inline `data:` image too large to store has none). */
+  /** The record of every item a list names; an inline `data:` image too large to store is a marker
+   *  without its bytes. */
   records: Record<string, KeptRecord>
   searches: SavedSearch[]
 }
@@ -121,8 +125,14 @@ function decodeRecord(raw: unknown): KeptRecord | null {
   }
 
   const { href, id, kind, label, onUserDevice, profile, sessionId, sessionTitle, timestamp, value } = raw.item
+  // A value too large to store is kept as a marker: the chat it names is still deleted later.
+  const omitted = raw.valueOmitted === true
 
-  if (![href, id, sessionId, value].every(isText) || kind === 'all' || !Number.isFinite(timestamp)) {
+  if (![id, sessionId].every(isText) || (!omitted && ![href, value].every(isText))) {
+    return null
+  }
+
+  if (kind === 'all' || !Number.isFinite(timestamp)) {
     return null
   }
 
@@ -133,7 +143,7 @@ function decodeRecord(raw: unknown): KeptRecord | null {
   return {
     connectionId: raw.connectionId,
     item: {
-      href,
+      href: isText(href) ? href : '',
       id,
       kind,
       label,
@@ -141,9 +151,10 @@ function decodeRecord(raw: unknown): KeptRecord | null {
       sessionId,
       sessionTitle: typeof sessionTitle === 'string' ? sessionTitle : '',
       timestamp,
-      value,
+      value: isText(value) ? value : '',
       ...(onUserDevice === true ? { onUserDevice: true } : {})
-    } as ArtifactRecord
+    } as ArtifactRecord,
+    ...(omitted ? { valueOmitted: true as const } : {})
   }
 }
 
@@ -181,7 +192,7 @@ export function decodeLibraryKeep(text: null | string): LibraryKeep {
     return emptyKeep()
   }
 
-  return {
+  const stored: LibraryKeep = {
     collections: decodeArray(raw.collections, entry =>
       isText(entry.id) && isText(entry.name) ? { id: entry.id, items: decodeList(entry.items), name: entry.name } : null
     ),
@@ -195,6 +206,8 @@ export function decodeLibraryKeep(text: null | string): LibraryKeep {
         : null
     )
   }
+
+  return pruneKept(stored)
 }
 
 // ── Changing it ────────────────────────────────────────────────────────────
@@ -242,18 +255,63 @@ const listsOf = (keep: LibraryKeep) => [
   ...keep.collections.map(entry => entry.items)
 ]
 
-/** Drop the records no list names any more. */
-function pruneRecords(keep: LibraryKeep): LibraryKeep {
+/** Keep the lists and their records in step: every listed key has a record, and every record is
+ *  listed. A key left without one (a value too large to store, written by an older version) could
+ *  never be shown or cleaned up, so it goes. */
+function pruneKept(keep: LibraryKeep): LibraryKeep {
   const lists = listsOf(keep)
-  const named = Object.entries(keep.records).filter(([key]) => lists.some(list => key in list))
+  const records = Object.fromEntries(
+    Object.entries(keep.records).filter(([key]) => lists.some(list => key in list))
+  )
+  const kept = (list: KeepList): KeepList =>
+    Object.fromEntries(Object.entries(list).filter(([key]) => key in records))
 
-  return { ...keep, records: Object.fromEntries(named) }
+  return {
+    ...keep,
+    collections: keep.collections.map(entry => ({ ...entry, items: kept(entry.items) })),
+    favorites: kept(keep.favorites),
+    hidden: kept(keep.hidden),
+    recent: kept(keep.recent),
+    records
+  }
 }
 
 /** The chats deleted in this window, so an Undo holding older lists cannot bring their records back. */
 const deletedChats: Array<(record: KeptRecord) => boolean> = []
 
-const isDeleted = (record: KeptRecord) => deletedChats.some(matches => matches(record))
+/** Profile names a record may have had before an agent rename in this window: a delete recorded
+ *  under the old name still owns the record an Undo replays under the new one. */
+function previousProfiles(connectionId: string, profile: string): string[] {
+  const names = new Set([profile])
+
+  for (const change of agentChanges) {
+    if (change.connectionId !== connectionId) {
+      continue
+    }
+
+    for (const name of [...names]) {
+      if (name === change.to) {
+        names.add(change.from)
+      }
+    }
+  }
+
+  return [...names]
+}
+
+const isDeleted = (record: KeptRecord): boolean => {
+  if (deletedChats.some(matches => matches(record))) {
+    return true
+  }
+
+  const named = record.item.profile || 'default'
+
+  return previousProfiles(record.connectionId, named).some(
+    profile =>
+      profile !== named &&
+      deletedChats.some(matches => matches({ ...record, item: { ...record.item, profile } }))
+  )
+}
 
 /** Take deleted chats out of the lists. A file or link that a chat still in the index also names
  *  stays listed, with that chat's record. */
@@ -363,8 +421,18 @@ function applyAgentChange(keep: LibraryKeep, change: AgentChange): LibraryKeep {
     const target = changedKey(key, change)
 
     if (target !== null) {
+      // A marker names itself by its lists key, which carries the agent's name too.
       records[target] =
-        target === key ? record : { ...record, item: { ...record.item, profile: change.to ?? undefined } }
+        target === key
+          ? record
+          : {
+              ...record,
+              item: {
+                ...record.item,
+                ...(record.valueOmitted ? { id: target } : {}),
+                profile: change.to ?? undefined
+              }
+            }
     }
   }
 
@@ -399,7 +467,7 @@ onAgentChange(change => {
 export function updateLibraryKeep(owner: string, change: (keep: LibraryKeep) => LibraryKeep): boolean {
   listen()
 
-  const next = pruneRecords(dropDeletedChats(owner, change(decodeLibraryKeep(readKey(storageKey(owner))))))
+  const next = pruneKept(dropDeletedChats(owner, change(decodeLibraryKeep(readKey(storageKey(owner))))))
 
   if (!writeKey(storageKey(owner), JSON.stringify(next))) {
     return false
@@ -410,12 +478,55 @@ export function updateLibraryKeep(owner: string, change: (keep: LibraryKeep) => 
   return true
 }
 
-/** The connection was removed and can never be reached again: drop its lists. */
+/** The connection was removed and can never be reached again: drop what its lists kept, and what
+ *  any other connection's lists kept about it (a record names the connection it belongs to). */
 export function forgetLibraryKeep(connectionId: string): void {
-  const { [connectionId]: _forgotten, ...rest } = $libraryKeep.get()
+  const prefix = `${connectionId}\u0000`
+  const withoutConnection = (keep: LibraryKeep): LibraryKeep => {
+    const kept = (list: KeepList): KeepList =>
+      Object.fromEntries(Object.entries(list).filter(([key]) => !key.startsWith(prefix)))
 
-  writeKey(storageKey(connectionId), null)
-  $libraryKeep.set(rest)
+    return {
+      ...keep,
+      collections: keep.collections.map(entry => ({ ...entry, items: kept(entry.items) })),
+      favorites: kept(keep.favorites),
+      hidden: kept(keep.hidden),
+      recent: kept(keep.recent),
+      records: Object.fromEntries(
+        Object.entries(keep.records).filter(
+          ([key, record]) => !key.startsWith(prefix) && record.connectionId !== connectionId
+        )
+      )
+    }
+  }
+
+  for (const owner of new Set([connectionId, ...storedOwners()])) {
+    if (owner === connectionId) {
+      writeKey(storageKey(owner), null)
+      const { [owner]: _forgotten, ...rest } = $libraryKeep.get()
+
+      $libraryKeep.set(rest)
+      continue
+    }
+
+    if (storedOwnerHasConnection(owner, connectionId)) {
+      updateLibraryKeep(owner, withoutConnection)
+    }
+  }
+}
+
+/** Whether an owner's stored lists mention a connection, so an unrelated bucket is not rewritten. */
+function storedOwnerHasConnection(owner: string, connectionId: string): boolean {
+  const keep = decodeLibraryKeep(readKey(storageKey(owner)))
+  const named = (list: KeepList) => Object.keys(list).some(key => key.startsWith(`${connectionId}\u0000`))
+
+  return (
+    named(keep.favorites) ||
+    named(keep.hidden) ||
+    named(keep.recent) ||
+    keep.collections.some(entry => named(entry.items)) ||
+    Object.values(keep.records).some(record => record.connectionId === connectionId)
+  )
 }
 
 export const newKeepId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
@@ -424,12 +535,27 @@ const without = (list: KeepList, key: string): KeepList =>
   Object.fromEntries(Object.entries(list).filter(([entry]) => entry !== key))
 
 function withRecord(keep: LibraryKeep, connectionId: string, item: ArtifactRecord): LibraryKeep {
-  // An inline image's bytes stay in its chat.
-  if (item.value.length > MAX_STORED_VALUE_CHARS || item.href.length > MAX_STORED_VALUE_CHARS) {
-    return keep
+  // An inline image's bytes stay in its chat, but its chat and identity stay here: the lists can
+  // say it is missing, and deleting its chat still takes it away.
+  const key = keepKey(connectionId, item)
+  const large = item.value.length > MAX_STORED_VALUE_CHARS || item.href.length > MAX_STORED_VALUE_CHARS
+  // The item's own id and name can carry those bytes too, so only its lists key and chat stay.
+  const marker: ArtifactRecord = {
+    href: '',
+    id: key,
+    kind: item.kind,
+    label: '',
+    profile: item.profile,
+    sessionId: item.sessionId,
+    sessionTitle: '',
+    timestamp: item.timestamp,
+    value: ''
   }
+  const record: KeptRecord = large
+    ? { connectionId, item: marker, valueOmitted: true }
+    : { connectionId, item }
 
-  return { ...keep, records: { ...keep.records, [keepKey(connectionId, item)]: { connectionId, item } } }
+  return { ...keep, records: { ...keep.records, [key]: record } }
 }
 
 /** Put an item in a built-in list, or take it out. */
@@ -532,7 +658,11 @@ export const sameSearch = (left: Omit<SavedSearch, 'id'>, right: Omit<SavedSearc
 export interface KeptItems {
   chats: Record<string, IndexedChat>
   items: ArtifactRecord[]
-  /** Listed items that cannot be shown: too large to store, and their chat left the recent window. */
+  /** How many of the view's listed items each kind names, its hidden ones included: a kind with
+   *  none is empty, not filtered out. */
+  kinds: Record<ArtifactFilter, number>
+  /** Listed items that cannot be shown: their bytes were too large to store, and their chat left
+   *  the recent window. */
   missing: number
 }
 
@@ -571,9 +701,16 @@ export function itemsInView(
 ): KeptItems {
   const list = viewList(keep, view)
   const keyOf = (item: ArtifactRecord) => index.keys.get(item.id) ?? ''
+  const kinds: Record<ArtifactFilter, number> = { all: 0, file: 0, image: 0, link: 0 }
 
   if (!list) {
-    return { chats: index.chats, items: index.items.filter(item => !(keyOf(item) in keep.hidden)), missing: 0 }
+    const shown = index.items.filter(item => !(keyOf(item) in keep.hidden))
+
+    for (const item of shown) {
+      kinds[item.kind]++
+    }
+
+    return { chats: index.chats, items: shown, kinds, missing: 0 }
   }
 
   const live = new Map(index.items.map(item => [keyOf(item), item]))
@@ -582,16 +719,24 @@ export function itemsInView(
   let missing = 0
 
   for (const [key] of Object.entries(list).sort((left, right) => right[1] - left[1])) {
-    if (view !== 'hidden' && key in keep.hidden) {
+    const record = keep.records[key]
+    // A marker without its bytes is only there to be cleaned up; it cannot be shown.
+    const item = live.get(key) ?? (record?.valueOmitted ? undefined : record?.item)
+    // Counted before the hidden filter: an item of this kind proves the kind is not empty, even
+    // when this list (or Hidden) leaves it out.
+    const hidden = view !== 'hidden' && key in keep.hidden
+
+    if (!item) {
+      if (!hidden) {
+        missing += 1
+      }
+
       continue
     }
 
-    const record = keep.records[key]
-    const item = live.get(key) ?? record?.item
+    kinds[item.kind]++
 
-    if (!item) {
-      missing += 1
-
+    if (hidden) {
       continue
     }
 
@@ -603,7 +748,7 @@ export function itemsInView(
     items.push(item)
   }
 
-  return { chats, items, missing }
+  return { chats, items, kinds, missing }
 }
 
 export function _resetLibraryKeepForTests(): void {

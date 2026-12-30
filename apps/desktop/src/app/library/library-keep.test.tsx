@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { chatKey, encodeSnapshot, type IndexedChat } from '@/app/artifacts/item-index-snapshot'
 import { announceAgentChange } from '@/store/agent-change'
 import { _resetItemIndexForTests } from '@/store/item-index'
-import { $libraryKeep, _resetLibraryKeepForTests } from '@/store/library-keep'
+import { $libraryKeep, _resetLibraryKeepForTests, setListed, updateLibraryKeep } from '@/store/library-keep'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -84,6 +84,33 @@ async function pickSaved(role: 'menuitem' | 'menuitemcheckbox' | 'menuitemradio'
   await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
 }
 
+it('reads an empty kind tab as an empty kind, not as items hidden by its list', async () => {
+  render(
+    <MemoryRouter initialEntries={['/?tab=image']}>
+      <LibraryPage />
+    </MemoryRouter>
+  )
+
+  // Files are in the Library, images are not: no image is hidden, there are simply none.
+  expect(await screen.findByText('Nothing here yet')).toBeTruthy()
+  expect(screen.queryByText('Everything is hidden')).toBeNull()
+
+  // The same goes for a Saved list: nothing of this kind in it is not "No favorites yet".
+  await pickSaved('menuitemradio', /^Favorites/)
+  expect(screen.getByText('Nothing here yet')).toBeTruthy()
+  expect(screen.queryByText('No favorites yet')).toBeNull()
+})
+
+it('says everything is hidden when the shown kind does have items', async () => {
+  for (const item of chat('Moodboard', ['/out/brief.txt', '/out/notes.txt']).items) {
+    updateLibraryKeep('local', setListed('hidden', 'local', item, true))
+  }
+
+  mount()
+
+  expect(await screen.findByText('Everything is hidden')).toBeTruthy()
+})
+
 it('keeps a favorite listed after its chat left the recent chats', async () => {
   mount()
   await itemMenu('brief.txt')
@@ -126,7 +153,8 @@ it('lists an opened link under Recently opened', async () => {
   )
 
   await pickSaved('menuitemradio', /^Recently opened/)
-  expect(screen.getByText('Nothing opened yet')).toBeTruthy()
+  // This empty kind tab reads as the empty kind, not as a list that hid its items.
+  expect(screen.getByText('Nothing here yet')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: /All items/ }))
 
   fireEvent.click(window.document.querySelector('a.library-row-open')!)

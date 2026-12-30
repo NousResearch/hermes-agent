@@ -9,6 +9,7 @@ import { chatKey, encodeSnapshot, type IndexedChat } from '@/app/artifacts/item-
 import { SessionsSettings } from '@/app/settings/sessions-settings'
 import type { ClientSessionState } from '@/app/types'
 import { deleteSession, type SessionInfo, setSessionArchived } from '@/hermes'
+import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { _resetItemIndexForTests } from '@/store/item-index'
 import {
   $libraryKeep,
@@ -25,9 +26,11 @@ import {
   setListed,
   updateLibraryKeep
 } from '@/store/library-keep'
-import { setSessions } from '@/store/session'
+import { setConnection, setSessions } from '@/store/session'
 import { $removedSessionIds, $sessionMutationsInFlight } from '@/store/session-removal'
 import { $shellChoice } from '@/store/shell-variant'
+
+import { captureLibraryRecords } from './deletion-owner'
 
 import { useSessionActions } from './index'
 
@@ -135,6 +138,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   $shellChoice.set(null)
+  setConnection(null)
+  $primaryGatewayRoute.set({ connectionId: null, mode: null })
   setSessions([])
   $removedSessionIds.set(new Set())
   $sessionMutationsInFlight.set(new Set())
@@ -219,6 +224,21 @@ it('an item another chat also names stays listed, from that chat', async () => {
   expect(listedAfterReload('local')).toEqual([1, 1, 1, 1])
   expect(keepText('local')).not.toContain(PREVIEW)
   expect(Object.values($libraryKeep.get().local.records)[0].item.sessionId).toBe('other')
+})
+
+it('cleans a deleted chat from the gateway it deletes on, not the local primary', () => {
+  // A remote gateway is in front while this window's primary is local. A row that names no
+  // connection still deletes on the remote one, so its lists must be the ones cleaned.
+  $primaryGatewayRoute.set({ connectionId: null, mode: 'local' })
+  setConnection({ connectionId: 'studio' } as never)
+  keepEverywhere('studio', link())
+  keepEverywhere('local', link())
+
+  const forget = captureLibraryRecords('default', row({ connection_id: undefined }))
+  act(() => forget(['visit']))
+
+  expect(listedAfterReload('studio')).toEqual([0, 0, 0, 0])
+  expect(listedAfterReload('local')).toEqual([1, 1, 1, 1])
 })
 
 it('Undo of a deleted collection does not bring back a chat deleted meanwhile', async () => {

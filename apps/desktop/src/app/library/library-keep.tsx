@@ -319,8 +319,19 @@ export function KeepViewBar({ missing }: { missing: number }) {
   )
 }
 
-/** Why the shown list is empty; null when the Library itself has nothing. */
-export function useKeepEmptyState(indexed: number) {
+/** Why the shown list is empty; null when the shown kind itself has nothing to show. A kind with no
+ *  items is the Library's own empty tab, never a list that was filtered down to nothing. */
+export function useKeepEmptyState({
+  indexed,
+  listed,
+  tab
+}: {
+  /** Items of the shown kind the index holds, hidden ones included. */
+  indexed: number
+  /** Items of that kind the view's list holds, hidden ones included. */
+  listed: number
+  tab: ArtifactFilter
+}) {
   const view = useLibraryKeepContext()?.view ?? 'all'
   const { empty } = useLibraryKeepCopy()
 
@@ -328,11 +339,31 @@ export function useKeepEmptyState(indexed: number) {
     return indexed > 0 ? empty.allHidden : null
   }
 
-  return view === 'favorites' || view === 'recent' || view === 'hidden' ? empty[view] : empty.collection
+  if (listed === 0) {
+    // Only the everything tab can be empty because the list itself is empty; an empty kind tab
+    // reads as the empty kind it is.
+    return tab === 'all'
+      ? view === 'favorites' || view === 'recent' || view === 'hidden'
+        ? empty[view]
+        : empty.collection
+      : null
+  }
+
+  return empty.allHidden
 }
 
-export function KeepEmptyState({ fallback, indexed }: { fallback: React.ReactNode; indexed: number }) {
-  const empty = useKeepEmptyState(indexed)
+export function KeepEmptyState({
+  fallback,
+  indexed,
+  listed,
+  tab
+}: {
+  fallback: React.ReactNode
+  indexed: number
+  listed: number
+  tab: ArtifactFilter
+}) {
+  const empty = useKeepEmptyState({ indexed, listed, tab })
 
   return empty ? <EmptyState {...empty} /> : fallback
 }

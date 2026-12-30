@@ -748,7 +748,7 @@ import { filenameFromUrl } from './url-filename'
 import { dialedRoute, dialedSource, registerUserDeviceIpc } from './user-device/ipc'
 import { isExternalVenvHolder, isHermesOwnedVenvDaemon } from './venv-holder-select'
 import { createWakeIndicatorWindowController } from './wake-indicator-window'
-import { dirWatchSnapshot, fileWatchSnapshot, guardedWatch } from './watch-storm-breaker'
+import { dirWatchSnapshot, fileWatchSnapshot, guardedFileWatch, guardedWatch } from './watch-storm-breaker'
 import { toggleWindowFullscreen, windowAcceleratorAction } from './window-accelerator'
 import { enumerateWindowsFrontToBack, enumerationFailed, readWindowBelow } from './window-below'
 import { type WindowChromeKind } from './window-chrome'
@@ -5375,7 +5375,7 @@ async function watchPreviewFile(owner, rawUrl) {
   }
 
   // guardedWatch: polls asynchronously on darwin and breaks win32 event storms (#118974).
-  const watcher = guardedWatch({
+  const watcher = guardedFileWatch({
     platform: process.platform,
     watch: listener => fs.watch(watchDir, listener),
     onEvent: (_eventType, filename) => {

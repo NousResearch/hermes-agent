@@ -1099,7 +1099,7 @@ securityContext:
   fsGroup: 10000
 ```
 
-With Docker, run `chown 10000:10000 ./data` once, then `docker run --user 10000:10000 -v ./data:/opt/data …`.
+With Docker, run `chown -R 10000:10000 ./data` once (use a folder that holds only Hermes data), then `docker run --user 10000:10000 -v ./data:/opt/data …`.
 
 - The data volume must already be writable by UID 10000; nothing in the container can change its owner. Any other UID is refused at boot.
 - Bot Screen also needs a private runtime directory. The one in the image belongs to root on this start, so set `XDG_RUNTIME_DIR=/opt/data/run`; Hermes creates it.

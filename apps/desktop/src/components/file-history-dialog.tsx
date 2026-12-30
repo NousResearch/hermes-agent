@@ -17,6 +17,7 @@ import { useI18n } from '@/i18n'
 import type { Translations } from '@/i18n/types'
 import { gatewayRefusalDetail, isMissingRpcMethod, isOutOfSyncRpcParams } from '@/lib/gateway-rpc'
 import { shikiLanguageForFilename } from '@/lib/markdown-code'
+import { canSaveVersion, saveVersionCopy, versionCopyName } from '@/lib/save-file-version'
 import { formatDateTime, relativeTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import {
@@ -45,9 +46,11 @@ type View = 'diff' | 'rendered' | 'source'
 type Load = { kind: 'error'; message: string } | { kind: 'loading' } | { kind: 'ready' } | { kind: Blocked }
 
 interface Notice {
-  kind: 'conflict' | 'failed' | 'restored'
+  kind: 'conflict' | 'failed' | 'restored' | 'saved'
   text: string
 }
+
+const done = ({ kind }: Notice) => kind === 'restored' || kind === 'saved'
 
 /** What the open comparison showed. A restore acts on exactly this, whatever loads meanwhile. */
 interface Compared {
@@ -380,6 +383,24 @@ function FileHistoryBody({ target }: { target: FileHistoryTarget }) {
     setRestoring(false)
   }
 
+  const saveCopy = async ({ hash, preview }: Compared) => {
+    const version = history?.versions.find(item => item.hash === hash)
+
+    if (!version) {
+      return
+    }
+
+    setNotice(null)
+
+    try {
+      if (await saveVersionCopy(versionCopyName(target.name, version.timestamp), preview)) {
+        setNotice({ kind: 'saved', text: copy.copySaved(when(hash)) })
+      }
+    } catch (error) {
+      setNotice({ kind: 'failed', text: copy.copyFailed(errorText(error)) })
+    }
+  }
+
   const ready = load.kind === 'ready' && history
   const canRestore = compared && !isCurrent(compared.hash) && !restoring && !unsaved
 
@@ -451,11 +472,11 @@ function FileHistoryBody({ target }: { target: FileHistoryTarget }) {
           <p
             className={cn(
               'text-xs',
-              notice.kind === 'restored' ? 'text-foreground' : notice.kind === 'conflict' ? 'text-ds-warning' : 'text-destructive'
+              done(notice) ? 'text-foreground' : notice.kind === 'conflict' ? 'text-ds-warning' : 'text-destructive'
             )}
             data-kind={notice.kind}
             data-testid="file-history-notice"
-            role={notice.kind === 'restored' ? 'status' : 'alert'}
+            role={done(notice) ? 'status' : 'alert'}
           >
             {notice.text}
           </p>
@@ -466,6 +487,11 @@ function FileHistoryBody({ target }: { target: FileHistoryTarget }) {
         <Button onClick={closeFileHistory} type="button" variant="secondary">
           {t.common.close}
         </Button>
+        {compared && canSaveVersion(compared.preview) && (
+          <Button data-testid="file-history-save-copy" onClick={() => void saveCopy(compared)} type="button" variant="secondary">
+            {copy.saveCopy}
+          </Button>
+        )}
         {ready && (
           <Button data-testid="file-history-restore" disabled={!canRestore} onClick={() => setAsked(compared)} type="button">
             {restoring ? copy.restoring : copy.restore}

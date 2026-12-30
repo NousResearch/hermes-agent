@@ -70,7 +70,10 @@ export const $fileHistoryTarget = atom<FileHistoryTarget | null>(null)
 /** Announces a restore, so an open preview of that file reads it again and keeps its editor draft. */
 export const $restoredFile = atom<null | { path: string; routeKey: string }>(null)
 
-const routeKeyFor = (sessionId: null | string) => desktopFsRequestRouteKey({ sessionScope: { sessionId } })
+const routeKeyFor = (sessionId: null | string, owner?: SessionOwnerScope) =>
+  desktopFsRequestRouteKey({
+    sessionScope: { owner: typeof owner === 'string' ? { profile: owner } : (owner ?? undefined), sessionId }
+  })
 
 /** A preview opened outside any chat belongs to the chat on screen only when both use the same machine and agent. */
 function chatOnScreen(): null | string {
@@ -102,6 +105,23 @@ export function openFileHistory(file: {
     storedId
   })
 }
+
+/** The history of a file listed outside its chat (the Library). The list names the chat's machine and agent, so
+ *  neither the chat on screen nor one with the same id elsewhere can answer for it. The owner reads a stored
+ *  chat's checkpoints by its stored id: the chat need not be open. */
+export function openStoredFileHistory(file: { owner: SessionOwnerScope; path: string; storedId: string }): void {
+  $fileHistoryTarget.set({
+    name: file.path.split(/[\\/]/).pop() || file.path,
+    owner: file.owner,
+    path: file.path,
+    routeKey: storedFileRouteKey(file.owner, file.storedId),
+    runtimeId: file.storedId,
+    storedId: null
+  })
+}
+
+/** What `$restoredFile` carries for a file opened with `openStoredFileHistory`. */
+export const storedFileRouteKey = (owner: SessionOwnerScope, storedId: string) => routeKeyFor(storedId, owner)
 
 export function closeFileHistory(): void {
   $fileHistoryTarget.set(null)

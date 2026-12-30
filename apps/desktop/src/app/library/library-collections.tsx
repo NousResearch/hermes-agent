@@ -19,6 +19,7 @@ import { chatOfItem, itemOwner } from './library-actions'
 import { type LibraryCopy, useLibraryCopy } from './library-copy'
 import { readImageOnce } from './library-image-reads'
 import { LibraryRowMenu } from './library-row-menu'
+import { ItemFileActions, useItemRestores } from './library-versions'
 import { ShowItemInFolder } from './show-item-in-folder'
 
 export const formatItemTime = (timestamp: number) => fmtDayTime.format(new Date(timestamp))
@@ -46,6 +47,7 @@ export function useItemImageSrc(
   const [state, setState] = useState({ failed: false, src: '' })
   const connectionId = itemOwner(chat)?.connectionId
   const profile = chat?.profile ?? item.profile
+  const restores = useItemRestores(item, chat)
 
   useEffect(() => {
     if (!wanted) {
@@ -56,7 +58,7 @@ export function useItemImageSrc(
     const read = () => resolveMediaDisplaySrc(item.value, { connectionId, profile }, item.sessionId, intent, true)
 
     // The same path in another chat, profile or machine is another file.
-    const key = JSON.stringify([desktopFsCacheKey(), connectionId, profile, item.sessionId, item.value])
+    const key = JSON.stringify([desktopFsCacheKey(), connectionId, item.sessionId, item.value, profile, restores])
     const source = intent === 'automatic' ? readImageOnce(key, read) : read()
 
     setState({ failed: false, src: '' })
@@ -68,7 +70,7 @@ export function useItemImageSrc(
     return () => {
       live = false
     }
-  }, [connectionId, intent, item.sessionId, item.value, profile, wanted])
+  }, [connectionId, intent, item.sessionId, item.value, profile, restores, wanted])
 
   return state
 }
@@ -219,6 +221,7 @@ const ItemTableRow = memo(function ItemTableRow({
             title={link ? 'Copy URL' : copyPathLabel}
           />
           {!link && <ShowItemInFolder chat={chat} item={item} />}
+          <ItemFileActions chat={chat} item={item} />
         </div>
       </td>
       <td className="library-col-chat">

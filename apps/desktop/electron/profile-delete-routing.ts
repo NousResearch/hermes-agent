@@ -57,7 +57,8 @@ export interface ProfileDeleteDecision {
 export interface ProfileDeleteDecisionDeps {
   isDefaultProfile: (profile: string) => boolean
   isValidProfileName: (profile: string) => boolean
-  primaryProfileKey: () => string
+  /** Null when the live primary runs on another machine: its agent of the same name is not the one being deleted. */
+  primaryProfileKey: () => null | string
 }
 
 export interface ConnectionScopedProfileDeleteRequest {

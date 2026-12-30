@@ -1,7 +1,16 @@
-import { reconnectBackoffDelayMs } from '@hermes/shared'
+import { LOCAL_CONNECTION_ID, reconnectBackoffDelayMs } from '@hermes/shared'
 
-import { isActivePrimary, primaryGatewayProfile, redialProfileGateway } from '@/store/gateway'
-import { foregroundShows, normalizeProfileKey } from '@/store/profile'
+import type { HermesConnection } from '@/global'
+import type { HermesGateway } from '@/hermes'
+import {
+  ensureGatewayForProfile,
+  isActivePrimary,
+  primaryGatewayProfile,
+  redialProfileGateway,
+  setPrimaryGateway
+} from '@/store/gateway'
+import { $activeGatewayProfile, foregroundShows, normalizeProfileKey } from '@/store/profile'
+import type { AgentRename } from '@/store/profile-owner-rename'
 
 /**
  * A plugin moved one profile's backend (host.setProfileBackend /
@@ -66,4 +75,40 @@ export async function redialMovedProfile(
       return true
     }
   }
+}
+
+/**
+ * The agent this window's primary socket serves got a new name: the socket's own record, and the window when it shows
+ * that agent, take it. Nothing else moves, so the open chat, drafts, terminals and an overlay's way back stay. False for
+ * any other agent; the same name on another machine is one.
+ */
+export function takeRenamedAgent(
+  { connectionId = LOCAL_CONNECTION_ID, from, to }: AgentRename,
+  connection: HermesConnection | null,
+  gateway: HermesGateway,
+  record: (connection: HermesConnection) => void
+): boolean {
+  // A remote gateway without an id is none that a rename can name.
+  const machine = connection?.connectionId?.trim() || (connection?.mode === 'remote' ? null : LOCAL_CONNECTION_ID)
+
+  if (!connection || machine !== connectionId) {
+    return false
+  }
+
+  gateway.forgetProfile(from)
+
+  if (normalizeProfileKey(primaryGatewayProfile()) !== from) {
+    return false
+  }
+
+  const shown = isActivePrimary() && normalizeProfileKey($activeGatewayProfile.get()) === from
+  record({ ...connection, profile: to })
+  setPrimaryGateway(gateway, to)
+
+  if (shown) {
+    $activeGatewayProfile.set(to)
+    void ensureGatewayForProfile(to)
+  }
+
+  return true
 }

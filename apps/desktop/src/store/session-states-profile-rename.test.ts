@@ -182,6 +182,18 @@ describe('migrateTilesForProfile', () => {
     expect(getLastFocusedChat()).toEqual({ id: 'chat', owner: { connectionId: 'studio', profile } })
   })
 
+  it.each(['studio', 'local'])('a rename on %s re-owns the listed chats of that agent only', async machine => {
+    const { $sessions, setSessions } = await import('@/store/session')
+    const { migrateRemoteAgentTabs, migrateTilesForProfile } = await import('@/store/session-states')
+    setSessions(['local', 'studio'].map(id => ({ connection_id: id, id, profile: 'nora' }) as never))
+
+    await (machine === 'local'
+      ? migrateTilesForProfile('nora', 'nadia')
+      : migrateRemoteAgentTabs({ connectionId: machine, from: 'nora', to: 'nadia' }))
+
+    expect($sessions.get().map(row => row.profile)).toEqual(machine === 'local' ? ['nadia', 'nora'] : ['nora', 'nadia'])
+  })
+
   it.each(['rename', 'delete'] as const)('%s keeps frame journals scoped and revokes the old profile', async operation => {
     // Fresh module instances are intentional: these tests exercise persisted profile ownership.
     const metrics = await import('@/store/desktop-metrics')

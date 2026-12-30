@@ -13,12 +13,14 @@ export interface ProfileRename {
 
 export interface ProfileRenameLifecycleDeps {
   isValidProfileName: (profile: string) => boolean
-  primaryProfileKey: () => string
+  /** The agent of the live primary backend on this device; null when that primary runs on another machine, whose
+   *  agent of the same name is not the one being renamed. */
+  primaryProfileKey: () => null | string | Promise<null | string>
   /** Whether this device has a folder for the named agent. */
   profileExists: (profile: string) => boolean
-  /** Never a reload: the renaming window still has to move the agent's tabs and pins to the new name. */
-  reconnectPrimaryWindow: () => void
-  restartPrimaryBackend: () => Promise<void>
+  /** The agent this device starts on next, as saved. It moves only when it names the renamed agent. */
+  readActiveDesktopProfile: () => null | string
+  restartPrimaryBackend: (profile: string) => Promise<void>
   teardownPoolBackendAndWait: (profile: string) => Promise<void>
   teardownPrimaryBackendAndWait: () => Promise<void>
   writeActiveDesktopProfile: (profile: string) => void
@@ -76,6 +78,18 @@ export function profileRenameFromRequest(request: ProfileRenameRequest | null | 
   return { newName, oldName }
 }
 
+/** The agent the live primary backend runs on this device. Null when that primary is on another machine: its agent of
+ *  the same name is another agent. `live` decides; the saved route only when nothing has connected yet. */
+export async function thisDevicePrimaryKey(
+  live: null | Promise<{ mode?: string }> | undefined,
+  savedRouteIsRemote: () => boolean,
+  primaryProfileKey: () => string
+): Promise<null | string> {
+  const connection = await live?.catch(() => null)
+
+  return (connection ? connection.mode === 'remote' : savedRouteIsRemote()) ? null : primaryProfileKey()
+}
+
 export async function prepareProfileRenameLifecycle(
   request: ProfileRenameRequest | null | undefined,
   deps: ProfileRenameLifecycleDeps
@@ -89,7 +103,7 @@ export async function prepareProfileRenameLifecycle(
   const existed = deps.profileExists(rename.oldName)
   const landed = () => existed && !deps.profileExists(rename.oldName) && deps.profileExists(rename.newName)
 
-  if (rename.oldName !== deps.primaryProfileKey()) {
+  if (rename.oldName !== (await deps.primaryProfileKey())) {
     await deps.teardownPoolBackendAndWait(rename.oldName)
 
     return {
@@ -105,17 +119,26 @@ export async function prepareProfileRenameLifecycle(
   // Make `default` the temporary primary before stopping the old backend.
   // Concurrent primary requests then share the temporary connection instead
   // of respawning the old profile and recreating its directory mid-rename.
-  deps.writeActiveDesktopProfile('default')
+  // A saved agent that is another one already is that temporary primary.
+  const saved = deps.readActiveDesktopProfile() === rename.oldName
+
+  const saveActive = (profile: string) => {
+    if (saved) {
+      deps.writeActiveDesktopProfile(profile)
+    }
+  }
+
+  saveActive('default')
 
   try {
     // The old name can also own an explicit-local pool backend
     // (`conn:local::<name>`); it holds the same profile home open.
     await Promise.all([deps.teardownPrimaryBackendAndWait(), deps.teardownPoolBackendAndWait(rename.oldName)])
   } catch (error) {
-    deps.writeActiveDesktopProfile(rename.oldName)
+    saveActive(rename.oldName)
 
     try {
-      await deps.restartPrimaryBackend()
+      await deps.restartPrimaryBackend(rename.oldName)
     } catch {
       // Preserve the teardown error that prevented the rename from starting.
     }
@@ -125,24 +148,19 @@ export async function prepareProfileRenameLifecycle(
 
   return {
     complete: async () => {
-      deps.writeActiveDesktopProfile(rename.newName)
-
-      try {
-        await deps.teardownPrimaryBackendAndWait()
-      } finally {
-        deps.reconnectPrimaryWindow()
-      }
+      saveActive(rename.newName)
+      await deps.teardownPrimaryBackendAndWait()
     },
     kind: 'primary',
     landed,
     rename,
     rollback: async () => {
-      deps.writeActiveDesktopProfile(rename.oldName)
+      saveActive(rename.oldName)
 
       try {
         await deps.teardownPrimaryBackendAndWait()
       } finally {
-        await deps.restartPrimaryBackend()
+        await deps.restartPrimaryBackend(rename.oldName)
       }
     },
     routeProfile: null
@@ -189,13 +207,14 @@ export interface ConnectionScopedProfileRenameDeps<T> {
   afterResponse: (result: LandedRename | T) => void
   connectionKind: (connectionId: string) => string
   dispatch: (routeProfile: 'default' | null, scope: { thisDeviceOnly: boolean }) => Promise<T>
-  /** The window's main machine now runs the renamed agent under its new name. Its connection stays up, and the
-   *  renaming window moves to the new name itself: a reconnect here would put it back on the old one. */
+  /** The window's main machine now runs the renamed agent under its new name; its backend stays up. */
   followRemotePrimary: (connectionId: string, newName: string) => void
   /** Whether the window's main machine is this connection, booted on this agent. */
   isRemotePrimary: (connectionId: string, profile: string) => Promise<boolean>
   isValidProfileName: (profile: string) => boolean
   logRollbackError: (error: unknown) => void
+  /** Every window that connects under the old name of this machine's agent uses the new one from here on. */
+  moveWindows: (connectionId: string, rename: ProfileRename) => void
   prepareLocal: (request: ProfileRenameRequest) => Promise<null | ProfileRenameLifecycle>
   teardownConnection: (connectionId: string, profile: string) => Promise<void>
 }
@@ -251,10 +270,14 @@ export async function dispatchConnectionScopedProfileRename<T>(
     try {
       deps.afterResponse(result)
     } finally {
-      await lifecycle?.complete()
+      try {
+        await lifecycle?.complete()
+      } finally {
+        if (remotePrimary) {
+          deps.followRemotePrimary(connectionId, rename.newName)
+        }
 
-      if (remotePrimary) {
-        deps.followRemotePrimary(connectionId, rename.newName)
+        deps.moveWindows(connectionId, rename)
       }
     }
 

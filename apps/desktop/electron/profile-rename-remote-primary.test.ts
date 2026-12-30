@@ -34,6 +34,7 @@ function startedOnRemoteAgent(kind: 'cloud' | 'remote' | 'ssh') {
   const gate = new ProfileDeletionGate()
   const pin = new PrimaryProfilePin()
   const dialed: string[] = []
+  const moved: string[] = []
   let studio = ['default', 'worker']
 
   // This device has a `worker` of its own, last used here.
@@ -103,6 +104,7 @@ function startedOnRemoteAgent(kind: 'cloud' | 'remote' | 'ssh') {
       isRemotePrimary: async (connectionId, profile) => connectionId === registry.primary && pin.booted === profile,
       isValidProfileName: profile => /^[a-z]+$/.test(profile),
       logRollbackError: error => assert.fail(String(error)),
+      moveWindows: (connectionId, { newName }) => moved.push(`${connectionId}::${newName}`),
       prepareLocal: () => assert.fail('a remote rename must not touch the local agent of that name'),
       teardownConnection: async () => {}
     })
@@ -112,6 +114,7 @@ function startedOnRemoteAgent(kind: 'cloud' | 'remote' | 'ssh') {
     cleanup: () => rmSync(root, { force: true, recursive: true }),
     dialed,
     gate,
+    moved,
     pin,
     /** The agent the next launch opens on Studio. */
     nextLaunch: () => {
@@ -134,6 +137,7 @@ test.each(['ssh', 'remote', 'cloud'] as const)(
       await app.rename(async () => {})
       assert.deepEqual(app.dialed, ['default'])
       assert.equal(app.pin.booted, 'analyst')
+      assert.deepEqual(app.moved, ['studio::analyst'])
       assert.equal(app.nextLaunch(), 'analyst')
       assert.equal(app.active(), 'worker', 'the local agent of the same name keeps its place')
       assert.equal(app.gate.blocks('worker'), false)
@@ -156,6 +160,7 @@ test.each(['ssh', 'remote', 'cloud'] as const)('a refused rename on a %s main ma
       error => error === refused
     )
     assert.equal(app.pin.booted, 'worker')
+    assert.deepEqual(app.moved, [])
     assert.equal(app.nextLaunch(), 'worker')
     assert.equal(app.saved(), before)
     assert.equal(app.gate.blocks('worker'), false)

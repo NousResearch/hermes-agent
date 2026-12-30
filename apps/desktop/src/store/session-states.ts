@@ -2515,11 +2515,10 @@ export function dropTilesForProfile(
 
 /** Every tab the renamed agent owns, in all buckets, the live set and the recently closed ones. */
 function renameTiles(rename: AgentRename): void {
-  const renamed = <T extends StoredTile>(tile: T): T => renameTileOwner(tile, rename)
   renameTileBuckets(tilesByProfile, rename)
 
   const live = $sessionTiles.get()
-  const next = live.map(renamed)
+  const next = live.map(tile => renameTileOwner(tile, rename))
   const released = releaseRenamedChats(rename, next.filter((t, i) => t.openedIn !== live[i].openedIn || t.ownerRoute !== live[i].ownerRoute), $sessionStates.get(), delegate)
 
   if (released.size > 0) {
@@ -2527,9 +2526,8 @@ function renameTiles(rename: AgentRename): void {
   }
 
   persistTiles()
-  renameClosedTabs(renamed)
+  renameClosedTabs(rename)
   renameLastFocusedChat(rename)
-  $agentRenamed.set(rename)
 }
 
 /** The tabs, cached transcripts and owner hints of an agent renamed on another machine. */
@@ -2537,6 +2535,7 @@ export function migrateRemoteAgentTabs(rename: AgentRename & { connectionId: str
   renameTiles(rename)
   migrateTranscriptTailsForProfile(rename.from, rename.to, rename.connectionId)
   migrateSessionOwnerHintsForProfile(rename.from, rename.to, rename.connectionId)
+  $agentRenamed.set(rename)
 }
 
 /**
@@ -2579,6 +2578,7 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
   migrateComposerReasoningForProfile(from, to)
   composerSpeed.migrate(from, to)
   migrateResumeLastSessionForProfile(from, to)
+  $agentRenamed.set(rename)
 }
 
 /** ⌘⇧T — reopen the most recently closed tab or pane (closed-tabs.ts) where it

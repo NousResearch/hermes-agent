@@ -107,12 +107,14 @@ export function renameTileBuckets(buckets: Record<string, StoredTile[]>, rename:
   }
 }
 
-/** The last agent this window renamed, for a page that remembers the chat address it was opened from. */
+/** The last agent this window renamed, once its tabs moved: for the page that remembers the chat address it was opened
+ *  from, and for the window's own connection. */
 export const $agentRenamed = atom<AgentRename | null>(null)
 
 /** A chat address (`/<id>?profile=<agent>`) of the renamed agent, under its new name. */
 export function renameChatPath(path: string, { connectionId = LOCAL_CONNECTION_ID, from, to }: AgentRename): string {
-  const [pathname, search = ''] = path.split('?')
+  const [address, hash] = path.split('#')
+  const [pathname, search = ''] = address.split('?')
   const owner = sessionRouteOwner(search)
 
   if (owner?.connectionId !== connectionId || owner.profile !== from) {
@@ -122,7 +124,7 @@ export function renameChatPath(path: string, { connectionId = LOCAL_CONNECTION_I
   const params = new URLSearchParams(search)
   params.set('profile', to)
 
-  return `${pathname}?${params}`
+  return `${pathname}?${params}${hash === undefined ? '' : `#${hash}`}`
 }
 
 /** What a This device agent saves under its bare name: the folder last picked, and reading positions. */

@@ -15,6 +15,7 @@
  * (its toggle, ⌘G, re-enabling a plugin, opening the chat again) drops it, so
  * a stale entry never spends a ⌘⇧T or holds a slot under the cap.
  */
+import { backendScopeKey } from '@hermes/shared'
 import type { ReadableAtom } from 'nanostores'
 
 import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
@@ -34,6 +35,7 @@ import { $pluginDecisions, setPluginEnabled } from '@/contrib/plugins-store'
 import { registry } from '@/contrib/registry'
 
 import { recordDislike } from './desktop-metrics'
+import { type AgentRename, renameTileOwner } from './profile-owner-rename'
 import type { SessionTile } from './session-states'
 
 type PaneEntry = {
@@ -85,9 +87,17 @@ export function dropClosedTabs(scope: string, owned: (tile: SessionTile) => bool
 }
 
 /** A renamed profile's closed chats reopen under the new name. */
-export function renameClosedTabs(rename: (tile: SessionTile) => SessionTile): void {
+export function renameClosedTabs(rename: AgentRename): void {
+  const from = backendScopeKey(rename.connectionId, rename.from)
+  const to = backendScopeKey(rename.connectionId, rename.to)
+
   for (const [key, stack] of Object.entries(tileStacks)) {
-    tileStacks[key] = stack.map(entry => (entry.kind === 'tile' ? { ...entry, tile: rename(entry.tile) } : entry))
+    tileStacks[key] = stack.map(entry => (entry.kind === 'tile' ? { ...entry, tile: renameTileOwner(entry.tile, rename) } : entry))
+  }
+
+  if (tileStacks[from]) {
+    tileStacks[to] = [...(tileStacks[to] ?? []), ...tileStacks[from]]
+    delete tileStacks[from]
   }
 }
 

@@ -154,6 +154,12 @@ export function migrateRememberedNavigationForProfile(
 export function migrateSessionOwnerHintsForProfile(oldProfile: string, newProfile: string, machine = 'local'): void {
   const from = oldProfile.trim() || 'default'
   const to = newProfile.trim() || 'default'
+  // The listed rows too: until the next refresh they would send the open chat's requests to the old name.
+  const moved = (rows: SessionInfo[]) =>
+    rows.map(row => (row.profile === from && (row.connection_id || 'local') === machine ? { ...row, profile: to } : row))
+  setSessions(moved)
+  setCronSessions(moved)
+  setUnlistedSessionOwnerRows(moved)
   let changed = false
 
   for (const [key, entry] of [...sessionOwnerHints]) {

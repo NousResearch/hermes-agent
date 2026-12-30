@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { setApiRequestConnection } from '@/api/client'
 import { renameProfile } from '@/hermes'
 import { $hiddenSidebarAgents, agentSidebarKey, setSidebarAgentHidden } from '@/store/agent-sidebar-preferences'
 import { openedOrigin, recentPagesOwner, recordRecentPage } from '@/store/browser-recents'
@@ -29,6 +30,7 @@ import { RenameProfileDialog } from './rename-profile-dialog'
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+  setApiRequestConnection(null)
   $hiddenSidebarAgents.set([])
   $portalNonExplicitShelfSessions.set({})
   $portalProjectSessions.set({})
@@ -162,34 +164,28 @@ it('moves a remote hidden preference and rekeys Portal project/shelf state witho
   expect(isPortalSyncCurrent(remote, syncEpoch)).toBe(false)
 })
 
-it('treats any scope as another gateway: nothing local retired, migrated or moved', async () => {
-  const scope = { connectionId: 'local', profile: 'selena' }
-  const localShelf = {
-    cwd: '/repo',
-    ended_at: null,
-    id: 'local-shelf-1',
-    input_tokens: 0,
-    is_active: true,
-    last_active: 1_700_000_010,
-    message_count: 1,
-    model: 'test-model',
-    output_tokens: 0,
-    preview: 'preview',
-    source: 'desktop',
-    started_at: 1_700_000_010,
-    title: 'Local shelf chat',
-    tool_call_count: 0
-  }
-  setSidebarAgentHidden(scope, true)
-  setPortalNonExplicitShelfSessions(scope, [localShelf])
-  render(<RenameProfileDialog currentName="selena" onClose={vi.fn()} open scope={scope} />)
+const pick = (connectionId: string) => ({ connectionId, profile: 'selena' })
+
+// The rail names no machine for the window's own agents, and names it for the fleet's; an agent page always does.
+it.each([
+  ['rail, on this device', 'local', {}, 'local'],
+  ['rail, on Studio', 'studio', {}, 'studio'],
+  ["fleet, this device's agent while on Studio", 'studio', { scope: pick('local') }, 'local'],
+  ["fleet, Studio's agent while on this device", 'local', { scope: pick('studio') }, 'studio'],
+  ["agent page, this device's agent while on Studio", 'studio', { owner: pick('local') }, 'local']
+])('moves the state of the machine the rename runs on (%s)', async (_from, windowOn, target, machine) => {
+  setApiRequestConnection(windowOn)
+  render(<RenameProfileDialog currentName="selena" onClose={vi.fn()} open {...target} />)
   fireEvent.change(screen.getByLabelText(/new name/i), { target: { value: 'renamed' } })
   fireEvent.click(screen.getByRole('button', { name: /^rename$/i }))
-  await waitFor(() => expect(renameProfile).toHaveBeenCalledWith('selena', 'renamed', scope))
-  expect(retireLocalProfileGateways).not.toHaveBeenCalled()
-  expect(migrateTilesForProfile).not.toHaveBeenCalled()
-  expect($hiddenSidebarAgents.get()).toEqual([agentSidebarKey(scope)])
-  expect($portalNonExplicitShelfSessions.get()[agentSidebarKey(scope)]).toHaveLength(1)
+
+  await waitFor(() =>
+    machine === 'local'
+      ? expect(migrateTilesForProfile).toHaveBeenCalledWith('selena', 'renamed')
+      : expect(migrateRemoteAgentTabs).toHaveBeenCalledWith({ connectionId: machine, from: 'selena', to: 'renamed' })
+  )
+  expect(machine === 'local' ? migrateRemoteAgentTabs : migrateTilesForProfile).not.toHaveBeenCalled()
+  expect(vi.mocked(retireLocalProfileGateways).mock.calls).toEqual(machine === 'local' ? [['selena']] : [])
 })
 
 it('invalidates and rekeys remote Portal shelf/project state for scope-only callers (fleet profile switcher) and discards pending tree replies (A1)', async () => {

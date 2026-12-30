@@ -524,8 +524,10 @@ import { migrateActiveProfileIfMissing as migrateActiveProfileIfMissingPure } fr
 import {
   dispatchConnectionScopedProfileRename,
   prepareProfileRenameLifecycle,
+  type ProfileRename,
   profileRenameFromRequest,
-  sendProfileRename
+  sendProfileRename,
+  thisDevicePrimaryKey
 } from './profile-rename-routing'
 import {
   applyRemoteProfileSessionOutcomes,
@@ -759,7 +761,7 @@ import { enumerateWindowsFrontToBack, enumerationFailed, readWindowBelow } from 
 import { type WindowChromeKind } from './window-chrome'
 import { createWindowChromeBands } from './window-chrome-bands'
 import { bindWindowChromeEvents } from './window-chrome-events'
-import { appliedPrimaryWindowRoute, WindowConnectionRouteRegistry } from './window-connection-route'
+import { appliedPrimaryWindowRoute, moveRenamedWindows, WindowConnectionRouteRegistry } from './window-connection-route'
 import { registerWindowControlIpc, windowControlState } from './window-controls'
 import { revealAction, shouldFocusToTakeKeyboard } from './window-focus-policy'
 import { isAppSized, registerWindowSizing } from './window-growth'
@@ -10403,27 +10405,32 @@ async function exitAfterBackendShutdown(code) {
 }
 
 // The profile whose backends were torn down, or null; see prepareLocalProfileDelete.
-function prepareProfileDeleteRequest(request) {
+function prepareProfileDeleteRequest(request, primaryKey: null | string = primaryProfileKey()) {
   return prepareLocalProfileDelete(request, {
     isDefaultProfile: profile => profile === 'default',
     isValidProfileName: profile => PROFILE_NAME_RE.test(profile),
-    primaryProfileKey,
-    teardownPoolBackendAndWait,
-    teardownPrimaryBackendAndWait,
-    writeActiveDesktopProfile
+    primaryProfileKey: () => primaryKey,
+    teardownPoolBackendAndWait, teardownPrimaryBackendAndWait, writeActiveDesktopProfile
   })
 }
 
-function prepareProfileRenameRequest(request) {
+const localPrimaryKey = () => thisDevicePrimaryKey(backendConnectionState.getPromise(), primaryBackendIsRemote, primaryProfileKey)
+
+const moveWindowsToRenamedProfile = (connectionId: null | string, rename: ProfileRename, source?: Electron.WebContents) =>
+  moveRenamedWindows(connectionId, rename, {
+    reconnectPrimary: sendConnectionApplied, record: recordWindowConnectionRoute, routes: windowConnectionRoutes, source,
+    unscoped: primaryBackendIsRemote() ? null : LOCAL_CONNECTION_ID,
+    windows: BrowserWindow.getAllWindows().filter(win => !win.isDestroyed()).map(win => win.webContents)
+  })
+
+function prepareProfileRenameRequest(request, primaryKey: () => null | string | Promise<null | string> = primaryProfileKey) {
   return prepareProfileRenameLifecycle(request, {
     isValidProfileName: profile => PROFILE_NAME_RE.test(profile),
-    primaryProfileKey,
+    primaryProfileKey: primaryKey,
     profileExists: profile => directoryExists(path.join(HERMES_HOME, 'profiles', profile)),
-    reconnectPrimaryWindow: sendConnectionApplied,
-    restartPrimaryBackend: () => startHermes().then(() => undefined),
-    teardownPoolBackendAndWait,
-    teardownPrimaryBackendAndWait,
-    writeActiveDesktopProfile
+    readActiveDesktopProfile,
+    restartPrimaryBackend: profile => startHermes(profile).then(() => undefined),
+    teardownPoolBackendAndWait, teardownPrimaryBackendAndWait, writeActiveDesktopProfile
   })
 }
 
@@ -14690,12 +14697,14 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
     desktopProfilePreferences.afterProfileRequest(null, request, response, connection.mode)
   } finally {
     await profileRename?.complete()
+
+    if (profileRename) { moveWindowsToRenamedProfile(primaryBackendIsRemote() ? null : LOCAL_CONNECTION_ID, profileRename.rename) }
   }
 
   return tagAppWideResponse(request, connection, response, () => readDesktopConnectionsRegistry().connections)
 }
 
-ipcMain.handle('hermes:api', withCloudSignInSentinel(async (_event, request) => {
+ipcMain.handle('hermes:api', withCloudSignInSentinel(async (event, request) => {
   // Hold the deletion gate for BOTH profile deletes and renames: a concurrent
   // renderer reconnect entering ensureBackend() mid-mutation would otherwise
   // respawn the old-name backend and recreate its HERMES_HOME (#45474).
@@ -14712,14 +14721,14 @@ ipcMain.handle('hermes:api', withCloudSignInSentinel(async (_event, request) => 
           dispatchRegistryApiRequest(request, registryConnectionId, routeProfile, deletingProfile, scope),
         isDefaultProfile: profile => profile === 'default',
         isValidProfileName: profile => PROFILE_NAME_RE.test(profile),
-        prepareLocal: localRequest => prepareProfileDeleteRequest(localRequest).then(() => undefined),
+        prepareLocal: async localRequest => void (await prepareProfileDeleteRequest(localRequest, await localPrimaryKey())),
         teardownConnection: (connectionId, profile) => teardownConnectionScopedProfileBackend(connectionId, profile)
       })
     }
 
     // Registry-pinned rename: its own lifecycle, dispatched without dialling the gated old name.
     if (mutatingProfile && registryConnectionId) {
-      const { response } = await dispatchConnectionScopedProfileRename(request, {
+      return (await dispatchConnectionScopedProfileRename(request, {
         acquire: profile => profileDeletionGate.acquire(profile),
         afterResponse: ({ connection, response }) =>
           desktopProfilePreferences.afterProfileRequest(registryConnectionId, request, response, connection.mode),
@@ -14727,20 +14736,16 @@ ipcMain.handle('hermes:api', withCloudSignInSentinel(async (_event, request) => 
         dispatch: (routeProfile: 'default' | null, scope: { thisDeviceOnly: boolean }) => fetchRegistryApiRequest(request, registryConnectionId, routeProfile, mutatingProfile, scope),
         isValidProfileName: profile => PROFILE_NAME_RE.test(profile),
         logRollbackError: error => rememberLog(`Failed to restore primary profile after rename error: ${error}`),
-        isRemotePrimary: async (id, profile) => {
-          const descriptor = primaryProfilePin.booted === profile ? await backendConnectionState.getPromise()?.catch(() => null) : null
-
-          return Boolean(descriptor) && registrySourceOwnsPrimaryBackend(readAvailableConnections(), id, descriptor)
-        },
+        isRemotePrimary: async (id, profile) => primaryProfilePin.booted === profile &&
+          registrySourceOwnsPrimaryBackend(readAvailableConnections(), id, await backendConnectionState.getPromise()?.catch(() => null)),
         followRemotePrimary: (id, profile) => {
           desktopProfilePreferences.rememberConnectionProfile(id, profile)
           setActiveGatewayProfile(primaryProfilePin.pin(profile))
         },
-        prepareLocal: prepareProfileRenameRequest,
+        moveWindows: (id, rename) => moveWindowsToRenamedProfile(id, rename, event.sender),
+        prepareLocal: localRequest => prepareProfileRenameRequest(localRequest, localPrimaryKey),
         teardownConnection: teardownConnectionScopedProfileBackend
-      })
-
-      return response
+      })).response
     }
 
     if (!mutatingProfile) {

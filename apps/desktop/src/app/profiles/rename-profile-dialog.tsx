@@ -1,6 +1,7 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useEffect, useRef, useState } from 'react'
 
-import type { ProfileScope } from '@/api/client'
+import { $apiRequestScope, type ProfileScope } from '@/api/client'
 import { ActionStatus } from '@/components/ui/action-status'
 import { Button } from '@/components/ui/button'
 import {
@@ -36,30 +37,28 @@ const identity = (raw: string) => raw
 async function migrateRenamedProfileState(
   currentName: string,
   nextName: string,
-  target: { local: boolean; owner?: ProfileOwnerRoute; scope?: ProfileScope }
+  connectionId: string
 ): Promise<void> {
-  const scoped = target.owner ?? (typeof target.scope === 'object' ? target.scope : null)
-  moveRecentPages(
-    recentPagesOwner(currentName, scoped?.connectionId),
-    recentPagesOwner(nextName, scoped?.connectionId)
-  )
+  moveRecentPages(recentPagesOwner(currentName, connectionId), recentPagesOwner(nextName, connectionId))
 
-  if (target.local) {
+  if (connectionId === LOCAL_CONNECTION_ID) {
     renameProfileInRailPrefs(currentName, nextName)
     await migrateTilesForProfile(currentName, nextName)
 
     return
   }
 
-  const scope = target.owner ?? (typeof target.scope === 'object' ? target.scope : undefined)
-  const connectionId = scope?.connectionId?.trim()
+  const from = { connectionId, profile: currentName }
+  migrateAgentSidebarPreferences(from, nextName)
+  rekeyPortalAgentProjects(from, { connectionId, profile: nextName })
+  migrateRemoteAgentTabs({ connectionId, from: currentName, to: nextName })
+}
 
-  if (connectionId && connectionId !== 'local') {
-    const from = { connectionId, profile: currentName }
-    migrateAgentSidebarPreferences(from, nextName)
-    rekeyPortalAgentProjects(from, { connectionId, profile: nextName })
-    migrateRemoteAgentTabs({ connectionId, from: currentName, to: nextName })
-  }
+/** The machine a rename runs on: the one named, else the one this window's requests go to. */
+function renameMachine(target: ProfileOwnerRoute | ProfileScope | undefined): string {
+  const named = target && typeof target === 'object' ? target.connectionId?.trim() : ''
+
+  return named || $apiRequestScope.get().connectionId?.trim() || LOCAL_CONNECTION_ID
 }
 
 /** A refused rename in one plain sentence; the backend's own text for a taken name lists terminal commands. */
@@ -73,9 +72,8 @@ function refusalText(error: unknown, fallback: string, nameTaken: string): strin
   return message === fallback && detail ? detail : message
 }
 
-/** Who the rename belongs to, as for DeleteProfileDialog. `scope` is a profile on a gateway other than
- *  this window's: nothing local is retired or migrated. `owner` is an agent page's resolved route: a
- *  local owner retires and migrates like an unscoped rename, a remote one moves its sidebar state. */
+/** Who the rename belongs to, as for DeleteProfileDialog: `scope` from the fleet rail, `owner` from an agent page,
+ *  neither for this window's own machine. What moves with it depends only on the machine (renameMachine). */
 type RenameProfileOwnership = { owner: ProfileOwnerRoute; scope?: never } | { owner?: never; scope?: ProfileScope }
 
 // Self-contained rename (owns the renameProfile call) so every caller just
@@ -155,18 +153,18 @@ export function RenameProfileDialog({
 
     setStatus('saving')
     setError(null)
-    const local = owner ? owner.connectionId === 'local' : scope == null
+    const target = owner ?? scope
+    // Read before the request: a machine picked meanwhile is not the one the rename went to.
+    const machine = renameMachine(target)
 
     try {
       // A retained renderer socket for the old name would treat the rename's
       // backend teardown as a transient drop and redial, resurrecting the
       // old-name backend whose ensure_hermes_home() recreates the directory
       // the rename just moved (same class as the delete path, #88638).
-      if (!isDefault && local) {
+      if (!isDefault && machine === LOCAL_CONNECTION_ID) {
         retireLocalProfileGateways(currentName)
       }
-
-      const target = owner ?? scope
 
       await (target == null ? renameProfile(currentName, trimmed) : renameProfile(currentName, trimmed, target))
 
@@ -174,7 +172,7 @@ export function RenameProfileDialog({
       // remembered ids keyed by the old name must follow, or every open
       // dials a backend that no longer exists (#111868).
       if (!isDefault) {
-        await migrateRenamedProfileState(currentName, trimmed, { local, owner, scope })
+        await migrateRenamedProfileState(currentName, trimmed, machine)
       }
 
       await onRenamed?.(trimmed)

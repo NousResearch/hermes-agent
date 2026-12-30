@@ -5,13 +5,15 @@ import path from 'node:path'
 
 import { test } from 'vitest'
 
+import { PrimaryProfilePin } from './primary-profile-pin'
 import { assertLocalProfileCanStart, localProfilePoolKeys, ProfileDeletionGate } from './profile-delete-routing'
 import {
   type ConnectionScopedProfileRenameDeps,
   dispatchConnectionScopedProfileRename,
   prepareProfileRenameLifecycle,
   profileRenameFromRequest,
-  type ProfileRenameLifecycleDeps
+  type ProfileRenameLifecycleDeps,
+  thisDevicePrimaryKey
 } from './profile-rename-routing'
 
 const renameRequest = {
@@ -25,9 +27,9 @@ function lifecycleDeps(events: string[]): ProfileRenameLifecycleDeps {
     isValidProfileName: profile => /^[a-z0-9][a-z0-9_-]{0,63}$/.test(profile),
     primaryProfileKey: () => 'primary-profile',
     profileExists: profile => profile === 'primary-profile',
-    reconnectPrimaryWindow: () => events.push('reconnect-primary-window'),
-    restartPrimaryBackend: async () => {
-      events.push('restart-primary-backend')
+    readActiveDesktopProfile: () => 'primary-profile',
+    restartPrimaryBackend: async profile => {
+      events.push(`restart:${profile}`)
     },
     teardownPoolBackendAndWait: async profile => {
       events.push(`teardown-pool:${profile}`)
@@ -90,8 +92,7 @@ test('prepareProfileRenameLifecycle re-homes a renamed primary after success', a
     'teardown-primary',
     'teardown-pool:primary-profile',
     'write-active:renamed-profile',
-    'teardown-primary',
-    'reconnect-primary-window'
+    'teardown-primary'
   ])
 })
 
@@ -106,7 +107,7 @@ test('prepareProfileRenameLifecycle restores the original primary after failure'
     'teardown-pool:primary-profile',
     'write-active:primary-profile',
     'teardown-primary',
-    'restart-primary-backend'
+    'restart:primary-profile'
   ])
 })
 
@@ -125,7 +126,7 @@ test('prepareProfileRenameLifecycle restores the original primary when initial t
     'teardown-primary',
     'teardown-pool:primary-profile',
     'write-active:primary-profile',
-    'restart-primary-backend'
+    'restart:primary-profile'
   ])
 })
 
@@ -159,7 +160,7 @@ const registryRename = {
  * guard `ensureRegistryBackend` applies to the profile it dials, then renames
  * the directory the way the backend would.
  */
-function registryRenameHarness(primaryProfile: string) {
+function registryRenameHarness(primaryProfile: string, { mode = 'local', saved = primaryProfile } = {}) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'hermes-registry-rename-'))
   const home = (profile: string) => path.join(root, 'profiles', profile)
   mkdirSync(home('worker'), { recursive: true })
@@ -168,7 +169,9 @@ function registryRenameHarness(primaryProfile: string) {
   const gate = new ProfileDeletionGate()
   const runningPools = new Set(localProfilePoolKeys('worker'))
   const events: string[] = []
-  let active = primaryProfile
+  const pin = new PrimaryProfilePin()
+  pin.pin(primaryProfile)
+  let active = saved
   const canStart = (profile: string) => assertLocalProfileCanStart(profile, gate, key => existsSync(home(key)))
 
   const deps: ConnectionScopedProfileRenameDeps<{ name: string }> = {
@@ -189,14 +192,16 @@ function registryRenameHarness(primaryProfile: string) {
     isRemotePrimary: async () => false,
     isValidProfileName: profile => /^[a-z0-9][a-z0-9_-]{0,63}$/.test(profile),
     logRollbackError: error => events.push(`rollback-error:${String(error)}`),
+    moveWindows: (connectionId, { newName, oldName }) => events.push(`windows:${connectionId}::${oldName}>${newName}`),
     prepareLocal: localRequest =>
       prepareProfileRenameLifecycle(localRequest, {
         isValidProfileName: deps.isValidProfileName,
-        primaryProfileKey: () => active,
+        primaryProfileKey: () => thisDevicePrimaryKey(Promise.resolve({ mode }), () => false, () => pin.resolve(() => active)),
+        readActiveDesktopProfile: () => active,
         profileExists: profile => existsSync(home(profile)),
-        reconnectPrimaryWindow: () => events.push('reconnect'),
-        restartPrimaryBackend: async () => {
-          events.push(`restart:${active}`)
+        restartPrimaryBackend: async profile => {
+          pin.pin(profile)
+          events.push(`restart:${profile}`)
         },
         teardownPoolBackendAndWait: async profile => {
           for (const key of localProfilePoolKeys(profile)) {
@@ -205,6 +210,7 @@ function registryRenameHarness(primaryProfile: string) {
           }
         },
         teardownPrimaryBackendAndWait: async () => {
+          pin.clear()
           events.push('stop:primary')
         },
         writeActiveDesktopProfile: profile => {
@@ -225,6 +231,7 @@ function registryRenameHarness(primaryProfile: string) {
     events,
     gate,
     home,
+    pin,
     runningPools
   }
 }
@@ -234,7 +241,7 @@ test('registry-scoped local rename dispatches without dialling the profile it ga
 
   try {
     assert.deepEqual(await dispatchConnectionScopedProfileRename(registryRename, h.deps), { name: 'analyst' })
-    assert.deepEqual(h.events, ['stop:worker', 'stop:conn:local::worker', 'patch:default', 'after-response'])
+    assert.deepEqual(h.events, ['stop:worker', 'stop:conn:local::worker', 'patch:default', 'after-response', 'windows:local::worker>analyst'])
     assert.equal(h.gate.blocks('worker'), false)
     assert.equal(readFileSync(path.join(h.home('analyst'), 'config.yaml'), 'utf8'), 'model: example\n')
     assert.throws(() => h.canStart('worker'), /no longer exists/)
@@ -258,7 +265,7 @@ test('registry-scoped rename of the primary stops every old-name backend, then r
       'after-response',
       'active:analyst',
       'stop:primary',
-      'reconnect'
+      'windows:local::worker>analyst'
     ])
     assert.equal(h.gate.blocks('worker'), false)
   } finally {
@@ -318,7 +325,7 @@ test('a post-response failure never rolls back a rename the backend already made
   try {
     await assert.rejects(dispatchConnectionScopedProfileRename(registryRename, h.deps), error => error === failure)
     assert.equal(h.active(), 'analyst')
-    assert.equal(h.events.at(-1), 'reconnect')
+    assert.equal(h.events.at(-1), 'windows:local::worker>analyst')
     assert.equal(
       h.events.some(event => event.startsWith('restart:')),
       false
@@ -349,7 +356,11 @@ test.each(['ssh', 'remote', 'cloud'])('%s rename stops only its connection scope
 
   try {
     assert.deepEqual(await dispatchConnectionScopedProfileRename(request, h.deps), { name: 'analyst' })
-    assert.deepEqual(h.events, [`stop:${request.connectionId}::desktop-alias`, 'after-response'])
+    assert.deepEqual(h.events, [
+      `stop:${request.connectionId}::desktop-alias`,
+      'after-response',
+      `windows:${request.connectionId}::worker>analyst`
+    ])
     assert.equal(h.active(), 'worker')
     assert.equal(h.runningPools.size, 2)
     assert.equal(h.gate.blocks('worker'), false)
@@ -375,6 +386,45 @@ test.each([
     await assert.rejects(dispatchConnectionScopedProfileRename(request, h.deps), /invalid profile name/i)
     assert.deepEqual(h.events, [])
     assert.equal(existsSync(h.home('worker')), true)
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('renaming this device\'s agent leaves a remote primary on an agent of the same name alone', async () => {
+  const h = registryRenameHarness('worker', { mode: 'remote', saved: 'nora' })
+
+  try {
+    await dispatchConnectionScopedProfileRename(registryRename, h.deps)
+    assert.equal(h.pin.booted, 'worker')
+    assert.equal(h.active(), 'nora')
+    assert.deepEqual(h.events, [
+      'stop:worker',
+      'stop:conn:local::worker',
+      'patch:default',
+      'after-response',
+      'windows:local::worker>analyst'
+    ])
+  } finally {
+    h.cleanup()
+  }
+})
+
+test.each(['lands', 'is refused'])('a rename that %s keeps another agent saved for the next start', async outcome => {
+  const h = registryRenameHarness('worker', { saved: 'nora' })
+
+  if (outcome === 'is refused') {
+    h.deps.dispatch = async () => {
+      throw new Error('name taken')
+    }
+  }
+
+  try {
+    await dispatchConnectionScopedProfileRename(registryRename, h.deps).catch(() => undefined)
+    assert.equal(h.active(), 'nora')
+    assert.equal(h.events.some(event => event.startsWith('active:')), false)
+    assert.equal(h.pin.booted, outcome === 'is refused' ? 'worker' : null)
+    assert.equal(h.events.some(event => event.startsWith('windows:')), outcome === 'lands')
   } finally {
     h.cleanup()
   }

@@ -360,6 +360,13 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
   }
 
+  /** An agent on this machine has a new name: no chat is asked for under the old one again. */
+  forgetProfile(profile: string): void {
+    this.localOwners.delete(profile)
+    this.sessionProfiles.forEach(profiles => profiles.delete(profile))
+    this.replayProfiles.forEach((owner, epoch) => owner.profile === profile && this.replayProfiles.delete(epoch))
+  }
+
   override on<K extends GatewayEventName>(type: K, handler: (event: GatewayEvent<K>) => void): () => void {
     // Named listeners run before wildcard listeners in the shared client.
     // Normalize before either kind sees the prompt, including replay delivery.

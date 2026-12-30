@@ -52,6 +52,7 @@ def _create_session_app(adapter: APIServerAdapter) -> web.Application:
     app.router.add_get("/v1/capabilities", adapter._handle_capabilities)
     app.router.add_get("/api/sessions", adapter._handle_list_sessions)
     app.router.add_post("/api/sessions", adapter._handle_create_session)
+    app.router.add_get("/api/sessions/search", adapter._handle_search_sessions)
     app.router.add_get("/api/sessions/{session_id}", adapter._handle_get_session)
     app.router.add_patch("/api/sessions/{session_id}", adapter._handle_patch_session)
     app.router.add_delete("/api/sessions/{session_id}", adapter._handle_delete_session)
@@ -77,6 +78,10 @@ async def test_capabilities_advertises_session_control_surface(adapter):
     assert features["session_fork"] is True
     assert features["run_steer"] is True
     assert data["endpoints"]["sessions"] == {"method": "GET", "path": "/api/sessions"}
+    assert data["endpoints"]["session_search"] == {
+        "method": "GET",
+        "path": "/api/sessions/search",
+    }
     assert data["endpoints"]["session_chat_stream"] == {
         "method": "POST",
         "path": "/api/sessions/{session_id}/chat/stream",
@@ -1562,3 +1567,69 @@ async def test_session_chat_delivers_long_messages_whole(adapter, session_db, su
             assert resp.status == 200, await resp.text()
             await resp.read()
     assert mock_run.call_args.kwargs["user_message"] == expected
+
+
+# -- GET /api/sessions/search (#159741) ---------------------------------------
+# Without the route a search fell through to /api/sessions/{session_id}, 404'd on
+# the literal id "search", and clients swallowed the error — the mobile app showed
+# a locally matched chat row while pending and dropped it when the 404 arrived.
+
+
+@pytest.mark.asyncio
+async def test_route_table_registers_session_search(adapter):
+    entries = [(method, path) for method, path, _ in adapter._http_route_table()]
+    assert ("GET", "/api/sessions/search") in entries
+
+
+@pytest.mark.asyncio
+async def test_search_sessions_returns_fts_content_matches(adapter, session_db):
+    seed_session(session_db, "srch-content", "desktop", title="Kernel planning")
+    seed_session(session_db, "srch-other", "desktop", title="Unrelated")
+    seed_messages(session_db, "srch-content", {
+        "role": "user", "content": "the turboquant primer lives in the vault"})
+    app = _create_session_app(adapter)
+    async with TestClient(TestServer(app)) as cli:
+        resp = await cli.get("/api/sessions/search?q=turboquant")
+        assert resp.status == 200
+        data = await resp.json()
+    hits = [r for r in data["results"] if r["session_id"] == "srch-content"]
+    assert hits, data
+    row = hits[0]
+    assert row["role"] == "user"
+    assert isinstance(row.get("snippet"), str) and row["snippet"]
+    assert isinstance(row.get("profile"), str) and row["profile"]
+    assert "srch-other" not in [r["session_id"] for r in data["results"]]
+
+
+@pytest.mark.asyncio
+async def test_search_sessions_matches_session_ids_directly(adapter, session_db):
+    seed_session(session_db, "srch-idlane", "desktop", title="Cost review")
+    app = _create_session_app(adapter)
+    async with TestClient(TestServer(app)) as cli:
+        resp = await cli.get("/api/sessions/search?q=srch-idlane")
+        assert resp.status == 200
+        data = await resp.json()
+    hits = [r for r in data["results"] if r["session_id"] == "srch-idlane"]
+    assert hits, data
+    assert hits[0]["title"] == "Cost review"
+    assert hits[0]["last_active"] is not None
+
+
+@pytest.mark.asyncio
+async def test_search_sessions_title_lane_finds_unindexed_titles(adapter, session_db):
+    seed_session(session_db, "srch-title", "desktop", title="Zanzibar retro review")
+    app = _create_session_app(adapter)
+    async with TestClient(TestServer(app)) as cli:
+        resp = await cli.get("/api/sessions/search?q=Zanzibar")
+        assert resp.status == 200
+        data = await resp.json()
+    assert "srch-title" in [r["session_id"] for r in data["results"]], data
+
+
+@pytest.mark.asyncio
+async def test_search_sessions_blank_query_returns_empty_results(adapter, session_db):
+    app = _create_session_app(adapter)
+    async with TestClient(TestServer(app)) as cli:
+        resp = await cli.get("/api/sessions/search?q=")
+        assert resp.status == 200
+        assert await resp.json() == {"results": []}

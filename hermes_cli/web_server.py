@@ -1027,11 +1027,11 @@ def _no_auth_provider_message(host: str) -> str:
     except Exception:
         pass
     disabled = _disabled_sign_in_plugins()
-    basic_entries = disabled.pop("dashboard_auth/basic", None)
+    basic = disabled.pop("dashboard_auth/basic", None)
     skip_reasons.extend(
         f"  • {key}: turned off by {_quoted(entries)} in plugins.disabled in {_disabled_list_source()}, "
-        f"so its settings are not read. {_plugin_enable_step(key, entries)}"
-        for key, entries in disabled.items())
+        f"so its settings are not read. {_plugin_enable_step(key, entries, others)}"
+        for key, (entries, others) in disabled.items())
 
     # A listener that declares its own public URL (the gateway's Webapp: webapp.public_url) is
     # gated by that setting, never by dashboard.public_url.
@@ -1098,11 +1098,11 @@ def _no_auth_provider_message(host: str) -> str:
             resolve_env_or_cfg(f"HERMES_DASHBOARD_BASIC_AUTH_{key.upper()}", ba.get(key))
             for key in ("username", "password_hash", "password"))
         has_creds = bool(username and (password_hash or password))
-        if has_creds and basic_entries:
+        if has_creds and basic:
             fix_hint = (
-                f"The bundled password sign-in is turned off by {_quoted(basic_entries)} in "
+                f"The bundled password sign-in is turned off by {_quoted(basic[0])} in "
                 f"plugins.disabled in {_disabled_list_source()} but its username and password are "
-                f"configured.\n{_plugin_enable_step('basic', basic_entries)}\n\n"
+                f"configured.\n{_plugin_enable_step('dashboard_auth/basic', *basic)}\n\n"
             ) + fix_hint
     except Exception:
         pass
@@ -1127,18 +1127,35 @@ def _disabled_list_source() -> Path | str:
 
 
 def _quoted(entries: list[str]) -> str:
-    return " and ".join(f"'{entry}'" for entry in entries)
+    return " and ".join(repr(entry) for entry in entries)
 
 
-def _plugin_enable_step(key: str, entries: list[str]) -> str:
-    """How to turn plugin *key*, which *entries* of ``plugins.disabled`` turn off, back on for this process's
-    own home. A step that is not a command names those entries: the list may not hold *key* itself."""
+def _enable_clears_only(key: str, entries: list[str]) -> bool:
+    """Whether ``hermes plugins enable KEY`` acts on the bundled plugin *key* and takes exactly *entries* out of
+    ``plugins.disabled``. It also drops the bare last part of the key, whichever plugin that names."""
+    from hermes_cli.plugins_cmd import _discover_all_plugins, _find_plugin_entry, _plugin_aliases
+    from hermes_cli.plugins_discovery import _get_disabled_plugins
+    try:
+        rows = _discover_all_plugins()
+        row = _find_plugin_entry(key, entries=rows)
+        return (row is not None and (row[5], row[3]) == (key, "bundled")
+                and _plugin_aliases(key, rows) & _get_disabled_plugins() == set(entries))
+    except (OSError, ValueError):  # unproven: the file edit is printed instead
+        _log.warning("Could not check what `hermes plugins enable %s` would change", key, exc_info=True)
+        return False
+
+
+def _plugin_enable_step(key: str, entries: list[str], others: list[str]) -> str:
+    """How to turn bundled plugin *key*, which *entries* of ``plugins.disabled`` turn off, back on for this
+    process's own home without changing another plugin. A step that is not a command names those entries (the
+    list may not hold *key* itself) and *others*, the plugins that only those entries keep off."""
     from hermes_cli.config_backend import get_config_backend
     from hermes_cli.config_store import managed_key_refusal
     from hermes_constants import get_hermes_home
 
+    keep_off = f" Add {_quoted(others)} to that list to keep what else it turns off." if others else ""
     if refusal := managed_key_refusal("plugins.disabled", "change"):
-        return f"{refusal} They need to remove {_quoted(entries)} from that list."
+        return f"{refusal} They need to remove {_quoted(entries)} from that list.{keep_off}"
     home, backend = get_hermes_home(), get_config_backend()
     if not backend.supports_file_tooling():
         # No command: a lock refuses it, and in a shell without this deployment's environment it edits a
@@ -1147,7 +1164,10 @@ def _plugin_enable_step(key: str, entries: list[str]) -> str:
         where = f"the {level} level of Remote Config, which locks it" if level else backend.destination(home)
         # "its current entries": a list set at the profile level replaces an inherited one.
         return (f"Set plugins.disabled to its current entries without {_quoted(entries)} at {where}, "
-                "then restart this gateway or dashboard.")
+                f"then restart this gateway or dashboard.{keep_off}")
+    if others or not _enable_clears_only(key, entries):
+        return (f"In {_disabled_list_source()}, remove {_quoted(entries)} from plugins.disabled and keep its "
+                f"other entries, then restart this gateway or dashboard.{keep_off}")
     powershell = sys.platform == "win32"
     command = _command_for_home(home, f"plugins enable {key}", powershell=powershell)
     return f"Run {'in PowerShell: ' if powershell else ''}`{command}`, then restart this gateway or dashboard."
@@ -1180,15 +1200,16 @@ def _command_for_home(home: Path, args: str, *, powershell: bool) -> str:
     return f"& {{ $was = $env:HERMES_HOME; try {{ {command} }} finally {{ $env:HERMES_HOME = $was }} }}"
 
 
-def _disabled_sign_in_plugins() -> dict[str, list[str]]:
-    """The bundled sign-in plugins ``plugins.disabled`` turns off: key -> the entries that do. ``drain`` is left
-    out: a service credential that signs nobody in."""
+def _disabled_sign_in_plugins() -> dict[str, tuple[list[str], list[str]]]:
+    """The bundled sign-in plugins ``plugins.disabled`` turns off: key -> the entries that do, and the other
+    plugins only those turn off. ``drain`` is left out: a service credential that signs nobody in."""
     from hermes_cli.plugins import config_disabled_plugins_nowait
     from hermes_cli.plugins_manifest import manifest_key
 
-    found = {manifest_key(m): entries for m, entries in config_disabled_plugins_nowait() if m.source == "bundled"}
+    found = {manifest_key(m): (entries, others) for m, entries, others in config_disabled_plugins_nowait()
+             if m.source == "bundled" and entries}
     return {key: found[key] for key in sorted(found)
-            if key.startswith("dashboard_auth/") and key != "dashboard_auth/drain" and found[key]}
+            if key.startswith("dashboard_auth/") and key != "dashboard_auth/drain"}
 
 
 def _sign_in_plugin_load_gaps() -> list[str]:

@@ -128,6 +128,14 @@ _SPELLINGS = [
 ]
 
 
+def _install_separate(home: Path, folder: str, name: str) -> None:
+    """A user plugin of its own, in ``plugins.enabled``, that says so when it loads."""
+    plugin = home / "plugins" / folder
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text(f"name: {name}\nversion: 0.1.0\n", encoding="utf-8")
+    (plugin / "__init__.py").write_text("def register(ctx):\n    print('SEPARATE LOADED')\n", encoding="utf-8")
+
+
 def _launch(user: Path, home: Path, provider: str, **env) -> subprocess.CompletedProcess:
     return _gate(user, home, **env, **({"HERMES_DASHBOARD_OAUTH_CLIENT_ID": ""} if provider == "basic" else {}))
 
@@ -200,9 +208,7 @@ def test_a_list_from_remote_config_names_its_entries_and_no_command(operator, pr
 def test_an_entry_that_names_another_installed_plugin_is_not_the_reason(operator):
     """``nous`` is then that plugin's own key, so the loader never reads it as the bundled provider."""
     home = operator / ".hermes/profiles/work"
-    (home / "plugins/nous").mkdir(parents=True)
-    (home / "plugins/nous/plugin.yaml").write_text("name: nous\nversion: 0.1.0\n", encoding="utf-8")
-    (home / "plugins/nous/__init__.py").write_text("def register(ctx):\n    pass\n", encoding="utf-8")
+    _install_separate(home, "nous", "nous")
     with StubPlane() as plane:
         values = plane.profile("work")["values"]
         values["plugins"] = {"disabled": ["nous", "dashboard_auth/nous"]}
@@ -231,6 +237,99 @@ def test_the_local_file_line_names_its_entries_and_the_command_clears_them_all(o
     assert "GATE PASSED" in _launch(operator, home, provider).stdout
 
 
+_SIGN_IN_ENV = {
+    "nous": {"HERMES_DASHBOARD_OAUTH_CLIENT_ID": "agent:test-instance"},
+    "basic": {"HERMES_DASHBOARD_BASIC_AUTH_USERNAME": "ops", "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD": "example"},
+    "self_hosted": {"HERMES_DASHBOARD_OIDC_ISSUER": "https://idp.example.invalid",
+                    "HERMES_DASHBOARD_OIDC_CLIENT_ID": "example"},
+    "session_token": {"HERMES_DASHBOARD_SESSION_TOKEN": "example-" * 6},
+}
+
+
+def _relaunch(user: Path, home: Path, provider: str) -> subprocess.CompletedProcess:
+    return _gate(user, home, **{"HERMES_DASHBOARD_OAUTH_CLIENT_ID": "", **_SIGN_IN_ENV[provider]})
+
+
+def _write_lists(home: Path, enabled: list[str], disabled: list[str]) -> None:
+    (home / "config.yaml").write_text(
+        yaml.safe_dump({"plugins": {"enabled": enabled, "disabled": disabled}}), encoding="utf-8")
+
+
+@_POSIX
+@pytest.mark.parametrize(("provider", "folder", "name", "bare"), [
+    ("nous", "nous", "nous", "nous"),
+    ("basic", "basic", "basic", "basic"),
+    ("self_hosted", "self-hosted", "self-hosted", "self-hosted"),
+    ("self_hosted", "self_hosted", "self_hosted", "self_hosted"),
+    ("session_token", "session_token", "session_token", "session_token"),
+    ("session_token", None, None, "session_token"),  # names nothing the loader knows: not ours to clear
+])
+def test_an_entry_the_command_would_clear_for_another_plugin_gets_a_file_edit(operator, provider, folder, name, bare):
+    """``plugins enable`` drops every spelling of the plugin, also one the loader gives to another plugin."""
+    home, key = operator / ".hermes/profiles/work", f"dashboard_auth/{provider}"
+    if folder:
+        _install_separate(home, folder, name)
+    enabled, listed = ([name] if name else []), ["disk-cleanup", bare, key]
+    _write_lists(home, enabled, listed)
+
+    refused = _relaunch(operator, home, provider)
+
+    assert "GATE PASSED" not in refused.stdout and refused.returncode != 0
+    assert "plugins enable" not in refused.stderr
+    named = _named(refused.stderr, rf"In {re.escape(str(home / 'config.yaml'))}, remove (.+) from plugins\.disabled")
+    assert named == [key]
+    assert "disk-cleanup" not in refused.stderr and "Add " not in refused.stderr
+
+    _write_lists(home, enabled, [entry for entry in listed if entry not in named])
+    passed = _relaunch(operator, home, provider)
+    assert "GATE PASSED" in passed.stdout, passed.stderr
+    assert "SEPARATE LOADED" not in passed.stdout
+
+
+@_POSIX
+@pytest.mark.parametrize("provider", ["nous", "basic"])
+def test_the_command_names_the_bundled_plugin_when_another_has_its_short_name(operator, provider):
+    """Nothing lists the other plugin, so the command is safe, but only with the bundled plugin's own key."""
+    home, key = operator / ".hermes/profiles/work", f"dashboard_auth/{provider}"
+    _install_separate(home, provider, provider)
+    _write_lists(home, [], ["disk-cleanup", key])
+
+    refused = _relaunch(operator, home, provider)
+    done = _run(["/bin/sh", "-c", re.search(r"Run `([^`]+)`", refused.stderr).group(1)], operator)
+
+    assert done.returncode == 0, (done.stdout, done.stderr)
+    plugins = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))["plugins"]
+    assert plugins == {"enabled": [key], "disabled": ["disk-cleanup"]}
+    passed = _relaunch(operator, home, provider)
+    assert "GATE PASSED" in passed.stdout and "SEPARATE LOADED" not in passed.stdout
+
+
+@_POSIX
+@pytest.mark.parametrize("remote", [False, True])
+@pytest.mark.parametrize("provider", ["nous", "basic"])
+def test_an_entry_that_turns_off_two_plugins_is_replaced_by_the_other_ones_key(operator, provider, remote):
+    """A nested plugin may declare the same manifest name; the loader reads the one entry as both."""
+    home, other = operator / ".hermes/profiles/work", "team/signin"
+    _install_separate(home, other, provider)
+    lists = {"enabled": [other], "disabled": ["disk-cleanup", provider]}
+    _write_lists(home, **lists)
+    with StubPlane() as plane:
+        env = {"HERMES_DASHBOARD_OAUTH_CLIENT_ID": "", **_SIGN_IN_ENV[provider], **(remote_env(plane) if remote else {})}
+        plane.profile("work")["values"]["plugins"] = lists
+        refused = _gate(operator, home, **env)
+
+        assert "GATE PASSED" not in refused.stdout and refused.returncode != 0
+        assert "plugins enable" not in refused.stderr
+        assert _named(refused.stderr, r"(?:remove|without) (.+) (?:from plugins\.disabled|at Remote)") == [provider]
+        assert _named(refused.stderr, r"Add (.+) to that list") == [other]
+
+        lists = {"enabled": [other], "disabled": ["disk-cleanup", other]}
+        _write_lists(home, **lists)
+        plane.profile("work")["values"]["plugins"] = lists
+        passed = _gate(operator, home, **env)
+        assert "GATE PASSED" in passed.stdout and "SEPARATE LOADED" not in passed.stdout
+
+
 _USERNAME, _PASSWORD = "HERMES_DASHBOARD_BASIC_AUTH_USERNAME", "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD"
 
 
@@ -254,7 +353,7 @@ def test_the_disabled_password_plugin_hint_is_pinned_too(operator, stored, env, 
     refused = _gate(operator, home, **env)
 
     assert "GATE PASSED" not in refused.stdout and refused.returncode != 0
-    command = f"`HERMES_HOME={shlex.quote(str(operator / '.hermes'))} hermes -p work plugins enable basic`"
+    command = f"`HERMES_HOME={shlex.quote(str(operator / '.hermes'))} hermes -p work plugins enable dashboard_auth/basic`"
     assert (command in refused.stderr) == configured
     assert ("The bundled password sign-in" in refused.stderr) == configured
     assert "example" not in refused.stderr
@@ -264,14 +363,14 @@ def test_the_disabled_password_plugin_hint_is_pinned_too(operator, stored, env, 
 def test_the_step_is_a_posix_command_on_a_posix_host():
     from hermes_cli import web_server
 
-    assert web_server._plugin_enable_step("x", ["x"]).startswith("Run `HERMES_HOME=")
+    assert web_server._plugin_enable_step("dashboard_auth/nous", [], []).startswith("Run `HERMES_HOME=")
 
 
 @pytest.mark.platforms("windows")
 def test_the_step_says_which_windows_shell_the_command_is_for():
     from hermes_cli import web_server
 
-    assert web_server._plugin_enable_step("x", ["x"]).startswith("Run in PowerShell: `& { ")
+    assert web_server._plugin_enable_step("dashboard_auth/nous", [], []).startswith("Run in PowerShell: `& { ")
 
 
 def test_the_powershell_command_pins_the_root_and_puts_the_session_value_back():

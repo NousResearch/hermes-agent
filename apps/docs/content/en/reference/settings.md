@@ -35,7 +35,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 
 ## Sections
 
-1025 settings in 102 sections, plus [78 without a default](#settings-without-a-default).
+[Settings without a default](#settings-without-a-default) are listed last.
 
 [agent](#agent) · [approvals](#approvals) · [attachments](#attachments) · [auth](#auth) · [auxiliary](#auxiliary) · [bedrock](#bedrock) · [bot_desktop](#bot_desktop) · [bot_mode](#bot_mode) · [browser](#browser) · [checkpoints](#checkpoints) · [code_execution](#code_execution) · [command_allowlist](#command_allowlist) · [compression](#compression) · [computer_use](#computer_use) · [context](#context) · [context_file_max_chars](#context_file_max_chars) · [context_file_read_timeout](#context_file_read_timeout) · [credential_pool_strategies](#credential_pool_strategies) · [cron](#cron) · [curator](#curator) · [dashboard](#dashboard) · [database](#database) · [delegation](#delegation) · [desktop](#desktop) · [discord](#discord) · [display](#display) · [doctor](#doctor) · [fallback](#fallback) · [fallback_providers](#fallback_providers) · [file_read_max_chars](#file_read_max_chars) · [gateway](#gateway) · [goals](#goals) · [hooks](#hooks) · [hooks_auto_accept](#hooks_auto_accept) · [hosted_rooms](#hosted_rooms) · [human_delay](#human_delay) · [kanban](#kanban) · [local_runtime](#local_runtime) · [logging](#logging) · [loops](#loops) · [lsp](#lsp) · [matrix](#matrix) · [mattermost](#mattermost) · [max_concurrent_sessions](#max_concurrent_sessions) · [max_live_sessions](#max_live_sessions) · [mcp](#mcp) · [mcp_discovery_timeout](#mcp_discovery_timeout) · [mcp_single_query_discovery_timeout](#mcp_single_query_discovery_timeout) · [memory](#memory) · [moa](#moa) · [model](#model) · [model_catalog](#model_catalog) · [model_overrides](#model_overrides) · [models_dev](#models_dev) · [monitoring](#monitoring) · [network](#network) · [nous](#nous) · [onboarding](#onboarding) · [openrouter](#openrouter) · [paste_collapse_char_threshold](#paste_collapse_char_threshold) · [paste_collapse_threshold](#paste_collapse_threshold) · [paste_collapse_threshold_fallback](#paste_collapse_threshold_fallback) · [personalities](#personalities) · [platform_hints](#platform_hints) · [plugins](#plugins) · [prefill_messages_file](#prefill_messages_file) · [privacy](#privacy) · [prompt_caching](#prompt_caching) · [providers](#providers) · [proxy](#proxy) · [quick_commands](#quick_commands) · [runtime](#runtime) · [secrets](#secrets) · [security](#security) · [session](#session) · [session_search](#session_search) · [sessions](#sessions) · [skills](#skills) · [slack](#slack) · [streaming](#streaming) · [stt](#stt) · [telegram](#telegram) · [telemetry](#telemetry) · [terminal](#terminal) · [timezone](#timezone) · [tool_loop_guardrails](#tool_loop_guardrails) · [tool_output](#tool_output) · [tools](#tools) · [toolsets](#toolsets) · [tts](#tts) · [updates](#updates) · [vault](#vault) · [vertex](#vertex) · [vision](#vision) · [voice](#voice) · [wake_word](#wake_word) · [web](#web) · [webapp](#webapp) · [whatsapp](#whatsapp) · [worktree_min_free_gb](#worktree_min_free_gb) · [worktrees](#worktrees) · [x_search](#x_search)
 
@@ -136,6 +136,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 |---|---|---|---|---|
 | `auth.adopt_external_logins` | `true` |  |  | [Credential Pools](../user-guide/features/credential-pools.md) |
 | `auth.codex_login_flow` | `"device_code"` |  |  | [Credential Pools](../user-guide/features/credential-pools.md) |
+| `auth.inherit_default_logins` | `true` |  |  | [Agents: Running Multiple Agents (#profiles-running-multiple-agents)](../user-guide/profiles.md) |
 
 ## auxiliary [#auxiliary]
 
@@ -319,7 +320,8 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `browser.auto_local_for_private_urls` | `true` |  |  | [Security](../user-guide/security.md) |
 | `browser.camofox` | empty |  |  | [Browser Automation](../user-guide/features/browser.md) |
 | `browser.cdp_url` | empty |  |  | [API Server](../user-guide/features/api-server.md) |
-| `browser.chromium_args` | empty |  |  | [Environment Variables](./environment-variables.md) |
+| `browser.chromium_args` | empty |  |  | [Browser Automation](../user-guide/features/browser.md) |
+| `browser.chromium_sandbox` | `"auto"` |  |  | [Browser Automation](../user-guide/features/browser.md) |
 | `browser.command_timeout` | `30` |  |  | [Windows (Native) Guide](../user-guide/windows-native.md) |
 | `browser.dialog_policy` | `"must_respond"` |  |  | [Browser Automation](../user-guide/features/browser.md) |
 | `browser.dialog_timeout_s` | `300` |  |  | [Browser Automation](../user-guide/features/browser.md) |
@@ -492,6 +494,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `dashboard.compute_host_respawn_max` | `3` |  |  | [Advanced settings](./advanced-settings.md) |
 | `dashboard.drain_auth.min_secret_chars` | `43` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `dashboard.drain_auth.scope` | `"drain"` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `dashboard.hsts` | `false` |  |  | [Webapp Authentication](../user-guide/features/webapp-auth.md) |
 | `dashboard.oauth.client_id` | empty |  |  | [Webapp Authentication](../user-guide/features/webapp-auth.md) |
 | `dashboard.oauth.portal_url` | empty |  |  | [Webapp Authentication](../user-guide/features/webapp-auth.md) |
 | `dashboard.public_url` | empty |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
@@ -573,6 +576,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 
 | Setting | Default | Environment | Flag | Explained in |
 |---|---|---|---|---|
+| `discord.allow_all_mentions_in_direct_sends` | `false` |  |  | [Discord](../user-guide/messaging/discord.md) |
 | `discord.allow_any_attachment` | `false` |  |  | [Discord](../user-guide/messaging/discord.md) |
 | `discord.allowed_channels` | empty |  |  | [Discord](../user-guide/messaging/discord.md) |
 | `discord.approval_mentions` | `false` |  |  | [Advanced settings](./advanced-settings.md) |
@@ -1132,7 +1136,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `security.allow_data_training_tiers_noninteractive` | `false` |  |  | [Configuring Models](../user-guide/configuring-models.md) |
 | `security.allow_lazy_installs` | `true` |  |  | [Hermes Docker Setup](../user-guide/docker.md) |
 | `security.allow_private_urls` | `false` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
-| `security.approval.transport` | `"builtin"` |  |  | [Build a Hermes Plugin](../developer-guide/plugins/index.md) |
+| `security.approval.transport` | `"builtin"` |  |  | [Plugins](../user-guide/features/plugins.md) |
 | `security.approval.transport_fallback` | `"deny"` |  |  | [Plugins](../user-guide/features/plugins.md) |
 | `security.fake_ip_ranges` | empty |  |  | [Security](../user-guide/security.md) |
 | `security.protected_instruction_extra_patterns` | empty |  |  | [Advanced settings](./advanced-settings.md) |

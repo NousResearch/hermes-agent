@@ -465,13 +465,18 @@ def test_every_read_shows_each_uid_once_at_its_first_slot(tmp_path):
     stored = db._read_all("SELECT id, content, timestamp, active, compacted, message_uid FROM messages ORDER BY id")
     db.close()
 
-    for indexed in (True, False):  # with and without idx_messages_session_any_uid (an old read-only db)
-        if not indexed:
+    from persistence.sqlite.conversation._store.uid_rows import UID_ROWS_TABLE, backfill_uid_rows, uid_source
+    for indexed in ("index", "side table", ""):  # how a uid is looked up; "" is an old read-only db without either
+        if indexed != "index":
             import sqlite3
             with sqlite3.connect(folder / "state.db") as conn:
                 conn.execute("DROP INDEX IF EXISTS idx_messages_session_any_uid")
+                conn.execute(f"DROP TABLE IF EXISTS {UID_ROWS_TABLE}")
         db, store = StoreHolder(folder / "state.db", read_only=not indexed), open_persistence(profile_scope(home=folder))
-        if indexed:  # what the post-readiness housekeeping tick builds (uid_projection.ensure_uid_index)
+        if indexed == "side table":  # what the housekeeping tick fills on a store with history
+            backfill_uid_rows(db)
+            assert UID_ROWS_TABLE in db._read_retrying_ioerr(uid_source)
+        if indexed == "index":  # what a fresh store has
             db._execute_write(lambda conn: conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_messages_session_any_uid ON messages(session_id, message_uid) "
                 "WHERE message_uid IS NOT NULL"))

@@ -189,6 +189,15 @@ def test_just_over_the_budget_the_cut_drops_exactly_the_controls_plugin_suffix(o
     assert _reserved_cut(content, budget, _tail(ask, content, A)) == expected
 
 
+def test_an_ask_that_quotes_a_block_keeps_its_own_recall_reserved():
+    ask = "is this right?\n" + build_memory_context_block(C149) + "\n" + "y" * 400  # goes out marked as quoted
+    plugin = "PLUGIN NOTE " * 100
+    content = compose_user_api_content(ask, A, plugin)
+    spans = _tail(ask, content, A)
+    cut = _reserved_cut(content, _approx_tokens(content) - 100, spans)
+    assert len(cut) < len(content) and cut.endswith("\n\n" + build_memory_context_block(A))
+
+
 def test_protection_the_row_does_not_carry_leaves_the_plain_cut():
     from agent.memory_context import RecallSpans, injection_digest, resolve_recall_spans
     from agent.message_metadata import RECALL_SPANS

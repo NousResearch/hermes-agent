@@ -958,7 +958,7 @@ def _write_custom_endpoint(cfg: dict[str, Any], body: CustomEndpointUpdate) -> t
 
     if body.make_default:
         from hermes_cli.model_assignment import apply_main_model_assignment, drop_model_key
-        result = _validated_main_model_selection(cfg, endpoint_id, model, base_url)
+        result = _validated_main_model_selection(cfg, endpoint_id, model, base_url, saving_endpoint=True)
         cfg["model"] = apply_main_model_assignment(cfg.get("model", {}), result)
         if entry.get("key_env") and isinstance(cfg["model"], dict):
             cfg["model"]["key_env"] = entry["key_env"]

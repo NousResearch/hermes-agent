@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 395
+   "undecided": 397
   },
   "rpc": {
    "authority": 134,
@@ -185,6 +185,7 @@
   {"current_path": "hermes_cli.web_routers.sessions:get_session_detail", "decision": "undecided", "handler": "GET /api/sessions/{session_id}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.sessions:export_session_endpoint", "decision": "undecided", "handler": "GET /api/sessions/{session_id}/export", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.sessions:get_session_latest_descendant", "decision": "undecided", "handler": "GET /api/sessions/{session_id}/latest-descendant", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.library_items:get_library_items", "decision": "undecided", "handler": "GET /api/sessions/{session_id}/library-items", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.sessions:get_session_messages", "decision": "undecided", "handler": "GET /api/sessions/{session_id}/messages", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.sessions:get_session_messages_around", "decision": "undecided", "handler": "GET /api/sessions/{session_id}/messages/around", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.sessions:get_session_message", "decision": "undecided", "handler": "GET /api/sessions/{session_id}/messages/{message_id}", "kind": "http", "ref": ""},
@@ -408,6 +409,7 @@
   {"current_path": "hermes_cli.web_routers.profiles:update_profile_description_endpoint", "decision": "undecided", "handler": "PUT /api/profiles/{name}/description", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:update_profile_model_endpoint", "decision": "undecided", "handler": "PUT /api/profiles/{name}/model", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:update_profile_soul", "decision": "undecided", "handler": "PUT /api/profiles/{name}/soul", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.library_items:put_library_items", "decision": "undecided", "handler": "PUT /api/sessions/{session_id}/library-items", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.shared_metrics:put_shared_metrics_consent", "decision": "undecided", "handler": "PUT /api/shared-metrics/consent", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.skills:update_skill_content", "decision": "undecided", "handler": "PUT /api/skills/content", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.skills:lock_skill", "decision": "undecided", "handler": "PUT /api/skills/lock", "kind": "http", "ref": ""},

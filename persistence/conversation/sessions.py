@@ -728,7 +728,7 @@ class BotChatHead:
 
 @dataclass(frozen=True, slots=True)
 class RosterSession:
-    """A roster conversation: the row, its compression tip (the receipt target for a bound Bot Chat, ``resolved_id``), the display title, the root's title, the tip's latest dialogue line (80 characters then ``...``), the tip's stamps and message count, and for the Bot Chat every other id it was stored under, oldest first."""
+    """A roster conversation: the row, its compression tip (the receipt target for a bound Bot Chat, ``resolved_id``), the display title, the root's title, the tip's latest dialogue line (80 characters then ``...``), the tip's stamps and message count, for the Bot Chat every other id it was stored under, oldest first, and the tip's read state: its ``last_read_at`` watermark and ``unread`` by the listing's rule, which every client of the profile shares."""
 
     id: SessionId
     resolved_id: SessionId
@@ -739,6 +739,8 @@ class RosterSession:
     last_active: float
     message_count: int
     earlier_ids: tuple[SessionId, ...] = ()
+    unread: bool = False
+    last_read_at: Optional[float] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1411,6 +1413,10 @@ class SessionRepository(Protocol):
 
     def picker_session_facts(self, root_ids: Sequence[SessionId], segment_ids: Sequence[SessionId], reply_ids: Sequence[SessionId]) -> PickerFacts:
         """The picker's facts in one read: the ``roots`` of ``root_ids``, the picker columns of ``segment_ids`` and the last reply of each of ``reply_ids``."""
+        ...
+
+    def latest_outcomes(self, session_ids: Sequence[SessionId]) -> Mapping[SessionId, str]:
+        """How each session's newest settled turn reads, shaped as a preview, in one read: its finished reply (never a row that calls tools, which ``PickerFacts.last_replies`` does show), or, when a failed or safety-refused turn is newer, the notice the transcript shows for it (never its error detail). Until the session's own segment has either, its nearest compression ancestor's stands. Ids with neither are absent."""
         ...
 
     def subagent_session_ids(self, subagent_id: str, marker_key: str) -> tuple[SessionId, ...]:

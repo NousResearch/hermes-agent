@@ -7,9 +7,11 @@ import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 import { TYPING_IDLE_MS } from '../config/timing.js'
 import { expandTokens, imageAttachments } from '../domain/attachments.js'
 import type { GatewayClient } from '../gatewayClient.js'
+import { freshCompletionRow } from '../hooks/useCompletion.js'
 import { queueItem, type QueueItem } from '../hooks/useQueue.js'
 import { t } from '../i18n/runtime.js'
 import { asRpcResult } from '../lib/rpc.js'
+import { getWidgetApp } from '../sdk/registry.js'
 import type { Msg } from '../types.js'
 
 import { cancelPendingRewind, sendPendingRewind } from './backtrackStore.js'
@@ -19,7 +21,7 @@ import { stagePastes } from './pasteStore.js'
 import { applyQueuePlan, planQueueSlash } from './queueSlash.js'
 import { findSlashCommand } from './slash/registry.js'
 import { $slashCatalog } from './slashCatalog.js'
-import { isRegistrySlashCommand } from './slashOffer.js'
+import { isRegistrySlashCommand, slashExpansions } from './slashOffer.js'
 import { submitPrompt } from './submissionCore.js'
 import { captureDestination, isCurrentDestination, type SubmissionDestination } from './submissionDestination.js'
 import { turnController } from './turnController.js'
@@ -27,6 +29,18 @@ import { getUiState, patchUiState } from './uiStore.js'
 import { describeShellExecError } from './userMessages.js'
 
 const DOUBLE_ENTER_MS = 450
+
+/** A partial name that would run as another command (`/und` -> `/undo`). */
+const runsAnotherCommand = (value: string) => {
+  const { name } = parseSlashCommand(value)
+
+  return (
+    looksLikeSlashCommand(value) &&
+    !findSlashCommand(name) &&
+    !getWidgetApp(name) &&
+    slashExpansions(name, $slashCatalog.get()).length === 1
+  )
+}
 
 const spliceMatches = (text: string, matches: RegExpMatchArray[], results: string[]) =>
   matches.reduceRight((acc, m, i) => acc.slice(0, m.index!) + results[i] + acc.slice(m.index! + m[0].length), text)
@@ -539,7 +553,13 @@ export function useSubmission(opts: UseSubmissionOptions) {
   const submit = useCallback(
     (value: string) => {
       if (composerState.completions.length) {
-        const row = composerState.completions[composerState.compIdx]
+        const row = freshCompletionRow(composerState, value)
+
+        // The menu is behind the text: keep a partial name in the box (the editor path has emptied it)
+        // rather than run a command the user never saw offered.
+        if (!row && !composerState.inputBuf.length && runsAnotherCommand(value)) {
+          return composerActions.setInput(value)
+        }
 
         // A command typed in full (Ink's own, or any registry name, messaging-only ones too) runs as
         // typed: Enter must not swap it for the completer's top row (`/platform` -> `/platforms`).

@@ -40,6 +40,7 @@ def _wire(user_config, *, ctx_attrs=None, stream_delta_cb=None, interim_cb=None,
         tools_holder=[None],
         process_task_id=None,
         process_baseline=None,
+        process_home="",
         run_generation=0,
     )
     vars(ctx).update(ctx_attrs or {})

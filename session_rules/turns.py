@@ -15,7 +15,9 @@ from collections.abc import Callable, Mapping, MutableMapping
 from typing import Any, Optional
 from uuid import uuid4
 
-from persistence.conversation.messages import CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND
+from persistence.conversation.messages import (
+    CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND, CONTENT_REFUSED_METADATA_KEY, CONTENT_REFUSED_NOTICE,
+)
 from session_rules.prompt_commands import typed_prompt_command
 from session_rules.recovery import (
     PROVISIONAL_FINISH_REASONS, is_projected_orphan, project_partial_batches, project_store_read_batches,
@@ -220,6 +222,13 @@ PARTIAL_FAILED_TURN_NOTICE = (
 FAILED_TURN_DISPLAY_KIND = "failed_turn"
 
 
+def refused_turn_notice(display_metadata: Any) -> str:
+    """The notice a ``content_refused`` row shows: the one stored with it, else the shared one."""
+    entry = display_metadata.get(CONTENT_REFUSED_METADATA_KEY) if isinstance(display_metadata, dict) else None
+    notice = entry.get("notice") if isinstance(entry, dict) else None
+    return notice if isinstance(notice, str) and notice.strip() else CONTENT_REFUSED_NOTICE
+
+
 TODO_INJECTION_HEADER = "[Your active task list was preserved across context compression]"
 
 
@@ -242,6 +251,12 @@ _LEGACY_LENGTH_CONTINUATION_NETWORK_STUB = (
 )
 # The dropped-tools variant interpolates tool names; matched by prefix.
 _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX = "[System: Your previous tool call "
+# A truncated/cut-off nudge in any tail wording (the three above and older ones): the whole text must be that
+# one block — closed by its own ``]`` or, for a nudge persisted cut short, never closed — so user words typed
+# after a quoted nudge's ``]`` (or a reopened ``[``) keep the row a person's turn.
+LENGTH_CONTINUATION_NUDGE = re.compile(
+    r"\[System: (?:Your previous response was truncated|The previous response was cut off)[^\[\]]*\]?"
+)
 
 
 # Codex/Responses turns that returned only internal reasoning: a bare retry would be
@@ -580,12 +595,12 @@ def is_runtime_user_text(content: Any) -> bool:
     text = strip_leading_timestamp_prefixes(_content_text_for_contains(content).lstrip()).strip()
     if not text:
         return False
-    return _LEGACY_BACKGROUND_NOTICE.match(text) is not None or text in {
+    if _LEGACY_BACKGROUND_NOTICE.match(text) or LENGTH_CONTINUATION_NUDGE.fullmatch(text):
+        return True
+    return text in {
         COMPRESSION_CONTINUATION_USER_CONTENT, _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT,
         MAX_ITERATIONS_SUMMARY_REQUEST, _CODEX_INCOMPLETE_NUDGE, _CODEX_ACK_CONTINUATION_NUDGE,
         _DEGENERATE_FINAL_NUDGE, _DROPPED_TOOLCALL_NUDGE_CONTENT, _EMPTY_TOOL_RESPONSE_NUDGE,
-        _LENGTH_CONTINUATION_NETWORK_STUB, _LEGACY_LENGTH_CONTINUATION_NETWORK_STUB,
-        _LENGTH_CONTINUATION_OUTPUT_LIMIT,
     } or text.startswith((
         _BACKGROUND_PROCESS_NOTIFICATION_PREFIX, HOOK_WAKE_PREFIX, TODO_INJECTION_HEADER + "\n",
         _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX, *EXTRA_RUNTIME_USER_PREFIXES,
@@ -741,11 +756,10 @@ def _strip_context_summary_handoff_message(message: dict[str, Any]) -> Optional[
 
 
 def _is_real_user_turn(message: dict[str, Any]) -> bool:
-    """Actionable user turn that is not synthetic scaffolding — the row test both index scans share.
+    """Actionable user turn that is not synthetic scaffolding (runtime text or producer provenance).
 
-    Weaker than ``agent.compaction.conversation_compression._is_real_user_message``, which also rejects
-    metadata-flagged scaffolding this pair cannot see; use that one when the question is
-    "is this a genuine inbound user message".
+    Compaction asks ``agent.compaction.cut_plan.is_real_user_turn``, which also rejects the producer-flagged
+    rows (task-list snapshots, recovery nudges) whose flags live in ``agent.compaction._scaffolding``.
     """
     return _is_actionable_user_turn(message) and not _is_synthetic_compression_user_turn(message)
 

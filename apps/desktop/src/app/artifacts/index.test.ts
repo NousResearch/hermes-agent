@@ -232,6 +232,42 @@ describe('collectArtifactsForSession', () => {
     ])
   })
 
+  it('keeps the Windows paths a producer tool reported, not their JSON-escaped spelling (#175973)', () => {
+    const artifacts = collectArtifactsForSession(makeSession({ id: 'windows-producer-session' }), [
+      {
+        content: JSON.stringify({ bytes_written: 7, files_modified: ['C:\\work\\report.md'] }),
+        role: 'tool',
+        timestamp: 1_781_774_001,
+        tool_name: 'write_file'
+      },
+      {
+        content: JSON.stringify({ bytes_written: 7, files_modified: ['C:\\work\\my report.md'] }),
+        role: 'tool',
+        timestamp: 1_781_774_002,
+        tool_name: 'write_file'
+      },
+      {
+        content: JSON.stringify({ bytes_written: 7, files_modified: ['\\\\server\\share\\report.md'] }),
+        role: 'tool',
+        timestamp: 1_781_774_003,
+        tool_name: 'write_file'
+      },
+      {
+        content: JSON.stringify({ bytes_written: 7, files_modified: ['/srv/data/report.md'] }),
+        role: 'tool',
+        timestamp: 1_781_774_004,
+        tool_name: 'write_file'
+      }
+    ])
+
+    expect(artifacts.map(({ value }) => value)).toEqual([
+      'C:\\work\\report.md',
+      'C:\\work\\my report.md',
+      '\\\\server\\share\\report.md',
+      '/srv/data/report.md'
+    ])
+  })
+
   it('keeps an explicit browser screenshot but ignores page assets', () => {
     const payload = JSON.stringify({
       images: ['https://cdn.example.com/advertising/banner.gif'],

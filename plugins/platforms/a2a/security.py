@@ -332,9 +332,9 @@ _AUDIT_SUMMARY_CHARS = 500
 # A private-key header with no footer of its kind after it: PEM and PGP armor.
 _UNCLOSED_KEY_RE = re.compile(r"-----BEGIN([A-Z ]*PRIVATE KEY(?: BLOCK)?-----)(?![\s\S]*-----END\1)")
 # A quoted string and its closing quote, empty when the text ends first. JSON inside a JSON string comes first,
-# because its quotes are only escaped characters to the string around it.
+# because its quotes are only escaped characters to the string around it. Python bytes carry a ``b`` prefix.
 _QUOTED_RES = tuple((quote, re.compile(
-    rf"(?<![^\s:=,\[({{]){re.escape(quote)}(?:(?!{re.escape(quote)})(?:\\.|[^\\]))*+({re.escape(quote)}|)", re.DOTALL))
+    rf"(?<![^\s:=,\[({{])[bB]?{re.escape(quote)}(?:(?!{re.escape(quote)})(?:\\.|[^\\]))*+({re.escape(quote)}|)", re.DOTALL))
     for quote in ('\\"', '"', "'"))
 
 
@@ -347,11 +347,13 @@ def _cut_for_audit(text: str) -> str:
     text = text[:cut + 1 or _AUDIT_SCAN_CHARS]
     if key := _UNCLOSED_KEY_RE.search(text):
         text = text[:key.start()] + "[REDACTED PRIVATE KEY]"
-    for quote, quoted in _QUOTED_RES:
-        start = next((m.start() for m in quoted.finditer(text) if not m.group(1)), None)
-        if start is not None:
-            text = text[:start] if start >= _AUDIT_SUMMARY_CHARS else text + quote
-    return text
+    while True:  # a dropped quote can lie inside an earlier value, which then lacks its closing quote
+        unfinished = {quote: m.start() for quote, quoted in _QUOTED_RES
+                      for m in quoted.finditer(text) if not m.group(1)}
+        late = [start for start in unfinished.values() if start >= _AUDIT_SUMMARY_CHARS]
+        if not late:
+            return text.rstrip("\\") + "".join(unfinished)  # half an escape would swallow the closing quote
+        text = text[:min(late)]
 
 
 def _audit_summary(text: str) -> str:

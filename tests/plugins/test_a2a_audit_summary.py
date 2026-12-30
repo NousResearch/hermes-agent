@@ -66,9 +66,10 @@ def test_closed_key_before_a_cut_one_keeps_the_text_between(monkeypatch, tmp_pat
     (',"password":"', "correct-horse-battery-staple"),
     (' {"out": "{\\"password\\": \\"', "correct horse battery staple"),
     (" {'password': '", "correct horse battery staple"),
+    (" {'password': b'", "correct horse battery staple"),
     (' {"DB_TOKEN": "', "correct horse7Battery2Staple"),
     (",", "gh" + "p_correcthorse7Battery2Staple"),
-], ids=("json", "minified", "nested_json", "python_repr", "short_rest", "unquoted"))
+], ids=("json", "minified", "nested_json", "python_repr", "python_bytes", "short_rest", "unquoted"))
 def test_value_cut_by_the_scan_limit_is_dropped(monkeypatch, tmp_path, lead, value):
     """The masked key block pulls the end of the scanned part into the summary."""
     block = f"-----BEGIN {_KEY}-----\n" + (_BODY + "\n") * 55 + f"-----END {_KEY}-----\n"
@@ -91,3 +92,24 @@ def test_long_quoted_value_is_masked_by_its_name(monkeypatch, tmp_path):
     assert "horse" not in _summary(monkeypatch, tmp_path, '{"password": "' + words + '"}')
     text = '{"text": "' + words + '"}'
     assert _summary(monkeypatch, tmp_path / "kept", text) == text[:500]
+
+
+@pytest.mark.parametrize("lead, tail", [
+    ("{'token': b'", ""),
+    ("{'token': B\"", ""),
+    ('{"password": "', " since the '90s"),
+    ('{"password": "', " since the '90s\"}"),
+], ids=("bytes", "bytes_double", "stray_apostrophe", "stray_apostrophe_in_a_closed_value"))
+def test_long_value_is_masked_whatever_it_looks_like(monkeypatch, tmp_path, lead, tail):
+    """A bytes prefix, or a stray apostrophe between the summary's end and the scan limit."""
+    text = lead + "correct horse battery staple " * 40 + tail + " and so on" * 200
+    assert "horse" not in _summary(monkeypatch, tmp_path, text)
+
+
+def test_long_value_cut_inside_an_escape_is_masked(monkeypatch, tmp_path):
+    lead = "{'api_key': b'"
+    value = "correcthorse\\n" * 200
+    lead = " " * ((security._AUDIT_SCAN_CHARS - len(lead) - 13) % 14) + lead  # the scan ends after a backslash
+    text = lead + value + "'}"
+    assert text[security._AUDIT_SCAN_CHARS - 1] == "\\"
+    assert "horse" not in _summary(monkeypatch, tmp_path, text)

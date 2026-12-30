@@ -205,6 +205,21 @@ def test_installer_survives_deleted_profile(desktop_dir, parked_under_running_de
     assert not home.exists()
 
 
+@pytest.mark.parametrize("error", [AttributeError("'int' object has no attribute 'upper'"), SystemExit("config backend unavailable")],
+                         ids=["numeric-log-level", "config-backend-down"])
+def test_a_logging_setting_that_fails_does_not_cancel_the_install(desktop_dir, parked_under_running_desktop, monkeypatch, error):
+    """The installer's output goes nowhere, so the update just never arrived."""
+    def fail(**_kwargs):
+        raise error
+
+    monkeypatch.setattr("hermes_logging.setup_logging", fail)
+    monkeypatch.setattr(sys, "argv", ["installer", "--install", str(desktop_dir)])
+    _quit(parked_under_running_desktop)
+    with pytest.raises(SystemExit) as done:
+        runpy.run_module("hermes_cli.desktop_parked_update", run_name="__main__")
+    assert done.value.code == 0 and _installed(desktop_dir) == "NEW"
+
+
 def test_waiter_stops_after_one_failed_install(desktop_dir, parked_under_running_desktop, tmp_path, monkeypatch):
     _quit(parked_under_running_desktop)
     tries = tmp_path / "tries"

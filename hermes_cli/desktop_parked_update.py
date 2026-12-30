@@ -281,6 +281,6 @@ if __name__ == "__main__":
 
             try:
                 setup_logging(mode="gui")
-            except OSError as exc:
+            except (Exception, SystemExit) as exc:  # health: allow BLE001 -- a bad logging setting must not cancel the install
                 print(f"Could not initialize Desktop update logging: {exc}", file=sys.stderr)
         sys.exit(_install_after_quit(target))

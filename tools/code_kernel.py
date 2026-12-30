@@ -1,4 +1,4 @@
-"""Session-persistent Python kernels for execute_code: one child per (owner, mode,
+"""Session-persistent Python kernels for execute_code: one child per (owner, profile home, mode,
 interpreter, tool-set), one code cell per call, state survives across cwd changes.
 
 Constraints, in order: (1) SAME security envelope as per-call (``_build_child_env``
@@ -41,8 +41,9 @@ from agent import deadline as agent_deadline
 from agent.delegation_context import current_delegation_id, is_delegated_child_context
 from agent.redaction.cut import CONTEXT_CHARS, seal
 from hermes_cli._subprocess_compat import agent_job_prefix
+from hermes_constants import hermes_home_key
 from tools.code_execution_rpc import RpcLog, dispatch_sandbox_call, in_flight_fields, tool_errors_since
-from tools.context import prompt_callback_accessors, script_stop_scope
+from tools.context import propagate_context_to_thread, script_stop_scope
 from tools.results import truncation_notice
 from tools.code_output_advice import saved_output_advice
 from tools.clean_truncation import capped_spill, captured_stream
@@ -396,20 +397,12 @@ class CellAuthority:
 
     def __init__(self, task_id: str, session_id: str | None = None, turn_id: str | None = None,
                  conversation_id: str | None = None):
-        import contextvars
         self.task_id = task_id
         self.session_id = session_id
         self.turn_id = turn_id
         self.conversation_id = conversation_id
-        self.ctx = contextvars.copy_context()
         self.active = True
-        # ((getter, setter), captured value) per thread-local prompt callback (approval, sudo, vault unlock…)
-        self._callbacks: list = []
-        try:
-            self._callbacks = [(pair, pair[0]()) for pair in prompt_callback_accessors()]
-        except Exception:
-            # Fail-closed like propagate_context_to_thread: no callbacks → dangerous approvals deny.
-            self._callbacks = []
+        self._run = propagate_context_to_thread(self._invoke)
 
     def retire(self) -> None:
         self.active = False
@@ -420,33 +413,17 @@ class CellAuthority:
         if not self.active:
             return tool_error("No active execute_code cell: the cell this kernel call "
                               "belonged to has settled, so its tool authority is retired.")
-        return self.ctx.run(self._invoke, tool_name, tool_args)
+        return self._run(tool_name, tool_args)
 
     def _invoke(self, tool_name: str, tool_args: dict) -> str:
-        previous = None
-        if self._callbacks:
-            try:
-                previous = [(setter, getter()) for (getter, setter), _cb in self._callbacks]
-                for (_getter, setter), cb in self._callbacks:
-                    setter(cb)
-            except Exception:
-                previous = None
-        try:
-            identity: _IdentityKwargs = {}
-            if self.session_id is not None:
-                identity["session_id"] = self.session_id
-            if self.turn_id is not None:
-                identity["turn_id"] = self.turn_id
-            if self.conversation_id is not None:
-                identity["conversation_id"] = self.conversation_id
-            return dispatch_sandbox_call(tool_name, tool_args, self.task_id, **identity)
-        finally:
-            if previous is not None:
-                try:
-                    for setter, cb in previous:
-                        setter(cb)
-                except Exception:
-                    pass
+        identity: _IdentityKwargs = {}
+        if self.session_id is not None:
+            identity["session_id"] = self.session_id
+        if self.turn_id is not None:
+            identity["turn_id"] = self.turn_id
+        if self.conversation_id is not None:
+            identity["conversation_id"] = self.conversation_id
+        return dispatch_sandbox_call(tool_name, tool_args, self.task_id, **identity)
 
 
 class _BoundedBuffer:
@@ -1251,8 +1228,10 @@ def execute_in_session_kernel(
     session_id: str | None = None, turn_id: str | None = None, conversation_id: str | None = None,
     missing_cwd: str = "",
 ) -> str:
-    """Run one cell in the (owner, mode, python, tools) session kernel. The owner is the
-    session key (``_resolve_owner``), not the per-turn task id, so state survives across turns."""
+    """Run one cell in the (owner, profile, mode, python, tools) session kernel. The owner is the
+    session key (``_resolve_owner``), not the per-turn task id, so state survives across turns. The
+    profile is part of the key because two profiles can hold the same session id (after a restore),
+    and a kernel keeps the variables and the environment of the profile it was started for."""
     # One physical directory for spawn and every cell: a lexical abspath would collapse ``..``
     # after a symlink, which the OS does not.
     child_cwd = os.path.realpath(child_cwd) if child_cwd else ""
@@ -1261,7 +1240,7 @@ def execute_in_session_kernel(
     # executable is NOT realpath'd: venv pythons are symlinks to one shared base interpreter.
     if not os.path.isabs(child_python):
         child_python = os.path.join(child_cwd or os.getcwd(), child_python)
-    key = (_resolve_owner(task_id) or "", mode, child_python, tuple(sorted(sandbox_tools)))
+    key = (_resolve_owner(task_id) or "", hermes_home_key(), mode, child_python, tuple(sorted(sandbox_tools)))
     exec_start = time.monotonic()
     kernel, state_reset = _acquire_kernel(key, reset, pinned=is_delegated_child_context())
     try:

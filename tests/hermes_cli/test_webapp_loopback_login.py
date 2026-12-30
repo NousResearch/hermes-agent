@@ -289,6 +289,7 @@ def test_gated_non_loopback_webapp_password_and_oauth_login_still_work(loopback_
     assert page.status_code == 200
     assert '<form class="provider-form" data-provider="basic"' in page.text
     assert '/auth/login?provider=stub' in page.text
+    assert page.headers["content-security-policy"] == "frame-ancestors 'self'"
 
     providers = browser.get("/api/auth/providers").json()["providers"]
     assert {p["name"] for p in providers} == {"basic", "stub"}
@@ -324,6 +325,7 @@ def test_standalone_loopback_dashboard_is_launch_link_only(loopback_webapp, monk
     assert page.status_code == 200
     assert '<form class="provider-form"' not in page.text
     assert "hermes dashboard" in page.text and "hermes webapp" not in page.text
+    assert page.headers["content-security-policy"] == "frame-ancestors 'self'"
     token_headers = {"X-Hermes-Session-Token": _TOKEN}
     assert browser.get("/api/auth/providers", headers=token_headers).json()["providers"] == []
 

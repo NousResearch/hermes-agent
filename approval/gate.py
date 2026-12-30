@@ -1870,14 +1870,15 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
 
 _EXECUTE_CODE_DESCRIPTION = (
     "execute_code script execution. The script can spawn subprocesses or "
-    "mutate files without passing through terminal command approval; approval is one-shot for this run."
+    "mutate files without passing through terminal command approval; a Session or Always answer covers "
+    "every later execute_code script too."
 )
 _CODE_GATES = {
     "execute_code": (_EXECUTE_CODE_GATE, _EXECUTE_CODE_DESCRIPTION),
     "browser_exec": (_BROWSER_EXEC_GATE, (
         "browser_exec script execution. The script runs as Python on this host (never inside the "
         "terminal sandbox) and can spawn subprocesses or mutate files without passing through terminal "
-        "command approval; approval is one-shot for this run.")),
+        "command approval; a Session or Always answer covers every later browser_exec script too.")),
 }
 
 
@@ -1943,7 +1944,7 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
     if contexts:
         return _approved()
 
-    # Only gateway/ask contexts get the one-shot whole-script approval. In an interactive CLI the script's terminal()
+    # Only gateway/ask contexts get the whole-script approval. In an interactive CLI the script's terminal()
     # calls are guarded per-call (context propagates into the RPC thread, #33057), so a whole-script prompt would fire
     # on every execute_code call. Ask-mode still takes this path even with INTERACTIVE set (how gateway/smart tests
     # and messaging ask-mode drive whole-script approval); when that leaks into a CLI with no notify callback, the

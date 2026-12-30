@@ -1142,7 +1142,7 @@ def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
         return None
     description = "; ".join(writes)
     return block(f"Command writes to a remote repository ({description})", noun="remote repository writes",
-                 advice="Do not retry it by another route; leave the merge or push for the user and report "
+                 advice="Do not retry it by another route; leave it for the user and report "
                         "that it is waiting for them.")
 
 

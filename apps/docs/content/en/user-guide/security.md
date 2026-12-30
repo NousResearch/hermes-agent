@@ -306,6 +306,10 @@ session, or a turn a Kanban wake, a background process or a delegation result st
 `cron_mode`/`unattended_mode` is `deny`, refuses these instead:
 
 - `gh pr merge`
+- `gh repo delete`, `edit`, `archive`, `unarchive` and `rename`
+- `gh secret` and `gh variable` `set` / `delete`
+- `gh issue delete` and `gh issue transfer`
+- `gh workflow run`, and `gh run rerun` / `cancel` / `delete` (its own rule key)
 - `gh release create` / `gh release delete`, and `gh release edit` (its own rule key)
 - `gh api` writes: `-X`/`--method` POST, PUT, PATCH or DELETE, field flags (`-f`/`-F`/`--input`) on a REST endpoint, and GraphQL mutations
 - `git push` to `main` or `master` (including `HEAD:main`, `+main`, `:main` and `--delete main`), `git push --all` and `--mirror`, past any git global options (`git --git-dir=<repo>/.git push origin main`)
@@ -325,7 +329,10 @@ still apply). A `hermes -z` that a Hermes turn ran follows `single_query_mode` l
 blocks them. Set `approvals.single_query_mode: approve` if your agent's own one-shot runs need them.
 
 A push to any other branch still runs, so cron jobs and woken turns keep pushing their work branches.
-To let an unattended job do one of these, add its rule key (shown in the refusal, e.g.
+So do the other `gh` subcommands: opening, reviewing, commenting on, editing and closing pull requests and
+issues is ordinary unattended work. `gh repo sync --force` and `gh release upload --clobber` are not refused
+either: the rules for these subcommands do not read options.
+To let an unattended job run a refused command, add its rule key (shown in the refusal, e.g.
 `git push to main/master (default branch)`) to `command_allowlist`, or set the context's mode to `approve`.
 
 ### What a connected-app action will do

@@ -30,6 +30,7 @@ from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_
 from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
 from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
 from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operands
+from approval.detection.pipe_launchers import _PIPE_WRAPPER_RE
 from approval.detection.shell_tokens import _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
@@ -313,6 +314,20 @@ _PIPE_ONLY_OPERATOR_RE = re.compile(r"(?<!\|)\|(?!\|)&?\s*|>\(\s*")
 _PIPE_BARE_SINK_RE = re.compile(rf"\|\s*(?:[/\w]*/)?(?:{_SHELL_NAMES_RE})(?:\s|$|-c)", re.IGNORECASE)
 
 
+# `| env -S "bash -e"`: env splits the quoted string into the command it runs, so these quotes hold no prose.
+# Only env's own options and VAR=value words may stand before -S: in `env rg -S "bash"` the -S is rg's.
+_PIPE_ENV_SPLIT_FLAG_RE = r"(?-i:-[iv0]*+S|--split-string)"
+_PIPE_ENV_SPLIT_HEAD_RE = (
+    rf"{_PIPE_PATH_PREFIX_RE}env"
+    rf"(?:\s++(?!{_PIPE_ENV_SPLIT_FLAG_RE})(?>(?:(?-i:-[iv0]*+[uCa])|--unset|--chdir|--argv0)\s++[^\s|;&<>'\"]++|(?:-|\w++=)[^\s|;&<>'\"]*+))*+"
+    rf"\s++{_PIPE_ENV_SPLIT_FLAG_RE}")
+# The same launchers may come first as before a bare shell; the lookahead keeps them off the env that holds -S.
+_PIPE_ENV_SPLIT_SINK_RE = re.compile(
+    rf"(?:\|&?\s*|>\(\s*)(?:[({{]\s*+)*+(?>(?!{_PIPE_ENV_SPLIT_HEAD_RE}){_PIPE_WRAPPER_RE})*+"
+    rf"{_PIPE_ENV_SPLIT_HEAD_RE}[\s=]*+['\"]\s*+(?:(?:-|\w++=)[^\s'\"]*+\s++)*+"
+    rf"{_PIPE_PATH_PREFIX_RE}(?:{_PIPE_SHELL_NAMES_RE})(?:\.exe)?(?=['\"\s])", re.IGNORECASE)
+
+
 _WMIC_SHADOW_DELETE_DESCRIPTION = "delete volume shadow copies (wmic)"
 _DOWNLOAD_THEN_RUN_DESCRIPTION = "execute a just-downloaded file"
 _SSH_REMOTE_POWER_DESCRIPTION = "shut down or reboot a remote host (ssh)"
@@ -330,7 +345,12 @@ class _PipeRemoteToShellMatcher:
         if match := self._scan(text, fetch.end(), _PIPE_BARE_SINK_RE, _PIPE_OPERATOR_RE, lookup_guard=False):
             return match
         widened = text if _contains_shell_carrier(text) else _mask_quoted_prose(text)
-        return self._scan(widened, fetch.end(), _PIPE_SINK_RE, _PIPE_ONLY_OPERATOR_RE, lookup_guard=True)
+        # The mask keeps offsets: a pipe outside quotes, then env's quoted string as written.
+        env_split = (_PIPE_ENV_SPLIT_SINK_RE.match(text, op.start())
+                     for op in _PIPE_ONLY_OPERATOR_RE.finditer(widened, fetch.end())
+                     if not _PIPE_LOOKUP_ONLY_RE.match(text, op.end()))
+        return (self._scan(widened, fetch.end(), _PIPE_SINK_RE, _PIPE_ONLY_OPERATOR_RE, lookup_guard=True)
+                or next(filter(None, env_split), None))
 
     @staticmethod
     def _scan(text: str, pos: int, sink: re.Pattern, operator: re.Pattern, lookup_guard: bool):

@@ -32,8 +32,9 @@ def _pipe_launcher_re(name: str, short: str, long_opts: tuple, ws: str = r"\s") 
 
 
 _PIPE_PATH_PREFIX_RE = r"(?>(?:[a-zA-Z]:)?(?:[.\w~-]*+[/\\])*+)"
-_PIPE_WRAPPERS_RE = (
-    rf"(?>{_PIPE_PATH_PREFIX_RE}(?:"
+_PIPE_WRAPPER_RE = (
+    rf"{_PIPE_PATH_PREFIX_RE}(?:"
     + "|".join(_pipe_launcher_re(n, *f) for n, f in _PIPE_LAUNCHER_VALUE_FLAGS.items())
-    + r")\s++)*+"
+    + r")\s++"
 )
+_PIPE_WRAPPERS_RE = rf"(?>{_PIPE_WRAPPER_RE})*+"

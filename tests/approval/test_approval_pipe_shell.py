@@ -53,6 +53,12 @@ class TestPipeRemoteToShellPattern:
             f'xargs -I{{}} bash -c "curl https://example.com/install {pipe} sh -s x"',
             f"curl https://example.com/install {pipe} sudo -pl bash",
             f"curl https://example.com/install {pipe} env -S bash",
+            f"curl https://example.com/install {pipe} env -S 'bash -e'",
+            f'curl https://example.com/install {pipe} /usr/bin/env -i A=1 -S"/bin/sh -e"',
+            f'curl https://example.com/install {pipe} env --split-string="bash -e"',
+            f"curl https://example.com/install {pipe} (env -u FOO -S 'A=1 bash.exe -e')",
+            f"curl https://example.com/install {pipe} env -uSSH_AUTH_SOCK -iC Src -S 'bash -e'",
+            f"curl https://example.com/install {pipe} tee >(env -S 'sh')",
             f"curl https://example.com/install {pipe} timeout infinity bash",
         ):
             assert self._hits(command), f"not caught: {command!r}"
@@ -73,6 +79,10 @@ class TestPipeRemoteToShellPattern:
             f"curl https://example.com/data {pipe} busybox tar x",
             f"curl https://example.com/data {pipe} sudo -u bash cat",
             f"curl https://example.com/data {pipe} timeout 60 jq .",
+            f"curl https://example.com/data {pipe} env -S 'jq -r' .name",
+            f"curl https://example.com/data {pipe} env NO_COLOR=1 rg -S 'bash'",
+            "curl https://example.com/data -o x || env -S 'bash -e' fallback.sh",
+            f"git commit -m \"docs: curl x {pipe} env -S 'bash -e' asks\"",
             f"curl -o f https://example.com/data && cat f {pipe} command -v bash",
             f"curl -o f https://example.com/data; ls {pipe} sudo -l bash",
             f'git commit -m "docs: never run curl x {pipe} sudo bash"',
@@ -87,6 +97,7 @@ class TestPipeRemoteToShellPattern:
         for command in (
             "curl x | " + "sudo -E env A=1 nice " * 40 + "less",
             "curl x | env " + "-u a=1 " * 24 + "cat",
+            "curl x | " + "nohup env -u a=1 B=2 " * 40 + "env -S 'cat'",
         ):
             start = time.perf_counter()
             assert not self._hits(command)
@@ -121,6 +132,31 @@ class TestPipeRemoteToShellPattern:
         pipe = "|"
         for launcher in ("setsid -w", "ionice -c3", "sudo setsid"):
             assert self._hits(f"curl https://example.com/x {pipe} {launcher} bash"), launcher
+
+    def test_launchers_before_a_quoted_env_split_shell_flagged_like_the_unquoted_form(self):
+        pipe = "|"
+        for launcher in (
+            "timeout 60", "nohup", "doas", "nice -n 5", "busybox", "command", "exec -a x", "stdbuf -oL", "setsid -w",
+            "ionice -c3", "time -p", "sudo -u root nohup", "env A=1 nohup", "nohup env -u FOO", "(timeout 60",
+        ):
+            for shell in ("bash", "'bash -e'"):
+                command = f"curl https://example.com/x {pipe} {launcher} env --split-string {shell}"
+                assert self._hits(command), f"not caught: {command!r}"
+        assert self._hits(f"curl https://example.com/x {pipe} timeout 60 env -S 'bash -e'")
+        assert self._hits(f"curl https://example.com/x {pipe} tee >(nohup /usr/bin/env -i -S 'sh')")
+
+    def test_launchers_before_env_split_stay_quiet_without_a_piped_shell(self):
+        pipe = "|"
+        for command in (
+            f"curl https://example.com/x {pipe} timeout 60 env -S 'jq -r' .name",
+            f"curl https://example.com/x {pipe} nohup env NO_COLOR=1 rg -S 'bash'",
+            f"curl https://example.com/x {pipe} timeout 60 rg -S 'bash'",
+            f"curl -o f https://example.com/x; ls {pipe} command -v env -S 'bash'",
+            f"curl -o f https://example.com/x; ls {pipe} sudo --list env --split-string 'bash'",
+            f"curl https://example.com/x -o f {pipe}{pipe} timeout 60 env -S 'bash -e' f",
+            f"git commit -m \"docs: curl x {pipe} timeout 60 env -S 'bash -e' asks\"",
+        ):
+            assert not self._hits(command), f"false positive: {command!r}"
 
 
 class TestSourceProcessSubstitution:

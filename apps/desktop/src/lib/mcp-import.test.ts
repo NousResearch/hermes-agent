@@ -111,6 +111,22 @@ describe('parseMcpImport', () => {
       ])
     })
 
+    it('ends a double-quoted path whose backslash run precedes the closing quote', () => {
+      expect(parseMcpImport('npx -y @modelcontextprotocol/server-filesystem "C:\\\\"')).toEqual([
+        {
+          config: { args: ['-y', '@modelcontextprotocol/server-filesystem', 'C:\\'], command: 'npx' },
+          name: 'filesystem'
+        }
+      ])
+
+      expect(parseMcpImport('npx -y @modelcontextprotocol/server-filesystem "C:\\a\\\\"')).toEqual([
+        {
+          config: { args: ['-y', '@modelcontextprotocol/server-filesystem', 'C:\\a\\'], command: 'npx' },
+          name: 'filesystem'
+        }
+      ])
+    })
+
     it('parses multiple command lines into multiple entries', () => {
       expect(parseMcpImport('uvx mcp-server-fetch\nnpx -y @modelcontextprotocol/server-memory')).toEqual([
         { config: { args: ['mcp-server-fetch'], command: 'uvx' }, name: 'fetch' },

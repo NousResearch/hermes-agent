@@ -54,9 +54,10 @@ function packageBasename(spec: string): string {
   return cleanupName(bare.split('/').pop() ?? bare)
 }
 
-// Shell-ish tokenizer: whitespace-split with single/double quotes. A backslash
-// is literal everywhere except before `"` inside double quotes, where it
-// escapes the quote — Windows paths keep their separators. Null on an
+// Shell-ish tokenizer: whitespace-split with single/double quotes. Backslashes
+// not followed by `"` are literal, so Windows separators survive; a run of them
+// before `"` collapses pairs (`\\` → `\`) like a POSIX double-quoted string, so
+// an odd leftover escapes the quote and an even run closes it. Null on an
 // unterminated quote.
 function tokenize(line: string): null | string[] {
   const tokens: string[] = []
@@ -67,11 +68,32 @@ function tokenize(line: string): null | string[] {
   for (let i = 0; i < line.length; i++) {
     const ch = line[i]
 
-    if (quote) {
+    if (quote === '"' && ch === '\\') {
+      let end = i
+
+      while (line[end] === '\\') {
+        end++
+      }
+
+      const count = end - i
+
+      if (line[end] === '"') {
+        current += '\\'.repeat(count >> 1)
+
+        if (count % 2 === 1) {
+          current += '"'
+        } else {
+          quote = null
+        }
+
+        i = end
+      } else {
+        current += line.slice(i, end)
+        i = end - 1
+      }
+    } else if (quote) {
       if (ch === quote) {
         quote = null
-      } else if (ch === '\\' && quote === '"' && line[i + 1] === '"') {
-        current += line[++i]
       } else {
         current += ch
       }

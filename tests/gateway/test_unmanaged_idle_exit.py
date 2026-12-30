@@ -107,22 +107,34 @@ async def test_queued_work_clients_adapters_and_cron_each_keep_it_up(tmp_path, m
         db.close()
 
 
-def test_a_subagent_owed_an_automatic_resume_keeps_it_up(tmp_path, monkeypatch):
-    """A stop that promised ``delegation.auto_resume`` a resume is this gateway's duty until it resumes or
-    reports its give-up; an expired-and-reported or never-promised record is not."""
+def test_a_subagent_owed_an_automatic_resume_keeps_it_up_only_while_this_gateway_can_resume_it(tmp_path, monkeypatch):
     from persistence.authority.subagents import SubagentState, SubagentWrite
     runner, _home, db, _stops = _runner(tmp_path, monkeypatch)
+    [authority] = runner.session_authorities
+
+    def child(sid, **document):
+        write = SubagentWrite(state=SubagentState.RESUMABLE, pinned=True, stop_cause=None, owner_pid=1,
+                              owner_started_at=1, document={"unit_id": f"u-{sid}", **document}, expires_at=None)
+        assert db.coordination.put_subagent(subagent_id=sid, write=write, expected=None)
+
+    def busy(**kwargs):
+        return run_idle_exit.busy_reason(runner, window=0.2, **kwargs)
     try:
-        def child(sid, **document):
-            write = SubagentWrite(state=SubagentState.RESUMABLE, pinned=True, stop_cause=None, owner_pid=1,
-                                  owner_started_at=1, document={"unit_id": f"u-{sid}", **document}, expires_at=None)
-            assert db.coordination.put_subagent(subagent_id=sid, write=write, expected=None)
         child("free")
         child("gave-up", auto_promised=True, auto_gave_up="r")
-        assert run_idle_exit.busy_reason(runner, window=0.2) is None
+        assert busy() is None
+        runner._auto_resume_pass_running = True  # claimed, not dispatched yet
+        assert busy() == "subagent resume starting"
+        runner._auto_resume_pass_running = False
         child("owed", auto_promised=True)
-        reason = run_idle_exit.busy_reason(runner, window=0.2)
-        assert reason and "subagent resume owed" in reason
+        assert "subagent resume owed" in busy()
+        # A dependency restart: an attached client starts the gateway that takes the promise over; alone, nobody would.
+        assert "subagent resume owed" in busy(count_clients=False)
+        runner._idle_exit_clients = 1
+        assert busy(count_clients=False) is None
+        runner._idle_exit_clients = 0
+        authority.retiring = True  # no longer scheduled here: waiting would never end
+        assert busy() is None
     finally:
         db.close()
 

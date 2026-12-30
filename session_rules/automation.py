@@ -14,6 +14,15 @@ from typing import Any, Optional
 DEFAULT_MAX_TURNS = 250
 
 
+def _load_state_dict(raw: str) -> dict[str, Any] | None:
+    """Decode persisted automation state, returning ``None`` for corrupt payloads."""
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def goal_round_key(state: Any) -> str:
     """The goal round a continuation serves (the goal's identity and its round), as a digest so no
     goal text lands in an admission id."""
@@ -139,7 +148,9 @@ class GoalState:
 
     @classmethod
     def from_json(cls, raw: str) -> GoalState:
-        data = json.loads(raw)
+        data = _load_state_dict(raw)
+        if data is None:
+            return cls(goal="", status="paused")
         raw_subgoals = data.get("subgoals") or []
         ints = {k: int(data.get(k) or 0) for k in ("turns_used", "consecutive_parse_failures", "consecutive_transport_failures", "waiting_on_delegations")}
         floats = {k: float(data.get(k) or 0.0) for k in ("created_at", "last_turn_at", "waiting_until", "waiting_since")}
@@ -189,7 +200,9 @@ class HeartbeatState:
 
     @classmethod
     def from_json(cls, raw: str) -> HeartbeatState:
-        data = json.loads(raw)
+        data = _load_state_dict(raw)
+        if data is None:
+            return cls(prompt="", interval_seconds=0, status="paused")
         return cls(**{name: coerce(data.get(name) or default) for name, (coerce, default) in _STATE_FIELDS.items()})
 
 
@@ -234,7 +247,9 @@ class LoopState:
 
     @classmethod
     def from_json(cls, raw: str) -> LoopState:
-        data = json.loads(raw)
+        data = _load_state_dict(raw)
+        if data is None:
+            return cls(prompt="", status="paused")
         route = data.get("route")
         kwargs: dict[str, Any] = {
             "prompt": data.get("prompt", ""),

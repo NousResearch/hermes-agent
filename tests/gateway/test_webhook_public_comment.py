@@ -56,6 +56,9 @@ def posted(tmp_path_factory):
     ('agent', 'plain-401', [NEUTRAL]),
     ('agent', 'answered', [REVIEW]),
     ('proxy', 'single-review', [KEPT]),
+    ('proxy', 'no-answer', [NEUTRAL]),
+    ('proxy', 'partial-answer', [REVIEW]),
+    ('proxy', 'window-full', [KEPT]),
     ('proxy', 'streamed-error', [KEPT]),
     ('proxy', 'streamed-cancelled', [KEPT]),
     ('proxy', 'bare-error', [KEPT]),
@@ -132,14 +135,27 @@ async def _probe(mode, home):
             if 'HOLD' in json.dumps(body['messages']):
                 await gate.wait()
             frames, done = [*_WORDS, _chunk({}, 'stop')], True
-        elif mode == 'proxy' and scenario == 'single-review':
+        elif mode == 'proxy' and scenario in ('single-review', 'no-answer', 'partial-answer', 'window-full'):
+            from agent.turn_truncation import _CEILING_NO_TEXT, _WINDOW_FILLED, partial_result
             from gateway.platforms.api_server import APIServerAdapter, ThreadSafeAsyncQueue
             remote = APIServerAdapter(PlatformConfig(enabled=True, token='loopback-only'))
             queue = ThreadSafeAsyncQueue()
-            queue.put_nowait(REVIEW)
+            if scenario == 'single-review':
+                queue.put_nowait(REVIEW)
+                outcome_result = _HERMES['hermes']
+            elif scenario == 'window-full':
+                notice = _WINDOW_FILLED.format(prompt=199990, ctx=200000)
+                outcome_result = partial_result([], 1, f'{REVIEW}\n\n{notice}',
+                                                'Prompt used 199990 of 200000 context tokens; no room to answer',
+                                                answer_kept=True)
+                outcome_result['answer_text'] = REVIEW
+            else:
+                kept = scenario == 'partial-answer'
+                outcome_result = partial_result([], 4, REVIEW if kept else _CEILING_NO_TEXT,
+                                                'Response remained truncated after 4 continuation attempts', answer_kept=kept)
             queue.put_nowait(None)
             result = asyncio.get_running_loop().create_future()
-            result.set_result((_HERMES['hermes'], {}))
+            result.set_result((outcome_result, {}))
             return await remote._write_sse_chat_completion(request, 'c', 'stub-model', 1, queue, result)
         elif mode == 'proxy':
             frames, done = _PROXY_STREAMS[scenario]
@@ -251,7 +267,7 @@ async def _probe(mode, home):
                 gate.set()
                 await settled()
             else:
-                names = {'proxy': ['single-review', *_PROXY_STREAMS, 'log:error-as-content'], 'budget': ['empty'], 'agent': [
+                names = {'proxy': ['single-review', 'no-answer', 'partial-answer', 'window-full', *_PROXY_STREAMS, 'log:error-as-content'], 'budget': ['empty'], 'agent': [
                     'markdown-401', 'dropped-401', 'dropped-402', 'dropped-invalid', 'closed-401', 'stalled-tool-401', 'window-full', 'quoting-401',
                     'plain-401', 'answered', 'recovered', 'log:closed-401']}[mode]
                 for name in names:

@@ -52,16 +52,20 @@ class ProxyStreamEnding:
     def __init__(self) -> None:
         self.cause = ""
         self.pieces, self.from_hermes = 0, False
+        self.answer_prefix: int | None = None
 
     def note(self, frame: dict, content: Any) -> None:
         """Read one stream frame. A length stop also carries an ``error``, but its text is the reply."""
         self.pieces += bool(content)
         choices, error = frame.get("choices"), frame.get("error")
         finish = choices[0].get("finish_reason") if choices else "error" if error else None
-        if finish in ("error", "cancelled"):
+        extra = frame.get("hermes")
+        prefix = extra.get("answer_prefix_chars") if isinstance(extra, dict) else None
+        if type(prefix) is int and prefix >= 0:
+            self.answer_prefix = prefix
+        if finish in ("error", "cancelled") or (finish == "length" and self.answer_prefix == 0):
             message = error.get("message") if isinstance(error, dict) else error
             self.cause = str(message or f"no details sent (finish_reason={finish})")
-            extra = frame.get("hermes")
             self.from_hermes = "hermes" in frame and not (isinstance(extra, dict) and extra.get("content_streamed") is True)
 
     def settle(self, text: str, cut_off: str, proxy: str) -> dict[str, Any]:
@@ -70,6 +74,8 @@ class ProxyStreamEnding:
         anything sends its own failure copy as one content frame: that is not an answer."""
         if self.cause:
             logger.warning("Proxy stream from %s ended in an error: %s", proxy, self.cause[:500])
+            if self.answer_prefix is not None:
+                return {"proxy_error": True, "answer_text": text[:self.answer_prefix]}
         runtime_text = bool(self.cause) and (self.cause in text or (self.from_hermes and self.pieces == 1))
         kept = {"answer_text": text} if (self.cause or cut_off) and not runtime_text else {}
         return {"proxy_error": bool(self.cause) or not text, **kept}

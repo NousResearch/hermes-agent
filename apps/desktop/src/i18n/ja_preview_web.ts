@@ -8,7 +8,8 @@ export const jaPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   appFailedToBoot: 'プレビューアプリの起動に失敗しました',
   serverNotFound: 'サーバーが見つかりません',
   siteSignInTitle: 'このサイトにサインイン',
-  siteSignInBody: 'このサイトがユーザー名とパスワードを求めています。この要求はサイトからのもので、Hermes からのものではありません。',
+  siteSignInBody:
+    'このサイトがユーザー名とパスワードを求めています。この要求はサイトからのもので、Hermes からのものではありません。',
   siteSignInUser: 'ユーザー名',
   siteSignInPassword: 'パスワード',
   siteSignInRetry: 'サイトがこのユーザー名とパスワードを受け付けませんでした。もう一度お試しください。',

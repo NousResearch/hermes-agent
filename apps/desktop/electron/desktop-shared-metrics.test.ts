@@ -73,5 +73,8 @@ test('a packaged apply reports the step its strategy reached, and a checkout is 
   await expect(metrics.trackUpdateApply(null, failing('checkout'))).rejects.toThrow('no')
   await expect(metrics.trackUpdateApply(failing('microsoft-store'), failing('microsoft-store'))).rejects.toThrow('no')
   expect(seen).toEqual(['undefined', 'function'])
-  expect(handlers.get('hermes:updates:metric:take')!({})).toMatchObject({ failed_stage: 'apply', failure_class: 'unknown' })
+  expect(handlers.get('hermes:updates:metric:take')!({})).toMatchObject({
+    failed_stage: 'apply',
+    failure_class: 'unknown'
+  })
 })

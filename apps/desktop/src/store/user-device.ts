@@ -27,7 +27,11 @@ import { atom } from 'nanostores'
 import { hostHas } from '@/lib/host-capabilities'
 
 import type { UserDeviceBridge } from '../../electron/user-device/bridge-types'
-import { DEVICE_PORTAL_AGENT_CHANGED, DEVICE_TARGET_CHANGED, userDeviceTargetKey } from '../../electron/user-device/target'
+import {
+  DEVICE_PORTAL_AGENT_CHANGED,
+  DEVICE_TARGET_CHANGED,
+  userDeviceTargetKey
+} from '../../electron/user-device/target'
 
 import { $deviceConsents, type DeviceConsentRequest } from './device-consents'
 import { respondToServerRequest } from './server-requests'

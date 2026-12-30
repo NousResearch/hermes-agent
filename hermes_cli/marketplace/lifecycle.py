@@ -10,6 +10,7 @@ profile backup or uninstall dependencies. Never force-install over a live profil
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -57,6 +58,7 @@ from hermes_cli.plugin_catalog import _normalize_repo
 from hermes_cli.profile_distribution import MANIFEST_FILENAME
 from hermes_time import now as hermes_now
 from pm.filesystem import lock_path
+from utils.atomic_rename import publish_file_exclusive
 from utils.files import fsync_directory
 
 _PENDING = ".market-update.json"
@@ -650,6 +652,34 @@ def _plan(
     )
 
 
+# What a link or a no-replace rename answers where the platform or the filesystem has neither.
+_NO_EXCLUSIVE_PUBLISH = frozenset(
+    {
+        errno.EPERM,
+        errno.EACCES,
+        errno.EINVAL,
+        errno.ENOSYS,
+        errno.ENOTSUP,
+        errno.EOPNOTSUPP,
+    }
+)
+
+
+def _publish_new(tmp: str, path: Path) -> None:
+    """Move the complete *tmp* to *path* unless something is there. Leaves no lock file beside it: the caller
+    holds the profile's update lock, or the profile is not published yet."""
+    try:
+        created = publish_file_exclusive(tmp, str(path))
+    except (AttributeError, OSError) as exc:  # Termux's Python has no os.link
+        if isinstance(exc, OSError) and exc.errno not in _NO_EXCLUSIVE_PUBLISH:
+            raise
+        created = not os.path.lexists(path)
+        if created:
+            os.replace(tmp, path)  # A real permission problem fails here again.
+    if not created:
+        raise StalePreview("Agent content changed during update")
+
+
 def _publish(home: Path, write: _Write) -> None:
     """Check the preimage immediately before publication; never clobber a new file."""
     path = checked_path(home, write.key)
@@ -671,7 +701,7 @@ def _publish(home: Path, write: _Write) -> None:
         if read_bytes(home, write.key) != write.before:
             raise StalePreview("Agent content changed during update")
         if write.before is None:
-            os.link(tmp, path)
+            _publish_new(tmp, path)
         else:
             os.replace(tmp, path)
         fsync_directory(path.parent)

@@ -1,6 +1,8 @@
 """Marketplace upgrades must not turn a personalized routine back into a template."""
 
+import errno
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -16,6 +18,7 @@ from hermes_cli import profile_distribution as dist
 from hermes_cli.marketplace.ownership import RECEIPT, read_baseline, release_skill
 from tools import skill_revocation
 from tui_gateway.launch_profile_policy import profile_config_scope
+from utils import atomic_rename
 
 PULSE = "5a03f8a7b2a4"
 STORE = "cron/jobs.json"
@@ -1097,3 +1100,135 @@ def test_a_recall_during_an_interrupted_update_pauses_the_routine_it_added(
     # Without a readable marker only the receipt says what the package put here.
     assert recall_pauses(home) == ({PULSE} if damaged else {PULSE, "fresh"})
     assert "mine" in enabled(home)
+
+
+NO_LINKS = {
+    "links work": None,
+    "no os.link": AttributeError,
+    "links unsupported": errno.EOPNOTSUPP,
+    "links not permitted": errno.EPERM,
+}
+
+
+def limit_links(monkeypatch, links, *, renames=True):
+    """Give this host the *links* and no-replace *renames* of another."""
+    link, rename = os.link, atomic_rename.rename_noreplace
+
+    def refuse(code, path):
+        raise OSError(code, os.strerror(code), str(path))
+
+    def limited_link(src, dst, **kwargs):
+        return link(src, dst, **kwargs) if links is None else refuse(links, dst)
+
+    if links is AttributeError:
+        monkeypatch.delattr(os, "link")
+    else:
+        monkeypatch.setattr(os, "link", limited_link)
+    monkeypatch.setattr(
+        atomic_rename,
+        "rename_noreplace",
+        rename if renames else lambda src, dst: refuse(errno.EINVAL, dst),
+    )
+
+
+def stray(home):
+    """Lock and temporary files outside the two places Marketplace and cron keep theirs."""
+    kept = {".market-update.lock", "cron/.jobs.lock"}
+    return [
+        name
+        for path in home.rglob("*")
+        if (name := path.relative_to(home).as_posix()) not in kept
+        and not name.startswith("skills/.locks")
+        and (name.endswith(".lock") or path.name.startswith(".market-"))
+        and name != RECEIPT
+    ]
+
+
+@pytest.mark.parametrize("renames", [True, False], ids=["rename", "no rename"])
+@pytest.mark.parametrize("links", NO_LINKS.values(), ids=NO_LINKS)
+def test_an_update_needs_no_hard_links_and_leaves_no_files_behind(
+    tmp_path, monkeypatch, links, renames
+):
+    old, new = package(tmp_path, "1.0.0"), package(tmp_path, "2.0.0")
+    put(new, OTHER, "new skill")
+    (new / OTHER).chmod(0o755)
+    limit_links(monkeypatch, links, renames=renames)
+    home = install(tmp_path, old)
+    assert not stray(home)
+    review = market.preview_update(home, new)
+    publish = market._publish
+
+    def fail_receipt(home, write):
+        if write.key == RECEIPT:
+            raise OSError("disk full")
+        publish(home, write)
+
+    with monkeypatch.context() as m:
+        m.setattr(market, "_publish", fail_receipt)
+        with pytest.raises(OSError, match="disk full"):
+            market.apply_update(home, new, expected_token=review.token)
+    assert not stray(home) and not (home / OTHER).exists()
+
+    interrupted(home, new, monkeypatch)
+    assert stray(home) == [".market-update.json"]
+    assert review_apply(home, new).recovering
+    assert committed_version(home) == "2.0.0" and not stray(home)
+    assert (home / OTHER).read_text() == "new skill"
+    assert [p.name for p in (home / OTHER).parent.iterdir()] == ["SKILL.md"]
+
+
+@pytest.mark.parametrize("renames", [True, False], ids=["rename", "no rename"])
+@pytest.mark.parametrize("links", NO_LINKS.values(), ids=NO_LINKS)
+def test_a_file_that_appears_during_an_update_is_never_overwritten(
+    tmp_path, monkeypatch, links, renames
+):
+    home = install(tmp_path, package(tmp_path, "1.0.0"))
+    new = package(tmp_path, "2.0.0")
+    put(new, OTHER, "new skill")
+    review = market.preview_update(home, new)
+
+    publish, read = market._publish, market.read_bytes
+    writing = []
+
+    def track(home, write):
+        writing.append(write.key)
+        publish(home, write)
+
+    def compete_after_the_check(home, key):
+        data = read(home, key)
+        if key == OTHER and writing[-1:] == [OTHER] and data is None:
+            put(home, OTHER, "mine")
+        return data
+
+    with monkeypatch.context() as m:
+        limit_links(m, links, renames=renames)
+        m.setattr(market, "_publish", track)
+        m.setattr(market, "read_bytes", compete_after_the_check)
+        with pytest.raises(market.StalePreview):
+            market.apply_update(home, new, expected_token=review.token)
+    assert (home / OTHER).read_text() == "mine" and not stray(home)
+    assert committed_version(home) == (home / SKILL).read_text() == "1.0.0"
+    assert OTHER in review_apply(home, new).conflicts
+    assert (home / OTHER).read_text() == "mine"
+
+
+def test_a_receipt_already_there_is_kept_without_hard_links(tmp_path, monkeypatch):
+    home = install(tmp_path, package(tmp_path, "1.0.0"))
+    before = snapshot(home)
+    monkeypatch.delattr(os, "link")
+    with pytest.raises(market.StalePreview):
+        market.record_install(home, home)
+    assert snapshot(home) == before
+
+
+def test_other_link_failures_still_stop_the_update(tmp_path, monkeypatch):
+    home = install(tmp_path, package(tmp_path, "1.0.0"))
+    new = package(tmp_path, "2.0.0")
+    review = market.preview_update(home, new)
+    before = snapshot(home)
+    limit_links(monkeypatch, errno.ENOSPC)
+    with pytest.raises(OSError) as failed:
+        market.apply_update(home, new, expected_token=review.token)
+    assert failed.value.errno == errno.ENOSPC
+    after = snapshot(home)
+    assert {k: after[k] for k in before} == before and not stray(home)

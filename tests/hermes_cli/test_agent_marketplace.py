@@ -1,6 +1,8 @@
 """A catalog install publishes one complete profile, never a partially configured bot."""
 
+import errno
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -846,6 +848,56 @@ def test_x_pulse_setup_names_the_optional_xai_key(shipped, monkeypatch):
         ("env", "XAI_API_KEY", False, "needs_setup")
     ]
     assert "sign-in" in rows[0]["description"]
+
+
+@pytest.mark.parametrize("links", ["missing", errno.EOPNOTSUPP, errno.EPERM, "normal"])
+def test_add_and_update_need_no_hard_links(shipped, monkeypatch, tmp_path, links):
+    from hermes_cli.marketplace import ownership
+    from hermes_cli.marketplace.updates import (
+        apply_market_update,
+        preview_market_update,
+    )
+
+    def refuse(src, dst, **kwargs):
+        raise OSError(links, os.strerror(links), str(dst))
+
+    if links == "missing":
+        monkeypatch.delattr(os, "link")
+    elif links != "normal":
+        monkeypatch.setattr(os, "link", refuse)
+    client, home = shipped
+    result = client.post(URL, json={"id": "x-pulse", "name": "my-agent"})
+    assert result.status_code == 200, result.text
+    dest = home / "profiles/my-agent"
+    first = ownership.read_baseline(dest)
+    assert first and not list(dest.rglob(".market-ownership.json.*"))
+
+    root = tmp_path / "newer"
+    shutil.copytree(BUNDLED.parent, root / "agent-catalog")
+    package = root / "agent-catalog/bundled/x-pulse"
+    listing = root / "agent-catalog/x-pulse.yaml"
+    for path in (package / "distribution.yaml", listing):
+        text = path.read_text(encoding="utf-8")
+        assert first.version in text
+        path.write_text(text.replace(first.version, "99.0.0"), encoding="utf-8")
+    skill = next((package / "skills").glob("*/SKILL.md")).parent
+    (skill / "references").mkdir(exist_ok=True)
+    (skill / "references/added.md").write_text("New in this release", encoding="utf-8")
+    monkeypatch.setattr(_startup_fast, "project_root_str", lambda: str(root))
+    review = preview_market_update("x-pulse", "my-agent")
+    assert review and review["can_apply"], review
+    apply_market_update("x-pulse", "my-agent", expected_token=review["token"])
+    after = ownership.read_baseline(dest)
+    assert after and after.version == "99.0.0"
+    added = dest / "skills" / skill.name / "references/added.md"
+    assert added.read_text(encoding="utf-8") == "New in this release"
+    locks = {p.relative_to(dest).as_posix() for p in dest.rglob("*.lock")}
+    assert {n for n in locks if not n.startswith("skills/.locks/")} <= {
+        ".market-update.lock",
+        "cron/.jobs.lock",
+        "config.yaml.lock",
+    }
+    assert not (dest / ".market-update.json").exists()
 
 
 @pytest.mark.parametrize(

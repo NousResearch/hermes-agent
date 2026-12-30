@@ -166,6 +166,10 @@ def _bundled_rg() -> Optional[str]:
 # ("rg: ...", indented carets) never match.
 _SEARCH_OUTPUT_RE = re.compile(r'^([A-Za-z]:)?[^\s:][^\n]*?[:\-]\d|^[^\s:][^\s]*$')
 
+# ``--null`` ends the path with a NUL, so dates and clock times in a path or a line are not read as the line number.
+# ``:`` after the number is a match, ``-`` a context row.
+_FRAMED_ROW_RE = re.compile(r"^([^\0]+)\0(\d+)([:-])(.*)$")
+
 # Prefixed to every STDOUT line of a files_only search (before stderr joins it), so a
 # file name of any shape is told apart from a diagnostic or banner without guessing.
 _FILE_ROW_MARK = "@hermes-file@ "
@@ -191,6 +195,9 @@ def _split_tool_diagnostics(output: str, *, row_mark: str = "") -> tuple[str, st
             continue
         if row_mark:
             (payload.append(line[len(row_mark):]) if line.startswith(row_mark) else diagnostics.append(line))
+        # A row framed by NUL after its path is payload whatever that path holds.
+        elif _FRAMED_ROW_RE.match(line):
+            payload.append(line)
         # Prefix check first: a match path can contain "-<digit>" (".../pytest-686/...").
         elif line.lstrip().startswith(("rg: ", "grep: ", "find: ")):
             diagnostics.append(line)
@@ -632,6 +639,9 @@ def _parse_search_output(result, output_mode: str, limit: int, offset: int,
     matches: list[SearchMatch] = []
     for line in lines:
         if line == "--":
+            continue
+        if framed := _FRAMED_ROW_RE.match(line):
+            matches.append(_preview_row(framed[1], int(framed[2]), framed[4], is_context=framed[3] == "-"))
             continue
         m = _MATCH_LINE_RE.match(line)
         if m:
@@ -1583,6 +1593,8 @@ class Searcher:
             cmd_parts.append(crlf)
         if context > 0:
             cmd_parts.extend(["-C", str(context)])
+            if output_mode not in _OUTPUT_MODE_FLAGS:
+                cmd_parts.append("--null")
         cmd_parts.extend(self._rg_exclusion_globs(path))
         if file_glob:
             cmd_parts.extend(_rg_name_filter_words(file_glob, self.shell.quote))
@@ -1660,6 +1672,9 @@ class Searcher:
             parts.append("-i")
         if context > 0:
             parts.extend(["-C", str(context)])
+            if output_mode not in _OUTPUT_MODE_FLAGS:  # BusyBox grep lacks --null, its cut turns NUL into LF
+                parts.append("$(echo x | grep -q --null x 2>/dev/null"
+                             " && ! printf 'a\\0b\\n' | cut -c1-5 | grep -qa '^a$' && echo --null)")
         if file_glob:
             parts.extend(["--include", self.shell.quote(file_glob)])
         if output_mode in _OUTPUT_MODE_FLAGS:

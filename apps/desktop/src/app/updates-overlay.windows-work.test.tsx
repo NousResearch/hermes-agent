@@ -14,6 +14,7 @@ import {
   setUpdateOverlayOpen,
   startActiveUpdate
 } from '@/store/updates'
+import { stubMenuDomApis } from '@/test/jsdom'
 
 import { UpdatesOverlay } from './updates-overlay'
 
@@ -57,6 +58,7 @@ const restart = () => screen.getByRole('button', { name: 'Restart to update' })
 describe('a Windows app update while Hermes is working', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    stubMenuDomApis()
     check.mockResolvedValue(status)
     // As Electron answers: stopped for the work until the user confirms.
     apply.mockImplementation(async (opts?: { confirmActiveWork?: boolean }) =>
@@ -90,6 +92,21 @@ describe('a Windows app update while Hermes is working', () => {
     fireEvent.click(restart())
     await waitFor(() => expect($updateApply.get().applying).toBe(true))
     expect(apply.mock.calls).toEqual([[{}], [{ confirmActiveWork: true }]])
+  })
+
+  it.each([false, true] as const)('keeps a short window able to scroll, and brings the work into view (portal=%s)', async portal => {
+    const scrolled = vi.spyOn(Element.prototype, 'scrollIntoView')
+    $shellChoice.set(portal)
+    act(() => setUpdateOverlayOpen(true))
+
+    const body = (await screen.findByRole('dialog')).querySelector('[data-dialog-body]')
+    expect(body?.className).toContain('overflow-y-auto')
+    expect(body?.className).not.toContain('overflow-hidden')
+    expect(scrolled).not.toHaveBeenCalled()
+
+    fireEvent.click(restart())
+    const heading = await screen.findByText('1 active task is running')
+    expect(scrolled.mock.contexts.some(el => (el as Element).contains(heading))).toBe(true)
   })
 
   it('asks again when the dialog is opened later, as other work may be running by then', async () => {

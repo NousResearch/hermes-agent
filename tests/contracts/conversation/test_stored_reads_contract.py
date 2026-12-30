@@ -276,6 +276,32 @@ def test_latest_outcomes_read_the_newest_of_a_reply_a_failed_turn_and_a_refusal(
     assert latest() == {S: "Refused by the filter."}
 
 
+def test_latest_outcomes_skip_the_text_beside_tool_calls_however_many(backend, scope_a):
+    store, _ = _store(backend, scope_a, "send it", "Report sent.", "and Tuesday's")
+    for i in range(9):
+        store.messages.append(S, NewMessage(role="assistant", content=f"Let me fetch part {i}", timestamp=ts(10 + i), tool_calls=[
+            {"id": f"c{i}", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}]))
+    assert store.sessions.latest_outcomes([S]) == {S: "Report sent."}
+    assert store.sessions.picker_session_facts([], [], [S]).last_replies == {S: "Let me fetch part 8"}
+
+
+def test_latest_outcomes_fall_back_over_compression_only(backend, scope_a):
+    store, _ = _store(backend, scope_a, "send it", "Report sent.")
+    carried = [NewMessage(role="user", content="and Tuesday's", timestamp=ts(3))]
+    tip, last = SessionId("stored-reads-tip"), SessionId("stored-reads-last")
+    for parent, child in ((S, tip), (tip, last)):
+        store.lineage.publish_compression_child(parent, CompressionChild(session_id=child, source="cli"), carried,
+                                                require_compression_lease=False)
+    forks = {marker: SessionId(f"stored-reads{marker}") for marker in ("_branched_from", "_delegate_from", "_reset_from")}
+    for marker, sid in forks.items():
+        store.sessions.create(NewSession(session_id=sid, source="cli", parent_session_id=S, model_config={marker: str(S)}))
+    tool = SessionId("stored-reads-tool")
+    store.sessions.create(NewSession(session_id=tool, source="tool", parent_session_id=S))
+    assert store.sessions.latest_outcomes([S, last, tool, *forks.values()]) == {S: "Report sent.", last: "Report sent."}
+    store.messages.append(last, NewMessage(role="assistant", content="Tuesday's is sent.", timestamp=ts(4)))
+    assert store.sessions.latest_outcomes([last]) == {last: "Tuesday's is sent."}
+
+
 def test_picker_last_reply_shows_a_tool_calling_reply_the_transcript_shows(backend, scope_a):
     # A tool-calling assistant row is live work even when its text opens like a reworded handoff;
     # the picker must not read the missing column as "no tool calls" and hide it (#132934).

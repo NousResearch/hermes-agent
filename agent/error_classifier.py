@@ -782,17 +782,17 @@ _OVERFLOW_AS_5XX_RULES = (
     (_CONTEXT_OVERFLOW_PATTERNS, _V_CONTEXT_OVERFLOW),
 )
 
-# 404: Nous API surfaces credit depletion as a paid model vanishing from the
-# Free Tier (billing, not missing model); policy block before model_not_found.
-_404_RULES = (
-    (_403_404_WALL_PATTERNS, _V_BILLING), (_PROVIDER_POLICY_BLOCKED_PATTERNS, _V_POLICY_BLOCKED),
+# A fallback would hide an LM Studio ejection, even when wrapped in "model not found".
+_MODEL_ACCESS_RULES = (
+    (_PROVIDER_POLICY_BLOCKED_PATTERNS, _V_POLICY_BLOCKED),
+    (("model unloaded", "model not loaded", "no model loaded", "no models loaded", "no chat-capable models"),
+     _v(_R.model_not_found, retryable=False, should_fallback=False)),
     (_MODEL_NOT_FOUND_MATCHERS, _V_MODEL_NOT_FOUND),
 )
-
-# 400 tail after the deterministic request-shape checks. Some providers return
-# model-not-found / rate-limit / billing as 400 instead of 404/429/402.
-_400_TAIL_RULES = _OVERFLOW_AS_5XX_RULES + (
-    (_PROVIDER_POLICY_BLOCKED_PATTERNS, _V_POLICY_BLOCKED), (_MODEL_NOT_FOUND_MATCHERS, _V_MODEL_NOT_FOUND),
+# Nous can report depleted free-tier credits as a paid model vanishing (404).
+_404_RULES = ((_403_404_WALL_PATTERNS, _V_BILLING),) + _MODEL_ACCESS_RULES
+# Some providers return 400 instead of 404/429/402. Check request shape first.
+_400_TAIL_RULES = _OVERFLOW_AS_5XX_RULES + _MODEL_ACCESS_RULES + (
     (_RATE_LIMIT_PATTERNS, _V_RATE_LIMIT), (_BILLING_PATTERNS, _billing_hints),
 )
 
@@ -813,7 +813,7 @@ _MESSAGE_TAIL_RULES = (
     (_OVERLOADED_PATTERNS, _V_OVERLOADED), (_ACCOUNT_WALL_PATTERNS, _billing_hints),
     (_RATE_LIMIT_PATTERNS, _V_RATE_LIMIT), (_EMPTY_PROVIDER_RESPONSE_PATTERNS, _V_SERVER_ERROR),
     (_CONTEXT_OVERFLOW_PATTERNS, _V_CONTEXT_OVERFLOW), (_AUTH_PATTERNS, _V_AUTH_ROTATE),
-    (_PROVIDER_POLICY_BLOCKED_PATTERNS, _V_POLICY_BLOCKED), (_MODEL_NOT_FOUND_MATCHERS, _V_MODEL_NOT_FOUND),
+    *_MODEL_ACCESS_RULES,
     (_TIMEOUT_MESSAGE_PATTERNS, _V_TIMEOUT), (_CONNECTION_MESSAGE_PATTERNS, _V_TIMEOUT),
 )
 

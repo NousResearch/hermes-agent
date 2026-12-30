@@ -294,6 +294,9 @@ function catalogScope({ connectionId, profile }: CatalogRoute, installed = true)
 }
 
 /** The profile routing tag and the body/query copy name must never disagree. */
+/** A first check can take well over ten seconds: it may have to download the package. */
+const SETUP_CHECK_TIMEOUT_MS = 60_000
+
 export function getCatalogSetup(id: string, route: CatalogRoute, installed: boolean) {
   const params = new URLSearchParams({ id })
   if (installed) {
@@ -302,7 +305,7 @@ export function getCatalogSetup(id: string, route: CatalogRoute, installed: bool
   return hermesApi<CatalogSetup>({
     ...catalogScope(route, installed),
     path: `/api/profiles/catalog/setup?${params}`,
-    timeoutMs: PROFILE_CREATE_TIMEOUT_MS
+    timeoutMs: SETUP_CHECK_TIMEOUT_MS
   })
 }
 

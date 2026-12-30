@@ -1226,3 +1226,22 @@ it.each([
     expect(screen.queryByRole('button', { name })).toBeNull()
   }
 })
+
+it('gives up on a setup check that gets no answer, and really asks again', async () => {
+  let answer = false
+  mount([], name => {
+    if (!answer) {
+      throw new Error('Request timed out after 60000ms: /api/profiles/catalog/setup')
+    }
+    return setup(name)
+  })
+  await screen.findByText('Hermes didn’t answer on this machine.')
+  const checks = () => api.mock.calls.map(([call]) => call).filter(call => call.path.startsWith(`${catalog}/setup?`))
+  // The limit ends the request itself. Otherwise a retry would join the one that hangs.
+  expect(checks().map(call => call.timeoutMs)).toEqual([60_000])
+  answer = true
+  await click('Try again')
+  await waitFor(async () => expect((await button('Add agent')).disabled).toBe(false))
+  expect(checks()).toHaveLength(2)
+  expect(screen.queryByText('Hermes didn’t answer on this machine.')).toBeNull()
+})

@@ -74,6 +74,8 @@ export interface AppPackProps {
   update?: AppPackUpdate
   loading?: boolean
   failed?: boolean
+  /** What to say when it failed. */
+  failure?: string
   busy?: boolean
   onBusyChange?: (busy: boolean) => void
 }
@@ -360,6 +362,7 @@ export function useAppPack({
   actions,
   loading,
   failed: loadFailed,
+  failure: loadFailure,
   busy,
   onBusyChange
 }: AppPackProps) {
@@ -678,7 +681,7 @@ export function useAppPack({
     return (
       <div className="app-pack-actions">
         {failed || (error && !dependencies.some(item => keyOf(item) === error.key)) ? (
-          <p role="alert">{error?.message ?? c.refreshError}</p>
+          <p role="alert">{(loadFailed && loadFailure) || (error?.message ?? c.refreshError)}</p>
         ) : null}
         {!failed && !loading && optionalOnly && ready < dependencies.length && <p>{c.fallback}</p>}
         {(loading || (working && !dependencies.some(item => keyOf(item) === working))) && (

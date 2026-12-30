@@ -113,19 +113,32 @@ def redact_authorization_headers(text: str, mask, is_opaque) -> str:
     return redact_quoted_authorization(_AUTH_HEADER_RE.sub(sub, text), mask, is_reference_value, is_opaque)
 
 
+# What follows a ``,`` ``;`` ``|`` that ends a value: white space, a quote, a bracket, the end or a ``name=value`` field.
+# The field needs its value: ``12|opaque=`` ends in base64 padding.
+_AFTER_FIELD = r"(?:[\s\"'`&\\()<>{},;|]|$|[A-Za-z_][\w.\-]*+=\\*[\"']?[^\s\"'`&\\()<>{},;|=])"
 # ``authorization=Bearer <key>`` / ``API_TOKEN="Bearer <key>"``: the assignment passes in agent/redact.py read an
 # unquoted value up to the first space, so they mask the scheme word and leave the credential.
 _SCHEME_ASSIGN_RE = re.compile(
-    r"(?<![\w.\-])(?P<key>[\w.\-]++)(?P<sep>\s*=\s*\\*[\"']?)"
+    r"(?<![\w.\-])(?P<key>[\w.\-]++)(?P<sep>[^\S\r\n]*=[^\S\r\n]*\\*[\"']?)"
     r"(?P<scheme>(?:bearer|basic|bot|token|digest|negotiate|ntlm|oauth)[ \t]+)"
-    r"(?P<cred>[A-Za-z0-9+/][^\s\"'`&\\()<>{}]*+)",
+    # ``,`` ``;`` ``|`` belong to the credential (``12|opaque``) unless they end it (_AFTER_FIELD).
+    r"(?P<cred>[A-Za-z0-9+/_\-~.](?:[^\s\"'`&\\()<>{},;|]"
+    r"|[,;|](?!" + _AFTER_FIELD + r"))*+)",
     re.IGNORECASE)
 _SCHEME_ASSIGN_GATE_RE = re.compile(r"=\s*\\*[\"']?(?:bearer|basic|bot|token|digest|negotiate|ntlm|oauth)[ \t]", re.IGNORECASE)
 # ``token``, ``basic`` and ``bot`` are variable names and words too (``token = token + char``, ``auth = basic
 # authentication``), so what follows counts as a credential only with a digit in it. ``YOUR_API_KEY_1`` is a metavar.
-_SCHEME_CREDENTIAL_RE = re.compile(r"(?![A-Z][A-Z0-9]*_[A-Z0-9_]*+(?![\w.~+/=\-]))(?=[^\d\s]*\d)\S{6}")
+_SCHEME_CREDENTIAL_RE = re.compile(r"(?!_*+[A-Z][A-Z0-9]*_[A-Z0-9_]*+(?![\w.~+/=\-]))(?=[^\d\s]*\d)\S{6}")
 # Behind an ``authorization`` key also letters that change case more than a name does: ``Basic dXNlcjpwYXNz``.
-_MIXED_CASE_RE = re.compile(r"(?=\S*[a-z][A-Z]\S*[a-z][A-Z])[A-Za-z+/=]{8,}+(?![\w.~\-])")
+# No dot: ``client.getApiKey`` is a name.
+_MIXED_CASE_RE = re.compile(r"(?=\S*[a-z][A-Z]\S*[a-z][A-Z])[A-Za-z+/=_~\-]{8,}+(?!\.?\w)")
+# How a value starts that the pass below has masked. The ENV patterns do not match there: their ``\S+`` would read on
+# through the closing quote and the next fields of a JSON string, ``{"cmd": "API_TOKEN=***", "n": 1}``. They do read on over
+# a lower-case ``password=`` or ``api_key=`` joined to the marker: in mid-line, or behind the ``n`` of an encoded line
+# break, no pattern finds every one of those.
+_JOINED_SECRET_FIELD = (r"(?:\\+[nr]|[&,;|])(?=[\w.\-]*(?:key|token|secret|pass|pw|auth|cred))(?-i:[a-z])[\w.\-]*+"
+                        r"=(?!\\*[\"']?(?:\*{3}|«redacted))")
+MASKED_VALUE_START = rf"\\*[\"']?(?:\*{{3}}(?!{_JOINED_SECRET_FIELD})(?:[\"'`)>}}](?!\w)|\\|$|[&,;|]{_AFTER_FIELD})|«redacted)"
 
 
 def redact_scheme_assignments(text: str, mask, key_is_secret) -> str:
@@ -139,11 +152,14 @@ def redact_scheme_assignments(text: str, mask, key_is_secret) -> str:
         if not _SCHEME_CREDENTIAL_RE.match(m.group("cred")) and not (authorization and _MIXED_CASE_RE.match(m.group("cred"))):
             return m.group(0)
         if authorization:
-            return m.group("key") + m.group("sep") + m.group("scheme") + mask(m.group("cred"))
+            # A head and tail over a credential and the text joined to it would show a short one in full.
+            cred = "" if re.search(r"[,;|]", m.group("cred")) else m.group("cred")
+            return m.group("key") + m.group("sep") + m.group("scheme") + mask(cred)
         if not key_is_secret(m.group("key")):
             return m.group(0)
-        # Masked as one value: the scheme word left alone would be masked again by the next pass.
-        return m.group("key") + m.group("sep") + mask(m.group("scheme") + m.group("cred"))
+        # Masked as one value: the scheme word left alone would be masked again by the next pass. ``mask("")`` is
+        # the marker without a head or tail, which MASKED_VALUE_START knows.
+        return m.group("key") + m.group("sep") + mask("")
 
     return _SCHEME_ASSIGN_RE.sub(sub, text)
 

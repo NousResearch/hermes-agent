@@ -656,7 +656,7 @@ import { registerSignInAnnouncements } from './sign-in-announce'
 import { createSourcePythonBackend, resolveSourceInstallationBackend, type SourceBackend } from './source-backend'
 import { resolveSourcePython } from './source-python'
 import { registerSpellcheckDictionaryIpc } from './spellcheck-dictionary-ipc'
-import { resolveSpellCheckerLanguages } from './spellcheck-languages'
+import { configureSpellChecker } from './spellcheck-languages'
 import { resolveSshBinary, windowsSshEnv } from './ssh-binary'
 import { createBootstrapCoordinator, sshConfigFingerprint } from './ssh-bootstrap-coordinator'
 import { SshConfigProbe } from './ssh-config-probe'
@@ -16241,7 +16241,7 @@ app.whenReady().then(async () => {
   installPreviewPageZoom()
 
   ensureWslWindowsFonts()
-  configureSpellChecker()
+  configureSpellChecker(app, session.defaultSession, rememberLog)
   registerPowerResumeListeners()
   keepAwake.restore()
   void minimizeToTray.start()
@@ -16342,35 +16342,6 @@ app.whenReady().then(async () => {
     }
   })
 })
-
-// Seed Chromium's spellchecker with every language the user writes in. On macOS
-// Electron uses the native spellchecker which ignores this list, but on
-// Windows/Linux Chromium downloads Hunspell dictionaries on demand and won't
-// enable any without an explicit language.
-function configureSpellChecker() {
-  try {
-    const defaultSession = session.defaultSession
-
-    const languages = resolveSpellCheckerLanguages({
-      available: defaultSession.availableSpellCheckerLanguages,
-      locale: app.getLocale(),
-      preferred: app.getPreferredSystemLanguages()
-    })
-
-    defaultSession.setSpellCheckerLanguages(languages)
-    // A dictionary that finishes loading while a window's renderer is starting
-    // never reaches that window. Hand it over again once the page is up;
-    // setting an unchanged list is a no-op, so clear it first.
-    app.on('browser-window-created', (_event, window) => {
-      window.webContents.once('did-finish-load', () => {
-        defaultSession.setSpellCheckerLanguages([])
-        defaultSession.setSpellCheckerLanguages(languages)
-      })
-    })
-  } catch (error) {
-    rememberLog(`Spellchecker setup failed: ${errorMessage(error)}`)
-  }
-}
 
 // Does quitting take the agent down with the app? Reads the primary profile's
 // route through the same resolver resolveRemoteBackend uses, plus every backend

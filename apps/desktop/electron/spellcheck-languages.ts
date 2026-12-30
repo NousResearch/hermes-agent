@@ -6,6 +6,8 @@
 // what Chromium can download: exact tag, bare language ("es-AR" -> "es"), then
 // the first regional variant ("pt" -> "pt-BR").
 
+import type { App, Session } from 'electron'
+
 interface SpellCheckerLanguageInputs {
   available: readonly string[]
   locale: string
@@ -22,7 +24,7 @@ function matchLanguage(tag: string, available: readonly string[]): string | unde
   return find(tag.toLowerCase()) ?? find(baseOf(tag)) ?? available.find(lang => baseOf(lang) === baseOf(tag))
 }
 
-export function resolveSpellCheckerLanguages({ available, locale, preferred }: SpellCheckerLanguageInputs): string[] {
+function resolveSpellCheckerLanguages({ available, locale, preferred }: SpellCheckerLanguageInputs): string[] {
   const chosen: string[] = []
 
   for (const raw of [...preferred, locale]) {
@@ -42,4 +44,29 @@ export function resolveSpellCheckerLanguages({ available, locale, preferred }: S
   }
 
   return chosen.length > 0 ? chosen : [FALLBACK]
+}
+
+/** On macOS Electron uses the native spellchecker, which ignores this list.
+ *  On Windows/Linux Chromium downloads the dictionaries on demand. */
+export function configureSpellChecker(app: App, session: Session, log: (line: string) => void): void {
+  try {
+    const languages = resolveSpellCheckerLanguages({
+      available: session.availableSpellCheckerLanguages,
+      locale: app.getLocale(),
+      preferred: app.getPreferredSystemLanguages()
+    })
+
+    session.setSpellCheckerLanguages(languages)
+    // A dictionary that finishes loading while a window's renderer is starting
+    // never reaches that window. Hand it over again once the page is up;
+    // setting an unchanged list is a no-op, so clear it first.
+    app.on('browser-window-created', (_event, window) => {
+      window.webContents.once('did-finish-load', () => {
+        session.setSpellCheckerLanguages([])
+        session.setSpellCheckerLanguages(languages)
+      })
+    })
+  } catch (error) {
+    log(`Spellchecker setup failed: ${error instanceof Error ? error.message : String(error)}`)
+  }
 }

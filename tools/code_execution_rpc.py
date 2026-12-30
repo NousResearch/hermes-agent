@@ -18,11 +18,14 @@ import threading
 import time
 from collections.abc import Iterator
 
+from agent.daemon_pool import DaemonThreadPoolExecutor
 from agent.redaction.cut import CONTEXT_CHARS, hidden_head, hidden_strings
 from agent.session_worktrees import note_nested_tool_call
 from agent.thread_scoped_output import thread_scoped_silence
+from agent.tool_dispatch_helpers import classify_admission
+from agent.tool_executor import _MAX_TOOL_WORKERS
 from tools.builtin.files.tracking import programmatic_file_read
-from tools.context import CallIds, outside_script_stop
+from tools.context import CallIds, outside_script_stop, propagate_context_to_thread
 from tools.registry import tool_error
 from tools.user_device.dispatch import routes_device
 
@@ -75,8 +78,7 @@ def dispatch_sandbox_call(tool_name: str, tool_args: dict, task_id: str, *, tool
                             "calls there always use the agent's own terminal backend. Call the tool directly to "
                             "use another device.")
         # Plugins that watch tool calls saw this attempt while it was still dispatched; they still do.
-        with tool_calls.suppress_post_tool_call_hook(False):
-            tool_calls.notify_refused_call(tool_name, tool_args, result, CallIds(task_id=task_id, **identity))
+        tool_calls.notify_refused_call(tool_name, tool_args, result, CallIds(task_id=task_id, **identity))
         return result
     with programmatic_file_read(), tool_calls.suppress_post_tool_call_hook(False):
         result = tool_calls.handle_function_call(tool_name, tool_args, task_id=task_id, **identity)
@@ -155,17 +157,29 @@ class RpcLog(list):
     """Dispatch receipts only. Keep the first over-budget refusal separately per cell."""
 
     limit_error: dict[str, str] | None = None
-    in_flight: str | None = None  # dispatched, not yet answered: its effects may already exist
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.dispatched: list[str] = []  # not yet answered (parallel() has several): effects may already exist
+
+    @property
+    def in_flight(self) -> str | None:
+        return ", ".join(tuple(self.dispatched)) or None
 
 
 def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_counter: list,
                         max_tool_calls: int, dispatch, tool_call_log: list, call_start: float,
-                        where: str) -> str:
+                        where: str, stop_event: threading.Event | None = None) -> str:
     """Enforce allow-list + budget, then dispatch one authenticated request. Only a dispatched
     call consumes budget and is logged; refusals made here are free, one made by the dispatch
     counts as a failed call."""
     tool_name = request.get("tool", "")
     tool_args = request.get("args", {})
+    if tool_name == PARALLEL_RPC and isinstance(tool_args, dict):
+        return _handle_rpc_batch(tool_args.get("calls"), allowed_tools=allowed_tools,
+                                 tool_call_counter=tool_call_counter, max_tool_calls=max_tool_calls,
+                                 dispatch=dispatch, tool_call_log=tool_call_log,
+                                 call_start=call_start, where=where, stop_event=stop_event)
     if tool_name not in allowed_tools:
         return tool_error(f"Tool '{tool_name}' is not available in execute_code. "
                           f"Available: {', '.join(sorted(allowed_tools))}")
@@ -180,7 +194,7 @@ def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_co
             tool_args.pop(param, None)
     # Silence handler status prints so they don't leak into the CLI spinner.
     if isinstance(tool_call_log, RpcLog):
-        tool_call_log.in_flight = tool_name
+        tool_call_log.dispatched.append(tool_name)
     try:
         with thread_scoped_silence():
             result = dispatch(tool_name, tool_args)
@@ -194,8 +208,67 @@ def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_co
         entry["error"] = error
     tool_call_log.append(entry)
     if isinstance(tool_call_log, RpcLog):
-        tool_call_log.in_flight = None  # after counting: a racing reader may see both, never neither
+        tool_call_log.dispatched.remove(tool_name)  # after counting: a racing reader may see both, never neither
     return result
+
+
+# Sentinel tool name for hermes_tools.parallel(): one request carrying a list of calls.
+PARALLEL_RPC = "_parallel"
+
+
+def _handle_rpc_batch(calls, *, allowed_tools: frozenset, tool_call_counter: list,
+                      max_tool_calls: int, dispatch, tool_call_log: list, call_start: float,
+                      where: str, stop_event: threading.Event | None = None) -> str:
+    """Run a ``parallel()`` batch; returns a JSON list of per-call results in call order.
+
+    Consecutive read-only calls (the agent loop's own parallel-safe readers, admitted by
+    ``classify_admission``) run concurrently; every other call is a barrier that runs alone,
+    in order, so writes and terminal commands keep sequential semantics. Each call goes
+    through ``_handle_rpc_request`` (allow-list, budget, silence, log), and a concurrent run
+    dispatches only as many calls as the budget has room for. Once the cell has ended
+    (``stop_event`` set: timeout, interrupt), queued calls are refused instead of started, so
+    a write behind a slow read never lands after the caller reported the cell over. Inspired by
+    Perplexity Agent API Code Mode, where one program fans tool calls out with ``Promise.all``."""
+    if not isinstance(calls, list) or not calls:
+        return tool_error("parallel() takes a non-empty list of (tool_name, args) pairs.")
+    calls = [{"tool": c.get("tool", ""), "args": c.get("args") if isinstance(c.get("args"), dict) else {}}
+             if isinstance(c, dict) else {"tool": "", "args": {}} for c in calls]
+    results: list = [None] * len(calls)
+    run: list = []
+
+    def one(i: int, counter: list) -> str:
+        if calls[i]["tool"] == PARALLEL_RPC:
+            return tool_error("parallel() calls cannot be nested.")
+        if stop_event is not None and stop_event.is_set():
+            return tool_error("execute_code cell ended before this parallel() call started.")
+        return _handle_rpc_request(calls[i], allowed_tools=allowed_tools, tool_call_counter=counter,
+                                   max_tool_calls=max_tool_calls, dispatch=dispatch,
+                                   tool_call_log=tool_call_log, call_start=call_start, where=where)
+
+    def flush() -> None:
+        if len(run) == 1:
+            results[run[0]] = one(run[0], tool_call_counter)
+        elif run:
+            start = tool_call_counter[0]
+            room = max(0, max_tool_calls - start)
+            # Per-call counters: the first `room` calls may dispatch, the rest refuse on budget.
+            counters = {i: [start if k < room else max_tool_calls] for k, i in enumerate(run)}
+            with DaemonThreadPoolExecutor(max_workers=min(len(run), _MAX_TOOL_WORKERS)) as pool:
+                futures = {i: pool.submit(propagate_context_to_thread(one), i, counters[i]) for i in run}
+                for i, future in futures.items():
+                    results[i] = future.result()
+            tool_call_counter[0] += sum(counters[i][0] - start for i in run[:room])
+        run.clear()
+
+    for i, call in enumerate(calls):
+        admission = classify_admission(call["tool"], call["args"], None) if call["tool"] in allowed_tools else None
+        if admission is not None and admission.barrier is None and not admission.is_writer:
+            run.append(i)
+            continue
+        flush()
+        results[i] = one(i, tool_call_counter)
+    flush()
+    return json.dumps(results)
 
 
 def _result_error(result):
@@ -287,7 +360,7 @@ def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: li
                     resp = _handle_rpc_request(
                         request, allowed_tools=allowed_tools, tool_call_counter=tool_call_counter,
                         max_tool_calls=max_tool_calls, dispatch=dispatch, tool_call_log=tool_call_log,
-                        call_start=call_start, where="sandbox",
+                        call_start=call_start, where="sandbox", stop_event=stop_event,
                     ) if _rpc_token_ok(request, rpc_token) else tool_error("Unauthorized RPC request")
                 # Tool results may contain surrogateescaped filesystem text.
                 # JSON can represent lone surrogates as ``\\uXXXX`` escapes;
@@ -358,7 +431,7 @@ def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_ca
                 tool_result = _handle_rpc_request(
                     request, allowed_tools=allowed_tools, tool_call_counter=tool_call_counter,
                     max_tool_calls=max_tool_calls, dispatch=dispatch, tool_call_log=tool_call_log,
-                    call_start=call_start, where="remote sandbox",
+                    call_start=call_start, where="remote sandbox", stop_event=stop_event,
                 )
                 # Atomic (tmp + rename) and owner-only; results carry tool output
                 # on a shared-host backend.

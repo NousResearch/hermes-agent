@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
+import { registry } from '@/contrib/registry'
+
 import {
   appViewForPath,
+  contributedRoutes,
   NEW_CHAT_ROUTE,
   primaryRouteSelectedSessionId,
+  ROUTES_AREA,
   routeSessionId,
   routeSessionOwnerFromHash,
   sessionRoute,
@@ -13,6 +17,36 @@ import {
 
 const SESS_A = 'sess-a'
 const SESS_B = 'sess-b'
+
+describe('workspace page aliases', () => {
+  it('reserves a case-insensitive builtin path and rejects a plugin that shadows it', () => {
+    const path = '/ARTIFACTS'
+    const routes = [{ area: ROUTES_AREA, id: 'shadow-artifacts', data: { path }, render: () => null }]
+
+    expect(contributedRoutes(routes)).toEqual([])
+    expect(appViewForPath(`${path}?profile=research`, routes, true)).toBe('artifacts')
+    expect(routeSessionId(path, routes)).toBeNull()
+  })
+
+  it('reserves plugin aliases without changing the casing of a genuine session ID', () => {
+    const dispose = registry.register({
+      area: ROUTES_AREA,
+      id: 'late-board',
+      data: { path: '/late-board' },
+      render: () => null
+    })
+
+    try {
+      const page = '/LATE-BOARD/?profile=research'
+      expect(appViewForPath(page, undefined, true)).toBe('extension')
+      expect(routeSessionId(page)).toBeNull()
+      expect(routeSessionOwnerFromHash('#/%6Cate-board?profile=research')).toBeNull()
+      expect(routeSessionId('/LATE-BOARD-snapshot')).toBe('LATE-BOARD-snapshot')
+    } finally {
+      dispose()
+    }
+  })
+})
 
 describe('primaryRouteSelectedSessionId', () => {
   it('prefers the routed session id over a stale/different store selection (#59305)', () => {

@@ -1,4 +1,5 @@
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { HashRouter, Link, useLocation } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { ROUTES_AREA, routeSessionOwnerFromHash, sessionRoute } from '@/app/routes'
@@ -46,10 +47,11 @@ function Harness() {
     onConnectionReady: () => undefined,
     onGatewayReady: () => undefined,
     refreshHermesConfig: async () => undefined,
-    refreshSessions: async () => undefined
+    refreshSessions: async () => undefined,
+    routePathname: useLocation().pathname
   })
 
-  return null
+  return <Link to="/artifacts">Artifacts</Link>
 }
 
 function closeSurvivor() {
@@ -79,7 +81,11 @@ function startWebappTab(url: string, launch = 'default') {
   window.history.replaceState(null, '', url)
   seedWebappSession('served-token')
   expect(installBrowserDesktopBridge()).toBe(true)
-  render(<Harness />)
+  return render(
+    <HashRouter useTransitions={false}>
+      <Harness />
+    </HashRouter>
+  )
 }
 
 async function finishWebappBoot() {
@@ -298,12 +304,13 @@ it('a default-profile session link opened on a gateway launched as a named profi
 })
 
 it.for([
-  { outer: 'default', inner: 'research' },
-  { outer: 'research', inner: 'default' }
+  { path: '/late-board', outer: 'default', inner: 'research' },
+  { path: '/late-board', outer: 'research', inner: 'default' },
+  { path: '/LATE-BOARD', outer: 'default', inner: 'research' }
 ])(
-  'a late plugin page keeps outer profile $outer over hash profile $inner',
-  async ({ outer, inner }, { onTestFinished }) => {
-    const hash = `#/late-board?profile=${inner}`
+  'a late plugin page $path keeps outer profile $outer over hash profile $inner',
+  async ({ path, outer, inner }, { onTestFinished }) => {
+    const hash = `#${path}?profile=${inner}`
     $diskPluginsScanPending.set(true)
     startWebappTab(`/?profile=${outer}${hash}`)
     await flush()
@@ -350,7 +357,7 @@ it('a genuine chat uses its hash owner once plugin discovery finishes', async ()
   expect(window.location.hash).toBe(hash)
 })
 
-it('a profile picked during discovery wins over the original chat link', async () => {
+it('a profile picked during discovery wins over the original chat link without waiting for the scan', async () => {
   const hash = '#/stored-chat?profile=research'
   installed = ['default', 'research', 'work']
   $diskPluginsScanPending.set(true)
@@ -364,9 +371,6 @@ it('a profile picked during discovery wins over the original chat link', async (
     await ensureGatewayProfile('work')
     await window.hermesDesktop!.profile.remember('work')
   })
-  expect($activeGatewayProfile.get()).toBe('work')
-
-  act(() => $diskPluginsScanPending.set(false))
   await finishWebappBoot()
 
   expect($activeGatewayProfile.get()).toBe('work')
@@ -382,6 +386,35 @@ it('a known page uses the tab profile without waiting for plugin discovery', asy
   expect($activeGatewayProfile.get()).toBe('research')
   expect(window.location.search).toBe('?profile=research')
   expect(window.location.hash).toBe('#/artifacts?profile=default')
+})
+
+it.each(['', '#?source=link'])(
+  'a root route with hash %j uses the tab profile while plugin discovery runs',
+  async hash => {
+    $diskPluginsScanPending.set(true)
+    await bootWebappTab(`/?profile=research${hash}`)
+
+    expect($activeGatewayProfile.get()).toBe('research')
+    expect(window.location.search).toBe('?profile=research')
+    expect(window.location.hash).toBe(hash)
+  }
+)
+
+it('navigating to Artifacts finishes boot while plugin discovery runs', async () => {
+  $diskPluginsScanPending.set(true)
+  const tab = startWebappTab('/?profile=research#/stored-chat?profile=default')
+  await flush()
+
+  expect($desktopBoot.get().running).toBe(true)
+  expect($activeGatewayProfile.get()).toBe('default')
+
+  fireEvent.click(tab.getByRole('link', { name: 'Artifacts' }))
+  await finishWebappBoot()
+
+  expect($activeGatewayProfile.get()).toBe('research')
+  expect($connection.get()?.profile).toBe('research')
+  expect(window.location.search).toBe('?profile=research')
+  expect(window.location.hash).toBe('#/artifacts')
 })
 
 it('a remote new-chat draft hash URL does not stamp the saved local default or apply a stale ?profile=', async () => {

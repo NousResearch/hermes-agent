@@ -1,5 +1,6 @@
 import { atom, onMount } from 'nanostores'
 import type { ReactNode } from 'react'
+import { matchPath, matchRoutes } from 'react-router'
 
 import { noteActiveTreeGroup, revealTreePane } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
@@ -98,7 +99,14 @@ export const APP_ROUTES = [
 ] as const satisfies readonly AppRoute[]
 
 const APP_VIEW_BY_PATH = new Map<string, AppView>(APP_ROUTES.map(route => [route.path, route.view]))
-const RESERVED_PATHS: ReadonlySet<string> = new Set(APP_ROUTES.map(route => route.path))
+const APP_ROUTE_PATTERNS = [...APP_ROUTES]
+
+function builtInViewForPath(pathname: string): AppView | undefined {
+  return (
+    APP_VIEW_BY_PATH.get(pathname) ??
+    (/[A-Z%]|\/$/.test(pathname) ? matchRoutes(APP_ROUTE_PATTERNS, { pathname })?.[0]?.route.view : undefined)
+  )
+}
 
 // ── Contributed routes — the `routes` registry area ─────────────────────────
 // A contribution mounts a FULL PAGE in the workspace pane at `data.path`
@@ -124,7 +132,11 @@ onMount($routesVersion, () => registry.subscribeArea(ROUTES_AREA, () => $routesV
 function contributedRoutePath(contribution: Contribution): string | null {
   const path = (contribution.data as RouteContribution | undefined)?.path
 
-  return path?.startsWith('/') && contribution.render && !RESERVED_PATHS.has(path) ? path : null
+  if (!path?.startsWith('/') || !contribution.render) {
+    return null
+  }
+
+  return !path.includes('%') && builtInViewForPath(path) ? null : path
 }
 
 // React consumers pass their useContributions(ROUTES_AREA) snapshot so the
@@ -151,7 +163,17 @@ export function contributedRoutes(
 }
 
 function isContributedPath(pathname: string, contributions = registry.getArea(ROUTES_AREA)): boolean {
-  return contributions.some(contribution => contributedRoutePath(contribution) === pathname)
+  return contributions.some(contribution => {
+    const path = contributedRoutePath(contribution)
+
+    if (!path) {
+      return false
+    }
+
+    return pathname.includes('%')
+      ? matchRoutes([{ path }], { pathname }) !== null
+      : path === pathname || matchPath(path, pathname) !== null
+  })
 }
 
 // ── Contributed sidebar nav — the `sidebar.nav` registry area ────────────────
@@ -232,7 +254,7 @@ export function routeSessionId(pathname: string, contributions?: readonly Contri
 
   if (
     !path.startsWith(SESSION_ROUTE_PREFIX) ||
-    RESERVED_PATHS.has(path) ||
+    builtInViewForPath(path) ||
     isLegacyRedirectPath(path) ||
     isContributedPath(path, contributions)
   ) {
@@ -304,7 +326,7 @@ export function appViewForPath(
   diskPluginsScanPending = false
 ): AppView {
   const path = routePathname(pathname)
-  const builtInView = APP_VIEW_BY_PATH.get(path)
+  const builtInView = builtInViewForPath(path)
 
   if (builtInView) {
     return builtInView

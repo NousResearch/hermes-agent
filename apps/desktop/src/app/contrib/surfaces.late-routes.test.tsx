@@ -190,8 +190,13 @@ describe('cold Webapp links during disk plugin discovery', () => {
     )
   }
 
-  it('opens a late plugin page without rewriting its URL or resuming a chat', () => {
-    const link = '/?profile=zf-reviewer#/late-board?profile=default'
+  it.each([
+    ['canonical', 'late-board'],
+    ['case-insensitive', 'LATE-BOARD'],
+    ['trailing-slash', 'late-board/'],
+    ['percent-encoded', '%6Cate-board']
+  ])('opens a %s late plugin link without rewriting its URL or resuming a chat', (_, pathname) => {
+    const link = `/?profile=zf-reviewer#/${pathname}?profile=default`
     const { unmount } = renderLink(link)
 
     expect(url()).toBe(link)

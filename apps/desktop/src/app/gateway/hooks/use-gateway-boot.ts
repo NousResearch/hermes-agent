@@ -9,20 +9,17 @@ import {
   probeGatewayLiveness,
   reconnectBackoffDelayMs
 } from '@hermes/shared'
-import { batch } from 'nanostores'
-import { useEffect, useRef, useState } from 'react'
+import { atom, batch } from 'nanostores'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { canonicalOwnerProfile } from '@/api/canonical-protocol'
 import { createGatewayEventDedupe } from '@/app/gateway/gateway-event-dedupe'
 import { reportStartupLatency } from '@/app/gateway/report-startup-latency'
-import { $routesVersion, appViewForPath, routeSessionId, routeSessionOwnerFromHash } from '@/app/routes'
 import { shouldApplyPostBootProgressError } from '@/components/boot-failure-reauth'
-import { $diskPluginsScanPending } from '@/contrib/plugins-store'
 import type { DesktopBootProgress, HermesConnection, HermesWindowState } from '@/global'
 import { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { bootStepCopy } from '@/lib/boot-copy'
-import { browserDraftOwnerFromHash } from '@/lib/browser-session-url'
 import { desktopDefaultCwd } from '@/lib/desktop-fs'
 import { resolveDesktopGatewayWsUrl } from '@/lib/gateway-ws-url'
 import { hostHas } from '@/lib/host-capabilities'
@@ -155,6 +152,7 @@ import {
   type WakeSignalSource
 } from './wake-recovery'
 import { type BootStage, decideBootRetry, mintBootGatewayWsUrl } from './webapp-boot-mint-retry'
+import { openWebappTabProfile } from './webapp-tab-profile'
 
 // Bound for the sleep/wake liveness probe (see reconnectNow): long enough to
 // ride out a busy-but-healthy backend's scheduling jitter, short enough that a
@@ -179,99 +177,6 @@ export function primaryRuntimeConnectionId(connection: Pick<HermesConnection, 'c
   }
 
   return connection.mode === 'local' ? 'local' : null
-}
-
-function waitForWebappRoute(signal: AbortSignal): Promise<void> | undefined {
-  const unresolved = () =>
-    $diskPluginsScanPending.get() && appViewForPath(window.location.hash.slice(1), undefined, true) === 'unresolved'
-
-  if (!unresolved()) {
-    return
-  }
-
-  const { promise, resolve } = Promise.withResolvers<void>()
-  const finish = () => {
-    offScan()
-    offRoutes()
-    window.removeEventListener('hashchange', check)
-    signal.removeEventListener('abort', finish)
-    resolve()
-  }
-  const check = () => {
-    if (!unresolved()) {
-      finish()
-    }
-  }
-  const offScan = $diskPluginsScanPending.listen(check)
-  const offRoutes = $routesVersion.listen(check)
-  window.addEventListener('hashchange', check)
-  signal.addEventListener('abort', finish, { once: true })
-  return promise
-}
-
-async function openWebappTabProfile(
-  desktop: Window['hermesDesktop'],
-  primary: string,
-  startup: boolean,
-  selectionRevision: number,
-  shouldPublish: () => boolean,
-  signal: AbortSignal
-) {
-  const isCurrent = (revision = selectionRevision) =>
-    !signal.aborted && shouldPublish() && currentProfileSelectionRevision() === revision
-
-  while (isCurrent()) {
-    const pending = waitForWebappRoute(signal)
-    if (!pending) {
-      break
-    }
-    await pending
-  }
-
-  const hash = window.location.hash
-  if (!isCurrent() || browserDraftOwnerFromHash(hash)) {
-    return
-  }
-
-  const outerProfile = windowProfileOverride()
-  const isCurrentRoute = (revision = selectionRevision) =>
-    isCurrent(revision) && window.location.hash === hash && windowProfileOverride() === outerProfile
-  const chatOwner = routeSessionOwnerFromHash(hash)
-  const profile =
-    (chatOwner?.connectionId === LOCAL_CONNECTION_ID ? chatOwner.profile : outerProfile) ??
-    (startup && !isPeerInstanceWindow() && !routeSessionId(hash.slice(1))
-      ? (await desktop.profile?.getDefault?.())?.profile?.trim()
-      : null)
-  const target = normalizeProfileKey(profile)
-
-  if (!profile || target === primary || !isCurrentRoute()) {
-    return
-  }
-
-  const routes = await desktop.getProfileRoutes?.([profile]).catch(() => null)
-  if (!isCurrentRoute()) {
-    return
-  }
-
-  if (routes && !routes.some(route => normalizeProfileKey(route.profile) === target)) {
-    console.warn(
-      `[gateway] this gateway has no profile "${profile}" or does not serve it; this tab stays on "${primary}"`
-    )
-    await desktop.profile?.remember?.(primary)
-
-    return
-  }
-
-  try {
-    const activation = ensureGatewayProfile(profile)
-    const activationRevision = currentProfileSelectionRevision()
-    await activation
-    if (isCurrentRoute(activationRevision)) {
-      await desktop.profile?.remember?.(target)
-    }
-  } catch (error) {
-    console.warn('[gateway] could not open this tab on profile "%s"; it stays on "%s"', profile, primary, error)
-  }
 }
 
 // A freshly spawned backend can block its event loop for 15-30s while it
@@ -334,6 +239,7 @@ interface GatewayBootOptions {
   onGatewayReady: (gateway: HermesGateway | null) => void
   refreshHermesConfig: (force?: boolean, shouldPublish?: () => boolean) => Promise<void>
   refreshSessions: (shouldPublish?: () => boolean) => Promise<void>
+  routePathname?: string
 }
 
 /** A registered gateway on another machine, not this computer's own backend ("This device"). */
@@ -350,10 +256,17 @@ export function useGatewayBoot({
   onConnectionReady,
   onGatewayReady,
   refreshHermesConfig,
-  refreshSessions
+  refreshSessions,
+  routePathname
 }: GatewayBootOptions) {
   useDefaultProfilePreference()
   useConnectionsRegistry()
+
+  // Wake profile discovery on router commits without restarting the gateway.
+  const [$routePathname] = useState(() => atom(routePathname))
+  useLayoutEffect(() => {
+    $routePathname.set(routePathname)
+  }, [$routePathname, routePathname])
 
   const callbacksRef = useRef({
     beforeConnectionSwitch,
@@ -888,7 +801,15 @@ export function useGatewayBoot({
         }
 
         if (webapp && !userPicked) {
-          await openWebappTabProfile(desktop, key, startup, selectionRevision, shouldPublish, bootAbort.signal)
+          await openWebappTabProfile({
+            desktop,
+            primary: key,
+            routePathname: $routePathname,
+            selectionRevision,
+            shouldPublish,
+            signal: bootAbort.signal,
+            startup
+          })
         }
       } catch {
         if (!shouldPublish()) {
@@ -1995,5 +1916,5 @@ export function useGatewayBoot({
       setPrimaryGateway(null)
       $gateway.set(null)
     }
-  }, [bootNonce])
+  }, [$routePathname, bootNonce])
 }

@@ -970,8 +970,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     startFreshSessionDraft
   })
 
-  // Plugins hear the stream FIRST (isolated fan-out in contrib/events), then
-  // the app dispatches as before — a plugin listener can't affect app flow.
+  // Notify plugins first; their listeners are isolated from app dispatch.
   const handleGatewayEventWithPlugins = useCallback(
     (event: Parameters<typeof handleDesktopGatewayEvent>[0]) => {
       emitGatewayEvent(event)
@@ -1002,7 +1001,8 @@ export function ContribWiring({ children }: { children: ReactNode }) {
       gatewayRef.current = g
     },
     refreshHermesConfig,
-    refreshSessions
+    refreshSessions,
+    routePathname: location.pathname
   })
 
   useEffect(() => {

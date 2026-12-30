@@ -886,6 +886,20 @@ def _with_delivered_partial(final_response: str, error_summary: str, delivered: 
     return f"{_delivered}\n\n{final_response}", True
 
 
+def record_answer_text(agent: Any, result: dict[str, Any], written: str) -> dict[str, Any]:
+    """Keep what the model wrote before the provider failed as ``answer_text``, apart from the failure
+    copy in ``final_response``: a public PR comment posts the one and never the other. ``written`` is the
+    text already kept; an attempt that died unseen adds its own. A refused turn is erased, so it keeps none."""
+    from agent.conversation_loop import _join_truncated_parts
+    agent._retire_unshown_answer()
+    dropped = agent._dropped_answer_text()
+    written = _join_truncated_parts([(part, True) for part in (written, dropped) if part and isinstance(part, str)]).strip()
+    if (written and written != str(result.get("error") or "").strip()
+            and result.get("failure_reason") != FailoverReason.content_policy_blocked.value):
+        result["answer_text"] = written
+    return result
+
+
 def limit_reset_epoch(agent: Any, api_error: Exception) -> Optional[float]:
     """Epoch seconds when the provider says its limit lifts (Retry-After header, ``resets_at`` /
     ``retry_after`` body fields, "try again in N" text) — the same datum the backoff honours."""

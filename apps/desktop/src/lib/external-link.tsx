@@ -189,7 +189,11 @@ export function fetchLinkTitle(url: string): Promise<string> {
   return promise
 }
 
+/** Bulk browsing can reuse known titles without contacting every site in the result set. */
+export const CachedLinkTitlesOnly = createContext(false)
+
 export function useLinkTitle(url?: null | string): string {
+  const cacheOnly = useContext(CachedLinkTitlesOnly)
   const normalizedUrl = useMemo(() => (url ? normalizeExternalUrl(url) : ''), [url])
   const key = useMemo(() => (normalizedUrl ? titleCacheKey(normalizedUrl) : ''), [normalizedUrl])
   const [title, setTitle] = useState(() => (key ? (titleCache.get(key) ?? '') : ''))
@@ -197,15 +201,20 @@ export function useLinkTitle(url?: null | string): string {
   useEffect(() => {
     setTitle(key ? (titleCache.get(key) ?? '') : '')
 
-    if (!key || !isTitleFetchable(normalizedUrl)) {
+    if (!key) {
       return
     }
 
+    // Cache-only skips the fetch, not the subscription: a lookup started before
+    // this subtree went cache-only still lands here, so the list updates with it.
     const subs = titleSubs.get(key) ?? new Set<(value: string) => void>()
 
     subs.add(setTitle)
     titleSubs.set(key, subs)
-    void fetchLinkTitle(normalizedUrl)
+
+    if (!cacheOnly && isTitleFetchable(normalizedUrl)) {
+      void fetchLinkTitle(normalizedUrl)
+    }
 
     return () => {
       subs.delete(setTitle)
@@ -214,7 +223,7 @@ export function useLinkTitle(url?: null | string): string {
         titleSubs.delete(key)
       }
     }
-  }, [key, normalizedUrl])
+  }, [cacheOnly, key, normalizedUrl])
 
   return title
 }

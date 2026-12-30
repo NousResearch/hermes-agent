@@ -63,6 +63,20 @@ function signInRequiredError(): Error {
   return error
 }
 
+/** The attempt ran out of time on a sign-in provider's own page. Usually a login form no hidden window
+ *  can fill in, sometimes a slow provider: retried, but further and further apart. */
+function providerWaitError(): Error {
+  return Object.assign(new Error(SIGN_IN_REQUIRED), { waitedOnProvider: true })
+}
+
+function originOf(url: unknown): string {
+  try {
+    return new URL(String(url)).origin
+  } catch {
+    return ''
+  }
+}
+
 export function startOauthLoginWindow<S>(
   { baseUrl, session, silent, background }: OauthLoginWindowRequest<S>,
   deps: OauthLoginWindowDeps<S>
@@ -141,9 +155,15 @@ export function startOauthLoginWindow<S>(
     // app's Sign in prompt appears promptly.
     const chooserUrl = `${baseUrl.replace(/\/+$/, '')}/login`
 
+    const gatewayOrigin = originOf(baseUrl)
+    let onProviderPage = false
+
     // Re-check on every navigation (the callback redirect sets the cookies)
     // plus a slow poll for IdPs that finish via in-page JS.
-    live.webContents.on('did-navigate', (_event: unknown, url?: string) => {
+    live.webContents.on('did-navigate', (_event: unknown, url?: string, status?: number) => {
+      const origin = originOf(url)
+      onProviderPage = /^https?:/.test(origin) && origin !== gatewayOrigin && !(status && status >= 400)
+
       if (hiddenRecovery && typeof url === 'string' && url.split(/[?#]/)[0] === chooserUrl) {
         // A click may join while the check is pending; reveal() clears
         // hiddenRecovery, and the user's window must survive that race.
@@ -178,7 +198,10 @@ export function startOauthLoginWindow<S>(
     }
 
     if (hiddenRecovery) {
-      deadlineTimer = setTimeout(() => finish(new Error(SIGN_IN_REQUIRED)), deadlineMs)
+      deadlineTimer = setTimeout(
+        () => finish(onProviderPage ? providerWaitError() : new Error(SIGN_IN_REQUIRED)),
+        deadlineMs
+      )
     }
 
     // The user's click joined this flow: show this window (a second one would

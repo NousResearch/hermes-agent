@@ -37,6 +37,7 @@ import { namingKit } from './naming'
 import type { NamingKit } from './naming'
 import { sightKit } from './sight'
 import type { SightKit } from './sight'
+import { spotsKit } from './spots'
 import { targetsKit } from './targets'
 import type { TargetsKit } from './targets'
 import type {
@@ -77,7 +78,7 @@ export interface ActKit {
 export function buildActKit(doc: Document): ActKit {
   const secrets = secretKit()
   const naming = namingKit(doc, secrets)
-  const visibility = visibilityKit(doc, doc.defaultView, secrets)
+  const visibility = visibilityKit(doc, doc.defaultView, secrets, spotsKit)
 
   const dropdown = dropdownKit(doc, secrets)
   const targets = targetsKit(doc, secrets, visibility)
@@ -651,7 +652,7 @@ export function actEngineSource(): string {
   return `(function (doc, holder, action) {
   var secrets = (${secretKit.toString()})();
   var naming = (${namingKit.toString()})(doc, secrets);
-  var visibility = (${visibilityKit.toString()})(doc, doc.defaultView, secrets);
+  var visibility = (${visibilityKit.toString()})(doc, doc.defaultView, secrets, ${spotsKit.toString()});
   var dropdown = (${dropdownKit.toString()})(doc, secrets);
   var clickOnly = (${clickOnlyKit.toString()})(naming, secrets, visibility);
   var targets = (${targetsKit.toString()})(doc, secrets, visibility);

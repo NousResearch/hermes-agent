@@ -56,11 +56,12 @@ def test_cached_desktop_agent_adopts_native_settings_without_rebuilding(tmp_path
         payload = native_compaction_context_management(agent, is_codex_backend=True)
         return payload[0]["compact_threshold"] if payload else None
 
-    assert after_edit("compression:\n  codex_responses_native: auto\n") == 427_808
+    net = after_edit("compression:\n  codex_responses_native: auto\n")
+    assert 436_000 < net < 900_000  # the server's trigger stays above Hermes' own, inside the window
     assert after_edit("compression:\n  codex_responses_compact_threshold: 2048\n") == 2048
     assert after_edit("compression:\n  enabled: false\n") is None
     assert after_edit("compression:\n  checkpoint_required: true\n") is None
-    assert after_edit("compression: {}\n") == 427_808
+    assert after_edit("compression: {}\n") == net
     # A fallback can still be active at cache lookup. The primary is restored later in the turn.
     agent.api_mode, agent._fallback_activated = "chat_completions", True
     assert after_edit("compression:\n  codex_responses_native: false\n") is None

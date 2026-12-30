@@ -523,7 +523,9 @@ UPDATE_FAILURE_CLASSES = frozenset({
     "os_error",              # the run ended on an OSError (disk full, permission, file in use)
     "restart_failed",        # the gateway restart failed, or a skipped restart left the fleet owing one
     "subprocess_failed",     # a subprocess error (CalledProcessError, TimeoutExpired) reached the boundary
-    "unknown",               # the reporter sent no reason (Desktop packaged updaters)
+    "unknown",               # the reporter sent no reason (Desktop packaged updaters without a class)
+    # Desktop packaged updaters only (apps/desktop/electron/updater/update-failure.ts):
+    "background_work_running", "canceled", "closed_before_install", "install_not_applied", "read_only_location", "store_refused",
     "disk_full",             # out of disk space (ENOSPC, or no room to stage the ZIP)
     "local_changes_parked",  # committed, but the user's stashed changes could not be re-applied (partial)
     "permission_denied",     # the run ended on a PermissionError
@@ -548,8 +550,7 @@ UPDATE_STOP_CLASSES = frozenset({
     "head_moved",             # a ref moved during the update; HEAD is not the selected commit
     "incompatible_saved_state",  # a profile's state.db declares features the target cannot read
     "local_changes_blocked",  # local changes git could not stash, or a dirty tree the ZIP will not overwrite
-    "lock_held",              # (see above)
-    "managed_install",        # (see above): HERMES_MANAGED installs refuse before any receipt
+    "lock_held", "managed_install",  # (see above): HERMES_MANAGED installs refuse before any receipt
     "merge_conflict",         # local commits on a custom branch conflict with upstream
     "not_git_checkout",       # the install is not a git checkout (non-Windows)
     "old_version_handoff",    # an older updater's hand-off to this version could not finish

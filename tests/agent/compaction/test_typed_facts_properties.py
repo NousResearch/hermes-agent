@@ -209,8 +209,12 @@ def test_event_facts_round_trip_and_status_updates_meet_the_gateway_contract(
 ) -> None:
     assert CompactionEvent.from_fact(json.loads(json.dumps(event.to_fact()))) == event
     wire = event.status_update(text)
-    # The TUI and Desktop key on exactly these two status kinds; any terminal edge closes "compacting".
-    assert wire == {"kind": "compacting" if event.kind == "compacting" else "compacted", "text": text}
+    # The TUI and Desktop key on exactly these two status kinds; any terminal edge closes "compacting" and
+    # names what the attempt left behind, so a viewer can style a failure as one.
+    if event.kind == "compacting":
+        assert wire == {"kind": "compacting", "text": text}
+    else:
+        assert wire == {"kind": "compacted", "text": text, "outcome": event.kind}
     # The declared ``status.update`` contract the gateway checks every emit against (strict under test).
     StatusUpdatePayload.model_validate(wire)
     registry.check_payload("status.update", wire)

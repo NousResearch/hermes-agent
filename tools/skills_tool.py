@@ -40,6 +40,7 @@ from tools.skills_tool_dedup import dedup_skill_view, reset_skill_view_dedup
 from tools.gateway_skills import list_gateway_skills, resolve_gateway_skill_view
 from tools.skill_provenance import is_background_review
 from hermes_cli.profile_env import load_env_file
+from utils.path_safety import validate_within_dir
 
 logger = logging.getLogger(__name__)
 
@@ -849,16 +850,19 @@ _LINKED_FILE_SPECS = (
 
 
 def _skill_linked_files(skill_dir: Optional[Path]) -> dict:
-    """references/templates/assets/scripts of a directory skill (empty groups dropped)."""
+    """references/templates/assets/scripts of a directory skill (empty groups dropped). Only what
+    resolves inside the skill is listed: a support dir linked elsewhere would list that place's file
+    names, and ``skill_view`` refuses to read a file outside the skill anyway."""
     if skill_dir is None:
         return {}
     files: dict = {}
     for sub, globs, recursive, files_only in _LINKED_FILE_SPECS:
         base = skill_dir / sub
         found = [
-            f.relative_to(skill_dir).as_posix() for g in globs if base.exists()
+            f.relative_to(skill_dir).as_posix()
+            for g in globs if base.exists() and validate_within_dir(base, skill_dir) is None
             for f in (base.rglob(g) if recursive else base.glob(g))
-            if not files_only or f.is_file()]
+            if (not files_only or f.is_file()) and validate_within_dir(f, skill_dir) is None]
         if found:
             files[sub] = found
     return files

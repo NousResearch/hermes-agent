@@ -833,21 +833,25 @@ function useParkedSessionTiles(
   }, [groupId, parkedSessionKey])
 }
 
+interface TreeGroupProps {
+  node: GroupNode
+  parentAxis?: 'column' | 'row'
+  railSide?: 'left' | 'right'
+  topEdge?: boolean
+  bottomEdge?: boolean
+  leftEdge?: boolean
+  rightEdge?: boolean
+}
+
 export function TreeGroup({
   node,
   parentAxis,
   railSide = 'left',
   topEdge = false,
+  bottomEdge = false,
   leftEdge = false,
   rightEdge = false
-}: {
-  node: GroupNode
-  parentAxis?: 'column' | 'row'
-  railSide?: 'left' | 'right'
-  topEdge?: boolean
-  leftEdge?: boolean
-  rightEdge?: boolean
-}) {
+}: TreeGroupProps) {
   const { t } = useI18n()
   const portal = usePortalShell()
   const parentVisible = usePaneVisible()
@@ -869,7 +873,7 @@ export function TreeGroup({
   const editMode = useStore($layoutEditMode)
   const revealsHidden = useStore($layoutEditRevealsHidden)
   const wcOverlap = useWindowControlsOverlap(ref, !topEdge)
-  const edges = { left: leftEdge, right: rightEdge, top: topEdge }
+  const edges = { bottom: bottomEdge, left: leftEdge, right: rightEdge, top: topEdge }
   const hiddenPanes = useStore($hiddenTreePanes)
   const narrow = useStore($narrowViewport)
   const workspaceMode = useStore($workspaceMode)
@@ -1096,7 +1100,7 @@ export function TreeGroup({
     <div
       className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-(--ui-editor-surface-background)"
       data-tree-group={node.id}
-      {...useZoneFrameAttrs({ active, activeId, edges, headerVisible, isEmpty, portal })}
+      {...useZoneFrameAttrs({ active, activeId, edges, headerVisible, isEmpty, minimized: Boolean(node.minimized), portal })}
       // The zone menu opens from the strip, the rail, the edit veil and the
       // body. Only the strip can name a chip, so resolve the target HERE for
       // every one of them — otherwise a right-click off the strip reused the

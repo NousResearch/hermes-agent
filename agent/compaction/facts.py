@@ -116,8 +116,9 @@ class CompactionEvent:
     def to_fact(self) -> dict[str, Any]:
         """The precise event as a JSON-safe dict for in-process consumers and tests.
 
-        Not a gateway message: ``status.update`` on the wire is exactly ``{kind, text}`` (the contract
-        forbids extra keys and the TUI drops an update without text). Send ``status_update`` instead."""
+        Not a gateway message: ``status.update`` on the wire is ``{kind, text}`` plus, on a closing edge, its
+        ``outcome`` (the contract forbids other keys and the TUI drops an update without text). Send
+        ``status_update`` instead."""
         return {
             "event": self.kind, "mode": self.mode, "reason": self.reason, "before_tokens": self.before_tokens,
             "after_tokens": self.after_tokens, "timestamp": self.timestamp,
@@ -131,10 +132,13 @@ class CompactionEvent:
 
     def status_update(self, text: str) -> dict[str, str]:
         """The gateway ``status.update`` payload for this edge: the viewer's status kind plus the line it
-        shows. ``text`` must be nonempty, since viewers ignore an update without text."""
+        shows, and on a closing edge its ``outcome`` (this event's kind), so a viewer can style a failed attempt
+        as a failure. ``text`` must be nonempty, since viewers ignore an update without text."""
         if not text.strip():
             raise ValueError("a status.update needs nonempty text")
-        return {"kind": self.status_kind, "text": text}
+        if self.kind == "compacting":
+            return {"kind": self.status_kind, "text": text}
+        return {"kind": self.status_kind, "text": text, "outcome": self.kind}
 
 
 @dataclass(frozen=True, slots=True)

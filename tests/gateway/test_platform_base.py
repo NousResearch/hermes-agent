@@ -75,6 +75,24 @@ class TestCacheAudioFromBytes:
         assert saved.read_bytes() == payload
 
 
+@pytest.mark.parametrize("cache_name, folder, data", [
+    ("cache_image_from_bytes", "images", b"\x89PNG\r\n\x1a\n" + b"x" * 64),
+    ("cache_audio_from_bytes", "audio", b"unknown audio container"),
+    ("cache_video_from_bytes", "videos", b"video"),
+])
+@pytest.mark.parametrize("ext, saved_as", [
+    (".b/../../../outside", ".b_.._.._.._outside"), (r".b\..\..\outside", ".b_.._.._outside"),
+    (".jpg:stream", ".jpg_stream"), (".b\x00c", ".b_c"), (".custom", ".custom"), (".tar.gz", ".tar.gz"), (".音声", ".音声"),
+])
+def test_cached_media_extension_cannot_name_another_place(tmp_path, monkeypatch, cache_name, folder, data, ext, saved_as):
+    """The extension comes from the sender's file name in some adapters: it stays part of one file name."""
+    from gateway.platforms import base
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    cached = Path(getattr(base, cache_name)(data, ext))
+    assert cached.parent == tmp_path / "home" / "cache" / folder
+    assert cached.name.endswith(saved_as) and cached.read_bytes() == data
+
+
 # ---------------------------------------------------------------------------
 # MessageEvent — command parsing
 # ---------------------------------------------------------------------------

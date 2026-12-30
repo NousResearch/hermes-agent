@@ -42,7 +42,7 @@ async def _start_crypto_pool(monkeypatch):
         return _sqlite_pool(url.removeprefix("sqlite:///"), db_args)
 
     modules["mautrix.util.async_db"].Database.create = create
-    modules["mautrix.crypto"].OlmMachine = MagicMock(return_value=MagicMock(load=AsyncMock()))
+    modules["mautrix.crypto"].OlmMachine = MagicMock(return_value=MagicMock(load=AsyncMock(), share_keys=AsyncMock()))
     with patch.dict("sys.modules", modules):
         assert await adapter._connect_setup_e2ee(MagicMock(), MagicMock(), MagicMock())
     return adapter
@@ -58,7 +58,7 @@ async def test_crypto_pool_honors_configured_journal_mode(tmp_path, monkeypatch,
         (tmp_path / "config.yaml").write_text(f"database:\n  journal_mode: {setting}\n", encoding="utf-8")
     if expected == "wal":
         monkeypatch.setattr(
-            "plugins.platforms.matrix.adapter_crypto.apply_wal_with_fallback",
+            "plugins.platforms.matrix.crypto_store.apply_wal_with_fallback",
             MagicMock(side_effect=AssertionError("default WAL path must keep mautrix initialization")),
         )
     adapter = await _start_crypto_pool(monkeypatch)

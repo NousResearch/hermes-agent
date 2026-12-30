@@ -14,9 +14,14 @@
  * is unit-testable without a live guest.
  */
 
-import { FOCUS_GRACE_MS } from './window-accelerator'
+import { f11FullscreenAction, FOCUS_GRACE_MS } from './window-accelerator'
 
-export type PreviewGuestInputAction = 'close-preview' | 'exit-fullscreen' | 'swallow'
+export type PreviewGuestInputAction =
+  | 'close-preview'
+  | 'exit-fullscreen'
+  | 'forward-f11'
+  | 'toggle-fullscreen'
+  | 'swallow'
 
 /** The subset of Electron's `Input` the decision needs. */
 export interface PreviewGuestInput {
@@ -45,6 +50,15 @@ export interface PreviewGuestInput {
  *   Within FOCUS_GRACE_MS of the owning window gaining focus the plain chord
  *   is 'swallow'ed instead, exactly like the host's own ⌘W (#105498): a
  *   keydown landing as focus arrives belongs to the app that just closed.
+ * - Plain F11 on Windows/Linux: toggle the host window fullscreen, so a guest
+ *   that took the screen can always hand it back through the platform chord.
+ *   macOS keeps Ctrl+Cmd+F; F11 is never a fullscreen key there.
+ *   When the host window's renderer owns F11 (a saved keybind, recording, or
+ *   the focused terminal) a fresh keydown is forwarded to that owner — the
+ *   guest has focus, so the renderer would never see it otherwise — and its
+ *   auto-repeats are swallowed so a held key cannot repeat the action. The
+ *   exception is a fullscreen window, where plain F11 must still hand the
+ *   screen back.
  * - Ctrl/Cmd+Shift+W on any platform: the original #97213 escape-hatch
  *   alias, kept so the fullscreen exit path never changes under the user.
  *   It is never grace-swallowed — an escape hatch must always answer.
@@ -55,9 +69,24 @@ export function previewGuestInputAction(
   input: PreviewGuestInput,
   hostIsFullscreen: boolean,
   isMac: boolean,
-  msSinceFocus = Number.POSITIVE_INFINITY
+  msSinceFocus = Number.POSITIVE_INFINITY,
+  hostOwnsF11 = false
 ): PreviewGuestInputAction | null {
-  if (input.type !== 'keyDown' || input.isAutoRepeat) {
+  if (input.type !== 'keyDown') {
+    return null
+  }
+
+  const fullscreen = f11FullscreenAction(input, isMac)
+
+  if (fullscreen !== null) {
+    if (hostOwnsF11 && !hostIsFullscreen) {
+      return input.isAutoRepeat ? 'swallow' : 'forward-f11'
+    }
+
+    return fullscreen
+  }
+
+  if (input.isAutoRepeat) {
     return null
   }
 

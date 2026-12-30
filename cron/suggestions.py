@@ -207,14 +207,21 @@ def dismiss_suggestion(ref: str) -> bool:
     return bool(s) and _set_status(s["id"], _STATUS_DISMISSED)
 
 
+class SuggestionPromptRefused(ValueError):
+    """The run-time prompt scan would refuse every run of this suggestion's job; nothing was created."""
+
+
 def accept_suggestion(ref: str, *, origin: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
     """Accept a suggestion: create the real cron job from its ``job_spec``. Returns the job dict, or
     None if not found / not pending. ``origin`` (platform/chat) is merged so "origin" delivery
-    routes back to the chat where the user accepted."""
+    routes back to the chat where the user accepted. Raises SuggestionPromptRefused, leaving
+    the suggestion pending, when every run of the job would be refused for its prompt."""
     s = get_suggestion(ref)
     if not s or s.get("status") != _STATUS_PENDING:
         return None
 
+    from cron.jobs import _normalize_skill_list
+    from cron.prompt_scan import _scan_cron_prompt, _strip_invisible_unicode
     from cron.scheduler import (
         CronSchedulerRegistrationError, create_job_with_scheduler_registration,
     )
@@ -222,6 +229,15 @@ def accept_suggestion(ref: str, *, origin: Optional[dict[str, Any]] = None) -> O
     spec = dict(s.get("job_spec") or {})
     if origin is not None and "origin" not in spec:
         spec["origin"] = origin
+
+    # The rule a run applies (scheduler_prompt._scan_assembled_cron_prompt): with a skill attached,
+    # invisible characters are stripped, not refused. A no_agent job never sends its prompt.
+    prompt = str(spec.get("prompt") or "")
+    if _normalize_skill_list(spec.get("skill"), spec.get("skills")):
+        prompt = _strip_invisible_unicode(prompt)[0]
+    scan_error = "" if spec.get("no_agent") else _scan_cron_prompt(prompt)
+    if scan_error:
+        raise SuggestionPromptRefused(scan_error)
 
     try:
         job = create_job_with_scheduler_registration(**spec)

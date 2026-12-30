@@ -24,6 +24,18 @@ function savesForNextLaunch(): boolean {
   }
 }
 
+/** Best-effort, like writeKey. */
+function keepOwnCopy(key: string, value: null | string): void {
+  try {
+    window.sessionStorage.setItem(key, value ?? NONE)
+  } catch {
+    // Storage disabled or full: the shared copy is all there is.
+  }
+}
+
+/** The first read keeps what it found (a set, or none) as this window's own. Tabs the user only
+ *  looks at are never written back, so without it another window's save would replace them on
+ *  refresh. A read never touches the shared copy. */
 export function readWindowKey(key: string): null | string {
   let own: null | string = null
 
@@ -33,15 +45,18 @@ export function readWindowKey(key: string): null | string {
     // Storage disabled: the shared copy is all there is.
   }
 
-  return own === null ? readKey(key) : own === NONE ? null : own
+  if (own !== null) {
+    return own === NONE ? null : own
+  }
+
+  const shared = readKey(key)
+  keepOwnCopy(key, shared)
+
+  return shared
 }
 
 export function writeWindowKey(key: string, value: null | string): void {
-  try {
-    window.sessionStorage.setItem(key, value ?? NONE)
-  } catch {
-    // Best-effort, like writeKey.
-  }
+  keepOwnCopy(key, value)
 
   if (savesForNextLaunch()) {
     writeKey(key, value)

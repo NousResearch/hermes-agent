@@ -17,7 +17,7 @@ from persistence.sqlite.conversation._store.messages import (
     append_message, archive_and_compact, get_active_message_watermark, get_messages, get_messages_around,
     get_messages_as_conversation, resolve_active_row_id,
 )
-from persistence.sqlite.conversation._store.search import search_messages
+from persistence.sqlite.conversation._store.search import get_anchored_view, search_messages
 from persistence.sqlite.conversation._store.sessions import create_session
 from persistence.sqlite.conversation._store.superseded_bodies import release_superseded_bodies
 from persistence.sqlite.conversation._store.transcript_paging import get_messages_page
@@ -47,10 +47,10 @@ def _query(db: StoreHolder, sql: str, *params) -> list[tuple]:
         conn.close()
 
 
-def _compact(db: StoreHolder, generation: int) -> None:
-    tail = get_messages_as_conversation(db, SID, include_row_ids=True)[-1:]
+def _compact(db: StoreHolder, generation: int, tail_count: int = 1) -> None:
+    tail = get_messages_as_conversation(db, SID, include_row_ids=True)[-tail_count:]
     archive_and_compact(db, SID, [{"role": "user", "content": f"summary {generation}"}, *tail],
-                        watermark=get_active_message_watermark(db, SID), tail_count=1)
+                        watermark=get_active_message_watermark(db, SID), tail_count=tail_count)
 
 
 def test_repeated_compactions_keep_at_most_two_bodies_per_carried_message(db: StoreHolder) -> None:
@@ -61,6 +61,24 @@ def test_repeated_compactions_keep_at_most_two_bodies_per_carried_message(db: St
     assert [m["content"] for m in get_messages(db, SID)][-1] == TAIL
     assert [m["content"] for m in get_messages(db, SID, include_compacted=True)].count(TAIL) == 1
     assert len(search_messages(db, "zebrafish")) == 1
+
+
+def test_search_context_reads_a_released_neighbour(db: StoreHolder) -> None:
+    for generation in range(2):
+        _compact(db, generation)
+
+    [match] = search_messages(db, '"old turn 3"')
+    assert [m["content"] for m in match["context"]] == ["old turn 2", "old turn 3", TAIL]
+
+
+@pytest.mark.parametrize("exclude_rewound", [True, False])
+def test_bookends_open_on_a_released_message(db: StoreHolder, exclude_rewound: bool) -> None:
+    for generation in range(3):
+        _compact(db, generation, tail_count=4)
+    later = [append_message(db, SID, role="user", content=f"new turn {i}") for i in range(4)]
+
+    view = get_anchored_view(db, SID, later[2], window=1, bookend=3, exclude_rewound=exclude_rewound)
+    assert [m["content"] for m in view["bookend_start"]] == ["old turn 0", "old turn 1", "old turn 2"]
 
 
 def test_released_rows_keep_their_display_anchor(db: StoreHolder) -> None:

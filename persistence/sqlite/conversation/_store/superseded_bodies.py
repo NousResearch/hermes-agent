@@ -65,6 +65,17 @@ def release_superseded_bodies(conn, session_id: str, row_ids: Optional[Iterable[
     return len(ids)
 
 
+def has_text_sql(conn) -> str:
+    """The rows (alias ``m``) with text, a released one included while its later copy has text."""
+    # Same guard as ``with_released_bodies``: an unmigrated store never released anything.
+    if not {"message_uid", "compacted", *PAYLOAD_COLUMNS} <= {row[1] for row in conn.execute("PRAGMA table_info(messages)")}:
+        return "length(m.content) > 0"
+    return (f"(length(m.content) > 0 OR (m.active = 0 AND m.compacted = 0 "
+            f"AND COALESCE({', '.join('m.' + c for c in PAYLOAD_COLUMNS)}) IS NULL "
+            "AND EXISTS (SELECT 1 FROM messages twin WHERE twin.session_id = m.session_id "
+            "AND twin.message_uid = m.message_uid AND twin.id > m.id AND length(twin.content) > 0)))")
+
+
 _LATER_BODIES_SQL = (
     f"SELECT session_id, message_uid, id, {', '.join(PAYLOAD_COLUMNS)} FROM messages "
     "WHERE session_id IN (SELECT value FROM json_each(?)) AND message_uid IN (SELECT value FROM json_each(?)) "

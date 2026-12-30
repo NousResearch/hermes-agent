@@ -78,7 +78,10 @@ def url_is_private(url: str) -> bool:
         hostname = (urllib.parse.urlparse(url).hostname or "").strip().lower().rstrip(".")
         if not hostname:
             return False
-        literal = _private_ip(whatwg_ipv4(hostname) or hostname)  # 0177.0.0.1 is 127.0.0.1 to the browser
+        dialed = whatwg_ipv4(hostname) or hostname  # 0177.0.0.1 is 127.0.0.1 to the browser
+        if dialed != hostname and _is_always_blocked_ip(ipaddress.ip_address(dialed)):
+            return False  # never relax the private floor for it: a url_safety from before an update may miss this spelling
+        literal = _private_ip(dialed)
         if literal is not None:
             return literal
         if hostname == "localhost" or hostname.endswith(_PRIVATE_HOST_SUFFIXES):

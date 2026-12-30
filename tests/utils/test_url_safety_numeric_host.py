@@ -103,3 +103,14 @@ def test_the_browser_policy_loads_next_to_a_url_safety_from_before_this_reading(
     policy = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(policy)
     assert policy.url_is_private("http://0177.0.0.1/") is True
+
+
+@pytest.mark.parametrize("host", METADATA)
+def test_a_numeric_metadata_host_is_refused_next_to_a_url_safety_without_this_reading(monkeypatch, host):
+    """Same updated process, and a resolver that cannot read the host: the URL must not reach the local sidecar,
+    where only the old metadata floor would judge it."""
+    monkeypatch.setattr(url_safety, "whatwg_ipv4", lambda _host: None)
+    monkeypatch.setattr("browser.session_cloud.is_local_backend", lambda: False)
+    url = f"http://{host}/"
+    with patch("socket.getaddrinfo", side_effect=socket.gaierror):
+        assert browser_url_policy.evaluate_url_safety(url, auto_local=url_is_private(url)) is not None

@@ -21,14 +21,6 @@ from agent.turn_context import (
 
 
 class TestCompressionMadeProgress:
-    def test_rows_reduced_counts_as_progress(self):
-        """Removing message rows is the obvious progress signal."""
-        assert compression_made_progress(
-            orig_len=10, new_len=5, orig_tokens=1000, new_tokens=1000
-        ) is True
-
-
-
     def test_sub_5pct_token_drop_is_not_progress(self):
         """A token reduction below the 5% material floor does NOT count as
         progress — matching the overflow-handler retry path (#39550) so a

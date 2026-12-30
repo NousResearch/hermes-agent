@@ -13,7 +13,6 @@ import logging
 from typing import Any, Optional
 
 from gateway.platforms.helpers import authorization_ready
-from gateway.stop_processes import STOP_ONLY_THREAD
 
 logger = logging.getLogger(__name__)
 
@@ -44,10 +43,11 @@ class SlackNativeStopMixin:
                 self._early_reject_unauthorized(
                     user_id, channel_id, channel_id.startswith("D"), thread_id=thread_ts)):
             return
-        # A typed /stop in the same thread, except that it never reaches a turn of another thread.
+        # A typed /stop in the same thread, except that it never reaches a turn of another thread
+        # (``gateway/stop_processes.py::runs_a_stop_may_end`` reads ``stop_only_thread``).
         stop = await self._handle_slash_command({
             "command": "/stop", "text": "", "user_id": user_id, "channel_id": channel_id,
-            "team_id": team_id, "thread_ts": thread_ts}, metadata={STOP_ONLY_THREAD: thread_ts})
+            "team_id": team_id, "thread_ts": thread_ts, "stop_only_thread": thread_ts})
         if stop is None:
             return
         if stop._gateway_accepted and (task := self._session_tasks.get(self._event_session_key(stop))):

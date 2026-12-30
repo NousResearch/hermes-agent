@@ -16,14 +16,11 @@ from agent.i18n import t
 from gateway.platforms.base import EphemeralReply
 
 
-# ``MessageEvent.metadata`` key: the thread whose own Stop button was pressed. A typed ``/stop`` means the chat.
-STOP_ONLY_THREAD = "stop_only_thread"
-
-
 def runs_a_stop_may_end(runner, event, runs: list[tuple[str, str, str]]) -> list[tuple[str, str, str]]:
-    """``runs`` (``_same_chat_runs``) minus, for a pressed Stop button, turns answering another thread: a
+    """``runs`` (``_same_chat_runs``) minus, for a Stop button pressed in one thread (the adapter's payload
+    names it as ``stop_only_thread``; a typed ``/stop`` means the chat), turns answering another thread: a
     one-session DM keys without the thread, so a late click would end the turn that came after."""
-    thread = event.metadata.get(STOP_ONLY_THREAD)
+    thread = event.raw_message.get("stop_only_thread") if isinstance(event.raw_message, dict) else None
     if not thread:
         return runs
 

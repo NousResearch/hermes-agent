@@ -146,9 +146,26 @@ def test_a_password_after_other_quotes_a_substitution_or_a_redirect_is_masked(te
 def test_an_argument_list_with_one_item_on_each_line_is_masked(args):
     listed = json.dumps(args, indent=2)
     inside = json.dumps({"content": listed})
-    for text in (listed, inside, json.dumps({"arguments": inside})):
+    crlf = json.dumps({"content": listed.replace("\n", "\r\n")})
+    for text in (listed, inside, json.dumps({"arguments": inside}), crlf):
         for out in _surfaces(text):
             assert S not in out and "x9" not in out, out
+
+
+@pytest.mark.parametrize("text", [
+    f'subprocess.run([\n    "mysql",\n    "-u", user,\n    "-p{S}",\n])',
+    f'["mysql", \n "-uroot", \n "-p{S}"]',
+    f'cmd = [\n    "mysqldump",\n    "-uroot",\n    f"--host={{host}}",\n    "-p{S}",\n]',
+    f'subprocess.run(["mysqldump", "-h",\n                host, "-u", "root", "-p{S}", "app"])',
+    f'["mysql",\r\n "-uroot",\r\n "-p{S}"]',
+    f"sh \"\"\"\n  sshpass -p '{S}' \\\\\n    ssh host\n\"\"\"",
+    f"sshpass -p '{S}' \\ \n  ssh host",
+    f"""mysql -u root -p"'{S}'" db""",
+    f"mysql -u root -p，再执行：mysql -u root -p{S} db",
+])
+def test_other_line_breaks_quotes_and_an_earlier_call_do_not_hide_a_password(text):
+    for out in _surfaces(text):
+        assert S not in out, out
 
 
 def test_an_unfinished_quote_ends_with_its_line_or_string():

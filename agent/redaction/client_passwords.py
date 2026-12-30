@@ -12,7 +12,9 @@ from collections.abc import Callable, Iterator
 from agent.redact_db_url import _is_userinfo_placeholder
 
 # Between two words, also in JSON or in an argument list with one item on each line
-_GAP = r"(?:[ \t\"',]|\\\r?\n|\\{3,}+n|(?<=[\"'],)(?:\r?\n|\\++n)|\\++[\"'])++"
+_BREAK = r"(?:\r?\n|(?:\\++r)?\\++n)"
+_GAP = (rf"(?:,[ \t]*+{_BREAK}(?=[ \t]*+\\*[\"'])|(?<=[\"'],){_BREAK}"
+        r"|[ \t\"',]|\\\r?\n|\\{3,}+n|\\++[\"'])++")
 _CHAR = r"[^\s\"',;|&<>()`\\]"
 _CMD_SUB = r"(?:\$\([^()\n]{1,300}+\)|`[^`\n]{1,300}+`)"
 _QUOTED = r"\\*+(?:\"(?![\s,]|-p)[^\"]{0,300}+\"|'(?![\s,]|-p)[^']{0,300}+')"  # ``-uroot "-p…"``: the flag, not a value
@@ -36,14 +38,14 @@ _SSHPASS_RE = re.compile(
     rf"(?:(?<![\w.-])|(?<=\\[nrt]))sshpass(?P<item>\\*[\"'])?{_GAP}(?:-v{_GAP})*+"
     rf"(?:-P[ \t]*+(?:{_QUOTED}|{_ARG}){_GAP})?+(?P<flag>-p)"
     # The next item of an argument list, when it is a string: ``["sshpass", "-p", password]`` holds no password.
-    rf"(?(item)\\*[\"']\s*,(?:\s|\\++n)*+(?=\\*[\"'])|(?:[ \t]|\\\r?\n)*+)(?=\S)"
+    rf"(?(item)\\*[\"']\s*,(?:\s|\\++[nr])*+(?=\\*[\"'])|(?:[ \t]|\\\r?\n)*+)(?=\S)"
 )
 # With a value: ``ls mysql -h -print`` is no login
 _LOGIN_RE = re.compile(rf"(?:^|[\s\"',]){_LOGIN}(?:=?\\*[\"']?[^\s\"',\\=]|{_GAP}[^\s-])")
 # ``docker run mysql -p3306:3306``, ``nmap -p3306,33060``, ``kubectl logs mysql -p=true``
 _PORT_RE = re.compile(r"=(?:true|false)|\d{1,5}(?:[,-]\d{1,5})*"
                       r"|(?:[\d.]+:|\[[\da-f:]+\]:)?\d+(?:-\d+)?:\d+(?:-\d+)?(?:/(?:tcp|udp))?")
-_RUNS_RE = re.compile(rf"(?:\s|{_GAP})++(?:[^\s\"',]*/)?(?:ssh|scp|sftp|rsync|sudo|autossh|git)\b")
+_RUNS_RE = re.compile(rf"(?:{_GAP}|\s|\\++)++(?:[^\s\"',]*/)?(?:ssh|scp|sftp|rsync|sudo|autossh|git)\b")
 _WORDS = frozenset(("to", "with", "and", "or", "for", "in", "before", "when", "option", "flag"))  # "Use sshpass -p with ssh"
 # A variable, a template field, ``-p[password]`` in a manual, or prose without blanks (``-p，然后``, also as JSON escapes).
 _NO_PASSWORD_RE = re.compile(r"\\*[$<{%`]|#\{|\[.*\][,.;:]*$|[,.:;!?]*(?:[^\x00-\x7f]|\\+u(?!00[0-7])[\da-fA-F]{4})")
@@ -94,9 +96,9 @@ class _Quotes:
             return None
         if first and _closes_a_string(self.text[start:end], cut=not quoted):
             # A string can also begin on an earlier line. Then the quotes of this kind after it on the line pair up, or
-            # the value is code between two ends of the string (``-p'" . $pw . "'``).
+            # the value is code between two ends of the string (``-p'" . $pw . "'``, ``-p'"$pw"'``).
             later = sum(n for _, n in self._same(quote, outer, start, start + 1000))
-            if closes or later % 2 == 0 or re.fullmatch(r"\\*([\"']).*\1", self.text[start:end]):
+            if closes or later % 2 == 0 or re.fullmatch(r"\\*([\"'])\1*\s*[$.+,%&|{].*\1", self.text[start:end]):
                 return None
         return start, end, quoted
 
@@ -154,7 +156,7 @@ def _redact(pattern: re.Pattern[str], text: str, mask: Callable[[str], str]) -> 
             # Without backslashes and quotes: a kept head or tail must not cut a JSON escape in half.
             out += text[done:start], mask(re.sub(r"[\\\"']", "", text[start:end]))
             pos = done = end
-        elif not quoted:
+        elif end - pos > 512:
             pos = end  # not read again: such a word can be as long as the text
     return "".join(out) + text[done:]
 

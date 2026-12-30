@@ -1,12 +1,15 @@
 import io
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
 
+import pytest
 
 from tests.fixtures.context_engine_doubles import HookEngine
+from tests.live_process_fixtures import sleeper_script_path
 from tui_gateway import compute_host, server
 from tui_gateway.compute_host import ComputeHost, _default_workers
 from tui_gateway.host_supervisor import (
@@ -141,6 +144,21 @@ def test_supervisor_startup_reconcile_pid_reuse_guard(tmp_path, monkeypatch):
     assert result == "pid-reuse-ignored"
     assert killed == []
     assert not registry.exists()
+
+
+@pytest.mark.platforms("posix", "windows")
+def test_startup_reconcile_stops_a_real_orphaned_host(tmp_path):
+    """The orphan is recognised from its live command line on every OS, then stopped."""
+    orphan = subprocess.Popen([sys.executable, sleeper_script_path(), "tui_gateway.compute_host"])
+    try:
+        registry = tmp_path / "dashboard-compute-host.json"
+        registry.write_text(json.dumps({"host_pid": orphan.pid, "boot_id": "stale"}), encoding="utf-8")
+        supervisor = HostSupervisor(registry_path=registry, argv=[sys.executable, "-c", ""], autostart=False)
+        assert supervisor.reconcile_startup_orphan() == "terminated"
+        orphan.wait(timeout=10)
+    finally:
+        orphan.kill()
+        orphan.wait(timeout=10)
 
 
 def _make_compress_host_session(events: list) -> dict:

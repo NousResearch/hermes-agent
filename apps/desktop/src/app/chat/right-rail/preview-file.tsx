@@ -20,6 +20,7 @@ import { CodeEditor } from '@/components/chat/code-editor'
 import { FileDiffPanel } from '@/components/chat/diff-lines'
 import { FileHistoryButton } from '@/components/chat/file-history-button'
 import { chunkTextLines, useFixedRowWindow } from '@/components/chat/fixed-row-window'
+import { SOURCE_VIEW_THEME as SHIKI_THEME } from '@/components/chat/shiki-config'
 import { LazyShiki as ShikiHighlighter, ViewportShiki } from '@/components/chat/shiki-highlighter'
 import { ShowInFolderFrom } from '@/components/chat/show-in-folder'
 import { PageLoader } from '@/components/page-loader'
@@ -81,7 +82,6 @@ import { usePreviewSelectAll } from './preview-select-all'
 import { type SourceBodyProps, WrappedSource } from './preview-wrapped-source'
 import { ReportExportMenu } from './report-export-menu'
 
-const SHIKI_THEME = { dark: 'github-dark-default', light: 'github-light-default' } as const
 const TEXT_PREVIEW_MAX_BYTES = 8 * 1024 * 1024
 const SOURCE_CHUNK_LINES = 200
 const SOURCE_LINE_PX = 20

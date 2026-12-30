@@ -22,6 +22,7 @@ from agent.redact_connstr import _CONNSTR_SECRET_KEY_RE, _KV_CONNSTR_GATE_RE, _r
 from agent.redact_control_split import mask_control_split_tokens, mask_prefix_matches
 from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder, redact_db_url_query_passwords
 from agent.redact_discord import _redact_discord_tokens
+from agent.redaction.argv import redact_argv_secrets
 from agent.redaction.array_params import mask_array_params
 from agent.redaction.as_read import as_read
 from agent.redaction.field_dumps import _YAML_CFG_NAMES, redact_labelled_fields
@@ -977,9 +978,7 @@ def _redact_cli_secrets(text: str, folded: FoldedText, mask=None) -> str:
             text = _CLI_SECRET_FLAG_RE.sub(sub, text)
         if folded.contains(text, CONTAINER_CLI_LITERALS) and _CLI_LOGIN_GATE.search(text):
             text = _CLI_LOGIN_P_RE.sub(sub, text)
-    if ("," in text and folded.contains(text, CLI_FLAG_LITERALS + CONTAINER_CLI_LITERALS)
-            and _CLI_SECRET_FLAG_GATE.search(text)):
-        text = _CLI_SECRET_ARGV_RE.sub(sub, text)
+    text = redact_argv_secrets(text, folded, mask)
     if folded.contains(text, CONNSTR_LITERALS):
         text = _CONNSTR_SECRET_KEY_RE.sub(sub, text)
     return text

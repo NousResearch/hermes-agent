@@ -551,6 +551,8 @@ A multiplexed default gateway is one process serving several agents, so it appea
 
 After updating, ask the owner of each manually launched backend to relaunch `hermes serve` or `hermes dashboard`; reconnect Desktop for an SSH backend. Restarting gateways alone does not refresh these processes.
 
+On Linux and macOS, when a manually launched backend of the updated Hermes home runs as another account than `hermes update`, the update leaves it running and prints its PID. Restart it from its own account to pick up the update. A backend that an ordinary account started through `sudo -u` is also left running: `sudo` was then started with set-user-ID permissions, and such a program is not restarted from its recorded command line. Backends managed by a systemd unit or a launchd job are still restarted through that unit or job.
+
 For a verified live backend, the updater saves a reminder before recording its restart as `deferred`. This allows the update to complete if the remaining checks pass. An unknown process identity cannot qualify for fresh deferral.
 
 Reminders live in `serve_restart_pending/` under the active Hermes home, separately from rotating update receipts. Each reminder identifies a process by PID and creation time. Startup warnings retain it while that process is alive or its liveness is unknown, and remove it only when that exact process is confirmed gone. A later update or a healthy gateway does not remove it.

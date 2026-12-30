@@ -8,6 +8,7 @@ import contextlib
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from hermes_cli._startup_fast import is_desktop_ssh_backend_argv
@@ -634,7 +635,8 @@ def _kill_stale_dashboard_processes(
     With ``restart_managed`` (update only) systemd-owned PIDs get their unit restarted after the
     kill (systemd treats our SIGTERM as a clean stop, so ``Restart=on-failure`` never fires) and
     manual PIDs are respawned from captured argv. PIDs owned by *already_restarted_units* (no
-    ``.service`` suffix) are left untouched, not killed twice.
+    ``.service`` suffix) are left untouched, not killed twice. On POSIX a manual PID of another
+    account is left running and named; ``--stop`` only stops processes and ignores the account.
 
     When *scope_home* is supplied, only processes with that exact live
     ``HERMES_HOME`` are candidates; unknown ownership fails closed. This is
@@ -673,6 +675,7 @@ def _kill_stale_dashboard_processes(
     pid_launchd: dict[int, tuple[str, str, int | None]] = {}
     pid_cmdline: dict[int, list[str]] = {}
     pid_home: dict[int, str | None] = {}
+    left_running: dict[int, tuple[str, int | None]] = {}
     # macOS: a backend supervised by a launchd job (LaunchAgent / LaunchDaemon) must come back
     # through launchd, never as a detached argv respawn — the respawn holds the job's port, the
     # job then fails every KeepAlive restart with "port already in use", and the running backend
@@ -684,26 +687,15 @@ def _kill_stale_dashboard_processes(
         return _dash._launchd_job_owning_backend(pid, cmdline, launchd_jobs, ancestors=_process_ancestors(pid))
 
     if restart_managed and sys.platform != "win32":
-        for pid in pids:
-            pid_cgroup[pid] = _dash._get_pid_cgroup_path(pid)
-            pid_service[pid] = _dash._get_systemd_service_for_pid(pid)
-            if pid_service[pid]:
-                continue
-            cmdline = _dash._dashboard_cmdline_for_pid(pid)
-            if launchd_jobs and (job := _launchd_owner(pid, cmdline)):
-                pid_launchd[pid] = job
-            elif cmdline:
-                # Manual process: exact argv + HERMES_HOME for the respawn and its profile cap.
-                # Manually-started process: preserve its exact argv so we can respawn it after the update
-                # (#40449, #68934). Snapshot HERMES_HOME before the kill so per-profile caps still work
-                # after the process is gone (#78821).
-                pid_cmdline[pid] = cmdline
-                pid_home[pid] = _hermes_home_for_pid(pid)
+        pids = _snapshot_posix_respawn(
+            pids, _launchd_owner if launchd_jobs else None, pid_cgroup=pid_cgroup, pid_service=pid_service,
+            pid_launchd=pid_launchd, pid_cmdline=pid_cmdline, pid_home=pid_home, left_running=left_running)
         if already_restarted_units:
             pids = [pid for pid in pids if (pid_service.get(pid) or "").removesuffix(".service")
                     not in already_restarted_units]
-            if not pids:
-                return _empty_result()
+        if not pids:
+            _print_left_running(left_running)
+            return _empty_result()
     elif launchd_jobs:
         for pid in pids:
             if job := _launchd_owner(pid, _dash._dashboard_cmdline_for_pid(pid)):
@@ -734,8 +726,76 @@ def _kill_stale_dashboard_processes(
                   f"    To keep it down: launchctl bootout {target}")
         if any(p not in pid_launchd for p in killed):
             print("  Restart the dashboard when you're ready:\n    hermes dashboard --port <port>")
+    _print_left_running(left_running)
     return {"matched": list(pids), "killed": list(killed), "failed": list(failed),
             "unrecovered": list(unrecovered)}
+
+
+_LEFT_RUNNING_REASONS = {
+    "other": "it runs as another account. Restart it from that account",
+    "unknown": "the account it runs as could not be read. Restart it from its own account",
+    "set_id": "its program was started with set-user-ID or similar permissions. Restart it the way it was started",
+}
+
+
+def _print_left_running(left_running: dict[int, tuple[str, int | None]]) -> None:
+    """Name the skipped backends (``pid -> account, start time``) that are still running. Called after
+    the stop: a child of a stopped ``sudo``/``runuser`` wrapper exits and comes back with the wrapper."""
+    from gateway.status import _pid_exists, get_process_start_time
+    for pid, (account, start) in left_running.items():
+        if _pid_exists(pid) and get_process_start_time(pid) == start:
+            print(f"\n  ℹ Left dashboard/serve PID {pid} running: {_LEFT_RUNNING_REASONS[account]}"
+                  " to pick up the update.")
+
+
+def _snapshot_posix_respawn(
+    pids: list[int], launchd_owner: Callable[[int, list[str] | None], tuple[str, str, int | None] | None] | None, *,
+    pid_cgroup: dict[int, str | None], pid_service: dict[int, str | None],
+    pid_launchd: dict[int, tuple[str, str, int | None]], pid_cmdline: dict[int, list[str]],
+    pid_home: dict[int, str | None], left_running: dict[int, tuple[str, int | None]]) -> list[int]:
+    """Record how each backend comes back (systemd unit, launchd job or its own argv); returns the
+    *pids* this update handles.
+
+    A unit or job starts its backend under the account it is configured for. Each account restarts the
+    manual backends it started, so those of another account go to *left_running*, and so does a program
+    started with set-user-ID permissions, such as another account's ``sudo``.
+    """
+    from gateway.status import get_process_start_time
+    from hermes_cli import main_dashboard as _dash
+    from hermes_cli.process_identity import process_account
+    handled: list[int] = []
+    for pid in pids:
+        pid_cgroup[pid] = _dash._get_pid_cgroup_path(pid)
+        pid_service[pid] = _dash._get_systemd_service_for_pid(pid)
+        if pid_service[pid]:
+            handled.append(pid)
+            continue
+        account = process_account(pid)
+        cmdline = _dash._dashboard_cmdline_for_pid(pid)
+        if launchd_owner and (job := launchd_owner(pid, cmdline)):
+            pid_launchd[pid] = job
+            handled.append(pid)
+            continue
+        if account == "own":
+            # Asked again after the argv read: an exec or a reused PID in between would otherwise pair
+            # this account's process with another one's argv.
+            account = process_account(pid)
+        if account == "gone":
+            continue
+        if account != "own":
+            left_running[pid] = (account, get_process_start_time(pid))
+            continue
+        handled.append(pid)
+        if cmdline:
+            # Manual process: exact argv for the respawn (#40449, #68934), and HERMES_HOME before the
+            # kill so per-profile caps still work after the process is gone (#78821).
+            pid_cmdline[pid] = cmdline
+            pid_home[pid] = _hermes_home_for_pid(pid)
+    if left_running:
+        # ``sudo hermes serve`` matches the scan as well; the backend it started stands for both.
+        for wrapper in {ancestor for pid in pids for ancestor in _process_ancestors(pid)} & left_running.keys():
+            del left_running[wrapper]
+    return handled
 
 
 def _snapshot_windows_respawn(pids: list[int], pid_cmdline: dict[int, list[str]],

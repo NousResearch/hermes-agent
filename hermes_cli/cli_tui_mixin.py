@@ -1538,7 +1538,8 @@ class CLITuiMixin:
     def _tui_enter_clarify_freetext(self, event) -> None:
         """Clarify "Other": lock the typed answer; empty input skips the question."""
         buf = event.app.current_buffer
-        text = self._expand_paste_references(buf.text.strip())
+        # Expanded once, before the multi-select JSON is built: the agent may not reach a local paste path.
+        text = self._expand_paste_references(buf.text.strip())  # ty: ignore[missing-attribute]
         state = self._clarify_state
         base = getattr(self, '_clarify_multi_base', None)
         if not text:

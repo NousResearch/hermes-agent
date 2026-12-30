@@ -103,6 +103,20 @@ describe('certificates the system store trusts on Linux', () => {
     expect(await load('https://intranet.example/', 'sha256/another')).toBe(false)
   })
 
+  it('names the host it wants, as a server with several sites needs, and never sends an address as a name', async () => {
+    systemVerdict(true)
+    const { load } = openTab(jar(), 'linux')
+    await load('https://wiki.intranet.example/', served)
+    await load('https://10.0.0.8/', served)
+    await load('https://[fd00::8]/', served)
+
+    expect(vi.mocked(tls.connect).mock.calls.map(([options]) => (options as tls.ConnectionOptions).servername)).toEqual([
+      'wiki.intranet.example',
+      undefined,
+      undefined
+    ])
+  })
+
   it('refuses when the store does not vouch for it, and never goes around a proxy', async () => {
     systemVerdict(false)
     expect(await openTab(jar(), 'linux').load('https://unknown.example/', served)).toBe(false)

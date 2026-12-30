@@ -9,6 +9,7 @@
  */
 
 import { createHash } from 'node:crypto'
+import { isIP } from 'node:net'
 import tls from 'node:tls'
 
 import type { Certificate, Session, WebContents } from 'electron'
@@ -37,12 +38,16 @@ function certificateKey(url: URL, fingerprint: string): string {
  * verdict to the certificate Chromium saw.
  */
 export function systemStoreTrusts(url: URL, fingerprint: string): Promise<boolean> {
+  const host = url.hostname.replace(/^\[|\]$/g, '')
+
   return new Promise(resolve => {
     const socket = tls.connect({
       ca: tls.getCACertificates('system'),
-      host: url.hostname.replace(/^\[|\]$/g, ''),
+      host,
       port: Number(url.port) || 443,
       rejectUnauthorized: false,
+      // Picks the site on a server that hosts several. TLS allows names only, never an address.
+      servername: isIP(host) ? undefined : host,
       timeout: 5_000
     })
 

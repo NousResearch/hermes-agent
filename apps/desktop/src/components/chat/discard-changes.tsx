@@ -1,4 +1,4 @@
-import { type ReactNode, type RefObject, useState } from 'react'
+import { type ReactNode, type RefObject, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 
 import type { CodeEditorApi } from '@/components/chat/code-editor'
@@ -41,13 +41,15 @@ interface DiscardQuestionOptions {
   onDiscard: () => void
 }
 
-/** For a host that closes its editor on Escape or Cancel: `requestClose` asks first when text would be
- *  lost. Render `question` inside the host's own dialog, if it has one, so it stacks above it. */
+/** For a host whose controls can take an editor away: `requestClose` closes it, `askFirst` does something
+ *  else that ends the edit (another file, the page). Both ask when text would be lost. Render `question` inside the host's own dialog, if it has one, so it stacks above it. */
 export function useDiscardQuestion({ active, editorApi, isDirty, label, onDiscard }: DiscardQuestionOptions): {
+  askFirst: (leave: () => void) => void
   question: ReactNode
   requestClose: () => void
 } {
   const [asking, setAsking] = useState(false)
+  const leaveRef = useRef(onDiscard)
 
   if (asking && !active) {
     setAsking(false)
@@ -59,8 +61,25 @@ export function useDiscardQuestion({ active, editorApi, isDirty, label, onDiscar
     editorApi.current?.focus()
   }
 
+  const askFirst = (leave: () => void) => {
+    if (isDirty()) {
+      leaveRef.current = leave
+      setAsking(true)
+    } else {
+      leave()
+    }
+  }
+
   return {
-    question: <DiscardChangesDialog label={label} onClose={keepEditing} onDiscard={onDiscard} open={asking && active} />,
-    requestClose: () => (isDirty() ? setAsking(true) : onDiscard())
+    askFirst,
+    question: (
+      <DiscardChangesDialog
+        label={label}
+        onClose={keepEditing}
+        onDiscard={() => leaveRef.current()}
+        open={asking && active}
+      />
+    ),
+    requestClose: () => askFirst(onDiscard)
   }
 }

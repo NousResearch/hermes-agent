@@ -1,8 +1,9 @@
 import { useStore } from '@nanostores/react'
 import type * as React from 'react'
-import { Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { type RefObject, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import { CodeEditor } from '@/components/chat/code-editor'
+import { CodeEditor, type CodeEditorApi } from '@/components/chat/code-editor'
+import { useDiscardQuestion } from '@/components/chat/discard-changes'
 import { DiskChangedNotice } from '@/components/chat/disk-changed-notice'
 import { PageLoader } from '@/components/page-loader'
 import { Button } from '@/components/ui/button'
@@ -112,19 +113,40 @@ function ProfileManager({ onClose }: ProfilesViewProps) {
     )
   }, [profiles, query])
 
+  const editorApi = useRef<CodeEditorApi | null>(null)
+  const soulDirty = useRef(false)
+  const [discards, setDiscards] = useState(0)
+
+  const { askFirst, question, requestClose } = useDiscardQuestion({
+    active: selected !== null,
+    editorApi,
+    isDirty: () => soulDirty.current,
+    label: 'SOUL.md',
+    onDiscard: onClose
+  })
+
+  // A rename gives the open profile a new name, and with it a new editor.
+  const startRename = (profile: ProfileInfo) => {
+    if (profile.is_default || profile.name !== selected?.name) {
+      setPendingRename(profile)
+    } else {
+      askFirst(() => {
+        setDiscards(count => count + 1)
+        setPendingRename(profile)
+      })
+    }
+  }
+
   // The shared Create/Rename dialogs own the createProfile / renameProfile /
   // updateProfileSoul calls; the panel just selects the resulting profile and
   // re-pulls the list.
-  const selectAndRefresh = useCallback(
-    async (name: string) => {
-      setSelectedName(name)
-      await refresh()
-    },
-    [refresh]
-  )
+  const selectAndRefresh = async (name: string) => {
+    askFirst(() => setSelectedName(name))
+    await refresh()
+  }
 
   return (
-    <Panel closeLabel={p.close} hideClose onClose={onClose}>
+    <Panel closeLabel={p.close} hideClose onClose={requestClose}>
       {!profiles ? (
         <PageLoader label={p.loading} />
       ) : profiles.length === 0 ? (
@@ -160,9 +182,9 @@ function ProfileManager({ onClose }: ProfilesViewProps) {
                     profile.is_default
                       ? // Renaming the default profile sets a presentation-only
                         // display name (the canonical id stays "default").
-                        [{ icon: 'edit', label: p.renameMenu, onSelect: () => setPendingRename(profile) }]
+                        [{ icon: 'edit', label: p.renameMenu, onSelect: () => startRename(profile) }]
                       : [
-                          { icon: 'edit', label: p.renameMenu, onSelect: () => setPendingRename(profile) },
+                          { icon: 'edit', label: p.renameMenu, onSelect: () => startRename(profile) },
                           {
                             icon: 'trash',
                             label: t.common.delete,
@@ -171,7 +193,11 @@ function ProfileManager({ onClose }: ProfilesViewProps) {
                           }
                         ]
                   }
-                  onSelect={() => setSelectedName(profile.name)}
+                  onSelect={() => {
+                    if (profile.name !== selected?.name) {
+                      askFirst(() => setSelectedName(profile.name))
+                    }
+                  }}
                   profile={profile}
                 />
               ))}
@@ -180,7 +206,12 @@ function ProfileManager({ onClose }: ProfilesViewProps) {
             </PanelList>
 
             {selected ? (
-              <ProfileDetail key={selected.name} profile={selected} />
+              <ProfileDetail
+                dirtyRef={soulDirty}
+                editorApi={editorApi}
+                key={`${selected.name}:${discards}`}
+                profile={selected}
+              />
             ) : (
               <PanelEmpty description={p.selectPrompt} icon="account" />
             )}
@@ -212,6 +243,7 @@ function ProfileManager({ onClose }: ProfilesViewProps) {
         open={pendingDelete !== null}
         profile={pendingDelete}
       />
+      {question}
     </Panel>
   )
 }
@@ -249,7 +281,13 @@ function ProfileRow({
   )
 }
 
-function ProfileDetail({ profile }: { profile: ProfileInfo }) {
+interface SoulEditorRefs {
+  /** Whether SOUL.md holds unsaved text, for the page around it to ask before leaving. */
+  dirtyRef: RefObject<boolean>
+  editorApi: RefObject<CodeEditorApi | null>
+}
+
+function ProfileDetail({ profile, ...refs }: SoulEditorRefs & { profile: ProfileInfo }) {
   const { t } = useI18n()
   const p = t.profiles
 
@@ -288,12 +326,12 @@ function ProfileDetail({ profile }: { profile: ProfileInfo }) {
         />
       </header>
 
-      <SoulEditor profileName={profile.name} />
+      <SoulEditor profileName={profile.name} {...refs} />
     </PanelDetail>
   )
 }
 
-function SoulEditor({ profileName }: { profileName: string }) {
+function SoulEditor({ dirtyRef, editorApi, profileName }: SoulEditorRefs & { profileName: string }) {
   const { t } = useI18n()
   const p = t.profiles
   const [content, setContent] = useState('')
@@ -346,6 +384,7 @@ function SoulEditor({ profileName }: { profileName: string }) {
   }, [p, profileName, reload])
 
   const dirty = content !== original
+  dirtyRef.current = dirty
 
   async function handleSave(overwrite = false) {
     setSaving(true)
@@ -394,6 +433,7 @@ function SoulEditor({ profileName }: { profileName: string }) {
       ) : loadFailed ? null : (
         <div className="min-h-48">
           <CodeEditor
+            apiRef={editorApi}
             filePath="SOUL.md"
             framed
             initialValue={content}

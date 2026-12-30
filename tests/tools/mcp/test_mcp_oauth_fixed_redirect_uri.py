@@ -6,10 +6,10 @@ import asyncio
 import socket
 import threading
 import urllib.request
-from types import SimpleNamespace
 
 import pytest
 
+from tests.waiting import async_wait_until
 from tools.mcp.auth import force_interactive_oauth, prepare_oauth_config
 from tools.mcp.auth.coordinator import build_provider_kwargs
 
@@ -22,6 +22,16 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
+def _can_bind(port: int) -> bool:
+    with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+        return True
+
+
 @pytest.mark.parametrize("surface", ["cli", "desktop"])
 def test_approval_sent_to_the_configured_uri_completes_the_login(surface, monkeypatch):
     from tools.connectors.mcp_oauth import choose_callback_receiver
@@ -29,7 +39,7 @@ def test_approval_sent_to_the_configured_uri_completes_the_login(surface, monkey
 
     port = _free_port()
     oauth = {"redirect_uri": f"http://localhost:{port}/callback", "timeout": 10, "cimd": False}
-    flow = SimpleNamespace(redirect_uri="", server_name="srv")
+    flow = flows.DashboardOAuthFlow("f1", "srv", "", "")
     if surface == "desktop":
         assert choose_callback_receiver(flow, {"oauth": oauth}, "http://127.0.0.1:1/callback") is None
         monkeypatch.setattr(flows, "get_dashboard_oauth_flow", lambda: flow)
@@ -51,6 +61,26 @@ def test_approval_sent_to_the_configured_uri_completes_the_login(surface, monkey
     with force_interactive_oauth():
         result = asyncio.run(kwargs["callback_handler"]())
     assert "abc" in (getattr(result, "code", None), *(result if isinstance(result, tuple) else ()))
+
+
+def test_canceling_a_desktop_sign_in_frees_the_configured_port(monkeypatch):
+    """The listener used to hold the port for the rest of ``oauth.timeout``, so a retry could not start."""
+    from tools.mcp.auth import flows
+
+    port = _free_port()
+    flow = flows.DashboardOAuthFlow("f1", "srv", "", "")
+    monkeypatch.setattr(flows, "get_dashboard_oauth_flow", lambda: flow)
+
+    async def cancel_while_waiting():
+        waiting = asyncio.create_task(flows._make_callback_waiter(port, timeout=20)())
+        await async_wait_until(lambda: not _can_bind(port), timeout=10)
+        flow.mark_error("canceled", cancelled=True)
+        with pytest.raises(RuntimeError, match="canceled"):
+            await waiting
+
+    with force_interactive_oauth():
+        asyncio.run(cancel_while_waiting())
+    assert _can_bind(port)
 
 
 def test_proxied_and_explicit_ports_are_unchanged():

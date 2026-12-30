@@ -724,6 +724,9 @@ def _make_callback_waiter(port: int, cimd_url: str | None = None, timeout: float
         elapsed = 0.0
         try:
             while elapsed < timeout and not _result_taken(result):
+                if dashboard_flow is not None and dashboard_flow._callback_ready.is_set():
+                    # Canceled (raises, and the listener closes so a retry can bind) or relayed by the app.
+                    return _authorization_code_result(*await dashboard_flow.wait_for_callback())
                 await asyncio.sleep(0.5)
                 elapsed += 0.5
         finally:

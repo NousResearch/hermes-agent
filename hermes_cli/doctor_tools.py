@@ -236,7 +236,7 @@ def _check_ssh_backend(issues: list[str]) -> None:
         return _fail_and_issue("SSH host not configured", "(needed for the 'ssh' terminal backend)",
                                "run `hermes setup terminal` and enter the SSH host and user.", issues)
     ssh_user, ssh_port, ssh_key = (os.getenv(f"TERMINAL_SSH_{k}") for k in ("USER", "PORT", "KEY"))
-    cmd = ["ssh", "-o", "ConnectTimeout=5", "-o", "BatchMode=yes"]
+    cmd = ["ssh", "-o", "ConnectTimeout=5", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new"]
     if ssh_port:
         cmd += ["-p", ssh_port]
     if ssh_key:

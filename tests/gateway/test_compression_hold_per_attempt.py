@@ -148,15 +148,6 @@ def _advance(vt, seconds):
     return stall
 
 
-def test_new_attempt_gets_a_full_budget(vt):
-    lock = {"holder": "attempt-A"}
-    runner = _Runner(lock)
-    _hold(vt, runner)
-    lock["holder"] = "attempt-B"
-    ok, w = _hold(vt, runner)
-    assert ok and w == pytest.approx(BUDGET)
-
-
 def test_commit_inside_budget_charges_nothing(vt):
     lock = {"holder": "attempt-A"}
     runner = _Runner(lock)

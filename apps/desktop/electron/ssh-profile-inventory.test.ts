@@ -91,7 +91,10 @@ it('a host that did not answer the question stays an agent machine', async () =>
 it('an agent created on a connected ssh machine is listed on the next read, over no new ssh session', async () => {
   vi.useFakeTimers()
   let connected: null | (() => Promise<unknown>) = null
-  const { announceRoster, inventory, openSession } = rig(() => 'HERMES_PRESENT\n', () => connected?.() ?? null)
+  const { announceRoster, inventory, openSession } = rig(
+    () => 'HERMES_PRESENT\n',
+    () => connected?.() ?? null
+  )
 
   await inventory.read(box)
   announceRoster.mockClear()

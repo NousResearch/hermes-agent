@@ -10,7 +10,12 @@ import { getWidgetApp } from '../sdk/registry.js'
 import type { SlashHandler, SlashHandlerContext, SlashSubmission } from './interfaces.js'
 import { findSlashCommand, normalizeSlashName } from './slash/registry.js'
 import type { SlashRunCtx } from './slash/types.js'
-import { isRegistrySlashCommand, isRetiredSlashCommand, retiredSlashNotice, tuiOffersSlashCommand } from './slashOffer.js'
+import {
+  isRegistrySlashCommand,
+  isRetiredSlashCommand,
+  retiredSlashNotice,
+  tuiOffersSlashCommand
+} from './slashOffer.js'
 import { captureDestination, isCurrentDestination } from './submissionDestination.js'
 import { getUiState } from './uiStore.js'
 import {
@@ -108,7 +113,9 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
     }
 
     const offers = (command: string) =>
-      gw?.isCanonical ? tuiOffersSlashCommand(command, catalog, findSlashCommand) : !isRetiredSlashCommand(command, catalog)
+      gw?.isCanonical
+        ? tuiOffersSlashCommand(command, catalog, findSlashCommand)
+        : !isRetiredSlashCommand(command, catalog)
 
     const runCtx: SlashRunCtx = { ...ctx, flight, guarded, guardedErr, offers, sid, stale, ui }
 

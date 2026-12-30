@@ -7,6 +7,10 @@ proxy-header handling in front of it, so who may say "this was HTTPS" is part of
 
 from __future__ import annotations
 
+import asyncio
+from types import SimpleNamespace
+
+import httpx
 import pytest
 from starlette.applications import Starlette
 from starlette.responses import PlainTextResponse, RedirectResponse, Response
@@ -139,3 +143,43 @@ def test_the_dashboard_listener_follows_the_same_setting(dashboard_setting, monk
 
     assert response.status_code == 200, response.text
     assert response.headers.get(HSTS) == expected
+
+
+def test_the_running_gateway_listener_sends_it(tmp_path, monkeypatch):
+    """The gateway puts its own layer around the loaded listener at start. The header still follows the
+    scheme uvicorn resolved behind that layer, so a request the proxy reported as HTTPS carries it."""
+    from gateway import run_api
+
+    class Mount:
+        """The dashboard mount, serving the stand-in app."""
+
+        def __init__(self, _runner, state):
+            self.state, self._app = state, _plain_app()
+
+        async def ensure(self):
+            pass
+
+        async def close(self):
+            pass
+
+        async def __call__(self, scope, receive, send):
+            await self._app(scope, receive, send)
+
+    (tmp_path / "config.yaml").write_text(
+        "dashboard:\n  hsts: true\n  public_url: https://hermes.example\n", encoding="utf-8")  # the gate is on
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(run_api, "GatewayDashboardMount", Mount)
+    runner = SimpleNamespace(_draining=False, session_runtime_descriptor={"state": "ready"})
+
+    async def answers():
+        handle = await run_api.start_gateway_api(runner)
+        try:
+            async with httpx.AsyncClient(base_url=handle.api_origin, trust_env=False) as client:
+                return await client.get("/", headers=VIA_HTTPS), await client.get("/")
+        finally:
+            await run_api.stop_gateway_api(handle)
+
+    https, plain = asyncio.run(answers())
+
+    assert (https.status_code, https.headers.get_list(HSTS)) == (200, ["max-age=86400"])
+    assert plain.status_code == 200 and HSTS not in plain.headers

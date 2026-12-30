@@ -83,10 +83,14 @@ def _settings(policy, config, live, picked):
 
 def _kept_out(authority, policy, terminal):
     """Whether the session's terminal was kept out of its folder (``prepare_workspace``: a plugin backend that
-    runs elsewhere) and stays out: only while the refreshed *terminal* runs elsewhere too."""
+    runs elsewhere) and stays out: until the refreshed *terminal* is a plugin that runs here. A built-in backend
+    counts as elsewhere: ``_terminal`` gives the folder to those that work in this host's folders anyway."""
     from gateway.session_mutation_policy import host_folder_refusal
-    return (json.loads(policy.terminal_json).get('TERMINAL_CWD') != policy.cwd
-            and host_folder_refusal(authority, terminal) is not None)
+    from terminal_backends.config import _BUILTIN_BACKENDS
+    if json.loads(policy.terminal_json).get('TERMINAL_CWD') == policy.cwd:
+        return False
+    return (str(terminal.get('TERMINAL_ENV') or 'local').strip().lower() in _BUILTIN_BACKENDS
+            or host_folder_refusal(authority, terminal) is not None)
 
 
 def _terminal(policy, terminal, picked, kept_out):

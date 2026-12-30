@@ -191,7 +191,10 @@ async def test_the_first_plugin_load_has_the_profiles_external_secrets(tmp_path,
 
 @pytest.mark.asyncio
 @pytest.mark.platforms('posix')
-@pytest.mark.parametrize('backend,terminal_follows', [('hostrunner', True), ('vaulted', True), ('boxed', False)])
+@pytest.mark.parametrize('backend,terminal_follows', [
+    ('hostrunner', True), ('vaulted', True), ('local', True), ('boxed', False), ('ssh', False), ('modal', False),
+    ('daytona', False), ('vercel_sandbox', False), ('docker', False),
+    ('docker, docker_mount_cwd_to_workspace: true', True)])
 async def test_a_recovered_chat_follows_its_folder_once_the_terminal_runs_here(
         tmp_path, monkeypatch, backend, terminal_follows):
     """The chat got a new folder while its backend ran elsewhere; the profile then switches to *backend*."""

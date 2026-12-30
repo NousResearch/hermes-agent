@@ -773,16 +773,11 @@ def _bind_turn_identity(
 
 def _stash_turn_trusted_admission(agent: Any, turn_id: str) -> None:
     """Host adapter supply: this admitted turn's ``trusted_admission`` payload for the
-    producer contract (source-mode tri-state + stable turn id), captured HERE at the
-    turn's admission boundary — after the turn identity is bound and well before
-    ``begin_voice_turn_route`` consumes ``_voice_turn_pending``.
-
-    Assigned unconditionally every turn (like ``_turn_auto_recall_skip``): a reused agent never
-    carries an earlier admission's payload, and an absent/unknown/unproven admission stashes
-    ``None`` — no producer, legacy inline. The payload derives ONLY from the active admission
-    scope's bound capture (``bound_admission_source``) and this turn's id — never from message
-    text, profile or env. The turn's finalization clears it, so the supply never outlives the
-    admission it was captured for."""
+    producer contract, captured at the admission boundary — after the turn identity is bound,
+    before ``begin_voice_turn_route`` consumes ``_voice_turn_pending``. Assigned
+    unconditionally every turn: a reused agent never carries an earlier payload;
+    absent/unknown/unproven stashes ``None`` (legacy inline). Derives ONLY from the bound
+    capture + this turn's id — never message text, profile or env; finalization clears it."""
     from agent.context_engine.admission import trusted_admission_payload
     from gateway.session_admission_source import bound_admission_source
 

@@ -108,7 +108,10 @@ def _write_raw_config_leaf(config_path: Path, keys: tuple, value) -> None:
     atomic_config_write(config_path, raw)
 
 
-def _preview(text: str, limit: int = 60) -> str:
+def _preview(platform, text: str, limit: int = 60) -> str:
+    """Quote of a /bg or /btw prompt. Scrubbed before it is cut: half a key matches no pattern."""
+    from gateway.run import _sanitize_gateway_final_response
+    text = _sanitize_gateway_final_response(platform, text, replace_errors=False)
     return text[:limit] + ("..." if len(text) > limit else "")
 
 
@@ -957,14 +960,15 @@ class GatewaySlashCommandsMixin(
         return {}
 
     async def _handle_help_command(self, event: MessageEvent) -> str:
-        """Handle /help — list available commands; ``/help <page>`` is the paginated full list."""
+        """Handle /help — list available commands; ``/help <page>`` is the paginated full list.
+        A ``TextReply``, like the other skill lists: a file named in a description is not sent."""
         args = event.get_command_args().strip()
         # A page is the full listing, its own ``help-pages`` permission; without it the one-page help.
         paged = args.isdigit() and not self._check_slash_access(event.source, "help-pages")
         page_size = 15 if event.source.platform == Platform.TELEGRAM else 20  # Telegram messages are shorter
         options = {"page_size": page_size, **self._catalog_options(event)}
-        return self._telegramized_command_reply(
-            event, _execute("help", args=args if paged else "", options=options).text)
+        return TextReply(self._telegramized_command_reply(
+            event, _execute("help", args=args if paged else "", options=options).text))
 
     async def _handle_set_home_command(self, event: MessageEvent) -> str:
         """Handle /sethome command -- set the current chat as the platform's home channel."""
@@ -1233,7 +1237,7 @@ class GatewaySlashCommandsMixin(
             # Forward image/audio attachments so the background agent can see them.
             media_urls=list(event.media_urls or []), media_types=list(event.media_types or [])))
         record_bg_run(self, task, task_id, self._session_key_for_source(event.source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        return t("gateway.background.started", preview=_preview(prompt), task_id=task_id)
+        return t("gateway.background.started", preview=_preview(event.source.platform, prompt), task_id=task_id)
 
     async def _handle_btw_command(self, event: MessageEvent) -> str:
         """Handle /btw <question> — one-shot auxiliary LLM call on a transcript snapshot; live history
@@ -1271,10 +1275,11 @@ class GatewaySlashCommandsMixin(
             parent_agent = None
         _thread_metadata = self._reply_metadata(event)
         adapter = self._delivery_adapter_for(source)
-        preview = _preview(question)
+        preview = _preview(source.platform, question)
 
         async def _run_side_question() -> None:
             from agent.side_question import answer_side_question
+            from gateway.run import _sanitize_gateway_final_response
             try:
                 answer = await asyncio.to_thread(
                     answer_side_question, question, history_snapshot,
@@ -1282,9 +1287,12 @@ class GatewaySlashCommandsMixin(
                 reply = t("gateway.btw.answer", preview=preview, answer=answer or "")
             except Exception as e:
                 logger.warning("/btw side question failed: %s", e)
-                reply = t("gateway.btw.failed", preview=preview, error=str(e))
+                # Before the header goes on: a provider error is recognised by how its text starts.
+                reply = t("gateway.btw.failed", preview=preview,
+                          error=_sanitize_gateway_final_response(source.platform, str(e)))
             if adapter is not None:
-                await adapter.send(source.chat_id, reply, metadata=_thread_metadata)
+                await adapter.send(source.chat_id, _sanitize_gateway_final_response(source.platform, reply),
+                                   metadata=_thread_metadata)
 
         task = self._track_background_task(_run_side_question())
         record_job(task, session_entry.session_key)
@@ -1603,7 +1611,7 @@ class GatewaySlashCommandsMixin(
                 self._pending_skills_reload_notes = {}
             if session_key:
                 self._pending_skills_reload_notes[session_key] = "\n".join(sections)
-            return "\n".join(lines)
+            return TextReply("\n".join(lines))
         except Exception as e:
             logger.warning("Skills reload failed: %s", e)
             return t("gateway.reload_skills.failed", error=e)
@@ -1623,7 +1631,7 @@ class GatewaySlashCommandsMixin(
             skills = info.get("skills", [])
             desc = info.get("description") or t("gateway.bundles.default_desc", count=len(skills))
             lines += [t("gateway.bundles.item", slug=info["slug"], desc=desc, count=len(skills))] + [f"    · {s}" for s in skills]
-        return "\n".join(lines + ["", t("gateway.bundles.invoke_hint")])
+        return TextReply("\n".join(lines + ["", t("gateway.bundles.invoke_hint")]))
 
     def _blocking_approval_or_stale(self, event: MessageEvent, stale_key: str, none_key: str,
                                     resolve_all: bool = False, choice: str = "once", target: str | None = None,

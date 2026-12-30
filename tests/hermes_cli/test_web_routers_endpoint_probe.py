@@ -361,3 +361,105 @@ def test_onboarding_still_accepts_a_server_that_only_answers_on_the_alternate_pa
     data = asyncio.run(mod.validate_provider_credential(
         EnvVarUpdate(key="OPENAI_BASE_URL", value="http://127.0.0.1:8080/v1", api_key=""), request=None))  # type: ignore[arg-type]
     assert data["ok"] is True
+
+
+@pytest.fixture
+def model_server():
+    """A real loopback server that lists one model and records every request it receives."""
+    import http.server
+    import json
+    import threading
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.server.seen.append(self.path)
+            body = json.dumps({"data": [{"id": "local-model"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_POST = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    server.seen = []
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield server
+    server.shutdown()
+    server.server_close()
+    thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("metadata_here", [True, False])
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost"], ids=["address", "name"])
+@pytest.mark.parametrize("route", ["/api/providers/validate", "/api/providers/custom-endpoints/validate"])
+def test_probe_sends_nothing_to_a_cloud_metadata_service(route, host, metadata_here, model_server, monkeypatch):
+    """The loopback server stands in for the metadata service, typed as an address or as a name that
+    only turns out to lead there on connecting. Any other local server still answers the probe."""
+    import ipaddress
+
+    import hermes_cli.web_routers.config_env as mod
+    from hermes_cli.web_models import CustomEndpointUpdate, EnvVarUpdate
+    from utils import url_safety
+
+    if metadata_here:
+        monkeypatch.setattr(url_safety, "_ALWAYS_BLOCKED_IPS", frozenset({ipaddress.ip_address("127.0.0.1")}))
+    monkeypatch.setattr(mod, "_require_token", lambda request: None)
+    url = f"http://{host}:{model_server.server_address[1]}/v1"
+    if route == "/api/providers/validate":
+        body = EnvVarUpdate(key="OPENAI_BASE_URL", value=url, api_key="tok-TEST")
+        data = asyncio.run(mod.validate_provider_credential(body, request=None))
+    else:
+        body = CustomEndpointUpdate(id="", name="local", base_url=url, api_key="tok-TEST", model="")
+        data = asyncio.run(mod.validate_custom_endpoint(body))
+
+    if metadata_here:
+        assert (data["ok"], data["reachable"], model_server.seen) == (False, False, [])
+    else:
+        assert (data["ok"], data["models"], model_server.seen[0]) == (True, ["local-model"], "/v1/models")
+
+
+@pytest.mark.parametrize("host", [
+    "metadata.google.internal", "169.254.43518", "169.254.169%2e254", "%31%36%39.254.169.254"])
+def test_probe_does_not_ask_a_proxy_for_a_metadata_host(host, model_server, monkeypatch):
+    """Behind a proxy the connection leads to the proxy, so the host as typed has to be refused."""
+    import hermes_cli.web_routers.config_env as mod
+
+    for name in ("NO_PROXY", "no_proxy", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{model_server.server_address[1]}")
+    _, resp = asyncio.run(mod._probe_openai_compatible_models(f"http://{host}/v1", None))
+    assert resp is None and model_server.seen == []
+    _, resp = asyncio.run(mod._probe_openai_compatible_models("http://models.example.com/v1", None))
+    assert resp.status_code == 200 and model_server.seen == ["http://models.example.com/v1/models"]
+
+
+def test_refused_connection_is_closed():
+    """The HTTP pool does not own the connection yet when it is refused, so nothing else closes it."""
+    import httpx
+
+    from hermes_cli.web_routers.config_env import _refuse_metadata_service
+
+    class _Stream:
+        closed = False
+
+        def get_extra_info(self, name):
+            return ("169.254.169.254", 80) if name == "server_addr" else None
+
+        async def aclose(self):
+            self.closed = True
+
+    async def connect(stream):
+        request = httpx.Request("GET", "http://models.example.com/v1/models")
+        await _refuse_metadata_service(request)
+        await request.extensions["trace"]("connection.connect_tcp.complete", {"return_value": stream})
+
+    stream = _Stream()
+    with pytest.raises(httpx.ConnectError):
+        asyncio.run(connect(stream))
+    assert stream.closed

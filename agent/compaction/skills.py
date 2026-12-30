@@ -181,7 +181,7 @@ def _region_quotable(msg: Message) -> _Quotable | None:
     verdict = _turns.user_row_provenance(row)
     if verdict.is_synthetic:
         return None
-    content = _typed_user_text(verdict.human_text)
+    content = _redact_compaction_text(_typed_user_text(verdict.human_text))
     if not verdict.explicit_user and _synthetic_user_row(content):
         return None
     if not _voice_transcripts.user_row_content(row, content).strip():
@@ -199,6 +199,7 @@ def _build_verbatim_user_section(
     lose to any later change its narrative records. The oldest message quoted, the session's opening brief once
     carried, has its room reserved first and a larger per-message cap, so the budget never drops the task's own
     constraints (#169875).
+    Each is redacted whole: the cut and the "> " marks break up a key block, which no pattern matches after that.
     ``opening_only``: just a short quote of the ones older than the previous summary."""
     if opening_only:
         budget, cap = _ACTIVE_TASK_MAX_CHARS, _ACTIVE_TASK_MAX_CHARS // 2
@@ -383,10 +384,12 @@ Spend up to ~{{log_budget}} tokens of the total here — this section is the det
 
 def _build_anchor_index(turns: list[Message], *, searchable: bool = True, carried: Sequence[AnchorEntry] = ()) -> str:
     """Regex-harvest exact identifiers from the compacted region (LLM-free); per-category caps, most-frequent first.
+    Each message is redacted first: the URL and error patterns cut their match, and a URL cut before its ``@``
+    no longer shows that it holds a password.
     ``carried`` are the previous summary's entries: their counts seed the ranking, never re-scanned as text.
     ``searchable`` says whether the index may name ``session_search`` (the session can call it)."""
     contents = (_typed_user_text(m["content"]) if m.get("role") == "user" and isinstance(m.get("content"), str) else m.get("content") for m in turns)
-    text = "\n".join(c for c in contents if isinstance(c, str) and c)
+    text = "\n".join(_redact_compaction_text(c) for c in contents if isinstance(c, str) and c)
     return build_anchor_index(text, searchable=searchable, carried=carried)
 
 

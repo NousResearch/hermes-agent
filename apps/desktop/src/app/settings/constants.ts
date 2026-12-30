@@ -709,6 +709,8 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
   memory: {
     memoryEnabled: 'Save durable memories that can help future sessions.',
     userProfileEnabled: 'Maintain a compact profile of user preferences.',
+    memoryCharLimit: 'What Hermes notes about its work and your setup. Counted in characters.',
+    userCharLimit: 'What Hermes knows about you. Counted in characters.',
     provider: 'Memory provider plugin'
   },
   context: {

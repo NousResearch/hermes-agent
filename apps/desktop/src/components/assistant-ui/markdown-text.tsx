@@ -77,6 +77,7 @@ import { LinearIssueLink } from './linear-issue-link'
 import { ResizableMarkdownTable, ResizableMarkdownTh } from './markdown-table'
 import { ToolMediaSlot } from './tool-media-slot'
 import { paragraphPlainText, TranscriptDirectiveLeaf, useResolvedParagraph } from './transcript-directive'
+import { type TranscriptOwner, TranscriptOwnerContext } from './transcript-owner-context'
 
 // Math rendering plugin (KaTeX). Configured once at module scope — the
 // plugin is stateless beyond its internal cache so re-creating per-render
@@ -1078,21 +1079,30 @@ interface MarkdownTextContentProps extends MarkdownTextSurfaceProps {
  * history also passes `previewOnly`: Markdown images, file links, live
  * directive cards and rich fences (```svg, ```mermaid, ```listing, shown as
  * their source) stay inert, and only an explicit web link to a public host
- * opens, on a click. */
+ * opens, on a click.
+ * `owner` is the machine and profile of the agent that wrote the text, when that is certain: a
+ * `::setting` row acts on it. Without one the row is a link, never the main chat's setting. */
 export function MessageTextContent({
   decorateText,
   media = true,
+  owner = null,
   previewOnly = false,
   text
-}: Pick<MarkdownTextSurfaceProps, 'decorateText' | 'previewOnly'> & { media?: boolean; text: string }) {
+}: Pick<MarkdownTextSurfaceProps, 'decorateText' | 'previewOnly'> & {
+  media?: boolean
+  owner?: null | TranscriptOwner
+  text: string
+}) {
   return (
-    <MarkdownTextContent
-      decorateText={decorateText}
-      disableArtifacts
-      isRunning={false}
-      previewOnly={previewOnly}
-      text={media ? renderMediaTags(text) : text}
-    />
+    <TranscriptOwnerContext value={owner}>
+      <MarkdownTextContent
+        decorateText={decorateText}
+        disableArtifacts
+        isRunning={false}
+        previewOnly={previewOnly}
+        text={media ? renderMediaTags(text) : text}
+      />
+    </TranscriptOwnerContext>
   )
 }
 

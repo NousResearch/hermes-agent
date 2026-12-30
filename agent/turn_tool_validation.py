@@ -129,12 +129,22 @@ def _normalize_tool_args(raw_args: Any) -> str:
     return raw_args if isinstance(raw_args, str) else str(raw_args)
 
 
+def fallback_call_id(tool_call: Any, index: int) -> str:
+    """The single owner of the deterministic id for an id-less call: every no-argument
+    spelling (``None``, ``""``, ``"null"``, ``"{}"``) hashes as ``"{}"`` so staging,
+    results, persistence and prompt-cache replay all agree on one id."""
+    fn = _tc_field(tool_call, "function")
+    name = _tc_field(fn, "name") if fn is not None else ""
+    arguments = _tc_field(fn, "arguments") if fn is not None else None
+    return deterministic_call_id(name or "", _normalize_tool_args(arguments), index)
+
+
 def _fill_missing_call_ids(tool_calls: Any) -> None:
     """Give each id-less call its deterministic fallback id on the call object itself before
     uniquification, validation error results, staging, or dispatch."""
     for index, tc in enumerate(tool_calls):
         if not coalesce_tool_call_id(tc):
-            tc.id = deterministic_call_id(tc.function.name, _normalize_tool_args(tc.function.arguments), index)
+            tc.id = fallback_call_id(tc, index)
 
 
 def _nonce_delegate_ids(tool_calls: Any) -> None:

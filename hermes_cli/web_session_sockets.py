@@ -212,7 +212,7 @@ def authenticate_plugin_ws(ws) -> Optional[dict[str, Any]]:
 
 
 #: The ``scope["state"]`` key holding the principal ``PluginApiWebSocketGate`` admitted a plugin
-#: socket on behind the sign-in gate.
+#: socket on (empty for the session token, which names no one).
 GATE_PRINCIPAL = "plugin_ws_gate_principal"
 
 

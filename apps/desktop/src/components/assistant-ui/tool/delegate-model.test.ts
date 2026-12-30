@@ -45,6 +45,28 @@ describe('delegateRowsFromCall', () => {
     ])
   })
 
+  it('renders a missed steer from its typed field beside an exact schema-valid summary', () => {
+    const summary = '{"city":"Berlin"}'
+
+    const rows = delegateRowsFromCall(
+      { tasks: [{ goal: 'A' }, { goal: 'B' }] },
+      JSON.stringify({
+        results: [
+          { status: 'completed', summary, schema_valid: true, missed_steer: 'use metric units' },
+          { status: 'failed', summary: '', error: 'boom', missed_steer: 'check auth' }
+        ]
+      })
+    )
+
+    expect(rows[0].activity).toEqual([
+      summary,
+      '[steer did not land — the subagent finished before it could be delivered: use metric units]'
+    ])
+    expect(rows[1].activity).toEqual([
+      '[steer did not land — the subagent finished before it could be delivered: check auth]'
+    ])
+  })
+
   it('takes status, model and duration from each settled result', () => {
     const rows = delegateRowsFromCall(
       { tasks: [{ goal: 'A' }, { goal: 'B' }] },

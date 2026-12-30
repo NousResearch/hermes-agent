@@ -27,7 +27,6 @@ import {
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
 import { activateTreeTabSlot, cycleTreeTabInFocusedZone } from '@/components/pane-shell/tree/tab-zone-target'
 import { onReleaseTypingFocus } from '@/components/ui/keyboard-first'
-import { translateNow } from '@/i18n/runtime'
 import { ESCAPE_PRIORITY, isTopEscapeLayer } from '@/lib/escape-layers'
 import { findBarClaimsCombo } from '@/lib/find-in-page'
 import {
@@ -48,9 +47,7 @@ import {
 } from '@/lib/keybinds/composer-focus-keys'
 import { markKeybindHandled } from '@/lib/keybinds/handled-keys'
 import { registerBuiltinActionRunner } from '@/lib/keybinds/plugin-actions'
-import { cachedDeclaredEffortLevels } from '@/lib/model-options'
 import { openForTyping } from '@/lib/open-for-typing'
-import { stepReasoningEffort, writeSessionReasoningEffort } from '@/lib/reasoning-step'
 import { $archiveUndoPending } from '@/store/archive-undo'
 import { openWorktreeDialog } from '@/store/coding-status'
 import {
@@ -59,7 +56,6 @@ import {
   openCommandPalettePage,
   toggleCommandPalette
 } from '@/store/command-palette'
-import { $activeConnectionId } from '@/store/connections'
 import { recordAction, recordDislike } from '@/store/desktop-metrics'
 import {
   $findInPage,
@@ -81,12 +77,10 @@ import {
   toggleSidebarOpen
 } from '@/store/layout'
 import { requestNewAgent } from '@/store/new-agent-request'
-import { notifyError } from '@/store/notifications'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { togglePortalStatusBarOpen } from '@/store/portal-status-bar'
 import { toggleBrowserTab } from '@/store/preview'
 import {
-  $activeGatewayProfile,
   cycleProfile,
   requestProfileCreate,
   switchProfileToSlot,
@@ -97,14 +91,7 @@ import { toggleProfileRailVisible } from '@/store/profile-rail-prefs'
 import { openFolderAsProject } from '@/store/projects'
 import { toggleFocusedReview } from '@/store/review'
 import {
-  $activeSessionId,
-  $currentModel,
-  $currentProvider,
-  $currentReasoningEffort,
-  $defaultReasoningEffort,
   $selectedStoredSessionId,
-  markComposerSelectionManual,
-  setCurrentReasoningEffort,
   setModelPickerOpen
 } from '@/store/session'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from '@/store/session-focus'
@@ -152,7 +139,7 @@ import {
 } from '../routes'
 import { runNewSessionCommand } from '../session/new-session-command'
 
-import { stepTileReasoning } from './step-tile-reasoning'
+import { stepComposerReasoning, stepTileReasoning } from './step-reasoning'
 
 function keybindYieldsToActiveLayer(event: KeyboardEvent, combo: string): boolean {
   if ($findInPage.get().active && findBarClaimsCombo(combo)) {
@@ -354,62 +341,8 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     togglePaneReveal(OVERVIEW_PANE_ID, 'open')
   }
 
-  // Reasoning level up/down (#71627): step the ACTIVE session one notch
-  // through off → minimal → … → xhigh (clamped; max/ultra stay behind the
-  // menu). Optimistic store write with rollback, and a monotonic sequence so
-  // a slow earlier response can't revert a newer press.
-  const reasoningRequestSeqRef = useRef(0)
-
-  const stepSessionReasoning = (direction: 1 | -1) => {
-    if ($focusedSessionIsTile.get()) {
-      stepTileReasoning(direction, deps.requestGateway)
-
-      return
-    }
-
-    const sessionId = $activeSessionId.get()
-
-    // No live session: the draft's pick still steps (it ships on the next
-    // session.create); no `config.set` — without a session the RPC falls
-    // back to the persistent profile config and would rewrite the default.
-    const rollback = $currentReasoningEffort.get()
-    const fallback = $defaultReasoningEffort.get() || undefined
-    // The same owner key the composer's reasoning menu reads (surfaces.tsx), never another profile's catalog.
-    const levels = cachedDeclaredEffortLevels(
-      { ownerConnectionId: $activeConnectionId.get(), profile: $activeGatewayProfile.get(), sessionId },
-      $currentProvider.get(),
-      $currentModel.get()
-    )
-    const next = stepReasoningEffort(rollback, direction, fallback, levels)
-
-    if (next === rollback.trim().toLowerCase()) {
-      return
-    }
-
-    markComposerSelectionManual()
-    setCurrentReasoningEffort(next)
-
-    if (!sessionId) {
-      return
-    }
-
-    const requestSeq = reasoningRequestSeqRef.current + 1
-
-    reasoningRequestSeqRef.current = requestSeq
-
-    void writeSessionReasoningEffort(deps.requestGateway, sessionId, next)
-      .then(value => {
-        if (reasoningRequestSeqRef.current === requestSeq) {
-          setCurrentReasoningEffort(value)
-        }
-      })
-      .catch(error => {
-        if (reasoningRequestSeqRef.current === requestSeq) {
-          setCurrentReasoningEffort(rollback)
-          notifyError(error, translateNow('shell.modelOptions.updateFailed'))
-        }
-      })
-  }
+  const stepSessionReasoning = (direction: 1 | -1) =>
+    ($focusedSessionIsTile.get() ? stepTileReasoning : stepComposerReasoning)(direction, deps.requestGateway)
 
   handlersRef.current = {
     'keybinds.openPanel': () => navigate(`${SETTINGS_ROUTE}?tab=keybinds`),

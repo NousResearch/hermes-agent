@@ -147,11 +147,13 @@ def evaluate_url_safety(url: str, *, auto_local: bool = False) -> Optional[dict]
 
 
 def eval_ssrf_guard_active() -> bool:
-    """True when page-driven private-network access must be guarded: a non-local backend (cloud browser,
-    off-host CDP, or a containerized terminal whose host browser reaches networks it can't) without
-    ``browser.allow_private_urls``."""
-    from browser.session_cloud import allow_private_urls, is_local_backend
-    return not is_local_backend() and not allow_private_urls()
+    """True when page-driven private-network access must be guarded: every backend (cloud browser,
+    off-host CDP, a containerized terminal whose host browser reaches networks it can't, or a local
+    Chromium) without ``browser.allow_private_urls``. A local backend is not a bypass for the floor:
+    it would otherwise be a way to reach loopback / RFC1918 / VPC / Docker / CGNAT targets that the
+    same policy blocks for every other backend."""
+    from browser.session_cloud import allow_private_urls
+    return not allow_private_urls()
 
 
 def url_blocked(url: str) -> bool:

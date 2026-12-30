@@ -239,12 +239,8 @@ def _browser_cdp_private_guard(*, method: str, params: dict[str, Any], endpoint:
     Raw CDP shares the cloud/private-network boundary of ``browser_exec``'s URL policy and must not become
     its bypass, so a page whose URL cannot be verified as public refuses page-reading methods.
     """
-    from browser.session_cloud import allow_private_urls
-    from tools.browser_url_policy import literal_targets_metadata, url_blocked
-    # The private-address floor is enforced for every backend: a local browser backend must not become
-    # the bypass for raw CDP (Page.navigate / Target.createTarget / Runtime.evaluate are AI-callable).
-    # Only the owner opt-in browser.allow_private_urls: true lifts it.
-    private_floor = not allow_private_urls()
+    from tools.browser_url_policy import eval_ssrf_guard_active, literal_targets_metadata, url_blocked
+    guard_active = eval_ssrf_guard_active()
     guard = _METHOD_PARAM_GUARDS.get(method)
     # The cloud-metadata floor applies with the private guard on or off, sidecar and local Chromium included,
     # as in browser_exec's _url_policy_error (#16234), to every URL the call could fetch. It is checked
@@ -253,12 +249,12 @@ def _browser_cdp_private_guard(*, method: str, params: dict[str, Any], endpoint:
     metadata = next((u for u in literals if literal_targets_metadata(u)), None)
     if metadata:
         return _blocked(f"Blocked: CDP {method} targets a cloud metadata endpoint ({metadata}).", method)
-    if private_floor and guard is not None:
+    if guard_active and guard is not None:
         probe, template = guard
         literal = probe(params or {}, url_blocked)
         if literal:
             return _blocked(template.format(literal), method)
-    if not private_floor:
+    if not guard_active:
         return None
     if guard is None:
         # A public page does not make an unlisted method's own URL params safe: Network.loadNetworkResource

@@ -9,6 +9,8 @@ import base64
 import json
 import time
 
+import pytest
+
 from hermes_cli import auth, auth_codex, model_setup_flows
 from hermes_cli.auth import DEFAULT_CODEX_BASE_URL
 
@@ -39,6 +41,39 @@ def _entry(token: str, **extra) -> dict:
     return {"id": "e0", "label": "device_code", "auth_type": "oauth", "source": "device_code",
             "priority": 0, "request_count": 0, "access_token": token, "refresh_token": "r",
             "base_url": DEFAULT_CODEX_BASE_URL, **extra}
+
+
+@pytest.mark.parametrize("current,explicit", [("custom", "openai-codex"), ("openai-codex", "")])
+def test_switch_to_quota_cooled_codex_reports_retry_not_missing_login(tmp_path, monkeypatch, current, explicit):
+    from gateway.session_mutation_model import resolve_model_pick
+    from persistence.core.errors import AuthorityRefusal
+
+    token = _jwt(86400)
+    _home(tmp_path, monkeypatch, _entry(
+        token, last_status="exhausted", last_error_code=429, last_error_reason="usage_limit_reached",
+        last_error_reset_at=time.time() + 3600))
+    monkeypatch.setattr(auth_codex, "_probe_codex_pool_entry_quota_restored", lambda row: False)
+    monkeypatch.setattr("hermes_cli.models_validate.validate_requested_model", lambda *a, **kw: {"accepted": True})
+    with pytest.raises(AuthorityRefusal) as refusal:
+        resolve_model_pick(raw_input="gpt-6.3-astra", current_provider=current, current_model="old-model",
+                           current_api_key=token if not explicit else "", explicit_provider=explicit)
+    assert refusal.value.reason == "model_resolution_failed"
+    assert "quota exhausted (429)" in refusal.value.detail
+    assert "retry after" in refusal.value.detail
+    assert "auth add" not in refusal.value.detail
+
+
+def test_switch_to_codex_uses_available_sibling_of_cooled_login(tmp_path, monkeypatch):
+    from gateway.session_mutation_model import resolve_model_pick
+
+    spare = _jwt(7200)
+    _home(tmp_path, monkeypatch, _entry(
+        _jwt(86400), last_status="exhausted", last_error_code=429, last_error_reason="usage_limit_reached",
+        last_error_reset_at=time.time() + 3600), _entry(spare, id="e1", priority=1, refresh_token="other"))
+    monkeypatch.setattr("hermes_cli.models_validate.validate_requested_model", lambda *a, **kw: {"accepted": True})
+    result = resolve_model_pick(raw_input="gpt-6.3-astra", current_provider="custom", current_model="old-model",
+                                explicit_provider="openai-codex")
+    assert result.success and result.api_key == spare
 
 
 def test_exhausted_pool_row_still_lists_live(tmp_path, monkeypatch):

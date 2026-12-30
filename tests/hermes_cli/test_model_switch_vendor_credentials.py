@@ -98,6 +98,21 @@ def test_explicit_xiaomi_still_reports_missing_credentials():
     assert "XIAOMI_API_KEY is not configured" in result.error_message
 
 
+def test_switch_does_not_send_an_intact_login_through_setup_during_a_refresh_outage():
+    from hermes_cli.auth_constants import AuthError, TEMPORARILY_UNAVAILABLE_CODE
+
+    def unavailable(**kwargs):
+        raise AuthError("Sign-in refresh is temporarily unavailable.", provider="openai-codex",
+                        code=TEMPORARILY_UNAVAILABLE_CODE, retryable=True)
+
+    result = _run_switch(raw_input="gpt-6.3-astra", current_provider="custom", explicit_provider="openai-codex",
+                         runtime_resolver=unavailable)
+    assert not result.success
+    assert result.error_message.startswith("Sign-in refresh is temporarily unavailable.")
+    assert "retry" in result.error_message.lower()
+    assert "auth add" not in result.error_message
+
+
 def test_bare_mimo_uses_xiaomi_when_credentials_available():
     result = _run_switch(
         raw_input="mimo-v2.5",

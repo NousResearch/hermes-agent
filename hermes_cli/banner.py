@@ -403,6 +403,9 @@ def _display_toolset_name(toolset_name: str) -> str:
 def compact_model_label(model_name: str) -> str:
     """Shortest readable label for width-limited UI: also drops ``<slug>/`` and the Bedrock ``<geo>.``.
 
+    ``anthropic.`` and ``openai.`` go too: Claude and GPT names already say the vendor, others
+    (``deepseek.r1-v1:0``) may not.
+
     Not for switch notes: US and EU profiles of one model share a label, so a switch between them
     would read "from X to X". Those use ``format_model_for_display``.
     """
@@ -414,8 +417,9 @@ def compact_model_label(model_name: str) -> str:
         # Imported only for dotted IDs: this runs on every CLI's startup path.
         from agent.bedrock_adapter import _BEDROCK_OPENAI_PROFILE_PREFIXES
         if geo.lower() in _BEDROCK_OPENAI_PROFILE_PREFIXES:
-            return model_id
-    return label
+            label = model_id
+    vendor, _, model = label.partition(".")
+    return model if model and vendor in ("anthropic", "openai") else label
 
 
 def _short_label(name: str) -> str:

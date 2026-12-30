@@ -554,15 +554,19 @@ class TestCacheHitBaselineReset:
 
 
 class TestBedrockProfileLabel:
-    """Bedrock ``<geo>.<vendor>.<model>`` IDs lose the geography in compact labels only."""
+    """Bedrock ``<geo>.<vendor>.<model>`` IDs are shortened in compact labels only."""
 
     @pytest.mark.parametrize(("model", "label"), [
-        ("global.anthropic.claude-opus-4-6", "anthropic.claude-opus-4-6"),
+        ("global.anthropic.claude-sonnet-4-6", "claude-sonnet-4-6"),
         ("us.amazon.nova-pro-v1:0", "amazon.nova-pro-v1:0"),
         ("eu.meta.llama3-70b", "meta.llama3-70b"),
-        ("apac.anthropic.claude-3-5", "anthropic.claude-3-5"),
-        ("in.openai.gpt-5.6-terra", "openai.gpt-5.6-terra"),
-        # Not inference profiles: shown as they are.
+        ("apac.anthropic.claude-3-5", "claude-3-5"),
+        ("in.openai.gpt-5.6-terra", "gpt-5.6-terra"),
+        ("us.deepseek.r1-v1:0", "deepseek.r1-v1:0"),
+        # In-Region IDs get the same label as their profiles.
+        ("anthropic.claude-sonnet-4-6", "claude-sonnet-4-6"),
+        ("openai.gpt-5.5", "gpt-5.5"),
+        # Nothing to drop.
         ("amazon.nova-pro-v1:0", "amazon.nova-pro-v1:0"),
         ("acme.team.model-v1", "acme.team.model-v1"),
         ("us.model-v1", "us.model-v1"),
@@ -592,7 +596,7 @@ class TestBedrockProfileLabel:
 
     def test_label_is_shortened_before_truncation(self):
         cli_obj = _make_cli(model="us.anthropic.claude-sonnet-4-5-20250929-v1:0")
-        assert cli_obj._get_status_bar_snapshot()["model_short"] == "anthropic.claude-sonnet..."
+        assert cli_obj._get_status_bar_snapshot()["model_short"] == "claude-sonnet-4-5-20250..."
 
     def test_switch_note_keeps_regional_profiles_distinct(self, monkeypatch):
         from hermes_cli.cli_model_switch_mixin import _print_switch_summary

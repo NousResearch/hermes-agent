@@ -107,12 +107,13 @@ def test_required_reports_why_no_browser_started(chromium, monkeypatch, kind):
 
 
 @pytest.mark.platforms("linux")
+@pytest.mark.parametrize("flag", ["--no-sandbox", "-no-sandbox", "--no-sandbox=1", "--no-sandbox=0", "-no-sandbox="])
 @pytest.mark.parametrize("shared", [False, True])
-def test_required_refuses_a_configured_no_sandbox(chromium, monkeypatch, tmp_path, shared):
+def test_required_refuses_a_configured_no_sandbox(chromium, monkeypatch, tmp_path, shared, flag):
     """Refused before anything is prepared or started: a shared profile's ``prepare`` copies logins into it."""
     _host(monkeypatch, "none")
     _chromium_sandbox(monkeypatch, "required")
-    monkeypatch.setattr("browser.session_cloud.chromium_args", lambda: ["--lang=de", "--no-sandbox"])
+    monkeypatch.setattr("browser.session_cloud.chromium_args", lambda: ["--lang=de", flag])
     chromium(sandbox_ok=True)
     prepared = []
     where = dict(user_data_dir=str(tmp_path / "profile"), ephemeral=False, prepare=lambda: prepared.append(1)) if shared else {}
@@ -120,6 +121,21 @@ def test_required_refuses_a_configured_no_sandbox(chromium, monkeypatch, tmp_pat
     assert browser is None and launcher.get_browser("configured") is None
     assert "browser.chromium_sandbox" in err and "browser.chromium_args" in err
     assert chromium.starts() == [] and prepared == []
+
+
+@pytest.mark.parametrize(("arg", "posix", "windows"), [
+    ("--no-sandbox", True, True),
+    ("-no-sandbox=false", True, True),
+    ("/no-sandbox", False, True),
+    ("--No-Sandbox=1", False, True),
+    ("--no-sandbox-foo", False, False),
+    ("---no-sandbox", False, False),
+    ("--enable-sandbox", False, False),
+    ("--lang=--no-sandbox", False, False),
+])
+def test_no_sandbox_is_read_as_chromium_reads_it(arg, posix, windows):
+    assert launcher._is_no_sandbox_switch(arg, windows=False) is posix
+    assert launcher._is_no_sandbox_switch(arg, windows=True) is windows
 
 
 @pytest.mark.platforms("linux")

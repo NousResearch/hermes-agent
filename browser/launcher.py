@@ -287,11 +287,20 @@ def chromium_sandbox_required() -> bool:
     return browser_cfg("chromium_sandbox", False, parse)
 
 
+def _is_no_sandbox_switch(arg: str, *, windows: bool) -> bool:
+    """Whether Chromium reads ``arg`` as ``--no-sandbox``. One dash works too, a value is ignored (``=0`` still turns
+    the sandbox off), and on Windows so do a ``/`` prefix and any letter case."""
+    if windows:
+        return re.match(r"(--?|/)no-sandbox(=|$)", arg, re.IGNORECASE) is not None
+    return re.match(r"--?no-sandbox(=|$)", arg) is not None
+
+
 def _configured_no_sandbox_refusal() -> Optional[str]:
     """The error for a launch that ``browser.chromium_args`` would start with ``--no-sandbox`` under
     ``browser.chromium_sandbox: required``; asked before anything is prepared or started. A caller's
     ``extra_args`` are Hermes's own and are not read here."""
-    if "--no-sandbox" in _configured_chromium_args() and chromium_sandbox_required():
+    configured = any(_is_no_sandbox_switch(arg, windows=os.name == "nt") for arg in _configured_chromium_args())
+    if configured and chromium_sandbox_required():
         return ("browser.chromium_sandbox is 'required', so Hermes does not start Chromium with --no-sandbox. "
                 "Remove that flag from browser.chromium_args, or set browser.chromium_sandbox: auto.")
     return None

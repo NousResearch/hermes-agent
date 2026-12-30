@@ -4,11 +4,12 @@ The pick is authorized and validated when it arrives, kept durably in ``state_me
 wins, survives an owner restart), and committed through ``session.mutate``'s own writer by the
 drain at the next claim boundary, when nothing is executing. The running turn keeps its route.
 A level rides in the same slot beside the model pick and commits first, as ``apply_pending_reasoning``
-runs before a model pick: a level picked with a later model pick wins, a later level replaces it.
+runs before a model pick: a level picked with a later model pick (or bundled by its alias) wins, a later level replaces it.
 """
 import asyncio
 import logging
 from dataclasses import asdict
+from functools import partial
 
 from persistence.core.errors import AuthorityRefusal
 
@@ -205,7 +206,11 @@ async def _apply_pick(authority, ref, live):
         # that still applies mints a fresh token (the stored one is never replayed as consent).
         pick = {k: v for k, v in pick.items() if k != 'awaiting_confirm'}
     live.reask_pick = False
-    result = await _commit(authority, ref, pick, 'model')
+    prepare = None
+    if pick.get('level_last'):
+        from gateway.session_mutation_model import prepare_model
+        prepare = partial(prepare_model, alias_effort=False)
+    result = await _commit(authority, ref, pick, 'model', prepare=prepare)
     if result is None:
         return
     if result.get('status') == 'confirmation_required':

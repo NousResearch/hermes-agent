@@ -17,7 +17,7 @@ from hermes_cli.providers import (
     LLAMACPP_ALIASES, ProviderDef, custom_provider_aliases, determine_api_mode, get_label,
     host_mandated_api_mode, is_aggregator, normalize_provider, overlay_profile_id, resolve_provider_full)
 from hermes_cli.model_normalize import normalize_model_for_provider
-from hermes_constants import parse_reasoning_effort
+from hermes_cli.reasoning_persistent import alias_reasoning_config
 from agent.models_dev import (
     ModelCapabilities, ModelInfo, get_model_capabilities, get_model_info, list_provider_models)
 from utils import base_url_host_matches, base_url_hostname, base_url_origin
@@ -621,6 +621,7 @@ def parse_model_switch_args(raw: str) -> ModelSwitchRequest:
     if parsed.is_once and not parsed.model_input and not parsed.explicit_provider:
         errors.append(MODEL_SWITCH_ERR_ONCE_REQUIRES_TARGET)
     if parsed.reasoning_effort:
+        from hermes_constants import parse_reasoning_effort
         if parse_reasoning_effort(parsed.reasoning_effort) is None:
             errors.append(MODEL_SWITCH_ERR_BAD_REASONING)
     if parsed.model_input.strip().lower() == MODEL_SWITCH_RESET_TOKEN and (
@@ -1214,7 +1215,7 @@ class _Switch:
     custom_providers: Optional[list]
     new_model: str = ""
     target_provider: str = ""
-    resolved_alias: str = ""; alias_reasoning: Optional[dict] = None
+    resolved_alias: str = ""; alias_reasoning: str | bool | None = None
     alias_endpoint_applied: bool = False
     provider_label: str = ""
     api_key: str = ""
@@ -1631,7 +1632,7 @@ def _resolve_switch_credentials(st: _Switch) -> Optional[ModelSwitchResult]:
     if st.resolved_alias:
         _ensure_direct_aliases()
         da = DIRECT_ALIASES.get(st.resolved_alias)
-        st.alias_reasoning = parse_reasoning_effort(getattr(da, "reasoning_effort", None))
+        st.alias_reasoning = da.reasoning_effort if da is not None else None
         if da is not None and da.base_url:
             _apply_direct_alias_endpoint(st, da)
             st.alias_endpoint_applied = True
@@ -1776,7 +1777,6 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
 
     # Carry the switched provider's request_overrides (custom_providers ``extra_body`` such as
     # chat_template_kwargs) so the gateway applies them like the default-provider path does.
-    request_overrides = None
     try:
         from hermes_cli.runtime_provider import _get_named_custom_provider, _custom_provider_request_overrides
         cp_for_ro = _get_named_custom_provider(st.target_provider)
@@ -1784,7 +1784,7 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
     except Exception:
         request_overrides = None
     return ModelSwitchResult(
-        reasoning_config=st.alias_reasoning,
+        reasoning_config=alias_reasoning_config(st.alias_reasoning, st.target_provider, st.new_model, st.base_url, st.api_mode),
         success=True, new_model=st.new_model, target_provider=st.target_provider,
         provider_changed=st.provider_changed, api_key=st.api_key, base_url=st.base_url, api_mode=st.api_mode,
         request_overrides=dict(request_overrides or {}), warning_message=" | ".join(warnings) if warnings else "",

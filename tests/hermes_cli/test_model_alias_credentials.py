@@ -15,6 +15,7 @@ import pytest
 
 @pytest.mark.parametrize("effort, expected", [
     ("medium", {"enabled": True, "effort": "medium"}), (False, {"enabled": False}), (None, None),
+    ("persistent", None),  # not offered on this route
 ])
 def test_alias_reasoning_reaches_switch_result(monkeypatch, effort, expected):
     result, _ = _switch_to_alias(monkeypatch, {

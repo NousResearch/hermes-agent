@@ -80,7 +80,9 @@ def resolve_model_pick(**kwargs):
     return result
 
 
-async def prepare_model(authority, live, payload, prepared):
+async def prepare_model(authority, live, payload, prepared, *, alias_effort=True):
+    """Resolve and freeze a model pick. *alias_effort* False: a level picked after this model already
+    committed, so the effort its alias bundles is older and must not replace it."""
     from gateway.session_policy import restore_policy, bind_launch_key, bound_route_holds, route_launch_key
     from gateway.session_policy_credentials import recover_config_secrets
     from hermes_cli.model_switch import apply_model_selection
@@ -145,7 +147,7 @@ async def prepare_model(authority, live, payload, prepared):
     # Off-loop: the context-pin check can do cold-start disk I/O.
     frozen['model'] = await asyncio.to_thread(apply_model_selection, frozen.get('model'), result)
     from agent.reasoning_effort import alias_reasoning_level
-    if level := payload.get('reasoning') if 'reasoning' in payload else alias_reasoning_level(result):
+    if level := payload.get('reasoning') or (alias_reasoning_level(result) if alias_effort else ''):
         # The level picked with the model (else the one its alias bundles) lands in the same commit.
         from gateway.session_policy import pin_reasoning_effort
         pin_reasoning_effort(frozen, level, session=True)

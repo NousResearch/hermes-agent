@@ -238,7 +238,9 @@ def defer_pick(holder, *, epoch, key, digest, session_id, operation, principal_i
         current = json.loads(stored[0]) if stored else {}
         if operation == 'reasoning':
             current.get('payload', {}).pop('reasoning', None)  # this level is newer than the one picked with the model
-            value, picked = {**current, 'reasoning': pick}, {'effort': payload['effort']}
+            # ... and newer than the one that model's alias bundles, which resolves only at the commit.
+            newer = {'level_last': True} if 'payload' in current else {}
+            value, picked = {**current, **newer, 'reasoning': pick}, {'effort': payload['effort']}
         else:
             # A level picked with this model is newer than one deferred before it, which it drops: the
             # slot never holds both, so committing the slot's level never strips the model's own.

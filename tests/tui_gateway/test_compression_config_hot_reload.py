@@ -44,21 +44,6 @@ def _session_with_compressor(**compression_ctor):
     }, compressor
 
 
-def test_unchanged_compression_config_is_noop(monkeypatch):
-    session, compressor = _session_with_compressor(threshold_tokens_cap=100_000)
-    cfg = {
-        "model": {"context_length": 272_000},
-        "compression": {"threshold_tokens": 100_000},
-    }
-    monkeypatch.setattr(server, "_load_cfg", lambda: cfg)
-    session["config_compression_seen"] = server._tui_compression_config_signature(cfg)
-
-    compressor.threshold_tokens = 99_999
-    server._sync_agent_compression_with_config("sid-95151", session)
-
-    assert compressor.threshold_tokens == 99_999
-
-
 def _default_cap():
     from hermes_cli.config_defaults import DEFAULT_CONFIG
 

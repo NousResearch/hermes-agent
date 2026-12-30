@@ -1,0 +1,33 @@
+"""find -exec/-execdir actions are judged by the program they actually launch."""
+
+import pytest
+
+from approval.detection.patterns import detect_dangerous_command
+
+
+@pytest.mark.parametrize("command", [
+    r"find . -exec sudo rm {} \;",
+    r"find . -exec sudo -nu root rm {} \;",
+    r"find . -exec env 'MSG=a b' rm {} +",
+    r"find . -exec env -S 'rm -f' {} \;",
+    r"find . -exec flock + rm {} \;",
+    r"find . 2>&1 -exec nice rm {} \;",
+    r"find . \( -name a -o -name b \) -exec grep x {} \; -exec timeout 5 rm {} \;",
+    r"ssh host 'find . -exec chmod +w {} \; -execdir doas /bin/rm {} +'",
+])
+def test_a_wrapped_rm_in_any_action_asks_under_the_bare_spellings_key(command):
+    assert detect_dangerous_command(command)[1] == detect_dangerous_command(r"find . -exec rm {} \;")[1]
+
+
+@pytest.mark.parametrize("command", [
+    r"find . -exec grep rm {} + -exec sudo ls {} \;",
+    r"find . -exec sudo -u rm cat {} +",
+    r"find . -exec echo sudo rm {} \;",
+    r"find . -name '*.sh' -exec bash -n {} \;",
+    r"find . -name '*.py' -exec python3 {} \;",
+    r"""find . -exec sh -c 'printf "%s\n" "$1"' sh {} \;""",
+    r"find dir > '-exec' nice rm",
+    r"git commit -m 'find . -exec sudo rm {} \;'",
+])
+def test_searches_that_delete_nothing_do_not_ask(command):
+    assert detect_dangerous_command(command)[0] is False

@@ -304,17 +304,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # HERMES_HOME/home; "real" = force real HOME; "profile" = force HERMES_HOME/home when it
         # exists (strict per-profile isolation).
         "home_mode": "auto",
-        # Extra files sourced in the login shell when building the per-session env snapshot — for
-        # nvm/pyenv/asdf/PATH entries registered by files a bash login shell skips (~/.bashrc,
-        # ~/.zshrc, ~/.zprofile). Supports ~ and ${VAR}; missing files skipped. When empty and the
-        # shell is bash, ~/.profile, ~/.bash_profile, ~/.bashrc are auto-sourced in that order (see
-        # auto_source_bashrc).
+        # Local only. Empty keeps foreground Bash and the background/PTY login-shell preference.
+        "shell": "",  # bash, zsh (POSIX), or an absolute path to either executable
+        # Extra files to source in the foreground login shell for tools such as nvm/pyenv/asdf.
+        # Supports ~ and ${VAR}. Missing files are skipped. An explicit list replaces Bash discovery.
         "shell_init_files": [],
-        # Source ~/.profile, ~/.bash_profile, ~/.bashrc in the snapshot login shell to capture PATH
-        # additions, functions, and aliases that `bash -l -c` misses (bash skips bashrc when
-        # non-interactive; Debian/Ubuntu ~/.bashrc short-circuits). ~/.profile and ~/.bash_profile
-        # go first because n/nvm/asdf write PATH exports there without an interactivity guard. Turn
-        # off if an rc file misbehaves when sourced non-interactively (exits on TTY check).
+        # Source ~/.profile, ~/.bash_profile, then ~/.bashrc for Bash snapshots. Profiles go first
+        # because n/nvm/asdf add PATH entries there and Debian's ~/.bashrc returns early without a TTY.
+        # Disable if a startup file misbehaves when sourced non-interactively.
         "auto_source_bashrc": True,
         # The default sandbox for every container backend: the nikolaik/python-nodejs base
         # (Python 3.13 / Node 26) plus a display stack, so Bot Screen, computer_use and the

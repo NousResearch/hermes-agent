@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
-from terminal_backends.local import _find_bash, _find_shell
+from terminal_backends.local import _find_bash, _find_shell, _resolve_terminal_shell
 
 
 def _pid_alive(pid: int) -> bool:
@@ -29,6 +29,19 @@ def _pid_alive(pid: int) -> bool:
         except OSError:
             return False
         return True
+
+
+@pytest.mark.platforms("posix")
+def test_only_exact_names_and_absolute_executables_are_accepted(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    zsh = tmp_path / "zsh"
+    zsh.touch()
+    assert _resolve_terminal_shell(str(zsh)) is None
+    zsh.chmod(0o755)
+    assert _resolve_terminal_shell(str(zsh)) == (str(zsh), "zsh")
+    assert _resolve_terminal_shell("bash") == (_find_bash(), "bash")
+    for invalid in ("./zsh", "./bash", "bin/zsh", "fish", "ZSH", "", None):
+        assert _resolve_terminal_shell(invalid) is None
 
 
 class TestFindShellPrefersUserShell:

@@ -28,7 +28,7 @@ def _managed_setup(tmp_path, monkeypatch, *, profile_body: str):
     managed.mkdir()
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(
-        "terminal_backends.local._resolve_shell_init_files", lambda: [str(profile)]
+        "terminal_backends.local._resolve_shell_init_files", lambda shell_kind: [str(profile)]
     )
     monkeypatch.setattr(
         "terminal_backends.local._resolve_hermes_bin_dir", lambda: str(managed)

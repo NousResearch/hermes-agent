@@ -1,5 +1,7 @@
-"""The bash wrapper reports each pipeline segment's own exit status."""
+"""The shell wrapper reports each pipeline segment's own exit status."""
 
+import shlex
+import shutil
 import subprocess
 
 import pytest
@@ -10,17 +12,17 @@ CWD_MARKER = "__HERMES_CWD_test__"
 PIPE_MARKER = "__HERMES_PIPE_test__"
 
 
-def _script(command: str, pipe_marker: str = PIPE_MARKER) -> str:
+def _script(command: str, pipe_marker: str, shell: str) -> str:
     return _wrap_command_script(
         command, quoted_cwd="/tmp", quoted_snap="/nonexistent-snapshot",
         snap_tmp_template="/tmp/hermes-snap.XXXXXX", passthrough_names=(),
-        snapshot_ready=False, cwd_marker=CWD_MARKER, pipe_marker=pipe_marker,
+        snapshot_ready=False, cwd_marker=CWD_MARKER, pipe_marker=pipe_marker, shell_kind=shell,
     )
 
 
-def _run_result(command: str, pipe_marker: str = PIPE_MARKER) -> subprocess.CompletedProcess:
+def _run_result(command: str, pipe_marker: str = PIPE_MARKER, *, shell: str = "bash") -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["bash", "-c", _script(command, pipe_marker)], capture_output=True, text=True, check=False,
+        [shell, "-c", _script(command, pipe_marker, shell)], capture_output=True, text=True, check=False,
     )
 
 
@@ -57,10 +59,6 @@ def _seen(result: subprocess.CompletedProcess) -> tuple[int, str, str]:
         ("set -o pipefail; false | true", 1, ""),
         ("! false", 0, ""),
         ("! true", 1, ""),
-        ("echo 'unbalanced", 2, ""),
-        ('echo "unbalanced', 2, ""),
-        ("echo $(echo unclosed", 2, ""),
-        ("echo hi \\", 0, "hi \\\n"),
         ("cat <<'EOF'\nunterminated heredoc", 0, "unterminated heredoc\n"),
         ("exit 3", 3, ""),
         ("trap 'echo T' ERR; false", 1, "T\n"),
@@ -72,3 +70,18 @@ def test_capturing_pipestatus_changes_nothing_the_model_sees(command, exit_code,
 
     assert (seen_code, seen_stdout) == (exit_code, stdout)
     assert "__hermes" not in seen_stderr
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("shell", ["bash", "zsh"])
+@pytest.mark.parametrize("command", ["echo 'unbalanced", 'echo "unbalanced', "echo $(echo unclosed", "echo hi \\"])
+def test_incomplete_commands_keep_the_selected_shells_native_result(shell, command):
+    # Bash 3.2 and zsh report syntax errors as 1, modern Bash as 2. They also disagree
+    # on a final backslash. The wrapper must preserve the result of the shell's own eval.
+    if not shutil.which(shell):
+        pytest.skip(f"{shell} is not installed")
+    native = subprocess.run(
+        [shell, "-c", f"eval {shlex.quote(command)}"], capture_output=True, text=True, check=False)
+    code, stdout, stderr = _seen(_run_result(command, shell=shell))
+    assert (code, stdout) == (native.returncode, native.stdout)
+    assert "__hermes" not in stderr

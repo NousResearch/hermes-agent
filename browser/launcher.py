@@ -380,8 +380,11 @@ _SANDBOX_REQUIRED_HINT = (" Chromium's sandbox could not start, and browser.chro
 
 
 # Chromium's own words for a sandbox it will not start without: no user namespaces, a helper that is not setuid
-# root, root, namespaces a container's policy refuses. Its logs mention the sandbox in harmless lines too.
-_SANDBOX_REFUSED = re.compile(rb"No usable sandbox|SUID sandbox helper|without --no-sandbox|Failed to move to new namespace")
+# root, root, namespaces a container's policy refuses, or that AppArmor does (credentials.cc with errno 1 or 13;
+# other errors there, such as a process limit, are not the sandbox's). Its logs mention the sandbox in harmless
+# lines too.
+_SANDBOX_REFUSED = re.compile(rb"No usable sandbox|SUID sandbox helper|without --no-sandbox|Failed to move to new namespace"
+                              rb"|FATAL:[^\]\s]*credentials\.cc[^\n]*\((?:1|13)\)")
 
 
 def _launch_log_names_sandbox(user_data_dir: str) -> bool:

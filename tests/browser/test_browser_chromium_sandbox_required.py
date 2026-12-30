@@ -173,6 +173,9 @@ def test_a_callers_flags_reach_the_browser_whatever_iterable_they_come_in(chromi
     ("[1:1:FATAL:setuid_sandbox_host.cc(163)] The SUID sandbox helper binary was found, but is not configured correctly", True),
     ("[1:1:ERROR:zygote_host_impl_linux.cc(101)] Running as root without --no-sandbox is not supported", True),
     ("[1:1:FATAL:zygote_host_impl_linux.cc(207)] Failed to move to new namespace: Operation not permitted", True),
+    ("[1:1:FATAL:credentials.cc(127)] Check failed: . : Permission denied (13)", True),
+    ("[1:1:1230/050145.5:FATAL:sandbox/linux/services/credentials.cc:131] Check failed: . : Permission denied (13)", True),
+    ("[1:1:1230/050145.5:FATAL:sandbox/linux/services/credentials.cc:131] Check failed: . : Resource temporarily unavailable (11)", False),
     ("[1:1:ERROR:sandbox_linux.cc(380)] InitializeSandbox() called with multiple threads", False),
 ])
 def test_required_names_the_setting_only_for_chromiums_own_refusal(chromium, monkeypatch, tmp_path, said, named):

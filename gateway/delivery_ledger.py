@@ -271,6 +271,15 @@ def mark_attempting(obligation_id: str) -> None:
         store.coordination.mark_obligation_attempting(obligation_id=obligation_id)
 
 
+def consume_receipt(obligation_id: str, attempts: int, receipt: str) -> bool:
+    """Cross from lookup to dispatch only while we still own the exact attempt."""
+    pid, started = _owner_stamp()
+    with _DB_LOCK, _store() as store:
+        return store.coordination.consume_obligation_receipt(
+            obligation_id=obligation_id, attempts=attempts, receipt=receipt,
+            owner=OwnerStamp(pid=pid, started_at=started))
+
+
 def mark_delivered(obligation_id: str) -> None:
     with _DB_LOCK, _store() as store:
         store.coordination.mark_obligation_delivered(obligation_id=obligation_id)

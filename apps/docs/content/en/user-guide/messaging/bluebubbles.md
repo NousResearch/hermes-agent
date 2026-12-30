@@ -56,7 +56,8 @@ up to 12 extra seconds. Delivery does not imply that someone read the message.
 
 For a single pending bubble, the gateway's delivery ledger can check the same outbound GUID
 in the same chat again, even after a restart. Only a fresh lookup showing error 22 and an
-explicitly undelivered message allows another submission. A crash with no saved GUID, an
+explicitly undelivered message allows another submission. The gateway keeps the GUID during
+receipt checks and retires it before sending a replacement. A crash with no saved GUID, an
 ambiguous send, or a partially delivered split reply can leave text unsent. Check Messages
 before manually retrying. No second message database is created.
 

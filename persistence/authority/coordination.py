@@ -73,6 +73,7 @@ __all__ = [
     "cancelled_delegation_payload",
     "flood_not_before",
     "is_flood_error",
+    "is_pending_receipt",
     "turn_lease_holder_pid",
 ]
 
@@ -165,6 +166,12 @@ def is_flood_error(error: Any) -> bool:
     """A flood refusal: the adapters' ``flood_control:<seconds>`` result, or the platform's own flood wording."""
     text = str(error or "").strip().lower()
     return text.startswith(_FLOOD_ERROR_PREFIX) or _raw_flood_wait(text) is not None
+
+
+def is_pending_receipt(platform: str, error: Optional[str]) -> bool:
+    """The transport owns the opaque ID in '<platform> receipt pending: <id>'."""
+    name, _, identity = (error or "").partition(" receipt pending: ")
+    return bool(identity) and name.casefold() == platform.casefold()
 
 
 def is_peer_wait(error: Any) -> bool:
@@ -645,6 +652,10 @@ class CoordinationRepository(SubagentLedger, Protocol):
 
     def mark_obligation_attempting(self, *, obligation_id: str) -> None:
         """State ``attempting``, ``updated_at`` now, error cleared."""
+        ...
+
+    def consume_obligation_receipt(self, *, obligation_id: str, owner: OwnerStamp, attempts: int, receipt: str) -> bool:
+        """Clear this exact owner's claimed receipt once, before a replacement send. False means do not send."""
         ...
 
     def mark_obligation_delivered(self, *, obligation_id: str) -> None:

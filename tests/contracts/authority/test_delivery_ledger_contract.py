@@ -183,3 +183,26 @@ def test_runtime_sweep_claims_due_unchanged_rows_of_this_owner(backend, scope_a,
         OBLIGATION_RECONNECTED_MARKER, True, "send_path_degraded", 1)
     assert claimed["o-flood"].marker == OBLIGATION_FLOOD_MARKER
     assert {row.last_error for row in coord.list_owned_failed_obligations(owner=ME)} == {"boom"}
+
+
+def test_receipt_survives_claim_until_the_exact_owner_consumes_it_once(backend, scope_a, clock):
+    coord = backend.open(scope_a).coordination
+    receipt = "Example receipt pending: original"
+    for oid, error in (("pending", receipt), ("ordinary", "send_path_degraded")):
+        record(coord, oid, platform="example")
+        coord.mark_obligation_failed(obligation_id=oid, error=error)
+    due = [RetryDue(obligation_id=r.obligation_id, updated_at=r.updated_at, last_error=r.last_error,
+                    attempts=r.attempts, not_before=NOW)
+           for r in coord.list_runtime_retry_candidates("example", owner=OLD)]
+    assert len(coord.sweep_failed_obligations_for_runtime("example", owner=OLD, due=due)) == 2
+    # A new owner takes over before lookup. Only the pending receipt survived the timed claim.
+    rows = {r.obligation_id: r for r in coord.sweep_recoverable_obligations(owner=ME, dead_owners=DEAD)}
+    assert rows["ordinary"].last_error is None
+    assert rows["pending"].last_error == receipt
+    for owner, attempt, identity in ((OLD, 2, receipt), (ME, 1, receipt), (ME, 2, receipt + "2")):
+        assert not coord.consume_obligation_receipt(
+            obligation_id="pending", owner=owner, attempts=attempt, receipt=identity)
+    assert coord.consume_obligation_receipt(obligation_id="pending", owner=ME, attempts=2, receipt=receipt)
+    assert not coord.consume_obligation_receipt(obligation_id="pending", owner=ME, attempts=2, receipt=receipt)
+    recovered = coord.sweep_recoverable_obligations(owner=OLD, dead_owners=frozenset({RecordedOwner(22, 222)}))
+    assert {r.obligation_id: r.last_error for r in recovered} == {"pending": None, "ordinary": None}

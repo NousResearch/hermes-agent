@@ -487,8 +487,8 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         # Base splitter minus "(1/3)" pagination suffixes — iMessage bubbles flow naturally.
         return [_PAGINATION_SUFFIX_RE.sub("", c) for c in BasePlatformAdapter.truncate_message(content, max_length)]
 
-    async def reconcile_delivery(self, chat_id: str, content: str, last_error: str) -> Optional[SendResult]:
-        return await receipts.reconcile(self, chat_id, content, last_error)
+    async def reconcile_delivery(self, chat_id: str, last_error: str, resend: receipts.Resend) -> Optional[SendResult]:
+        return await receipts.reconcile(self, chat_id, last_error, resend)
 
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None,
                    metadata: Optional[dict[str, Any]] = None) -> SendResult:

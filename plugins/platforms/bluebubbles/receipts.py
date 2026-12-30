@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
 import httpx
@@ -12,7 +13,9 @@ from gateway.platforms.base import SendResult
 if TYPE_CHECKING:
     from .adapter import BlueBubblesAdapter
 
-# Like flood_control, this bounded discriminator survives a claim in the ledger's last_error.
+Resend = Callable[[str], Awaitable[SendResult]]
+
+# The ledger retains '<platform> receipt pending: <id>' until a new dispatch.
 _PENDING = "BlueBubbles receipt pending: "
 _GUID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _UNKNOWN = "BlueBubbles delivery unconfirmed; check Messages before resending"
@@ -108,7 +111,7 @@ async def submit(adapter: BlueBubblesAdapter, payload: dict) -> SendResult:
     return await _confirm(adapter, guid, payload["chatGuid"], data)
 
 
-async def reconcile(adapter: BlueBubblesAdapter, chat_id: str, content: str, last_error: str) -> SendResult | None:
+async def reconcile(adapter: BlueBubblesAdapter, chat_id: str, last_error: str, resend: Resend) -> SendResult | None:
     """Only a verified, still failed submission may be posted again."""
     if not last_error.startswith(_PENDING):
         if not adapter.confirm_delivery or last_error == "BlueBubbles iMessage availability not confirmed":
@@ -129,7 +132,7 @@ async def reconcile(adapter: BlueBubblesAdapter, chat_id: str, content: str, las
         return _pending(guid)
     error = str(row.get("error", 0))
     if _unavailable(row) and adapter.confirm_delivery:
-        return await adapter.send(chat, content)
+        return await resend(chat)
     if error != "0":
         return _stop("BlueBubbles reported a message error")
     if _delivered(row):

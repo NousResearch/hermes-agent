@@ -22,7 +22,7 @@ from gateway.config import Platform
 from gateway.delivery import looks_like_telegram_private_chat_id, prime_revived_egress
 from gateway.inbound_reply_context import record_replayed_cron, recording_cron_delivery
 from gateway.platforms.base import BasePlatformAdapter
-from gateway.platforms.base_delivery_ledger import send_claimed_reply
+from gateway.platforms.base_delivery_ledger import ReceiptClaimLost, send_claimed_reply
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.relay.obligation_replay import (
     record_delivered, relay_fronted_platforms, relay_obligation_adapter, relay_refused_before_sending,
@@ -507,6 +507,8 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
                 result = await send
                 if relay and result is None:
                     continue  # deferred before sending; the claim's attempt was refunded
+            except ReceiptClaimLost:
+                continue
             except Exception as send_err:
                 logger.warning("obligation %s: redelivery send raised: %s", row["obligation_id"], send_err)
                 result = None

@@ -15,7 +15,7 @@ from typing import Any, Callable, Optional, TypeVar
 from persistence.authority.coordination import (
     OBLIGATION_FLOOD_MARKER, OBLIGATION_MAX_ATTEMPTS, OBLIGATION_MAX_ROWS, OBLIGATION_RECONNECTED_MARKER,
     OBLIGATION_RETENTION_SECONDS, OBLIGATION_STALE_AFTER_SECONDS, ClaimedObligation, FailedObligationRow, OwnerStamp,
-    RecordedOwner, RetryCandidate, RetryDue, flood_not_before, is_flood_error, is_peer_wait,
+    RecordedOwner, RetryCandidate, RetryDue, flood_not_before, is_flood_error, is_peer_wait, is_pending_receipt,
 )
 from sqlite_support import add_column_if_missing
 
@@ -166,6 +166,19 @@ class DeliveryObligationVerbs:
     def mark_obligation_attempting(self, *, obligation_id: str) -> None:
         self._update_state(obligation_id, "attempting")
 
+    def consume_obligation_receipt(self, *, obligation_id: str, owner: OwnerStamp, attempts: int, receipt: str) -> bool:
+        if owner.started_at is None:
+            return False
+        def _do(conn):
+            cursor = conn.execute(
+                """UPDATE delivery_obligations SET last_error=NULL, updated_at=?
+                   WHERE obligation_id=? AND state='attempting' AND attempts=? AND last_error=?
+                     AND owner_pid=? AND owner_started_at=?""",
+                (time.time(), obligation_id, attempts, receipt, owner.pid, owner.started_at))
+            return bool(cursor.rowcount)
+        with translated():
+            return self._obligation_write(_do)
+
     def mark_obligation_delivered(self, *, obligation_id: str) -> None:
         self._update_state(obligation_id, "delivered")
 
@@ -309,12 +322,13 @@ class DeliveryObligationVerbs:
                     continue
                 if now < item.not_before:
                     continue  # the platform's wait or the backoff has not passed
-                # The claim clears the stale error: this is a fresh attempt.
+                # A receipt lookup is read-only. Keep its identity across a second crash until dispatch.
+                receipt = last_error if is_pending_receipt(row_platform, last_error) else None
                 cursor = conn.execute(
                     """UPDATE delivery_obligations
-                       SET state='attempting', attempts=attempts+1, updated_at=?, last_error=NULL
+                       SET state='attempting', attempts=attempts+1, last_error=?, updated_at=?
                        WHERE obligation_id=? AND state='failed'
-                         AND owner_pid IS ? AND owner_started_at IS ?""", owner_guard)
+                         AND owner_pid IS ? AND owner_started_at IS ?""", (receipt, *owner_guard))
                 if cursor.rowcount:
                     claimed.append(_claimed_row(oid, session_key, row_platform, chat_id, thread_id, content,
                                                 attempts, adapter_profile, needs_marker=True, runtime=True,

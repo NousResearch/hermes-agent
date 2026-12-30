@@ -28,7 +28,8 @@ from approval.human_wait import human_wait_seconds
 from hermes_constants import get_hermes_home
 from terminal_backends.teardown_scope import finalizer_must_hand_off, owner_scope, start_finalizer_worker
 from tools.context import (
-    CallEnded, bound_call_abandoned, consume_yield, is_interrupted, is_thread_interrupted, refuse_after_dropped_question,
+    CallEnded, bound_call_abandoned, consume_yield, hard_stop_pending, is_interrupted, is_thread_interrupted,
+    refuse_after_dropped_question,
 )
 from terminal_backends.environment_foreground import (
     _enter_foreground_spawn, _leave_foreground_spawn, _quiet_kill, _unregister_foreground_spawn,
@@ -527,7 +528,8 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
     def _wait_for_process(
         self, proc: ProcessHandle, timeout: int = 120, *,
         bounded_capture: bool = False, watch_interrupt_tid: int | None = None,
-        output=None, yield_handler: Callable[[ProcessHandle, str, str], dict] | None = None) -> dict:
+        output=None, yield_handler: Callable[[ProcessHandle, str, str], dict] | None = None,
+        hard_stop_only: bool = False) -> dict:
         """Poll-based wait with interrupt checking and stdout draining (shared, not overridden).
         ``yield_handler(proc, output_so_far, held_back)``: when the tool thread is asked to yield
         (``tools.context.request_yield`` — a user message arrived mid-command), the drain
@@ -542,7 +544,8 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         may move the wait onto a ``run_bounded_sync`` worker while ``/stop`` still interrupts the
         original tid, so both bits are honored. ``KeyboardInterrupt``/``SystemExit`` mid-poll
         kills the process first — the local backend spawns into its own process group, so an
-        unkilled child would be orphaned.
+        unkilled child would be orphaned. ``hard_stop_only`` (``run_housekeeping``) ends the wait on an
+        explicit stop, not on a soft interrupt.
 
         The default (False) preserves full-fidelity capture for internal consumers — file-operation ``cat``
         reads feeding the patch engine, code-execution RPC reads, log reads — where truncation would corrupt
@@ -570,7 +573,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             _fast_until = time.monotonic() + 0.05
             while proc.poll() is None:
                 trace.iterations += 1
-                if is_interrupted() or is_thread_interrupted(watch_interrupt_tid):
+                if hard_stop_pending() if hard_stop_only else is_interrupted() or is_thread_interrupted(watch_interrupt_tid):
                     trace.interrupted()
                     _kill_and_join()
                     return {**self._finalize_wait_result(output, output.render(suffix="\n[Command interrupted]"), 130),
@@ -816,7 +819,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                 return self._wait_for_process(
                     spawned, timeout=effective_timeout, bounded_capture=bounded_capture,
                     watch_interrupt_tid=parent_tid, output=output,
-                    **({"yield_handler": yield_handler} if yield_handler is not None else {}))
+                    **({"yield_handler": yield_handler} if yield_handler is not None else {}))  # ty: ignore[invalid-argument-type]  # one known key
             finally:
                 _unregister_foreground_spawn(spawned)
 
@@ -876,6 +879,21 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         if cwd_fallback:
             result["cwd_fallback"] = cwd_fallback
         return result
+
+    def run_housekeeping(self, command: str, *, timeout: int, stdin_data: str | None = None) -> dict:
+        """Run Hermes' own command beside the session's: no shell snapshot read or written, no cwd moved, no
+        ``environment_recreated`` notice consumed, so a concurrent command's state is untouched. A soft
+        interrupt left on the tool thread does not cancel it; an explicit stop does."""
+        if type(self)._run_bash is BaseEnvironment._run_bash:  # execute() is the backend's own, with no snapshot
+            return self.execute(command, timeout=timeout, stdin_data=stdin_data)
+        if hard_stop_pending():
+            return {"output": "", "returncode": 130}
+        if stdin_data and self._stdin_mode == "heredoc":
+            command, stdin_data = self._embed_stdin_heredoc(command, stdin_data), None
+        if self._shell_policy is not None:
+            command = self._shell_policy.prepare(command, self.cwd)
+        proc = self._run_bash(command, timeout=timeout, stdin_data=stdin_data)
+        return self._wait_for_process(proc, timeout=timeout, hard_stop_only=True)
 
     def _kill_spawned_tree(self, spawned) -> None:
         """Best-effort kill of a wedged spawned process and its tree (backstop path)."""

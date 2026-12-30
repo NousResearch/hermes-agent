@@ -218,7 +218,7 @@ def _spill_path_for_reader(path: str, redacted: str, env) -> str | None:
         return path
     remote_path = f"{_resolve_storage_dir(env)}/{Path(path).name}"
     try:
-        return remote_path if _write_to_sandbox(redacted, remote_path, env) else None
+        return remote_path if _write_to_sandbox(redacted, remote_path, env, env.run_housekeeping) else None
     except Exception:  # health: allow BLE001 -- the command finished: a lost connection must not lose its result
         logger.warning("Could not save the full output where the command ran", exc_info=True)
         return None

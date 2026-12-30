@@ -1,5 +1,5 @@
 import { en } from './en'
-import { createLazyLocaleStore } from './lazy-store'
+import { createLazyLocaleStore, type LazyLocaleLoaders } from './lazy-store'
 import type { BundledLocale, Translations } from './types'
 
 /** Every locale whose base catalog the app ships. English is in the boot graph; the other eight
@@ -13,15 +13,15 @@ export const EN_CATALOG: Translations = en
 
 /** One entry per code-split catalog. Each `import()` is its own Vite chunk, so a French boot
  *  fetches `fr` alone and an English boot fetches none of them. */
-const LOADERS: Record<Exclude<BundledLocale, 'en'>, () => Promise<Translations>> = {
-  ar: () => import('./ar').then(module => module.ar),
-  de: () => import('./de').then(module => module.de),
-  es: () => import('./es').then(module => module.es),
-  fr: () => import('./fr').then(module => module.fr),
-  ja: () => import('./ja').then(module => module.ja),
-  ru: () => import('./ru').then(module => module.ru),
-  zh: () => import('./zh').then(module => module.zh),
-  'zh-hant': () => import('./zh-hant').then(module => module.zhHant)
+const LOADERS: LazyLocaleLoaders<Translations> = {
+  ar: load => load(() => import('./ar')).then(module => module.ar),
+  de: load => load(() => import('./de')).then(module => module.de),
+  es: load => load(() => import('./es')).then(module => module.es),
+  fr: load => load(() => import('./fr')).then(module => module.fr),
+  ja: load => load(() => import('./ja')).then(module => module.ja),
+  ru: load => load(() => import('./ru')).then(module => module.ru),
+  zh: load => load(() => import('./zh')).then(module => module.zh),
+  'zh-hant': load => load(() => import('./zh-hant')).then(module => module.zhHant)
 }
 
 /** The one owner of these chunks' load state (in flight, loaded, failed). */

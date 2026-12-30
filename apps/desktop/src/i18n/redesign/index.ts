@@ -16,7 +16,7 @@
 import { isRecord, mergeTranslations } from '@hermes/shared/i18n'
 
 import { EN_CATALOG, isBundledLocale } from '../catalog'
-import { createLazyLocaleStore } from '../lazy-store'
+import { createLazyLocaleStore, type LazyLocaleLoaders } from '../lazy-store'
 import type { BundledLocale, Locale, Translations } from '../types'
 
 import { enRedesign } from './en'
@@ -24,15 +24,15 @@ import type { RedesignOverlay } from './types'
 
 export type { RedesignOverlay } from './types'
 
-const LOADERS: Record<Exclude<BundledLocale, 'en'>, () => Promise<RedesignOverlay>> = {
-  ar: () => import('./ar').then(module => module.arRedesign),
-  de: () => import('./de').then(module => module.deRedesign),
-  es: () => import('./es').then(module => module.esRedesign),
-  fr: () => import('./fr').then(module => module.frRedesign),
-  ja: () => import('./ja').then(module => module.jaRedesign),
-  ru: () => import('./ru').then(module => module.ruRedesign),
-  zh: () => import('./zh').then(module => module.zhRedesign),
-  'zh-hant': () => import('./zh-hant').then(module => module.zhHantRedesign)
+const LOADERS: LazyLocaleLoaders<RedesignOverlay> = {
+  ar: load => load(() => import('./ar')).then(module => module.arRedesign),
+  de: load => load(() => import('./de')).then(module => module.deRedesign),
+  es: load => load(() => import('./es')).then(module => module.esRedesign),
+  fr: load => load(() => import('./fr')).then(module => module.frRedesign),
+  ja: load => load(() => import('./ja')).then(module => module.jaRedesign),
+  ru: load => load(() => import('./ru')).then(module => module.ruRedesign),
+  zh: load => load(() => import('./zh')).then(module => module.zhRedesign),
+  'zh-hant': load => load(() => import('./zh-hant')).then(module => module.zhHantRedesign)
 }
 
 /** The one owner of these chunks' load state (in flight, loaded, failed). */

@@ -10,6 +10,9 @@
  * attempts fail the locale is `failed` — resolving it keeps the English fallback instead of
  * re-importing on every render — until `reset()` clears that, which the app calls when the user
  * picks a locale or switches shell, and when the gateway (the Webapp's chunk server) reconnects.
+ *
+ * Electron's Chromium remembers a module address that failed for as long as the window lives, so
+ * asking for it again never reaches the file. Every ask after a failure uses a fresh address.
  */
 
 import type { BundledLocale } from './types'
@@ -17,6 +20,19 @@ import type { BundledLocale } from './types'
 /** Long enough for a transient fetch failure to clear, short enough that a foreign-locale boot
  *  still lands within the first frames after it recovers. */
 const RETRY_DELAY_MS = 200
+
+/** Runs one chunk's `import()`, or re-imports it from a fresh address once that address has failed. */
+type ImportChunk = <M>(load: () => Promise<M>) => Promise<M>
+
+/** One code-split import per locale other than English. */
+export type LazyLocaleLoaders<T> = Record<Exclude<BundledLocale, 'en'>, (load: ImportChunk) => Promise<T>>
+
+/** Chromium and Firefox name the address in the error; WebKit does not, and is asked again as is. */
+const FAILED_ADDRESS = /dynamically imported module: (\S+)$/u
+
+function failedAddress(error: unknown): string | undefined {
+  return FAILED_ADDRESS.exec(error instanceof Error ? error.message : '')?.[1]
+}
 
 export interface LazyLocaleStore<T> {
   /** The chunk for `locale` when it is in memory, else `undefined`. */
@@ -34,21 +50,46 @@ export interface LazyLocaleStore<T> {
 export function createLazyLocaleStore<T>(options: {
   /** The locale always in memory (English, in the boot graph). */
   english: T
-  /** One code-split import per other locale. */
-  loaders: Record<Exclude<BundledLocale, 'en'>, () => Promise<T>>
+  loaders: LazyLocaleLoaders<T>
 }): LazyLocaleStore<T> {
   const { english, loaders } = options
   const loaded = new Map<BundledLocale, T>([['en', english]])
   const pending = new Map<BundledLocale, Promise<T | undefined>>()
   const failed = new Set<BundledLocale>()
+  const failedAddresses = new Map<BundledLocale, string>()
+  let freshAsks = 0
+
+  const request = (locale: Exclude<BundledLocale, 'en'>): Promise<T> =>
+    loaders[locale](async load => {
+      const address = failedAddresses.get(locale)
+
+      if (address) {
+        const fresh = new URL(address)
+        fresh.searchParams.set('retry', String((freshAsks += 1)))
+
+        return import(/* @vite-ignore */ fresh.href)
+      }
+
+      try {
+        return await load()
+      } catch (error) {
+        const failedAt = failedAddress(error)
+
+        if (failedAt) {
+          failedAddresses.set(locale, failedAt)
+        }
+
+        throw error
+      }
+    })
 
   /** The import, then one delayed retry when it rejects. */
   const attempt = (locale: Exclude<BundledLocale, 'en'>): Promise<T> =>
-    loaders[locale]().catch(() => {
+    request(locale).catch(() => {
       const retry = Promise.withResolvers<T>()
 
       setTimeout(() => {
-        loaders[locale]().then(retry.resolve, retry.reject)
+        request(locale).then(retry.resolve, retry.reject)
       }, RETRY_DELAY_MS)
 
       return retry.promise
@@ -79,7 +120,7 @@ export function createLazyLocaleStore<T>(options: {
       // English is always in `loaded`, so only the other eight reach an import.
       const key = locale as Exclude<BundledLocale, 'en'>
 
-      const request = attempt(key).then(
+      const landing = attempt(key).then(
         chunk => {
           loaded.set(key, chunk)
           pending.delete(key)
@@ -95,9 +136,9 @@ export function createLazyLocaleStore<T>(options: {
         }
       )
 
-      pending.set(key, request)
+      pending.set(key, landing)
 
-      return request
+      return landing
     },
 
     reset() {

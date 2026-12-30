@@ -551,6 +551,17 @@ def _sandbox_visible_spillover_path(host_path: str, env) -> str | None:
     return None
 
 
+def _path_before_sandbox_starts(host_path: str) -> str:
+    """Where the first ``read_file`` finds *host_path* when no sandbox runs yet: starting one mounts or syncs
+    ``cache/spillover``, and the host's own path does not exist there (#154749). Unchanged on the local backend."""
+    from terminal_backends.credential_files import to_agent_visible_cache_path  # health: allow PLC0415 -- backends import tools.results
+    from terminal_backends.terminal_scope import TerminalPolicyUnavailable  # health: allow PLC0415 -- same cycle
+    try:
+        return to_agent_visible_cache_path(host_path) or host_path
+    except TerminalPolicyUnavailable:
+        return host_path
+
+
 def _resolve_storage_dir(env) -> str:
     """Return the best temp-backed storage dir for this environment."""
     get_temp_dir = getattr(env, "get_temp_dir", None)
@@ -1326,7 +1337,7 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
     host_path = _write_to_spillover(persisted_content, filename)
     host_side = _is_host_side_env(env)
     if host_side and host_path is not None:
-        return _persisted(host_path)
+        return _persisted(_path_before_sandbox_starts(host_path) if env is None else host_path)
     if not host_side:
         # Remote backend: reference the mounted/synced path when the sandbox can actually read
         # it, else write into the sandbox temp dir (containers without the spillover mount).

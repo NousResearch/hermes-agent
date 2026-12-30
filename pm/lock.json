@@ -559,8 +559,8 @@
           "url": "https://nodejs.org/dist/v26.15.1/node-v26.15.1-linux-x64.tar.xz"
         },
         "linux-x64-musl": {
-          "sha256": "0e0ea626990e87bd17134aab71855383fff5124b383fc07fd19dfa6a52da456d",
-          "url": "https://unofficial-builds.nodejs.org/download/release/v26.15.0/node-v26.15.0-linux-x64-musl.tar.xz"
+          "sha256": "1a72f481c50ef54cbfa3d0601834e478c760a148954abb5d35d4ec06b509f274",
+          "url": "https://unofficial-builds.nodejs.org/download/release/v26.15.1/node-v26.15.1-linux-x64-musl.tar.xz"
         },
         "win32-arm64": {
           "sha256": "41319cc1ed09ff2ec785fcc23343867d03e9479c5ebed3546a7fa50fb220729a",

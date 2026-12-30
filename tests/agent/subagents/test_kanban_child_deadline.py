@@ -218,3 +218,24 @@ def test_joined_child_is_stopped_at_the_kanban_deadline_end_to_end(
     assert entry["summary"] == "partial: step 1 of 3 done"
     assert "max_runtime" in entry["error"]
     assert parent._interrupt_requested is False
+
+
+
+def test_deliberate_stop_takes_precedence_over_kanban_deadline():
+    from types import SimpleNamespace
+
+    from agent.subagents.child_run import _SchemaOutcome, _build_result_entry
+
+    child = SimpleNamespace(model="m", session_estimated_cost_usd=0.0, session_cost_status="unknown",
+                            session_prompt_tokens=1, session_completion_tokens=1, _delegate_role="leaf",
+                            _delegate_stopped_by="user")
+    result = {"final_response": "Operation interrupted.", "messages": [], "api_calls": 1,
+              "completed": False, "interrupted": True, "_kanban_deadline_stop": 5.0}
+
+    entry = _build_result_entry(child, result, 0, 1.0, _SchemaOutcome(None, None, [], 0))
+
+    assert entry["exit_reason"] == "interrupted" and entry["stopped_by"] == "user"
+
+    child._delegate_stopped_by = None
+    entry = _build_result_entry(child, result, 0, 1.0, _SchemaOutcome(None, None, [], 0))
+    assert entry["exit_reason"] == "kanban_deadline"

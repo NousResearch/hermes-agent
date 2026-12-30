@@ -10,6 +10,7 @@ import asyncio
 import json
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 
 import httpx
@@ -291,6 +292,59 @@ def test_an_unknown_connection_or_this_machines_own_is_not_relayed(webapp):
     assert webapp.browser.get("/api/relay/local/api/profiles").status_code == 404
 
 
+def _relay_raw_path(webapp, monkeypatch, rest: str) -> tuple[int, list[str]]:
+    """GET *rest* through the relay with its raw path exactly as given (a client would tidy it first):
+    the status, and the raw path of every request the relay sent."""
+    raw = f"/api/relay/{webapp.id}{rest}"
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http",
+             "path": urllib.parse.unquote(raw), "raw_path": raw.encode(), "query_string": b"", "root_path": "",
+             "server": ("localhost", 80), "client": ("127.0.0.1", 50000),
+             "headers": [(b"host", b"localhost"), *((k.lower().encode(), v.encode()) for k, v in _SESSION.items())]}
+    sent: list[dict] = []
+    reached: list[str] = []
+
+    def record(request):
+        reached.append(request.url.raw_path.decode())
+        return httpx.Response(200, stream=httpx.ByteStream(b"{}"))  # the relay streams it unread
+
+    monkeypatch.setattr(webapp_relay_proxy, "relay_client",
+                        lambda _state: httpx.AsyncClient(transport=httpx.MockTransport(record)))
+    messages = iter([{"type": "http.request", "body": b"", "more_body": False}])
+
+    async def receive():
+        return next(messages, {"type": "http.disconnect"})
+
+    async def send(message):
+        sent.append(message)
+
+    asyncio.run(webapp.server.app(scope, receive, send))
+    return next(m["status"] for m in sent if m["type"] == "http.response.start"), reached
+
+
+@pytest.mark.parametrize("rest", [
+    "/x/../api/profiles", "/./api/profiles", "/../api/profiles", "/x/%2e%2e/api/profiles", "/%2E/api/profiles",
+    "/x/.%2e/api/profiles", "/x/../api/relay/second/api/profiles", "/./api/relay/second/api/profiles",
+    # Separators the far side may decode, or read as "/", before it routes.
+    "/..%2fapi/profiles", "/x%2F..%2Fapi/profiles", "/..%5capi/profiles", "/x\\..\\api/profiles",
+    "/%2fapi/profiles", "/api/%72elay/second/api/profiles", "/api/relay%2Fsecond/api/profiles",
+    # The client drops a fragment, so the segment before it is the last one.
+    "/..#",
+])
+def test_a_relayed_path_that_names_another_route_once_resolved_is_not_sent(webapp, monkeypatch, rest):
+    """The HTTP client resolves literal dot segments before it sends, and the far side may decode the
+    path before it routes: the path checked here (not another relay, under the connection's base URL)
+    would not be the path the saved credential goes to."""
+    assert _relay_raw_path(webapp, monkeypatch, rest) == (400, [])
+
+
+@pytest.mark.parametrize("rest", [
+    "/api/mcp/servers/owner%2Fname/tools", "/api/sessions/a%23b", "/api/sessions/a..b", "/api/sessions/...",
+    "/api/sessions/100%25", "/api/sessions/a%5Cb",
+])
+def test_an_encoded_character_inside_an_id_is_relayed_as_it_came(webapp, monkeypatch, rest):
+    assert _relay_raw_path(webapp, monkeypatch, rest) == (200, [rest])
+
+
 def test_a_credential_the_gateway_refuses_asks_for_an_update_instead_of_this_gateways_sign_in(webapp):
     webapp.seen["accepts"] = "rotated-token"
     refused = webapp.browser.get(f"/api/relay/{webapp.id}/api/profiles")
@@ -470,6 +524,24 @@ def test_a_relayed_socket_opens_only_with_this_gateways_relay_ticket(live_other)
                 ws.receive_text()
         assert refused.value.code == 4401, query
     assert seen["dials"] == []
+
+
+def test_a_relayed_socket_path_with_an_encoded_dot_segment_reaches_no_connection(live_other, monkeypatch):
+    webapp, connection_id, _seen, _stop = live_other
+    resolved: list[str] = []
+    resolve = webapp_relay_proxy._resolve
+
+    async def recording(state, connection, **kwargs):
+        resolved.append(connection)
+        return await resolve(state, connection, **kwargs)
+
+    monkeypatch.setattr(webapp_relay_proxy, "_resolve", recording)
+    url = f"ws://localhost/api/relay/{connection_id}/..%2fapi/pty?relay_ticket={_relay_ticket(webapp.browser)}"
+    with pytest.raises(WebSocketDisconnect) as refused:
+        with webapp.browser.websocket_connect(url, headers=_ORIGIN) as ws:
+            ws.receive_text()
+    assert refused.value.code == 4401  # 4403 is the far side's answer to a dial
+    assert resolved == []  # resolving may wake a sleeping machine or refresh its sign-in
 
 
 def test_removing_a_connection_closes_its_relayed_socket(live_other):

@@ -100,3 +100,48 @@ test('keeps zoom on auto-repeat and inside the focus grace window (holding Ctrl+
   assert.equal(windowAcceleratorAction(chord({ key: '=', control: true, isAutoRepeat: true }), false), 'zoom-in')
   assert.equal(windowAcceleratorAction(chord({ key: '-', control: true }), false, 0), 'zoom-out')
 })
+
+test('toggles fullscreen on a plain F11 keyDown on Windows and Linux', () => {
+  assert.equal(windowAcceleratorAction(chord({ key: 'F11' }), false), 'toggle-fullscreen')
+  // No modifier and no focus grace: F11 must answer immediately even as the
+  // window gains focus (unlike the destructive Close Tab chord).
+  assert.equal(windowAcceleratorAction(chord({ key: 'F11' }), false, 0), 'toggle-fullscreen')
+})
+
+test('swallows an auto-repeating F11 instead of toggling repeatedly', () => {
+  assert.equal(windowAcceleratorAction(chord({ key: 'F11', isAutoRepeat: true }), false), 'swallow')
+})
+
+test('leaves a renderer-claimed F11, and its auto-repeats, untouched', () => {
+  // The renderer owns F11 when a saved binding, keybind recording, or the
+  // focused integrated terminal claims it, so nothing may swallow the key.
+  assert.equal(windowAcceleratorAction(chord({ key: 'F11' }), false, 0, true), 'ignore')
+  assert.equal(windowAcceleratorAction(chord({ key: 'F11', isAutoRepeat: true }), false, 0, true), 'ignore')
+})
+
+test('still claims Ctrl+W and Ctrl+R while F11 belongs to the renderer', () => {
+  assert.equal(windowAcceleratorAction(chord({ key: 'w', control: true }), false, 0, true), 'swallow')
+  assert.equal(windowAcceleratorAction(chord({ key: 'w', control: true }), false, FOCUS_GRACE_MS, true), 'close-tab')
+  assert.equal(
+    windowAcceleratorAction(chord({ key: 'r', control: true, isAutoRepeat: true }), false, 0, true),
+    'swallow'
+  )
+  assert.equal(windowAcceleratorAction(chord({ key: 'r', control: true }), false, FOCUS_GRACE_MS + 1, true), 'reload')
+})
+
+test('ignores F11 keyUp', () => {
+  assert.equal(windowAcceleratorAction(chord({ key: 'F11', type: 'keyUp' }), false), 'ignore')
+})
+
+test('ignores modified F11 chords so they stay with the page', () => {
+  assert.equal(windowAcceleratorAction(chord({ key: 'F11', control: true }), false), 'ignore')
+  assert.equal(windowAcceleratorAction(chord({ key: 'F11', alt: true }), false), 'ignore')
+  assert.equal(windowAcceleratorAction(chord({ key: 'F11', shift: true }), false), 'ignore')
+  assert.equal(windowAcceleratorAction(chord({ key: 'F11', meta: true }), false), 'ignore')
+})
+
+test('ignores F11 on macOS so Ctrl+Cmd+F remains the only fullscreen chord', () => {
+  assert.equal(windowAcceleratorAction(chord({ key: 'F11' }), true), 'ignore')
+  assert.equal(windowAcceleratorAction(chord({ key: 'F11', control: true }), true), 'ignore')
+  assert.equal(windowAcceleratorAction(chord({ key: 'f', control: true, meta: true }), true), 'ignore')
+})

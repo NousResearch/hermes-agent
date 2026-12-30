@@ -15,13 +15,14 @@ from urllib.parse import unquote_plus
 
 # Shared with agent/file_safety's read-block list so the two defenses can't
 # drift: a blocked file_tools read that falls back to ``cat`` is still caught.
-from agent.file_safety import _BLOCKED_PROJECT_ENV_BASENAMES as _ENV_FILE_BASENAMES
+from agent.file_safety import is_project_env_basename
 from agent.redact_approval_display import sanitize_command_for_display  # re-exported: callers import it from agent.redact
 from agent.redact_command_segments import _command_segments
 from agent.redact_connstr import _CONNSTR_SECRET_KEY_RE, _KV_CONNSTR_GATE_RE, _redact_kv_connection_strings
 from agent.redact_control_split import mask_control_split_tokens, mask_prefix_matches
 from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder, redact_db_url_query_passwords
 from agent.redact_discord import _redact_discord_tokens
+from agent.redaction.array_params import mask_array_params
 from agent.redaction.as_read import as_read
 from agent.redaction.field_dumps import _YAML_CFG_NAMES, redact_labelled_fields
 from agent.redaction.gates import (
@@ -1153,7 +1154,7 @@ def _decode_url_param_name(name: str) -> str:
         if next_value == decoded:
             break
         decoded = next_value
-    return decoded
+    return re.sub(r"\A(?:\][0-9]*\[)+", "", decoded[::-1])[::-1]  # drops ``[]``/``[0]``, keeps ``[key]``; reversed: linear
 
 
 def _canonical_url_param_name(name: str) -> str:
@@ -1185,6 +1186,7 @@ def _redact_strict_url_credentials(text: str) -> str:
     text = _STRICT_URL_PARAM_RE.sub(
         lambda m: f"{m.group(1)}{m.group(2)}=***"
         if _is_sensitive_url_param(m.group(2)) else m.group(0), text)
+    text = mask_array_params(text, _is_sensitive_url_param)
     return _STRICT_URL_USERINFO_RE.sub("//***:***@", text)
 
 
@@ -1691,7 +1693,7 @@ def _is_secret_file_arg(arg: str) -> bool:
     parts = [part.lower() for part in path.split("/") if part]
     if not parts:
         return False
-    if parts[-1] in _ENV_FILE_BASENAMES or parts[-1] in _SHELL_RC_BASENAMES:
+    if is_project_env_basename(parts[-1]) or parts[-1] in _SHELL_RC_BASENAMES:
         return True
     if parts[-1] in HOME_CREDENTIAL_FILES or parts[-2:] in ([".aws", "credentials"], [".aws", "config"]):
         return True

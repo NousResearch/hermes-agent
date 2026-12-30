@@ -37,15 +37,17 @@ class SelectionContext:
 def selection_context_for_agent(agent: object) -> Optional[SelectionContext]:
     """:class:`SelectionContext` from a live ``AIAgent``.
 
-    Uses the compressor's measured ``last_prompt_tokens`` (what the provider billed
-    on the latest turn). ``session_prompt_tokens`` is a lifetime sum and is not live
+    Uses the live engine's measured occupancy (``ContextSnapshot.prompt_tokens``: what the provider
+    billed on the latest turn, and none while the engine awaits its first reading after a compaction).
+    ``session_prompt_tokens`` is a lifetime sum and is not live
     occupancy, so it is not a fallback (#126343). ``None`` when no positive
     measurement exists — the guard stays silent rather than guess."""
     if agent is None:
         return None
     try:
-        cc = getattr(agent, "context_compressor", None)
-        tokens = int(getattr(cc, "last_prompt_tokens", 0) or 0) if cc else 0
+        from agent.compaction.ui.display import context_snapshot
+        meter = context_snapshot(agent)
+        tokens = meter.prompt_tokens if meter is not None else 0
     except Exception:
         tokens = 0
     if tokens <= 0:

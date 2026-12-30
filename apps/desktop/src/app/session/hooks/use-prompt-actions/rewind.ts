@@ -318,15 +318,21 @@ async function uploadRetryImages(
     return []
   }
 
-  const destination = captureSubmissionDestination(storedSessionId ?? sessionId, requestGateway)
+  const destination = captureSubmissionDestination(storedSessionId ?? sessionId, requestGateway, undefined, {
+    ambient: true
+  })
+  // This path reads the image from its owner's filesystem before POSTing its
+  // bytes. An unresolved SSH owner must fail here, not read this machine's
+  // copy and upload it to the ambient local backend (HADESK-1362).
+  const resolvedOwner = await destination.assertResolved('image.attach', sessionId)
   const owner =
-    typeof destination.owner === 'object' && destination.owner
+    typeof resolvedOwner === 'object' && resolvedOwner
       ? {
-          connectionId: destination.owner.connectionId || undefined,
-          profile: destination.owner.targetProfile || destination.owner.profile || undefined
+          connectionId: resolvedOwner.connectionId || undefined,
+          profile: resolvedOwner.targetProfile || resolvedOwner.profile || undefined
         }
-      : typeof destination.owner === 'string'
-        ? { profile: destination.owner }
+      : typeof resolvedOwner === 'string'
+        ? { profile: resolvedOwner }
         : undefined
   const attachments: { mime: string; path: string }[] = []
 
@@ -340,7 +346,7 @@ async function uploadRetryImages(
       ? await readDesktopFileDataUrlLocalFirst(path)
       : await readDesktopFileDataUrl(path, { owner, sessionId })
     const attachment = { id: `retry-image:${path}`, kind: 'image', label, path, previewUrl } as ComposerAttachment
-    const staged = await uploadServerOwnedImage(attachment, destination, path, label, sessionId)
+    const staged = await uploadServerOwnedImage(attachment, destination, path, label, sessionId, false, sessionId)
 
     if (!staged.path || !staged.mime) {
       throw new Error(`Could not attach ${label}`)
@@ -1250,13 +1256,20 @@ export function applyRewindOptimistic(
 // Branch visibility (assistant-ui hides non-active branches)
 // ---------------------------------------------------------------------------
 
-/** Sync each assistant branch message's `hidden` to what the thread renders. */
+/**
+ * Sync each assistant branch message's `hidden` to what the thread renders.
+ *
+ * Switching an earlier turn's answer hands back a path that ends at that turn,
+ * so a later turn's answers are absent from it. That says nothing about the
+ * later turn: only a group the path shows a member of changes its selection.
+ */
 export function applyBranchVisibility(state: ClientSessionState, next: readonly ThreadMessage[]): ClientSessionState {
   const visibleIds = new Set(next.map(m => m.id))
+  const shownGroups = new Set(state.messages.flatMap(m => (visibleIds.has(m.id) ? (m.branchGroupId ?? []) : [])))
   let changed = false
 
   const messages = state.messages.map(message => {
-    if (message.role !== 'assistant' || !message.branchGroupId) {
+    if (message.role !== 'assistant' || !message.branchGroupId || !shownGroups.has(message.branchGroupId)) {
       return message
     }
 

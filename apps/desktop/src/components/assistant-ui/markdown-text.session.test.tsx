@@ -57,6 +57,23 @@ describe('MarkdownTextContent session refs', () => {
     expect(link.textContent).toBe('20260101…')
   })
 
+  it('isolates a leading session link so it cannot override the prose direction', async () => {
+    const { container } = render(
+      <MarkdownTextContent
+        isRunning={false}
+        text="[Branch plan](#session/work%2F20260101_abc123) שלום עולם"
+      />
+    )
+
+    const link = await screen.findByTitle('work/20260101_abc123')
+
+    expect(link.getAttribute('dir')).toBe('auto')
+    // The Latin link label is a chip, not prose: the Hebrew sentence still
+    // resolves its paragraph RTL.
+    expect(link.closest('p')?.getAttribute('dir')).toBe('rtl')
+    expect(container.querySelector('.aui-md p[dir="rtl"]')).not.toBeNull()
+  })
+
   it('leaves a ref inside inline code as literal text', () => {
     render(<MarkdownTextContent isRunning={false} text="Write `@session:work/20260101_abc123` to link a chat." />)
 

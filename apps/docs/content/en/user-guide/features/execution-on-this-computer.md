@@ -114,6 +114,8 @@ The agent sees each machine's address, OS, architecture, CPU, cores, memory, GPU
 home folder and your description. `add` and `test` measure the hardware; a machine saved in Settings is
 measured after the agent first uses it. A chat keeps the list it started with, so changes show in new
 chats. A machine needs key-based SSH login and a POSIX shell with `bash`; Hermes itself is not needed there.
+A machine without Hermes shows as **Agent tools only** in Settings → Machines and has no place among your
+agents. Install Hermes on it and it joins them, at once after `hermes machines test`.
 
 ## The shell on your computer
 

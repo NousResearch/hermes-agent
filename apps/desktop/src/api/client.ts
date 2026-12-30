@@ -34,7 +34,13 @@ import {
   splitRewindSubmit
 } from './canonical-protocol'
 import { DialReadiness, GATEWAY_NOT_CONNECTED_MESSAGE, remainingRequestBudget } from './dial-readiness'
-import { ATTACH_REQUIRED, legacyParams, PARENT_ATTACH_REQUIRED } from './method-wire-rules'
+import {
+  ATTACH_REQUIRED,
+  legacyParams,
+  mayNameDialedProfile,
+  PARENT_ATTACH_REQUIRED,
+  refusesParams
+} from './method-wire-rules'
 import {
   type AttachSnapshotFence,
   type BoundPendingStop,
@@ -125,6 +131,8 @@ export class HermesGateway extends JsonRpcGatewayClient {
   private desktopLocal = false
   /** The resolved connection this gateway dials (the window's, or a secondary's): read at declaration time. */
   private readonly dialTarget: () => GatewayDialTarget | null
+  /** Methods this gateway takes no `profile` on, learned from its refusal. */
+  private readonly profilelessMethods = new Set<string>()
   // The connection a close line names: a secondary's dial target may hide its resolved descriptor's id.
   private readonly closeLogTarget: () => GatewayDialTarget | null
   // What this socket was dialed for, kept so a later re-target (a dev hot-reload adoption) cannot rename it.
@@ -682,12 +690,18 @@ export class HermesGateway extends JsonRpcGatewayClient {
     return undefined
   }
 
-  private localChatOwners(method: string, sid: unknown): Set<string> | undefined {
+  // The verbs above, plus every edit fenced by the chat's revision: only an attach on this socket
+  // teaches that revision, and only an attached chat has a live owner to edit.
+  private attachesSession(method: string, params: Record<string, unknown>): boolean {
+    return ATTACH_REQUIRED.has(method) || this.protocol.editsSession(method, params)
+  }
+
+  private localChatOwners(method: string, sid: unknown, params: Record<string, unknown>): Set<string> | undefined {
     if (typeof sid !== 'string' || this.dialTarget()?.mode !== 'local') {
       return undefined
     }
 
-    if (!ATTACH_REQUIRED.has(method) && !PARENT_ATTACH_REQUIRED.has(method) &&
+    if (!this.attachesSession(method, params) && !PARENT_ATTACH_REQUIRED.has(method) &&
         method !== 'session.resume' && method !== 'session.activate') {
       return undefined
     }
@@ -698,12 +712,43 @@ export class HermesGateway extends JsonRpcGatewayClient {
     return owners.size ? owners : undefined
   }
 
+  private namesDialedProfile(method: string): boolean {
+    return mayNameDialedProfile(method) && !this.profilelessMethods.has(method)
+  }
+
+  /** Send *prepared*. When the gateway refuses the profile this client added to a request naming no
+   *  chat (a method, or an older gateway, that takes none), send it once more as the caller wrote it. */
+  private async sendRouted<T>(
+    method: string,
+    prepared: Record<string, unknown>,
+    requested: Record<string, unknown>,
+    deadline: number,
+    signal?: AbortSignal
+  ): Promise<T> {
+    try {
+      return await super.request<T>(method, prepared, remainingRequestBudget(deadline, signal), signal)
+    } catch (error) {
+      const added = prepared.profile !== undefined && requested.profile === undefined
+      const chat = requested.session_id ?? requested.parent_session_id
+
+      if (!added || chat !== undefined || !this.dialTarget()?.sharedRemote || !refusesParams(error)) {
+        throw error
+      }
+
+      const { profile: _added, ...bare } = prepared
+      const result = await super.request<T>(method, bare, remainingRequestBudget(deadline, signal), signal)
+      this.profilelessMethods.add(method)
+
+      return result
+    }
+  }
+
   private routeUnpinnedSession(
     method: string,
     sid: unknown,
     params: Record<string, unknown>
   ): Record<string, unknown> {
-    const owners = this.localChatOwners(method, sid)
+    const owners = this.localChatOwners(method, sid, params)
     const attached = this.sessionProfiles.get(String(sid ?? ''))
     const profiles = owners && attached ? new Set([...owners, ...attached]) : owners ?? attached
 
@@ -717,14 +762,15 @@ export class HermesGateway extends JsonRpcGatewayClient {
       if (profile !== 'default' || owners) {
         params = { ...params, profile }
       }
-    } else if (typeof sid === 'string') {
+    } else {
       // A shared remote socket is dialed for one profile, but a dashboard/OAuth grant binds it to
       // the launch profile: an unpinned session RPC (a cold or first post-reconnect resume) would
-      // miss in the launch store with `not_found`, so name the profile this socket was dialed for.
+      // miss in the launch store with `not_found`, and one naming no session (`session.active_list`)
+      // would list the launch profile's chats (#170968), so name the profile this socket was dialed for.
       const target = this.dialTarget()
       const scope = target?.sharedRemote ? target.profile?.trim() : ''
 
-      if (scope) {
+      if (scope && (typeof sid === 'string' || (scope !== 'default' && this.namesDialedProfile(method)))) {
         params = { ...params, profile: scope }
       }
     }
@@ -882,7 +928,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
       let result: T
 
       try {
-        result = await super.request<T>(wireMethod, prepared, remainingRequestBudget(deadline, signal), signal)
+        result = await this.sendRouted<T>(wireMethod, prepared, requested, deadline, signal)
       } catch (error) {
         if (!this.protocol.retryableFence(prepared, error)) {
           throw error
@@ -1216,7 +1262,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const parent = this.attachParent(method, params)
 
     return Boolean(
-      (sid && ATTACH_REQUIRED.has(method) && !this.isAttached(sid, params.profile)) ||
+      (sid && this.attachesSession(method, params) && !this.isAttached(sid, params.profile)) ||
         (parent && !this.isAttached(parent, params.profile))
     )
   }
@@ -1226,7 +1272,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     let next = params
     const sid = typeof params.session_id === 'string' ? params.session_id : null
 
-    if (sid && ATTACH_REQUIRED.has(method)) {
+    if (sid && this.attachesSession(method, params)) {
       const owner = this.resumedAs.get(resumedOwnerKey(sid, params.profile))
 
       if (owner) {
@@ -1269,7 +1315,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
         signal
       )
 
-    if (sid && ATTACH_REQUIRED.has(method) && !this.isAttached(sid, params.profile)) {
+    if (sid && this.attachesSession(method, params) && !this.isAttached(sid, params.profile)) {
       await resume(sid)
     }
 

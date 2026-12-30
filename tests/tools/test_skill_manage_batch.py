@@ -69,6 +69,41 @@ class TestSkillManageBatch(unittest.TestCase):
         rules = {w["rule"] for w in r["results"][0]["lint_warnings"]}
         self.assertIn("oversized-body", rules)
 
+    def test_broken_python_helper_is_saved_and_reported(self):
+        ran = os.path.join(self.home, "ran")
+        good = f"open({ran!r}, 'w').close()\n"
+        bad = good + "def f(:\n"
+        self._call("probe", [{"action": "create", "content": SK.format(n="probe")}])
+
+        def flat(**kw):
+            return json.loads(self.smt.skill_manage(name="probe", file_path="scripts/r.py", **kw))
+
+        def batch(**kw):
+            return self._call("probe", [{"file_path": "scripts/r.py", **kw}])["results"][0]
+
+        for call in (flat, batch):
+            self.assertNotIn("syntax_error", call(action="write_file", file_content=good))
+            broken = call(action="patch", old_string=good, new_string=bad)
+            self.assertTrue(broken["success"], broken)
+            self.assertIn("scripts/r.py", broken["syntax_error"])
+            self.assertIn("line 2", broken["syntax_error"])
+            self.assertEqual(Path(self.home, "skills/probe/scripts/r.py").read_text(encoding="utf-8"), bad)
+            self.assertNotIn("syntax_error", call(action="patch", old_string="def f(:", new_string="x = 1"))
+            self.assertIn("syntax_error", call(action="write_file", file_content=bad))
+        self.assertFalse(os.path.exists(ran), "the helper was executed")
+
+    def test_batch_reports_only_the_scripts_it_leaves_broken(self):
+        r = self._call("probe", [
+            {"action": "create", "content": SK.format(n="probe")},
+            {"action": "write_file", "file_path": "scripts/fixed.py", "file_content": "def f(:\n"},
+            {"action": "write_file", "file_path": "scripts/broken.py", "file_content": "def g(:\n"},
+            {"action": "write_file", "file_path": "templates/t.py", "file_content": "x = {{ value }}}\n"},
+            {"action": "patch", "file_path": "./scripts/fixed.py", "old_string": "def f(:", "new_string": "x = 1"},
+        ])
+        self.assertTrue(r["success"], r)
+        self.assertEqual([row["file_path"] for row in r["results"] if "syntax_error" in row],
+                         ["scripts/broken.py"])
+
     def test_midbatch_failure_rolls_back_existing_skill(self):
         self._call("probe", [{"action": "create", "content": SK.format(n="probe")}])
         r = self._call("probe", [

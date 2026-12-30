@@ -10,12 +10,21 @@ import functools
 import os
 import re
 
+from hermes_constants import get_subprocess_home
 from hermes_platform.host import facts
 
 
 # Shell metacharacters, quotes, and whitespace that terminate a path token.
 _PATH_TOKEN_STOP = r"""\s'"`;|&<>()"""
 _PATH_TAIL = r"(?P<tail>(?:[/\\][^/\\" + _PATH_TOKEN_STOP + r"]*)+)"
+
+# What may follow a delete target and still name it: `/`, `.` and `..` components and a glob. The components
+# may be quoted too (`"$HOME"'/'`, `"/"'./'"/"*`), but a quoted `*` is a literal name, not a glob.
+# Every repeat is possessive: each piece ends at `/` or a quote, so the scan stays linear. Bare dots may
+# also end at a quote whose segment starts the slash (`"/"..'/'` is `/../`), never one that adds dots (`...`).
+_RM_COLLAPSE_SEG = r'(?:(?:\.\.?)?/)*+(?:\.\.?)?'
+RM_ROOT_COLLAPSE = (rf'(?:(?:\.\.?)?/|\.\.?(?=["\']/)|"{_RM_COLLAPSE_SEG}"|\'{_RM_COLLAPSE_SEG}\')*+'
+                    r'(?:\.\.?)?\**+')
 
 
 def _spell_component(component: str) -> str:
@@ -170,8 +179,11 @@ def _rewrite_resolved_user_home(command: str) -> str:
 def fold_home_for_refusal(command: str) -> str:
     """The absolute user home -> ``~`` for the hardline rules, which then refuse ``rm -rf /home/me`` as
     ``rm -rf ~``. Theirs alone: the approval rules match the leading ``/`` it removes (``rm -f /home/me``).
-    Runs before the Hermes-home fold, since in Docker both homes are ``/opt/data``."""
-    for path in _user_home_paths():
+    Runs before the Hermes-home fold, since in Docker both homes are ``/opt/data``. A local command can run
+    with a ``HOME`` of its own (``{HERMES_HOME}/home``); that is the ``~`` it deletes, so it counts too."""
+    child_home = get_subprocess_home()
+    child_homes = [child_home, os.path.realpath(child_home)] if child_home else []
+    for path in sorted({*_user_home_paths(), *child_homes}, key=len, reverse=True):
         pattern = _user_home_word_regex(path)
         if pattern is not None:
             command = pattern.sub("~", command)
@@ -188,9 +200,11 @@ def _user_home_word_regex(path: str):
     lead = r"(?:\\?/)+" if path.startswith("/") else r"[/\\]+" if path.startswith("\\") else ""
     home = lead + r"[/\\]+".join(_spell_component(c) for c in re.split(r"[/\\]+", path) if c)
     stop = r"[`;|&<>)]|$"
+    script_end = rf"[\"']+\s*(?:{stop})"  # the last word of a quoted script
+    collapse = rf"(?=[\"']*/){RM_ROOT_COLLAPSE}(?:\s|{stop}|{script_end})"  # "/home/me"/./*, not "/home/me"* or "/home/me"/x
     return re.compile(
-        rf"(?<=[\"']){home}(?=/|[\"']+(?:/\*?)?(?:\s|{stop}))"  # quoted: "/home/me", "/home/me"/*
-        rf"|(?<![^\s`=;|&<>(]){home}(?=/|\s|{stop}|[\"']+\s*(?:{stop}))")  # bare, maybe last in a quoted script
+        rf"(?<=[\"']){home}(?=/|[\"']+(?:\s|{stop})|[\"']{collapse})"  # quoted
+        rf"|(?<![^\s`=;|&<>(]){home}(?=/|\s|{stop}|{script_end}|{collapse})")  # bare
 
 
 def _rewrite_resolved_hermes_home(command: str) -> str:

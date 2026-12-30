@@ -36,6 +36,7 @@ BORING_HEADERS = {
     "user-agent", "pragma", "cache-control", "priority", "te",
     "upgrade-insecure-requests", "cookie",
 }
+PSEUDO_HEADERS = {":method", ":path", ":scheme", ":authority"}
 ID_SEG = re.compile(r"^(\d+|[0-9a-f]{8}-[0-9a-f-]{27,}|[0-9a-f]{16,})$", re.IGNORECASE)
 STATIC_EXT = re.compile(r"\.(js|css|png|jpe?g|gif|svg|webp|ico|woff2?|ttf|mp4|map)$", re.IGNORECASE)
 
@@ -60,21 +61,27 @@ NAME_IN_TEXT = re.compile(r"""(?<![\w%\[\]-])([\w%\[\]-]+)["']?\s{0,3}([:=])\s{0
 _VALUE = r"""(?:"(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?|[^\s&,;<>}"']+)"""
 VALUE_IN_TEXT = re.compile(_VALUE)
 SCHEME_IN_TEXT = re.compile(rf"(\bbearer\s+|\bbasic\s+(?=[\w+/]*[\d=])){_VALUE}", re.IGNORECASE)
+USERINFO_IN_TEXT = re.compile(r"""(?<=://)([^/\s:@"'<>?#]*)(?::([^/\s"'<>?#]*))?@""")
+# Not "token:list": a colon in a path starts the name of an action.
+IN_PATH = re.compile(r"((?<![\w-])[\w-]+=|\bbearer%20)([^/;]+)", re.IGNORECASE)
 
 # "name=value" pairs that are no credential even in a cookie or below a field such as "session": ids with
 # the name of what they identify, preferences, dates, and what a Digest or OAuth header repeats of its
 # request. Longer or signed values are not taken for one.
-_THING = (r"(?:user|account|customer|member|profile|project|org(?:ani[sz]ation)?|team|tenant|workspace|company"
-          r"|group|store|shop|site|client|owner)")
+_THING = (r"(?:(?:user|account|customer|member|profile|project|org(?:ani[sz]ation)?|team|tenant|workspace"
+          r"|group|store|shop|site|client|owner|repo)s?|(?:compan|repositor)(?:y|ies))")
 PLAIN_PAIR = re.compile(
-    rf"(?:^|[^a-z]|(?-i:(?<=[a-z])(?=[A-Z])))(?:(?:{_THING}[_.-]?(?:uu)?id|uid)=[\w|-]{{1,36}}"
-    rf"|(?:{_THING}(?:[_.-]?(?:name|slug))?|username|role|plan|theme|lang(?:uage)?|locale|time[_-]?zone|tz|currency"
+    rf"(?:^|[^a-z]|(?-i:(?<=[a-z])(?=[A-Z])))(?:(?:{_THING}[_.\[-]*(?:(?:uu)?ids?|slugs?)|uids?)\]?=[\w|-]{{1,36}}"
+    rf"|{_THING}[_-]?key=(?-i:[A-Z][A-Z0-9]{{1,9}}-\d{{1,9}})|(?:partition|cache|shard|routing)[_-]?key=\S{{1,100}}"
+    rf"|(?:(?<!remember[_-]){_THING}(?:[_.-]?(?:name|slug))?|username|role|plan|theme|lang(?:uage)?|locale|time[_-]?zone|tz|currency"
     r"|country|region)=[\w ./+-]{1,19}|e?mail=[^\s@]+@[^\s@]+"
     r"|(?:at|exp|iat|nbf|expires(?:[_-]?in)?|expiry|expiration|created|updated|date|time|timestamp|ts)=\d{1,13}"
-    r"|(?:ur[il]|path|href|next|return(?:[_-]?to)?|redirect(?:[_-]?(?:to|ur[il]))?)=/[^\s=]*|nc=[0-9a-f]{8}"
-    r"|(?:realm|qop|alg(?:orithm)?|method|version)=[\w ./:@+-]{1,60}"
-    r"|[\w-]+=(?:\d{4}-\d\d-\d\d(?:[T ][\d:.+Z-]*)?|[A-Z][a-z]{2}, \d\d[ -][A-Z][a-z]{2}[ -][\w: ]+))$", re.IGNORECASE)
-PLAIN_URL = re.compile(r"(?:https?|wss?)://(?![^/\s]*@|\S*[\w-]{20})\S+", re.IGNORECASE)
+    r"|(?:ur[il]|path|href|next|return(?:[_-]?to)?|redirect(?:[_-]?(?:to|ur[il]))?)=/[^\s=]*"
+    r"|[\w-]+=(?:\d{4}-\d\d-\d\d(?:[T ][\d:.+Z-]*)?|[A-Z][a-z]{2}, \d\d[ -][A-Z][a-z]{2}[ -][\w: ]+))$"
+    r"|^(?:(?:realm|qop|alg(?:orithm)?|method|version)=[\w ./:@+-]{1,60}|nc=[0-9a-f]{8})$", re.IGNORECASE)
+# A base URL, not a private link: nothing after the host looks random (8 characters or more with a digit).
+PLAIN_URL = re.compile(
+    r"(?:https?|wss?)://(?![^/\s]*@|\S*[\w-]{20}|[^/?#\s]*[/?#](?:\S*[^\w-])?(?=[\w-]{8})[\w-]*\d)\S+", re.IGNORECASE)
 
 
 def is_secret_name(name: str) -> bool:
@@ -159,16 +166,19 @@ class Redactor:
     header or a credential field shows up again (under another name, in a path)."""
 
     def __init__(self, entries: list):
+        self._labels, self._hosts = [], {}
         self._found, self._seen, self._known = set(), set(), re.compile(r"(?!)")  # nothing is known yet: read values as recorded
         for entry in copy.deepcopy(entries):  # a dry run: hiding a field adds its value
             self.sent_and_set(entry["request"], entry.get("response", {}))
-            self.entry(entry, "")
+            self.entry(entry, urlsplit(entry["request"]["url"]).path)
         # Short or word-like values (lang=en-US, theme=default) would blank out ordinary text.
         known = {v for k in self._found for v in (k, unquote(k))
                  if len(unquote(k)) >= 8 and (len(unquote(k)) >= 20 or re.search(r"\d", unquote(k)))}
         words = any_of(sorted(known, key=len, reverse=True))
         self._known = re.compile(r"(?<![\w-])eyJ[\w-]{8,}\.[\w.-]+" + (words and f"|{words}"))  # JWTs too
-        self._found = None
+        # Host names have no case. A value with a dot in it is more likely the name of the site itself.
+        self._labels = sorted({unquote(k).lower() for k in known if "." not in unquote(k)}, key=len, reverse=True)
+        self._found, self._hosts = None, {}
 
     def sent_and_set(self, req: dict, resp: dict) -> None:
         """Learn the values of login headers and cookies. The summary shows neither, only their echoes."""
@@ -176,12 +186,13 @@ class Redactor:
         for name, value in pairs(req.get("headers")):
             if name.lower() == "cookie":
                 cookies += [pair.partition("=")[::2] for pair in value.split(";")]
-            elif LOGIN_HEADER.search(name) and not is_plain(name, value):
+            elif LOGIN_HEADER.search(name) and not is_plain(name, unquote(value)):
                 self.learn(name, value)
+                value = re.sub(r"\bSignedHeaders=[^,\s]*", "", value)  # AWS: names of headers, no values
                 cookies += [("", part) for part in re.split(r"[;\s]+", value) if "=" not in part]
                 for part in re.split(r"[;,&\s]+", value):
                     name, equals, single = part.partition("=")
-                    if equals and not is_plain(name, single):
+                    if equals and not is_plain(name, unquote(single)):
                         cookies += [(name, single), ("", part)]
         for name, value in pairs(resp.get("headers")):
             if name.lower() == "set-cookie":  # several can be joined into one; attributes follow the first ;
@@ -206,24 +217,40 @@ class Redactor:
         if not is_plain(name, decoded):
             self._found.update((value, re.sub(r"^[a-z][\w-]{1,15}\s+(?=\S+$)", "", value, flags=re.IGNORECASE)))
 
-    def learn_in_text(self, value: str) -> None:
+    def learn_in_text(self, value: str, name: str = "") -> None:
         """Learn a value cut out of a longer string, without what surrounds it there."""
         if self._found is None:
             return
         if value[0] in "\"'":
             inner = value[1:].removesuffix(value[0])
-            self._found.add(inner)
+            found = [inner]
             with contextlib.suppress(ValueError):
-                self._found.add(json.loads(f'"{inner}"'))
+                found.append(json.loads(f'"{inner}"'))
         else:
-            self._found.update((re.split("[#)]", value)[0], value.partition("#")[0].rstrip(".:!?)]*`\\")))
+            found = [re.split("[#)]", value)[0], value.partition("#")[0].rstrip(".:!?)]*`\\")]
+        self._found.update(v for v in found if not is_plain(name, unquote(v)))
 
     def _scheme(self, m: re.Match) -> str:
         self.learn_in_text(m[0][len(m[1]):])
         return m[1] + HIDDEN
 
+    def _userinfo(self, m: re.Match) -> str:
+        user, password = m[1], m[2] or ""
+        self.learn("password", password)
+        if not password or len(user) >= 20:  # https://<token>@host, https://<token>:x-oauth-basic@host
+            self.learn("email", user)  # so an address stays ordinary
+        return f"{HIDDEN}@"
+
+    def _in_path(self, m: re.Match) -> str:
+        name = m[1].rstrip("=")
+        if name != m[1] and not is_secret_name(name):
+            return m[0]
+        self.learn(name, m[2])
+        return m[1] + HIDDEN
+
     def text(self, text: str) -> str:
-        text = SCHEME_IN_TEXT.sub(self._scheme, self._known.sub(HIDDEN, text))
+        text = USERINFO_IN_TEXT.sub(self._userinfo, self._known.sub(HIDDEN, text))
+        text = SCHEME_IN_TEXT.sub(self._scheme, text)
         shown, end = [], 0
         for name in NAME_IN_TEXT.finditer(text):
             field = unquote(name[1])
@@ -235,7 +262,7 @@ class Redactor:
                                    in_url=name[2] == "="):
                 # Not f($login: LoginCredentialsInput): an unquoted word after a colon is a type or a constant.
                 if not KEY_OR_CODE.search(field) and (name[2] == "=" or value[0][0] in "\"'" or re.search(r"\d", value[0])):
-                    self.learn_in_text(value[0])
+                    self.learn_in_text(value[0], field)
                 shown += text[end:name.end()], HIDDEN
                 end = value.end()
         return "".join(shown) + text[end:]
@@ -286,28 +313,41 @@ class Redactor:
             shown = "&".join(map(self.form_field, text.split("&")))
         return shown or f"[{len(text)} chars, neither JSON nor form data: not shown, it may hold credentials]"
 
+    def host(self, netloc: str) -> str:
+        if netloc not in self._hosts:  # a recording has few hosts and may have thousands of values
+            host = netloc.rpartition("@")[2]
+            for label in self._labels:
+                if label in host.lower():
+                    host = re.sub(re.escape(label), HIDDEN, host, flags=re.IGNORECASE)
+            self._hosts[netloc] = host
+        return self._hosts[netloc]
+
     def entry(self, entry: dict, path: str) -> tuple[str, dict]:
-        """Hide the credentials of one HAR entry in place. Returns its path for the summary and its
+        """Hide the credentials of one HAR entry in place. Returns its address for the summary and its
         login headers: every header hidden here is in there, so the client can still send it."""
         login, req, content = {}, entry["request"], entry.get("response", {}).get("content", {})
         for h in req.get("headers", []):
             name, value = h["name"].lower(), h["value"]
-            if name.startswith(":") or name in BORING_HEADERS - {"cookie"}:
+            if name in PSEUDO_HEADERS or name in BORING_HEADERS - {"cookie"}:
                 continue
+            name = name.lstrip(":")
             if LOGIN_HEADER.search(name) or self.text(value) != value:
                 login[name] = f"{login[name]}; {value}" if name == "cookie" and name in login else value
                 h["value"] = HIDDEN
         for q in req.get("queryString", []):
             q["name"], q["value"] = self.text(q["name"]), self.field(q["name"], q["value"])
+        USERINFO_IN_TEXT.sub(self._userinfo, req["url"])  # to learn it, as the next two loops
         url = urlsplit(req["url"])
         for name, value in parse_qsl(f"{url.query}&{url.fragment}", keep_blank_values=True):
-            self.field(name, value)  # only to learn it: har_capture_cdp.py leaves queryString empty
+            self.field(name, value)  # har_capture_cdp.py leaves queryString empty
         for name, value in pairs(req.get("postData", {}).get("params")):
             self.field(name, value)
         for holder in (req.get("postData", {}), content):
+            if holder.get("mimeType"):
+                holder["mimeType"] = self.text(holder["mimeType"])
             if holder.get("text"):
                 holder["text"] = self.body(holder.get("mimeType"), holder["text"])
-        return self._known.sub(HIDDEN, path), login
+        return f"{url.scheme}://{self.host(url.netloc)}{IN_PATH.sub(self._in_path, self._known.sub(HIDDEN, path))}", login
 
 
 def save_logins(har: str, sent: list) -> None:
@@ -364,8 +404,8 @@ def main() -> int:
             if STATIC_EXT.search(url.path) or not is_api_entry(entry):
                 continue
         path = path_template(url.path)
-        path, login = redact.entry(entry, path) if redact else (path, {})
-        key = f"{req['method']} {url.scheme}://{url.netloc}{path}"
+        address, login = redact.entry(entry, path) if redact else (f"{url.scheme}://{url.netloc}{path}", {})
+        key = f"{req['method']} {address}"
         sent.append((key, entry.get("response", {}).get("status"), login))
         g = groups.setdefault(key, {"count": 0, "queries": set(), "headers": {},
                                     "req_body": None, "resp": None})
@@ -405,7 +445,7 @@ def main() -> int:
                 saw_auth = True
     print("### Replay hints")
     if ua:
-        print(f"  User-Agent (send this): {ua}")
+        print(f"  User-Agent (send this): {redact.text(ua) if redact else ua}")
     save_logins(args.har, sent)
     if saw_cookie and args.show_secrets:
         print("  Cookies present -> session may be auth-gated; capture & resend the Cookie header.")

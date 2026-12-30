@@ -326,6 +326,21 @@ _T = "Tok7777Secret-TEST"
     (_entry(f"{_API}/a", {}, response=json.dumps({"credentials": {"url": "https://bob:pw7777Secret@git.example.com/r"}})), "https://bob:pw7777Secret@git.example.com/r"),
     (_entry(f"{_API}/a", {}, response=json.dumps({"session": json.dumps({"v": _T})})), _T),
     (_entry(f"{_API}/a", {}, response=json.dumps({"session": {"url": f"https://api.example.com/x?access_token={_T}"}})), _T),
+    (_entry(f"{_API}/a", {}, response=json.dumps({"credentials": {"url": "https://example.com/t/Ab3dSecret9hIj0"}})), "https://example.com/t/Ab3dSecret9hIj0"),
+    (_entry(f"https://bob:{_T}@api.example.com/v1/a", {}), _T),
+    (_entry("https://bob:Ab3%2F7777Secret@api.example.com/v1/a", {}), "Ab3/7777Secret"),
+    (_entry(f"https://{_T}@api.example.com/v1/a", {}), _T),
+    (_entry(f"https://{_T}:@api.example.com/v1/a", {}), _T),
+    (_entry(f"https://{_T}-long:x-oauth-basic@api.example.com/v1/a", {}), f"{_T}-long"),
+    (_entry(f"{_API}/a", {}, response=json.dumps({"clone": f"https://bob:{_T}@git.example.com/r"})), _T),
+    (_entry(f"{_API}/a;jsessionid={_T}/list", {}), _T),
+    (_entry(f"{_API}/a/Bearer%20{_T}", {}), _T),
+    (_entry(f"{_API}/a", {"X-Auth-Method": _T}), _T),
+    (_entry(f"{_API}/a", {"X-Session-Version": _T, "X-Auth-Realm": _T}), _T),
+    (_entry(f"{_API}/a", {"Cookie": f"remember_user={_T}"}), _T),
+    (_entry(f"{_API}/a", {}, response=json.dumps({"session": {"method": _T}})), _T),
+    (_entry(f"{_API}/a", {"X-Tenant-Key": _T}), _T),
+    (_with(_entry(f"{_API}/a", {}, response="{}"), response={"content": {"mimeType": f"application/json; token={_T}", "text": "{}"}}), _T),
 ])
 def test_a_hidden_value_is_hidden_in_every_later_place(tmp_path, source, value, echo_first):
     """Wherever a recording first shows a credential, its bare value is recognised, in either order."""
@@ -365,6 +380,14 @@ def test_a_percent_encoded_copy_is_hidden_and_saved(tmp_path, seen):
     _entry(f"{_API}/a", {}, post=("application/x-www-form-urlencoded", "code=PROJECT-12345&key=usr_1234567")),
     _entry(f"{_API}/a", {}, response=json.dumps({"next": "/x?key=PROJECT-12345&code=usr_1234567"})),
     _entry(f"{_API}/a", {"X-Assignment-Id": "PROJECT-12345", "X-Session-User-Id": "usr_1234567"}),
+    _entry(f"{_API}/me", {}, response=json.dumps({"session": {
+        "users": [{"id": "usr_1234567"}, {"_id": "usr_7654321"}], "project_ids": ["PROJECT-12345"], "next": "https://api.example.com/v1"}})),
+    _entry(f"{_API}/me", {}, response=json.dumps({"session": {"repository": {"id": "PROJECT-12345"}, "companies": [{"uuid": "usr_1234567"}]}})),
+    _entry(f"{_API}/a", {"Cookie": "user[id]=usr_1234567; project_key=PROJECT-12345"}),
+    _entry(f"{_API}/a", {"X-Session-User-Id": "usr%5F1234567", "X-Partition-Key": "PROJECT-12345", "X-Cache-Key": "usr_7654321"}),
+    _entry(f"{_API}/a", {}, response=json.dumps({"next": "/cb?auth=https://api.example.com/v1"})),
+    _with(_entry(f"{_API}/a", {}), response={"headers": [{"name": "Location", "value": "/cb?auth=https%3A%2F%2Fapi.example.com%2Fv1"}]}),
+    _entry("https://alice1%40example.com:@api.example.com/v1/a", {}),
 ])
 def test_ordinary_ids_do_not_hide_the_endpoints(tmp_path, source, echo_first):
     """Hidden where they stand at most: each user's endpoint stays readable and nothing is saved for it."""
@@ -409,6 +432,43 @@ def test_what_a_login_header_repeats_of_its_request_stays_readable(tmp_path):
     for path in ("/v1/items/list", "/v1/network/interfaces", "/v1/items/{id}/log", "/v1/teams/team-12345/PROJECT-12345"):
         assert f"=== GET https://api.example.com{path}  (x1)" in out
     assert '{"alg": "SHA-256-sess", "at": "camera-2024-login", "n": 100000001, "id": 12345678, "x": "[hidden] [hidden]"}' in out
+
+
+def test_every_printed_part_of_a_request_is_redacted(tmp_path):
+    """Heading, replay hint, login file key, User-Agent, media types and odd header names."""
+    entry = _entry(f"https://bob:pw-TEST-7777@{_T.lower()}.example.com/v1/x", {
+        "X-Api-Key": _T, "User-Agent": f"App/1.0 {_T}", ":x-auth-token": "hdr-TEST-7777"}, method="POST", post=(f"text/plain; token={_T}", "{}"))
+    out = _summary(tmp_path / "out.har", [entry])
+
+    for value in (_T.lower(), "test-7777", "bob"):
+        assert value not in out.lower().replace(str(tmp_path).lower(), "")
+    endpoint = "POST https://[hidden].example.com/v1/x"
+    assert f"=== {endpoint}  (x1)" in out and f"[{endpoint!r}])" in out
+    assert "User-Agent (send this): App/1.0 [hidden]" in out
+    saved = json.loads((tmp_path / "out.login.json").read_text(encoding="utf-8"))
+    assert saved == {endpoint: {"x-api-key": _T, "x-auth-token": "hdr-TEST-7777"}}
+
+
+def test_the_host_stays_readable_when_the_session_names_it(tmp_path):
+    out = _summary(tmp_path / "out.har", [_entry(f"{_API}/a", {}, response='{"session": {"domain": "api.example.com", "host": "eu1.example.com"}}'),
+                                         _entry("https://eu1.example.com/v1/a", {})])
+
+    assert f"=== GET {_API}/a  (x1)" in out and "=== GET https://eu1.example.com/v1/a  (x1)" in out
+
+
+def test_a_long_slug_does_not_hide_the_endpoint(tmp_path):
+    out = _summary(tmp_path / "out.har", [_entry(f"{_API}/me", {}, response='{"session": {"team": {"slug": "sales-department-us-1"}}}'),
+                                         _entry(f"{_API}/teams/sales-department-us-1", {})])
+
+    assert f"=== GET {_API}/teams/sales-department-us-1  (x1)" in out
+
+
+def test_header_names_in_an_aws_signature_stay_readable(tmp_path):
+    out = _summary(tmp_path / "out.har", [_entry(f"{_API}/a", {
+        "Authorization": "AWS4-HMAC-SHA256 Credential=AKIDTEST/20261230/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=sig-TEST-7777"},
+        response='{"needs": "x-amz-content-sha256", "got": "sig-TEST-7777"}')])
+
+    assert '{"needs": "x-amz-content-sha256", "got": "[hidden]"}' in out
 
 
 def test_two_users_keep_their_own_login_headers(tmp_path):

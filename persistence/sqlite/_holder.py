@@ -1040,17 +1040,33 @@ class StoreHolder:
                     on_rolled_back()
                 # 'no more rows' is a transient engine error on contended WAL appends (some builds
                 # raise it as InterfaceError, a sibling of DatabaseError): retry like locked/busy.
-                if _is_no_more_rows(exc) and self._sleep_before_write_retry(deadline, patience_s):
+                if _is_no_more_rows(exc) and not rollback_unprovable and self._sleep_before_write_retry(
+                        deadline, patience_s):
                     continue
                 err_msg = str(exc).lower()
                 if isinstance(exc, sqlite3.OperationalError):
                     if is_sqlite_lock_error(exc):
+                        # A failed rollback leaves its transaction OPEN. Retrying would issue a
+                        # second BEGIN on that same connection, which fails with "cannot start a
+                        # transaction within a transaction" — and that second attempt never started
+                        # ``fn``, so it would report "stored nothing" and replace the FIRST attempt's
+                        # honest "unknown" with a false noncommit. Nothing is proved here either way,
+                        # so the logical write ends uncertain rather than being replayed.
+                        if rollback_unprovable:
+                            _settlement.report_terminal(on_attempt_settled, False)
+                            raise
                         if self._sleep_before_write_retry(deadline, patience_s):
                             continue
                         # Say what actually happened, not disk/permission damage. The holder goes to
                         # the log, not the message: classify_persistence_error() buckets by phrase and
                         # a holder's argv (a worktree named fix-corrupt-db) would flip the bucket.
                         log_write_lock_holders(self.db_path, patience_s)
+                        # The lock never cleared, so this logical write ends here. Report what THIS
+                        # attempt settled before raising, or the caller is left with no verdict at
+                        # all and a later refusal from an unrelated path can stand in for it.
+                        _settlement.report_terminal(
+                            on_attempt_settled,
+                            (not fn_started or settled_nothing) and not rollback_unprovable)
                         raise sqlite3.OperationalError(
                             f"database is locked (another Hermes process held the "
                             f"state.db write lock for over {patience_s:.0f}s — "
@@ -1060,6 +1076,7 @@ class StoreHolder:
                         ) from exc
                     if (
                         _DISK_IO_ERROR_MARKER in err_msg and not fn_started and not ioerr_begin_retried
+                        and not rollback_unprovable
                         and self._sleep_before_write_retry(deadline, patience_s)
                     ):
                         # Retry on the SAME connection: close()+reopen would cancel this process's

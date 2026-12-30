@@ -37,7 +37,12 @@ def settle_failed_attempt(conn: sqlite3.Connection,
     try:
         conn.rollback()
     except Exception:  # health: allow BLE001 -- blind by design; a failed rollback proves nothing
-        return False, on_rolled_back is not None, on_rolled_back is not None
+        # Unprovability is a fact about the TRANSACTION, not about who is listening: a rollback that
+        # failed settled nothing either way, whether or not a reporter was registered. Deriving it
+        # from ``on_rolled_back`` made the classification depend on an optional observer, so a caller
+        # with no reporter read a failed rollback as a proved noncommit and a retry then reported
+        # that earlier doubt as its own terminal verdict.
+        return False, False, True
     if on_rolled_back is not None:
         on_rolled_back()
         return True, True, False

@@ -353,9 +353,12 @@ class TestNestedGuardAuthority:
         with mgr.unless_replaced():
             mgr.add_subgoal("criterion")
 
-        # A committed write under the guard leaves the snapshot on the row it wrote.
+        # The write landed, so the persisted identity moved — but the guard is OVER. Carrying its
+        # judged identity into the next command would make an unguarded save judge against a
+        # snapshot it never took (R3/R7 HGA-22), so the exit releases it and the persisted
+        # identity is what a later save compares against.
         assert mgr._persisted_identity != before
-        assert mgr._judged == mgr._persisted_identity
+        assert mgr._judged is None
 
     def test_nested_refresh_does_not_grant_new_authority(self, hermes_home, monkeypatch):
         """A refresh inside a guard moves the identity but is not a local commit."""

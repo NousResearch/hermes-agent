@@ -1010,8 +1010,10 @@ class GoalManager:
             # report the mutation as if it had been applied.
             if outermost:
                 if self._writes_committed != commits:
-                    # This manager committed under the guard: follow the row it wrote.
-                    self._judged = self._persisted_identity
+                    # The row it wrote IS the persisted identity, so nothing carries forward.
+                    # Keeping ``_judged`` set would carry this COMPLETED guard into every later
+                    # command: an unguarded save would judge against a snapshot it never took.
+                    self._judged = None
                 else:
                     # Nothing was committed, so restore exactly what the caller had — including a
                     # ``None`` an inner settlement cleared. Leaving it ``None`` would run the
@@ -1019,11 +1021,7 @@ class GoalManager:
                     self._judged = outer
 
     def refresh(self) -> None:
-        """Re-read state from the DB (another writer, e.g. a tool, moved it; a compression moved it on).
-
-        An unreadable row is not an absent one: it leaves the manager invalid rather than
-        presenting "no goal", which would let a later write recreate a goal that still exists.
-        """
+        """Re-read the row: an unreadable one invalidates rather than reading as absent."""
         self.session_id = rotation.live_session(_get_session_db(), self.session_id, _meta_key)
         self._read_row()
 

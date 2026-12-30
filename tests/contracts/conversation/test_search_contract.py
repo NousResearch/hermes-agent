@@ -280,6 +280,10 @@ def test_session_scope_and_rows_that_left_one_session(backend, scope_a):
     for roles, expected in ((["user", "assistant"], rows["user"]), (["tool"], rows["tool"])):
         assert set(ids(backend, scope_a, "scopeterm", role_filter=roles, compacted_in_session="own")) == set(expected)
     assert live not in ids(backend, scope_a, "scopeterm", role_filter=["user"], compacted_in_session="own")
+    # CONTRACT: it matches text as written; the retry by character pairs is for the ordinary search.
+    apart = seed("own", "user", "数据库的迁移", timestamp=T0 + 1, visibility=RowVisibility.COMPACTION_ARCHIVED)
+    assert ids(backend, scope_a, "数据库迁移") == ids(backend, scope_a, "数据库的迁移", compacted_in_session="own") == [apart]
+    assert ids(backend, scope_a, "数据库迁移", compacted_in_session="own") == []
     # CONTRACT: the original stays reachable once its rewritten copy is itself compaction-archived.
     seed("own", "tool", "scopeterm second body", timestamp=T0 + 8, tool_name="terminal",
          visibility=RowVisibility.REWOUND, message_uid="u-gone")

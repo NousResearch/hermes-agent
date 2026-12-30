@@ -11,7 +11,7 @@ from collections.abc import Callable
 # How the next line shows that a link was wrapped into it. ``name=value`` alone does not: below a URL that is
 # far more often a setting. Parameters or a query have to follow: ``pe=a&auth_token=x``, ``report.pdf?sig=x``.
 _REST_OF_LINK_RE = re.compile(r"\s*(?:[^\s&]*&(?:[\w.%\[\]-]+=|$)|[^\s=&:?]*\?)")
-_OPEN_NAME_RE = re.compile(r"[?&#][\w.%-]+$")
+_OPEN_NAME_RE = re.compile(r"[?&][\w.%-]+$")
 _WRAP_WIDTH = 60  # a shorter line was not wrapped by a terminal in the middle of a word
 
 

@@ -175,31 +175,32 @@ def _lower_threshold_to_aux_context(
     The summariser sends one user prompt (no system/tools), so threshold == aux_context is safe.
     Retention is recalibrated through its selected policy: lean is window-relative;
     only legacy follows the lowered threshold."""
+    from agent.compaction.context_compressor import ContextCompressor as _CC
     compressor = agent.context_compressor
     old_threshold = compressor.threshold_tokens
+    if not isinstance(compressor, _CC):
+        # Only the built-in summariser sends the whole window in one prompt; a plugin engine may summarise in pieces.
+        logger.info("Compression model %s has a %d-token context, below the context engine's %d-token trigger; "
+                    "the engine keeps its own trigger.", aux_model, aux_context, old_threshold)
+        return
+    new_threshold = compressor.threshold_tokens = aux_context
+    # Durable ceiling: update_model() recomputes threshold_tokens from the main model on every window
+    # correction and re-applies this through _apply_threshold_tokens_cap() (#114707).
+    compressor._aux_context_ceiling = aux_context
+    if compressor.tail_mode == "lean":
+        # Keep the window-relative policy owned by the compressor property.
+        compressor._tail_token_budget = None
+    elif isinstance(compressor.summary_target_ratio, (int, float)):
+        compressor.tail_token_budget = int(new_threshold * compressor.summary_target_ratio)
     main_ctx = compressor.context_length
-    new_threshold = aux_context
-    from agent.compaction.context_compressor import ContextCompressor as _CC
-    # Only the built-in summariser needs the whole window in one prompt. Plugins may summarise in pieces.
-    if isinstance(compressor, _CC):
-        compressor.threshold_tokens = new_threshold
-        # Durable ceiling: update_model() recomputes threshold_tokens from the main model on every window
-        # correction and re-applies this through _apply_threshold_tokens_cap() (#114707).
-        compressor._aux_context_ceiling = aux_context
-        # Tail retention is a built-in policy: an external engine owns its own.
-        if compressor.tail_mode == "lean":
-            # Keep the window-relative policy owned by the compressor property.
-            compressor._tail_token_budget = None
-        elif isinstance(compressor.summary_target_ratio, (int, float)):
-            compressor.tail_token_budget = int(new_threshold * compressor.summary_target_ratio)
-        if main_ctx:
-            compressor.threshold_percent = new_threshold / main_ctx
+    if main_ctx:
+        compressor.threshold_percent = new_threshold / main_ctx
     safe_pct = int((aux_context / main_ctx) * 100) if main_ctx else 50
     # Suggest lowering the threshold only when it would work (#67422): the built-in compressor recomputes the trigger
     # from it (percent floor under 512K, output reservation, 64K floor), and a value that math overrides is silently
-    # ignored, so this warning would reappear every session. External engines keep the plain suggestion.
+    # ignored, so this warning would reappear every session.
     recomputed_threshold = None
-    if main_ctx and isinstance(compressor, _CC):
+    if main_ctx:
         recomputed_threshold = _CC._compute_threshold_tokens(
             main_ctx, _CC._effective_threshold_percent(main_ctx, safe_pct / 100),
             compressor.max_tokens,
@@ -217,17 +218,6 @@ def _lower_threshold_to_aux_context(
             _aux_provider_label = aux_base_url or "auto"
     _main_label = f"{_main_model} ({_main_provider})" if _main_provider else _main_model
     _aux_label = f"{aux_model} ({_aux_provider_label})"
-    if not isinstance(compressor, _CC):
-        msg = (
-            f"⚠ Compression model {_aux_label} context is {aux_context:,} tokens, below the context engine's "
-            f"{old_threshold:,}-token trigger for {_main_label}. The context engine's threshold is unchanged."
-        )
-        _emit_feasibility_notice(agent, msg)
-        logger.warning(
-            "Auxiliary compression model %s has %d token context, below the context engine's threshold of %d "
-            "tokens — the engine keeps its own threshold.", aux_model, aux_context, old_threshold,
-        )
-        return
     msg = (
         f"⚠ Compression model {_aux_label} context is {aux_context:,} tokens, but the main model "
         f"{_main_label}'s compression threshold was {old_threshold:,} tokens. "

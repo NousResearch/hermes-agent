@@ -268,16 +268,24 @@ def read_files(repo: Path, tree: str | None, paths: list[str]) -> dict[str, str]
         with tempfile.TemporaryFile() as request, tempfile.TemporaryFile() as output:
             request.write(b"\0".join(queries) + b"\0")
             request.seek(0)
-            proc = subprocess.run(
-                ["git", "cat-file", "--batch", "-Z"],
-                cwd=repo,
-                stdin=request,
-                stdout=output,
-                stderr=subprocess.PIPE,
-                env={**os.environ, "LC_ALL": "C"},
-                timeout=120,
-                check=False,
-            )
+            try:
+                proc = subprocess.run(
+                    ["git", "cat-file", "--batch", "-Z"],
+                    cwd=repo,
+                    stdin=request,
+                    stdout=output,
+                    stderr=subprocess.PIPE,
+                    env={**os.environ, "LC_ALL": "C"},
+                    timeout=120,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                # A group can exceed the aggregate deadline even when every
+                # object fits read_file's original per-object deadline.
+                # Discard the incomplete spool and retry only this group.
+                contents.update({path: text for path in group
+                                 if (text := read_file(repo, tree, path)) is not None})
+                continue
             if proc.returncode:
                 # Older Git lacks NUL-delimited batch output; retain the original semantics there.
                 if any(message in proc.stderr for message in (

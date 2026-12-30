@@ -175,6 +175,59 @@ def test_historical_batch_declared_size_cannot_exceed_spool(tmp_path, monkeypatc
         gitio.read_files(tmp_path, "HEAD", ["pkg/a.py"])
 
 
+def test_historical_batch_timeout_falls_back_only_for_timed_out_group(tmp_path, monkeypatch):
+    repo, _ = _repo(tmp_path)
+    _require_nul_batch(repo)
+    sources = {f"pkg/item {i}.py": f"VALUE = {i}\n" for i in range(5)}
+    base = _commit(repo, sources)
+    paths = [*sources, "pkg/missing.py"]
+    expected = {path: gitio.read_file(repo, base, path) for path in sources}
+
+    monkeypatch.setattr(gitio, "_BLOB_BATCH_SIZE", 2)
+    real_run = subprocess.run
+    batches = 0
+    fallback_reads = []
+
+    def delayed_batch(argv, *args, **kwargs):
+        nonlocal batches
+        if argv[:2] == ["git", "cat-file"]:
+            batches += 1
+            if batches == 2:
+                # A timed-out batch can leave partial data, which must not be consumed.
+                kwargs["stdout"].write(b"partial")
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        elif argv[:2] == ["git", "show"]:
+            assert kwargs["timeout"] == 60
+            fallback_reads.append(argv[2])
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", delayed_batch)
+    assert gitio.read_files(repo, base, paths) == expected
+    assert batches == 3
+    assert fallback_reads == [f"{base}:{path}" for path in paths[2:4]]
+
+
+def test_historical_batch_fallback_preserves_individual_timeout(tmp_path, monkeypatch):
+    def timed_out(argv, *args, **kwargs):
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", timed_out)
+    with pytest.raises(subprocess.TimeoutExpired) as exc:
+        gitio.read_files(tmp_path, "HEAD", ["pkg/a.py"])
+    assert exc.value.cmd == ["git", "show", "HEAD:pkg/a.py"]
+    assert exc.value.timeout == 60
+
+
+def test_historical_batch_non_timeout_error_does_not_fall_back(tmp_path, monkeypatch):
+    def failed_batch(argv, *args, **kwargs):
+        assert argv[:2] == ["git", "cat-file"], "unexpected fallback"
+        return subprocess.CompletedProcess(argv, 128, None, b"fatal: corrupt object")
+
+    monkeypatch.setattr(subprocess, "run", failed_batch)
+    with pytest.raises(RuntimeError, match="corrupt object"):
+        gitio.read_files(tmp_path, "HEAD", ["pkg/a.py"])
+
+
 def test_historical_batch_older_git_fallback_is_locale_stable(tmp_path, monkeypatch):
     repo, base = _repo(tmp_path)
     expected = gitio.read_file(repo, base, "pkg/a.py")

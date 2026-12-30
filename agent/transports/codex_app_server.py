@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import queue
 import re
@@ -25,15 +26,22 @@ MIN_CODEX_VERSION = (0, 125, 0)
 
 # Handshake budget for ``initialize``. A single cold start fits in 10s; several
 # workers starting together can pass it. ``agent.codex_app_server_initialize_timeout`` raises
-# the budget. Unset, non-numeric, or non-positive keeps 10s.
+# the budget. Unset, non-numeric, non-positive, non-finite, or above
+# ``threading.TIMEOUT_MAX`` keeps 10s.
 _CODEX_INIT_TIMEOUT_DEFAULT = 10.0
 
 
 def _initialize_timeout() -> float:
     """Seconds to wait for the app-server ``initialize`` reply.
 
-    Reads ``agent.codex_app_server_initialize_timeout``. A positive number wins; anything
-    else, including a failed config read, keeps the 10s default.
+    Reads ``agent.codex_app_server_initialize_timeout``. A finite positive number no
+    larger than ``threading.TIMEOUT_MAX`` wins; anything else, including a failed
+    ordinary config read, keeps the 10s default.
+
+    ``ConfigBackendUnavailable`` is a ``SystemExit`` and is deliberately not caught
+    here: ``suppress(Exception)`` cannot swallow it, and serving the 10s default
+    instead of the selected backend's config is the silent failure that class
+    exists to prevent (``hermes_cli/config_backend.py``).
     """
     with contextlib.suppress(Exception):
         from hermes_cli.config import load_config_readonly
@@ -43,7 +51,12 @@ def _initialize_timeout() -> float:
             if isinstance(agent_cfg, dict)
             else None
         )
-        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+        if (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(value)
+            and 0 < float(value) <= threading.TIMEOUT_MAX
+        ):
             return float(value)
     return _CODEX_INIT_TIMEOUT_DEFAULT
 

@@ -28,6 +28,7 @@ from agent.image_eviction_policy import image_dimensions_from_bytes
 from agent.provider_media import MEDIA_CACHE_MAX_AGE_HOURS
 from approval import preapproved
 from tools.computer_use import observation, program
+from tools.computer_use.approval_text import control_names, shown_controls, summarize_click, summarize_gesture, worded_for_prompt
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
 from tools.computer_use.capture_hints import MAC_EMPTY_CAPTURE_HINT
 from tools.computer_use.cua_backend_parse import _parse_key_combo, _positive_int
@@ -563,8 +564,10 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
         snapshot = _admit_sequence(session_id, device_task, epoch, action, args)
         if isinstance(snapshot, str):
             return snapshot
-    if (err := _preflight(action, args)) is not None:
+    shown = shown_controls(getattr(_cached_backend(session_id, device_task), "notebook", None), session_id, epoch)
+    if (err := _preflight(action, args, shown.names)) is not None:
         return err
+    snapshot = snapshot or shown.capture_the_answer_depends_on(args)
     # Acquire separately so startup errors retain the install hint; the stack
     # releases the admitted call lock on every dispatch return or exception.
     call = contextlib.ExitStack()
@@ -614,6 +617,11 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
         logger.exception("computer_use %s failed", action)
         return json.dumps({"error": f"{action} failed: {e}"})
 
+def _cached_backend(session_id, device_task):
+    with _backend_lock:
+        return _backends.get(_scoped_sid(session_id, device_task))
+
+
 def _still_bound(backend, target) -> bool:
     book = getattr(backend, "notebook", None)
     return isinstance(book, Notebook) and book.target is target and target == getattr(backend, "_last_target", None)
@@ -621,10 +629,8 @@ def _still_bound(backend, target) -> bool:
 
 def _admit_sequence(session_id, device_task, epoch, action, args):
     """Pin the exact capture before prompting. A new capture of even the same window replaces its indices."""
-    sid = _scoped_sid(session_id, device_task)
-    with _backend_lock:
-        backend = _backends.get(sid)
-        book = getattr(backend, "notebook", None)
+    backend = _cached_backend(session_id, device_task)
+    book = getattr(backend, "notebook", None)
     if not isinstance(book, Notebook):
         return json.dumps({"error": "Sequences need a captured window on the built-in driver. Use single actions."})
     target = book.target
@@ -635,7 +641,7 @@ def _admit_sequence(session_id, device_task, epoch, action, args):
     return target
 
 
-def _preflight(action: str, args: dict[str, Any]) -> Optional[str]:
+def _preflight(action: str, args: dict[str, Any], names: Optional[dict[int, str]] = None) -> Optional[str]:
     """Use one hard-block and consent path for single, explicit and generated inputs."""
     if (err := _reject_unsafe(action, args)) is not None:
         return err
@@ -644,7 +650,7 @@ def _preflight(action: str, args: dict[str, Any]) -> Optional[str]:
     if action == "run_steps" and isinstance(steps := _batch_steps(args), list):
         scopes = [(step["action"], step) for step in steps if step["action"] != "wait"]  # each step's own scope, all before the first runs
     for scope, scope_args in scopes:
-        if (err := _request_approval(scope, scope_args)) is not None:
+        if (err := _request_approval(scope, worded_for_prompt(scope_args, names or {}))) is not None:
             return err
     return None
 
@@ -826,7 +832,7 @@ def _program_batch(backend, args, target, steps):
     if args.get("steps") is not None or args.get("bring_to_front") or args.get("raise_window"):
         return json.dumps({"error": "program takes code, not steps or focus changes"})
     batch = {**args, "action": "run_steps", "steps": steps}
-    if steps and (error := _sequence_error(backend, batch, target) or _preflight("run_steps", batch)):
+    if steps and (error := _sequence_error(backend, batch, target) or _preflight("run_steps", batch, control_names(backend.notebook))):
         return error
     return {**batch, **target}
 
@@ -1349,21 +1355,6 @@ def _do_batch(backend, action, args, fence=lambda: None, session_id=None):
     return _do_run_steps(backend, args, fence, session_id, expected_target=target, first_only=True,
                          anchor=lookup(book.windows, target) if isinstance(book, Notebook) else None)
 
-
-def _summarize_gesture(action: str, args: dict[str, Any]) -> str:
-    """The button and held keys, when they are more than the action's name already says ("" for a plain left one)."""
-    button = "left" if action in ("right_click", "middle_click") else str(args.get("button") or "left").lower()
-    held = args.get("modifiers")
-    return ((f" with the {button} button" if button != "left" else "")
-            + (f" holding {'+'.join(map(str, held))!r}" if held else ""))
-
-def _summarize_click(action: str, args: dict[str, Any], fg: str) -> str:
-    where = (f" element #{args['element']}" if args.get("element") is not None
-             else f" at {tuple(args['coordinate'])}" if args.get("coordinate") else "")
-    if not where and args.get("bound_label"):
-        where = f" named control {args['bound_label']!r} in window {args.get('window_id')}"
-    return f"{action}{where}{_summarize_gesture(action, args)}{fg}"
-
 # One `action`. ``input``: native input to the backend's sticky target (gets delivery kwargs + the target mismatch
 # guards). ``destructive``: mutates user-visible state -> approval prompt (the rest only read).
 # ``summarize(action, args, fg_suffix)`` renders the one-line approval prompt.
@@ -1372,15 +1363,15 @@ _ActionSpec = namedtuple("_ActionSpec", "handler input destructive summarize",
 _input = partial(_ActionSpec, input=True, destructive=True)
 
 _ACTIONS: dict[str, _ActionSpec] = {
-    "click": _input(_do_click, summarize=_summarize_click),
-    "double_click": _input(partial(_do_click, count=2), summarize=_summarize_click),
-    "right_click": _input(partial(_do_click, button="right"), summarize=_summarize_click),
-    "middle_click": _input(partial(_do_click, button="middle"), summarize=_summarize_click),
+    "click": _input(_do_click, summarize=summarize_click),
+    "double_click": _input(partial(_do_click, count=2), summarize=summarize_click),
+    "right_click": _input(partial(_do_click, button="right"), summarize=summarize_click),
+    "middle_click": _input(partial(_do_click, button="middle"), summarize=summarize_click),
     "drag": _input(_do_drag, summarize=lambda a, args, fg: "drag {} → {}{}".format(*(
         # CuaDriverBackend.drag's precedence: both elements (index 0 included), else the coordinate pair.
         (args["from_element"], args["to_element"])
         if args.get("from_element") is not None and args.get("to_element") is not None
-        else (args.get("from_coordinate"), args.get("to_coordinate"))), _summarize_gesture(a, args) + fg)),
+        else (args.get("from_coordinate"), args.get("to_coordinate"))), summarize_gesture(a, args) + fg)),
     "scroll": _input(_do_scroll, summarize=lambda a, args, fg: f"scroll {args.get('direction', '?')} x{args.get('amount', 3)}{fg}"),
     "type": _input(lambda backend, action, args, **delivery: backend.type_text(args.get("text", ""), **delivery),
                    summarize=lambda a, args, fg: f"type {args.get('text', '')[:60]!r}" + ("..." if len(args.get("text", "")) > 60 else "") + fg),
@@ -1388,7 +1379,7 @@ _ACTIONS: dict[str, _ActionSpec] = {
                   summarize=lambda a, args, fg: f"key {args.get('keys', '')!r}{fg}"),
     "set_value": _input(lambda backend, action, args, **_: (
         json.dumps({"error": "set_value requires `value`"}) if args.get("value") is None
-        else backend.set_value(value=str(args["value"]), element=args.get("element")))),
+        else backend.set_value(value=str(args["value"]), element=args.get("element"))), summarize=summarize_click),
     "focus_app": _ActionSpec(lambda backend, action, args, **_: (
         json.dumps({"error": "focus_app requires `app`"}) if not args.get("app")
         else backend.focus_app(args["app"], raise_window=bool(args.get("raise_window")))), destructive=True,

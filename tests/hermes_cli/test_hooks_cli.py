@@ -202,6 +202,40 @@ class TestHooksDoctor:
         assert "not allowlisted" in out.lower()
         assert "skipped JSON smoke test" in out
 
+    @pytest.mark.platforms("linux")
+    @pytest.mark.parametrize("event, matcher, body, failure", [
+        ("pre_llm_call", None, "echo 'ModuleNotFoundError: yaml' >&2\nexit 1", "exited with code 1"),
+        ("pre_llm_call", None, "printf '{}\\n'\nexit 2", "exited with code 2"),  # nothing to block here
+        ("pre_llm_call", None, "kill -TERM $$", "was killed by signal 15"),
+        ("pre_tool_call", "terminal", "echo no >&2\nexit 2", None),  # a guard that blocks the synthetic call
+        ("pre_tool_call", "terminal", """printf '{"decision": "block", "reason": "no"}'\nexit 1""", None),  # obeyed at runtime
+        ("pre_tool_call", "write_file", "exit 1", None),  # never gets the synthetic terminal call
+    ], ids=["crash", "exit2-cannot-block", "signal", "exit2-block", "exit1-with-directive", "other-tool"])
+    def test_a_hook_that_fails_its_smoke_run_is_an_issue(self, tmp_path, event, matcher, body, failure):
+        """Doctor printed the exit code of a crashed hook but called it clean and healthy (#162259)."""
+        script = _hook_script(tmp_path, f"#!/usr/bin/env bash\n{body}\n")
+        shell_hooks.record_approval(event, str(script))
+        entry = {"command": str(script), **({"matcher": matcher} if matcher else {})}
+        with patch("hermes_cli.config.load_config", return_value={"hooks": {event: [entry]}}):
+            out = _run(SimpleNamespace(hooks_action="doctor"))
+            tested = _run(SimpleNamespace(hooks_action="test", event=event, for_tool=None, payload_file=None))
+        assert ("All shell hooks look healthy." in out) is (failure is None), out
+        assert ("✗ the hook" in tested) is (failure is not None), tested
+        if failure:
+            assert f"✗ the hook {failure}" in out and "1 issue(s) found" in out and failure in tested, out
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("code, failed", [(2, False), (1, True)])
+def test_hooks_test_does_not_call_a_wake_a_failure(tmp_path, code, failed):
+    """Exit 2 is how an ``async_rewake`` hook wakes its session; any other nonzero exit is a crash."""
+    script = _hook_script(tmp_path, f"#!/usr/bin/env bash\necho ready >&2\nexit {code}\n")
+    cfg = {"hooks": {"post_llm_call": [{"command": str(script), "async_rewake": True}]}}
+    with patch("hermes_cli.config.load_config", return_value=cfg):
+        out = _run(SimpleNamespace(hooks_action="test", event="post_llm_call", for_tool=None, payload_file=None))
+    assert ("✗ the hook" in out) is failed, out
+    assert ("wake (async_rewake" in out) is not failed, out
+
 
 def test_print_run_result_shows_decision_for_error_and_timeout():
     """A failing hook's decision must be printed, not hidden by early returns (#115968).

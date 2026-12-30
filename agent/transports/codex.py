@@ -1001,7 +1001,10 @@ class ResponsesApiTransport(ProviderTransport):
         # Content-addressed (instructions + tools) within a logical scope that survives
         # compression rotation; session_id itself stays untouched for transcript isolation.
         _cache_scope = _cache_scope_from_session_id(params.get("cache_scope_id") or session_id)
-        cache_key = _content_cache_key(instructions, response_tools, _cache_scope) or _cache_scope
+        from agent.prompt_cache_scope import body_cache_key_scope
+        cache_key = _content_cache_key(instructions, response_tools, body_cache_key_scope(
+            _cache_scope, provider=params.get("provider"), model=wire_model, base_url=params.get("base_url"),
+        )) or _cache_scope
         # xAI takes prompt_cache_key in extra_body (below); endpoints declaring
         # ``responses_prompt_cache_key=False`` opt out entirely.
         if endpoint.prompt_cache_key and not is_xai_responses and cache_key:

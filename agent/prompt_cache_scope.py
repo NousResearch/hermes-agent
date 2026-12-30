@@ -14,6 +14,7 @@ import hashlib
 import logging
 from typing import Any, Optional
 
+from agent.codex_headers import is_official_codex_base_url
 from utils import base_url_hostname
 
 logger = logging.getLogger(__name__)
@@ -264,6 +265,27 @@ def is_slot_keyed_cache_route(provider: Any, model: Any, base_url: Any = "") -> 
     if base_url_hostname(str(base_url or "")) in {"api.x.ai", "cli-chat-proxy.grok.com"}:
         return True
     return str(model or "").strip().lower().startswith(GROK_AGGREGATOR_MODEL_PREFIXES)
+
+
+def body_cache_key_scope(scope: str, *, provider: Any = "", model: Any = "", base_url: Any = "") -> str:
+    """The scope hashed into the request body's ``prompt_cache_key``: *scope*, or one per install.
+
+    OpenAI rarely matches a cached prefix across two keys, so with ``prompt_caching.openai_key_scope: install``
+    a new chat finds the system prompt and tools an earlier one cached. Opt-in: one key for every chat
+    is wrong for a busy gateway (#78941). Only the body key changes, never headers or the logical
+    scope; the Codex backend (matches inside one ``session_id`` header) and slot-keyed routes keep
+    *scope*. Editing the setting moves an open chat to its new key too: one uncached request.
+    """
+    from hermes_cli.config import load_config_readonly
+    section = load_config_readonly().get("prompt_caching")
+    if not isinstance(section, dict) or section.get("openai_key_scope") != "install":
+        return scope
+    if (str(provider or "").strip().lower() == "openai-codex" or is_official_codex_base_url(str(base_url or ""))
+            or is_slot_keyed_cache_route(provider, model, base_url)):
+        return scope
+    from hermes_cli.install_identity import get_install_id
+    install = get_install_id()
+    return f"install_{install}" if install else scope
 
 
 def is_fork_cache_scope(scope: Any) -> bool:

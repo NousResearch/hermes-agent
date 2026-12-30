@@ -347,6 +347,9 @@ function RemoteHtmlBody({ html, title }: { html: ReturnType<typeof useRemoteHtml
   )
 }
 
+const labelFor = ({ label }: PreviewTarget, address: string) =>
+  label && label.replace(/\/$/, '') !== address.replace(/\/$/, '') ? label : address
+
 const filePathOf = (target: PreviewTarget) => target.path || target.source
 
 /** The body of a tab that is not a web page: a generated artifact or a file. */
@@ -449,12 +452,12 @@ export function PreviewPane({
   const steerRef = useRef<AbortController | null>(null)
   const previewContentRef = useRef<HTMLDivElement | null>(null)
   const webviewRef = useRef<PreviewWebview | null>(null)
-  const noteGuestReady = usePreviewGuestOffscreen(webviewRef, tabId)
-  const { noteReady: noteZoomReady, zoom: pageZoom } = usePageZoom(webviewRef)
   const previewServerRestart = useStore($previewServerRestart)
   const consoleOpen = useStore(consoleState.$open)
   const selectedStoredSessionId = useStore($selectedStoredSessionId)
   const [currentUrl, setCurrentUrl] = useState(target.url)
+  const noteOffscreen = usePreviewGuestOffscreen(webviewRef, tabId)
+  const { noteGuestReady, zoom: pageZoom } = usePageZoom(webviewRef, currentUrl, noteOffscreen)
   const liveUrlRef = useRef(currentUrl)
   liveUrlRef.current = currentUrl
   // The guest-creation effect below deliberately omits target.url from its
@@ -531,15 +534,12 @@ export function PreviewPane({
   const reloads = usePreviewReloads(setLoadError, isRemoteHtml, isRemoteHtmlTarget, isWebPreview, navigationRef, remoteHtml.reload, target.url, webviewRef)
   const reloadPreview = reloads.reloadPreview
 
-  const currentLabel = compactUrl(currentUrl)
-
   // Nothing loaded: no address yet, or the blank page itself. A webview on
   // `about:blank` paints a white void that reads as broken next to the app's
   // dark chrome, so the pane says what it is instead.
   const isBlankPage = isWebPreview && !isRemoteHtml && (!currentUrl || /^about:blank\/?$/i.test(currentUrl))
 
-  const previewLabel =
-    target.label && target.label.replace(/\/$/, '') !== currentLabel.replace(/\/$/, '') ? target.label : currentLabel
+  const previewLabel = labelFor(target, compactUrl(currentUrl))
 
   const restartingServer =
     previewServerRestart?.status === 'running' &&
@@ -1371,7 +1371,6 @@ export function PreviewPane({
     // #101880: never let a guest reach the native print panel.
     webview.addEventListener('dom-ready', armPrintGuard)
     webview.addEventListener('dom-ready', noteGuestReady)
-    webview.addEventListener('dom-ready', noteZoomReady)
     host.appendChild(webview)
     navigationRef.current = webview
     webviewRef.current = webview
@@ -1402,11 +1401,10 @@ export function PreviewPane({
       webview.removeEventListener('page-title-updated', notePage)
       webview.removeEventListener('dom-ready', armPrintGuard)
       webview.removeEventListener('dom-ready', noteGuestReady)
-      webview.removeEventListener('dom-ready', noteZoomReady)
       webview.remove()
       setAnnotate(session => (session.mode ? { ...endAnnotateMode(session), stack: emptyAnnotateStack() } : session))
     }
-  }, [appendConsoleEntry, consoleState, isRemoteHtml, isWebPreview, noteGuestReady, noteZoomReady, tabId, target.kind])
+  }, [appendConsoleEntry, consoleState, isRemoteHtml, isWebPreview, noteGuestReady, tabId, target.kind])
 
   // Steers the LIVE guest when the session opens a new URL (#120265): loadURL
   // keeps the webview instance (JS state, cookies, form data, scroll, refs,
@@ -1529,7 +1527,7 @@ export function PreviewPane({
             onToggleDevTools={toggleDevTools}
             tabId={tabId}
             url={currentUrl}
-            zoom={isBlankPage ? undefined : pageZoom}
+            zoom={pageZoom}
           />
         )}
 

@@ -20,12 +20,14 @@ export interface PageZoom {
   percent: number
 }
 
-/** `zoom` is undefined where pages have no zoom of their own (the web app).
- *  `noteReady` is a `dom-ready` listener: a guest has no id before that. */
-export function usePageZoom(webviewRef: RefObject<null | OffscreenGuest>): {
-  noteReady: () => void
-  zoom: PageZoom | undefined
-} {
+/** `zoom` is undefined with no page open, and where pages have no zoom of their
+ *  own (the web app). `noteGuestReady` is the `dom-ready` listener, which also
+ *  runs `onReady`: a guest has no id before that. */
+export function usePageZoom(
+  webviewRef: RefObject<null | OffscreenGuest>,
+  url: string,
+  onReady: () => void
+): { noteGuestReady: () => void; zoom: PageZoom | undefined } {
   const [percent, setPercent] = useState(100)
 
   useEffect(
@@ -38,13 +40,14 @@ export function usePageZoom(webviewRef: RefObject<null | OffscreenGuest>): {
     [webviewRef]
   )
 
-  const noteReady = useCallback(() => {
+  const noteGuestReady = useCallback(() => {
+    onReady()
     const id = guestId(webviewRef.current)
 
     if (id !== null) {
       void window.hermesDesktop?.pageZoom?.get(id).then(setPercent)
     }
-  }, [webviewRef])
+  }, [onReady, webviewRef])
 
   const change = useCallback(
     (action: PageZoomAction) => {
@@ -57,7 +60,9 @@ export function usePageZoom(webviewRef: RefObject<null | OffscreenGuest>): {
     [webviewRef]
   )
 
-  return { noteReady, zoom: window.hermesDesktop?.pageZoom ? { change, percent } : undefined }
+  const hasZoom = Boolean(url) && !/^about:blank\/?$/i.test(url) && Boolean(window.hermesDesktop?.pageZoom)
+
+  return { noteGuestReady, zoom: hasZoom ? { change, percent } : undefined }
 }
 
 /** A rect measured inside the page, in the pane's own CSS pixels. */

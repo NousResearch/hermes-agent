@@ -47,8 +47,14 @@ def _report_hostname_failure(name: str, error_type: str) -> None:
         now = time.monotonic()
         if now < _hostname_reported.get(name, -math.inf):
             return
-        if name not in _hostname_reported and len(_hostname_reported) >= 128:
-            del _hostname_reported[next(iter(_hostname_reported))]
+        # Fixed intervals make insertion order expiry order. Never evict a live
+        # throttle: scanning 129 failing providers would log every one on every pass.
+        _hostname_reported.pop(name, None)
+        if len(_hostname_reported) >= 128:
+            oldest = next(iter(_hostname_reported))
+            if now < _hostname_reported[oldest]:
+                return
+            del _hostname_reported[oldest]
         _hostname_reported[name] = now + 60
     logger.debug("Hostname lookup for %s failed (%s)", name, error_type)
 

@@ -566,17 +566,22 @@ def test_custom_provider_pricing_rejects_lookalike_upstream_hosts(monkeypatch, b
     ) == {}
 
 
-def test_custom_provider_alias_uses_proven_canonical_upstream(monkeypatch):
-    """A Vercel-named row on the real AI Gateway uses its canonical pricing cache."""
+@pytest.mark.parametrize(("canonical", "url"), [
+    ("ai-gateway", "https://ai-gateway.vercel.sh/v1"),
+    ("deepinfra", "https://api.deepinfra.com/v1/openai"),
+    ("kilocode", "https://api.kilo.ai/api/gateway"),
+])
+def test_custom_provider_alias_uses_proven_canonical_upstream(monkeypatch, canonical, url):
+    """A custom alias on a known endpoint uses the upstream provider's pricing cache."""
     expected = {"vendor/model": {"prompt": "0.000001", "completion": "0.000002"}}
-    monkeypatch.setattr(models_pricing, "_cached_only_pricing", lambda provider: expected if provider == "ai-gateway" else {})
+    monkeypatch.setattr(models_pricing, "_cached_only_pricing", lambda provider: expected if provider == canonical else {})
 
     assert models_pricing.get_pricing_for_provider(
-        "custom:vercel", base_url="https://ai-gateway.vercel.sh/v1", cached_only=True
+        "custom:alias", base_url=url, cached_only=True
     ) == expected
     assert (
-        models_pricing.pricing_cache_scope("custom:vercel", base_url="https://ai-gateway.vercel.sh/v1")
-        == models_pricing.pricing_cache_scope("ai-gateway")
+        models_pricing.pricing_cache_scope("custom:alias", base_url=url)
+        == models_pricing.pricing_cache_scope(canonical)
     )
 
 

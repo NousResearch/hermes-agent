@@ -127,6 +127,31 @@ def test_hostname_failure_logs_are_bounded_and_redacted(monkeypatch, caplog):
     assert all(profile.name in caplog.text for profile in profiles)
 
 
+def test_hostname_failure_burst_does_not_evict_active_throttles(monkeypatch, caplog):
+    import providers
+    from providers.base import ProviderProfile
+
+    class BrokenProfile(ProviderProfile):
+        def get_hostname(self) -> str:
+            raise ValueError("unavailable")
+
+    now = 100.0
+    monkeypatch.setattr(providers.base, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(providers.base, "_hostname_reported", {})
+    profiles = [BrokenProfile(name=f"broken-{i}") for i in range(129)]
+    monkeypatch.setattr(providers, "list_providers", lambda: profiles)
+    with caplog.at_level(logging.DEBUG, logger="providers.base"):
+        for _ in range(3):
+            assert _infer_provider_from_url("https://burst.example") is None
+        reports = [r for r in caplog.records if r.name == "providers.base"]
+        assert len(reports) == 128
+        now += 61
+        profiles.reverse()
+        caplog.clear()
+        assert _infer_provider_from_url("https://burst.example") is None
+        assert "broken-128" in caplog.text
+
+
 def test_ipv6_claim_retains_the_literal_for_routing_and_pricing(monkeypatch):
     import providers
     from hermes_cli.models_pricing import resolve_pricing_provider

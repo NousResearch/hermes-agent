@@ -222,6 +222,7 @@ export const ruOverrides = {
       microphoneStartFailed: 'Не удалось начать запись с микрофона.',
       microphoneUnsupported: 'Это окружение не поддерживает запись с микрофона.',
       noMicrophone: 'Микрофон не найден.',
+      chosenMicrophoneMissing: name => `Микрофон «${name}» не подключён. Используется микрофон по умолчанию.`,
       noSpeechDetected: 'Речь не обнаружена',
       playbackFailed: 'Не удалось воспроизвести голос',
       ackCode: 'Уже работаю.',

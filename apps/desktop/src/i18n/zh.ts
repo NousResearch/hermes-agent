@@ -334,6 +334,7 @@ export const zhOverrides = {
       microphoneStartFailed: '无法开始麦克风录音。',
       microphoneUnsupported: '当前运行环境不支持麦克风录音。',
       noMicrophone: '未找到麦克风。',
+      chosenMicrophoneMissing: name => `“${name}”未连接，正在使用默认麦克风。`,
       noSpeechDetected: '没有检测到语音',
       playbackFailed: '语音播放失败',
       ackCode: '正在处理。',

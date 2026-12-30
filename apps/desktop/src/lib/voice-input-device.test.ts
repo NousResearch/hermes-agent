@@ -1,6 +1,11 @@
-import { describe, expect, it } from 'vitest'
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { resolveVoiceInputDevice } from './voice-input-device'
+import { $notifications } from '@/store/notifications'
+import { $voiceInputDevice } from '@/store/voice-prefs'
+
+import { openVoiceMicrophone, resolveVoiceInputDevice } from './voice-input-device'
+import { openUncancelled } from './voice-talk-over'
 
 describe('resolveVoiceInputDevice', () => {
   const devices = [
@@ -49,5 +54,72 @@ describe('resolveVoiceInputDevice', () => {
     ]
 
     expect(resolveVoiceInputDevice(speakerFirst, 'QuadCast')).toBe('253bc697')
+  })
+})
+
+describe('openVoiceMicrophone', () => {
+  const plugged = [
+    { deviceId: 'default', kind: 'audioinput', label: 'Default' },
+    { deviceId: 'usb', kind: 'audioinput', label: 'HyperX QuadCast S' }
+  ]
+
+  function browser(devices: () => typeof plugged) {
+    const opened: unknown[] = []
+
+    const getUserMedia = vi.fn(async ({ audio }: { audio: MediaTrackConstraints }) => {
+      opened.push((audio.deviceId as undefined | { exact: string })?.exact ?? 'default')
+      const track = { getSettings: () => ({ echoCancellation: audio.echoCancellation }), stop: vi.fn() }
+
+      return { getAudioTracks: () => [track], getTracks: () => [track] }
+    })
+
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { enumerateDevices: async () => devices(), getUserMedia }
+    })
+
+    return opened
+  }
+
+  afterEach(() => {
+    $voiceInputDevice.set(null)
+    $notifications.set([])
+    Reflect.deleteProperty(navigator, 'mediaDevices')
+  })
+
+  it('the talk-over twin listens to the chosen microphone too, not to the system default', async () => {
+    const opened = browser(() => plugged)
+    $voiceInputDevice.set('quadcast')
+
+    await openVoiceMicrophone({ echoCancellation: true })
+    await openUncancelled()
+
+    expect(opened).toEqual(['usb', 'usb'])
+  })
+
+  it('an unplugged microphone falls back to the default and says so once', async () => {
+    const opened = browser(() => plugged.slice(0, 1))
+    $voiceInputDevice.set('QuadCast')
+
+    await openVoiceMicrophone({})
+    await openVoiceMicrophone({})
+
+    expect(opened).toEqual(['default', 'default'])
+    expect($notifications.get().map(({ message }) => message)).toEqual([
+      '“QuadCast” is not connected. Using your default microphone.'
+    ])
+  })
+
+  it('device names hidden before the microphone permission do not count as unplugged', async () => {
+    let allowed = false
+    const opened = browser(() => plugged.map(device => (allowed ? device : { ...device, deviceId: '', label: '' })))
+    $voiceInputDevice.set('QuadCast')
+    const ask = navigator.mediaDevices.getUserMedia
+    navigator.mediaDevices.getUserMedia = async constraints => ((allowed = true), ask(constraints))
+
+    await openVoiceMicrophone({})
+
+    expect(opened).toEqual(['default', 'usb'])
+    expect($notifications.get()).toEqual([])
   })
 })

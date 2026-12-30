@@ -542,6 +542,7 @@ export const deOverrides = {
       microphoneStartFailed: 'Mikrofonaufnahme konnte nicht gestartet werden.',
       microphoneUnsupported: 'Diese Laufzeitumgebung unterstützt keine Mikrofonaufnahme.',
       noMicrophone: 'Es wurde kein Mikrofon gefunden.',
+      chosenMicrophoneMissing: name => `„${name}“ ist nicht angeschlossen. Dein Standardmikrofon wird verwendet.`,
       noSpeechDetected: 'Keine Sprache erkannt',
       playbackFailed: 'Sprachwiedergabe fehlgeschlagen',
       ackCode: 'Ich bin dran.',

@@ -543,6 +543,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       microphoneStartFailed: string
       microphoneUnsupported: string
       noMicrophone: string
+      chosenMicrophoneMissing: (name: string) => string
       noSpeechDetected: string
       playbackFailed: string
       ackCode: string

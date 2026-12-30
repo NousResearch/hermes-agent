@@ -256,6 +256,7 @@ export const jaOverrides = {
       microphoneStartFailed: 'マイクの録音を開始できませんでした。',
       microphoneUnsupported: 'このランタイムはマイク録音をサポートしていません。',
       noMicrophone: 'マイクが見つかりませんでした。',
+      chosenMicrophoneMissing: name => `「${name}」が接続されていません。既定のマイクを使用します。`,
       noSpeechDetected: '音声が検出されませんでした',
       playbackFailed: '音声再生に失敗しました',
       ackCode: '対応中です。',

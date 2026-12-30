@@ -542,6 +542,7 @@ export const frOverrides = {
       microphoneStartFailed: "Impossible de démarrer l'enregistrement du microphone.",
       microphoneUnsupported: "Ce runtime ne prend pas en charge l'enregistrement micro.",
       noMicrophone: "Aucun microphone n'a été trouvé.",
+      chosenMicrophoneMissing: name => `« ${name} » n'est pas connecté. Votre micro par défaut est utilisé.`,
       noSpeechDetected: 'Aucune parole détectée',
       playbackFailed: 'Échec de la lecture vocale',
       ackCode: 'Je m\'en occupe.',

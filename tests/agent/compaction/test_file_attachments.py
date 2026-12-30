@@ -2,6 +2,7 @@
 
 import json
 import os
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,33 @@ def _expanded(tmp_path, ask, **files):
     result = preprocess_context_references(ask, cwd=tmp_path, context_length=1_000_000)
     assert result.expanded and not result.blocked
     return result.message
+
+
+def _mixed_turn(tmp_path, body, kind):
+    ask = "Read @file:a.md"
+    if kind in ("folder-first", "folder-last"):
+        (tmp_path / "docs").mkdir()
+        (tmp_path / "docs" / "notes.txt").write_text("unrelated")
+        ask = "@folder:docs " + ask if kind == "folder-first" else ask + " @folder:docs"
+    text = _expanded(tmp_path, ask, **{"a.md": body})
+    (tmp_path / "a.md").unlink()
+    if kind not in ("image", "reopened-image"):
+        return text
+    from PIL import Image
+
+    from agent.media_input import build_native_media_parts
+    from session_rules.turns import _durable_content
+    from tui_gateway.session_history import _persist_turn_message
+
+    image = tmp_path / "two pixels.png"
+    Image.new("RGB", (2, 2)).save(image)
+    parts, skipped = build_native_media_parts(text, [str(image)])
+    assert not skipped and parts[1]["type"] == "image_url"
+    stored = _persist_turn_message(text, [str(image)], parts)
+    assert "@image:" in stored[0]["text"]
+    if kind == "reopened-image":
+        return _durable_content(stored)
+    return [*stored, {"type": "text", "text": "Additional plugin context."}]
 
 
 @pytest.mark.parametrize("history", [0, 24])
@@ -141,8 +169,9 @@ def test_merged_summary_keeps_its_boundaries(tmp_path, leading):
     assert (rewritten.index(summary) < rewritten.index(ask)) is leading
 
 
-def test_signed_turn_keeps_the_original_preview(tmp_path):
-    text = _expanded(tmp_path, "Review @file:a.md", **{"a.md": "large file content\n" * 5000})
+@pytest.mark.parametrize("kind", ["file", "folder-first", "image"])
+def test_signed_turn_keeps_the_original_preview(tmp_path, kind):
+    text = _mixed_turn(tmp_path, "large file content\n" * 5000, kind)
     rows = [{"role": "user", "content": text},
             {"role": "assistant", "content": "OK", "codex_reasoning_items": [{"encrypted_content": "signed"}]}]
     assert _engine().compress(rows)[0]["content"] == text
@@ -190,15 +219,48 @@ def test_summarize_history_before_unloading_a_preview_that_could_fit(tmp_path):
     assert content in reduced[-1]["content"]
 
 
-@pytest.mark.parametrize("fail", [False, True])
-def test_summary_keeps_a_path_back_to_an_older_attachment(tmp_path, monkeypatch, fail):
-    body = "first section\n" * 1000
-    content = _expanded(tmp_path, "Read @file:a.md", **{"a.md": body})
+@pytest.mark.parametrize("kind", ["folder-first", "folder-last", "image", "reopened-image"])
+def test_mixed_turn_rewrites_only_the_file_preview(tmp_path, kind):
+    from session_rules.turns import _durable_content
+
+    body = "first section\n" * 10_000
+    content = _mixed_turn(tmp_path, body, kind)
+    suffix = "\nAdditional memory."
+    rows = [{"role": "user", "content": content, "api_content": _durable_content(content) + suffix}]
+    before = deepcopy(rows)
+    engine = _engine()
+    reduced = engine.compress(rows)
+    assert rows == before
+    assert estimate_messages_tokens_rough(reduced) < engine.threshold_tokens
+    result = reduced[0]["content"]
+    if isinstance(content, list):
+        assert isinstance(result, list) and result[1:] == content[1:]
+    original = _durable_content(content)
+    updated = _durable_content(result)
+    prefix, _, block = original.partition("📄 ")
+    suffix_after_file = block.rsplit("\n```", 1)[1]
+    assert updated.startswith(prefix + "📎 @file:a.md ") and updated.endswith(suffix_after_file)
+    assert body not in updated and "read_file" in updated
+    assert reduced[0]["api_content"] == updated + suffix
+    archives = (Path(os.environ["HERMES_HOME"]) / "cache" / "pruned").glob("*")
+    assert any(p.name in updated and p.read_bytes() == body.encode() for p in archives)
+    assert engine.compress(reduced) == reduced
+
+
+def _history_with_attachment(content):
     rows = [{"role": "user", "content": content}, {"role": "assistant", "content": "Ready"}]
     for i in range(22):
         rows.extend([{"role": "user", "content": f"Question {i} " + "part " * 450},
                      {"role": "assistant", "content": "OK"}])
-    (tmp_path / "a.md").unlink()
+    return rows
+
+
+@pytest.mark.parametrize("kind", ["file", "folder-first", "folder-last", "image", "reopened-image"])
+@pytest.mark.parametrize("fail", [False, True])
+def test_summary_keeps_a_path_back_to_an_older_attachment(tmp_path, monkeypatch, fail, kind):
+    body = "first section\n" * 1000
+    content = _mixed_turn(tmp_path, body, kind)
+    rows = _history_with_attachment(content)
     if fail:
         monkeypatch.setattr("tools.results.write_pruned_original", lambda *args: None)
     engine = _engine()
@@ -210,3 +272,16 @@ def test_summary_keeps_a_path_back_to_an_older_attachment(tmp_path, monkeypatch,
         archives = (Path(os.environ["HERMES_HOME"]) / "cache" / "pruned").glob("*")
         assert any(p.name in str(reduced) and p.read_bytes() == body.encode() for p in archives)
     assert rows[0]["content"] == content
+
+
+@pytest.mark.parametrize("kind", ["folder-last", "image"])
+def test_unverifiable_mixed_preview_aborts_summary(tmp_path, kind):
+    content = _mixed_turn(tmp_path, "original text\n" * 1000, kind)
+    if kind == "folder-last":
+        content = content.replace("📁 @folder:docs", "📁 @folder:elsewhere")
+    else:
+        content.append(dict(content[0]))  # two candidate text parts
+    rows = _history_with_attachment(content)
+    engine = _engine()
+    original = deepcopy(rows)
+    assert engine.compress(rows) == original and engine._last_compress_aborted

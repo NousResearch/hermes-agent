@@ -82,6 +82,22 @@ def observe_terminal(env, names):
     return json.loads(result["output"])
 
 
+def observe_job(names, folder, use_pty=False):
+    """What a background job sees, through the launch the terminal tool uses. The job writes a file: its
+    output is redacted, and a PTY wraps it."""
+    from terminal_backends.process_registry import ProcessRegistry
+    out = Path(folder) / f"job-env-{'pty' if use_pty else 'pipe'}.json"
+    code = f"import json,os; json.dump({{k:os.environ.get(k) for k in {list(names)!r}}}, open({str(out)!r}, 'w'))"
+    registry = ProcessRegistry()
+    session = registry.spawn_local(shlex.join([Path(sys.executable).as_posix(), "-c", code]), cwd=str(folder), use_pty=use_pty)
+    try:
+        assert not session.pty_fallback, session.pty_fallback
+        assert registry.wait(session.id, timeout=30)["status"] == "exited"
+    finally:
+        registry.kill_process(session.id)
+    return json.loads(out.read_text(encoding="utf-8"))
+
+
 def observe_child(env, names):
     code = "import json,os; print(json.dumps({k:os.environ.get(k) for k in " + repr(list(names)) + "}))"
     result = subprocess.run([sys.executable, "-c", code], env=env, stdin=subprocess.DEVNULL,

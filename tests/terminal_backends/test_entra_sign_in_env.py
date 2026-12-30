@@ -18,9 +18,8 @@ from cron.scheduler_script import _run_job_script
 from gateway.session_managed_worker import _worker_env
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from terminal_backends import env_passthrough, local
-from terminal_backends.process_registry import ProcessRegistry
 from tests.tools._child_env_fixtures import child_env as _isolated_child_env
-from tests.tools._child_env_fixtures import observe_terminal
+from tests.tools._child_env_fixtures import observe_job, observe_terminal
 
 VALUE = "azure-TEST-value"
 SIGN_IN = ["AZURE_CLIENT_SECRET", "AZURE_CLIENT_CERTIFICATE_PASSWORD", "AZURE_CLIENT_CERTIFICATE_PATH",
@@ -70,8 +69,10 @@ def _cron_script(home: Path) -> dict:
     return _pick(dict.fromkeys(json.loads(output), VALUE))
 
 
-SURFACES = {"foreground": _foreground, "background": lambda _home: _pick(ProcessRegistry._spawn_env({})),
-            "cron_script": _cron_script}
+SURFACES = {"foreground": _foreground, "background": lambda home: observe_job(NAMES, home.parent),
+            "pty": lambda home: observe_job(NAMES, home.parent, use_pty=True), "cron_script": _cron_script}
+if os.name == "nt":
+    del SURFACES["pty"]  # needs pywinpty
 
 
 @pytest.mark.parametrize("surface", SURFACES)

@@ -162,6 +162,8 @@ def _value_spans(text: str, pos: int, depth: "int | None") -> "list[tuple[int, i
 def redact_quoted_authorization(text: str, mask) -> str:
     """Mask quoted Authorization values with *mask*; references, samples and prose stay."""
     spans: list[tuple[int, int]] = []
+    walked: set[tuple[int, int]] = set()  # the strings of the object read last, and its fields
+    fields: dict[str, tuple[int, int]] = {}
     floor, budget = 0, 8 * len(text)  # objects nested in one another are each walked; bounded for crafted input
     for name in _NAME_RE.finditer(text):
         before = name.start() - 1
@@ -178,11 +180,13 @@ def redact_quoted_authorization(text: str, mask) -> str:
             spans += _value_spans(text, colon.end(), depth if quoted else None)
         elif (quoted and budget > 0 and (key := _PAIR_NAME_RE.search(text[max(0, before - depth - 64):before - depth]))
                 and key.group(1) == text[before] and len(key.group(2)) == depth):
-            start = _object_start(text, floor, before - depth, depth, text[before])
-            strings, end = _object_strings(text, start, depth, text[before])
-            budget -= end - start
-            fields = {text[a:b].lower(): value for (a, b), value in pairwise(strings)
-                      if (m := _COLON_RE.match(text, b + depth + 1)) and m.end() == value[0] - depth - 1}
+            if name.span() not in walked:
+                start = _object_start(text, floor, before - depth, depth, text[before])
+                strings, end = _object_strings(text, start, depth, text[before])
+                budget -= end - start
+                walked = set(strings)
+                fields = {text[a:b].lower(): value for (a, b), value in pairwise(strings)
+                          if (m := _COLON_RE.match(text, b + depth + 1)) and m.end() == value[0] - depth - 1}
             if any(fields.get(key) == name.span() for key in _PAIR_NAME_KEYS) and "value" in fields:
                 spans.append(fields["value"])
         floor = name.end()

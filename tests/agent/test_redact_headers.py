@@ -120,3 +120,14 @@ def test_workflow_expressions_are_references(line, reference):
 def test_values_shaped_like_names_or_expressions_stay_masked(value):
     masked = redact_sensitive_text(f'{{"Authorization": "Bearer {value}"}}', force=True, file_read=True)
     assert value not in masked
+
+
+def test_many_header_pairs_without_an_object_are_read_once():
+    from unittest.mock import patch
+
+    from agent.redaction import quoted_authorization
+    secret = "9f8e7d6c5b4a39281706f5e4d3c2b1a0"
+    text = '"name": "Authorization", ' * 500 + f'"value": "Token {secret}"'
+    with patch.object(quoted_authorization, "_object_strings", wraps=quoted_authorization._object_strings) as walk:
+        assert secret not in quoted_authorization.redact_quoted_authorization(text, lambda _value: "***")
+    assert walk.call_count == 1

@@ -15,6 +15,23 @@ from agent.browser_provider import BrowserProvider
 from agent.ssl_verify import requests_verify
 
 _CLOSE_OK = {200, 201, 204}
+# Far above any real session document, which is a few KB.
+_MAX_REPLY_BYTES = 16 * 1024 * 1024
+
+
+def _send(method: str, url: str, **kwargs: Any) -> requests.Response:
+    """One vendor API call with the reply body already read, and refused past ``_MAX_REPLY_BYTES``:
+    ``timeout`` bounds each wait, not how much a server may send. The refusal is a
+    ``RequestException``, so callers treat it like a connection that broke off."""
+    response = getattr(requests, method)(url, stream=True, **kwargs)
+    body = bytearray()
+    for chunk in response.iter_content(chunk_size=64 * 1024):
+        body += chunk
+        if len(body) > _MAX_REPLY_BYTES:
+            response.close()
+            raise requests.RequestException(f"reply is larger than {_MAX_REPLY_BYTES} bytes")
+    response._content = bytes(body)  # what ``stream=False`` does, so ``.json()`` and ``.text`` work
+    return response
 
 
 class CloudBrowserProvider(BrowserProvider):
@@ -77,7 +94,7 @@ class CloudBrowserProvider(BrowserProvider):
         if body is not None:
             kwargs["json"] = body
         url = f"{config['base_url']}{self.release_path.format(session_id=session_id)}"
-        return getattr(requests, self.release_method)(url, **kwargs)
+        return _send(self.release_method, url, **kwargs)
 
     @staticmethod
     def _session_name(task_id: str) -> str:
@@ -89,7 +106,7 @@ class CloudBrowserProvider(BrowserProvider):
         """POST the create request; network failures → RuntimeError unless the managed gateway
         caller needs the raw exception to retry."""
         try:
-            return requests.post(url, headers=headers, json=payload, timeout=30, verify=requests_verify())
+            return _send("post", url, headers=headers, json=payload, timeout=30, verify=requests_verify())
         except requests.RequestException as exc:
             if not wrap_errors:
                 raise

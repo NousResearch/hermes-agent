@@ -61,6 +61,13 @@ export function previewPageHeld(tabId: string): boolean | Promise<boolean> {
   return Boolean(guest) && (previewGuestActive(guest!) || pageInUse(guest!))
 }
 
+/** The same without the agent's own work on the page: something typed there, or sound. */
+export function previewPageInUse(tabId: string): boolean | Promise<boolean> {
+  const guest = guests.get(tabId)
+
+  return guest ? pageInUse(guest) : false
+}
+
 async function pageInUse(guest: HoldableGuest): Promise<boolean> {
   try {
     if (guest.isCurrentlyAudible?.()) {

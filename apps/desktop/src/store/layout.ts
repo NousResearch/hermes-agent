@@ -2,6 +2,7 @@ import { atom, computed, type ReadableAtom, type WritableAtom } from 'nanostores
 
 import { togglePaneReveal } from '@/components/pane-shell'
 import { allPaneIds, type GroupNode } from '@/components/pane-shell/tree/model'
+import { showsInSheet } from '@/components/pane-shell/tree/shows-in-sheet'
 import {
   $collapsedTreeSides,
   $hiddenTreePanes,
@@ -685,7 +686,7 @@ export function setFileBrowserOpen(open: boolean) {
   $fileBrowserOpen.set(open)
   setTreeSideCollapsed(fileBrowserSide(), !open)
 
-  if (open) {
+  if (open && !showsInSheet(FILE_BROWSER_PANE_ID)) {
     restoreMinimizedTreeSide(fileBrowserSide())
     restoreHiddenTreeSideTabs(fileBrowserSide())
   }

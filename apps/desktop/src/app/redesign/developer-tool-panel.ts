@@ -8,6 +8,7 @@ import {
   split as createSplit,
   findGroupOfPane,
   type GroupNode,
+  insertAtGroup,
   isOutsideChatRow,
   type LayoutNode,
   normalize,
@@ -181,10 +182,11 @@ function toolPanel(tree: LayoutNode): GroupNode | null {
 const panelDocked = () => $portalShell.get() && !$narrowViewport.get()
 
 /** Where a preview docks in the redesign: the side panel's own tabs (fronted one first), else a
- *  built-in tool standing in the tree, which the next gather turns into that panel. Null in
- *  classic, below wide (where previews are sheets), or before a tree exists. */
+ *  built-in tool standing in the tree, which the next gather turns into that panel. The same below
+ *  wide, where the sheet shows it: a zone split off the chat there stood in the wide layout after.
+ *  Null in classic, or before a tree exists. */
 export function portalPreviewHostPane(): null | string {
-  if (!panelDocked()) {
+  if (!$portalShell.get()) {
     return null
   }
 
@@ -397,6 +399,19 @@ export function prepareDeveloperToolPanel(paneId: string): void {
   // nest `workspace` in a column, where a group-relative move would park the
   // panel inside the chat's column split.
   dockPanesInRootPanel(panes, paneId)
+}
+
+/** Below wide nothing is gathered, so a tool that left the layout (its tab's Close) is put back here, as
+ *  a tab where a preview would dock. Adoption would split a zone for it. */
+export function dockMissingTool(paneId: string): void {
+  const tree = $portalShell.get() && $narrowViewport.get() ? $layoutTree.get() : null
+  const host = portalPreviewHostPane()
+  const zone = tree && host ? findGroupOfPane(tree, host) : null
+
+  if (tree && zone && !findGroupOfPane(tree, paneId)) {
+    $layoutTree.set(insertAtGroup(tree, zone.id, paneId, 'center'))
+    persistTree()
+  }
 }
 
 /** Hide the panel's tools, not a shell or a tab that would expose a sibling tool. Only the built-in

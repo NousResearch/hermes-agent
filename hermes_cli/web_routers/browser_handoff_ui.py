@@ -20,6 +20,7 @@ _PAGE_CSS = """
   .shell { display:flex; flex-direction:column; height:100dvh; max-width:1080px; margin:0 auto; }
   .topbar { display:flex; align-items:center; gap:8px; padding:10px 12px; background:var(--card);
              border-bottom:1px solid var(--border); flex-shrink:0; }
+  body.embedded .badge, body.embedded .donebtn, body.embedded .banner { display:none; }
   .badge { display:inline-flex; align-items:center; gap:6px; font-weight:600; font-size:14px; white-space:nowrap; }
   .dot { width:8px; height:8px; border-radius:999px; background:var(--accent); box-shadow:0 0 8px var(--accent); }
   .urlpill { flex:1; min-width:0; background:var(--card-2); border:1px solid var(--border); border-radius:10px;
@@ -82,6 +83,9 @@ _PAGE_CSS = """
 
 _PAGE_JS = r"""
 const BASE = '/api/browser-handoff/' + encodeURIComponent(TOKEN);
+if (new URLSearchParams(location.search).get('embed') === '1') {
+  document.body.classList.add('embedded');
+}
 let pageW = 1280, pageH = 720, ws = null, pollTimer = null, settled = false;
 
 try {

@@ -68,7 +68,7 @@ it('renders Computer Action needed card, transitions to live Take over sheet, th
 
   const liveIframe = document.querySelector('iframe') as HTMLIFrameElement
   expect(liveIframe).toBeTruthy()
-  expect(liveIframe.getAttribute('src')).toBe('http://127.0.0.1:9120/api/browser-handoff/tok_test_123')
+  expect(liveIframe.getAttribute('src')).toBe('http://127.0.0.1:9120/api/browser-handoff/tok_test_123?embed=1')
 
   // State 3: Click "I'm done" -> responds { value: 'done' }, clears request, shows "Computer · Done · Open computer"
   const doneBtn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes("I'm done"))

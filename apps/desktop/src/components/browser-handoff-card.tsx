@@ -159,7 +159,7 @@ export function BrowserHandoffDialog({ sessionId }: { sessionId: string | null }
           <iframe
             className="h-[74vh] w-full border-0 bg-background"
             sandbox="allow-scripts allow-forms allow-same-origin"
-            src={request.takeoverUrl}
+            src={`${request.takeoverUrl}${request.takeoverUrl.includes('?') ? '&' : '?'}embed=1`}
             title={`Take over browser for ${request.site}`}
           />
         </DialogContent>

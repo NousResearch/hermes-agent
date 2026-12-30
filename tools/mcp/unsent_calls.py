@@ -6,6 +6,7 @@ loads ``handlers`` from the new files, so a name added to them would fail its ne
 """
 
 import time
+from contextvars import ContextVar
 from typing import Any, Optional
 
 from tools.context import is_interrupted
@@ -19,6 +20,25 @@ KNOWN_DOWN_WAIT_SEC = 1.0
 RESTART_WAIT_SEC = 5.0
 _RESTART_WAKE_INTERVAL_SEC = 0.5
 _REFUSED_WAKE_INTERVAL_SEC = 5.0
+
+# How long a call may take to open its connection; the answer keeps the tool's own limit. Two lost packets still fit
+# (the system retries after 1 and 3 s). None while no call is running: first connects and sign-in keep their time.
+_CALL_CONNECT_LIMIT_SEC = 5.0
+_call_connect_limit: ContextVar[Optional[float]] = ContextVar("mcp_call_connect_limit", default=None)
+
+
+def limit_call_connect(config: Any) -> None:
+    """For the call this context makes: a host that swallows connections is unreachable after a few seconds. A
+    ``connect_timeout`` the user configured wins."""
+    _call_connect_limit.set(None if "connect_timeout" in (config or {}) else _CALL_CONNECT_LIMIT_SEC)
+
+
+def apply_connect_limit(request: Any) -> None:
+    """Shorten the connect phase of an httpx request that carries a call's RPC."""
+    limit = _call_connect_limit.get()
+    timeout = request.extensions.get("timeout")
+    if limit is not None and isinstance(timeout, dict) and (timeout.get("connect") or float("inf")) > limit:
+        request.extensions = {**request.extensions, "timeout": {**timeout, "connect": limit}}
 
 UNREACHABLE_MSG = (
     "Failed: MCP server '{s}' is unreachable. The call was not sent and nothing ran there. Hermes is reconnecting "

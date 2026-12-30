@@ -39,16 +39,7 @@ import { activeGatewayConnectionId } from '@/store/gateway'
 import { applyGoalStatusText } from '@/store/goals'
 import { dismissNotification, notify, notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
 import { openPendingMemoryDialog } from '@/store/pending-memory'
-import { $petInfo } from '@/store/pet'
-import {
-  $petGallery,
-  $petGalleryError,
-  adoptPet,
-  findKnownGalleryPet,
-  setPetEnabled,
-  setPetScale
-} from '@/store/pet-gallery'
-import { $petGenInput, openPetGenerate } from '@/store/pet-generate'
+import { setPetScale } from '@/store/pet-gallery'
 import {
   $activeGatewayProfile,
   captureNewChatSource,
@@ -102,7 +93,13 @@ import { remoteBrowserManageRefusal } from './browser-manage-refusal'
 import { adoptPreparedSubmission, preparedSubmissionKey } from './prepared-submissions'
 import { queueKickoffIfSessionBusy } from './queue-if-busy'
 import { resolveTargetSessionId } from './resolve-target-session'
-import { desktopReadCommandHandlers } from './slash-desktop-commands'
+import {
+  desktopReadCommandHandlers,
+  openPetGenerator,
+  runPetOffCommand,
+  runPetSlugCommand,
+  runPetToggleCommand
+} from './slash-desktop-commands'
 import { createSlashMessage, type SlashAttachmentSync } from './slash-message'
 import { sessionCommandHandlers } from './slash-session-commands'
 import { stopInterruptParams } from './stop-turn'
@@ -222,83 +219,6 @@ const OLDER_BACKEND_ACTIONS: ReadonlySet<string> = new Set(['hatch'])
 
 /** The /slash command dispatcher, extracted from usePromptActions. */
 type CommandDispatch = NonNullable<ReturnType<typeof parseCommandDispatch>>
-
-/** `/pet hatch`: open the pet generator overlay, a typed description seeding its prompt. */
-function openPetGenerator(arg: string): void {
-  const concept = arg.trim()
-
-  // Open first: opening on a clean slate resets the generator, which would wipe a seeded prompt.
-  openPetGenerate()
-
-  if (concept) {
-    $petGenInput.set(concept)
-  }
-}
-
-const PET_TOGGLE_COPY = {
-  hideFallback: 'Could not hide pet.',
-  noneAvailable: 'No installed pet to show — use /pet list to pick one.',
-  showFallback: 'Could not show pet.'
-} as const
-
-async function runPetOffCommand(requestGateway: GatewayRequest, render: (text: string) => Promise<void>): Promise<void> {
-  const ok = await setPetEnabled(requestGateway, false, {
-    fallback: PET_TOGGLE_COPY.hideFallback,
-    noneAvailable: PET_TOGGLE_COPY.noneAvailable
-  })
-
-  await render(ok ? 'pet hidden' : $petGalleryError.get() || PET_TOGGLE_COPY.hideFallback)
-}
-
-async function runPetToggleCommand(
-  requestGateway: GatewayRequest,
-  render: (text: string) => Promise<void>
-): Promise<void> {
-  const currentlyEnabled = $petGallery.get()?.enabled ?? $petInfo.get().enabled
-  const nextEnabled = !currentlyEnabled
-  const fallback = nextEnabled ? PET_TOGGLE_COPY.showFallback : PET_TOGGLE_COPY.hideFallback
-  const ok = await setPetEnabled(requestGateway, nextEnabled, {
-    fallback,
-    noneAvailable: PET_TOGGLE_COPY.noneAvailable
-  })
-
-  if (!ok) {
-    await render($petGalleryError.get() || fallback)
-
-    return
-  }
-
-  if (!nextEnabled) {
-    await render('pet hidden')
-
-    return
-  }
-
-  const activeName = $petInfo.get().displayName || $petGallery.get()?.active || $petInfo.get().slug
-
-  await render(activeName ? `pet on (${activeName})` : 'pet on')
-}
-
-async function runPetSlugCommand(
-  requestGateway: GatewayRequest,
-  slug: string,
-  render: (text: string) => Promise<void>
-): Promise<void> {
-  // Validate `/pet <slug>` against the cached or local-only gallery first so an
-  // unknown slug fails cleanly without triggering a petdex fetch or download.
-  const match = await findKnownGalleryPet(requestGateway, slug, `Could not look up "${slug}".`)
-
-  if (!match) {
-    await render($petGalleryError.get() || `Unknown pet "${slug}". Use /pet list to see available pets.`)
-
-    return
-  }
-
-  const ok = await adoptPet(requestGateway, match.slug, `Could not adopt "${match.slug}".`)
-  const label = match.displayName || match.slug
-
-  await render(ok ? `pet: ${label} is out` : $petGalleryError.get() || `Could not adopt "${match.slug}".`)
-}
 
 function dispatchDisplayText(dispatch: CommandDispatch, message: string): string | undefined {
   const projected = 'display' in dispatch ? dispatch.display?.trim() : ''

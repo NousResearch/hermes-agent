@@ -6,6 +6,15 @@ import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { openCommandPalette } from '@/store/command-palette'
 import { serverOwnsComposerQueue } from '@/store/composer-queue'
 import { $displayTimestamps, setDisplayTimestampsWindowOverride } from '@/store/display-timestamps'
+import { $petInfo } from '@/store/pet'
+import {
+  $petGallery,
+  $petGalleryError,
+  adoptPet,
+  findKnownGalleryPet,
+  setPetEnabled
+} from '@/store/pet-gallery'
+import { $petGenInput, openPetGenerate } from '@/store/pet-generate'
 import { runExportProfileFlow, runImportProfileFlow } from '@/store/profile-share'
 import { $connection } from '@/store/session'
 import type { SessionOwnerScope } from '@/store/session-request-router'
@@ -573,3 +582,83 @@ export function desktopReadCommandHandlers<C extends { arg: string }>(env: Deskt
     }
   }
 }
+
+// Pet slash-command helpers (/pet hatch, off, toggle, <slug>).
+// Moved out of slash.ts to stay under the FILE_LINES cap; behavior unchanged.
+/** `/pet hatch`: open the pet generator overlay, a typed description seeding its prompt. */
+export function openPetGenerator(arg: string): void {
+  const concept = arg.trim()
+
+  // Open first: opening on a clean slate resets the generator, which would wipe a seeded prompt.
+  openPetGenerate()
+
+  if (concept) {
+    $petGenInput.set(concept)
+  }
+}
+
+const PET_TOGGLE_COPY = {
+  hideFallback: 'Could not hide pet.',
+  noneAvailable: 'No installed pet to show — use /pet list to pick one.',
+  showFallback: 'Could not show pet.'
+} as const
+
+export async function runPetOffCommand(requestGateway: GatewayRequest, render: (text: string) => Promise<void>): Promise<void> {
+  const ok = await setPetEnabled(requestGateway, false, {
+    fallback: PET_TOGGLE_COPY.hideFallback,
+    noneAvailable: PET_TOGGLE_COPY.noneAvailable
+  })
+
+  await render(ok ? 'pet hidden' : $petGalleryError.get() || PET_TOGGLE_COPY.hideFallback)
+}
+
+export async function runPetToggleCommand(
+  requestGateway: GatewayRequest,
+  render: (text: string) => Promise<void>
+): Promise<void> {
+  const currentlyEnabled = $petGallery.get()?.enabled ?? $petInfo.get().enabled
+  const nextEnabled = !currentlyEnabled
+  const fallback = nextEnabled ? PET_TOGGLE_COPY.showFallback : PET_TOGGLE_COPY.hideFallback
+  const ok = await setPetEnabled(requestGateway, nextEnabled, {
+    fallback,
+    noneAvailable: PET_TOGGLE_COPY.noneAvailable
+  })
+
+  if (!ok) {
+    await render($petGalleryError.get() || fallback)
+
+    return
+  }
+
+  if (!nextEnabled) {
+    await render('pet hidden')
+
+    return
+  }
+
+  const activeName = $petInfo.get().displayName || $petGallery.get()?.active || $petInfo.get().slug
+
+  await render(activeName ? `pet on (${activeName})` : 'pet on')
+}
+
+export async function runPetSlugCommand(
+  requestGateway: GatewayRequest,
+  slug: string,
+  render: (text: string) => Promise<void>
+): Promise<void> {
+  // Validate `/pet <slug>` against the cached or local-only gallery first so an
+  // unknown slug fails cleanly without triggering a petdex fetch or download.
+  const match = await findKnownGalleryPet(requestGateway, slug, `Could not look up "${slug}".`)
+
+  if (!match) {
+    await render($petGalleryError.get() || `Unknown pet "${slug}". Use /pet list to see available pets.`)
+
+    return
+  }
+
+  const ok = await adoptPet(requestGateway, match.slug, `Could not adopt "${match.slug}".`)
+  const label = match.displayName || match.slug
+
+  await render(ok ? `pet: ${label} is out` : $petGalleryError.get() || `Could not adopt "${match.slug}".`)
+}
+

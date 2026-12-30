@@ -1222,7 +1222,17 @@
   gap: 0.75rem;
 }
 
+/* The SOUL.md editor takes the page's height (settings-editor.css), so its page is a column. */
+.agent-page-scroll:has(> .agent-instructions-page) {
+  display: flex;
+  flex-direction: column;
+}
+
 .agent-instructions-page {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  min-width: 0;
   padding-bottom: var(--portal-page-end-space);
 }
 

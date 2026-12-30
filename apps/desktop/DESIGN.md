@@ -199,7 +199,8 @@ Auxiliary-model deep links reveal enclosing Advanced disclosures before
 focusing the target or consuming the link. Activating a settings owner preserves
 the requested page rather than redirecting to a new chat.
 Navigation and editor bodies scroll independently; changing section/subpage resets
-only the editor scroll. Instructions use a 322px card including the Save footer.
+only the editor scroll. The Instructions card, Save footer included, fills the height left on its
+page and never drops below 322px; long text scrolls inside it.
 Classic dispatch preserves the same semantic destination and owner. Retained
 instruction revisions and config draft/baseline/save queues live above the
 presentation branch, not in duplicate hidden editors; a pending save cannot erase

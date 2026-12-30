@@ -780,6 +780,8 @@ _PER_TURN_RESET_STATE: tuple[tuple[str, Any], ...] = (
     ("_edge_page_fast_retry_used", False),
     ("_last_content_with_tools", None), ("_last_content_tools_all_housekeeping", False),
     ("_reused_response_text", None),
+    # Answer text no display showed (``_retire_unshown_answer``): an interrupted turn leaves its own behind.
+    ("_unshown_answer_parts", None), ("_dropped_answer", None),
     ("_mute_post_response", False), ("_unicode_sanitization_passes", 0),
     ("_tool_guardrail_halt_decision", None),
     ("_harness_metrics_turn", None),

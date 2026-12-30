@@ -266,10 +266,12 @@ def kept_answer_text(result: Any) -> bool:
 
 # Hermes's own lines inside a streamed reply: the text around them is the model's.
 STREAM_RECONNECTING_NOTICE = "⚠ Connection dropped mid tool-call; reconnecting…"
+CODEX_RECONNECTING_NOTICE = "⚠ Connection dropped; reconnecting…"
 _STALLED_TOOL_NOTICE = ("⚠ Stream stalled mid tool-call ({names}); the action was not executed. "
                         "Ask me to retry if you want to continue.")
-_STREAM_NOTICES_RE = re.compile(r"\s*(?:{}|{})\s*".format(
-    re.escape(STREAM_RECONNECTING_NOTICE), r"[^\n]*?".join(map(re.escape, _STALLED_TOOL_NOTICE.split("{names}")))))
+_STREAM_NOTICES_RE = re.compile(r"\s*(?:{}|{}|{})\s*".format(
+    re.escape(STREAM_RECONNECTING_NOTICE), re.escape(CODEX_RECONNECTING_NOTICE),
+    r"[^\n]*?".join(map(re.escape, _STALLED_TOOL_NOTICE.split("{names}")))))
 
 
 def stalled_tool_notice(names: list[str]) -> str:

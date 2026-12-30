@@ -80,6 +80,18 @@ def test_erasing_a_disk_asks_even_under_yolo(command, person, monkeypatch):
     assert detect_dangerous_command(command)[1] in DISK_WIPE_DESCRIPTIONS
 
 
+@pytest.mark.parametrize("command,asks", [
+    ("bash -n <<'EOF'\nwipefs -a /dev/sda\nEOF", False),  # only checks the syntax
+    ("ssh host \"cat > notes.md <<'EOF'\nwipefs -a /dev/sda\nEOF\n\"", False),
+    ("bash -c \"cat > notes.md <<'EOF'\nwipefs -a /dev/sda\nEOF\n\"", False),
+    ("bash <<EOF\nwipefs -a /dev/sda\nEOF", True),
+])
+def test_heredoc_text_asks_only_when_a_shell_runs_it(command, asks, person, monkeypatch):
+    monkeypatch.setattr(gate, "_YOLO_MODE_FROZEN", True)  # leaves only the disk question; `bash -c` has its own prompt
+    assert _guard(command, person)["approved"] is True
+    assert person.answers.call_count == asks
+
+
 @pytest.mark.parametrize("command,disks", [
     ("wipefs -a /dev/sda && mkfs.ext4 /dev/sdb1", "/dev/sda, /dev/sdb1"),
     ("mkfs.btrfs -L Data /dev/sda /dev/sdb", "/dev/sda, /dev/sdb"),

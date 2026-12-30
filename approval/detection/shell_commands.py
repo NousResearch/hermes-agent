@@ -23,6 +23,9 @@ _ASSIGNMENT_RE = re.compile(r"([A-Za-z_]\w*=)(.*)", re.DOTALL)
 # A pipeline launching one of these may run its heredoc body; any other body is that program's input.
 _RUNS_HEREDOC = frozenset({"sh", "bash", "zsh", "ksh", "dash", "ssh", "su", "runuser", "eval", "source", "xargs"})
 
+_LOGIN_SHELLS = frozenset({"sudo", "doas"})  # left bare once wrappers are peeled: `sudo -i`
+_SHELLS = frozenset({"sh", "bash", "zsh", "ksh", "dash", "fish", "csh", "tcsh", "ash"})
+
 
 class ShellCommand(NamedTuple):
     argv: list[str]  # the program and its arguments, quotes removed, wrappers and redirections left out
@@ -46,22 +49,26 @@ def read_shell(command: str, *, remote: bool = False) -> Iterator[tuple[str, lis
             commands = list(_commands(source))
             yield source, commands
             for launched in commands if depth < _MAX_CARRIED else ():
-                payload = _carried_text(launched, remote)
+                payload = _drop_heredoc_input(_carried_text(launched, remote) or "", remote, carried=True)
                 if payload and payload not in seen:
                     seen.add(payload)
                     carried.append(payload)
         frontier = carried
 
 
-def _drop_heredoc_input(command: str, remote: bool) -> str:
+def _drop_heredoc_input(command: str, remote: bool, *, carried: bool = False) -> str:
     """*command* without heredoc bodies that are some program's input (`git commit -F - <<EOF`,
     `-m "$(cat <<'EOF'`). A body a shell reads, or a file written here and run later in the same
-    command, stays. What ssh reads never runs here, so it stays only with *remote*."""
+    command, stays. What ssh reads never runs here, so it stays only with *remote*. In a string *carried*
+    to another shell, a body also stays when its output is the command (`bash -c "$(cat <<EOF`), when a
+    login shell or a container's shell reads it, or when the string runs some script."""
     from approval.detection.fetch_exec import heredoc_scan_sources
     from approval.detection.patterns import _SHELL_NAMES_RE
 
     spans = _heredoc_bodies(command)
-    if not spans:
+    if not spans or carried and any("<<" in launched.argv[0] for launched in _commands(command)):
+        return command
+    if carried and any(map(_runs_script, _commands(_without(command, spans)))):
         return command
     file_runs = command in heredoc_scan_sources(command, _SHELL_NAMES_RE)[1:]
     kept, cursor = [], 0
@@ -73,7 +80,8 @@ def _drop_heredoc_input(command: str, remote: bool) -> str:
         opened = next(openers, None)
         launched = list(_commands(_heredoc_pipeline(line, opened.start()))) if opened else []
         sent_away = not remote and any(program.name == "ssh" for program in launched)
-        runs = (file_runs and not sent_away) or any(_runs_heredoc(program, remote) for program in launched)
+        runs = (file_runs and not sent_away) or any(
+            _runs_heredoc(program, remote) or carried and _starts_shell(program) for program in launched)
         if not runs:
             kept.append(command[cursor:start])
             cursor = end
@@ -102,15 +110,52 @@ def _runs_heredoc(command: ShellCommand, remote: bool) -> bool:
     from approval.detection.remote_power import _remote_command
 
     if command.name != "ssh":
-        return command.name in _RUNS_HEREDOC
+        return command.name in _RUNS_HEREDOC and not _only_checks_syntax(command)
     if not remote:
         return False
     sent = _remote_command(shlex.join(command.argv[1:]))
     if not sent or "<<" in sent:  # no remote command, or the body is part of it (`ssh host "$(cat <<EOF`)
         return True
     launched = list(_commands(sent))
-    # A bare `sudo -i` is a login shell.
-    return not launched or any(program.name in _RUNS_HEREDOC | {"sudo", "doas"} for program in launched)
+    return not launched or any(program.name in _LOGIN_SHELLS or _runs_heredoc(program, remote) for program in launched)
+
+
+def _without(command: str, spans: list[tuple[int, int]]) -> str:
+    ends = [0, *(end for _, end in spans)]
+    return "".join(command[a:b] for a, b in zip(ends, [*(start for start, _ in spans), len(command)]))
+
+
+def _starts_shell(command: ShellCommand) -> bool:
+    """`sudo -i`, `fish`, `docker exec -i app sh`."""
+    return command.name in _LOGIN_SHELLS or not _only_checks_syntax(command) and any(
+        word.rpartition("/")[2] in _SHELLS for word in command.argv)
+
+
+def _runs_script(command: ShellCommand) -> bool:
+    """`bash job.sh`, `. ./env`, `./job.sh`: maybe the file a heredoc wrote, under a new name."""
+    if command.name in _SHELLS:
+        return not _only_checks_syntax(command) and any(arg[:1] not in ("-", "+") for arg in command.argv[1:])
+    return command.name in (".", "source") or command.argv[0].startswith("./")
+
+
+def _only_checks_syntax(command: ShellCommand) -> bool:
+    """`bash -n`, `sh -nv`: the shell reads its input and runs none of it. An interactive shell ignores -n."""
+    from approval.detection.patterns import _BASH_OPTIONS_WITH_ARG, _SHELL_NAMES
+
+    checks, args = False, iter(command.argv[1:])
+    if command.name not in _SHELL_NAMES:
+        return False
+    for arg in args:
+        if arg in ("-", "--") or arg[:1] not in ("-", "+"):
+            break
+        letters = "" if arg.startswith("--") else arg[1:]
+        if "i" in letters:
+            return False
+        if "n" in letters:
+            checks = arg[0] == "-"
+        if (arg in _BASH_OPTIONS_WITH_ARG or "o" in letters.lower()) and next(args, "") == "noexec":
+            checks = arg[0] == "-"
+    return checks
 
 
 def _commands(text: str, from_find: bool = False) -> Iterator[ShellCommand]:

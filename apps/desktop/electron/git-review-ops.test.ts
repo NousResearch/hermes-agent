@@ -1069,6 +1069,8 @@ test('resolveRenamePath: brace rename collapsing a segment', () => {
 
 test('a review row whose name looks like a glob acts on that file only', async () => {
   const dir = makeRepo()
+  // The revert below compares exact bytes even on a Windows checkout with autocrlf enabled.
+  execFileSync('git', ['config', 'core.autocrlf', 'false'], { cwd: dir })
   const target = path.join(dir, 'weird[1].txt')
   const decoy = path.join(dir, 'weird1.txt')
 

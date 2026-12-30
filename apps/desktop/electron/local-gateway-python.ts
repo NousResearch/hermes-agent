@@ -1,7 +1,8 @@
-import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { statSync } from 'node:fs'
 import path from 'node:path'
 
+import { openTicketPipe, type TicketPipe, waitForTicketWorkers } from './gateway-ticket-pipe'
 import { type GatewayTicketPurpose, TICKET_RUNTIME_UNAVAILABLE } from './local-gateway'
 import { hiddenWindowsChildOptions, windowsShellCommand } from './windows-child-options'
 
@@ -66,6 +67,7 @@ interface PendingTicket {
 }
 
 const bridges = new Map<string, TicketBridge>()
+const TICKET_TIMEOUT_MS = 10_000
 let bridgeGeneration = 0
 let bridgesHeld = false
 
@@ -75,7 +77,8 @@ let bridgesHeld = false
  * per profile per five-minute refresh (#163475).
  */
 class TicketBridge {
-  private child: ChildProcessWithoutNullStreams
+  private child: TicketPipe
+  private startupFailure?: Error
   private pending = new Map<number, PendingTicket>()
   /** Ids whose caller already gave up; a late answer for one is dropped, not treated as drift. */
   private withdrawn = new Set<number>()
@@ -83,26 +86,41 @@ class TicketBridge {
   private output = ''
   private closed = false
 
-  constructor(command: string, cwd: string, env: NodeJS.ProcessEnv, private key: string) {
-    // SAFETY: stdio is explicitly ['pipe', 'pipe', 'pipe'], so stdin/stdout/stderr are non-null streams.
-    this.child = spawn(command, ['-P', '-u', '-c', TICKET_SCRIPT], hiddenWindowsChildOptions({
-      cwd, env, shell: false, stdio: ['pipe', 'pipe', 'pipe']
-    })) as ChildProcessWithoutNullStreams
-    this.child.stderr.resume()
-    this.child.stdout.setEncoding('utf8')
-    this.child.stdout.on('data', data => this.receive(String(data)))
-    this.child.on('error', () => this.dispose())
-    this.child.stdin.on('error', () => this.dispose())
-    this.child.on('close', () => this.dispose())
+  constructor(
+    command: string,
+    cwd: string,
+    env: NodeJS.ProcessEnv,
+    private key: string
+  ) {
+    this.child = openTicketPipe(
+      { command, cwd, env, script: TICKET_SCRIPT },
+      data => this.receive(data),
+      () => this.dispose()
+    )
+    if (this.child.started) {
+      // A stalled CreateProcess is a failure of this client, not a stale
+      // gateway. Retire this bridge once and release everyone waiting on it.
+      const timer = setTimeout(() => {
+        this.startupFailure = runtimeUnavailable('Gateway ticket helper did not start in time')
+        this.dispose()
+      }, TICKET_TIMEOUT_MS)
+      void this.child.started.then(() => clearTimeout(timer))
+    }
   }
 
-  request(endpoint: TicketEndpoint, purpose: GatewayTicketPurpose): Promise<string> {
-    if (this.closed) { return Promise.reject(new Error('Gateway ticket bootstrap failed')) }
-
+  async request(endpoint: TicketEndpoint, purpose: GatewayTicketPurpose): Promise<string> {
     const id = ++this.sequence
     const request = JSON.stringify({ id, endpoint, purpose }) + '\n'
 
     if (Buffer.byteLength(request) > 65536) { return Promise.reject(new Error('Gateway ticket request too large')) }
+
+    // Snapshot identity above. As before, the deadline starts after spawn.
+    if (this.child.started) {
+      await this.child.started
+    }
+    if (this.closed) {
+      throw this.startupFailure ?? new Error('Gateway ticket bootstrap failed')
+    }
 
     // One caller's deadline, never a bridge teardown: the helper is shared by every profile, so
     // a slow mint must not SIGKILL the concurrent mints beside it and force a fresh Windows
@@ -115,11 +133,11 @@ class TicketBridge {
 
       this.withdrawn.add(id)
       reject(new Error('Gateway ticket request timed out'))
-    }, 10_000)
+    }, TICKET_TIMEOUT_MS)
 
     this.pending.set(id, { resolve, reject, timer })
     // Private stdin carries identity as data. EOF also retires the helper if Desktop exits.
-    this.child.stdin.write(request)
+    this.child.write(request)
 
     return promise
   }
@@ -175,7 +193,7 @@ class TicketBridge {
     }
 
     this.pending.clear()
-    this.child.kill('SIGKILL')
+    this.child.stop()
   }
 }
 
@@ -186,9 +204,10 @@ export function closeGatewayTicketBridges(): void {
 }
 
 /** Close the helpers and start none until released: a retried request would otherwise start one again. */
-export function holdGatewayTicketBridges(): void {
+export function holdGatewayTicketBridges(): Promise<void> {
   bridgesHeld = true
   closeGatewayTicketBridges()
+  return waitForTicketWorkers()
 }
 
 export function releaseGatewayTicketBridges(): void {

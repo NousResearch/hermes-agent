@@ -107,7 +107,7 @@ export function packageUpdateGateways(deps: PackageUpdateGatewaysDeps): PackageU
       await deps.teardown()
       // The app's ticket helper runs the payload's python.exe, so it holds the package like a gateway
       // does, and nothing but this app ends it. Held until restore: a retried request could start it again.
-      holdGatewayTicketBridges()
+      await holdGatewayTicketBridges()
 
       if (!wait) {
         await call('pause', ['--owner-pid', String(deps.ownerPid)])

@@ -84,6 +84,26 @@ export async function bundleElectronMain({ source, out, stamp, dev = false }) {
     return `@font-face { font-family: "${family}"; font-weight: 100 900; src: url(data:font/ttf;base64,${data}); }`
   }).join('\n')
   define.__HERMES_CALLBACK_FONTS__ = JSON.stringify(callbackFonts)
+  if (process.platform === 'win32') {
+    // Node workers cannot depend on Electron's ASAR resolver. Embed each
+    // self-contained entry without exposing the launch environment in source.
+    const workers = {
+      __HERMES_GIT_WORKER__: 'git-worker.ts',
+      __HERMES_TICKET_WORKER__: 'gateway-ticket-worker.ts'
+    }
+    for (const [name, entry] of Object.entries(workers)) {
+      const worker = await build({
+        entryPoints: [join(source, 'apps/desktop/electron', entry)],
+        platform: 'node',
+        target: 'node20',
+        format: 'cjs',
+        bundle: true,
+        write: false,
+        minify: true
+      })
+      define[name] = JSON.stringify(worker.outputFiles[0].text)
+    }
+  }
   const common = {
     absWorkingDir: join(source, 'apps/desktop'),
     bundle: true,

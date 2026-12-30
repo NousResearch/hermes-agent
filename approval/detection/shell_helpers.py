@@ -13,6 +13,7 @@ sourced file.
 
 import bisect
 import re
+from itertools import chain
 
 from approval.detection.fetch_exec import heredoc_scan_sources
 from approval.detection.parser_budget import ParserBudgetExceeded, _scan_shell, memo, parser_budget
@@ -114,6 +115,8 @@ def _as_argument(word: str) -> str:
 
 
 def _is_code_carrier(word: str) -> bool:
+    # Only the part after a quoted or substituted directory counts: `"/c/Program Files"/Git/bin/bash`.
+    word = re.split(r"[\"')`](?=/)", word)[-1]
     if re.search(r"\s", re.sub(r"\\.", "", word)):
         return False  # a message that ends in a path, not a program
     return _deobfuscate_shell_word_for_detection(word).rsplit("/", 1)[-1].lower() in _CODE_CARRIERS
@@ -164,7 +167,7 @@ def _with_arguments(body: str, words: list[str], code_words: list[str]) -> str:
             alternate = _ALTERNATE_RE.match(match[4] or "")
             # `"${1:+word}"` is text of the body, `"${@+"$@"}"` the call's words.
             word = alternate and _PARAMETER_RE.fullmatch(alternate[2].strip('"'))
-            is_text = alternate and not (word and not re.match(":?[-=+?]", word[4] or ""))
+            is_text = alternate and (not word or _ALTERNATE_RE.match(word[4] or "") or not _expanded(word, words))
             if quote and not is_text and parts[-1] == '"' and body.startswith('"', resume):
                 parts.pop()
                 resume += 1
@@ -193,7 +196,7 @@ def _written_out(source: str, helpers: _Helpers, moment: tuple[int, bool] | None
     """Yield ``(line, as_code, moment, is_read)`` per call of a helper in *source*, which runs at *moment* (None:
     the command itself, where each call has its own). *as_code* is the helper's text with the arguments as
     written: a helper it calls may read them as code. In a source that is such text (*as_written*) a message
-    would read as commands, so the rules read only the calls that run a program that reads code."""
+    would read as commands, so the rules read only the calls that hand an argument to a program that reads code."""
     starts = sorted(_iter_shell_command_starts(source))
     begins = _pipeline_starts(source, starts)
     for start, end, word in _iter_shell_command_word_spans(source):
@@ -211,7 +214,8 @@ def _written_out(source: str, helpers: _Helpers, moment: tuple[int, bool] | None
                 as_code, text = (_with_arguments(body, chosen, code_words) for chosen in (code_words, words))
             elif is_function and "|" not in pipeline:
                 continue  # nothing to fill in: the body is read where it stands
-            is_read = not as_written or bool(_code_spans(text))
+            is_read = not as_written or any(map(_is_code_carrier, code_words)) or any(
+                not is_function or _PARAMETER_RE.search(body, *span) for span in _code_spans(body if is_function else text))
             yield pipeline + text, as_code, at, is_read
 
 
@@ -228,7 +232,9 @@ def inline_shell_helpers(command: str) -> str:
     for _ in range(_MAX_NESTED_HELPERS if helpers.found else 0):
         written: dict[tuple[tuple[int, bool] | None, bool], list[str]] = {}
         for (moment, as_written), texts in sources.items():
-            for line, as_code, at, is_read in _written_out("\n".join(texts), helpers, moment, as_written):
+            # An argument as written can leave a quote open, which must not reach into the next text.
+            for line, as_code, at, is_read in chain.from_iterable(
+                    _written_out(text, helpers, moment, as_written) for text in (texts if as_written else ["\n".join(texts)])):
                 if (line, as_code, at, is_read) in seen:
                     continue
                 room -= 1 if line in lines else len(line)

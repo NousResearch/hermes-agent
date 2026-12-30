@@ -5,12 +5,10 @@
  * default one reads every profile through the remote aggregate, the rest serve
  * older runtimes' per-profile lists; remote/cloud sources are one shared host.
  *
- * The SSH connection that IS the window's primary has no pooled default
- * backend: its registry routes reuse the primary descriptor (and named profiles
- * ride that one remote serve), so the primary descriptor stands in as the
- * source's default backend when it is already up. Without it a pinned
- * aggregate for that connection finds no source and falls back to a
- * single-gateway read.
+ * Registry routes can reuse a window's primary backend without adding it to
+ * the pool. Use the live descriptor for a missing SSH default or a shared
+ * remote/cloud connection with no pooled descriptor. A pinned aggregate must
+ * include that connection or it falls back to a single-gateway read.
  *
  * The primary local connection is excluded for the legacy unpinned path: the
  * primary aggregate carries local rows there. A registry-pinned aggregate opts
@@ -25,7 +23,7 @@ export interface RegistrySessionSourceDeps {
   connections: ReadonlyArray<{ id: string; kind: string }>
   pool: Iterable<[string, { connectionPromise?: null | Promise<unknown> }]>
   scopePrefix: (connectionId: string) => string
-  /** The already-running primary descriptor when it serves this SSH connection
+  /** The already-running primary descriptor when it serves this connection
    *  without a pooled backend of its own; null otherwise. Never starts it. */
   reusedPrimary: (connectionId: string) => Promise<unknown>
   installId: (connectionId: string, descriptor: unknown) => Promise<string | undefined>
@@ -51,11 +49,16 @@ export async function collectRegistrySessionSources(
     const perProfile = connection.kind === 'ssh' || (includeLocal && connection.kind === 'local')
     const backends: SessionBackend[] = []
 
-    if (connection.kind === 'ssh' && !pooled.some(([key]) => (key.slice(prefix.length) || 'default') === 'default')) {
+    const missingSshDefault =
+      connection.kind === 'ssh' && !pooled.some(([key]) => (key.slice(prefix.length) || 'default') === 'default')
+    const missingSharedBackend =
+      (connection.kind === 'remote' || connection.kind === 'cloud') && pooled.length === 0
+
+    if (missingSshDefault || missingSharedBackend) {
       const primary = await deps.reusedPrimary(connection.id)
 
       if (primary) {
-        backends.push({ descriptor: primary, profileLabel: 'default' })
+        backends.push({ descriptor: primary, profileLabel: missingSshDefault ? 'default' : null })
       }
     }
 

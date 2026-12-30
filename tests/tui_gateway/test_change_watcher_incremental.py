@@ -1,8 +1,8 @@
-"""Session deltas on a store that fits the tracked window read only the rows the change journal names.
+"""Session deltas read only the rows the change journal names.
 
 The watcher used to fingerprint every session row of a store whenever its list revision moved, on
 every broadcast (a 7-8k-row store costs 180-260 ms of CPU per profile per change). A store that keeps
-the change journal can answer with the journaled rows alone when the baseline already holds every row.
+the change journal can answer with the journaled rows alone.
 These tests pin that the delta stays exact across a chain of partial reads and that a store which
 cannot answer partially still gets a full answer.
 """
@@ -99,6 +99,25 @@ def test_a_heartbeat_only_write_produces_no_notice(tmp_path):
     profile.write("UPDATE sessions SET last_activity_at = 1e9, last_activity_description = 'busy' WHERE id = 's3'")
 
     assert profile.notice() is None
+
+
+def test_a_chat_created_and_deleted_between_notices_is_never_named(tmp_path):
+    profile = _Profile(tmp_path)
+    profile.write("INSERT INTO sessions(id, source, started_at) VALUES ('brief', 'cli', 1)", "DELETE FROM sessions WHERE id = 'brief'")
+
+    assert profile.notice() is None
+
+
+def test_a_forced_full_refresh_is_sent_once_and_then_deltas_resume(tmp_path):
+    """A moved schema cookie (a restore, a trigger replacement) forces one full refresh, which must leave a baseline."""
+    profile = _Profile(tmp_path)
+    profile.write("CREATE TABLE moves_the_cookie(x)", "UPDATE sessions SET title = 'Renamed' WHERE id = 's3'")
+    assert profile.notice() == {"profile": "default", "seq": 1, "full_refresh": True, "tree_changed": True}
+
+    profile.write("UPDATE sessions SET title = 'Again' WHERE id = 's3'")
+    assert profile.notice() == {
+        "profile": "default", "seq": 2, "full_refresh": False, "tree_changed": False, "session_ids": ["s3"],
+    }
 
 
 def test_a_rename_the_journal_missed_is_not_hidden_by_a_journal_only_read(tmp_path):

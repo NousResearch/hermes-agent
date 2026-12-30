@@ -16,7 +16,7 @@ def _event(platform, args):
 
 
 def test_local_prompt_refuses_write_forms_before_the_store(monkeypatch):
-    import hermes_cli.suggestions_cmd as suggestions_cmd
+    from hermes_cli import suggestions_cmd
 
     called = []
     monkeypatch.setattr(suggestions_cmd, "handle_suggestions_command", lambda *a, **k: called.append(a))
@@ -30,7 +30,7 @@ def test_local_prompt_refuses_write_forms_before_the_store(monkeypatch):
 
 
 def test_local_bare_read_and_messaging_chats_still_run_the_shared_handler(monkeypatch):
-    import hermes_cli.suggestions_cmd as suggestions_cmd
+    from hermes_cli import suggestions_cmd
 
     seen = []
     monkeypatch.setattr(

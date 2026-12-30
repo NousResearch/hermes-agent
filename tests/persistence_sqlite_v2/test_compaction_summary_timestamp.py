@@ -19,6 +19,7 @@ from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import ConversationRequest, NewMessage
 from persistence.conversation.sessions import NewSession
 from persistence.core.identity import SessionId
+from tests.persistence_sqlite_v2.test_stmt_budgets import store
 
 SID = SessionId("sess1")
 CHILD = SessionId("sess1-child")

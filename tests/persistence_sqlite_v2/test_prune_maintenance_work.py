@@ -30,7 +30,7 @@ from tests.persistence_sqlite_v2.test_delete_v2 import (
 )
 from tests.persistence_sqlite_v2.test_maintenance_reads_without_graph import _CATALOGS, _names, _seed_sg, _sg_criteria
 from tests.persistence_sqlite_v2.test_search_housekeeping_work import _Writes
-from tests.persistence_sqlite_v2.test_stmt_budgets import measuring
+from tests.persistence_sqlite_v2.test_stmt_budgets import measuring, store
 
 
 def _graph_builds(monkeypatch: pytest.MonkeyPatch) -> list[bool]:

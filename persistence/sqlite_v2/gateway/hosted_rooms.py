@@ -317,7 +317,7 @@ def _event_content(row: HostedRow) -> tuple[Any, Any, Any, Any]:
 
 
 def _gateway_event_bytes(conn: HostedConnection) -> int:
-    return int(conn.execute(_SUM_EVENT_BYTES).one()[0])
+    return int(conn.execute(_SUM_EVENT_BYTES).fetchone()[0])
 
 
 def _insert_event(conn: HostedConnection, room: HostedRow, room_id: str, seq: int, event_id: str, kind: str,
@@ -768,7 +768,7 @@ class SQLiteV2HostedRoomRepository:
                 if existing["authority_gateway_id"] != authority_gateway_id:
                     raise RoomConflictError("room_id already belongs to a different authority")
                 return room_from_row(existing, idempotent=True)
-            if int(conn.execute(_COUNT_ACTIVE).one()[0]) >= MAX_ACTIVE_ROOMS:
+            if int(conn.execute(_COUNT_ACTIVE).fetchone()[0]) >= MAX_ACTIVE_ROOMS:
                 raise HostedRoomError("This host has too many active Group Chats. Delete one and try again.")
             conn.execute(_INSERT_ROOM, (room_id, name, members_json, authority_gateway_id, now, now))
             row = _reload(conn, _CREATED_ROOM, (room_id,), "created room could not be reloaded")
@@ -798,7 +798,7 @@ class SQLiteV2HostedRoomRepository:
             conn.execute(_RENAME, (name, seq + 1, event_bytes, now, room_id))
             conn.execute(INSERT_EVENT, (
                 room_id, seq, event_id, "room.renamed", actor_json, int(room["authority_epoch"]), payload_json, now))
-            updated = conn.execute(_SELECT_ROOM, (room_id,)).one()
+            updated = conn.execute(_SELECT_ROOM, (room_id,)).fetchone()
             renamed_event = _load_event(conn, room_id, event_id)
             if renamed_event is None:
                 raise RuntimeError(f"renamed event {event_id} missing right after insert")
@@ -910,7 +910,6 @@ class SQLiteV2HostedRoomRepository:
             room = conn.execute(_DISBAND_ROOM, (room_id,)).fetchone()
             if (replay := _disband_replay(conn, room_id, room)) is not None:
                 return replay
-            assert room is not None, "a missing room replays or is refused above"
             _require_authority(room, expected_gateway_id, expected_epoch, "stale hosted room authority")
             if conn.execute(_HELD_GRANT, (room_id, now)).fetchone():
                 raise RoomHeldGrantsPendingError("Group chat grants still need revoking; retry Disband.")

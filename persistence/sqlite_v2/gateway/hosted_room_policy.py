@@ -187,7 +187,7 @@ def _file_identity(path: Path) -> tuple[str, int, int] | None:
 def _record_capacity(conn: HostedConnection, capacity: int) -> int:
     """Record ``capacity`` unless the file holds a larger one; return the file's replay capacity."""
     conn.execute(_CAPACITY, (capacity,))
-    return int(conn.execute(_CAPACITY_READ).one()[0])
+    return int(conn.execute(_CAPACITY_READ).fetchone()[0])
 
 
 def _text(mapping: Mapping[str, Any], key: str) -> str:
@@ -373,7 +373,7 @@ def _ensure_cursor_and_transcript(conn: HostedConnection, room_id: str) -> int:
     """Create the cursor and migrate derived policy caches by bounded replay."""
     _require_room(conn, room_id)
     conn.execute(_CURSOR_INIT, (room_id,))
-    cursor = int(conn.execute(_CURSOR_THROUGH, (room_id,)).one()["through_seq"])
+    cursor = int(conn.execute(_CURSOR_THROUGH, (room_id,)).fetchone()["through_seq"])
     transcript_state = conn.execute(_TRANSCRIPT_VERSION, (room_id,)).fetchone()
     if transcript_state is None or int(transcript_state["schema_version"]) < _TRANSCRIPT_SCHEMA_VERSION:
         # Rebuild derived history without rewriting admissions or the room log.
@@ -422,7 +422,7 @@ class SQLiteV2HostedRoomPolicyRepository:
         """The room's cursor when it exists over a current transcript, read without a write transaction; None when
         the cursor or the transcript migration is still to be written. A missing room is refused here."""
         exists, through, version = self._files.read(
-            placement, lambda conn: tuple(conn.execute(_SYNC_STATE, (room_id,)).one()), snapshot=False)
+            placement, lambda conn: tuple(conn.execute(_SYNC_STATE, (room_id,)).fetchone()), snapshot=False)
         if not exists:
             raise RoomNotFoundError("hosted room not found")
         if through is None or version is None or int(version) < _TRANSCRIPT_SCHEMA_VERSION:

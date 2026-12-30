@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from typing import Any, Mapping, Optional, cast
+from typing import Any, Mapping, Optional
 
 from persistence import AuthorityRefusal, RowVisibility, SessionId
 from persistence.authority.bindings import local_session_id
@@ -238,10 +238,8 @@ def _copy_rows(conn: Any, child_id: str, rows: list[Any]) -> int:
     batch = []
     for (message_id, seq), row in zip(placed, rows):
         # A copy a compaction kept is hidden behind its archived original, which the child does not have.
-        # ``_shown`` is annotated with the handoff's own Part; it returns the parts it is given, or ``replace`` copies.
-        copied: Any = [Part(p.ordinal, p.kind, p.format, p.audience, p.call_id, p.tool_name, p.effect, p.body,
-                            p.blob_sha256) for p in row.parts if p.ordinal != JOINED_SLOT]
-        parts = cast(list[Part], _shown(copied))
+        parts = _shown([Part(p.ordinal, p.kind, p.format, p.audience, p.call_id, p.tool_name, p.effect, p.body,
+                             p.blob_sha256) for p in row.parts if p.ordinal != JOINED_SLOT])
         batch.append((message_id, seq, parts, dict(call_seqs)))
         call_seqs.update({p.call_id: seq for p in parts if p.kind == "tool_call" and p.call_id})
     insert_parts(conn, child_id, batch)

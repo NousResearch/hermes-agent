@@ -11,7 +11,7 @@ import json
 import logging
 import time
 import uuid
-from typing import Any, Callable, Literal, Mapping, Optional, cast
+from typing import Any, Callable, Mapping, Optional
 
 from persistence.authority.admissions import (
     AdmissionWait, check_batch, check_return_batch, merged_wait, raise_gate, wait_values, wait_view,
@@ -444,7 +444,7 @@ def _refusals(facts: Any, *, epoch: int, gate: Any) -> set[str]:
     raise_gate(gate)
     if not exists:
         raise AuthorityRefusal("not_found")
-    blocked = set(str(blocked or "").split(",")) - {""}
+    blocked = set((blocked or "").split(",")) - {""}
     if "unknown" in blocked:
         raise AuthorityRefusal("unknown_execution")
     return blocked
@@ -483,7 +483,7 @@ def claim(holder: Any, *, epoch: int, session_id: str, gate: Any, head: Any, any
             state = conn.execute(_CLAIM_STATE, (session_id, lineage)).fetchone()
         if state[3] is None:
             blocked = _refusals(state, epoch=epoch, gate=None)
-            workers = set(str(state[6] or "").split(",")) - {""}
+            workers = set((state[6] or "").split(",")) - {""}
             return _decide(blocked, workers, *state[3:6], head=head, any_head=any_head)
         # A head queued since the first read: the write judges it.
 
@@ -707,8 +707,8 @@ def send_next(holder: Any, *, epoch: int, admission_id: str) -> tuple[TurnRow, b
 
 
 def mark_unknown(holder: Any, *, epoch: int, admission_id: str, generation: int,
-                 transfers: Optional[Mapping[str, Any]]) -> Literal["unknown", "terminal"]:
-    def write(conn: Any) -> Literal["unknown", "terminal"]:
+                 transfers: Optional[Mapping[str, Any]]) -> str:
+    def write(conn: Any) -> str:
         check_epoch(conn, epoch)
         row = admission(conn, admission_id)
         if row["owner_epoch"] != epoch or row["generation"] != generation:
@@ -808,9 +808,7 @@ def record_wait(holder: Any, *, epoch: int, admission_id: str, generation: int, 
         stored = merged_wait(_held_wait(conn, admission_id), epoch=epoch, generation=generation, first=first,
                              deadline=deadline)
         put_meta(conn, WAIT_PREFIX + admission_id, json.dumps(stored))
-        # Never None: the claim fence above matched the record's epoch and generation and a started row.
-        return cast(AdmissionWait, wait_view(admission_id, stored, row["status"], row["owner_epoch"],
-                                             row["generation"]))
+        return wait_view(admission_id, stored, row["status"], row["owner_epoch"], row["generation"])
     # Evidence written from inside the live wait: a busy writer must not hold the turn for the full write budget.
     return holder.write(write, patience_s=ACTIVITY_WRITE_PATIENCE_S)
 

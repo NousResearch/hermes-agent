@@ -21,7 +21,7 @@ from persistence.conversation.sessions import NewSession
 from persistence.sqlite_v2 import sql_registry
 from persistence.sqlite_v2.conversation import _session_graph
 from persistence.sqlite_v2.projections import rollup
-from tests.persistence_sqlite_v2.test_stmt_budgets import _traced_connections, measuring
+from tests.persistence_sqlite_v2.test_stmt_budgets import _traced_connections, measuring, store
 
 
 def _names(window: Any) -> list[str]:

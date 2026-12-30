@@ -16,7 +16,7 @@ from __future__ import annotations
 import dataclasses
 import json
 from collections.abc import Collection, Mapping
-from typing import Any, Callable, Literal, Optional, TypeGuard, overload
+from typing import Any, Callable, Literal, Optional, overload
 
 from persistence import JsonValue
 from persistence.gateway.hosted_rooms import (
@@ -277,7 +277,7 @@ def _run_fence(lease: DriverLease) -> tuple[str, str, int]:
     return lease.gateway_id, lease.process_generation, lease.lease_generation
 
 
-def _lease_row_matches(row: Optional[HostedRow], lease: DriverLease) -> TypeGuard[HostedRow]:
+def _lease_row_matches(row: Optional[HostedRow], lease: DriverLease) -> bool:
     return row is not None and (
         row["gateway_id"], int(row["authority_epoch"]), row["process_generation"], int(row["lease_generation"])
     ) == (lease.gateway_id, lease.authority_epoch, lease.process_generation, lease.lease_generation)
@@ -422,7 +422,7 @@ class SQLiteV2HostedRoomDriverRepository:
             if row is None:
                 conn.execute(_INSERT_LEASE, (room_id, gateway_id, authority_epoch, process_generation, expires_at,
                                              now, now))
-                return _lease_from_row(conn.execute(_SELECT_LEASE, (room_id,)).one())
+                return _lease_from_row(conn.execute(_SELECT_LEASE, (room_id,)).fetchone())
             same_authority = row["gateway_id"] == gateway_id and int(row["authority_epoch"]) == authority_epoch
             live = row["released_at"] is None and float(row["expires_at"]) > now
             if same_authority and row["process_generation"] == process_generation and live:
@@ -435,7 +435,7 @@ class SQLiteV2HostedRoomDriverRepository:
                 gateway_id, authority_epoch, process_generation, expires_at, now, now, room_id,
                 int(row["lease_generation"]), gateway_id, authority_epoch, now),
                 LeaseHeldError("room driver lease changed during acquisition"))
-            return _lease_from_row(conn.execute(_SELECT_LEASE, (room_id,)).one(), reclaimed=True)
+            return _lease_from_row(conn.execute(_SELECT_LEASE, (room_id,)).fetchone(), reclaimed=True)
         return self._write(placement, txn)
 
     def renew_lease(self, lease: DriverLease, *, placement: HostedPlacement, ttl_seconds: float,

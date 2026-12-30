@@ -24,7 +24,7 @@ import json
 import time
 from collections import Counter
 from dataclasses import replace as dc_replace
-from typing import Any, Mapping, Optional, Sequence, cast
+from typing import Any, Mapping, Optional, Sequence
 
 from persistence import CompressionInProgress, HeldRowRewritten, MessageId, RowVisibility, SessionId, SessionRowMissing
 from persistence.conversation.messages import (
@@ -418,8 +418,7 @@ def _replayed_rows(active: Sequence[Row], replacement: Sequence[NewMessage], par
     return out
 
 
-def _standing_for(row: Row, shown_by_key: Mapping[Optional[tuple], Sequence[Row]],
-                  shown: Sequence[Row]) -> list[Row]:
+def _standing_for(row: Row, shown_by_key: Mapping[tuple, Sequence[Row]], shown: Sequence[Row]) -> list[Row]:
     """The shown rows that stand for ``row`` on display: those of its own display identity, and a carried original
     whose live-carry marker names it (the copy itself is hidden), so a replay follows the whole display chain."""
     named = str(row.id)
@@ -496,8 +495,7 @@ def _durable_copies(active: Sequence[Row], replacement: Sequence[NewMessage], ui
     for message, uid, row_parts, at in zip(replacement, uids, parts, times):
         original = originals.get(uid.message_uid or "")
         text = None if original is None else original.cells.get("content")
-        if (original is not None and isinstance(text, str) and isinstance(message.content, str)
-                and text != message.content
+        if (isinstance(text, str) and isinstance(message.content, str) and text != message.content
                 and text.strip() == message.content and original.role == message.role
                 and float(original.cells["timestamp"]) == at
                 and original.cells.get("display_kind") == message.display_kind != STEER_DISPLAY_KIND
@@ -526,75 +524,6 @@ def _insert_rows(conn: Any, session_id: str, messages: Sequence[NewMessage], uid
 def _archive_copies(conn: Any, session_id: str, replies: Sequence[Row], join_uid: Optional[str], now: float) -> None:
     placed = _clone(conn, session_id, [as_joined(row, join_uid) for row in replies])
     _cover(conn, session_id, "prune", placed[0][1], placed[-1][1], now)
-
-
-def _display_parts(session_id: str, rows: Sequence[Row], retired: set[int], replacement: Sequence[NewMessage],
-                   plan: _Replacement, uids: Sequence[Any], parts: Sequence[Sequence[Part]], times: Sequence[float],
-                   replayed: Sequence[Optional[Row]], model_marks: Mapping[int, bool],
-                   ) -> tuple[list[list[Part]], list[tuple[int, int]], dict[tuple[int, int], Row]]:
-    """Each replacement row's parts, the content of a copy of an already-shown row marked for the model only; the
-    originals carried live as ``(seq, message index)``; and, by that pair, an original of the message as shown."""
-    # Write-time DISPLAY dedupe so DISPLAY pages stay one bounded SQL query without whole-session hydration:
-    # every carried-forward duplicate (tool stub or verbatim copy of an already-shown archived row) marks its
-    # content part audience='model' so the original keeps its chronological first-row slot in DISPLAY; for a
-    # verbatim non-tool carry, record a live-carry marker on the original after _insert (preserving row IDs) so
-    # DISPLAY reports RowVisibility.ACTIVE while the carried copy stays live.
-    shown_prior = [r for r in map(on_display, rows) if r.id not in retired
-                   and r.visibility is not RowVisibility.REWOUND and not model_only(r)]
-    shown_tools = {(r.cells.get("message_uid"), float(r.cells["timestamp"]))
-                   for r in shown_prior if r.role == "tool" and r.cells.get("message_uid")
-                   and r.cells.get("timestamp") is not None}
-    shown_by_key: dict[Optional[tuple], list[Row]] = {}
-    shown_by_uid: dict[str, list[Row]] = {}
-    # A shown original whose live-carry marker names a live copy stands for that copy's uid too: a replay keeps
-    # its own uid (main c643c534b46), and a later compaction naming it reaches the original's slot through it.
-    uid_of = {r.id: r.cells.get("message_uid") for r in rows}
-    marked_by_uid: dict[str, list[Row]] = {}
-    for r in shown_prior:
-        shown_by_key.setdefault(display_key(r), []).append(r)
-        if (copy := carried_to(r.parts)) is not None and (copy_uid := uid_of.get(copy)):
-            marked_by_uid.setdefault(copy_uid, []).append(r)
-        if r.cells.get("message_uid"):
-            shown_by_uid.setdefault(r.cells["message_uid"], []).append(r)
-    live_carried_originals: list[tuple[int, int]] = []  # (orig_seq, replacement_index)
-    shown_cells: dict[tuple[int, int], Row] = {}       # an original of the copy's message as displays show it
-    write_parts: list[list[Part]] = []
-    for idx, (msg, uid, row_parts, ts) in enumerate(zip(replacement, uids, parts, times)):
-        probe_cells = dict(plan.cells[idx], timestamp=ts, message_uid=uid.message_uid)
-        if idx in model_marks:
-            probe_cells["display_metadata"] = next(
-                (p.text for p in row_parts if p.ordinal == DISPLAY_METADATA_SLOT), None)
-        probe_row = Row(id=0, session_id=session_id, seq=0, kind="message", cells=probe_cells,
-                        visibility=RowVisibility.ACTIVE, revision=0, parts=list(row_parts))
-        is_tool_stub = (msg.role == "tool" and bool(uid.message_uid)
-                        and (uid.message_uid, float(ts)) in shown_tools)
-        folded_uid_originals: list[Row] = []
-        if not is_tool_stub and not model_only(probe_row):
-            for r_uid in _restated_uids(probe_row):
-                if r_uid in shown_by_uid:
-                    folded_uid_originals.extend(shown_by_uid[r_uid])
-            if not folded_uid_originals and probe_row.cells.get("_compressed_summary") and uid.message_uid in shown_by_uid:
-                folded_uid_originals.extend(shown_by_uid[uid.message_uid])
-            if (original := replayed[idx]) is not None:
-                folded_uid_originals.extend(_standing_for(original, shown_by_key, shown_prior))
-        same = () if (is_tool_stub or model_only(probe_row)) else list({r.id: r for r in (
-            *shown_by_key.get(display_key(probe_row), ()), *marked_by_uid.get(uid.message_uid or "", ()))}.values())
-        matched_seqs = () if (is_tool_stub or model_only(probe_row)) else tuple(
-            dict.fromkeys(r.seq for r in (*same, *folded_uid_originals))
-        )
-        if is_tool_stub or matched_seqs:
-            updated = [dc_replace(p, audience="model") if p.ordinal == CONTENT_SLOT else p for p in row_parts]
-            if not any(p.ordinal == CONTENT_SLOT for p in updated):
-                updated.append(Part(CONTENT_SLOT, "text", "plain", audience="model", body=""))
-            write_parts.append(updated)
-            for prev_seq in matched_seqs:
-                live_carried_originals.append((prev_seq, idx))
-            if not probe_row.cells.get("_compressed_summary") and not _restated_uids(probe_row):
-                shown_cells.update(((r.seq, idx), r) for r in same if r.seq not in
-                                   {f.seq for f in folded_uid_originals})
-        else:
-            write_parts.append(list(row_parts))
-    return write_parts, live_carried_originals, shown_cells
 
 
 def compact(holder: Any, raw_id: str, replacement: Sequence[NewMessage], *, watermark: Optional[Watermark],
@@ -669,8 +598,66 @@ def compact(holder: Any, raw_id: str, replacement: Sequence[NewMessage], *, wate
         # so a segment page reads the copy under its original's durable id and a cursor on the original reaches it.
         write_uids = list(uids)
         retired_replays = [(r.seq, i) for i, r in enumerate(replayed) if r is not None and r.id in retired]
-        write_parts, live_carried_originals, shown_cells = _display_parts(
-            session_id, rows, retired, replacement, plan, write_uids, parts, times, replayed, model_marks)
+        # Write-time DISPLAY dedupe so DISPLAY pages stay one bounded SQL query without whole-session hydration:
+        # every carried-forward duplicate (tool stub or verbatim copy of an already-shown archived row) marks its
+        # content part audience='model' so the original keeps its chronological first-row slot in DISPLAY; for a
+        # verbatim non-tool carry, record a live-carry marker on the original after _insert (preserving row IDs) so
+        # DISPLAY reports RowVisibility.ACTIVE while the carried copy stays live.
+        shown_prior = [r for r in map(on_display, rows) if r.id not in retired
+                       and r.visibility is not RowVisibility.REWOUND and not model_only(r)]
+        shown_tools = {(r.cells.get("message_uid"), float(r.cells["timestamp"]))
+                       for r in shown_prior if r.role == "tool" and r.cells.get("message_uid")
+                       and r.cells.get("timestamp") is not None}
+        shown_by_key: dict[tuple, list[Row]] = {}
+        shown_by_uid: dict[str, list[Row]] = {}
+        # A shown original whose live-carry marker names a live copy stands for that copy's uid too: a replay keeps
+        # its own uid (main c643c534b46), and a later compaction naming it reaches the original's slot through it.
+        uid_of = {r.id: r.cells.get("message_uid") for r in rows}
+        marked_by_uid: dict[str, list[Row]] = {}
+        for r in shown_prior:
+            shown_by_key.setdefault(display_key(r), []).append(r)
+            if (copy := carried_to(r.parts)) is not None and uid_of.get(copy):
+                marked_by_uid.setdefault(uid_of[copy], []).append(r)
+            if r.cells.get("message_uid"):
+                shown_by_uid.setdefault(r.cells["message_uid"], []).append(r)
+        live_carried_originals: list[tuple[int, int]] = []  # (orig_seq, replacement_index)
+        shown_cells: dict[tuple[int, int], Row] = {}       # an original of the copy's message as displays show it
+        write_parts: list[list[Part]] = []
+        for idx, (msg, uid, row_parts, ts) in enumerate(zip(replacement, write_uids, parts, times)):
+            probe_cells = dict(plan.cells[idx], timestamp=ts, message_uid=uid.message_uid)
+            if idx in model_marks:
+                probe_cells["display_metadata"] = next(
+                    (p.text for p in row_parts if p.ordinal == DISPLAY_METADATA_SLOT), None)
+            probe_row = Row(id=0, session_id=session_id, seq=0, kind="message", cells=probe_cells,
+                            visibility=RowVisibility.ACTIVE, revision=0, parts=list(row_parts))
+            is_tool_stub = (msg.role == "tool" and bool(uid.message_uid)
+                            and (uid.message_uid, float(ts)) in shown_tools)
+            folded_uid_originals: list[Row] = []
+            if not is_tool_stub and not model_only(probe_row):
+                for r_uid in _restated_uids(probe_row):
+                    if r_uid in shown_by_uid:
+                        folded_uid_originals.extend(shown_by_uid[r_uid])
+                if not folded_uid_originals and probe_row.cells.get("_compressed_summary") and uid.message_uid in shown_by_uid:
+                    folded_uid_originals.extend(shown_by_uid[uid.message_uid])
+                if replayed[idx] is not None:
+                    folded_uid_originals.extend(_standing_for(replayed[idx], shown_by_key, shown_prior))
+            same = () if (is_tool_stub or model_only(probe_row)) else list({r.id: r for r in (
+                *shown_by_key.get(display_key(probe_row), ()), *marked_by_uid.get(uid.message_uid or "", ()))}.values())
+            matched_seqs = () if (is_tool_stub or model_only(probe_row)) else tuple(
+                dict.fromkeys(r.seq for r in (*same, *folded_uid_originals))
+            )
+            if is_tool_stub or matched_seqs:
+                updated = [dc_replace(p, audience="model") if p.ordinal == CONTENT_SLOT else p for p in row_parts]
+                if not any(p.ordinal == CONTENT_SLOT for p in updated):
+                    updated.append(Part(CONTENT_SLOT, "text", "plain", audience="model", body=""))
+                write_parts.append(updated)
+                for prev_seq in matched_seqs:
+                    live_carried_originals.append((prev_seq, idx))
+                if not probe_row.cells.get("_compressed_summary") and not _restated_uids(probe_row):
+                    shown_cells.update(((r.seq, idx), r) for r in same if r.seq not in
+                                       {f.seq for f in folded_uid_originals})
+            else:
+                write_parts.append(list(row_parts))
         write_parts = _durable_copies(active, replacement, write_uids, write_parts, times)
         stamps: list[RowStamp] = []
         first = 0
@@ -685,7 +672,7 @@ def compact(holder: Any, raw_id: str, replacement: Sequence[NewMessage], *, wate
             bump_session_projection_revision(conn)
             insert_parts(conn, session_id, [(mid, seq, write_parts[0], {})])
             stamps.append(RowStamp(id=MessageId(mid), timestamp=times[0], db_row_snapshot=row_snapshot(mid, seq),
-                                   message_uid=cast(str, uid.message_uid), tool_call_uids=uid.tool_call_uids,
+                                   message_uid=uid.message_uid, tool_call_uids=uid.tool_call_uids,
                                    tool_call_uid=uid.tool_call_uid))
             first = 1
         elif active:
@@ -698,7 +685,7 @@ def compact(holder: Any, raw_id: str, replacement: Sequence[NewMessage], *, wate
         reactions = held_reactions(conn, [r for r in active if r.id in retired])
         for i, original in enumerate(replayed):                     # a replay keeps its own minted uid
             if original is not None and original.cells["message_uid"] in reactions:
-                reactions[cast(str, write_uids[i].message_uid)] = reactions.pop(original.cells["message_uid"])
+                reactions[write_uids[i].message_uid] = reactions.pop(original.cells["message_uid"])
         carry_reactions(conn, session_id, reactions, stamps)
         _clone(conn, session_id, clones)
         drop_shadowed_checkpoints(conn, holder, session_id, [(s.id, m) for s, m in zip(stamps, replacement)], now)

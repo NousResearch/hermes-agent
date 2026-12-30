@@ -260,14 +260,20 @@ def test_hand_off_keeps_what_it_kept_and_hands_what_it_handed(store):
         owner = owners[name] = str(binding.session_id)
         text = _stored(store, owner)[0]
         receipt = json.loads(text)
-        lineages = {"no-list": "seg", "bad-member": [owner, 5], "null-lineage": None, "array": [owner, f"{owner}-x"],
-                    "untyped-array": [owner, f"{owner}-y"]}
-        if name in lineages:
-            receipt["lineage"] = lineages[name]
-        body = json.dumps(receipt)
         typed = None
-        if name == "untyped-array":
+        if name == "no-list":
+            receipt["lineage"] = "seg"
+        elif name == "bad-member":
+            receipt["lineage"] = [owner, 5]
+        elif name == "null-lineage":
+            receipt["lineage"] = None
+        elif name == "array":
+            receipt["lineage"] = [owner, f"{owner}-x"]
+        elif name == "untyped-array":
+            receipt["lineage"] = [owner, f"{owner}-y"]
+            body = json.dumps(receipt)
             typed = tuple(None if c == "r_lineage" else v for c, v in zip(RECEIPT_TYPED, receipt_typed_text(body)))
+        body = json.dumps(receipt)
         raw(store, f"UPDATE receipts SET result_json = ?, {TYPED_SET} WHERE key = ?",
             (None if name == "null-body" else body, *(typed or receipt_typed_text(body)), f"create:{owner}"))
         _moved_to(store, owner, "telegram", f"agent:main:telegram:dm:{name}")

@@ -382,8 +382,7 @@ def encoded_admission(session_id: str, payload: Any, intent: str) -> tuple[str, 
         stored = _object_text(whole)
         if stored.isascii() or _utf8(stored):
             rest = [member for member in stamp if member[0] != "client"      # what retry_input leaves out
-                    and not (member[0] == "surface" and isinstance(surface, dict)
-                             and surface.get("surface") in REPLY_SURFACES)]
+                    and not (member[0] == "surface" and surface.get("surface") in REPLY_SURFACES)]
             if len(rest) == len(stamp):
                 retry = stored
             else:

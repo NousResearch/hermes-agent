@@ -429,7 +429,6 @@ export class AppInstallerStrategy {
               }
             }
           }
-
         }
 
         const refusal = await this.askAgain(downloading || performance.now() - asked > WORK_ANSWER_HOLDS_MS, opts)

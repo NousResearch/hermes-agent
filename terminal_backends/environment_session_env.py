@@ -332,6 +332,14 @@ def _passthrough_save_restore(names: Iterable[str]) -> tuple[list[str], list[str
     return save, restore
 
 
+# Forced (not defaulted) in every agent shell without a tty: an inherited ``EDITOR=vim`` is exactly the hang these
+# prevent. ``false``, never ``true``: an editor that "succeeds" would approve an unread rebase plan or reuse an old commit
+# message, while git's refusal names the -m / -F options. GIT_EDITOR outranks core.editor/VISUAL/EDITOR, and
+# GIT_SEQUENCE_EDITOR outranks sequence.editor.
+NONINTERACTIVE_GIT_ENV = {
+    "GIT_EDITOR": "false", "GIT_SEQUENCE_EDITOR": "false", "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "Never"}
+
+
 def _wrap_command_script(
     command: str, *, quoted_cwd: str, quoted_snap: str, snap_tmp_template: str,
     passthrough_names: Iterable[str], snapshot_ready: bool, cwd_marker: str,
@@ -345,7 +353,9 @@ def _wrap_command_script(
     ``source`` stdout goes to /dev/null because macOS bash 3.2 / some Homebrew builds echo
     ``declare -x`` lines when sourcing. AI_AGENT/HERMES_AGENT advertise the harness to remote
     backends (whose env is not inherited); ``${VAR:-default}`` never clobbers an outer harness.
-    GIT_PAGER/PAGER=cat stop pager-happy tools hanging a PTY-backed command. The env re-dump
+    GIT_PAGER/PAGER=cat stop pager-happy tools hanging a PTY-backed command. NONINTERACTIVE_GIT_ENV
+    comes after the snapshot so a persisted ``export GIT_EDITOR=vim`` cannot bring the editor hang
+    back; ``GIT_EDITOR=... git commit`` on the command itself still wins. The env re-dump
     uses the same mktemp+mv atomic publish as the bootstrap and chains ``mv`` on the dump
     succeeding so a failed dump never replaces a good snapshot. ``umask 077`` is applied after
     the user's command so snapshot files (which may carry secrets) are private without
@@ -379,6 +389,7 @@ def _wrap_command_script(
     parts += [
         'export AI_AGENT="${AI_AGENT:-hermes-agent}" HERMES_AGENT="${HERMES_AGENT:-true}"',
         'export GIT_PAGER="${GIT_PAGER:-cat}" PAGER="${PAGER:-cat}"',
+        "export " + " ".join(f"{k}={v}" for k, v in NONINTERACTIVE_GIT_ENV.items()),
         # ``--`` keeps hyphen-prefixed directory names from being parsed as options.
         _cd_with_fallback(quoted_cwd, cwd_fallback_marker),
         f"{run} {secret_fd}>&-{f' {secret_src}>&- {secret_restore}<&-' if snapshot_ready and secret_src else ''}"

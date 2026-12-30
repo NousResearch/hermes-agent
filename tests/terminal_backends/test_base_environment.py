@@ -163,6 +163,36 @@ class TestBoundedOutputCollector:
 
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_bare_git_commit_aborts_instead_of_opening_the_inherited_editor(tmp_path, monkeypatch):
+    """With no tty an inherited ``GIT_EDITOR`` hangs until the tool times out; an editor named on the command still wins,
+    and one exported by an earlier command cannot bring the hang back."""
+    from terminal_backends.local import LocalEnvironment
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    marker = tmp_path / "editor-ran"
+    editor = tmp_path / "editor"
+    editor.write_text(f"#!/bin/sh\ntouch '{marker}'\n", encoding="utf-8")
+    editor.chmod(0o755)
+    monkeypatch.setenv("GIT_EDITOR", str(editor))
+    env = LocalEnvironment(cwd=str(repo), timeout=20)
+    git = "git -c user.email=a@b.invalid -c user.name=a"
+    try:
+        env.execute(f"git init -q; echo x > f; git add f; export GIT_EDITOR='{editor}'")
+        result = env.execute(f"{git} commit 2>&1; echo PROMPT=$GIT_TERMINAL_PROMPT")
+        assert "problem with the editor" in result["output"] and "PROMPT=0" in result["output"]
+        assert not marker.exists()
+        env.execute(f"GIT_EDITOR='sed -i.bak 1s/^/msg/' {git} commit -q")
+        assert env.execute("git log --format=%s")["output"].strip() == "msg"
+        head = env.execute("git rev-parse HEAD")["output"]
+        assert env.execute(f"{git} rebase -i --root 2>&1")["returncode"] != 0  # an unread plan is never approved
+        assert env.execute("git rev-parse HEAD")["output"] == head
+    finally:
+        env.cleanup()
+
+
 class TestAtomicSnapshotWrite:
     """Regression for #38249: concurrent terminal calls in one session both
     source AND rewrite the shared env snapshot. A non-atomic ``export -p >

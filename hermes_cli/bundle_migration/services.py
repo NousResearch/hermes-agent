@@ -453,7 +453,7 @@ def _parse_systemd_hermes_home(unit_text: str) -> Path | None:
             if "=" not in item:
                 continue
             key, val = item.split("=", 1)
-            val = val.strip()
+            val = val.strip().replace("%%", "%")  # a unit file doubles a literal percent sign
             if key == "HERMES_HOME" and val:
                 return Path(os.path.expanduser(val))
             if key == "HOME" and val and found_home is None:

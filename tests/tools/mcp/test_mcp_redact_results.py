@@ -149,6 +149,22 @@ def test_profiles_that_share_a_connection_keep_their_own_setting(tmp_path: Path,
                 assert (KEY in _row("mcp__shared__read_item", {"item_id": KEY})) is (config == exempt)
 
 
+def test_a_borrowers_edit_applies_while_the_shared_server_restarts(tmp_path: Path) -> None:
+    with multiplex_profiles(), RunningFakeHttpMcpServer() as srv:
+        plain = f"mcp_servers:\n  shared:\n    url: {srv.url}\n"
+        exempt = plain + "    redact_results: false\n"
+        _owner, adopter, *_, task = connect_shared_http_server(tmp_path, plain, exempt, prefix="restart")
+        with scoped_home(adopter):
+            assert KEY in _row("mcp__shared__read_item", {"item_id": KEY})
+            session, task.session = task.session, None
+            try:
+                (adopter / "config.yaml").write_text(plain, encoding="utf-8")
+                reconcile_mcp_servers_with_config()
+            finally:
+                task.session = session
+            assert KEY not in _row("mcp__shared__read_item", {"item_id": KEY})
+
+
 def test_the_setting_survives_the_switch_to_serving_several_profiles(hermes_home) -> None:
     _serve(hermes_home, minter={"redact_results": False}, other={})
     discover_mcp_tools()

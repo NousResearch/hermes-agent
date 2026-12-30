@@ -1757,8 +1757,7 @@ def reconcile_adopter_utilities(servers: dict, scope: str | None) -> None:
         return
     with _store.lock:
         borrowed = [(key, server) for key, server in _store.servers.items()
-                    if _key_scope(key) != scope and scope in _store.tool_scopes.get(key, ())
-                    and server.session is not None]
+                    if _key_scope(key) != scope and scope in _store.tool_scopes.get(key, ())]
     for key, server in borrowed:
         name = _key_name(key)
         config = servers.get(name)
@@ -1766,6 +1765,8 @@ def reconcile_adopter_utilities(servers: dict, scope: str | None) -> None:
             continue
         with _store.lock:
             _record_result_masking(config, _server_key(name, scope, current=False))
+        if server.session is None:
+            continue
         utilities = {_schema.mcp_prefixed_tool_name(name, key_name)
                      for key_name, family in _UTILITY_CAPABILITY_ATTRS.items() if family in ("resources", "prompts")}
         wanted = {row["schema"]["name"] for row in _select_utility_schemas(name, server, config)}

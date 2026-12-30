@@ -70,7 +70,9 @@ class GatewayGoalCommandsMixin:
             # command was issued keeps its own queued continuation.
             self._clear_goal_continuations(event, result.clear_pending, result.target_round)
         if result.prompt:
-            self._enqueue_goal_turn(event, result.prompt, label="command enqueue", kickoff=result.kickoff, state=mgr.state)
+            self._enqueue_goal_turn(
+                event, result.prompt, label="command enqueue", kickoff=result.kickoff,
+                state=mgr.state, round_key=result.target_round)
         return result.output
 
     def _clear_goal_continuations(self, event: MessageEvent, verb: str, round_key: str) -> None:
@@ -82,7 +84,8 @@ class GatewayGoalCommandsMixin:
             logger.debug("goal %s: pending continuation cleanup failed: %s", verb, exc)
 
     def _enqueue_goal_turn(
-        self, event: MessageEvent, text: str, *, label: str, kickoff: bool, state=None
+        self, event: MessageEvent, text: str, *, label: str, kickoff: bool, state=None,
+        round_key: str | None = None,
     ) -> None:
         """Enqueue *text* as the next turn through the adapter FIFO (the post-turn judge's path).
 
@@ -90,6 +93,12 @@ class GatewayGoalCommandsMixin:
         continuation carries none. Best-effort: failures only logged. A local ``slash.exec`` returns
         the turn to the client as its ``send`` directive instead (the client submits it with its own
         input id).
+
+        ``round_key`` is the round the command that produced this prompt committed against. It is
+        stamped on a continuation so the execution gate judges it as one: without it the event is
+        untagged, and an untagged non-internal event is admitted unconditionally — which let a
+        resume queued before a pause, clear or replacement still run. A kickoff is not a
+        continuation and is never stamped.
         """
         from gateway.session_command_sink import active_sink
         if (sink := active_sink()) is not None:
@@ -119,6 +128,11 @@ class GatewayGoalCommandsMixin:
                     media_text_inlined=list(event.media_text_inlined) if media else [],
                     media_filenames=list(event.media_filenames) if media else [],
                 )
+                if not kickoff and round_key:
+                    # Explicit provenance, the same representation the automatic continuation
+                    # enqueue uses: a generated continuation is never user input, and its round is
+                    # the one its authorizing command committed.
+                    turn._goal_round = round_key
                 self._enqueue_fifo(quick_key, turn, adapter)
         except Exception as exc:
             logger.debug("goal %s failed: %s", label, exc)

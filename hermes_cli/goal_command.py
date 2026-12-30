@@ -95,7 +95,12 @@ def _resume(mgr, arg, render):
     resumed = render("gateway.goal.resumed", "▶ Goal resumed: {goal}", goal=state.goal)
     budget = render("gateway.goal.round_budget", "{turns} more turns before it pauses again.",
                     turns=state.max_turns - state.turns_used)
-    return GoalCommandResult(f"{resumed}\n{budget}", prompt=mgr.next_continuation_prompt())
+    # The round the resumed goal now stands in, captured AFTER the mutation committed. The
+    # continuation this command enqueues is authorized for exactly this round: a replacement
+    # landing before the event is built must not give the old prompt the new goal's authority.
+    return GoalCommandResult(
+        f"{resumed}\n{budget}", prompt=mgr.next_continuation_prompt(),
+        target_round=mgr.target_round())
 
 
 def _clear(mgr, arg, render):

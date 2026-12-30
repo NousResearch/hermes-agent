@@ -1,0 +1,306 @@
+"""sqlite-v2 ``state_meta`` and ``health`` (spec 036 task w2-aux-small): the plain key/value door on ``state_meta`` with
+its compare-and-set ``replace`` and rowid-ordered ``list_prefix``, the health facade on a handle, their statement
+budgets (G1) and their access paths (G2)."""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Iterator
+
+import pytest
+
+import persistence_assembly
+from persistence import PermanentStoreError, PersistenceError
+from persistence.core.health import StorageHealth, StorageState
+from persistence.housekeeping.state_meta import StateMetaEntry, StateMetaRepository
+from persistence.sqlite_v2 import _holder, _registry, health, sql_registry
+from persistence.sqlite_v2._backend import SQLiteV2Backend, SQLiteV2Store
+from persistence.sqlite_v2.housekeeping import state_meta
+from tests.persistence_sqlite_v2 import statement_counting
+
+STATEMENTS = ("state_meta.get", "state_meta.set", "state_meta.replace", "state_meta.list_prefix")
+
+
+@pytest.fixture
+def home(tmp_path: Path) -> Path:
+    path = tmp_path / "home"
+    path.mkdir()
+    return path
+
+
+@pytest.fixture(autouse=True)
+def _clean_registry():
+    yield
+    _registry.close_all()
+
+
+@contextmanager
+def _backend(home: Path, *, read_only: bool = False) -> Iterator[SQLiteV2Store]:
+    scope = persistence_assembly.profile_scope(home=home)
+    backend = SQLiteV2Backend({scope.hermes_home_key: home / "state.db"}, read_only=read_only)
+    try:
+        yield backend.open(scope)
+    finally:
+        backend.close()
+
+
+@pytest.fixture
+def store(home: Path) -> Iterator[SQLiteV2Store]:
+    with _backend(home) as handle:
+        yield handle
+
+
+@contextmanager
+def counted(handle: SQLiteV2Store) -> Iterator[list[str]]:
+    """The counted statements (G1 convention: no transaction control, no PRAGMA) ``handle``'s holder runs in the
+    block."""
+    holder = handle.holder()
+    seen: list[str] = []
+
+    def observe(source: _holder.StoreHolder, sql: str, _many: bool) -> None:
+        if source is holder:
+            seen.append(sql)
+
+    statement_counting.add_statement_observer(observe)
+    try:
+        yield seen
+    finally:
+        statement_counting.remove_statement_observer(observe)
+
+
+def _rows(home: Path) -> list[tuple]:
+    conn = sqlite3.connect(str(home / "state.db"))
+    try:
+        return conn.execute("SELECT rowid, key, value, updated_at FROM state_meta ORDER BY rowid").fetchall()
+    finally:
+        conn.close()
+
+
+# ------------------------------------------------------------------ wiring
+
+def test_both_modules_are_implemented_and_wired(store: SQLiteV2Store):
+    assert not getattr(state_meta, "__stub__", False) and not getattr(health, "__stub__", False)
+    assert isinstance(store.state_meta, state_meta.SQLiteV2StateMetaRepository)
+    assert isinstance(store.state_meta, StateMetaRepository)
+    assert isinstance(store.health, StorageHealth) and isinstance(store.health, _registry.V2StorageHealth)
+
+
+# ------------------------------------------------------------------ state_meta
+
+def test_get_set_upsert_and_opaque_values(store: SQLiteV2Store, home: Path):
+    meta = store.state_meta
+    assert meta.get("missing") is None
+    meta.set("loop:s1", '{"n": 1, "path": "/tmp/%_x"}')
+    meta.set("empty", "")
+    assert meta.get("loop:s1") == '{"n": 1, "path": "/tmp/%_x"}' and meta.get("empty") == ""
+    meta.set("loop:s1", "second")
+    assert meta.get("loop:s1") == "second"
+    assert [(key, value) for _, key, value, _ in _rows(home)] == [("loop:s1", "second"), ("empty", "")]
+
+
+def test_keys_are_literal_and_utf8_round_trips(store: SQLiteV2Store):
+    meta = store.state_meta
+    meta.set("k_1", "underscore")
+    meta.set("k%1", "percent")
+    meta.set("\u00e9t\u00e9", "\U0001f600")
+    assert meta.get("k_1") == "underscore" and meta.get("k%1") == "percent" and meta.get("k11") is None
+    assert meta.get("\u00e9t\u00e9") == "\U0001f600" and meta.get("\u00c9t\u00e9") is None
+    assert meta.get("K_1") is None                          # get matches exactly; only list_prefix folds case
+
+
+def test_an_upsert_touches_updated_at(store: SQLiteV2Store, home: Path):
+    store.state_meta.set("k", "1")
+    (_, _, _, first), = _rows(home)
+    conn = sqlite3.connect(str(home / "state.db"))
+    try:
+        conn.execute("UPDATE state_meta SET updated_at = 1.0")   # a value the touch trigger must overwrite
+        conn.commit()
+    finally:
+        conn.close()
+    store.state_meta.set("k", "2")
+    (_, _, value, touched), = _rows(home)
+    assert value == "2" and touched >= first and touched != 1.0
+
+
+@pytest.mark.parametrize("verb, args", [
+    ("get", ("",)), ("set", ("", "x")), ("replace", ("", "a", "b")), ("list_prefix", ("",)),
+])
+def test_an_empty_key_or_prefix_is_a_caller_error_before_any_store_access(home: Path, verb: str, args: tuple):
+    with _backend(home) as handle:
+        with pytest.raises(ValueError) as exc:
+            getattr(handle.state_meta, verb)(*args)
+        assert not isinstance(exc.value, PersistenceError)
+    assert not (home / "state.db").exists()
+
+
+def test_list_prefix_reads_matches_in_first_stored_order(store: SQLiteV2Store):
+    meta = store.state_meta
+    for key, value in (("loop:s2", "b"), ("loop:s1", "a"), ("loops:x", "no"), ("goal:s1", "g"), ("loop:s10", "c")):
+        meta.set(key, value)
+    assert meta.list_prefix("loop:") == (StateMetaEntry("loop:s2", "b"), StateMetaEntry("loop:s1", "a"),
+                                         StateMetaEntry("loop:s10", "c"))
+    meta.set("loop:s1", "a2")                                # an upsert keeps the key's place
+    assert [e.value for e in meta.list_prefix("loop:")] == ["b", "a2", "c"]
+    assert meta.replace("loop:s2", "b", "b2")                # so does a replace
+    assert [e.key for e in meta.list_prefix("loop:")] == ["loop:s2", "loop:s1", "loop:s10"]
+    assert meta.list_prefix("nothing:") == ()
+
+
+def test_list_prefix_wildcards_and_escapes_are_literal_and_only_ascii_folds(store: SQLiteV2Store):
+    meta = store.state_meta
+    for key in ("a_b", "axb", "50%", "500", "c\\d", "c\\\\d", "cxd", "Loop:s1", "loop:s1",
+                "\u00c9t\u00e9:1", "\u00e9t\u00e9:1"):
+        meta.set(key, key)
+    assert [e.key for e in meta.list_prefix("a_")] == ["a_b"]
+    assert [e.key for e in meta.list_prefix("A_")] == ["a_b"]
+    assert [e.key for e in meta.list_prefix("50%")] == ["50%"]
+    assert [e.key for e in meta.list_prefix("c\\")] == ["c\\d", "c\\\\d"]
+    assert [e.key for e in meta.list_prefix("c\\\\")] == ["c\\\\d"]
+    assert [e.key for e in meta.list_prefix("LOOP:")] == ["Loop:s1", "loop:s1"]
+    assert [e.key for e in meta.list_prefix("\u00e9T\u00e9:")] == ["\u00e9t\u00e9:1"]
+    assert meta.list_prefix("\u00c9T\u00c9:") == ()
+
+
+def test_replace_is_a_compare_and_set(store: SQLiteV2Store):
+    meta = store.state_meta
+    assert meta.replace("claim", "a", "b") is False and meta.get("claim") is None
+    meta.set("claim", "a")
+    assert meta.replace("claim", "a", "b") is True and meta.get("claim") == "b"
+    assert meta.replace("claim", "a", "c") is False and meta.get("claim") == "b"
+    assert meta.replace("claim", "b", "b") is True           # an unchanged value still matched the expectation
+
+
+def test_racing_replaces_from_one_expected_value_have_exactly_one_winner(home: Path):
+    scope = persistence_assembly.profile_scope(home=home)
+    backends = [SQLiteV2Backend({scope.hermes_home_key: home / "state.db"}) for _ in range(8)]
+    try:
+        handles = [backend.open(scope) for backend in backends]
+        handles[0].state_meta.set("claim", "free")
+        barrier = threading.Barrier(len(handles))
+        results: dict[int, bool] = {}
+
+        def contend(index: int) -> None:
+            barrier.wait()
+            results[index] = handles[index].state_meta.replace("claim", "free", f"owner-{index}")
+
+        threads = [threading.Thread(target=contend, args=(i,)) for i in range(len(handles))]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        winners = [index for index, won in results.items() if won]
+        assert len(results) == len(handles) and len(winners) == 1
+        assert handles[0].state_meta.get("claim") == f"owner-{winners[0]}"
+    finally:
+        for backend in backends:
+            backend.close()
+
+
+def test_a_read_only_handle_reads_and_refuses_writes_typed(home: Path):
+    with _backend(home) as writer:
+        writer.state_meta.set("loop:a", "1")
+        with _backend(home, read_only=True) as reader:
+            assert reader.state_meta.get("loop:a") == "1"
+            assert reader.state_meta.list_prefix("loop:") == (StateMetaEntry("loop:a", "1"),)
+            with pytest.raises(PermanentStoreError):
+                reader.state_meta.set("loop:a", "2")
+            with pytest.raises(PermanentStoreError):
+                reader.state_meta.replace("loop:a", "1", "2")
+            with pytest.raises(ValueError):
+                reader.state_meta.replace("", "1", "2")
+        assert writer.state_meta.get("loop:a") == "1"
+
+
+def test_a_reader_sees_a_value_another_handle_just_committed(home: Path):
+    with _backend(home) as first, _backend(home, read_only=True) as reader:
+        first.state_meta.set("k", "1")
+        assert reader.state_meta.get("k") == "1"
+        first.state_meta.set("k", "2")
+        assert reader.state_meta.get("k") == "2"
+
+
+# ------------------------------------------------------------------ G1: one statement per verb
+
+@pytest.mark.parametrize("verb, args", [
+    ("get", ("k",)), ("get", ("absent",)), ("set", ("k", "v2")), ("set", ("new", "v")),
+    ("replace", ("k", "v", "w")), ("replace", ("k", "stale", "w")), ("list_prefix", ("k",)),
+])
+def test_every_state_meta_verb_runs_one_registered_statement(store: SQLiteV2Store, verb: str, args: tuple):
+    store.state_meta.set("k", "v")
+    with counted(store) as seen:
+        getattr(store.state_meta, verb)(*args)
+    assert len(seen) == 1, seen
+    assert sql_registry.is_registered(seen[0])
+
+
+def test_list_prefix_stays_one_statement_however_many_keys_match(store: SQLiteV2Store):
+    for index in range(50):
+        store.state_meta.set(f"loop:{index}", str(index))
+    with counted(store) as seen:
+        entries = store.state_meta.list_prefix("loop:")
+    assert len(entries) == 50 and len(seen) == 1
+
+
+# ------------------------------------------------------------------ G2: declared access paths
+
+def test_the_statements_are_declared_by_the_state_meta_module():
+    for name in STATEMENTS:
+        statement = sql_registry.get(name)
+        assert statement.module == state_meta.__name__ and statement.cls == "maintenance"
+    listing = sql_registry.get("state_meta.list_prefix")
+    assert listing.reason and listing.expect == "USING INDEX sqlite_autoindex_state_meta_1 (key>? AND key<?)"
+
+
+def test_keyed_verbs_and_the_listing_seek_the_unique_key_index(store: SQLiteV2Store, home: Path):
+    store.ready()
+    conn = sqlite3.connect(str(home / "state.db"))
+    try:
+        def plan(name: str) -> str:
+            statement = sql_registry.get(name)
+            params = (None,) * statement.sql.count("?")
+            return " | ".join(row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + statement.sql, params))
+
+        for name in ("state_meta.get", "state_meta.replace"):
+            assert "USING INDEX sqlite_autoindex_state_meta_1 (key=?)" in plan(name), plan(name)
+        listing = plan("state_meta.list_prefix")
+        # Each case-spelling range seeks the key index; only the matched rows sort into rowid order.
+        assert listing == ("SCAN r VIRTUAL TABLE INDEX 1: | SEARCH s USING INDEX sqlite_autoindex_state_meta_1 "
+                           "(key>? AND key<?) | USE TEMP B-TREE FOR ORDER BY"), listing
+    finally:
+        conn.close()
+
+
+# ------------------------------------------------------------------ health on a handle
+
+def test_health_probes_without_creating_and_reports_a_written_store_ok(home: Path):
+    with _backend(home, read_only=True) as reader:
+        probe = reader.health.probe()
+        assert (probe.status, probe.detail) == ("ok", "not initialized")
+        assert reader.health.storage_state() is StorageState.OK
+    assert not (home / "state.db").exists()
+    with _backend(home) as writer:
+        writer.state_meta.set("k", "v")
+        assert (writer.health.probe().status, writer.health.probe().detail) == ("ok", None)
+        with _backend(home, read_only=True) as reader:
+            assert reader.health.probe().status == "ok"
+
+
+def test_health_reports_a_damaged_store_corrupt_and_stays_latched(home: Path):
+    with _backend(home) as writer:
+        writer.ready()
+    # The writer skips the checkpoint on close, so page 1 must leave the WAL before the header is damaged.
+    conn = sqlite3.connect(str(home / "state.db"))
+    try:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    finally:
+        conn.close()
+    with open(home / "state.db", "r+b") as f:
+        f.write(b"not a database" * 8)
+    with _backend(home, read_only=True) as reader:
+        probe = reader.health.probe()
+        assert (probe.status, probe.detail) == ("degraded", "corrupt")
+        assert reader.health.storage_state() is StorageState.CORRUPT
+        assert reader.health.probe().detail == "corrupt"

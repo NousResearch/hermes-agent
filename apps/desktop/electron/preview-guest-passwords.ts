@@ -12,8 +12,10 @@
  * the answer is yes. It goes no further than this listener, so the page's own
  * do not hear it. A page that asks learns only about fields it can read anyway.
  *
- * Cost: nothing here runs as a page grows. It hears of `type` changes only, and
- * looks for password boxes when the user presses or moves the focus.
+ * Cost: it hears of `type` changes, and looks for password boxes when the user
+ * presses or moves the focus. Only while it knows of one does it hear of nodes
+ * that come and go, and then it asks no more than whether that one is still
+ * there. The rest is work for the moment it leaves.
  */
 
 /** Mirrored in src/lib/preview-secret.ts: neither side can import the other. */
@@ -23,29 +25,78 @@ const PASSWORD_QUESTION = 'hermes-was-password'
 const TELLING_LENGTH = 4
 const MOST_HELD = 100
 
+/** How long after a password box left a field can still be the one that takes
+ *  over: a page may remove first and add a frame, or an animation, later. */
+const TAKEOVER_MS = 2000
+const PASSWORD_TOKEN = /(^|\s)(current-password|new-password|one-time-code)$/i
+
 type Tree = Document | ShadowRoot
+type Field = HTMLInputElement | HTMLTextAreaElement
+
+/** The ordinary text fields there were before a password box left. */
+interface Before {
+  fields: WeakSet<Node>
+  names: Set<string>
+}
 
 const isPasswordBox = (node: Node): node is HTMLInputElement =>
   (node as Element).localName === 'input' && (node as HTMLInputElement).type === 'password'
 
+const isTextField = (field: Field) => /^(email|number|search|tel|text|textarea|url)$/.test(field.type)
+
+/** Whether `field` is `box`, that left the page, drawn anew as plain text. */
+function takesOver(field: Field, box: Field, before: Before): boolean {
+  if ((box.id && field.id === box.id) || (box.name && field.name === box.name)) {
+    return true
+  }
+
+  if (before.fields.has(field)) {
+    return false
+  }
+
+  const purpose = box.getAttribute('autocomplete') ?? ''
+
+  if (PASSWORD_TOKEN.test(purpose) && field.getAttribute('autocomplete') === purpose) {
+    return true
+  }
+
+  // A form drawn anew brings its other fields too, and a short password may be
+  // what one of them says. Those were there before, by the same name.
+  return !!box.value && field.value === box.value && !before.names.has(field.id || field.name)
+}
+
 export function installGuestPasswords(top: Window): void {
   const boxes = new WeakSet<Node>()
-  // Per parent, the password boxes in it by id or name: a framework that swaps
-  // one for a text field puts that in the same place under the same name.
-  const places = new WeakMap<Node, Map<string, WeakRef<Node>>>()
   // What password boxes held, for a text field that shows the same.
   const held = new Set<string>()
   const known = new WeakSet<Tree>()
   let trees: WeakRef<Tree>[] = []
+  // The boxes in the page, and those that left it a moment ago.
+  let present: WeakRef<Field>[] = []
+  const left = new Set<Field>()
+  let before: Before = { fields: new WeakSet(), names: new Set() }
+  let watching = false
   let fresh = false
 
-  const note = (box: HTMLInputElement) => {
-    const place = box.id || box.name
-    boxes.add(box)
+  const fieldsIn = (selector: string): Field[] =>
+    trees.flatMap(ref => {
+      const tree = ref.deref()
 
-    if (box.parentNode && place) {
-      places.set(box.parentNode, (places.get(box.parentNode) ?? new Map()).set(place, new WeakRef(box)))
+      // Not in a component that the page took out and keeps.
+      return tree?.isConnected ? [...tree.querySelectorAll<Field>(selector)] : []
+    })
+
+  /** From here on, whatever is typed into it next. */
+  const mark = (field: Field) => {
+    boxes.add(field)
+
+    if (!present.some(ref => ref.deref() === field)) {
+      present.push(new WeakRef(field))
     }
+  }
+
+  const note = (box: Field) => {
+    mark(box)
 
     if (box.value.length >= TELLING_LENGTH) {
       held.add(box.value)
@@ -56,29 +107,40 @@ export function installGuestPasswords(top: Window): void {
     }
   }
 
-  const onTypes = (records: MutationRecord[]) => {
-    for (const { oldValue, target } of records) {
-      if (oldValue?.toLowerCase() === 'password' && (target as Element).localName === 'input') {
-        note(target as HTMLInputElement)
-      }
-    }
-  }
+  const observer = new MutationObserver(records => onChanges(records))
 
-  const observer = new MutationObserver(onTypes)
+  const observe = (tree: Tree) =>
+    observer.observe(tree, { attributeFilter: ['type'], attributeOldValue: true, childList: watching, subtree: true })
 
   const attend = (tree: Tree) => {
     if (!known.has(tree)) {
       known.add(tree)
       trees.push(new WeakRef(tree))
-      observer.observe(tree, { attributeFilter: ['type'], attributeOldValue: true, subtree: true })
+      observe(tree)
+    }
+  }
+
+  const watch = () => {
+    if (watching !== (present.length > 0 || left.size > 0)) {
+      watching = !watching
+      trees.forEach(ref => {
+        const tree = ref.deref()
+
+        if (tree) {
+          observe(tree)
+        }
+      })
     }
   }
 
   /** The components in `tree`: a change inside one is not heard from outside. */
   const attendInside = (tree: Tree) => {
     attend(tree)
+    attendComponents(tree.querySelectorAll('*'))
+  }
 
-    for (const { shadowRoot } of tree.querySelectorAll('*')) {
+  const attendComponents = (elements: Iterable<Element>) => {
+    for (const { shadowRoot } of elements) {
       // A form answers with its control of that name.
       if (shadowRoot?.nodeType === 11) {
         attendInside(shadowRoot)
@@ -86,25 +148,79 @@ export function installGuestPasswords(top: Window): void {
     }
   }
 
+  const seeOff = () => {
+    const gone = present.map(ref => ref.deref()).filter(box => box && !box.isConnected) as Field[]
+
+    for (const box of gone) {
+      note(box)
+      left.add(box)
+      setTimeout(() => {
+        // Once more, for a value that the page set later than the field.
+        findSuccessors()
+        left.delete(box)
+        watch()
+      }, TAKEOVER_MS)
+    }
+
+    present = present.filter(ref => ref.deref()?.isConnected)
+  }
+
+  const findSuccessors = () => {
+    if (!left.size) {
+      return
+    }
+
+    for (const field of fieldsIn('input, textarea')) {
+      if (left.has(field) || isPasswordBox(field)) {
+        mark(field)
+      } else if (!boxes.has(field) && isTextField(field) && [...left].some(box => takesOver(field, box, before))) {
+        mark(field)
+      }
+    }
+  }
+
+  const onChanges = (records: MutationRecord[]) => {
+    for (const { oldValue, target } of records) {
+      if (oldValue?.toLowerCase() === 'password' && (target as Element).localName === 'input') {
+        note(target as HTMLInputElement)
+      }
+    }
+
+    seeOff()
+
+    if (left.size) {
+      for (const node of records.flatMap(({ addedNodes }) => [...addedNodes])) {
+        if (node.nodeType === 1) {
+          attendComponents([node as Element, ...(node as Element).querySelectorAll('*')])
+        }
+      }
+
+      findSuccessors()
+    }
+
+    watch()
+  }
+
   const look = () => {
-    onTypes(observer.takeRecords())
     trees = trees.filter(tree => tree.deref())
-    trees.forEach(tree => tree.deref()?.querySelectorAll<HTMLInputElement>('input[type="password" i]').forEach(note))
+    onChanges(observer.takeRecords())
+    fieldsIn('input[type="password" i]').forEach(note)
+    watch()
+
+    if (watching && !left.size) {
+      const fields = fieldsIn('input, textarea').filter(field => !boxes.has(field))
+      before = { fields: new WeakSet(fields), names: new Set(fields.map(field => field.id || field.name)) }
+      before.names.delete('')
+    }
   }
 
-  const tookPlace = ({ id, name, parentNode }: HTMLInputElement): boolean => {
-    const box = places.get(parentNode!)?.get(id || name)
-
-    return !!box && box.deref()?.parentNode !== parentNode
-  }
-
-  const isKnown = (field: HTMLInputElement): boolean => {
-    if (!boxes.has(field) && !held.has(field.value) && !tookPlace(field)) {
+  const isKnown = (field: Field): boolean => {
+    if (!boxes.has(field) && !held.has(field.value)) {
       return false
     }
 
-    // From here on, whatever is typed into it next.
-    boxes.add(field)
+    mark(field)
+    watch()
 
     return true
   }
@@ -115,7 +231,8 @@ export function installGuestPasswords(top: Window): void {
     path.forEach(node => node.nodeType === 11 && attend(node as ShadowRoot))
 
     if (event.type === 'beforeinput') {
-      isKnown(path[0] as HTMLInputElement)
+      findSuccessors()
+      isKnown(path[0] as Field)
     } else if (event.type === 'pointerdown') {
       attendInside((path[0].ownerDocument ?? path[0]) as Document)
       look()
@@ -135,7 +252,7 @@ export function installGuestPasswords(top: Window): void {
       look()
     }
 
-    if (isKnown(event.composedPath()[0] as HTMLInputElement)) {
+    if (isKnown(event.composedPath()[0] as Field)) {
       event.preventDefault()
     }
   }

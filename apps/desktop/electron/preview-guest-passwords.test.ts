@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeAll, expect, test } from 'vitest'
+import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 
 import { installGuestPasswords } from './preview-guest-passwords'
 
@@ -24,8 +24,19 @@ const fill = (field: HTMLInputElement, value = VALUE) => {
   field.value = value
 }
 
-beforeAll(() => installGuestPasswords(window))
-afterEach(() => document.body.replaceChildren())
+const settled = () => Promise.resolve()
+
+beforeAll(() => {
+  vi.useFakeTimers()
+  installGuestPasswords(window)
+})
+
+// Until nothing can take over from this test's boxes any more.
+afterEach(async () => {
+  document.body.replaceChildren()
+  await settled()
+  vi.advanceTimersByTime(5000)
+})
 
 test('remembers a box the page itself switched to plain text', () => {
   const box = add('<input type=password><input id=other>')
@@ -91,4 +102,122 @@ test('does not hide a short value that a code box happens to share, nor tell the
 
   expect(known(amount)).toBe(false)
   expect(heard).toBe(0)
+})
+
+/** The reveal, as a page draws it: what was there, what the user had typed, what
+ *  comes instead, and what that field shows when it arrives. */
+const swaps: [name: string, was: string, typed: string, now: string, shows: string][] = [
+  ['three characters, same id, new parent', '<label><input type=password id=a1></label>', 'Try', '<label><input id=a1></label>', 'Try'],
+  ['nothing typed yet, same id', '<p><input type=password id=a2></p>', '', '<p><input id=a2></p>', ''],
+  ['nothing typed yet, same name elsewhere', '<p><input type=password name=a3></p>', '', '<div><b><input name=a3></b></div>', ''],
+  ['same purpose', '<p><input type=password autocomplete=new-password></p>', '', '<p><input autocomplete=new-password></p>', ''],
+  ['one character, no name at all', '<p><input type=password></p>', 'x', '<div><input></div>', 'x'],
+  ['one character, another id', '<p><input type=password id=a4></p>', 'x', '<p><input id=a4-text></p>', 'x'],
+  ['a textarea', '<p><input type=password name=a5></p>', 'ab', '<p><textarea name=a5></textarea></p>', 'ab']
+]
+
+const draw = (root: Element | ShadowRoot, html: string, shows: string) => {
+  root.innerHTML = html
+  const field = root.querySelector<HTMLInputElement>('input, textarea')!
+  field.value = shows
+
+  return field
+}
+
+const typeOn = (field: HTMLInputElement) => {
+  field.dispatchEvent(new Event('beforeinput', { bubbles: true, composed: true }))
+  field.value += 'Sample912'
+}
+
+test.each(swaps)('knows the field that takes over at the swap: %s', async (_name, was, typed, now, shows) => {
+  for (const wait of [0, 16, 400]) {
+    draw(document.body, was, typed)
+    press(document.body)
+
+    if (wait) {
+      document.body.replaceChildren()
+      await settled()
+      vi.advanceTimersByTime(wait)
+    }
+
+    const shown = draw(document.body, now, shows)
+    await settled()
+    // Long after, and by then it says something else.
+    vi.advanceTimersByTime(5000)
+    typeOn(shown)
+
+    expect(known(shown)).toBe(true)
+    document.body.replaceChildren()
+    await settled()
+    vi.advanceTimersByTime(5000)
+  }
+})
+
+test('knows it in a component, one that is itself drawn anew, and in a blank frame', async () => {
+  const host = () => document.body.appendChild(document.createElement('x-form')).attachShadow({ mode: 'open' })
+  const first = host()
+  draw(first, '<p><input type=password id=b1></p>', 'Try')
+  press(document.body)
+  const inside = draw(first, '<p><input id=b1></p>', 'Try')
+  await settled()
+  typeOn(inside)
+  expect(known(inside)).toBe(true)
+
+  document.body.replaceChildren()
+  const second = host()
+  await settled()
+  // A component library draws its contents a moment after it is in the page.
+  const later = draw(second, '<p><input id=b1></p>', 'Try')
+  await settled()
+  typeOn(later)
+  expect(known(later)).toBe(true)
+
+  const frame = document.body.appendChild(document.createElement('iframe'))
+  frame.dispatchEvent(new Event('load'))
+  const page = frame.contentDocument!.body
+  draw(page, '<p><input type=password id=b2></p>', 'Try')
+  press(page)
+  const framed = draw(page, '<p><input id=b2></p>', 'Try')
+  await settled()
+  typeOn(framed)
+  expect(known(framed)).toBe(true)
+})
+
+test('knows password and repeat swapped together, through several toggles', async () => {
+  const form = (type: string) =>
+    `<div><input id=mail value=ab><input type=${type} name=c1><input type=${type} name=c2></div>`
+
+  const inputs = () => [...document.querySelectorAll('input')]
+  let values = ['', '']
+
+  for (let n = 0; n < 6; n++) {
+    document.body.innerHTML = form(n % 2 ? 'text' : 'password')
+    inputs().slice(1).forEach((field, at) => (field.value = values[at]))
+    await settled()
+
+    if (n % 2) {
+      expect(inputs().map(known)).toEqual([false, true, true])
+    }
+
+    press(document.body)
+    values = values.map((value, at) => value + 'ab'[at])
+    inputs().slice(1).forEach((field, at) => (field.value = values[at]))
+  }
+})
+
+test.each([
+  ['a search form', '<p><input id=d1 name=q value="reset steps"></p>'],
+  ['a sign-up form', '<p><input id=d2 name=first><input id=d3 name=mail value=ada@example.com></p>'],
+  ['a field without a name', '<p><input value="reset steps"></p>'],
+  ['the same user name again, which is also the password', '<p><input id=user value=ada><input id=d4></p>'],
+  ['a shared autocomplete=off', '<p><input id=d5 autocomplete=off value=1></p>']
+])('leaves the fields readable when the sign-in form becomes %s', async (_name, now) => {
+  document.body.innerHTML =
+    '<p><input id=user value=ada><input type=password id=pass name=pass autocomplete=off value=ada></p>'
+  press(document.body)
+  document.body.innerHTML = now
+  await settled()
+  vi.advanceTimersByTime(5000)
+
+  expect([...document.querySelectorAll('input')].map(known)).not.toContain(true)
 })

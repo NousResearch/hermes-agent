@@ -1,9 +1,9 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it } from 'vitest'
 
 import { PaneGroupContext, PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
-import { $composerPopout, setComposerPoppedOut } from '@/store/composer-popout'
+import { $composerPopout, $composerPopoutGesturesEnabled, setComposerPoppedOut } from '@/store/composer-popout'
 
 import { FloatingComposerSurface } from './floating-surface'
 import { claimFloatingComposer, pinFloatingComposerCapture } from './floating-target'
@@ -34,6 +34,9 @@ function Surface({ id, visible = true, groupId = id }: { id: string; visible?: b
   )
 }
 
+// Floating is opt-in (the dock lock is the default); these exercise the float.
+beforeEach(() => $composerPopoutGesturesEnabled.set(true))
+
 afterEach(async () => {
   cleanup()
   await act(async () => {})
@@ -55,7 +58,7 @@ it('shares one visible composer while preserving each editor and draft across ho
   const hostB = b.closest<HTMLElement>('[data-composer-owner]')!
   markActiveComposer('b')
   act(() => claimFloatingComposer('a'))
-  expect(getActiveComposer()).toBe('a')
+  expect(getActiveComposer('focus')).toBe('a')
   act(() => setComposerPoppedOut(true))
   expect(hostA.parentElement).toBe(globalThis.document.body)
   expect(hostA.style.display).toBe('contents')
@@ -71,7 +74,7 @@ it('shares one visible composer while preserving each editor and draft across ho
   })
   fireEvent.pointerMove(screen.getByTestId('pane-a'), { clientX: 100, clientY: 100 })
   expect(hostB.style.display).toBe('contents')
-  expect(getActiveComposer()).toBe('b')
+  expect(getActiveComposer('focus')).toBe('b')
   act(() => releaseCapture())
   fireEvent.keyDown(globalThis.document.body, { key: 'Tab' })
   fireEvent.focusIn(screen.getByRole('button', { name: 'Focus a' }))
@@ -98,11 +101,11 @@ it.each([false, true])('keeps pointer-selected ownership through delayed events 
   const paneB = screen.getByTestId('pane-b')
   fireEvent.pointerOver(paneB, { clientX: 500, clientY: 100 })
   fireEvent.pointerMove(paneB, { clientX: 500, clientY: 100 })
-  expect(getActiveComposer()).toBe('b')
+  expect(getActiveComposer('focus')).toBe('b')
 
   fireEvent.pointerOver(screen.getByTestId('pane-a'), { clientX: 500, clientY: 100 })
   fireEvent.focusIn(screen.getByRole('button', { name: 'Focus a' }))
-  expect(getActiveComposer()).toBe('b')
+  expect(getActiveComposer('focus')).toBe('b')
 })
 
 it('hands the floating recipient to a visible tab when its old tab hides or closes', async () => {

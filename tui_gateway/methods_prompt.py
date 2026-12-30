@@ -698,6 +698,27 @@ def _persist_session_row_for_submit(rid, session, text=None, display_kind=None, 
     return error
 
 
+def _drain_after_stop(rid, sid, session) -> None:
+    """Run a prompt queued after the Stop that settled this submit's turn. The Stop may have ended the wait for a
+    deferred build that is still running: the queued prompt waits for it as the stopped one would have (admitted
+    with no agent, it would be consumed as a missing-agent error)."""
+    if session.get("queued_prompt") and (ready := session.get("agent_ready")) is not None:
+        ready.wait(timeout=_agent_build_wait_cap())  # ty: ignore[unresolved-reference]  # server globals
+    _drain_queued_prompt(rid, sid, session)  # ty: ignore[unresolved-reference]  # server globals
+
+
+def _settle_failed_submit(rid, sid, session, claim, error: str, *, on_turn_thread: bool = False) -> None:
+    """Settle a submit whose turn failed before its body ran; a claim the user already stopped settles as cancelled
+    (``_settle_unstarted_turn``) and a prompt queued after that Stop still runs. Only the turn thread may wait for
+    the build: the RPC thread never blocks on it."""
+    if not _settle_unstarted_turn(sid, session, claim, error=error) or claim is None or claim.reason is None:  # ty: ignore[unresolved-reference]  # server globals
+        return
+    if on_turn_thread:
+        _drain_after_stop(rid, sid, session)
+    else:
+        _drain_queued_prompt(rid, sid, session)  # ty: ignore[unresolved-reference]  # server globals
+
+
 def _run_submit_turn_thread(rid, sid, session, *args) -> None:
     """prompt.submit's turn thread. Stop never frees a held claim, so a thread that dies before a turn worker
     took its claim over (``_run_thread`` is still this thread) releases it here instead of wedging ``running``."""
@@ -706,11 +727,11 @@ def _run_submit_turn_thread(rid, sid, session, *args) -> None:
         _run_after_agent_ready(rid, sid, session, *args)
     except BaseException as exc:
         if session.get("_run_thread") is threading.current_thread():  # ty: ignore[unresolved-reference]  # server globals
-            _settle_unstarted_turn(sid, session, claim, error=str(exc) or type(exc).__name__)  # ty: ignore[unresolved-reference]  # server globals
+            _settle_failed_submit(rid, sid, session, claim, str(exc) or type(exc).__name__, on_turn_thread=True)
         raise
 
 
-def _start_submit_turn_thread(sid, session, run_thread) -> None:
+def _start_submit_turn_thread(rid, sid, session, run_thread) -> None:
     """Publish and start prompt.submit's turn thread. The handle lets session.interrupt tell a live turn from a
     stuck ``running`` flag; a thread that never starts settles its submit's claim here (no one else will)."""
     claim, previous_thread = session.get("_turn_claim"), session.get("_run_thread")
@@ -720,7 +741,7 @@ def _start_submit_turn_thread(sid, session, run_thread) -> None:
     except BaseException as exc:
         if session.get("_run_thread") is run_thread:
             session["_run_thread"] = previous_thread
-        _settle_unstarted_turn(sid, session, claim, error=str(exc) or type(exc).__name__)  # ty: ignore[unresolved-reference]  # server globals
+        _settle_failed_submit(rid, sid, session, claim, str(exc) or type(exc).__name__)
         raise
 
 
@@ -734,8 +755,15 @@ def _run_after_agent_ready(
     # the user once past the slow threshold, and only errors when the build itself fails or the bounded cap
     # expires. See #63078.
     claim = session.get("_turn_claim")  # this submit's: it holds ``running`` until it settles
+    if claim is not None:
+        # The receipt is this thread's from here on; a synchronous submit failure answers the room by its RPC error.
+        claim.terminal_callback = hosted_terminal_callback
     err = _wait_agent_for_prompt(session, rid, sid)
-    if err:
+    with session["history_lock"]:
+        # Stop first: a build that failed after the Stop does not turn the cancelled turn into a failed one.
+        cancelled = bool(session.get("_turn_cancel_requested")) or (claim is not None and claim.reason is not None)
+        abandoned = cancelled or not session.get("running")
+    if err and not cancelled:
         # Terminal frame + retained snapshot (not a bare "error" event): the snapshot is
         # the only way resume shows this to a disconnected client.
         message = (err.get("error") or {}).get("message", "agent initialization failed")
@@ -745,16 +773,13 @@ def _run_after_agent_ready(
         _settle_unstarted_turn(sid, session, claim, error=message)  # ty: ignore[unresolved-reference]  # server globals
         _emit("session.info", sid, _session_info(session.get("agent"), session))
         return
-    with session["history_lock"]:
-        cancelled = bool(session.get("_turn_cancel_requested"))
-        abandoned = cancelled or not session.get("running")
     if abandoned:
         # Without this emit the turn vanishes silently after {"status": "streaming"}.
         _emit("error", sid, {"message": (
             "Turn cancelled before the agent was ready" if cancelled
             else "Session no longer running before the agent was ready")})
         if _settle_unstarted_turn(sid, session, claim) and cancelled:  # ty: ignore[unresolved-reference]  # server globals
-            _drain_queued_prompt(rid, sid, session)  # ty: ignore[unresolved-reference]  # a prompt queued after the Stop still runs
+            _drain_after_stop(rid, sid, session)
         return
     _run_prompt_submit(
         rid, sid, session, text, display_kind=display_kind, display_metadata=display_metadata,
@@ -1015,8 +1040,7 @@ def _(rid, params: dict) -> dict:
         internal_hosted_submit)
     if err is not None:
         return err
-    claim = session["_turn_claim"]
-    claim.terminal_callback = hosted_terminal_callback
+    claim = session["_turn_claim"]  # its hosted receipt is assigned once a turn thread owns it (_run_after_agent_ready)
     session["hud_turn"] = hud_turn  # only now: a queued or refused prompt never marks another's turn
     if turn_isolation:
         if turn_author:
@@ -1057,7 +1081,7 @@ def _(rid, params: dict) -> dict:
             isolated_response["error"].get("message", "unknown error"))
     if (err := _persist_session_row_for_submit(rid, session, text, display_kind, display_metadata)) is not None:
         # No turn thread will start, so neither resume nor the busy queue may see this rejected prompt as live.
-        _settle_unstarted_turn(sid, session, claim, error=err["error"]["message"])  # ty: ignore[unresolved-reference]  # server globals
+        _settle_failed_submit(rid, sid, session, claim, err["error"]["message"])
         return err
     # Capture before starting the worker: it consumes the staging dict and may finish before the RPC returns.
     staged_user = session.get("_submit_user_row") or {}
@@ -1071,7 +1095,7 @@ def _(rid, params: dict) -> dict:
             rid, sid, session, text, display_kind, display_metadata, hosted_terminal_callback, turn_author,
             hosted_images),
         daemon=True, name=f"prompt-submit-{sid}")
-    _start_submit_turn_thread(sid, session, run_thread)
+    _start_submit_turn_thread(rid, sid, session, run_thread)
     return _ok(rid, {"status": "streaming", **survivor_fields})
 
 

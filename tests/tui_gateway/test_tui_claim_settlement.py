@@ -18,6 +18,7 @@ import pytest
 
 from tui_gateway import server
 from tui_gateway.compute_host import ComputeHost
+from tui_gateway.host_supervisor import HostSupervisor
 from tui_gateway.turn_marker import record_turn_start
 from tests.tui_gateway.test_compute_host_turn_protocol import _session as _host_session
 from tests.tui_gateway.test_compute_host_turn_protocol import _wait
@@ -212,11 +213,14 @@ def _recording_agent(runs: list[str]):
                                  clear_interrupt=lambda: None, hard_interrupt=lambda *_a, **_kw: None)
 
 
+@pytest.mark.parametrize("parent_gen", [0, 1], ids=["first-stop", "after-idle-stop"])
 @pytest.mark.parametrize("warm", [False, True], ids=["cold", "warm"])
-def test_isolated_stop_during_startup_cancels_that_turn_and_a_queued_prompt_runs(turn_env, monkeypatch, warm):
+def test_isolated_stop_during_startup_cancels_that_turn_and_a_queued_prompt_runs(turn_env, monkeypatch, warm,
+                                                                                 parent_gen):
     """Turn isolation: a Stop while the child builds its first agent (cold) or installs the borrowed lease
     (warm) cancels the starting turn, and the prompt the parent queued after that Stop (carrying the
-    parent's bumped queue generation) still runs."""
+    parent's bumped queue generation) still runs. The child starts from the parent's generation, so an
+    earlier idle Stop in the parent (``parent_gen=1``) does not leave the two sides apart."""
     out = io.StringIO()
     host = ComputeHost(stdout=out, heartbeat_secs=0)
     sid, runs = "s1", []
@@ -235,14 +239,15 @@ def test_isolated_stop_during_startup_cancels_that_turn_and_a_queued_prompt_runs
 
     monkeypatch.setattr(host, "_ensure_server_session", ensure)
     try:
-        host.handle_frame({"type": "turn.start", "sid": sid, "request_id": "stopped", "prompt": "stopped"})
+        host.handle_frame({"type": "turn.start", "sid": sid, "request_id": "stopped", "prompt": "stopped",
+                           "queue_generation": parent_gen})
         assert entered.wait(_WAIT_S)
-        host.handle_frame({"type": "interrupt", "sid": sid, "request_id": "stop"})
+        host.handle_frame({"type": "interrupt", "sid": sid, "request_id": "stop", "stop": True})
         ack = _wait(out, lambda f: f["type"] == "interrupt.ack")
         release.set()
         stopped = _wait(out, lambda f: f["type"] == "turn.end" and f["request_id"] == "stopped")
         host.handle_frame({"type": "turn.start", "sid": sid, "request_id": "queued", "prompt": "queued",
-                           "queued_prompt_generation": 1})
+                           "queued_prompt_generation": parent_gen + 1, "queue_generation": parent_gen + 1})
         queued = _wait(out, lambda f: f["type"] in {"turn.end", "turn.error"} and f["request_id"] == "queued")
     finally:
         release.set()
@@ -254,3 +259,241 @@ def test_isolated_stop_during_startup_cancels_that_turn_and_a_queued_prompt_runs
     assert queued["type"] == "turn.end" and queued["interrupted"] is False, queued
     assert runs == ["queued"], f"stopped startup turn ran or the queued prompt was dropped: {runs}"
     assert not host._starting and not host._missed_stops
+
+
+def test_busy_correction_lets_a_starting_isolated_turn_run_and_the_queued_prompt_follow(turn_env, monkeypatch):
+    """``busy=interrupt`` during cold startup: the parent queues the second message and sends a busy correction
+    (``stop: false``), which never advanced the parent's generation. The child must neither cancel the starting
+    turn nor advance its own generation alone, or the queued message arrives stale and never runs."""
+    out = io.StringIO()
+    host = ComputeHost(stdout=out, heartbeat_secs=0)
+    sid, runs = "s1", []
+    agent = _recording_agent(runs)
+    entered, release = threading.Event(), threading.Event()
+    real_ensure = host._ensure_server_session
+
+    def ensure(srv, frame):
+        if frame["request_id"] == "first":
+            entered.set()
+            assert release.wait(_WAIT_S)
+        srv._sessions.setdefault(sid, _host_session(agent))
+        return real_ensure(srv, frame)
+
+    monkeypatch.setattr(host, "_ensure_server_session", ensure)
+    try:
+        host.handle_frame({"type": "turn.start", "sid": sid, "request_id": "first", "prompt": "first",
+                           "queue_generation": 0})
+        assert entered.wait(_WAIT_S)
+        host.handle_frame({"type": "interrupt", "sid": sid, "request_id": "busy", "stop": False})
+        ack = _wait(out, lambda f: f["type"] == "interrupt.ack")
+        release.set()
+        first = _wait(out, lambda f: f["type"] in {"turn.end", "turn.error"} and f["request_id"] == "first")
+        host.handle_frame({"type": "turn.start", "sid": sid, "request_id": "queued", "prompt": "queued",
+                           "queued_prompt_generation": 0, "queue_generation": 0})
+        queued = _wait(out, lambda f: f["type"] in {"turn.end", "turn.error"} and f["request_id"] == "queued")
+    finally:
+        release.set()
+        server._sessions.pop(sid, None)
+        host.close()
+
+    assert ack["applied"] is False
+    assert first["type"] == "turn.end" and first["interrupted"] is False, first
+    assert queued["type"] == "turn.end" and queued["interrupted"] is False, queued
+    assert runs == ["first", "queued"], runs
+
+
+def test_busy_correction_on_a_warm_child_keeps_the_parents_queue_generation(turn_env):
+    out = io.StringIO()
+    host = ComputeHost(stdout=out, heartbeat_secs=0)
+    sid, runs = "s1", []
+    session = server._sessions[sid] = _host_session(_recording_agent(runs))
+    session.update(_queued_prompt_generation=3, _queue_generation_seeded=True)
+    try:
+        host.handle_frame({"type": "interrupt", "sid": sid, "request_id": "busy", "stop": False})
+        _wait(out, lambda f: f["type"] == "interrupt.ack")
+        assert session["_queued_prompt_generation"] == 3, "a busy correction advanced the child alone"
+        host.handle_frame({"type": "interrupt", "sid": sid, "request_id": "stop", "stop": True})
+        _wait(out, lambda f: f["type"] == "interrupt.ack" and f["request_id"] == "stop")
+        assert session["_queued_prompt_generation"] == 4, "the user's Stop advances both sides"
+        host.handle_frame({"type": "turn.start", "sid": sid, "request_id": "queued", "prompt": "queued",
+                           "queued_prompt_generation": 4, "queue_generation": 4})
+        queued = _wait(out, lambda f: f["type"] in {"turn.end", "turn.error"} and f["request_id"] == "queued")
+    finally:
+        server._sessions.pop(sid, None)
+        host.close()
+    assert queued["type"] == "turn.end" and queued["interrupted"] is False and runs == ["queued"], queued
+
+
+def test_parent_frames_carry_its_queue_generation_and_mark_busy_corrections(monkeypatch):
+    session = {"history_lock": threading.Lock(), "_queued_prompt_generation": 2, "session_key": "k"}
+    monkeypatch.setattr(server, "_session_cwd", lambda _s: "/")
+    frame = server._compute_host_turn_frame("r", "sid", session, "hi")
+    assert frame["queue_generation"] == 2
+
+    sent: list[dict] = []
+    supervisor = HostSupervisor.__new__(HostSupervisor)
+    monkeypatch.setattr(supervisor, "start", lambda: None, raising=False)
+    monkeypatch.setattr(supervisor, "_send_frame", sent.append, raising=False)
+    supervisor.interrupt("sid", stop=False)
+    supervisor.interrupt("sid", request_id="stop")
+    assert [f["stop"] for f in sent] == [False, True]
+
+
+@pytest.fixture
+def deferred_build(stop_window, monkeypatch):
+    """prompt.submit while the agent build is still running: the turn thread waits in _wait_agent_for_prompt."""
+    agent, session, emitted, pause = stop_window
+    pause.release.set()
+    session["agent"], session["agent_ready"] = None, threading.Event()
+    monkeypatch.setattr(server, "_start_agent_build", lambda *_a, **_kw: None)
+    monkeypatch.setattr(server, "_restart_completed_failed_agent_build", lambda *_a, **_kw: True)
+    return agent, session, emitted
+
+
+def _wait_settled(session) -> None:
+    _wait_for(lambda: not session["running"] and session.get("_turn_claim") is None, "the stopped turn to settle")
+
+
+def test_prompt_queued_after_a_stop_during_a_deferred_build_waits_for_the_build(deferred_build, monkeypatch):
+    agent, session, emitted = deferred_build
+    monkeypatch.setattr(server, "_AGENT_BUILD_WAIT_SLICE", 0.5)  # the Stop is noticed after the queueing
+    assert _submit("first")["result"]["status"] == "streaming"
+    assert _stop()["result"]["status"] == "interrupted"
+    with session["history_lock"]:
+        server._enqueue_prompt(session, "second", None)
+    _wait_settled(session)
+    session["agent"] = agent  # the build finishes after the Stop
+    session["agent_ready"].set()
+
+    _wait_for(lambda: agent.runs and _idle(session), "the queued prompt to run once the build finished")
+    assert agent.runs == [("second", False)]
+    assert not any(event == "message.complete" and payload.get("status") == "error" for event, payload in emitted)
+
+
+def test_build_failure_after_a_stop_settles_the_stopped_turn_as_cancelled(deferred_build, restores, monkeypatch):
+    """The Stop lands, then the build fails inside the same wait slice: the turn was cancelled, not failed. Its
+    attachments are dropped, its one-shots undone, and a prompt queued after the Stop is drained."""
+    _agent, session, emitted = deferred_build
+    monkeypatch.setattr(server, "_AGENT_BUILD_WAIT_SLICE", 60.0)
+    session.update(attached_images=["/stopped.png"], attached_media=["/stopped.ogg"])
+    once = {"model": "base-model"}
+    session["one_turn_model_restore"] = once
+    session["moa_one_shot_restore"] = {"override": None, "model": "base-model", "provider": "base"}
+    assert _submit("first")["result"]["status"] == "streaming"
+    assert _stop()["result"]["status"] == "interrupted"
+    with session["history_lock"]:
+        server._enqueue_prompt(session, "second", None)
+    session["agent_error"] = "MCP init boom"
+    session["agent_ready"].set()
+
+    _wait_for(lambda: _idle(session) and not session.get("queued_prompt"), "the stopped turn to settle and drain")
+    assert session["attached_images"] == [] and session["attached_media"] == [], "the stopped prompt's files came back"
+    assert restores == [("once", once), ("moa", "base-model --provider base")]
+    first_terminal = next(payload for event, payload in emitted if event in {"message.complete", "error"})
+    assert "cancelled" in str(first_terminal.get("message", "")).lower(), first_terminal
+
+
+def _hosted_submit(receipts: list) -> dict:
+    task = {"room_id": "r", "task_id": "t", "thread_id": "th", "turn_id": "tu", "member_id": "m", "owner": "o",
+            "execution_generation": 1}
+    return server._methods["prompt.submit"]("1", {
+        "session_id": "sid", "text": "hosted", "_hosted_task": task, "_hosted_terminal_callback": receipts.append})
+
+
+def test_hosted_build_failure_after_a_stop_answers_cancelled(deferred_build, monkeypatch):
+    _agent, session, _emitted = deferred_build
+    monkeypatch.setattr(server, "_AGENT_BUILD_WAIT_SLICE", 60.0)
+    session["source"] = "bot_room"
+    receipts: list[dict] = []
+    assert _hosted_submit(receipts)["result"]["status"] == "streaming"
+    assert _stop()["result"]["status"] == "interrupted"
+    session["agent_error"] = "MCP init boom"
+    session["agent_ready"].set()
+    _wait_for(lambda: _idle(session), "the stopped hosted turn to settle")
+    assert receipts == [{"status": "cancelled", "text": ""}]
+
+
+@pytest.mark.parametrize("failure", ["storage", "thread_start"])
+def test_synchronous_hosted_submit_failure_answers_only_through_the_rpc(stop_window, monkeypatch, failure):
+    """No turn thread owns the turn yet: the room driver learns of the failure from the RPC alone (and requeues),
+    never from a durable ``failed`` receipt that takes its fence away first."""
+    _agent, session, _emitted, pause = stop_window
+    pause.release.set()
+    session["source"] = "bot_room"
+    receipts: list[dict] = []
+    if failure == "storage":
+        monkeypatch.setattr(server, "_persist_session_row_for_submit",
+                            lambda rid, *_a, **_kw: server._err(rid, 5072, "storage down"))
+        assert _hosted_submit(receipts)["error"]["code"] == 5072
+    else:
+        real_thread = threading.Thread
+
+        class _Thread(real_thread):
+            def start(self):
+                if self.name.startswith("prompt-submit-"):
+                    raise RuntimeError("can't start new thread")
+                super().start()
+
+        class _Threading:
+            Thread = _Thread
+
+            def __getattr__(self, name):
+                return getattr(threading, name)
+
+        monkeypatch.setattr(server, "threading", _Threading())
+        with pytest.raises(RuntimeError, match="can't start"):
+            _hosted_submit(receipts)
+    assert receipts == [], receipts
+    assert session["running"] is False and session.get("_turn_claim") is None
+
+
+def test_stopped_notification_turn_leaves_the_users_pending_one_shots(stop_window, restores):
+    """``/moa`` (or ``/model --once``) armed for the user's next prompt: a notification turn that claims the session
+    first and is stopped before admission must not undo it; the question sent next still runs on it."""
+    agent, session, _emitted, pause = stop_window
+    once, moa = {"model": "base-model"}, {"override": None, "model": "base-model", "provider": "base"}
+    session["one_turn_model_restore"], session["moa_one_shot_restore"] = once, moa
+    assert server._notif_claim_turn(session)
+    claimant = threading.Thread(
+        target=server._notif_submit, args=("r-wake", "sid", session, "wake", "test wake"), daemon=True)
+    claimant.start()
+    _stop_in_admission(session, pause)
+    pause.release.set()
+    claimant.join(_WAIT_S)
+    _wait_for(lambda: _idle(session), "the stopped notification turn to settle")
+    assert agent.runs == [] and restores == []
+    assert session["one_turn_model_restore"] is once and session["moa_one_shot_restore"] is moa
+
+
+def test_stopped_slash_loop_turn_undoes_only_the_override_its_command_armed(stop_window, restores, monkeypatch):
+    agent, session, _emitted, pause = stop_window
+    once = {"model": "user-model"}
+    session["one_turn_model_restore"] = once  # the user's, for their own next prompt
+    loop_moa = {"override": None, "model": "base-model", "provider": "base"}
+
+    def dispatch(_rid, _params):
+        session["moa_one_shot_restore"] = loop_moa  # the /loop command's own /moa
+        return {"result": {"type": "send", "message": "ask the panel"}}
+
+    class _Loop:
+        state = None
+
+        def abandon_tick(self, **_kw):
+            pass
+
+        def complete_tick(self, _reply):
+            raise AssertionError("no reply answers a stopped tick")
+
+    monkeypatch.setitem(server._methods, "command.dispatch", dispatch)
+    monkeypatch.setattr(server, "_publish_session_control_snapshot", lambda *_a, **_kw: None)
+    assert server._notif_claim_turn(session)
+    tick = threading.Thread(
+        target=server._notif_slash_loop_tick, args=("r-loop", "sid", session, _Loop(), "/moa ask"), daemon=True)
+    tick.start()
+    _stop_in_admission(session, pause)
+    pause.release.set()
+    tick.join(_WAIT_S)
+    _wait_for(lambda: _idle(session), "the stopped loop turn to settle")
+    assert agent.runs == []
+    assert restores == [("moa", "base-model --provider base")]
+    assert session["one_turn_model_restore"] is once

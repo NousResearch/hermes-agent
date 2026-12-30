@@ -188,16 +188,32 @@ class ComputeHost:
             raise
         self._track_turn_future(future, sid)
 
-    def _forget_starting(self, sid: str, claim: TurnClaim, *, take_missed: bool = False) -> int:
-        """Drop a starting turn's claim. ``take_missed``: return the Stops missed for ``sid`` (counted once); they
-        are discarded too once no turn for ``sid`` is still starting."""
+    def _forget_starting(self, sid: str, claim: TurnClaim) -> None:
+        """Drop a starting turn's claim; the Stops missed for ``sid`` go once no turn for it is still starting."""
         with self._starting_lock:
-            starting = self._starting.get(sid) or []
-            if claim in starting:
-                starting.remove(claim)
-            if not starting:
-                self._starting.pop(sid, None)
-            return self._missed_stops.pop(sid, 0) if take_missed or not starting else 0
+            self._drop_starting(sid, claim, take_missed=False)
+
+    def _drop_starting(self, sid: str, claim: TurnClaim, *, take_missed: bool) -> int:
+        """Under ``_starting_lock``. ``take_missed``: return the Stops missed for ``sid`` (counted once)."""
+        starting = self._starting.get(sid) or []
+        if claim in starting:
+            starting.remove(claim)
+        if not starting:
+            self._starting.pop(sid, None)
+        return self._missed_stops.pop(sid, 0) if take_missed or not starting else 0
+
+    def _take_queue_generation(self, sid: str, session: dict, claim: TurnClaim, baseline: Any) -> int:
+        """Under ``history_lock``: the session's queue generation once this turn stops starting up. The parent
+        owns the queue, so a session not yet seeded starts from the parent's generation (``baseline``, read when
+        the frame was built); a Stop that reached a starting turn before the session was seeded (it is
+        missed) counts once on top, as the parent's latch counted it. A seeded session counts its own Stops."""
+        with self._starting_lock:  # the seeded flag flips under the lock _handle_interrupt counts missed Stops in
+            missed = self._drop_starting(sid, claim, take_missed=True)
+            seeded = bool(session.get("_queue_generation_seeded"))
+            own = int(session.get("_queued_prompt_generation", 0))
+            current = (int(baseline) if baseline is not None and not seeded else own) + missed
+            session["_queued_prompt_generation"], session["_queue_generation_seeded"] = current, True
+            return current
 
     def _guarded(
         self, frame: dict[str, Any], error_kind: str, body: Callable, *,
@@ -214,12 +230,18 @@ class ComputeHost:
             self._reply(error_kind, sid, request_id, **error_extra, message=str(exc))
 
     def _handle_interrupt(self, frame: dict[str, Any]) -> None:
+        # A busy correction (``stop: false``) only interrupts the live turn: the parent's generation stayed put and
+        # a turn still starting up runs, as in process (the drained correction follows it).
+        stop = frame.get("stop") is not False
+
         def body(server: Any, sid: str, request_id: Any) -> None:
             with self._starting_lock:
                 session = server._sessions.get(sid)
-                starting = list(self._starting.get(sid) or ())
-                if session is None and starting:
-                    # The parent's Stop latch bumped its queue generation; the session built next counts it.
+                starting = list(self._starting.get(sid) or ()) if stop else []
+                missed = bool(starting) and (session is None or not session.get("_queue_generation_seeded"))
+                if missed:
+                    # The parent's Stop latch bumped its queue generation; seeding the session counts it
+                    # (_take_queue_generation), so the session's own latch below must not count it again.
                     self._missed_stops[sid] = self._missed_stops.get(sid, 0) + 1
             for claim in starting:  # a turn still starting up never runs its body
                 claim.cancel("session interrupted", tool_reason=None)
@@ -229,7 +251,7 @@ class ComputeHost:
                 return
             # In the child the shared helper interrupts the local agent and releases this
             # process's pending clarify Event (the parent only has a metadata mirror).
-            server._interrupt_session_turn(sid, session)
+            server._interrupt_session_turn(sid, session, advance_queue_generation=stop and not missed)
             self._reply("interrupt.ack", sid, request_id, applied=True, applied_ns=now_ns())
         self._guarded(frame, "interrupt.ack", body, applied=False)
 
@@ -277,10 +299,7 @@ class ComputeHost:
             text = frame["text"] if "text" in frame else frame.get("prompt", "")
             inflight = frame["text"] if "text" in frame else frame.get("prompt")
             with session["history_lock"]:
-                # Stops that arrived before this session existed count once toward its generation, as the parent's did.
-                current_gen = int(session.get("_queued_prompt_generation", 0)) + self._forget_starting(
-                    sid, claim, take_missed=True)
-                session["_queued_prompt_generation"] = current_gen
+                current_gen = self._take_queue_generation(sid, session, claim, frame.get("queue_generation"))
                 queued_gen = frame.get("queued_prompt_generation")
                 if queued_gen is not None and current_gen != int(queued_gen):
                     self._reply("turn.end", sid, request_id, interrupted=True, ended_ns=now_ns())

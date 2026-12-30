@@ -1,0 +1,23 @@
+name: hermui-graphite
+title: HermUI Graphite
+repo: https://github.com/plnsi/hermui
+sha: eb0428a2bfc5a982b9416db5de6d46e84280c107
+subdir: ui/graphite
+description: "Minimal Hermes Desktop theme inspired by ChatGPT: light and dark palettes, one quiet surface, a pill composer, accent-tinted user messages, Lucide icons, and your Appearance accent color. Not affiliated with, endorsed by or sponsored by OpenAI or Nous Research. ChatGPT is a trademark of OpenAI. Disclosure - registers one theme through THEMES_AREA and adds one stylesheet that restyles native Desktop surfaces by selecting the app's data-slot / data-tree-group markup hooks and paints Lucide icons over the built-in pixel set with CSS masks; the script adds the style element and watches the root data-hermes-theme attribute to follow the optional CLI skin (the skin is a plain YAML file users copy into ~/.hermes/skins themselves) and reassigns that attribute to refresh the theme. No network calls, no storage, no credentials, no DOM queries of app elements, no patched functions, no tools, hooks, middleware or env vars."
+maintainer: plnsi
+tier: community
+category: desktop
+requires_hermes: "==1.0.5"
+version: "1.0.0"
+docs_url: https://github.com/plnsi/hermui/tree/main/ui/graphite#readme
+image: https://raw.githubusercontent.com/plnsi/hermui/eb0428a2bfc5a982b9416db5de6d46e84280c107/docs/assets/looks/graphite-banner.png
+screenshots:
+  - https://raw.githubusercontent.com/plnsi/hermui/eb0428a2bfc5a982b9416db5de6d46e84280c107/docs/assets/graphite-chat-light.webp
+  - https://raw.githubusercontent.com/plnsi/hermui/eb0428a2bfc5a982b9416db5de6d46e84280c107/docs/assets/graphite-chat-dark.webp
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -405,6 +405,11 @@ export const hydrateVoiceMode = async (
   }
 }
 
+/** The config version a reply names, or null when it names none (a failed read). 0 beside an `mcp_rev` is a real
+ *  version: the session's profile has no config.yaml yet, and creating it is a change like any other. */
+const configBaseline = (r: ConfigMtimeResponse | null): null | number =>
+  r?.mtime || r?.mcp_rev ? Number(r.mtime ?? 0) : null
+
 export function useConfigSync({
   gw,
   setBellOnComplete,
@@ -413,7 +418,7 @@ export function useConfigSync({
   setVoiceRecordKey,
   sid
 }: UseConfigSyncOptions) {
-  const mtimeRef = useRef(0)
+  const mtimeRef = useRef<null | number>(null)
   const mcpRevRef = useRef<McpRevState>({ accepted: '', inFlight: false })
 
   useEffect(() => {
@@ -432,9 +437,9 @@ export function useConfigSync({
     void hydrateVoiceMode(gw, setVoiceEnabled, scope)
     quietRpc<ConfigMtimeResponse>(gw, 'config.get', { key: 'mtime', session_id: sid }).then(r => {
       if (!scope.isCurrent()) {return}
-      mtimeRef.current = Number(r?.mtime ?? 0)
+      mtimeRef.current = configBaseline(r)
       // Seed the MCP revision baseline too: after a normal boot mtime is
-      // already non-zero, so the poller's baseline branch never runs, and an
+      // already known, so the poller's baseline branch never runs, and an
       // unset baseline would make the FIRST cosmetic write (mtime bump, same
       // mcp_rev) look like an MCP change and fire a needless reload.mcp.
       mcpRevRef.current.accepted = String(r?.mcp_rev ?? '')
@@ -460,11 +465,9 @@ export function useConfigSync({
         const next = Number(r?.mtime ?? 0)
         const nextMcpRev = String(r?.mcp_rev ?? '')
 
-        if (!mtimeRef.current) {
-          if (next) {
-            mtimeRef.current = next
-            mcpRevRef.current.accepted = nextMcpRev
-          }
+        if (mtimeRef.current === null) {
+          mtimeRef.current = configBaseline(r)
+          mcpRevRef.current.accepted = nextMcpRev
 
           return
         }

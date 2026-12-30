@@ -1,3 +1,7 @@
+import { PassThrough } from 'node:stream'
+
+import { renderSync } from '@hermes/ink'
+import { createElement } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $uiState, patchUiState, resetUiState } from '../app/uiStore.js'
@@ -9,7 +13,8 @@ import {
   normalizeIndicatorStyle,
   normalizeMouseTracking,
   normalizeStatusBar,
-  syncMcpReload
+  syncMcpReload,
+  useConfigSync
 } from '../app/useConfigSync.js'
 import { $programResumeEnabled } from '../lib/programResume.js'
 
@@ -609,5 +614,96 @@ describe('hydrateVoiceMode (T9)', () => {
     request.mockClear()
     await hydrateVoiceMode({ isCanonical: false, request } as never, setVoiceEnabled, { isCurrent: () => true, sid: 's1' })
     expect(request).not.toHaveBeenCalled()
+  })
+})
+
+describe('useConfigSync config poll', () => {
+  // Each reply answers one config.get mtime: the session's opening read, then one per poll.
+  const poll = async (replies: unknown[]) => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    resetUiState()
+    patchUiState({ sid: 's1' })
+    const calls: string[] = []
+
+    const request = vi.fn(async (method: string, params: { key?: string; rev?: string }) => {
+      if (method === 'reload.mcp') {
+        calls.push(`reload ${params.rev}`)
+
+        return { loaded_rev: params.rev, status: 'reloaded' }
+      }
+
+      if (params.key === 'mtime') {
+        return replies.shift()
+      }
+
+      if (params.key === 'full') {
+        calls.push('hydrate')
+      }
+
+      return null
+    })
+
+    const gw = { request } as any
+    const setBellOnComplete = vi.fn()
+    const setVoiceEnabled = vi.fn()
+
+    const Probe = () => {
+      useConfigSync({ gw, setBellOnComplete, setVoiceEnabled, sid: 's1' })
+
+      return null
+    }
+
+    const stream = () => Object.assign(new PassThrough(), { columns: 80, isTTY: false, rows: 24 }) as any
+    const settle = () => new Promise(resolve => setTimeout(resolve, 20))
+
+    const view = renderSync(createElement(Probe), {
+      patchConsole: false,
+      stderr: stream(),
+      stdin: stream(),
+      stdout: stream()
+    })
+
+    try {
+      while (!calls.length) {
+        await settle() // mounted: the opening reads went out
+      }
+
+      expect(calls.splice(0)).toEqual(['hydrate'])
+
+      while (replies.length) {
+        vi.advanceTimersByTime(5000)
+        await settle()
+      }
+
+      return calls
+    } finally {
+      view.unmount()
+      vi.useRealTimers()
+      resetUiState()
+    }
+  }
+
+  const absent = { mcp_rev: 'none', mtime: 0 }
+
+  it.each([
+    ['the opening read', absent],
+    ['a poll after a failed opening read', null]
+  ])('loads the first MCP config of a profile that had no config.yaml, once: absence seen by %s', async (_name, opening) => {
+    const created = { mcp_rev: 'servers', mtime: 7 }
+
+    expect(await poll([opening, absent, created, created])).toEqual(['reload servers', 'hydrate'])
+  })
+
+  it('applies a first config.yaml without MCP servers and leaves MCP alone', async () => {
+    expect(await poll([absent, { mcp_rev: 'none', mtime: 7 }])).toEqual(['hydrate'])
+  })
+
+  it.each([
+    ['no reply', null],
+    ['a reply that could not read the version', { mtime: 0 }]
+  ])('takes no baseline from %s', async (_name, failed) => {
+    const current = { mcp_rev: 'servers', mtime: 7 }
+
+    expect(await poll([failed, failed, current, current])).toEqual([])
   })
 })

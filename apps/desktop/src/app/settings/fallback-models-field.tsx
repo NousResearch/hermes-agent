@@ -7,14 +7,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { getGlobalModelOptions, type ProfileScope, profileScopeKey } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { ChevronDown, ChevronUp, Plus, X } from '@/lib/icons'
-import { catalogProviderMatches, findCatalogProvider } from '@/lib/model-options'
 import { cn } from '@/lib/utils'
 import { $customModels, withCustomModels } from '@/store/custom-models'
 
 import { CONTROL_TEXT } from './constants'
-import { displayProviders } from './delegation-model-provider-field'
 import { ModelSelect } from './model-select'
 import { useSettingsRequestScope } from './profile-scope'
+import { endpointKey, providerSelectOptions, resolveCatalogProvider } from './provider-identity'
 import { SettingsAddRow, SettingsCard, SettingsEmptyRow } from './settings-card'
 
 // An entry is `{provider, model}` plus whatever routing the user hand-wrote
@@ -80,9 +79,8 @@ function entriesEqual(a: FallbackEntry[], b: FallbackEntry[]): boolean {
   return a.length === b.length && a.every((entry, index) => JSON.stringify(entry) === JSON.stringify(b[index]))
 }
 
-// One endpoint in the form the catalog compares it by: trimmed, no trailing slash, lower case.
-function endpointKey(url: unknown): string {
-  return typeof url === 'string' ? url.trim().replace(/\/+$/, '').toLowerCase() : ''
+function rowBaseUrl(entry: FallbackEntry): string | undefined {
+  return typeof entry.base_url === 'string' ? entry.base_url : undefined
 }
 
 const ROW_LAYOUT = {
@@ -205,19 +203,15 @@ export function FallbackModelsField({
         const previous = item.owner
         const lowered = previous.toLowerCase()
 
-        // One provider is saved under several names (`custom:<key>` for the catalog's `<key>`,
-        // another letter case). Resolve the saved name to its own catalog row, exact id first:
-        // only picking that row again is not a switch.
-        const current =
-          providers.find(provider => provider.slug.toLowerCase() === lowered) ??
-          providers.find(
-            provider => catalogProviderMatches(provider, previous) || catalogProviderMatches(provider, lowered)
-          )
+        // Resolve the saved name with exact/case-insensitive IDs ahead of aliases and display names,
+        // using the row's base_url to disambiguate duplicate names.
+        const baseUrl = rowBaseUrl(item.entry)
+        const current = resolveCatalogProvider(providers, previous, baseUrl)
 
         // Bare `custom`, and a name the catalog does not list, are identified by the endpoint on
         // the row: the provider that serves that endpoint is the one the row already calls. Two
         // providers on one endpoint differ by key or protocol, so the endpoint then names neither.
-        const endpoint = endpointKey(item.entry.base_url)
+        const endpoint = endpointKey(baseUrl)
         const serving = endpoint ? providers.filter(provider => endpointKey(provider.api_url) === endpoint) : []
 
         const servesEndpoint =
@@ -225,12 +219,17 @@ export function FallbackModelsField({
 
         const sameProvider = entry.provider === previous || current?.slug === entry.provider || servesEndpoint
 
-        if (previous && !sameProvider) {
+        if (previous && sameProvider && (Boolean(entry._fallback_key_id) || Boolean(entry.api_key))) {
+          // Keep the stored provider spelling on confirmed same-provider reselection so the backend's
+          // endpoint check and env-ref restoration recognize the original row.
+          entry.provider = previous
+        } else if (previous && !sameProvider) {
           // These overrides belong to the outgoing endpoint, not the new provider. A row that had
           // no provider yet has no endpoint to leave, so completing it keeps what was written.
           for (const key of [
             'base_url',
             'api_key',
+            '_fallback_key_id',
             'api',
             'key_env',
             'api_key_env',
@@ -265,8 +264,7 @@ export function FallbackModelsField({
 
   const renderRow = (item: FallbackRow, index: number) => {
     const { entry, id } = item
-    const providerRow =
-      providers.find(provider => provider.slug === entry.provider) ?? findCatalogProvider(providers, entry.provider)
+    const providerRow = resolveCatalogProvider(providers, entry.provider, rowBaseUrl(entry))
     const isCard = variant === 'card'
     const layout = ROW_LAYOUT[variant]
 
@@ -309,11 +307,13 @@ export function FallbackModelsField({
             <SelectValue placeholder={m.provider} />
           </SelectTrigger>
           <SelectContent>
-            {(modelOptions.isPending ? providers : displayProviders(providers, entry.provider)).map(provider => (
-              <SelectItem key={provider.slug} value={provider.slug}>
-                {provider.name}
-              </SelectItem>
-            ))}
+            {(modelOptions.isPending ? providers : providerSelectOptions(providers, entry.provider, providerRow)).map(
+              provider => (
+                <SelectItem key={provider.slug} value={provider.slug}>
+                  {provider.name}
+                </SelectItem>
+              )
+            )}
           </SelectContent>
         </Select>
         {isCard ? (

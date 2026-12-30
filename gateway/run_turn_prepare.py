@@ -274,6 +274,9 @@ def _resolve_channel_runtime(runner, source, model, runtime_kwargs, keep_model=F
 
 
 class GatewayTurnPrepareMixin:
+    if TYPE_CHECKING:
+        def _clear_session_env(self, tokens: list) -> None: ...
+
     def _run_still_current_fn(self, session_key: Optional[str], run_generation: Optional[int]) -> Callable[[], bool]:
         """Predicate: does this run's generation still own ``session_key``? (always True when untracked)."""
         def _run_still_current() -> bool:
@@ -531,10 +534,16 @@ class GatewayTurnPrepareMixin:
         else:
             # Internal wakes observe reset policy without counting as user activity, or periodic
             # notifications keep the routing key alive across every daily/idle boundary.
+            # The touch is not saved here: the turn's crash-marker write rewrites this same row a
+            # few ms later and carries it, and a turn that writes no marker saves it at that step.
+            # A turn that ends before that step leaves it in memory, for the route's next write.
+            touch = not bool(getattr(event, "internal", False))
             session_entry = await run_store_setup(
                 self, self.async_session_store.get_or_create_session,
-                source, touch_activity=not bool(getattr(event, "internal", False)),
+                source, touch_activity=touch, persist_touch=not touch,
             )
+            if touch:
+                event._unsaved_touch = session_entry.session_key
         session_key = session_entry.session_key
         claim = getattr(event, "_claimed_owner", None)
         if claim is not None:
@@ -945,10 +954,13 @@ class GatewayTurnPrepareMixin:
         _marked = await self._mark_durable_active_turn(
             event, session_entry.session_key, expected_session_id=session_entry.session_id,
         )
+        if not _marked:
+            from gateway.run_turn_setup_guard import save_unsaved_touch
+            await save_unsaved_touch(self, event)
         end_if_stopped(self, event, _quick_key, run_generation)
         if not _marked and self._reply_is_private(event) and not await self._private_turn_may_start(session_entry.session_key):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             logger.warning("Not starting a private-reply turn for %s: its session's restart marker stands", session_key)
-            self._clear_session_env(_session_env_tokens)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            self._clear_session_env(_session_env_tokens)
             from gateway.session_results import record_unexecuted_failure
             return record_unexecuted_failure(t("gateway.errors.history_unavailable")), _session_env_tokens
 
@@ -962,6 +974,10 @@ class GatewayTurnPrepareMixin:
             history = await self._hmwa_run_session_hygiene(
                 event, source, session_entry, session_key, history, _quick_key, run_generation,
             )
+            if history is None:
+                self._clear_session_env(_session_env_tokens)
+                from gateway.session_results import record_unexecuted_failure
+                return record_unexecuted_failure(t("gateway.busy.compressing_history")), _session_env_tokens
         except TranscriptReadError:
             self._clear_session_env(_session_env_tokens)
             from gateway.session_results import record_unexecuted_failure

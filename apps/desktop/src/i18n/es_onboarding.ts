@@ -82,6 +82,7 @@ export const esOnboarding: TranslationOverrides['onboarding'] = {
   pasteAuthCode: 'Pegar código de autorización o URL de callback',
   reopenAuthPage: 'Volver a abrir página de autorización',
   waitingAuthorize: 'Esperando tu autorización...',
+  runOnMachine: machine => `Ejecútalo en ${machine}, no en este equipo.`,
   externalPending: provider =>
     `${provider} inicia sesión con su propia CLI. Ejecuta este comando en una terminal y luego vuelve y elige "Ya inicié sesión":`,
   qwenOAuthDiscontinued:
@@ -91,6 +92,8 @@ export const esOnboarding: TranslationOverrides['onboarding'] = {
   reopenVerification: 'Volver a abrir página de verificación',
   copy: 'Copiar',
   defaultModel: 'Modelo predeterminado',
+  defaultReadyDesc: 'Puedes cambiar tu modelo predeterminado ahora o en cualquier momento desde el compositor.',
+  defaultUnchangedDesc: 'Tu modelo predeterminado no se cambió. Los nuevos modelos ya están disponibles en el selector.',
   freeTier: 'Nivel gratis',
   pro: 'Pro',
   free: 'Gratis',

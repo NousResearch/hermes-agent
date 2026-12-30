@@ -1,12 +1,13 @@
 name: rocketchat-platform
 repo: https://github.com/HalfbitStudio/hermes-plugin-rocketchat
-sha: 989a04cd5f09e57bdd88997940cd18e4d58415b2
-description: Rocket.Chat gateway adapter for Hermes Agent. Connects to a self-hosted Rocket.Chat instance
-  via the REST API v1 for outbound traffic and the Realtime (DDP) WebSocket for inbound messages. Uses
-  aiohttp (already a Hermes dependency) — no extra packages needed.
+sha: e533ecf11401066956a95afb1225d3fb4ec136c0
+description: "Rocket.Chat gateway adapter for Hermes Agent. Connects to a self-hosted Rocket.Chat instance via the REST API v1 for outbound traffic and the Realtime (DDP) WebSocket for inbound messages. Uses aiohttp (already a Hermes dependency) — no extra packages needed. Disclosure — connects to the Rocket.Chat server you configure, using the bot's personal access token stored in Hermes' settings. Attachments can also be downloaded from a storage host that server redirects to (public HTTPS addresses only unless you allow others), and images the agent sends by link are downloaded from public addresses. Voice messages are converted with ffmpeg if it is installed. Tools that post, create rooms or open direct messages, file uploads, forwarding of Rocket.Chat slash commands and topic changes are all off by default. If you turn on write tools and file uploads, the agent can send any file from the folders you allow. The trusted-user and room lists do not limit files attached to its replies, scheduled messages or Hermes' own message sending, so anyone allowed to chat with the bot could ask for those files. Allow only folders whose contents you are willing to share. Uses private Hermes modules that can break on an update."
 maintainer: HalfbitStudio
 tier: community
 category: platform
+title: Rocket.Chat
+version: "1.6.1"
+requires_hermes: ">=0.21.5"
 docs_url: https://github.com/HalfbitStudio/hermes-plugin-rocketchat#readme
 capabilities:
   provides_tools:

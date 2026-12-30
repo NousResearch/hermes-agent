@@ -16,6 +16,8 @@ from typing import Any, Mapping, Optional
 
 @dataclass(frozen=True)
 class CronExecution:
+    """One run of a cron job. `scheduled_instant` is `None` for a run started off schedule."""
+
     job_id: str
     job_name: str
     execution_id: str

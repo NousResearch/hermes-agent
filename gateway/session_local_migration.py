@@ -64,6 +64,36 @@ def resolve_local_target(authority, actor, sid):
     return adopt_legacy_session(authority, actor, row)
 
 
+def local_segment_owner(authority, actor, ref):
+    """The logical owner ref of a physical local segment *ref*, or *ref* unchanged.
+
+    A session list or history picker can hand a client the physical id of a compression or reset
+    segment; its creation receipt lives on the logical owner (``row.chat_id``), so a read by the
+    segment id resolves the owner first (the mapping ``session.resume`` applies) instead of
+    restoring the segment. Reads only: an unbound legacy row that is not a ``local-`` session stays
+    *ref* and is never adopted. A row outside the owner's receipt lineage is still refused by name
+    (``storage_unavailable``) inside :func:`resolve_local_target`.
+    """
+    from gateway.config import Platform
+    from persistence.authority.vocabulary import LEGACY_LOCAL_SOURCES
+    store = authority_persistence(authority)
+    sid = store.lineage.tip(ref.session_id)
+    row = store.sessions.get(sid)
+    if row is None:
+        return ref
+    chat_id = str(row.chat_id or '')
+    if not (row.source in LEGACY_LOCAL_SOURCES | {Platform.LOCAL.value} or chat_id.startswith('local-')):
+        return ref
+    if chat_id and ref.session_id == chat_id:
+        # The caller already names the owner: a compression tip outside its receipt's lineage is still
+        # the read's own business (``transcript_target``/``_context_id``), as before this mapping.
+        return ref
+    marks = store.bindings.binding_marks(row.chat_id or sid, lineage_of=sid if row.chat_id else None)
+    if not (marks.policy or marks.legacy or chat_id.startswith('local-')):
+        return ref  # an unbound legacy row: read paths never adopt it
+    return resolve_local_target(authority, actor, sid)
+
+
 def _adoptable_cwd(row, value):
     """The row's saved workspace when this host can still launch there, else None.
 
@@ -277,6 +307,22 @@ def follow_bot_chat(authority, session_id, policy, live, picked=()):
     if 'reasoning' in picked and not isinstance(pins.get('reasoning'), bool):
         config[SESSION_PINS] = {**pins, 'reasoning': True}
     return replace(policy, config_json=json.dumps({**config, FOLLOW_ADOPTED: True}))
+
+
+def trial_chat(authority, session_id, policy):
+    """Whether *policy* carries ``FOLLOW_ADOPTED`` because the chat was created on the welcome trial and has
+    not left it, not because it is a Bot Chat an earlier build froze (``follow_bot_chat``) or a branch of one."""
+    from gateway.session_policy import FOLLOW_ADOPTED
+    if (not policy.follows_profile or json.loads(policy.config_json).get(FOLLOW_ADOPTED) is not True
+            or 'follow_profile_config' in json.loads(policy.request_json)):
+        return False
+    store, seen = authority_persistence(authority), set()
+    while session_id and session_id not in seen and (row := store.sessions.get(session_id)) is not None:
+        if bot_chat_row(row) or canonical_bot_chat(store, session_id, row):
+            return False
+        seen.add(session_id)
+        session_id = row.parent_session_id
+    return True
 
 
 def _route_is_usage_stamp(row):

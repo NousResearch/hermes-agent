@@ -102,6 +102,31 @@ it.each(['file://nas/share/', String.raw`\\nas\share` + '\\'])(
   }
 )
 
+it("shows a Docker agent's image from a chat on this computer that was never opened", async () => {
+  listAllProfileSessions.mockResolvedValue({
+    sessions: [{ id: 'art', profile: 'design', connection_id: 'local', last_active: 10, message_count: 1 }]
+  })
+  getSessionMessages.mockResolvedValue({
+    session_id: 'art',
+    messages: [{ role: 'assistant', timestamp: 1000, content: 'MEDIA:/workspace/chart.png' }]
+  })
+  const src = 'data:image/png;base64,AA=='
+  const api = vi.fn(async (_request: { path: string; profile?: string }) => ({ mtimeMs: 1, path: '/host/chart.png' }))
+  vi.stubGlobal('hermesDesktop', {
+    api,
+    getConnection: async () => ({ mode: 'local' }),
+    getConnectionFor: async () => ({ mode: 'local' }),
+    readFileDataUrl: async (path: string) => (path === '/host/chart.png' ? src : { error: 'ENOENT', ok: false })
+  })
+  const { container } = mount('/?tab=image')
+
+  await waitFor(() => expect(container.querySelector('[data-slot="library-thumb"] img')?.getAttribute('src')).toBe(src))
+  expect(api.mock.calls[0]?.[0]).toMatchObject({
+    path: '/api/fs/stat?path=%2Fworkspace%2Fchart.png&session_id=art',
+    profile: 'design'
+  })
+})
+
 it('counts each kind in the horizontal tab bar and pages the images 24 at a time', async () => {
   mount('/?tab=image')
 
@@ -226,12 +251,6 @@ it('gives the Links table one set of column tracks, its Added date inside the ch
 
   // Header and body cells name the same tracks, so the columns cannot drift apart.
   const cells = [...row!.querySelectorAll('td')]
-  expect(headers.map(th => th.className)).toEqual([
-    'library-col-tag',
-    'library-col-name',
-    'library-col-location',
-    'library-col-chat'
-  ])
   expect(cells.map(td => td.className)).toEqual(headers.map(th => th.className))
 
   // "Added" is the second line of the chat cell, under the column's own header.

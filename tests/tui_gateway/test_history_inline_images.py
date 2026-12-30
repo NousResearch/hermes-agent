@@ -27,17 +27,6 @@ IMAGE_TURN = [
 ]
 
 
-def test_coerce_message_text_switches_image_rendering():
-    """The projection seam: default inlines the URI; ``image_urls=False`` renders ``[image]``."""
-    coerce = srv._coerce_message_text  # server.py-bound
-    content = IMAGE_TURN[0]["content"]
-    assert DATA_URI in coerce(content)
-    assert DATA_URI not in coerce(content, image_urls=False)
-    assert "[image]" in coerce(content, image_urls=False)
-    # Non-image content is identical either way.
-    assert coerce("plain") == coerce("plain", image_urls=False) == "plain"
-
-
 def test_history_to_messages_honors_the_switch():
     history_to_messages = srv._history_to_messages  # server.py-bound
     default = history_to_messages(IMAGE_TURN)

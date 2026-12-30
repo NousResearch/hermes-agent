@@ -11,7 +11,6 @@ import os
 import stat
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import hermes_yaml as yaml
 import pytest
@@ -652,37 +651,6 @@ class TestWebappArgparse:
 
 
 class TestAuthHintMessages:
-    def test_plugin_skip_reasons_omit_insecure_and_point_to_webapp_cli(self, monkeypatch):
-        from plugins.dashboard_auth import basic, nous, self_hosted
-
-        ctx = MagicMock()
-
-        monkeypatch.delenv("HERMES_DASHBOARD_OAUTH_CLIENT_ID", raising=False)
-        monkeypatch.delenv("HERMES_DASHBOARD_PORTAL_URL", raising=False)
-        monkeypatch.setattr(nous, "_load_config_oauth_section", dict)
-        nous.register(ctx)
-        assert "--insecure" not in nous.LAST_SKIP_REASON
-        assert "hermes webapp register" in nous.LAST_SKIP_REASON
-        assert "HERMES_DASHBOARD_OAUTH_CLIENT_ID" in nous.LAST_SKIP_REASON
-        assert "dashboard.oauth.client_id" in nous.LAST_SKIP_REASON
-
-        monkeypatch.setenv("HERMES_DASHBOARD_OAUTH_CLIENT_ID", "bad-prefix")
-        nous.register(ctx)
-        assert "--insecure" not in nous.LAST_SKIP_REASON
-        assert "Fly" not in nous.LAST_SKIP_REASON
-        assert "hermes webapp register" in nous.LAST_SKIP_REASON
-
-        monkeypatch.delenv("HERMES_DASHBOARD_BASIC_AUTH_USERNAME", raising=False)
-        monkeypatch.setattr(basic, "_load_config_basic_auth_section", dict)
-        basic.register(ctx)
-        assert "--insecure" not in basic.LAST_SKIP_REASON
-        assert "hermes webapp password" in basic.LAST_SKIP_REASON
-
-        monkeypatch.delenv("HERMES_DASHBOARD_OIDC_ISSUER", raising=False)
-        monkeypatch.delenv("HERMES_DASHBOARD_OIDC_CLIENT_ID", raising=False)
-        monkeypatch.setattr(self_hosted, "_load_config_oauth_section", dict)
-        self_hosted.register(ctx)
-        assert "--insecure" not in self_hosted.LAST_SKIP_REASON
 
     def test_no_auth_provider_message_and_gated_note_point_to_webapp_cli(self, monkeypatch):
         from hermes_cli import web_server

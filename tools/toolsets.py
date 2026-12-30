@@ -13,7 +13,7 @@ list, the platform's composite, plugin toolsets, MCP servers, ``agent.disabled_t
 from contextvars import ContextVar
 import logging
 import os
-from typing import Dict, List, Any, Set, Optional, Tuple
+from typing import Dict, Iterable, List, Any, Set, Optional, Tuple
 
 from hermes_cli.config import get_env_value
 from hermes_cli.platforms import PLATFORMS as _PLATFORMS_REGISTRY
@@ -230,7 +230,6 @@ TOOLSETS = {
     "hermes-email": _bundle("Email bot toolset - interact with Hermes via email (IMAP/SMTP)"),
     "hermes-mattermost": _bundle("Mattermost bot toolset - self-hosted team messaging (full access)"),
     "hermes-matrix": _bundle("Matrix bot toolset - decentralized encrypted messaging (full access)"),
-    "hermes-sms": _bundle("SMS bot toolset - interact with Hermes via SMS (Twilio)"),
     "hermes-webhook": _ts("Webhook toolset - receive and process external webhook events", _HERMES_WEBHOOK_SAFE_TOOLS),
     "hermes-gateway": _ts(
         "Gateway toolset - union of all messaging platform tools",
@@ -238,7 +237,7 @@ TOOLSETS = {
         includes=[
             "hermes-telegram", "hermes-discord", "hermes-whatsapp", "hermes-slack",
             "hermes-signal", "hermes-bluebubbles", "hermes-email",
-            "hermes-sms", "hermes-mattermost", "hermes-matrix",
+            "hermes-mattermost", "hermes-matrix",
             "hermes-webhook",
         ],
     ),
@@ -249,7 +248,8 @@ TOOLSETS = {
 # resolves to the core tools it carried; they stay out of TOOLSETS, ``hermes-gateway`` and every listing so no
 # surface advertises an adapter core no longer ships.
 RETIRED_CORE_BUNDLES = {"hermes-weixin": _bundle("Weixin toolset (retired; Weixin is the weixin plugin)"),
-                        "hermes-qqbot": _bundle("QQ Bot toolset (retired; QQ Bot is the qqbot plugin)")}
+                        "hermes-qqbot": _bundle("QQ Bot toolset (retired; QQ Bot is the qqbot plugin)"),
+                        "hermes-sms": _bundle("SMS toolset (retired; SMS is the sms plugin)")}
 
 # Toolset -> the session platforms it exists for, from the specs that carry ``platforms``.
 TOOLSET_SESSION_PLATFORMS = {name: spec["platforms"] for name, spec in TOOLSETS.items() if "platforms" in spec}
@@ -1086,6 +1086,13 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
     if explicitly_configured and toolset_names:
         _warn_all_invalid_platform_toolsets(platform, toolset_names, config)
     return enabled_toolsets
+
+
+def toolsets_within_platform(names: Iterable[str], config: dict, platform: str) -> list[str]:
+    """The *names* whose every tool the platform's own selection already gives, in order. Compared by tool, so a
+    bundle or custom toolset that carries ``web`` counts; a name with no tools (``no_mcp``) is left out."""
+    allowed = {tool for name in _get_platform_tools(config, platform) for tool in resolve_toolset(name)}
+    return [name for name in names if (tools := set(resolve_toolset(name))) and tools <= allowed]
 
 
 def _prune_toolsets_stripped_by_disabled(enabled_toolsets: set[str], disabled_names: list[str]) -> set[str]:

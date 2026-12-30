@@ -13,7 +13,15 @@ import { HistoryGhost, useHistorySuggestion } from './history-ghost'
 import { rememberPrompt, resetPromptHistoryCache } from './prompt-history'
 import { RICH_INPUT_SLOT } from './rich-editor'
 
-function Composer({ gateway }: { gateway: HermesGateway }) {
+function Composer({
+  gateway,
+  onBeforeAccept = () => undefined,
+  trigger = null
+}: {
+  gateway: HermesGateway
+  onBeforeAccept?: () => void
+  trigger?: unknown
+}) {
   const editorRef = useRef<HTMLDivElement>(null)
   const { candidates } = useHistorySuggestion({ gateway, profile: 'default', sessionId: null })
 
@@ -24,8 +32,8 @@ function Composer({ gateway }: { gateway: HermesGateway }) {
         candidates={candidates}
         disabled={false}
         editorRef={editorRef}
-        onBeforeAccept={vi.fn()}
-        trigger={null}
+        onBeforeAccept={onBeforeAccept}
+        trigger={trigger}
       />
     </>
   )
@@ -177,7 +185,95 @@ const autopredictGateway = (entries: string[]) =>
     request: vi.fn().mockResolvedValue({ entries })
   }) as unknown as HermesGateway
 
-it('clears a painted suffix and releases Right arrow when autopredict is turned off', async () => {
+it('takes a painted suffix on Tab, then leaves the second Tab to move focus', async () => {
+  const onBeforeAccept = vi.fn()
+  vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([new DOMRect()] as unknown as DOMRectList)
+  render(<Composer gateway={autopredictGateway(['private suffix'])} onBeforeAccept={onBeforeAccept} />)
+  const editor = await typeDraft('priv')
+  expect(screen.queryByText('ate suffix')).not.toBeNull()
+
+  let firstAllowed = true
+  act(() => {
+    firstAllowed = fireEvent.keyDown(editor, { key: 'Tab' })
+  })
+
+  // Consumed: the suffix lands in the draft, focus never leaves, Undo has its point.
+  expect(firstAllowed).toBe(false)
+  expect(editor.textContent).toBe('private suffix')
+  expect(editor.ownerDocument.activeElement).toBe(editor)
+  expect(onBeforeAccept).toHaveBeenCalledTimes(1)
+  expect(screen.queryByText('ate suffix')).toBeNull()
+
+  // A second Tab in the same tick — no frame has run — belongs to the browser.
+  let secondAllowed = false
+  act(() => {
+    secondAllowed = fireEvent.keyDown(editor, { key: 'Tab' })
+  })
+  expect(secondAllowed).toBe(true)
+  expect(editor.textContent).toBe('private suffix')
+
+  // The completed prompt paints no ghost again on the frames that follow.
+  await nextFrame()
+  await nextFrame()
+  expect(screen.queryByText('ate suffix')).toBeNull()
+  expect(editor.textContent).toBe('private suffix')
+})
+
+it('leaves Tab alone when nothing is painted or the key is modified', async () => {
+  vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([new DOMRect()] as unknown as DOMRectList)
+
+  // No candidate matches the draft: Tab is the browser's from the first press.
+  const plain = render(<Composer gateway={autopredictGateway(['private suffix'])} />)
+  const unmatched = await typeDraft('zzz')
+  expect(screen.queryByText('ate suffix')).toBeNull()
+  let allowed = false
+  act(() => {
+    allowed = fireEvent.keyDown(unmatched, { key: 'Tab' })
+  })
+  expect(allowed).toBe(true)
+  plain.unmount()
+
+  render(<Composer gateway={autopredictGateway(['private suffix'])} />)
+  const painted = await typeDraft('priv')
+  expect(screen.queryByText('ate suffix')).not.toBeNull()
+
+  // Shift/Ctrl/Alt/Meta and IME Tab keep their browser meaning even while a ghost shows.
+  const modified: KeyboardEventInit[] = [
+    { shiftKey: true },
+    { ctrlKey: true },
+    { altKey: true },
+    { metaKey: true },
+    { isComposing: true }
+  ]
+
+  for (const init of modified) {
+    let untouched = false
+    act(() => {
+      untouched = fireEvent.keyDown(painted, { key: 'Tab', ...init })
+    })
+    expect({ init, untouched }).toEqual({ init, untouched: true })
+  }
+
+  expect(painted.textContent).toBe('priv')
+  expect(screen.queryByText('ate suffix')).not.toBeNull()
+})
+
+it('gives Tab to an open / or @ completion list', async () => {
+  vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([new DOMRect()] as unknown as DOMRectList)
+  render(<Composer gateway={autopredictGateway(['private suffix'])} trigger={{ kind: '/' }} />)
+  const editor = await typeDraft('priv')
+
+  // The popover owns the keys and the draft's tail, so no ghost paints and Tab is free.
+  expect(screen.queryByText('ate suffix')).toBeNull()
+  let allowed = false
+  act(() => {
+    allowed = fireEvent.keyDown(editor, { key: 'Tab' })
+  })
+  expect(allowed).toBe(true)
+  expect(editor.textContent).toBe('priv')
+})
+
+it('clears a painted suffix and releases Right arrow and Tab when autopredict is turned off', async () => {
   vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([new DOMRect()] as unknown as DOMRectList)
   render(<GatedComposer gateway={autopredictGateway(['private suffix'])} />)
   const editor = await typeDraft('priv')
@@ -185,11 +281,15 @@ it('clears a painted suffix and releases Right arrow when autopredict is turned 
 
   act(() => setComposerAutopredict(false))
 
-  // No stale ghost stays painted, and the editor's own Right arrow works again.
+  // No stale ghost stays painted, and the editor's own Right arrow and Tab work again.
   expect(screen.queryByText('ate suffix')).toBeNull()
   let defaultAllowed = false
   act(() => {
     defaultAllowed = fireEvent.keyDown(editor, { key: 'ArrowRight' })
+  })
+  expect(defaultAllowed).toBe(true)
+  act(() => {
+    defaultAllowed = fireEvent.keyDown(editor, { key: 'Tab' })
   })
   expect(defaultAllowed).toBe(true)
   expect(editor.textContent).toBe('priv')

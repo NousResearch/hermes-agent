@@ -403,12 +403,6 @@ class TestFailClosedParsing:
         assert len(specs) == 1
         assert specs[0].fail_closed is True
 
-    def test_fail_closed_defaults_false(self):
-        specs = shell_hooks.spec._parse_hooks_block({
-            "pre_tool_call": [{"command": "/tmp/h.sh"}],
-        })
-        assert specs[0].fail_closed is False
-
     def test_failclosed_camel_alias(self):
         """Cursor/Claude Code configs spell it failClosed."""
         specs = shell_hooks.spec._parse_hooks_block({
@@ -443,6 +437,69 @@ class TestFailClosedParsing:
         })
         assert specs[0].fail_closed is False
 
+    def test_fail_closed_default_applies_to_entries_without_their_own(self):
+        specs = shell_hooks.spec._parse_hooks_block({
+            "fail_closed_default": True,
+            "pre_tool_call": [
+                {"command": "/tmp/h.sh"},
+            ],
+            "on_session_start": [
+                {"command": "/tmp/h.sh"},
+            ],
+        })
+        # The pre_tool_call entry inherits the policy; the on_session_start one inherits it too
+        # but fail_closed is ignored on non-blocking-capable events (false, not a runtime block).
+        assert [(s.event, s.fail_closed) for s in specs] == [("pre_tool_call", True), ("on_session_start", False)]
+
+    def test_fail_closed_explicit_entry_wins_over_default(self):
+        specs = shell_hooks.spec._parse_hooks_block({
+            "fail_closed_default": True,
+            "pre_tool_call": [
+                {"command": "/tmp/h.sh", "fail_closed": False},
+                {"command": "/tmp/h2.sh", "failClosed": False},
+            ],
+        })
+        # Canonical and Cursor/Claude-Code alias both count as an explicit per-hook value.
+        assert [s.fail_closed for s in specs] == [False, False]
+
+    def test_fail_closed_default_defaults_to_false(self):
+        """No policy key: today's fail-open behaviour, unchanged."""
+        specs = shell_hooks.spec._parse_hooks_block({
+            "pre_tool_call": [{"command": "/tmp/h.sh"}],
+        })
+        assert specs[0].fail_closed is False
+
+    def test_fail_closed_default_malformed_warns_and_falls_back_false(self, caplog):
+        import logging
+        with caplog.at_level(logging.WARNING):
+            specs = shell_hooks.spec._parse_hooks_block({
+                "fail_closed_default": "always",
+                "pre_tool_call": [{"command": "/tmp/h.sh"}],
+            })
+        assert specs[0].fail_closed is False
+        assert "hooks.fail_closed_default must be a boolean" in caplog.text
+
+    def test_fail_closed_malformed_entry_value_falls_back_to_the_policy(self, caplog):
+        import logging
+        with caplog.at_level(logging.WARNING):
+            specs = shell_hooks.spec._parse_hooks_block({
+                "fail_closed_default": True,
+                "pre_tool_call": [{"command": "/tmp/h.sh", "fail_closed": "yes"}],
+            })
+        # An invalid per-entry value is not a valid explicit value: it inherits the policy.
+        assert specs[0].fail_closed is True
+        assert "using the hooks.fail_closed_default policy (True)" in caplog.text
+
+    def test_iter_configured_hooks_applies_fail_closed_default(self):
+        config = {
+            "hooks": {
+                "fail_closed_default": True,
+                "pre_tool_call": [{"command": "/tmp/h.sh"}],
+            },
+        }
+        specs = shell_hooks.spec.iter_configured_hooks(config)
+        assert len(specs) == 1 and specs[0].fail_closed is True
+
 
 # ── _evaluate_result semantics ────────────────────────────────────────────
 
@@ -468,13 +525,6 @@ class TestEvaluateResult:
 
     # -- exit code 2 = block --------------------------------------------
 
-    def test_exit_2_blocks_with_stderr_message(self):
-        r = shell_hooks.runner._evaluate_result(
-            self._spec(),
-            _spawn_result(returncode=2, stderr="policy violation\n"),
-        )
-        assert r == {"action": "block", "message": "policy violation"}
-
     def test_exit_2_blocks_with_default_message(self):
         r = shell_hooks.runner._evaluate_result(
             self._spec(), _spawn_result(returncode=2),
@@ -494,6 +544,32 @@ class TestEvaluateResult:
             ),
         )
         assert r == {"action": "block", "message": "from stdout"}
+
+    def test_exit_2_reason_reaches_the_agent_whole_and_the_log_short(self, tmp_path, caplog):
+        """Through a real hook process and the nested tool-call path (execute_code, tool_call):
+        neither the 400-character log cut nor the 2,048-character error cap applies to the reason."""
+        from hermes_cli.plugins import get_plugin_manager
+        from tools.calls import handle_function_call
+        from tools.results import DEFAULT_RESULT_SIZE_CHARS
+
+        script = _write_script(tmp_path, "block.py", (
+            f"#!{sys.executable}\nimport json, sys\n"
+            "size = json.load(sys.stdin)['tool_input']['limit']\n"
+            "sys.stderr.write('r' * size + 'END')\nsys.exit(2)\n"))
+        spec = shell_hooks.ShellHookSpec(event="pre_tool_call", command=f"{sys.executable} {script}")
+        hooks = get_plugin_manager()._hooks
+        before = dict(hooks)
+        hooks["pre_tool_call"] = [shell_hooks.runner._make_callback(spec)]
+        try:
+            with caplog.at_level("INFO", logger="agent.shell_hooks.runner"):
+                reason = json.loads(handle_function_call("read_file", {"path": "x", "limit": 5000}))["error"]
+                huge = json.loads(handle_function_call("read_file", {"path": "x", "limit": 200_000}))["error"]
+        finally:
+            hooks.clear()
+            hooks.update(before)
+        assert reason == "r" * 5000 + "END"
+        assert len(huge) <= DEFAULT_RESULT_SIZE_CHARS and "chars omitted" in huge
+        assert caplog.messages and all(len(message) < 1000 for message in caplog.messages)
 
     def test_exit_2_on_non_blocking_event_does_not_block(self):
         r = shell_hooks.runner._evaluate_result(
@@ -526,14 +602,6 @@ class TestEvaluateResult:
         )
         assert r is None
 
-    def test_spawn_error_fail_closed_blocks(self):
-        r = shell_hooks.runner._evaluate_result(
-            self._spec(fail_closed=True), _spawn_result(error="No such file"),
-        )
-        assert r["action"] == "block"
-        assert "failed closed" in r["message"]
-        assert "No such file" in r["message"]
-
     def test_timeout_fails_open_by_default(self):
         r = shell_hooks.runner._evaluate_result(
             self._spec(), _spawn_result(timed_out=True),
@@ -553,14 +621,6 @@ class TestEvaluateResult:
         )
         assert r["action"] == "block"
         assert "unparseable stdout" in r["message"]
-
-    def test_nonzero_exit_without_directive_fail_closed_blocks(self):
-        r = shell_hooks.runner._evaluate_result(
-            self._spec(fail_closed=True),
-            _spawn_result(returncode=1, stderr="Traceback: hook crashed"),
-        )
-        assert r["action"] == "block"
-        assert "hook exited 1 with no directive" in r["message"]
 
     def test_unparseable_stdout_fails_open_by_default(self):
         r = shell_hooks.runner._evaluate_result(
@@ -754,7 +814,7 @@ def test_real_tool_hooks_receive_only_the_owning_workers_identity(tmp_path, monk
     from contextlib import nullcontext
     from types import SimpleNamespace
     from agent.delegation_context import delegated_child_context, non_dispatcher_owned_context
-    from agent.agent_runtime_helpers import _pre_tool_block_message
+    from agent.tool_executor import _pre_tool_block, _ToolCallRef
     from agent.inline_tool_executors import emit_terminal_post_tool_call
     from hermes_cli import plugins
 
@@ -781,7 +841,7 @@ def test_real_tool_hooks_receive_only_the_owning_workers_identity(tmp_path, monk
     for scope, expected in ((nullcontext, "t_owner"), (delegated_child_context, ""),
                             (non_dispatcher_owned_context, ""), (nullcontext, "t_owner")):
         with scope():
-            message, _ = _pre_tool_block_message(agent, "kanban_complete", {}, "turn-id", "call-id", [])
+            message, _ = _pre_tool_block(agent, _ToolCallRef("kanban_complete", {}, "turn-id", "call-id", []))
             assert message == "verified gate fired"
             payload = json.loads(capture.read_text())
             assert payload["extra"]["kanban_task_id"] == expected

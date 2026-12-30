@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import abc
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -66,7 +67,15 @@ class VideoGenProvider(CatalogProviderBase):
         schema) advertises model-specific options the tool nests under its ``model_options``
         object and passes to ``generate`` as a dict; ``model_options_media`` (reference list ->
         count) widens a reference list's bound when ``model_options.elements`` is given (element
-        media are named by index into the flat reference lists, so they stay on the guarded path)."""
+        media are named by index into the flat reference lists, so they stay on the guarded path).
+        Optional ``aspect_ratio_follows_input`` (bool): an omitted ``aspect_ratio`` reaches ``generate``
+        as omitted instead of 16:9, because the start image or the model itself decides the framing.
+        Optional ``strict_duration`` (bool): ``video_generate`` refuses a duration :func:`whole_number`
+        cannot read exactly, or one outside ``min_duration``-``max_duration`` (both required with it),
+        instead of rounding, clamping or dropping it. Optional ``strict_controls`` (bool):
+        likewise for any other setting (``audio``, ``upscale``, ``seed``, ``aspect_ratio``, ``resolution``,
+        ``negative_prompt``). Under any of the three, a blank value is refused: only an absent one is
+        omitted. A blank ``negative_prompt`` asks for nothing and passes."""
         return {
             "modalities": ["text"], "aspect_ratios": list(COMMON_ASPECT_RATIOS),
             "resolutions": list(COMMON_RESOLUTIONS), "max_duration": 10, "min_duration": 1,
@@ -100,6 +109,17 @@ MEDIA_TUNABLES = ("duration", "aspect_ratio", "resolution", "negative_prompt", "
 # Generation inputs excluded from source operations unless explicitly supported.
 MEDIA_EXCLUSIVE = ("reference_image_urls", "reference_video_urls", "reference_audio_urls", "end_image_url", "camera_motion")
 SEED_RANGE = (0, 2**32 - 1)
+
+
+def whole_number(name: str, value: Any) -> Optional[int]:
+    """A raw setting read without loss: ``None`` means omitted; an int, an integral float or an integer string is
+    its value. Anything else (30.9, "4.5", a blank string, a bool, text) raises ``ValueError`` (model-safe)."""
+    if value is None:
+        return None
+    if (type(value) is int or (isinstance(value, float) and value.is_integer())
+            or (isinstance(value, str) and re.fullmatch(r"\s*[+-]?[0-9]{1,18}\s*", value))):
+        return int(value)
+    raise ValueError(f"{name} must be a whole number, not {value!r}. Omit it for the model's default.")
 
 
 def _given(value: Any) -> bool:
@@ -199,16 +219,20 @@ def _media_parameters(arg, args, spec, allowed, out):
 
 
 _GENERATED_VIDEO_KIND = f"{provider_media.GENERATED_SUBDIR}/videos"
+_MAX_VIDEO_BYTES = 200 * 1024 * 1024  # same as ``save_url_video``
 
 
 def save_b64_video(b64_data: str,*, prefix: str="video", extension: str="mp4") -> Path:
-    """Decode base64 video data into ``$HERMES_HOME/cache/generated/videos/``; return the path."""
-    return provider_media.save_b64(_GENERATED_VIDEO_KIND, b64_data, prefix=prefix, extension=extension)
+    """Decode base64 video data into ``$HERMES_HOME/cache/generated/videos/``; return the path.
+    Raises ``ValueError`` when the data is empty or decodes to more than 200 MB."""
+    return provider_media.save_b64(_GENERATED_VIDEO_KIND, b64_data, prefix=prefix, extension=extension,
+                                   max_bytes=_MAX_VIDEO_BYTES, label="Video")
 
 
 def save_bytes_video(raw: bytes,*, prefix: str="video", extension: str="mp4") -> Path:
-    """Write raw video bytes (e.g. an HTTP download body) to the cache."""
-    return provider_media.save_bytes(_GENERATED_VIDEO_KIND, raw, prefix=prefix, extension=extension)
+    """Write raw video bytes (e.g. an HTTP download body) to the cache; same limits as :func:`save_b64_video`."""
+    return provider_media.save_bytes(_GENERATED_VIDEO_KIND, raw, prefix=prefix, extension=extension,
+                                     max_bytes=_MAX_VIDEO_BYTES, label="Video")
 
 
 _URL_VIDEO_CONTENT_TYPES = {
@@ -277,7 +301,7 @@ def checked_media_list(name: str, value: Any) -> Optional[list[str]]:
 
 
 def checked_media_str(name: str, value: Any) -> Optional[str]:
-    """An ``end_image_url`` / ``camera_motion`` argument: ``None`` means omitted; otherwise a non-blank string, else
+    """An ``image_url`` / ``end_image_url`` / ``camera_motion`` argument: ``None`` means omitted; otherwise a non-blank string, else
     :class:`MediaArgumentError` (a blank value is refused, not read as \"not given\")."""
     if value is None:
         return None

@@ -298,9 +298,18 @@ async def stage_docker_media(
         logger.warning("Skipping %d attachment(s) that changed after validation", len(unpinned))
     if staged:
         paths = BasePlatformAdapter.staged_media_paths
-        cleanup.callback(paths.reset, paths.set(paths.get().union(staged.values())))
+        cleanup.callback(_reset_staged_paths, paths, paths.set(paths.get().union(staged.values())))
     return ([(staged.get(p, p), voice) for p, voice in media_files if p not in unpinned],
             [staged.get(p, p) for p in local_files if p not in unpinned])
+
+
+def _reset_staged_paths(paths, token) -> None:
+    """Restore the turn's staged set. An abandoned turn is closed from another thread, where the
+    token's Context is not current: ``reset`` raises ValueError there, and that Context dies with
+    the turn, so there is nothing to restore. Swallowing it keeps ``close()`` from skipping the
+    turn's other cleanup; a reused token still raises (RuntimeError)."""
+    with contextlib.suppress(ValueError):
+        paths.reset(token)
 
 
 async def send_pinned_media(send, media: tuple[str, bool], path_kw: str, **kwargs):

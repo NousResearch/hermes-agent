@@ -9,6 +9,7 @@ from dataclasses import replace
 
 from persistence import ProfileScope, RowVisibility
 from session_rules.media import ARCHIVE_POINTER_MARKERS
+from session_rules.turns import STEER_DISPLAY_KIND, describe_skill_invocation, steer_display_text
 from persistence.conversation.messages import (
     CONTENT_JSON_PREFIX,
     AnchoredView,
@@ -30,6 +31,7 @@ from persistence.conversation.messages import (
     TranscriptCursor,
     TranscriptPage,
     TranscriptRead,
+    WHOLE_CARD_TOOL_NAMES,
     TranscriptRow,
     TranscriptView,
     Watermark,
@@ -57,6 +59,11 @@ _IN_VIEW = {
     TranscriptView.DISPLAY: lambda row: row.visibility is not RowVisibility.REWOUND,
     TranscriptView.ALL: lambda row: True,
 }
+
+
+def _wanted(request: TranscriptRead, row: _StoredRow) -> bool:
+    """``omit_tool_outputs``: every tool row but a card result (or one with no tool name) is left out."""
+    return not (request.omit_tool_outputs and row.role == "tool" and (row.tool_name or "") not in {"", *WHOLE_CARD_TOOL_NAMES})
 
 
 def _page(items: list[Any], *, limit: Optional[int], offset: int, latest: bool) -> list[Any]:
@@ -119,6 +126,7 @@ class MessageReadsMixin(MessageBase):
                 pairs if display else [p for p in pairs if keep(p[1])],
                 drop_removed=display, first_ids=first_ids, sort_positions=sort_positions,
             )
+            chosen = [pair for pair in chosen if _wanted(request, pair[1])]
             if cursor is not None:
                 durable_target = int(cursor.durable_id)
                 exact = next((i for i, (_s, r) in enumerate(chosen) if first_ids.get(r.id, r.id) == durable_target), None)
@@ -138,7 +146,7 @@ class MessageReadsMixin(MessageBase):
                     lineage_root=lineage_root,
                 )
         elif request.view is TranscriptView.DISPLAY:
-            slots = display_slots(pairs)
+            slots = [item for item in display_slots(pairs) if _wanted(request, item[1][1])]
             chosen = [pair for _slot, pair in slots]
             if cursor is not None:
                 found = self._cursor_slot(pairs, int(cursor.durable_id))  # type: ignore[attr-defined]
@@ -161,7 +169,7 @@ class MessageReadsMixin(MessageBase):
         else:
             chosen = [
                 p for p in pairs
-                if keep(p[1])
+                if keep(p[1]) and _wanted(request, p[1])
                 and (request.after_id is None or p[1].id > int(request.after_id))
                 and (cursor is None or p[1].id < int(cursor.durable_id))
             ]
@@ -268,22 +276,29 @@ class MessageReadsMixin(MessageBase):
                     raise ResumeTooLarge(count, max_messages, scope="in its tip segment" if tip_only else "across its lineage")
         return count
 
-    def read_around(self, session_id: SessionId, anchor: MessageId, *, window: int = 5) -> AnchoredWindow:
+    def nearest_recall_id(self, session_id: SessionId, anchor: MessageId) -> Optional[MessageId]:
+        transcript = self._transcript(self._backend.scope, session_id)
+        ids = [MessageId(r.id) for r in transcript.recall_rows()] if transcript else []
+        return next((i for i in ids if i > anchor), ids[-1] if ids else None)
+
+    def read_around(self, session_id: SessionId, anchor: MessageId, *, window: int = 5,
+                    exclude_rewound: bool = False) -> AnchoredWindow:
         scope = self._backend.scope
         window = max(window, 0)
         transcript = self._transcript(scope, session_id)
-        rows = transcript.rows if transcript else []
-        if transcript is None or transcript.find(int(anchor)) is None:
+        rows = (transcript.recall_rows() if exclude_rewound else transcript.rows) if transcript else []
+        if not any(r.id == int(anchor) for r in rows):
             return AnchoredWindow(window=(), before=0, after=0)
         before_rows = [r for r in rows if r.id <= int(anchor)][-(window + 1):]
         after_rows = [r for r in rows if r.id > int(anchor)][:window]
         return AnchoredWindow(window=tuple(r.as_record() for r in (*before_rows, *after_rows)), before=len(before_rows) - 1, after=len(after_rows))
 
     def read_anchored_view(self, session_id: SessionId, anchor: MessageId, *, window: int = 5, bookend: int = 3,
-                           keep_roles: Optional[tuple[str, ...]] = ("user", "assistant")) -> AnchoredView:
+                           keep_roles: Optional[tuple[str, ...]] = ("user", "assistant"),
+                           exclude_rewound: bool = False) -> AnchoredView:
         scope = self._backend.scope
         bookend = max(bookend, 0)
-        primitive = self.read_around(session_id, anchor, window=window)
+        primitive = self.read_around(session_id, anchor, window=window, exclude_rewound=exclude_rewound)
         if not primitive.window:
             return AnchoredView(window=(), before=0, after=0, bookend_start=(), bookend_end=())
         kept = primitive.window if keep_roles is None else tuple(m for m in primitive.window if int(m.id) == int(anchor) or m.role in keep_roles)
@@ -291,7 +306,7 @@ class MessageReadsMixin(MessageBase):
         end: tuple[MessageRecord, ...] = ()
         if bookend > 0:
             transcript = self._transcript(scope, session_id)
-            rows = transcript.rows if transcript else []
+            rows = (transcript.recall_rows() if exclude_rewound else transcript.rows) if transcript else []
             eligible = [r for r in rows if (keep_roles is None or r.message.role in keep_roles) and _text_length(r.message.content) > 0]
             first_id, last_id = int(primitive.window[0].id), int(primitive.window[-1].id)
             start = tuple(r.as_record() for r in [r for r in eligible if r.id < first_id][:bookend])
@@ -326,7 +341,7 @@ class MessageReadsMixin(MessageBase):
         for slot, (_sid, row) in display_slots(self._pairs(scope, [str(session_id)])):
             if row.message.role != "user":
                 continue
-            preview = policy.prompt_preview(row.message.content, row.message.display_kind, row.message.compressed_summary)
+            preview = policy.prompt_preview(row.message.content, row.message.display_kind, row.message.compressed_summary, row.message.display_metadata)
             if preview:
                 out.append((slot, row, preview))
         return out
@@ -342,6 +357,23 @@ class MessageReadsMixin(MessageBase):
             limit=limit, after_row_id=after_row_id, returned=len(page), total=len(prompts), has_more=has_more,
             next_cursor=page[-1][0] if has_more else None)
 
+    def read_later_prompts(self, session_id: SessionId, message_id: MessageId, *, limit: int) -> tuple[MessageRecord, ...]:
+        transcript = self._transcript(self._backend.scope, session_id)
+        messages: dict[Any, list[_StoredRow]] = {}
+        for row in transcript.rows if transcript else ():
+            messages.setdefault(row.message.message_uid or row.id, []).append(row)
+        after = next((copies[0].id for copies in messages.values() if any(row.id == int(message_id) for row in copies)), None)
+        found = []
+        for first, *_, row in ([*copies, copies[-1]] for copies in messages.values()):
+            if after is None or first.id <= after or row.message.role != "user" or row.visibility is RowVisibility.REWOUND:
+                continue
+            m = row.message
+            words = (steer_display_text({"content": m.content, "api_content": m.api_content}) if m.display_kind == STEER_DISPLAY_KIND
+                     else policy.prompt_text(m.content, m.display_kind, m.compressed_summary))
+            if words:
+                found.append(replace(row.as_record(), content=describe_skill_invocation(words, separator=" ") or words))
+        return tuple(found[:limit])
+
     def read_prompt_page(
         self,
         session_id: SessionId,
@@ -355,7 +387,7 @@ class MessageReadsMixin(MessageBase):
         anchor = self._row_in_session(scope, session_id, row_id)
         if anchor is None or anchor.message.role != "user" or anchor.visibility is RowVisibility.REWOUND:
             return None
-        if not policy.prompt_preview(anchor.message.content, anchor.message.display_kind, anchor.message.compressed_summary):
+        if not policy.prompt_preview(anchor.message.content, anchor.message.display_kind, anchor.message.compressed_summary, anchor.message.display_metadata):
             return None
         slots = display_slots(self._pairs(scope, [str(session_id)]))
         start = next((slot for slot, (_sid, row) in slots if row.id == int(row_id)), None)

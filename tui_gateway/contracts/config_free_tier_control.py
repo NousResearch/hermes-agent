@@ -384,10 +384,12 @@ class SharedMetricsUpdateRunParams(ProfileParams):
     hand-offs run ``hermes update`` and are counted from its receipt, never here. Raw words; the
     backend buckets them: ``outcome`` success|failed|noop|refused, ``failed_stage``
     download|prepare|verify|apply|restart (``prepare`` = checks before the installer ran), ``mechanism`` the updater strategy kind, ``duration_ms`` wall
-    time, ``from_commit_date`` the updated-from build's commit time (epoch seconds) when known."""
+    time, ``from_commit_date`` the updated-from build's commit time (epoch seconds) when known,
+    ``failure_class`` a closed reason for a failed run (anything else reads ``unknown``)."""
 
     outcome: str
     failed_stage: str | None = None
+    failure_class: str | None = None
     mechanism: str | None = None
     duration_ms: float | None = None
     from_commit_date: float | None = None
@@ -698,7 +700,8 @@ class ProviderUsage(Result):
 
 class ModelOptionProvider(OpenModel):
     """One ``hermes_cli/inventory.py::build_models_payload`` provider row (the union of every field
-    the builder sets; ``pricing_pending`` / ``free_tier_pending`` mark the cached-only path)."""
+    the builder sets; ``pricing_pending`` / ``free_tier_pending`` mark the cached-only path,
+    ``usage_pending`` a single login whose usage is still being read in the background)."""
 
     slug: str
     name: str
@@ -717,6 +720,7 @@ class ModelOptionProvider(OpenModel):
     capabilities: dict[str, ModelCapabilities] | None = None
     pricing: dict[str, ModelPricing] | None = None
     pricing_pending: bool | None = None
+    usage_pending: bool | None = None
     free_tier: bool | None = None
     free_tier_pending: bool | None = None
     free_tier_row: bool | None = None
@@ -731,16 +735,25 @@ class ModelOptionProvider(OpenModel):
     usage_free_models: list[str] | None = None
     limit: ProviderLimit | None = None
     usage: ProviderUsage | None = None
+    # Listed model -> the text a client confirms before it stores that model for a NEW chat (a data-training
+    # tier). A pick in an existing chat is asked by the switch itself (``confirm_required``).
+    selection_warnings: dict[str, str] | None = None
+
+
+class PickerFallbackRoute(Result):
+    model: str
+    provider: str
 
 
 class ModelOptionsResult(Result):
     providers: list[ModelOptionProvider]
     model: str = ""
     provider: str = ""
+    serving_fallback: PickerFallbackRoute | None = None
 
 
 method("model.options", params=ModelOptionsParams, result=ModelOptionsResult,
-       doc="Provider/model inventory for the picker, layered over the session's live provider when given.")
+       doc="Provider/model inventory with the session's selection and, during provider fallback, the serving route.")
 
 
 # ── image.generate ────────────────────────────────────────────────────────────────────────────

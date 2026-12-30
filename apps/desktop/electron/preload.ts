@@ -3,8 +3,11 @@ import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 import { unwrapCloudSignInIpc } from '../../shared/src/cloud-signin-ipc'
 
 import type { DesktopDefaultProfileChange, DesktopProfileRoute } from './desktop-profile'
+import type { LaunchFacts, RemoteLaunchTarget } from './feature-flags'
 import type { GatewayServiceBridge, GatewayServiceStatus } from './gateway-service-types'
 import type { HudModifierApi, HudModifierStatus } from './hud-modifier-types'
+import type { PreviewSignInEvent } from './preview-guest-sign-in'
+import type { UserDeviceBridge } from './user-device/bridge-types'
 import { customWindowControlsEnabled } from './window-controls'
 
 // Which translucency the OS can back. Asked synchronously because the renderer
@@ -18,8 +21,36 @@ const translucencySupport = ipcRenderer.sendSync('hermes:translucency:support')
 const hudWindowing = ipcRenderer.sendSync('hermes:hud:windowing')
 const hudNativeDrag = hudWindowing?.nativeDrag === true
 
-const launchFlags: { localModels?: boolean; assumeFreshInstall?: boolean; launchId?: string } | undefined =
-  ipcRenderer.sendSync('hermes:feature-flags')
+const REMOTE_KINDS = new Set<RemoteLaunchTarget['remoteKind']>(['cloud', 'ssh', 'url'])
+const REMOTE_AUTH_MODES = new Set<RemoteLaunchTarget['authMode']>(['oauth', 'ssh', 'token'])
+const nonEmpty = (v: unknown): v is string => typeof v === 'string' && v.length > 0
+
+function sanitizeRemoteLaunch(value: unknown): null | RemoteLaunchTarget {
+  if (!value || typeof value !== 'object') { return null }
+  const r = value as Record<string, unknown>
+  if (
+    typeof r.baseUrl !== 'string' ||
+    !nonEmpty(r.profile) ||
+    !nonEmpty(r.identityFingerprint) ||
+    (r.connectionId !== null && typeof r.connectionId !== 'string') ||
+    !REMOTE_KINDS.has(r.remoteKind as RemoteLaunchTarget['remoteKind']) ||
+    !REMOTE_AUTH_MODES.has(r.authMode as RemoteLaunchTarget['authMode'])
+  ) { return null }
+  return {
+    authMode: r.authMode as RemoteLaunchTarget['authMode'],
+    baseUrl: r.baseUrl,
+    connectionId: r.connectionId as null | string,
+    identityFingerprint: r.identityFingerprint,
+    ...(r.isCloud === true ? { isCloud: true } : {}),
+    profile: r.profile,
+    ...(nonEmpty(r.remoteHost) ? { remoteHost: r.remoteHost } : {}),
+    ...(nonEmpty(r.remoteProfile) ? { remoteProfile: r.remoteProfile } : {}),
+    remoteKind: r.remoteKind as RemoteLaunchTarget['remoteKind'],
+    ...(typeof r.sshPort === 'number' && Number.isInteger(r.sshPort) && r.sshPort > 0 ? { sshPort: r.sshPort } : {})
+  }
+}
+
+const launchFlags: Partial<LaunchFacts> | undefined = ipcRenderer.sendSync('hermes:feature-flags')
 
 // Local, sanitized skin payload for the first renderer theme paint. This does
 // not wait on `gateway.ready`, so an unreachable remote primary cannot force
@@ -30,17 +61,35 @@ const localSkin = ipcRenderer.sendSync('hermes:skin:local')
 // a preference set in another window or in this machine's Webapp paints at once.
 const uiPreferencesSnapshot = ipcRenderer.sendSync('hermes:ui-preferences:snapshot')
 
+// Remember notifications even while the renderer is still booting with an old descriptor.
+const endedLogins = new Set<string>()
+const logoutListeners = new Set<(id: string) => void>()
+ipcRenderer.on('hermes:remote-logout', (_event, id) => {
+  endedLogins.add(id)
+  logoutListeners.forEach(listener => listener(id))
+})
+
 contextBridge.exposeInMainWorld('hermesDesktop', {
+  onRemoteLogout: callback => {
+    endedLogins.forEach(id => callback(id))
+    logoutListeners.add(callback)
+
+    return () => logoutListeners.delete(callback)
+  },
   glassSupported: translucencySupport?.glass === true,
   translucencySupported: translucencySupport?.translucency === true,
   // Launch-flag fact: the app was started with --local, so the renderer may
   // show the local-models surfaces. Static for the window's lifetime.
   localModelsEnabled: launchFlags?.localModels === true,
+  remoteOnlyBackend: launchFlags?.remoteOnlyBackend === true,
   // Dev-only launch fact: an unpackaged app started with --fresh-install, so
   // onboarding treats this launch as a fresh install. Always false when packaged.
   assumeFreshInstall: launchFlags?.assumeFreshInstall === true,
   // This app launch's id: the same in every window until the app quits.
   launchId: typeof launchFlags?.launchId === 'string' ? launchFlags.launchId : undefined,
+  // The profile this machine serves the window's first connection as, before that connection exists.
+  localProfile: typeof launchFlags?.localProfile === 'string' ? launchFlags.localProfile : null,
+  remoteLaunch: sanitizeRemoteLaunch(launchFlags?.remoteLaunch),
   localSkin: localSkin && typeof localSkin === 'object' ? localSkin : null,
   uiPreferences: {
     snapshot: uiPreferencesSnapshot && typeof uiPreferencesSnapshot === 'object' ? uiPreferencesSnapshot : null,
@@ -326,6 +375,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   // v2 multi-connection registry: named agent sources (local / remote / cloud / ssh).
   connections: {
     list: () => ipcRenderer.invoke('hermes:connections:list'),
+    updateBlockers: () => ipcRenderer.invoke('hermes:connections:update-blockers'),
     save: payload => ipcRenderer.invoke('hermes:connections:save', payload),
     remove: id => ipcRenderer.invoke('hermes:connections:remove', id),
     setPrimary: id => ipcRenderer.invoke('hermes:connections:set-primary', id),
@@ -380,6 +430,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
 
       return () => ipcRenderer.removeListener('hermes:profile:default:changed', listener)
     },
+    downloadArchive: (profile, options) =>
+      ipcRenderer.invoke('hermes:profile:downloadArchive', { ...options, profile }).then(unwrapCloudSignInIpc),
     get: () => ipcRenderer.invoke('hermes:profile:get'),
     remember: name => ipcRenderer.invoke('hermes:profile:remember', name),
     importConnections: (record: Record<string, string>) =>
@@ -395,10 +447,12 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   notify: payload => ipcRenderer.invoke('hermes:notify', payload),
   notifySupported: () => ipcRenderer.invoke('hermes:notify:supported'),
   claimStartupLatency: () => ipcRenderer.invoke('hermes:startup-latency:claim'),
+  gatewayConnected: () => ipcRenderer.send('hermes:gateway:connected'),
   requestMicrophoneAccess: () => ipcRenderer.invoke('hermes:requestMicrophoneAccess'),
   readWindowBelow: () => ipcRenderer.invoke('hermes:window:readBelow'),
   readFileDataUrl: (filePath, mode) => ipcRenderer.invoke('hermes:readFileDataUrl', filePath, mode),
   readFileDataUrlForAttach: filePath => ipcRenderer.invoke('hermes:readFileDataUrlForAttach', filePath),
+  uploadLocalFile: request => ipcRenderer.invoke('hermes:uploadLocalFile', request).then(unwrapCloudSignInIpc),
   dataUrlReadMax: {
     get: () => ipcRenderer.invoke('hermes:data-url-read-max:get'),
     set: maxMb => ipcRenderer.invoke('hermes:data-url-read-max:set', maxMb)
@@ -480,11 +534,18 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   } satisfies GatewayServiceBridge,
   setDisableF12: blocked => ipcRenderer.send('hermes:devtools:disable-f12', blocked),
   setF12ShortcutActive: active => ipcRenderer.send('hermes:f12ShortcutActive', Boolean(active)),
-  onF12Shortcut: callback => {
+  setF11ShortcutActive: active => ipcRenderer.send('hermes:f11ShortcutActive', Boolean(active)),
+  onF12Shortcut: (callback) => {
     const listener = (_event, input) => callback(input)
     ipcRenderer.on('hermes:f12-shortcut', listener)
 
     return () => ipcRenderer.removeListener('hermes:f12-shortcut', listener)
+  },
+  onF11Shortcut: callback => {
+    const listener = (_event, input) => callback(input)
+    ipcRenderer.on('hermes:f11-shortcut', listener)
+
+    return () => ipcRenderer.removeListener('hermes:f11-shortcut', listener)
   },
   setArchiveUndoShortcutActive: active => ipcRenderer.send('hermes:archiveUndoShortcutActive', Boolean(active)),
   onUndoShortcut: callback => {
@@ -493,12 +554,30 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
 
     return () => ipcRenderer.removeListener('hermes:undo-shortcut', listener)
   },
+  setPreviewSelectAllActive: active => ipcRenderer.send('hermes:previewSelectAllActive', Boolean(active)),
+  onPreviewSelectAll: callback => {
+    const listener = () => callback()
+    ipcRenderer.on('hermes:preview-select-all', listener)
+
+    return () => ipcRenderer.removeListener('hermes:preview-select-all', listener)
+  },
   setPreviewShortcutActive: active => ipcRenderer.send('hermes:previewShortcutActive', Boolean(active)),
   setPreviewGuestHidden: (webContentsId, hidden) =>
     ipcRenderer.send('hermes:preview-guest-hidden', { webContentsId, hidden: Boolean(hidden) }),
   beginPreviewGuestActivity: webContentsId => ipcRenderer.invoke('hermes:preview-guest-activity:begin', webContentsId),
   endPreviewGuestActivity: token => ipcRenderer.invoke('hermes:preview-guest-activity:end', token),
   executePreviewGuestScript: (token, code) => ipcRenderer.invoke('hermes:preview-guest-activity:script', token, code),
+  onPreviewSignIn: callback => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: PreviewSignInEvent) => callback(payload)
+    ipcRenderer.on('hermes:preview-sign-in', listener)
+
+    return () => ipcRenderer.removeListener('hermes:preview-sign-in', listener)
+  },
+  answerPreviewSignIn: (webContentsId, id, credentials) =>
+    ipcRenderer.invoke('hermes:preview-sign-in:answer', webContentsId, id, credentials),
+  acceptPreviewCertificate: webContentsId => ipcRenderer.invoke('hermes:preview-certificate:accept', webContentsId),
+  readPreviewGuestFrame: (webContentsId, steps, code) =>
+    ipcRenderer.invoke('hermes:preview-guest-frame:read', webContentsId, steps, code),
   syncPreviewSignins: request => ipcRenderer.invoke('hermes:preview-signins:sync', request),
   migratePreviewSigninsForProfile: (request: { oldProfile: string; newProfile: string }) =>
     ipcRenderer.invoke('hermes:preview-signins:profile-renamed', request),
@@ -520,6 +599,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   },
   openPreviewInBrowser: url => ipcRenderer.invoke('hermes:openPreviewInBrowser', url),
   reachPreviewUrl: url => ipcRenderer.invoke('hermes:preview:reach', url),
+  getConnectionTarget: profile => ipcRenderer.invoke('hermes:connection:target', profile),
   setActiveConnectionRoute: route => ipcRenderer.send('hermes:connection:active-route', route),
   fetchLinkTitle: url => ipcRenderer.invoke('hermes:fetchLinkTitle', url),
   resolveFavicon: url => ipcRenderer.invoke('hermes:resolveFavicon', url),
@@ -549,6 +629,17 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       ipcRenderer.on('hermes:zoom:changed', listener)
 
       return () => ipcRenderer.removeListener('hermes:zoom:changed', listener)
+    }
+  },
+  // Zoom of one Browser page, separate from the window zoom above.
+  pageZoom: {
+    get: webContentsId => ipcRenderer.invoke('hermes:page-zoom:get', webContentsId),
+    change: (webContentsId, action) => ipcRenderer.send('hermes:page-zoom:change', webContentsId, action),
+    onChanged: callback => {
+      const listener = (_event, payload) => callback(payload)
+      ipcRenderer.on('hermes:page-zoom:changed', listener)
+
+      return () => ipcRenderer.removeListener('hermes:page-zoom:changed', listener)
     }
   },
   revealLogs: () => ipcRenderer.invoke('hermes:logs:reveal'),
@@ -633,8 +724,14 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     }
   },
   userDevice: {
+    ...(launchFlags?.remoteOnlyBackend === true
+      ? {
+          ripgrep: (action: string) => ipcRenderer.invoke('hermes:light-ripgrep', action),
+          tools: (action: string) => ipcRenderer.invoke('hermes:light-tools', action)
+        }
+      : {}),
     state: () => ipcRenderer.invoke('hermes:user-device:state'),
-    setMode: (agent, mode) => ipcRenderer.invoke('hermes:user-device:set-mode', agent, mode),
+    setMode: (...args) => ipcRenderer.invoke('hermes:user-device:set-mode', ...args),
     forgetAgent: (agent, renamedTo) => ipcRenderer.invoke('hermes:user-device:forget-agent', agent, renamedTo),
     authorize: (params, agent, consented) =>
       ipcRenderer.invoke('hermes:user-device:authorize', params, agent, consented === true),
@@ -647,12 +744,25 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
 
       return () => ipcRenderer.removeListener('hermes:user-device:changed', listener)
     }
-  },
+  } satisfies UserDeviceBridge,
   onClosePreviewRequested: callback => {
     const listener = () => callback()
     ipcRenderer.on('hermes:close-preview-requested', listener)
 
     return () => ipcRenderer.removeListener('hermes:close-preview-requested', listener)
+  },
+  onPreviewGuestOpenTab: callback => {
+    const listener = (_event, request) => callback(request)
+    ipcRenderer.on('hermes:preview-guest-open-tab', listener)
+
+    return () => ipcRenderer.removeListener('hermes:preview-guest-open-tab', listener)
+  },
+  // `inFront` says whether the page behind the popup is; only then may it take the focus.
+  onPreviewGuestPopup: inFront => {
+    const listener = (_event, guestId) => inFront(guestId) && ipcRenderer.send('hermes:preview-guest-popup', guestId)
+    ipcRenderer.on('hermes:preview-guest-popup', listener)
+
+    return () => ipcRenderer.removeListener('hermes:preview-guest-popup', listener)
   },
   onPreviewNav: callback => {
     const listener = (_event, command, requestId?: unknown) => {
@@ -705,6 +815,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   },
   probePluginRepo: payload => ipcRenderer.invoke('hermes:plugin:probe', payload),
   installDesktopPlugin: payload => ipcRenderer.invoke('hermes:plugin:installDesktop', payload),
+  followDesktopHalf: payload => ipcRenderer.invoke('hermes:plugin:followDesktopHalf', payload),
   removeDesktopPlugin: payload => ipcRenderer.invoke('hermes:plugin:removeDesktop', payload),
   onWindowStateChanged: callback => {
     const listener = (_event, payload) => callback(payload)

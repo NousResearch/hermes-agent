@@ -75,12 +75,24 @@ messaging platforms you can ask the agent to send you a screenshot — it arrive
 as a native photo attachment.
 
 **Parameters.** Besides `code`, the tool takes `timeout_s` (default 300, max
-1800) and `session`. Each `session` name gets its own driver process and its
-own browser (a separate Chromium locally, a separate cloud browser on cloud
-providers), so parallel subagents or simultaneous chats don't clobber one
-shared browser. Omitting `session` uses the shared default session, which is
-fine for one-at-a-time browsing. When [real-profile browsing](#real-profile-browsing-use-your-own-logins)
-is on, the tool also exposes a `local` flag (see that section).
+1800) and `session`. Each `session` name gets its own driver process and its own
+browser (a separate Chromium locally, a separate cloud browser on cloud
+providers), or its own tab on a browser you connected, so parallel subagents or
+simultaneous chats don't clobber one shared browser. Calls without `session`
+share one driver process, and each conversation (a chat, a subagent, a cron run)
+drives its own tab there, so on one shared browser (`/browser connect`,
+`browser.cdp_url`) none of them continues on another's page. To continue on the
+same page across conversations, for example in a subagent, pass the same
+`session` name in both. On a browser you connected yourself, each conversation
+leaves its tab open when it ends. When [real-profile
+browsing](#real-profile-browsing-use-your-own-logins) is on, the tool also
+exposes a `local` flag (see that section).
+
+An [API server](./api-server.md) client that sends its own `conversation_history`
+to `/v1/responses` or `/v1/runs` starts a new conversation, and so a new tab, with
+every request, even when it repeats the same `conversation` name. Send the same
+`X-Hermes-Session-Key` header with each request (or, on `/v1/runs`, the same
+`session_id`) to stay on one tab.
 
 :::note
 `browser_exec` executes model-written Python on your machine, so it is only
@@ -253,6 +265,11 @@ Get your API key at [firecrawl.dev](https://firecrawl.dev), then select **Firecr
 The `.env` keys above supply **credentials only**. The active browser is chosen by the `browser.cloud_provider` selection written by `hermes tools` → Browser Automation (`local`, `browserbase`, `browser-use`, `firecrawl`, or `nous` for the Nous Subscription; provider plugins add their own names). Once a selection exists, adding or removing a key does not switch providers — and a selected provider with a missing key errors with guidance to run `hermes tools` instead of silently rerouting. Never-configured setups still autodetect from available credentials.
 :::
 
+If the provider can't start a session (rate limit, outage, missing or expired
+key), Hermes uses a local browser for that session instead, so its pages load from
+your own network. Each `browser_exec` result says so in `cloud_fallback`, with the
+provider's error, and asks the agent to tell you.
+
 Cloud sessions consume provider credits. Hermes releases them when the
 conversation ends, after `browser.inactivity_timeout`, and on process exit.
 
@@ -310,10 +327,13 @@ browser:
   use_real_profile: true
 ```
 
-When enabled, Hermes copies your default browser's **active** profile — the one
-you actually browse (`Local State → profile.last_used`), with its cookies, saved
-logins, and preferences — into a managed snapshot under
-`~/.hermes/browser-profile/<browser>/`, then launches your **real browser
+In Hermes Desktop, the same switch is in **Settings → Browser**, with a list of the
+installed browsers and their profiles to choose from.
+
+When enabled, Hermes copies one browser profile (unless you [choose
+another](#choose-the-browser-and-profile), your default browser's last-used one),
+with its cookies, saved logins, and preferences, into a managed snapshot under
+`~/.hermes/browser-profile/`, then launches your **real browser
 binary** on that snapshot and attaches its browsing engine to it. Launching the
 real binary (instead of a bundled Chromium with mock-keychain switches) is what
 keeps OS-encrypted cookies decryptable — on macOS, Chrome cookies are encrypted
@@ -324,8 +344,8 @@ snapshot is a separate directory, so it doesn't fight your running browser for
 the profile lock and it sidesteps Chrome 136+'s block on remote-debugging the
 default profile directory. The auth files (cookies/logins/preferences) are
 re-synced from your real profile whenever a fresh session is launched, so logins
-you do in your own browser show up in the agent's session. Only the active
-profile is copied — other Chrome profiles are never snapshotted.
+you do in your own browser show up in the agent's session. Only that one
+profile is copied — your other profiles are never snapshotted.
 
 The snapshot browser runs **headless** — it drives your profile in the
 background with no visible window and never steals focus, so you can keep
@@ -336,20 +356,37 @@ same [headed-mode](#headed-mode-visible-browser-window) toggle applies —
 `browser.headed: true` opens a visible window for real-profile browsing too. On a display-less host (servers, CI) it always runs
 headless regardless.
 
-If your browser has several profiles (say a work profile and a personal one)
-and you don't want "whichever profile you touched last" deciding the agent's
-identity, pin the snapshot source explicitly:
+### Choose the browser and profile
+
+By default the agent uses whichever profile you touched last in your default
+browser. To fix its identity (say, your work profile, or Chrome when your default
+is Firefox), pick a browser and profile in **Settings → Browser**, or set them in
+`config.yaml`:
 
 ```yaml
 # ~/.hermes/config.yaml
 browser:
   use_real_profile: true
-  real_profile_pin: "Profile 2"   # directory name under the browser's user-data dir
+  real_profile_browser: chrome    # chrome, chromium, brave, brave-origin or edge; empty = system default
+  real_profile_pin: "Profile 2"   # directory name under the browser's user-data dir; empty = last used
 ```
+
+`hermes browser profiles` lists what is installed, with each profile's directory
+and display name. Each Hermes profile has its own choice.
+
+A new choice applies the next time the agent opens a browser session: Hermes
+closes its own copy of the old profile, so a task still using it loses that
+browser, and deletes the copied logins once nothing uses them. Pinning the profile
+already in use, or clearing that pin, keeps the copy.
 
 A pin naming a profile directory that doesn't exist never silently falls back to
 the last-used profile: the agent gets a fresh browser without your logins and a
-message naming the bad pin.
+message naming the bad pin. The same happens when Hermes can't read your settings
+or can't tell which profile you last used: it says so instead of guessing.
+
+That fresh browser never uses `browser.user_data_dir`, which may be signed in. When
+a cloud browser is configured and the agent asked for your local one, Hermes runs
+nothing instead if the only other local browser keeps its own sign-ins.
 
 When you turn the toggle back off, Hermes deletes the snapshot store
 (`~/.hermes/browser-profile/`) on the next browser use, so the copied

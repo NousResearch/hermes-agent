@@ -42,6 +42,7 @@ from gateway.run_turn_setup_guard import (
     pending_setup_busy_notice, run_bounded_durable_cleanup,
 )
 from gateway.session import SessionSource, build_session_context, label_shared_sender
+from gateway.slash_access import is_peer_bot, policy_for_runner_source
 from gateway.turn_lease import TurnLeaseTimeoutError
 from hermes_cli.observability.shared_metrics_busy import (
     note_busy_admitting, note_busy_outcome, settle_busy_arrival, stamp_busy_arrival)
@@ -337,7 +338,6 @@ class GatewayInboundMixin(
         """Whether *event*'s sender may not answer the pending ``/update`` prompt (not its opener nor
         an admin of the chat scope): their message is ordinary chat, never the update answer."""
         from gateway.approval_actor import update_prompt_refusal
-        from gateway.slash_access import policy_for_runner_source
         return update_prompt_refusal(event.user_id or event.source.user_id,
                                      admin_ids=policy_for_runner_source(self, event.source).admin_user_ids) is not None
 
@@ -481,7 +481,6 @@ class GatewayInboundMixin(
 
     def _prompt_admin_ids(self, event: MessageEvent):
         """The answer policy of the chat *event* arrived in (admins + its slash floor)."""
-        from gateway.slash_access import policy_for_runner_source
         return policy_for_runner_source(self, event.source)
 
     async def _release_pending_clarify(self, pending, source) -> bool:
@@ -644,10 +643,11 @@ class GatewayInboundMixin(
         if _cmd_def_inner is None and (retired := retired_command_notice(_evt_cmd)):
             return True, retired  # renamed: answered mid-run, never queued as the next turn
         if _cmd_def_inner:
-            # /status and /context are intentionally pre-gate so users always see session state.
-            if _cmd_def_inner.name == "status":
+            # /status and /context are intentionally pre-gate so users always see session state (a bot
+            # needs a list for them too: it passes the gate below, then the busy dispatch runs them).
+            if _cmd_def_inner.name == "status" and not is_peer_bot(source):
                 return True, await self._handle_status_command(event)
-            if _cmd_def_inner.name == "context":
+            if _cmd_def_inner.name == "context" and not is_peer_bot(source):
                 return True, await self._handle_context_command(event)
             # Slash access control mirrors the cold-path gate so non-admins can't bypass gating
             # just because an agent is busy. /help and /whoami are the always-allowed floor.
@@ -767,7 +767,7 @@ class GatewayInboundMixin(
 
     @staticmethod
     def _hm_text_only(event: MessageEvent) -> bool:
-        return event.message_type == MessageType.TEXT and not event.media_urls and not event.media_types
+        return event.message_type == MessageType.TEXT and not (event.media_urls or event.media_types or event.attachment_note)
 
     def _hm_busy_steer(self, event: MessageEvent, running_agent: Any, _quick_key: str) -> None:
         """Steer mode: inject text mid-run via ``agent.steer()``, else fall back to queue semantics."""
@@ -903,16 +903,10 @@ class GatewayInboundMixin(
     ) -> tuple[bool, Optional[str], Optional[str], Optional[str]]:
         """Resolve the slash command (aliases, access gate, hooks) → ``(handled, result, command,
         canonical)``; when ``handled`` the caller returns ``result`` as-is (may be None)."""
-        from hermes_cli.commands import (is_gateway_known_command, is_interrupt_then_dispatch,
-                                         resolve_command as _resolve_cmd, retired_command_notice)
-
-        def _canon(cmd):
-            # Aliases resolve to the canonical name so dispatch and hook names don't depend on them.
-            _def = _resolve_cmd(cmd) if cmd else None
-            return _def, (_def.name if _def else cmd)
+        from hermes_cli.commands import is_gateway_known_command, is_interrupt_then_dispatch, retired_command_notice
 
         command = event.get_command()
-        _cmd_def, canonical = _canon(command)
+        _cmd_def, canonical = self._hm_canonical_command(command)
         retired = retired_command_notice(command) if command and _cmd_def is None else None  # before any quick alias
 
         # Expand alias quick commands before built-in dispatch so targets like /model openai/gpt-5.5
@@ -924,7 +918,7 @@ class GatewayInboundMixin(
                 new_command = self._hm_expand_alias_quick_command(event, qcmd)
                 if new_command is not None:
                     command = new_command
-                    _cmd_def, canonical = _canon(command)
+                    _cmd_def, canonical = self._hm_canonical_command(command)
                     retired = None if _cmd_def else retired_command_notice(command)  # retired alias target
         if retired:
             return True, retired, command, canonical
@@ -932,7 +926,7 @@ class GatewayInboundMixin(
             return False, None, command, canonical
 
         # Per-platform slash access control: only active when the operator set ``allow_admin_from``
-        # for the source's scope; then non-admins get ``user_allowed_commands`` plus the
+        # for the source's scope, or for a bot; then non-admins get ``user_allowed_commands`` plus the
         # /help, /whoami floor. Plain chat is never gated.
         _denied = await self._slash_access_reply(source, canonical, event.get_command_args() or "")
         if _denied is not None:
@@ -945,7 +939,13 @@ class GatewayInboundMixin(
             return True, _result, command, canonical
         if new_command is not None:
             command = new_command
-            _cmd_def, canonical = _canon(command)
+            _cmd_def, canonical = self._hm_canonical_command(command)
+            # The rewritten command is the one that runs: it meets the gate its typed form would.
+            # Plugin and quick targets (one may share a CLI-only command's name) meet theirs at their own dispatch.
+            if _cmd_def is not None and is_gateway_known_command(canonical):
+                _denied = await self._slash_access_reply(source, canonical, event.get_command_args() or "")  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                if _denied is not None:
+                    return True, _denied, command, canonical
         if canonical != "new" and is_interrupt_then_dispatch(canonical):
             self._hm_drop_held_input(event)
         return False, None, command, canonical
@@ -954,10 +954,10 @@ class GatewayInboundMixin(
         async def _execute():
             if command == "new":  # /reset is an alias; Cancel must leave held input intact.
                 self._hm_drop_held_input(event)
-            return await handler(event)
+            async with self._async_profile_scope_for_source(event.source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin; a button press binds none
+                return await handler(event)
         return True, await self._maybe_confirm_destructive_slash(
-            event=event, command=command, title=f"/{command}", detail=detail, execute=_execute,
-        )
+            event=event, command=command, title=f"/{command}", detail=detail, execute=_execute)
 
     async def _hm_cmd_new(self, event, source, _quick_key):
         from gateway.session_ingress_burst import fence_held_burst
@@ -983,7 +983,7 @@ class GatewayInboundMixin(
         alternation; works on any backend). A failing builder replies with a retry hint."""
         await self._send_command_ack(source, ack, name)
         try:
-            event.text = await asyncio.to_thread(build)
+            event.replace_command(await asyncio.to_thread(build))
         except Exception:
             return True, t("gateway.prompt_command.start_failed", command=name)
         return False, None
@@ -1024,7 +1024,7 @@ class GatewayInboundMixin(
             else t("gateway.init.ack_generate")
         )
         await self._send_command_ack(source, _ack, "init")
-        event.text = _init_prompt
+        event.replace_command(_init_prompt)
         return False, None
 
     async def _hm_cmd_blueprint(self, event, source, _quick_key):
@@ -1038,7 +1038,7 @@ class GatewayInboundMixin(
         if _text:
             await self._send_command_ack(source, _text, "blueprint")
         try:
-            event.text = _blueprint_seed
+            event.replace_command(_blueprint_seed)
         except Exception:
             return True, _text or None
         return False, None
@@ -1085,6 +1085,9 @@ class GatewayInboundMixin(
     ) -> tuple[bool, Optional[str]]:
         """Dispatch built-in idle-path commands → ``(handled, result)``; prompt-rewriting commands
         mutate ``event.text`` and return ``(False, None)`` to fall through to the agent."""
+        from gateway.session_commands import local_admission_refusal
+        if (refusal := local_admission_refusal(canonical, source)) is not None:
+            return True, refusal  # before the handler stops anything
         plain_handler = (
             self._gateway_plain_command_handlers().get(canonical)
             or self._gateway_idle_command_handlers().get(canonical)
@@ -1096,46 +1099,17 @@ class GatewayInboundMixin(
             return await getattr(self, f"_hm_cmd_{canonical}")(event, source, _quick_key)
         return False, None
 
-    def _hm_bundle_slash_rewrite(
-        self, event: MessageEvent, source: SessionSource, _quick_key: str, command: str
-    ) -> bool:
-        """Rewrite ``/<bundle>`` to the bundle invocation message; True when handled.
-        Skill bundles take precedence over individual skill commands (mirrors CLI dispatch)."""
-        try:
-            from agent.skill_bundles import (
-                build_bundle_invocation_message, resolve_bundle_command_key
-            )
-            bundle_key = resolve_bundle_command_key(command)
-            if bundle_key is None:
-                return False
-            # Pass the platform explicitly: bundle skill loading bypasses get_skill_commands()'
-            # scan-time disabled filter, and one gateway process serves several platforms, so
-            # env-var platform resolution can't be trusted here.
-            # Mirrors the stacked-skill gate (#58888).
-            bundle_result = build_bundle_invocation_message(
-                bundle_key, event.get_command_args().strip(), task_id=_quick_key,
-                platform=source.platform.value if source.platform else None,
-            )
-            if not bundle_result:
-                return False
-            event.text, _loaded, missing = bundle_result
-            if missing:
-                logger.info("Bundle %s skipped missing skills: %s", bundle_key, ", ".join(missing))
-            return True  # Fall through to normal message processing with bundle content
-        except Exception as exc:
-            logger.warning("Bundle dispatch failed: %s", exc)
-            return False
-
     @staticmethod
     def _hm_unknown_slash_reply(command: str, source: SessionSource) -> Optional[str]:
         """Reply for a /command that is not built-in/plugin/skill; None when it is known."""
+        from agent.skill_commands import revoked_command_notice
         from gateway.run import _check_unavailable_skill
         from hermes_cli.commands import GATEWAY_KNOWN_COMMANDS
         # Known: no unavailable-skill hint (a cold scan). Re-normalized: an alias target can leave the def stale.
         if command.replace("_", "-") in GATEWAY_KNOWN_COMMANDS:
             return None
         # Known-but-disabled or uninstalled skill → actionable guidance.
-        _unavail_msg = _check_unavailable_skill(command)
+        _unavail_msg = revoked_command_notice(command) or _check_unavailable_skill(command)
         if _unavail_msg:
             return _unavail_msg
         # Genuinely unrecognized: warn instead of forwarding to the LLM as free text (it invents tool calls).
@@ -1151,8 +1125,11 @@ class GatewayInboundMixin(
         """Rewrite ``/<bundle>`` / ``/<skill>`` invocations into the skill prompt on ``event.text``;
         returns a reply string when the command is disabled/unknown/failed, else None.
         resolve_skill_command_key() handles the Telegram underscore/hyphen round-trip (/claude_code)."""
-        if not command or self._hm_bundle_slash_rewrite(event, source, _quick_key, command):
+        if not command:
             return None
+        handled, denied = self._hm_bundle_slash_rewrite(event, source, _quick_key, command)
+        if handled:
+            return denied
         try:
             from agent.skill_commands import (
                 get_skill_commands, build_skill_invocation_message, resolve_skill_command_key
@@ -1174,6 +1151,8 @@ class GatewayInboundMixin(
             except Exception:
                 _build_stacked = None
                 extra_keys, stacked_instruction = [], user_instruction
+            if (denied := self._hm_skill_slash_denied(event, source, cmd_key, *extra_keys)) is not None:
+                return denied
             _skill_name = skill_cmds[cmd_key].get("name", "")
             if _plat and (_skill_name or extra_keys):
                 # Per-platform disabled check: get_skill_commands() only applies the *global*
@@ -1211,9 +1190,17 @@ class GatewayInboundMixin(
     ) -> Optional[str]:
         """Replies owned by in-flight work: pending /update prompt, clarify, slash-confirm.
         Only events that may control the gateway (``allow_gateway_control``) can answer them, never
-        an admitted turn: it was offered here before its commit, or a slash command queued it."""
+        an admitted messaging turn: it was offered here before its commit, or a slash command queued it."""
         from gateway.session_ingress import executing_admission
-        if not event.allow_gateway_control or getattr(event, "_fifo_only", False) or executing_admission.get():
+        if executing_admission.get():
+            # A local client's input is admitted directly (``prompt.submit``), never offered here
+            # first: its own turn is the only place it can answer a slash-confirm an earlier
+            # local turn raised (/undo under ``destructive_slash_confirm``).
+            if source.platform != Platform.LOCAL:
+                return None
+            from gateway.session_commands import local_confirm_reply
+            return await local_confirm_reply(self, event, _quick_key)
+        if not event.allow_gateway_control or getattr(event, "_fifo_only", False):
             return None
         _reply = self._hm_update_prompt_reply(event, _quick_key)
         if _reply is None:
@@ -1231,6 +1218,9 @@ class GatewayInboundMixin(
         bare yes/no to a blocking approval) pierce the mute, so the running turn never hangs on
         them; commands pierce it too. Internal events skip both, so completions are never lost."""
         if is_internal:
+            if source.platform == Platform.LOCAL:
+                from gateway.session_commands import drop_local_confirm
+                drop_local_confirm(_quick_key)
             return False, None
         _reply = await self._hm_pending_reply_intercepts(event, source, _quick_key)
         if _reply is not None:
@@ -1450,6 +1440,8 @@ class GatewayInboundMixin(
         self._persist_active_agents()
         _run_generation = self._begin_session_run_generation(_quick_key)
         stop_epoch = self._route_stop_epoch(_quick_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        from agent.compaction.persistence.locks import deferred_session
+        deferred_token = deferred_session.set(None)
         try:
             from gateway.session_moa_turn import arm_admitted_moa
             arm_admitted_moa(self, _quick_key, event)  # restored by the finally below
@@ -1477,6 +1469,7 @@ class GatewayInboundMixin(
                 logger.debug("post-turn hook failed: %s", _goal_exc)
             return _agent_result
         finally:
+            deferred_session.reset(deferred_token)
             # One-shot restore (/moa, /model --once) must run on EVERY exit path (success,
             # exception, interrupt); the generation guard makes a displaced turn's finalizer a no-op.
             self._restore_pending_one_turn_model_override(_quick_key, _run_generation)
@@ -1533,7 +1526,7 @@ class GatewayInboundMixin(
         # After the sender-prefix so the prefix applies only to the trigger message, not the backfill.
         if getattr(event, "channel_context", None):
             message_text = f"{event.channel_context}\n\n[New message]\n{message_text}"
-        return message_text
+        return f"{message_text}\n\n{event.attachment_note}".strip() if event.attachment_note else message_text
 
     @staticmethod
     def _classify_inbound_media(
@@ -1792,7 +1785,7 @@ class GatewayInboundMixin(
         from gateway.bot_peer_notices import automatic_notices_allowed
         _adapter = self._delivery_adapter_for(source) if automatic_notices_allowed(source) else None
         if _adapter:
-            await _adapter.send(source.chat_id, refusal)
+            await _adapter.send(source.chat_id, refusal, metadata=self._thread_metadata_for_source(source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         return None
 
     async def _prepare_inbound_message_text(

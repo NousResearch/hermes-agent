@@ -207,6 +207,8 @@ def _tool_test_command(args) -> int:
     if not isinstance(call_args, dict):
         print("--args must be a JSON object, e.g. '{\"target\": \"telegram:123\"}'")
         return EXIT_USAGE
+    if args.tool.startswith("mcp__"):
+        importlib.import_module("tools.mcp.schema").load_cached_tool_names()
     verdict = explain_tool_call(args.tool, _coerced_like_runtime(args.tool, call_args))
     if getattr(args, "json", False):
         print(json.dumps(verdict, indent=2))

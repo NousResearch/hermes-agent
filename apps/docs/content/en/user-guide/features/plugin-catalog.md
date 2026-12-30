@@ -235,8 +235,9 @@ copy shipped with your checkout takes over (a failed fetch is remembered for a
 minute, so `plugins list` and the dashboard's Plugins page pay at most one
 connection timeout, not one per installed plugin). When the cached document and
 your checkout disagree on an entry's pin, the newer of the two wins — a git
-checkout whose catalog was committed after the document was published (a fresh
-`hermes update`) installs its own pin, never the cached older one. Removals
+checkout that contains the commit the document was built from (a fresh
+`hermes update`) installs its own pin, never the published older one, even when
+the site was built later. Removals
 from the in-tree list and the live list are always both enforced, whatever the
 cache's age.
 

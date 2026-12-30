@@ -6,9 +6,6 @@ same key. The fix prefixes keys with platform value: 'telegram:123' vs
 'slack:123'.
 """
 
-import json
-import tempfile
-from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -16,83 +13,6 @@ import pytest
 
 from gateway.config import Platform
 from gateway.run import GatewayRunner
-
-
-class TestVoiceKeyHelper:
-    """Test the _voice_key helper method."""
-
-
-    def test_voice_key_different_platforms_same_chat_id(self):
-        """Same chat_id on different platforms yields different keys."""
-        runner = _make_runner()
-        key_telegram = runner._voice_key(Platform.TELEGRAM, "123")
-        key_slack = runner._voice_key(Platform.SLACK, "123")
-        key_discord = runner._voice_key(Platform.DISCORD, "123")
-        assert key_telegram != key_slack
-        assert key_slack != key_discord
-        assert key_telegram == "telegram:123"
-        assert key_slack == "slack:123"
-        assert key_discord == "discord:123"
-
-
-
-
-class TestLegacyKeyMigration:
-    """Test migration of legacy unprefixed keys in _load_voice_modes."""
-
-    def test_load_voice_modes_skips_legacy_keys(self):
-        """_load_voice_modes skips keys without ':' prefix and logs a warning."""
-        runner = _make_runner()
-
-        # Simulate legacy persisted data with unprefixed keys
-        legacy_data = {
-            "123": "all",
-            "456": "voice_only",
-            # Also includes a properly prefixed key (from after the fix)
-            "telegram:789": "off",
-        }
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            voice_path = Path(tmpdir) / "gateway_voice_mode.json"
-            voice_path.write_text(json.dumps(legacy_data))
-
-            with patch.object(runner, "_VOICE_MODE_PATH", voice_path):
-                with patch("gateway.run_voice.logger") as mock_logger:
-                    result = runner._load_voice_modes()
-
-            # Legacy keys without ':' should be skipped
-            assert "123" not in result
-            assert "456" not in result
-            # Prefixed key should be preserved
-            assert result.get("telegram:789") == "off"
-            # Warning should be logged for each legacy key
-            assert mock_logger.warning.called
-
-
-class TestSyncVoiceModeStateToAdapter:
-    """Test _sync_voice_mode_state_to_adapter filters by platform."""
-
-    def test_sync_only_includes_platform_chats(self):
-        """Only chats matching the adapter's platform are synced."""
-        runner = _make_runner()
-
-        # Set up voice mode state with multiple platforms
-        runner._voice_mode = {
-            "telegram:123": "off",      # Should sync
-            "telegram:456": "all",       # Should NOT sync (mode is not "off")
-            "slack:123": "off",          # Should NOT sync (different platform)
-            "discord:789": "off",        # Should NOT sync (different platform)
-        }
-
-        # Create a mock Telegram adapter
-        mock_adapter = MagicMock()
-        mock_adapter.platform = Platform.TELEGRAM
-        mock_adapter._auto_tts_disabled_chats = set()
-
-        runner._sync_voice_mode_state_to_adapter(mock_adapter)
-
-        # Only telegram:123 should be in disabled_chats (mode="off" for telegram)
-        assert mock_adapter._auto_tts_disabled_chats == {"123"}
 
 
 class TestVoiceModeProfileIsolation:

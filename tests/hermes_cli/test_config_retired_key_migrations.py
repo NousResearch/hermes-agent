@@ -94,13 +94,14 @@ _TRIGGER_EVERYTHING = {
     "stt": {"model": "base"},
     "display": {"tool_progress_overrides": {"telegram": "off"}, "personality": "pirate",
                 "background_process_notifications": "all"},
-    "compression": {"summary_model": "m", "threshold_tokens": 256000},
+    "compression": {"summary_model": "m", "threshold_tokens": 256000, "hygiene_hard_message_limit": 400},
     "plugins": {"enabled": ["observability/nemo_relay"]},
     "memory": {"write_mode": "approve"}, "skills": {"write_mode": "off"}, "model_catalog": {"ttl_hours": 24},
     "agent": {"verify_on_stop": True, "clarify_timeout": 3600},
     "delegation": {"max_async_children": 7, "max_iterations": 50, "max_concurrent_children": 3},
     "platform_toolsets": {"cli": ["terminal", "bfl", "web"]}, "known_builtin_toolsets": {"cli": ["bfl"]},
     "cron": {"model_drift_guard": True, "bot_chat_delivery_timeout_seconds": 30},
+    "paste_collapse_threshold": 5,
     "gateway": {"multiplex_profile_allowlist": ["a"]},
     "curator": {"stale_after_days": 30, "archive_after_days": 90},
     "mcp_servers": {"s": {"command": "x", "disabled": True}, "t": {"command": "y", "disabled": True}},
@@ -113,6 +114,7 @@ _TRIGGER_EVERYTHING = {
                               "aggregator": {"provider": "openrouter", "model": "m"}}}},
     "voice": {"gpt_live": {"model": "gpt-live-1"}},
     "lsp": {"enabled": True, "install_strategy": "auto"},
+    "tts": {"gemini": {"model": "gemini-2.5-flash-preview-tts"}},
 }
 
 
@@ -148,46 +150,15 @@ def test_every_step_transforms_without_writing_config_yaml(tmp_path, monkeypatch
 _NOT_TRIGGERED_HERE = {
     13: "writes .env only",
     41: "writes SOUL.md files only",
+    65: "writes SOUL.md only",
     21: "skips when plugins.enabled exists, which v38's trigger needs",
     31: "matches verify_on_stop None/auto; v32's trigger is the literal true",
     40: "matches ttl_hours 1; v25's trigger is 24",
     54: "drops only the template's commented cache_ttl line; a dumped bare 5m is a user pin",
     57: "matches delegation.max_iterations 250; v36's trigger is 50",
     61: "matches voice.gpt_live.model gpt-live-1.1; v59's trigger is gpt-live-1",
+    66: "records homes that ran a Labs platform leaving core",
 }
-
-
-def test_v48_lands_whole_so_the_retry_keeps_a_pin_the_user_restored(tmp_path, monkeypatch):
-    """v48 drops several old-default sandbox images. If it raised half way, the retry would drop
-    again an image the user pinned back on purpose in between."""
-    from hermes_cli import config_migrations
-    from hermes_cli.config import DEFAULT_CONFIG, migrate_config
-
-    config_path = tmp_path / "config.yaml"
-    config_path.write_text(yaml.safe_dump({
-        "_config_version": 47, "terminal": {"docker_image": _LEGACY_IMAGE, "modal_image": _LEGACY_IMAGE},
-    }), encoding="utf-8")
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    real = config_migrations.MIGRATIONS
-    step = dict(real)[48]
-
-    def raising_after_v48(config, results, quiet):
-        step(config, results, quiet)
-        raise OSError("No space left on device")
-
-    monkeypatch.setattr(config_migrations, "MIGRATIONS", tuple((v, raising_after_v48 if v == 48 else fn) for v, fn in real))
-    assert migrate_config(interactive=False, quiet=True)["failed_step"] == 48
-    raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    assert raw["_config_version"] == 47
-    assert raw["terminal"] == {"docker_image": _LEGACY_IMAGE, "modal_image": _LEGACY_IMAGE}, "no half of v48 landed"
-
-    monkeypatch.setattr(config_migrations, "MIGRATIONS", real)
-    raw["terminal"]["docker_image"] = "mine:1"  # the user's own pin before the retry
-    config_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
-    assert "failed_step" not in migrate_config(interactive=False, quiet=True)
-    raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    assert raw["terminal"] == {"docker_image": "mine:1"}
-    assert raw["_config_version"] == DEFAULT_CONFIG["_config_version"]
 
 
 class TestRetiredBotChatDeliveryTimeout:

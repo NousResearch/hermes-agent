@@ -48,7 +48,8 @@ export function canonicalPromptParams(kind: unknown, sessionId: string, prompt: 
     ? { session_id: sessionId, answers: prompt.answers,
         questions: Array.isArray(prompt.questions) ? prompt.questions : [{ qid: prompt.prompt_id, question: prompt.question, choices, multi_select: prompt.multi_select }] }
     : { session_id: sessionId, request_id: prompt.prompt_id, command: prompt.command, description: prompt.description, choices,
-        allow_permanent: choices.includes('always'), edit: prompt.edit, why: prompt.why, effect: prompt.effect,
+        allow_permanent: choices.includes('always'), edit: prompt.edit, kind: prompt.approval_kind, jobs: prompt.jobs,
+        why: prompt.why, effect: prompt.effect, file_diff: prompt.file_diff,
         ...(typeof prompt.runs_on === 'string' ? { runs_on: prompt.runs_on } : {}),
         ...(prompt.boundary && typeof prompt.boundary === 'object' ? { boundary: prompt.boundary } : {}) }
 }
@@ -224,6 +225,13 @@ function canonicalProducerFrame(method: string, params: Record<string, unknown>)
   // bot chats) is a fresh send on every call, which is what the legacy wire did with it.
   if (method === 'prompt.submit' && !params.submission_id && !params.input_id) { return { ...params, submission_id: randomUuid() } }
 
+  // The question id alone names it on the wire; the chat only routed and attached it (`QuestionSets`).
+  if (method === 'clarify.lock') {
+    const { session_id: _routed, ...lock } = params
+
+    return lock
+  }
+
   return method === 'bot_relay.deliver' ? canonicalBotDelivery(params) : params
 }
 
@@ -285,6 +293,13 @@ function refusalData(error: unknown): { reason?: unknown; revision?: unknown; ex
   }
 }
 
+/** The owner refused an edit's fences, not its value: another edit of the chat landed first. */
+export function isFenceRefusal(error: unknown): boolean {
+  const { reason } = refusalData(error)
+
+  return reason === 'revision_conflict' || reason === 'stale_generation'
+}
+
 // Desktop methods that become `session.mutate` once prepareMutation chose an operation.
 const POLICY_EDIT_METHODS = new Set(['slash.exec', 'config.set', 'session.workspace.move', 'session.cwd.set'])
 const BRANCH_METHODS = new Set(['session.branch', 'session.branch_stored', 'session.branch_whole'])
@@ -298,6 +313,9 @@ export class CanonicalDesktopProtocol {
   private creates = new Map<string, string>()
   private revisions = new Map<string, number>()
   private mutations = new Map<string, Record<string, unknown>>()
+  // [owner, operation] → request id of the newest model / reasoning edit. Not `mutations`: the answer to an
+  // earlier edit retires that record while the newer request is still on its way.
+  private newestEdits = new Map<string, unknown>()
   private generations = new Map<string, number>()
   private prompts = new Map<string, Record<string, unknown>>()
   // admission_id → generation of a turn the authority recovered as `unknown`
@@ -356,23 +374,32 @@ export class CanonicalDesktopProtocol {
   // generation the request fenced and our cache still holds it, so no `/reset` or `/compress` re-pointed the
   // transcript and the copied prefix still exists; a refused fence naming another generation (or none at all)
   // means it may not.
-  // Only while it is still the session's current retained request: a newer pick retired it, and re-preparing
-  // it would undo that pick.
+  // Only while no newer edit of the same kind was made: re-preparing an older one would undo that pick.
   retryableFence(params: Record<string, unknown>, error: unknown): boolean {
     const { reason, revision, execution_generation } = refusalData(error)
-    const current = [...this.mutations.values()].some(mutation => mutation.request_id === params.request_id)
+    const owner = canonicalSessionKey(params.session_id, params.profile)
 
-    if (!current || typeof revision !== 'number') { return false }
+    if (typeof revision !== 'number') { return false }
 
     if (params.operation === 'branch') {
-      const owner = canonicalSessionKey(params.session_id, params.profile)
+      const current = [...this.mutations.values()].some(mutation => mutation.request_id === params.request_id)
 
-      return reason === 'revision_conflict' && typeof execution_generation === 'number'
+      return current && reason === 'revision_conflict' && typeof execution_generation === 'number'
         && execution_generation === params.expected_generation && this.generations.get(owner) === execution_generation
     }
 
-    return ['model', 'reasoning'].includes(params.operation as string)
-      && (reason === 'revision_conflict' || reason === 'stale_generation')
+    return isFenceRefusal(error)
+      && this.newestEdits.get(JSON.stringify([owner, params.operation])) === params.request_id
+  }
+
+  // An edit of the chat `session_id` names that travels as `session.mutate` at its cached fences.
+  editsSession(method: string, params: Record<string, unknown>): boolean {
+    if (method === 'slash.exec') { return slashMutation(String(params.command ?? '')) !== null }
+
+    if (method === 'config.set' && params.key === 'model') { return pickerModelMutation(params.value) !== null }
+
+    return method === 'session.branch' || (MUTATION_METHODS.has(method) && !BRANCH_METHODS.has(method)) ||
+      policyEdit(method, params)?.session !== undefined
   }
 
   // Wire method for a prepared request: composer metadata, branch and the
@@ -393,17 +420,19 @@ export class CanonicalDesktopProtocol {
   // turn). Keyed by operation alone, as Ink's mutateCanonical and the classic PreparedMutations do: a
   // retry after a lost reply re-presents the original target, never one re-derived from a transcript the
   // first attempt already rewound.
-  private retainedMutation(sessionId: unknown, profile: unknown, operation: string, payload: Record<string, unknown>, withGeneration: boolean, derived = false): Record<string, unknown> {
+  private retainedMutation(sessionId: unknown, profile: unknown, operation: string, payload: Record<string, unknown>, withGeneration: boolean, derived = false, pinned?: { generation?: unknown; revision?: unknown }): Record<string, unknown> {
     const owner = canonicalSessionKey(sessionId, profile)
     const key = JSON.stringify([owner, operation, derived ? null : payload])
     this.retireMutations(owner, key)
     const retained = this.mutations.get(key)
 
     if (retained) { return retained }
-    const revision = this.revisions.get(owner)
+    // A derived target's fences are the ones its snapshot was read under (the metadata-only resume), never
+    // whatever a later WS event moved the shared cache to.
+    const revision = typeof pinned?.revision === 'number' ? pinned.revision : this.revisions.get(owner)
 
     if (revision === undefined) { throw new Error('Session revision unavailable; reopen the session before editing metadata') }
-    const generation = this.generations.get(owner)
+    const generation = typeof pinned?.generation === 'number' ? pinned.generation : this.generations.get(owner)
 
     if (withGeneration && generation === undefined) { throw new Error('Session execution identity unavailable; reconnect before this command') }
 
@@ -411,6 +440,10 @@ export class CanonicalDesktopProtocol {
       ...(withGeneration ? { expected_generation: generation } : {}), operation, payload }
 
     this.mutations.set(key, mutation)
+
+    if (operation === 'model' || operation === 'reasoning') {
+      this.newestEdits.set(JSON.stringify([owner, operation]), mutation.request_id)
+    }
 
     return mutation
   }
@@ -432,7 +465,8 @@ export class CanonicalDesktopProtocol {
       throw new Error('No retained rewind to replay')
     }
 
-    return this.retainedMutation(params.session_id, params.profile, fenced.operation, fenced.payload, true, derived)
+    return this.retainedMutation(params.session_id, params.profile, fenced.operation, fenced.payload, true, derived,
+      derived ? { generation: params.expected_generation, revision: params.expected_revision } : undefined)
   }
 
   // A typed /undo or /retry whose reply was lost is still retained for its exact retry.
@@ -483,8 +517,11 @@ export class CanonicalDesktopProtocol {
     if (method === 'session.resume' && 'lazy' in params) {
       const { lazy: _lazy, ...resume } = params
 
-      return { ...resume, omit_messages: false }
+      return { ...resume, source: 'desktop', omit_messages: false }
     }
+
+    // The owner adds the REST history's display fields to the transcript of a resume that names Desktop.
+    if (method === 'session.resume' && !params.omit_messages) { return { ...params, source: 'desktop' } }
 
     if (method === 'session.interrupt' || method === 'session.redirect' || method === 'session.steer') {
       const generation = params.execution_generation ?? this.generations.get(canonicalSessionKey(params.session_id, params.profile))
@@ -623,6 +660,17 @@ export class CanonicalDesktopProtocol {
     return { ...result, request_id: requestId, source: 'gui' }
   }
 
+  /** Who raised a prompt this client saw, while the authority has not settled it: survives a redial. */
+  promptOwner(id: string, route: unknown): { sessionId: string; profile: string } | undefined {
+    const exact = this.prompts.get(canonicalSessionKey(id, route))
+    const matches = exact ? [exact] : [...this.prompts.values()].filter(prompt => prompt.prompt_id === id)
+
+    // An id cached under several profiles with no route to pick one is ambiguous: refuse to guess.
+    if (matches.length !== 1 || typeof matches[0].session_id !== 'string') { return undefined }
+
+    return { sessionId: matches[0].session_id, profile: canonicalProfile(matches[0].profile) }
+  }
+
   private preparePromptResponse(method: string, params: Record<string, unknown>): Record<string, unknown> {
     const id = String(params.prompt_id ?? params.request_id ?? '')
     const prompt = this.prompts.get(canonicalSessionKey(id, params.profile))
@@ -634,8 +682,11 @@ export class CanonicalDesktopProtocol {
     }
 
     const field = method === 'approval.respond' ? 'choice' : 'answer'
+    // Only a prompt that lists its jobs takes `include`: the gateway refuses any other extra field.
+    const include = method === 'approval.respond' && Array.isArray(prompt.jobs) && Array.isArray(params.include)
+      ? { include: params.include } : {}
 
-    return { session_id: sessionId, execution_generation: prompt.execution_generation, prompt_id: id, [field]: params[field] }
+    return { session_id: sessionId, execution_generation: prompt.execution_generation, prompt_id: id, [field]: params[field], ...include }
   }
 
   private prepareUnknownTurn(method: string, params: Record<string, unknown>): Record<string, unknown> {

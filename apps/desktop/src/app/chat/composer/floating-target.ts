@@ -7,11 +7,10 @@ import { $composerPopout } from '@/store/composer-popout'
 
 import { $floatingComposerOwner, type FloatingComposerOwner } from './floating-state'
 import { EDIT_COMPOSER_ROOT, focusComposerInput, markActiveComposer } from './focus'
-import { placeCaretEnd } from './rich-editor'
+import { placeCaretEnd, rememberedCarets } from './rich-editor'
 
 const surfaces = new Map<string, Omit<FloatingComposerOwner, 'id'>>()
 const captureOwners = new Set<string>()
-const carets = new WeakMap<HTMLElement, Range>()
 let pointer: { x: number; y: number } | null = null
 let pointerDownTarget: Element | null = null
 let keyboardNavigation = false
@@ -22,7 +21,19 @@ let reconcileQueued = false
 // until the user either clicks or moves deliberately (>= 24px) into the other pane.
 const HOVER_BOUNCE_WINDOW_MS = 350
 const HOVER_BOUNCE_DISTANCE_PX = 24
-let lastHoverSwitch: { at: number; from: string; to: string; x: number; y: number } | null = null
+// `fromRect` is where the pane the pointer LEFT sat when the switch happened. A pointermove that
+// reports it again from OUTSIDE that rect was never over it: the pane GREW into the space the
+// pointer is in (a split divider shifting), so it must never bounce back — not after deliberate
+// travel, not after 350ms. Captured before `flushSync` commits: once the layout reacts, the old
+// rect is gone.
+let lastHoverSwitch: {
+  at: number
+  from: string
+  fromRect: DOMRect | null
+  to: string
+  x: number
+  y: number
+} | null = null
 /** The inline message edit lives in the transcript, outside every composer
  * host, and takes focus programmatically when a bubble is clicked. That focus
  * is the user's choice, not a delayed callback to redirect: stealing it hands
@@ -62,7 +73,7 @@ function rememberCaret(editor: EventTarget | null) {
     const range = selection.getRangeAt(0)
 
     if (editor.contains(range.commonAncestorContainer)) {
-      carets.set(editor, range.cloneRange())
+      rememberedCarets.set(editor, range.cloneRange())
     }
   }
 }
@@ -78,7 +89,15 @@ const releasePointer = () => {
 function selectionOutsideComposer(): boolean {
   const selection = window.getSelection()
 
-  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+  if (!selection || selection.rangeCount === 0) {
+    return false
+  }
+
+  if (selection.rangeCount === 1 && selection.getRangeAt(0).collapsed) {
+    return false
+  }
+
+  if (selection.isCollapsed) {
     return false
   }
 
@@ -106,7 +125,7 @@ function focusSelectedComposer() {
 
   if (editor && document.activeElement !== editor) {
     focusComposerInput(editor)
-    const caret = carets.get(editor)
+    const caret = rememberedCarets.get(editor)
     const selection = window.getSelection()
 
     if (caret && editor.contains(caret.startContainer) && editor.contains(caret.endContainer) && selection) {
@@ -152,37 +171,96 @@ function surfaceAt(target: Element): string | undefined {
   return [...surfaces].find(([, surface]) => surface.groupId === groupId)?.[0]
 }
 
-function isLayoutShiftHoverBounce(targetId: string, event: PointerEvent): boolean {
-  if (!lastHoverSwitch || targetId !== lastHoverSwitch.from) {
+/** The rect of the zone holding `id`'s surface, or null when it has none laid
+ *  out (jsdom, a detached or not-yet-rendered pane): zero-size rects carry no
+ *  position, so the geometry guard must stay out of their way. */
+function surfaceGroupRect(id: string): DOMRect | null {
+  const groupId = surfaces.get(id)?.groupId
+
+  if (!groupId) {
+    return null
+  }
+
+  const group = [...document.querySelectorAll<HTMLElement>('[data-tree-group]')].find(
+    element => element.dataset.treeGroup === groupId
+  )
+  const rect = group?.getBoundingClientRect()
+
+  return rect && rect.width > 0 && rect.height > 0 ? rect : null
+}
+
+const clearHoverBounce = () => {
+  lastHoverSwitch = null
+}
+
+function isLayoutShiftHoverBounce(targetId: string, prevId: string | undefined, event: PointerEvent): boolean {
+  if (!lastHoverSwitch) {
     return false
   }
 
-  const elapsed = Date.now() - lastHoverSwitch.at
-
-  if (elapsed >= HOVER_BOUNCE_WINDOW_MS) {
+  if (prevId !== lastHoverSwitch.to) {
     lastHoverSwitch = null
 
     return false
   }
 
-  const moved = Math.hypot(event.clientX - lastHoverSwitch.x, event.clientY - lastHoverSwitch.y)
+  if (targetId !== lastHoverSwitch.from) {
+    return false
+  }
 
-  return moved < HOVER_BOUNCE_DISTANCE_PX
+  const { fromRect } = lastHoverSwitch
+  const x = event.clientX
+  const y = event.clientY
+  // The zone the pointer LEFT reports itself under the pointer again from
+  // OUTSIDE the box it occupied: it grew over the pointer, the pointer never
+  // moved into it. That is the split animation, not a choice — staying there
+  // must not bounce the focus back however far or long the pointer travels.
+  if (fromRect && (x < fromRect.left || x > fromRect.right || y < fromRect.top || y > fromRect.bottom)) {
+    return true
+  }
+
+  // Back inside the box the pointer actually left: a tremor right after the
+  // switch is the layout shift, deliberate travel or a later move is the user.
+  const elapsed = Date.now() - lastHoverSwitch.at
+  const moved = Math.hypot(x - lastHoverSwitch.x, y - lastHoverSwitch.y)
+
+  if (elapsed < HOVER_BOUNCE_WINDOW_MS && moved < HOVER_BOUNCE_DISTANCE_PX) {
+    return true
+  }
+
+  lastHoverSwitch = null
+
+  return false
 }
 
 function commitPointerSurface(id: string, event: PointerEvent): boolean {
   const prevId = $floatingComposerOwner.get()?.id
 
   if (prevId === id) {
+    // The pointer settled inside the surface it switched to. Keep the guard
+    // armed for its whole window: a layout shift can re-target a move 1–2
+    // events after the switch, and clearing it here would let that bounce.
+    if (event.type === 'pointermove' && lastHoverSwitch && Date.now() - lastHoverSwitch.at >= HOVER_BOUNCE_WINDOW_MS) {
+      lastHoverSwitch = null
+    }
+
     return true
   }
 
-  if (event.type === 'pointermove' && isLayoutShiftHoverBounce(id, event)) {
+  if (event.type === 'pointermove' && isLayoutShiftHoverBounce(id, prevId, event)) {
     return false
   }
 
   if (event.type === 'pointermove' && prevId) {
-    lastHoverSwitch = { at: Date.now(), from: prevId, to: id, x: event.clientX, y: event.clientY }
+    lastHoverSwitch = {
+      at: Date.now(),
+      from: prevId,
+      // Read BEFORE the switch rerenders the layout this rect describes.
+      fromRect: surfaceGroupRect(prevId),
+      to: id,
+      x: event.clientX,
+      y: event.clientY
+    }
   }
 
   flushSync(() => selectSurface(id))
@@ -213,7 +291,18 @@ function trackPointer(event: PointerEvent) {
 
   const id = surfaceAt(target)
 
-  if (!id || !commitPointerSurface(id, event)) {
+  if (!id) {
+    // Pointing anywhere but a live sash (the status bar, header, sidebar,
+    // preview rail) means the user left the surfaces the switch was between.
+    // A sash can still shift the split under the pointer, so keep the guard.
+    if (event.type === 'pointermove' && !target.closest('[data-sash-overlap]')) {
+      lastHoverSwitch = null
+    }
+
+    return
+  }
+
+  if (!commitPointerSurface(id, event)) {
     return
   }
 
@@ -238,6 +327,10 @@ const isTimelineNavigation = (event: KeyboardEvent) =>
   Boolean(event.target.closest('[data-timeline-index]'))
 
 function trackKey(event: KeyboardEvent) {
+  if (event.type === 'keydown') {
+    lastHoverSwitch = null
+  }
+
   if (isTimelineNavigation(event)) {
     // The rail may focus the destination tick after a re-render (virtualized rows), past the keyup.
     keyboardNavigation = true
@@ -330,6 +423,9 @@ export function registerFloatingComposer(id: string, surface: Omit<FloatingCompo
     window.addEventListener('pointerup', releasePointer, true)
     window.addEventListener('keydown', trackKey, true)
     window.addEventListener('keyup', trackKey, true)
+    window.addEventListener('resize', clearHoverBounce)
+    window.addEventListener('blur', clearHoverBounce)
+    document.documentElement.addEventListener('pointerleave', clearHoverBounce)
   }
 
   if (!$floatingComposerOwner.get() || $floatingComposerOwner.get()?.groupId === surface.groupId) {
@@ -355,6 +451,9 @@ export function registerFloatingComposer(id: string, surface: Omit<FloatingCompo
       window.removeEventListener('pointerup', releasePointer, true)
       window.removeEventListener('keydown', trackKey, true)
       window.removeEventListener('keyup', trackKey, true)
+      window.removeEventListener('resize', clearHoverBounce)
+      window.removeEventListener('blur', clearHoverBounce)
+      document.documentElement.removeEventListener('pointerleave', clearHoverBounce)
       pointer = null
       pointerDownTarget = null
       keyboardNavigation = false

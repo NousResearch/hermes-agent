@@ -60,3 +60,60 @@ async def test_agentless_context_reports_unknown_after_a_model_switch(tui_owner,
                      expected_generation=snap.runtime_generation, operation='model', payload={'model': 'switched'})
     after = (await owner.call('session.context_breakdown', session_id=sid))['prompt_cache']
     assert (after['confidence'], after['reason']) == ('unknown', 'route_changed')
+
+
+async def _held_miss(owner, sid, *, home=None, reads=(9000, 0)):
+    """A worker's ledger for the session's current tip, held by the owner as a managed turn returns it."""
+    from types import SimpleNamespace
+
+    from agent.prompt_cache_lifecycle import miss
+    from gateway.session_contract import SessionRef
+    from gateway.session_tui_reads import _context_id
+    tip = _context_id(owner.authority, SessionRef(owner.authority.profile_id, sid))
+    # The worker runs in this test process: its own ledger must not land under the owner's key for the tip.
+    worker = SimpleNamespace(session_id=f'{tip}-worker-{len(reads)}-{home}', model='fake-model')
+    for read in reads:
+        miss.observe_request(worker, {'model': worker.model})
+        miss.observe_response(worker, SimpleNamespace(cache_reported=True, cache_read_tokens=read, prompt_tokens=10000))
+    assert miss.hold_state(home or owner.authority.profile_id, (tip,), miss.export_state(worker))
+    return tip
+
+
+async def _agentless_views(owner, sid):
+    from agent.prompt_cache_lifecycle import miss
+    held = (await owner.call('session.stats', session_id=sid)).get('prompt_cache_miss')
+    output = (await owner.call('slash.exec', session_id=sid, command='context'))['output']
+    breakdown = await owner.call('session.context_breakdown', session_id=sid)
+    line = miss.render_miss_line(held)
+    return held, (line in output if line else 'prompt-cache miss' in output.lower()), breakdown.get('prompt_cache_miss'), breakdown
+
+
+@pytest.mark.asyncio
+async def test_agentless_context_shows_the_miss_the_owner_holds_for_the_current_tip(tui_owner, monkeypatch):
+    """No agent resident: /context and the breakdown show the ledger the owner holds for the session's current tip,
+    as session.stats does (no model call), also when the categories come from the breakdown cache. A rotated tip, a
+    ledger held under another profile and no held ledger show nothing; a newer held ledger is never served stale."""
+    from gateway import session_tui_reads
+    owner = tui_owner
+    sid = (await owner.call('session.create', request_id='m', source='tui', cwd=str(owner.workdir)))['session_id']
+    held, slash, shown, _ = await _agentless_views(owner, sid)  # no held ledger; primes the category cache
+    assert (held, slash, shown) == (None, False, None)
+
+    await _held_miss(owner, sid, home='another-profile')
+    held, slash, shown, _ = await _agentless_views(owner, sid)
+    assert (held, slash, shown) == (None, False, None)
+
+    tip = await _held_miss(owner, sid)
+    held, slash, shown, first = await _agentless_views(owner, sid)
+    assert (held['surprises'], slash, shown == held) == (1, True, True)
+
+    await _held_miss(owner, sid, reads=(9000, 0, 9000, 0))  # the next managed turn publishes a newer ledger
+    held, slash, shown, second = await _agentless_views(owner, sid)
+    assert (held['surprises'], slash, shown == held) == (2, True, True)
+    assert first['categories'] == second['categories']
+
+    real_tip = session_tui_reads._context_id
+    monkeypatch.setattr(session_tui_reads, '_context_id', lambda authority, ref: real_tip(authority, ref) + '-rotated')
+    held, slash, shown, _ = await _agentless_views(owner, sid)  # compaction moved the context: the old tip's ledger is gone
+    assert (held, slash, shown) == (None, False, None)
+    assert tip

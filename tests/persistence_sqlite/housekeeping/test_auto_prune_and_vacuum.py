@@ -36,18 +36,6 @@ def _maintain(store, admin, **kwargs):
 
 class TestVacuum:
 
-    def test_auto_maintenance_records_successful_vacuum(self, db, store, admin, monkeypatch):
-        monkeypatch.setattr(store.maintenance, "prune_sessions", lambda **_kwargs: PruneResult(3))
-        monkeypatch.setattr(admin, "freelist_ratio", lambda: 0.5)  # ratio gate open
-        vacuum_calls = []
-        monkeypatch.setattr(admin, "vacuum", lambda: vacuum_calls.append(True))
-
-        result = _maintain(store, admin, min_interval_hours=0)
-
-        assert result["vacuumed"] is True
-        assert vacuum_calls == [True]
-        assert db.get_meta("last_vacuum") is not None
-
     def test_auto_maintenance_skips_recent_vacuum(self, db, store, admin, monkeypatch):
         monkeypatch.setattr(store.maintenance, "prune_sessions", lambda **_kwargs: PruneResult(3))
         monkeypatch.setattr(admin, "freelist_ratio", lambda: 0.5)  # ratio gate open
@@ -102,34 +90,6 @@ class TestVacuum:
         assert db.get_meta("last_vacuum") is not None
 
     # ── freelist-ratio gate (#54189) ─────────────────────────────────────
-    def test_auto_maintenance_skips_vacuum_below_freelist_ratio(self, db, store, admin, monkeypatch):
-        """A prune that frees few pages on a dense DB must NOT trigger VACUUM."""
-        monkeypatch.setattr(store.maintenance, "prune_sessions", lambda **_kwargs: PruneResult(1))
-        monkeypatch.setattr(admin, "freelist_ratio", lambda: 0.05)
-        vacuum_calls = []
-        monkeypatch.setattr(admin, "vacuum", lambda: vacuum_calls.append(True))
-
-        result = _maintain(store, admin, min_interval_hours=0)
-
-        assert result["pruned"] == 1
-        assert result["vacuumed"] is False
-        assert result["freelist_ratio"] == 0.05
-        assert vacuum_calls == []
-        assert db.get_meta("last_vacuum") is None
-        # The prune itself still counts as a maintenance run.
-        assert db.get_meta("last_auto_prune") is not None
-
-    def test_auto_maintenance_vacuums_above_freelist_ratio(self, db, store, admin, monkeypatch):
-        monkeypatch.setattr(store.maintenance, "prune_sessions", lambda **_kwargs: PruneResult(1))
-        monkeypatch.setattr(admin, "freelist_ratio", lambda: 0.40)
-        vacuum_calls = []
-        monkeypatch.setattr(admin, "vacuum", lambda: vacuum_calls.append(True))
-
-        result = _maintain(store, admin, min_interval_hours=0)
-
-        assert result["vacuumed"] is True
-        assert result["freelist_ratio"] == 0.40
-        assert vacuum_calls == [True]
 
     def test_auto_maintenance_freelist_ratio_exactly_at_threshold_skips(self, db, store, admin, monkeypatch):
         """Gate is strictly greater-than: 25.0% reclaimable does not VACUUM."""

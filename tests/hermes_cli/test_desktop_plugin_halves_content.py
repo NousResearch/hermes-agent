@@ -11,7 +11,6 @@ missing installed entry point is repaired. ``sourceMtimeMs`` stays in the marker
 import json
 import os
 import stat
-import time
 from pathlib import Path
 
 import pytest
@@ -179,25 +178,6 @@ def test_a_same_size_rewrite_in_the_same_tick_is_installed(tmp_path):
 
     assert reconcile_desktop_halves(root, app_root) == [str(app_root / "media")]
     assert (app_root / "media" / "plugin.js").read_text(encoding="utf-8") == "v2"
-
-
-def test_a_same_size_rewrite_that_keeps_its_mtime_is_installed_whatever_the_marker_claims(tmp_path):
-    """No clock decides: a marker stamped as verified after the source's last change (a network share's clock
-    behind the client, a host clock stepped back) must not hide a same-size, mtime-preserving rewrite."""
-    root, app_root = tmp_path / "hermes", tmp_path / "hermes" / "desktop-plugins"
-    entry = _package(root / "plugins" / "media", "export default 'AAAA'")
-    assert reconcile_desktop_halves(root, app_root) == [str(app_root / "media")]
-    marker_path = app_root / "media" / PACKAGE_MARKER
-    ahead_ms = time.time() * 1000 + 60_000
-    marker_path.write_text(json.dumps({**_read_marker(app_root), "sourceTreeVerifiedAtMs": ahead_ms}),
-                           encoding="utf-8")
-    kept_ns = entry.stat().st_mtime_ns
-
-    entry.write_text("export default 'CCCC'", encoding="utf-8")
-    _retime(entry, kept_ns)
-
-    assert reconcile_desktop_halves(root, app_root) == [str(app_root / "media")]
-    assert (app_root / "media" / "plugin.js").read_text(encoding="utf-8") == "export default 'CCCC'"
 
 
 @pytest.mark.platforms("posix")

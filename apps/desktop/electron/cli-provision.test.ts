@@ -5,7 +5,12 @@ import path from 'node:path'
 
 import { test, type TestContext } from 'vitest'
 
-import { provisionCliLinks, removeBundleCliLinks, shouldProvisionBundledCliLinks } from './cli-provision'
+import {
+  provisionCliLinks,
+  removeBundleCliLinks,
+  shouldProvisionBundledCliLinks,
+  wouldReplaceBundledCliLink
+} from './cli-provision'
 
 function fixture(): { root: string; binDir: string; source: string } {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-cli-links-'))
@@ -308,6 +313,92 @@ test(
       // Upgrade (0.25.0 > 0.24.0) MUST succeed.
       provisionCliLinks({ hermes: newer }, binDir, line => logs.push(line))
       assert.equal(fs.readlinkSync(path.join(binDir, 'hermes')), newer)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  }
+)
+
+test(
+  'wouldReplaceBundledCliLink reports true only when a different bundled build symlink would be replaced',
+  { skip: process.platform === 'win32' },
+  () => {
+    const { root, binDir, source } = fixture()
+    const older = path.join(root, 'old', 'agent-payload', 'bin', 'hermes')
+    const foreign = path.join(root, 'custom', 'hermes')
+    fs.mkdirSync(path.dirname(older), { recursive: true })
+    fs.mkdirSync(path.dirname(foreign), { recursive: true })
+    fs.writeFileSync(older, 'old\n')
+    fs.writeFileSync(foreign, 'foreign\n')
+    fs.writeFileSync(path.join(root, 'old', 'agent-payload', 'install-stamp.json'), '{"tag":"v0.24.0"}')
+    fs.writeFileSync(path.join(root, 'new', 'agent-payload', 'install-stamp.json'), '{"tag":"v0.25.0"}')
+
+    try {
+      const link = path.join(binDir, 'hermes')
+      assert.equal(wouldReplaceBundledCliLink({ hermes: source }, binDir), false)
+
+      fs.symlinkSync(source, link)
+      assert.equal(wouldReplaceBundledCliLink({ hermes: source }, binDir), false)
+
+      fs.unlinkSync(link)
+      fs.symlinkSync(foreign, link)
+      assert.equal(wouldReplaceBundledCliLink({ hermes: source }, binDir), false)
+
+      fs.unlinkSync(link)
+      fs.symlinkSync(older, link)
+      assert.equal(wouldReplaceBundledCliLink({ hermes: source }, binDir), true)
+
+      const errWithCode = (code: string): NodeJS.ErrnoException =>
+        Object.assign(new Error(`simulated ${code}`), { code })
+
+      // Non-ENOENT inspection errors fail closed so callers still run compatibility gating.
+      assert.equal(
+        wouldReplaceBundledCliLink({ hermes: source }, binDir, {
+          ...fs,
+          lstatSync: (() => {
+            throw errWithCode('EIO')
+          }) as typeof fs.lstatSync
+        }),
+        true
+      )
+      assert.equal(
+        wouldReplaceBundledCliLink({ hermes: source }, binDir, {
+          ...fs,
+          readlinkSync: (() => {
+            throw errWithCode('EACCES')
+          }) as typeof fs.readlinkSync
+        }),
+        true
+      )
+      assert.equal(
+        wouldReplaceBundledCliLink({ hermes: source }, binDir, {
+          ...fs,
+          statSync: (() => {
+            throw errWithCode('ELOOP')
+          }) as typeof fs.statSync
+        }),
+        true
+      )
+
+      // ENOENT means no link exists yet and does not force a replacement check.
+      assert.equal(
+        wouldReplaceBundledCliLink({ hermes: source }, binDir, {
+          ...fs,
+          lstatSync: (() => {
+            throw errWithCode('ENOENT')
+          }) as typeof fs.lstatSync
+        }),
+        false
+      )
+      assert.equal(
+        wouldReplaceBundledCliLink({ hermes: source }, binDir, {
+          ...fs,
+          readlinkSync: (() => {
+            throw errWithCode('ENOENT')
+          }) as typeof fs.readlinkSync
+        }),
+        false
+      )
     } finally {
       fs.rmSync(root, { recursive: true, force: true })
     }

@@ -25,7 +25,6 @@ import pytest
 from hermes_agent.compat.paths import current_path
 from scripts import check_config_yaml_readers, check_config_yaml_writers
 from scripts.code_health import cli, guard_runner
-from scripts.code_health.config import ENFORCEMENT
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -345,12 +344,6 @@ def test_enforcement_switch_parses_annotated_and_unknown_values(tmp_path, capsys
     repo, base = _ratchet_repo(tmp_path, switch)
     head = _commit(repo, {"pkg/a.py": _GROWN})
     assert cli.run(repo, base, head) == code, capsys.readouterr().out
-
-
-def test_enforcement_reads_this_trees_own_switch():
-    assert cli.enforcement(REPO, "HEAD") == ENFORCEMENT
-    text = (REPO / _SWITCH).read_text(encoding="utf-8")
-    assert cli.parse_switch(text) == ENFORCEMENT
 
 
 def _branch_behind_main(tmp_path: Path, main_switch: str, branch_files: dict[str, str]) -> Path:

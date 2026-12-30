@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 import copy
 from types import SimpleNamespace
 
@@ -9,6 +10,7 @@ import pytest
 
 from agent.chat_completion_helpers import _assistant_tool_call_dict
 from run_agent import AIAgent
+from session_rules.turns import coalesce_tool_call_id
 
 
 def _tool_call(raw_id, n, **extra):
@@ -25,7 +27,7 @@ def _agent():
     agent._base_url = ""
     agent.valid_tool_names = {"read_file"}
     agent.log_prefix = ""
-    agent._invalid_tool_retries = agent._invalid_json_retries = 0
+    agent._invalid_tool_retries = agent._invalid_json_retries = agent._malformed_args_recoveries = 0
     return agent
 
 
@@ -41,7 +43,7 @@ def _mint(tool_calls, messages=None):
     assert verdict.action == "ok"
     stored = [_assistant_tool_call_dict(agent, tc, i) for i, tc in enumerate(tool_calls)]
     # Tool results take their id from the same object, so call and result agree.
-    assert [row["id"] for row in stored] == [AIAgent._get_tool_call_id_static(tc) for tc in tool_calls]
+    assert [row["id"] for row in stored] == [coalesce_tool_call_id(tc) for tc in tool_calls]
     return stored
 
 
@@ -134,12 +136,12 @@ def test_final_staged_batch_never_reaches_wire_all_provider_prefixed(shape, monk
             messages=[], conversation_history=[], api_call_count=1, effective_task_id="t", user_message="read",
             system_message="", active_system_prompt="", compression_attempts=0, max_compression_attempts=1,
             final_response=None, failed=False, _turn_exit_reason=None, truncated_tool_call_retries=0,
-            current_turn_user_idx=0,
+            current_turn_user_idx=0, turn_compaction_guard=TurnCompactionGuard(),
         )
     rows = [_assistant_tool_call_dict(agent, tc, i) for i, tc in enumerate(staged)]
     wire = ChatCompletionsTransport().convert_messages([
         {"role": "assistant", "content": "", "tool_calls": rows},
-        *[{"role": "tool", "tool_call_id": AIAgent._get_tool_call_id_static(tc), "content": "ok"} for tc in staged],
+        *[{"role": "tool", "tool_call_id": coalesce_tool_call_id(tc), "content": "ok"} for tc in staged],
     ])
     ids = [c["id"] for c in wire[0]["tool_calls"]]
 
@@ -171,7 +173,7 @@ def test_real_transport_tool_calls_normalize_without_crashing(api):
     assert verdict.action == "ok"
     rows = [_assistant_tool_call_dict(agent, tc, i) for i, tc in enumerate(message.tool_calls)]
 
-    assert [r["id"] for r in rows] == [AIAgent._get_tool_call_id_static(tc) for tc in message.tool_calls]
+    assert [r["id"] for r in rows] == [coalesce_tool_call_id(tc) for tc in message.tool_calls]
     assert all(r["id"].startswith("call_") for r in rows) and len({r["id"] for r in rows}) == 2
     if api == "responses":
         assert [r["response_item_id"] for r in rows] == ["fc_0", "fc_1"]
@@ -241,6 +243,7 @@ def test_real_responses_cross_turn_collisions_are_uniquified_at_both_mint_sites(
                 active_system_prompt="", compression_attempts=0, max_compression_attempts=1,
                 final_response=None, failed=False, _turn_exit_reason=None,
                 truncated_tool_call_retries=0, current_turn_user_idx=0,
+                turn_compaction_guard=TurnCompactionGuard(),
             )
 
     second_rows = [_assistant_tool_call_dict(agent, tc, i)

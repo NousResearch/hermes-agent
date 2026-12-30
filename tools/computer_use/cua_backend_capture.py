@@ -9,15 +9,18 @@ import logging
 import re
 import subprocess
 import sys
+import time
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Callable, Dict, Generator, List, Optional, Tuple
 
-from tools.computer_use.backend import MAC_EMPTY_CAPTURE_HINT, ActionResult, CaptureResult, UIElement
+from tools.computer_use.backend import ActionResult, CaptureResult, UIElement
+from tools.computer_use.capture_hints import MAC_EMPTY_CAPTURE_HINT
 from tools.computer_use.cua_backend_parse import (
     _apps_from_windows, _image_dimensions_from_bytes, _image_from_tool_result, _ingest_windows, _is_placeholder_id,
     _is_real_app_window, _parse_elements_from_structured, _parse_elements_from_tree, _parse_xprop_net_active_window,
     _positive_int, _split_tree_text, _windows_from_tool_result, _z_index_uninformative,
 )
+from tools.computer_use.atspi_page import UNSETTLED, Page
 from tools.computer_use.native_ax import AXRead, parse_read
 
 logger = logging.getLogger("tools.computer_use.cua_backend")
@@ -145,8 +148,37 @@ def _is_desktop_window(w: dict[str, Any], names: tuple[str, ...] = _DESKTOP_WIND
     return any(name in f"{w.get('app_name', '')} {w.get('title', '')}".lower() for name in names)
 
 
+def _wait_receipt(out: dict[str, Any]) -> Optional[bool]:
+    """Only an explicit unsupported/refused result can switch to the legacy check."""
+    result = out.get("structuredContent")
+    receipt = result.get("steps") if isinstance(result, dict) else None
+    if receipt is None and isinstance(result, dict) and result.get("code") in ("not_allowed", "unsupported"):
+        return None
+    if out.get("isError") is True and not receipt:
+        raise RuntimeError(out.get("data") or "cua-driver run_steps failed")
+    return (isinstance(result, dict) and out.get("isError") is not True and isinstance(receipt, list) and len(receipt) == 1
+            and isinstance(receipt[0], dict) and receipt[0].get("tool") == "wait_for"
+            and result.get("ok") is True and receipt[0].get("ok") is True)
+
+
 class _CaptureMixin:
     """capture()/list_windows()/list_apps()/focus_app() and their window-discovery helpers."""
+
+    # What the last capture() read before its frame; empty for an exact target, which it never looks up.
+    capture_listing: list[dict[str, Any]] = []
+    # The page its frame shows. Read before and after the frame, to notice a page that loads meanwhile.
+    capture_page: Optional[Page] = None
+
+    def page_shown(self, target: dict[str, int]) -> Optional[Page]:
+        return None  # Only a backend with a local accessibility bus can tell pages apart.
+
+    def still_shows(self, target: dict[str, int], page: Page) -> bool:
+        return False
+
+    _pressed_before: Optional[str] = None  # ``last_pressed`` as ``page_shown`` last began to look
+
+    def last_pressed(self, target: dict[str, int]) -> Optional[str]:
+        return None  # Only a backend with a verified local X display can ask.
 
     def _capture_active_window(self) -> Optional[int]:
         return None  # Only a backend with a verified local display can break a tie.
@@ -216,6 +248,16 @@ class _CaptureMixin:
         cli_out = self._cli_refetch(name, args, timeout, what, warning, *warning_args) if empty(out) else None
         return cli_out if cli_out is not None and not empty(cli_out) else out
 
+    def list_all_windows(self) -> list[dict[str, Any]]:
+        """Also the minimized and hidden windows, which can still take background input. A failure reads as empty and
+        keeps the input target: callers only look for a title to compare."""
+        try:
+            out = self._session.call_tool("list_windows", {"on_screen_only": False, "session": self._session_id})
+        except Exception as exc:
+            logger.warning("listing hidden windows failed: %s", type(exc).__name__, exc_info=True)
+            return []
+        return [] if out.get("isError") is True else _sorted_windows(out)
+
     def list_windows(self) -> list[dict[str, Any]]:
         """Visible windows frontmost-first, re-fetching over the CLI transport when MCP returns nothing."""
         return _sorted_windows(self._fetch_or_refetch(
@@ -249,10 +291,12 @@ class _CaptureMixin:
                     exact_pids.add(pid)
                 elif any(app_lower in alias for alias in aliases):
                     partial_pids.add(pid)
+        if exact_pids:
+            # The named app is running: with no window of its own, a substring or title hit is another app's window.
+            return [w for w in windows if w.get("pid") in exact_pids]
         # Some X11 backends expose a title but no app name. Restrict the final fallback to nameless rows so
         # a localized app name is not overridden merely because its title happens to be in the caller's language.
-        tiers = ([w for w in windows if w.get("pid") in exact_pids],
-                 [w for w in windows if app_lower in _name(w)],
+        tiers = ([w for w in windows if app_lower in _name(w)],
                  [w for w in windows if w.get("pid") in partial_pids],
                  [w for w in windows if not _name(w).strip() and app_lower in str(w.get("title", "")).lower()])
         return next((matched for matched in tiers if matched), [])
@@ -270,7 +314,7 @@ class _CaptureMixin:
             return [{"app_name": app or "", "pid": target_pid, "window_id": target_window_id, "off_screen": False,
                      "title": "", "z_index": 0}]
         with self._disarming():
-            windows = self.list_windows()
+            windows = self.capture_listing = self.list_windows()
         if not windows:
             # Diagnose instead of a bare 0x0: the dominant real-world cause on Linux is a locked desktop session.
             from tools.computer_use import cua_backend as _cb
@@ -333,11 +377,28 @@ class _CaptureMixin:
                 and all(accepts("verify_state", k, v) for k, v in self._wait_args(pid, window_id, label).items())
                 and all(accepts("get_window_state", k, v) for k, v in read.items()))
 
+    def _native_wait(self, pid: int, window_id: int, label: str) -> Optional[bool]:
+        """None means no event wait was available. Never retry an uncertain outcome."""
+        args = {"session": self._session_id, "pid": pid, "window_id": window_id,
+                "steps": [{"wait_for": {"name": label, "timeout_ms": 1500}}]}
+        if not self._session.supports_event_wait(args):
+            return None
+        with self._disarming():
+            out = self._session.call_tool("run_steps", args)
+            return _wait_receipt(out)
+
     def wait_for_label(self, *, pid: int, window_id: int, label: str) -> None:
-        """Wait on this window only. A substring hit wakes us; it is never an input target."""
-        out = self._call_capture_tool("verify_state", self._wait_args(pid, window_id, label))
-        result = out.get("structuredContent")
-        if not isinstance(result, dict) or result.get("status") != "satisfied" or result.get("stable") is not True:
+        """A wake is not a target. Only an unsupported check may fall back, within one budget."""
+        args = self._wait_args(pid, window_id, label)
+        started = time.monotonic()
+        satisfied = self._native_wait(pid, window_id, label)
+        if satisfied is None:
+            args["timeout_ms"] -= int((time.monotonic() - started) * 1000)
+            if args["timeout_ms"] > 0:
+                out = self._call_capture_tool("verify_state", args)
+                result = out.get("structuredContent")
+                satisfied = isinstance(result, dict) and result.get("status") == "satisfied" and result.get("stable") is True
+        if not satisfied:
             self._clear_active_target()
             raise ValueError("Control not confirmed before refresh; inspect the current window")
 
@@ -353,11 +414,12 @@ class _CaptureMixin:
         return result.capture
 
     def read_ax(self, *, pid: int, window_id: int, query: str | None = None,
-                since: str | None = None, include_screenshot: bool = False) -> AXRead:
+                since: str | None = None, include_screenshot: bool = False, max_depth: int | None = None) -> AXRead:
         """Exact-window AX read. Only fresh, complete, token-bearing projections can arm input.
 
         Native diffs invalidate even unchanged tokens and omit unchanged rows. Request a new
         projection before input; never merge a diff into the action map or the notebook.
+        ``max_depth`` leaves out everything deeper, which the driver still reports as a complete walk.
         """
         self._clear_active_target()
         if any(type(i) is not int or i <= 0 for i in (pid, window_id)):
@@ -371,10 +433,14 @@ class _CaptureMixin:
                 if not isinstance(value, str) or not value.strip() or len(value) > 512:
                     raise ValueError(f"Invalid AX {key}")
                 args[key] = value
+        if max_depth is not None:  # rows are cheap at this depth, so the node bound must not cut the list short
+            args.update(max_depth=max_depth, max_elements=max(2000, args.get("max_elements", 0)))
         if not all(self._session.supports_input_property("get_window_state", k)
-                   for k in ("include_screenshot", "query", "since") if k in args):
+                   for k in ("include_screenshot", "query", "since", "max_depth") if k in args):
             raise ValueError("Unsupported native AX read")
+        self.capture_listing, page = [], self.page_shown(target)
         out = self._call_capture_tool("get_window_state", args)
+        self.capture_page = page if self._same_page(target, page) else UNSETTLED
         result = parse_read(out.get("structuredContent") or {}, args)
         if result.capture and result.capture.elements:
             self._set_active_target(target)
@@ -383,6 +449,12 @@ class _CaptureMixin:
             self._snapshot_elements = {e.index: e for e in result.capture.elements}
             self._snapshot_read = args, (out.get("structuredContent") or {}).get("window_bounds")
         return result
+
+    def _same_page(self, target: dict[str, int], page: Optional[Page]) -> bool:
+        if not page:
+            return self.page_shown(target) is None
+        # A person can leave the page and be back by now. The keys or clicks that did it are still on record.
+        return self.still_shows(target, page) and self.last_pressed(target) == self._pressed_before
 
     def _capture_vision(self) -> tuple[Optional[str], Optional[str], list[UIElement], str]:
         """Pixels only, ``elements`` always empty: ``(png_b64, mime, [], window_title)``. Drivers advertising the
@@ -440,6 +512,7 @@ class _CaptureMixin:
         """Capture the frontmost on-screen window or an exact known target: `list_windows` +
         `get_window_state` (ax/som) or `screenshot` (vision). Only the structured
         ``structuredContent.windows`` shape is supported."""
+        self.capture_listing, self.capture_page = [], None
         # Schema-filler ids (models zero-fill optional properties) must not read as a targeting request.
         pid, window_id = [None if _is_placeholder_id(v) else v for v in (pid, window_id)]
         exact_target = pid is not None or window_id is not None
@@ -458,8 +531,13 @@ class _CaptureMixin:
         # to the frontmost window.
         if app or not self._last_app:
             self._last_app = app_name or app or ""
-        png_b64, image_mime_type, elements, window_title = (
-            self._capture_vision() if mode == "vision" else self._capture_window_state())
+        take = self._capture_vision if mode == "vision" else self._capture_window_state
+        page, frame = self.page_shown(target), take()
+        if not self._same_page(target, page):  # it loaded meanwhile, or the first read of its tree made it known
+            page, frame = self.page_shown(target), take()
+            page = page if self._same_page(target, page) else UNSETTLED
+        self.capture_page = page
+        png_b64, image_mime_type, elements, window_title = frame
         png_bytes_len, width, height = _png_metrics(png_b64, 0, 0) if png_b64 else (0, 0, 0)
         return CaptureResult(mode=mode, width=width, height=height, png_b64=png_b64, elements=elements, app=app_name,
                              window_title=window_title, png_bytes_len=png_bytes_len, image_mime_type=image_mime_type,

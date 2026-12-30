@@ -43,6 +43,16 @@ def turn_failure_fields(result: dict | None, *, interrupted: bool) -> dict[str, 
     }
 
 
+def turn_conversation_id(agent) -> str | None:
+    """``conversation_id`` for ``on_session_end``. A failed lookup never costs the plugins the event."""
+    try:
+        from agent.prompt_cache_scope import conversation_id
+        return conversation_id(agent) or None
+    except Exception:
+        logger.debug("Turn-end conversation lookup failed", exc_info=True)
+        return None
+
+
 def mark_turn_started(agent, **identity) -> None:
     observation = _current.get()
     if observation is not None and observation.agent is agent:
@@ -82,6 +92,7 @@ def observe_turn_completion(agent):
                 invoke_hook(
                     "on_session_end", **observation.pending,
                     completed=completed, failed=failed, interrupted=interrupted,
+                    conversation_id=turn_conversation_id(agent),
                     turn_exit_reason=result.get("turn_exit_reason") or result.get("failure_reason") or (
                         "interrupted" if interrupted else "exception" if error is not None else "early_return"
                     ),

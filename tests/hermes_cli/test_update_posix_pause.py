@@ -1794,3 +1794,29 @@ def test_leave_running_preserves_prior_isolated_entry_on_recycled_pid(tmp_path, 
     assert legacy_token["unmapped"] == [unrelated]
     assert legacy_token["posix_units"] == []
     assert legacy_token["unmapped_pids"] == [52999]
+
+
+@pytest.mark.platforms("linux")
+def test_a_checkout_that_is_not_whole_still_names_the_isolated_gateway_left_running(tmp_path, monkeypatch, capsys):
+    """The tree gate ends the resume early. The gateway kept running through a listener-only update is
+    not one of the stopped ones that notice describes, and no later launch reports it either."""
+    from gateway.status import get_process_start_time
+    from hermes_cli import update_cmd_windows as win, update_pause_record as record
+
+    root = tmp_path / "checkout"
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    (root / ".git" / "hermes-update-pull").write_text("pid\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(record, "install_root", lambda: root)
+    kept = {"pid": os.getpid(), "ct": get_process_start_time(os.getpid()), "home": str(tmp_path / "w"), "profile": "work"}
+    token = record.record_pause(
+        {"platform": "posix", "resume_needed": True, "posix_units": [dict(_UNIT)], "unmapped": []}, None, [])
+    token["kept_isolated_owners"] = [kept]
+
+    win._resume_windows_gateways_after_update(token)
+
+    out = capsys.readouterr().out
+    assert "Paused gateway(s) left stopped" in out
+    assert f"profile 'work' (gateway PID {os.getpid()})" in out and "mid-pull" in out.split("profile 'work'")[1]
+    assert "hermes -p work gateway restart --listener-only" in out
+    assert record.read()["token"]["posix_units"] == [_UNIT]

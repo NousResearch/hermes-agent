@@ -15,7 +15,7 @@ import pytest
 from agent.anthropic_message_convert import convert_messages_to_anthropic
 from agent.bedrock_adapter import convert_messages_to_converse
 from agent.codex_responses_adapter import _chat_messages_to_responses_input
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 
 _MARKER = "SUMMARY_MARKER_7f3a"
 
@@ -70,18 +70,10 @@ def _compress(history):
     response = MagicMock()
     response.choices = [MagicMock()]
     response.choices[0].message.content = f"{_MARKER}: three tasks done; nothing pending."
-    with patch("agent.context_compressor.get_model_context_length", return_value=100000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100000):
         compressor = ContextCompressor(model="test", quiet_mode=True, protect_first_n=3, protect_last_n=6)
-    with patch("agent.context_compressor.call_llm", return_value=response):
+    with patch("agent.compaction.context_compressor.call_llm", return_value=response):
         return compressor.compress(history)
-
-
-@pytest.mark.parametrize("wire", ["anthropic", "bedrock", "codex"])
-@pytest.mark.parametrize("with_sidecar", [False, True], ids=["no-sidecar", "replay-sidecar"])
-def test_merged_summary_reaches_the_wire(wire, with_sidecar):
-    compressed = _compress(_history(wire, with_sidecar))
-    assert _MARKER in json.dumps(compressed)
-    assert _MARKER in _wire_text(wire, compressed)
 
 
 def _interleaved_turn(i):
@@ -105,21 +97,27 @@ def _interleaved_turn(i):
 
 def test_merged_summary_keeps_interleaved_signed_thinking_order():
     """The rewrite takes the summary into the replayed text without regrouping signed thinking
-    (rebuilding from ``reasoning_details`` + ``tool_calls`` would put both thinking blocks first)."""
+    (rebuilding from ``reasoning_details`` + ``tool_calls`` would put both thinking blocks first).
+    Where the carrier's thinking still replays (its tool loop is in flight) it keeps that order; once a
+    later user turn closes the loop, the summary-carrying turn sends no thinking at all (#152513)."""
     history = [{"role": "system", "content": "system prompt"}]
     for i in range(1, 4):
         history += [{"role": "user", "content": f"task {i}"}, *_interleaved_turn(i),
                     {"role": "assistant", "content": f"done {i}"}]
     history += [{"role": "user", "content": "task four"}, *_interleaved_turn(4)]
-    wire = convert_messages_to_anthropic(copy.deepcopy(_compress(history)), base_url="https://api.anthropic.com",
-                                         model="claude-sonnet-5-5")[1]
-    carrier = next(m for m in wire if _MARKER in json.dumps(m))
-    assert carrier["role"] == "assistant"
-    shape = [(b["type"], b.get("signature") or b.get("id")) for b in carrier["content"]]
-    i = int(shape[0][1][-2:])
+    compressed = _compress(history)
+    route = {"base_url": "https://api.anthropic.com", "model": "claude-sonnet-5-5"}
+    row = next(m for m in compressed if _MARKER in json.dumps(m))
+    i = int(row["tool_calls"][0]["id"][-3:-1])
+    results = [m for m in compressed if m.get("role") == "tool" and m["tool_call_id"].startswith(f"call_{i:02d}")]
+    in_flight = convert_messages_to_anthropic(copy.deepcopy([{"role": "user", "content": "q"}, row, *results]), **route)[1]
+    shape = [(b["type"], b.get("signature") or b.get("id")) for b in in_flight[1]["content"]]
     assert shape == [("thinking", f"sigA{i:02d}"), ("text", None), ("tool_use", f"call_{i:02d}a"),
                      ("thinking", f"sigB{i:02d}"), ("tool_use", f"call_{i:02d}b")]
-    assert _MARKER in carrier["content"][1]["text"]
+    assert _MARKER in in_flight[1]["content"][1]["text"]
+    closed = next(m for m in convert_messages_to_anthropic(copy.deepcopy(compressed), **route)[1] if _MARKER in json.dumps(m))
+    assert [(b["type"], b.get("id")) for b in closed["content"]] == [
+        ("text", None), ("tool_use", f"call_{i:02d}a"), ("tool_use", f"call_{i:02d}b")]
 
 
 def _rich_sidecar(wire, i):

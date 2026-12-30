@@ -24,15 +24,15 @@ def _script(code: int) -> str:
             "echo \"rc=$?\"\n")
 
 
-def _on_terminal(tmp_path: Path, code: int) -> tuple[str, str]:
-    """Run under a pseudo-terminal; return the transcript as the screen shows it."""
+def _terminal_output(tmp_path: Path, script: str, *, acknowledge: bytes = b"") -> str:
+    """Capture redraws, optionally acknowledging a live update on the terminal."""
     import pty  # POSIX-only (needs termios); a module-level import breaks collection on Windows
 
     controller, terminal = pty.openpty()
-    proc = subprocess.Popen(["bash", "-c", _script(code)], stdin=terminal, stdout=terminal, stderr=terminal,
+    proc = subprocess.Popen(["bash", "-c", script], stdin=terminal, stdout=terminal, stderr=terminal,
                             env=_env(tmp_path), close_fds=True, umask=0o022)
     os.close(terminal)
-    chunks = []
+    transcript = bytearray()
     while True:
         try:
             chunk = os.read(controller, 4096)
@@ -40,13 +40,106 @@ def _on_terminal(tmp_path: Path, code: int) -> tuple[str, str]:
             break
         if not chunk:
             break
-        chunks.append(chunk)
+        transcript.extend(chunk)
+        if acknowledge and acknowledge in transcript:
+            os.write(controller, b"ok\n")
+            acknowledge = b""
     os.close(controller)
-    assert proc.wait(timeout=30) == 0
-    raw = b"".join(chunks).decode("utf-8", "replace").replace("\r\n", "\n")
+    assert proc.wait(timeout=30) == 0, transcript
+    return transcript.decode("utf-8", "replace").replace("\r\n", "\n")
+
+
+def _on_terminal(tmp_path: Path, code: int) -> tuple[str, str]:
+    raw = _terminal_output(tmp_path, _script(code))
     # A carriage return redraws its line: the screen keeps what follows the last one.
     screen = "\n".join(re.sub(r"\x1b\[K", "", line).rsplit("\r", 1)[-1] for line in raw.split("\n"))
     return screen, (tmp_path / "home" / "logs" / "install.log").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+def test_repository_progress_reaches_terminal_before_newline(tmp_path, verbose):
+    # Like Git, emit progress only when requested through a pipe. Hold the
+    # final newline until the terminal has seen the intermediate percentage.
+    flags = "--verbose" if verbose else ""
+    destination = tmp_path / ("checkout-" + "x" * 60)
+    script = (f"source {shlex.quote(INSTALL_SH.as_posix())} --manifest --channel stable "
+              f"{flags} --dir {shlex.quote(destination.as_posix())}\n")
+    script += r"""
+        tput() { echo 80; }
+        latest_stable_release() { echo v1.2.3; }
+        exec 4<&0
+        git() {
+            if [ "$1" = -C ]; then shift 2; fi
+            if [ "$1" = clone ]; then mkdir -p "${!#}/.git"; fi
+            case " $* " in *" --progress "*) ;; *) return 0 ;; esac
+            case "$1" in
+                clone)
+                    printf 'Receiving objects: 42%%\r' >&2
+                    if read -r -t 5 <&4 && [ "$REPLY" = ok ]; then
+                        printf 'Receiving objects: 100%%\r\n' >&2
+                    fi ;;
+                fetch|checkout) printf '%s: 100%%\r\n' "$1" >&2 ;;
+            esac
+        }
+        stage_repository
+    """
+    raw = _terminal_output(tmp_path, script, acknowledge=b"Receiving objects: 42%")
+    assert "Receiving objects: 100%" in raw, raw
+    assert "fetch: 100%" in raw and "checkout: 100%" in raw, raw
+    log = tmp_path / "home/logs/install.log"
+    if verbose:
+        assert not log.exists()
+    else:
+        text = log.read_text(encoding="utf-8")
+        assert "Receiving objects: 42%\nReceiving objects: 100%\n" in text
+        assert text.endswith("checkout: 100%\n")
+
+
+def test_fresh_pinned_clone_downloads_its_files_with_progress(tmp_path):
+    # A blobless checkout fetches file contents through git's lazy fetch, which
+    # prints nothing through a pipe. The checkout must find them already fetched
+    # by a step that shows progress, so it is run here with lazy fetch forbidden.
+    def git(cwd: Path, *args: str) -> str:
+        return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True,
+                              text=True, encoding="utf-8", errors="replace").stdout.strip()
+
+    origin = tmp_path / "origin.git"
+    source = tmp_path / "source"
+    subprocess.run(["git", "init", "--bare", "-b", "main", str(origin)], check=True, capture_output=True)
+    source.mkdir()
+    git(source, "init", "-b", "main")
+    git(source, "config", "user.email", "fixture@example.invalid")
+    git(source, "config", "user.name", "Fixture")
+    (source / "docs").mkdir()
+    for name in ("README", "docs/guide.txt"):
+        (source / name).write_text(f"{name} contents\n", encoding="utf-8")
+    git(source, "add", ".")
+    git(source, "commit", "-m", "pinned")
+    pin = git(source, "rev-parse", "HEAD")
+    (source / "README").write_text("newer tip\n", encoding="utf-8")
+    git(source, "commit", "-am", "tip")
+    git(source, "push", origin.as_posix(), "main")
+    git(origin, "config", "uploadpack.allowFilter", "true")
+    git(origin, "config", "uploadpack.allowAnySHA1InWant", "true")
+
+    destination = tmp_path / "install"
+    script = (f"export HERMES_REPO_URL={shlex.quote(origin.as_uri())} GIT_PROGRESS_DELAY=0\n"
+              f"source {shlex.quote(INSTALL_SH.as_posix())} --manifest --commit {pin} "
+              f"--dir {shlex.quote(destination.as_posix())}\n")
+    script += r"""
+        sleep() { :; }
+        git() {
+            case " $* " in *" checkout "*) GIT_NO_LAZY_FETCH=1 command git "$@"; return ;; esac
+            command git "$@"
+        }
+        stage_repository
+    """
+    _terminal_output(tmp_path, script)
+    assert (destination / "docs/guide.txt").read_text(encoding="utf-8") == "docs/guide.txt contents\n"
+    assert (destination / "README").read_text(encoding="utf-8") == "README contents\n"
+    log = (tmp_path / "home/logs/install.log").read_text(encoding="utf-8")
+    download = log.split("==> Downloading files (attempt 1 of 2)", 1)[1].split("==> Checking out", 1)[0]
+    assert "Receiving objects: 100%" in download, log
 
 
 def test_terminal_run_keeps_output_in_the_log_and_shows_it_only_on_failure(tmp_path):

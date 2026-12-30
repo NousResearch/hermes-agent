@@ -1,5 +1,7 @@
 import { ambientOwnerConnectionId, type ProfileScope } from '@/api/client'
 
+import { captureSettleWatermark } from '../use-session-actions/settled-turns'
+
 /**
  * Single-flight guard for `session.resume`, keyed by backend connection + STORED id.
  *
@@ -33,8 +35,17 @@ interface SessionResumeFlight {
   promise: Promise<unknown>
   /** A pending lightweight answer remains eligible for retries, never for history. */
   predecessor?: SessionResumeFlight
+  /** Monotonic settle watermark captured when this flight started. */
+  settleWatermark: number
   /** False while a queued follow-up still waits for the flight before it. */
   started: boolean
+}
+
+/** A flight's promise carries the watermark every caller sharing its answer must use. */
+export type ResumeFlightPromise<T> = Promise<T> & { readonly settleWatermark: number }
+
+function withSettleWatermark<T>(promise: Promise<T>, settleWatermark: number): ResumeFlightPromise<T> {
+  return Object.assign(promise, { settleWatermark })
 }
 
 const _inFlightResumeByStoredSessionId = new Map<string, SessionResumeFlight>()
@@ -94,21 +105,33 @@ export function _supersedeSignalCountForTests(): number {
   return _supersededByKey.size
 }
 
-function retryAnswer<T>(flight: SessionResumeFlight | undefined, needsHistory = false): Promise<T> | undefined {
+function retryAnswer<T>(
+  flight: SessionResumeFlight | undefined,
+  needsHistory = false
+): { promise: Promise<T>; settleWatermark: number } | undefined {
   if (!flight || (needsHistory && !flight.includesMessages)) {
     return undefined
   }
 
   const answer = flight.promise as Promise<T>
-  return flight.predecessor && !needsHistory ? firstAnswer(flight.predecessor.promise as Promise<T>, answer) : answer
+
+  if (flight.predecessor && !needsHistory) {
+    return {
+      promise: firstAnswer(flight.predecessor.promise as Promise<T>, answer),
+      settleWatermark: Math.min(flight.predecessor.settleWatermark, flight.settleWatermark)
+    }
+  }
+
+  return { promise: answer, settleWatermark: flight.settleWatermark }
 }
 
 export function singleFlightSessionResume<T>(
   storedSessionId: string,
   run: () => Promise<T>,
   options?: { fresh?: boolean; requiresMessages?: boolean; scope?: ProfileScope }
-): Promise<T> {
+): ResumeFlightPromise<T> {
   const flightKey = JSON.stringify([flightConnectionId(options?.scope), storedSessionId])
+  const settleWatermark = captureSettleWatermark()
   // A `fresh` caller (stall re-attach or a manual Retry) must not wait out a
   // request that may have stopped answering, but on a slow-but-working
   // gateway that request is still the best bet: discarding its valid answer
@@ -131,13 +154,13 @@ export function singleFlightSessionResume<T>(
   const prior = retryAnswer<T>(replaced, options?.requiresMessages)
 
   if (prior && !replaced?.started) {
-    return prior
+    return withSettleWatermark(prior.promise, prior.settleWatermark)
   }
 
   const existing = options?.fresh ? undefined : _inFlightResumeByStoredSessionId.get(flightKey)
 
   if (existing && (!options?.requiresMessages || existing.includesMessages)) {
-    return existing.promise as Promise<T>
+    return withSettleWatermark(existing.promise as Promise<T>, existing.settleWatermark)
   }
 
   // Promise.resolve().then(run) tolerates run() being synchronous, returning a
@@ -161,7 +184,8 @@ export function singleFlightSessionResume<T>(
 
     return run()
   })
-  const answered = prior ? firstAnswer(prior, attempt) : attempt
+  const answered = prior ? firstAnswer(prior.promise, attempt) : attempt
+  const flightWatermark = prior ? Math.min(prior.settleWatermark, settleWatermark) : settleWatermark
 
   const promise = answered
     .catch(error => {
@@ -188,12 +212,13 @@ export function singleFlightSessionResume<T>(
     includesMessages: options?.requiresMessages === true,
     predecessor: existing,
     promise,
+    settleWatermark: flightWatermark,
     started: !existing
   }
 
   _inFlightResumeByStoredSessionId.set(flightKey, flight)
 
-  return promise
+  return withSettleWatermark(promise, flightWatermark)
 }
 
 /**

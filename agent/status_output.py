@@ -8,9 +8,9 @@ import logging
 import sys
 
 from agent.i18n import t
-from agent.context_compressor_refill import RAPID_REFILL_REASON
+from agent.compaction.attempt import RAPID_REFILL_REASON
 from agent.credits_tracker import AgentNotice
-from agent.manual_compression_feedback import summary_blocked_by_data_policy
+from agent.compaction.ui.display import summary_blocked_by_data_policy
 from agent.notice_clear import deliver_notice_clear
 from agent.session_activity import ActivityProvenance
 
@@ -32,7 +32,7 @@ def deliver_kept_startup_notices(agent) -> None:
     warn_dependency_blocked_plugins(say=(lambda message: agent._emit_startup_warning(message)) if watched else None)
     if not watched:
         return
-    from agent.agent_init_compression_notice import offer_codex_native_compaction
+    from agent.compaction.ui.display import offer_codex_native_compaction
     offer_codex_native_compaction(agent)
     from hermes_cli.left_core_migration import claim_kept_notices
     for message in claim_kept_notices():
@@ -184,7 +184,7 @@ class StatusOutputMixin:
         if getattr(self, "_last_ctx_overflow_warn", None) == _warn_key:
             return
         self._last_ctx_overflow_warn = _warn_key
-        from agent.conversation_compression import CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE
+        from agent.compaction.conversation_compression import CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE
 
         # cooldown + anti-thrash (ineffective) are both "compression blocked".
         if _warn_kind in ("cooldown", "ineffective"):

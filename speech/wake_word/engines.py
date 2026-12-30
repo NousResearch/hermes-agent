@@ -20,6 +20,8 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from speech.audio_import_guard import ENGINE, require_safe_audio_import
+
 logger = logging.getLogger("speech.wake_word.listener")
 
 
@@ -54,6 +56,7 @@ class _Engine:
 
     def __init__(self, cfg: dict[str, Any]):
         _ensure_dep(self.feature, cfg)
+        require_safe_audio_import(ENGINE)  # fed NumPy frames, also with client capture
         self._build(cfg, _sub(cfg, self.section), _ww())
 
     def _build(self, cfg: dict[str, Any], sub: dict[str, Any], ww) -> None:

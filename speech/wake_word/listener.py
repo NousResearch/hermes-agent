@@ -14,7 +14,6 @@ from pm import install_hint
 import logging
 import os
 import queue
-import subprocess
 import sys
 import threading
 import time
@@ -23,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
+from speech.audio_import_guard import CAPTURE, ENGINE, audio_import_problem, require_safe_audio_import
 # The engine classes are re-exported on purpose: _build_engine resolves the
 # _PROVIDERS names on THIS module so a test (or plugin) can swap one engine.
 from speech.portaudio_device import resolve_device
@@ -47,8 +47,6 @@ _READ_POLL_SECONDS = 0.05  # slice between read_available polls; bounds halt lat
 # blocking read (see ``_Capture.read``).
 _READ_STALL_FALLBACK_SECONDS = 2.0
 _HALT_JOIN_SECONDS = 2.0
-_LOCAL_INPUT_PROBE_TIMEOUT_SECONDS = 5.0
-_LOCAL_INPUT_PROBE_TTL_SECONDS = 5.0
 
 # Ambient-speech rejection: N consecutive over-threshold frames before firing
 # (a stray phoneme spikes one frame; a real phrase holds several).
@@ -68,30 +66,6 @@ _PROVIDERS: dict[str, tuple[str, str]] = {
     **{k: ("_OpenWakeWordEngine", "wake-openwakeword") for k in ("openwakeword", "oww", "local")},
 }
 _PROVIDER_PREFERENCE = ("openwakeword", "sherpa", "porcupine")
-
-_LOCAL_INPUT_PROBE_CODE = """
-import numpy
-import sounddevice as sd
-
-def channels(device):
-    if isinstance(device, dict):
-        return int(device.get("max_input_channels") or 0)
-    return int(getattr(device, "max_input_channels", 0) or 0)
-
-devices = sd.query_devices()
-if isinstance(devices, dict):
-    ready = channels(devices) > 0
-else:
-    ready = any(channels(device) > 0 for device in devices)
-if not ready:
-    try:
-        ready = channels(sd.query_devices(None, "input")) > 0
-    except Exception:
-        pass
-print("1" if ready else "0")
-"""
-_local_input_probe_lock = threading.Lock()
-_local_input_probe_cache: tuple[float, bool] | None = None
 
 
 class WakeWordInUse(RuntimeError):
@@ -191,7 +165,7 @@ def resolve_capture_mode(cfg: Optional[dict[str, Any]] = None, *, prefer_client:
     raw = str(_get(cfg, "capture") or "auto").strip().lower()
     if raw in ("client", "remote", "external"):
         return "client"
-    return "client" if raw != "local" and prefer_client and not _local_input_device_ready_isolated() else "local"
+    return "client" if raw != "local" and prefer_client and not _local_input_device_ready() else "local"
 
 
 def _input_channels(info: Any) -> int:
@@ -213,57 +187,6 @@ def _local_input_device_ready() -> bool:
         return False
 
 
-def _local_input_probe_command() -> list[str]:
-    """Return the argv prefix (before ``-c``) for the isolated PortAudio probe."""
-    if sys.prefix != sys.base_prefix:
-        return [sys.executable, "-I"]
-    from pm.environments import committed_venv, project_python, selected_venv, venv_command
-    from pm.paths import repo_root
-
-    root = repo_root()
-    if committed_venv(root) is not None or project_python(root).is_file():
-        return venv_command(root, selected_venv(root), ("-I",))
-    return [sys.executable, "-I"]
-
-
-def _run_local_input_device_probe() -> bool:
-    """Query PortAudio in a child so a native failure cannot terminate Hermes."""
-    try:
-        from hermes_cli._subprocess_compat import windows_hide_flags
-        from terminal_backends.local import build_subprocess_env
-
-        result = subprocess.run(
-            [*_local_input_probe_command(), "-c", _LOCAL_INPUT_PROBE_CODE],
-            check=False,
-            encoding="utf-8",
-            env=build_subprocess_env(strip_launch_profile=True),
-            errors="replace",
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=_LOCAL_INPUT_PROBE_TIMEOUT_SECONDS,
-            creationflags=windows_hide_flags(),
-        )
-    except (OSError, RuntimeError, subprocess.TimeoutExpired):
-        return False
-    return result.returncode == 0 and result.stdout.strip() == "1"
-
-
-def _local_input_device_ready_isolated() -> bool:
-    """Return a short-lived, crash-contained result for automatic capture selection."""
-    global _local_input_probe_cache
-    now = time.monotonic()
-    with _local_input_probe_lock:
-        if _local_input_probe_cache is not None:
-            checked_at, ready = _local_input_probe_cache
-            if now - checked_at < _LOCAL_INPUT_PROBE_TTL_SECONDS:
-                return ready
-        ready = _run_local_input_device_probe()
-        _local_input_probe_cache = (time.monotonic(), ready)
-        return ready
-
-
 def wake_surface_enabled(surface: str, cfg: Optional[dict[str, Any]] = None) -> bool:
     """Should ``surface`` (cli/tui/gui) host the listener? True when enabled and the configured
     surface is ``auto`` or this one; ``auto`` only makes it eligible — the lock admits one claimant."""
@@ -275,6 +198,7 @@ def wake_surface_enabled(surface: str, cfg: Optional[dict[str, Any]] = None) -> 
 # ── Audio capture (lazy — never import sounddevice at module load) ──
 
 def _import_audio():
+    require_safe_audio_import(CAPTURE)
     import numpy as np
     from tools.tts_tool import _import_sounddevice
 
@@ -435,6 +359,8 @@ def check_wake_word_requirements(cfg: Optional[dict[str, Any]] = None, *,
     # problem. Gating ``available`` on the probe here made the lazy-install
     # path unreachable (the probe always failed before ensure() could run).
     audio_ok = _audio_available() if deps_ok and local_capture else False
+    # Client capture loads NumPy here too: the engine is fed NumPy frames.
+    crash = audio_import_problem(CAPTURE if local_capture else ENGINE) if deps_ok else ""
     key_ok = True
     # The full wake loop is wake → record → STT → agent → TTS. Arming without
     # either end configured gives a mic that hears you and then does nothing
@@ -454,6 +380,8 @@ def check_wake_word_requirements(cfg: Optional[dict[str, Any]] = None, *,
         hint = "Set PORCUPINE_ACCESS_KEY (free key at https://console.picovoice.ai)."
     elif not deps_ok and not lazy_ok:
         hint = install_hint(feature)
+    elif crash:
+        hint = crash
     elif deps_ok and local_capture and not audio_ok:
         hint = "Microphone capture needs sounddevice + numpy and a working audio device."
     elif not stt_ok or not tts_ok:
@@ -474,7 +402,7 @@ def check_wake_word_requirements(cfg: Optional[dict[str, Any]] = None, *,
                     "build with client-capture wake support.")
 
     return {
-        "available": platform_ok and key_ok and stt_ok and tts_ok and mic_ok, "provider": provider,
+        "available": platform_ok and key_ok and stt_ok and tts_ok and mic_ok and not crash, "provider": provider,
         "deps_available": deps_ok, "audio_available": audio_ok,
         "local_input_available": _local_input_device_ready() if deps_ok and local_capture else False,
         "capture": capture_mode, "access_key_set": key_ok, "stt_available": stt_ok, "tts_available": tts_ok,

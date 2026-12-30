@@ -29,6 +29,7 @@ from agent.memory_provider import spawn_context_thread
 from hermes_constants import apply_secure_dir_policy, get_hermes_home, is_termux as _is_termux_environment
 from hermes_platform.host.runtime import is_wsl
 from hermes_platform.resolver import locate_command
+from speech.audio_import_guard import CAPTURE, require_safe_audio_import
 from speech.portaudio_device import resolve_device
 from speech.transcription import speech_check
 from speech.voice_mode_transcript import _voice_config, is_voice_stop_phrase, is_whisper_hallucination
@@ -77,6 +78,7 @@ def _import_audio(*, allow_install: bool = True):
             raise ImportError(str(exc)) from exc
     from tools.tts_tool import _import_sounddevice  # health: allow PLC0415 -- lazy: the audio extra is optional
 
+    require_safe_audio_import(CAPTURE)
     sd = _import_sounddevice()  # a PortAudio init failure surfaces as OSError, like a missing library
     import numpy as np
     return sd, np

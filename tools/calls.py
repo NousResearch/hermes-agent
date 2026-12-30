@@ -28,7 +28,7 @@ from tools.arg_coercion import coerce_tool_args
 from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforced
 from tools.context import CallIds
 from tools.registry import registry, tool_error
-from tools.results import DEFAULT_RESULT_SIZE_CHARS, _sanitize_tool_error
+from tools.results import DEFAULT_RESULT_SIZE_CHARS, _sanitize_tool_error, mask_exception_text
 from tools.toolsets import CLIENT_SURFACE_TOOLSETS, _select_tool_names
 from tools.user_device.dispatch import device_dispatch
 
@@ -689,4 +689,4 @@ def handle_function_call(
         error_msg = f"Error executing {function_name}: {e!s}"
         logger.exception(error_msg)
         return _emit(tool_error(_sanitize_tool_error(error_msg)), duration_ms=_elapsed_ms(start),
-                     status="error", error_type=error_type_name(e), error_message=str(e))
+                     status="error", error_type=error_type_name(e), error_message=mask_exception_text(str(e)))

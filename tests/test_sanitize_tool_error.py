@@ -9,6 +9,8 @@ cap pathological lengths.
 """
 from __future__ import annotations
 
+import pytest
+
 from tools.results import _sanitize_tool_error, _TOOL_ERROR_MAX_LEN
 
 
@@ -109,3 +111,65 @@ class TestHandleFunctionCallIntegration:
         assert "<tool_call>" not in payload["error"]
         assert "</tool_call>" not in payload["error"]
         assert "boom" in payload["error"]
+
+
+KEY = "sk-proj-" + "Zx9Yw8Vu" * 5
+
+
+class TestCredentialsInExceptionText:
+    """An HTTP client's exception quotes the request it sent. The model, the saved transcript and plugin
+    observers get it without the credential, also when tool output is not masked."""
+
+    @pytest.fixture(autouse=True)
+    def _redaction_preference_off(self, monkeypatch):
+        monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)
+
+    @pytest.fixture
+    def failing_tool(self, monkeypatch):
+        from tools.registry import registry
+
+        def fail(_args, **_kwargs):
+            raise RuntimeError(f"401 for Authorization: Bearer {KEY}, see the billing page")
+
+        entry = next(iter(registry._tools.values()))
+        monkeypatch.setattr(entry, "handler", fail)
+        monkeypatch.setattr(entry, "is_async", False)
+        return entry.name
+
+    def test_a_raising_handler(self, failing_tool):
+        from tools.registry import registry
+
+        out = registry.dispatch(failing_tool, {})
+        assert KEY[:16] not in out
+        assert "see the billing page" in out
+
+    def test_a_call_that_fails_outside_the_handler(self, monkeypatch, failing_tool):
+        from tools import calls
+
+        def fail(*_args, **_kwargs):
+            raise RuntimeError(f"401 for Authorization: Bearer {KEY}, see the billing page")
+
+        observed = {}
+        monkeypatch.setattr(calls, "_execute_tool", fail)
+        monkeypatch.setattr(calls, "_emit_post_tool_call_hook", lambda **kw: observed.update(kw))
+        out = calls.handle_function_call(failing_tool, {})
+        for text in (out, observed["error_message"]):
+            assert KEY[:16] not in text
+            assert "see the billing page" in text
+
+    def test_a_key_across_the_length_limit(self):
+        out = _sanitize_tool_error("a " * ((_TOOL_ERROR_MAX_LEN - 12) // 2) + KEY + " tail" * 20)
+        assert KEY[:5] not in out
+        assert out.endswith("...")
+
+    def test_a_failing_sanitizer_does_not_pass_the_raw_text(self, monkeypatch, failing_tool):
+        from tools import results
+        from tools.registry import registry
+
+        def broken(_text):
+            raise ValueError("broken pattern")
+
+        monkeypatch.setattr(results, "_sanitize_tool_error", broken)
+        out = registry.dispatch(failing_tool, {})
+        assert "RuntimeError" in out
+        assert KEY[:16] not in out

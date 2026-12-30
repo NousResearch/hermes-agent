@@ -43,7 +43,7 @@ export function LibraryHistory({ checkedAt, history, loading, onRetry }: Library
         </p>
       )}
       {problem && !history.loading && (
-        <Button onClick={history.failed ? () => void history.loadOlder() : onRetry} size="sm" variant="secondary">
+        <Button onClick={history.failed ? () => void history.retry() : onRetry} size="sm" variant="secondary">
           {copy.retry}
         </Button>
       )}

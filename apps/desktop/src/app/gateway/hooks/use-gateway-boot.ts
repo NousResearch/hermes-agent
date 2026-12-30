@@ -86,6 +86,7 @@ import {
   isCurrentGatewaySwitch,
   registerGatewaySwitchLifecycle
 } from '@/store/gateway-switch'
+import { forgetItemHistoryOwner } from '@/store/item-history'
 import { forgetItemIndexOwner } from '@/store/item-index'
 import { watchLocalRuntimeJobs } from '@/store/local-runtime-jobs'
 import { noteMachineUpdating } from '@/store/machine-updating'
@@ -1499,6 +1500,9 @@ export function useGatewayBoot({
       }
 
       disposeSecondariesForConnection(payload.connectionId, { redial: payload.reason === 'updated' })
+      // A materially edited endpoint keeps its id (#95393), so every list read from the old backend is stale,
+      // including reads still in flight: forgetting bumps the owner's generation and none may publish.
+      forgetItemHistoryOwner(payload.connectionId)
 
       if (payload.reason !== 'updated') {
         // Nothing can dial the removed source again: drop the persisted exact

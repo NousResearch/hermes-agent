@@ -32,9 +32,13 @@ export interface ItemHistoryView {
   progress: null | { done: number; total: number }
   /** The list of older chats could not be loaded whole. */
   failed: boolean
+  /** Which ask failed: Try again repeats that one. */
+  failedOp: 'load' | 'refresh' | null
   /** Chats whose items could not be read, recent and older. */
   unread: number
   loadOlder: () => Promise<void>
+  /** Repeat the ask that failed: a failed refresh must not skip its page 1 by loading the next page. */
+  retry: () => Promise<void>
 }
 
 /** The active owner's item index, painted from what is kept and checked again on open and on focus
@@ -106,8 +110,10 @@ export function useItemIndex({ autoRefresh = true }: { autoRefresh?: boolean } =
       loading: older.loading,
       progress: older.progress,
       failed: Boolean(older.error),
+      failedOp: older.failedOp,
       unread: index.failures.length + older.failures.length,
-      loadOlder
+      loadOlder,
+      retry: () => (older.failedOp === 'refresh' ? refreshAllItems() : loadOlderItems())
     }
   }
 }

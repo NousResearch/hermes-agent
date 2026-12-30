@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { resetLibraryItemsCapability } from '@/hermes'
 
-import { $itemHistory, _resetItemHistoryForTests, loadOlderItems, refreshAllItems } from './item-history'
+import { $itemHistory, _resetItemHistoryForTests, forgetItemHistoryOwner, loadOlderItems, refreshAllItems } from './item-history'
 import { $itemIndex, _resetItemIndexForTests } from './item-index'
 import { $removedSessionIds, tombstoneSessions, untombstoneSessions } from './session-removal'
 
@@ -274,6 +274,22 @@ it('never republishes a chat deleted while its older read is in flight, even aft
   await loading
 
   expect(files(Object.values(history()!.chats))).not.toContain('/work/c35-v1.md')
+})
+
+it('never publishes a read that lands after its connection endpoint moved', async () => {
+  const served = gateway(40)
+
+  await refreshAllItems()
+  const gate = served.hold('c35')
+  const loading = loadOlderItems()
+
+  await vi.waitFor(() => expect(gate.started).toBe(true))
+  // Settings → Gateway edited the endpoint; the id is unchanged but every list from the old backend is stale.
+  forgetItemHistoryOwner('local')
+  gate.release()
+  await loading
+
+  expect($itemHistory.get().local).toBeUndefined()
 })
 
 it('drops an older chat another browser deleted once its page is checked again', async () => {

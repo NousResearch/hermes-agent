@@ -13,6 +13,7 @@ import { clearArtifactRegistry } from '@/store/artifacts'
 import { invalidateCronJobsRequests, setCronJobs } from '@/store/cron'
 import { resetDeadSessionPrune } from '@/store/dead-session-prune'
 import { bumpPrimaryGatewayGeneration } from '@/store/gateway-primary-route'
+import { clearItemHistory } from '@/store/item-history'
 import { resetSessionsLimit } from '@/store/layout'
 import { resetLiveSync } from '@/store/live-sync'
 import { clearNotifications } from '@/store/notifications'
@@ -228,6 +229,8 @@ export function wipeSessionListsForGatewaySwitch(): void {
   // "batched sidebar endpoint missing" capability verdict across the switch.
   resetSidebarBatchCapability()
   resetLibraryItemsCapability()
+  // Older-chat lists were read from the outgoing backend, under owner ids the next one can reuse.
+  clearItemHistory()
   resetPromptHistoryCache()
   // Strand any in-flight /api/profiles fetch from the PREVIOUS backend. The
   // rail's $profiles cache is deliberately NOT wiped (an empty list flickers

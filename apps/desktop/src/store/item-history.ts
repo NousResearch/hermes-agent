@@ -23,6 +23,7 @@ import {
   INDEXED_CHAT_WINDOW,
   indexedFromRow,
   ownerIndex,
+  ownerKeyOf,
   REFRESH_CONCURRENCY,
   refreshItemIndex
 } from './item-index'
@@ -45,7 +46,9 @@ export interface ItemHistory {
   loading: boolean
   /** The list of older chats could not be fetched, or not from every profile. */
   error: unknown
-  /** Older chats whose items could not be read. */
+  /** Which ask failed, so Try again repeats it instead of looking one page further. */
+  failedOp: null | 'load' | 'refresh'
+  /** Older chats whose items could not be fetched. */
   failures: ArtifactLoadFailure[]
 }
 
@@ -56,6 +59,7 @@ export const EMPTY_HISTORY: ItemHistory = {
   progress: null,
   loading: false,
   error: null,
+  failedOp: null,
   failures: []
 }
 
@@ -89,6 +93,34 @@ const historyOf = (owner: string) => $itemHistory.get()[owner] ?? EMPTY_HISTORY
 
 function patch(owner: string, change: Partial<ItemHistory>): void {
   $itemHistory.set({ ...$itemHistory.get(), [owner]: { ...historyOf(owner), ...change } })
+}
+
+/** A run's ticket: forgetting an owner bumps it, so a listing or read still in flight cannot publish into the
+ *  empty history of a connection that now points at another backend. */
+const ownerGenerations = new Map<string, number>()
+
+function forgetOwner(owner: string): void {
+  ownerGenerations.set(owner, (ownerGenerations.get(owner) ?? 0) + 1)
+  listedRows.delete(owner)
+  lastTotals.delete(owner)
+  running.delete(owner)
+  const { [owner]: _forgotten, ...rest } = $itemHistory.get()
+
+  $itemHistory.set(rest)
+}
+
+/** A saved connection's endpoint moved (same ``connectionId``): nothing listed from the old backend may answer. */
+export function forgetItemHistoryOwner(connectionId: string): void {
+  forgetOwner(ownerKeyOf(connectionId))
+}
+
+/** A soft gateway switch retires every connection's history, whatever id the next gateway reuses. */
+export function clearItemHistory(): void {
+  const owners = new Set([...Object.keys($itemHistory.get()), ...listedRows.keys(), ...lastTotals.keys(), ...running.keys()])
+
+  for (const owner of owners) {
+    forgetOwner(owner)
+  }
 }
 
 /** A chat whose removal lifecycle moved while this run was listing or reading: never published under this run,
@@ -135,14 +167,25 @@ interface OlderRows {
  *  it: the next page is asked instead. A refresh (*sweep*) lists every loaded page and, once all of them were
  *  read, drops saved chats missing from that live set, but only when the list shrank: chats a resume or new
  *  chats moved to a page it did not list never look deleted. */
-async function listOlder(owner: string, pages: readonly number[], further: boolean, sweep: boolean): Promise<OlderRows> {
+async function listOlder(
+  owner: string,
+  pages: readonly number[],
+  further: boolean,
+  sweep: boolean,
+  generation: number
+): Promise<OlderRows> {
   const rows = rowsOf(owner)
-  const found: OlderRows = { complete: false, failed: new Set(), last: pages.at(-1) ?? 0, live: new Set(), rows, total: 0 }
+  const found: OlderRows = { complete: false, failed: new Set(), last: pages.at(-1) ?? 0, rows, live: new Set(), total: 0 }
   const held = { ...historyOf(owner).chats, ...ownerIndex(owner).snapshot.chats }
+  const current = () => (ownerGenerations.get(owner) ?? 0) === generation
   let added = false
 
   const ask = async (page: number) => {
     const offset = page * INDEXED_CHAT_WINDOW
+
+    if (!current()) {
+      return
+    }
 
     const list = await listAllProfileSessions(
       INDEXED_CHAT_WINDOW,
@@ -153,6 +196,10 @@ async function listOlder(owner: string, pages: readonly number[], further: boole
       { excludeSources: libraryExcludedSessionSourceIds() },
       offset
     )
+
+    if (!current()) {
+      return
+    }
 
     const total = list.total ?? 0
 
@@ -184,7 +231,7 @@ async function listOlder(owner: string, pages: readonly number[], further: boole
 
   const previousTotal = lastTotals.get(owner)
 
-  if (!found.failed.size) {
+  if (!found.failed.size && current()) {
     // Only a shrunken list proves a deletion: a resume or a burst moves chats to pages this sweep did not read.
     if (sweep && previousTotal !== undefined && found.total < previousTotal) {
       for (const key of rows.keys()) {
@@ -204,8 +251,10 @@ async function listOlder(owner: string, pages: readonly number[], further: boole
 async function readOlder(
   owner: string,
   rows: Map<string, SessionInfo>,
-  removalSnapshot: SessionTombstoneGenerationSnapshot
+  removalSnapshot: SessionTombstoneGenerationSnapshot,
+  generation: number
 ): Promise<ArtifactLoadFailure[]> {
+  const current = () => (ownerGenerations.get(owner) ?? 0) === generation
   const recent = ownerIndex(owner).snapshot.chats
   const held = historyOf(owner).chats
 
@@ -217,11 +266,13 @@ async function readOlder(
   let next = 0
   let done = 0
 
-  patch(owner, { progress: { done, total: unread.length } })
+  if (current()) {
+    patch(owner, { progress: { done, total: unread.length } })
+  }
 
   const worker = async () => {
-    // A switch of machine stops the reads: a row without its own connection would dial the new one.
-    while (next < unread.length && activeItemIndexOwner() === owner) {
+    // A switch of machine, or a connection whose endpoint moved, stops the reads: the row would dial the new one.
+    while (next < unread.length && activeItemIndexOwner() === owner && current()) {
       const [key, row] = unread[next++]!
 
       if (removedSince(removalSnapshot, row)) {
@@ -230,7 +281,7 @@ async function readOlder(
 
       const read = await readChatItems(row, () => activeItemIndexOwner() === owner)
 
-      if (activeItemIndexOwner() !== owner) {
+      if (activeItemIndexOwner() !== owner || !current()) {
         return
       }
 
@@ -240,10 +291,12 @@ async function readOlder(
       const chat = read.failures.length ? null : indexedFromRow(owner, row, read.artifacts, sessionMarker(row))
       const keep = chat && !removedSince(removalSnapshot, row)
 
-      patch(owner, {
-        progress: { done, total: unread.length },
-        ...(keep ? { chats: { ...historyOf(owner).chats, [key]: chat } } : {})
-      })
+      if (current()) {
+        patch(owner, {
+          progress: { done, total: unread.length },
+          ...(keep ? { chats: { ...historyOf(owner).chats, [key]: chat } } : {})
+        })
+      }
     }
   }
 
@@ -300,7 +353,12 @@ function pagesToRead(owner: string, further: boolean, shifted: number): number[]
 }
 
 async function run(owner: string, further: boolean, shift = 0): Promise<void> {
-  patch(owner, { error: null, failures: [], loading: true, progress: null })
+  const generation = ownerGenerations.get(owner) ?? 0
+  const current = () => (ownerGenerations.get(owner) ?? 0) === generation
+
+  if (current()) {
+    patch(owner, { error: null, failedOp: null, failures: [], loading: true, progress: null })
+  }
 
   const removalSnapshot = captureSessionTombstoneGenerations()
   let shifted = shift
@@ -323,16 +381,19 @@ async function run(owner: string, further: boolean, shift = 0): Promise<void> {
       }
     }
 
-    const listed = await listOlder(owner, pagesToRead(owner, further, shifted), further, !further)
+    const listed = await listOlder(owner, pagesToRead(owner, further, shifted), further, !further, generation)
 
-    if (activeItemIndexOwner() !== owner) {
+    if (activeItemIndexOwner() !== owner || !current()) {
       return
     }
 
-    patch(owner, { chats: reconcile(owner, listed, removalSnapshot) })
-    const failures = await readOlder(owner, listed.rows, removalSnapshot)
+    if (current()) {
+      patch(owner, { chats: reconcile(owner, listed, removalSnapshot) })
+    }
 
-    if (activeItemIndexOwner() !== owner) {
+    const failures = await readOlder(owner, listed.rows, removalSnapshot, generation)
+
+    if (activeItemIndexOwner() !== owner || !current()) {
       return
     }
 
@@ -340,13 +401,17 @@ async function run(owner: string, further: boolean, shift = 0): Promise<void> {
       failures,
       // A profile that could not be listed leaves the page unfinished: the next ask lists it again.
       ...(listed.failed.size
-        ? { error: new Error([...listed.failed].join(', ')) }
+        ? { error: new Error([...listed.failed].join(', ')), failedOp: further ? 'load' : 'refresh' }
         : { complete: listed.complete, pages: listed.last })
     })
   } catch (error) {
-    patch(owner, { error })
+    if (current()) {
+      patch(owner, { error, failedOp: further ? 'load' : 'refresh' })
+    }
   } finally {
-    patch(owner, { loading: false, progress: null })
+    if (current()) {
+      patch(owner, { loading: false, progress: null })
+    }
   }
 }
 
@@ -357,7 +422,11 @@ function start(owner: string, further: boolean, shift = 0): Promise<void> {
     return current
   }
 
-  const next = run(owner, further, shift).finally(() => running.delete(owner))
+  const next = run(owner, further, shift).finally(() => {
+    if (running.get(owner) === next) {
+      running.delete(owner)
+    }
+  })
 
   running.set(owner, next)
 
@@ -389,5 +458,6 @@ export function _resetItemHistoryForTests(): void {
   running.clear()
   listedRows.clear()
   lastTotals.clear()
+  ownerGenerations.clear()
   $itemHistory.set({})
 }

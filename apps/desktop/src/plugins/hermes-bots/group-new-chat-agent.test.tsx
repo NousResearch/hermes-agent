@@ -30,10 +30,17 @@ let dispose = () => {}
 
 /** The window works on `machine` and shows `tree`; its main chat is on `chat`'s machine. */
 function showWindow(machine: typeof LOCAL, chat: typeof LOCAL, tree: LayoutNode) {
-  const sessions: SessionInfo[] = [makeSessionInfo({ connection_id: chat.connectionId, id: 'last-chat', profile: chat.profile })]
+  const sessions: SessionInfo[] = [
+    makeSessionInfo({ connection_id: chat.connectionId, id: 'last-chat', profile: chat.profile })
+  ]
   const tile = 'session-tile:last-chat'
   dispose = registry.registerMany([
-    { area: 'panes', data: { placement: 'left' }, id: 'sessions', render: () => <SimplifiedNewSession sessions={sessions} /> },
+    {
+      area: 'panes',
+      data: { placement: 'left' },
+      id: 'sessions',
+      render: () => <SimplifiedNewSession sessions={sessions} />
+    },
     { area: 'panes', data: { placement: 'main' }, id: 'workspace', render: () => <div>Chat</div> },
     { area: 'panes', data: { placement: 'main' }, id: tile, render: () => <div>Chat in a split</div> }
   ])
@@ -91,7 +98,11 @@ afterEach(() => {
 
 it('a group opened by name beside a chat in another split starts New chat on the machine its room resolved to', async () => {
   const room = { members: [], name: 'Team', room_id: 'room' }
-  showWindow(STUDIO, LOCAL, split('row', [group(['sessions']), group(['workspace']), group(['session-tile:last-chat'], { id: 'split' })]))
+  showWindow(
+    STUDIO,
+    LOCAL,
+    split('row', [group(['sessions']), group(['workspace']), group(['session-tile:last-chat'], { id: 'split' })])
+  )
   act(() => noteActiveTreeGroup('split'))
   expect(starts()).toEqual([LOCAL, LOCAL])
   publishCanonicalGroup(STUDIO, 'Team', { authority: STUDIO, room }, 'name')

@@ -10,11 +10,7 @@ import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { getSession, type SessionInfo } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
-import {
-  $portalAgentChatOrder,
-  $portalPinnedByActivity,
-  setAgentChatOrder
-} from '@/store/agent-sidebar-preferences'
+import { $portalAgentChatOrder, $portalPinnedByActivity, setAgentChatOrder } from '@/store/agent-sidebar-preferences'
 import { $pinnedSessionIds, setSidebarOrdering } from '@/store/layout'
 import {
   $portalAgentProjects,
@@ -446,11 +442,7 @@ it('keeps Pinned Updated order stable when a merged running row is cloned from H
 
   // A full refresh supplies `fourth` without `is_running` and a newer tool-write timestamp, so
   // `mergeSidebarCandidateRows` clones it to retain `is_running: true`.
-  act(() =>
-    $sessions.set(
-      $sessions.get().map(row => (row.id === 'fourth' ? { ...row, last_active: now + 5 } : row))
-    )
-  )
+  act(() => $sessions.set($sessions.get().map(row => (row.id === 'fourth' ? { ...row, last_active: now + 5 } : row))))
   expect(pinnedTitles()).toEqual(['second', 'fourth'])
 
   act(() => $sessionStates.set({ ...$sessionStates.get(), fourth: createClientSessionState('fourth') }))

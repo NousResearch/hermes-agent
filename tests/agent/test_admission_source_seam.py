@@ -102,6 +102,9 @@ class _StubAgent:
         self.session_cost_status = "ok"
         self.session_cost_source = "stub"
 
+    def _fire_turn_finishing(self):
+        pass  # the stream-delivery announcement is not what these tests own
+
     def _save_trajectory(self, *a, **k):
         pass
 

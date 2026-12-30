@@ -1302,10 +1302,10 @@ def _engine_hook_declares(engine: Any, hook_name: str, *names: str) -> bool:
     ``names`` as a keyword parameter.
 
     ``**kwargs`` does NOT count as declared: the additive optional metadata (``trusted_admission``
-    on ``select_context``, ``turn_status``/``turn_saved`` on ``on_turn_complete``) rides only to
-    engines that spell it in their signature, so legacy overrides keep receiving exactly their
-    historical keyword set. An uninspectable callable counts as not declaring it (fail-open to the
-    historical call form)."""
+    / ``chat_voice_mode`` on ``select_context``, ``turn_status``/``turn_saved`` on
+    ``on_turn_complete``) rides only to engines that spell it in their signature, so legacy
+    overrides keep receiving exactly their historical keyword set. An uninspectable callable
+    counts as not declaring it (fail-open to the historical call form)."""
     try:
         parameters = inspect.signature(getattr(engine, hook_name)).parameters
     except (TypeError, ValueError):
@@ -1335,6 +1335,14 @@ def _apply_context_engine_selection(
         if admission is not None and _engine_hook_declares(engine, "select_context", "trusted_admission")
         else {}
     )
+    # Per-turn chat-voice flag (``agent._turn_chat_voice_mode``, stashed at the admission
+    # boundary): delivered only to engines that explicitly declare the parameter on their own
+    # ``select_context``; legacy overrides keep receiving exactly their historical keyword set.
+    voice_kwargs = (
+        {"chat_voice_mode": bool(getattr(agent, "_turn_chat_voice_mode", False))}
+        if _engine_hook_declares(engine, "select_context", "chat_voice_mode")
+        else {}
+    )
     # Structural clones: the engine must not be able to write through nested
     # containers into persisted history; only the request list is acted on (#80498).
     try:
@@ -1350,6 +1358,7 @@ def _apply_context_engine_selection(
             ),
             budget_tokens=getattr(engine, "context_length", 0) or 0,
             **admission_kwargs,
+            **voice_kwargs,
         )
     except Exception:
         logger.warning(

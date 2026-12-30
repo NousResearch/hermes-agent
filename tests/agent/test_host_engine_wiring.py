@@ -22,6 +22,8 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
+import pytest
+
 from agent.context_engine import ContextEngine
 from agent.conversation_loop import (
     _apply_context_engine_selection,
@@ -75,6 +77,24 @@ class _ProducerEngine(_BaseEngine):
                          turn_status: str | None = None, turn_saved: bool = False,
                          **kwargs: Any) -> None:
         self.outcome = {"turn_status": turn_status, "turn_saved": turn_saved, "kwargs": kwargs}
+
+
+class _VoiceModeEngine(_ProducerEngine):
+    """Declares the per-turn ``chat_voice_mode`` flag explicitly, like the host
+    producer does; records the value the host delivered (``_UNSET`` proves omission)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.select_voice_mode: Any = _UNSET
+
+    def select_context(self, request_messages: list[dict[str, Any]], *,
+                       conversation_messages: list[dict[str, Any]] | None = None,
+                       incoming_message: dict[str, Any] | None = None,
+                       budget_tokens: int = 0,
+                       trusted_admission: Any = _UNSET,
+                       chat_voice_mode: Any = _UNSET) -> list[dict[str, Any]] | None:
+        self.select_voice_mode = chat_voice_mode
+        return request_messages
 
 
 class _ProducerWithJobGate(_BaseEngine):
@@ -172,6 +192,39 @@ def test_legacy_kwargs_override_never_observes_trusted_admission():
     )
     assert engine.select_kwargs is not None
     assert "trusted_admission" not in engine.select_kwargs
+
+
+# ── (1b) chat_voice_mode delivery into select_context ───────────────────────
+
+
+@pytest.mark.parametrize("flag", [True, False])
+def test_declaring_engine_receives_the_chat_voice_flag(flag):
+    engine = _VoiceModeEngine()
+    _apply_context_engine_selection(
+        _agent(engine, _turn_chat_voice_mode=flag), _HISTORY, None, None,
+        logger=SimpleNamespace(warning=lambda *a: None),
+    )
+    assert engine.select_voice_mode is flag  # the keyword WAS in the call, with this value
+
+
+def test_absent_voice_flag_attribute_delivers_false():
+    # The flag is a per-turn bool the host always knows: an agent without the stash
+    # (a legacy double) delivers ``False`` — a text turn — to a declaring engine.
+    engine = _VoiceModeEngine()
+    _apply_context_engine_selection(
+        _agent(engine), _HISTORY, None, None, logger=SimpleNamespace(warning=lambda *a: None),
+    )
+    assert engine.select_voice_mode is False
+
+
+def test_legacy_kwargs_override_never_observes_chat_voice_mode():
+    engine = _LegacyEngine()
+    _apply_context_engine_selection(
+        _agent(engine, _turn_chat_voice_mode=True), _HISTORY, None, None,
+        logger=SimpleNamespace(warning=lambda *a: None),
+    )
+    assert engine.select_kwargs is not None
+    assert "chat_voice_mode" not in engine.select_kwargs
 
 
 def test_select_context_failure_stays_fail_open():

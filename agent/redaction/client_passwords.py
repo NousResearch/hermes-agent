@@ -7,31 +7,28 @@ and opens ``mydb``). A call without a login option (``mysqldump -p… app``) is 
 """
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 _GAP = r"(?:[ \t\"',]|\\\r?\n|\\{3,}+n|\\++[\"'])++"  # between two words, also in JSON or in an argument list
 _CHAR = r"[^\s\"',;|&<>()`\\]"
-_QUOTED = r"\\*+(?:\"(?![\s,])[^\"\n]{0,300}+\"|'(?![\s,])[^'\n]{0,300}+')"
+_QUOTED = r"\\*+(?:\"(?![\s,]|-p)[^\"\n]{0,300}+\"|'(?![\s,]|-p)[^'\n]{0,300}+')"
 _OPTION = (rf"-(?!p){_CHAR}*+{_QUOTED}?+"  # ``-uroot``, ``--user="a b"``
            rf"(?:[ \t]++{_QUOTED}|{_GAP}(?!-){_CHAR}++)?+{_GAP}")  # ``-u root``
 _LOGIN = r"(?:-(?!user\b)[uhPS]|--(?:user|host|port|socket))"  # ``-user`` is an option of ``find``
-_VALUE = (
-    # Quoted; ``\"`` is the quote of a command inside a JSON string, and such a string can end inside the quotes.
-    r"(?:(?P<quote>\\*[\"'])(?P<quoted>(?:(?!(?P=quote)|\"\s{0,9}[,}\]:])(?:\\.|[^\\\n])){1,512})(?P=quote)"
-    # One shell word, or a quoted value that was cut. It ends before a quote, also an escaped one, and before a line
-    # break spelled ``\n``.
-    r"|(?P<open>\\*[\"'])?(?P<plain>(?:\\++(?![\"'nrt\s])|[^\s\"'\\`;|&<>()])+))"
-)
+_QUOTE_RE = re.compile(r"\n|(?<!\\)(\\*+)([\"'])")
+# One shell word, or a quoted value that was cut. It ends before a quote, also an escaped one, and before a line break
+# spelled ``\n``.
+_PLAIN_RE = re.compile(r"(?:\\++(?![\"'nrt\s])|[^\s\"'\\`;|&<>()])+")
 _MYSQL_RE = re.compile(  # ``journalctl -u mysql`` names a unit
     r"(?<!-u )(?:(?<![\w.=:/\\-])|(?<=bin[/\\])|(?<=\./)(?<!\.\./)|(?<=\d:)|(?<=\\[nrt]))"
     r"(?:mysql(?:dump|admin|check|import|show|slap|_upgrade)?|mariadb(?:-(?:dump|admin|check|import|show|slap|upgrade))?)"
-    rf"(?:\.exe)?{_GAP}(?:(?!-){_CHAR}++{_GAP}(?={_LOGIN}))?+(?P<options>(?:{_OPTION}){{0,60}}+)-p{_VALUE}"
+    rf"(?:\.exe)?{_GAP}(?:(?!-){_CHAR}++{_GAP}(?={_LOGIN}))?+(?P<options>(?:{_OPTION}){{0,60}}+)(?P<flag>-p)(?=\S)"
 )
 _SSHPASS_RE = re.compile(
     rf"(?:(?<![\w.-])|(?<=\\[nrt]))sshpass(?P<item>\\*[\"'])?{_GAP}(?:-v{_GAP})*+"
-    rf"(?:-P[ \t]*+(?:{_QUOTED}|{_CHAR}++){_GAP})?+-p"
+    rf"(?:-P[ \t]*+(?:{_QUOTED}|{_CHAR}++){_GAP})?+(?P<flag>-p)"
     # The next item of an argument list, when it is a string: ``["sshpass", "-p", password]`` holds no password.
-    rf"(?(item)\\*[\"']\s*,\s*(?=\\*[\"'])|(?:[ \t]|\\\r?\n)*){_VALUE}"
+    rf"(?(item)\\*[\"']\s*,\s*(?=\\*[\"'])|(?:[ \t]|\\\r?\n)*+)(?=\S)"
 )
 _LOGIN_RE = re.compile(rf"(?:^|[\s\"',]){_LOGIN}")
 # ``docker run mysql -p3306:3306``, ``nmap -p3306,33060``, ``kubectl logs mysql -p=true``
@@ -40,37 +37,119 @@ _PORT_RE = re.compile(r"=(?:true|false)|\d{1,5}(?:[,-]\d{1,5})*"
 _RUNS_RE = re.compile(r"[\s\"',\\]++(?:[^\s\"',]*/)?(?:ssh|scp|sftp|rsync|sudo|autossh|git)\b")
 _WORDS = frozenset(("to", "with", "and", "or", "for", "in", "before", "when", "option", "flag"))  # "Use sshpass -p with ssh"
 # A variable, a template field, ``-p[password]`` in a manual, or prose without blanks (``-p，然后``, also as JSON escapes).
-_NO_PASSWORD_RE = re.compile(r",[a-z]*$|\\*[$<{%`]|#\{|\[.*\][,.;:]*$|[,.:;!?]*(?:[^\x00-\x7f]|\\+u(?!00[0-7])[\da-fA-F]{4})")
+_NO_PASSWORD_RE = re.compile(r"\\*[$<{%`]|#\{|\[.*\][,.;:]*$|[,.:;!?]*(?:[^\x00-\x7f]|\\+u(?!00[0-7])[\da-fA-F]{4})")
+
+
+class _Quotes:
+    """The quotes open at a position of the text, read once from left to right and forgotten at a line break."""
+
+    def __init__(self, text: str) -> None:
+        self.text, self.pos = text, 0
+        self.open: list[tuple[tuple[str, int], int]] = []  # the quote, and where it ends
+
+    def advance(self, pos: int) -> None:
+        for m in _QUOTE_RE.finditer(self.text, self.pos, pos):
+            quote, tokens = _quote(m), [token for token, _ in self.open]
+            if quote is None:
+                self.open.clear()
+            elif quote in tokens:
+                if not _in_word(m):
+                    del self.open[tokens.index(quote):]
+            elif quote[0] == '"' or not _after_word(m):
+                self.open.append((quote, m.end()))
+        self.pos = pos
+
+    def value(self, flag: int, start: int) -> tuple[int, int, bool] | None:
+        """Start and end of the value of the option at ``flag``, and whether it runs up to a closing quote. None when
+        there is no value, it starts with a blank, or the quote after the flag ends a string."""
+        self.advance(start)
+        outer = [token for token, _ in self.open]
+        first, closes, end = _QUOTE_RE.match(self.text, start), False, None
+        opened = start == flag + 2 and bool(self.open) and self.open[-1][1] == flag  # ``"-p…"``
+        if first or opened:
+            quote = _quote(first) if first else outer.pop()
+            if closes := quote in outer:
+                del outer[outer.index(quote):]
+            start = first.end() if first else start
+            ends = self._same(quote, outer, start, start + 513)
+            end = next(ends, (None, 0))[0]
+        quoted = end is not None
+        if end is None:
+            plain = _PLAIN_RE.match(self.text, start)
+            end = plain.end() if plain else start
+        if end == start or self.text[start].isspace():
+            return None
+        if first and _closes_a_string(self.text[start:end], cut=not quoted):
+            # A string can also begin on an earlier line. Then the quotes of this kind after it on the line pair up.
+            if closes or sum(n for _, n in self._same(quote, outer, start, start + 1000)) % 2 == 0:
+                return None
+        return start, end, quoted
+
+    def _same(self, quote: tuple[str, int] | None, outer: list[tuple[str, int]], start: int, stop: int
+              ) -> Iterator[tuple[int, int]]:
+        """Where the same quote comes again before an outer one or a line break, and 0 for an apostrophe, else 1."""
+        for m in _QUOTE_RE.finditer(self.text, start, stop):
+            token = _quote(m)
+            if token is None or token in outer:
+                return
+            if token == quote:
+                yield m.end() - (1 << token[1]), int(not _in_word(m))
+
+
+def _quote(m: re.Match[str]) -> tuple[str, int] | None:
+    """The quote and how often it is escaped (``\\"`` in a JSON string: once). A password's own quote is escaped once
+    more than the quotes around it, and an even rest of backslashes belongs to the text before the quote."""
+    if m[2] is None:
+        return None  # a line break
+    slashes, levels = len(m[1]), 0
+    while slashes % 2:
+        slashes, levels = slashes // 2, levels + 1
+    return m[2], levels
+
+
+def _after_word(m: re.Match[str]) -> bool:
+    return m[0] == "'" and m.string[max(m.start() - 2, 0):m.start()].isalnum() and m.start() > 1
+
+
+def _in_word(m: re.Match[str]) -> bool:
+    return _after_word(m) and m.string[m.end():m.end() + 1].isalnum()  # ``don't``
 
 
 def redact_client_passwords(text: str, mask: Callable[[str], str]) -> str:
     """Mask those passwords; the flag and the quotes stay."""
     if "-p" not in text:
         return text
-
-    def sub(m: re.Match[str]) -> str:
-        group = "plain" if m["quoted"] is None else "quoted"
-        value, in_quotes = m[group], bool(m["quote"] or m["open"])
-        if in_quotes and _closes_a_string(value, cut=m["quote"] is None):
-            return m[0]
-        if not value.strip(".…*,:?!)]}`\"'\\ -–—/") or value.startswith("«redacted"):
-            return m[0]  # the end of a sentence or of a code span, or masked already
-        if _NO_PASSWORD_RE.match(value):
-            return m[0]
-        if m.re is _MYSQL_RE:
-            called = _LOGIN_RE.search(m["options"]) and not _PORT_RE.fullmatch(value)
-        else:
-            called = _RUNS_RE.match(m.string, m.end()) and value.lower() not in _WORDS
-        if not called:
-            return m[0]
-        start, end = m.start(group) - m.start(), m.end(group) - m.start()
-        return m[0][:start] + mask(value) + m[0][end:]
-
     if "mysql" in text or "mariadb" in text:
-        text = _MYSQL_RE.sub(sub, text)
+        text = _redact(_MYSQL_RE, text, mask)
     if "sshpass" in text:
-        text = _SSHPASS_RE.sub(sub, text)
+        text = _redact(_SSHPASS_RE, text, mask)
     return text
+
+
+def _redact(pattern: re.Pattern[str], text: str, mask: Callable[[str], str]) -> str:
+    out, done, pos, quotes = [], 0, 0, _Quotes(text)
+    while m := pattern.search(text, pos):
+        pos = m.end()
+        if pattern is _MYSQL_RE and not _LOGIN_RE.search(m["options"]):
+            continue
+        value = quotes.value(m.start("flag"), pos)
+        if value and _is_password(m, *value):
+            start, end, _ = value
+            # Without backslashes: a kept head or tail must not cut a JSON escape in half.
+            out += text[done:start], mask(text[start:end].replace("\\", ""))
+            pos = done = end
+    return "".join(out) + text[done:]
+
+
+def _is_password(m: re.Match[str], start: int, end: int, quoted: bool) -> bool:
+    value = m.string[start:end]
+    if not value.strip(".…*,:?!)]}`\"'\\ -–—/") or value.startswith("«redacted"):
+        return False  # the end of a sentence or of a code span, or masked already
+    if _NO_PASSWORD_RE.match(value) or (not quoted and re.fullmatch(r",[a-z]*", value)):
+        return False
+    if m.re is _MYSQL_RE:
+        return not _PORT_RE.fullmatch(value)
+    return _RUNS_RE.match(m.string, end) is not None and value.lower() not in _WORDS
 
 
 def _closes_a_string(value: str, *, cut: bool) -> bool:

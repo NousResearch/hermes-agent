@@ -138,6 +138,19 @@ def _provider_instance(provider: ProviderConfigSchema):
     return instance
 
 
+def _declared_schema(name: str) -> Optional[ProviderConfigSchema]:
+    """The provider's ``CONFIG_SCHEMA``, None when it declares no panel. 503 naming the way back when it
+    ships one that stays unloaded because ``plugins.disabled`` lists the provider."""
+    declared = get_provider_config_schema(name)
+    if declared is None:
+        from plugins.memory import find_provider_dir, parked_provider_notice
+        provider_dir = find_provider_dir(name)
+        if provider_dir is not None and (provider_dir / "config_schema.py").is_file() and (
+                notice := parked_provider_notice(name)):
+            raise HTTPException(status_code=503, detail=notice)
+    return declared
+
+
 def _submitted_secrets(provider: ProviderConfigSchema, values: dict[str, str]) -> list:
     """The ``(field, submitted)`` pairs of each non-blank secret submission."""
     pairs = ((field, (values.get(field.key) or "").strip()) for field in provider.fields if field.is_secret)
@@ -520,7 +533,7 @@ async def get_memory_provider_config(name: str, surface: Optional[str] = None, p
         # Undeclared providers (e.g. builtin) have no config surface; an
         # empty schema makes the generic panel render nothing.
         if surface == "declared":
-            declared = get_provider_config_schema(name)
+            declared = _declared_schema(name)
             if declared is None:
                 return {"name": name, "label": name, "docs_url": "", "fields": []}
             return _declared_provider_payload(declared)
@@ -568,7 +581,7 @@ async def update_memory_provider_config(
     def _run():
         config_write_allowed_or_409(f"save memory provider {name} configuration")
         if surface == "declared":
-            declared = get_provider_config_schema(name)
+            declared = _declared_schema(name)
             if declared is None:
                 raise _unknown_provider(name)
             with SAVE_GATE.save():

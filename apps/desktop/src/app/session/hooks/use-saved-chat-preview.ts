@@ -40,7 +40,9 @@ function savedMessages(storedSessionId: string) {
   // The owner the resume will ask: without a requested one, the chat's only hint.
   const owner = requestedOwner(storedSessionId) ?? rememberedOwnerForResume(storedSessionId)
   const rows = ownerLookupSessionRows().filter(session => sessionMatchesStoredId(session, storedSessionId))
-  const owners = new Set(rows.map(row => `${row.connection_id?.trim() || 'local'}\0${normalizeProfileKey(row.profile)}`))
+  const owners = new Set(
+    rows.map(row => `${row.connection_id?.trim() || 'local'}\0${normalizeProfileKey(row.profile)}`)
+  )
 
   if (!owner && owners.size > 1) {
     return []

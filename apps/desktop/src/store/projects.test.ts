@@ -911,58 +911,49 @@ describe('project writes while viewing all profiles', () => {
     $activeGatewayProfile.set('default')
   })
 
-  it.each(['coder'])(
-    'updates appearance in the active %s profile without leaving All profiles',
-    async profile => {
-      const request = vi.fn().mockResolvedValue({})
-      activeGateway.mockReturnValue({ connectionState: 'open', request } as never)
-      $activeGatewayProfile.set(profile)
-      setShowAllProfiles(true)
+  it.each(['coder'])('updates appearance in the active %s profile without leaving All profiles', async profile => {
+    const request = vi.fn().mockResolvedValue({})
+    activeGateway.mockReturnValue({ connectionState: 'open', request } as never)
+    $activeGatewayProfile.set(profile)
+    setShowAllProfiles(true)
 
-      await expect(updateProject(project.id, { color: '#ff0000' })).resolves.toBeUndefined()
+    await expect(updateProject(project.id, { color: '#ff0000' })).resolves.toBeUndefined()
 
-      expect(request).toHaveBeenCalledWith(
-        'projects.update',
-        expect.objectContaining({ profile, id: project.id, color: '#ff0000' })
-      )
-      expect($profileScope.get()).toBe(ALL_PROFILES)
-      expect($projects.get()).toEqual([expect.objectContaining({ id: project.id, color: '#ff0000' })])
-    }
-  )
+    expect(request).toHaveBeenCalledWith(
+      'projects.update',
+      expect.objectContaining({ profile, id: project.id, color: '#ff0000' })
+    )
+    expect($profileScope.get()).toBe(ALL_PROFILES)
+    expect($projects.get()).toEqual([expect.objectContaining({ id: project.id, color: '#ff0000' })])
+  })
 
-  it.each(['coder'])(
-    'adds a folder in the active %s profile without leaving All profiles',
-    async profile => {
-      const request = vi.fn().mockResolvedValue({})
-      activeGateway.mockReturnValue({ connectionState: 'open', request } as never)
-      $activeGatewayProfile.set(profile)
-      setShowAllProfiles(true)
+  it.each(['coder'])('adds a folder in the active %s profile without leaving All profiles', async profile => {
+    const request = vi.fn().mockResolvedValue({})
+    activeGateway.mockReturnValue({ connectionState: 'open', request } as never)
+    $activeGatewayProfile.set(profile)
+    setShowAllProfiles(true)
 
-      await expect(addProjectFolder(project.id, '/srv/ws/extra')).resolves.toBeUndefined()
+    await expect(addProjectFolder(project.id, '/srv/ws/extra')).resolves.toBeUndefined()
 
-      expect(request).toHaveBeenCalledWith(
-        'projects.add_folder',
-        expect.objectContaining({ profile, id: project.id, path: '/srv/ws/extra' })
-      )
-      expect($profileScope.get()).toBe(ALL_PROFILES)
-    }
-  )
+    expect(request).toHaveBeenCalledWith(
+      'projects.add_folder',
+      expect.objectContaining({ profile, id: project.id, path: '/srv/ws/extra' })
+    )
+    expect($profileScope.get()).toBe(ALL_PROFILES)
+  })
 
-  it.each(['coder'])(
-    'deletes a project in the active %s profile without leaving All profiles',
-    async profile => {
-      const request = vi.fn().mockResolvedValue({ active_id: null, projects: [], scoped_session_ids: [] })
-      activeGateway.mockReturnValue({ connectionState: 'open', request } as never)
-      $activeGatewayProfile.set(profile)
-      setShowAllProfiles(true)
+  it.each(['coder'])('deletes a project in the active %s profile without leaving All profiles', async profile => {
+    const request = vi.fn().mockResolvedValue({ active_id: null, projects: [], scoped_session_ids: [] })
+    activeGateway.mockReturnValue({ connectionState: 'open', request } as never)
+    $activeGatewayProfile.set(profile)
+    setShowAllProfiles(true)
 
-      await expect(deleteProject(project.id)).resolves.toBeUndefined()
+    await expect(deleteProject(project.id)).resolves.toBeUndefined()
 
-      expect(request).toHaveBeenCalledWith('projects.delete', expect.objectContaining({ profile, id: project.id }))
-      expect($profileScope.get()).toBe(ALL_PROFILES)
-      expect($projects.get()).toEqual([])
-    }
-  )
+    expect(request).toHaveBeenCalledWith('projects.delete', expect.objectContaining({ profile, id: project.id }))
+    expect($profileScope.get()).toBe(ALL_PROFILES)
+    expect($projects.get()).toEqual([])
+  })
 })
 
 describe('projects RPC capability', () => {

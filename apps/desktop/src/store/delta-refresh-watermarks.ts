@@ -1,11 +1,7 @@
 /** Per-target refresh coverage watermarks that fence out slower pre-refresh
  *  single-row delta GETs without discarding unaffected slices, uncovered
  *  connections, failed profiles, or carried-forward open/paged rows. */
-import {
-  changeNoticeOwnerKey,
-  normalizeChangeConnectionId,
-  normalizeChangeProfile
-} from './change-notice-keys'
+import { changeNoticeOwnerKey, normalizeChangeConnectionId, normalizeChangeProfile } from './change-notice-keys'
 
 export type DeltaWriteTarget = 'archived' | 'cron' | 'messaging' | 'portalProjects' | 'projectTree' | 'recents'
 
@@ -114,11 +110,7 @@ function bumpMax(map: Map<string, number>, key: string, value: number): void {
   }
 }
 
-function baseWatermarkForOwner(
-  bucket: TargetRefreshWatermarks,
-  connKey: null | string,
-  profile: string
-): number {
+function baseWatermarkForOwner(bucket: TargetRefreshWatermarks, connKey: null | string, profile: string): number {
   const ownerKey = changeNoticeOwnerKey(connKey, profile)
 
   return Math.max(bucket.globalMax, bucket.connMax.get(connKey) ?? 0, bucket.ownerMax.get(ownerKey) ?? 0)

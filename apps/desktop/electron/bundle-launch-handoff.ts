@@ -554,7 +554,15 @@ function buildPayloadStateCompatChecker(
 function createMacGuardOptions(
   deps: Pick<
     SecondaryBundleHandoffDeps,
-    'app' | 'dialog' | 'appName' | 'isPackaged' | 'installStamp' | 'hermesHome' | 'resourcesPath' | 'checkStateCompat' | 'log'
+    | 'app'
+    | 'dialog'
+    | 'appName'
+    | 'isPackaged'
+    | 'installStamp'
+    | 'hermesHome'
+    | 'resourcesPath'
+    | 'checkStateCompat'
+    | 'log'
   >,
   homeDir: string
 ): MacApplicationsGuardDeps {
@@ -993,7 +1001,8 @@ async function runSourceShortcutRepair(
       return target
     },
     readShortcutLink: shortcutPath => shortcuts.readShortcutLink(shortcutPath),
-    writeShortcutLink: (shortcutPath, operation, options) => shortcuts.writeShortcutLink(shortcutPath, operation, options),
+    writeShortcutLink: (shortcutPath, operation, options) =>
+      shortcuts.writeShortcutLink(shortcutPath, operation, options),
     resolveActivation: async (): Promise<PackageActivation> => {
       const { runChannelPowerShell } = await import('./updater/channel-native')
       const result = await runChannelPowerShell(
@@ -1051,7 +1060,8 @@ async function followAppImageStart(
   adoptUpdaterBackup(userDataDir, build)
 
   if (running) {
-    const replaceAppImageFile = (file: string, old: string) => replaceInstalledAppImage({ userDataDir, build, running: file }, old)
+    const replaceAppImageFile = (file: string, old: string) =>
+      replaceInstalledAppImage({ userDataDir, build, running: file }, old)
 
     for (const { file, id } of superseded) {
       // The checks can wait for an answer: by now another file can be at that path.
@@ -1134,7 +1144,7 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
     process.platform === 'darwin'
       ? resolveMacAppBundle(process.execPath, 'darwin')
       : process.platform === 'linux'
-        ? ownAppImage(process.execPath, process.env) ?? process.execPath
+        ? (ownAppImage(process.execPath, process.env) ?? process.execPath)
         : process.execPath
 
   if (inspectPayload) {

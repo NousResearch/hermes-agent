@@ -285,3 +285,22 @@ it('reads quoted fields, line breaks inside them, and says when rows are left ou
     ]
   })
 })
+
+it('steps past a file whose name and text both match once, not twice', async () => {
+  // sales.csv is listed because its name matches and found again by its text: one file, one step.
+  vi.mocked(window.hermesDesktop.api).mockImplementation(async (request: { path: string }) => {
+    const path = new URLSearchParams(request.path.split('?')[1]).get('path') ?? ''
+
+    return request.path.startsWith('/api/fs/read-text')
+      ? { path, ...FILES[path], ...(path === '/out/sales.csv' ? { text: 'sales are up, 4%' } : {}) }
+      : SRC
+  })
+
+  mount()
+  fireEvent.change(screen.getByLabelText('Search files'), { target: { value: 'sales' } })
+  fireEvent.click(await screen.findByRole('button', { name: /Search inside \d+ text files/ }))
+  fireEvent.click(await screen.findByRole('button', { name: /sales are up/ }))
+
+  expect(await screen.findByText('CSV · 1 of 1')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Next file' })).toHaveProperty('disabled', true)
+})

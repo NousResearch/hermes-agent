@@ -23,7 +23,12 @@ export function usePreviewedItem(
   rows: readonly ArtifactRecord[],
   found: readonly ArtifactRecord[] = NO_FILES
 ): null | PreviewedItem {
-  const files = useMemo(() => [...rows, ...found].filter(item => filePreviewKind(item) !== null), [found, rows])
+  // A file can be both listed and found by its text: one id, one step, so the arrows never repeat it.
+  const files = useMemo(() => {
+    const byId = new Map([...rows, ...found].map(item => [item.id, item]))
+
+    return [...byId.values()].filter(item => filePreviewKind(item) !== null)
+  }, [found, rows])
 
   if (id === null) {
     return null

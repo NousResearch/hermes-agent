@@ -3,7 +3,7 @@ import type { NavigateFunction } from 'react-router'
 import { type ArtifactRecord, openArtifactRecord } from '@/app/artifacts/artifact-utils'
 import type { IndexedChat } from '@/app/artifacts/item-index-snapshot'
 import { translateNow } from '@/i18n'
-import type { FileOrigin } from '@/lib/local-file'
+import { type FileOrigin, userDevicePath } from '@/lib/local-file'
 import { downloadGatewayFileWithFeedback, isArtifactFilePath } from '@/lib/media'
 import { $activeConnectionId } from '@/store/connections'
 import { notifyError } from '@/store/notifications'
@@ -82,3 +82,7 @@ export const itemOrigin = (item: ArtifactRecord, chat: IndexedChat | undefined):
   onUserDevice: Boolean(item.onUserDevice),
   sessionId: item.sessionId
 })
+
+/** Where this computer has the item's file when an agent on another machine made it here, else null. */
+export const filePathHere = async (path: string, origin: FileOrigin) =>
+  origin.onUserDevice ? userDevicePath(path, origin) : null

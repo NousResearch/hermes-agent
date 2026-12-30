@@ -1,11 +1,16 @@
-import { readDesktopFileText } from '@/lib/desktop-fs'
-import { deferNetworkPreview, isArtifactFilePath, isMarkdownDocumentPath } from '@/lib/media'
+import { DesktopFileMissingError, isReadFileErrorResult, readDesktopFileText } from '@/lib/desktop-fs'
+import {
+  deferNetworkPreview,
+  filePathFromMediaPath,
+  isArtifactFilePath,
+  isMarkdownDocumentPath
+} from '@/lib/media'
 import { LANGUAGE_BY_EXT } from '@/lib/preview-file-target'
 
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
 
-import { chatOfItem, itemOwner } from './library-actions'
+import { chatOfItem, filePathHere, itemOrigin, itemOwner } from './library-actions'
 
 /** One search reads at most this many files, newest first... */
 export const MAX_FILES = 200
@@ -84,6 +89,27 @@ export function findExcerpt(text: string, pattern: RegExp): null | TextExcerpt {
 
 type FileOutcome = { chars: number; excerpt?: TextExcerpt; reason?: TextProblemReason }
 
+/** The item's text, the way its preview reads it: from this computer when an agent on another
+ *  machine made the file here, else through the machine and agent that own its chat. */
+async function readItemText(item: ArtifactRecord, chat: IndexedChat | undefined) {
+  const path = filePathFromMediaPath(item.value)
+  const here = await filePathHere(path, itemOrigin(item, chat))
+
+  if (!here) {
+    const owner = itemOwner(chat) ?? { profile: chat?.profile ?? item.profile }
+
+    return readDesktopFileText(path, { owner, sessionId: item.sessionId }, { automatic: true })
+  }
+
+  const result = await window.hermesDesktop.readFileText(here, { automatic: true })
+
+  if (isReadFileErrorResult(result)) {
+    throw new DesktopFileMissingError(result)
+  }
+
+  return result
+}
+
 async function searchFile(item: ArtifactRecord, chat: IndexedChat | undefined, pattern: RegExp): Promise<FileOutcome> {
   // The user pressed one button, not each file: a share could send their sign-in to another computer.
   if (deferNetworkPreview(item.value)) {
@@ -91,8 +117,7 @@ async function searchFile(item: ArtifactRecord, chat: IndexedChat | undefined, p
   }
 
   try {
-    const owner = itemOwner(chat) ?? { profile: chat?.profile ?? item.profile }
-    const file = await readDesktopFileText(item.value, { owner, sessionId: item.sessionId }, { automatic: true })
+    const file = await readItemText(item, chat)
 
     if (file.binary) {
       return { chars: 0, reason: 'unreadable' }

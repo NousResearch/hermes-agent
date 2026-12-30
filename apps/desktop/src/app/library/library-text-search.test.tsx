@@ -3,10 +3,14 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { _resetItemIndexForTests } from '@/store/item-index'
+import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
+import type { ArtifactRecord } from '../artifacts/artifact-utils'
+import type { IndexedChat } from '../artifacts/item-index-snapshot'
+
 import { LibraryPage } from './library-page'
-import { findExcerpt, phrasePattern } from './library-text-search'
+import { findExcerpt, phrasePattern, scanTextFiles, type TextScanProgress } from './library-text-search'
 
 const listAllProfileSessions = vi.hoisted(() => vi.fn())
 const getSessionMessages = vi.hoisted(() => vi.fn())
@@ -15,6 +19,11 @@ vi.mock('@/hermes', async () => ({
   ...(await vi.importActual('@/hermes')),
   listAllProfileSessions,
   getSessionMessages
+}))
+
+vi.mock('@/lib/platform', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  isBrowserHostedDesktop: vi.fn(() => false)
 }))
 
 type Request = { connectionId?: string; path?: string; profile?: string }
@@ -68,6 +77,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $connection.set(null)
   $shellChoice.set(null)
   vi.clearAllMocks()
   vi.unstubAllGlobals()
@@ -165,6 +175,58 @@ it('hides "No matches" only on the tabs where inside-file hits are shown', async
 
   fireEvent.click(screen.getByRole('tab', { name: /^Files/ }))
   await waitFor(() => expect(screen.queryByText('No matches')).toBeNull())
+})
+
+it('searches a file an agent on another machine wrote here on this computer', async () => {
+  const readFileText = vi.fn(async (path: string) => ({ path, text: 'Cobalt orchard, quartz' }))
+  const api = vi.fn(async () => {
+    throw new Error('the gateway must not be asked')
+  })
+
+  vi.stubGlobal('hermesDesktop', {
+    api,
+    normalizePreviewTarget: vi.fn(async () => ({ kind: 'file', path: '/home/me/notes.md', previewKind: 'text' })),
+    readFileText
+  })
+  $connection.set({ connectionId: 'local', mode: 'local' } as never)
+
+  const item: ArtifactRecord = {
+    href: '',
+    id: 'notes',
+    kind: 'file',
+    label: 'notes.md',
+    onUserDevice: true,
+    profile: 'design',
+    sessionId: 'art',
+    sessionTitle: 'Moodboard',
+    timestamp: 1,
+    value: '/agent/notes.md'
+  }
+  const chat: IndexedChat = {
+    connectionId: 'studio',
+    items: [],
+    key: 'studio:design:art',
+    lastActive: 10,
+    marker: null,
+    profile: 'design',
+    sessionId: 'art',
+    title: 'Moodboard',
+    updatedAt: 0
+  }
+
+  const progress: TextScanProgress[] = []
+  await scanTextFiles({
+    chats: { [chat.key]: chat },
+    files: [item],
+    onProgress: next => progress.push(next),
+    phrase: 'cobalt',
+    signal: new AbortController().signal
+  })
+
+  // This disk holds the agent's copy, so it is read here rather than over that agent's gateway.
+  expect(readFileText).toHaveBeenCalledWith('/home/me/notes.md', { automatic: true })
+  expect(api).not.toHaveBeenCalled()
+  expect(progress.at(-1)?.hits[0]?.excerpt.match).toBe('Cobalt')
 })
 
 it('quotes the passage around a match without splitting an emoji', () => {

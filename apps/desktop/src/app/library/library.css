@@ -182,6 +182,58 @@
   font-size: var(--portal-type-micro-size);
 }
 
+/* ── Selection: a box per item, and what to do with the selected ones ── */
+
+.library-card-slot {
+  position: relative;
+  display: grid;
+  min-width: 0;
+}
+
+.library-select {
+  margin-inline-end: 0.5rem;
+  vertical-align: middle;
+}
+
+.library-card-slot > .library-select {
+  position: absolute;
+  inset-block-start: 1rem;
+  inset-inline-start: 1rem;
+  margin: 0;
+}
+
+.library-select[data-state='unchecked'] {
+  background: var(--portal-surface-card);
+}
+
+.library-selection-bar {
+  position: sticky;
+  z-index: 1;
+  inset-block-end: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--portal-stroke-divider);
+  border-radius: var(--portal-radius-settings-card);
+  background: var(--portal-surface-elevated);
+}
+
+.library-selection-count {
+  margin-inline-end: auto;
+  color: var(--portal-text-primary);
+  font-size: var(--portal-type-body-size);
+  font-variant-numeric: tabular-nums;
+}
+
+.library-selection-note {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--portal-text-tertiary);
+  font-size: var(--portal-type-micro-size);
+}
+
 /* ── Files & links table (HADESK-379: inherits shared borderless PageCard bleed & inset) ── */
 
 .library-table-card {
@@ -220,11 +272,15 @@
   padding-inline-end: 0;
 }
 
+.library-table td.library-col-tag {
+  white-space: nowrap;
+}
+
 .library-col-tag {
   /* 64px: the 12px of cell padding leaves 52px for the pill, and a five-letter tag
      like IMAGE (Mona Sans 12px + caption tracking, 4px inline padding) is 50.3px,
-     so no tag spills into the name track. */
-  width: 4rem;
+     so no tag spills into the name track. The selection box and its gap add 24. */
+  width: 5.5rem;
 }
 
 .library-col-name {

@@ -68,6 +68,14 @@ machine and profile can take it. If the file was changed after the chat that lis
 asked before the current version is attached, and if it changes again before you send, the send
 stops and asks you to attach it again.
 
+Tick the box on Library files and images to select several; Shift+click selects a range, and the
+selection is kept while you search, change tabs or open a preview. **Download ZIP** saves them as one
+archive and names any item it could not include, such as one that is gone or too large. **Attach to
+draft** adds the selected files to the chat you are drafting in, **Ask in new chat** starts a new
+draft on the machine and profile that own them, and **Continue in chat** adds them to the draft of
+the chat they came from when they share one. Files are added all together or not at all, and nothing
+is sent for you. Images can be downloaded but not added to a draft from here; links are not selectable.
+
 Enabled plugins that contribute pages appear beneath Routines in the rail.
 Select a page to open it; when you return to Chats you land back in the conversation you left,
 on the same machine and agent. If you were working in a split or a stacked tab, Chats brings that

@@ -56,14 +56,12 @@ export interface SettingsHomeCopy {
 const COPY: Record<BundledLocale, SettingsHomeCopy> = {
   en: {
     description: {
-      firstVisit:
-        'How Hermes works for you, across every agent. Settings for a single agent live on that agent’s page.',
-      dismissed:
-        'These settings apply to all your agents. Each agent has its own settings for the model it uses and the providers it connects to.'
+      firstVisit: 'How Hermes works for you, and for the agent you are using.',
+      dismissed: 'Most settings here apply to all your agents. The group named after an agent is for that agent only.'
     },
     agentSettingsLink: 'Go to agent settings',
     banner: {
-      title: 'These settings apply to every agent',
+      title: 'Most settings here apply to every agent',
       body: 'Each agent also has its own settings: its AI model, instructions, tools, and when it asks you first. Change those on the agent’s page.',
       dismiss: 'Got it',
       agentSettings: 'Go to agent settings'
@@ -120,14 +118,13 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
   },
   fr: {
     description: {
-      firstVisit:
-        'Comment Hermes fonctionne pour vous, pour tous vos agents. Les réglages d’un seul agent se trouvent sur sa page.',
+      firstVisit: 'Comment Hermes fonctionne pour vous et pour l’agent que vous utilisez.',
       dismissed:
-        'Ces réglages s’appliquent à tous vos agents. Chaque agent a ses propres réglages pour le modèle qu’il utilise et les fournisseurs auxquels il se connecte.'
+        'La plupart de ces réglages s’appliquent à tous vos agents. Le groupe qui porte le nom d’un agent ne concerne que lui.'
     },
     agentSettingsLink: 'Aller aux réglages de l’agent',
     banner: {
-      title: 'Ces réglages s’appliquent à tous les agents',
+      title: 'La plupart de ces réglages s’appliquent à tous les agents',
       body: 'Chaque agent a aussi ses propres réglages : son modèle d’IA, ses instructions, ses outils et quand il vous demande confirmation. Modifiez-les sur la page de l’agent.',
       dismiss: 'Compris',
       agentSettings: 'Aller aux réglages de l’agent'
@@ -185,14 +182,13 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
   },
   de: {
     description: {
-      firstVisit:
-        'Wie Hermes für dich arbeitet – über alle Agenten hinweg. Einstellungen für einen einzelnen Agenten findest du auf dessen Seite.',
+      firstVisit: 'Wie Hermes für dich und für den Agenten arbeitet, den du gerade nutzt.',
       dismissed:
-        'Diese Einstellungen gelten für alle deine Agenten. Jeder Agent hat eigene Einstellungen für sein Modell und die Anbieter, mit denen er verbunden ist.'
+        'Die meisten Einstellungen hier gelten für alle deine Agenten. Die Gruppe mit dem Namen eines Agenten gilt nur für diesen.'
     },
     agentSettingsLink: 'Zu den Agent-Einstellungen',
     banner: {
-      title: 'Diese Einstellungen gelten für alle Agenten',
+      title: 'Die meisten Einstellungen hier gelten für alle Agenten',
       body: 'Jeder Agent hat auch eigene Einstellungen: sein KI-Modell, seine Anweisungen, seine Werkzeuge und ob er vorher nachfragt. Ändere sie auf der Seite des Agenten.',
       dismiss: 'Verstanden',
       agentSettings: 'Zu den Agent-Einstellungen'
@@ -250,14 +246,13 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
   },
   es: {
     description: {
-      firstVisit:
-        'Cómo funciona Hermes para ti, con todos tus agentes. Los ajustes de un agente individual están en su página.',
+      firstVisit: 'Cómo funciona Hermes para ti y para el agente que estás usando.',
       dismissed:
-        'Estos ajustes se aplican a todos tus agentes. Cada agente tiene sus propios ajustes para el modelo que usa y los proveedores a los que se conecta.'
+        'La mayoría de estos ajustes se aplican a todos tus agentes. El grupo con el nombre de un agente es solo para ese agente.'
     },
     agentSettingsLink: 'Ir a los ajustes del agente',
     banner: {
-      title: 'Estos ajustes se aplican a todos los agentes',
+      title: 'La mayoría de estos ajustes se aplican a todos los agentes',
       body: 'Cada agente también tiene sus propios ajustes: su modelo de IA, sus instrucciones, sus herramientas y cuándo te pregunta primero. Cámbialos en la página del agente.',
       dismiss: 'Entendido',
       agentSettings: 'Ir a los ajustes del agente'
@@ -315,14 +310,13 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
   },
   ja: {
     description: {
-      firstVisit:
-        'すべてのエージェントに共通する Hermes の動作です。個々のエージェントの設定は、そのエージェントのページにあります。',
+      firstVisit: 'Hermes の動作と、使用中のエージェントの設定です。',
       dismissed:
-        'これらの設定はすべてのエージェントに適用されます。各エージェントには、使用するモデルや接続するプロバイダーの個別設定があります。'
+        'ここの設定のほとんどは、すべてのエージェントに適用されます。エージェント名の付いたグループは、そのエージェントだけの設定です。'
     },
     agentSettingsLink: 'エージェント設定へ',
     banner: {
-      title: 'これらの設定はすべてのエージェントに適用されます',
+      title: 'ここの設定のほとんどは、すべてのエージェントに適用されます',
       body: '各エージェントにも独自の設定があります。AI モデル、指示、ツール、確認を求めるタイミングなどです。エージェントのページで変更できます。',
       dismiss: '了解',
       agentSettings: 'エージェント設定へ'
@@ -379,12 +373,12 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
   },
   zh: {
     description: {
-      firstVisit: 'Hermes 如何为你服务，适用于所有智能体。单个智能体的设置位于该智能体页面。',
-      dismissed: '这些设置适用于你的所有智能体。每个智能体都有自己的设置，用于其使用的模型和连接的提供商。'
+      firstVisit: 'Hermes 如何为你服务，以及你正在使用的智能体的设置。',
+      dismissed: '这里的大多数设置适用于你的所有智能体。以智能体命名的分组仅适用于该智能体。'
     },
     agentSettingsLink: '前往智能体设置',
     banner: {
-      title: '这些设置适用于所有智能体',
+      title: '这里的大多数设置适用于所有智能体',
       body: '每个智能体也有自己的设置：AI 模型、指令、工具，以及何时先询问你。请在该智能体页面中更改。',
       dismiss: '知道了',
       agentSettings: '前往智能体设置'
@@ -441,12 +435,12 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
   },
   'zh-hant': {
     description: {
-      firstVisit: 'Hermes 如何為你服務，適用於所有智慧體。單一智慧體的設定位於該智慧體頁面。',
-      dismissed: '這些設定適用於你的所有智慧體。每個智慧體都有自己的設定，用於其使用的模型和連線的供應商。'
+      firstVisit: 'Hermes 如何為你服務，以及你正在使用的智慧體的設定。',
+      dismissed: '這裡的大多數設定適用於你的所有智慧體。以智慧體命名的群組僅適用於該智慧體。'
     },
     agentSettingsLink: '前往智慧體設定',
     banner: {
-      title: '這些設定適用於所有智慧體',
+      title: '這裡的大多數設定適用於所有智慧體',
       body: '每個智慧體也有自己的設定：AI 模型、指示、工具，以及何時先詢問你。請在該智慧體頁面中變更。',
       dismiss: '知道了',
       agentSettings: '前往智慧體設定'
@@ -503,14 +497,13 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
   },
   ru: {
     description: {
-      firstVisit:
-        'Как Hermes работает для вас — со всеми агентами. Настройки отдельного агента находятся на его странице.',
+      firstVisit: 'Как Hermes работает для вас и для агента, которым вы пользуетесь.',
       dismissed:
-        'Эти настройки применяются ко всем вашим агентам. У каждого агента есть свои настройки для используемой модели и подключённых провайдеров.'
+        'Большинство настроек здесь действует для всех ваших агентов. Группа с именем агента относится только к нему.'
     },
     agentSettingsLink: 'Перейти к настройкам агента',
     banner: {
-      title: 'Эти настройки применяются ко всем агентам',
+      title: 'Большинство настроек здесь действует для всех агентов',
       body: 'У каждого агента также есть свои настройки: модель ИИ, инструкции, инструменты и когда он сначала спрашивает вас. Измените их на странице агента.',
       dismiss: 'Понятно',
       agentSettings: 'Перейти к настройкам агента'
@@ -568,13 +561,12 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
   },
   ar: {
     description: {
-      firstVisit: 'كيف يعمل Hermes من أجلك، عبر كل الوكلاء. توجد إعدادات الوكيل الواحد في صفحة ذلك الوكيل.',
-      dismissed:
-        'تنطبق هذه الإعدادات على كل وكلائك. لكل وكيل إعداداته الخاصة للنموذج الذي يستخدمه والمزوّدين الذين يتصل بهم.'
+      firstVisit: 'كيف يعمل Hermes من أجلك ومن أجل الوكيل الذي تستخدمه.',
+      dismissed: 'تنطبق معظم الإعدادات هنا على كل وكلائك. أما المجموعة التي تحمل اسم وكيل فتخص ذلك الوكيل وحده.'
     },
     agentSettingsLink: 'الانتقال إلى إعدادات الوكيل',
     banner: {
-      title: 'تنطبق هذه الإعدادات على كل وكيل',
+      title: 'تنطبق معظم الإعدادات هنا على كل وكيل',
       body: 'لكل وكيل أيضًا إعداداته الخاصة: نموذج الذكاء الاصطناعي والتعليمات والأدوات ومتى يسألك أولًا. غيّرها في صفحة الوكيل.',
       dismiss: 'حسنًا',
       agentSettings: 'الانتقال إلى إعدادات الوكيل'

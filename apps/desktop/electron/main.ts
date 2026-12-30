@@ -13586,7 +13586,17 @@ async function enumerateRegistryAgentSources(registry = readAvailableConnections
               installId: read.installId
             }
           } else {
-            // Listing agents must not spawn an unused local backend or wake a sleeping Cloud machine.
+            // Same connect-on-demand courtesy for the forced-local path: when
+            // the primary route is remote, enumerating "This device" would
+            // SPAWN a local backend this user has never asked for — a phantom
+            // `default` agent that also forces -device handle disambiguation
+            // onto the real one (remote-gateway-only desktops showed their main
+            // agent twice, Aug 17 2026). Enumerate the local source only when
+            // it is the delegate route (local-primary desktops, unchanged
+            // behavior) or a forced-local child is ALREADY pooled (the user
+            // opened one).
+            // A sleeping (or not running) Hermes Cloud machine keeps its last-known agents:
+            // /api/profiles would wake a scale-to-zero machine just to list them.
             if (await rosterSourceDeferred(connection)) {
               const deferred = { profiles: null, error: 'connect-on-demand' }
 
@@ -13600,7 +13610,9 @@ async function enumerateRegistryAgentSources(registry = readAvailableConnections
               redact: redactSecrets,
               sourceKind,
               dialAndFetch: async () => {
-                // Claim-guarded (#90812): coalesce with renderer reconnect dials.
+                // Claim-guarded (#90812): this ~5s roster poll can race a renderer's
+                // own reconnect dial for the same connection; coalescing avoids
+                // bootstrapping a second SSH tunnel / remote dashboard.
                 const descriptor: any = await withRosterEnumerationDeadline(
                   Promise.resolve(
                     backendDialClaims.run(backendDialKey(connection.id, null), () =>
@@ -13610,6 +13622,8 @@ async function enumerateRegistryAgentSources(registry = readAvailableConnections
                   rosterSourceEnumerationTimeoutMs(connection)
                 )
 
+                // The install-id probe is TTL-cached, so the 5s roster poll usually
+                // pays zero extra requests; on a miss it runs beside /api/profiles.
                 return fetchRosterSourceData(
                   () => fetchJsonForBackend(descriptor, '/api/profiles', { timeoutMs: 8_000 }),
                   () => probeConnectionInstallId(connection.id, descriptor)

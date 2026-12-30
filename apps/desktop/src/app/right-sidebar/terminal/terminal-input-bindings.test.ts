@@ -3,6 +3,7 @@ import { type Terminal, Terminal as XTerm } from '@xterm/xterm'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { markKeybindHandled } from '@/lib/keybinds/handled-keys'
+import { $notifications } from '@/store/notifications'
 
 import { terminalMenuHandleFor } from './terminal-context-menu'
 import { bindTerminalActivity, bindTerminalClipboard } from './terminal-input-bindings'
@@ -201,6 +202,7 @@ describe('terminal paste chord', () => {
 
   afterEach(() => {
     delete document.documentElement.dataset.hermesDesktopHost
+    $notifications.set([])
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
@@ -250,7 +252,7 @@ describe('terminal paste chord', () => {
       unmount()
     })
 
-    it('sends nothing and records no activity for the chord alone', async () => {
+    it('sends nothing for a chord the browser refuses and says how to paste', async () => {
       vi.stubGlobal('hermesDesktop', { readClipboard: deniedRead() })
       const { markActivity, pty, textarea, unmount } = mountTerminal()
 
@@ -259,6 +261,9 @@ describe('terminal paste chord', () => {
 
       expect(pty).not.toHaveBeenCalled()
       expect(markActivity).not.toHaveBeenCalled()
+      await vi.waitFor(() => expect($notifications.get().map(({ message }) => message)).toEqual([expect.stringMatching(/Shift\+Insert/)]), {
+        timeout: 3000
+      })
       unmount()
     })
   })

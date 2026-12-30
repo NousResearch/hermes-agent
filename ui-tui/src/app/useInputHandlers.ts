@@ -265,6 +265,15 @@ export function handleEscBacktrack(
   return runBacktrackEsc(o)
 }
 
+/** The draft with the highlighted row applied, or null while the menu is behind the text. Letters and Tab can
+ *  share one stdin read, so the draft is read live: the last render may not have them yet. */
+function tabCompletion({ liveInputRef, state }: Pick<InputHandlerContext['composer'], 'liveInputRef' | 'state'>) {
+  const typed = liveInputRef?.current ?? state.input
+  const row = freshCompletionRow(state, typed)
+
+  return row?.text ? applyCompletion(typed, row.text, state.compReplace) : null
+}
+
 /** A painted next-prompt suggestion answers Tab/→ first (its Esc hides it and falls through), then
  * Esc backtrack. True when the key was consumed. */
 function handleLeadKeys(
@@ -1077,10 +1086,10 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
     }
 
     if (key.tab && cState.completions.length) {
-      const row = freshCompletionRow(cState, cState.input)
+      const next = tabCompletion(composer)
 
-      if (row?.text) {
-        cActions.setInput(applyCompletion(cState.input, row.text, cState.compReplace))
+      if (next !== null) {
+        cActions.setInput(next)
       }
 
       return

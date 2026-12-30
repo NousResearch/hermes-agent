@@ -924,8 +924,9 @@ Hermes sets these itself to carry state across a boundary where no `config.yaml`
 | `HERMES_AGENT` | **Set to `true` by the CLI and gateway entry points** and exported into every terminal-tool shell so child processes can detect they run inside Hermes specifically. Don't set manually. |
 
 Agent shells have no terminal to type into, so there Hermes also sets `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`,
-`GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=Never`: a git command that would open an editor or ask for a password fails
-at once with git's own message instead of hanging. A do-nothing editor (`true` or `:`) you chose anywhere git looks
+`GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=Never`: a git command that would open an editor or ask for a password in the
+terminal fails at once with git's own message instead of hanging. A password helper you set yourself (`GIT_ASKPASS`)
+still runs and can wait for you. A do-nothing editor (`true` or `:`) you chose anywhere git looks
 (`core.editor`, `EDITOR`, `git -c core.editor=true`) keeps working, and an editor set on the command itself is used
 (`GIT_SEQUENCE_EDITOR='sed -i ...' git rebase -i HEAD~3`). Background processes started with a PTY keep your editor.
 

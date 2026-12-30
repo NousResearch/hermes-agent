@@ -1538,8 +1538,8 @@ def _catalog_fetcher(normalized: str):
 
 
 def _profile_live_catalog(normalized: str) -> Optional[list[str]]:
-    """Generic profile catalog: curated-first by default, live-first for providers declaring it.
-    OpenCode Zen/Go use the authenticated live list alone so disabled models cannot reappear.
+    """Generic profile catalog: curated-first by default, the live list alone for
+    ``_LIVE_FIRST_PICKER_PROVIDERS`` so models the provider removed cannot reappear.
     Profiles without static entries use ``fallback_models`` as their curated list.
     """
     from providers import get_provider_profile
@@ -1581,19 +1581,16 @@ def probe_profile_catalog(normalized: str, profile, api_key: Optional[str], base
 def merge_profile_catalog(normalized: str, profile, live: Optional[list[str]]) -> Optional[list[str]]:
     """Combine a profile's live catalog with its curated list the way the ``/model`` picker does, so
     first-time setup (``model_setup_flows._api_key_provider_model_list``) offers the same rows the
-    picker will later show. OpenCode's non-empty live list is account-authoritative; empty live
+    picker will later show. A ``_LIVE_FIRST_PICKER_PROVIDERS`` list that was read is the whole answer
+    (#178465); every other provider keeps the curated ids its live list omits. Empty live
     → ``fallback_models`` (None when the profile has none)."""
     if not live:
         rows = CuratedFallbackModels(profile.fallback_models) if profile.fallback_models else None
-    elif normalized in {"opencode-zen", "opencode-go"}:
+    elif normalized in _LIVE_FIRST_PICKER_PROVIDERS:
         rows = live
     else:
         curated = list(static_catalog(normalized)) or list(profile.fallback_models or ())
-        if not curated:
-            rows = live
-        else:
-            primary, secondary = (live, curated) if normalized in _LIVE_FIRST_PICKER_PROVIDERS else (curated, live)
-            rows = _merge_unique(primary, secondary, key=_model_dedup_key)
+        rows = _merge_unique(curated, live, key=_model_dedup_key) if curated else live
     return _drop_delisted_opencode_models(normalized, rows)
 
 
@@ -1690,8 +1687,8 @@ def _static_catalog(normalized: str, fetcher: Any) -> list[str]:
     # Merge static curated list with live API results so models that the live endpoint omits (stale cache,
     # partial rollout) still appear in the picker. Single providers (kimi, zai) use curated-first (commit
     # 658ac1d86) to surface newest models even when live API lags (#46309). OpenCode Zen / Go are different:
-    # their live API is the authoritative catalog, so they merge live-first — live entries lead and stale
-    # curated entries no longer pollute the top of the picker. (#49129) Plugin providers with no static
+    # their live API is the authoritative catalog, so this list serves only until that one is read
+    # (#49129, #178465). Plugin providers with no static
     # _PROVIDER_MODELS entry fall back to the profile's curated fallback_models so their agentic picks lead
     # the picker instead of whatever the live catalog happens to return first (e.g. Fireworks lists an image
     # model, flux-*, ahead of its chat models).

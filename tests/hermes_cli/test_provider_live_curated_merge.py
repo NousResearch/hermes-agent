@@ -136,9 +136,9 @@ class TestGenericProviderLiveCuratedMerge:
         assert "kimi-k3" in result
 
 
-@pytest.mark.parametrize("provider", ["opencode-zen", "opencode-go"])
+@pytest.mark.parametrize("provider", sorted(_LIVE_FIRST_PICKER_PROVIDERS))
 def test_opencode_account_catalog_excludes_disabled_models(monkeypatch, provider):
-    """#163426: setup and the picker must honor the authenticated account's model access."""
+    """#163426, #178465: setup and the picker offer only what an authoritative live list still names."""
     import providers
     from providers.base import ProviderProfile
     from hermes_cli import model_setup_flows as flows, models

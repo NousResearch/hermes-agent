@@ -687,9 +687,9 @@ sync_plugin_provider_catalog()  # every table it extends is defined above
 _BORROWED_MODEL_PROVIDERS: frozenset[str] = frozenset()
 
 
-# Providers whose live /v1/models takes precedence. OpenCode Zen/Go use the keyed live list alone
-# because it is account-scoped; meta-ai keeps live-first merging. Every OTHER provider keeps
-# curated-first so a deliberately surfaced newest model stays on top when the live API lags.
+# Providers whose live /v1/models is the authoritative catalog: once read it is the whole list, and the
+# curated row is the offline fallback. Every OTHER provider keeps curated-first so a deliberately
+# surfaced newest model stays on top when the live API lags.
 _LIVE_FIRST_PICKER_PROVIDERS: frozenset[str] = frozenset({"opencode-zen", "opencode-go", "meta-ai"})
 
 

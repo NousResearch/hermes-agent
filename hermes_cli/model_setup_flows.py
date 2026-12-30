@@ -707,17 +707,19 @@ def _api_key_provider_model_list(provider_id: str, pconfig, existing_key: str, k
     → curated static list (offline insurance) → provider-owned catalog (``ProviderProfile.fetch_models``
     merged with ``fallback_models`` exactly like the ``/model`` picker's
     ``models._profile_live_catalog``; generic /models probe for unregistered providers).
-    OpenCode probes its account-scoped catalog before fallback sources.
+    ``_LIVE_FIRST_PICKER_PROVIDERS`` probe their live catalog before every other source.
     Providers in ``_SPECIAL_MODEL_LISTS`` have their own resolution."""
     from hermes_cli.config import get_env_value
-    from hermes_cli.models import CuratedFallbackModels, fetch_api_models, probe_profile_catalog, static_catalog
+    from hermes_cli.models import (
+        _LIVE_FIRST_PICKER_PROVIDERS, CuratedFallbackModels, fetch_api_models, probe_profile_catalog, static_catalog,
+    )
     from providers import get_provider_profile
     curated = static_catalog(provider_id)
     api_key_for_probe = existing_key or (get_env_value(key_env) if key_env else "")
 
-    # OpenCode's keyed catalog reflects account access; neither models.dev nor the curated
-    # list may add console-disabled models back into a successful response (#163426).
-    if provider_id in {"opencode-zen", "opencode-go"} and api_key_for_probe:
+    # The live catalog reflects account access; neither models.dev nor the curated list may
+    # add removed or console-disabled models back into a successful response (#163426).
+    if provider_id in _LIVE_FIRST_PICKER_PROVIDERS and api_key_for_probe:
         profile = get_provider_profile(provider_id)
         if profile is not None:
             rows = probe_profile_catalog(provider_id, profile, api_key_for_probe, effective_base)

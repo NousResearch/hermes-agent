@@ -78,7 +78,9 @@ from agent.compaction.policy import stated_window
 from agent.compaction.protocols import MessageRoleReader, MessageWatermarkReader, class_provides
 from agent.compaction.summary_budget import (
     SUMMARY_INPUT_MAX_CHARS_DEFAULT,
+    active_summary_retry_context,
     current_summary_input_cap,
+    current_summary_retry_context,
     estimate_summary_messages_tokens,
 )
 from agent.compaction.summary_input import FIT_MARGIN, OVERFLOW_RETRY_RATIO, TYPED_TURNS_POINTER, typed_summary_messages
@@ -1359,10 +1361,10 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             self._record_summary_success(summary)
             return self._with_summary_prefix(summary)
         except Exception as e:  # health: allow BLE001 -- unchanged summary boundary: every failure goes to _on_summary_failure
-            return self._on_summary_failure(
-                e, turns_to_summarize, focus_topic, memory_context, messages, input_cap,
-                retried=max_input_chars is not None, summary_budget=summary_budget,
-            )
+            with active_summary_retry_context(
+                messages, input_cap, retried=max_input_chars is not None, summary_budget=summary_budget,
+            ):
+                return self._on_summary_failure(e, turns_to_summarize, focus_topic, memory_context)
 
     def _summary_request(
         self, turns_to_summarize: list[dict[str, Any]], summary_budget: int, focus_topic: Optional[str],
@@ -1581,7 +1583,6 @@ Write only the summary body. Do not include any preamble or prefix."""
 
     def _on_summary_failure(
         self, e: Exception, turns_to_summarize: list[dict[str, Any]], focus_topic: Optional[str], memory_context: str,
-        messages: list[dict[str, Any]], input_cap: int, *, retried: bool, summary_budget: int = 0,
     ) -> Optional[str]:
         """Classify a summary-call failure; retry once on the main model, or once smaller when the request was too
         long (returning the retry's result), or arm a cooldown (None)."""
@@ -1625,27 +1626,30 @@ Write only the summary body. Do not include any preamble or prefix."""
         _route_model = str(
             self.summary_model or self._last_aux_resolved_model or ""
         ).strip()
+        retry_ctx = current_summary_retry_context()
         if _route_model and _route_model != self.model and not self._summary_model_fallen_back:
             self._fallback_to_main_for_compression(e, kind.fallback_reason(), failed_model=_route_model)
             # Retry immediately on the main model (preserve a reduced cap if we were already on a smaller retry).
             retry_kwargs: dict[str, Any] = {}
-            if retried and accepts_keyword_argument(self._generate_summary, "max_input_chars"):
-                retry_kwargs["max_input_chars"] = input_cap
+            if (retry_ctx is not None and retry_ctx.retried
+                    and accepts_keyword_argument(self._generate_summary, "max_input_chars")):
+                retry_kwargs["max_input_chars"] = retry_ctx.input_cap
             return self._generate_summary(
                 turns_to_summarize, focus_topic=focus_topic, memory_context=memory_context, **retry_kwargs,
             )
 
-        if (verdict.reason in (FailoverReason.context_overflow, FailoverReason.payload_too_large) and not retried
+        if (retry_ctx is not None and not retry_ctx.retried
+                and verdict.reason in (FailoverReason.context_overflow, FailoverReason.payload_too_large)
                 and accepts_keyword_argument(self._generate_summary, "max_input_chars")):
             # The window Hermes knew was wrong, a fallback provider had a smaller window, or the estimate fell short:
             # resend once, sized by the provider's stated limit when present, with at most half the transcript cap.
             # Without a stated limit, never ask for more than today's 160K baseline so small (50K–64K) fallbacks pass.
             stated = stated_window(str(e)) or 0
-            target = max(stated - summary_budget, stated // 2) if stated else 0
-            est = max(estimate_summary_messages_tokens(messages), 1)
+            target = max(stated - retry_ctx.summary_budget, stated // 2) if stated else 0
+            est = max(estimate_summary_messages_tokens(retry_ctx.messages), 1)
             ratio = target * FIT_MARGIN / est if target else OVERFLOW_RETRY_RATIO
-            smaller = self._smaller_input_cap(messages, input_cap, min(ratio, OVERFLOW_RETRY_RATIO))
-            if not stated and input_cap > SUMMARY_INPUT_MAX_CHARS_DEFAULT:
+            smaller = self._smaller_input_cap(retry_ctx.messages, retry_ctx.input_cap, min(ratio, OVERFLOW_RETRY_RATIO))
+            if not stated and retry_ctx.input_cap > SUMMARY_INPUT_MAX_CHARS_DEFAULT:
                 smaller = min(smaller, SUMMARY_INPUT_MAX_CHARS_DEFAULT)
             logger.warning(
                 "Summary request was too long (%s). Retrying once with at most %s input chars.",

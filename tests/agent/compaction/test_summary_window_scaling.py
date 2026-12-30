@@ -489,6 +489,59 @@ def test_old_signature_subclasses_do_not_crash():
         with patch("agent.compaction.context_compressor.call_llm", return_value=_fake_llm_response()):
             assert comp._generate_summary(sample_turns) is not None, method_name
 
+    # Subclass overriding _on_summary_failure with main's 4-arg signature must not crash on a failed summary.
+    base_fail = ContextCompressor._on_summary_failure
+
+    class SubOnFailure(ContextCompressor):
+        def _on_summary_failure(self, e, turns_to_summarize, focus_topic, memory_context):
+            return base_fail(self, e, turns_to_summarize, focus_topic, memory_context)
+
+    failing_comp = SubOnFailure(
+        model="local-1m", base_url="http://localhost:8000/v1", provider="custom",
+        quiet_mode=True, tail_mode="lean", config_context_length=1_000_000,
+    )
+    with patch("agent.compaction.context_compressor.call_llm", side_effect=RuntimeError("503 service unavailable")):
+        assert failing_comp._generate_summary(sample_turns) is None
+
+
+def test_1m_chinese_hits_200k_rough_token_cost_ceiling():
+    """On a 1M window, 800K Chinese chars (1 tok/char) are bounded by the 200K rough-token ceiling, not 640K."""
+    comp = ContextCompressor(
+        model="local-1m", base_url="http://localhost:8000/v1", provider="custom",
+        quiet_mode=True, tail_mode="lean", config_context_length=1_000_000,
+    )
+    turns = [
+        {"role": "user" if i % 2 == 0 else "assistant",
+         "content": ("这是一个很长的中文对话内容用来测试压缩" * 300)[:4000]}
+        for i in range(200)  # 800K Chinese chars
+    ]
+    messages, _ = _capture_summary_messages(comp, turns)
+    rough = estimate_messages_tokens_rough(messages)
+    assert rough <= SUMMARY_INPUT_MAX_TOKENS
+    assert sum(len(m.get("content") or "") for m in messages) < 220_000
+
+
+def test_64k_band_between_window_minus_reserve_and_window_stays_uncut():
+    """A <=160K request whose dense estimate sits between window-reserve (57.6K) and window (64K) stays uncut."""
+    # ~150K chars of mixed prose+symbols whose dense estimate is ~60K (above 57.6K reserve, below 64K window).
+    unit = "check_item(key='alpha', val='beta', note='ok'); "
+    turns = [{"role": "user", "content": f"row {i}: " + (unit * 80)} for i in range(38)]
+    scaled = ContextCompressor(
+        model="small-64k", base_url="http://localhost:8000/v1", provider="custom",
+        quiet_mode=True, tail_mode="lean", config_context_length=64_000,
+    )
+    baseline = ContextCompressor(
+        model="small-64k", base_url="http://localhost:8000/v1", provider="custom",
+        quiet_mode=True, tail_mode="lean", config_context_length=64_000,
+    )
+    baseline._aux_context_window = 0
+
+    msg_scaled, _ = _capture_summary_messages(scaled, turns)
+    msg_base, _ = _capture_summary_messages(baseline, turns)
+    dense = estimate_summary_messages_tokens(msg_base)
+    assert summary_input_token_limit(64_000, scaled._compute_summary_budget(turns)) < dense <= 64_000
+    assert msg_scaled == msg_base
+
 
 def test_iterative_huge_previous_summary_scales_on_1m_and_stays_bounded():
     """On 1M, a 120K previous summary is kept whole (not cut at 80K), while a 2M one is bounded."""
@@ -538,14 +591,15 @@ def test_english_and_code_150k_on_small_windows_is_identical_to_baseline(window:
         assert msg_scaled == msg_base
 
 
-def test_probe_failure_with_separate_configured_aux_stores_zero():
-    """If the feasibility probe fails while a separate aux model is configured, stay on 160K baseline (store 0)."""
+def test_probe_failure_and_unavailable_client_with_separate_aux_store_zero():
+    """If the feasibility probe fails or finds no client while a separate aux model is configured, store 0."""
+    aux_cfg = {"provider": "custom", "model": "aux-128k", "base_url": "http://aux.local/v1"}
+
     comp = ContextCompressor(
         model="main-1m", base_url="http://main.local/v1", provider="custom",
         quiet_mode=True, tail_mode="lean", config_context_length=1_000_000,
     )
     agent = _make_agent(comp)
-    aux_cfg = {"provider": "custom", "model": "aux-128k", "base_url": "http://aux.local/v1"}
     with (
         patch("agent.auxiliary_task_config._get_auxiliary_task_config", return_value=aux_cfg),
         patch("agent.auxiliary_client._resolve_task_provider_model", return_value=("custom", "aux-128k", None, None, None)),
@@ -556,6 +610,23 @@ def test_probe_failure_with_separate_configured_aux_stores_zero():
     assert comp._aux_context_window == 0
     assert comp._summary_window_tokens() is None
     assert comp._default_summary_input_cap() == SUMMARY_INPUT_MAX_CHARS_DEFAULT
+
+    # Unavailable client (returns None, None) with a separate aux model configured also stores 0.
+    comp2 = ContextCompressor(
+        model="main-1m", base_url="http://main.local/v1", provider="custom",
+        quiet_mode=True, tail_mode="lean", config_context_length=1_000_000,
+    )
+    agent2 = _make_agent(comp2)
+    with (
+        patch("agent.auxiliary_task_config._get_auxiliary_task_config", return_value=aux_cfg),
+        patch("agent.auxiliary_client._resolve_task_provider_model", return_value=("custom", "aux-128k", None, None, None)),
+        patch("agent.auxiliary_client.get_text_auxiliary_client", return_value=(None, None)),
+        patch("agent.auxiliary_client._try_configured_fallback_for_unavailable_client", return_value=(None, None, "")),
+    ):
+        check_compression_model_feasibility(agent2)
+
+    assert comp2._aux_context_window == 0
+    assert comp2._summary_window_tokens() is None
 
 
 @pytest.mark.asyncio

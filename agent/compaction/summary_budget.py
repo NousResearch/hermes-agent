@@ -38,6 +38,21 @@ _ACTIVE_SUMMARY_CAP: contextvars.ContextVar[Optional[int]] = contextvars.Context
     "hermes_active_summary_input_cap", default=None,
 )
 
+
+@dataclass(frozen=True, slots=True)
+class SummaryRetryContext:
+    """Per-attempt retry state carried via ContextVar so ``_on_summary_failure`` keeps its historical signature."""
+
+    messages: Sequence[Mapping[str, Any]]
+    input_cap: int
+    retried: bool
+    summary_budget: int
+
+
+_ACTIVE_RETRY_CTX: contextvars.ContextVar[Optional[SummaryRetryContext]] = contextvars.ContextVar(
+    "hermes_active_summary_retry_ctx", default=None,
+)
+
 # Prebuilt C-level translation tables for fast O(N) conservative token estimation.
 _STRIP_DIGITS = str.maketrans("", "", "0123456789")
 _STRIP_PUNCT = str.maketrans("", "", "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
@@ -60,6 +75,23 @@ def active_summary_input_cap(max_chars: Optional[int]) -> Iterator[None]:
 def current_summary_input_cap() -> Optional[int]:
     """The active summary input char cap bound by ``_fit_summary_request``, or None outside a build."""
     return _ACTIVE_SUMMARY_CAP.get()
+
+
+@contextlib.contextmanager
+def active_summary_retry_context(
+    messages: Sequence[Mapping[str, Any]], input_cap: int, *, retried: bool, summary_budget: int,
+) -> Iterator[None]:
+    """Bind retry state around ``_on_summary_failure`` without changing its subclass-facing signature."""
+    token = _ACTIVE_RETRY_CTX.set(SummaryRetryContext(messages, input_cap, retried, summary_budget))
+    try:
+        yield
+    finally:
+        _ACTIVE_RETRY_CTX.reset(token)
+
+
+def current_summary_retry_context() -> Optional[SummaryRetryContext]:
+    """The active retry state bound around ``_on_summary_failure``, or None if called directly."""
+    return _ACTIVE_RETRY_CTX.get()
 
 
 @dataclass(frozen=True, slots=True)

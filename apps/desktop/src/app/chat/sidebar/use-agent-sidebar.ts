@@ -18,7 +18,7 @@ import {
   $sidebarStatusFilter
 } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
-import { $pinnedOrder, inPinnedOrder, rememberPinnedOrder } from '@/store/pinned-order'
+import { $pinnedOrder, inPinnedOrder, rememberPinnedRows } from '@/store/pinned-order'
 import { $portalNonExplicitShelfSessions, $portalProjectSessions } from '@/store/portal-projects'
 import {
   $portalCarriedSessions,
@@ -457,7 +457,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   )
   // The first sight of a pinned chat gives it its slot, here where every machine's pins are listed.
   useEffect(() => {
-    rememberPinnedOrder([...pinIds, ...pinnedBase.map(sessionPinId)])
+    rememberPinnedRows(pinIds, pinnedBase)
   }, [pinIds, pinnedBase])
 
   // Every row is handed these two sets, so each is a new object only when its members change: one

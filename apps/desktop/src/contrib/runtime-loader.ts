@@ -13,6 +13,10 @@
  * plugin's own. Failures toast + log; a broken plugin can never take the app
  * down, and a module whose evaluation never settles times out on its own row.
  *
+ * A disk plugin that is off is not imported: `loadDiskPlugin` decides from the
+ * folder, the saved choices and the id the file exported last time, and lists it
+ * as an off row until the user turns it on.
+ *
  * Sources today: the in-repo runtime example (`?raw`, proves the pipeline)
  * and the two on-disk doors — `<hermes home>/desktop-plugins/<name>/plugin.js`
  * and the unified agent-plugin half `<hermes home>/plugins/<name>/desktop/
@@ -47,14 +51,32 @@ import { createPluginContext, declaredCapabilities, type HermesPlugin } from './
 import {
   $diskPluginsScanPending,
   $pluginRecords,
+  type DiskPluginFolder,
+  diskPluginFolders,
   dropPlugin,
   type PackageOrigin,
+  patchPlugin,
   pluginActive,
+  type PluginHandle,
   type PluginKind,
-  publishPlugin
+  type PluginRecord,
+  publishPlugin,
+  rememberDiskPluginFolder,
+  savedPluginChoice,
+  savePluginChoice
 } from './plugins-store'
+import { staticPluginId } from './static-plugin-id'
 
 interface LoadOptions {
+  /** Asked once the module is imported: false when the file was replaced, removed or switched off since,
+   *  and then nothing is registered or published. */
+  confirm?: () => Promise<boolean>
+  /** The row a failed load reports on; the folder-named one otherwise. */
+  failureRow?: PluginRecord
+  /** The disk door's own switch for this plugin's row. */
+  handle?: PluginHandle
+  /** The user is turning this plugin on: save that under the id it exports. */
+  turnOn?: boolean
   /** Root-level default-enable CAP: `false` ships the plugin opt-in (inventory
    *  row, off until the user toggles) even if the plugin says otherwise. The
    *  unified agent-plugin root sets this so `~/.hermes/plugins` keeps its
@@ -390,6 +412,118 @@ export function unloadRuntimePlugin(id: string): void {
   })
 }
 
+/** *id* for a row of *file*, unless another plugin's row has it. */
+const freeRowId = (id: string, file?: string) => {
+  const owner = $pluginRecords.get()[id]
+
+  return owner && owner.file !== file ? `disk:${file}` : id
+}
+
+const isBundled = (id: null | string | undefined): id is string =>
+  Boolean(id) && $pluginRecords.get()[id!]?.kind === 'bundled'
+
+/** The row a disk copy of bundled plugin *id* shows (*name*: the copy's own name). */
+function publishShadowedCopy(id: string, name: string, origin: string, options: LoadOptions): void {
+  console.info(`[plugins] ${origin} skipped — "${id}" already ships bundled with the app`)
+  publishPlugin(
+    {
+      id: `${id}:disk-shadowed`,
+      name: `${name} (stale disk copy)`,
+      description: `Shadowed by the bundled "${id}" plugin — this folder is no longer used and can be deleted.`,
+      kind: options.kind ?? 'disk',
+      file: options.file,
+      status: 'disabled'
+    },
+    options.handle
+  )
+}
+
+/** The error row of a runtime plugin that could not load. */
+function publishLoadFailure(origin: string, options: LoadOptions, error: unknown): void {
+  notifyError(error, `Plugin "${origin}" failed to load`)
+  publishPlugin(
+    {
+      ...(options.failureRow ?? {
+        id: options.file ? freeRowId(origin, options.file) : origin,
+        name: origin,
+        kind: options.kind ?? 'disk',
+        file: options.file,
+        packageName: options.packageName,
+        packageOrigin: options.packageOrigin,
+        packageVersion: options.packageVersion
+      }),
+      status: 'error',
+      error: error instanceof Error ? error.message : String(error)
+    },
+    options.handle
+  )
+}
+
+/** Evaluate a plugin's source as a module. */
+async function importPluginModule(source: string): Promise<{ default?: HermesPlugin }> {
+  const unsupported = unsupportedImports(source)
+
+  if (unsupported.length > 0) {
+    throw new Error(
+      `unsupported import${unsupported.length > 1 ? 's' : ''}: ${unsupported.join(', ')} — ` +
+        `runtime plugins may only import ${Object.keys(sdkImportMap()).join(', ')}`
+    )
+  }
+
+  const url = URL.createObjectURL(new Blob([rewriteSpecifiers(source)], { type: 'text/javascript' }))
+
+  let deadline: ReturnType<typeof setTimeout> | undefined
+
+  try {
+    return await Promise.race([
+      import(/* @vite-ignore */ url) as Promise<{ default?: HermesPlugin }>,
+      new Promise<never>((_, reject) => {
+        deadline = setTimeout(
+          () =>
+            reject(new Error(`import timed out after ${IMPORT_TIMEOUT_MS / 1000}s — module evaluation never settled`)),
+          IMPORT_TIMEOUT_MS
+        )
+      })
+    ])
+  } finally {
+    clearTimeout(deadline)
+    URL.revokeObjectURL(url)
+  }
+}
+
+/** Two files claiming one id (a standalone install beside a unified-package
+ *  copy): the FIRST loaded owns the id. Silently letting the second win
+ *  disposed the first's registrations and made each file's hot-reload flip
+ *  ownership; instead the later file errors on its own folder row. A folder
+ *  that was never loaded owns nothing: it is returned, and its off row has to
+ *  move aside. */
+function claimPluginId(id: string, file?: string): DiskPlugin | undefined {
+  const owner = $pluginRecords.get()[id]
+
+  if (!owner || owner.file === file) {
+    return undefined
+  }
+
+  const waiting = owner.file ? disk.get(owner.file) : undefined
+
+  if (!waiting?.off) {
+    throw new Error(`duplicate id "${id}", already loaded from ${owner.file ?? owner.kind}`)
+  }
+
+  return waiting
+}
+
+/** Remember what a file exported, and the user's choice when this load is them turning it on. */
+function recordLoad({ capabilities, description, id, name }: DiskPluginFolder, options: LoadOptions): void {
+  if (options.file) {
+    rememberDiskPluginFolder(options.file, { id, name, description, capabilities })
+  }
+
+  if (options.turnOn) {
+    savePluginChoice(id, true)
+  }
+}
+
 /** Evaluate + register one runtime plugin. Returns its id, or null on failure. */
 export async function loadRuntimePlugin(
   source: string,
@@ -399,36 +533,10 @@ export async function loadRuntimePlugin(
   installPluginSdk()
 
   try {
-    const unsupported = unsupportedImports(source)
+    const mod = await importPluginModule(source)
 
-    if (unsupported.length > 0) {
-      throw new Error(
-        `unsupported import${unsupported.length > 1 ? 's' : ''}: ${unsupported.join(', ')} — ` +
-          `runtime plugins may only import ${Object.keys(sdkImportMap()).join(', ')}`
-      )
-    }
-
-    const url = URL.createObjectURL(new Blob([rewriteSpecifiers(source)], { type: 'text/javascript' }))
-
-    let mod: { default?: HermesPlugin }
-    let deadline: ReturnType<typeof setTimeout> | undefined
-
-    try {
-      mod = await Promise.race([
-        import(/* @vite-ignore */ url) as Promise<{ default?: HermesPlugin }>,
-        new Promise<never>((_, reject) => {
-          deadline = setTimeout(
-            () =>
-              reject(
-                new Error(`import timed out after ${IMPORT_TIMEOUT_MS / 1000}s — module evaluation never settled`)
-              ),
-            IMPORT_TIMEOUT_MS
-          )
-        })
-      ])
-    } finally {
-      clearTimeout(deadline)
-      URL.revokeObjectURL(url)
+    if (options.confirm && !(await options.confirm())) {
+      return null
     }
 
     const plugin = mod.default
@@ -446,29 +554,12 @@ export async function loadRuntimePlugin(
     // folder actively breaks the feature it shadows. The inventory row
     // carries the file path so Capabilities → Plugins can reveal it for deletion.
     if ($pluginRecords.get()[plugin.id]?.kind === 'bundled') {
-      console.info(`[plugins] ${origin} skipped — "${plugin.id}" already ships bundled with the app`)
-      publishPlugin({
-        id: `${plugin.id}:disk-shadowed`,
-        name: `${plugin.name ?? plugin.id} (stale disk copy)`,
-        description: `Shadowed by the bundled "${plugin.id}" plugin — this folder is no longer used and can be deleted.`,
-        kind: options.kind ?? 'disk',
-        file: options.file,
-        status: 'disabled'
-      })
+      publishShadowedCopy(plugin.id, plugin.name ?? plugin.id, origin, options)
 
       return null
     }
 
-    // Two files claiming one id (a standalone install beside a unified-package
-    // copy): the FIRST loaded owns the id. Silently letting the second win
-    // disposed the first's registrations and made each file's hot-reload flip
-    // ownership; instead the later file errors on its own folder row.
-    const owner = $pluginRecords.get()[plugin.id]
-
-    if (owner && owner.file !== options.file) {
-      throw new Error(`duplicate id "${plugin.id}", already loaded from ${owner.file ?? owner.kind}`)
-    }
-
+    const waiting = claimPluginId(plugin.id, options.file)
     const capabilities = declaredCapabilities(plugin)
 
     const record = {
@@ -531,7 +622,20 @@ export async function loadRuntimePlugin(
       }
     }
 
-    publishPlugin({ ...record, status: 'disabled' }, { activate, deactivate: () => unloadRuntimePlugin(plugin.id) })
+    recordLoad(record, options)
+
+    if (waiting) {
+      dropPlugin(plugin.id)
+    }
+
+    publishPlugin(
+      { ...record, status: 'disabled' },
+      options.handle ?? { activate, deactivate: () => unloadRuntimePlugin(plugin.id) }
+    )
+
+    if (waiting) {
+      publishOffDiskPlugin(waiting)
+    }
 
     // A disabled plugin still inventories (settings shows it, toggle
     // reactivates via the handle above) — it just never registers. A root-level
@@ -543,19 +647,12 @@ export async function loadRuntimePlugin(
 
     return plugin.id
   } catch (error) {
+    if (options.confirm && !(await options.confirm())) {
+      return null
+    }
+
     console.error(`[plugins] runtime load failed (${origin})`, error)
-    notifyError(error, `Plugin "${origin}" failed to load`)
-    publishPlugin({
-      id: origin,
-      name: origin,
-      kind: options.kind ?? 'disk',
-      file: options.file,
-      packageName: options.packageName,
-      packageOrigin: options.packageOrigin,
-      packageVersion: options.packageVersion,
-      status: 'error',
-      error: error instanceof Error ? error.message : String(error)
-    })
+    publishLoadFailure(origin, options, error)
 
     return null
   }
@@ -610,40 +707,48 @@ interface PackageMarker {
   version?: string
 }
 
-/** The installer-written JSON files in a plugin folder, parsed (`null` when absent or unreadable), from one
- *  listing of the folder. */
-async function readFolderJson(
+/** The text of each installer-written file in a plugin folder, from one listing of it: `null` when absent, an
+ *  Error when it is listed but cannot be read. Null altogether when the folder cannot be listed. */
+async function readFolderFiles(
   desktop: Window['hermesDesktop'],
   folder: string,
   names: readonly string[]
-): Promise<(null | Record<string, unknown>)[]> {
-  let entries: Awaited<ReturnType<Window['hermesDesktop']['readDir']>>['entries']
+): Promise<(Error | null | string)[] | null> {
+  const listing = await desktop.readDir(folder).catch(() => null)
 
-  try {
-    ;({ entries } = await desktop.readDir(folder))
-  } catch {
-    return names.map(() => null)
+  if (!listing || listing.error) {
+    return null
   }
 
   return Promise.all(
     names.map(async name => {
-      const file = entries.find(entry => entry.name === name && !entry.isDirectory)
+      const file = listing.entries.find(entry => entry.name === name)
+
+      if (!file) {
+        return null
+      }
 
       try {
-        const read = file ? await desktop.readFileText(file.path) : null
+        const read = await desktop.readFileText(file.path)
 
-        if (!read || isReadFileErrorResult(read)) {
-          return null
-        }
-
-        const parsed: unknown = JSON.parse(read.text)
-
-        return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
+        return file.isDirectory || isReadFileErrorResult(read) || read.truncated
+          ? new Error(`could not read ${name}`)
+          : read.text
       } catch {
-        return null
+        return new Error(`could not read ${name}`)
       }
     })
   )
+}
+
+function parseJsonObject(text: Error | null | string): null | Record<string, unknown> {
+  try {
+    const parsed: unknown = typeof text === 'string' ? JSON.parse(text) : null
+
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
+  } catch {
+    return null
+  }
 }
 
 const nonEmpty = (value: unknown) => (typeof value === 'string' && value ? value : undefined)
@@ -670,28 +775,84 @@ function packageMarker(parsed: null | Record<string, unknown>): null | PackageMa
     : null
 }
 
+type FolderIdentity = Pick<
+  DiskPlugin,
+  'defaultEnabled' | 'packageName' | 'packageOrigin' | 'packageVersion' | 'sourceFile'
+>
+
 /** What a plugin folder is, from the files its installer wrote: a package's desktop half (the marker), or a
- *  standalone plugin, which carries the catalog entry it was installed from, if any. A scan reads this for a
- *  new folder and, on a reload, again for a known one: an install can change what a loaded folder is. */
+ *  standalone plugin, which carries the catalog entry it was installed from, if any. Read on every load: an
+ *  install can change what a loaded folder is. */
 async function readFolderIdentity(
   desktop: Window['hermesDesktop'],
   folder: string
-): Promise<Pick<DiskPlugin, 'defaultEnabled' | 'packageName' | 'packageOrigin' | 'packageVersion' | 'sourceFile'>> {
-  const [markerJson, originJson] = await readFolderJson(desktop, folder, [PACKAGE_MARKER, INSTALL_ORIGIN])
-  const marker = packageMarker(markerJson)
-  const standalone = !marker && originJson ? packageOrigin(originJson) : undefined
+): Promise<null | { identity: FolderIdentity; marker: Error | null | string }> {
+  const files = await readFolderFiles(desktop, folder, [PACKAGE_MARKER, INSTALL_ORIGIN])
+
+  if (!files) {
+    return null
+  }
+
+  const [markerText, originText] = files
+  const marker = packageMarker(parseJsonObject(markerText))
+  const originJson = parseJsonObject(originText)
+  const standalone = markerText === null && originJson ? packageOrigin(originJson) : undefined
 
   return {
-    // A unified package's desktop half ships opt-in, like its agent half.
-    defaultEnabled: marker ? false : undefined,
-    packageName: marker?.package,
-    packageOrigin: marker ? marker.origin : standalone?.catalogName ? standalone : undefined,
-    packageVersion: marker?.version,
-    sourceFile: marker?.linkedSource ? `${marker.linkedSource}/plugin.js` : undefined
+    identity: {
+      // A unified package's desktop half ships opt-in, like its agent half.
+      defaultEnabled: markerText === null ? undefined : false,
+      packageName: marker?.package,
+      packageOrigin: marker ? marker.origin : standalone?.catalogName ? standalone : undefined,
+      packageVersion: marker?.version,
+      sourceFile: marker?.linkedSource ? `${marker.linkedSource}/plugin.js` : undefined
+    },
+    // A half-written marker is there but says nothing: the folder is a package's half all the same.
+    marker: markerText === null || marker ? markerText : new Error(`could not read ${PACKAGE_MARKER}`)
   }
 }
 
+/** One reading of a plugin folder: its source and what it is. *problem* says why the two cannot be taken
+ *  together: the folder could not be listed, its marker not read, or it changed in between. */
+async function readDiskFolder(entry: DiskPlugin) {
+  const desktop = window.hermesDesktop!
+  const before = await readFolderIdentity(desktop, entry.dir)
+
+  const source = await readPluginSourceText(entry.file).catch((error: unknown) =>
+    error instanceof Error ? error : new Error(String(error))
+  )
+
+  const after = await readFolderIdentity(desktop, entry.dir)
+
+  const problem =
+    !before || !after
+      ? new Error('could not list the plugin folder')
+      : after.marker instanceof Error
+        ? after.marker
+        : before.marker !== after.marker
+          ? new Error('the plugin folder changed while it was being read')
+          : null
+
+  return { identity: after?.identity, marker: after?.marker, problem, source }
+}
+
 interface DiskPlugin {
+  /** The id its source text declares, when that is a plain literal. */
+  declaredId?: null | string
+  /** The plugin folder. */
+  dir: string
+  /** Its module has not been imported (or not successfully): its row is drawn from what is remembered. */
+  off?: boolean
+  /** Identifies the newest load; an older one that finishes later changes nothing. */
+  pending?: symbol
+  /** The plugins folder this one is in. */
+  root: DiskRoot
+  /** A saved choice is what keeps it off, rather than the default. */
+  switchedOff?: boolean
+  /** Passes in a row that could not tell what the folder is. */
+  unsettled?: number
+  /** The user turned it on and no load has succeeded yet. */
+  wanted?: boolean
   /** Root posture, forwarded on every (re)load of this entry. */
   defaultEnabled?: boolean
   file: string
@@ -719,18 +880,7 @@ let watching = false
 /** The scan in flight, if any. */
 let scanInFlight: null | Promise<void> = null
 
-/** Drop a folder-named error record — unless that name is the live plugin id
- *  of ANOTHER disk entry (two roots can carry same-named folders; a broken one
- *  must not clobber its healthy namesake's inventory row). */
-function dropOriginRecord(origin: string, except: DiskPlugin): void {
-  for (const other of disk.values()) {
-    if (other !== except && other.id === origin) {
-      return
-    }
-  }
-
-  dropPlugin(origin)
-}
+const rowsOf = (file: string) => Object.values($pluginRecords.get()).filter(record => record.file === file)
 
 /** A plugin source that could not be read in FULL. Evaluating a truncated
  *  file is never acceptable — half a module can still parse. */
@@ -762,66 +912,344 @@ async function readPluginSourceText(file: string): Promise<string> {
   return result.text
 }
 
-/** Returns false when the entry file could not be read (vanished mid-read) so
- *  the caller can reconcile/unload the registration instead of retaining a
- *  live ghost for a missing entry. */
-async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
-  const prevId = entry.id
+/** True when some other plugin has *id*: it ships bundled, or another disk folder exported it the last time
+ *  it loaded. */
+const takenByOther = (id: string, file: string) =>
+  freeRowId(id, file) !== id ||
+  Object.entries(diskPluginFolders()).some(([other, folder]) => other !== file && folder.id === id)
+
+/** Whether another folder is, or looks like, the plugin with *id*. A folder that cannot be read counts. */
+async function claimedByOther(id: string, entry: DiskPlugin): Promise<boolean> {
+  if (takenByOther(id, entry.file)) {
+    return true
+  }
+
+  const desktop = window.hermesDesktop!
+  const remembered = diskPluginFolders()
 
   try {
-    const text = await readPluginSourceText(entry.file)
+    const { entries, error } = await desktop.readDir(entry.root.dir)
 
-    const id = await loadRuntimePlugin(text, entry.origin, {
-      defaultEnabled: entry.defaultEnabled,
+    if (error) {
+      return true
+    }
+
+    for (const dir of entries.filter(other => other.isDirectory && other.path !== entry.dir)) {
+      const file = await resolveDiskPluginEntry(desktop, dir.path, entry.root.entrySegments)
+
+      if (!file || Object.hasOwn(remembered, file)) {
+        continue // No plugin, or one whose id is known not to be this one.
+      }
+
+      const source = await readPluginSourceText(file)
+
+      if (staticPluginId(source, codeRanges(source)) === id) {
+        return true
+      }
+    }
+
+    return false
+  } catch {
+    return true
+  }
+}
+
+/** Whether a disk plugin is off, decided without importing it; null when it is to be loaded.
+ *  A package's half loads only for a saved "on" that is its own. A standalone plugin loads unless a saved
+ *  "off" is its own: only its module knows whether it ships off by default. The id read from the text can
+ *  keep a plugin off, and is never a reason to load it. */
+async function offReason(entry: DiskPlugin): Promise<'choice' | 'default' | null> {
+  const known = diskPluginFolders()[entry.file]?.id
+  const half = entry.defaultEnabled === false
+
+  if (known) {
+    const choice = savedPluginChoice(known)
+
+    if (choice === false) {
+      return 'choice'
+    }
+
+    return half && (choice !== true || isBundled(known)) ? 'default' : null
+  }
+
+  const names = [entry.origin, entry.packageName].filter((name): name is string => Boolean(name))
+
+  if ([...names, entry.declaredId].some(id => id && savedPluginChoice(id) === false)) {
+    return 'choice'
+  }
+
+  if (!half) {
+    return null
+  }
+
+  for (const name of new Set(names)) {
+    if (
+      savedPluginChoice(name) === true &&
+      (!entry.declaredId || entry.declaredId === name) &&
+      !(await claimedByOther(name, entry))
+    ) {
+      return null
+    }
+  }
+
+  return 'default'
+}
+
+/** List a disk plugin that is off. Its row is drawn from the last load, else from the folder, and never takes
+ *  the place of another plugin's row. */
+function publishOffDiskPlugin(entry: DiskPlugin): void {
+  const known = diskPluginFolders()[entry.file]
+  const handle = diskHandle(entry)
+
+  if (entry.id && freeRowId(entry.id, entry.file) === entry.id) {
+    unloadRuntimePlugin(entry.id)
+  }
+
+  rowsOf(entry.file).forEach(row => dropPlugin(row.id))
+  entry.off = true
+  entry.id = null
+
+  const bundledId = [known?.id, entry.declaredId].find(isBundled)
+
+  if (bundledId) {
+    publishShadowedCopy(bundledId, known?.name ?? bundledId, entry.origin, { file: entry.file, handle })
+
+    return
+  }
+
+  const ownRow = known && freeRowId(known.id, entry.file) === known.id
+
+  if (ownRow) {
+    entry.id = known.id
+  }
+
+  publishPlugin(
+    {
+      id: ownRow ? known.id : freeRowId(entry.origin, entry.file),
+      name: known?.name ?? entry.origin,
+      description: known?.description,
+      capabilities: known?.capabilities,
+      kind: 'disk',
       file: entry.file,
       packageName: entry.packageName,
       packageOrigin: entry.packageOrigin,
-      packageVersion: entry.packageVersion
-    })
+      packageVersion: entry.packageVersion,
+      status: 'disabled'
+    },
+    handle
+  )
+}
 
-    // loadRuntimePlugin only disposes the NEW id, so the previous incarnation
-    // is unloaded here when the file no longer yields it: a hot-edit that
-    // changes `plugin.id`, or a save that no longer loads at all (syntax
-    // error, timeout, duplicate). Otherwise the old module's contributions and
-    // its activate handle stay live beside the error row — the Plugins tab
-    // would show a broken file as "loaded" and re-enable stale code.
-    if (prevId && prevId !== id) {
-      unloadRuntimePlugin(prevId)
-      dropPlugin(prevId)
+/** The switch of a disk plugin's row. It always goes through the file, so turning a plugin on loads what is on
+ *  disk now. */
+function diskHandle(entry: DiskPlugin): PluginHandle {
+  const choose = (enabled: boolean) => (enabled ? turnOnDiskPlugin(entry) : turnOffDiskPlugin(entry))
+
+  return {
+    activate: () => choose(true),
+    choose,
+    deactivate: () => void choose(false),
+    switchedOff: () => Boolean(entry.off && entry.switchedOff)
+  }
+}
+
+async function turnOnDiskPlugin(entry: DiskPlugin): Promise<void> {
+  entry.wanted = true
+
+  if (!(await loadDiskPlugin(entry, true))) {
+    void scanDiskPlugins()
+  }
+}
+
+async function turnOffDiskPlugin(entry: DiskPlugin): Promise<void> {
+  // A load still under way must not register.
+  entry.pending = undefined
+  entry.wanted = false
+  entry.switchedOff = true
+
+  // Under its own id, else the folder's name, but never under an id that is another plugin's.
+  const own = entry.id ?? diskPluginFolders()[entry.file]?.id
+  const id = own && freeRowId(own, entry.file) === own ? own : entry.origin
+
+  if (id === own || !takenByOther(id, entry.file)) {
+    savePluginChoice(id, false)
+  }
+
+  if (entry.id) {
+    unloadRuntimePlugin(entry.id)
+  }
+
+  rowsOf(entry.file).forEach(row => patchPlugin(row.id, { status: 'disabled', error: undefined }))
+}
+
+const SETTLE_RETRY_MS = 1_000
+const SETTLE_RETRIES = 5
+let settleTimer: ReturnType<typeof setTimeout> | undefined
+
+/** What the folder is could not be told on this pass: whatever runs keeps running, nothing new is imported, and
+ *  a later scan decides. */
+function leaveUnsettled(entry: DiskPlugin): void {
+  entry.unsettled = (entry.unsettled ?? 0) + 1
+
+  if (!entry.id || !loaded.has(entry.id)) {
+    publishOffDiskPlugin(entry)
+  }
+
+  if (entry.unsettled <= SETTLE_RETRIES) {
+    clearTimeout(settleTimer)
+    settleTimer = setTimeout(async () => {
+      await scanInFlight
+      await scanDiskPlugins()
+    }, SETTLE_RETRY_MS)
+  }
+}
+
+/** The folder could not be read as a whole, so nothing is imported on this pass. Returns false when its entry
+ *  file is what could not be read. */
+function deferDiskPlugin(
+  entry: DiskPlugin,
+  { marker, problem, source }: Pick<Awaited<ReturnType<typeof readDiskFolder>>, 'marker' | 'problem' | 'source'>,
+  turnOn: boolean
+): boolean {
+  const readable = !(source instanceof Error) || source instanceof PluginSourceOversizeError
+
+  if (problem && marker) {
+    Object.assign(entry, { defaultEnabled: false, packageName: entry.packageName ?? entry.origin })
+  }
+
+  if (readable) {
+    leaveUnsettled(entry)
+  }
+
+  // Turning it on says why it could not; the switch tries again.
+  if (turnOn) {
+    const { file, packageName } = entry
+    const options = { failureRow: rowsOf(file)[0], file, handle: diskHandle(entry), packageName }
+    publishLoadFailure(entry.origin, options, readable ? problem : source)
+  }
+
+  return readable
+}
+
+/** Import a disk plugin that is on, and settle its rows: one per file. */
+async function importDiskPlugin(
+  entry: DiskPlugin,
+  source: string,
+  options: LoadOptions & Required<Pick<LoadOptions, 'confirm' | 'turnOn'>>,
+  current: () => boolean
+): Promise<void> {
+  const prevId = entry.id
+  const prevRows = rowsOf(entry.file)
+  let confirmed = true
+
+  const id = await loadRuntimePlugin(source, entry.origin, {
+    ...options,
+    confirm: async () => (confirmed = await options.confirm())
+  })
+
+  if (!confirmed || !current()) {
+    return
+  }
+
+  // loadRuntimePlugin only disposes the NEW id, so the previous incarnation
+  // is unloaded here when the file no longer yields it: a hot-edit that
+  // changes `plugin.id`, or a save that no longer loads at all (syntax
+  // error, timeout, duplicate). Otherwise the old module's contributions and
+  // its row stay live beside the error row — the Plugins tab would show a
+  // broken file as "loaded".
+  if (prevId && prevId !== id) {
+    unloadRuntimePlugin(prevId)
+  }
+
+  // Its earlier rows go too, unless this load just wrote them: one row per file.
+  for (const row of prevRows) {
+    if (row.id !== id && $pluginRecords.get()[row.id] === row) {
+      dropPlugin(row.id)
     }
+  }
 
-    entry.id = id
+  const failed = rowsOf(entry.file).some(row => row.status === 'error')
+  const known = diskPluginFolders()[entry.file]?.id
 
-    // A fixing save under a different plugin id — drop the folder-named
-    // error record so the inventory shows one row, not a ghost.
-    if (id && id !== entry.origin) {
-      dropOriginRecord(entry.origin, entry)
-    }
+  if (options.turnOn && !id && failed && known && freeRowId(known, entry.file) === known) {
+    savePluginChoice(known, true)
+  }
+
+  entry.id = id
+  entry.off = !id && options.turnOn
+  entry.wanted = options.turnOn && !id && failed
+}
+
+/** Load one disk plugin, or list it as off without importing it. Returns false when the entry file could not
+ *  be read (vanished mid-read) so the caller can reconcile/unload the registration instead of retaining a
+ *  live ghost for a missing entry. *turnOn*: the user is switching it on. */
+async function loadDiskPlugin(entry: DiskPlugin, turnOn = Boolean(entry.wanted)): Promise<boolean> {
+  const pending = Symbol(entry.origin)
+  entry.pending = pending
+  const current = () => disk.get(entry.file) === entry && entry.pending === pending
+  const { identity, marker, problem, source } = await readDiskFolder(entry)
+
+  if (!current()) {
+    return true
+  }
+
+  if (problem || (source instanceof Error && !(source instanceof PluginSourceOversizeError))) {
+    return deferDiskPlugin(entry, { marker, problem, source }, turnOn)
+  }
+
+  Object.assign(entry, identity)
+  entry.unsettled = 0
+  entry.declaredId = source instanceof Error ? null : staticPluginId(source, codeRanges(source))
+
+  const off = turnOn ? null : await offReason(entry)
+
+  if (!current()) {
+    return true
+  }
+
+  if (off) {
+    entry.switchedOff = off === 'choice'
+    publishOffDiskPlugin(entry)
 
     return true
-  } catch (error) {
+  }
+
+  const options = {
+    ...identity,
+    failureRow: turnOn ? rowsOf(entry.file)[0] : undefined,
+    file: entry.file,
+    handle: diskHandle(entry),
+    turnOn
+  }
+
+  if (source instanceof Error) {
     // An oversize source is a REAL failure the user must see (the silent
     // shape was the bug: a truncated file evaluated as a syntax error, or
     // worse, as half a plugin). It is a completed read of an existing file,
     // so report it and keep the registration (true) — everything else is a
     // file vanishing mid-read, where false lets the caller reconcile/unload.
-    if (error instanceof PluginSourceOversizeError) {
-      console.error(`[plugins] ${entry.origin}: ${error.message}`)
-      notifyError(error, `Plugin "${entry.origin}" failed to load`)
-      publishPlugin({
-        id: entry.origin,
-        name: entry.origin,
-        kind: 'disk',
-        file: entry.file,
-        status: 'error',
-        error: error.message
-      })
+    console.error(`[plugins] ${entry.origin}: ${source.message}`)
+    publishLoadFailure(entry.origin, options, source)
 
-      return true
-    }
-
-    return false
+    return true
   }
+
+  let replaced = false
+
+  const confirm = async () => {
+    const now = current() ? await readDiskFolder(entry) : null
+    replaced = Boolean(now) && (now?.source !== source || now?.marker !== marker)
+
+    return current() && !replaced
+  }
+
+  await importDiskPlugin(entry, source, { ...options, confirm }, current)
+
+  if (replaced && current()) {
+    leaveUnsettled(entry)
+  }
+
+  return true
 }
 
 async function resolveDiskPluginEntry(
@@ -832,7 +1260,12 @@ async function resolveDiskPluginEntry(
   let currentDir = folderPath
 
   for (let index = 0; index < segments.length; index += 1) {
-    const { entries } = await desktop.readDir(currentDir)
+    const { entries, error } = await desktop.readDir(currentDir)
+
+    if (error) {
+      throw new Error(error)
+    }
+
     const entry = entries.find(candidate => candidate.name === segments[index])
 
     if (!entry) {
@@ -1002,12 +1435,10 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
         const known = disk.get(file)
 
         if (known) {
-          if (reloadKnown) {
-            // An install can change what a loaded folder is after it loaded (a catalog install adopting a
-            // copy an older build left, a Force reinstall that makes it a package's half or a standalone
-            // plugin): re-read it, or the card keeps offering Install until restart.
-            Object.assign(known, await readFolderIdentity(desktop, dir.path))
-
+          if (reloadKnown || known.unsettled) {
+            // This reads again what the folder is: an install can change that after it loaded (a catalog
+            // install adopting a copy an older build left, a Force reinstall that makes it a package's half
+            // or a standalone plugin), or the card keeps offering Install until restart.
             if (await loadDiskPlugin(known)) {
               await watchDiskPluginFile(desktop, known)
               await watchDiskPluginSource(desktop, known)
@@ -1018,10 +1449,11 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
         }
 
         const record: DiskPlugin = {
+          dir: dir.path,
           file,
           id: null,
           origin: dir.name,
-          ...(await readFolderIdentity(desktop, dir.path)),
+          root,
           sourceWatchId: null,
           watchId: null
         }
@@ -1052,17 +1484,26 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
   }
 }
 
+/** The id whose grants are this folder's: the one it exported, or for one not loaded since the app started
+ *  keeping track, the one its text declares when no other plugin has it. */
+const grantId = (record: DiskPlugin) =>
+  record.id ?? (record.declaredId && !takenByOther(record.declaredId, record.file) ? record.declaredId : null)
+
 /** Forget a disk entry whose folder is gone: unload its registration, drop
  *  its inventory rows and its preview-script grants, stop its file watch. */
 function retireDiskPlugin(file: string, record: DiskPlugin): void {
-  if (record.id) {
-    unloadRuntimePlugin(record.id)
-    dropPlugin(record.id)
+  const id = grantId(record)
+
+  if (id) {
     // A later plugin reusing this id must ask the user again, never inherit.
-    forgetPluginPreviewAccess(record.id)
+    forgetPluginPreviewAccess(id)
   }
 
-  dropOriginRecord(record.origin, record)
+  if (record.id) {
+    unloadRuntimePlugin(record.id)
+  }
+
+  rowsOf(file).forEach(row => dropPlugin(row.id))
 
   if (record.watchId) {
     void window.hermesDesktop?.stopPreviewFileWatch(record.watchId)
@@ -1086,7 +1527,11 @@ export async function uninstallDiskPlugin(
    *  of its own and passes the backend that serves it (`plugins.manage remove_desktop`). */
   removeDesktop?: (payload: { name: string }) => Promise<{ ok: boolean; error?: string }>
 ): Promise<{ ok: boolean; error?: string }> {
-  const found = [...disk.entries()].find(([, record]) => record.id === pluginId || record.origin === pluginId)
+  const rowFile = $pluginRecords.get()[pluginId]?.file
+
+  const found = [...disk.entries()].find(
+    ([file, record]) => file === rowFile || (!rowFile && (record.id === pluginId || record.origin === pluginId))
+  )
 
   if (!found) {
     return { ok: false, error: 'not an installed desktop plugin' }
@@ -1105,14 +1550,15 @@ export async function uninstallDiskPlugin(
     return { ok: false, error: result?.error ?? 'unknown error' }
   }
 
+  const id = grantId(record)
   retireDiskPlugin(file, record)
 
   // A reinstall under the same id must ask for its folders again (ctx.files).
   // A revoke that fails is reported: the plugin's row is gone, so the user
   // could not revoke it there any more.
-  if (record.id) {
+  if (id) {
     try {
-      await window.hermesDesktop?.pluginFiles?.revoke(record.id)
+      await window.hermesDesktop?.pluginFiles?.revoke(id)
     } catch (error) {
       return {
         ok: false,

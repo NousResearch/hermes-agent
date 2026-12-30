@@ -95,12 +95,62 @@ function saveDecisions(next: Record<string, boolean>) {
   }
 }
 
+/** The saved choice for *id*, or undefined when the user made none. */
+export function savedPluginChoice(id: string): boolean | undefined {
+  const decisions = $pluginDecisions.get()
+
+  return Object.hasOwn(decisions, id) ? decisions[id] : undefined
+}
+
+export function savePluginChoice(id: string, enabled: boolean): void {
+  saveDecisions({ ...$pluginDecisions.get(), [id]: enabled })
+}
+
+// What the last load of each disk plugin's plugin.js exported, by file. Choices are keyed by the exported
+// id, which only the module knows: this is how the loader finds a folder's choice (and draws its row) before
+// importing it.
+const FOLDERS_KEY = 'hermes.desktop.pluginFolders.v1'
+
+export type DiskPluginFolder = Pick<PluginRecord, 'capabilities' | 'description' | 'id' | 'name'>
+
+/** This window's own loads, kept beside the stored ones for when storage cannot be written. */
+const sessionFolders: Record<string, DiskPluginFolder> = {}
+
+export function diskPluginFolders(): Record<string, DiskPluginFolder> {
+  let stored: unknown
+
+  try {
+    stored = JSON.parse(window.localStorage.getItem(FOLDERS_KEY) ?? '{}')
+  } catch {
+    // Unreadable: nothing remembered.
+  }
+
+  const entries = Object.entries({ ...(stored as Record<string, DiskPluginFolder> | null), ...sessionFolders })
+
+  return Object.fromEntries(entries.filter(([, folder]) => typeof folder?.id === 'string'))
+}
+
+export function rememberDiskPluginFolder(file: string, folder: DiskPluginFolder): void {
+  sessionFolders[file] = folder
+
+  try {
+    window.localStorage.setItem(FOLDERS_KEY, JSON.stringify(diskPluginFolders()))
+  } catch {
+    // Nonfatal: remembered until this window closes.
+  }
+}
+
 export const $pluginRecords = atom<Record<string, PluginRecord>>({})
 
 /** Loader-owned lifecycle controls for a plugin (activate/deactivate). */
-interface PluginHandle {
+export interface PluginHandle {
   activate: () => Promise<void> | void
   deactivate: () => void
+  /** Rows of the disk door: switches the plugin and saves the choice itself, under the id the module
+   *  exports. A row of a plugin that was never loaded can be named after its folder instead. */
+  choose?: (enabled: boolean) => Promise<void>
+  /** Whether a saved choice keeps this never-loaded row off, whatever id the row has. */
+  switchedOff?: () => boolean
 }
 
 /** Loader-owned lifecycle handles, keyed by plugin id. */
@@ -173,7 +223,9 @@ async function enableDesktopPlugins(matches: (record: PluginRecord) => boolean, 
       continue
     }
 
-    if (!keepUserChoice || !(record.id in decisions)) {
+    const chosen = record.id in decisions || handles.get(record.id)?.switchedOff?.()
+
+    if (!keepUserChoice || !chosen) {
       await setPluginEnabled(record.id, true)
     }
   }
@@ -181,9 +233,13 @@ async function enableDesktopPlugins(matches: (record: PluginRecord) => boolean, 
 
 /** Live toggle: deactivate + remember, or forget + reactivate. */
 export async function setPluginEnabled(id: string, enabled: boolean): Promise<void> {
-  saveDecisions({ ...$pluginDecisions.get(), [id]: enabled })
-
   const handle = handles.get(id)
+
+  if (handle?.choose) {
+    return handle.choose(enabled)
+  }
+
+  savePluginChoice(id, enabled)
 
   if (!handle) {
     return

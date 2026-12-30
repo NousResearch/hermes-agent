@@ -1,0 +1,832 @@
+// @vitest-environment jsdom
+// A desktop plugin that is turned off stays inert: its module is not evaluated at launch, rescan, file
+// save or linked-source resync until the user turns it on. Drives the real watchRuntimePlugins /
+// discoverRuntimePlugins and the real store; only the Electron bridge is faked.
+
+// Transformed once at collection, not inside the first test's timeout (each launch re-imports it).
+import './runtime-loader'
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { HermesReadDirResult } from '@/global'
+import { createBrowserDesktopPluginsBridge } from '@/lib/browser-desktop-plugins'
+
+import type * as PluginsStore from './plugins-store'
+import type * as RuntimeLoader from './runtime-loader'
+import { routeBlobImportsToDataUrls } from './runtime-loader.test-helpers'
+
+type Loader = typeof RuntimeLoader
+type Store = typeof PluginsStore
+
+interface Folder {
+  /** `.hermes-package.json` contents (a string: its raw text); absent = standalone plugin. */
+  marker?: Record<string, unknown> | string
+  /** `.hermes-origin.json` contents, for a standalone plugin installed from the catalog. */
+  origin?: Record<string, unknown>
+  source: string
+}
+
+const root = '/local/.hermes/desktop-plugins'
+const g = globalThis as unknown as { __topLevel: string[]; __register: string[] }
+
+/** A plugin whose TOP-LEVEL statement records that the module ran. */
+const pluginSource = (id: string, extra = '') => `
+globalThis.__topLevel.push(${JSON.stringify(id)});
+export default {
+  id: ${JSON.stringify(id)},
+  name: ${JSON.stringify(`${id} name`)},
+  description: ${JSON.stringify(`${id} description`)},
+  capabilities: ['files'],
+  ${extra}
+  register() { globalThis.__register.push(${JSON.stringify(id)}) }
+}
+`
+
+let folders: Record<string, Folder> = {}
+/** Called after each file read, before its text is handed to the loader. */
+let onRead: (file: string) => Promise<void> | void = () => undefined
+/** Files whose next reads fail. */
+let unreadable = new Set<string>()
+let evaluations = 0
+let restoreBlobs: () => void
+let loader: Loader
+let store: Store
+const onPreviewFileChanged = vi.fn()
+const reconcileDesktopPlugins = vi.fn(async () => [] as string[])
+
+const decisionsKey = 'hermes.desktop.pluginDecisions.v2'
+const saveChoices = (choices: Record<string, boolean>) =>
+  window.localStorage.setItem(decisionsKey, JSON.stringify(choices))
+
+const rows = () => store.$pluginRecords.get()
+const fileOf = (name: string) => `${root}/${name}/plugin.js`
+
+const shadowedDescription = (id: string) =>
+  `Shadowed by the bundled "${id}" plugin — this folder is no longer used and can be deleted.`
+
+/** The folder row the later of two files claiming *id* shows. */
+const duplicateRow = (folder: string, id: string, ownerFile: string) => ({
+  id: folder,
+  name: folder,
+  kind: 'disk',
+  file: fileOf(folder),
+  packageName: undefined,
+  packageOrigin: undefined,
+  status: 'error',
+  error: `duplicate id "${id}", already loaded from ${ownerFile}`
+})
+
+/** A fresh loader beside a loaded bundled plugin *id*. */
+async function withBundled(id: string): Promise<void> {
+  vi.resetModules()
+  store = await import('./plugins-store')
+  store.publishPlugin({ id, name: 'Bundled', kind: 'bundled', status: 'loaded' })
+  loader = await import('./runtime-loader')
+}
+
+/** A fresh app: new module graph (the loader's once-per-module watch), same persisted localStorage. */
+async function launch(): Promise<void> {
+  vi.resetModules()
+  loader = await import('./runtime-loader')
+  store = await import('./plugins-store')
+  loader.watchRuntimePlugins()
+  await vi.waitFor(() => expect(store.$diskPluginsScanPending.get()).toBe(false))
+}
+
+/** The fs watch firing for *path* (a save of that file). */
+async function saved(path: string): Promise<void> {
+  const onChange = onPreviewFileChanged.mock.calls.at(-1)![0] as (event: { id: string }) => void
+  onChange({ id: `w:${path}` })
+  // Let the loader's async reload chain run to completion.
+  await new Promise(resolve => setTimeout(resolve, 50))
+}
+
+beforeEach(() => {
+  window.localStorage.clear()
+  vi.spyOn(globalThis, 'setTimeout')
+  restoreBlobs = routeBlobImportsToDataUrls()
+  // node caches a data: URL module, which would hide a second evaluation: every import gets its own URL.
+  const toDataUrl = vi.mocked(URL.createObjectURL).getMockImplementation()!
+  vi.mocked(URL.createObjectURL).mockImplementation(blob => `${toDataUrl(blob)}#${++evaluations}`)
+  g.__topLevel = []
+  g.__register = []
+  folders = {}
+  onRead = () => undefined
+  unreadable = new Set()
+  onPreviewFileChanged.mockReset()
+  reconcileDesktopPlugins.mockReset()
+  reconcileDesktopPlugins.mockResolvedValue([])
+
+  const readDir = vi.fn<(path: string) => Promise<HermesReadDirResult>>(async dir => {
+    if (dir === root) {
+      return { entries: Object.keys(folders).map(name => ({ isDirectory: true, name, path: `${root}/${name}` })) }
+    }
+
+    const folder = folders[dir.slice(root.length + 1)]
+
+    const names = folder
+      ? [
+          ...(folder.marker === undefined ? [] : ['.hermes-package.json']),
+          ...(folder.origin ? ['.hermes-origin.json'] : []),
+          'plugin.js'
+        ]
+      : []
+
+    return { entries: names.map(name => ({ isDirectory: false, name, path: `${dir}/${name}` })) }
+  })
+
+  const readFileText = vi.fn(async (file: string) => {
+    const [name, entry] = file.slice(root.length + 1).split('/')
+    const folder = folders[name]
+
+    if (!folder || unreadable.has(file)) {
+      throw new Error(`cannot read ${entry}`)
+    }
+
+    const { marker, origin, source } = folder
+
+    const text =
+      entry === 'plugin.js'
+        ? source
+        : entry === '.hermes-origin.json'
+          ? JSON.stringify(origin)
+          : typeof marker === 'string'
+            ? marker
+            : JSON.stringify(marker)
+
+    await onRead(file)
+
+    return { text }
+  })
+
+  ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
+    desktopPluginsRoot: vi.fn(async () => root),
+    onPreviewFileChanged,
+    readDir,
+    readFileText,
+    reconcileDesktopPlugins,
+    stopPreviewFileWatch: vi.fn(async () => true),
+    watchDirectory: vi.fn(async () => ({ id: 'w-root' })),
+    watchPreviewFile: vi.fn(async (file: string) => ({ id: `w:${file}` }))
+  }
+})
+
+afterEach(() => {
+  // An earlier launch must not look at the next test's folders.
+  vi.mocked(globalThis.setTimeout).mock.results.forEach(({ value }) => clearTimeout(value))
+  vi.mocked(globalThis.setTimeout).mockRestore()
+
+  for (const id of Object.keys(store?.$pluginRecords.get() ?? {})) {
+    loader?.unloadRuntimePlugin(id)
+  }
+
+  restoreBlobs()
+  delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
+})
+
+describe('a desktop plugin that is off waits for its switch', () => {
+  it('package desktop half never turned on: not run at launch, rescan, save or resync; enabling loads it', async () => {
+    const sourceDir = '/local/.hermes/plugins/pkg/desktop'
+
+    folders = {
+      pkg: {
+        marker: { linked: true, package: 'pkg', source: sourceDir, sourceMtimeMs: 1 },
+        source: pluginSource('pkg')
+      }
+    }
+
+    await launch()
+
+    expect(g.__topLevel).toEqual([])
+    expect(store.$pluginRecords.get().pkg).toMatchObject({
+      id: 'pkg',
+      kind: 'disk',
+      file: fileOf('pkg'),
+      packageName: 'pkg',
+      status: 'disabled'
+    })
+
+    await loader.discoverRuntimePlugins()
+    folders.pkg.source = pluginSource('pkg', 'note: "edited",')
+    await saved(fileOf('pkg'))
+    reconcileDesktopPlugins.mockResolvedValue([`${root}/pkg`])
+    await saved(`${sourceDir}/plugin.js`)
+
+    expect(g.__topLevel).toEqual([])
+    expect(g.__register).toEqual([])
+    expect(store.$pluginRecords.get().pkg?.status).toBe('disabled')
+
+    // The install dialog's "Enable after install" path.
+    await store.enablePackageDesktopHalf('pkg')
+
+    expect(g.__topLevel).toEqual(['pkg'])
+    expect(g.__register).toEqual(['pkg'])
+    expect(store.$pluginRecords.get().pkg).toEqual({
+      id: 'pkg',
+      name: 'pkg name',
+      description: 'pkg description',
+      capabilities: ['files'],
+      kind: 'disk',
+      file: fileOf('pkg'),
+      packageName: 'pkg',
+      packageOrigin: undefined,
+      status: 'loaded'
+    })
+  })
+
+  it('a package half whose plugin id differs from its folder ends on its own id once turned on', async () => {
+    folders = { 'pkg-folder': { marker: { package: 'pkg-folder' }, source: pluginSource('half-id') } }
+
+    await launch()
+
+    expect(g.__topLevel).toEqual([])
+    expect(store.$pluginRecords.get()['pkg-folder']).toMatchObject({ status: 'disabled', packageName: 'pkg-folder' })
+
+    await store.setPluginEnabled('pkg-folder', true)
+
+    expect(g.__register).toEqual(['half-id'])
+    expect(store.$pluginRecords.get()['pkg-folder']).toBeUndefined()
+    expect(store.$pluginRecords.get()['half-id']).toMatchObject({ status: 'loaded', packageName: 'pkg-folder' })
+    expect(store.$pluginDecisions.get()).toEqual({ 'half-id': true })
+  })
+
+  it('a plugin the user switched off: not run at the next launch, rescan or save; enabling loads it', async () => {
+    folders = { solo: { source: pluginSource('solo') } }
+
+    await launch()
+    expect(g.__register).toEqual(['solo'])
+    const loadedRow = store.$pluginRecords.get().solo
+
+    await store.setPluginEnabled('solo', false)
+    g.__topLevel = []
+    g.__register = []
+
+    await loader.discoverRuntimePlugins()
+    folders.solo.source = pluginSource('solo', 'note: "edited",')
+    await saved(fileOf('solo'))
+
+    expect(g.__topLevel).toEqual([])
+
+    await launch()
+
+    expect(g.__topLevel).toEqual([])
+    expect(store.$pluginRecords.get().solo).toEqual({ ...loadedRow, status: 'disabled' })
+
+    await store.setPluginEnabled('solo', true)
+
+    expect(g.__topLevel).toEqual(['solo'])
+    expect(g.__register).toEqual(['solo'])
+    expect(store.$pluginRecords.get().solo).toEqual(loadedRow)
+  })
+})
+
+describe('a choice holds after the plugin folder is renamed', () => {
+  it('switching it off is saved under its id, though the old folder had the same one', async () => {
+    folders = { old: { source: pluginSource('solo') } }
+    await launch()
+
+    folders = { renamed: { source: pluginSource('solo') } }
+    await launch()
+    await store.setPluginEnabled('solo', false)
+    expect(store.$pluginDecisions.get()).toEqual({ solo: false })
+
+    g.__topLevel = []
+    await launch()
+    expect(g.__topLevel).toEqual([])
+  })
+})
+
+describe('plugins that are on (or whose state only the module knows) load as before', () => {
+  it('an enabled standalone plugin loads and registers at launch', async () => {
+    folders = { solo: { source: pluginSource('solo') } }
+
+    await launch()
+
+    expect(g.__topLevel).toEqual(['solo'])
+    expect(g.__register).toEqual(['solo'])
+    expect(store.$pluginRecords.get().solo).toMatchObject({ status: 'loaded', name: 'solo name' })
+  })
+
+  it('a package half the user turned on loads at launch', async () => {
+    saveChoices({ pkg: true })
+    folders = { pkg: { marker: { package: 'pkg' }, source: pluginSource('pkg') } }
+
+    await launch()
+
+    expect(g.__register).toEqual(['pkg'])
+    expect(store.$pluginRecords.get().pkg).toMatchObject({ status: 'loaded', packageName: 'pkg' })
+  })
+
+  it('a standalone plugin whose own module says defaultEnabled: false is listed as off', async () => {
+    folders = { shy: { source: pluginSource('shy', 'defaultEnabled: false,') } }
+
+    await launch()
+    await loader.discoverRuntimePlugins()
+
+    expect(g.__topLevel).toEqual(['shy', 'shy'])
+    expect(g.__register).toEqual([])
+    expect(store.$pluginRecords.get().shy).toMatchObject({ status: 'disabled', name: 'shy name' })
+  })
+
+  it('an enabled disk copy of a bundled plugin is evaluated and shows the stale disk copy row', async () => {
+    folders = { 'hermes-bots': { source: pluginSource('hermes-bots') } }
+    await withBundled('hermes-bots')
+    await loader.discoverRuntimePlugins()
+
+    expect(g.__topLevel).toEqual(['hermes-bots'])
+    expect(g.__register).toEqual([])
+    expect(store.$pluginRecords.get()['hermes-bots']).toMatchObject({ kind: 'bundled', status: 'loaded' })
+    expect(store.$pluginRecords.get()['hermes-bots:disk-shadowed']).toEqual({
+      id: 'hermes-bots:disk-shadowed',
+      name: 'hermes-bots name (stale disk copy)',
+      description: shadowedDescription('hermes-bots'),
+      kind: 'disk',
+      file: fileOf('hermes-bots'),
+      status: 'disabled'
+    })
+  })
+
+  it('two enabled folders claiming one id: the later shows the duplicate id error on its folder row', async () => {
+    folders = { a: { source: pluginSource('dup') }, b: { source: pluginSource('dup') } }
+
+    await launch()
+
+    expect(g.__topLevel).toEqual(['dup', 'dup'])
+    expect(g.__register).toEqual(['dup'])
+    expect(store.$pluginRecords.get().dup).toMatchObject({ status: 'loaded', file: fileOf('a') })
+    expect(store.$pluginRecords.get().b).toEqual(duplicateRow('b', 'dup', fileOf('a')))
+  })
+})
+
+describe('a desktop plugin that is off and whose id is already taken', () => {
+  it('a package half named like a bundled plugin shows the stale disk copy row without running', async () => {
+    folders = { 'hermes-bots': { marker: { package: 'hermes-bots' }, source: pluginSource('hermes-bots') } }
+    await withBundled('hermes-bots')
+    await loader.discoverRuntimePlugins()
+    await loader.discoverRuntimePlugins()
+
+    expect(g.__topLevel).toEqual([])
+    expect(store.$pluginRecords.get()['hermes-bots']).toMatchObject({ kind: 'bundled', status: 'loaded' })
+    expect(store.$pluginRecords.get()['hermes-bots:disk-shadowed']).toEqual({
+      id: 'hermes-bots:disk-shadowed',
+      name: 'hermes-bots (stale disk copy)',
+      description: shadowedDescription('hermes-bots'),
+      kind: 'disk',
+      file: fileOf('hermes-bots'),
+      status: 'disabled'
+    })
+  })
+
+  it('a package half named like a plugin another folder loaded is not run and leaves that plugin alone', async () => {
+    folders = {
+      a: { source: pluginSource('x') },
+      x: { marker: { package: 'x' }, source: `globalThis.__topLevel.push('x folder');\n${pluginSource('x')}` }
+    }
+
+    await launch()
+    const owner = store.$pluginRecords.get().x
+
+    await loader.discoverRuntimePlugins()
+    folders.x.source += '\n// edited'
+    await saved(fileOf('x'))
+
+    expect(g.__topLevel).not.toContain('x folder')
+    expect(g.__register).toEqual(['x', 'x'])
+    expect(owner).toMatchObject({ status: 'loaded', file: fileOf('a'), name: 'x name' })
+    expect(store.$pluginRecords.get().x).toEqual(owner)
+    // The half is listed beside it, so it can still be turned on.
+    const others = Object.values(rows()).filter(row => row.id !== 'x')
+    expect(others).toEqual([expect.objectContaining({ file: fileOf('x'), packageName: 'x', status: 'disabled' })])
+  })
+
+  it('two folders with the id of a switched-off plugin are both listed as off, and neither runs', async () => {
+    folders = { b: { source: pluginSource('x') } }
+    await launch()
+    await store.setPluginEnabled('x', false)
+
+    folders = { a: { source: pluginSource('x') }, ...folders }
+    g.__topLevel = []
+    await launch()
+
+    expect(g.__topLevel).toEqual([])
+    expect(rows().x).toMatchObject({ status: 'disabled', file: fileOf('b'), name: 'x name' })
+    expect(rows().a).toMatchObject({ status: 'disabled', file: fileOf('a') })
+
+    // Turning on the other one gives it the id; the first is still there, under its folder.
+    await store.setPluginEnabled('a', true)
+
+    expect(g.__register).toEqual(['x', 'x'])
+    expect(rows().x).toMatchObject({ status: 'loaded', file: fileOf('a') })
+    expect(rows().b).toMatchObject({ status: 'disabled', file: fileOf('b') })
+    expect(Object.keys(rows())).toHaveLength(2)
+  })
+})
+
+const packageHalf = (name: string, id = name, extra = ''): Folder => ({
+  marker: { package: name },
+  source: pluginSource(id, extra)
+})
+
+describe('a package half with nothing remembered loads only for a choice that is its own', () => {
+  it('stays off when its name is the id another folder declares, and that plugin loads', async () => {
+    saveChoices({ notes: true })
+    folders = { notes: packageHalf('notes', 'sample'), zeta: { source: pluginSource('notes') } }
+
+    await launch()
+
+    expect(g.__topLevel).toEqual(['notes'])
+    expect(rows().notes).toMatchObject({ status: 'loaded', file: fileOf('zeta') })
+    expect(Object.values(rows())).toContainEqual(
+      expect.objectContaining({ file: fileOf('notes'), packageName: 'notes', status: 'disabled' })
+    )
+  })
+
+  it('stays off when its name is the id another folder is remembered by', async () => {
+    folders = {
+      zeta: { source: `const make = () => 'notes'\n${pluginSource('notes').replace('id: "notes"', 'id: make()')}` }
+    }
+    await launch()
+    await store.setPluginEnabled('notes', true)
+    g.__topLevel = []
+
+    folders.notes = { marker: { package: 'notes' }, source: `globalThis.__topLevel.push('half')\nexport default {}` }
+    await launch()
+
+    expect(g.__topLevel).toEqual(['notes'])
+    expect(rows().notes).toMatchObject({ status: 'loaded', file: fileOf('zeta') })
+  })
+
+  it('stays off when its name is the id of a bundled plugin that is on, and can still be turned on', async () => {
+    saveChoices({ notes: true })
+    folders = { notes: packageHalf('notes', 'sample') }
+    await withBundled('notes')
+    await loader.discoverRuntimePlugins()
+
+    expect(g.__topLevel).toEqual([])
+
+    await store.enablePackageDesktopHalf('notes')
+
+    expect(g.__register).toEqual(['sample'])
+    expect(rows().sample).toMatchObject({ status: 'loaded', packageName: 'notes' })
+    expect(rows().notes).toMatchObject({ kind: 'bundled', status: 'loaded' })
+    expect(Object.keys(rows())).toHaveLength(2)
+  })
+
+  it('whose id differs from its folder is off once after the update, then on for good after one click', async () => {
+    saveChoices({ sample: true })
+    folders = { notes: packageHalf('notes', 'sample') }
+
+    await launch()
+    expect(g.__topLevel).toEqual([])
+    expect(rows().notes).toMatchObject({ status: 'disabled' })
+
+    await store.setPluginEnabled('notes', true)
+    g.__register = []
+    await launch()
+
+    expect(g.__register).toEqual(['sample'])
+    expect(rows().sample).toMatchObject({ status: 'loaded', packageName: 'notes' })
+    expect(Object.keys(rows())).toHaveLength(1)
+  })
+
+  it('a never-loaded half does not hold on to an id a plugin loaded after it exports', async () => {
+    folders = { alpha: packageHalf('alpha', 'sample'), beta: { source: pluginSource('alpha') } }
+
+    await launch()
+
+    expect(g.__register).toEqual(['alpha'])
+    expect(rows().alpha).toMatchObject({ status: 'loaded', file: fileOf('beta') })
+
+    await store.enablePackageDesktopHalf('alpha')
+
+    expect(rows().sample).toMatchObject({ status: 'loaded', file: fileOf('alpha') })
+    expect(rows().alpha).toMatchObject({ status: 'loaded', file: fileOf('beta') })
+    expect(Object.keys(rows())).toHaveLength(2)
+  })
+})
+
+describe('a standalone plugin the user switched off, with nothing remembered about its file', () => {
+  it.each([
+    ['its folder has that name', 'alpha', pluginSource('alpha')],
+    ['the text declares that id', 'folder', pluginSource('alpha')],
+    [
+      'a constant holds that id',
+      'folder',
+      pluginSource('alpha').replace('id: "alpha"', 'id: ID').replace('\n', "\nconst ID = 'alpha'\n")
+    ],
+    [
+      'a bundler named the export',
+      'folder',
+      `${pluginSource('alpha').replace('export default {', 'var plugin = {')}\nvar plugin_default = plugin;\nexport { plugin_default as default }`
+    ]
+  ])('is not run when %s', async (_why, folder, source) => {
+    saveChoices({ alpha: false })
+    folders = { [folder]: { source } }
+
+    await launch()
+    await loader.discoverRuntimePlugins()
+
+    expect(g.__topLevel).toEqual([])
+    expect(Object.values(rows())).toEqual([expect.objectContaining({ file: fileOf(folder), status: 'disabled' })])
+
+    await store.setPluginEnabled(Object.keys(rows())[0], true)
+
+    expect(g.__register).toEqual(['alpha'])
+    expect(rows().alpha).toMatchObject({ status: 'loaded' })
+    expect(store.$pluginDecisions.get().alpha).toBe(true)
+  })
+
+  it('loads when the switched-off id only appears in a contribution, a string or a comment', async () => {
+    saveChoices({ alpha: false })
+    folders = {
+      notes: {
+        source: `// id: 'alpha'\nconst text = "id: 'alpha'"\n${pluginSource('notes', "panes: [{ id: 'alpha' }],")}`
+      }
+    }
+
+    await launch()
+
+    expect(g.__register).toEqual(['notes'])
+  })
+})
+
+describe('a folder that cannot be told apart is not imported on that pass', () => {
+  it.each([
+    ['half written', '{"package":"alp'],
+    ['without a package', '{}']
+  ])('marker %s: listed as off, decided again by the next scan', async (_what, marker) => {
+    folders = { alpha: { marker, source: pluginSource('alpha') } }
+
+    await launch()
+
+    expect(g.__topLevel).toEqual([])
+    expect(rows().alpha).toMatchObject({ packageName: 'alpha', status: 'disabled' })
+
+    delete folders.alpha.marker
+    await loader.discoverRuntimePlugins()
+
+    expect(g.__register).toEqual(['alpha'])
+  })
+
+  it('an unreadable marker keeps even a half that is on from loading until it can be read', async () => {
+    saveChoices({ alpha: true })
+    folders = { alpha: packageHalf('alpha') }
+    unreadable.add(`${root}/alpha/.hermes-package.json`)
+
+    await launch()
+    expect(g.__topLevel).toEqual([])
+    expect(rows().alpha.status).toBe('disabled')
+
+    unreadable.clear()
+    // Without a rescan by hand: the loader looks again itself.
+    await vi.waitFor(() => expect(g.__register).toEqual(['alpha']), { timeout: 3_000 })
+  })
+
+  it('a listing that fails', async () => {
+    const readDir = vi.mocked(window.hermesDesktop.readDir)
+    const list = readDir.getMockImplementation()!
+    folders = { alpha: { source: pluginSource('alpha') } }
+    readDir.mockImplementation(async dir => ({ ...(await list(dir)), ...(dir === root ? {} : { error: 'EIO' }) }))
+
+    await launch()
+    expect(g.__topLevel).toEqual([])
+
+    readDir.mockImplementation(list)
+    await loader.discoverRuntimePlugins()
+    expect(g.__register).toEqual(['alpha'])
+  })
+
+  it.each(['package to standalone', 'standalone to package'])('a folder swapped during the read: %s', async change => {
+    const half = packageHalf('alpha')
+    const solo = { source: pluginSource('alpha', 'solo: true,') }
+    const [before, after] = change === 'package to standalone' ? [half, solo] : [solo, half]
+    folders = { alpha: before }
+    onRead = file => {
+      if (file === fileOf('alpha')) {
+        folders.alpha = after
+        onRead = () => undefined
+      }
+    }
+
+    await launch()
+    expect(g.__topLevel).toEqual([])
+    expect(rows().alpha.status).toBe('disabled')
+
+    await loader.discoverRuntimePlugins()
+    expect(g.__register).toEqual(after === solo ? ['alpha'] : [])
+  })
+
+  it('a save after a loaded standalone folder became a package half does not run the half', async () => {
+    folders = { alpha: { source: pluginSource('alpha') } }
+    await launch()
+    g.__topLevel = []
+
+    folders.alpha = packageHalf('beta', 'beta')
+    folders.alpha.source = pluginSource('beta')
+    await saved(fileOf('alpha'))
+
+    expect(g.__topLevel).toEqual([])
+    expect(Object.values(rows())).toEqual([expect.objectContaining({ packageName: 'beta', status: 'disabled' })])
+  })
+})
+
+describe('an import that is still under way', () => {
+  let release: () => void
+
+  /** A plugin whose module waits for `release()`. */
+  const waiting = (id: string) => `await globalThis.__gate;\n${pluginSource(id)}`
+
+  beforeEach(() => {
+    const gate = new Promise<void>(resolve => (release = resolve))
+    ;(globalThis as unknown as { __gate: Promise<void> }).__gate = gate
+  })
+
+  it.each(['toggle off', 'remove', 'replace'])('does not register after: %s', async action => {
+    saveChoices({ alpha: false })
+    folders = { alpha: { source: waiting('alpha') } }
+    await launch()
+
+    const before = evaluations
+    const pending = store.setPluginEnabled('alpha', true)
+    await vi.waitFor(() => expect(evaluations).toBeGreaterThan(before))
+
+    if (action === 'toggle off') {
+      await store.setPluginEnabled('alpha', false)
+    } else if (action === 'remove') {
+      delete folders.alpha
+      await loader.discoverRuntimePlugins()
+    } else {
+      folders.alpha = { source: pluginSource('beta') }
+      await loader.discoverRuntimePlugins()
+    }
+
+    release()
+    await pending
+
+    expect(g.__register).toEqual(action === 'replace' ? ['beta'] : [])
+    expect(Object.values(rows()).map(row => [row.id, row.status])).toEqual(
+      { remove: [], replace: [['beta', 'loaded']], 'toggle off': [['alpha', 'disabled']] }[action]
+    )
+    expect(store.$pluginDecisions.get().alpha).toBe(false)
+  })
+
+  it('does not register a file that was replaced without the loader being told', async () => {
+    folders = { alpha: { source: waiting('alpha') } }
+    vi.resetModules()
+    loader = await import('./runtime-loader')
+    store = await import('./plugins-store')
+    const before = evaluations
+    const scan = loader.discoverRuntimePlugins()
+    await vi.waitFor(() => expect(evaluations).toBeGreaterThan(before))
+
+    folders.alpha = { source: pluginSource('beta') }
+    release()
+    await scan
+    expect(g.__register).toEqual([])
+
+    await loader.discoverRuntimePlugins()
+    expect(g.__register).toEqual(['beta'])
+  })
+})
+
+describe('turning on a row that was never loaded', () => {
+  const origin = { catalogName: 'accent-picker', repo: 'https://github.com/NousResearch/hermes-official-plugins' }
+
+  it('reads the file as it is then, not as it was when it was listed', async () => {
+    folders = { alpha: packageHalf('alpha', 'old') }
+    await launch()
+    folders.alpha = packageHalf('alpha', 'new')
+
+    await store.setPluginEnabled('alpha', true)
+
+    expect(g.__topLevel).toEqual(['new'])
+    expect(store.$pluginDecisions.get()).toEqual({ new: true })
+  })
+
+  it('Accent Picker (folder accent-picker, exports accent) as a package: enable, relaunch, switch off', async () => {
+    folders = { 'accent-picker': packageHalf('accent-picker', 'accent', 'defaultEnabled: false,') }
+    await launch()
+    expect(g.__topLevel).toEqual([])
+
+    await store.enablePackageDesktopHalf('accent-picker')
+    expect(rows().accent).toMatchObject({ packageName: 'accent-picker', status: 'loaded' })
+    expect(Object.keys(rows())).toEqual(['accent'])
+    expect(store.$pluginDecisions.get()).toEqual({ accent: true })
+
+    await launch()
+    expect(rows().accent.status).toBe('loaded')
+
+    await store.setPluginEnabled('accent', false)
+    g.__topLevel = []
+    await launch()
+    expect(g.__topLevel).toEqual([])
+    expect(rows().accent).toMatchObject({ name: 'accent name', status: 'disabled' })
+  })
+
+  it('Accent Picker from the catalog: catalog enable works on a row that was never loaded', async () => {
+    saveChoices({ accent: false })
+    folders = { 'accent-picker': { origin, source: pluginSource('accent', 'defaultEnabled: false,') } }
+    await launch()
+    expect(g.__topLevel).toEqual([])
+
+    await store.enableCatalogDesktopPlugin('accent-picker')
+
+    expect(rows().accent).toMatchObject({ packageOrigin: { catalogName: 'accent-picker' }, status: 'loaded' })
+    expect(Object.keys(rows())).toEqual(['accent'])
+    expect(store.$pluginDecisions.get()).toEqual({ accent: true })
+  })
+
+  it("a package switch that keeps the user's choice leaves a half they switched off alone", async () => {
+    saveChoices({ accent: false })
+    folders = { 'accent-picker': packageHalf('accent-picker', 'accent') }
+    await launch()
+
+    await store.enablePackageDesktopHalf('accent-picker', { keepUserChoice: true })
+    expect(g.__topLevel).toEqual([])
+
+    await store.enablePackageDesktopHalf('accent-picker')
+    expect(g.__register).toEqual(['accent'])
+  })
+
+  it.each(['read', 'load'])('a failed %s shows on the row, and the switch tries again', async kind => {
+    folders = { alpha: packageHalf('alpha', 'sample') }
+    const good = folders.alpha.source
+    await launch()
+
+    if (kind === 'read') {
+      unreadable.add(fileOf('alpha'))
+    } else {
+      folders.alpha.source = 'export default {'
+    }
+
+    await store.setPluginEnabled('alpha', true)
+    expect(rows().alpha).toMatchObject({ packageName: 'alpha', status: 'error' })
+    expect(rows().alpha.error).toBeTruthy()
+
+    unreadable.clear()
+    folders.alpha.source = good
+    await store.setPluginEnabled('alpha', false)
+    expect(rows().alpha.status).toBe('disabled')
+    await store.setPluginEnabled('alpha', true)
+
+    expect(rows().sample).toMatchObject({ status: 'loaded' })
+    expect(rows().sample.error).toBeUndefined()
+    expect(Object.keys(rows())).toHaveLength(1)
+  })
+})
+
+describe('the other ways a plugin reaches the loader', () => {
+  it('a new folder found by the root watch', async () => {
+    await launch()
+    folders = { alpha: packageHalf('alpha'), beta: { source: pluginSource('beta') } }
+
+    const onChange = onPreviewFileChanged.mock.calls.at(-1)![0] as (event: { id: string }) => void
+    onChange({ id: 'w-root' })
+    await vi.waitFor(() => expect(rows().beta?.status).toBe('loaded'))
+
+    expect(g.__topLevel).toEqual(['beta'])
+    expect(rows().alpha.status).toBe('disabled')
+  })
+
+  it('the Webapp, which reads the folder over HTTP', async () => {
+    const files = { readDir: window.hermesDesktop.readDir, readFileText: window.hermesDesktop.readFileText }
+
+    const api = async ({ path }: { path: string }) => {
+      const url = new URL(path, 'http://localhost')
+      const target = url.searchParams.get('path')!
+
+      return url.pathname.endsWith('/root')
+        ? { root }
+        : url.pathname.endsWith('/list')
+          ? files.readDir(target)
+          : files.readFileText(target)
+    }
+
+    Object.assign(window.hermesDesktop, createBrowserDesktopPluginsBridge({ api: api as never, files }))
+    folders = { alpha: packageHalf('alpha'), beta: { source: pluginSource('beta') } }
+
+    await launch()
+    await loader.discoverRuntimePlugins()
+
+    expect(g.__topLevel).toEqual(['beta', 'beta'])
+    expect(rows().alpha.status).toBe('disabled')
+
+    await store.setPluginEnabled('alpha', true)
+    expect(g.__register).toContain('alpha')
+  })
+
+  it('uninstalling a row that was never loaded removes its folder and leaves its namesake', async () => {
+    saveChoices({ alpha: false })
+    folders = { alpha: { source: pluginSource('sample') }, beta: { source: pluginSource('alpha') } }
+    await launch()
+    await store.setPluginEnabled(Object.values(rows()).find(row => row.file === fileOf('beta'))!.id, true)
+    const row = Object.values(rows()).find(record => record.file === fileOf('alpha'))!
+    const remove = vi.fn(async () => ({ ok: true }))
+
+    expect(await loader.uninstallDiskPlugin(row.id, remove)).toEqual({ ok: true })
+
+    expect(remove).toHaveBeenCalledWith({ name: 'alpha' })
+    expect(rows().alpha).toMatchObject({ file: fileOf('beta'), status: 'loaded' })
+    expect(Object.keys(rows())).toEqual(['alpha'])
+  })
+})

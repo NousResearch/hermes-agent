@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -168,6 +169,16 @@ async def test_undo_command_strips_path_and_truncates_after_stripping(tmp_path, 
         assert store.rewind_session("raw-rewind-sid")["target_text"] == stored
     finally:
         store.close_all_db_handles()
+
+
+@pytest.mark.parametrize(("head", "repeat"), [("[document 'a", "' saved at: "), ("[Video frames from x", " | ")])
+def test_long_unclosed_note_line_is_not_quadratic(head, repeat):
+    """An inlined document can hold a huge line that looks like a note; it must not stall the gateway."""
+    from gateway.run_inbound_media import undo_preview_text
+    line = head + repeat * (300_000 // len(repeat))
+    started = time.perf_counter()
+    assert undo_preview_text(line) == line
+    assert time.perf_counter() - started < 2
 
 
 @pytest.mark.asyncio

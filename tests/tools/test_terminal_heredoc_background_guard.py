@@ -322,3 +322,55 @@ class TestStripHelpers:
         # python bitwise-and inside a quoted body as payload, not a background operator.
         cmd = "python3 - <<'PY'" + NL + "z = a " + AMP + " b" + NL + "PY"
         assert (" " + AMP + " ") not in strip_inert_heredoc_bodies(cmd)
+
+
+class TestTextToolHeredocBodies:
+    """#168448: a quoted heredoc fed to a tool that reads it as message or document
+    text (``gh issue create --body-file -``, ``git commit -F -``, ``tee``,
+    ``kubectl apply -f -``) carries prose, so a spaced '&' in it is not a background
+    operator. Only the foreground guards read it that way: forms that hand the body
+    to a shell stay visible, and the approval / cron lifecycle views are unchanged.
+    """
+
+    @pytest.mark.parametrize(
+        "opener",
+        [
+            pytest.param(
+                "gh issue create --repo o/r --title t --body-file - <<'EOF'",
+                id="gh-issue-create",
+            ),
+            pytest.param("gh pr create --title t --body-file - <<'EOF'", id="gh-pr-create"),
+            pytest.param("git commit -F - <<'EOF'", id="git-commit"),
+            pytest.param("tee notes.md <<'EOF'", id="tee"),
+            pytest.param("kubectl apply -f - <<'EOF'", id="kubectl-apply"),
+        ],
+    )
+    def test_prose_ampersand_in_text_tool_body_is_not_backgrounding(self, opener):
+        cmd = (
+            opener + NL
+            + "Root cause (lines 83-84 " + AMP + " 258-265), R " + AMP + " D notes" + NL
+            + "EOF"
+        )
+        assert guidance(cmd) is None
+        # The approval floors and the cron lifecycle guard read the default and
+        # strict views: the body stays visible to both.
+        assert strip_inert_heredoc_bodies(cmd) == cmd
+        assert strip_inert_heredoc_bodies(cmd, mask_code_consumers=False) == cmd
+
+    @pytest.mark.parametrize(
+        "opener",
+        [
+            pytest.param("git -c alias.x='!sh' x <<'EOF'", id="git-alias-runs-shell"),
+            pytest.param("gh codespace ssh <<'EOF'", id="gh-remote-shell"),
+            pytest.param("kubectl exec -i pod -- sh <<'EOF'", id="kubectl-exec-shell"),
+            pytest.param("git commit -F - <<'EOF' | sh", id="piped-into-shell"),
+            pytest.param("git commit -F - <<EOF", id="unquoted-delimiter"),
+            pytest.param("tee notes.md <<'EOF' " + AMP, id="ampersand-on-opener"),
+            pytest.param(
+                "git() { bash; }; git commit -F - <<'EOF'", id="function-shadows-git"
+            ),
+        ],
+    )
+    def test_shell_reaching_text_tool_forms_stay_blocked(self, opener):
+        cmd = opener + NL + "sleep 30 " + AMP + NL + "EOF"
+        assert guidance(cmd) is not None

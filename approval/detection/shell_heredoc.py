@@ -9,6 +9,9 @@ bare (``| grep``, never ``| bash`` or ``| ./grep``). Any ``;``/``&&``/``||``/``&
 keeps it visible, since a later command may run what the first one wrote (``cat > f; bash "$f"``).
 Otherwise the body is left untouched: a false positive is acceptable, hiding shell syntax from a
 guard is not.
+The terminal's foreground guards ('&', nohup/setsid, server starts) are a nudge toward
+``background=true``, not a security floor, so their view (``mask_text_tools=True``) also
+accepts tools that read the body as text (``gh issue create``, ``git commit``, ``tee``).
 Masked bodies keep their newline count (re.MULTILINE)."""
 
 from __future__ import annotations
@@ -35,6 +38,15 @@ _CONSUMER_PREFIX = (r"^\s*(?:[A-Z_][A-Z0-9_]*=\S+\s+)*(?:env\s+)?" + _VALUE_ONLY
 _INERT_HEREDOC_CONSUMER_RE = re.compile(
     _CONSUMER_PREFIX + r"(?:python(?:3(?:\.\d+)*)?|osascript|cat)(?=\s|$)", re.IGNORECASE)
 _STRICT_INERT_HEREDOC_CONSUMER_RE = re.compile(_CONSUMER_PREFIX + r"cat(?=\s|$)", re.IGNORECASE)
+# The terminal's foreground guards only (a nudge toward ``background=true``, not a security
+# floor): the default consumers plus tools that read the body as message or document text,
+# where a prose '&' is common (#168448). Named with their subcommand, so the forms that hand
+# input to a shell (``git -c alias.x='!sh' x``, ``gh codespace ssh``, ``kubectl exec``) stay
+# visible.
+_TEXT_TOOL_HEREDOC_CONSUMER_RE = re.compile(
+    _CONSUMER_PREFIX + r"(?:python(?:3(?:\.\d+)*)?|osascript|cat|tee"
+    r"|gh\s+(?:issue|pr|release|gist|api)|git\s+(?:commit|tag|notes)"
+    r"|kubectl\s+(?:apply|create|replace|diff))(?=\s|$)", re.IGNORECASE)
 # Commands a heredoc owner's stdout may be piped into without the body reaching a shell: they
 # print or count text and have no option that runs a command. Anything else downstream (``| bash``,
 # ``| xargs sh``, ``| tee run.sh``) keeps the body visible; so do ``sort --compress-program=sh``,
@@ -333,14 +345,27 @@ def _replace_ranges(command: str, ranges: list[tuple[int, int]], keep_newlines: 
     return "".join(parts) + command[previous:]
 
 
-def strip_inert_heredoc_bodies(command: str, *, mask_code_consumers: bool = True) -> str:
+def strip_inert_heredoc_bodies(
+    command: str, *, mask_code_consumers: bool = True, mask_text_tools: bool = False
+) -> str:
     """Mask heredoc bodies that are provably inert data (see module docstring).
 
     ``mask_code_consumers=False`` also leaves bodies owned by code-bearing interpreters
     (``python``, ``osascript``) visible: their payload executes at runtime, so a scanner that
     looks for forbidden substrings must not have them blanked (#127698).
+
+    ``mask_text_tools=True`` is the terminal's foreground guards' view only: it also masks a
+    body fed to a tool that reads it as text (``gh issue create --body-file -``, ``git commit
+    -F -``, ``tee``, ``kubectl apply -f -``), whose prose '&' is not a background operator
+    (#168448). The same structural rules apply. It implies ``mask_code_consumers``; never pass
+    it from a security scanner.
     """
-    consumer_re = _INERT_HEREDOC_CONSUMER_RE if mask_code_consumers else _STRICT_INERT_HEREDOC_CONSUMER_RE
+    if mask_text_tools:
+        consumer_re = _TEXT_TOOL_HEREDOC_CONSUMER_RE
+    elif mask_code_consumers:
+        consumer_re = _INERT_HEREDOC_CONSUMER_RE
+    else:
+        consumer_re = _STRICT_INERT_HEREDOC_CONSUMER_RE
     return _replace_ranges(command, _inert_heredoc_body_ranges(command, consumer_re), keep_newlines=True)
 
 

@@ -421,3 +421,41 @@ def test_a_link_that_ends_at_another_agents_home_still_belongs_to_the_agent_that
     mark_profile_run_elsewhere("default", "sandbox-plugin", root=hermes_root)
 
     assert _loaded(webapp) == {}
+
+
+def test_reconcile_preserves_subdir_from_catalog_sidecar_and_install_metadata(webapp, hermes_root):
+    # 1. Catalog sidecar with explicit `subdir`
+    _package(hermes_root, "monocat", "export default { id: 'monocat' }")
+    (hermes_root / "plugins" / "monocat" / ".hermes-catalog.json").write_text(
+        json.dumps({"catalog_name": "monocat", "repo": "https://github.com/o/mono", "subdir": "monocat", "sha": "a" * 40}),
+        encoding="utf-8",
+    )
+    # 2. Legacy catalog sidecar lacking `subdir`, recovered from installer-owned `.install-metadata.json`
+    _package(hermes_root, "legacycat", "export default { id: 'legacycat' }")
+    (hermes_root / "plugins" / "legacycat" / ".hermes-catalog.json").write_text(
+        json.dumps({"catalog_name": "legacycat", "repo": "https://github.com/o/mono", "sha": "b" * 40}),
+        encoding="utf-8",
+    )
+    # 3. Non-catalog sparse `#subdir` install (no sidecar and no `.git` dir)
+    _package(hermes_root, "rawsub", "export default { id: 'rawsub' }")
+    (hermes_root / "plugins" / ".install-metadata.json").write_text(
+        json.dumps({
+            "legacycat": {"source": "https://github.com/o/mono#legacycat", "revision": "b" * 40},
+            "rawsub": {"source": "https://github.com/o/mono#plugins/rawsub", "revision": "c" * 40},
+        }),
+        encoding="utf-8",
+    )
+
+    loaded = _loaded(webapp)
+    assert loaded["monocat"][1]["repo"] == "https://github.com/o/mono#monocat"
+    assert loaded["legacycat"][1]["repo"] == "https://github.com/o/mono#legacycat"
+    assert loaded["rawsub"][1]["repo"] == "https://github.com/o/mono#plugins/rawsub"
+    assert loaded["rawsub"][1]["sha"] == "c" * 40
+
+    # Existing marker written without `#subdir` is repaired in place on the next reconcile.
+    marker_path = hermes_root / "desktop-plugins" / "monocat" / ".hermes-package.json"
+    stale = json.loads(marker_path.read_text(encoding="utf-8-sig"))
+    stale["repo"] = "https://github.com/o/mono"
+    marker_path.write_text(json.dumps(stale), encoding="utf-8")
+    webapp.post("/api/desktop-plugins/reconcile")
+    assert _loaded(webapp)["monocat"][1]["repo"] == "https://github.com/o/mono#monocat"

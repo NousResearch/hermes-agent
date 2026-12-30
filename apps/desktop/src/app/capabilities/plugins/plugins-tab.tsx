@@ -146,22 +146,24 @@ function installAgentHalfHere(record: PluginRecord, profile: null | string) {
     return
   }
 
-  // The package marker carries no tier, so read it from the cached catalog
-  // (a plugin row's `source` is its tier). Not cached: the dialog keeps the
-  // generic Verified badge.
-  const tier = origin.catalogName
+  // The package marker carries no tier (and markers stamped by older builds
+  // omitted `#subdir` for monorepo catalog entries), so look up the cached
+  // catalog entry when `catalogName` is present.
+  const catalogEntry = origin.catalogName
     ? queryClient
         .getQueryData<CatalogEntry[]>(['public-catalog', 'plugins'])
-        ?.find(entry => entry.name === origin.catalogName)?.source
+        ?.find(entry => entry.name === origin.catalogName)
     : undefined
+  const repo =
+    !origin.repo.includes('#') && catalogEntry?.subdir ? `${origin.repo}#${catalogEntry.subdir}` : origin.repo
 
   openPluginInstallRequest({
     catalogName: origin.catalogName,
     legacyHint: 'agent',
     profile,
-    repo: origin.repo,
+    repo,
     sha: origin.sha,
-    tier
+    tier: catalogEntry?.source
   })
 }
 

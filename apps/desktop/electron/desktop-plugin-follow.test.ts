@@ -85,6 +85,19 @@ describe('followRemoteHalf', () => {
     expect(app.page()).toBe('page 2')
   }, 60_000)
 
+  it('keeps following a legacy monorepo marker without #subdir and ignores a sibling subdir in the same repo', async () => {
+    const app = await installed('plugins/board')
+
+    expect(await app.follow({ source: `${pathToFileURL(app.repo).href}#plugins/other`, sha: app.second })).toEqual({
+      status: 'skipped'
+    })
+
+    const legacy = { ...app.marker(), repo: pathToFileURL(app.repo).href }
+    fs.writeFileSync(path.join(app.target, PACKAGE_MARKER), JSON.stringify(legacy))
+    expect(await app.follow({ sha: app.second })).toEqual({ status: 'updated' })
+    expect(app.page()).toBe('page 2')
+  }, 60_000)
+
   it('follows one agent: another one on a different version changes nothing', async () => {
     const app = await installed()
     expect(await app.follow({})).toEqual({ status: 'current' })

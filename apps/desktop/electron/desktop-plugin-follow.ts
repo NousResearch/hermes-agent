@@ -61,11 +61,24 @@ function repoKey(gitUrl: string): string {
 async function followedMarker(target: string, request: FollowRequest): Promise<DesktopHalfMarker | null> {
   const marker = (await isLink(target)) ? null : await readMarker(target)
 
-  return marker?.repo &&
-    !marker.linked &&
-    marker.package === request.package &&
+  if (!marker?.repo || marker.linked) {
+    return null
+  }
+
+  let markerSource: { gitUrl: string; subdir: null | string }
+  let requestSource: { gitUrl: string; subdir: null | string }
+
+  try {
+    markerSource = resolvePluginGitUrl(marker.repo)
+    requestSource = resolvePluginGitUrl(request.source)
+  } catch {
+    return null
+  }
+
+  return marker.package === request.package &&
     path.resolve(marker.source) === path.resolve(target) &&
-    repoKey(marker.repo) === repoKey(resolvePluginGitUrl(request.source).gitUrl) &&
+    repoKey(markerSource.gitUrl) === repoKey(requestSource.gitUrl) &&
+    (!markerSource.subdir || markerSource.subdir === requestSource.subdir) &&
     (marker.follows === undefined || marker.follows === request.follower)
     ? marker
     : null

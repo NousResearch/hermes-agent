@@ -366,6 +366,46 @@ describe('PluginsTab', () => {
     })
   })
 
+  it('recovers #subdir from the cached catalog when "Install here" reads an older marker lacking it', async () => {
+    seedCatalog([
+      {
+        ...weatherEntry,
+        name: 'agent-monitor',
+        repo: 'https://github.com/j9kkk/hermes-plugins',
+        subdir: 'agent-monitor',
+        tier: 'community'
+      }
+    ])
+    $pluginRecords.set({
+      monitor: {
+        id: 'monitor',
+        name: 'Agent Monitor',
+        kind: 'disk',
+        status: 'loaded',
+        packageName: 'agent-monitor',
+        packageOrigin: {
+          catalogName: 'agent-monitor',
+          repo: 'https://github.com/j9kkk/hermes-plugins',
+          sha: '8e4b6adf'
+        }
+      }
+    })
+
+    renderPlugins({ profile: 'pm', scopeLabel: 'pm' })
+    screen.getByRole('button', { name: 'Install here' }).click()
+
+    await waitFor(() => {
+      expect($pluginInstallRequest.get()).toMatchObject({
+        catalogName: 'agent-monitor',
+        legacyHint: 'agent',
+        profile: 'pm',
+        repo: 'https://github.com/j9kkk/hermes-plugins#agent-monitor',
+        sha: '8e4b6adf',
+        tier: 'community'
+      })
+    })
+  })
+
   it('disables "Install here" when the package has no known origin (hand-copied folder)', () => {
     $pluginRecords.set({
       media: { id: 'media', name: 'Media Studio', kind: 'disk', status: 'loaded', packageName: 'hermes-media-studio' }

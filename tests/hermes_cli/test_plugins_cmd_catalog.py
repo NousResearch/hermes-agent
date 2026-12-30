@@ -157,6 +157,25 @@ def test_catalog_name_installs_pinned_sha_with_sidecar_then_update_repins(world,
     assert _head(world["plugins_dir"] / "cat-plugin") == world["sha2"]
 
 
+def test_catalog_sidecar_preserves_subdir_only_when_present(tmp_path):
+    root_dir = tmp_path / "root-plugin"
+    root_dir.mkdir()
+    cat.write_catalog_sidecar_record(root_dir, {"name": "root-plugin", "repo": "https://example.invalid/o/r", "tier": "community"}, "a" * 40)
+    root_sidecar = json.loads((root_dir / cat.CATALOG_SIDECAR).read_text(encoding="utf-8-sig"))
+    assert "subdir" not in root_sidecar
+
+    sub_dir = tmp_path / "sub-plugin"
+    sub_dir.mkdir()
+    cat.write_catalog_sidecar_record(
+        sub_dir,
+        {"name": "sub-plugin", "repo": "https://example.invalid/o/mono", "tier": "community", "subdir": "/plugins/sub/"},
+        "b" * 40,
+    )
+    sub_sidecar = json.loads((sub_dir / cat.CATALOG_SIDECAR).read_text(encoding="utf-8-sig"))
+    assert sub_sidecar["repo"] == "https://example.invalid/o/mono"
+    assert sub_sidecar["subdir"] == "plugins/sub"
+
+
 @pytest.mark.parametrize("site_is_behind", [True, False])
 def test_a_late_site_build_of_an_older_catalog_never_moves_a_plugin_back(world, tmp_path, monkeypatch, site_is_behind):
     """The site can publish an older catalog minutes after `hermes update` brought the newer one. Unattended

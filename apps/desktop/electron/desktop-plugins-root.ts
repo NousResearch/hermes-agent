@@ -51,18 +51,76 @@ export interface DesktopHalfMarker {
   follows?: string
 }
 
-/** Provenance of an installed agent package: catalog sidecar first, then the
- *  git remote. Undefined for a folder that was copied in by hand. */
+function repoWithSubdir(repo: string, subdir: unknown): string {
+  const cleaned = typeof subdir === 'string' ? subdir.replace(/^\/+|\/+$/g, '') : ''
+
+  return cleaned && !repo.includes('#') ? `${repo}#${cleaned}` : repo
+}
+
+function repoBaseKey(url: string): string {
+  const base = url.split('#', 1)[0].trim().replace(/\/+$/, '').replace(/\.git$/, '')
+
+  return base.toLowerCase().startsWith('https://github.com/') ? base.toLowerCase() : base
+}
+
+async function installMetadataOrigin(
+  packageDir: string
+): Promise<Pick<DesktopHalfMarker, 'catalogName' | 'repo' | 'sha'>> {
+  try {
+    const raw = JSON.parse(
+      await fs.promises.readFile(path.join(path.dirname(packageDir), '.install-metadata.json'), 'utf8')
+    ) as Record<string, unknown>
+    const record = raw?.[path.basename(packageDir)]
+
+    if (!record || typeof record !== 'object') {
+      return {}
+    }
+
+    const row = record as {
+      catalog?: { name?: unknown }
+      catalog_name?: unknown
+      revision?: unknown
+      source?: unknown
+    }
+    const repo = typeof row.source === 'string' && row.source ? row.source : undefined
+    const sha = typeof row.revision === 'string' && row.revision ? row.revision : undefined
+    const rawName = row.catalog && typeof row.catalog === 'object' ? row.catalog.name : row.catalog_name
+    const catalogName = typeof rawName === 'string' && rawName ? rawName : undefined
+
+    return {
+      ...(catalogName ? { catalogName } : {}),
+      ...(repo ? { repo } : {}),
+      ...(sha ? { sha } : {})
+    }
+  } catch {
+    return {}
+  }
+}
+
+/** Provenance of an installed agent package: catalog sidecar, git remote, or
+ *  install metadata (for sparse `#subdir` installs that carry no `.git` dir).
+ *  Undefined for a folder that was copied in by hand. */
 async function packageOrigin(packageDir: string): Promise<Pick<DesktopHalfMarker, 'catalogName' | 'repo' | 'sha'>> {
   try {
     const sidecar = JSON.parse(await fs.promises.readFile(path.join(packageDir, '.hermes-catalog.json'), 'utf8')) as {
       catalog_name?: string
       repo?: string
       sha?: string
+      subdir?: string
     }
 
     if (sidecar.repo) {
-      return { catalogName: sidecar.catalog_name, repo: sidecar.repo, sha: sidecar.sha }
+      let repo = repoWithSubdir(sidecar.repo, sidecar.subdir)
+
+      if (!repo.includes('#')) {
+        const metaRepo = (await installMetadataOrigin(packageDir)).repo
+
+        if (metaRepo?.includes('#') && repoBaseKey(metaRepo) === repoBaseKey(repo)) {
+          repo = metaRepo
+        }
+      }
+
+      return { catalogName: sidecar.catalog_name, repo, sha: sidecar.sha }
     }
   } catch {
     // No sidecar — not a catalog install.
@@ -76,10 +134,12 @@ async function packageOrigin(packageDir: string): Promise<Pick<DesktopHalfMarker
       return { repo: match[1] }
     }
   } catch {
-    // Not a git checkout.
+    // Not a git checkout (or a sparse `#subdir` install with no `.git` dir).
   }
 
-  return {}
+  const meta = await installMetadataOrigin(packageDir)
+
+  return meta.repo ? meta : {}
 }
 
 /** The manifests a package may carry, in the order the agent inventory reads them. */
@@ -396,7 +456,12 @@ async function keepCurrentCopy(
     return false
   }
 
-  if (typeof existing.sourceMtimeMs !== 'number') {
+  if (
+    typeof existing.sourceMtimeMs !== 'number' ||
+    existing.repo !== marker.repo ||
+    existing.sha !== marker.sha ||
+    existing.catalogName !== marker.catalogName
+  ) {
     try {
       await writeDesktopHalfMarker(target, marker)
     } catch (error) {

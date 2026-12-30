@@ -1,6 +1,6 @@
 import { ActionBarPrimitive, BranchPickerPrimitive, MessagePrimitive, useAuiState } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { type FC, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import { type FC, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useComposerScope } from '@/app/chat/composer/scope'
 import { $widthClass } from '@/app/redesign/breakpoints'
@@ -16,7 +16,7 @@ import { threadUserOrdinal } from '@/components/assistant-ui/thread/thread-messa
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
 import { type RestoreMessageTarget } from '@/components/assistant-ui/thread/types'
 import { useMessageReactions } from '@/components/assistant-ui/thread/use-message-reactions'
-import { UserMessageText } from '@/components/assistant-ui/thread/user-message-text'
+import { renderUserMessageText, UserMessageText } from '@/components/assistant-ui/thread/user-message-text'
 import {
   replyGate, replyTargetAttrs, startReplyToMessage, USER_ACTION_ICON_BUTTON_CLASS,
   UserReplyActionButton, UserReplyHeader
@@ -276,6 +276,21 @@ function isChipOnlyTurn(hasBody: boolean, attachmentRefs: readonly string[]): bo
     !hasBody &&
     attachmentRefs.length > 0 &&
     attachmentRefs.every(ref => isAttachmentRef(ref) && !isMediaAttachmentRef(ref))
+  )
+}
+
+// Keep media in normal flow below the sticky prompt. A player or zoom
+// button inside the bubble would also activate its edit or clamp action.
+function userMessageAttachments(refs: readonly string[], media: ReactNode[]) {
+  if (!refs.length && !media.length) {
+    return null
+  }
+
+  return (
+    <div className="mb-2 flex flex-wrap gap-1" data-slot="aui_user-message-attachments">
+      {refs.length > 0 && <DirectiveContent text={refs.join(' ')} />}
+      {media}
+    </div>
   )
 }
 
@@ -692,6 +707,10 @@ export const UserMessage: FC<{
   )
   const { canReply, contentAttrs, onReply } = replyGate(readOnly, scope.sessionKey, messageText, startReply)
 
+  const { body, media } = useMemo(
+    () => renderUserMessageText({ className: 'wrap-anywhere', separateMedia: true, text: messageText }),
+    [messageText]
+  )
   const legacyProcessNotice = useAuiState(s => s.message.metadata?.custom?.legacyProcessNotice === true)
   const notice = userDeliveryNotice(messageText, readOnly, attachmentRefs, legacyProcessNotice)
 
@@ -728,7 +747,7 @@ export const UserMessage: FC<{
           clicking to edit can't grow the bubble by a sub-pixel and reflow the
           turn 1px. */}
       <div className="min-h-[1.25rem]" ref={clampInnerRef}>
-        <UserMessageText className="wrap-anywhere" text={messageText} />
+        {body}
       </div>
     </div>
   ) : (
@@ -745,18 +764,7 @@ export const UserMessage: FC<{
   return (
     <MessagePrimitive.Root asChild>
       <StickyHumanMessageContainer
-        attachments={
-          // Attachments live BELOW the sticky bubble in normal flow, so they
-          // scroll away behind the pinned bubble instead of riding along with
-          // it. No negative margin: -mt-* pulls the row up into the sticky box,
-          // where the sticky-prompt clip hides its top even at rest. Image refs
-          // render as thumbnails, file refs as chips; no border.
-          attachmentRefs.length > 0 && !chipOnlyTurn ? (
-            <div className="mb-2 flex flex-wrap gap-1" data-slot="aui_user-message-attachments">
-              <DirectiveContent text={attachmentRefs.join(' ')} />
-            </div>
-          ) : null
-        }
+        attachments={chipOnlyTurn ? null : userMessageAttachments(attachmentRefs, media)}
         messageId={messageId}
         replyEnabled={canReply}
         replyRowId={rootRowId}

@@ -41,7 +41,13 @@ it.each([
   $profiles.set([{ name: 'default', is_default: true }] as typeof $profiles.value)
   $fleetRoster.set({
     agents: [
-      { connectionId: 'office', connectionKind: 'ssh', connectionLabel: 'Office', handle: 'default', profile: 'default' }
+      {
+        connectionId: 'office',
+        connectionKind: 'ssh',
+        connectionLabel: 'Office',
+        handle: 'default',
+        profile: 'default'
+      }
     ],
     primaryConnectionId: 'local',
     sources: [{ connectionId: 'office', error: 'connect-on-demand', kind: 'ssh', label: 'Office', reachable: true }]

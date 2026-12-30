@@ -2,16 +2,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import {
-  type ComposerScope,
-  ComposerScopeProvider,
-  MAIN_COMPOSER_SCOPE
-} from '@/app/chat/composer/scope'
-import {
-  PRIMARY_SESSION_VIEW,
-  type SessionView,
-  SessionViewProvider
-} from '@/app/chat/session-view'
+import { type ComposerScope, ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/scope'
+import { PRIMARY_SESSION_VIEW, type SessionView, SessionViewProvider } from '@/app/chat/session-view'
 import type { HermesReviewFile } from '@/global'
 import { I18nProvider } from '@/i18n'
 import {
@@ -50,10 +42,7 @@ function editPart(path: string, diff: string) {
   }
 }
 
-function renderCard(
-  parts: readonly unknown[],
-  opts: { composerScope?: ComposerScope; view?: SessionView } = {}
-) {
+function renderCard(parts: readonly unknown[], opts: { composerScope?: ComposerScope; view?: SessionView } = {}) {
   return render(
     <I18nProvider configClient={null} initialLocale="en">
       <SessionViewProvider value={opts.view ?? PRIMARY_SESSION_VIEW}>

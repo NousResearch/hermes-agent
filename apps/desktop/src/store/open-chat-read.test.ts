@@ -38,7 +38,8 @@ watchOpenChatRead()
 
 let chat = 0
 let id = ''
-const row = (over: Partial<SessionInfo> = {}) => makeSessionInfo({ id, last_read_at: 10, message_count: 2, unread: false, ...over })
+const row = (over: Partial<SessionInfo> = {}) =>
+  makeSessionInfo({ id, last_read_at: 10, message_count: 2, unread: false, ...over })
 const settle = () => new Promise(resolve => setTimeout(resolve))
 const PREVIEW = 'preview-tile:file:test'
 
@@ -222,7 +223,7 @@ describe('the chat on screen stays read for the other devices', () => {
     expect(owners()).toEqual([work, work, alpha])
   })
 
-  it("Back reads the agent its address names, not the same-id chat of another agent opened since", () => {
+  it('Back reads the agent its address names, not the same-id chat of another agent opened since', () => {
     const main = mainChat()
 
     for (const covered of [false, true]) {

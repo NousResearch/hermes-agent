@@ -8,7 +8,7 @@ projections put a verb that IS run back on that anchor:
   option operand is never mistaken for the program (``timeout -s KILL 5 reboot``).
 * ``carried_command_variants`` re-scans the LITERAL command string a carrier would run: GNU
   ``env -S`` / ``--split-string``, the ``-c`` / ``--command`` argument of ``su`` / ``runuser`` / ``script``, ``watch``,
-  the shell alias a ``git -c alias.x=!...`` calls, the command a ``tmux`` window starts with,
+  the shell alias a ``git -c alias.x=!...`` calls, the command a ``tmux`` window or ``run-shell`` starts,
   plus wrapper-peeled spellings of ``sh -c`` payloads, and the argv a ``find -exec`` / ``-execdir`` /
   ``-ok`` / ``-okdir`` action runs. Computed strings (``sh -c "$(...)"``, ``echo cmd | sh``) are out
   of reach for a static scan.
@@ -522,8 +522,13 @@ _TMUX_ALIASES = {"new": "new-session", "neww": "new-window", "splitw": "split-wi
 
 def _tmux_payloads(command: str):
     """What the commands of one bounded tmux *command* run (`tmux new -d CMD \\; splitw CMD`): one word is a shell
-    string, several are an argv."""
-    words, index = _command_words(command), 1
+    string, several are an argv. tmux ends a command at any word ending in `;` (`-s a\\; splitw`), not in `\\;`."""
+    words, index = [], 1
+    for value, start, stop in _command_words(command):
+        if len(value) > 1 and value.endswith(";") and not value.endswith("\\;"):
+            words += [(value[:-1], start, stop), (";", stop, stop)]
+        else:
+            words.append((value, start, stop))
 
     def skip_options(index: int, valued: str) -> int:
         while index < len(words) and re.match(r"-.", option := words[index][0]):
@@ -558,8 +563,8 @@ _CARRIER_READERS = {
 
 
 def _carried_payloads(command: str):
-    """Literal command strings that env -S, su -c, runuser -c, script -c, watch or a shell -c would run, and the
-    argv of each find action."""
+    """Literal command strings that env -S, su -c, runuser -c, script -c, watch, a called git shell alias, a tmux
+    command or a shell -c would run, and the argv of each find action."""
     from approval.detection.patterns import (
         _deobfuscate_shell_word_for_detection, _execution_flag_findings, _iter_shell_command_word_spans,
         _iter_top_level_shell_segments, _shell_command_segment,
@@ -610,7 +615,7 @@ def hardline_detection_variants(command: str, capped: list[str] | None = None):
     """The shared detection variants plus the hardline-only command-position projections:
     exec wrappers (nice, timeout, command, doas ...) peeled using the original quote state so the
     verb lands on the _CMDPOS anchor, and literal command strings carried by env -S / su -c /
-    runuser -c / sh -c / watch / find -exec scanned as commands of their own. Kept out of the dangerous
+    runuser -c / sh -c / watch / git alias / tmux / find -exec scanned as commands of their own. Kept out of the dangerous
     layer, whose unanchored rules (pipe-to-shell sinks) would read a peeled `|| sudo bash` as
     `| bash`."""
     from approval.detection.patterns import _command_detection_variants

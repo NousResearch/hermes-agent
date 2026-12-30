@@ -1,4 +1,5 @@
 import { undo } from '@codemirror/commands'
+import { searchPanelOpen } from '@codemirror/search'
 import { EditorSelection } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
@@ -7,7 +8,8 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useKeybinds } from '@/app/hooks/use-keybinds'
-import { $findInPage, closeFindBar } from '@/store/find-in-page'
+import { FindBar } from '@/components/find-bar'
+import { $findInPage, closeFindBar, openFindBar } from '@/store/find-in-page'
 import { $reviewOpen } from '@/store/review'
 
 import { CodeEditor } from './code-editor'
@@ -130,6 +132,26 @@ describe('find in the file editor', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Replace' }))
     fireEvent.click(screen.getByRole('button', { name: 'Replace' }))
     expect(view.state.doc.toString()).toBe('a;\na;\na\na\na')
+  })
+
+  it('answers its own keys while the page find bar is open too', () => {
+    const view = mount('one one one')
+    render(
+      <MemoryRouter>
+        <FindBar />
+      </MemoryRouter>
+    )
+
+    press('f', ctrl)
+    find('one')
+    act(() => openFindBar())
+    act(() => screen.getByRole('textbox', { name: 'Find' }).focus())
+
+    press('g', ctrl)
+    expect(count()).toBe('2/3')
+    press('Escape')
+    expect(searchPanelOpen(view.state)).toBe(false)
+    expect($findInPage.get().active).toBe(true)
   })
 
   it('treats plain text and its replacement literally', () => {

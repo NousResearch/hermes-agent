@@ -229,8 +229,9 @@ export function FindBar() {
     const onKeyDown = (event: KeyboardEvent) => {
       const action = findBarKeyAction(event)
 
-      // With the caret in a file editor whose own find bar is open, the key is that bar's.
-      if (!action || codeEditorClaimsCombo(event.target, comboFromEvent(event) ?? '')) {
+      // With the caret in a file editor whose own find bar is open, the key is that bar's. It may have
+      // answered already, and an Escape has then taken its bar away.
+      if (!action || event.defaultPrevented || codeEditorClaimsCombo(event.target, comboFromEvent(event) ?? '')) {
         return
       }
 

@@ -38,7 +38,7 @@ from typing import Any, Optional
 from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_constants import get_default_hermes_root, get_hermes_home
 from speech.transcription import languages
-from speech.transcription.audio import _find_ffmpeg_binary, _run_quiet
+from speech.transcription.audio import _find_binary, _find_ffmpeg_binary, _run_quiet
 from speech.transcription.languages import language_code
 from speech.transcription.settings import (
     LOCAL_STT_LANGUAGE_ENV, TINYASR_MODEL, _error_result, _get_stt_section, _ok_result, _process_error_detail)
@@ -97,9 +97,9 @@ def _system_language() -> str:
             name = ctypes.create_unicode_buffer(85)
             return name.value if ctypes.windll.kernel32.GetUserDefaultLocaleName(name, 85) else ""
         if sys.platform == "darwin":  # an app started from the Dock has no LANG
-            return subprocess.run(["/usr/bin/defaults", "read", "-g", "AppleLocale"], capture_output=True, text=True,
-                                  encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=5,
-                                  check=False).stdout.strip()
+            asked = subprocess.run(["/usr/bin/defaults", "read", "-g", "AppleLocale"], capture_output=True,
+                                   stdin=subprocess.DEVNULL, timeout=5, check=False)
+            return asked.stdout.decode("utf-8", "replace").strip()
         return next((v for v in map(os.environ.get, ("LC_ALL", "LC_MESSAGES", "LANG")) if v), locale.getlocale()[0] or "")
     except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
         return ""
@@ -111,7 +111,7 @@ def _learned_path() -> Path:
 
 def _learned() -> list[str]:
     try:
-        found = json.loads(_learned_path().read_text(encoding="utf-8"))
+        found = json.loads(_learned_path().read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return []
     return [code for code in found if code in PACK_OF] if isinstance(found, list) else []
@@ -156,7 +156,7 @@ def engine_path() -> Optional[Path]:
     installed = pm.installed_package(ENGINE, allow_outdated=True)
     if installed is not None and installed.binary is not None:
         return installed.binary
-    found = shutil.which(ENGINE)  # a Nix package puts its pinned tools on PATH
+    found = _find_binary(ENGINE)  # a Nix package puts its pinned tools on PATH
     return Path(found) if found else None
 
 
@@ -244,6 +244,20 @@ def _pack_file(code: str) -> str:
 
 
 # ---- Transcription ------------------------------------------------------
+def _ffmpeg() -> str:
+    """ffmpeg from PATH, or PM's copy: a process started outside the ``hermes`` launcher lacks PM's tools on PATH."""
+    if found := _find_ffmpeg_binary():
+        return found
+    import pm
+    installed = pm.installed_package("ffmpeg", allow_outdated=True)
+    if installed is None or installed.binary is None:
+        pm.ensure("ffmpeg")
+        installed = pm.installed_package("ffmpeg", allow_outdated=True)
+    if installed is None or installed.binary is None:
+        raise RuntimeError("ffmpeg is needed to read this audio and was not found; run `hermes pm install ffmpeg`")
+    return str(installed.binary)
+
+
 def _decode(file_path: str, out: Path) -> float:
     """Write *file_path* as 16 kHz mono s16le PCM; its length in seconds."""
     try:
@@ -255,9 +269,7 @@ def _decode(file_path: str, out: Path) -> float:
                 return out.stat().st_size / (2 * _RATE)
     except (wave.Error, EOFError):
         pass  # not a plain PCM WAV
-    ffmpeg = _find_ffmpeg_binary()
-    if not ffmpeg:
-        raise RuntimeError("ffmpeg is needed to read this audio and was not found; run `hermes pm install ffmpeg`")
+    ffmpeg = _ffmpeg()
     try:
         _run_quiet([ffmpeg, "-nostdin", "-v", "error", "-y", "-i", file_path, "-vn", "-ac", "1", "-ar", str(_RATE),
                     "-f", "s16le", str(out)], timeout=900)

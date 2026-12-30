@@ -53,14 +53,14 @@ select the required extras in the
 
 | Extra | Packages | Required For |
 |-------|----------|-------------|
-| `voice` | `sounddevice`, `numpy`, and Faster-Whisper where supported | CLI audio and optional local STT |
+| `voice` | `sounddevice`, `numpy` | CLI microphone and playback |
+| `whisper` | `faster-whisper` | Optional Whisper models |
 | `messaging` | `discord.py[voice]`, `python-telegram-bot`, `aiohttp` | Discord & Telegram bots |
 | `tts-premium` | `elevenlabs` | ElevenLabs TTS provider |
 
-Local Faster-Whisper is excluded on native Windows ARM64 and Intel macOS.
-Use a cloud or command-based STT provider on those targets. `audio-io` contains
-the microphone/playback dependencies without local STT. The `all` extra does
-not mean every voice or wake engine.
+Local speech-to-text needs no extra: its engine, TinyASR, comes with Hermes on every
+platform. The optional Whisper models are not available on Intel macOS, and Windows
+ARM64 has `base` only. The `all` extra does not mean every voice or wake engine.
 
 NeuTTS is a separate optional runtime and downloads models on first use.
 Do not install its dependencies into a signed app or system Python.
@@ -94,7 +94,7 @@ Add to `~/.hermes/.env`:
 
 ```bash
 # Speech-to-Text — local provider needs NO key at all
-# PM prepares local Faster-Whisper on supported targets; no STT API key is needed.
+# The local engine comes with Hermes; no STT API key is needed.
 GROQ_API_KEY=your-key                 # Groq Whisper — fast, free tier (cloud)
 VOICE_TOOLS_OPENAI_KEY=your-key       # OpenAI Whisper — paid (cloud)
 
@@ -104,7 +104,7 @@ ELEVENLABS_API_KEY=***           # ElevenLabs — premium quality
 ```
 
 :::tip
-If `faster-whisper` is installed, voice mode works with **zero API keys** for STT. The model (~150 MB for `base`) downloads automatically on first use.
+Voice mode works with **zero API keys** for STT. The local model for your language (about 35 MB) downloads automatically on first use.
 :::
 
 The first download normally comes from `huggingface.co`. If that host is unavailable on your network, export an accessible mirror in the shell or service that starts Hermes:
@@ -249,7 +249,7 @@ stt:
 | `elevenlabs` | Scribe v2 realtime | `ELEVENLABS_API_KEY` |
 | plugin | `TranscriptionProvider.streaming_capable` | Plugins opt in with `open_stream_session()` |
 
-Live transcription covers CLI and TUI voice mode and Desktop dictation. Local whisper, Groq, Mistral, DeepInfra and Gemini keep using the file path. If a live session can't open, or fails mid-recording, Hermes transcribes the recording as usual, so turning this on never loses a take.
+Live transcription covers CLI and TUI voice mode and Desktop dictation. Local transcription, Groq, Mistral, DeepInfra and Gemini keep using the file path. If a live session can't open, or fails mid-recording, Hermes transcribes the recording as usual, so turning this on never loses a take.
 
 **Desktop Voice Chat** streams on its own, without `stt.streaming`: `voice.streaming_stt` (default `auto`) streams each spoken turn whenever the STT provider above has a live wire and credentials, so the transcript is ready about when you stop talking. `on` also streams dictation; `off` sends Voice Chat back to the recorded-clip path. While streaming, the end-of-turn hold follows the live transcript: `voice.endpoint_ms` (default `600`) once what you said reads as finished (sentence punctuation, a question or a command), up to `voice.endpoint_max_ms` (default `1400`) while it trails off ("and", "um", "the", or a bare "stop"). A `voice.silence_duration` you changed still sets a fixed hold. A spoken stop phrase ends the chat only when nothing follows it: "Stop. Actually, what time is it in Tokyo?" interrupts the reply and asks the new question.
 
@@ -274,7 +274,7 @@ When Hermes Desktop is connected to a **remote machine**, audio does not need to
 
 There is nothing to configure on the client: the agent you're talking to is the single source of truth for providers and keys, exactly as if the machine had done the work itself. Keys are held in the desktop's memory for the session only — never written to disk on the client.
 
-Providers that can only run on the machine (local whisper, `edge` TTS, command providers, plugins) automatically fall back to the relay path (`/api/audio/transcribe` and the speech WebSocket), as does any older backend without the endpoint. The Webapp (the desktop UI in a browser) always relays: a browser tab cannot call a provider that does not allow cross-origin requests (such as Nous-managed audio), and its keys stay on the host. To force the relay for every provider, turn off **Settings → Voice → Conversation → Call Voice Providers Directly**, or set:
+Providers that can only run on the machine (local transcription, `edge` TTS, command providers, plugins) automatically fall back to the relay path (`/api/audio/transcribe` and the speech WebSocket), as does any older backend without the endpoint. The Webapp (the desktop UI in a browser) always relays: a browser tab cannot call a provider that does not allow cross-origin requests (such as Nous-managed audio), and its keys stay on the host. To force the relay for every provider, turn off **Settings → Voice → Conversation → Call Voice Providers Directly**, or set:
 
 ```yaml
 voice:
@@ -538,7 +538,7 @@ The bot auto-loads the codec from:
 DISCORD_BOT_TOKEN=your-bot-token
 DISCORD_ALLOWED_USERS=your-user-id
 
-# PM prepares local Faster-Whisper on supported targets; no STT API key is needed.
+# The local engine comes with Hermes; no STT API key is needed.
 # GROQ_API_KEY=your-key            # Alternative: cloud-based, fast, free tier
 
 # TTS — optional. Edge TTS and NeuTTS need no key.
@@ -655,8 +655,8 @@ stt:
   provider: "local"                  # "local" (free) | "groq" | "openai" | "mistral" | "xai" | "elevenlabs" | "deepinfra" | "gemini"; unset = autodetect
   language: "en"                     # global hint for every provider; set "" to auto-detect
   local:
-    model: "base"                    # tiny, base, small, medium, large-v3, turbo
-    language: ""                     # optional ISO-639-1 hint; blank = stt.language, then HERMES_LOCAL_STT_LANGUAGE, then auto-detect
+    model: "tinyasr"                 # tinyasr, or a Whisper size: tiny, base, small, medium, large-v3, turbo
+    language: ""                     # optional ISO-639-1 hint; blank = detected per clip (Whisper: stt.language)
   groq:
     language: ""                     # optional ISO-639-1 hint; blank = stt.language, then HERMES_LOCAL_STT_LANGUAGE, then auto-detect
   elevenlabs:
@@ -700,7 +700,7 @@ Blank provider language settings inherit the global `stt.language` value (defaul
 
 ```bash
 # Speech-to-Text providers (local needs no key)
-# PM prepares local Faster-Whisper on supported targets; no STT API key is needed.
+# The local engine comes with Hermes; no STT API key is needed.
 GROQ_API_KEY=...                    # Groq Whisper (fast, free tier)
 VOICE_TOOLS_OPENAI_KEY=...         # OpenAI Whisper (paid)
 
@@ -788,7 +788,7 @@ The bot requires an @mention by default in server channels. Make sure you:
 
 ### Bot hears me but doesn't respond
 
-- Verify STT is available: install `faster-whisper` (no key needed) or set `GROQ_API_KEY` / `VOICE_TOOLS_OPENAI_KEY`
+- Verify STT is available: run `hermes tools` → Speech-to-Text (local needs no key) or set `GROQ_API_KEY` / `VOICE_TOOLS_OPENAI_KEY`
 - Check the LLM model is configured and accessible
 - Review gateway logs: `tail -f ~/.hermes/logs/gateway.log`
 

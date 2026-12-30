@@ -66,7 +66,7 @@ def test_local_resolution_is_passive_and_command_override_wins(tmp_path, monkeyp
     from speech.transcription import transcriber as stt
     from speech.transcription import whisper_cpp as cpp
     import pm
-    from pm.packages import WhisperCppCpu
+    from pm.speech_packages import WhisperCppCpu
     from pm.store import ALL_TARGETS
 
     package = WhisperCppCpu()

@@ -25,10 +25,12 @@ from types import SimpleNamespace
 import psutil
 import pytest
 
+from hermes_cli import gateway_client, kanban_owner_recovery, kanban_worker_client
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
-from hermes_cli import kanban_owner_recovery
+from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError
+from persistence.core.errors import AuthorityRefusal
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_admission, seed_session
 
@@ -411,6 +413,29 @@ def test_one_restart_does_not_block_every_running_card(board):
     assert {(board.state(t)["status"], board.state(t)["consecutive_failures"]) for t in cards} == {("ready", 0)}
 
 
+@pytest.mark.parametrize("answer, outcome, failures", [
+    (GatewayRPCError("permission_denied"), "crashed", 1),
+    (GatewayClientError("Gateway connection failed; no local fallback"), "reclaimed", 0),
+], ids=["refused", "never-answered"])
+def test_a_refused_worker_is_charged_after_its_gateway_is_gone(board, monkeypatch, answer, outcome, failures):
+    """The gateway can stop between a final refusal and the next sweep. The stop did not end that attempt."""
+    run_id = attempt(board, "t_no", admitted=False)
+
+    def connect():
+        raise answer
+    monkeypatch.setattr(gateway_client, "connect_gateway", connect)
+    monkeypatch.setattr(kanban_worker_client, "OWNER_WAIT_S", 0)
+    monkeypatch.delenv("HERMES_TUI_GATEWAY_URL", raising=False)
+    for key, value in {"BOARD": "default", "TASK": "t_no", "RUN_ID": run_id, "DB": kb.kanban_db_path(),
+                       "CLAIM_LOCK": board.state("t_no")["claim_lock"]}.items():
+        monkeypatch.setenv(f"HERMES_KANBAN_{key}", str(value))
+    assert kanban_worker_client.main() == 1
+
+    monkeypatch.setenv("HERMES_KANBAN_CRASH_GRACE_SECONDS", "0")  # the worker cleared its environment
+    board.tick(failure_limit=5)
+    assert (board.run(run_id)["outcome"], board.state("t_no")["consecutive_failures"]) == (outcome, failures)
+
+
 @pytest.mark.parametrize("shape", [dict(), dict(bound=False, expired=True)], ids=["crash-sweep", "expired-claim"])
 def test_a_card_that_loses_its_gateway_every_time_still_blocks(board, shape):
     """A card whose own work stops the gateway must not loop for ever. Its neighbours count alone too."""
@@ -446,8 +471,14 @@ def test_gateway_stop_causes_match_the_gateway():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("signal_after", [None, 0.0, 0.2], ids=["in-service", "stopping", "signal-just-after"])
-async def test_the_owner_marks_a_loss_its_own_stop_explains(board, monkeypatch, signal_after):
+@pytest.mark.parametrize("exc, signal_after, marked", [
+    (EOFError(), None, False),
+    (EOFError(), 0.0, True),
+    (EOFError(), 0.2, True),
+    (ValueError("managed_worker_frame_too_large"), 0.2, True),
+    (AuthorityRefusal("managed_worker_failed"), 0.2, False),
+], ids=["in-service", "stopping", "signal-just-after", "cut-off-mid-frame", "worker-failed-just-before"])
+async def test_the_owner_marks_a_loss_its_own_stop_explains(board, monkeypatch, exc, signal_after, marked):
     from gateway import session_kanban
     from gateway.session_managed_worker import _record_lost_attempt
     # Only the in-service case waits this long. A signal ends the wait at once, however busy the host is.
@@ -457,9 +488,10 @@ async def test_the_owner_marks_a_loss_its_own_stop_explains(board, monkeypatch, 
     if signal_after is not None:
         asyncio.get_running_loop().call_later(signal_after, setattr, runner, "_stop_requested_by_signal", True)
     authority = SimpleNamespace(runner=runner, mutations=set(), loop=asyncio.get_running_loop())
-    await _record_lost_attempt(authority, _owner_policy(board, "t_stop", run_id), EOFError(), "EOFError", None)
+    reason = getattr(exc, "reason", type(exc).__name__)
+    await _record_lost_attempt(authority, _owner_policy(board, "t_stop", run_id), exc, reason, None)
     lost, = [e.payload for e in kb.list_events(board.conn, "t_stop") if e.kind == "worker_lost"]
-    assert lost.get("gateway_stopping", False) is (signal_after is not None)
+    assert lost.get("gateway_stopping", False) is marked
 
 
 @pytest.mark.parametrize("shape", [dict(settled=None), dict(admitted=False, expired=True)], ids=["crash-sweep", "expired-claim"])

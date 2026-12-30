@@ -243,6 +243,8 @@ def _ended_by_gateway(conn, task_id, claim_lock) -> bool:
     if lost:
         return lost.get('gateway_stopping') is True
     receipt = _owner_receipt(conn, task_id)
+    if receipt is None and _latest_run_event(conn, task_id, 'worker_refused'):
+        return False  # a gateway answered, and turned the attempt down
     if receipt is None:
         # Never admitted: the claim itself names the gateway that would have admitted the worker.
         from hermes_cli.kanban_db_dispatch import _worker_alive

@@ -740,7 +740,9 @@ def _record_lost_attempt(authority, policy, exc, reason, scope):
         return None
     from gateway.session_kanban import record_worker_loss
     from gateway.session_runtime_workers import track_mutation
-    return track_mutation(authority, asyncio.to_thread(partial(record_worker_loss, policy, reason,
+    # A refusal names a cause: the worker's own report, or a frame it got wrong. Anything else broke off.
+    silent = not isinstance(exc, AuthorityRefusal) or reason == 'managed_worker_lost'
+    return track_mutation(authority, asyncio.to_thread(partial(record_worker_loss, policy, reason, silent=silent,
                                                                pid=(scope or {}).get('pid'), bound=scope is not None,
                                                                runner=getattr(authority, 'runner', None))))
 

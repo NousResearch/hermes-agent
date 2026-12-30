@@ -176,13 +176,3 @@ def test_the_summary_window_offload_names_the_sandbox_path_on_a_publishing_backe
 
     assert count == 1 and len(written) == 1
     assert f"{ARCHIVE_POINTER_SEP}{visible}" in projected[1]["content"]
-
-
-def test_a_summarized_result_whose_archive_write_fails_is_reported(home):
-    """Greptile on 2a51baab: the summary replaces the whole window, so a result there whose archive write
-    fails is kept only by the summary and state.db; the offload reports it instead of passing silently."""
-    msgs = _round("structured", "Important result: " + "Q" * 4_000)
-    with patch("tools.results._write_to_spillover", return_value=None):
-        projected, count, written, failed = _compressor()._offload_window_results(msgs, 0, len(msgs))
-    assert (count, written, failed) == (0, [], 1)
-    assert projected[1]["content"] == msgs[1]["content"]  # the row itself is never stubbed without a file

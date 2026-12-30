@@ -29,6 +29,7 @@ import {
   setSessions
 } from './session'
 import { $sessionTiles, clearAllSessionStates } from './session-states'
+import { $botChatUnreadOwners } from './session-unread'
 import { $unreadWriteGuard, markSessionUnread } from './session-unread-remote'
 
 // The gateway's `last_read_at` is what the other devices see. Opening a chat stamps it once, so a reply
@@ -295,5 +296,49 @@ describe('the chat on screen stays read for the other devices', () => {
     $messagingSessions.set([row({ last_read_at: null, source: 'telegram' })])
     setSelectedStoredSessionId(id)
     expect(writes()).toEqual([])
+  })
+
+  describe('a hidden Bot Chat', () => {
+    const hiddenOwner = (root: string, state: { unread?: boolean; lastReadAt?: number | null }) => ({
+      alias: 'Alpha',
+      connectionId: 'local',
+      profile: 'alpha',
+      id: root,
+      tip: `${root}-tip`,
+      focused: true,
+      onStart: () => undefined,
+      consumePolledFinish: () => false,
+      onRead: () => undefined,
+      onRotate: () => undefined,
+      ...state
+    })
+
+    it('stamps read on its gateway once per shared state while its transcript is showing', async () => {
+      $botChatUnreadOwners.set([hiddenOwner('bot-root', { unread: true, lastReadAt: 0 })])
+      setSelectedStoredSessionId('bot-root-tip')
+      await settle()
+      expect(patch.mock.calls).toEqual([['bot-root', false, { connectionId: 'local', profile: 'alpha' }]])
+
+      // A repeat trigger for the same shared state sends nothing.
+      setSelectedStoredSessionId(null)
+      setSelectedStoredSessionId('bot-root-tip')
+      await settle()
+      expect(writes()).toEqual([false])
+
+      // A new reply (a new shared state) stamps once more.
+      $botChatUnreadOwners.set([hiddenOwner('bot-root', { unread: true, lastReadAt: 5 })])
+      await settle()
+      expect(patch.mock.calls).toHaveLength(2)
+      $botChatUnreadOwners.set([])
+    })
+
+    it('does not stamp a hidden Bot Chat whose transcript is covered', async () => {
+      $botChatUnreadOwners.set([hiddenOwner('covered-root', { unread: true, lastReadAt: 0 })])
+      $workspaceIsPage.set(true)
+      setSelectedStoredSessionId('covered-root-tip')
+      await settle()
+      expect(writes()).toEqual([])
+      $botChatUnreadOwners.set([])
+    })
   })
 })

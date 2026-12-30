@@ -472,6 +472,9 @@ interface BotChatUnreadOwner {
   id: string
   tip?: string
   focused: boolean
+  /** The canonical session's shared read state, when the gateway reports it (#171466). */
+  unread?: boolean
+  lastReadAt?: number | null
   onStart: () => void
   consumePolledFinish: () => boolean
   onRead: () => void
@@ -592,6 +595,11 @@ export function botChatUnreadOwner(id: string, owner: SessionOwnerScope) {
       (chat.profile === profile || chat.alias === profile) &&
       (chat.id === id || chat.tip === id)
   )
+}
+
+/** A hidden Bot Chat by its root id or compression tip, with no route to resolve first. */
+export function botChatUnreadOwnerById(id: string) {
+  return $botChatUnreadOwners.get().find(chat => chat.id === id || chat.tip === id)
 }
 
 export function beginBotChatTurn(storedId: string, owner: SessionOwnerScope) {

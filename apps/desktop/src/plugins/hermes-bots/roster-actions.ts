@@ -213,12 +213,23 @@ export function bindRosterReads() {
         id: root,
         tip: chat.resolved_id,
         focused,
+        // Shared read state (#171466): the roster's canonical session is the authority on whether
+        // this Bot Chat is unread on the gateway (`unread`), and on a read watermark (`last_read_at`).
+        unread: bot.canonical_session?.unread,
+        lastReadAt: bot.canonical_session?.last_read_at,
         onStart,
         consumePolledFinish,
         onRead,
         onRotate
       })
       if (focused) {
+        ackStoredSessionId(chat.id, profile, connectionId)
+      } else if (bot.canonical_session?.unread === true) {
+        // Unread on the gateway (a reply landed while closed, or it was left unread elsewhere):
+        // light the dot without waiting for this window's poll to notice the count.
+        markSessionUnreadFinished(chat.id, profile, connectionId)
+      } else if (bot.canonical_session?.unread === false && bot.canonical_session.last_read_at) {
+        // Read on the gateway (this window's stamp, or another device's): clear the dot.
         ackStoredSessionId(chat.id, profile, connectionId)
       }
     }
@@ -604,6 +615,12 @@ function notifyActivity(bot: RosterRow, key: string, activity: NonNullable<Retur
       void refreshOpenBotChat(bot)
     }
 
+    return
+  }
+
+  // The gateway already reports this Bot Chat as read (another device read the reply, or the same
+  // roster page carried both the reply and its read): the count watermark must not re-light it.
+  if (canonical && bot.canonical_session?.unread === false && (bot.canonical_session.last_read_at ?? 0) > 0) {
     return
   }
 

@@ -35283,7 +35283,7 @@
       },
       "ProfileCanonicalSession": {
         "additionalProperties": false,
-        "description": "The profile's \"Bot Chat\" registry row; ``resolved_id`` is the live compression tip and\n``earlier_ids`` every other id the chat was stored under (absent on older gateways).",
+        "description": "The profile's \"Bot Chat\" registry row; ``resolved_id`` is the live compression tip and\n``earlier_ids`` every other id the chat was stored under (absent on older gateways).\n``unread`` and ``last_read_at`` are its shared read state (absent on older gateways).",
         "properties": {
           "id": {
             "title": "Id",
@@ -35356,6 +35356,23 @@
             },
             "title": "Earlier Ids",
             "type": "array"
+          },
+          "unread": {
+            "default": false,
+            "title": "Unread",
+            "type": "boolean"
+          },
+          "last_read_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Read At"
           }
         },
         "required": [

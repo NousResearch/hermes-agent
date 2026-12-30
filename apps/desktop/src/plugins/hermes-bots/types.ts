@@ -54,6 +54,10 @@ export interface CanonicalSession {
   preview?: string
   root_title?: string
   title?: string
+  /** Shared read state (#171466): the Bot Chat's backend unread flag and read watermark. Absent on
+   *  older gateways; `last_read_at === null` is a chat that was never tracked (read by rule). */
+  unread?: boolean
+  last_read_at?: number | null
 }
 
 export interface SessionPreview {

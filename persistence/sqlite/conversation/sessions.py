@@ -45,7 +45,7 @@ from ._store.portability import (
 )
 from ._store.prompt_refresh import count_sessions_with_stored_prompt, prompt_refresh_epoch, request_prompt_refresh
 from ._store.search import search_sessions_by_id
-from ._store.sql_common import absent_optional_columns
+from ._store.sql_common import _sql_last_message_at, absent_optional_columns
 from ._store.sessions import (
     INTERNAL_LISTING_SOURCES, _own_profile_name, _parse_model_config,
     backfill_null_session_profiles, backfill_repo_roots,
@@ -305,12 +305,19 @@ def _read_bot_sessions(holder, subject, operator, rule):
                 "AND role IN ('user','assistant') AND TRIM(COALESCE(content,''))!='' "
                 "ORDER BY id DESC LIMIT 1", (tip,)).fetchone()
             text = ' '.join(str(message[0] or '').split()) if message else ''
+            # Read state uses the listing's rule: a heartbeat may move last_activity_at, but only a new
+            # stored message makes a read chat unread again.
+            last_message_at = conn.execute(
+                f'SELECT {_sql_last_message_at()} FROM sessions s WHERE s.id=?', (tip,)).fetchone()[0]
             return {'id': root['id'], 'resolved_id': tip, 'title': target['title'] or '',
                     'root_title': root['title'] or '',
                     'preview': text[:80] + '...' if len(text) > 80 else text,
                     'started_at': target['started_at'] or 0,
                     'last_active': target['last_activity_at'] or target['started_at'] or 0,
-                    'message_count': target['message_count'] or 0}
+                    'message_count': target['message_count'] or 0,
+                    'unread': session_unread({'last_read_at': target['last_read_at'],
+                                              '_last_message_at': last_message_at}),
+                    'last_read_at': target['last_read_at']}
 
         fields: dict = {'last_session': None, 'worker_session': None, 'canonical_session': None}
         # The named registry is not a recency window and canonical chats are hidden.
@@ -364,6 +371,8 @@ def _roster_session(fields: Optional[Mapping[str, Any]]) -> Optional[RosterSessi
         last_active=fields["last_active"],
         message_count=fields["message_count"],
         earlier_ids=tuple(SessionId(sid) for sid in fields.get("earlier_ids", ())),
+        unread=fields["unread"],
+        last_read_at=fields.get("last_read_at"),
     )
 
 

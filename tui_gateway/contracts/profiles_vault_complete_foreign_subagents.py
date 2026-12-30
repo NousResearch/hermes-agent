@@ -141,7 +141,8 @@ class ProfileWorkerSession(Result):
 
 class ProfileCanonicalSession(Result):
     """The profile's "Bot Chat" registry row; ``resolved_id`` is the live compression tip and
-    ``earlier_ids`` every other id the chat was stored under (absent on older gateways)."""
+    ``earlier_ids`` every other id the chat was stored under (absent on older gateways).
+    ``unread`` and ``last_read_at`` are its shared read state (absent on older gateways)."""
 
     id: str
     resolved_id: str
@@ -153,6 +154,8 @@ class ProfileCanonicalSession(Result):
     message_count: int = 0
     live_message_count: int | None = None
     earlier_ids: list[str] = []
+    unread: bool = False
+    last_read_at: float | None = None
 
 
 class ProfileRow(Result):

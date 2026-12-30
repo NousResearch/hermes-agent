@@ -144,6 +144,42 @@ def test_canonical_session_resolves_hidden_row(home):
     assert row["last_session"]["id"] == "visible1"
 
 
+def test_canonical_session_reports_shared_read_state_and_ignores_heartbeats(home):
+    db = _db(home)
+    _add_session(db, "forever1", title="Bot Chat", ts=1000, text="hello")
+
+    def canonical():
+        return _row(_profiles({}), "default")["canonical_session"]
+
+    # A never-tracked chat is read with no watermark.
+    assert (canonical()["unread"], canonical()["last_read_at"]) == (False, None)
+
+    # An explicit unread stamp (0.0) marks the Bot Chat unread.
+    assert db.sessions.set_read("forever1", read=False) is True
+    assert (canonical()["unread"], canonical()["last_read_at"]) == (True, 0.0)
+
+    # Marking it read stamps a positive shared watermark.
+    assert db.sessions.set_read("forever1", read=True) is True
+    row = canonical()
+    assert row["unread"] is False
+    watermark = row["last_read_at"]
+    assert watermark > 0
+
+    # A heartbeat newer than the read moves last_active, not the read state.
+    raw_holder(db)._execute_write(lambda conn: conn.execute(
+        "UPDATE sessions SET last_activity_at = ? WHERE id = ?", (watermark + 60, "forever1")))
+    row = canonical()
+    assert row["unread"] is False
+    assert row["last_read_at"] == watermark
+
+    # Only a newer stored message makes it unread again.
+    seed_messages(db, "forever1", {"role": "assistant", "content": "new reply", "timestamp": watermark + 1})
+    row = canonical()
+    assert row["unread"] is True
+    assert row["last_read_at"] == watermark
+    db.close()
+
+
 def test_canonical_session_none_when_no_bot_chat_row(home):
     db = _db(home)
     _add_session(db, "real1", title="Real", ts=1000, text="real content")

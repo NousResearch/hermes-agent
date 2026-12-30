@@ -200,6 +200,36 @@ export function keepOpenChatRead(isOpen: (row: SessionInfo) => boolean): void {
   }
 }
 
+/** A hidden Bot Chat (no loaded list row) shown on screen: record the read on its gateway, deduplicated by
+ *  the shared state the roster reported. Best-effort: the next roster poll carries the truth anyway. */
+const stampedHidden = new Map<string, string>()
+export async function stampHiddenChatRead(chat: {
+  connectionId?: string
+  profile: string
+  id: string
+  unread?: boolean
+  lastReadAt?: number | null
+}): Promise<void> {
+  // Never tracked (`last_read_at === null`) also earns a stamp so the other devices can show it read.
+  if (chat.unread !== true && chat.lastReadAt !== null) {
+    return
+  }
+
+  const key = JSON.stringify([chat.connectionId || '', chat.profile, chat.id])
+
+  if (stampedHidden.get(key) === `${chat.unread}:${chat.lastReadAt}`) {
+    return
+  }
+
+  stampedHidden.set(key, `${chat.unread}:${chat.lastReadAt}`)
+
+  try {
+    await setSessionUnreadRemote(chat.id, false, { connectionId: chat.connectionId, profile: chat.profile })
+  } catch {
+    // Ignore: the dot returns until a refresh reconciles.
+  }
+}
+
 async function stampRead(row: SessionInfo): Promise<void> {
   stamped.set(stampKey(row), stampState(row))
 

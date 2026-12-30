@@ -22,8 +22,14 @@ import {
 import { $focusedStoredSessionId, TILE_PANE_PREFIX } from './session-focus'
 import { $resumeVisit } from './session-resume-visit'
 import { $workingSessionIds } from './session-states'
-import { isFocusedChat, isOwnedByOpenedChat } from './session-unread'
-import { $listedRows, clearUnreadOnOpen, holdOpenReads, keepOpenChatRead } from './session-unread-remote'
+import { $botChatUnreadOwners, botChatUnreadOwnerById, isFocusedChat, isOwnedByOpenedChat } from './session-unread'
+import {
+  $listedRows,
+  clearUnreadOnOpen,
+  holdOpenReads,
+  keepOpenChatRead,
+  stampHiddenChatRead
+} from './session-unread-remote'
 import { isBrowserWindow, isHudWindow, isSecondaryWindow } from './windows'
 
 /** Chats opened while something covered them or the window was away: read once their transcript shows. */
@@ -52,6 +58,22 @@ function openedRoute(id: string) {
   return (current ? request.ownerRoute : undefined) ?? (routed ? routeSessionOwnerFromHash() : undefined)
 }
 
+/** A hidden Bot Chat is not in any loaded list, so `clearUnreadOnOpen` cannot resolve its row: the
+ *  roster's owner entry carries the shared read state instead (#171466). */
+function stampHiddenBotChatRead(id: null | string): void {
+  const chat = id ? botChatUnreadOwnerById(id) : undefined
+
+  if (chat) {
+    void stampHiddenChatRead({
+      connectionId: chat.connectionId,
+      profile: chat.profile,
+      id: chat.id,
+      unread: chat.unread,
+      lastReadAt: chat.lastReadAt
+    })
+  }
+}
+
 /** Only a window in front of the user reads for the other devices: a reply that lands while they are
  *  away from this one stays unread on their phone. */
 function readChatsInView(): void {
@@ -71,6 +93,13 @@ function readChatsInView(): void {
 
     if (showing) {
       void clearUnreadOnOpen(id, row => isOwnedByOpenedChat(row, id, openedRoute(id)))
+      stampHiddenBotChatRead(id)
+    }
+  }
+
+  for (const id of new Set([focused, $selectedStoredSessionId.get()])) {
+    if (transcriptShowing(id)) {
+      stampHiddenBotChatRead(id)
     }
   }
 
@@ -104,6 +133,7 @@ export function watchOpenChatRead(): void {
   }
 
   $listedRows.listen(readChatsInView)
+  $botChatUnreadOwners.listen(readChatsInView)
   $workingSessionIds.listen(readChatsInView)
   window.addEventListener('focus', readChatsInView)
   document.addEventListener('visibilitychange', readChatsInView)

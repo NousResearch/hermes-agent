@@ -399,6 +399,33 @@ def test_roster_reads_the_canonical_chat_its_tip_and_the_freshest_worker(backend
     assert store_a.sessions.roster_sessions(owner_user_id="u1", owner=None).canonical_session is None
 
 
+def test_roster_canonical_session_carries_the_shared_read_state(backend, scope_a):
+    store_a = backend.open(scope_a)
+    sid = SessionId("ro-state")
+    store_a.sessions.create(_new("ro-state", chat_id="local-ro-state"))
+    store_a.sessions.set_title(sid, CANONICAL_BOT_CHAT_TITLE)
+    store_a.messages.append(sid, _msg("user", "hello", 0))
+
+    def state():
+        session = store_a.sessions.roster_sessions(owner_user_id=None, owner=None).canonical_session
+        return session.unread, session.last_read_at
+
+    # CONTRACT: a never-tracked chat is read with no watermark.
+    assert state() == (False, None)
+    # CONTRACT: an explicit unread stamp is reported with its zero watermark.
+    store_a.sessions.set_read(sid, False)
+    assert state() == (True, 0.0)
+    # CONTRACT: reading stamps the watermark; a heartbeat newer than it does not make the chat unread.
+    store_a.sessions.set_read(sid, True)
+    unread, watermark = state()
+    assert unread is False and watermark is not None and watermark > 0
+    store_a.sessions.touch_activity(sid, watermark + 60)
+    assert state() == (False, watermark)
+    # CONTRACT: only a newer stored message does.
+    store_a.messages.append(sid, NewMessage(role="assistant", content="reply", timestamp=watermark + 1))
+    assert state() == (True, watermark)
+
+
 def test_roster_reads_the_canonical_chats_owner_through_the_owner_rule(backend, scope_a):
     store_a = backend.open(scope_a)
     store_a.sessions.create(_new("ro-login", chat_id="local-ro-login", user_id="basic:admin"))

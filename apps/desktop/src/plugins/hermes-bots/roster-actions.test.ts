@@ -32,7 +32,7 @@ const { hostMock, markUnreadMock, storageMock } = vi.hoisted(() => {
       },
       state: {
         busy: { get: () => false },
-        connectionId: { get: () => 'local' },
+        connectionId: { get: () => 'local', listen: () => () => undefined },
         focusedSessionOwner: { get: () => focusedOwner },
         focusedStoredSessionId: { get: () => focused },
         profile: { get: () => 'default' }
@@ -52,6 +52,7 @@ vi.mock('@hermes/plugin-sdk', async () => {
     haptic: vi.fn(),
     host: hostMock,
     markSessionUnreadFinished: markUnreadMock,
+    setBotChatUnreadOwners: vi.fn(),
     queryClient: { invalidateQueries: vi.fn() },
     useQuery: vi.fn(),
     useValue: vi.fn()
@@ -112,6 +113,82 @@ describe('the first poll only seeds watermarks', () => {
 
     expect(markUnreadMock).not.toHaveBeenCalled()
     expect(hostMock.notify).not.toHaveBeenCalled()
+  })
+})
+
+describe('the gateway read state on a closed Bot Chat', () => {
+  const stateRow = (unread?: boolean, last_read_at?: number | null) =>
+    ({
+      connectionId: 'local',
+      name: 'research',
+      canonical_session: { id: 'research-chat', last_active: 1, message_count: 2, unread, last_read_at }
+    }) as RosterRow
+
+  it('lights an unread closed chat, clears a gateway read, and leaves focus to the local ack', async () => {
+    const { bindRosterReads } = await loadActions()
+    const { $lastRoster } = await import('./data')
+    const { ackStoredSessionId } = await import('@hermes/plugin-sdk')
+    const ackMock = vi.mocked(ackStoredSessionId)
+    const unbind = bindRosterReads()
+
+    try {
+      // Unread on the gateway (another device, or a reply while closed): the dot lights.
+      $lastRoster.set([stateRow(true, 0)])
+      expect(markUnreadMock).toHaveBeenCalledWith('research-chat', 'research', 'local')
+      markUnreadMock.mockClear()
+
+      // Read on the gateway (another device's stamp): the dot clears.
+      $lastRoster.set([stateRow(false, 100)])
+      expect(ackMock).toHaveBeenCalledWith('research-chat', 'research', 'local')
+      expect(markUnreadMock).not.toHaveBeenCalled()
+      ackMock.mockClear()
+
+      // Focused: the window's own ack speaks, never the backend dot.
+      hostMock.setFocused('research-chat', { connectionId: 'local', profile: 'research' })
+      $lastRoster.set([stateRow(true, 100)])
+      expect(ackMock).toHaveBeenCalledWith('research-chat', 'research', 'local')
+      expect(markUnreadMock).not.toHaveBeenCalled()
+      hostMock.setFocused('')
+      ackMock.mockClear()
+
+      // A chat the gateway has never tracked (last_read_at null) keeps the local count watermark.
+      $lastRoster.set([stateRow(false, null)])
+      expect(markUnreadMock).not.toHaveBeenCalled()
+      expect(ackMock).not.toHaveBeenCalled()
+
+      // An older gateway with no read state in the roster row: neither light nor clear.
+      $lastRoster.set([stateRow(undefined, undefined)])
+      expect(markUnreadMock).not.toHaveBeenCalled()
+      expect(ackMock).not.toHaveBeenCalled()
+    } finally {
+      unbind()
+      $lastRoster.set([])
+    }
+  })
+})
+
+describe('a gateway-read Bot Chat reply', () => {
+  it('is not lit by the count watermark when the gateway already says read', async () => {
+    const { trackInboundActivity } = await loadActions()
+    const row = (count: number, unread: boolean, last_read_at: number | null) =>
+      ({
+        connectionId: 'local',
+        name: 'research',
+        canonical_session: { id: 'research-chat', last_active: count, message_count: count, unread, last_read_at }
+      }) as RosterRow
+
+    trackInboundActivity([row(2, false, 10)])
+    markUnreadMock.mockClear()
+    hostMock.notify.mockClear()
+
+    // A reply already read on another device: the gateway says read, so no dot and no toast.
+    trackInboundActivity([row(4, false, 20)])
+    expect(markUnreadMock).not.toHaveBeenCalled()
+    expect(hostMock.notify).not.toHaveBeenCalled()
+
+    // A reply that really is unread still lights and toasts.
+    trackInboundActivity([row(6, true, 20)])
+    expect(markUnreadMock).toHaveBeenCalledWith('research-chat', 'research', 'local')
   })
 })
 

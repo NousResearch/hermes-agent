@@ -200,6 +200,9 @@ def _canonical_session_row(persistence, profile_path):
         started = row.started_at or 0
         segments = dict.fromkeys([*persistence.lineage.lineage(head.owner),
                                   *persistence.bindings.conversation_ids(head.owner)])
+        # Shared read state (#171466): the listing's heartbeat-safe rule, from the picker read that
+        # carries the tip's newest stored-message time.
+        state = _try(lambda: persistence.sessions.picker_session_facts((), (tip,), ()).segments.get(tip), None)
         return {
             "id": head.owner, "resolved_id": tip, "root_title": row.title or "",
             "title": head.display_title(row.title, row.end_reason, tip_row.title),
@@ -207,6 +210,8 @@ def _canonical_session_row(persistence, profile_path):
             "started_at": tip_row.started_at or started,
             "last_active": tip_row.last_activity_at or tip_row.started_at or started,
             "message_count": tip_row.message_count or 0, **_display_count_field(persistence, tip),
+            "unread": bool(state.unread) if state is not None else False,
+            "last_read_at": state.last_read_at if state is not None else None,
             "earlier_ids": [sid for sid in segments if sid not in (head.owner, tip)]}
     except Exception:
         return None

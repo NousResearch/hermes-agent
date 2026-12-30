@@ -1590,14 +1590,16 @@ def _iter_shell_command_word_spans(command: str):
 def _shell_command_segment(command: str, start: int, *, find_groups: bool = False) -> str:
     """Bound a candidate to its command, preserving quoted argument bytes. The ``&``/``|`` of a ``2>&1``,
     ``<&3``, ``>|`` or ``&>`` redirection is part of the command, not a separator. *find_groups*: neither is a
-    parenthesis that is a word of its own (find's grouping)."""
+    pair of parentheses that are words of their own (find's grouping)."""
     end = len(command)
+    groups = 0
     redirect_end = -1  # end of an unquoted, unescaped `<`/`>` (a quoted or escaped one is a literal)
     for kind, i, j, quote in _scan_shell(command, start, subst="uq", brace=True, comments=True):
         if kind == "char" and quote is None and ((command[i] == "&" and (redirect_end == i or command.startswith(">", j))) or (command[i] == "|" and redirect_end == i and command[i - 1] == ">")):
             continue
         redirect_end = j if kind == "char" and quote is None and command[i] in "<>" else -1
-        if find_groups and kind == "char" and FIND_GROUP_RE.match(command, i):
+        if find_groups and quote is None and FIND_GROUP_RE.match(command, i) and (command[i] == "(" or groups):
+            groups += 1 if command[i] == "(" else -1
             continue
         if kind == "comment" or (kind == "char" and quote is None and command[i] in ";&|\n)`"):
             end = i

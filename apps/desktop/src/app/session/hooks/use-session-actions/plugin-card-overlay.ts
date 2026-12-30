@@ -38,11 +38,7 @@ export function isRepresentedByStoredBackgroundCard(
   current: ChatMessage,
   claimed: Set<number>
 ): boolean {
-  if (
-    current.role !== 'system' ||
-    !current.asyncResultKind ||
-    current.rowId !== undefined
-  ) {
+  if (current.role !== 'system' || !current.asyncResultKind || current.rowId !== undefined) {
     return false
   }
 

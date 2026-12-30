@@ -110,7 +110,8 @@ function click(contents: FakeContents, button = 'left') {
   contents.emit('before-mouse-event', {}, { button, type: 'mouseUp' })
 }
 
-const key = (contents: FakeContents, input: object) => contents.emit('before-input-event', {}, { type: 'keyDown', ...input })
+const key = (contents: FakeContents, input: object) =>
+  contents.emit('before-input-event', {}, { type: 'keyDown', ...input })
 
 describe('installPreviewGuestPopups', () => {
   beforeEach(() => {
@@ -322,7 +323,10 @@ describe('installPreviewGuestPopups', () => {
     click(guest)
     const child = new FakeContents()
     const opened = guest.handler(POPUP)
-    assert.equal(opened.createWindow?.({ frame: false, height: 1, kiosk: true, webContents: child, width: 9999 }), child)
+    assert.equal(
+      opened.createWindow?.({ frame: false, height: 1, kiosk: true, webContents: child, width: 9999 }),
+      child
+    )
 
     const [popup] = windows
     assert.equal(popup.options.frame, undefined)

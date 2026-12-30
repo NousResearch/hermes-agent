@@ -79,9 +79,9 @@ describe('noteSessionVisit', () => {
       '/#/A'
     )
 
-    expect(
-      noteSessionVisit(navigate, 'A', { workspaceMode: 'sessions' }, { before: 'tab-b', focused: 'main' })
-    ).toBe(true)
+    expect(noteSessionVisit(navigate, 'A', { workspaceMode: 'sessions' }, { before: 'tab-b', focused: 'main' })).toBe(
+      true
+    )
     expect(navigate).toHaveBeenCalledWith('/A', { state: { kept: 'yes' } })
   })
 
@@ -89,18 +89,16 @@ describe('noteSessionVisit', () => {
     const navigate = vi.fn()
     window.history.replaceState(null, '', `/#${ARTIFACTS_ROUTE}`)
 
-    expect(
-      noteSessionVisit(navigate, 'A', { workspaceMode: 'sessions' }, { before: 'tab-b', focused: 'main' })
-    ).toBe(false)
+    expect(noteSessionVisit(navigate, 'A', { workspaceMode: 'sessions' }, { before: 'tab-b', focused: 'main' })).toBe(
+      false
+    )
     expect(navigate).not.toHaveBeenCalled()
   })
 
   it('ignores a focus that is not a session tab or main session', () => {
     const navigate = vi.fn()
 
-    expect(noteSessionVisit(navigate, 's1', { workspaceMode: 'sessions' }, { before: null, focused: null })).toBe(
-      false
-    )
+    expect(noteSessionVisit(navigate, 's1', { workspaceMode: 'sessions' }, { before: null, focused: null })).toBe(false)
     expect(navigate).not.toHaveBeenCalled()
   })
 

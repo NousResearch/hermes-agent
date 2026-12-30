@@ -97,7 +97,10 @@ test('windows are told of an ssh inventory when it is first read or changes, and
   assert.deepEqual(told, [[['default', 'dixie'], 'aaa']])
 
   // The machine went away between the two reads: its agents are still news.
-  await assert.rejects(read(['default', 'dixie', 'new'], () => Promise.reject(new Error('gone'))), /gone/)
+  await assert.rejects(
+    read(['default', 'dixie', 'new'], () => Promise.reject(new Error('gone'))),
+    /gone/
+  )
   assert.deepEqual(told.at(-1), [['default', 'dixie', 'new'], 'aaa'])
   assert.equal(told.length, 2)
 })

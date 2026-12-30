@@ -1,7 +1,12 @@
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { en } from '@/i18n/en'
-import { type ComposerAttachment, createComposerAttachmentScope, stashSessionDraft, takeSessionDraft } from '@/store/composer'
+import {
+  type ComposerAttachment,
+  createComposerAttachmentScope,
+  stashSessionDraft,
+  takeSessionDraft
+} from '@/store/composer'
 
 import { returnSlashFiles } from './return-slash-files'
 
@@ -16,7 +21,13 @@ it('returns files to the exact fresh chat they left, not a newer fresh chat now 
   const scope = createComposerAttachmentScope()
   const text = { get: vi.fn(() => ''), set: vi.fn() }
 
-  returnSlashFiles(scope, () => '__new__:a', () => '__new__:b', en.desktop, text)([IMAGE], { prefill: true })
+  returnSlashFiles(
+    scope,
+    () => '__new__:a',
+    () => '__new__:b',
+    en.desktop,
+    text
+  )([IMAGE], { prefill: true })
 
   expect(scope.$attachments.get()).toEqual([])
   expect(text.set).not.toHaveBeenCalled()
@@ -29,7 +40,13 @@ it('appends an unsent command after what was typed since, on screen', () => {
   let draft = 'typed since'
   const text = { get: () => draft, set: (next: string) => void (draft = next) }
 
-  returnSlashFiles(scope, () => '__new__:a', () => '__new__:a', en.desktop, text)([IMAGE], {
+  returnSlashFiles(
+    scope,
+    () => '__new__:a',
+    () => '__new__:a',
+    en.desktop,
+    text
+  )([IMAGE], {
     prefill: true,
     text: '/steer late words'
   })
@@ -41,7 +58,12 @@ it('appends an unsent command after what was typed since, on screen', () => {
 it('stashes an unsent command into its own draft when another chat is on screen', () => {
   const scope = createComposerAttachmentScope()
 
-  returnSlashFiles(scope, () => '__new__:a', () => '__new__:b', en.desktop)([], { prefill: true, text: '/steer x' })
+  returnSlashFiles(
+    scope,
+    () => '__new__:a',
+    () => '__new__:b',
+    en.desktop
+  )([], { prefill: true, text: '/steer x' })
 
   expect(takeSessionDraft('__new__:a').text).toBe('/steer x')
 })

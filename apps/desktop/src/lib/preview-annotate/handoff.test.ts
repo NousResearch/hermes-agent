@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 
 import { $workspaceOwnerKey } from '@/components/pane-shell/workspace-scope'
 import { adoptNewSessionDraft, announceNewSessionDraftKey, freshDraftScope, rotateFreshDraftKey } from '@/store/composer'
+import { recordDraftedSession } from '@/store/drafted-sessions'
 
 import {
   capturePreviewAnnotateDestination,
@@ -137,8 +138,7 @@ describe('composerForDestination', () => {
     const remounted = chat('main')
     expect(composerForDestination(destination)).toBe('main')
 
-    announceNewSessionDraftKey('chat-a')
-    adoptNewSessionDraft('chat-a')
+    recordDraftedSession(freshDraftScope(), 'chat-a')
     remounted.dataset.composerConversation = 'chat-a'
     expect(composerForDestination(destination)).toBe('main')
 
@@ -146,6 +146,24 @@ describe('composerForDestination', () => {
     delete remounted.dataset.composerConversation
     expect(freshDraftScope()).not.toBe(destination.conversationId)
     expect(composerForDestination(destination)).toBeNull()
+  })
+
+  it('is not led to another chat that is opened, or restored after a reload, from the same pane', () => {
+    const pane = chat('main')
+    rotateFreshDraftKey()
+    const destination = pinned()
+
+    // What a restored chat does; only a first message makes the new chat one.
+    announceNewSessionDraftKey('chat-b')
+    adoptNewSessionDraft('chat-b')
+    pane.dataset.composerConversation = 'chat-b'
+    expect(composerForDestination(destination)).toBeNull()
+
+    recordDraftedSession(destination.conversationId!, 'chat-a')
+    recordDraftedSession(destination.conversationId!, 'chat-b')
+    expect(composerForDestination(destination)).toBeNull()
+    pane.dataset.composerConversation = 'chat-a'
+    expect(composerForDestination(destination)).toBe('main')
   })
 
   it('pins the chat the Browser tab belongs to when two are side by side', () => {

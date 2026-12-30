@@ -560,6 +560,54 @@ describe('annotate on every kind of page', () => {
     second.teardown()
   })
 
+  it('finds an element again in its own component, not in an equal one beside it', async () => {
+    window.document.body.innerHTML = '<x-card></x-card><x-card></x-card><x-card></x-card>'
+
+    const texts = Array.from(window.document.querySelectorAll('x-card')).map((card, i) => {
+      const shadow = card.attachShadow({ mode: 'open' })
+      shadow.innerHTML = '<div><b>Same</b></div>'
+      boxed(shadow.querySelector('b')!, 0, i * 100)
+      over(shadow, shadow.querySelector('b')!)
+
+      return shadow.querySelector('b')!
+    })
+
+    over(window.document, texts[1].getRootNode() instanceof ShadowRoot ? (texts[1].getRootNode() as ShadowRoot).host : texts[1])
+    const api = start()
+    const picked = await press(api)
+    const identity = picked.type === 'pick-element' ? picked.identity : undefined
+
+    // A session that knows nothing of the last one, as after a reload.
+    api.showPins([])
+    const rect = { height: 20, width: 80, x: 0, y: 900 }
+    const page = { ...rect }
+    api.showPins([{ inside: identity?.inside, kind: 'element', number: 1, page, rect, selector: identity?.selector }])
+
+    expect(mark(1)).toBe('100px')
+    api.showPins([])
+    api.teardown()
+  })
+
+  it('keeps the comment being written when the marks of another page are drawn', async () => {
+    window.document.body.innerHTML = '<b>One</b><i>Two</i>'
+    const [one, two] = Array.from(window.document.body.children)
+    boxed(one, 0, 100)
+    boxed(two, 0, 300)
+    over(window.document, one)
+    const api = start()
+    await press(api)
+
+    const rect = { height: 20, width: 80, x: 0, y: 300 }
+    api.showPins([{ kind: 'element', number: 1, rect, selector: 'i' }], true)
+    expect(mark(1)).toBe('300px')
+
+    // Its own element is still the one the comment is about.
+    api.showPins([{ kind: 'element', number: 2, rect: { ...rect, y: 100 } }])
+    expect(mark(2)).toBe('100px')
+    api.showPins([])
+    api.teardown()
+  })
+
   it('moves a dragged area with the box it is in, and hides it once scrolled out', async () => {
     document.body.innerHTML = '<div style="overflow:auto"><p>Text</p></div>'
     const text = document.querySelector('p')!

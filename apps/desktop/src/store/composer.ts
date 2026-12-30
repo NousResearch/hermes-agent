@@ -22,6 +22,7 @@ import {
   writeDraftStash
 } from './composer-draft-stash'
 import { recordDislike, recordFriction } from './desktop-metrics'
+import { draftedSession } from './drafted-sessions'
 import { trackUnsentInput } from './unsent-input'
 
 /** Release blob: chip previews created for OS image drops (see #63682). */
@@ -286,7 +287,12 @@ const FRESH_DRAFT_STORAGE_KEY = 'hermes.desktop.freshDraftKey'
 
 const createFreshDraftKey = (): string => `__new__:${randomUuid()}`
 
-export const $freshDraftKey = atom<string>(storedString(FRESH_DRAFT_STORAGE_KEY) ?? NEW_SESSION_DRAFT_KEY)
+const storedFreshDraftKey = storedString(FRESH_DRAFT_STORAGE_KEY) ?? NEW_SESSION_DRAFT_KEY
+
+// A key whose chat was sent names that chat: the next new one needs its own.
+export const $freshDraftKey = atom<string>(
+  draftedSession(storedFreshDraftKey) ? createFreshDraftKey() : storedFreshDraftKey
+)
 
 export const freshDraftScope = (): string => $freshDraftKey.get()
 
@@ -663,16 +669,10 @@ export function adoptNewSessionDraft(toKey: string | null | undefined): boolean 
     return false
   }
 
-  draftedSessions.set(freshDraftScope(), announced)
   migrateSessionDraft(null, toKey)
 
   return true
 }
-
-const draftedSessions = new Map<string, string>()
-
-/** The saved chat the new chat `freshKey` became, once it was sent. */
-export const draftedSession = (freshKey: string): string | undefined => draftedSessions.get(freshKey)
 
 /**
  * Recovery for the unsent text of a session that turned out to be GONE

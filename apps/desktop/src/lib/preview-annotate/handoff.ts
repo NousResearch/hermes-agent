@@ -2,7 +2,8 @@ import { randomUuid } from '@hermes/shared'
 
 import { queryAllVisible, queryVisible } from '@/components/pane-shell/pane-visibility'
 import { $workspaceOwnerKey } from '@/components/pane-shell/workspace-scope'
-import { draftedSession, freshDraftScope } from '@/store/composer'
+import { freshDraftScope } from '@/store/composer'
+import { draftedSession } from '@/store/drafted-sessions'
 
 import { annotatedPage, annotateFlushPrompt, packageAnnotateStack } from './pack'
 import type { AnnotatePin } from './stack'
@@ -162,11 +163,11 @@ export function composerForDestination(destination: PreviewAnnotateComposerDesti
   const { conversationId, surfaceId } = destination
 
   // The new chat may have been sent since, which made it a saved one.
-  const chats = [conversationId, conversationId && draftedSession(conversationId)]
+  const chat = conversationId && (draftedSession(conversationId) ?? conversationId)
 
   const found = surfacesOf().filter(surface =>
-    conversationId
-      ? chats.includes(composerConversation(surface))
+    chat
+      ? composerConversation(surface) === chat
       : surface.dataset.composerSurfaceId === surfaceId && !composerConversation(surface)
   )
 

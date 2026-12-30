@@ -103,6 +103,25 @@ describe('what a picture of the page covers', () => {
     api.endCapture()
   })
 
+  it.each([
+    ['mirrored', 'scaleX(-1)', 'matrix(-1, 0, 0, 1, 0, 0)'],
+    ['turned', 'rotate(90deg)', 'matrix(0, 1, -1, 0, 0, 0)']
+  ])('covers all of a %s frame, untrimmed by what is in it', async (_name, _written, transform) => {
+    const api = page(`<iframe style="transform:${transform}"></iframe>`)
+    const frame = document.querySelector('iframe')!
+    const inside = frame.contentDocument!
+    inside.body.innerHTML = '<div style="overflow:auto"><b data-secret>x</b></div>'
+    boxed(frame, [0, 0, 400, 100])
+    boxed(inside.querySelector('div')!, [0, 0, 100, 100])
+    boxed(inside.querySelector('b')!, [0, 10, 90, 20])
+    const inFrame = frame.contentWindow as unknown as { Element: typeof Element }
+    inFrame.Element.prototype.getClientRects = Element.prototype.getClientRects
+
+    expect(await api.beginCapture()).toBe(true)
+    expect(lids()).toEqual([[0, 0, 402, 102]])
+    api.endCapture()
+  })
+
   it('calls a picture off when what is covered moves, or more turns up, at any point', async () => {
     const api = page('<b data-secret>x</b><b id="later">x</b>')
     const secret = document.querySelector('b')!

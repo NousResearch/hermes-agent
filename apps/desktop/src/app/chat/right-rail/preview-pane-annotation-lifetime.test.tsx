@@ -22,6 +22,7 @@ async function setup() {
   const leases = new Set<number>()
   let token = 0
   let waits = 0
+  const marks: string[] = []
   const capture = vi.fn(() => captured.promise)
   const rendered = render(
     <PreviewPane
@@ -32,6 +33,10 @@ async function setup() {
   Object.assign(webview, {
     getWebContentsId: () => 42,
     executeJavaScript: async (code: string) => {
+      if (code.includes('.showPins(')) {
+        marks.push(code)
+      }
+
       if (code.includes('.wait()')) {
         waits++
 
@@ -58,7 +63,7 @@ async function setup() {
   fireEvent.click(rendered.getByRole('button', { name: 'Annotate' }))
   await waitFor(() => expect(waits).toBe(1))
 
-  return { captured, capture, leases, pick, rendered, webview }
+  return { captured, capture, leases, marks, pick, rendered, webview }
 }
 
 function setupGuestDocument() {
@@ -118,6 +123,28 @@ describe('annotation document lifetime', () => {
     await act(async () => fixture.captured.resolve('data:image/png;base64,AA=='))
     expect(await fixture.rendered.findByRole('form', { name: 'Comment 1' })).toBeTruthy()
     expect(fixture.leases.size).toBe(0)
+  })
+
+  it('draws the marks again when the page moves to another address without loading', async () => {
+    const { captured, marks, pick, rendered, webview } = await setup()
+    let url = 'https://example.com/one'
+    Object.assign(webview, { getURL: () => url })
+    await act(async () => pick.resolve(area))
+    await act(async () => captured.resolve('data:image/png;base64,AA=='))
+    const form = await rendered.findByRole('form', { name: 'Comment 1' })
+    await act(async () => void fireEvent.submit(form))
+    expect(marks.at(-1)).toContain('"number":1')
+
+    const go = (to: string) => {
+      url = to
+
+      return act(async () => void webview.dispatchEvent(Object.assign(new Event('did-navigate-in-page'), { url })))
+    }
+
+    await go('https://example.com/two')
+    expect(marks.at(-1)).toContain('showPins([]')
+    await go('https://example.com/one')
+    expect(marks.at(-1)).toContain('"number":1')
   })
 
   it.each(['document-commit', 'conversation-change'])(

@@ -159,18 +159,20 @@ export async function waitAnnotateEvent(guest: PreviewAnnotateGuest): Promise<An
 }
 
 /** Draw the marks of the comments left on the page at `url`. Those of another
- *  page stay in the batch; here they could only point at the wrong thing. */
+ *  page stay in the batch; here they could only point at the wrong thing.
+ *  `keepDraft`: a comment is still being written, and is none of `pins`. */
 export async function syncAnnotatePins(
   guest: PreviewAnnotateGuest,
   pins: readonly AnnotatePin[],
-  url: string
+  url: string,
+  keepDraft = false
 ): Promise<void> {
   const chrome: AnnotatePinChrome[] = pins
     .filter(pin => samePage(pin.pageUrl, url))
-    .map(({ identity, kind, number, page, rect }) => ({ kind, number, page, rect, selector: identity?.selector }))
+    .map(({ identity, kind, number, page, rect }) => ({ inside: identity?.inside, kind, number, page, rect, selector: identity?.selector }))
 
   await guest.executeJavaScript(`
-    window.__hermesAnnotate && window.__hermesAnnotate.showPins(${JSON.stringify(chrome)})
+    window.__hermesAnnotate && window.__hermesAnnotate.showPins(${JSON.stringify(chrome)}, ${keepDraft})
   `)
 }
 

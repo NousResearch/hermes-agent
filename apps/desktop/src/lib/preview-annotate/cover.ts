@@ -32,24 +32,74 @@ export function coverKit(doc: Document, win: null | Window, secrets: SecretKit, 
 
   const styleOf = (el: Element) => (el.ownerDocument.defaultView || win!).getComputedStyle(el)
 
+  /** Turned, slanted or mirrored: points in it cannot be found by its box. */
+  const turned = (frame: Element): boolean => {
+    for (let up: Element | null = frame; up && up.ownerDocument === frame.ownerDocument; up = secrets.above(up)) {
+      const { offsetPath, rotate, scale, transform } = styleOf(up)
+      const [a, b, c, d] = (/^matrix\((.+)\)$/.exec(transform || '') || ['', '1,0,0,1'])[1].split(',').map(Number)
+
+      if (
+        /^matrix3d/.test(transform) ||
+        b ||
+        c ||
+        a < 0 ||
+        d < 0 ||
+        (rotate && rotate !== 'none') ||
+        (offsetPath && offsetPath !== 'none') ||
+        /-/.test(scale || '')
+      ) {
+        return true
+      }
+    }
+
+    return false
+  }
+
+  /** Is `el` in a turned frame, at any depth? Nothing says where it is then. */
+  const adrift = (el: Element): boolean => {
+    for (let at = el; at.ownerDocument !== doc; ) {
+      const frame: Element | null | undefined = at.ownerDocument.defaultView?.frameElement
+
+      if (!frame || turned(frame)) {
+        return true
+      }
+
+      at = frame
+    }
+
+    return false
+  }
+
   const within = (from: Element | null, position: string, rect: AnnotatePageRect): AnnotatePageRect | null => {
     let { x, y } = rect
     let right = x + rect.width
     let bottom = y + rect.height
+    let page: Document | null = null
+    let unplaced = false
 
     for (let up = from; up; up = secrets.above(up)) {
       const style = styleOf(up)
 
+      if (page !== up.ownerDocument) {
+        page = up.ownerDocument
+        unplaced = adrift(up)
+      }
+
       if (!isFrame(up)) {
-        const page = up === up.ownerDocument.body || up === up.ownerDocument.documentElement
+        const root = up === up.ownerDocument.body || up === up.ownerDocument.documentElement
 
         // Neither clips what is fixed, nor what is placed against something further out.
-        if (page || position === 'fixed' || (position === 'absolute' && style.position === 'static')) {
+        if (root || position === 'fixed' || (position === 'absolute' && style.position === 'static')) {
           continue
         }
       }
 
       position = style.position
+
+      // Trimming by a box that is drawn elsewhere would bare what it hides.
+      if (unplaced) {
+        continue
+      }
 
       if (
         !isFrame(up) &&
@@ -140,29 +190,6 @@ export function coverKit(doc: Document, win: null | Window, secrets: SecretKit, 
         gatherTied(nodes[i] as Element, tied, into, whole)
       }
     }
-  }
-
-  /** Turned, slanted or mirrored: points in it cannot be found by its box. */
-  const turned = (frame: Element): boolean => {
-    for (let up: Element | null = frame; up && up.ownerDocument === frame.ownerDocument; up = secrets.above(up)) {
-      const { offsetPath, rotate, scale, transform } = styleOf(up)
-      const [a, b, c, d] = (/^matrix\((.+)\)$/.exec(transform || '') || ['', '1,0,0,1'])[1].split(',').map(Number)
-
-      if (
-        /^matrix3d/.test(transform) ||
-        b ||
-        c ||
-        a < 0 ||
-        d < 0 ||
-        (rotate && rotate !== 'none') ||
-        (offsetPath && offsetPath !== 'none') ||
-        /-/.test(scale || '')
-      ) {
-        return true
-      }
-    }
-
-    return false
   }
 
   /** From the viewport of `el`'s document to the top one. */

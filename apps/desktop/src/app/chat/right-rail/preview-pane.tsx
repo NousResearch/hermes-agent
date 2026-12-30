@@ -614,7 +614,8 @@ export function PreviewPane({
     setDraftNote('')
 
     if (guest) {
-      await syncAnnotatePins(guest, stack.pins, draft.pageUrl).catch(() => undefined)
+      const { url } = guestPage(webviewRef.current, draft.pageUrl)
+      await syncAnnotatePins(guest, stack.pins, url, url !== draft.pageUrl).catch(() => undefined)
       await hideAnnotateDraft(guest).catch(() => undefined)
     }
   }, [annotateGuest, draftNote])
@@ -1214,6 +1215,13 @@ export function PreviewPane({
         annotateLoopRef.current?.abort()
         setDraftNote('')
         setAnnotate(endAnnotateMode)
+      } else if (annotateRef.current.mode) {
+        // Another page of the same document: the marks of its own comments.
+        const guest = createPreviewAnnotateGuest(webview)
+        const { url } = guestPage(webview, detail.url)
+        const { draft, stack } = annotateRef.current
+
+        void (guest && syncAnnotatePins(guest, stack.pins, url, draft !== null).catch(() => undefined))
       }
 
       if (detail.url) {

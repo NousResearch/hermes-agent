@@ -53,6 +53,8 @@ export interface AnnotatePinChrome {
   /** `rect` from the start of the page, however far it was scrolled then. */
   page?: AnnotatePageRect
   rect: AnnotatePageRect
+  /** The frames and components `selector` is in, as the pick named them. */
+  inside?: string
   selector?: string
 }
 
@@ -68,6 +70,7 @@ interface LivePin extends Track {
   number: number
   /** As the host named it, to know the same pin again in a later session. */
   rect: AnnotatePageRect
+  inside?: string
   selector?: string
   wrap: HTMLElement
 }
@@ -85,7 +88,8 @@ export interface AnnotateInPage {
   isInstalled: () => boolean
   relocate: () => void
   showDraft: (rect: AnnotatePageRect, number: number) => void
-  showPins: (pins: AnnotatePinChrome[]) => void
+  /** `keepDraft`: a comment is still being written, and is none of `pins`. */
+  showPins: (pins: AnnotatePinChrome[], keepDraft?: boolean) => void
   teardown: () => void
   wait: () => Promise<AnnotatePageEvent>
 }
@@ -257,6 +261,36 @@ function annotateInPageCore(
   const only = (selector: string): Element | null => {
     try {
       const found = secrets.deepQuery(doc, selector)
+
+      return found.length === 1 ? found[0] : null
+    } catch {
+      return null
+    }
+  }
+
+  /** The element a pin was left on, looked for in its own frame or component:
+   *  its twins have the same markup. */
+  const pinned = ({ inside, selector }: { inside?: string; selector?: string }): Element | null => {
+    if (!selector || !inside) {
+      return selector ? only(selector) : null
+    }
+
+    let root: Document | ShadowRoot = doc
+
+    try {
+      for (const step of inside.split(', then ')) {
+        const holders: NodeListOf<Element> = root.querySelectorAll(step)
+        const { contentDocument, shadowRoot } = holders[0] as HTMLIFrameElement
+        const next: Document | null | ShadowRoot = shadowRoot || contentDocument
+
+        if (holders.length !== 1 || !next) {
+          return null
+        }
+
+        root = next
+      }
+
+      const found = root.querySelectorAll(selector)
 
       return found.length === 1 ? found[0] : null
     } catch {
@@ -543,8 +577,9 @@ function annotateInPageCore(
   const settle = (pin: LivePin) => {
     // A framework can swap the element for a new copy. Its mark moves over, and
     // stays away while there is none rather than pointing at something else.
-    if (pin.el && !visibility.live(pin.el)) {
-      pin.el = (pin.selector && only(pin.selector)) || pin.el
+    // The same for a page that puts it up only after its address changed.
+    if (!pin.el || !visibility.live(pin.el)) {
+      pin.el = pinned(pin) || pin.el
     }
 
     const rect = viewOf(pin)
@@ -870,7 +905,7 @@ function annotateInPageCore(
     }
   }
 
-  const showPins = (pins: AnnotatePinChrome[]) => {
+  const showPins = (pins: AnnotatePinChrome[], keepDraft = false) => {
     ensure()
 
     if (!pinsLayer) {
@@ -886,12 +921,13 @@ function annotateInPageCore(
       const old = previous.find(
         item => item.number === pin.number && item.rect.x === pin.rect.x && item.rect.y === pin.rect.y
       )
-      const known: null | Track = liveDraft && !(old?.el && visibility.live(old.el)) ? liveDraft : (old ?? null)
-      const el = (known && known.el) || (pin.selector ? only(pin.selector) : null)
+      const known: null | Track = !keepDraft && liveDraft && !(old?.el && visibility.live(old.el)) ? liveDraft : (old ?? null)
+      const el = (known && known.el) || pinned(pin)
       const wrap = doc.createElement('div')
 
       const live: LivePin = {
         el,
+        inside: pin.inside,
         number: pin.number,
         off: known?.off,
         page: known?.page || pin.page || toPage(pin.rect),
@@ -912,8 +948,11 @@ function annotateInPageCore(
       shelf.__hermesAnnotatePins = livePins
     }
 
-    liveDraft = null
-    lastDraftKey = ''
+    if (!keepDraft) {
+      liveDraft = null
+      lastDraftKey = ''
+    }
+
     ensureLoop()
   }
 

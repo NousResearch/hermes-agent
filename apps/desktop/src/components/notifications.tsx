@@ -229,7 +229,7 @@ function BottomRightStack({
       aria-live={anchored ? 'off' : undefined}
       className={cn(
         REGION_BASE,
-        anchored ? 'hermes-toast-region' : 'right-4 bottom-4',
+        anchored ? 'hermes-toast-region' : 'right-4 bottom-[calc(var(--toast-floor-height,0px)+1rem)]',
         'w-[min(24rem,calc(100%-2rem))] flex-col-reverse p-1',
         expanded && 'max-h-[70vh] overflow-y-auto overscroll-contain'
       )}

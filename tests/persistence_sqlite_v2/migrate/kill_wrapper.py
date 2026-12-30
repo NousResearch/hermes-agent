@@ -319,17 +319,16 @@ def _install(case: dict[str, Any]) -> None:
 
         atexit.register(lambda: Path(case["measure"]).write_text(json.dumps(counts)))
 
+    at_point = {
+        "point": state.fire,
+        "corrupt": lambda _name: _corrupt(Path(case["home"])),
+        "touch": lambda _name: _touch(Path(case["home"])),
+        "write_live": lambda _name: write_live(Path(case["home"])),
+    }.get(kind)
+
     def point(name: str) -> None:
-        if name != target:
-            return
-        if kind == "point":
-            state.fire(name)
-        elif kind == "corrupt":
-            _corrupt(Path(case["home"]))
-        elif kind == "touch":
-            _touch(Path(case["home"]))
-        elif kind == "write_live":
-            write_live(Path(case["home"]))
+        if name == target and at_point is not None:
+            at_point(name)
 
     _engine.point = point
     if kind == "ddl_vm":

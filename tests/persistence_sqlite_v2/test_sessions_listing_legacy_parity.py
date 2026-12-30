@@ -13,8 +13,7 @@ from persistence.conversation.sessions import NewSession
 from persistence.conversation.usage import TokenCounts, UsageDelta
 from persistence.core import answering
 
-# The store fixture comes with the budget helpers.
-from tests.persistence_sqlite_v2.test_stmt_budgets import _traced_connections, store
+from tests.persistence_sqlite_v2.test_stmt_budgets import _traced_connections
 
 
 def _queued(store: Any, sid: str) -> SessionId:
@@ -134,6 +133,7 @@ import time
 from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import SessionOrder
+from tests.contracts._waiting import wait_past
 
 ROUTE = dict(user_id="u1", session_key="agent:main:telegram:dm:42", chat_id="42", chat_type="dm")
 
@@ -186,7 +186,7 @@ def test_the_resume_walk_skips_a_chats_worker_rows_and_keeps_a_workers_own(store
     assert _resume(store, "chat") == "chat-c1"
     _session(store, "own", "telegram", said=False, **ROUTE)
     _session(store, "cont", "telegram", parent_session_id=SessionId("own"))
-    time.sleep(0.01)
+    wait_past(time.time())                               # the worker row is strictly newer
     _worker_row(store, "own", "newer-worker")
     assert _resume(store, "own") == "cont"
     _session(store, "worker", "subagent")

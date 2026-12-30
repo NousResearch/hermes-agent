@@ -21,7 +21,6 @@ from persistence.conversation.messages import NewMessage, TranscriptRead, Transc
 from persistence.conversation.sessions import NewSession
 from session_rules.turns import MODEL_ONLY_DISPLAY_METADATA_KEY, SUMMARY_PREFIX
 
-from .test_carried_original_display import legacy, v2
 
 META = {"origin": "desktop"}
 VIEWS = (TranscriptView.DISPLAY, TranscriptView.ACTIVE, TranscriptView.ALL)

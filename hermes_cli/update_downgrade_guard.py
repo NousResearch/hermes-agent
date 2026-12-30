@@ -121,12 +121,12 @@ def _pre_runtime_snapshot(home: Path) -> str | None:
     from hermes_cli.backup import _quick_snapshot_root
     from persistence import STORE_FAILURES
     from persistence.core.admin import AdminUnsupported
-    from persistence_assembly import _provider_for_home, open_store_admin
-    provider = _provider_for_home(home)
+    from persistence_assembly import configured_provider, open_store_admin
+    provider = configured_provider(home)
     root = _quick_snapshot_root(home)
     for snap in sorted(root.iterdir(), reverse=True) if root.is_dir() else ():
         db = snap / "state.db"
-        if snap.name.startswith(".") or not db.is_file() or _provider_for_home(snap) != provider:
+        if snap.name.startswith(".") or not db.is_file() or configured_provider(snap) != provider:
             continue
         admin = open_store_admin(db, provider=provider)
         if isinstance(admin, AdminUnsupported):

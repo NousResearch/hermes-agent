@@ -161,7 +161,8 @@ def legacy_entries(receipts: Iterable[Any], skip: frozenset[str] = frozenset()) 
         out: list[tuple[str, str]] = []
         if kind == "turn_tombstone" and key.startswith(TOMBSTONE_KEY):
             record = decoded(text) or {}
-            value = record.get("legacy") if isinstance(record.get("legacy"), str) else canonical_dumps({
+            legacy = record.get("legacy")
+            value = legacy if isinstance(legacy, str) else canonical_dumps({
                 "admission_id": record.get("id", key[len(TOMBSTONE_KEY):]), "request_id": row["request_id"],
                 "principal_id": row["principal_id"], "target_session_id": row["session_id"],
                 "seq": record.get("ordinal"), "lineage_json": "[]", "payload_json": "{}",

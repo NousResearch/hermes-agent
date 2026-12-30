@@ -147,7 +147,7 @@ def refuse_invalid_payloads(conn: Any, store: Any) -> None:
         "of the store"))
 
 
-def _decoded_typed(fill: Any, text: str, where: str) -> tuple:
+def _decoded_typed(fill: Any, text: Optional[str], where: str) -> tuple:
     """``fill(text)``, or a refusal naming ``where`` when this Hermes cannot decode the body: its typed columns cannot
     be filled, and an absent body is not what it holds."""
     try:

@@ -133,8 +133,8 @@ def _report_database_holders(name: str, db_path: Path) -> None:
 def _leave_wal_command(name: str, path: Path) -> str:
     """The command that takes the database out of WAL. A sqlite-v2 store has no other journal mode: its way out is back
     to the current store, whose rebuilt file stays out of WAL where the configuration or the folder rules it out."""
-    from persistence_assembly import _provider_for_home
-    if name == "state.db" and _provider_for_home(path.parent) == "sqlite-v2":
+    from persistence_assembly import configured_provider
+    if name == "state.db" and configured_provider(path.parent) == "sqlite-v2":
         return "`hermes sessions migrate-store --rollback reverse` (sqlite-v2 runs only in WAL)"
     return f"`hermes sessions set-journal-mode delete{'' if name == 'state.db' else f' --db {path}'}`"
 

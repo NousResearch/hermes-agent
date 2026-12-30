@@ -13,7 +13,6 @@ import pytest
 
 from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptView, Watermark
 from persistence.conversation.sessions import NewSession
-from tests.persistence_sqlite_v2.test_carried_original_display import legacy, v2
 
 DISPLAY, ALL = TranscriptRead(view=TranscriptView.DISPLAY), TranscriptRead(view=TranscriptView.ALL)
 UID = "a" * 32

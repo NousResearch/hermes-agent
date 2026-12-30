@@ -548,12 +548,9 @@ def _tables_missing_after_restore(state_path: Path, snap_state: Path) -> list[st
 
 
 def _is_sqlite_v2_home(home: Path) -> bool:
-    from persistence_assembly import _provider_for_home
+    from persistence_assembly import configured_provider
 
-    try:
-        return _provider_for_home(home) == "sqlite-v2"
-    except ValueError:
-        return False
+    return configured_provider(home) == "sqlite-v2"
 
 
 def _keep_and_restore_state_db(state_path: Path, snap_state: Path) -> bool:

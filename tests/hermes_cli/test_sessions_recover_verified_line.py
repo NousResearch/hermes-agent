@@ -31,6 +31,11 @@ _NOT_VERIFIED_LINE = (
     "  The active session database was not changed.\n"
     "  Do not install it before reading verification.errors in the JSON report.\n"
 )
+_SECOND_FILE_LINES = (
+    "  Large messages are in a second file: {bodies}\n"
+    "  Install both, or the store will not open: the first as state.db, the second as payloads.db.\n"
+    "  Move the old projections.db away too, then run `hermes sessions repair` to recreate it.\n"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -67,10 +72,11 @@ def test_complete_unverified_salvage_says_not_verified(tmp_path: Path, capsys: p
     output = tmp_path / "out" / "recovered.db"
     output.parent.mkdir()
     code, printed, report = _recover(source, output, capsys)
-    assert report["complete"] is True and report["verified"] is False and report["payloads"] == "absent"
+    assert report["complete"] is True and report["verified"] is False and report["payloads"] == "copied"
     assert report["verification"]["errors"], "the failed check is named in the report's verification.errors"
     assert _NOT_VERIFIED_LINE.format(output=output) in printed
     assert "Recovered database verified" not in printed
+    assert "Install both" not in printed                   # no install steps for an output not to be installed
     prose = printed.replace(str(output), "<output>")      # the paths printed are not prose
     for word in re.finditer(r"\bverified\b", prose, re.IGNORECASE):
         assert prose[:word.start()].lower().endswith("not "), prose
@@ -78,13 +84,17 @@ def test_complete_unverified_salvage_says_not_verified(tmp_path: Path, capsys: p
     assert _raw(output, "SELECT count(*) FROM prefixes") == [(1,)]
 
 
-def test_complete_verified_salvage_prints_todays_line(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+def test_complete_verified_salvage_prints_the_verified_line_then_the_second_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
     source = _source(tmp_path, drop_prompt_body=False)
     output = tmp_path / "out" / "recovered.db"
     output.parent.mkdir()
     code, printed, report = _recover(source, output, capsys)
     assert report["complete"] is True and report["verified"] is True
-    assert printed.endswith(_VERIFIED_LINE.format(output=output))
+    bodies = output.resolve().with_name("recovered.db.payloads.db")
+    assert report["payloads"] == "copied" and report["payloads_output"] == str(bodies) and bodies.is_file()
+    assert printed.endswith(_VERIFIED_LINE.format(output=output) + _SECOND_FILE_LINES.format(bodies=bodies))
     assert "NOT verified" not in printed
     assert code == 0
 

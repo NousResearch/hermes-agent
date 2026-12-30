@@ -27,7 +27,7 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import partial
-from typing import Any, Callable, Iterator, Mapping, Optional
+from typing import Any, Callable, Iterator, Mapping, Optional, cast
 
 from persistence import AuthorityRefusal, CooldownRestoreRefused
 from persistence.conversation.lineage import CompressionChild
@@ -193,7 +193,8 @@ class _ReceiptHolder:
         if self._scopes:
             self._scopes[-1].extend(tokens)
             return
-        sink, buffer = _FLUSHES.get(), self._holder.usage_buffer
+        # Tokens come only from ``_flush``, which returns early outside a receipt scope: the sink is set for each one.
+        sink, buffer = cast(list[Any], _FLUSHES.get()), self._holder.usage_buffer
         for token in tokens:
             sink.append(token)
             self._conn.after_commit(partial(buffer.ack_committed, token))
@@ -247,10 +248,11 @@ class _ReceiptStore:
     def __init__(self, holder: Any, conn: Any) -> None:
         self._receipt = _ReceiptHolder(holder, conn)
         self.store_path = holder.db_path
-        self.sessions = SQLiteV2SessionRepository(self)
-        self.messages = SQLiteV2MessageRepository(self)
-        self.lineage = SQLiteV2LineageRepository(self)
-        self.usage = SQLiteV2UsageRepository(self)
+        handle = cast(Any, self)          # stands in for the SQLiteV2Store the repositories are annotated with
+        self.sessions = SQLiteV2SessionRepository(handle)
+        self.messages = SQLiteV2MessageRepository(handle)
+        self.lineage = SQLiteV2LineageRepository(handle)
+        self.usage = SQLiteV2UsageRepository(handle)
 
     def holder(self) -> _ReceiptHolder:
         return self._receipt
@@ -933,8 +935,8 @@ def _publish(holder: Any, conn: Any, sid: str, payload: Any) -> dict[str, Any]:
         require_lease_refresh=payload["require_lease_refresh"], lease_ttl_seconds=payload["lease_ttl_seconds"],
         watermark=None if mark is None else MessageId(mark), watermark_ceiling=None if ceiling is None else MessageId(
             ceiling),
-        **({} if excluded_ids is None else {"excluded_tail_ids": tuple(MessageId(i) for i in excluded_ids)}),
-        **({} if excluded_uids is None else {"excluded_tail_uids": tuple(excluded_uids)}))
+        excluded_tail_ids=None if excluded_ids is None else tuple(MessageId(i) for i in excluded_ids),
+        excluded_tail_uids=None if excluded_uids is None else tuple(excluded_uids))
     _advance_local_target(conn, sid, child)
     _move_automation(conn, sid, child)
     conn.execute(_CHILD_GENERATION, (child, run[1]))

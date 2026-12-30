@@ -428,7 +428,7 @@ def _resolved_display(s: _Sides, sid: str, shown: list[Any], counts: dict[str, i
             return row["display_slot"]
         if occurrences and (not row["message_uid"] or main_display.is_occurrence(row)):
             return _display_identity(("slot", row["id"]))
-        return _display_identity(_display_dedupe_key(None, row))  # type: ignore[arg-type]
+        return _display_identity(_display_dedupe_key(None, row))  # ty: ignore[invalid-argument-type]  # holder unread
 
     groups: dict[Any, list[int]] = {}
     for i, row in raw.items():
@@ -544,7 +544,7 @@ def _v2_uids(s: _Sides, ids: Iterable[Any]) -> tuple[dict[int, Any], set[int]]:
                 " ELSE m.legacy_uid END, m.kind = 'edit' AND m.edit_op = 'prune_rewrite' FROM messages m"
                 " LEFT JOIN messages t ON m.kind = 'edit' AND m.edit_op = 'prune_rewrite'"
                 " AND t.session_id = m.session_id AND t.seq = m.to_seq AND t.kind IN ('message', 'observation',"
-                f" 'compaction') WHERE m.id IN ({','.join('?' * len(chunk))})", chunk):
+                f" 'compaction') WHERE m.id IN ({','.join('?' * len(chunk))})", tuple(chunk)):
             out[int(row[0])] = row[1]
             if row[2]:
                 twins.add(int(row[0]))
@@ -841,7 +841,7 @@ def m15_ledgers(s: _Sides) -> Result:
         if key.startswith(lg.ADMISSION_PREFIX) and (row := lg.tombstone(value)) is not None:
             counts["tombstones"] += 1
             r = receipts.get(lg.TOMBSTONE_KEY + row["admission_id"])
-            record = lg.decoded(r["result_json"]) if r is not None else None
+            record: Any = lg.decoded(r["result_json"]) if r is not None else None
             typed = r is not None and dict(lg.legacy_entries([r])).get(key) == value and (
                 r["principal_id"], r["session_id"], r["request_id"]) == (
                 row["principal_id"], row["target_session_id"], row["request_id"])

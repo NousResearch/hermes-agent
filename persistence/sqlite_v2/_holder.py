@@ -29,16 +29,18 @@ WAL once BEGIN holds the lock, all three files before COMMIT and the written one
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import random
 import secrets
 import sqlite3
+import stat
 import struct
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional, Sequence, TypeVar
 from urllib.parse import quote
@@ -306,6 +308,83 @@ def _no_checkpoint_on_close(conn: sqlite3.Connection) -> None:
 
 def _uri(path: Path) -> str:
     return f"file:{quote(str(path))}?mode=ro"
+
+
+def create_owner_only(path: Path) -> None:
+    """Create a missing database file blank and owner-only, before SQLite would create it with the umask's mode (its
+    ``-wal`` and ``-shm`` take the file's mode). An existing file is never opened: closing a second descriptor would
+    drop this process's locks on it. A file that cannot be created is left to SQLite, which raises its own error."""
+    with suppress(OSError):
+        # The resolved path: O_EXCL refuses a link, and SQLite creates the file a dangling link names.
+        os.close(os.open(os.path.realpath(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+
+
+def _planted(path: Path) -> OSError:
+    return OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path))
+
+
+def refuse_planted_link(path: Path) -> None:
+    """Raise ``ELOOP`` when the database file ``path`` is a link other than the operator's own, as the current store
+    does: this user owns the link and the existing file it names. SQLite would create a store wherever a dangling link
+    points (an unmounted volume), and a link or target of another user is planted."""
+    if os.name == "nt":
+        return
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return
+    if not stat.S_ISLNK(st.st_mode):
+        return
+    try:
+        target = os.stat(path)
+    except OSError:
+        raise _planted(path) from None
+    if not st.st_uid == target.st_uid == os.geteuid():
+        raise _planted(path)
+
+
+def _refuse_planted_links(path: Path) -> None:
+    """``refuse_planted_link`` for a database file, and ``ELOOP`` for any link at its ``-wal`` or ``-shm``."""
+    if os.name == "nt":
+        return
+    refuse_planted_link(path)
+    for suffix in ("-wal", "-shm"):
+        sidecar = Path(f"{path}{suffix}")
+        if sidecar.is_symlink():
+            raise _planted(sidecar)
+
+
+def _chmod_no_follow(path: Path, mode: int) -> None:
+    """Set the mode of the regular file ``path``, never of the target of a link swapped in after the check, and without
+    a descriptor whose close would drop this process's locks: Linux pins the inode with ``O_PATH`` (which holds no
+    locks), other systems use the no-follow chmod."""
+    if not hasattr(os, "O_PATH"):
+        os.chmod(path, mode, follow_symlinks=False)
+        return
+    fd = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        st_mode = os.fstat(fd).st_mode
+        if stat.S_ISLNK(st_mode):
+            raise _planted(path)
+        if stat.S_ISREG(st_mode):
+            try:
+                os.chmod(f"/proc/self/fd/{fd}", mode)
+            except FileNotFoundError:                          # no /proc: a chmod by name could follow a swapped link
+                logger.debug("sqlite-v2: /proc unavailable; not tightening %s", path)
+    finally:
+        os.close(fd)
+
+
+def _tighten(path: Path) -> None:
+    """Make an existing database file and its ``-wal`` and ``-shm`` owner-only, as the current store's writable open
+    does, refusing planted links. The target of the operator's own link keeps the mode its owner gave it."""
+    if os.name == "nt":
+        return
+    _refuse_planted_links(path)
+    for file in (path, Path(f"{path}-wal"), Path(f"{path}-shm")):
+        with suppress(FileNotFoundError):                      # absent, or a sidecar a peer's last close removed
+            if stat.S_ISREG(os.lstat(file).st_mode):
+                _chmod_no_follow(file, 0o600)
 
 
 def _run_hooks(hooks: Sequence[Callable[..., None]], *args: Any) -> None:
@@ -643,6 +722,8 @@ class StoreHolder:
 
     def _open_writable(self) -> None:
         self.directory.mkdir(parents=True, exist_ok=True)
+        for path in self.paths.values():
+            _refuse_planted_links(path)                        # before SQLite follows one
         state_ready, state_id = self._inspect("state")
         payloads_ready, _ = self._inspect("payloads")
         try:
@@ -693,6 +774,7 @@ class StoreHolder:
                                 retry=_retry_locked)
                 _retry_locked(lambda key=key, conn=conn: _ddl.check_stamp(conn, FILE_KEYS[key]))
                 _retry_locked(lambda conn=conn: _ddl.enable_wal(conn))
+                _tighten(self.paths[key])                      # sidecars that became visible while it opened
                 if key == "projections":
                     # A peer process creating the store at the same time may have stamped projections.db first:
                     # state.db takes the identity projections.db carries, whoever wrote it.
@@ -712,7 +794,10 @@ class StoreHolder:
             self._wal_identity[key] = _identity(Path(str(self.paths[key]) + "-wal"))
 
     def _open_writer(self, key: str) -> _WriteConnection:
-        """The configured writer connection of ``key``'s file (created when absent; schema not checked yet)."""
+        """The configured writer connection of ``key``'s file (created owner-only when absent, tightened to it
+        when present; schema not checked yet)."""
+        _tighten(self.paths[key])
+        create_owner_only(self.paths[key])
         conn = sqlite3.connect(str(self.paths[key]), timeout=CONNECT_TIMEOUT_S, isolation_level=None,
                                check_same_thread=False, factory=_WriteConnection)
         conn.file = key

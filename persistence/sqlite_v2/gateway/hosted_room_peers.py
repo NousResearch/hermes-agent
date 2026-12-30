@@ -157,14 +157,14 @@ def _owe_revoke_locked(conn: HostedConnection, *, room_id: str, member_id: str, 
     member = (room_id, member_id)
     if conn.execute(_OWED, (*member, digest)).fetchone() is not None:
         return
-    if int(conn.execute(_OWED_FOR_MEMBER, member).fetchone()[0]) >= _bounds.MAX_OWED_REVOKES_PER_MEMBER:
+    if int(conn.execute(_OWED_FOR_MEMBER, member).one()[0]) >= _bounds.MAX_OWED_REVOKES_PER_MEMBER:
         if held:
             raise HostedRoomError("too many held group chat grant revokes")
         raise OwedRevokesFullError("too many owed revokes for this group chat member")
-    if int(conn.execute(_OWED_TOTAL).fetchone()[0]) >= _bounds.MAX_OWED_REVOKES:
+    if int(conn.execute(_OWED_TOTAL).one()[0]) >= _bounds.MAX_OWED_REVOKES:
         # A grant past its expiry passes nowhere: its row is the one to give up.
         conn.execute(_DROP_EXPIRED_OWED, (now,))
-        if int(conn.execute(_OWED_TOTAL).fetchone()[0]) >= _bounds.MAX_OWED_REVOKES:
+        if int(conn.execute(_OWED_TOTAL).one()[0]) >= _bounds.MAX_OWED_REVOKES:
             raise OwedRevokesFullError("too many owed room grant revokes")
     conn.execute(_OWE_REVOKE, (room_id, member_id, digest, target_url, grant, expires_at, now, now, int(held)))
 
@@ -212,7 +212,7 @@ class SQLiteV2HostedRoomPeerRepository:
         row goes, and the file holding the grant is then owner-only."""
         def write(conn: HostedConnection) -> None:
             existing = conn.execute(_LINK, (record.room_id, record.member_id)).fetchone()
-            if existing is None and int(conn.execute(_COUNT_LINKS).fetchone()[0]) >= max_links:
+            if existing is None and int(conn.execute(_COUNT_LINKS).one()[0]) >= max_links:
                 raise HostedRoomError("too many stored room links")
             if (existing is not None and hold_replaced and existing["grant"] != record.grant
                     and room_grant_hard_expiry(str(existing["grant"])) > room_grant_hard_expiry(record.grant)):

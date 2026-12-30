@@ -62,8 +62,13 @@ def _is_store_file(path: Path) -> bool:
 
 def owner_store_admin(path: Path, *, read_only: bool = True):
     """The store admin of the store file *path*, by the provider of the profile whose folder holds it: one command (an
-    update, a full backup, an import) also handles the files of profiles on the other provider."""
-    return open_store_admin(path, read_only=read_only, provider=_provider_for_home(path.parent))
+    update, a full backup, an import) also handles the files of profiles on the other provider. A profile naming an
+    unknown provider leaves the choice to the current home's, so its file is still copied and checked."""
+    try:
+        provider = _provider_for_home(path.parent)
+    except ValueError:
+        provider = None
+    return open_store_admin(path, read_only=read_only, provider=provider)
 
 
 def _foreign_db_holder_pids(db_path: Path) -> Optional[list[int]]:

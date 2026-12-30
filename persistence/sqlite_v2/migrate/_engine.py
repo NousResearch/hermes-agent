@@ -101,7 +101,7 @@ def _stale_rule(layout: Layout, led: Optional[dict[str, Any]], progress: Progres
     return None
 
 
-def _new_ledger(layout: Layout, previous: list[str]) -> dict[str, Any]:
+def _new_ledger(layout: Layout, previous: list[Optional[str]]) -> dict[str, Any]:
     return {"run_id": uuid.uuid4().hex, "started_at": _clock(), "source": None, "backup": None, "phase": "P0",
             "phases": {}, "previous_backups": previous}
 
@@ -193,7 +193,7 @@ def migrate(home: Path | str, *, confirm: Callable[[str], bool] = lambda _t: Tru
     layout = Layout(Path(home))
     provider_of = provider_of or _default_provider_of
     led = _ledger.read(layout.migration_json)
-    previous: list[str] = []
+    previous: list[Optional[str]] = []
     if _preflight.is_v2(layout.state_db):
         # Before the provider or the ledger is read: a sqlite-v2 store at another version is told so, whichever way
         # it was made, and a done ledger is not moved aside for it.
@@ -449,7 +449,7 @@ def rollback_restore(home: Path | str, *, confirm: Callable[[str], bool] = lambd
     ``state.db.v2-retired-<UTC>/``. Pass rule: ``sha256(state.db) == MANIFEST.sha256``."""
     layout = Layout(Path(home))
     provider_of = provider_of or _default_provider_of
-    record = _rollback_record(layout, "restore")
+    record: Optional[dict[str, Any]] = _rollback_record(layout, "restore")
     _rollback_guards(layout, record, provider_of, layout.rollback_staging)
     if backup is not None:
         backup_dir = Path(backup)
@@ -515,7 +515,7 @@ def rollback_reverse(home: Path | str, *, confirm: Callable[[str], bool] = lambd
     kept in ``state.db.v2-retired-<UTC>/``."""
     layout = Layout(Path(home))
     provider_of = provider_of or _default_provider_of
-    record = _rollback_record(layout, "reverse")
+    record: Optional[dict[str, Any]] = _rollback_record(layout, "reverse")
     _rollback_guards(layout, record, provider_of, layout.rollback_work / "state.db", reads_store=True)
     if record is None or record["state"] == "planned":
         _refuse_uncarried(layout, None)
@@ -610,6 +610,7 @@ def _refuse_uncarried(layout: Layout, record: Optional[dict[str, Any]]) -> None:
         raise MigrationRefused("unsupported", (
             f"{layout.state_db} holds data the reverse migration does not carry: {', '.join(families)}; "
             "use --rollback restore, which returns the pre-migration backup"))
+    assert missing is not None  # neither: returned above
     sessions = ", ".join(missing["sessions"]) or "none"
     others = missing["prefixes"] - 1
     raise MigrationRefused("unsupported", (

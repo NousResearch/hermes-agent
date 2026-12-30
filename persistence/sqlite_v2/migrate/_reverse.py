@@ -74,7 +74,7 @@ def legacy_display_identity(row: dict[str, Any], first_by_uid: Optional[dict[Any
     from persistence.sqlite.conversation._store.messages import (
         _display_dedupe_key, _display_identity, _fold_summary_carrier)
 
-    identity = _display_identity(_display_dedupe_key(None, row))  # type: ignore[arg-type]
+    identity = _display_identity(_display_dedupe_key(None, row))  # ty: ignore[invalid-argument-type]  # holder unread
     return identity if first_by_uid is None else _fold_summary_carrier(row, identity, first_by_uid)
 
 
@@ -107,8 +107,9 @@ def _columns(ctx: Ctx, table: str) -> frozenset[str]:
 
 def _insert(conn: sqlite3.Connection, table: str, row: dict[str, Any]) -> int:
     columns = ", ".join(row)
-    return int(conn.execute(f"INSERT INTO {table} ({columns}) VALUES ({', '.join('?' * len(row))})",
-                            tuple(row.values())).lastrowid)
+    rowid = conn.execute(f"INSERT INTO {table} ({columns}) VALUES ({', '.join('?' * len(row))})",
+                         tuple(row.values())).lastrowid
+    return int(rowid)  # ty: ignore[invalid-argument-type]  # an INSERT sets it
 
 
 def _session_row(ctx: Ctx, record: Any) -> dict[str, Any]:
@@ -147,7 +148,9 @@ def _fork_marker(ctx: Ctx, sid: str, config: Optional[str], ids: dict[int, int])
         decoded = json.loads(config) if config else None
     except ValueError:
         return
-    fork = decoded.get(FORK_AFTER) if isinstance(decoded, dict) else None
+    if not isinstance(decoded, dict):
+        return
+    fork = decoded.get(FORK_AFTER)
     if not isinstance(fork, int) or isinstance(fork, bool):
         return
     decoded[FORK_AFTER] = max((new for old, new in ids.items() if old <= fork), default=0)
@@ -168,45 +171,16 @@ def _prompt_steer(cells: dict[str, Any]) -> bool:
             and _STEER_MARKER_LEAD not in (content if isinstance(content, str) else ""))
 
 
-def _slots(ctx: Ctx, sid: str, rows: list[tuple[Any, dict[str, Any]]], ids: dict[int, int]) -> None:
-    """Each rebuilt row's ``display_order``, so main's display read (one row per slot, the live copy, else the
-    newest) shows what the sqlite-v2 display read shows: a shown row holds its own slot; a prune twin (an ALL-only row
-    there) the slot of the row it was pruned from, as main's in-place prune left it; a live or archived row the
-    display hides, the slot of the earliest shown row with the same ``DISPLAY_CELLS``, else (a live steer row holding
-    its turn's prompt, ``_prompt_steer``) the slot of the earlier shown row of that prompt, else of the next shown row
-    in display order when it holds its own slot and main's pick prefers it (``slot_sql`` paints a forward link's group
-    at its first archived link, main 89fb4849ebd, so a later shown row of its role, past other shown rows, would move
-    to the hidden row's place: 036 port-n4), else of the next shown row of its role main's pick prefers. Main's uid projection (``uid_projection.slot_sql``) keeps a later slot
-    only for an archived row and a summary carrier's slot always, so a hidden live row instead gives its own slot to
-    the next live carrier, which shows at the hidden row's place (N2); only a live row main paints does (admitted by
-    ``uid_admit_sql``, not model-only by ``DISPLAY_VISIBLE_SQL``): any other row's slot is no position, and a carrier
-    there would vanish (port-proof attempt 3; review R1 F1). An archived row whose uid's live row is shown
-    (a pair the forward did not carry) keeps its own slot when it is the uid's first occurrence and links into that
-    slot otherwise: main admits only the first occurrence and shows the live row there (``uid_admit_sql``,
-    ``resolve_uid_rows``; main c428737fbc8, 89fb4849ebd), so a slot shared with another row would lose the uid. A
-    live occurrence shown, or the hidden live copy of a pair the forward carried, links into its uid's first
-    occurrence's slot, as the source did: a slot of its own, above an archived copy of the same time, would make it a
-    later copy (``not_a_later_copy_sql``, main c187e96d5ca), so main would show the original, or a uid's other live
-    row alone, in the first occurrence's slot. Any
-    other hidden archived occurrence main does not admit (``uid_projection.choose``) keeps its own slot, as the source
-    stored it, never a later row's: main's ``slot_sql`` paints a slot at its earliest archived link, and a row it does
-    not admit holds no place, so the later row would vanish (port-proof attempt 2). ``rows`` are ``(row, legacy
-    cells)`` in log order."""
-    from persistence import RowVisibility, SessionId
-    from persistence.conversation.messages import TranscriptRead, TranscriptView
+def _link_hidden(rows: list[tuple[Any, dict[str, Any]]], ids: dict[int, int], shown: set[int], carried: set[int],
+                 twins: dict[int, int], visible: list[tuple[int, dict[str, Any]]],
+                 slot: dict[int, int]) -> list[tuple[int, dict[str, Any], bool]]:
+    """Set in ``slot`` the slot of each row the display hides (see ``_slots``); the rows left for a later shown row are
+    returned, ``(id, legacy cells, live)``."""
+    from persistence import RowVisibility
     from persistence.sqlite.conversation._store.uid_projection import Group, _is_model_only, choose, is_occurrence
 
-    from session_rules.turns import STEER_DISPLAY_KIND
-
-    from ..conversation._messages_rows import LIVE_CARRY_SLOT
     from ._fwd_plan import DISPLAY_CELLS
 
-    shown = {int(r.id) for r in _api(ctx).messages.read_transcript(SessionId(sid),
-                                                                   TranscriptRead(view=TranscriptView.DISPLAY))}
-    twins = {int(r[0]): int(r[1]) for r in _v2(ctx).table(
-        "SELECT e.id, t.id FROM messages e JOIN messages t ON t.session_id = e.session_id AND t.seq = e.to_seq"
-        " WHERE e.session_id = ? AND e.kind = 'edit' AND e.edit_op = 'prune_rewrite'", (sid,))}
-    visible = [(int(row.id), cells) for row, cells in rows if int(row.id) in shown]
     live_uids = {cells.get("message_uid") for _vid, cells in visible if cells.get("active")} - {None, ""}
     groups: dict[Any, Group] = {}
     for row, cells in rows:
@@ -214,15 +188,7 @@ def _slots(ctx: Ctx, sid: str, rows: list[tuple[Any, dict[str, Any]]], ids: dict
             new = ids[int(row.id)]
             groups.setdefault(cells["message_uid"], Group(first_id=new)).add(new, cells["timestamp"],
                                                                              bool(cells["active"]))
-    # (shown original, live copy) of every display edit naming a copy (``carried_to``): the forward's carried pairs and
-    # the rows main paints at another row's place (036 port-n3); each copy's slot is set after the loop.
-    carries = [(int(o), int(c)) for o, c in _v2(ctx).table(
-        "SELECT o.id, CAST(p.body AS INTEGER) FROM messages e JOIN messages o ON o.session_id = e.session_id"
-        " AND o.seq = e.from_seq JOIN parts p ON p.message_id = e.id AND p.ordinal = ? AND p.audience = 'display'"
-        " WHERE e.session_id = ? AND e.kind = 'edit'", (LIVE_CARRY_SLOT, sid)) if int(o) in shown and int(c) in ids]
-    carried = {copy for _original, copy in carries if copy not in shown}
     first: dict[Any, int] = {}
-    slot: dict[int, int] = {}
     later: list[tuple[int, dict[str, Any], bool]] = []  # hidden rows linked to a later shown row, once slots are set
     for row, cells in rows:
         rid = int(row.id)
@@ -258,6 +224,17 @@ def _slots(ctx: Ctx, sid: str, rows: list[tuple[Any, dict[str, Any]]], ids: dict
             later.append((rid, cells, live))
             continue
         slot[rid] = winner
+    return later
+
+
+def _link_live_occurrences(rows: list[tuple[Any, dict[str, Any]]], painted: set[int], slot: dict[int, int]) -> None:
+    """Link each live occurrence of ``painted`` (the shown rows and the carried live copies) into its uid's first
+    occurrence's slot."""
+    from persistence import RowVisibility
+    from persistence.sqlite.conversation._store.uid_projection import is_occurrence
+
+    from session_rules.turns import STEER_DISPLAY_KIND
+
     # A live occurrence sqlite-v2 shows, or the live copy of a pair the forward carried (a shown original whose display
     # edit names it), links into its uid's first occurrence's slot, as the source stored it: ``slot_sql`` keeps a live
     # occurrence at its own id whatever row of a uid it names, and a slot of its own above an archived copy of its
@@ -268,9 +245,17 @@ def _slots(ctx: Ctx, sid: str, rows: list[tuple[Any, dict[str, Any]]], ids: dict
             first_of.setdefault(cells["message_uid"], int(row.id))
     for row, cells in rows:
         rid = int(row.id)
-        if (row.visibility is RowVisibility.ACTIVE and (rid in shown or rid in carried) and is_occurrence(cells)
+        if (row.visibility is RowVisibility.ACTIVE and rid in painted and is_occurrence(cells)
                 and cells.get("display_kind") != STEER_DISPLAY_KIND and first_of[cells["message_uid"]] < rid):
             slot[rid] = first_of[cells["message_uid"]]
+
+
+def _link_carried(rows: list[tuple[Any, dict[str, Any]]], carries: list[tuple[int, int]], carried: set[int],
+                  slot: dict[int, int]) -> None:
+    """Link each carried pair of ``carries`` (shown original, live copy) whose copy is in ``carried``."""
+    from persistence import RowVisibility
+    from persistence.sqlite.conversation._store.uid_projection import is_occurrence
+
     # A summary carrier or a copy of another uid is a row main paints at the original's place: a carrier back-slotted
     # into it (``slot_sql`` keeps a carrier's slot), else a replay the original forward-links to (its group paints at
     # its first archived link), the replay in its own slot (main 89fb4849ebd), else a row of a summary carrier's uid
@@ -289,6 +274,12 @@ def _slots(ctx: Ctx, sid: str, rows: list[tuple[Any, dict[str, Any]]], ids: dict
             slot[original] = copy
         elif by_id[original].get("_compressed_summary") or copy not in live or not is_occurrence(by_id[copy]):
             slot[copy] = original
+
+
+def _link_later(later: list[tuple[int, dict[str, Any], bool]], by_id: dict[int, dict[str, Any]],
+                visible: list[tuple[int, dict[str, Any]]], carries: list[tuple[int, int]], carried: set[int],
+                slot: dict[int, int]) -> None:
+    """Link the hidden rows ``_link_hidden`` left, once every other slot is set."""
     # Each hidden row left for a later shown row: the next one in display order (a shown row's place is its slot)
     # when it holds its own slot, main's pick there is that row itself, not another row the forward painted in it (a
     # forward link moves the slot to the hidden row's place and leaves such a row behind: review port-n4 R1 F1), and
@@ -325,6 +316,55 @@ def _slots(ctx: Ctx, sid: str, rows: list[tuple[Any, dict[str, Any]]], ids: dict
                        and (vcells.get("active") or not live)), None)
         if winner is not None:
             slot[rid] = winner
+
+
+def _slots(ctx: Ctx, sid: str, rows: list[tuple[Any, dict[str, Any]]], ids: dict[int, int]) -> None:
+    """Each rebuilt row's ``display_order``, so main's display read (one row per slot, the live copy, else the
+    newest) shows what the sqlite-v2 display read shows: a shown row holds its own slot; a prune twin (an ALL-only row
+    there) the slot of the row it was pruned from, as main's in-place prune left it; a live or archived row the
+    display hides, the slot of the earliest shown row with the same ``DISPLAY_CELLS``, else (a live steer row holding
+    its turn's prompt, ``_prompt_steer``) the slot of the earlier shown row of that prompt, else of the next shown row
+    in display order when it holds its own slot and main's pick prefers it (``slot_sql`` paints a forward link's group
+    at its first archived link, main 89fb4849ebd, so a later shown row of its role, past other shown rows, would move
+    to the hidden row's place: 036 port-n4), else of the next shown row of its role main's pick prefers. Main's uid projection (``uid_projection.slot_sql``) keeps a later slot
+    only for an archived row and a summary carrier's slot always, so a hidden live row instead gives its own slot to
+    the next live carrier, which shows at the hidden row's place (N2); only a live row main paints does (admitted by
+    ``uid_admit_sql``, not model-only by ``DISPLAY_VISIBLE_SQL``): any other row's slot is no position, and a carrier
+    there would vanish (port-proof attempt 3; review R1 F1). An archived row whose uid's live row is shown
+    (a pair the forward did not carry) keeps its own slot when it is the uid's first occurrence and links into that
+    slot otherwise: main admits only the first occurrence and shows the live row there (``uid_admit_sql``,
+    ``resolve_uid_rows``; main c428737fbc8, 89fb4849ebd), so a slot shared with another row would lose the uid. A
+    live occurrence shown, or the hidden live copy of a pair the forward carried, links into its uid's first
+    occurrence's slot, as the source did: a slot of its own, above an archived copy of the same time, would make it a
+    later copy (``not_a_later_copy_sql``, main c187e96d5ca), so main would show the original, or a uid's other live
+    row alone, in the first occurrence's slot. Any
+    other hidden archived occurrence main does not admit (``uid_projection.choose``) keeps its own slot, as the source
+    stored it, never a later row's: main's ``slot_sql`` paints a slot at its earliest archived link, and a row it does
+    not admit holds no place, so the later row would vanish (port-proof attempt 2). ``rows`` are ``(row, legacy
+    cells)`` in log order."""
+    from persistence import SessionId
+    from persistence.conversation.messages import TranscriptRead, TranscriptView
+
+    from ..conversation._messages_rows import LIVE_CARRY_SLOT
+
+    shown = {int(r.id) for r in _api(ctx).messages.read_transcript(SessionId(sid),
+                                                                   TranscriptRead(view=TranscriptView.DISPLAY))}
+    twins = {int(r[0]): int(r[1]) for r in _v2(ctx).table(
+        "SELECT e.id, t.id FROM messages e JOIN messages t ON t.session_id = e.session_id AND t.seq = e.to_seq"
+        " WHERE e.session_id = ? AND e.kind = 'edit' AND e.edit_op = 'prune_rewrite'", (sid,))}
+    visible = [(int(row.id), cells) for row, cells in rows if int(row.id) in shown]
+    # (shown original, live copy) of every display edit naming a copy (``carried_to``): the forward's carried pairs and
+    # the rows main paints at another row's place (036 port-n3); each copy's slot is set by ``_link_carried``.
+    carries = [(int(o), int(c)) for o, c in _v2(ctx).table(
+        "SELECT o.id, CAST(p.body AS INTEGER) FROM messages e JOIN messages o ON o.session_id = e.session_id"
+        " AND o.seq = e.from_seq JOIN parts p ON p.message_id = e.id AND p.ordinal = ? AND p.audience = 'display'"
+        " WHERE e.session_id = ? AND e.kind = 'edit'", (LIVE_CARRY_SLOT, sid)) if int(o) in shown and int(c) in ids]
+    carried = {copy for _original, copy in carries if copy not in shown}
+    slot: dict[int, int] = {}
+    later = _link_hidden(rows, ids, shown, carried, twins, visible, slot)
+    _link_live_occurrences(rows, shown | carried, slot)
+    _link_carried(rows, carries, carried, slot)
+    _link_later(later, {int(row.id): cells for row, cells in rows}, visible, carries, carried, slot)
     for rid, new in ids.items():
         ctx.conn.execute("UPDATE messages SET display_order = ? WHERE id = ?", (ids[slot.get(rid, rid)], new))
 

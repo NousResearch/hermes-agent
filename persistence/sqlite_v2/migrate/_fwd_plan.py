@@ -447,11 +447,11 @@ def _legacy_display_slots(src: Any, sid: str) -> tuple[_Slots, dict[int, tuple]]
                     if (group := uids.get(row["message_uid"])) is not None and main_display.is_occurrence(row)}
     best: dict[bytes, tuple[int, int]] = {}
     for row in rows:
-        if _is_model_only_row(None, row):  # type: ignore[arg-type]
+        if _is_model_only_row(None, row):  # ty: ignore[invalid-argument-type]  # holder unread
             continue
         identity = _display_identity(("slot", row["id"]) if copies and (
             not row["message_uid"] or main_display.is_occurrence(row))
-            else _display_dedupe_key(None, row))  # type: ignore[arg-type]
+            else _display_dedupe_key(None, row))  # ty: ignore[invalid-argument-type]  # holder unread
         groups.setdefault(identity, []).append(int(row["id"]))
         best[identity] = max(best.get(identity, (-1, -1)), (int(row["active"]), int(row["id"])))
     return [(shown_as.get(best[identity][1], best[identity][1]), ids) for identity, ids in groups.items()], cells

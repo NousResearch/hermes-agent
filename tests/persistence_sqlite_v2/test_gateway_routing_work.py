@@ -20,9 +20,12 @@ from persistence.authority.subagents import (
 from persistence.gateway.hosted_rooms import HostedTaskIdentity
 from persistence.sqlite_v2.gateway import hosted_room_driver as driver_module
 from persistence.sqlite_v2.gateway import hosted_rooms as hosted_rooms_module
-from tests.persistence_sqlite_v2.test_gateway_coordination_work import (
-    DEAD, MEMBERS, OWNER, _clean, cost, home, raw, store,
-)
+from tests.persistence_sqlite_v2 import test_gateway_coordination_work as coordination
+from tests.persistence_sqlite_v2.test_gateway_coordination_work import DEAD, MEMBERS, OWNER, _clean, cost, raw
+
+# The fixtures of ``test_gateway_coordination_work``, bound here so this module's tests resolve them.
+home = coordination.home
+store = coordination.store
 
 S = SubagentState
 

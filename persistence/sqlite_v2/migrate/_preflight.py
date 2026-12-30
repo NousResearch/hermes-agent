@@ -321,7 +321,7 @@ def finish_uid_backfill(state_db: Path) -> None:
     with closing(sqlite3.connect(str(state_db), isolation_level=None)) as conn:
         cursor = conn.cursor()
         while _schema._meta_row(cursor, _schema._MESSAGE_UID_BACKFILL_DONE) is None:
-            _schema._advance_message_uid_backfill(_InlineMeta(), cursor)  # type: ignore[arg-type]
+            _schema._advance_message_uid_backfill(_InlineMeta(), cursor)  # ty: ignore[invalid-argument-type]  # set_meta only
 
 
 def wal_empty(path: Path) -> bool:

@@ -14,7 +14,6 @@ import pytest
 from persistence.conversation.messages import ConversationRequest, NewMessage, TranscriptRead, TranscriptView
 from persistence.core.identity import SessionId
 from tests.persistence_sqlite_v2.test_runtime_v2 import P, begin, local, receipt
-from tests.persistence_sqlite_v2.test_stmt_budgets import store
 
 MOVED = ("20261228_101112_0a1b2c3d", "20261228_111213_1a2b3c4d")
 

@@ -28,7 +28,7 @@ from persistence.conversation.usage import TokenCounts, UsageDelta
 from persistence.sqlite_v2 import sql_registry
 from persistence.sqlite_v2.conversation import _session_graph, _session_listing, _session_rows, _session_writes
 from persistence.sqlite_v2.projections import rollup
-from tests.persistence_sqlite_v2.test_stmt_budgets import _traced_connections, measuring, store
+from tests.persistence_sqlite_v2.test_stmt_budgets import _traced_connections, measuring
 
 
 def _names(window: Any) -> list[str]:

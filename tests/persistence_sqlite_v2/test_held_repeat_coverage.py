@@ -17,7 +17,6 @@ from gateway.run import _build_gateway_agent_history
 from persistence import RowVisibility
 from persistence.conversation.messages import ConversationRequest, NewMessage, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import NewSession
-from tests.persistence_sqlite_v2.test_stmt_budgets import store
 
 SID = "sid"
 SUMMARY = {"role": "user", "content": "SUMMARY"}

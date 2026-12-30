@@ -17,6 +17,11 @@ HOST_MANAGED_ROOT_DIRS = frozenset({"portal-recovery", "lost+found"})
 # (``persistence/sqlite_v2/migrate/_layout.py``). They hold the profile's chats, so a full clone leaves them out.
 KEPT_STORE_PREFIXES = ("state.db.pre-v2-", "state.db.v2-", "state.db.rollback-staging")
 
+# A sqlite-v2 store's other two files: without the state.db they belong to, a clone's store will not open.
+STORE_SIDE_FILES = frozenset({
+    "payloads.db", "payloads.db-wal", "payloads.db-shm", "projections.db", "projections.db-wal", "projections.db-shm",
+})
+
 # Frozen copies of provider plugins that Hermes processes import from (``providers.plugin_reload``), as path parts
 # relative to the Hermes root: one directory per process, live or left by a crash, rebuilt from ``plugins/``.
 PROVIDER_PLUGIN_SNAPSHOT_PARTS = ("runtime", "provider-plugins")

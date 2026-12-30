@@ -3,6 +3,7 @@
 ``zip_write`` adds a file to an archive and drops a member whose write failed.
 ``sandbox`` handles the files of a terminal sandbox, whose container can change them meanwhile.
 ``folder`` holds a folder open so that no link can redirect the use of its entries.
+``store`` orders the session store's files; import it directly (``backup_restore``, which it needs, imports this package).
 ``file_mode`` decides the permission bits of a restored file.
 """
 

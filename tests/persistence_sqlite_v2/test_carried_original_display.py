@@ -11,16 +11,13 @@ from __future__ import annotations
 
 import json
 import time
-from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 import pytest
 
-import persistence_assembly
 from persistence import SessionId
 from persistence.conversation.messages import ConversationRequest, NewMessage, TranscriptRead, TranscriptView, Watermark
 from persistence.conversation.sessions import NewSession
-from persistence.sqlite_v2._backend import SQLiteV2Backend
 from persistence.sqlite_v2.conversation._messages_log import append_edit
 from persistence.sqlite_v2.conversation._parts import Part, slot_part, unset_part_at
 from session_rules.turns import SUMMARY_PREFIX
@@ -28,28 +25,6 @@ from session_rules.turns import SUMMARY_PREFIX
 ALL = TranscriptRead(view=TranscriptView.ALL)
 DISPLAY = TranscriptRead(view=TranscriptView.DISPLAY)
 META = {"origin": "desktop"}
-
-
-@pytest.fixture
-def v2(tmp_path: Path) -> Iterator[Any]:
-    home = tmp_path / "v2"
-    home.mkdir()
-    scope = persistence_assembly.profile_scope(home=home)
-    backend = SQLiteV2Backend({scope.hermes_home_key: home / "state.db"})
-    handle = backend.open(scope)
-    handle.ready()
-    try:
-        yield handle
-    finally:
-        backend.close()
-
-
-@pytest.fixture
-def legacy(tmp_path: Path) -> Iterator[Any]:
-    home = tmp_path / "legacy"
-    home.mkdir()
-    with persistence_assembly.open_persistence(persistence_assembly.profile_scope(home=home), eager=True) as handle:
-        yield handle
 
 
 def _carried(store: Any, sid: str, *, copy_kind: Any = None, copy_meta: Any = META, q2_meta: Any = META) -> list:

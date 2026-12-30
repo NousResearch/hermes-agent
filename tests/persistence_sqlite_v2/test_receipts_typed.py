@@ -22,7 +22,6 @@ import pytest
 from persistence.sqlite_v2.authority._runtime_picks import _BRANCHED_AT, picks_on
 from persistence.sqlite_v2.ddl.state import RECEIPT_TYPED, receipt_typed, receipt_typed_text
 from tests.persistence_sqlite_v2.test_delete_v2 import create, raw, write
-from tests.persistence_sqlite_v2.test_stmt_budgets import store  # the store fixture
 
 
 def _last(key: str, value: str = "j1.value") -> str:

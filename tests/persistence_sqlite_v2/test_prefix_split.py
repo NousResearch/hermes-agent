@@ -24,8 +24,6 @@ from persistence.conversation.usage import BillingRoute, TokenCounts, UsageDelta
 from persistence.sqlite_v2 import sql_registry
 from persistence.sqlite_v2._holder import StoreHolder
 from persistence.sqlite_v2.admin import V2ProfileRepairAdmin, V2StoreAdmin, _holders
-# The store fixture (a fresh sqlite-v2 store handle) comes with the budget helpers.
-from tests.persistence_sqlite_v2.test_stmt_budgets import store
 from tests.persistence_sqlite_v2.test_workers_session import Worker
 from tests.persistence_sqlite_v2 import statement_counting
 

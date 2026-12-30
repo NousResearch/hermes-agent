@@ -159,7 +159,9 @@ def _rewrite_resolved_user_home(command: str) -> str:
         paths += [spelling for path in list(paths) if path for spelling in _msys_drive_spellings(path)]
     except Exception:
         return command
-    return _fold_home_prefixes(command, paths, "~")
+    command = _fold_home_prefixes(command, paths, "~")
+    # The bare home too: `rm -rf /home/me` is `rm -rf ~`, which the hardline floor refuses.
+    return _fold_bare_homes(command, paths, "~")
 
 
 def _rewrite_resolved_hermes_home(command: str) -> str:
@@ -175,10 +177,15 @@ def _rewrite_resolved_hermes_home(command: str) -> str:
     command = _fold_home_prefixes(command, paths, "~/.hermes")
     # The prefix fold needs a child tail; fold the bare home word too (`mv /opt/data /tmp/x`) so the
     # Hermes-home rules see it.
+    return _fold_bare_homes(command, paths, "~/.hermes")
+
+
+def _fold_bare_homes(command: str, paths, replacement: str) -> str:
+    """Fold each of *paths* standing alone as a shell word to *replacement*, longest first."""
     for path in dict.fromkeys(sorted((p for p in paths if p), key=len, reverse=True)):
         pattern = _bare_home_fold_regex(path)
         if pattern is not None:
-            command = _fold_matches(pattern, command, lambda _m: "~/.hermes")
+            command = _fold_matches(pattern, command, lambda _m: replacement)
     return command
 
 

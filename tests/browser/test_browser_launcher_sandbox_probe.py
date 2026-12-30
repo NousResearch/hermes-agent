@@ -30,7 +30,7 @@ _FAKE = textwrap.dedent('''\
         with open({probes!r}, "a") as f:
             f.write("sandboxed\\n")
         if not {sandbox_ok}:
-            sys.stderr.write("[1:1:FATAL:zygote_host_impl_linux.cc(128)] No usable sandbox! ...\\n")
+            sys.stderr.write({refusal!r} + "\\n")
             sys.stderr.write("#0 0x5611e27941ea (/opt/chromium/chrome+0x47001e9)\\n" * 40)
             sys.exit(134)
     os.makedirs(udd, exist_ok=True)
@@ -42,10 +42,14 @@ _FAKE = textwrap.dedent('''\
 ''')
 
 
-def _fake(tmp_path: Path, *, sandbox_ok: bool) -> tuple[Path, Path]:
+_NO_USABLE_SANDBOX = "[1:1:FATAL:zygote_host_impl_linux.cc(128)] No usable sandbox! ..."
+
+
+def _fake(tmp_path: Path, *, sandbox_ok: bool, refusal: str = _NO_USABLE_SANDBOX) -> tuple[Path, Path]:
     name = "chromium-with-userns-grant" if sandbox_ok else "chromium-without-userns-grant"
     script, probes = tmp_path / name, tmp_path / f"{name}.probes"
-    script.write_text(_FAKE.format(python=sys.executable, probes=str(probes), sandbox_ok=sandbox_ok))
+    script.write_text(_FAKE.format(python=sys.executable, probes=str(probes), sandbox_ok=sandbox_ok,
+                                   refusal=refusal))
     script.chmod(0o755)
     return script, probes
 
@@ -135,6 +139,28 @@ def test_a_sandbox_failure_names_the_way_out(restricted_host, tmp_path):
     exe, _ = _fake(tmp_path, sandbox_ok=False)
     browser, err = launcher.launch_chromium("own", executable=str(exe), sandbox_bypass=False, env=dict(os.environ))
     assert browser is None and "No usable sandbox" in err and "browser.chromium_args" in err
+
+
+_CREDENTIALS = "[1:1:1230/050145.5:FATAL:sandbox/linux/services/credentials.cc:131] Check failed: . : "
+_NAMESPACE = "Failed to move to new namespace: PID namespaces supported, Network namespace supported, but failed: errno = "
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize(("said", "standing"), [
+    (_CREDENTIALS + "Permission denied (13)", True),
+    (_CREDENTIALS + "Resource temporarily unavailable (11)", False),
+    (_NAMESPACE + "Operation not permitted", True),
+    (_NAMESPACE + "Resource temporarily unavailable", False),
+])
+def test_every_wording_of_a_refusal_is_remembered_and_a_passing_failure_is_not(restricted_host, tmp_path, said, standing):
+    """Not every Chromium says ``No usable sandbox``; the same line with another errno (a process limit) may
+    not come back at the next launch."""
+    exe, probes = _fake(tmp_path, sandbox_ok=False, refusal=said)
+    assert [launcher.sandbox_bypass_for(str(exe)) for _ in range(2)] == [True, True]
+    assert _sandboxed_starts(probes) == (1 if standing else 2)
+    _, err = launcher.launch_chromium("own", executable=str(exe), sandbox_bypass=False, env=dict(os.environ))
+    if standing:
+        assert said in err and "add --no-sandbox to browser.chromium_args" in err
 
 
 @pytest.mark.platforms("linux")

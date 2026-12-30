@@ -62,8 +62,13 @@ _MIN_FIRST_LAUNCH_TIMEOUT_S = 120
 _UNRESPONSIVE_WAIT_S = 10  # how long a live browser whose endpoint went silent (paused, swapped out) is waited for
 _POLL_INTERVAL_S = 0.1
 _STDERR_TAIL_CHARS = 1500
-# Chromium's own words for a sandbox it cannot set up (no user namespaces; a helper that is not setuid root).
-_SANDBOX_REFUSAL = re.compile(r".*(?:No usable sandbox|SUID sandbox helper).*")
+# Chromium's own words for a sandbox it will not start without: no user namespaces, a helper that is not setuid
+# root, root, namespaces a container's policy refuses, or that AppArmor does (credentials.cc with errno 1 or 13).
+# Another errno in the last two, such as a process limit, is not the sandbox's. Its logs mention the sandbox in
+# harmless lines too.
+_SANDBOX_REFUSED = re.compile(r"No usable sandbox|SUID sandbox helper|without --no-sandbox"
+                              r"|Failed to move to new namespace[^\n]*(?:Operation not permitted|Permission denied)"
+                              r"|FATAL:[^\]\s]*credentials\.cc[^\n]*\((?:1|13)\)")
 _NO_ENDPOINT_IN_TIME = "Chromium did not expose a DevTools endpoint in time."
 
 
@@ -240,7 +245,7 @@ def _probe_sandbox(executable: str, env: Optional[dict]) -> Optional[bool]:
     logger.info("browser: %s did not start with its sandbox on this host; starting it with %s", executable,
                 " ".join(CHROMIUM_SANDBOX_BYPASS_ARGS))
     logger.debug("browser: that sandboxed start said: %s", err)
-    return False if err == _NO_ENDPOINT_IN_TIME or _SANDBOX_REFUSAL.search(err or "") else None
+    return False if err == _NO_ENDPOINT_IN_TIME or _SANDBOX_REFUSED.search(err or "") else None
 
 
 def _chromium_missing_hint() -> str:
@@ -438,30 +443,16 @@ def _log_tail(user_data_dir: str) -> str:
         return ""
     tail = log[-_STDERR_TAIL_CHARS:]
     # The stack trace Chromium prints after a sandbox refusal is longer than the tail: keep the line that says why.
-    refusal = _SANDBOX_REFUSAL.search(log)
-    return tail if refusal is None or refusal[0] in tail else f"{refusal[0]}\n{tail}"
+    refused = _SANDBOX_REFUSED.search(log)
+    if refused is None:
+        return tail
+    line = log[log.rfind("\n", 0, refused.start()) + 1:].partition("\n")[0]
+    return tail if line in tail else f"{line}\n{tail}"
 
 
 _SANDBOX_REQUIRED_HINT = (" Chromium's sandbox could not start, and browser.chromium_sandbox is 'required', so it was not "
                           "started without one. Run Hermes as a non-root user on a host that allows unprivileged user "
                           "namespaces, or set browser.chromium_sandbox: auto.")
-
-
-# Chromium's own words for a sandbox it will not start without: no user namespaces, a helper that is not setuid
-# root, root, namespaces a container's policy refuses, or that AppArmor does (credentials.cc with errno 1 or 13;
-# other errors there, such as a process limit, are not the sandbox's). Its logs mention the sandbox in harmless
-# lines too.
-_SANDBOX_REFUSED = re.compile(rb"No usable sandbox|SUID sandbox helper|without --no-sandbox|Failed to move to new namespace"
-                              rb"|FATAL:[^\]\s]*credentials\.cc[^\n]*\((?:1|13)\)")
-
-
-def _launch_log_names_sandbox(user_data_dir: str) -> bool:
-    """Whether Chromium's whole startup log says it refused to start for its sandbox: the stack trace it
-    prints after that is longer than the tail an error quotes."""
-    try:
-        return _SANDBOX_REFUSED.search(Path(user_data_dir, _LAUNCH_LOG).read_bytes()) is not None
-    except OSError:
-        return False
 
 
 def _wait_for_devtools(proc: subprocess.Popen, user_data_dir: str, deadline: float) -> tuple[Optional[tuple[int, str]], Optional[str]]:
@@ -472,10 +463,11 @@ def _wait_for_devtools(proc: subprocess.Popen, user_data_dir: str, deadline: flo
         rc = proc.poll()
         if rc is not None:
             tail = _log_tail(user_data_dir)
+            refused = _SANDBOX_REFUSED.search(tail) is not None
             hint = (" Chromium's sandbox could not start; add --no-sandbox to browser.chromium_args."
-                    if "sandbox" in tail.lower() else "")
+                    if refused or "sandbox" in tail.lower() else "")
             if chromium_sandbox_required():
-                hint = _SANDBOX_REQUIRED_HINT if _launch_log_names_sandbox(user_data_dir) else ""
+                hint = _SANDBOX_REQUIRED_HINT if refused else ""
             return None, f"Chromium exited with code {rc} during startup.{hint}" + (f"\n{tail}" if tail else "")
         if time.monotonic() >= deadline:
             return None, _NO_ENDPOINT_IN_TIME

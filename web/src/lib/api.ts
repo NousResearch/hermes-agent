@@ -216,25 +216,7 @@ export async function fetchJSON<T = unknown>(
     } catch {
       /* non-JSON 401 — let it fall through */
     }
-    if (
-      (body.error === "unauthenticated" || body.error === "session_expired") &&
-      body.login_url
-    ) {
-      // Preserve where the user was so /auth/callback can land them back
-      // after re-auth. The gate's login_url already carries a ``next=``
-      // built from the request path, but the SPA may be deep inside a
-      // SPA route the gate never saw — e.g. a hash route or a client-side
-      // /sessions/<id> deep link. Save the current location as a
-      // fallback the post-login handler can read.
-      try {
-        sessionStorage.setItem(
-          "hermes.lastLocation",
-          window.location.pathname + window.location.search,
-        );
-      } catch {
-        /* SSR / privacy mode — ignore */
-      }
-      window.location.assign(body.login_url);
+    if (redirectOnAuthLoginUrl(body)) {
       // Never resolve — the page is about to unload.
       return new Promise<T>(() => {});
     }
@@ -294,13 +276,25 @@ function pluginPath(name: string): string {
  * Tickets are single-use and TTL=30s — every WS connect attempt must
  * fetch a fresh ticket.
  */
+function redirectOnAuthLoginUrl(body: { error?: string; login_url?: string }): boolean {
+  if ((body.error !== "unauthenticated" && body.error !== "session_expired") || !body.login_url) {
+    return false;
+  }
+  try {
+    sessionStorage.setItem("hermes.lastLocation", window.location.pathname + window.location.search);
+  } catch { /* SSR / privacy mode */ }
+  window.location.assign(body.login_url);
+  return true;
+}
+
 export async function getWsTicket(): Promise<{ ticket: string; ttl_seconds: number }> {
-  const res = await fetch(`${BASE}/api/auth/ws-ticket`, {
-    method: "POST",
-    credentials: "include",
-  });
+  const res = await fetch(`${BASE}/api/auth/ws-ticket`, { method: "POST", credentials: "include" });
   if (!res.ok) {
-    throw apiErrorFromResponse(res.status, await res.text().catch(() => ""), "/api/auth/ws-ticket");
+    const text = await res.text().catch(() => "");
+    if (res.status === 401) {
+      try { redirectOnAuthLoginUrl(JSON.parse(text)); } catch { /* non-JSON 401 */ }
+    }
+    throw apiErrorFromResponse(res.status, text, "/api/auth/ws-ticket");
   }
   return res.json();
 }

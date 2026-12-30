@@ -115,5 +115,32 @@ def test_audit_redacts_token_like_fields(profile_home):
         assert forbidden not in raw, f"token-like value leaked into audit log: {forbidden}"
 
 
+def test_audit_coalesces_repeated_session_rejected(profile_home, monkeypatch):
+    """Repeated identical session_rejected events within the dedup window coalesce
+    to one initial line + a summary carrying ``suppressed=<N>`` once the window elapses."""
+    import hermes_cli.dashboard_auth.audit as audit_module
 
+    audit_module.clear_audit_dedup_state()
+    clock = [1000.0]
+    monkeypatch.setattr(audit_module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(audit_module, "_REJECT_DEDUP_WINDOW_S", 60.0)
 
+    for _ in range(5):
+        audit_log(AuditEvent.SESSION_REJECTED, reason="no_cookie", path="/api/auth/ws-ticket", ip="10.0.0.1")
+    lines = (profile_home / "logs" / "dashboard-auth.log").read_text().splitlines()
+    assert len(lines) == 1
+    assert "suppressed" not in json.loads(lines[0])
+
+    # Different path or IP is NOT suppressed.
+    audit_log(AuditEvent.SESSION_REJECTED, reason="no_cookie", path="/api/status", ip="10.0.0.1")
+    lines = (profile_home / "logs" / "dashboard-auth.log").read_text().splitlines()
+    assert len(lines) == 2
+
+    # Once the window passes, next identical event emits suppressed=4.
+    clock[0] += 61.0
+    audit_log(AuditEvent.SESSION_REJECTED, reason="no_cookie", path="/api/auth/ws-ticket", ip="10.0.0.1")
+    lines = (profile_home / "logs" / "dashboard-auth.log").read_text().splitlines()
+    assert len(lines) == 3
+    last = json.loads(lines[-1])
+    assert last["suppressed"] == 4
+    audit_module.clear_audit_dedup_state()

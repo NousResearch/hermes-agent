@@ -1187,11 +1187,12 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
         setReconnectNonce((n) => n + 1);
       }, delayMs);
     };
-    // Give up on the ticket phase and hand off to the ordinary backoff.
-    const failTicketAttempt = () => {
+    // Give up on the ticket phase; 401/403 auth rejections stop retrying.
+    const failTicketAttempt = (terminalAuth = false) => {
       ticketSuperseded = true;
       clearTicketTimer();
       connectInFlightRef.current = false;
+      if (terminalAuth) { setPtyState("closed"); return; }
       scheduleReconnect(null);
     };
     void (async () => {
@@ -1214,10 +1215,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
 
       ticketTimer = setTimeout(() => {
         ticketTimer = null;
-        if (unmounting || ticketSuperseded) {
-          return;
-        }
-        failTicketAttempt();
+        if (!unmounting && !ticketSuperseded) failTicketAttempt();
       }, PTY_TICKET_TIMEOUT_MS);
 
       let url: string;
@@ -1226,7 +1224,8 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
       } catch (err) {
         if (unmounting || ticketSuperseded) return;
         console.warn(`[chat] PTY ticket request failed: ${errorMessage(err)}`);
-        failTicketAttempt();
+        const st = (err as { status?: unknown } | null)?.status;
+        failTicketAttempt(st === 401 || st === 403);
         return;
       }
       if (unmounting || ticketSuperseded) return;

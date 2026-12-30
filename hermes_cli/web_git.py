@@ -432,41 +432,55 @@ def _assert_no_git_operation_in_progress(cwd: str) -> None:
             raise RuntimeError("Cannot revert all changes while a git merge, rebase, cherry-pick, or revert is in progress")
 
 
-def _parse_staged_renames(porcelain_v2_z: str) -> list[tuple[str, str]]:
-    records = porcelain_v2_z.split("\0")
+def _parse_diff_cached_renames(raw: str) -> list[tuple[str, str]]:
+    records = raw.split("\0")
     pairs: list[tuple[str, str]] = []
     idx = 0
     while idx < len(records):
-        rec = records[idx]
+        status = records[idx]
         idx += 1
-        if not rec.startswith("2 "):
+        if not status:
             continue
-        parts = rec.split(" ")
-        xy = parts[1] if len(parts) > 1 else ""
-        dest = " ".join(parts[9:])
-        src = records[idx] if idx < len(records) else ""
-        idx += 1
-        if xy.startswith("R") and dest and src:
-            pairs.append((dest, src))
+        if status.startswith(("R", "C")):
+            src = records[idx] if idx < len(records) else ""
+            dest = records[idx + 1] if idx + 1 < len(records) else ""
+            idx += 2
+            if status.startswith("R") and src and dest:
+                pairs.append((dest, src))
+        else:
+            idx += 1
     return pairs
 
 
 def _resolve_staged_rename_sources_for_revert(
     cwd: str, file_path: str | None, staged_before: set[str]
 ) -> list[str]:
-    raw = _git_ok(cwd, ["status", "--porcelain=v2", "-z", "--untracked-files=no"])
+    # Index-only diff avoids running unrelated working-tree clean filters.
+    code, raw, _ = _git_write(cwd, ["diff", "--cached", "--name-status", "-M", "-z"])
+    if code != 0:
+        return []
     return [
         src
-        for dest, src in _parse_staged_renames(raw)
+        for dest, src in _parse_diff_cached_renames(raw)
         if (dest == file_path if file_path else dest in staged_before)
     ]
+
+
+def _assert_rename_sources_unobstructed(top: Path, sources: list[str]) -> None:
+    for src in sources:
+        try:
+            os.lstat(top / src)
+        except FileNotFoundError:
+            continue
+        except NotADirectoryError as exc:
+            raise RuntimeError(f"A file prevents restoring {src}") from exc
 
 
 def _entry_exists_on_disk(path: Path) -> bool:
     try:
         os.lstat(path)
         return True
-    except OSError:
+    except FileNotFoundError:
         return False
 
 
@@ -480,6 +494,9 @@ def review_revert(cwd: str, file_path: str | None) -> dict:
     target = ["--", f":(top,literal){file_path}" if file_path else "."]
     staged_before = [p for p in _git_ok(cwd, ["ls-files", "--full-name", "-z", *target]).split("\0") if p]
     rename_sources = _resolve_staged_rename_sources_for_revert(cwd, file_path, set(staged_before))
+    top = Path(_git_ok(cwd, ["rev-parse", "--show-toplevel"]).rstrip("\r\n") or cwd) if (rename_sources or staged_before) else Path(cwd)
+    if rename_sources:
+        _assert_rename_sources_unobstructed(top, rename_sources)
     # Unstage first: ``checkout`` cannot restore a staged new file (it is not in HEAD)
     # and ``clean`` skips whatever the index holds, so reverting one did nothing. A
     # repository without commits just ends with an empty index.
@@ -494,7 +511,14 @@ def review_revert(cwd: str, file_path: str | None) -> dict:
     # `clean -fd` leaves it on disk after reset. Remove only those exact staged
     # additions in bounded batches without touching unrelated ignored files.
     tracked_set = set(tracked_after)
-    staged_additions = [f":(top,literal){p}" for p in staged_before if p not in tracked_set]
+    # Only pass remaining non-directory files/symlinks to ``clean -fdx`` so a
+    # replacement directory at a previously staged file path never loses ignored
+    # children inside it.
+    staged_additions = [
+        f":(top,literal){p}"
+        for p in staged_before
+        if p not in tracked_set and ((top / p).is_symlink() or (top / p).is_file())
+    ]
     for batch in _batch_pathspecs(staged_additions):
         _git_ok(cwd, ["clean", "-fdx", "--", *batch])
     # Restore the source end of any staged rename pair so reverting the renamed
@@ -502,13 +526,11 @@ def review_revert(cwd: str, file_path: str | None) -> dict:
     # AFTER `clean` removed the destination handles case-only renames on both
     # case-insensitive and case-sensitive filesystems, plus recreated files,
     # hardlinks, and symlinks: any distinct entry still on disk is preserved.
-    if rename_sources:
-        top = Path(_git_ok(cwd, ["rev-parse", "--show-toplevel"]).strip() or cwd)
-        for src in rename_sources:
-            src_spec = f":(top,literal){src}"
-            _git_ok(cwd, ["reset", "-q", "HEAD", "--", src_spec])
-            if not _entry_exists_on_disk(top / src):
-                _git_ok(cwd, ["checkout", "HEAD", "--", src_spec])
+    for src in rename_sources:
+        src_spec = f":(top,literal){src}"
+        _git_ok(cwd, ["reset", "-q", "HEAD", "--", src_spec])
+        if not _entry_exists_on_disk(top / src):
+            _git_ok(cwd, ["checkout", "HEAD", "--", src_spec])
     return {"ok": True}
 
 

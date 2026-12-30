@@ -1241,6 +1241,39 @@ test('revert restores both ends of a staged rename without overwriting a recreat
   }
 })
 
+test('revert all keeps ignored children of a replaced file', async () => {
+  const dir = makeRepo()
+  const entry = path.join(dir, 'conf')
+
+  fs.writeFileSync(path.join(dir, '.gitignore'), '*.ignored\n')
+  fs.writeFileSync(entry, 'staged')
+  execFileSync('git', ['add', 'conf', '.gitignore'], { cwd: dir })
+  execFileSync('git', ['commit', '-qm', 'ignore local files', '--', '.gitignore'], { cwd: dir })
+  fs.unlinkSync(entry)
+  fs.mkdirSync(entry)
+  fs.writeFileSync(path.join(entry, 'local.ignored'), 'keep')
+
+  await reviewRevert(dir, null, 'git')
+  assert.ok(fs.existsSync(path.join(entry, 'local.ignored')))
+})
+
+test('revert refuses to replace a file at a rename source parent', async () => {
+  const dir = makeRepo()
+  const parent = path.join(dir, 'run')
+
+  fs.mkdirSync(parent)
+  fs.writeFileSync(path.join(parent, 'a'), 'original')
+  execFileSync('git', ['add', 'run/a'], { cwd: dir })
+  execFileSync('git', ['commit', '-qm', 'nested file'], { cwd: dir })
+  execFileSync('git', ['mv', 'run/a', 'a'], { cwd: dir })
+  fs.rmdirSync(parent)
+  fs.writeFileSync(parent, 'keep')
+
+  await assert.rejects(reviewRevert(dir, 'a', 'git'), /obstructed/)
+  assert.equal(fs.readFileSync(parent, 'utf8'), 'keep')
+  assert.ok(fs.existsSync(path.join(dir, 'a')))
+})
+
 test('revert all refuses when a merge or sequencer operation is in progress', async () => {
   const dir = makeRepo()
 

@@ -328,6 +328,35 @@ def test_revert_restores_both_ends_of_a_staged_rename_and_preserves_recreated_so
         assert (repo / "a.txt").read_text(encoding="utf-8") == "case-recreated\n"
 
 
+def test_revert_all_keeps_ignored_children_of_replaced_file(client, repo):
+    (repo / ".gitignore").write_text("*.ignored\n", encoding="utf-8")
+    entry = repo / "conf"
+    entry.write_text("staged", encoding="utf-8")
+    _git(repo, "add", "conf", ".gitignore")
+    _git(repo, "commit", "-qm", "ignore local files", "--", ".gitignore")
+    entry.unlink()
+    entry.mkdir()
+    (entry / "local.ignored").write_text("keep", encoding="utf-8")
+
+    client.post("/api/git/review/revert", json={"path": str(repo), "file": None}).raise_for_status()
+    assert (entry / "local.ignored").exists()
+
+
+def test_revert_rename_keeps_file_at_source_parent(client, repo):
+    (repo / "run").mkdir()
+    (repo / "run" / "a").write_text("original", encoding="utf-8")
+    _git(repo, "add", "run/a")
+    _git(repo, "commit", "-qm", "nested file")
+    _git(repo, "mv", "run/a", "a")
+    (repo / "run").rmdir()
+    (repo / "run").write_text("keep", encoding="utf-8")
+
+    result = client.post("/api/git/review/revert", json={"path": str(repo), "file": "a"})
+    assert result.status_code == 400
+    assert (repo / "run").read_text(encoding="utf-8") == "keep"
+    assert (repo / "a").exists()
+
+
 def test_revert_all_refuses_while_merge_or_sequencer_is_in_progress(client, repo):
     (repo / "incoming.txt").write_text("theirs\n", encoding="utf-8")
     _git(repo, "add", "incoming.txt")

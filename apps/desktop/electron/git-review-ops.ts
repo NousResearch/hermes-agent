@@ -636,26 +636,26 @@ async function assertNoGitOperationInProgress(cwd: string, git: SimpleGit): Prom
   }
 }
 
-function parseStagedRenames(porcelainV2Z: string): Array<{ dest: string; src: string }> {
-  const records = porcelainV2Z.split('\0')
+function parseDiffCachedRenames(raw: string): Array<{ dest: string; src: string }> {
+  const records = raw.split('\0')
   const pairs: Array<{ dest: string; src: string }> = []
 
-  for (let i = 0; i < records.length; i += 1) {
-    const rec = records[i]
+  for (let i = 0; i < records.length; ) {
+    const status = records[i++]
 
-    if (!rec.startsWith('2 ')) {
+    if (!status) {
       continue
     }
 
-    const parts = rec.split(' ')
-    const xy = parts[1] ?? ''
-    const dest = parts.slice(9).join(' ')
-    const src = records[i + 1] ?? ''
+    if (status.startsWith('R') || status.startsWith('C')) {
+      const src = records[i++] ?? ''
+      const dest = records[i++] ?? ''
 
-    i += 1
-
-    if (xy[0] === 'R' && dest && src) {
-      pairs.push({ dest, src })
+      if (status.startsWith('R') && src && dest) {
+        pairs.push({ dest, src })
+      }
+    } else {
+      i += 1
     }
   }
 
@@ -667,11 +667,31 @@ async function resolveStagedRenameSourcesForRevert(
   filePath: null | string,
   stagedBeforeSet: ReadonlySet<string>
 ): Promise<string[]> {
-  const raw = await git.raw(['status', '--porcelain=v2', '-z', '--untracked-files=no'])
+  // Index-only diff avoids running unrelated working-tree clean filters.
+  let raw = ''
 
-  return parseStagedRenames(raw)
+  try {
+    raw = await git.raw(['diff', '--cached', '--name-status', '-M', '-z'])
+  } catch {
+    // Unborn HEAD has no commits to diff against (and therefore no renames from HEAD).
+    return []
+  }
+
+  return parseDiffCachedRenames(raw)
     .filter(({ dest }) => (filePath ? dest === filePath : stagedBeforeSet.has(dest)))
     .map(({ src }) => src)
+}
+
+async function assertRenameSourcesUnobstructed(top: string, sources: string[]): Promise<void> {
+  for (const src of sources) {
+    try {
+      await fs.lstat(path.join(top, src))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        throw new Error(`Cannot restore renamed source "${src}": path parent is obstructed`)
+      }
+    }
+  }
 }
 
 async function entryExistsOnDisk(fullPath: string): Promise<boolean> {
@@ -679,8 +699,12 @@ async function entryExistsOnDisk(fullPath: string): Promise<boolean> {
     await fs.lstat(fullPath)
 
     return true
-  } catch {
-    return false
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      return false
+    }
+
+    throw error
   }
 }
 
@@ -697,6 +721,13 @@ async function reviewRevert(repoPath, filePath, gitBin) {
   const target = ['--', filePath ? topLiteralPathspec(filePath) : '.']
   const stagedBefore = (await git.raw(['ls-files', '--full-name', '-z', ...target])).split('\0').filter(Boolean)
   const renameSources = await resolveStagedRenameSourcesForRevert(git, filePath, new Set(stagedBefore))
+  const top = renameSources.length > 0 || stagedBefore.length > 0
+    ? (await git.raw(['rev-parse', '--show-toplevel'])).replace(/\r?\n$/, '') || cwd
+    : cwd
+
+  if (renameSources.length > 0) {
+    await assertRenameSourcesUnobstructed(top, renameSources)
+  }
 
   // Unstage first: `checkout` cannot restore a staged new file (it is not in
   // HEAD) and `clean` skips whatever the index holds, so reverting one did
@@ -719,7 +750,24 @@ async function reviewRevert(repoPath, filePath, gitBin) {
   const trackedSet = new Set(trackedAfter)
   const stagedAdditions = stagedBefore.filter(entry => !trackedSet.has(entry))
 
-  for (const batch of batchPathspecs(stagedAdditions.map(topLiteralPathspec))) {
+  // Only pass remaining non-directory files/symlinks to `clean -fdx` so a
+  // replacement directory at a previously staged file path never loses ignored
+  // children inside it.
+  const remainingAdditions: string[] = []
+
+  for (const entry of stagedAdditions) {
+    try {
+      if (!(await fs.lstat(path.join(top, entry))).isDirectory()) {
+        remainingAdditions.push(topLiteralPathspec(entry))
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        throw error
+      }
+    }
+  }
+
+  for (const batch of batchPathspecs(remainingAdditions)) {
     await git.raw(['clean', '-fdx', '--', ...batch])
   }
 
@@ -728,17 +776,13 @@ async function reviewRevert(repoPath, filePath, gitBin) {
   // AFTER `clean` removed the destination handles case-only renames on both
   // case-insensitive and case-sensitive filesystems, as well as recreated files,
   // hardlinks, and symlinks: any distinct entry still on disk is preserved.
-  if (renameSources.length > 0) {
-    const top = (await git.raw(['rev-parse', '--show-toplevel'])).trim() || cwd
+  for (const src of renameSources) {
+    const srcSpec = topLiteralPathspec(src)
 
-    for (const src of renameSources) {
-      const srcSpec = topLiteralPathspec(src)
+    await git.raw(['reset', '-q', 'HEAD', '--', srcSpec])
 
-      await git.raw(['reset', '-q', 'HEAD', '--', srcSpec])
-
-      if (!(await entryExistsOnDisk(path.join(top, src)))) {
-        await git.raw(['checkout', 'HEAD', '--', srcSpec])
-      }
+    if (!(await entryExistsOnDisk(path.join(top, src)))) {
+      await git.raw(['checkout', 'HEAD', '--', srcSpec])
     }
   }
 

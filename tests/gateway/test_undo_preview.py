@@ -171,7 +171,11 @@ async def test_undo_command_strips_path_and_truncates_after_stripping(tmp_path, 
         store.close_all_db_handles()
 
 
-@pytest.mark.parametrize(("head", "repeat"), [("[document 'a", "' saved at: "), ("[Video frames from x", " | ")])
+@pytest.mark.parametrize(("head", "repeat"), [
+    ("[document 'a", "' saved at: "),
+    ("[Video frames from x", " | "),
+    ("[The user sent an image but ", "vision_analyze "),
+])
 def test_long_unclosed_note_line_is_not_quadratic(head, repeat):
     """An inlined document can hold a huge line that looks like a note; it must not stall the gateway."""
     from gateway.run_inbound_media import undo_preview_text

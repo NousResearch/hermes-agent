@@ -204,7 +204,7 @@ _GATEWAY_NOTE_RE = re.compile(
     r"|(?:Replied-to )?(?:image|video|audio|document) (?>'[^\n]*?' (?:saved at: |unavailable in this sandbox))"
     r"|(?:Image|Audio|Video) attached at: "
     r"|Video frames from (?>[^\n]+? \| )"
-    r"|The user sent an image(?: but [^\n]*vision_analyze|\. File unavailable)"
+    r"|The user sent an image(?> but [^\n]*?vision_analyze|\. File unavailable)"
     r"|If you need a closer look, use vision_analyze "
     r")[^\n]*\][^\n]*$"
 )

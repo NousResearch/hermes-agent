@@ -163,18 +163,30 @@ def restore_configs_locked(rollback: list[tuple[Path, bytes | None, str | None]]
 def recover_publication(project: Path) -> None:
     """Recover while holding runtime_lock, before activation or another write."""
     journal = install_state_dir(project) / "publication.json"
-    data = _bytes(journal)
+    try:
+        data = _bytes(journal)
+    except OSError as exc:
+        raise RuntimeError(f"cannot recover dependency publication: {journal}: {exc}") from exc
     if data is None:
         return
     try:
         row = json.loads(data)
+    except (ValueError, TypeError) as exc:
+        raise RuntimeError(f"cannot recover dependency publication: {journal}: {exc}") from exc
+    if not isinstance(row, dict):
+        raise RuntimeError(f"cannot recover dependency publication: {journal}: publication record must be a JSON object")
+    try:
         if row.get("kind") == "plugin":
             _recover_plugin_publication(project, row, journal)
             return
         # One row may carry several configs (a plugin eviction edits every home that enables it).
         entries = row["configs"] if "configs" in row else [row]
+        if not isinstance(entries, list):
+            raise ValueError("publication configs must be a list")
         configs = []
         for entry in entries:
+            if not isinstance(entry, dict):
+                raise ValueError("publication entry must be an object")
             config = Path(entry["config"])
             if config.name != "config.yaml" or not config.resolve().is_relative_to(dependency_home_root().resolve()):
                 raise ValueError("config path is outside Hermes state")
@@ -183,17 +195,47 @@ def recover_publication(project: Path) -> None:
         if not row.get("committed") and _digest(runtime_facts_path(project)) == row["facts_before"]:
             _rollback_configs(configs)
         journal.unlink()
-    except (ValueError, KeyError, TypeError, OSError) as exc:
+    except (ValueError, KeyError, TypeError, OSError, AttributeError) as exc:
         raise RuntimeError(f"cannot recover dependency publication: {journal}: {exc}") from exc
 
 
 def finish_publication(project: Path) -> None:
     """Persist a commit even when code/config changed without a new generation."""
     journal = install_state_dir(project) / "publication.json"
-    row = json.loads(journal.read_bytes())
-    row["committed"] = True
-    _atomic_bytes(journal, json.dumps(row).encode())
-    recover_publication(project)
+    try:
+        data = _bytes(journal)
+    except OSError as exc:
+        raise RuntimeError(f"cannot recover dependency publication: {journal}: {exc}") from exc
+    if data is None:
+        raise RuntimeError(f"cannot recover dependency publication: {journal}: publication journal is missing")
+    try:
+        row = json.loads(data)
+    except (ValueError, TypeError) as exc:
+        raise RuntimeError(f"cannot recover dependency publication: {journal}: {exc}") from exc
+    if not isinstance(row, dict):
+        raise RuntimeError(f"cannot recover dependency publication: {journal}: publication record must be a JSON object")
+    # Validate the record shape before durably marking it committed.
+    try:
+        if row.get("kind") == "plugin":
+            for key in ("target", "backup", "metadata"):
+                Path(row[key])
+        else:
+            entries = row["configs"] if "configs" in row else [row]
+            if not isinstance(entries, list):
+                raise ValueError("publication configs must be a list")
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    raise ValueError("publication entry must be an object")
+                Path(entry["config"])
+                _ = entry["previous"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise RuntimeError(f"cannot recover dependency publication: {journal}: {exc}") from exc
+    try:
+        row["committed"] = True
+        _atomic_bytes(journal, json.dumps(row).encode())
+        recover_publication(project)
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        raise RuntimeError(f"cannot recover dependency publication: {journal}: {exc}") from exc
 
 
 def lease_generation(environment: Path) -> Callable[[], None]:

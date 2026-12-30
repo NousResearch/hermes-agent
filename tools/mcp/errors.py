@@ -137,6 +137,10 @@ def _is_method_not_found_error(exc: BaseException) -> bool:
         (str(_models._JSONRPC_METHOD_NOT_FOUND), "method not found", "unknown method", "not found: ping"))
 
 
+class McpServerNotAllowedError(PermissionError):
+    """The administrator's managed ``mcp.allowed_servers`` list leaves the server out: parked, not retried."""
+
+
 class InvalidMcpUrlError(ValueError):
     """A remote MCP server's ``url`` is not parseable http(s):// — validated once at startup to fail fast.
 
@@ -338,11 +342,11 @@ def _auth_error_detail(exc: BaseException) -> str:
 def _classify_mcp_failure(exc: BaseException) -> str:
     """``'permanent'`` (``run()`` parks instead of burning the retry ladder: auth 401/403,
     HTTP credentials rejected, NonMcpEndpointError, InvalidMcpUrlError, missing stdio command, native
-    addon built for another Node) or ``'transient'`` (backoff retry)."""
+    addon built for another Node, left out of the administrator's list) or ``'transient'`` (backoff retry)."""
     root = _unwrap_exception_group(exc)
     permanent = (_is_auth_error(root)
                  or isinstance(root, (NonMcpEndpointError, McpCredentialsRejectedError, InvalidMcpUrlError,
-                                      FileNotFoundError, NodeAbiMismatchError))
+                                      FileNotFoundError, NodeAbiMismatchError, McpServerNotAllowedError))
                  or (isinstance(root, OSError) and getattr(root, "errno", None) == errno.ENOENT)
                  or getattr(getattr(root, "response", None), "status_code", None) in (401, 403))
     return "permanent" if permanent else "transient"

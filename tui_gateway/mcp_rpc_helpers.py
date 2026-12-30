@@ -59,6 +59,7 @@ def start_mcp_oauth_rpc(
 ) -> tuple[dict[str, Any] | None, tuple[int, str] | None]:
     """Validate and start an MCP OAuth flow for ``mcp.servers.oauth.start``."""
     from hermes_cli.config_backend import ConfigIgnoredError, user_config_ignored
+    from hermes_cli.managed_scope import mcp_server_refusal
     from hermes_constants import get_hermes_home
     from tui_gateway import mcp_oauth_sessions
 
@@ -67,6 +68,8 @@ def start_mcp_oauth_rpc(
     plugin = plugins.get(name)
     if plugin is None and user_config_ignored():
         return None, (4001, str(ConfigIgnoredError()))
+    if refusal := mcp_server_refusal(name):
+        return None, (4001, refusal)
     cfg = dict(servers[name])
     if not cfg.get("url"):
         return None, (4001, "stdio servers authenticate via env keys, not OAuth")

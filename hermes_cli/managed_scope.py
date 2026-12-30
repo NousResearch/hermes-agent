@@ -13,7 +13,7 @@ import logging
 import os
 import threading
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, Iterable, Optional
 
 
 # Stale-module bridge: this module binds ``utils`` names at import time, so a fresh
@@ -259,6 +259,34 @@ def managed_config_keys() -> set:
 def is_key_managed(dotted_key: str) -> bool:
     """True if the exact dotted config key is pinned by the managed layer."""
     return dotted_key in managed_config_keys()
+
+
+def allowed_mcp_servers() -> Optional[frozenset[str]]:
+    """Server names the managed ``mcp.allowed_servers`` list permits; None when the managed config
+    sets no list (every server may run). Read from the managed layer only, so nothing a user or the
+    agent can write widens it. A value that is not a list permits nothing: the administrator meant
+    to restrict. A managed file that went missing or bad keeps the list this process last parsed."""
+    section = (load_managed_config() or last_good_managed_config()).get("mcp")
+    raw = section.get("allowed_servers") if isinstance(section, dict) else None
+    if raw is None:
+        return None
+    return frozenset(str(name) for name in raw) if isinstance(raw, list) else frozenset()
+
+
+def mcp_server_refusals(names: Iterable) -> dict:
+    """``{name: why it may not be added or started}`` for those of *names* the managed list leaves out,
+    all judged on one read of it."""
+    allowed = allowed_mcp_servers()
+    if allowed is None:
+        return {}
+    return {name: f"MCP server '{name}' is not in the list of servers your administrator allows "
+                  f"(mcp.allowed_servers in {os.path.join(str(configured_managed_dir()), 'config.yaml')})"
+            for name in names if str(name) not in allowed}
+
+
+def mcp_server_refusal(name: object) -> Optional[str]:
+    """Why the MCP server *name* may not be added or started under the managed list, else None."""
+    return mcp_server_refusals([name]).get(name)
 
 
 def is_env_managed(name: str) -> bool:

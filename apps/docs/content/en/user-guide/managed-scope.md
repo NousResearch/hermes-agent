@@ -145,6 +145,53 @@ Cannot set 'model.default': it is managed by your administrator
 The same applies to managed secrets — `hermes config set` / setup will not write
 a user value for an env key pinned by the managed `.env`.
 
+## Restricting MCP servers
+
+An administrator can name the MCP servers that may run. Unlike the other managed
+keys, `mcp.allowed_servers` is read from the managed `config.yaml` only: the same
+key in a user's own `config.yaml` neither restricts nor widens anything.
+
+```yaml
+# /etc/hermes/config.yaml
+mcp:
+  allowed_servers: [github, internal-docs]
+```
+
+With the list set, Hermes does not start, test or sign in to a server whose name is
+not on it. That covers servers in a user's `mcp_servers` and servers an enabled
+plugin provides. `hermes mcp add`, the Webapp and the TUI refuse to add one and name
+the managed file. An entry a user wrote earlier stays in their `config.yaml` and is
+skipped, with one line in the log.
+
+Servers an editor attaches to its own session (ACP) run under a generated
+per-session name (`editor_<name>_<tag>`), not the name the editor shows. Listing
+the editor's name does not match them, so with a list set they are left out and
+the session runs without them. A session that already had such servers drops them
+at the first turn that would have to start them again.
+
+An empty list (`[]`) allows no server, and so does a value that is neither a list
+nor empty, such as a single name. Without the key, or with the key left without a
+value, nothing changes. A running Hermes keeps the list it last read if the managed
+file later disappears, is emptied or stops parsing; like every managed change, a
+new list fully applies on the next start. Until then a server that is already
+connected and no longer listed stays connected, but Hermes does not start it again
+once that connection ends.
+
+The list checks **names only**. A user can still define a server under an allowed
+name, so pin the definition next to the list when what the name runs matters:
+
+```yaml
+mcp:
+  allowed_servers: [github]
+mcp_servers:
+  github:
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-github"]
+```
+
+Merging is leaf-level here too: keys you do not pin (`env`, `headers`, `tools`)
+stay the user's.
+
 ## Setting up a managed scope (administrators)
 
 ```bash

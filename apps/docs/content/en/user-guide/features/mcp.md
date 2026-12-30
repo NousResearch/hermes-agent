@@ -790,6 +790,12 @@ The new filtering support is also a security control:
 - expose only a minimal whitelist for a sensitive server
 - disable resource/prompt wrappers when you do not want that surface exposed
 
+### Administrator allowlist
+
+On a machine with a [managed scope](../managed-scope.md#restricting-mcp-servers), an administrator can set
+`mcp.allowed_servers` there to the names of the servers that may run. Hermes skips every other server and
+refuses to add one.
+
 ## Example use cases
 
 ### GitHub server with a minimal issue-management surface

@@ -20,6 +20,7 @@ from uuid import uuid4
 import psutil
 
 from agent.secret_scope import reset_secret_scope
+from hermes_cli.managed_scope import mcp_server_refusal
 from hermes_constants import get_hermes_home
 from tools.mcp import elicitation as _sampling
 from tools.mcp import errors as _errors
@@ -764,6 +765,8 @@ class MCPServerTask:
         while True:
             try:
                 if rebuild:
+                    if refusal := mcp_server_refusal(self.name):  # the list changed since the last start
+                        raise _errors.McpServerNotAllowedError(refusal)
                     scope_token = await _manager._install_owner_secret_scope()
                     try:
                         config = _mcp_config._require_rendered_remote(self.name, self._refresh_remote_config(config))

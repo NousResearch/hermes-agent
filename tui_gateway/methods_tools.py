@@ -1526,6 +1526,8 @@ def _(rid, params: dict) -> dict:
         return err
     if name in servers:
         return _err(rid, 4090, f"server '{name}' already exists")
+    if refusal := _tools_mod("hermes_cli.managed_scope").mcp_server_refusal(name):  # before a bearer token reaches .env
+        return _err(rid, 4001, refusal)  # ty: ignore[unresolved-reference]  # rebound from server.py
     raw_cfg = params.get("config")
     server_config: dict = dict(raw_cfg) if isinstance(raw_cfg, dict) else {}
     # Explicit url/command wins, so an old client's former catalog id beside a transport is ignored.
@@ -1561,8 +1563,9 @@ def _(rid, params: dict) -> dict:
     value = params.get("value")
     env_var = _str_arg(params, "env_var") or mc._env_key_for_server(name)
     entry = servers[name]
-    if not isinstance(entry, dict):
-        return _err(rid, 4001, "malformed server config")
+    if problem := ("malformed server config" if not isinstance(entry, dict)
+                   else _tools_mod("hermes_cli.managed_scope").mcp_server_refusal(name)):
+        return _err(rid, 4001, problem)
     if entry.get("url"):
         normalized = mc._strip_bearer_prefix(str(value))
         if not normalized or normalized.lower() == "bearer":

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 from typing import List, Tuple
+from hermes_cli.managed_scope import mcp_server_refusals
 from hermes_cli.stderr_timestamp import stamp_line, timestamp
 from tools.mcp.credential_values import publish_server_credentials
 from tools.mcp.models import _env_ref_name, _prepend_path
@@ -1439,10 +1440,20 @@ def _suspicious_mcp_issues(name: str, cfg: Any) -> list[str]:
     return issues
 
 
+_warned_not_allowed: set[str] = set()
+
+
 def _filter_suspicious_mcp_servers(servers: dict[str, dict]) -> dict[str, dict]:
-    """Drop exfiltration-shaped MCP configs, and servers with a malformed cost table, before any stdio spawn path."""
+    """Drop exfiltration-shaped MCP configs, servers with a malformed cost table, and servers outside the
+    administrator's managed ``mcp.allowed_servers`` list, before any stdio spawn path."""
     safe_servers = {}
+    refused = mcp_server_refusals(servers)
     for name, cfg in servers.items():
+        if refusal := refused.get(name):
+            if name not in _warned_not_allowed:
+                _warned_not_allowed.add(name)
+                logger.warning("Skipping MCP server: %s", refusal)
+            continue
         issues = _suspicious_mcp_issues(name, cfg)
         if issues:
             logger.warning("Skipping suspicious MCP server '%s': %s", name, "; ".join(issues))

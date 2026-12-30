@@ -892,6 +892,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 
 | Setting | Default | Environment | Flag | Explained in |
 |---|---|---|---|---|
+| `mcp.allowed_servers` | unset |  |  | [MCP (Model Context Protocol)](../user-guide/features/mcp.md) |
 | `mcp.auto_reload_on_config_change` | `true` |  |  | [Advanced settings](./advanced-settings.md) |
 | `mcp.discovery_concurrency` | `4` |  |  | [Running Many Gateways at Once](../user-guide/multi-profile-gateways.md) |
 

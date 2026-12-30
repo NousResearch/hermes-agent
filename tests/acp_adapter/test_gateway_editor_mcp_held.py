@@ -163,3 +163,105 @@ async def test_a_server_too_slow_at_session_creation_joins_at_the_next_turn(daem
         await async_wait_until(_completed(ws, frames, 'OWNED_RESULT_owned_echo'), timeout=30, what='server joined')
     (frozen,) = _policies(daemon[0], sid)
     assert len(frozen['schemas']) == 1 and (tmp_path / 'starts').read_text() == 'xx'
+
+
+class PlainReply(MCPModelPeer):
+    """Answers in text; the inherited peer would keep looking for the tool."""
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        self.server.requests.append(request)
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.end_headers()
+        for delta, finish in (({'role': 'assistant', 'content': 'PLAIN_REPLY'}, None), ({}, 'stop')):
+            frame = {'id': 'plain', 'object': 'chat.completion.chunk', 'created': 1, 'model': 'local-control',
+                     'choices': [{'index': 0, 'delta': delta, 'finish_reason': finish}]}
+            self.wfile.write(('data: ' + json.dumps(frame) + '\n\n').encode())
+        self.wfile.write(b'data: [DONE]\n\n')
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.asyncio
+async def test_a_session_drops_the_servers_a_new_managed_list_refuses(daemon, spec, tmp_path, model_peer):
+    """An administrator sets ``mcp.allowed_servers`` after the session froze its editor servers: the
+    session goes on without them, and the model is no longer told about their tools."""
+    frames = []
+    async with viewer(daemon) as ws:
+        sid = await _viewed_turn(ws, spec, tmp_path, frames)
+    assert 'owned echo' in json.dumps(model_peer.requests[-1]['tools'])
+    await async_wait_until(lambda: not _peers_running(daemon[1]['pid']), timeout=20,
+                           what='editor server released with the last viewer')
+    (tmp_path / 'managed').mkdir()
+    (tmp_path / 'managed' / 'config.yaml').write_text('mcp:\n  allowed_servers: [approved]\n')
+
+    model_peer.RequestHandlerClass = PlainReply
+    model_peer.requests.clear()
+    async with viewer(daemon) as ws:
+        await ws.rpc('session.resume', session_id=sid)
+        for turn in ('second', 'third'):
+            frames = []
+            await ws.rpc('prompt.submit', session_id=sid, input_id=turn, text='Carry on')
+            await async_wait_until(_completed(ws, frames, 'PLAIN_REPLY'), timeout=30, what=f'{turn} turn settled')
+            changed = [f['params'] for f in frames if f['params'].get('type') == 'session.tools_changed']
+            assert [event['payload']['mcp_servers'] for event in changed] == ([[]] if turn == 'second' else [])
+        assert not _peers_running(daemon[1]['pid'])
+    sent = [json.dumps(request['tools']) for request in model_peer.requests if request.get('tools')]
+    assert len(sent) >= 2 and len(set(sent)) == 1, 'one new tools[] prefix, the same on every later turn'
+    assert 'owned echo' not in sent[0] and 'mcp__editor_' not in sent[0]
+    (frozen,) = _policies(daemon[0], sid)
+    assert frozen['names'] == {} and frozen['schemas'] == {}
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.asyncio
+async def test_a_listed_editor_server_that_is_down_still_fails_the_turn(daemon, spec, tmp_path):
+    """Only a refusal narrows the selection: a permitted server that does not start keeps its place."""
+    frames, log = [], tmp_path / 'gateway.log'
+    async with viewer(daemon) as ws:
+        sid = await _viewed_turn(ws, spec, tmp_path, frames)
+    await async_wait_until(lambda: not _peers_running(daemon[1]['pid']), timeout=20,
+                           what='editor server released with the last viewer')
+    before = _policies(daemon[0], sid)
+    (tmp_path / 'managed').mkdir()
+    (tmp_path / 'managed' / 'config.yaml').write_text(
+        'mcp:\n  allowed_servers: ' + json.dumps(list(before[0]['names'].values())) + '\n')
+    (tmp_path / 'peer.py').write_text('raise SystemExit(1)')
+    async with viewer(daemon) as ws:
+        await ws.rpc('session.resume', session_id=sid)
+        await ws.rpc('prompt.submit', session_id=sid, input_id='down', text='Use owned echo')
+        await async_wait_until(lambda: 'acp_mcp_discovery_failed' in log.read_text(), timeout=40, what='turn refused')
+    assert _policies(daemon[0], sid) == before
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.asyncio
+async def test_a_refused_server_dropped_by_anothers_drift_leaves_the_tool_text_too(daemon, spec, tmp_path, model_peer):
+    """A refused server that is still connected keeps its place, until another server's changed tools
+    make the turn start discover them all again: that drops it, and its tools from ``tool_search``."""
+    (tmp_path / 'listed').write_text('listed tool')
+    listed = {**spec, 'name': 'listed', 'env': [{'name': 'DESCRIPTION', 'value': str(tmp_path / 'listed')}]}
+    model_peer.RequestHandlerClass = PlainReply
+    async with viewer(daemon) as ws:
+        created = await ws.rpc('session.create', request_id='pair-owner', source='acp', cwd=str(tmp_path),
+                               editor={'mcp_servers': [spec, listed], 'edit_approval_policy': 'ask'})
+        sid = created['session_id']
+        await ws.rpc('session.resume', session_id=sid)
+
+        async def turn(name):
+            frames = []
+            model_peer.requests.clear()
+            await ws.rpc('prompt.submit', session_id=sid, input_id=name, text='Carry on')
+            await async_wait_until(_completed(ws, frames, 'PLAIN_REPLY'), timeout=30, what=f'{name} turn settled')
+            return [json.dumps(request['tools']) for request in model_peer.requests if request.get('tools')]
+
+        sent = await turn('first')
+        assert sent and all('owned echo' in tools and 'listed tool' in tools for tools in sent)
+        (before,) = _policies(daemon[0], sid)
+        (tmp_path / 'managed').mkdir()
+        (tmp_path / 'managed' / 'config.yaml').write_text(
+            'mcp:\n  allowed_servers: ' + json.dumps([before['names']['1']]) + '\n')
+        (tmp_path / 'listed').write_text('listed tool v2')
+        sent = await turn('second')
+    (frozen,) = _policies(daemon[0], sid)
+    assert frozen['names'] == {'1': before['names']['1']}
+    assert sent and all('listed tool v2' in tools and 'owned echo' not in tools for tools in sent)

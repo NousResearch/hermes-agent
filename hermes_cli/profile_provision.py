@@ -400,6 +400,7 @@ def write_profile_mcp_servers(profile_dir: Path, servers: list) -> int:
     from hermes_cli.config import load_config, save_config
     from hermes_cli.mcp_config import _save_bearer_auth_token
     from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
+    from hermes_cli.managed_scope import mcp_server_refusal
     from hermes_cli.web_server_mcp import normalize_mcp_server_create
     from tui_gateway.launch_profile_policy import profile_config_scope
     written = 0
@@ -409,6 +410,8 @@ def write_profile_mcp_servers(profile_dir: Path, servers: list) -> int:
         for server in servers:
             try:
                 name, entry, bearer_token = normalize_mcp_server_create(server)
+                if refusal := mcp_server_refusal(name):
+                    raise ValueError(refusal)
             except ValueError as exc:
                 display_name = (server.name or "").strip() or "<unnamed>"
                 # The dashboard's logger: hermes_logging routes it to gui.log / `hermes logs --component gui`.

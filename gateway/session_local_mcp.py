@@ -23,6 +23,7 @@ import time
 import uuid
 
 from gateway.session_persistence import authority_persistence
+from hermes_cli.managed_scope import mcp_server_refusals
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -456,14 +457,23 @@ async def _refreeze(authority, ref):
                        retry=True) as (schemas, connected):
             if len(connected) != len(names) and names is not frozen:
                 held.retry_failed(data['fingerprint'])
-            complete = set(frozen) <= set(connected)
+            # A server the administrator's list refuses never comes back on a retry: go on without it.
+            missing = {name for i, name in frozen.items() if i not in connected}
+            refused = mcp_server_refusals(frozen.values())
+            complete = missing <= refused.keys()
             # A held connection keeps the registry schemas it was discovered with: ask the server.
             grown = set(connected) != set(frozen)
-            return schemas, connected, complete, grown, complete and _live_tools_changed(data['scope'], frozen)
-    schemas, connected, complete, grown, drifted = await asyncio.to_thread(probe)
+            drifted = complete and bool(connected) and _live_tools_changed(data['scope'], frozen)
+            # Drift discovers every server again, which drops a refused one that was still connected.
+            return schemas, connected, complete, grown, drifted, bool(refused if drifted else missing)
+    schemas, connected, complete, grown, drifted, narrowed = await asyncio.to_thread(probe)
     # A server that is down right now is the execution's discovery failure, never a narrowed manifest.
     if not complete or (schemas == data['schemas'] and not grown and not drifted):
         return
+    if narrowed:
+        # The pinned tool_search text names the tools of the server just left out, and a pin keeps its
+        # bytes: the next turn pins tools[] anew. Before the commit, which would not be repeated.
+        await asyncio.to_thread(authority_persistence(authority).sessions.update_tool_pin, receipt.current_target, None)
     await _commit_refreeze(authority, ref, servers, None if drifted else (schemas, connected))
 
 

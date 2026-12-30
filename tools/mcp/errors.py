@@ -489,6 +489,10 @@ def _make_redirect_header_stripper(httpx_mod, original_url, *, strict: bool = Fa
 
 
 _MCP_HTTP_MAX_BODY_BYTES = 10 * 1024 * 1024
+# JSON-RPC error code emitted by the LOCAL body-cap transport (over HTTP 200) when it discards an
+# upstream 2xx reply body for exceeding the cap. It never comes from an upstream rejection: a 4xx
+# status (even 413) is a server refusal, whereas this code marks a reply the server already produced.
+MCP_LOCAL_OVERFLOW_CODE = -32097
 # An SSE event ends at a blank line: two consecutive line terminators. The spec allows CR,
 # LF, or CRLF terminators and permits mixing them, so the boundary is any of \n\n, \r\r,
 # \n\r, \r\n\r\n, \r\n\n, \r\n\r, \n\r\n, \r\r\n. "\r\n" alone is ONE terminator, not two:
@@ -539,19 +543,123 @@ def _make_mcp_body_cap_transport(httpx_mod, inner_transport, limit: int = _MCP_H
         async def aclose(self):
             await self._inner.aclose()
 
+    class _BufferedBytesStream(httpx_mod.AsyncByteStream):
+        """Replay an already-buffered raw body to the caller's response reader."""
+
+        def __init__(self, data: bytes):
+            self._data = data
+
+        async def __aiter__(self):
+            if self._data:
+                yield self._data
+
+        async def aclose(self):
+            return None
+
+    def _replacement_body_response(response, request, payload: bytes, content_type: str, status_code: int):
+        """Bounded replacement body for an oversized non-SSE response, keeping upstream status and
+        non-entity headers (notably 429 ``Retry-After`` and session/auth headers) so the rejection
+        recorder still sees real rate limits and refusals. Dropping ``content-length``,
+        ``content-encoding`` and ``transfer-encoding`` lets httpx frame the new bytes cleanly."""
+        headers = {
+            k: v for k, v in response.headers.items()
+            if k.lower() not in ("content-length", "content-encoding", "transfer-encoding", "connection", "content-type")
+        }
+        headers["content-type"] = content_type
+        return httpx_mod.Response(status_code, headers=headers, content=payload, request=request)
+
+    def _replacement_json_response(response, request, status_code: int, code: int, detail: str):
+        """Small JSON-RPC error body replacing an oversized 2xx body without breaking the HTTP stream.
+
+        Raising ``httpx.ReadError`` mid-response makes the MCP SDK tear down the POST stream and
+        surface an opaque ``Connection closed`` that looks like session expiry, triggering a
+        reconnect + retry storm for a condition that will deterministically fail again. A bounded
+        JSON-RPC error body lets the SDK deliver the error to this request's caller only.
+        """
+        try:
+            req_body = json.loads(request.content)
+            req_id = req_body.get("id") if isinstance(req_body, dict) else None
+        except (RuntimeError, TypeError, ValueError, AttributeError):
+            req_id = None
+        payload = json.dumps(
+            {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": detail}},
+            ensure_ascii=False,
+        ).encode("utf-8")
+        return _replacement_body_response(response, request, payload, "application/json; charset=utf-8", status_code)
+
+    cap_label = f"{limit} bytes"
+    if limit % (1024 * 1024) == 0:
+        cap_label = f"{limit} bytes ({limit // 1024 // 1024} MiB)"
+
     class _BodyCapTransport(httpx_mod.AsyncBaseTransport):
         def __init__(self, inner):
             self._inner = inner
 
         async def handle_async_request(self, request):
             response = await self._inner.handle_async_request(request)
+            is_sse = "text/event-stream" in response.headers.get("content-type", "").lower()
+            url = _shown_url(str(request.url))
+            if not is_sse:
+                # Non-SSE bodies (application/json) are consumed whole by the client anyway.
+                # Buffer up to the cap before handing the response over so an oversized body can
+                # be replaced cleanly, never partially delivered and never breaking the stream.
+                # Close the ORIGINAL stream (not response.aclose(), which also marks the outer
+                # Response closed) in finally: replacing response.stream with an in-memory replay
+                # stream (whose aclose is a no-op) must never orphan the underlying pool connection
+                # on under-cap replies, over-cap breaks, or mid-read errors.
+                original_stream = response.stream
+                declared = response.headers.get("content-length")
+                how = None
+                chunks: list[bytes] = []
+                total = 0
+                try:
+                    with contextlib.suppress(ValueError):
+                        if declared is not None and int(declared) > limit:
+                            how = f"declared Content-Length: {declared} bytes"
+                    if how is None:
+                        async for chunk in original_stream:
+                            total += len(chunk)
+                            if total > limit:
+                                how = f"received > {limit} bytes"
+                                break
+                            chunks.append(chunk)
+                finally:
+                    with contextlib.suppress(Exception):
+                        await original_stream.aclose()
+                if how is not None:
+                    if not 200 <= response.status_code < 300:
+                        # An upstream non-2xx IS a definitive rejection/refusal: keep its real status
+                        # (e.g. 429) and headers (e.g. Retry-After) instead of masking it as local 413.
+                        # A plain-text body folds to the SDK's opaque -32603, which main's rejection
+                        # recorder then annotates with the recorded status, body preview and Retry-After.
+                        text = (
+                            f"Upstream HTTP {response.status_code} response body exceeded the local MCP size limit "
+                            f"of {cap_label} ({how}; from {url}); body replaced locally, upstream status and "
+                            "headers preserved."
+                        ).encode()
+                        return _replacement_body_response(
+                            response, request, text, "text/plain; charset=utf-8", response.status_code)
+                    # Upstream 2xx reply discarded locally: the server already produced an answer, so a
+                    # write may already have run. HTTP 200 + MCP_LOCAL_OVERFLOW_CODE is not an upstream
+                    # 4xx refusal; lost_reply.reply_lost marks it outcome-uncertain for writes only.
+                    detail = (
+                        f"MCP HTTP response size limit of {cap_label} exceeded ({how}; from {url}); "
+                        "the local client discarded the upstream 2xx reply body (write operations may "
+                        "already have taken effect). Reduce the payload or resource size; the HTTP "
+                        "transport connection remains reusable."
+                    )
+                    return _replacement_json_response(
+                        response, request, 200, MCP_LOCAL_OVERFLOW_CODE, detail)
+                response.stream = _BufferedBytesStream(b"".join(chunks))
+                return response
+            # Preserve main's SSE declared-length check: the Content-Length of an SSE response bounds
+            # its aggregate declared size, in addition to per-event enforcement by _CappedStream.
             declared = response.headers.get("content-length")
             with contextlib.suppress(ValueError):
                 if declared is not None and int(declared) > limit:
                     await response.aclose()
                     raise httpx_mod.ReadError(f"MCP HTTP response declares Content-Length {declared} > {limit} "
                                               f"bytes cap (from {_shown_url(str(request.url))})")
-            is_sse = "text/event-stream" in response.headers.get("content-type", "").lower()
             response.stream = _CappedStream(response.stream, is_sse, str(request.url))
             return response
 

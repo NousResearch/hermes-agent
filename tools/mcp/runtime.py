@@ -814,7 +814,7 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
         connecting = {_key_name(key) for key in owned if key in _store.connecting}
         lazy_in_scope = {key: cfg for key, cfg in _store.lazy_configs.items() if _key_scope(key) == scope}
     lazy = {
-        key
+        key: saved_cfg
         for key, saved_cfg in lazy_in_scope.items()
         if (name := _key_name(key)) not in wanted
         or (isinstance(saved_cfg, dict) and ServerSpec.from_config(name, saved_cfg) != specs[name])
@@ -848,8 +848,11 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
     if teardown:
         logger.info("MCP server(s) %s removed, disabled, or config changed; disconnecting", ", ".join(teardown))
         shutdown_mcp_servers(scope=scope, names=set(teardown))
-    for key in lazy:
-        _discovery._forget_lazy_server(key)
+    forgotten_lazy = sorted(
+        _key_name(key)
+        for key, saved_cfg in lazy.items()
+        if _discovery._forget_lazy_server(key, saved_cfg)
+    )
     _registration.reconcile_adopter_utilities(servers, scope)
     added = _discovery._awaiting_connect(wanted, scope, servers)
     if added:
@@ -857,7 +860,7 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
     elif teardown:
         _reregister_orphaned_adopters()
     return {
-        "removed": teardown + sorted(_key_name(k) for k in lazy),
+        "removed": teardown + forgotten_lazy,
         "added": added,
         "pending": sorted(connecting - wanted),
     }

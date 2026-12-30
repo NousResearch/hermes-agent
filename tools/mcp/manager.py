@@ -892,13 +892,17 @@ def restart_mcp_servers_with_new_inputs(names: set[str]) -> list[str]:
         return changed
 
 
-def _forget_lazy_server(key) -> None:
-    """Drop a schema-cache (lazy) registration whose config entry is gone: its cached tools would
-    otherwise stay callable and spawn the server on first use."""
+def _forget_lazy_server(key, config: dict) -> bool:
+    """Drop the schema-cache (lazy) registration *config* when it is still the active one for *key*
+    so its cached tools cannot stay callable and spawn the server on first use. Returns True when
+    that registration was removed."""
     with _store.publish_lock:
         with _store.lock:
+            if _store.lazy_configs.get(key) is not config:  # dropped meanwhile, and maybe registered again
+                return False
             cached_names = list(_store.lazy_tool_names.get(key, ()))
         _drop_lazy_registration(key, cached_names)
+        return True
 
 
 def is_mcp_tool_parallel_safe(tool_name: str) -> bool:

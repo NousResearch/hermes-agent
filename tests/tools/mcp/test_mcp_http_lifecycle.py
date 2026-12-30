@@ -1438,6 +1438,70 @@ def test_reconcile_drops_a_cached_server_without_touching_its_replacement(hermes
             assert "mcp__same__read_item" in tools and tools == set(store.servers["same"]._registered_tool_names)
 
 
+@pytest.mark.parametrize("replaced", [False, True])
+def test_overlapping_reconciles_keep_a_newer_cached_registration(tmp_path, monkeypatch, replaced: bool) -> None:
+    """An older reconcile that chose an old cached registration must not drop a newer replacement catalog."""
+    from tools.mcp import manager
+
+    home_a, home_b = tmp_path / "a", tmp_path / "b"
+    home_a.mkdir()
+    home_b.mkdir()
+    with (multiplex_profiles(), RunningFakeHttpMcpServer() as old, RunningFakeHttpMcpServer() as new,
+          RunningFakeHttpMcpServer() as peer):
+        def configure(url: str | None) -> None:
+            if url is None:
+                text = "mcp_servers: {}\n"
+            else:
+                cfg = {"url": url, "trust": "full", "lazy": True}
+                with scoped_home(home_a):
+                    write_cache_entry("same", config_fingerprint(cfg), tools=_CACHED_TOOLS)
+                text = f"mcp_servers:\n  same:\n    url: {url}\n    trust: full\n    lazy: true\n"
+            (home_a / "config.yaml").write_text(text, encoding="utf-8")
+
+        with scoped_home(home_b):
+            register_mcp_servers({"same": {"url": peer.url, "trust": "full"}})
+        peer_state = _ledger_entries(home_b), _cached_publication(home_b)
+
+        configure(old.url)
+        with scoped_home(home_a):
+            discover_mcp_tools()
+
+        configure(None)
+        newer_result: list[dict[str, list[str]]] = []
+        if replaced:
+            forget = manager._forget_lazy_server
+
+            def replace_before_forgetting(*args: Any, **kwargs: Any) -> Any:
+                monkeypatch.setattr(manager, "_forget_lazy_server", forget)
+                configure(new.url)
+                newer_result.append(reconcile_mcp_servers_with_config())
+                return forget(*args, **kwargs)
+
+            monkeypatch.setattr(manager, "_forget_lazy_server", replace_before_forgetting)
+
+        with scoped_home(home_a):
+            result = reconcile_mcp_servers_with_config()
+
+        tools, ledgers = _cached_publication(home_a)
+        if replaced:
+            assert newer_result == [{"removed": ["same"], "added": ["same"], "pending": []}]
+            assert ledgers.get("lazy_configs", {}).get("url") == new.url
+            assert ledgers.get("lazy_fingerprints") == config_fingerprint(
+                {"url": new.url, "trust": "full", "lazy": True})
+            assert tools == set(ledgers.get("lazy_tool_names", ())) == {
+                "mcp__same__read_item", "mcp__same__cached"}
+            assert result["removed"] == []
+        else:
+            assert result["removed"] == ["same"]
+            assert tools == set()
+            assert not ({"lazy_configs", "lazy_fingerprints", "lazy_tool_names"} & set(ledgers))
+        assert new.faults.requests_seen == []
+        assert old.faults.requests_seen == []
+        assert (_ledger_entries(home_b), _cached_publication(home_b)) == peer_state
+        with scoped_home(home_b):
+            assert json.loads(_call("mcp__same__read_item", {"item_id": "b"})["result"])["item_id"] == "b"
+
+
 def test_overlapping_named_shutdowns_keep_the_server_registered_between_them(tmp_path, monkeypatch) -> None:
     """Both calls picked the same live server; the slower one finishes after the name is in use again."""
     with (_pending_connect_beside_live_peer(tmp_path, monkeypatch) as run, RunningFakeHttpMcpServer() as other,

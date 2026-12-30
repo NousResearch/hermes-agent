@@ -215,6 +215,10 @@ _SPECS = [
              help="Initial card status. Use 'blocked' for cards "
                   "that require immediate human ops (R3 gate) "
                   "to skip the brief running-to-blocked transition."),
+        _arg("--block-reason", metavar="TEXT", dest="block_reason",
+             help="With --initial-status blocked: the reason a human reads on the board."),
+        _arg("--block-kind", choices=["capability", "needs_input", "transient"], dest="block_kind",
+             help="With --initial-status blocked: why it is parked (as in 'block --kind')."),
         _json_flag(help="Emit JSON output"),
     ], help="Create a new task"),
     _cmd("swarm", [

@@ -479,6 +479,21 @@ KANBAN_CREATE_SCHEMA = _schema(
             ),
             "default": "running",
         },
+        "block_reason": _prop("string", (
+                "With initial_status='blocked': the reason a human reads "
+                "on the board (the field kanban_block sets): what the "
+                "card waits for or what the human must decide. Without "
+                "it the reason is the literal 'initial_status'."
+        )),
+        "block_kind": {
+            "type": "string",
+            "enum": ["needs_input", "capability", "transient"],
+            "description": (
+                "With initial_status='blocked': why it is parked, as in "
+                "kanban_block. Use 'needs_input' for a card a human must "
+                "decide or approve."
+            ),
+        },
         "skills": {
             "type": "array",
             "items": {"type": "string"},

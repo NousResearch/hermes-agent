@@ -650,6 +650,7 @@ When `base_url` is set, Hermes:
 
 - Builds the python-telegram-bot client against the local server. A bare server URL (`http://127.0.0.1:8081`) gets the Bot API's `/bot` path (and `/file/bot` for `base_file_url`) appended; a URL with any path of its own (`…/bot`, a reverse proxy's `/telegram/`) is used as written
 - Auto-lifts its internal document/audio size cap from 20 MB → 2 GB
+- Still keeps voice notes, audio, video and images under `gateway.max_inbound_media_bytes` (128 MB by default); raise it in `config.yaml` to accept larger ones
 - Reports the active limit in the "too large" error message (`Maximum: 2048 MB.`) so it's obvious which mode you're in
 - Sends through the same server outside the gateway too: `hermes send`, the `send_message` tool and cron deliveries that fall back to the standalone sender
 

@@ -3,6 +3,7 @@
 captionless voice note could never match. The turn reuses the gate's transcript: one STT call.
 """
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -88,11 +89,17 @@ async def test_telegram_spoken_gate_omits_mount_from_retry_logs(tmp_path, monkey
     path.write_bytes(OGG)
     msg = _voice_note()
     msg.voice.get_file = AsyncMock(return_value=SimpleNamespace(file_path="/server/123:example/voice/file_1.oga"))
-    with patch("pathlib.Path.read_bytes", side_effect=PermissionError(13, "Permission denied", str(path))):
+    real_open = Path.open
+
+    def denied(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_open(self, *args, **kwargs)
+    with patch("pathlib.Path.open", denied):
         await adapter._handle_media_message(SimpleNamespace(message=msg, update_id=1), SimpleNamespace())
 
     assert msg.voice.get_file.await_count == 3
-    assert caplog.text.count("fetch failed on attempt") == 2
+    assert caplog.text.count("copy from the local Bot API disk failed") == 2
     assert mount.name not in caplog.text
     assert path.name not in caplog.text
     assert caplog.text.count("PermissionError") == 3

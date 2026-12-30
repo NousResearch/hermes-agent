@@ -33,10 +33,12 @@ async def admit_media(adapter: Any, msg: Any) -> Optional[list[str]]:
     allowed, _note = adapter._telegram_media_size_allowed(voice, "voice message")
     if not allowed:
         return None
-    from plugins.platforms.telegram.telegram_media_fetch import fetch_telegram_file, local_root
+    from plugins.platforms.telegram.telegram_media_fetch import (
+        cache_fetched_av, check_declared_size, fetch_telegram_attachment, local_root)
     try:
-        _file, data = await fetch_telegram_file(voice, "user voice", local_root=local_root(adapter))
-        path = await cache_audio_from_bytes_async(data, ext=".ogg")
+        check_declared_size(getattr(voice, "file_size", None), default_kind="audio")
+        _file, data = await fetch_telegram_attachment(voice, "user voice", local_root=local_root(adapter))
+        path, _mime = await cache_fetched_av(data, "voice", ".ogg", "audio/ogg", cache_audio_from_bytes_async)
     except Exception as exc:  # health: allow BLE001 -- a failed fetch leaves the note gated, as before
         # A mounted file error may include the bot-token directory.
         logger.warning("[%s] Could not fetch group voice note for spoken mention check (%s)",

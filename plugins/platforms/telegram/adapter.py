@@ -210,7 +210,8 @@ from plugins.platforms.telegram.telegram_media_flood import TelegramMediaFloodMi
 from plugins.platforms.telegram.telegram_media_retry import unconfirmed_media_result as _unconfirmed
 from plugins.platforms.telegram import telegram_flood_window as _flood_window, telegram_rich_media as _rich_media
 from plugins.platforms.telegram.telegram_media_fetch import (
-    cache_replied_media, fetch_telegram_file, local_root, merged_typed_text, record_typed_text)
+    MediaOverCapError, cache_fetched, cache_fetched_av, cache_replied_media, check_declared_size, fetch_telegram_attachment, fetch_telegram_file,
+    local_root, merged_typed_text, read_small_file, record_typed_text, size_refusal)
 from plugins.platforms.telegram.telegram_ids import normalize_telegram_chat_id, parse_send_target, parse_telegram_message_id
 from plugins.platforms.telegram.telegram_resolved_prompt import edit_keeping_prompt
 from plugins.platforms.telegram.telegram_clarify_binding import ClarifyPrompt, tap_matches_prompt
@@ -4756,14 +4757,6 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             )
             return None
 
-    def _telegram_media_too_large_note(self, label: str, file_size: Any, max_bytes: int) -> str:
-        limit_mb = max(1, max_bytes // (1024 * 1024))
-        try:
-            size_text = f"{int(file_size or 0) / (1024 * 1024):.1f} MB"
-        except (TypeError, ValueError):
-            size_text = "unknown size"
-        return f"[Telegram {label} skipped: file size {size_text} exceeds the {limit_mb} MB limit. Ask the user to send a smaller file.]"
-
     @staticmethod
     def _int_or_zero(value: Any) -> int:
         try:
@@ -4775,9 +4768,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         """Validate Telegram media size before downloading into memory."""
         max_bytes = int(getattr(self, "_max_doc_bytes", 20 * 1024 * 1024) or 20 * 1024 * 1024)
         size = self._int_or_zero(getattr(source, "file_size", None))
-        if size <= 0 or size <= max_bytes:
-            return True, None
-        return False, self._telegram_media_too_large_note(label, size, max_bytes)
+        note = size_refusal(label, size, max_bytes)
+        return note is None, note
 
     def _media_send_kwargs(
         self, chat_id: str, reply_to: Optional[str], metadata: Optional[dict[str, Any]]) -> tuple[Optional[int], dict[str, Any]]:
@@ -5645,7 +5637,6 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
     async def _download_observed_media(self, msg: Any, what: str):
         """Download ``msg``'s attachment into the media cache (bounded by ``_max_doc_bytes``). Returns ``(status, cached)``:
         ``"none"``, ``"oversized"`` (cached = raw file_size), ``"failed"``, ``"unreadable"`` or ``"ok"``."""
-        from gateway.platforms.base import cache_media_bytes_async
         source, filename, mime, kind = self._observed_media_source(msg)
         if source is None:
             return "none", None
@@ -5653,10 +5644,15 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if not (0 < self._int_or_zero(file_size) <= getattr(self, "_max_doc_bytes", 20 * 1024 * 1024)):
             return "oversized", file_size
         try:
-            file_obj, data = await fetch_telegram_file(source, what, local_root(self))
+            check_declared_size(file_size, filename=filename, mime_type=mime, default_kind=kind)
+        except ValueError as exc:
+            logger.warning("[Telegram] Skipped %s: %s", what, exc)
+            return "unreadable", None
+        try:
+            file_obj, data = await fetch_telegram_attachment(source, what, local_root(self))
             if not filename:
                 filename = os.path.basename(getattr(file_obj, "file_path", "") or "")
-            cached = await cache_media_bytes_async(data, filename=filename, mime_type=mime, default_kind=kind)
+            cached = await cache_fetched(data, filename=filename, mime_type=mime, default_kind=kind)
         except Exception as exc:
             logger.warning("[Telegram] Failed to cache %s: %s", what, _redact_telegram_error_text(exc), exc_info=True)
             return "failed", None
@@ -5674,7 +5670,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 event.text, f"[Observed Telegram attachment too large or unverifiable. Maximum: {limit_mb} MB.]")
             logger.info("[Telegram] Observed group attachment skipped (size=%s)", cached)
             return
-        if status == "unreadable":  # only images that fail validation reach here
+        if status == "unreadable":  # an image that fails validation, or media over gateway.max_inbound_media_bytes
             event.text = self._append_observed_note(event.text, "[Observed Telegram attachment could not be read, not cached.]")
             return
         if status == "ok":
@@ -5729,6 +5725,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         # Inbound media fails before handle_message binds the routed profile.
         with self._media_delivery_scope(event.source):
             named = t("platform.telegram.media.named_suffix", name=display_name) if display_name else ""
+            if isinstance(exc, MediaOverCapError):  # the same file would be refused again: no retry prompt
+                return add_item_note(event, exc.note(f"{kind}{named}"))
             # ``kind`` is the English label the agent-visible note below keeps; the chat reply is localized.
             notice = self.warning_text(t(
                 "platform.telegram.media.download_failed",
@@ -6091,13 +6089,13 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 self._note_instead_of_media(event, note or "")
                 logger.info("[Telegram] Skipped oversized user %s (size=%s)", kind, getattr(source, "file_size", None))
                 return
-            file_obj, data = await fetch_telegram_file(source, f"user {kind}", local_root(self))
+            check_declared_size(getattr(source, "file_size", None), default_kind="video" if kind == "video" else "audio")
+            file_obj, data = await fetch_telegram_attachment(source, f"user {kind}", local_root(self))
             if kind == "video":
                 ext = self._ext_from_path(getattr(file_obj, "file_path", None), SUPPORTED_VIDEO_TYPES, ext)
-                cached_path = await cache_video_from_bytes_async(bytes(data), ext=ext)
                 mime = SUPPORTED_VIDEO_TYPES.get(ext, "video/mp4")
-            else:
-                cached_path = await cache_audio_from_bytes_async(bytes(data), ext=ext)
+            cached_path, mime = await cache_fetched_av(
+                data, kind, ext, mime, cache_video_from_bytes_async if kind == "video" else cache_audio_from_bytes_async)
             event.media_urls = [cached_path]
             event.media_types = [mime]
             logger.info("[Telegram] Cached user %s at %s", kind, cached_path)
@@ -6136,6 +6134,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 logger.info("[Telegram] Document too large: %s bytes", doc.file_size)
                 return self._note_instead_of_media(
                     event, f"Document '{display}' is too large or its size could not be verified. Maximum: {self._max_doc_bytes // (1024 * 1024)} MB.")
+            check_declared_size(doc.file_size, filename=original_filename, mime_type=doc_mime,
+                                default_kind="image" if ext in _TELEGRAM_IMAGE_EXTENSIONS else None)
             # Screenshots/photos sent as documents take the image cache + batching path.
             if is_image_document(doc) or ext in _TELEGRAM_IMAGE_EXTENSIONS:
                 _, image_bytes = await fetch_telegram_file(doc, "image document", local_root(self))
@@ -6161,16 +6161,15 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                     image_mime_to_ext.setdefault(_mime, _ext)
                 ext = image_mime_to_ext.get(doc.mime_type, "")
             if ext in SUPPORTED_VIDEO_TYPES:
-                _, video_bytes = await fetch_telegram_file(doc, "video document", local_root(self))
+                _, video = await fetch_telegram_attachment(doc, "video document", local_root(self))
+                cached_path, _ = await cache_fetched_av(video, "video", ext, SUPPORTED_VIDEO_TYPES[ext], cache_video_from_bytes_async)
                 self._set_cached_media(
-                    event, await cache_video_from_bytes_async(bytes(video_bytes), ext=ext), SUPPORTED_VIDEO_TYPES[ext], MessageType.VIDEO,
-                    "[Telegram] Cached user video document at %s")
+                    event, cached_path, SUPPORTED_VIDEO_TYPES[ext], MessageType.VIDEO, "[Telegram] Cached user video document at %s")
                 return False  # the caller's tail dispatches (album queue for an album item)
             # Any file type is accepted (authorization is the gate, not the extension); unknown types get
             # application/octet-stream. Image documents already returned above.
-            _, raw_bytes = await fetch_telegram_file(doc, "document", local_root(self))
-            from gateway.platforms.base import cache_media_bytes_async
-            cached = await cache_media_bytes_async(raw_bytes, filename=original_filename or f"document{ext or '.bin'}", mime_type=doc_mime)
+            _, raw = await fetch_telegram_attachment(doc, "document", local_root(self))
+            cached = await cache_fetched(raw, filename=original_filename or f"document{ext or '.bin'}", mime_type=doc_mime)
             if cached is None:
                 return self._note_instead_of_media(event, f"Document '{display}' could not be cached.")
             event.media_urls = [cached.path]
@@ -6183,9 +6182,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             # have ASCII headers). Text under a /command caption stays path-only: the command must lead to parse.
             MAX_TEXT_INJECT_BYTES = 100 * 1024
             _is_text = (ext in _TEXT_INJECT_EXTENSIONS or (doc_mime or "").startswith("text/")) and not caption_is_command(event.text)
-            if _is_text and len(raw_bytes) <= MAX_TEXT_INJECT_BYTES:
+            if _is_text and (text_bytes := await read_small_file(cached.path, MAX_TEXT_INJECT_BYTES)) is not None:
                 try:
-                    text_content = raw_bytes.decode("utf-8")
+                    text_content = text_bytes.decode("utf-8")
                     display_name = re.sub(r'[^\w.\- ]', '_', original_filename or f"document{ext or '.txt'}")
                     inline_item_text(event, f"[Content of {display_name}]:\n{text_content}")
                 except UnicodeDecodeError:
@@ -6226,6 +6225,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         # Cache photo locally: Telegram's file URLs expire (~1 hour) before vision may run.
         if msg.photo:
             try:
+                check_declared_size(getattr(msg.photo[-1], "file_size", None), default_kind="image")
                 file_obj, image_bytes = await fetch_telegram_file(msg.photo[-1], "photo", local_root(self))  # PhotoSize list: largest last
                 ext = self._ext_from_path(file_obj.file_path, [".png", ".webp", ".gif", ".jpeg", ".jpg"], ".jpg")
                 self._set_cached_media(

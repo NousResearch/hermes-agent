@@ -95,9 +95,9 @@ async def attach_rich_media(adapter: Any, msg: Any, event: Any) -> None:
     """Download every rich-block attachment of ``msg`` onto ``event``: images ride inline like a
     sent photo, other files get the saved-path note the document path gives them. A file that
     cannot be fetched leaves a note, so the agent never answers from the caption alone."""
-    from gateway.platforms.base import cache_media_bytes_async
     from plugins.platforms.telegram.telegram_batching import pad_inline_flags
-    from plugins.platforms.telegram.telegram_media_fetch import fetch_telegram_file, local_root
+    from plugins.platforms.telegram.telegram_media_fetch import (
+        MediaOverCapError, cache_fetched, check_declared_size, fetch_telegram_attachment, local_root, size_refusal)
 
     max_bytes = getattr(adapter, "_max_doc_bytes", 20 * 1024 * 1024)
     bot = getattr(adapter, "_bot", None)
@@ -106,13 +106,21 @@ async def attach_rich_media(adapter: Any, msg: Any, event: Any) -> None:
             event.text = adapter._append_observed_note(
                 event.text, f"[The user sent an attachment larger than {max_bytes // (1024 * 1024)} MB; it was not downloaded.]")
             continue
+        # A photo needs no declared size, as on the top-level path: Telegram keeps photos small.
+        if kind != "image" and (note := size_refusal("attachment", adapter._int_or_zero(media.get("file_size")), max_bytes)):
+            event.text = adapter._append_observed_note(event.text, note)
+            continue
         source = rich_media_source(bot, file_id, media)
         filename = str(media.get("file_name") or "")
         try:
-            file_obj, data = await fetch_telegram_file(source, "rich message attachment", local_root(adapter))
-            cached = await cache_media_bytes_async(
+            check_declared_size(media.get("file_size"), filename=filename, mime_type=mime, default_kind=kind)
+            file_obj, data = await fetch_telegram_attachment(source, "rich message attachment", local_root(adapter))
+            cached = await cache_fetched(
                 data, filename=filename or (getattr(file_obj, "file_path", "") or "").rsplit("/", 1)[-1],
                 mime_type=mime, default_kind=kind)
+        except MediaOverCapError as exc:
+            event.text = adapter._append_observed_note(event.text, exc.note("attachment"))
+            continue
         except Exception as exc:  # health: allow BLE001 -- any fetch failure becomes the agent-visible note below
             logger.warning("[Telegram] Failed to cache rich message attachment: %s", exc.__class__.__name__)
             cached, exc_name = None, exc.__class__.__name__

@@ -385,6 +385,12 @@ function openDirectSession(tts: DirectTtsConfig, options: VoicePlaybackOptions):
   })
 }
 
+// Streaming PCM jitter buffer: hold the first chunk this long, and never
+// schedule closer than MIN to `currentTime` (the audio thread needs headroom).
+const INITIAL_PREBUFFER_SECONDS = 0.2
+const MAX_PREBUFFER_SECONDS = 0.8
+const MIN_SCHEDULE_AHEAD_SECONDS = 0.05
+
 /**
  * Open a live speech session: one WebSocket + one AudioContext for a whole
  * reply. Text is appended as LLM deltas arrive; the server cuts sentences and
@@ -398,6 +404,8 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
   let context: AudioContext | null = null
   let streamRate = 24_000
   let nextStartAt = 0
+  let prebufferSeconds = INITIAL_PREBUFFER_SECONDS
+  let lastChunkAtMs: null | number = null
   let carry: null | Uint8Array = null
   let started = false
   let settled = false
@@ -503,7 +511,30 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
     source.buffer = buffer
     source.connect(speechOutput(context))
 
-    const startAt = Math.max(context.currentTime + 0.05, nextStartAt)
+    // First chunk waits out the prebuffer; afterwards chunks queue back-to-back.
+    // A chunk that lands after the queue drained (underrun) re-buffers with a
+    // doubled lead so the next late chunk is absorbed instead of chopping again.
+    const now = context.currentTime
+    const arrivedAtMs = performance.now()
+
+    if (lastChunkAtMs !== null) {
+      console.debug(
+        `[voice-tts] chunk gap ${Math.round(arrivedAtMs - lastChunkAtMs)}ms, queued ${Math.max(0, nextStartAt - now).toFixed(3)}s`
+      )
+    }
+
+    lastChunkAtMs = arrivedAtMs
+
+    let startAt = nextStartAt
+
+    if (nextStartAt === 0) {
+      startAt = now + prebufferSeconds
+    } else if (nextStartAt < now + MIN_SCHEDULE_AHEAD_SECONDS) {
+      prebufferSeconds = Math.min(MAX_PREBUFFER_SECONDS, prebufferSeconds * 2)
+      startAt = now + prebufferSeconds
+      console.debug(`[voice-tts] underrun: re-buffering ${prebufferSeconds.toFixed(2)}s`)
+    }
+
     source.start(startAt)
     nextStartAt = startAt + buffer.duration
     markSounding(context, nextStartAt)
@@ -548,6 +579,8 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
       }
 
       nextStartAt = 0
+      prebufferSeconds = INITIAL_PREBUFFER_SECONDS
+      lastChunkAtMs = null
     } else if (frame.type === 'end') {
       finishWhenDrained(true)
     } else if (frame.type === 'fallback') {

@@ -3,7 +3,7 @@
     {
       "id": "weekly-diff",
       "name": "Weekly changes",
-      "prompt": "Use competitor-watch to compare each saved offer with its last verified snapshot. Match region, billing period and plan. Show only changes that meet the agreed threshold, with dated before and after terms and links. Keep the old record if a page is missing and flag new gaps separately. If nothing changed, return exactly [SILENT].",
+      "prompt": "First check the setup. You need at least one saved offer: the company, its pricing or product page and the last dated snapshot, or the location of that snapshot. Look only in this prompt and your memory. If there is none, use no other tools, reply with this and stop: “I don’t have an offer to watch yet. Tell me in chat which competitor to follow, or send me its pricing page. I’ll save today’s terms for later checks to compare against.” Never pick a company or a page yourself, search the disk or look for logins or credentials. Having nothing set up is not the same as nothing changed, so never answer it with [SILENT]. Otherwise continue. Use competitor-watch to compare each saved offer with its last verified snapshot. Match region, billing period and plan. Show only changes that meet the agreed threshold, with dated before and after terms and links. Keep the old record if a page is missing and flag new gaps separately. If nothing changed, return exactly [SILENT].",
       "skills": [
         "competitor-watch"
       ],
@@ -13,7 +13,7 @@
         "display": "0 9 * * 1"
       },
       "schedule_display": "0 9 * * 1",
-      "deliver": "local"
+      "deliver": "inbox"
     }
   ]
 }

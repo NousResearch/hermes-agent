@@ -19,6 +19,10 @@ metadata:
 Use before the first walk, on a new environment or when a flow needs an account.
 On repeat runs validate the saved scope instead of asking setup questions again.
 
+In a routine, use only the test path named in its prompt or in memory. If there is
+none, ask for the test site’s link and one task, then stop. Never pick a site or a
+task yourself, search the disk or look for logins or credentials.
+
 ## Start small
 
 1. Ask for the exact test URL if missing. Confirm it is an approved staging or test
@@ -50,9 +54,9 @@ paths. Ask which passing run to use as the baseline. Keep its reference in memor
 ## Optional weekday walk
 
 Offer only flows that can start and reset without a person present. Confirm the time,
-time zone and local delivery. On approval use `cronjob_manage` to update the paused
-routine with the flow card path and approved origins, enable it and verify its state.
-Never send the user to Settings or ask them to edit a routine. If access fails,
+time zone and destination. Suggest the Hermes Inbox. On approval use `cronjob_manage`
+to update the paused routine with the flow card path and approved origins, enable it
+and verify its state. Never send the user to Settings or ask them to edit a routine. If access fails,
 report the missing prerequisite without claiming a successful run.
 
 ## Pitfalls

@@ -62,9 +62,13 @@ Include the approved watchlist, snapshot path, market, units and alert threshold
 Never send the user to Settings or ask them to edit a routine. If scheduling is
 unavailable, explain the gap. Don’t delay the first result in chat.
 
-On a scheduled run, check for later updates before using the starting point. If
-nothing meaningful changed or came due, return exactly `[SILENT]`. Never use that
-response to a direct question.
+In a routine, use only the offers named in its prompt or in memory. If there are
+none, ask which competitor or pricing page to follow and stop. Never pick one
+yourself, search the disk or look for logins or credentials.
+
+Check for later updates before using the starting point. If nothing meaningful
+changed or came due, return exactly `[SILENT]`. Never use that response to a direct
+question or when no offer is set up.
 
 ## Pitfalls
 

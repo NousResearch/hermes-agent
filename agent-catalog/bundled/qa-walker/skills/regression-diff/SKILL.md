@@ -55,4 +55,5 @@ Don’t replace it just because the latest screenshot is newer.
 
 Account for every saved checkpoint. Promote a new passing baseline only when the
 user accepts it; retain the previous version. On routine runs report new regressions
-or newly blocked coverage. Return exactly `[SILENT]` when green or unchanged.
+or newly blocked coverage. Return exactly `[SILENT]` when green or unchanged,
+never when no test path is set up.

@@ -19,6 +19,10 @@ metadata:
 Use to choose what to review, catch changes on tracked PRs or prepare the morning
 queue. Recover the repo profile first. Don’t switch branches, fetch or prune refs.
 
+In a routine, use only the repo named in its prompt or in memory. If there is none,
+ask which repo to watch and stop. Never pick one yourself, search the disk or look
+for logins or credentials.
+
 ## Take a read-only snapshot
 
 For a trusted checkout with Git, Python 3.9+ and a connected GitHub CLI, use
@@ -64,4 +68,5 @@ rerun. Follow the newest attempt for the correct SHA before escalating.
 
 Check the links, head and next actor. Keep the digest separate from the watch so
 one doesn’t consume the other’s alerts. Report scope gaps; return `[SILENT]` only
-on an uneventful routine run. Never post review feedback from a watch.
+on an uneventful routine run, never when no repo is set up. Never post review
+feedback from a watch.

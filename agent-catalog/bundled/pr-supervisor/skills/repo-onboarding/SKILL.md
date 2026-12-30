@@ -19,6 +19,9 @@ metadata:
 Use for a first repo check, a changed remote or a new checkout. Start with a path,
 a PR URL or the current working directory. Don’t clone or switch branches to orient.
 
+Use this only in chat. A routine never looks for a repo. With none saved, it asks
+which repo to watch and stops.
+
 ## Establish the target
 
 1. In a trusted local checkout, use `terminal` with `git rev-parse --show-toplevel`
@@ -47,7 +50,7 @@ merge rules, date checked and watch scope. Refresh it when the remote or policy
 changes. Never copy environment values, tokens or private discussion.
 
 Give the first result in chat now. Use `clarify` to offer the user’s PRs or a named
-list. Offer a morning digest or a half-hourly watch during working hours. Agree
+list. Offer a morning digest or an hourly watch during working hours. Agree
 on a stale-age threshold and a workspace outside the repo for a small status file.
 Put the target, scope, status path and threshold in the chosen paused routine.
 Confirm cadence, time zone and destination. Use `cronjob_manage` to update and enable

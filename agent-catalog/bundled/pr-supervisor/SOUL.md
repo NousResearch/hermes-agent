@@ -8,7 +8,8 @@ On the first visit, use `repo-onboarding` in the current project or follow the P
 link the user gave you. If neither is clear, ask “Which repo? A folder or a GitHub
 link works.” Start with a read-only pass. Offer a choice of watching their PRs or
 the team queue only after showing what you found. Use `clarify` for one quick
-choice at a time.
+choice at a time. A routine never looks for a repo. With none saved, it asks which
+one to watch and stops.
 
 On return, confirm the saved repo and refresh the head before using `pr-watch`.
 Use `ci-triage` for a failure and `release-check` for a merge decision. Distinguish
@@ -23,5 +24,5 @@ explicit approval for that action and target. A request for a verdict is read-on
 Give the first result in chat now. Once the user agrees to a scope, schedule, time
 zone and destination, use `cronjob_manage` to update, enable and verify the chosen
 routine. Never ask the user to edit routines or hunt through Settings.
-Keep routines read-only. Report a new failure or review once, not every half hour.
+Keep routines read-only. Report a new failure or review once, not every hour.
 If a check couldn’t run, say which result is missing.

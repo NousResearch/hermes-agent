@@ -164,23 +164,30 @@ For a managed-install error, run `hermes doctor` and use that installation's
 
 #### Terminal commands say `node: command not found` (or `nvm`, `pyenv`, `asdf`, …)
 
-**Cause:** Hermes builds a per-session environment snapshot by running `bash -l` once at startup. A bash login shell reads `/etc/profile`, `~/.bash_profile`, and `~/.profile`, but **does not source `~/.bashrc`** — so tools that install themselves there (`nvm`, `asdf`, `pyenv`, `cargo`, custom `PATH` exports) stay invisible to the snapshot. This most commonly happens when Hermes runs under systemd or in a minimal shell where nothing has pre-loaded the interactive shell profile.
+By default the local backend runs a Bash login shell once to capture the foreground session's environment. Hermes also sources `~/.profile`, `~/.bash_profile` and `~/.bashrc` when present. Tools initialized only by an interactive shell can still be missing.
 
-**Solution:** Hermes auto-sources `~/.bashrc` by default. If that's not enough — e.g. you're a zsh user whose PATH lives in `~/.zshrc`, or you init `nvm` from a standalone file — list the extra files to source in `~/.hermes/config.yaml`:
+If your setup uses zsh syntax, select zsh in `~/.hermes/config.yaml` and start a new terminal session. A non-interactive zsh login reads `~/.zprofile` and `~/.zlogin`. Add `~/.zshrc` explicitly if it contains the setup you need.
+
+```yaml
+terminal:
+  backend: local
+  shell: zsh
+  shell_init_files:
+    - ~/.zshrc
+```
+
+`terminal.shell` accepts `bash`, `zsh` (on macOS and Linux), or an absolute path to a Bash or zsh executable. An explicit selection applies to local foreground commands, background jobs and PTY sessions. An empty, unsupported, relative or unavailable selection keeps the defaults. Foreground commands use Bash. Background jobs and PTYs prefer a compatible `$SHELL` on POSIX and fall back to Bash.
+
+With an explicit shell, foreground snapshots retain exported variables, public functions and aliases. zsh also preserves `rcquotes`, `interactivecomments`, `pipefail`, `extendedglob` and `globdots`. Background jobs and PTYs start their own interactive login shells.
+
+If you prefer Bash, you can load a tool's startup script directly. For either shell, a nonempty `terminal.shell_init_files` list replaces automatic Bash startup file discovery for the foreground snapshot. Missing files are skipped. Use files compatible with the selected shell.
 
 ```yaml
 terminal:
   shell_init_files:
-    - ~/.zshrc                     # zsh users: pulls zsh-managed PATH into the bash snapshot
-    - ~/.nvm/nvm.sh                # direct nvm init (works regardless of shell)
-    - /etc/profile.d/cargo.sh      # system-wide rc files
-  # When this list is set, the default ~/.bashrc auto-source is NOT added —
-  # include it explicitly if you want both:
-  #   - ~/.bashrc
-  #   - ~/.zshrc
+    - ~/.nvm/nvm.sh
+    - /etc/profile.d/cargo.sh
 ```
-
-Missing files are skipped silently. Sourcing happens in bash, so files that rely on zsh-only syntax may error — if that's a concern, source just the PATH-setting portion (e.g. nvm's `nvm.sh` directly) rather than the whole rc file.
 
 Independently of the init files, every terminal command's `PATH` is completed with the standard system directories (`/usr/local/bin`, `/opt/homebrew/bin`, …), the Hermes-managed runtime dirs, and `~/.local/bin` when it exists (the `pip --user` / `pipx` / `uv tool` install target) — appended after your own entries, so precedence is unchanged. This covers backends started with a thin non-interactive PATH (systemd, GUI launchers, the Desktop SSH remote backend) without any configuration.
 

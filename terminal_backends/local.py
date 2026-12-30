@@ -29,6 +29,7 @@ from hermes_constants_scratch import subtree_touched_since, written_since
 from terminal_backends.environment import BaseEnvironment, _SHELL_ENV_NAME_RE
 from terminal_backends.environment_output import _pipe_stdin
 from hermes_cli._subprocess_compat import agent_job_prefix, windows_hide_flags
+from hermes_cli.config import load_config_readonly
 from hermes_cli.plugins_session_env import session_env_names
 from hermes_cli.process_identity import own_process_groups, release_process_groups
 from gateway import systemd_scope
@@ -53,6 +54,7 @@ from terminal_backends.local_secret_handoff import SecretHandoff, profile_secret
 from terminal_backends.remote_common import COMMAND_ENV_VAR, bash_argv, bash_env_argv
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.profile_env import is_global_env, is_process_home, load_env_file
+from hermes_platform.resolver import locate_command
 from pm.lookup import one_store_lookup
 
 
@@ -72,8 +74,8 @@ _terminal_temp_pruned_once = False
 # server's .pid never changes mtime while its .log does, so age is judged per
 # GROUP (newest mtime sharing a stem) to keep pid/exit files of live sessions.
 _BG_GROUP_RE = re.compile(r"^(hermes_bg_[A-Za-z0-9_-]+)\.(log|pid|exit)$")
-# An ``export -p`` line's name (``declare -x NAME=...``; ``export NAME=...`` in POSIX mode).
-_SNAPSHOT_EXPORT_NAME_RE = re.compile(rb"^(?:declare -[A-Za-z-]+|export) ([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
+# Bash and zsh declarations, including zsh's integer and tied parameters (export -i10 / -T).
+_SNAPSHOT_EXPORT_NAME_RE = re.compile(rb"^(?:declare|export)(?: -[A-Za-z0-9-]+)* ([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
 
 
 def _default_terminal_temp_dir() -> Path | None:
@@ -764,7 +766,7 @@ def restore_managed_env(env: dict) -> dict:
 
 # --- Shell discovery ---
 def _find_bash() -> str:
-    """Resolve the shell Hermes runs commands with. Owned by pm (the store
+    """Resolve the default Bash executable. Owned by pm (the store
     is the authority on bundled bash); this is a thin wrapper over
     pm.shell() for callers that need a bash binary."""
     import pm.shell
@@ -839,11 +841,39 @@ def _terminal_path(existing_path: str) -> str:
 _SPAWN_COMPATIBLE_SHELLS = frozenset({"bash", "zsh", "sh", "dash", "ksh", "mksh"})
 
 
+def _terminal_settings() -> dict:
+    settings = load_config_readonly().get("terminal")
+    return settings if isinstance(settings, dict) else {}
+
+
+def _resolve_terminal_shell(value: object) -> tuple[str, str] | None:
+    """An explicit local shell and its snapshot dialect. Never look up a relative path."""
+    requested = value.strip() if isinstance(value, str) else ""
+    if requested == "bash":
+        return _find_bash(), "bash"
+    if requested != "zsh" and not os.path.isabs(requested):
+        return None
+    if "\0" in requested:
+        return None
+    resolved = locate_command(requested)
+    if not resolved.found:
+        return None
+    path = resolved.command[0]
+    for name in (Path(path).name, Path(os.path.realpath(path)).name):
+        if name == "bash" or (_IS_WINDOWS and name.lower() == "bash.exe"):
+            return path, "bash"
+        if name == "zsh" and not _IS_WINDOWS:
+            return path, "zsh"
+    return None
+
+
 def _find_shell() -> str:
-    """User's login shell for background spawning: ``$SHELL`` on POSIX when it is an
+    """Background/PTY override, then ``$SHELL`` on POSIX when it is an
     executable sh-family shell, else ``_find_bash``. macOS's system bash 3.2 under
     ``-l`` with stdin ``/dev/null`` sources ``~/.bash_profile``, which often
     ``exec /bin/zsh -l`` and drops ``-c`` — the command silently never runs."""
+    if configured := _resolve_terminal_shell(_terminal_settings().get("shell")):
+        return configured[0]
     user_shell = "" if _IS_WINDOWS else os.environ.get("SHELL")
     if (user_shell and os.path.isfile(user_shell) and os.access(user_shell, os.X_OK)
             and Path(user_shell).name in _SPAWN_COMPATIBLE_SHELLS):
@@ -1067,8 +1097,7 @@ def _read_terminal_shell_init_config() -> tuple[list[str], bool]:
     """(shell_init_files, auto_source_bashrc) from config.yaml; defaults on any
     failure so terminal execution never breaks."""
     try:
-        from hermes_cli.config import load_config
-        terminal_cfg = (load_config() or {}).get("terminal") or {}
+        terminal_cfg = _terminal_settings()
         files = terminal_cfg.get("shell_init_files") or []
         if not isinstance(files, list):
             files = []
@@ -1077,15 +1106,15 @@ def _read_terminal_shell_init_config() -> tuple[list[str], bool]:
         return [], True
 
 
-def _resolve_shell_init_files() -> list[str]:
+def _resolve_shell_init_files(shell_kind: str = "bash") -> list[str]:
     """Files to source before the login-shell snapshot (``~``/``${VAR}`` expanded,
-    missing dropped). ``auto_source_bashrc`` applies only without an explicit list:
+    missing dropped). Only Bash uses ``auto_source_bashrc``, and only without an explicit list:
     ~/.profile and ~/.bash_profile first (no interactivity guard; where
     n/nvm/asdf/pyenv add PATH), ~/.bashrc last (Debian's returns early when
     non-interactive, but guard-less bashrcs keep working)."""
     explicit, auto_bashrc = _read_terminal_shell_init_config()
     candidates = explicit or (["~/.profile", "~/.bash_profile", "~/.bashrc"]
-                              if auto_bashrc and not _IS_WINDOWS else [])
+                              if auto_bashrc and shell_kind == "bash" and not _IS_WINDOWS else [])
     resolved: list[str] = []
     for raw in candidates:
         try:
@@ -1608,7 +1637,7 @@ class HostEnvShell(BaseEnvironment):
 
 
 class LocalEnvironment(HostEnvShell):
-    """Run commands directly on the host: every execute() spawns a fresh bash;
+    """Run commands directly on the host: every execute() spawns a fresh shell;
     the session snapshot preserves exported env vars across calls (unless
     ``persistent=False``); CWD persists via the stdout marker."""
 
@@ -1618,6 +1647,9 @@ class LocalEnvironment(HostEnvShell):
     is_local = True
     # A subclass that confines its commands (a sandbox) sets this False: see BaseEnvironment.
     uses_host_filesystem = True
+
+    _shell_path: str | None = None
+    _shell_kind = "bash"
 
     def _captured_env_names(self) -> set[str]:
         """Plus the secret exports handed off between commands and the exports in the snapshot files they source."""
@@ -1634,8 +1666,19 @@ class LocalEnvironment(HostEnvShell):
 
     def __init__(self, cwd: str = "", timeout: int = 60, env: dict | None = None, persistent: bool = True):
         super().__init__(cwd=_resolve_local_initial_cwd(cwd), timeout=timeout, env=env, persist_env=persistent)
+        # Resolve once: a session must always read its snapshot with the shell that wrote it.
+        # Plugin sandboxes subclass LocalEnvironment but supply their own Bash launch policy.
+        if self.uses_host_filesystem and (configured := _resolve_terminal_shell(_terminal_settings().get("shell"))):
+            self._shell_path, self._shell_kind = configured
         self._secret_handoff = SecretHandoff()
         self.init_session()
+
+    def _snapshot_script_kwargs(self, cwd: str, snap: str | None = None) -> dict:
+        args = super()._snapshot_script_kwargs(cwd, snap)
+        if self._shell_path:
+            # An init script can introduce a spelling the host environment has never seen.
+            args.update(shell_kind=self._shell_kind, declared_keys=self._declared_secret_names())
+        return args
 
     def _secret_dump_args(self) -> dict:
         """Secret exports leave the snapshot file through a pipe ``_run_bash`` hands the shell and
@@ -1727,7 +1770,7 @@ class LocalEnvironment(HostEnvShell):
 
     def _run_bash(self, cmd_string: str, *, login: bool = False, timeout: int = 120,
                   stdin_data: str | None = None) -> subprocess.Popen:
-        bash = _find_bash()
+        executable = self._shell_path or _find_bash()
         run_env = _make_run_env(self.env)
         handoff = getattr(self, "_secret_handoff", None)  # absent on bare test doubles (__new__)
         session_id = getattr(self, "_session_id", "")
@@ -1751,7 +1794,7 @@ class LocalEnvironment(HostEnvShell):
         # spawn env's dirs a resetting profile dropped are re-appended (#56634).
         if login:
             cmd_string = _append_dropped_path_entries(cmd_string, run_env.get("PATH", ""))
-            cmd_string = _prepend_shell_init(cmd_string, _resolve_shell_init_files())
+            cmd_string = _prepend_shell_init(cmd_string, _resolve_shell_init_files(self._shell_kind))
         command_file = None
         try:
             # Git Bash can silently truncate -c at 8,186 Unicode code points.
@@ -1760,11 +1803,11 @@ class LocalEnvironment(HostEnvShell):
                 command_file, cmd_string = _stage_bash_command(cmd_string, self.get_temp_dir())
             spawn_cwd = self._spawn_cwd()
             sandbox = self._launch_prefix(HostLaunch(spawn_cwd, "login" if login else "command", secret_fd >= 0))
-            shell = [bash, *bash_argv(cmd_string, login)[1:]]
+            shell = [executable, *bash_argv(cmd_string, login)[1:]]
             # Off argv: a `pkill -f`/`pgrep -f` in the command would match (and kill) this shell. Git Bash ships
             # neither, and a plugin sandbox may start the shell with a cleared environment: both keep argv.
             if not _IS_WINDOWS and not sandbox:
-                shell = [bash, *bash_env_argv(login)[1:]]
+                shell = [executable, *bash_env_argv(login)[1:]]
                 run_env[COMMAND_ENV_VAR] = cmd_string
             args = [*agent_job_prefix(cmd_string), *sandbox, *shell]
             # Not spawn_owned: an awaited command needs no spawn-ledger entry; own_process_groups below hands
@@ -1918,7 +1961,7 @@ class LocalEnvironment(HostEnvShell):
 
     def cleanup(self):
         """Clean up temp files, including orphaned atomic-write snapshots
-        (``snap.tmp.<bashpid>``) a failed/interrupted mv could leave behind, after stopping every
+        (``snap.tmp.<random>``) a failed/interrupted mv could leave behind, after stopping every
         long-lived process this environment started."""
         self.stop_all_processes()
         # See #38249.

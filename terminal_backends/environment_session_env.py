@@ -1,4 +1,4 @@
-"""Bash session-snapshot scripting for ``terminal_backends.environment``.
+"""Shell session-snapshot scripting for ``terminal_backends.environment``.
 
 Pure string builders: the CWD marker, the ``export -p`` dump that strips
 per-session vars, the ``init_session`` bootstrap, and the per-command wrapper.
@@ -31,6 +31,14 @@ _SNAPSHOT_EXCLUDED_ENV_REGEX = (
     "HERMES_CRON_SESSION|HERMES_CRON_SCRIPT|HERMES_DELEGATED_CHILD_CONTEXT|"
     "HERMES_RPC_|HERMES_KERNEL_DIR)")
 _SHELL_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+# The caller supplies identity and attribution on each spawn. Restoring a child/cron's scope
+# could fence the parent's kanban CLI (#90782), and RPC credentials must not outlive the kernel.
+_SESSION_EXCLUSIONS = (
+    "HERMES_SESSION_*", "HERMES_CRON_AUTO_DELIVER_*", "AI_AGENT", "HERMES_AGENT",
+    "HERMES_DELEGATED_CHILD_CONTEXT", "HERMES_CRON_SESSION", "HERMES_CRON_SCRIPT",
+    "HERMES_RPC_*", "HERMES_KERNEL_DIR", "HERMES_UI_SESSION_ID",
+)
 
 # mktemp template suffix + the shell variable holding the allocated temp path.
 _SNAP_TMP_SUFFIX = ".tmp.XXXXXXXXXX"
@@ -123,7 +131,7 @@ def _pipe_marker_printf(marker: str) -> str:
     return _marker_line_printf(marker, '"${__hermes_ps[*]-}"')
 
 
-def _eval_capturing_pipestatus(escaped: str) -> str:
+def _eval_capturing_pipestatus(escaped: str, *, zsh: bool = False) -> str:
     """``eval`` the command and keep its last pipeline's ``PIPESTATUS`` as side data.
 
     The array must be read inside the same ``eval`` (afterwards it holds only ``eval``'s
@@ -132,7 +140,8 @@ def _eval_capturing_pipestatus(escaped: str) -> str:
     continued by a trailing backslash. The restore sits on the left of ``&&`` so its
     non-zero status fires neither a user's ``ERR`` trap a second time nor ``set -e``.
     """
-    return f"eval '{escaped}\n\n__hermes_rc=$? __hermes_ps=(\"${{PIPESTATUS[@]}}\"); (exit $__hermes_rc) && :'"
+    statuses = "pipestatus" if zsh else "PIPESTATUS"
+    return f"eval '{escaped}\n\n__hermes_rc=$? __hermes_ps=(\"${{{statuses}[@]}}\"); (exit $__hermes_rc) && :'"
 
 
 def _can_capture_pipestatus(command: str) -> bool:
@@ -244,21 +253,9 @@ def _export_dump_excluding_session_vars(
     extra_unset = "".join(f" {shlex.quote(name)}" for name in sorted(safe_names))
     handoff = _secret_handoff_snippet(secret_fd, secret_names, secret_gen) if secret_fd else ""
     spellings = f'builtin eval "{_declared_exports_scan(*declared_keys, _EMIT_UNSET)}"; ' if declared_keys else ""
+    session_vars = " ".join(f"${{!{name}}}" if name.endswith("*") else name for name in _SESSION_EXCLUSIONS)
     return (
-        "{ ( unset ${!HERMES_SESSION_*} ${!HERMES_CRON_AUTO_DELIVER_*} "
-        # AI_AGENT / HERMES_AGENT are per-command attribution markers re-exported
-        # by every wrapper with ${VAR:-default} semantics; persisting them would
-        # let the FIRST command's value override a later outer-harness value.
-        "AI_AGENT HERMES_AGENT "
-        # Scope markers stamped onto a delegate_task child's / cron run's subprocess
-        # env; a snapshot taken inside that window would re-assert them on every
-        # later ``source`` and fence the PARENT session's kanban CLI (#90782).
-        "HERMES_DELEGATED_CHILD_CONTEXT HERMES_CRON_SESSION HERMES_CRON_SCRIPT "
-        # Remote code-execution channel vars (RPC token, kernel/rpc dirs): a
-        # leaked token in the snapshot would re-export into every later command
-        # on the backend and outlive the private dir it protects.
-        "${!HERMES_RPC_*} HERMES_KERNEL_DIR "
-        f"HERMES_UI_SESSION_ID{extra_unset} 2>/dev/null; "
+        f"{{ ( unset {session_vars}{extra_unset} 2>/dev/null; "
         # Shell-option mirrors are read-only, so bash 3.2's ``declare -rx SHELLOPTS=…`` line fails
         # on ``source`` and an inherited errexit then ends every later command; options are not
         # environment the next command needs, so they stay out of the snapshot.
@@ -287,31 +284,112 @@ _DROP_CONFIRMATION_ALIASES = (
     f"{{ eval {shlex.quote(_DROP_LOOP + '[ ')}\"$?\"' = 0 ] || (exit '\"$?\"')'; }} 2>/dev/null && :")
 
 
+def _zsh_snapshot_dump(
+    excluded_names: Iterable[str], secret_fd: str, secret_names: Iterable[str], secret_gen: str,
+    declared_keys: tuple[Iterable[str], Iterable[str]] | None,
+) -> str:
+    """Route each zsh export to exactly one destination before writing any values.
+
+    ``typeset -p`` is zsh's re-readable declaration, including tied PATH/path and readonly
+    values. Never dump the whole environment: a readonly secret may resist an unset.
+    The generation and NUL-delimited pipe records match the Bash SecretHandoff protocol.
+    """
+    if not secret_fd or not secret_gen:
+        raise ValueError("Local zsh snapshots require the secret handoff")
+    declared, numbered = declared_keys or ((), ())
+    excluded = "|".join((*_SESSION_EXCLUSIONS, "SHELLOPTS", "BASHOPTS",
+                         *(n for n in excluded_names if _SHELL_ENV_NAME_RE.fullmatch(n))))
+    exact = "|".join(sorted(n.upper() for n in declared if _SHELL_ENV_NAME_RE.fullmatch(n))) or "''"
+    bases = "|".join(sorted(n.upper() for n in numbered if _SHELL_ENV_NAME_RE.fullmatch(n))) or "''"
+    secret = "|".join((*_SECRET_SHAPED_NAME_GLOBS, *(n.upper() for n in secret_names if _SHELL_ENV_NAME_RE.fullmatch(n))))
+    url = "|".join(_URL_SHAPED_NAME_GLOBS)
+    # Capture only options that can be replayed in a non-interactive shell. Reset the dump
+    # subshell itself so user options (e.g. shwordsplit, nounset) cannot change serialization.
+    return f"""(
+__hermes_opts=()
+for __hermes_opt in rcquotes interactivecomments pipefail extendedglob globdots; do
+    [[ -o $__hermes_opt ]] && __hermes_opts+=("$__hermes_opt")
+done
+builtin emulate -L zsh
+builtin trap '' PIPE
+builtin printf '__hermes_sgen=%s\\n' {secret_gen} || exit 1
+for __hermes_v in ${{(k)parameters[(R)*export*]}}; do
+    case $__hermes_v in ({excluded}) continue ;; esac
+    __hermes_name=${{(U)__hermes_v}}
+    case $__hermes_name in ({exact}) continue ;; esac
+    case ${{__hermes_name%_<->}} in ({bases}) continue ;; esac
+    __hermes_private=
+    case $__hermes_name in
+        ({secret}) __hermes_private=1 ;;
+        ({url}) [[ ${{(P)__hermes_v}} == *://*:*@* ]] && __hermes_private=1 ;;
+    esac
+    if [[ -n $__hermes_private ]]; then
+        {{ builtin printf '%s=' "$__hermes_v" && builtin typeset -p -- "$__hermes_v" && builtin printf '\\0'; }} >&{secret_fd} || exit 1
+    else
+        builtin typeset -p -- "$__hermes_v" || exit 1
+    fi
+done
+builtin printf '\\0' >&{secret_fd} || exit 1
+for __hermes_fn in ${{(k)functions}}; do
+    [[ $__hermes_fn == _[^_]* ]] && continue
+    builtin functions -- "$__hermes_fn" || exit 1
+done
+builtin alias -L || exit 1
+builtin print -r -- setopt aliases "${{__hermes_opts[@]}}"
+builtin print -r -- 'set +e; set +u'
+) >| {_SNAP_TMP}"""
+
+
+def _snapshot_dump(
+    shell_kind: str | None, excluded_names: Iterable[str], secret_fd: str, secret_names: Iterable[str],
+    secret_gen: str, declared_keys: tuple[Iterable[str], Iterable[str]] | None, *, bootstrap: bool,
+) -> str:
+    """Assemble the private temporary file. Explicit shells re-save functions and aliases.
+    Unconfigured sessions and remote backends keep the existing exports-only rewrite.
+    """
+    if shell_kind == "zsh":
+        return _zsh_snapshot_dump(excluded_names, secret_fd, secret_names, secret_gen, declared_keys)
+    dump = _export_dump_excluding_session_vars(
+        _SNAP_TMP, excluded_names, secret_fd=secret_fd, secret_names=secret_names, secret_gen=secret_gen,
+        declared_keys=declared_keys)
+    if not bootstrap and shell_kind is None:
+        return dump
+    # Filter by name, never by line of a function body. Bare declare -f would dump all functions.
+    return dump + (
+        " && {\n"
+        "__hermes_fns=$(declare -F | awk '{print $3}' | grep -vE '^_[^_]') || true\n"
+        '[ -n "$__hermes_fns" ] && declare -f $__hermes_fns 2>/dev/null || true\n'
+        "alias -p\n"
+        "printf '%s\\n' 'shopt -s expand_aliases' 'set +e' 'set +u'\n"
+        f"}} >> {_SNAP_TMP}")
+
+
+def _zsh_handoff_fds(secret_fd: str, source_fd: str, restore_fd: str) -> str:
+    """Close consumed inputs and move the writer to a single digit before running the command.
+
+    zsh parses ``14>&-`` as argument 14 followed by closing stdout. A named fd close works at
+    any number but is permanent, so use a temporary ``9>&-`` on eval to keep the dump writer.
+    """
+    close_inputs = "".join(f"__hermes_fd={fd}; exec {{__hermes_fd}}<&-\n" for fd in (source_fd, restore_fd) if fd)
+    return (close_inputs + f"__hermes_fd={secret_fd}\n"
+            "if (( __hermes_fd != 9 )); then exec 9>&$__hermes_fd; exec {__hermes_fd}>&-; fi\n"
+            "unset __hermes_fd")
+
+
 def _snapshot_bootstrap_script(
     *, quoted_cwd: str, quoted_snap: str, snap_tmp_template: str, excluded_names: Iterable[str], cwd_marker: str,
     secret_fd: str = "", secret_names: Iterable[str] = (), secret_gen: str = "", secret_src: str = "",
     secret_restore: str = "", declared_keys: tuple[Iterable[str], Iterable[str]] | None = None,
+    shell_kind: str | None = None,
 ) -> str:
-    """Login-shell bootstrap that captures env/functions/aliases into the snapshot. Atomic publish:
-    assemble in a ``mktemp`` file, then ``mv`` over the final path so a concurrent ``source`` never
-    reads a half-written snapshot (``$$`` is the parent PID in ``&``-launched subshells and macOS
-    bash 3.2 lacks ``$BASHPID``, so only ``mktemp`` is portable). Functions are filtered by NAME via
-    ``declare -F`` (a line-based ``declare -f | grep -v`` strips the header and leaves an orphaned
-    body that breaks every sourced command); the non-empty guard matters because bare ``declare -f``
-    dumps ALL functions. The trailing ``cd`` restores the configured cwd after profile scripts (e.g.
-    ``cd ~``) so ``pwd -P`` reports terminal.cwd, not the profile's directory."""
+    """Publish via mktemp + mv for both shells (macOS Bash 3.2 lacks BASHPID).
+    Restore the configured cwd after startup files that changed it.
+    """
+    dump = _snapshot_dump(shell_kind, excluded_names, secret_fd, secret_names, secret_gen, declared_keys, bootstrap=True)
     return (
         "umask 077\n"
         f"__hermes_snap_tmp=$(mktemp {snap_tmp_template}) || exit 1\n"
-        f"{_export_dump_excluding_session_vars(_SNAP_TMP, excluded_names, secret_fd=secret_fd, secret_names=secret_names, secret_gen=secret_gen, declared_keys=declared_keys)}\n"
-        "__hermes_fns=$(declare -F | awk '{print $3}' | grep -vE '^_[^_]') || true\n"
-        f"[ -n \"$__hermes_fns\" ] && declare -f $__hermes_fns >> {_SNAP_TMP} 2>/dev/null || true\n"
-        f"alias -p >> {_SNAP_TMP}\n"
-        f"echo 'shopt -s expand_aliases' >> {_SNAP_TMP}\n"
-        f"echo 'set +e' >> {_SNAP_TMP}\n"
-        f"echo 'set +u' >> {_SNAP_TMP}\n"
-        # Publish only if assembly succeeded; otherwise drop the partial temp.
-        f"mv -f {_SNAP_TMP} {quoted_snap} || rm -f {_SNAP_TMP}\n"
+        f"{dump} && mv -f {_SNAP_TMP} {quoted_snap} || {{ rm -f {_SNAP_TMP}; exit 1; }}\n"
         f"builtin cd -- {quoted_cwd} 2>/dev/null || true\n"
         f"{_cwd_marker_printf(cwd_marker)}\n")
 
@@ -338,8 +416,8 @@ def _wrap_command_script(
     pipe_marker: str = "", persist_env: bool = True, seed_snaps: Iterable[str] = (),
     cwd_fallback_marker: str = "", secret_fd: str = "", secret_names: Iterable[str] = (),
     secret_gen: str = "", secret_src: str = "", secret_restore: str = "",
-    declared_keys: tuple[Iterable[str], Iterable[str]] | None = None) -> str:
-    """Per-command bash script: source snapshot, cd, run, re-dump env, emit CWD marker.
+    declared_keys: tuple[Iterable[str], Iterable[str]] | None = None, shell_kind: str | None = None) -> str:
+    """Per-command shell script: source snapshot, cd, run, re-dump env, emit CWD marker.
     ``persist_env=False`` skips the re-dump, so every command starts from the login-time
     snapshot and exports from one command never reach the next (the CWD marker still runs).
     ``source`` stdout goes to /dev/null because macOS bash 3.2 / some Homebrew builds echo
@@ -361,7 +439,10 @@ def _wrap_command_script(
     capture = bool(pipe_marker) and _can_capture_pipestatus(command)
     save, restore = _passthrough_save_restore(passthrough_names)
     parts = list(save)
-    if declared_keys:
+    zsh = shell_kind == "zsh"
+    # Local snapshots already enumerate captured names and restore passthrough values.
+    # Bash can also scan for other spellings inside the shell itself (including in sandboxes).
+    if declared_keys and not zsh:
         parts.append(f'__hermes_keep="{_declared_exports_scan(*declared_keys, "builtin declare -p $__hermes_v")}"')
         restore = [f'builtin eval "{_declared_exports_scan(*declared_keys, _EMIT_UNSET)}"',
                    'builtin eval "$__hermes_keep"; builtin unset __hermes_keep', *restore]
@@ -375,7 +456,11 @@ def _wrap_command_script(
     elif snapshot_ready:
         parts.append(f"source {quoted_snap} >/dev/null 2>&1 || true")
     parts += restore
-    run = f"{_DROP_CONFIRMATION_ALIASES}; " + (_eval_capturing_pipestatus(escaped) if capture else f"eval '{escaped}'")
+    if zsh and secret_fd:
+        parts.append(_zsh_handoff_fds(
+            secret_fd, secret_src if snapshot_ready else "", secret_restore if snapshot_ready else ""))
+        secret_fd, secret_src = "9", ""
+    run = f"{_DROP_CONFIRMATION_ALIASES}; " + (_eval_capturing_pipestatus(escaped, zsh=zsh) if capture else f"eval '{escaped}'")
     parts += [
         'export AI_AGENT="${AI_AGENT:-hermes-agent}" HERMES_AGENT="${HERMES_AGENT:-true}"',
         'export GIT_PAGER="${GIT_PAGER:-cat}" PAGER="${PAGER:-cat}"',
@@ -386,9 +471,8 @@ def _wrap_command_script(
         "__hermes_ec=$?",
         "umask 077"]
     if snapshot_ready and persist_env:
-        dump = _export_dump_excluding_session_vars(
-            _SNAP_TMP, passthrough_names, secret_fd=secret_fd, secret_names=secret_names, secret_gen=secret_gen,
-            declared_keys=declared_keys)
+        dump = _snapshot_dump(
+            shell_kind, passthrough_names, secret_fd, secret_names, secret_gen, declared_keys, bootstrap=False)
         parts.append(
             f"__hermes_snap_tmp=$(mktemp {snap_tmp_template}) && "
             f"{{ {dump} "

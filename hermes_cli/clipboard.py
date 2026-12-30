@@ -14,12 +14,26 @@ import sys
 from pathlib import Path
 
 from hermes_constants import is_wsl as _is_wsl
+from hermes_platform.resolver.windows_system import system_tool
 
 logger = logging.getLogger(__name__)
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _TEXT = dict(capture_output=True, text=True, encoding='utf-8', errors='replace', stdin=subprocess.DEVNULL)
 _PS_FLAGS = ("-NoProfile", "-NonInteractive")
 _FILE_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tiff", ".tif"}
+
+
+def _run_tool(argv: list, *, timeout: int, **kwargs) -> subprocess.CompletedProcess:
+    """``subprocess.run`` for a third-party clipboard or image tool: no Hermes credentials in its env.
+    An env that cannot be built (a broken plugin manifest) is an ``OSError``, like a tool that cannot start."""
+    try:
+        from terminal_backends.local import hermes_subprocess_env
+
+        env = hermes_subprocess_env()
+        env["HOME"] = os.environ.get("HOME") or env["HERMES_REAL_HOME"]  # xclip and xsel read ~/.Xauthority
+    except (Exception, SystemExit) as exc:  # health: allow BLE001 -- raised again; a config backend outage is a SystemExit
+        raise OSError(f"no environment for {argv[0]}: {exc}") from exc
+    return subprocess.run(argv, env=env, timeout=timeout, **kwargs)  # noqa: PLW1510 -- callers pass check
 
 
 def _nonempty(path: Path) -> bool:
@@ -30,7 +44,7 @@ def _probe(argv: list, timeout: int, ok, *, missing: str | None = None) -> bool:
     """Run a text-mode probe; True when it ran and ``ok(result)`` holds.
     A missing executable logs *missing* (when given); every other failure is silent."""
     try:
-        return bool(ok(subprocess.run(argv, timeout=timeout, **_TEXT, check=False)))
+        return bool(ok(_run_tool(argv, timeout=timeout, **_TEXT, check=False)))
     except FileNotFoundError:
         if missing:
             logger.debug(missing)
@@ -42,7 +56,7 @@ def _probe(argv: list, timeout: int, ok, *, missing: str | None = None) -> bool:
 def _pipe_to_file(argv: list, dest: Path) -> bool:
     """Run *argv* with stdout redirected into *dest*; True when a non-empty file resulted."""
     with open(dest, "wb") as f:
-        subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.DEVNULL, timeout=5, check=True)
+        _run_tool(argv, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.DEVNULL, timeout=5, check=True)
     return _nonempty(dest)
 
 
@@ -98,8 +112,8 @@ def _write_clipboard_commands(data: bytes) -> list:
     linux = sys.platform not in ("darwin", "win32")
     return [(argv, kw) for enabled, argv, kw in (
         (sys.platform == "darwin", ["pbcopy"], pipe),
-        (sys.platform == "win32", ["powershell", *ps_argv], ps_kw),
-        (linux and _is_wsl(), ["powershell.exe", *ps_argv], ps_kw),
+        (sys.platform == "win32", [system_tool("powershell"), *ps_argv], ps_kw),
+        (linux and _is_wsl(), ["powershell.exe", *ps_argv], ps_kw),  # windows-footgun: ok — WSL interop; Linux exec never searches the cwd
         (linux and os.environ.get("WAYLAND_DISPLAY"), ["wl-copy", "--type", "text/plain"], pipe),
         (linux, ["xclip", "-selection", "clipboard", "-in"], pipe),
         (linux, ["xsel", "--clipboard", "--input"], pipe),
@@ -120,8 +134,8 @@ def write_clipboard_text(text: str) -> bool:
     succeeded; callers fall back to OSC 52 on False."""
     for argv, kw in _write_clipboard_commands(text.encode("utf-8")):
         try:
-            if subprocess.run(argv, timeout=10, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, **kw, check=False).returncode == 0:
+            if _run_tool(argv, timeout=10, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, **kw, check=False).returncode == 0:
                 return True
         except (OSError, subprocess.SubprocessError):
             continue
@@ -133,7 +147,7 @@ def write_clipboard_text(text: str) -> bool:
 def _osascript(expr: str, timeout: int = 3) -> str:
     """stdout of an osascript expression; "" on any failure."""
     try:
-        r = subprocess.run(["osascript", "-e", expr], timeout=timeout, **_TEXT, check=False)
+        r = _run_tool(["osascript", "-e", expr], timeout=timeout, **_TEXT, check=False)
         return r.stdout if r.returncode == 0 else ""
     except Exception as e:
         logger.debug("osascript probe failed: %s", e)
@@ -174,7 +188,7 @@ def _macos_save_file_image(dest: Path) -> bool:
 def _macos_pngpaste(dest: Path) -> bool:
     """pngpaste (brew install pngpaste) — fastest, cleanest."""
     try:
-        r = subprocess.run(["pngpaste", str(dest)], stdin=subprocess.DEVNULL, capture_output=True, timeout=3, check=False)
+        r = _run_tool(["pngpaste", str(dest)], stdin=subprocess.DEVNULL, capture_output=True, timeout=3, check=False)
         return r.returncode == 0 and _nonempty(dest)
     except FileNotFoundError:
         pass  # pngpaste not installed
@@ -199,7 +213,7 @@ on error
 end try
 '''
     try:
-        r = subprocess.run(["osascript", "-e", script], timeout=5, **_TEXT, check=False)
+        r = _run_tool(["osascript", "-e", script], timeout=5, **_TEXT, check=False)
         return r.returncode == 0 and "fail" not in r.stdout and _nonempty(dest)
     except Exception as e:
         logger.debug("osascript clipboard extract failed: %s", e)
@@ -266,7 +280,7 @@ def _ps_clipboard(exe: str, timeout: int, label: str, dest: Path | None = None) 
     for check, extract in _PS_IMAGE_STRATEGIES:
         try:
             argv = [exe, *_PS_FLAGS, "-Command", check if dest is None else extract]
-            r = subprocess.run(argv, timeout=timeout, **_TEXT, check=False)
+            r = _run_tool(argv, timeout=timeout, **_TEXT, check=False)
             if dest is None:
                 if r.returncode == 0 and "True" in r.stdout:
                     return True
@@ -293,7 +307,7 @@ def _get_ps_exe() -> str | None:
     optional) — cached per process; None when neither runs."""
     global _ps_exe
     if _ps_exe is False:
-        _ps_exe = next((name for name in ("powershell", "pwsh") if _probe(
+        _ps_exe = next((name for name in (system_tool("powershell"), "pwsh") if _probe(
             [name, *_PS_FLAGS, "-Command", "echo ok"], 5,
             lambda r: r.returncode == 0 and "ok" in r.stdout)), None)
     return _ps_exe if isinstance(_ps_exe, str) else None
@@ -338,7 +352,7 @@ def _wayland_has_image() -> bool:
 
 def _wayland_save(dest: Path) -> bool:
     try:
-        types_r = subprocess.run(_WL_LIST_TYPES, timeout=3, **_TEXT, check=False)
+        types_r = _run_tool(_WL_LIST_TYPES, timeout=3, **_TEXT, check=False)
         types = types_r.stdout.splitlines() if types_r.returncode == 0 else ()
         mime = next((m for m in _WAYLAND_MIME_PREFERENCE if m in types), None)  # PNG preferred
         if not mime:
@@ -371,8 +385,8 @@ def _convert_to_png(path: Path) -> bool:
     tmp = path.with_suffix(".bmp")
     try:
         path.rename(tmp)
-        r = subprocess.run(["convert", str(tmp), "png:" + str(path)], stdin=subprocess.DEVNULL, capture_output=True,
-                           timeout=5, check=False)
+        r = _run_tool(["convert", str(tmp), "png:" + str(path)], stdin=subprocess.DEVNULL, capture_output=True,
+                      timeout=5, check=False)
         if r.returncode == 0 and _nonempty(path):
             tmp.unlink(missing_ok=True)
             return True

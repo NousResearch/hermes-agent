@@ -485,13 +485,13 @@ def interrupt_managed(authority, actor, ref, generation):
 
 
 def _unwatched_job_card(live, row, data) -> bool:
-    """A worker's job card (``kind`` schedule/schedule_edit) for a LOCAL turn its viewer did not submit (a
+    """A worker's job card (``kind`` schedule/schedule_edit) or paid-job card (``spend``) for a LOCAL turn its viewer did not submit (a
     teammate bot's message, a relayed or background delivery), with no attached subscriber holding
     ``session:approve``: the owner-side form of ``approval.context.is_unwatched_local_turn``."""
     from gateway.config import Platform  # health: allow PLC0415 -- config loads with the gateway, after this module
-    from gateway.platforms.base_exec_approval import SCHEDULE_KINDS  # health: allow PLC0415 -- platform base loads late
+    from gateway.platforms.base_exec_approval import PROSE_KINDS  # health: allow PLC0415 -- platform base loads late
     from gateway.session_operator import is_viewer_input  # health: allow PLC0415 -- operator imports this module
-    if data.get('kind') not in SCHEDULE_KINDS or getattr(getattr(live, 'source', None), 'platform', None) != Platform.LOCAL:
+    if data.get('kind') not in PROSE_KINDS or getattr(getattr(live, 'source', None), 'platform', None) != Platform.LOCAL:
         return False
     if is_viewer_input(row):
         return False

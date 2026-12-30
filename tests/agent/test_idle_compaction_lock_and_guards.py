@@ -90,7 +90,6 @@ def _run_prologue(agent, history, user_message="hello again",
             summarize_user_message_for_log=lambda s: str(s),
             set_session_context=lambda _sid: None,
             set_current_write_origin=lambda _o: None,
-            ra=lambda: types.SimpleNamespace(_set_interrupt=lambda *a, **k: None),
         )
 
 

@@ -19,7 +19,7 @@ every reply by <s> seconds.
 The first step without a command ends the turn, e.g. ``[[steps: Checking. > sleep 1 | All green.]]``.
 
 Usage: fake_provider.py <port> <requests.jsonl>. Streams when asked to; logs each request's
-path, message count and last role so a scenario can assert a turn reached the model.
+path, model, message count and last role so a scenario can assert a turn reached the model it chose.
 
 A scenario can make the model call a tool: each ``rig-tool-call: {"name": "terminal",
 "arguments": {...}}`` in the user's message becomes one tool call of the reply; the turn's next
@@ -241,7 +241,7 @@ class Handler(BaseHTTPRequestHandler):
         msgs = req.get("messages") or [{}]
         calls = scripted_tool_calls(msgs)
         with open(LOG, "a", encoding="utf-8") as log:
-            log.write(json.dumps({"t": time.time(), "path": self.path, "messages": len(msgs),
+            log.write(json.dumps({"t": time.time(), "path": self.path, "model": req.get("model"), "messages": len(msgs),
                                   "last_role": msgs[-1].get("role"), "tools": bool(req.get("tools")),
                                   "tool_calls": len(calls)}) + "\n")
         last_user = next((m for m in reversed(msgs) if m.get("role") == "user"), {})

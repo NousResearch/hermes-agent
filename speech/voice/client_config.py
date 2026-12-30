@@ -281,10 +281,15 @@ def resolve_client_voice_config(client_direct: bool = True) -> dict[str, Any]:
     # display-only live words (speech/transcription/preview.py).
     from speech.transcription.preview import preview_available
     from speech.transcription.streaming import streaming_available
-    # Direct speech uses renderer HTTP, so only a relay needs the host's TTS dependencies.
+    # Direct speech uses renderer HTTP, so only a relay needs the host's TTS dependencies. A client
+    # that relays a direct entry after all reads `relay_available`: whether this host can synthesize.
     from tools.tts_tool import check_tts_requirements
+    host_field = "available"
+    if out["tts"]["mode"] == "direct":
+        out["tts"]["available"] = True
+        host_field = "relay_available"
     try:
-        out["tts"]["available"] = out["tts"]["mode"] == "direct" or bool(check_tts_requirements())
+        out["tts"][host_field] = bool(check_tts_requirements())
     except Exception:
         logger.debug("TTS availability probe failed", exc_info=True)
     try:

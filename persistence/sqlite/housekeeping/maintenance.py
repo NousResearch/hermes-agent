@@ -18,7 +18,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from typing import Optional
 
 from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE
@@ -756,7 +756,7 @@ class SQLiteSessionMaintenance(SessionPortability):
                 digest.update(b"\0")
             return fields, digest.digest()
 
-    def session_change_window(self, *, max_rows: int, named_ids: Collection[str] = (), since_revision: Optional[int] = None, max_outside: int, busy_timeout_s: float = 0.05) -> Optional[SessionChangeWindow]:
+    def session_change_window(self, *, max_rows: int, named_ids: Collection[str] = (), since_revision: Optional[int] = None, max_outside: int, touched_only: bool = False, busy_timeout_s: float = 0.05) -> Optional[SessionChangeWindow]:
         if max_rows < 0 or max_outside < 0:
             raise ValueError("max_rows and max_outside must be non-negative")
         with translated(), self._store.holder()._read_ctx_with_timeout(busy_timeout_s) as conn:
@@ -768,7 +768,7 @@ class SQLiteSessionMaintenance(SessionPortability):
                 if "id" not in available:
                     return None
                 fields = tuple(col for col in SESSION_PROJECTION_FIELDS if col in available)
-                return _change_window(conn, fields, available, named_ids, since_revision, max_rows, max_outside)
+                return _change_window(conn, fields, available, named_ids, since_revision, max_rows, max_outside, touched_only)
             finally:
                 if own_snapshot and conn.in_transaction:
                     conn.rollback()
@@ -826,9 +826,20 @@ def _journaled_ids(conn: sqlite3.Connection, since: Optional[int], revision: Opt
     return frozenset(row[0] for row in rows) if len(rows) == revision - since else None
 
 
+def _fingerprints_by_id(tuples: sqlite3.Cursor, columns: str, fields: tuple[str, ...], ids: Sequence[str], branch_idx: Optional[int]) -> dict[str, SessionFingerprint]:
+    """Fingerprint the ``ids`` rows still present, in whole queries of at most ``_OUTSIDE_IDS_PER_QUERY``."""
+    rows: dict[str, SessionFingerprint] = {}
+    for start in range(0, len(ids), _OUTSIDE_IDS_PER_QUERY):
+        chunk = ids[start:start + _OUTSIDE_IDS_PER_QUERY]
+        rows.update(session_fingerprints(tuples.execute(
+            f"SELECT {columns} FROM sessions WHERE id IN ({', '.join('?' * len(chunk))})", chunk,
+        ), fields, branch_idx=branch_idx))
+    return rows
+
+
 def _change_window(
     conn: sqlite3.Connection, fields: tuple[str, ...], available: set[str], named_ids: Collection[str],
-    since_revision: Optional[int], max_rows: int, max_outside: int,
+    since_revision: Optional[int], max_rows: int, max_outside: int, touched_only: bool = False,
 ) -> Optional[SessionChangeWindow]:
     has_branch_col = "model_config" in available
     branch_expr = ", CASE WHEN json_valid(model_config) AND json_extract(model_config, '$._branched_from') IS NOT NULL THEN 1 ELSE 0 END" if has_branch_col else ""
@@ -839,13 +850,19 @@ def _change_window(
     tuples = conn.cursor()
     tuples.row_factory = None
     # Index-only existence probe at OFFSET max_rows: does the table outgrow the window?
-    if conn.execute("SELECT 1 FROM sessions LIMIT 1 OFFSET ?", (max_rows,)).fetchone() is None:
+    overflow = conn.execute("SELECT 1 FROM sessions LIMIT 1 OFFSET ?", (max_rows,)).fetchone() is not None
+    if overflow and not {"last_activity_at", "started_at"} <= available:
+        return None  # Legacy store without the activity index columns: no stable window to diff.
+    touched = _journaled_ids(conn, since_revision, revision) if overflow or touched_only else None
+    if touched_only and touched is not None and len(touched) <= max_outside:
+        # The journal proves every bump since the caller's revision: only the sessions it names can have changed.
+        return SessionChangeWindow(
+            _fingerprints_by_id(tuples, columns, fields, sorted(touched), branch_idx), {}, overflow, revision, touched, True)
+    if not overflow:
         return SessionChangeWindow(
             session_fingerprints(tuples.execute(f"SELECT {columns} FROM sessions"), fields, branch_idx=branch_idx),
             {}, False, revision,
         )
-    if not {"last_activity_at", "started_at"} <= available:
-        return None  # Legacy store without the activity index columns: no stable window to diff.
     # Walks idx_sessions_effective_activity, so only the window's rows are read and hashed.
     rows = session_fingerprints(tuples.execute(
         f"SELECT {columns} FROM sessions ORDER BY COALESCE(last_activity_at, started_at) DESC, started_at DESC LIMIT ?",
@@ -853,16 +870,10 @@ def _change_window(
     ), fields, branch_idx=branch_idx)
     # A row that left the window is usually just older than newer activity, not deleted; a journaled
     # row outside it is a write the window cannot see.
-    touched = _journaled_ids(conn, since_revision, revision)
     missing = sorted({sid for sid in (*named_ids, *(touched or ())) if sid not in rows})
     if len(missing) > max_outside:
         return SessionChangeWindow(rows, None, True, revision, touched)
-    outside: dict[str, SessionFingerprint] = {}
-    for start in range(0, len(missing), _OUTSIDE_IDS_PER_QUERY):
-        chunk = missing[start:start + _OUTSIDE_IDS_PER_QUERY]
-        outside.update(session_fingerprints(tuples.execute(
-            f"SELECT {columns} FROM sessions WHERE id IN ({', '.join('?' * len(chunk))})", chunk,
-        ), fields, branch_idx=branch_idx))
+    outside = _fingerprints_by_id(tuples, columns, fields, missing, branch_idx)
     return SessionChangeWindow(rows, outside, True, revision, touched)
 
 register_repository("maintenance", SQLiteSessionMaintenance)

@@ -24,6 +24,7 @@ import {
   runtimeSessionOwner,
   storedSessionIdForRuntimeId
 } from '@/store/session-states'
+import { previewOwnerForRuntime } from '@/store/session-states/preview-owner'
 
 type EventHandler = (event: GatewayEvent) => void
 
@@ -55,9 +56,7 @@ function previewOwnerForEvent(sessionId: string | undefined): null | string {
 /** The full identity an agent's close acts for: its stored id, the runtime
  *  (its pending tabs) and its profile (the only pins it may close). */
 function previewCloserForEvent(sessionId: string | undefined): PreviewOwner {
-  return sessionId
-    ? { profile: previewScopeForRuntime(sessionId), runtimeId: sessionId, sessionId: previewOwnerForEvent(sessionId) }
-    : previewOwnerForEvent(sessionId)
+  return sessionId ? previewOwnerForRuntime(sessionId) : previewOwnerForEvent(sessionId)
 }
 
 /** Only refresh an already-open live preview when a file changes; never open one

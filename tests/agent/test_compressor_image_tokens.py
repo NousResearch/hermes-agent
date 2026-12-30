@@ -30,8 +30,8 @@ class TestTokenBudgetWithImages:
         """A tail with 5 image-bearing turns should blow past a 5K token budget."""
         from agent.compaction.context_compressor import ContextCompressor
 
-        # Minimal compressor fixture — just enough to call _find_tail_cut_by_tokens
-        cc = object.__new__(ContextCompressor)
+        # The tail cut reads the compressor's whole policy, so a real (offline) compressor, not a bare double.
+        cc = ContextCompressor(model="test-model", config_context_length=256_000, quiet_mode=True)
         cc.tail_token_budget = 5000
 
         # Build 10 messages: 5 with images, 5 with short text. Without the

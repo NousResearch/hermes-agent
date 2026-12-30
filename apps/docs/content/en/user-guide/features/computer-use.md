@@ -469,8 +469,9 @@ and the agent delivers the real image as a native attachment, not just a
 description. On the CLI there is no attachment channel, so the agent gives
 you the saved file's path instead.
 
-Only the 20 most recent capture files are kept, and screenshots are never
-sent automatically — only when you ask for one.
+Only the 20 most recent capture files are kept, and a new capture removes
+those older than 24 hours. Screenshots are never sent automatically — only
+when you ask for one.
 
 ### Whole screen vs. desktop surface
 

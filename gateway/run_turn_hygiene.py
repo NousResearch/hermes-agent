@@ -14,6 +14,7 @@ import time
 from agent.compaction.persistence.locks import deferred_session, is_in_place_fenced
 from agent.i18n import t
 from agent.compaction.modes.prepared import hand_over, release_for_agent
+from agent.redact_phone_policy import redact_for_chat_egress
 from agent.session_activity import format_iteration_progress
 from bisect import bisect_left
 from contextlib import nullcontext, suppress
@@ -813,7 +814,7 @@ class GatewayTurnHygieneMixin:
                 )
         # Configured aux model failed, recovered on the main model: only the user can fix that config.
         elif _outcome.aux_fallback_model:
-            _aux_err = _outcome.aux_fallback_error or t("gateway.shared.unknown_error")
+            _aux_err = redact_for_chat_egress(_outcome.aux_fallback_error or t("gateway.shared.unknown_error"))
             await self._hmwa_hygiene_notify(
                 source, attempt.meta,
                 t("gateway.compress.aux_failed", model=_outcome.aux_fallback_model, error=_aux_err),

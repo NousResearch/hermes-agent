@@ -291,6 +291,31 @@ def test_cursor_walk_from_the_tip_is_the_whole_lineage_display(lineage):
     assert [(row["id"], row["content"]) for row in walked] == [(row["id"], row["content"]) for row in whole]
 
 
+def test_latest_page_with_omit_tool_outputs_uses_bounded_tail_and_matches_whole_lineage(lineage, monkeypatch):
+    """``omit_tool_outputs=True`` takes the same bounded tail fast path and returns the exact same page."""
+    db, tip = lineage
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            transcript_paging,
+            "_display_set",
+            lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("fell back to whole lineage")),
+        )
+        tail_rows, tail_more, tail_cursor = get_messages_page(
+            db, tip, view=TranscriptView.DISPLAY, limit=120, latest=True,
+            include_ancestors=True, omit_tool_outputs=True,
+        )
+    monkeypatch.setattr(transcript_paging, "read_lineage_tail_page", lambda *_args, **_kwargs: None)
+    whole_rows, whole_more, whole_cursor = get_messages_page(
+        db, tip, view=TranscriptView.DISPLAY, limit=120, latest=True,
+        include_ancestors=True, omit_tool_outputs=True,
+    )
+    assert [(r["id"], r["content"], r["timestamp"]) for r in tail_rows] == [
+        (r["id"], r["content"], r["timestamp"]) for r in whole_rows
+    ]
+    assert tail_more == whole_more is True
+    assert (tail_cursor and tail_cursor.encode()) == (whole_cursor and whole_cursor.encode())
+
+
 def _uid(db: StoreHolder, content: str) -> str:
     return db._read_one("SELECT message_uid FROM messages WHERE content = ?", (content,))[0]
 

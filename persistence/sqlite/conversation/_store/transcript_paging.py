@@ -82,15 +82,17 @@ def _read_lineage_page(
     extra_whole_tool_names: frozenset[str],
     omit_tool_outputs: bool,
 ) -> tuple[list[Any], bool, Optional[TranscriptCursor]]:
-    tail_page = None if omit_tool_outputs else read_lineage_tail_page(
+    from persistence.sqlite.conversation._store.timeline import _DEDUPE_COLUMNS
+    tail_page = read_lineage_tail_page(
         holder, session_ids, display=display, active_clause=active_clause,
         limit=limit, offset=offset, latest=latest, before_cursor=before_cursor,
+        omit_tool_outputs=omit_tool_outputs,
     )
     if tail_page is not None:
         selected, first_ids, sort_positions = tail_page
         has_more = True
     else:
-        sql = _lineage_rows_sql("*", session_ids, active_clause)
+        sql = _lineage_rows_sql(_DEDUPE_COLUMNS, session_ids, active_clause)
         fetched = _display_set(holder, sql, session_ids) if display else holder._read_all(sql, session_ids)
         first_ids, sort_positions = {}, {}
         deduped = _dedupe_display_generations(
@@ -112,14 +114,22 @@ def _read_lineage_page(
             view=view,
             lineage_root=SessionId(session_ids[0]),
         )
-    if tool_preview_chars is not None and selected:
+    if selected:
         from persistence.sqlite.conversation._store.uid_projection import with_timestamp
         stamps = {r["id"]: r["timestamp"] for r in selected}
         selected_ids = [int(r["id"]) for r in selected]
-        selected = holder._read_retrying_ioerr(lambda conn: fetch_rows_by_ids_with_preview(
-            conn, selected_ids, tool_preview_chars=tool_preview_chars,
-            extra_whole_tool_names=extra_whole_tool_names,
-        ))
+        if tool_preview_chars is not None:
+            selected = holder._read_retrying_ioerr(lambda conn: fetch_rows_by_ids_with_preview(
+                conn, selected_ids, tool_preview_chars=tool_preview_chars,
+                extra_whole_tool_names=extra_whole_tool_names,
+            ))
+        else:
+            ph = ",".join("?" * len(selected_ids))
+            by_id = {
+                r["id"]: r
+                for r in holder._read_all(f"SELECT * FROM messages WHERE id IN ({ph})", tuple(selected_ids))
+            }
+            selected = [by_id[i] for i in selected_ids if i in by_id]
         selected = [with_timestamp(row, stamps[row["id"]]) for row in selected]
     return selected, has_more if with_pagination else False, next_cursor
 

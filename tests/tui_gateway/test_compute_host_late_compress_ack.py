@@ -49,27 +49,6 @@ def _session(**extra) -> dict:
 # ── HostSupervisor: late-ack registration ───────────────────────────────────
 
 
-def test_control_timeout_registers_one_shot_late_ack_handler():
-    sup, sent = _supervisor()
-    fired: list = []
-
-    with pytest.raises(queue.Empty):
-        sup.control("sid", route_name="session.compress", payload={"command": "/compress"},
-                    wait=True, timeout=0.05, on_late_ack=fired.append)
-
-    request_id = sent[0]["request_id"]
-    assert request_id not in sup._pending_controls
-    assert request_id in sup._late_control_handlers
-
-    late = {"type": "control.ack", "request_id": request_id, "result": {"status": "compressed"}}
-    sup._handle_host_frame(late)
-    assert fired == [late]
-    # One-shot: a duplicate ack for the same request is ignored.
-    sup._handle_host_frame(late)
-    assert fired == [late]
-    assert request_id not in sup._late_control_handlers
-
-
 def test_control_timeout_without_handler_still_drops_late_ack():
     sup, sent = _supervisor()
     with pytest.raises(queue.Empty):

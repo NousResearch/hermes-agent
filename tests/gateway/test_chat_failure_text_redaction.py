@@ -349,10 +349,13 @@ async def test_side_question_says_that_the_balance_is_used_up(error):
 @pytest.mark.parametrize("error, reply", [
     (_status_error(429, f"{OPENAI_QUOTA} Please retry in 34s."), "rate-limiting"),
     (_status_error(402, "Usage limit reached, try again in 5 minutes"), "resets in"),
+    (_status_error(402, "Usage limit reached", resets_in_seconds=3600), "resets in ~1h"),
+    (_status_error(429, OPENAI_QUOTA, resets_in_seconds=3600), "resets in ~1h"),
+    (_status_error(429, "Insufficient balance, please retry later"), "rate-limiting"),
     (_status_error(402, "Too many running requests", metadata={"reason": "in_flight_budget_exhausted"}), "kept failing"),
     (_status_error(400, "The prompt is 402 tokens too long"), "kept failing"),
     (_status_error(401, "Your account is deactivated"), "/login"),
-], ids=["retry-named", "window-named", "credit-on-hold", "402-tokens", "deactivated"])
+], ids=["retry-named", "window-named", "window-field", "window-field-429", "429-retry", "credit-on-hold", "402-tokens", "deactivated"])
 def test_an_error_that_is_not_about_a_spent_balance_keeps_its_reply(error, reply):
     text = _sanitize_gateway_final_response(Platform.TELEGRAM, str(error))
     assert reply in text and "balance" not in text, text

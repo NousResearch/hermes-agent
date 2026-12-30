@@ -510,6 +510,17 @@ def test_verification_link_accepts_the_optout_address_domain():
     assert emailer.link_from_messages([{"from": "a@b.example", "text": text}], broker)["link"].endswith("/confirm/1")
 
 
+def test_newer_site_link_does_not_hide_the_confirmation_email():
+    """Intelius and Addresses confirm from peopleconnect.us, not from their own site's domain."""
+    confirm = "https://suppression.peopleconnect.us/verify?token="
+    site = {"from": "news@intelius.com", "text": "See https://www.intelius.com/ and https://www.addresses.com/"}
+    older, oldest = ({"from": "no-reply@peopleconnect.us", "text": confirm + t} for t in ("abc", "old"))
+    for broker_id in ("intelius", "addresses"):
+        broker = brokers.get(broker_id)
+        assert emailer.link_from_messages([site, older, oldest], broker)["link"] == confirm + "abc"
+        assert emailer.link_from_messages([site], broker)["link"] == f"https://www.{broker_id}.com/"
+
+
 _DECLARED_ADDRESS_ROWS = [
     # (declared opt-out URL, declared address, link in the email, returned)
     ("https://docs.google.com/forms/d/e/1/viewform", None, "https://sites.google.com/view/optout", False),

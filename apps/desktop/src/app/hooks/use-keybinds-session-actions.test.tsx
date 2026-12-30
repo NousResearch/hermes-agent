@@ -41,9 +41,18 @@ async function mountWithBinding(actionId: string, combo: string) {
   })
   act(() => setBinding(actionId, [combo]))
 
-  const input = window.document.createElement('textarea')
-  window.document.body.append(input)
-  input.focus()
+  const field = (root: string) => {
+    const surface = window.document.createElement('div')
+    surface.innerHTML = `<div data-slot="${root}"><div data-slot="composer-rich-input" contenteditable></div></div>`
+    window.document.body.append(surface)
+    const editor = surface.querySelector<HTMLElement>('[contenteditable]')!
+    // jsdom does not implement isContentEditable.
+    Object.defineProperty(editor, 'isContentEditable', { value: true })
+
+    return editor
+  }
+
+  const input = field('composer-root')
 
   const press = (target: EventTarget, init: KeyboardEventInit) => {
     const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, code: 'KeyA', ...init })
@@ -54,20 +63,33 @@ async function mountWithBinding(actionId: string, combo: string) {
     return event
   }
 
-  return { deps, input, press }
+  return { deps, field, input, press }
 }
 
 describe.each([
   ['session.archive', 'archiveSelectedSession', 'toggleSelectedPin'],
   ['session.togglePin', 'toggleSelectedPin', 'archiveSelectedSession']
 ] as const)('%s', (actionId, handler, otherHandler) => {
-  it('runs an assigned Alt chord while a text field has focus', async () => {
+  it('runs an assigned Alt chord while the message box has focus', async () => {
     const { deps, input, press } = await mountWithBinding(actionId, 'alt+shift+a')
     const event = press(input, { altKey: true, key: 'A', shiftKey: true })
 
     expect(deps[handler]).toHaveBeenCalledOnce()
     expect(deps[otherHandler]).not.toHaveBeenCalled()
     expect(event.defaultPrevented).toBe(true)
+  })
+
+  it('leaves Alt editing keys to a terminal, a search field and the editor of an earlier message', async () => {
+    const { deps, field, press } = await mountWithBinding(actionId, 'alt+d')
+    const terminal = window.document.createElement('textarea')
+    const search = window.document.createElement('input')
+    window.document.body.append(terminal, search)
+
+    for (const target of [terminal, search, field('aui_edit-composer-root')]) {
+      expect(press(target, { altKey: true, code: 'KeyD', key: 'd' }).defaultPrevented).toBe(false)
+    }
+
+    expect(deps[handler]).not.toHaveBeenCalled()
   })
 
   it.each([

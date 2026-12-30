@@ -80,10 +80,14 @@ function persistBindings(bindings: KeybindBindings, options: WriteOptions): void
   const diff: KeybindBindings = {}
 
   for (const action of keybindActionCatalog()) {
-    // `bindingsFor`, not `bindings[id] ?? []`: a plugin action registered
-    // after boot has no entry in `bindings`, and reading that as [] would
-    // persist it as unbound on the first unrelated rebind.
-    const current = bindingsFor(action.id, bindings)
+    // A plugin action registered after boot has no entry until this window
+    // changes it. It keeps what is stored now (below), which another window
+    // may have saved or cleared since this one started.
+    const current = bindings[action.id]
+
+    if (!current) {
+      continue
+    }
 
     if (explicitIds.has(action.id) || !arraysEqual(current, defaults[action.id] ?? [])) {
       diff[action.id] = current
@@ -97,7 +101,7 @@ function persistBindings(bindings: KeybindBindings, options: WriteOptions): void
   // boot (plugin registered → rebound → unloaded) is otherwise invisible here
   // and the next persist of any other action drops it.
   for (const [id, combos] of Object.entries(readStoredOverrides())) {
-    if (!(id in defaults)) {
+    if (!(id in defaults) || !(id in bindings)) {
       diff[id] = combos
     }
   }

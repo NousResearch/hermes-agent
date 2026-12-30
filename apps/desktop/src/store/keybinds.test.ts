@@ -61,6 +61,15 @@ describe('keybinds store persist vs late-registered contributed actions', () => 
     expect(persisted['demo.late']).toEqual(saved)
   })
 
+  it('keeps a plugin shortcut another window cleared when this window saves something else', async () => {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ 'demo.late': ['alt+y'] }))
+    const store = await loadWithLateShortcut()
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ 'demo.late': [] }))
+    store.setBinding('session.new', ['mod+alt+k'])
+
+    expect(storedDiff()).toEqual({ 'demo.late': [], 'session.new': ['mod+alt+k'] })
+  })
+
   it('keeps stored overrides for plugin actions that register after boot', async () => {
     // A plugin-action rebind saved by an earlier session. The plugin has not
     // registered yet at boot, so the id is unknown to `keybindActionCatalog()`.

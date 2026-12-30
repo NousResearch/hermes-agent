@@ -181,11 +181,12 @@ describe('actionAllowedInInput', () => {
   })
 
   it.each(['session.archive', 'session.togglePin'])(
-    'fires %s from an editable target on a modified chord, never on typed letters',
+    'fires %s from the message box on a modified chord, never on typed letters',
     actionId => {
-      expect(actionAllowedInInput(actionId, 'alt+shift+a')).toBe(true)
-      expect(actionAllowedInInput(actionId, 'a')).toBe(false)
-      expect(actionAllowedInInput(actionId, 'shift+a')).toBe(false)
+      expect(actionAllowedInInput(actionId, 'alt+shift+a', true)).toBe(true)
+      expect(actionAllowedInInput(actionId, 'alt+shift+a')).toBe(false)
+      expect(actionAllowedInInput(actionId, 'a', true)).toBe(false)
+      expect(actionAllowedInInput(actionId, 'shift+a', true)).toBe(false)
     }
   )
 })

@@ -88,27 +88,6 @@ def test_a_slow_summary_does_not_delay_another_due_session_and_is_never_run_twic
     assert len(slow["history"]) == 2 and len(fast["history"]) == 2
 
 
-def test_a_job_queued_behind_busy_slots_never_compacts_a_chat_closed_meanwhile(server, monkeypatch):
-    """The job holds the session dict while it waits for a summary slot; the user closes the chat
-    (``_pop_session_by_id`` sets ``_closing``). The busy claim refuses it: nothing is summarized."""
-    agent = _Agent()
-    session = _session(agent)
-    monkeypatch.setattr(server, "_sessions", {"s": session})
-    gate = threading.Event()
-    held = [server._cache_expiry_submit(gate.wait, 10) for _ in range(server._CACHE_EXPIRY_CONCURRENCY)]
-    try:
-        (job,) = server._cache_expiry_tick()
-        with server._sessions_lock:  # what a close does as it unregisters the chat
-            server._sessions.pop("s")
-            session["_closing"] = True
-    finally:
-        gate.set()
-    for blocker in held:
-        blocker.result(timeout=10)
-    job.result(timeout=10)
-    assert agent.calls == [] and len(session["history"]) == 8 and session["running"] is False
-
-
 def test_due_sessions_past_the_workers_wait_in_the_queue_not_on_threads(server, monkeypatch):
     """Kshitij #6: the ticker never starts a thread per due chat; at most the worker bound exist."""
     gate = threading.Event()

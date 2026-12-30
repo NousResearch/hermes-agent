@@ -1002,7 +1002,7 @@ class CLIChatTurnMixin:
                 # The local images the reply embeds (![alt](path), MEDIA:<path>), under it, like tool images.
                 from agent.terminal_image import reply_image_paths
                 from hermes_cli.cli_inline_images import print_inline_images
-                print_inline_images(self, reply_image_paths(response))
+                print_inline_images(self, reply_image_paths(response, cwd=os.getenv("TERMINAL_CWD") or None))
 
             # Billing CTA pins the single action (Nous → /billing topup, others → billing page) so it
             # stays visible instead of scrolling away inside the response prose.

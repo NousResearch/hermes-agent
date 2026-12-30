@@ -76,10 +76,13 @@ def test_hermes_uid_start_runs_every_boot_step(built_image: str, container_name:
              "-e", f"HERMES_AUTH_JSON_BOOTSTRAP={seed}", "-e", f"HERMES_AUTH_JSON_REBOOTSTRAP={seed}",
              built_image, "sleep", "infinity"], check=True, capture_output=True, timeout=60)
         logs = wait_for_docker_logs(container_name, "Setup complete", deadline_s=120)
+        saved = subprocess.run(["docker", "exec", container_name, "grep", "^_config_version:", "/opt/data/config.yaml"],
+                               check=True, capture_output=True, text=True, timeout=30).stdout
     finally:
         subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, timeout=30, check=False)
         subprocess.run(["docker", "volume", "rm", "-f", volume], capture_output=True, timeout=30, check=False)
 
     assert "unable to set supplementary group list" not in logs, logs[-1500:]
+    assert int(saved.split(":")[1]) > SUPPORT_FLOOR_VERSION, (saved, logs[-1500:])
     for step in ("[config-migrate] Migrat", "[stage2] dependency environment:", "[rebootstrap]"):
         assert step in logs, (step, logs[-1500:])

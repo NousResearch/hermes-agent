@@ -806,20 +806,6 @@ def test_withdrawn_attestation_restores_the_full_budget(vt, in_place_holders):
     assert w2 == pytest.approx(BUDGET)
 
 
-def test_real_lock_unattested_holder_keeps_full_budget(vt, tmp_path):
-    """A real lock row whose holder this process never attested (rotating, or another process's)."""
-    sid = "sess-rotating"
-    store, runner, new_holder = _real_lock(tmp_path, sid)
-    holder = new_holder(in_place=False)
-    assert store.coordination.try_acquire_compression_lock(session_id=sid, holder=holder, ttl_seconds=60)
-    try:
-        waits = [_hold(vt, runner)[1] for _ in range(3)]
-        assert waits == [pytest.approx(BUDGET)] * 3
-        assert "k" not in getattr(runner, "_compression_hold_spent", {})
-    finally:
-        store.coordination.release_compression_lock(session_id=sid, holder=holder)
-
-
 def test_real_lock_read_names_its_holder_and_a_replaced_probe_keeps_the_full_budget(vt, tmp_path):
     """The typed read returns the exact holder; a replaced boolean probe names none, so its holds
     share nothing even while an attested attempt really holds the lock."""

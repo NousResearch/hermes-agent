@@ -496,3 +496,91 @@ def test_background_write_through_a_dangling_symlink_scans_the_file_it_creates(s
     assert result["success"] is False, result
     assert "scripts/run.sh" in result["error"]
     assert ref.is_symlink() and not dest.exists()
+
+
+# An older review or approval never replaces a newer edit, and still saves otherwise.
+MINE = VALID_SKILL_CONTENT.replace("Do the thing.", "Do the thing my way.")
+REVIEW = VALID_SKILL_CONTENT + "\nA lesson from the review.\n"
+
+
+def _review_view():
+    from tools.skills_tool import skill_view
+    assert json.loads(skill_view("bg-skill"))["success"]
+
+
+def test_review_rewrite_yields_to_a_newer_edit_and_saves_after_rereading(skills):
+    _seed(skills)
+    path, rewrite = skills / "bg-skill" / "SKILL.md", {"action": "patch", "name": "bg-skill", "content": REVIEW}
+    with _origin(BACKGROUND_REVIEW):
+        _review_view()
+        path.write_text(MINE, encoding="utf-8")
+        refused = _dispatch(rewrite)
+        assert not refused["success"] and "changed after this review read it" in refused["error"]
+        assert path.read_text(encoding="utf-8") == MINE
+        # A targeted patch keeps the edit around its span, but has not shown it to the review.
+        assert _dispatch({"action": "patch", "name": "bg-skill", "old_string": "Step 1:", "new_string": "First:"})["success"]
+        assert "my way" in path.read_text(encoding="utf-8")
+        assert not _dispatch(rewrite)["success"]
+        _review_view()  # a reread, or the review's own write, allows a rewrite
+        assert _dispatch(rewrite)["success"] and _dispatch({**rewrite, "content": REVIEW + "More.\n"})["success"]
+
+
+@pytest.mark.parametrize("op", [
+    {"action": "patch", "content": REVIEW}, {"action": "delete"},
+    {"action": "write_file", "file_path": "references/workflow.md", "file_content": "Older text.\n"}])
+def test_approval_refuses_only_when_the_replaced_files_changed(skills, op):
+    from tools.skill_manager_guards import pin_staged_targets
+    from tools.skill_manager_tool import apply_skill_pending
+    _seed(skills)
+    stale, small = {**op, "name": "bg-skill"}, {
+        "action": "patch", "name": "bg-skill", "old_string": "Step 1:", "new_string": "First:"}
+    for payload in (stale, small):
+        assert pin_staged_targets(payload) is None
+    edited = skills / "bg-skill" / op.get("file_path", "SKILL.md")
+    edited.write_text(edited.read_text(encoding="utf-8").replace("Do the thing.", "Do the thing my way."), encoding="utf-8")
+    result = json.loads(apply_skill_pending(stale))
+    assert not result["success"] and "would discard the newer edit" in result["error"]
+    assert "my way" in edited.read_text(encoding="utf-8")
+    assert json.loads(apply_skill_pending(small))["success"]  # small patches approve one after another
+    fresh = {**op, "name": "bg-skill"}
+    assert pin_staged_targets(fresh) is None and json.loads(apply_skill_pending(fresh))["success"]
+
+
+def test_approving_an_older_patch_never_reverts_a_newer_value(skills):
+    from tools.skill_manager_guards import pin_staged_targets
+    from tools.skill_manager_tool import apply_skill_pending
+    _seed(skills)
+    ref = skills / "bg-skill" / "references" / "workflow.md"
+    before = "Start the server\nuse port 8000\nthen open the page\n"
+    ref.write_text(before, encoding="utf-8")
+    patch = {"action": "patch", "name": "bg-skill", "file_path": "references/workflow.md",
+             "old_string": before, "new_string": before + "check the log\n"}
+    assert pin_staged_targets(patch) is None
+    ref.write_text(before.replace("8000", "9000"), encoding="utf-8")
+    assert not json.loads(apply_skill_pending(patch))["success"]
+    assert "9000" in ref.read_text(encoding="utf-8")
+
+
+def test_a_new_skill_and_its_reference_queued_separately_both_apply(skills):
+    from tools.skill_manager_guards import pin_staged_targets
+    from tools.skill_manager_tool import apply_skill_pending
+    queued = [{"action": "create", "name": "new-skill", "content": VALID_SKILL_CONTENT.replace("test-skill", "new-skill")},
+              {"action": "write_file", "name": "new-skill", "file_path": "references/a.md", "file_content": "Notes.\n"}]
+    assert [pin_staged_targets(p) for p in queued] == [None, None]
+    assert [json.loads(apply_skill_pending(p))["success"] for p in queued] == [True, True]
+
+
+def test_review_never_removes_a_memory_entry_it_was_not_shown(tmp_path, monkeypatch):
+    from tools.memory_tool import MemoryStore, memory_tool
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    store = MemoryStore()
+    store.load_from_disk()
+    for entry in ("Deploy target is staging-east", "User likes tea"):
+        store.add("memory", entry)
+    seen = {"memory": ["Deploy target is staging-west", "User likes tea"], "user": []}
+    with _origin(BACKGROUND_REVIEW):
+        def remove(text):
+            ops = [{"action": "remove", "old_text": text}, {"action": "add", "content": f"New {text}"}]
+            return json.loads(memory_tool(target="memory", operations=ops, store=store, seen=seen))
+        assert "newer text is kept" in remove("Deploy target")["error"]
+        assert remove("likes tea")["staged"]

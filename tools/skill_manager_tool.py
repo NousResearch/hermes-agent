@@ -43,7 +43,8 @@ from tools.builtin.files.lint import LINTERS_INPROC
 from tools.skill_manager_guards import (
     _background_review_delete_guard, _background_review_preflight, _background_review_read_before_write_guard,
     _containing_skills_root, _curator_consolidation_delete_guard, _is_path_redirect, _pinned_guard,
-    _validate_delete_target, _is_background_review, _refusal as _err)
+    _validate_delete_target, _is_background_review, _refusal as _err, background_review_digest,
+    background_review_wrote, changed_since_staged, pin_staged_targets)
 from tools.skill_manager_batch import (
     _PATCH_EITHER_OR, _PATCH_NEEDS_NEW_STRING, _PATCH_NEEDS_OLD_STRING, _op_shape_error,
     _batch_history, _provider_changed, _provider_claim, _skill_manage_batch, _stale_match_error)
@@ -466,8 +467,11 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
     (whichever action and file_path reach it), atomic write, then the security scan; a blocked scan
     restores the original (or unlinks a new file). Error dict or None."""
     original = None
+    seen = background_review_digest(target)
     if target.exists():
-        if read_guard := _background_review_read_before_write_guard(name, target, action, label):
+        # A targeted patch passed this guard with its old_string, which only _patch_skill has.
+        if action != "patch" and (
+                read_guard := _background_review_read_before_write_guard(name, target, action, label)):
             return read_guard
         original = target.read_text(encoding="utf-8-sig")
     if target == skill_dir / "SKILL.md" and (err := _description_budget_error(content, before=original)):
@@ -486,6 +490,7 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
         return _err(str(exc))
     scan_error = _security_scan_skill(skill_dir, baseline, scope)
     if not scan_error:
+        background_review_wrote(target, seen)
         return None
     try:
         with skill_file_lock(provenance.lock_path()):
@@ -634,7 +639,7 @@ def _patch_skill(name: str, old_string: str, new_string: str, file_path: str | N
         target = skill_dir / "SKILL.md"
     if not target.exists():
         return _err(f"File not found: {target.relative_to(skill_dir)}")
-    if read_guard := _background_review_read_before_write_guard(name, target, "patch", target_label):
+    if read_guard := _background_review_read_before_write_guard(name, target, "patch", target_label, old_string):
         return read_guard
     content = target.read_text(encoding="utf-8-sig")
 
@@ -804,6 +809,8 @@ def _run_write_gate(build_staging):
     if decision.blocked:
         return tool_error(decision.message, success=False)
     payload, gist = build_staging(wa)
+    if refusal := pin_staged_targets(payload):
+        return json.dumps(refusal, ensure_ascii=False)
     record = wa.stage_write(wa.SKILLS, payload, summary=gist, origin=wa.current_origin())
     return json.dumps({"success": True, "staged": True, "pending_id": record["id"],
                        "gist": gist, "message": decision.message}, ensure_ascii=False)
@@ -836,12 +843,19 @@ def _skill_manage_from(payload: dict[str, Any], **extra) -> str:
 def apply_skill_pending(payload: dict[str, Any], origin: str = "foreground") -> str:
     """Replay a staged skill write, bypassing the gate (the /skills approve handler). A write the
     background-review fork staged keeps its mandatory scan; only the scan, not the fork's other
-    guards, follows it, since the approving user has not skill_view'd the target."""
+    guards, follows it, since the approving user has not skill_view'd the target. Refused when a file
+    it would replace was edited after it was staged: approving would discard that newer edit."""
     from tools.skill_provenance import BACKGROUND_REVIEW
     token = _skill_gate_bypass.set(True)
     bg_token = _replaying_background_write.set(origin == BACKGROUND_REVIEW)
     try:
-        return _skill_manage_from(payload)
+        with _skill_mutation_locks(sorted({pin["name"] for pin in payload.get("replaces") or ()})):
+            if changed := changed_since_staged(payload):
+                return tool_error(
+                    f"Not applied: {', '.join(changed)} changed after this write was proposed, and approving it "
+                    "would discard the newer edit. It stays pending: reject it, or ask for the change again.",
+                    success=False)
+            return _skill_manage_from(payload)
     finally:
         _replaying_background_write.reset(bg_token)
         _skill_gate_bypass.reset(token)

@@ -556,6 +556,12 @@ async def search_sessions(
                 if sid in seen or len(seen) >= safe_limit:
                     return
                 root = compression_root(raw_sid)
+                end = root
+                for _ in range(100):  # one walk is bounded; a deep chain takes several
+                    if end == sid or end == (end := lineage_tip(end)):
+                        break
+                if end != sid:
+                    root = sid  # clients key rows by it, so a segment the root does not reach is its own
                 payload = dict(payload)
                 payload["session_id"] = sid
                 payload["lineage_root"] = root

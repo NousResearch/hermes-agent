@@ -90,7 +90,7 @@ export const zhHantBoot = {
   },
   previewDraft: {
     discardTitle: '捨棄未儲存的變更？',
-    discardBody: label => `${label} 有尚未儲存的變更。關閉分頁會捨棄這些變更。`,
+    discardBody: label => `${label} 有尚未儲存的變更。捨棄後無法復原。`,
     discardConfirm: '捨棄變更'
   },
   butterbar: {

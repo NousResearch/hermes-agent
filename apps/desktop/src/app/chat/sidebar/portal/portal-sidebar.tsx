@@ -45,7 +45,7 @@ import {
 } from '@/store/portal-projects'
 import { portalProjectSessionsEntry } from '@/store/portal-projects-local'
 import { $activeGatewayProfile, $newChatProfile } from '@/store/profile'
-import { refreshProjectTree, scanAndRecordRepos } from '@/store/projects'
+import { refreshProjects, refreshProjectTree, scanAndRecordRepos } from '@/store/projects'
 import { $gatewayState, $selectedStoredSessionId, knownSessionOwner, sessionPinId } from '@/store/session'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $archivedSessions } from '@/store/sidebar-archive'
@@ -73,7 +73,6 @@ import { CreateAccountCard } from './create-account-card'
 import { AgentSessions, isOwnerSessionPinned } from './portal-agent-sessions'
 import { PortalBotAgentDialogs } from './portal-bot-agent-items'
 import { countPortalTopLevelClusters } from './portal-branch-groups'
-import { PortalCreateProjectDialog } from './portal-create-project-dialog'
 import { PortalActiveFilterBar } from './portal-filter-menu'
 import {
   type GroupChatMatches,
@@ -460,7 +459,10 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       return
     }
 
-    const timer = window.setTimeout(() => void refreshProjectTree().finally(() => void scanAndRecordRepos()), 1_200)
+    const timer = window.setTimeout(() => {
+      void refreshProjects()
+      void refreshProjectTree().finally(() => void scanAndRecordRepos())
+    }, 1_200)
 
     return () => window.clearTimeout(timer)
   }, [activeConnection, activeProfile, gatewayState])
@@ -494,6 +496,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   } = useAgentSidebar(props)
   useSidebarMessagingViewMetric()
 
+  const canOrderPins = ordering === 'updated' || ordering === 'manual'
   const searchBox = usePortalSidebarSearch(setQuery)
   const [sectionsEl, setSectionsEl] = useState<HTMLDivElement | null>(null)
   const [layoutMetrics, setLayoutMetrics] = useState({ agentsViewportHeight: 0, screenChromePx: 0, sectionsHeight: 0 })
@@ -748,17 +751,10 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
             <SimplifiedPinnedSessions
               {...shared}
               agentLabel={pinnedAgentLabel}
-              onReorder={
-                ordering === 'updated' || ordering === 'manual'
-                  ? rows => setPinnedSessionOrder(rows.map(row => sessionPinId(row)))
-                  : undefined
-              }
+              onReorder={canOrderPins ? rows => setPinnedSessionOrder(rows.map(row => sessionPinId(row))) : undefined}
               onResumeSession={resumePinned}
-              sessions={
-                ordering === 'updated' || ordering === 'manual'
-                  ? pinned
-                  : sortPortalSessions(pinned, ordering, dotStates)
-              }
+              sessions={canOrderPins ? pinned : sortPortalSessions(pinned, ordering, dotStates)}
+              turnActivity={turnActivity}
             />
           ) : (
             !searching && !statusOrArchivedFiltering && <PortalPinnedShelf />
@@ -871,7 +867,6 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
         />
       </SidebarContent>
       <ProjectDialog />
-      <PortalCreateProjectDialog />
       {botModeLoaded && <PortalBotAgentDialogs />}
       {/* One mount for the whole app. The header of WorktreeDialog tells why. */}
       <WorktreeDialog />

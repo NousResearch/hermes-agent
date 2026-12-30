@@ -13,7 +13,7 @@ import {
   requestTimedOutText,
   type ServerRequest,
   type ServerRequestHandler,
-  type UserDeviceDeclaration
+  type UserDeviceDescriptor
 } from '@hermes/shared'
 import { atom, map, type MapStore } from 'nanostores'
 
@@ -109,7 +109,7 @@ export type GatewaySessionWire = 'canonical' | 'legacy'
 export type GatewaySocketRole = 'primary' | 'secondary'
 
 /** The resolved connection a dial is for: where its backend runs. */
-export type GatewayDialTarget = Pick<HermesConnection, 'connectionId' | 'launcher' | 'mode' | 'profile' | 'sharedRemote'>
+export type GatewayDialTarget = Pick<HermesConnection, 'connectionId' | 'deviceTarget' | 'launcher' | 'mode' | 'profile' | 'sharedRemote'>
 
 /** Only a remote connection (URL, SSH, Hermes Cloud) reaches another machine; a plugin-launched
  *  profile backend runs on this one. */
@@ -554,10 +554,10 @@ export class HermesGateway extends JsonRpcGatewayClient {
   }
 
   /** Never to This device's own gateway: its tools already run here. Names that machine's agents set Off. */
-  protected override userDevice(): null | Promise<null | UserDeviceDeclaration> {
+  protected override userDevice(): null | Promise<null | UserDeviceDescriptor> {
     const target = this.dialTarget()
 
-    return target && reachesOtherMachine(target) ? deviceDeclaration(target.connectionId ?? null) : null
+    return target && reachesOtherMachine(target) ? deviceDeclaration(target.deviceTarget?.connectionId ?? target.connectionId ?? null) : null
   }
 
   /** Opaque identity of this open dial. Each connect gets its own readiness promise,

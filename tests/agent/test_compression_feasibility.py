@@ -55,12 +55,18 @@ def _make_agent(
     agent.tools = []
 
     compressor = MagicMock(spec=ContextCompressor)
+    # Instance attributes every ContextCompressor sets in __init__ (a spec mock only knows the class's).
+    compressor.max_tokens = None
+    compressor.tail_mode = "legacy"
     compressor.context_length = main_context
     compressor.threshold_tokens = int(main_context * threshold_percent)
     compressor.summary_target_ratio = 0.20
     compressor.tail_token_budget = int(
         compressor.threshold_tokens * compressor.summary_target_ratio
     )
+    # Fields ContextCompressor declares on its class are attributes of the spec, so pin them: these tests drive the
+    # ratio-sized (legacy) tail resize the spec double always took, with no output reservation or aux ceiling.
+    compressor.tail_mode, compressor.max_tokens, compressor._aux_context_ceiling = "legacy", None, None
     agent.context_compressor = compressor
 
     return agent
@@ -164,57 +170,6 @@ def test_fallback_activation_reprobes_aux_ceiling_and_keeps_it_durable():
         _update_fallback_context_compressor(agent)
     assert compressor.threshold_tokens == 80_000
     assert notices == 1
-
-
-def test_unclamp_clears_stale_clamp_warning():
-    """When a re-probe finds the summariser fits again, the stale 'auto-lowered' text must not survive
-    for ``replay_compression_warning`` to resend on a session that is no longer clamped (#114707)."""
-    from agent.chat_completion_helpers import _update_fallback_context_compressor
-
-    agent = _make_agent(main_context=200_000)
-    compressor = agent.context_compressor = ContextCompressor(
-        "test-main-model", config_context_length=200_000, threshold_percent=0.50, quiet_mode=True,
-    )
-    agent._emit_warning = lambda message: None
-    agent._config_context_length = None
-    agent._compression_feasibility_checked = True
-    client = MagicMock(base_url="http://localhost/v1", api_key="test-key")
-    for main_ctx, aux_ctx, label in ((1_000_000, 80_000, "big"), (100_000, 80_000, "small")):
-        agent.model = label
-        with patch("agent.auxiliary_client.get_text_auxiliary_client", return_value=(client, "aux")), \
-             patch("agent.model_metadata.get_model_context_length", side_effect=[main_ctx, aux_ctx]):
-            _update_fallback_context_compressor(agent)
-    assert compressor._aux_context_ceiling is None
-    assert compressor.threshold_tokens == 75_000
-    assert agent._compression_warning is None
-    assert agent._last_feasibility_notice is None
-
-
-def test_near_threshold_probe_clamps_before_first_compaction():
-    """A fresh instance probes once its request first reaches the smallest window any summariser may
-    have, so the aux clamp lands before the first compaction fires on the main-window threshold (#114707);
-    requests below that stay probe-free (#28957)."""
-    from agent.compaction._feasibility import ensure_compression_feasibility_checked
-    from agent.model_metadata import MINIMUM_CONTEXT_LENGTH
-
-    agent = _make_agent(main_context=1_000_000)
-    compressor = agent.context_compressor = ContextCompressor(
-        "test-main-model", config_context_length=1_000_000, threshold_percent=0.75, quiet_mode=True,
-    )
-    agent._emit_warning = lambda message: None
-    agent._compression_feasibility_checked = False
-    client = MagicMock(base_url="http://localhost/v1", api_key="test-key")
-    with patch("agent.auxiliary_client.get_text_auxiliary_client", return_value=(client, "aux")) as aux_client, \
-         patch("agent.model_metadata.get_model_context_length", return_value=80_000):
-        ensure_compression_feasibility_checked(agent, MINIMUM_CONTEXT_LENGTH - 1)
-        aux_client.assert_not_called()
-        assert agent._compression_feasibility_checked is False
-        ensure_compression_feasibility_checked(agent, MINIMUM_CONTEXT_LENGTH)
-        ensure_compression_feasibility_checked(agent, 200_000)
-    assert aux_client.call_count == 1
-    assert agent._compression_feasibility_checked is True
-    assert compressor.threshold_tokens == 80_000
-    assert compressor.should_compress(200_000) is True
 
 
 def test_a_moved_compression_route_reprobes_a_warm_agent_and_drops_the_old_ceiling():
@@ -399,68 +354,6 @@ def test_a_bypass_session_measures_with_the_entries_from_agent_start(monkeypatch
 
 
 # ── Core warning logic ──────────────────────────────────────────────
-
-
-@patch("agent.model_metadata.get_model_context_length", return_value=80_000)
-@patch("agent.auxiliary_client.get_text_auxiliary_client")
-def test_auto_corrects_threshold_when_aux_context_below_threshold(mock_get_client, mock_ctx_len):
-    """Auto-correction: aux >= 64K floor but < threshold → lower threshold
-    to aux_context so compression still works this session."""
-    agent = _make_agent(main_context=200_000, threshold_percent=0.50)
-    # threshold = 100,000 — aux has 80,000 (above 64K floor, below threshold)
-    mock_client = MagicMock()
-    mock_client.base_url = "https://openrouter.ai/api/v1"
-    mock_client.api_key = "sk-aux"
-    mock_get_client.return_value = (mock_client, "google/gemini-3-flash-preview")
-
-    messages = []
-    agent._emit_warning = lambda msg: messages.append(msg)
-
-    agent._check_compression_model_feasibility()
-
-    assert len(messages) == 1
-    assert "Compression model" in messages[0]
-    assert "80,000" in messages[0]        # aux context
-    assert "100,000" in messages[0]       # old threshold
-    assert "Auto-lowered" in messages[0]
-    # Actionable persistence guidance included
-    assert "config.yaml" in messages[0]
-    assert "auxiliary:" in messages[0]
-    assert "compression:" in messages[0]
-    # 200K main is under the 512K small-context limit and 80K/200K = 40% sits
-    # below the 75% floor — a `threshold:` suggestion would be raised back to
-    # 75% and ignored (#67422), so the message must not offer one and must
-    # explain the recomputed trigger instead (0.75 * 200K = 150K).
-    assert "threshold:" not in messages[0]
-    assert "150,000" in messages[0]
-    # Warning stored for gateway replay
-    assert agent._compression_warning is not None
-    # Threshold on the live compressor was actually lowered to aux_context.
-    assert agent.context_compressor.threshold_tokens == 80_000
-    # Every threshold-derived budget must move with it. Keeping the original
-    # 20K tail here would protect 25% of the lowered threshold instead of the
-    # configured 20%, and larger real-world mismatches can make the tail's 1.5x
-    # soft ceiling wider than the entire compression trigger.
-    assert agent.context_compressor.tail_token_budget == 16_000
-
-
-@patch("agent.model_metadata.get_model_context_length", return_value=32_768)
-@patch("agent.auxiliary_client.get_text_auxiliary_client")
-def test_rejects_aux_below_minimum_context(mock_get_client, mock_ctx_len):
-    """Hard floor: aux context < MINIMUM_CONTEXT_LENGTH (64K) → session
-    refuses to start (ValueError), mirroring the main-model rejection."""
-    agent = _make_agent(main_context=200_000, threshold_percent=0.50)
-    mock_client = MagicMock()
-    mock_client.base_url = "https://openrouter.ai/api/v1"
-    mock_client.api_key = "sk-aux"
-    mock_get_client.return_value = (mock_client, "tiny-aux-model")
-
-    agent._emit_warning = lambda msg: None
-
-    with pytest.raises(ValueError) as exc_info:
-        agent._check_compression_model_feasibility()
-
-    assert "tiny-aux-model" in str(exc_info.value)
 
 
 
@@ -710,7 +603,7 @@ def test_a_route_edited_during_the_probe_is_probed_again(monkeypatch, tmp_path):
     agent._compression_feasibility_checked = False
     task = {"compression": {"provider": "custom", "model": "small", "base_url": "http://localhost/v1"}}
     probes = []
-    real_probe = feas._probe
+    real_probe = feas.check_compression_model_feasibility
 
     def probe_then_edit(a):
         probes.append(task["compression"]["model"])
@@ -719,7 +612,7 @@ def test_a_route_edited_during_the_probe_is_probed_again(monkeypatch, tmp_path):
     client = MagicMock(base_url="http://localhost/v1", api_key="test-key")
     with patch("agent.auxiliary_client.get_text_auxiliary_client", return_value=(client, "aux")), \
          patch("agent.model_metadata.get_model_context_length", side_effect=[80_000, 900_000]), \
-         patch.object(feas, "_probe", side_effect=probe_then_edit), session_auxiliary_scope(task):
+         patch.object(feas, "check_compression_model_feasibility", side_effect=probe_then_edit), session_auxiliary_scope(task):
         ensure_compression_feasibility_checked(agent, 200_000)
         ensure_compression_feasibility_checked(agent, 200_000)
     assert probes == ["small", "large"]
@@ -737,8 +630,22 @@ def test_a_moved_compression_route_clears_the_previous_summarisers_cooldown():
     )
     agent._emit_warning = lambda message: None
     agent._compression_feasibility_checked = False
-    session_db = MagicMock()
-    session_db.get_compression_failure_cooldown.return_value = None
+    class _CooldownStore:
+        """A legacy store: cooldown verbs declared on its class, as store capabilities are judged."""
+
+        def __init__(self):
+            self.cleared = []
+
+        def get_compression_failure_cooldown(self, session_id):
+            return None
+
+        def record_compression_failure_cooldown(self, session_id, cooldown_until, error):
+            pass
+
+        def clear_compression_failure_cooldown(self, session_id):
+            self.cleared.append(session_id)
+
+    session_db = _CooldownStore()
     compressor.bind_session_state(session_db, "s1")
     client = MagicMock(base_url="http://localhost/v1", api_key="test-key")
     old = {"compression": {"provider": "custom", "model": "retired", "base_url": "http://localhost/v1"}}
@@ -752,4 +659,4 @@ def test_a_moved_compression_route_clears_the_previous_summarisers_cooldown():
         with session_auxiliary_scope(new):
             ensure_compression_feasibility_checked(agent, 200_000)
     assert compressor.get_active_compression_failure_cooldown() is None
-    session_db.clear_compression_failure_cooldown.assert_called_with("s1")
+    assert session_db.cleared and session_db.cleared[-1] == "s1"

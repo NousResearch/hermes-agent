@@ -11,6 +11,7 @@ still land on the intended region::
 
 import bisect
 import re
+import unicodedata
 from difflib import SequenceMatcher
 from typing import Callable, Iterable, Optional
 
@@ -24,6 +25,8 @@ IDENTICAL_STRINGS_ERROR = (
     "No edit was applied because old_string and new_string are identical. "
     "Provide the existing text to replace in old_string and the changed "
     "replacement text in new_string.")
+
+NO_MATCH_ERROR = "Could not find a match for old_string in the file"
 
 UNICODE_MAP = {
     "\u201c": '"', "\u201d": '"',  # smart double quotes
@@ -548,6 +551,8 @@ def fuzzy_find_and_replace(content: str, old_string: str, new_string: str,
     # would accept the raw paste and write the prefixes into the file.
     keep = kept_lines if keep_line_endings and kept_lines is not None else keep_line_endings
     result = _run_strategy_chain(content, old_string, new_string, replace_all, _PRECISE_STRATEGIES, keep)
+    if result is None:
+        result = _canonical_form_retry(content, old_string, new_string, replace_all, keep)
     stripped = None if result else _gutter_stripped_old(content, old_string)
     if result is None and stripped is not None:
         result = _gutter_recovery(content, *stripped, new_string, replace_all, correction_notes, keep)
@@ -557,22 +562,61 @@ def fuzzy_find_and_replace(content: str, old_string: str, new_string: str,
         result = _run_strategy_chain(content, old_string, new_string, replace_all, _SIMILARITY_TIER, keep)
     if result is None:
         _note_edit_match(None, "no_match")
-        return content, 0, None, "Could not find a match for old_string in the file" + (
+        return content, 0, None, NO_MATCH_ERROR + (
             GUTTER_MISS_SUFFIX if stripped is not None else "")
     if result[3] is None and correction_note and correction_notes is not None:
         correction_notes.append(correction_note)
     return result
 
 
+def _continues_character(text: str, index: int) -> bool:
+    """Whether ``text[index]`` belongs to the character before it: a combining mark, or a Hangul vowel
+    or final jamo (these join their syllable but have combining class 0)."""
+    char = text[index:index + 1]
+    return bool(char) and (unicodedata.category(char).startswith("M")
+                           or "\u1160" <= char <= "\u11ff" or "\ud7b0" <= char <= "\ud7ff")
+
+
+def _canonical_form_retry(content: str, old_string: str, new_string: str, replace_all: bool,
+                          keep_line_endings: KeepEndings) -> Optional[tuple]:
+    """Retry the precise chain with both strings in the other Unicode canonical form.
+
+    Models emit composed (NFC) text, but files saved on macOS or by some editors hold
+    decomposed (NFD) text: Hangul, Vietnamese and accented Latin then never compare equal
+    and the edit misses or lands on the similarity tier. Converting ``new_string`` the same
+    way keeps the file in the form it already uses. Only text wholly in the other form converts
+    without loss: normalizing also replaces some characters for good (U+212A KELVIN SIGN with K, a
+    CJK compatibility ideograph with its unified one), so anything else is written as sent.
+    In decomposed text one letter can start another (``하`` in ``한``, ``â`` in ``ấ``), so only
+    matches made of whole characters count.
+    """
+    for form, other in (("NFC", "NFD"), ("NFD", "NFC")):
+        old = unicodedata.normalize(form, old_string)
+        if old != old_string:
+            new = unicodedata.normalize(form, new_string) if unicodedata.is_normalized(other, new_string) else new_string
+            result = _run_strategy_chain(content, old, new, replace_all, _PRECISE_STRATEGIES, keep_line_endings,
+                                         whole_characters=True)
+            if result is not None:
+                return result
+    return None
+
+
 def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_all: bool,
                         strategies: list[tuple[str, Callable[[str, str], list[Span]]]],
-                        keep_line_endings: KeepEndings = False) -> Optional[tuple]:
-    """Apply the first strategy in ``strategies`` that matches; None when none does."""
+                        keep_line_endings: KeepEndings = False, whole_characters: bool = False) -> Optional[tuple]:
+    """Apply the first strategy in ``strategies`` that matches; None when none does. ``whole_characters``
+    drops matches that cut a character in two; when only those exist the edit is a miss, not left to a
+    looser strategy that would land on the same text."""
     # V4A hunks (explicit kept_lines) are joined rows: there a trailing newline is a real blank row.
     joined_rows = isinstance(keep_line_endings, list)
+    cut_character = False
     for strategy_name, strategy_fn in strategies:
         matches = (strategy_fn(content, old_string) if joined_rows
                    else _find_spans(strategy_fn, content, old_string))
+        if whole_characters and matches:
+            matches = [(start, end) for start, end in matches
+                       if not _continues_character(content, start) and not _continues_character(content, end)]
+            cut_character = cut_character or not matches
         if not matches:
             continue
 
@@ -624,6 +668,9 @@ def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_
             whole_lines=old_string.endswith("\n") and not joined_rows)
         _note_edit_match(strategy_name)
         return new_content, len(matches), strategy_name, None
+    if cut_character:
+        _note_edit_match(None, "no_match")
+        return content, 0, None, NO_MATCH_ERROR
     return None
 
 

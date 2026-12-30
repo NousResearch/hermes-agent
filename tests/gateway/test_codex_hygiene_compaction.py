@@ -22,7 +22,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent.compaction.context_compressor import ContextCompressor
 from agent.compaction.conversation_compression import compress_context
+from agent.compaction.host_defaults import CompactionHostDefaults
 from agent.transports.codex_app_server_session import TurnResult
 from gateway.run import run_codex_hygiene_compaction
 from tests.fixtures.storage_seed import seed_session
@@ -46,7 +48,7 @@ class FakeCodexSession:
         self.closed = True
 
 
-class LiveCodexAgent:
+class LiveCodexAgent(CompactionHostDefaults):
     """Minimal live cached agent whose _compress_context is the REAL routing.
 
     The forwarder mirrors run_agent.AIAgent._compress_context: it calls the
@@ -57,18 +59,15 @@ class LiveCodexAgent:
 
     def __init__(self, mode="hermes", session=None):
         self.api_mode = "codex_app_server"
+        self.compression_checkpoint_required = False  # always set on a real AIAgent (agent_init)
         self.codex_app_server_auto_compaction = mode
         self.session_id = "sess-1"
         self.platform = "telegram"
         self._cached_system_prompt = "cached prompt"
         self._codex_session = session if session is not None else FakeCodexSession()
-        self.context_compressor = SimpleNamespace(
-            compression_count=0,
-            last_compression_rough_tokens=0,
-            last_prompt_tokens=100,
-            last_completion_tokens=10,
-            awaiting_real_usage_after_compression=False,
-        )
+        # A real engine: the gateway reads its count and pending-usage verdict through the typed snapshot.
+        self.context_compressor = ContextCompressor(model="gpt-4o", config_context_length=128_000, quiet_mode=True)
+        self.context_compressor.update_from_response({"prompt_tokens": 100, "completion_tokens": 10})
         self.local_compress_calls = 0
         self.warnings = []
 

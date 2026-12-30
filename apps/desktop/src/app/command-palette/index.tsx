@@ -118,6 +118,7 @@ import {
 } from '../routes'
 import { runNewSessionCommand } from '../session/new-session-command'
 import { BACKUP_SETTINGS_HREF, backupPaletteEntries } from '../settings/backup-palette'
+import { settingsEntryRoute } from '../settings/last-page'
 import { redesignNavigationCopy } from '../settings/redesign-navigation-copy'
 import { type SettingsSearchEntry, settingsSearchTargetQuery } from '../settings/settings-search'
 import { useSettingsSearchCatalog } from '../settings/use-settings-search'
@@ -1015,7 +1016,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             icon: Settings,
             id: 'nav-settings',
             label: cc.nav.settings.title,
-            run: go(SETTINGS_ROUTE)
+            run: () => navigateToWorkspacePage(navigate, settingsEntryRoute())
           },
           ...(portal
             ? [

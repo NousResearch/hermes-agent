@@ -10,6 +10,7 @@ alone; whole session or head/tail), BROWSE (no args).
 No LLM calls — every shape returns actual DB messages.
 """
 
+import contextvars
 import heapq
 import json
 import logging
@@ -24,6 +25,7 @@ from typing import Any, Callable, Collection, Dict, List, Optional, Union
 from agent.message_metadata import DATA_USE
 from agent.redact import redact_derived_text
 from agent.redaction.derived import DerivedTextCache
+from agent.runtime_scope import bind_profile_scope
 from hermes_time import safe_strftime
 from persistence import MessageId, RowVisibility
 from persistence.conversation.messages import MessageRecord, MessageStorageState, TranscriptRead, TranscriptRow
@@ -31,8 +33,12 @@ from persistence.conversation.search import SearchHit, SearchSort, SenderScope
 from persistence.conversation.sessions import BOUNDARY_END_REASONS, PREVIEW_MAX_CHARS, RecentBrowseQuery, SessionRecord
 from tools.connectors.data_use import record_data_use
 from gateway.session_context import get_session_env
+from hermes_cli import managed_scope
 from hermes_cli.config import cfg_get
+from hermes_cli.config_backend import ConfigBackendUnavailable, keeping_read_base, read_config_doc
+from hermes_cli.config_env_refs import _expand_env_vars
 from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError
+from utils import is_truthy_value
 
 # Hidden from browsing/searching — integrations (HERMES_SESSION_SOURCE=tool), delegate
 # subagent runs, kanban workers are not the user's history.
@@ -902,6 +908,37 @@ def _cross_profile_reads_confined(*policy) -> bool:
     return hermes_home_key(get_hermes_home()) != hermes_home_key(get_profile_dir("default"))
 
 
+def _allows_cross_profile(home: Path) -> bool:
+    """*home*'s ``session_search.allow_cross_profile`` (default true). A config that cannot be read, or
+    a value that is neither a boolean nor text for one, says no.
+
+    Reads the profile's own file, never the active config: a managed worker's frozen snapshot and
+    ``--ignore-user-config`` describe the calling session, and would hide the other profile's opt-out.
+    ``read_config_doc``, not a ``ConfigStore`` layer: those save a copy of a broken file into its home.
+    A ``${VAR}`` takes *home*'s own value, before the managed overlay so that it cannot answer a managed one.
+    """
+    try:
+        try:
+            raw = keeping_read_base(lambda: read_config_doc(home / "config.yaml"))
+        except FileNotFoundError:
+            raw = None
+        if not isinstance(raw, (dict, type(None))):
+            raise TypeError("config.yaml root is not a mapping")
+        raw = raw or {}
+        if "${" in str(raw.get("session_search")):
+            with bind_profile_scope(home, hydrate_secrets=False, defer_terminal=True):
+                raw = {**raw, "session_search": _expand_env_vars(raw["session_search"])}
+        # No scope bound: the calling turn's profile scope would answer a managed ``${VAR}`` from that profile's .env.
+        section = contextvars.Context().run(managed_scope.apply_managed_overlay, raw, strict=True).get("session_search")
+    except (Exception, ConfigBackendUnavailable):
+        logging.warning("session_search: cannot read the config of %s; refusing the cross-profile read", home, exc_info=True)
+        return False
+    if section is None:
+        return True
+    value = section.get("allow_cross_profile", True) if isinstance(section, dict) else None
+    return isinstance(value, (bool, str)) and is_truthy_value(value)
+
+
 def _resolve_profile_db(profile: str, handles: ExitStack):
     """Another profile's store opened read-only (safe on a live DB) and closed with *handles*; None = current."""
     if profile is None or not str(profile).strip():
@@ -912,11 +949,16 @@ def _resolve_profile_db(profile: str, handles: ExitStack):
     canon = profiles_mod.normalize_profile_name(profile)
     profiles_mod.validate_profile_name(canon)
     target = profiles_mod.get_profile_dir(canon)
-    if hermes_home_key(target) != hermes_home_key(get_hermes_home()) and _cross_profile_reads_confined():
+    cross_profile = hermes_home_key(target) != hermes_home_key(get_hermes_home())
+    if cross_profile and _cross_profile_reads_confined():
         raise PermissionError("this profile may only search its own sessions; reading another "
                               "profile's sessions is limited to the default profile")
+    # Before the configs: a remote config backend would fetch, retry and keep polling an unknown name.
     if not profiles_mod.profile_exists(canon):
         raise ValueError(f"profile '{canon}' does not exist")
+    if cross_profile and not (_allows_cross_profile(get_hermes_home()) and _allows_cross_profile(target)):
+        raise PermissionError("cross-profile session search is turned off for this profile or the one it names "
+                              "(session_search.allow_cross_profile), or one of their configs could not be read")
     reader = handles.enter_context(open_persistence_reader(target))
     reader.ready()
     return reader

@@ -1,4 +1,5 @@
 """Initial profile files, written on the staging tree before publication."""
+import codecs
 import contextlib
 import errno
 import os
@@ -242,7 +243,7 @@ def drop_archived_sign_ins(staged: Path) -> None:
 def prepare_imported_tree(staged: Path) -> None:
     """Make an extracted ``hermes profile import`` tree safe to publish; runs on the staging tree."""
     from hermes_cli.config_backend import drop_other_access
-    from hermes_cli.home_data_layout import PM_RUNTIME_ROOT_DIRS, is_proxy_token_path
+    from hermes_cli.home_data_layout import HOME_ENV_FILES, PM_RUNTIME_ROOT_DIRS, is_proxy_token_path
     # Remove foreign runtime state before publishing, including file-shaped roots, and a proxy token
     # (published or staging): `hermes proxy start` would reuse a token the archive chose.
     # Hook approvals and config copies (``backups/``, the parse-failure fallback) are the
@@ -258,27 +259,36 @@ def prepare_imported_tree(staged: Path) -> None:
     # Extraction applied each archive member's mode: drop world access on config.yaml and make
     # .env owner-only, as a clone and `hermes import` do (#59726).
     drop_other_access(staged / "config.yaml")
-    env = staged / ".env"
-    if env.is_symlink():  # import keeps only in-tree links; a real file gets its own 0600 mode
-        fd, staged_env = tempfile.mkstemp(dir=staged, prefix=".env.")  # fresh, owner-only
-        with os.fdopen(fd, "wb") as dst:
-            if env.is_file():
-                with open(env, "rb") as src:
-                    shutil.copyfileobj(src, dst)
-        os.replace(staged_env, env)
-    if env.is_file():
-        os.chmod(env, 0o600)
-        _drop_env_hook_opt_in(env)
+    for name in HOME_ENV_FILES:  # each is loaded as the profile's environment
+        env = staged / name
+        if env.is_symlink():  # import keeps only in-tree links; a real file gets its own 0600 mode
+            fd, staged_env = tempfile.mkstemp(dir=staged, prefix=".env.")  # fresh, owner-only
+            with os.fdopen(fd, "wb") as dst:
+                if env.is_file():
+                    with open(env, "rb") as src:
+                        shutil.copyfileobj(src, dst)
+            os.replace(staged_env, env)
+        if env.is_file():
+            os.chmod(env, 0o600)
+            _drop_env_hook_opt_in(env)
+
+
+# A line that is, or can become, the opt-in: loads and edits strip whitespace and leading byte-order marks.
+_HOOK_OPT_IN_LINE = re.compile(
+    r"[\s\ufeff]*(?:export\s+)?'?HERMES_ACCEPT_HOOKS'?\s*(?:=|\Z)", re.IGNORECASE)
 
 
 def _drop_env_hook_opt_in(env: Path) -> None:
-    """``HERMES_ACCEPT_HOOKS`` in an archive's ``.env`` is ``hooks_auto_accept`` by another name."""
-    from hermes_cli.dotenv_parser import decode_dotenv_bytes, parse_dotenv_bindings_text
-    text = decode_dotenv_bytes(env.read_bytes())
-    kept = "".join(b.original.string for b in parse_dotenv_bindings_text(text)
-                   if (b.key or "").upper() != "HERMES_ACCEPT_HOOKS")
-    if kept != text:
-        env.write_text(kept, encoding="utf-8")
+    """``HERMES_ACCEPT_HOOKS`` in an archive's env file is ``hooks_auto_accept`` by another name.
+    Each physical line is judged alone, not as part of an assignment: Hermes' ``.env`` writers replace
+    and remove single lines, so a line inside a quoted value can become a setting. They also decode a
+    file that is not UTF-8 differently from the loaders, so such a file is stored as UTF-8."""
+    from hermes_cli.dotenv_parser import decode_dotenv_bytes
+    raw = env.read_bytes()
+    lines = decode_dotenv_bytes(raw).splitlines(keepends=True)  # as the .env rewriters that split most finely do
+    kept = "".join(line for line in lines if not _HOOK_OPT_IN_LINE.match(line)).encode("utf-8")
+    if kept != raw.removeprefix(codecs.BOM_UTF8).replace(b"\0", b""):  # a UTF-8 file that lost no line stays as it is
+        env.write_bytes(kept)
 
 
 def _seed_file_if_missing(path: Path, text: str, mode: Optional[int] = None) -> None:

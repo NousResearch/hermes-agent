@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent.context_engine.contract import ContextEngine
+from agent.codex_persistent_turn import reading_recorded
 from agent.compaction.context_accounting import calibrate_from_usage, capture_usage_anchor, set_usage_anchor
 from agent.moa_accounting import has_moa_accounting, has_token_usage, positive_finite_usd
 from agent.stream_diag import api_timing_field
@@ -560,6 +561,7 @@ def record_response_usage(
         if _new_anchor is not None:
             set_usage_anchor(agent, _new_anchor, turn_base=api_call_count == 1)
             agent._current_response_anchor = _new_anchor
+            reading_recorded(agent)  # this reading includes the Codex Persistent updates its request carried
         _compression_threshold = int(getattr(compressor, "threshold_tokens", 0) or 0)
         if _loop_mod()._should_rearm_compression_budget(
             compression_attempts, completed_compaction_pending=_completed_compaction_pending,

@@ -48,10 +48,9 @@ import { $focusedSessionIsTile } from '@/store/session-focus'
 import {
   $focusedRuntimeId,
   $sessionStates,
-  $sessionTiles,
-  previewScopeForRuntime,
-  storedSessionIdForRuntimeId
+  $sessionTiles
 } from '@/store/session-states'
+import { previewOwnerForRuntime } from '@/store/session-states/preview-owner'
 import { parkSetupBeat, type SetupBeatCard } from '@/store/setup-beat'
 import { parkThemePick } from '@/store/theme-pick'
 import { $toursEnabled } from '@/store/tours'
@@ -95,14 +94,7 @@ const loadPreviewVault = () => import('@/app/chat/right-rail/preview-vault')
  *  session's tabs. Only an unscoped request (no id) falls through to the
  *  focused session (undefined). */
 const previewOwnerFor = (sessionId: string, ownOnly = false) =>
-  sessionId
-    ? {
-        ...(ownOnly && { ownOnly }),
-        profile: previewScopeForRuntime(sessionId),
-        runtimeId: sessionId,
-        sessionId: storedSessionIdForRuntimeId(sessionId)
-      }
-    : undefined
+  sessionId ? { ...(ownOnly && { ownOnly }), ...previewOwnerForRuntime(sessionId) } : undefined
 
 /** Whose tabs a read may use. A chat tab in the background reads its own page,
  *  the one its actions land on, and a pinned page only while it has none. */
@@ -632,9 +624,7 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
   // Whether it may use pinned pages too is asked at every lookup: the page can
   // take a moment to come up, and the user may switch chats in the meantime.
   const owner: PreviewOwner = {
-    profile: previewScopeForRuntime(sessionId),
-    runtimeId: sessionId,
-    sessionId: storedSessionIdForRuntimeId(sessionId),
+    ...previewOwnerForRuntime(sessionId),
     get ownOnly() {
       return sessionIsActive(deps, sessionId) ? undefined : true
     }
@@ -656,6 +646,7 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
   const action = {
     allowShortcut: p.allow_shortcut === true,
     amount: p.amount as never,
+    full: p.full === true,
     key: p.key as never,
     kind: (str(p.action) || '') as never,
     max: p.max as never,

@@ -62,6 +62,16 @@ class _BorrowablePending(Protocol):
     def remove_waiter(self, token: object) -> None: ...
 
 
+@runtime_checkable
+class _RoutedWindow(Protocol):
+    route: Optional[str]
+
+
+def _is_text_pass_window(window: Any) -> bool:
+    """True for a normal text-summary window, including pre-update windows with no ``route``."""
+    return not isinstance(window, _RoutedWindow) or window.route is None
+
+
 def _weak_or_none(obj: Any) -> Optional[weakref.ref[Any]]:
     try:
         return weakref.ref(obj)
@@ -105,7 +115,7 @@ class ForkPreparedCompaction(PreparedCompaction):
             if (
                 self._snapshot_entry is None
                 and pending is not None
-                and pending.window.route is None
+                and _is_text_pass_window(pending.window)
                 and pending.window.session_id == parent_session_id
                 and not pending.cancelled.is_set()
             )
@@ -178,7 +188,7 @@ class ForkPreparedCompaction(PreparedCompaction):
             if (
                 pending is None
                 and live_pending is not None
-                and live_pending.window.route is None
+                and _is_text_pass_window(live_pending.window)
                 and live_pending.window.session_id == self._parent_session_id
                 and not live_pending.cancelled.is_set()
             ):

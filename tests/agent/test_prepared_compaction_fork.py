@@ -658,19 +658,28 @@ def test_borrowed_fork_emits_no_waste_or_duplicate_used_metrics(tmp_path: Path) 
 
 
 def test_pre_update_pending_and_summary_classes_fall_back_to_inline(tmp_path: Path) -> None:
-    """When a running process loaded the old ``agent.prepared_compaction`` before ``hermes update``,
-    ``agent.compaction.prepared_compaction`` reuses the old ``_PendingPass`` class (no
-    ``add_waiter``/``published``) and existing ``PreparedSummary`` instances lack ``borrowed``.
-    The fork must fall back cleanly to inline summarization rather than raising."""
+    """When a running process loaded the pre-update prepared module before ``hermes update``,
+    ``modes.prepared`` reuses the old ``_PendingPass`` (whose window has no ``route`` and which
+    lacks ``add_waiter``/``published``) and existing ``PreparedSummary`` instances lack
+    ``borrowed``. The fork must fall back cleanly to inline summarization rather than raising,
+    whether the legacy pass started before or after the fork was built."""
     db = storage_handle(tmp_path)
     seed_session(db, "S-OLD", "test")
     parent = _make_agent(tmp_path, db, "S-OLD")
     msgs = _chat(30)
     identities = tuple(pc._message_identity(m) for m in msgs[:20])
-    window = pc._Window(session_id="S-OLD", compress_start=0, compress_end=20, identities=identities)
+
+    class _LegacyWindow:
+        def __init__(self) -> None:
+            self.session_id = "S-OLD"
+            self.compress_start = 0
+            self.compress_end = 20
+            self.identities = identities
+
+    window = _LegacyWindow()
 
     class _LegacyPendingPass:
-        def __init__(self, w: pc._Window, *, done: bool = False) -> None:
+        def __init__(self, w: _LegacyWindow, *, done: bool = False) -> None:
             self.window = w
             self.done = threading.Event()
             self.cancelled = threading.Event()
@@ -678,7 +687,7 @@ def test_pre_update_pending_and_summary_classes_fall_back_to_inline(tmp_path: Pa
                 self.done.set()
 
     class _LegacyPreparedSummary:
-        def __init__(self, w: pc._Window) -> None:
+        def __init__(self, w: _LegacyWindow) -> None:
             self.session_id = w.session_id
             self.compress_start = w.compress_start
             self.compress_end = w.compress_end
@@ -691,21 +700,29 @@ def test_pre_update_pending_and_summary_classes_fall_back_to_inline(tmp_path: Pa
             self.restored = False
 
     calls: list[str] = []
-    # 1) Legacy running pass (no add_waiter / remove_waiter / published).
+    # 1) Legacy running pass started BEFORE the fork (window has no route; no add_waiter / published).
     parent.context_compressor.prepared_compaction._pending = _LegacyPendingPass(window, done=False)
     fork_running, _ = _build_fork(tmp_path, parent)
     _stub_summaries(fork_running, calls, "inline-running")
     fork_running._compress_context(_fork_messages(msgs), "SYSTEM-PROMPT-BYTES", approx_tokens=21_000, task_id="S-OLD")
     fork_running.release_clients()
 
-    # 2) Legacy finished pass (done set, no published attribute).
+    # 2) Legacy running pass started AFTER the fork (live-peek path sees a routeless window).
+    parent.context_compressor.prepared_compaction._pending = None
+    fork_after, _ = _build_fork(tmp_path, parent)
+    parent.context_compressor.prepared_compaction._pending = _LegacyPendingPass(window, done=False)
+    _stub_summaries(fork_after, calls, "inline-after")
+    fork_after._compress_context(_fork_messages(msgs), "SYSTEM-PROMPT-BYTES", approx_tokens=21_000, task_id="S-OLD")
+    fork_after.release_clients()
+
+    # 3) Legacy finished pass (done set, no published attribute).
     parent.context_compressor.prepared_compaction._pending = _LegacyPendingPass(window, done=True)
     fork_done, _ = _build_fork(tmp_path, parent)
     _stub_summaries(fork_done, calls, "inline-done")
     fork_done._compress_context(_fork_messages(msgs), "SYSTEM-PROMPT-BYTES", approx_tokens=21_000, task_id="S-OLD")
     fork_done.release_clients()
 
-    # 3) Legacy completed summary (no borrowed field).
+    # 4) Legacy completed summary (no borrowed field).
     parent.context_compressor.prepared_compaction._pending = None
     parent.context_compressor.prepared_compaction._entry = _LegacyPreparedSummary(window)
     fork_entry, _ = _build_fork(tmp_path, parent)
@@ -713,7 +730,7 @@ def test_pre_update_pending_and_summary_classes_fall_back_to_inline(tmp_path: Pa
     fork_entry._compress_context(_fork_messages(msgs), "SYSTEM-PROMPT-BYTES", approx_tokens=21_000, task_id="S-OLD")
     fork_entry.release_clients()
 
-    assert calls == ["inline-running", "inline-done", "inline-entry"]
+    assert calls == ["inline-running", "inline-after", "inline-done", "inline-entry"]
     parent.close()
 
 

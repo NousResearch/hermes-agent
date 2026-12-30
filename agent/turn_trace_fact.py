@@ -1,19 +1,25 @@
 """Typed, replayable record of one finished turn, for an optional turn-trace observer.
 
-``finalize_turn`` builds a :class:`TurnTraceFact` only when the agent carries a
-``turn_trace_callback`` (default ``None``), so a turn with no observer allocates nothing.
-The outcome is :func:`agent.turn_failure_copy.classify_turn_outcome`'s verdict on the result
-dict, never re-derived here. ``to_dict``/``from_dict`` round-trip losslessly through JSON so a
-captured trace can be replayed offline.
+``run_conversation`` (the one exit every returned turn passes, early returns included) takes a
+:class:`TurnTraceBaseline` at turn entry and emits one :class:`TurnTraceFact` after the result is
+final, only when the agent carries a ``turn_trace_callback`` (default ``None``): a turn with no
+observer allocates nothing. Usage, compaction and duration are this turn's deltas from the
+baseline (the result dict keeps the cumulative session totals), and the tool-call count is the
+per-turn tally of issued calls, so mid-turn user notes and compaction cannot change it. The
+outcome is :func:`agent.turn_failure_copy.classify_turn_outcome`'s verdict on the result dict,
+never re-derived here. ``to_dict``/``from_dict`` round-trip losslessly through JSON so a captured
+trace can be replayed offline.
 """
 
 from __future__ import annotations
 
 import logging
 import math
+import time
 from dataclasses import asdict, dataclass, fields
 from typing import Any, Callable, Mapping, get_args
 
+from agent import turn_tool_tally
 from agent.turn_failure_copy import TurnOutcome, classify_turn_outcome
 
 logger = logging.getLogger(__name__)
@@ -24,6 +30,7 @@ _COUNT_FIELDS = (
     "api_calls", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "tool_calls",
 )
 _FLAG_FIELDS = ("compacted", "partial", "interrupted")
+_TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
 
 
 def _count(value: Any) -> int:
@@ -82,18 +89,22 @@ class TurnTraceFact:
     @classmethod
     def from_turn_result(
         cls, result: Mapping[str, Any], *, duration_s: float = 0.0, compacted: bool = False, tool_calls: int = 0,
+        input_tokens: int = 0, output_tokens: int = 0, cache_read_tokens: int = 0, cache_write_tokens: int = 0,
+        provider: str = "", model: str = "",
     ) -> TurnTraceFact:
-        """The fact for a finalized ``run_conversation`` result; malformed counters clamp to 0."""
+        """The fact for a final ``run_conversation`` result. Per-turn usage, compaction and tool calls come
+        from the caller (the result only carries session totals); ``provider``/``model`` fill in when the
+        result omits them (early returns). Malformed counters clamp to 0."""
         reason = result.get("turn_exit_reason")
         return cls(
             turn_outcome=classify_turn_outcome(result),
-            provider=str(result.get("provider") or ""),
-            model=str(result.get("model") or ""),
+            provider=str(result.get("provider") or provider or ""),
+            model=str(result.get("model") or model or ""),
             api_calls=_count(result.get("api_calls")),
-            input_tokens=_count(result.get("input_tokens")),
-            output_tokens=_count(result.get("output_tokens")),
-            cache_read_tokens=_count(result.get("cache_read_tokens")),
-            cache_write_tokens=_count(result.get("cache_write_tokens")),
+            input_tokens=_count(input_tokens),
+            output_tokens=_count(output_tokens),
+            cache_read_tokens=_count(cache_read_tokens),
+            cache_write_tokens=_count(cache_write_tokens),
             tool_calls=_count(tool_calls),
             compacted=bool(compacted),
             partial=bool(result.get("partial")),
@@ -122,27 +133,50 @@ class TurnTraceFact:
 TurnTraceCallback = Callable[[TurnTraceFact], Any]
 
 
-def emit_turn_trace(
-    callback: TurnTraceCallback, result: Mapping[str, Any], *,
-    duration_s: float = 0.0, compacted: bool = False, tool_calls: int = 0,
-) -> None:
-    """Hand *callback* the fact for *result*. Never raises: an observer failure is logged, and the
-    turn result is never touched."""
+@dataclass(frozen=True, slots=True)
+class TurnTraceBaseline:
+    """The observer and the agent's cumulative counters at turn entry; the turn's fact reports deltas
+    from these."""
+
+    callback: TurnTraceCallback
+    started: float  # time.monotonic()
+    usage: tuple[int, int, int, int]  # session input, output, cache-read, cache-write tokens
+    compactions: int
+
+
+def _session_usage(agent: Any) -> tuple[int, int, int, int]:
+    return (_count(agent.session_input_tokens), _count(agent.session_output_tokens),
+            _count(agent.session_cache_read_tokens), _count(agent.session_cache_write_tokens))
+
+
+def _compaction_count(agent: Any) -> int:
+    # Bumped only when a compaction commits (a rolled-back attempt restores it; the Codex app-server
+    # boundary bumps it too), and carried across a compaction's session split.
+    return _count(agent.context_compressor.compression_count)
+
+
+def begin_turn_trace(agent: Any) -> TurnTraceBaseline | None:
+    """Snapshot what a turn's fact is measured against; ``None`` (no allocation) without an observer."""
+    # Optional observer a host sets on the agent; an agent that never set one skips the trace.
+    callback = getattr(agent, "turn_trace_callback", None)
+    if callback is None:
+        return None
+    return TurnTraceBaseline(callback, time.monotonic(), _session_usage(agent), _compaction_count(agent))
+
+
+def end_turn_trace(agent: Any, baseline: TurnTraceBaseline | None, result: Any) -> None:
+    """Hand the turn's observer the fact for its final *result*, once. Never raises: an observer
+    failure is logged, and the result is never touched."""
+    if baseline is None or not isinstance(result, Mapping):
+        return
     try:
-        callback(TurnTraceFact.from_turn_result(
-            result, duration_s=duration_s, compacted=compacted, tool_calls=tool_calls))
+        usage = dict(zip(_TOKEN_FIELDS, (now - then for now, then in zip(_session_usage(agent), baseline.usage))))
+        baseline.callback(TurnTraceFact.from_turn_result(
+            result, **usage,
+            duration_s=time.monotonic() - baseline.started,
+            compacted=_compaction_count(agent) > baseline.compactions,
+            tool_calls=turn_tool_tally.issued(agent),
+            provider=agent.provider or "", model=agent.model or "",
+        ))
     except Exception:
         logger.warning("turn_trace_callback failed", exc_info=True)
-
-
-def turn_tool_call_count(messages: Any) -> int:
-    """Tool calls the model issued after the turn's last user row."""
-    count = 0
-    for row in reversed(messages or ()):
-        if not isinstance(row, dict):
-            continue
-        if row.get("role") == "user":
-            break
-        if row.get("role") == "assistant" and isinstance(row.get("tool_calls"), list):
-            count += len(row["tool_calls"])
-    return count

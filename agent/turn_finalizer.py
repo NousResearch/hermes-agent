@@ -16,7 +16,6 @@ from agent.codex_responses_adapter import _summarize_user_message_for_log
 from agent.delegation_context import is_dispatcher_owned_worker_context
 from agent.interrupt_control import interrupted_during_api_call_reason
 from agent.turn_failure_copy import exit_reason_failure, stamp_failure
-from agent.turn_trace_fact import emit_turn_trace, turn_tool_call_count
 from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 from session_rules.recovery import trailing_tool_run_has_receipt
 from session_rules.turns import flatten_message_text
@@ -663,19 +662,6 @@ def _restore_unsubmitted_corrections(agent, messages, interrupted) -> None:
     take_back_undispatched_steers(agent, messages)
 
 
-def _emit_turn_trace(agent, result: dict, messages) -> None:
-    """Optional typed turn-trace observer (``agent.turn_trace_callback``, default None): no fact is
-    built when unset, and an observer failure never reaches the turn — it gets a frozen copy."""
-    callback = getattr(agent, "turn_trace_callback", None)
-    if callback is None:
-        return
-    started_at = agent._turn_started_at
-    emit_turn_trace(
-        callback, result, tool_calls=turn_tool_call_count(messages),
-        duration_s=time.time() - started_at if started_at is not None else 0.0,
-    )
-
-
 def finalize_turn(
     agent, *, final_response, api_call_count, interrupted, failed, messages, conversation_history,
     effective_task_id, turn_id, user_message, original_user_message, _should_review_memory,
@@ -990,7 +976,6 @@ def finalize_turn(
             **turn_failure_fields(result, interrupted=interrupted),
         )
 
-    _emit_turn_trace(agent, result, messages)
     agent._turn_preflight_display_snapshot = None
     agent._turn_received_provider_response = False
     return result

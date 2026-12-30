@@ -50,6 +50,7 @@ from agent.turn_api_error import handle_api_error
 from agent.turn_api_request import RequestDeferred, build_api_request, handle_refused_api_attempt
 from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 from agent.turn_failure_copy import failed_turn_notice, site_copy, stamp_turn_outcome
+from agent.turn_trace_fact import begin_turn_trace, end_turn_trace
 from agent.turn_final_response import finish_text_response
 from agent.turn_finalizer import finalize_turn
 from agent.turn_iteration_prep import (
@@ -1789,7 +1790,8 @@ def run_conversation(
     Every envelope that leaves the loop — success, partial/error, interrupt, retry-exhausted, tool-limit,
     preflight timeout, codex runtime — passes through here, so the ``{turn_id, current_turn_user_idx}``
     pair is stamped beside the exact ``messages`` it addresses, after every history rewrite, and the
-    one turn-outcome verdict (``classify_turn_outcome``) is stamped once as ``turn_outcome``."""
+    one turn-outcome verdict (``classify_turn_outcome``) is stamped once as ``turn_outcome``, and the optional
+    ``turn_trace_callback`` gets its one ``TurnTraceFact``."""
     from agent.turn_context import export_current_turn_boundary
     from agent.turn_finalizer import fence_result_reply, settle_held_final
     from agent.prompt_cache_lifecycle import end_turn_prompt_cache_warming
@@ -1806,6 +1808,7 @@ def run_conversation(
     agent._hold_silence_reply = hold_silence_reply is True
     begin_turn_steering(agent)
     turn_tool_tally.reset(agent)
+    trace_baseline = begin_turn_trace(agent)  # None (no allocation) without a turn_trace_callback
     agent._voice_review_reasoning = None
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
     # it does not embed the same pixels a second time into the same request (#76411).
@@ -1851,6 +1854,8 @@ def run_conversation(
     _close_durable_failed_turn(agent, result)
     from agent.reply_delivery import export_pending_reply
     export_pending_reply(agent, result)
+    # After every export, so the fact sees the final result of every returned turn (early ones included).
+    end_turn_trace(agent, trace_baseline, result)
     return result
 
 

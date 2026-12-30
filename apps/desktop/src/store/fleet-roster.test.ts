@@ -333,6 +333,23 @@ describe('fleet roster recovery', () => {
     expect(getAgentRoster).toHaveBeenLastCalledWith()
   })
 
+  it('distinguishes a resting replay from a fresh failure with the same error', async () => {
+    const resting = { ...unreachable, sources: [{ ...unreachable.sources[0], resting: true }] }
+    const getAgentRoster = vi
+      .fn()
+      .mockResolvedValueOnce(unreachable)
+      .mockResolvedValueOnce(resting)
+      .mockResolvedValue(unreachable)
+    vi.stubGlobal('window', { hermesDesktop: { getAgentRoster } })
+
+    await refreshFleetRoster()
+    await refreshFleetRoster({ reread: true })
+    expect($fleetRoster.get()?.sources[0].resting).toBe(true)
+
+    await refreshFleetRoster({ force: true })
+    expect($fleetRoster.get()?.sources[0].resting).toBeUndefined()
+  })
+
   it('keeps a user force that joins an already queued reread', async () => {
     const getAgentRoster = vi.fn().mockResolvedValue(recovered)
     vi.stubGlobal('window', { hermesDesktop: { getAgentRoster } })

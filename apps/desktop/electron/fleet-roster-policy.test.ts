@@ -4,6 +4,7 @@ import { evictConnectionCaches, rosterSourceCooldowns } from './connection-cache
 import {
   enumerateHttpRosterSource,
   isRosterOverloadFailure,
+  parseApiProfilesResponse,
   ROSTER_FAIL_COOLDOWN_CAP_MS,
   ROSTER_FAIL_COOLDOWN_MS,
   rosterFailCooldownMs
@@ -11,6 +12,20 @@ import {
 
 beforeEach(() => {
   rosterSourceCooldowns.clear()
+})
+
+describe('parseApiProfilesResponse', () => {
+  it('distinguishes an empty profile list from absent profile data', () => {
+    expect(parseApiProfilesResponse({ profiles: [] })).toStrictEqual({ profiles: ['default'], profileMetadata: {} })
+    expect(parseApiProfilesResponse({})).toStrictEqual({ profiles: ['default'] })
+  })
+
+  it('preserves explicit empty title and description so stale values can be cleared', () => {
+    expect(parseApiProfilesResponse({ profiles: [{ name: 'atlas', bot_title: '', description: '' }] })).toStrictEqual({
+      profiles: ['default', 'atlas'],
+      profileMetadata: { atlas: { title: '', description: '' } }
+    })
+  })
 })
 
 describe('fleet roster overload backoff policy', () => {

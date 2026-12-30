@@ -72,6 +72,7 @@ function sameSource(a: DesktopRosterSource, b: DesktopRosterSource): boolean {
     a.label === b.label &&
     a.kind === b.kind &&
     a.reachable === b.reachable &&
+    a.resting === b.resting &&
     a.error === b.error &&
     a.needsSignIn === b.needsSignIn &&
     a.installId === b.installId

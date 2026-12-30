@@ -8,7 +8,7 @@ import pytest
 from agent import redact
 from agent.inline_tool_executors import _memory
 from agent.memory_delta import stage_memory_note
-from tools.memory_tool import memory_tool
+from tools.memory_tool import apply_memory_pending, memory_tool
 from tools.memory_tool_store import MemoryStore, mask_credentials, mask_memory_reply
 
 SECRET = "Zq9Xw7Lk2Vb8Nm4Rt6Yp"
@@ -146,3 +146,54 @@ def test_a_mask_the_user_wrote_is_an_ordinary_fact_beside_a_real_credential(stor
     assert _ask(store, {"action": "add", "content": FACTS[0]})["success"]
     assert _ask(store, {"action": "patch", "old_text": "Build host", "content": "CI host"})["success"]
     assert store._entries_for("memory") == [HIDDEN[1], FACTS[0].replace("Build", "CI")]
+
+
+@pytest.mark.parametrize("entry", HIDDEN)
+@pytest.mark.parametrize("batch", [False, True])
+def test_quoting_the_whole_masked_entry_replaces_it(store, entry, batch):
+    assert _ask(store, {"action": "add", "content": entry})["success"]
+    masked = _shown(store)
+    patch = {"action": "patch", "old_text": masked, "content": "Staging uses SSO"}
+    refused = _ask(store, {**patch, "content": f"{masked}, moved"})
+    assert not refused["success"] and store._entries_for("memory") == [entry]
+    prompt, operations = store.format_for_system_prompt("memory"), [patch, {"action": "add", "content": "Likes tea"}][:1 + batch]
+    reply = _ask(store, *operations)
+    assert reply["success"] and store._entries_for("memory") == ["Staging uses SSO", "Likes tea"][:1 + batch]
+    # The prompt keeps its bytes for the whole chat, and the chat is not told about its own write.
+    agent = SimpleNamespace(_memory_store=store)
+    arguments = json.dumps({"target": "memory", "operations": operations})
+    stage_memory_note(agent, prompt, [
+        {"tool_calls": [{"id": "1", "function": {"name": "memory", "arguments": arguments}}]},
+        {"role": "tool", "tool_call_id": "1", "content": json.dumps(reply)}])
+    assert store.format_for_system_prompt("memory") == prompt and not agent._memory_note
+
+
+def test_a_masked_form_two_entries_share_replaces_neither(store):
+    entries = [f"Staging DB_PASSWORD={SECRET}{n}, port 5432" for n in "12"]
+    for entry in entries:
+        assert _ask(store, {"action": "add", "content": entry})["success"]
+    assert not _ask(store, {"action": "patch", "old_text": _shown(store), "content": "Staging uses SSO"})["success"]
+    assert store._entries_for("memory") == entries
+
+
+@pytest.mark.parametrize("action", ["patch", "remove"])
+def test_literal_and_generated_masks_share_one_selector(store, tmp_path, action):
+    literal = "Service https://user:***@host.example.com/x"
+    entries = [literal, HIDDEN[1]]
+    path = tmp_path / "MEMORY.md"
+    path.write_text("\n§\n".join(entries), encoding="utf-8")
+    assert _shown(store) == mask_credentials(entries[1]) == literal
+    op = {"action": action, "old_text": literal}
+    if action == "patch":
+        op["content"] = "Service uses SSO"
+    reply = _ask(store, op)
+    assert not reply["success"]
+    assert path.read_text(encoding="utf-8") == "\n§\n".join(entries)
+
+
+def test_a_staged_replacement_by_masked_form_is_reviewed_as_it_will_be_saved(store):
+    assert _ask(store, {"action": "add", "content": HIDDEN[0]})["success"]
+    op = {"action": "patch", "old_text": _shown(store), "content": "Staging uses SSO", "matched_entry": HIDDEN[0]}
+    assert store.preview_pending_operations("memory", [op])[0]["after"] == "Staging uses SSO"
+    assert apply_memory_pending({"action": "batch", "target": "memory", "operations": [op]}, store)["success"]
+    assert store._entries_for("memory") == ["Staging uses SSO"]

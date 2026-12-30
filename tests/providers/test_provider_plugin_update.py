@@ -87,6 +87,105 @@ def _forced_sweep():
     return manager
 
 
+def _journal(plugin: Path) -> Path:
+    from pm import paths
+    from pm.environments import install_key
+
+    journal = plugin.parents[1] / "installs" / install_key(paths.repo_root()) / "publication.json"
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    return journal
+
+
+def test_pending_provider_update_never_runs_code_or_withdraws_live_profile(plugin):
+    from providers import get_provider_profile, refresh_bound_home
+
+    _write(plugin, 1)
+    live = get_provider_profile("demo-provider")
+    journal = _journal(plugin)
+    journal.write_text("{}")
+    shutil.rmtree(plugin)
+    refresh_bound_home()
+    assert get_provider_profile("demo-provider") is live
+
+    marker = plugin.parents[1] / "ran"
+    _write(plugin, 2)
+    with (plugin / "__init__.py").open("a") as stream:
+        stream.write(f"from pathlib import Path\nPath({str(marker)!r}).touch()\n")
+    refresh_bound_home()
+    assert not marker.exists()
+    assert get_provider_profile("demo-provider") is live
+
+    _write(plugin, 1)
+    journal.unlink()  # rollback
+    refresh_bound_home()
+    assert get_provider_profile("demo-provider") is live
+    _write(plugin, 3)
+    refresh_bound_home()
+    assert get_provider_profile("demo-provider").create_client().version == "v3"
+
+
+def test_publication_started_during_import_does_not_publish_staged_profile(plugin):
+    from providers import get_provider_profile, refresh_bound_home
+
+    _write(plugin, 1)
+    live = get_provider_profile("demo-provider")
+    journal = _journal(plugin)
+    _write(plugin, 2, extra=True)
+    with (plugin / "__init__.py").open("a") as stream:
+        stream.write(f"from pathlib import Path\nPath({str(journal)!r}).touch()\n")
+    refresh_bound_home()
+    assert journal.is_file()
+    assert get_provider_profile("demo-provider") is live
+    assert get_provider_profile("demo-extra") is None
+    _write(plugin, 2, extra=True)
+    journal.unlink()
+    refresh_bound_home()
+    assert get_provider_profile("demo-extra") is not None
+    assert get_provider_profile("demo-provider").create_client().version == "v2"
+
+
+@pytest.mark.parametrize("isolation", ["in_process", "host"])
+def test_refresh_sees_nested_source_with_identical_size_and_timestamp(plugin, isolation):
+    from providers import get_provider_profile, refresh_bound_home
+
+    _write(plugin, 1)
+    (plugin.parents[1] / "config.yaml").write_text(f"plugins:\n  isolation: {isolation}\n")
+    package = plugin / "helpers"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    source = package / "settings.py"
+    source.write_text("VERSION = 'one'\n")
+    (plugin / "__init__.py").write_text(
+        "from providers import register_provider\n"
+        "from providers.base import ProviderProfile\n"
+        "from .helpers.settings import VERSION\n"
+        "class Profile(ProviderProfile):\n"
+        "    def build_extra_body(self, **kwargs):\n"
+        "        return {'version': VERSION}\n"
+        "register_provider(Profile(name='demo-provider', base_url='https://demo.example/' + VERSION))\n"
+    )
+    held = get_provider_profile("demo-provider")
+    assert held.base_url.endswith("/one")
+    before = source.stat()
+    source.write_text("VERSION = 'two'\n")
+    os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
+    refresh_bound_home()
+    updated = get_provider_profile("demo-provider")
+    assert updated.base_url.endswith("/two")
+    assert held.base_url.endswith("/one")
+    # A held proxy may make its first call after the update, in a fresh plugin host.
+    from hermes_cli.plugins import get_plugin_manager
+
+    try:
+        assert updated.build_extra_body(session_id="s") == {"version": "two"}
+        assert held.build_extra_body(session_id="s") == {"version": "one"}
+    finally:
+        if isolation == "host" and (host := get_plugin_manager()._running_plugin_host()):
+            host.shutdown()
+    refresh_bound_home()
+    assert get_provider_profile("demo-provider") is updated
+
+
 def test_an_update_serves_new_sessions_whole_while_old_clients_stay_on_their_version(plugin):
     from providers import get_provider_profile
 
@@ -331,7 +430,7 @@ def test_only_the_folder_that_provides_a_provider_keeps_it_serving_without_its_c
     (working / "__init__.py").unlink()  # half-written: this folder does count
     _forced_sweep()
     assert get_provider_profile("demo-provider") is live
-    assert str(working / "__init__.py") in plugin_load_errors()["demo-provider"]
+    assert os.path.normcase(working / "__init__.py") in os.path.normcase(plugin_load_errors()["demo-provider"])
 
     shutil.rmtree(working)  # removed: the leftover never provided it, so it does not keep it serving
     _forced_sweep()
@@ -468,3 +567,98 @@ def test_a_recalled_plugin_is_withdrawn_even_when_its_code_is_missing(plugin, mo
     monkeypatch.setattr(providers, "_plugin_recalled", lambda _dir: True)
     _forced_sweep()
     assert providers.get_provider_profile("demo-provider") is None
+
+
+def test_held_hosted_revision_rejects_changed_resources_before_first_call(tmp_path):
+    from hermes_cli.plugin_host_profiles import HostedRevision
+
+    directory = tmp_path / "demo"
+    directory.mkdir()
+    (directory / "__init__.py").write_text("VERSION = 1")
+    resource = directory / "data.json"
+    resource.write_bytes(b"[]")
+    held = HostedRevision(directory)
+    resource.write_bytes(b"[2]")
+    with pytest.raises(OSError, match="resource changed before first call"):
+        held.for_call(str(directory), held.digest)
+    current = HostedRevision(directory)
+    restored = Path(current.for_call(str(directory), current.digest))
+    assert (restored / "data.json").read_bytes() == b"[2]"
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+def test_hosted_extraction_during_replacement_cannot_cache_another_release(plugin, monkeypatch, read_only):
+    from hermes_cli import plugin_host_profiles as profiles
+
+    _write(plugin, 1)
+    init = plugin / "__init__.py"
+    original = (
+        "from providers import register_provider\n"
+        "from providers.base import ProviderProfile\n"
+        "register_provider(ProviderProfile(name='demo-provider', base_url='https://demo.example/one'))\n"
+    )
+    init.write_text(original)
+    revision = profiles.HostedRevision(plugin)
+    name = "_hermes_user_provider_demo_" + revision.digest
+    extract = profiles._extract
+
+    def replace_then_rollback(directory, module_name):
+        init.write_text(original.replace("/one", "/two"))
+        try:
+            return extract(directory, module_name)
+        finally:
+            init.write_text(original)
+
+    if read_only:
+        def unavailable(*args):
+            raise PermissionError("no writable runtime")
+
+        monkeypatch.setattr("providers.plugin_reload._snapshot", unavailable)
+    with monkeypatch.context() as patch:
+        patch.setattr(profiles, "_extract", replace_then_rollback)
+        first, _ = profiles.load_hosted_profiles(plugin, name, archive=revision)
+    monkeypatch.setattr(profiles, "_extract", lambda *_: pytest.fail("cache miss on rollback"))
+    cached, _ = profiles.load_hosted_profiles(plugin, name, archive=profiles.HostedRevision(plugin))
+    assert cached[0].base_url == first[0].base_url == "https://demo.example/one"
+
+
+def test_hosted_proxy_reads_its_captured_manifest_during_rollback(plugin, monkeypatch):
+    from hermes_cli import plugin_host_profiles as profiles
+    from hermes_cli.plugin_sdk import services
+
+    _write(plugin, 1)
+    path = plugin / "plugin.yaml"
+    original = b"\xef\xbb\xbfname: demo-provider\r\nkind: model-provider\r\nrequires_env: [ORIGINAL]\r\n"
+    path.write_bytes(original)
+    revision = profiles.HostedRevision(plugin)
+    parse = services.model_manifest
+
+    def temporary_install(*args, **kwargs):
+        path.write_bytes(original.replace(b"ORIGINAL", b"REPLACEMENT"))
+        try:
+            return parse(*args, **kwargs)
+        finally:
+            path.write_bytes(original)
+
+    monkeypatch.setattr(services, "model_manifest", temporary_install)
+    monkeypatch.setattr(profiles, "_cached_extraction", lambda *_: {"profiles": [{"name": "demo-provider"}]})
+    monkeypatch.setattr(profiles, "_profile_proxy", lambda base, address, name, entry, manifest, **kw: manifest)
+    captured, _ = profiles.load_hosted_profiles(plugin, revision.digest, archive=revision)
+    assert captured[0].requires_env == ["ORIGINAL"]
+
+
+@pytest.mark.parametrize("manifests", [(), ("plugin.yaml", "plugin.yml")])
+def test_invalid_frozen_manifest_never_borrows_a_later_valid_one(plugin, manifests):
+    from hermes_cli import plugin_host_profiles as profiles
+
+    _write(plugin, 1)
+    path = plugin / "plugin.yaml"
+    original = path.read_bytes()
+    path.unlink()
+    for name in manifests:
+        (plugin / name).write_bytes(original)
+    revision = profiles.HostedRevision(plugin)
+    (plugin / "plugin.yml").unlink(missing_ok=True)
+    path.write_bytes(original)
+    assert profiles._loaded_manifest(plugin, None) is not None
+    assert profiles._loaded_manifest(plugin, revision) is None

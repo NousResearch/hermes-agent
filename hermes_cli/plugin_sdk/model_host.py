@@ -1,6 +1,6 @@
 """Host facts for model-provider packages: manifest, declared secrets, owner settings and child environment."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
@@ -10,7 +10,8 @@ if TYPE_CHECKING:
 CLI_LOGIN_DIRS = "cli-logins"
 
 
-def model_manifest(directory: Path, installed: Path | None = None) -> "PluginManifest":
+def model_manifest(directory: Path, installed: Path | None = None, *,
+                   frozen: Mapping[Path, bytes] | None = None) -> "PluginManifest":
     """*directory*'s manifest. A package its parent plugin lists under ``provides_model_providers`` is keyed
     ``<plugin>/<dir>``, as provider discovery labels it: its own ``name`` may be another plugin's.
     *installed*: where the package is installed, when *directory* is a copy of it."""
@@ -22,7 +23,14 @@ def model_manifest(directory: Path, installed: Path | None = None) -> "PluginMan
     owner = native_manifest_file(parent)
     declared = read_native_manifest(owner).get("provides_model_providers") if owner else None
     prefix = parent.name if directory.name in companion_providers(declared, parent) else ""
-    manifest = parse_manifest_file(_manifest(directory), directory, "user", prefix)
+    if frozen is None:
+        manifest = parse_manifest_file(_manifest(directory), directory, "user", prefix)
+    else:
+        # Match _manifest on the regular files admitted by HostedRevision.
+        files = [name for name in ("plugin.yaml", "plugin.yml") if Path(name) in frozen]
+        if len(files) != 1 or Path("__init__.py") not in frozen:
+            raise ValueError("Expected one provider manifest and package entry point")
+        manifest = parse_manifest_file(directory / files[0], directory, "user", prefix, frozen=frozen)
     if manifest is None or manifest.kind != "model-provider":
         raise ValueError("Expected a model-provider manifest")
     return manifest

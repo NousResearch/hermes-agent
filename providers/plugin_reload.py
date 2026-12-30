@@ -31,6 +31,8 @@ import sys
 import tempfile
 import threading
 import uuid
+from collections.abc import Callable
+from functools import lru_cache
 from pathlib import Path
 
 from hermes_cli.home_data_layout import PROVIDER_PLUGIN_SNAPSHOT_PARTS
@@ -60,6 +62,7 @@ _SETUP_WAIT_SECONDS = 30
 # One directory per process for the frozen copies; removed on a normal exit, reclaimed later otherwise.
 _snapshot_root: Path | None = None
 _snapshot_lock = threading.Lock()
+_frozen_packages: dict[str, Path] = {}
 
 
 def _owner_gone(root: Path) -> bool:
@@ -148,7 +151,7 @@ def _new_root() -> Path:
     return root
 
 
-def _snapshot(plugin_dir: Path, module_name: str) -> Path:
+def _snapshot(plugin_dir: Path, module_name: str, restore: Callable[[Path], None] | None = None) -> Path:
     """A frozen copy of *plugin_dir* for *module_name* (per home, plugin and tree), named like the original
     (load errors key on it). Copied into a private directory and published by one rename, so a concurrent scan
     never imports a half-written copy; a failed copy leaves nothing behind."""
@@ -168,13 +171,19 @@ def _snapshot(plugin_dir: Path, module_name: str) -> Path:
     target_fs.parent.mkdir(parents=True, exist_ok=True)
     private = Path(tempfile.mkdtemp(prefix=".copy-", dir=target_fs.parent))
     try:
-        shutil.copytree(long_root(plugin_dir), private / plugin_dir.name, ignore=_snapshot_ignore)
+        if restore is None:
+            shutil.copytree(long_root(plugin_dir), private / plugin_dir.name, ignore=_snapshot_ignore)
+        else:
+            restore(private / plugin_dir.name)
         os.rename(private / plugin_dir.name, target_fs)
     except OSError:
         if not target_fs.is_dir():  # another scan publishing the same copy first is fine
             raise
     finally:
         shutil.rmtree(long_root(private), ignore_errors=True)
+    if restore is None:
+        # Include failed imports. A repair can have exactly the broken release's metadata.
+        _frozen_packages[module_name] = target_fs
     return target_fs
 
 
@@ -196,6 +205,42 @@ def tree_fingerprint(plugin_dir: Path) -> str:
     return hashlib.sha1("\n".join(entries).encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
 
 
+@lru_cache(maxsize=256)
+def _frozen_revision(path: Path) -> str:
+    from hermes_cli.plugins_revision import reload_revision
+
+    return reload_revision(path, skip_dirs=_SKIP_DIRS)
+
+
+def _candidate(plugin_dir: Path, base_name: str, live: tuple[str, str] | None, verify: bool):
+    """Avoid reading a cold in-process provider twice. Its private copy is the initial baseline.
+
+    A content check compares the installed bytes to the frozen copy, never an unverified first poll.
+    A hosted extraction survives process restarts and cannot rely on a timestamp even on the first scan.
+    """
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
+    from hermes_cli.plugins_revision import reload_revision
+
+    stamp = tree_fingerprint(plugin_dir)
+    if live and not verify and live[0] == stamp:
+        return stamp, live[1], None, None
+    config = load_config_readonly() or {}
+    archive = None
+    name = f"{base_name}_{stamp}"
+    if isolation_mode(config) == ISOLATION_HOST:
+        from hermes_cli.plugin_host_profiles import HostedRevision
+
+        archive = HostedRevision(long_root(plugin_dir))
+        name = f"{base_name}_{archive.digest}"
+    elif name in _frozen_packages:
+        # Re-enabling or restoring a tree can reuse the same timestamps as a different release.
+        current = reload_revision(long_root(plugin_dir), skip_dirs=_SKIP_DIRS)
+        if current != _frozen_revision(_frozen_packages[name]):
+            name = f"{name}_{current}"
+    return stamp, name, config, archive
+
+
 def import_into_layer(plugin_dir: Path, source: str, base_name: str) -> None:
     """Import *plugin_dir* into the layer being scanned unless that exact tree is already live there; an
     updated tree replaces the live one only once it imported completely.
@@ -211,11 +256,18 @@ def import_into_layer(plugin_dir: Path, source: str, base_name: str) -> None:
     import providers as P
 
     layer = P._REGISTRATION_TARGET.get()
-    fingerprint = tree_fingerprint(plugin_dir)
-    module_name = f"{base_name}_{fingerprint}"
+    assert layer is not None, "provider scan requires a bound registration layer"
+    scan = P._SCANNING_HOME.scan
+    scan.check()
+    try:
+        fingerprint, module_name, config, archive = _candidate(
+            plugin_dir, base_name, layer.trees.get(base_name), scan.verify)
+    except OSError as exc:
+        layer.errors[plugin_dir.name] = f"{type(exc).__name__}: {exc}"
+        return  # An unreadable candidate cannot supersede the published tree.
     with _in_flight_lock:  # guards the table only; never held across an import or a wait
         live = layer.trees.get(base_name)
-        if live is not None and live[0] == fingerprint:
+        if live is not None and live[1] == module_name:
             _clear_incomplete(layer, base_name, plugin_dir)
             return  # read under the table lock: an importer publishes before it leaves the table
         in_flight = _in_flight.get(module_name)
@@ -231,7 +283,7 @@ def import_into_layer(plugin_dir: Path, source: str, base_name: str) -> None:
                            "without it for this lookup", plugin_dir.name, _IMPORT_WAIT_SECONDS)
         return
     try:
-        _import_and_publish(layer, plugin_dir, source, base_name, module_name, fingerprint, live)
+        _import_and_publish(layer, plugin_dir, source, base_name, module_name, fingerprint, live, config, archive)
     finally:
         with _in_flight_lock:
             del _in_flight[module_name]
@@ -257,25 +309,42 @@ _completed: dict[str, tuple[object, object]] = {}
 
 
 def _import_and_publish(layer, plugin_dir: Path, source: str, base_name: str, module_name: str,
-                        fingerprint: str, live: tuple[str, str] | None) -> None:
+                        fingerprint: str, live: tuple[str, str] | None, config, archive) -> None:
     import providers as P
 
     tree = fingerprint, module_name
+    scan = P._SCANNING_HOME.scan
     completed = _completed.get(module_name)
     if completed is not None and sys.modules.get(module_name) is completed[0]:
         # This exact tree imported completely before and its package is still loaded (A, then B, then A's
         # bytes and mtimes restored): importing it again would be a no-op that registers nothing, so publish
         # what that import registered.
+        scan.check()
         staging = completed[1]
         _publish(layer, base_name, tree, staging)
         layer.errors.pop(plugin_dir.name, None)
         return
+    def checked_snapshot() -> Path:
+        path = _snapshot(plugin_dir, module_name)
+        scan.check()
+        return path
+
     staging = P._HomeLayer()
     token = P._REGISTRATION_TARGET.set(staging)
     try:
         # In-process code reads the frozen copy, made only on that path; the plugin host keeps the installed
         # path, the stable key of its extraction cache.
-        P._import_user_module(plugin_dir, source, module_name, code_dir=lambda: _snapshot(plugin_dir, module_name))
+        if archive is not None:
+            scan.check()
+        P._import_user_module(plugin_dir, source, module_name, config=config, archive=archive,
+                              code_dir=checked_snapshot)
+        scan.check()
+    except P._PendingPublication:
+        # An abandoned staged package must not short-circuit the next import with empty registrations.
+        for name in list(sys.modules):
+            if name == module_name or name.startswith(module_name + "."):
+                sys.modules.pop(name, None)
+        raise
     except OSError as exc:  # the frozen copy could not be made: keep serving the previous version
         logger.warning("Could not stage provider plugin %s: %s", plugin_dir.name, exc)
         staging.errors[plugin_dir.name] = f"{type(exc).__name__}: {exc}"

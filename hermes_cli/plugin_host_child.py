@@ -280,7 +280,9 @@ class HostRuntime:
         self._profile_lock = threading.Lock()
         self._profile_readers: dict[int, Callable[[str], str | None]] = {}
         self._profile_facts: dict[int, dict[str, Callable[..., Any]]] = {}
-        self.instance_modules: dict[str, tuple[str, Any]] = {}  # directory -> (its files' fingerprint, module)
+        self.instance_modules: dict[str, tuple[Path, str, Any]] = {}
+        self._instance_gates: dict[str, threading.Lock] = {}
+        self._instance_refs: dict[int, str] = {}
         self.stopped = threading.Event()
         self.loop = asyncio.new_event_loop()
         threading.Thread(target=self.loop.run_forever, name="plugin-host-loop", daemon=True).start()
@@ -500,49 +502,132 @@ class HostRuntime:
         """Category plugins (memory provider, context engine, cron scheduler): import the directory,
         run ``register(ctx)`` capturing the one ``capture`` registration, else instantiate the first
         subclass of ``base``. Other registrations reach Hermes only when it bound a ctx for them."""
+        key = str(params["plugin_key"])
+        path, name = Path(params["path"]), str(params["module_name"])
+        # Serialise replacements of one plugin, never the calls already using its previous instance.
+        gate = self._instance_gates.setdefault(key, threading.Lock())
+        with gate:
+            with self._lock:
+                if self._instance_gates.get(key) is not gate:
+                    return None
+                active = self.instance_modules.get(key)
+                self.loads[key] = params.get("load")
+            previous = active[2] if active and active[:2] == (path, name) else None
+            # A post-unload activation must start fresh even if a proxy still owns the old module.
+            namespace = f"{name}__load_{params.get('load')}"
+            candidate, result = self._pick_instance(params, path, namespace, previous)
+            if result is None:
+                return None
+            with self._lock:
+                ref = result["__object__"]
+                live = self._instance_gates.get(key) is gate
+                if live:
+                    self._instance_refs[ref] = candidate.__name__
+                    self.instance_modules[key] = (path, name, candidate)
+                    self.modules[key] = candidate.__name__
+                else:
+                    # An unload won while the factory was running. Do not resurrect its references.
+                    self.refs.pop(ref, None)
+                    self.owners.pop(ref, None)
+            if not live:
+                self._discard_instance_module(candidate.__name__)
+                return None
+            if active and active[2] is not candidate:
+                self._discard_instance_module(active[2].__name__)
+            return result
+
+    def _pick_instance(self, params: dict[str, Any], path: Path, name: str, previous: Any) -> tuple[Any, Any]:
+        from hermes_cli.plugins_loader import load_package
+
+        candidate = result = None
+        try:
+            candidate = load_package(path, name, category=True)
+            replacing = previous is not None and candidate is not previous
+            result = self._build_instance(params, candidate, replacing=replacing)
+        except Exception:
+            if previous is None or candidate is previous:
+                raise
+        finally:
+            if candidate is not None and result is None:
+                self._discard_instance_module(candidate.__name__)
+        if result is not None or previous is None or candidate is previous:
+            return candidate, result
+        logger.warning("Could not replace category plugin %s; retaining the last working revision", params["plugin_key"])
+        return previous, self._build_instance(params, previous, replacing=False)
+
+    def _discard_instance_module(self, name: str) -> None:
+        """A held proxy may still import a sibling from this revision."""
+        from hermes_cli.plugins_loader import _evict_modules
+
+        if name not in self.kept_modules and name not in self.modules.values() and name not in self._instance_refs.values():
+            _evict_modules(name)
+
+    def _release_instance_refs(self) -> None:
+        with self._lock:
+            released = {self._instance_refs.pop(ref) for ref in self._instance_refs.keys() - self.refs.keys()}
+        for name in released:
+            self._discard_instance_module(name)
+
+    def _build_instance(self, params: dict[str, Any], module: Any, *, replacing: bool) -> Any:
         plugin_key = str(params["plugin_key"])
-        # Hermes asks for a fresh instance many times (agent cache, doctor, dashboard); like the
-        # in-process loader, the module body runs once per version and only the instance is new.
-        from providers.plugin_reload import tree_fingerprint
-        path = str(params["path"])
-        revision = tree_fingerprint(Path(path))
-        loaded, module = self.instance_modules.get(path, ("", None))
-        if module is None or loaded != revision:
-            module = _import_plugin(params)
-            self.instance_modules[path] = revision, module
-        self.modules[plugin_key] = module.__name__
-        self.loads[plugin_key] = params.get("load")
         base = _import_base(str(params["base"]))
         capture = str(params["capture"])
         captured: list[Any] = []
         ctx = _CapturingContext(self, plugin_key, params, capture, base, captured,
                                 forward=bool(params.get("forward")))
-        if capture == "register_context_engine" and (engine := declared_engine(module, ctx)) is not None:
-            return self._describe_object((plugin_key, params.get("load")), engine)
-        if capture == "register_computer_use_provider" and (driver := declared_computer_use(module, ctx)) is not None:
-            return self._describe_object((plugin_key, params.get("load")), driver)
-        if capture == "register_memory_provider" and (collect := memory_registration(module)) is not None:
-            collect(ctx)
+
+        def describe():
+            if capture == "register_context_engine" and (engine := declared_engine(module, ctx)) is not None:
+                return self._describe_object((plugin_key, params.get("load")), engine)
+            if capture == "register_computer_use_provider" and (driver := declared_computer_use(module, ctx)) is not None:
+                return self._describe_object((plugin_key, params.get("load")), driver)
+            if capture == "register_memory_provider" and (collect := memory_registration(module)) is not None:
+                collect(ctx)
+                return self._describe_object((plugin_key, params.get("load")), captured[0])
+            register = registration(module)
+            if callable(register):
+                try:
+                    self._run(register(ctx))
+                except Exception as exc:
+                    if replacing:
+                        raise
+                    if not captured:
+                        logger.debug("register() failed for %s: %s", params.get("name"), exc)
+            if not captured:
+                for attr in dir(module):
+                    value = getattr(module, attr, None)
+                    if isinstance(value, type) and issubclass(value, base) and value is not base:
+                        try:
+                            captured.append(value())
+                            break
+                        except Exception:
+                            logger.debug("Skipping incompatible plugin class %s", attr, exc_info=True)
+                            continue
+            if not captured:
+                return None
             return self._describe_object((plugin_key, params.get("load")), captured[0])
-        register = registration(module)
-        if callable(register):
-            try:
-                self._run(register(ctx))
-            except Exception as exc:
-                if not captured:
-                    logger.debug("register() failed for %s: %s", params.get("name"), exc)
-        if not captured:
-            for attr in dir(module):
-                value = getattr(module, attr, None)
-                if isinstance(value, type) and issubclass(value, base) and value is not base:
+
+        if not replacing:
+            return describe()
+
+        # Registration alone is not a usable replacement. Keep cleanup local through
+        # class fallback and proxy description, including the no-provider result.
+        ctx._staged_unload = []
+        result = None
+        try:
+            result = describe()
+        finally:
+            pending, ctx._staged_unload = ctx._staged_unload, None
+            if result is None:
+                for callback in reversed(pending):
                     try:
-                        captured.append(value())
-                        break
+                        self._run(callback())
                     except Exception:
-                        continue
-        if not captured:
-            return None
-        return self._describe_object((plugin_key, params.get("load")), captured[0])
+                        logger.warning("Failed to clean up candidate %s", plugin_key, exc_info=True)
+        if result is not None:
+            for callback in pending:
+                ctx.on_unload(callback)
+        return result
 
     def op_profile_call(self, params: dict[str, Any]) -> Any:
         """Run one overridden method (or callable field) of a model-provider profile, loading the
@@ -731,6 +816,7 @@ class HostRuntime:
                     self.refs.pop(ref, None)
                 elif owner is not None:
                     self.owners[ref] = (owner[0], None)
+        self._release_instance_refs()
         return self._end_released_loads()
 
     def op_drop_stopped(self, params: dict[str, Any]) -> list[tuple[str, Optional[int]]]:
@@ -746,8 +832,9 @@ class HostRuntime:
                     self.owners.pop(ref, None)
                 self.kept.clear()
                 modules, self.kept_modules = self.kept_modules, {}
+            self._release_instance_refs()
             for module_name, module in modules.items():
-                if sys.modules.get(module_name) is module:
+                if sys.modules.get(module_name) is module and module_name not in self._instance_refs.values():
                     release_package(module_name)
             return self._end_released_loads()
         with self._lock:
@@ -756,6 +843,7 @@ class HostRuntime:
                         (base := _provider_base(self.refs[ref])) is None
                         or base.__name__ not in {"HostSandbox", "PlatformAdapter"}):
                     del self.refs[ref], self.owners[ref]
+        self._release_instance_refs()
         return self._end_released_loads()
 
     def _end_released_loads(self) -> list[tuple[str, Optional[int]]]:
@@ -812,21 +900,26 @@ class HostRuntime:
             load = self.loads.pop(plugin_key, None)
             self.retired[plugin_key, load] = self.release_callbacks.pop(plugin_key, [])
             self.abandoned_loads = {entry for entry in self.abandoned_loads if entry[0] != plugin_key}
+            module_name = self.modules.pop(plugin_key, "")
+            self._instance_gates.pop(plugin_key, None)
+            category = self.instance_modules.pop(plugin_key, None)
+            if keeps and category is not None:
+                # A retained hook can import siblings even after its provider proxy is gone.
+                self.kept_modules[module_name] = category[2]
         held = (plugin_key, load) not in self._end_released_loads()
-        module_name = self.modules.pop(plugin_key, "")
-        if module_name:
+        if category is not None:
+            self._release_instance_refs()
+            self._discard_instance_module(module_name)
+        elif module_name:
             from hermes_cli.plugins_loader import _PackageSource, release_package
 
-            # Kept with the callables that may import from it, if the next load imports it anew whatever is
-            # loaded (a plugin directory). An installed package is imported again only once it was released.
+            # Installed packages require release before the next import. Only directory
+            # packages can stay alive alongside the replacement for retained callbacks.
             module = sys.modules.get(module_name)
             if keeps and isinstance(getattr(module, "__loader__", None), _PackageSource):
                 self.kept_modules[module_name] = module
             else:
                 release_package(module_name)
-            for path, (_, module) in list(self.instance_modules.items()):
-                if module.__name__ == module_name:
-                    self.instance_modules.pop(path, None)
         return {"errors": errors, "held": held}
 
     def op_shutdown(self, _params: dict[str, Any]) -> None:
@@ -856,6 +949,15 @@ class _CapturingContext(RemotePluginContext):
                  base: type, captured: list[Any], *, forward: bool):
         super().__init__(runtime, plugin_key, info)
         self._capture, self._base, self._captured, self._forward = capture, base, captured, forward
+        self._staged_unload: list[Callable[[], Any]] | None = None
+
+    def on_unload(self, callback: Callable[[], Any]) -> None:
+        if self._staged_unload is None:
+            super().on_unload(callback)
+        elif callable(callback):
+            self._staged_unload.append(callback)
+        else:
+            raise TypeError("on_unload() callback must be callable")
 
     def _receive(self, obj: object, *_args: object, **_kwargs: object) -> None:
         if isinstance(obj, self._base) and not self._captured:
@@ -957,7 +1059,13 @@ def capture_profiles(path: str, module_name: str, *, read_secret: Callable[[str]
     original = providers_mod.register_provider
     providers_mod.register_provider = captured.append
     try:
-        module = _import_plugin({"path": path, "module_name": module_name, "name": Path(path).name})
+        if module_name.startswith("_hermes_user_provider_"):
+            # A held provider may import a sibling for the first time after a replacement.
+            from hermes_cli.plugins_loader import load_package
+
+            module = load_package(Path(path), module_name, category=True)
+        else:
+            module = _import_plugin({"path": path, "module_name": module_name, "name": Path(path).name})
         publish_profiles(module, captured.append, read_secret=read_secret, host=host, manifest=manifest)
     finally:
         providers_mod.register_provider = original  # type: ignore[assignment]

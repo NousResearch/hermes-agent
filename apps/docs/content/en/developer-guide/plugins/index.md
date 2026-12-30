@@ -3559,8 +3559,20 @@ An active, in-process, standalone user plugin that registers only tools can repl
 implementation without changing an open conversation's tool definitions. Keep the same
 tool names, schemas, availability, argument checks, platform scope and dependencies.
 A change that requires new permissions, a different environment, or mixed registrations
-requires a fresh activation.
+requires a fresh activation. Check both the backend and gateway outcome.
+
+An explicit update requests activation. A background check after startup catches missed
+notifications. Editing an installed file does not publish a new generation. Use a fresh
+install to publish it. A failed replacement keeps the previous registrations.
+If the host cannot read the candidate during preflight, automatic checks retry after
+one minute and double the delay up to 15 minutes. Once import or registration fails,
+the running manager waits for an explicit activation request or another published
+version. Keep registration free of external side effects because the host cannot undo them.
 
 Version isolation covers Python source loaded by package-relative imports. It does not
 freeze a file reopened by path, an external service, a native extension or a process
 started by the plugin. Store version-dependent data separately when old calls need it.
+
+Hosted provider proxies pin Python source and manifests when discovered. Other resource files
+are copied on first use. If a resource disappears or its file metadata changes before that copy,
+the old proxy can fail its first call. Obtain a fresh provider profile after the update.

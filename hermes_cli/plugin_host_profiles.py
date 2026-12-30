@@ -32,10 +32,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _EXTRACT_TIMEOUT_SECS = 60.0
-_CACHE_VERSION = 2
+_CACHE_VERSION = 3
 
 
-def load_hosted_profiles(plugin_dir: Path, module_name: str) -> tuple[list[Any], dict[str, str]]:
+def load_hosted_profiles(plugin_dir: Path, module_name: str, *, archive: HostedRevision | None = None) -> tuple[list[Any], dict[str, str]]:
     """ProviderProfile proxies for a model-provider plugin whose code runs in the plugin host, plus
     ``{profile name: reason}`` for its profiles that cannot cross the host boundary (the caller
     refuses those under ``plugins.isolation: host``)."""
@@ -43,22 +43,22 @@ def load_hosted_profiles(plugin_dir: Path, module_name: str) -> tuple[list[Any],
     # One address for the extraction and the proxies, taken first: a profile link repointed while the extraction
     # runs would otherwise pair one installation's profiles with another directory's copy of the path.
     address = _host_address(Path(plugin_dir))
-    manifest = _loaded_manifest(Path(address))  # read once, for the life of the proxies
-    payload = _cached_extraction(Path(address), module_name)
+    manifest = _loaded_manifest(Path(address), archive)  # one identity for the life of the proxies
+    payload = _cached_extraction(Path(address), module_name, archive)
     if payload.get("error"):
         raise PluginHostUnavailable(str(payload["error"]))
     entries = payload.get("profiles") or []
     in_process = {str(e["name"]): str(e["in_process"]) for e in entries if e.get("in_process")}
-    hosted = [_profile_proxy(ProviderProfile, address, module_name, e, manifest)
+    hosted = [_profile_proxy(ProviderProfile, address, module_name, e, manifest, archive=archive)
               for e in entries if not e.get("in_process")]
     return hosted, in_process
 
 
-def _loaded_manifest(plugin_dir: Path) -> PluginManifest | None:
+def _loaded_manifest(plugin_dir: Path, archive: HostedRevision | None) -> PluginManifest | None:
     """The package's manifest, or None: a plugin that only calls ``register_provider`` loads without a valid one."""
     from hermes_cli.plugin_sdk.services import model_manifest
     try:
-        return model_manifest(plugin_dir)
+        return model_manifest(plugin_dir, frozen=archive._sources) if archive else model_manifest(plugin_dir)
     except ValueError:
         return None
 
@@ -80,19 +80,95 @@ def is_hosted_profile(profile: Any) -> bool:
     return type(profile).__module__ == __name__
 
 
-def _fingerprint(plugin_dir: Path) -> str:
-    digest = hashlib.sha256(f"{_CACHE_VERSION}|{sys.executable}".encode())
-    try:
+class HostedRevision:
+    """Pin Python and manifests for a held proxy. Other resources are copied on
+    first use and a detected change aborts the call to avoid mixing revisions.
+    """
+
+    def __init__(self, directory: Path):
+        import stat
         from hermes_cli import __version__
-        digest.update(str(__version__).encode())
-    except Exception:
-        pass
-    for path in sorted(plugin_dir.rglob("*")):
-        if not path.is_file() or "__pycache__" in path.parts or ".git" in path.parts:
-            continue
-        stat = path.stat()
-        digest.update(f"{path.relative_to(plugin_dir)}|{stat.st_size}|{stat.st_mtime_ns}".encode())
-    return digest.hexdigest()
+        from hermes_cli.plugins_revision import _MANIFESTS
+        from providers.plugin_reload import _SKIP_DIRS
+
+        self._address: str | None = None
+        self._directory = directory
+        self._sources: dict[Path, bytes] = {}
+        self._resources: dict[Path, os.stat_result] = {}
+        digest = hashlib.sha256(f"{_CACHE_VERSION}|{sys.executable}|{__version__}".encode())
+        for root, dirs, files in os.walk(directory, onerror=self._unreadable):
+            dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS)
+            for name in dirs:
+                path = Path(root, name)
+                if path.is_symlink() or (hasattr(os.path, "isjunction") and os.path.isjunction(path)):
+                    raise OSError(f"Cannot freeze linked provider directory: {path}")
+            for name in sorted(files):
+                path = Path(root, name)
+                info = path.lstat()
+                if not stat.S_ISREG(info.st_mode):
+                    raise OSError(f"Cannot freeze provider file: {path}")
+                relative = path.relative_to(directory)
+                if name.endswith(".py") or name in _MANIFESTS:
+                    body = self._sources[relative] = path.read_bytes()
+                else:
+                    # Defer large files until cold extraction or the first RPC on a cache hit.
+                    self._resources[relative] = info
+                    body = self._identity(info)
+                digest.update(os.fsencode(relative) + b"\0" + hashlib.sha256(body).digest())
+        self.digest = digest.hexdigest()
+
+    @staticmethod
+    def _identity(info: os.stat_result) -> bytes:
+        return f"{info.st_mode}:{info.st_size}:{info.st_ino}:{info.st_mtime_ns}:{info.st_ctime_ns}".encode()
+
+    @staticmethod
+    def _unreadable(error: OSError) -> None:
+        raise error
+
+    def _restore(self, root: Path) -> None:
+        import shutil
+
+        for relative, body in self._sources.items():
+            target = root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(body)
+        for relative, expected in self._resources.items():
+            source, target = self._directory / relative, root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if self._identity(source.lstat()) != self._identity(expected):
+                raise OSError(f"Provider resource changed before first call: {relative}")
+            shutil.copy2(source, target)
+            if self._identity(source.lstat()) != self._identity(expected):
+                raise OSError(f"Provider resource changed during first call: {relative}")
+
+    def extract(self, directory: Path, module_name: str) -> dict[str, Any]:
+        # Only cold caches execute plugin code. Disk can change and roll back while
+        # the child runs, so comparing fingerprints around extraction is insufficient.
+        source = Path(self.for_call(str(directory), module_name))
+        if self._address is not None:
+            return _extract(source, module_name)
+        # Read-only runtime. Never cache a payload obtained from the mutable fallback.
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as scratch:
+            target = Path(scratch) / directory.name
+            self._restore(target)
+            return _extract(target, module_name)
+
+    def for_call(self, directory: str, module_name: str) -> str:
+        """Freeze once per proxy generation. Concurrent first calls use the same atomic rename."""
+        from providers.plugin_reload import _snapshot
+
+        if self._address is None:
+            path = Path(directory)
+            try:
+                self._address = str(_snapshot(path, module_name, self._restore))
+            except OSError:
+                # A read-only runtime can serve only an exact match. Never cache the mutable path.
+                if HostedRevision(path).digest != self.digest:
+                    raise
+                return directory
+        return self._address
 
 
 def _cache_file(plugin_dir: Path) -> Path:
@@ -107,17 +183,17 @@ def forget_hosted_profiles(plugin_dir: Path) -> None:
     _cache_file(Path(_host_address(plugin_dir))).unlink(missing_ok=True)
 
 
-def _cached_extraction(plugin_dir: Path, module_name: str) -> dict[str, Any]:
+def _cached_extraction(plugin_dir: Path, module_name: str, archive: HostedRevision | None = None) -> dict[str, Any]:
     from hermes_constants import mkdir_under_hermes_home
     cache = _cache_file(plugin_dir)
-    fingerprint = _fingerprint(plugin_dir)
+    fingerprint = (archive or HostedRevision(plugin_dir)).digest
     try:
         cached = json.loads(cache.read_text(encoding="utf-8-sig"))
         if cached.get("fingerprint") == fingerprint and cached.get("module_name") == module_name:
             return cached["payload"]
     except (OSError, ValueError, KeyError):
         pass
-    payload = _extract(plugin_dir, module_name)
+    payload = archive.extract(plugin_dir, module_name) if archive else _extract(plugin_dir, module_name)
     if not payload.get("error"):
         try:  # a cache: a deleted or renamed profile home skips it instead of coming back
             mkdir_under_hermes_home(cache.parent)
@@ -227,19 +303,20 @@ def _moment(stamp: Any) -> Any:
 
 
 def _host_call(plugin_dir: str, module_name: str, profile: str, attr: str,
-               manifest: PluginManifest | None) -> Callable[..., Any]:
+               manifest: PluginManifest | None, archive: HostedRevision | None) -> Callable[..., Any]:
     def call(*args: Any, **kwargs: Any) -> Any:
         from hermes_cli.plugin_isolation import user_plugin_host
         host = user_plugin_host()
         if host is None:
             raise PluginHostUnavailable("plugins.isolation is no longer 'host'; restart Hermes")
-        value = host.profile_call(plugin_dir, module_name, profile, attr, args, kwargs, manifest)
+        address = archive.for_call(plugin_dir, module_name) if archive else plugin_dir
+        value = host.profile_call(address, module_name, profile, attr, args, kwargs, manifest)
         return native_result(attr, value, profile)
     return call
 
 
 def _profile_proxy(base: type, plugin_dir: str, module_name: str, entry: dict[str, Any],
-                   manifest: PluginManifest | None = None) -> Any:
+                   manifest: PluginManifest | None = None, *, archive: HostedRevision | None = None) -> Any:
     name = str(entry["name"])
     namespace: dict[str, Any] = {"__module__": __name__,
                                  "__repr__": lambda self_: f"<plugin-host profile {name!r}>"}
@@ -254,10 +331,11 @@ def _profile_proxy(base: type, plugin_dir: str, module_name: str, entry: dict[st
         from providers.model import AcpOptions
 
         fields["acp_options"] = AcpOptions(**fields["acp_options"])
-        manifest = manifest or model_manifest(Path(plugin_dir))  # no valid manifest: raises why
+        if manifest is None:  # no valid manifest: raises why
+            manifest = model_manifest(Path(plugin_dir), frozen=archive._sources if archive else None)
         fields["_acp_env"] = ProfileModelHost(manifest).process_env
     for attr, meta in (entry.get("calls") or {}).items():
-        call = _host_call(plugin_dir, module_name, name, attr, manifest)
+        call = _host_call(plugin_dir, module_name, name, attr, manifest, archive)
         if meta.get("async"):
             sync_call = call
 

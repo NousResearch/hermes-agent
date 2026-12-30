@@ -333,3 +333,41 @@ async def test_the_single_profile_switch_hashes_the_launch_profile_off_the_loop(
     assert result.get('multiplex', True) and result['added'] == ['daily-news-bot'], result
     assert any(Path(h).resolve() == home.resolve() for _t, h in seen), 'the launch profile was not hashed'
     assert all(t != loop_thread for t, _h in seen), 'a profile was hashed or stat()ed on the event loop thread'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_watcher_drains_background_tasks_on_exit(standalone_host, monkeypatch, cancel):
+    from gateway import run_profile_reconcile as reconcile
+
+    runner, _, _ = standalone_host
+    workers = []
+    to_thread = asyncio.to_thread
+
+    async def block_workers(fn, *args, **kwargs):
+        if fn in (reconcile._watch_plugin_updates, reconcile._release_retired_homes):
+            workers.append(asyncio.current_task())
+            await asyncio.Event().wait()
+        else:
+            return await to_thread(fn, *args, **kwargs)
+
+    async def stop_after_tick():
+        await asyncio.sleep(0)
+        if cancel:
+            raise asyncio.CancelledError
+        runner._running = False
+        return False
+
+    monkeypatch.setattr(asyncio, "to_thread", block_workers)
+    monkeypatch.setattr(runner, "_multiplex_for_added_profile", stop_after_tick)
+    try:
+        if cancel:
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(runner._profile_reconcile_watcher(0), 5)
+        else:
+            await asyncio.wait_for(runner._profile_reconcile_watcher(0), 5)
+        assert len(workers) == 2 and all(task.cancelled() for task in workers)
+    finally:
+        for task in workers:
+            task.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)

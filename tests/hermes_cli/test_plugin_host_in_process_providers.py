@@ -293,16 +293,16 @@ def test_a_hosted_plugin_loads_without_a_writable_snapshot_dir(home, monkeypatch
     monkeypatch.setattr(plugin_reload, "_snapshot_root", None)  # this process has made no copy yet
     marker = _plugin(home, "plainprov", _PLAIN)
     _config(home, isolation="host")
-    runtime = home / "runtime"
-    runtime.mkdir()
+    runtime = home.joinpath(*plugin_reload.PROVIDER_PLUGIN_SNAPSHOT_PARTS)
+    runtime.mkdir(parents=True, exist_ok=True)
     runtime.chmod(0o555)
     try:
         profile = providers.get_provider_profile("plainprov")
+        assert providers.plugin_load_error("plainprov") == ""
+        assert profile is not None and type(profile).__module__ == "hermes_cli.plugin_host_profiles"
+        assert profile.build_extra_body(session_id="s")["pid"] != os.getpid()
     finally:
         runtime.chmod(0o755)
-    assert providers.plugin_load_error("plainprov") == ""
-    assert profile is not None and type(profile).__module__ == "hermes_cli.plugin_host_profiles"
-    assert profile.build_extra_body(session_id="s")["pid"] != os.getpid()
     assert str(os.getpid()) not in _pids(marker)
     assert plugin_reload._snapshot_root is None, "a hosted plugin made a frozen copy in this process"
 

@@ -26,7 +26,7 @@ def test_background_start_before_another_command_is_flagged(command):
 
 @pytest.mark.parametrize("command", [
     "setsid hermes gateway run", "setsid -f hermes gateway run", "cd /srv && sudo setsid hermes gateway run",
-    "env A=1 setsid hermes gateway run",
+    "env A=1 setsid hermes gateway run", "exec /usr/bin/setsid hermes gateway run", "x=$(setsid hermes gateway run)",
 ])
 def test_detached_start_is_flagged(command):
     assert detect_dangerous_command(command)[1] == _BACKGROUND, command
@@ -47,6 +47,8 @@ def test_detached_start_is_flagged(command):
     "git commit -m 'docs: explain `setsid hermes gateway run`'",
     "setsid npm start; grep -rn 'gateway run' docs",
     "setsid npm start; man hermes gateway run",
+    "echo setsid hermes gateway run",
+    "printf '%s ' setsid hermes gateway run",
 ])
 def test_foreground_start_and_quoted_text_are_not_flagged(command):
     assert detect_dangerous_command(command) == (False, None, None), command

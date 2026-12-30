@@ -9,18 +9,27 @@
  */
 import { act, cleanup, render, screen } from '@testing-library/react'
 import { atom } from 'nanostores'
-import { MemoryRouter } from 'react-router'
+import { useRef } from 'react'
+import { HashRouter, MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $diskPluginsScanPending } from '@/contrib/plugins-store'
 import { registry } from '@/contrib/registry'
 import { $shellChoice } from '@/store/shell-variant'
+
+import { ROUTES_AREA } from '../routes'
+import { useRouteResume } from '../session/hooks/use-route-resume'
+import { useRouteResumeLocation } from '../session/hooks/use-route-resume-location'
+import { useOverlayRouting } from '../shell/hooks/use-overlay-routing'
 
 import { ChatRoutesSurface } from './surfaces'
 import type { WiringActions } from './types'
 
 vi.mock('@/store/connections', () => ({ $activeConnectionId: atom('local') }))
 vi.mock('@/store/gateway', () => ({ $gateway: atom<unknown>(null) }))
+vi.mock('@/store/machine-status', () => ({ useMachineState: () => 'open' }))
 vi.mock('@/store/profile', () => ({ $activeGatewayProfile: atom('default') }))
+vi.mock('@/store/session-states', () => ({ markSelectionRestore: vi.fn() }))
 // The sidebar surface reads whether a chat tile has focus (store/session-focus derives it from the
 // session store mocked below).
 vi.mock('@/store/session-focus', () => ({
@@ -29,7 +38,17 @@ vi.mock('@/store/session-focus', () => ({
 }))
 vi.mock('@/store/session', () => ({
   $freshDraftReady: atom(false),
-  $gatewayState: atom('open')
+  $gatewayState: atom('open'),
+  $resumeReattachSessionId: atom(null),
+  setResumeExhaustedSessionId: vi.fn()
+}))
+vi.mock('../page-views', () => ({
+  ArtifactsView: () => null,
+  CapabilitiesView: () => null,
+  ConnectionsView: () => null,
+  DesignSystemView: () => null,
+  InboxView: () => null,
+  MessagingView: () => null
 }))
 vi.mock('../chat', () => ({ ChatView: () => <div data-testid="chat-view" /> }))
 vi.mock('../chat/sidebar', () => ({ ChatSidebar: () => null }))
@@ -96,5 +115,133 @@ describe('ChatRoutesSurface late-registered plugin routes', () => {
     expect(latePage.parentElement?.className).toContain('relative')
     expect(screen.queryByTestId('chat-view')).toBeNull()
     act(() => dispose())
+  })
+})
+
+describe('cold Webapp links during disk plugin discovery', () => {
+  const resumeSession = vi.fn(async () => undefined)
+  const startFreshSessionDraft = vi.fn()
+  const actions = {} as WiringActions
+
+  function StartupRoute() {
+    const { currentView, routedSessionId } = useOverlayRouting()
+    const activeSessionIdRef = useRef<string | null>(null)
+    const creatingSessionRef = useRef(false)
+    const runtimeIdByStoredSessionIdRef = useRef(new Map<string, string>())
+    const selectedStoredSessionIdRef = useRef<string | null>(null)
+
+    useRouteResume({
+      ...useRouteResumeLocation(),
+      activeSessionId: null,
+      activeSessionIdRef,
+      creatingSessionRef,
+      currentView,
+      freshDraftReady: false,
+      gatewayState: 'open',
+      resumeExhaustedSessionId: null,
+      resumeFailedSessionId: null,
+      resumeSession,
+      routedSessionId,
+      runtimeIdByStoredSessionIdRef,
+      selectedStoredSessionId: null,
+      selectedStoredSessionIdRef,
+      sessionResumeRequest: null,
+      startFreshSessionDraft
+    })
+
+    return <ChatRoutesSurface actions={actions} />
+  }
+
+  const url = () => `${window.location.pathname}${window.location.search}${window.location.hash}`
+  let priorUrl: string
+  let priorHistoryState: unknown
+  let priorHost: string | undefined
+
+  beforeEach(() => {
+    priorUrl = url()
+    priorHistoryState = window.history.state
+    priorHost = window.document.documentElement.dataset.hermesDesktopHost
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    resumeSession.mockClear()
+    startFreshSessionDraft.mockClear()
+    $diskPluginsScanPending.set(true)
+    $shellChoice.set(true)
+  })
+
+  afterEach(() => {
+    cleanup()
+    $diskPluginsScanPending.set(false)
+    window.history.replaceState(priorHistoryState, '', priorUrl)
+
+    if (priorHost === undefined) {
+      delete window.document.documentElement.dataset.hermesDesktopHost
+    } else {
+      window.document.documentElement.dataset.hermesDesktopHost = priorHost
+    }
+  })
+
+  function renderLink(link: string) {
+    window.history.replaceState(null, '', link)
+
+    return render(
+      <HashRouter>
+        <StartupRoute />
+      </HashRouter>
+    )
+  }
+
+  it.each([
+    ['canonical', 'late-board'],
+    ['case-insensitive', 'LATE-BOARD'],
+    ['trailing-slash', 'late-board/'],
+    ['percent-encoded', '%6Cate-board']
+  ])('opens a %s late plugin link without rewriting its URL or resuming a chat', (_, pathname) => {
+    const link = `/?profile=zf-reviewer#/${pathname}?profile=default`
+    const { unmount } = renderLink(link)
+
+    expect(url()).toBe(link)
+    expect(screen.queryByRole('heading', { name: 'Late plugin board' })).toBeNull()
+    expect(resumeSession).not.toHaveBeenCalled()
+
+    let dispose: (() => void) | undefined
+    try {
+      act(() => {
+        dispose = registry.register({
+          area: ROUTES_AREA,
+          id: 'late-board',
+          data: { path: '/late-board' },
+          render: () => <h1>Late plugin board</h1>
+        })
+      })
+
+      expect(screen.getByRole('heading', { name: 'Late plugin board' })).toBeTruthy()
+      expect(url()).toBe(link)
+
+      act(() => $diskPluginsScanPending.set(false))
+
+      expect(screen.getByRole('heading', { name: 'Late plugin board' })).toBeTruthy()
+      expect(url()).toBe(link)
+      expect(resumeSession).not.toHaveBeenCalled()
+      expect(startFreshSessionDraft).not.toHaveBeenCalled()
+    } finally {
+      unmount()
+      dispose?.()
+    }
+  })
+
+  it('resumes a genuine chat link once the scan settles without a plugin claiming it', () => {
+    const link = '/#/stored-chat?profile=default'
+    renderLink(link)
+
+    expect(resumeSession).not.toHaveBeenCalled()
+
+    act(() => $diskPluginsScanPending.set(false))
+
+    expect(resumeSession).toHaveBeenCalledExactlyOnceWith('stored-chat', true, {
+      connectionId: 'local',
+      profile: 'default'
+    })
+    expect(url()).toBe(link)
+    expect(startFreshSessionDraft).not.toHaveBeenCalled()
   })
 })

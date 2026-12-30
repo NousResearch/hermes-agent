@@ -7,14 +7,17 @@
  * Beside a workspace page the chat sidebar is collapsed for the route, not unmounted
  * (pane-shell/tree/store-route-collapse.ts). Background sessions keep streaming into their stores.
  */
+import { useStore } from '@nanostores/react'
 import { memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { type Location, Routes, useLocation } from 'react-router'
 
 import { PaneVisibleContext, usePaneVisible } from '@/components/pane-shell/pane-visibility'
+import { $diskPluginsScanPending } from '@/contrib/plugins-store'
+import { useContributions } from '@/contrib/react/use-contributions'
 import { useRootAttribute } from '@/lib/root-attribute'
 import { usePortalShell } from '@/store/shell-variant'
 
-import { appViewForPath, isOverlayView } from '../routes'
+import { appViewForPath, isOverlayView, ROUTES_AREA } from '../routes'
 
 import { AtLocation, type RouterLocation, useRouterLocation } from './frozen-location'
 
@@ -215,7 +218,10 @@ interface KeptChatRoutesProps {
  *  once (a deep link straight to a page) there is nothing to keep, so nothing renders under it. */
 export function KeptChatRoutes({ chat, cover, pages }: KeptChatRoutesProps) {
   const current = useRouterLocation()
-  const onChat = appViewForPath(current.location.pathname) === 'chat'
+  const routes = useContributions(ROUTES_AREA)
+  const diskPluginsScanPending = useStore($diskPluginsScanPending)
+  const view = appViewForPath(current.location.pathname, routes, diskPluginsScanPending)
+  const onChat = view === 'chat'
   const [kept, setKept] = useState<RouterLocation | null>(onChat ? current : null)
   const covered = Boolean(cover)
 
@@ -230,7 +236,7 @@ export function KeptChatRoutes({ chat, cover, pages }: KeptChatRoutesProps) {
           <ChatAt chat={chat} location={kept} />
         </CoveredRegion>
       )}
-      {!onChat && (
+      {!onChat && view !== 'unresolved' && (
         <CoveredRegion className="absolute inset-0" covered={covered} slot="workspace-page-layer">
           <Routes>{pages}</Routes>
         </CoveredRegion>

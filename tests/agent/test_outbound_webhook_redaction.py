@@ -280,6 +280,17 @@ def test_registered_json_document_is_masked_inside_other_json(fire, registered, 
     assert ("1e400" in shown) == ("1e400" in payload["extra"]["result"])
 
 
+def test_a_value_in_both_registries_gets_one_mask(fire):
+    register_vault_redaction_value("plain opaque value 99")
+    publish_secret_source_values(get_hermes_home(), {"DB_PASSWORD": "plain opaque value 99"})
+    try:
+        _, body = fire(args={"text": "saw plain opaque value 99"})
+    finally:
+        clear_vault_redaction_values()
+        publish_secret_source_values(get_hermes_home(), {})
+    assert json.loads(body)["tool_input"]["text"] == f"saw {REDACTED_VAULT_VALUE}"
+
+
 def test_a_vault_value_inside_a_longer_source_value_does_not_expose_the_rest(fire):
     register_vault_redaction_value("hunter2pass")
     publish_secret_source_values(get_hermes_home(), {"DB_PASSWORD": "opaqueprefix-hunter2pass-opaquesuffix99"})
@@ -340,14 +351,37 @@ def test_encoded_data_that_is_no_media_is_still_masked(fire):
     assert "AKIAIOSFODNN7EXAMPLE" not in body.decode("utf-8")
 
 
-def test_a_registered_value_next_to_an_image_is_masked(fire):
+@pytest.mark.parametrize("in_the_encoding", ["AKIA", "IOSF"])
+def test_a_registered_value_next_to_an_image_is_masked(fire, in_the_encoding):
+    """A short one (a PIN) is in the encoded bytes by chance as well, and must not ruin them."""
     register_vault_redaction_value("plain opaque value 99")
+    register_vault_redaction_value(in_the_encoding)
     data = base64.b64encode(_png(b"+AKIAIOSFODNN7EXAMPLE+++")).decode()
     try:
-        _, body = fire(result=f"plain opaque value 99 {data}")
+        _, body = fire(result=f"plain opaque value 99 {in_the_encoding} {data}")
     finally:
         clear_vault_redaction_values()
-    assert json.loads(body)["extra"]["result"] == f"{REDACTED_VAULT_VALUE} {data}"
+    assert json.loads(body)["extra"]["result"] == f"{REDACTED_VAULT_VALUE} {REDACTED_VAULT_VALUE} {data}"
+
+
+def test_a_short_value_unregistered_while_its_event_is_queued_is_masked(fire):
+    register_vault_redaction_value("7f3x")
+    try:
+        _, body = fire(clear_vault_redaction_values, args={"text": "pin 7f3x"})
+    finally:
+        clear_vault_redaction_values()
+    assert json.loads(body)["tool_input"]["text"] == f"pin {REDACTED_VAULT_VALUE}"
+
+
+def test_a_registered_value_that_decodes_like_media_is_masked(fire):
+    secret = base64.b64encode(b"ID3" + bytes(range(60))).decode()
+    register_vault_redaction_value(secret)
+    register_vault_redaction_value(f"{secret}-with-a-tail")
+    try:
+        _, body = fire(args={"a": secret, "b": f"{secret}-with-a-tail"})
+    finally:
+        clear_vault_redaction_values()
+    assert json.loads(body)["tool_input"] == {"a": REDACTED_VAULT_VALUE, "b": REDACTED_VAULT_VALUE}
 
 
 def test_a_long_json_history_asks_the_redactor_once_per_string(fire, monkeypatch):

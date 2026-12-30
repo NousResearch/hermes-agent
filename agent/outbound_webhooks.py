@@ -53,6 +53,7 @@ _JSON_STRING_RE = re.compile(r'(?P<string>"(?:[^"\\]|\\.)*+")(?P<colon>\s*:\s*)?
 _OPAQUE_SAMPLE = "9f3kd0alsq7xhw2mzv81ab34cd56"  # matches no credential shape of its own
 
 _MIN_MEDIA_CHARS = 64
+_MIN_DISTINCT_CHARS = 8  # a shorter registered value (a PIN) also turns up in encoded media by chance
 _BASE64_RUN_RE = re.compile(rf"[A-Za-z0-9+/]{{{_MIN_MEDIA_CHARS},}}+={{0,2}}")
 _MEDIA_MAGIC = (b"RIFF", b"OggS", b"ID3", b"\xff\xfb", b"\xff\xf3", b"\xff\xf2", b"fLaC", b"\x1aE\xdf\xa3", b"%PDF-")  # besides images
 _MEDIA_MARK_RE = re.compile("\ufdd0([0-9]+)\ufdd1")  # Unicode noncharacters: never in real text
@@ -309,7 +310,9 @@ class _Masker:
     def __init__(self, secrets: _Secrets) -> None:
         # A registered value that is itself a JSON document also counts without the space around it.
         self._documents = {_unix_lines(value.strip()): mask for value, mask in secrets if _is_json_document(value)}
-        self._exact = tuple(sorted({**dict(secrets), **self._documents}.items(), key=lambda pair: len(pair[0]), reverse=True))
+        exact = sorted({**self._documents, **dict(reversed(secrets))}.items(), key=lambda pair: len(pair[0]), reverse=True)
+        self._exact = tuple(pair for pair in exact if len(pair[0]) >= _MIN_DISTINCT_CHARS)
+        self._short = tuple(pair for pair in exact if len(pair[0]) < _MIN_DISTINCT_CHARS)
         self._tokens = _JSON_STRING_RE
         if self._documents:
             documents = "|".join(map(_any_line_ends, self._documents))
@@ -331,7 +334,7 @@ class _Masker:
 
     def _scrub(self, text: str) -> str:
         if (known := self._scrubbed.get(text)) is None:
-            known = self._scrubbed[text] = _scrub(text, self._exact)
+            known = self._scrubbed[text] = _scrub(text, self._exact, self._short)
         return known
 
     def _text(self, text: str, key: str) -> str:
@@ -350,7 +353,7 @@ class _Masker:
             # An opaque value, or the opaque rest of a partly recognised one, only shows next to its field name.
             # Not every name rule reads past an escaped quote, so the value is asked about without its quotes.
             field_text = json.dumps({key: text.replace('"', "'")}, ensure_ascii=False)
-            if _scrub(field_text, self._exact) != field_text:
+            if _scrub(field_text, self._exact, self._short) != field_text:
                 return "***"
         return self._scrub(text)
 
@@ -386,10 +389,11 @@ def _mask_exact(text: str, secrets: _Secrets) -> str:
     return text
 
 
-def _scrub(text: str, secrets: _Secrets) -> str:
+def _scrub(text: str, secrets: _Secrets, short: _Secrets) -> str:
     # The receiver is another machine, so this holds even with ``security.redact_secrets: false``. Phone
     # numbers stay: they are the chat and sender ids of WhatsApp, Signal and SMS events, not credentials.
     text, media = _take_out_media(_mask_exact(text, secrets) if secrets else text)
+    text = _mask_exact(text, short) if short else text
     text = redact_for_egress(_mask_quoted_assignments(text), urls=True, keep_phone_numbers=True)
     return _MEDIA_MARK_RE.sub(lambda mark: media[int(mark[1])], text) if media else text
 

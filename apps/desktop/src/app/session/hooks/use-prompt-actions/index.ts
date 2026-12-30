@@ -6,7 +6,7 @@ import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
 import { type ResolvedOwner, transcribeAudio } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { attachmentPathNeedsUpload } from '@/lib/attachment-upload-policy'
+import { attachmentPathNeedsUpload, isMacSandboxedContainerPath } from '@/lib/attachment-upload-policy'
 import { type ChatMessage, textPart } from '@/lib/chat-messages'
 import { isSlashCommandText, pathLabel } from '@/lib/chat-runtime'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
@@ -127,6 +127,7 @@ interface AttachFileWithFallbackArgs {
   liveSessionId: string
   path: string
   requestGateway: GatewayRequest
+  sandboxedContainer: boolean
   stagedUpload: ComposerAttachment['stagedUpload']
   uploadBytes: boolean
 }
@@ -134,14 +135,14 @@ interface AttachFileWithFallbackArgs {
 async function attachFileWithLocalReadFallback(
   args: AttachFileWithFallbackArgs
 ): Promise<{ fileDataUrl: null | string; result: FileAttachResponse }> {
-  const { label, liveSessionId, path, requestGateway, stagedUpload, uploadBytes } = args
+  const { label, liveSessionId, path, requestGateway, sandboxedContainer, stagedUpload, uploadBytes } = args
   let { fileDataUrl } = args
 
   try {
     const payload = stagedUpload
       ? { staged_upload: stagedUpload }
       : fileDataUrl
-        ? { data_url: fileDataUrl, ...(uploadBytes ? { path } : {}) }
+        ? { data_url: fileDataUrl, ...(uploadBytes && !sandboxedContainer ? { path } : {}) }
         : { path }
     const result = await requestGateway<FileAttachResponse>('file.attach', {
       name: label,
@@ -225,6 +226,7 @@ export async function uploadComposerAttachment(
     throw new Error(`Could not attach ${label}: staged source changed; select the file again`)
   }
 
+  const sandboxedContainer = isMacSandboxedContainerPath(path)
   const uploadBytes = !stagedUpload && (remote || attachmentPathNeedsUpload(path, backendCwd, terminalBackend))
 
   if (isMediaAttachmentKind(attachment.kind)) {
@@ -296,6 +298,7 @@ export async function uploadComposerAttachment(
       liveSessionId,
       path,
       requestGateway,
+      sandboxedContainer,
       stagedUpload,
       uploadBytes
     })

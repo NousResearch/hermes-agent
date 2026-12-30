@@ -60,22 +60,31 @@ describe('partitionDroppedFiles', () => {
   })
 
   it('routes a local non-image OS drop to inline refs; keeps images, remote, and cross-filesystem drops staged', () => {
-    // #52427: when the gateway shares this machine's filesystem, an OS drop's
-    // original path resolves on the backend as-is, so it stays an inline
-    // @file: ref — no staged copy, no lost path semantics. Only drops the
-    // backend cannot resolve keep the upload pipeline.
+    // #52427: in-workspace local OS drops keep their inline ref; outside-workspace
+    // drops and macOS sandboxed containers (WeChat, etc.) stage into attachments/.
+    const workspaceDoc = osDrop('/Users/mahmoud/projects/app/README.md')
     const finderPdf = osDrop('/Users/mahmoud/Downloads/DEVIS_signed.pdf')
+    const wechatDoc = osDrop('/Users/mahmoud/Library/Containers/com.tencent.xinWeChat/Data/temp/drag/quote.docx')
     const screenshot = osDrop('/var/folders/shot.png')
     const pathless = { file: new File(['x'], 'notes.txt'), path: '' }
 
-    const local = partitionDroppedFiles([finderPdf, screenshot, pathless], {
+    const local = partitionDroppedFiles([workspaceDoc, finderPdf, wechatDoc, screenshot, pathless], {
       backendCwd: '/Users/mahmoud/projects/app',
       remote: false,
       terminalBackend: 'local'
     })
 
-    expect(local.inAppRefs).toEqual([finderPdf])
-    expect(local.osDrops).toEqual([screenshot, pathless])
+    expect(local.inAppRefs).toEqual([workspaceDoc])
+    expect(local.osDrops).toEqual([finderPdf, wechatDoc, screenshot, pathless])
+
+    // Even when backendCwd is the user's home directory, macOS containers still stage.
+    const homeCwd = partitionDroppedFiles([wechatDoc], {
+      backendCwd: '/Users/mahmoud',
+      remote: false,
+      terminalBackend: 'local'
+    })
+
+    expect(homeCwd).toEqual({ inAppRefs: [], osDrops: [wechatDoc] })
 
     // Remote gateway: this machine's paths never resolve there.
     const remote = partitionDroppedFiles([finderPdf], {

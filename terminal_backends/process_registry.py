@@ -1550,7 +1550,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         page = seal("".join(f"{line}\n" for line in lines[:offset]), "\n".join(selected),
                     "".join(f"\n{line}" for line in lines[offset + len(selected):]), secret_hider(session.command))
         result = {
-            **self._status_head(session), "output": page,
+            **self._status_head(session), **(self._exit_fields(session) if exited else {}), "output": page,
             "total_lines": total_lines, "showing": f"{len(selected)} lines"}
         if exited and observed_completion_output and not finalizing:
             self._completion_consumed.add(session.id)

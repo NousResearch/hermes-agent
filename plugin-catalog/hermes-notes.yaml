@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Atlas Omnia
+name: hermes-notes
+title: "Omnia Notes"
+repo: https://github.com/AtlasOmnia/omnia-notes
+sha: "25598222b2585d2c9eac3469fa957733838f7695"
+version: "0.3.0-beta.1"
+description: >-
+  Omnia Notes by Atlas Omnia — a notebook page for Hermes Desktop, with nested folders, rich text,
+  checklists, attachments, locked notes and Recently Deleted, plus 11 agent tools to search, read,
+  create and edit notes, capture into lists, summarize a folder, save a chat, send a checklist to
+  Todoist or Apple Reminders, and delete with a preview and confirmation. Public beta.
+  Disclosure — Notes are stored on the computer running Hermes, unencrypted unless you lock them, and
+  all Hermes profiles there share one notebook. Notes the agent reads or searches go to your model
+  provider. Dictation uses your Hermes transcription provider. Pasting a bare link makes the host
+  fetch that page for a preview. Sending a checklist to Todoist uses your Todoist token. PDF viewing
+  runs Poppler and Reminders runs remindctl, both optional. A pre_llm_call hook checks for your "yes"
+  before a delete. No telemetry or self-updater. Independent; not affiliated with Apple, Doist or
+  Nous Research.
+maintainer: AtlasOmnia
+tier: community
+category: desktop
+requires_hermes: ">=1.0.3"
+docs_url: https://github.com/AtlasOmnia/omnia-notes#readme
+readme: true
+platforms: [macos, windows, linux]
+screenshots:
+  - https://raw.githubusercontent.com/AtlasOmnia/omnia-notes/25598222b2585d2c9eac3469fa957733838f7695/docs/light.png
+  - https://raw.githubusercontent.com/AtlasOmnia/omnia-notes/25598222b2585d2c9eac3469fa957733838f7695/docs/dark.png
+known_issues:
+  - Public beta. Back up your notebook before upgrading.
+  - The plugin installs as hermes-notes; the page is called Omnia Notes.
+  - Installing from inside Hermes Desktop has not been tested.
+  - All Hermes profiles on one user account share one notebook.
+  - Apple Reminders needs a Mac host.
+capabilities:
+  provides_tools:
+    - hermes_notes_search
+    - hermes_notes_read
+    - hermes_notes_folders
+    - hermes_notes_create
+    - hermes_notes_update
+    - hermes_notes_add_to_list
+    - hermes_notes_digest
+    - hermes_notes_save_chat
+    - hermes_notes_send_checklist
+    - hermes_notes_delete_preview
+    - hermes_notes_delete_confirm
+  provides_hooks:
+    - pre_llm_call
+  provides_middleware: []
+  # TODOIST_API_KEY is optional: plugin.yaml declares it as config_schema secret todoist_token with
+  # required: false, read through agent.secret_scope. Nothing is asked for at install.
+  requires_env: []

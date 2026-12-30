@@ -5,7 +5,7 @@ import {
   type ThreadMessage
 } from '@assistant-ui/react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
 import { $touchPointer } from '@/lib/touch-interaction'
@@ -66,11 +66,70 @@ function selectText(element: Element) {
   selection.addRange(range)
 }
 
+// One press on the bubble: where it lifts, how long it held, and what the
+// browser selected before the click arrived.
+function press(target: Element, { heldMs = 60, onHold = () => {}, travel = 0 } = {}) {
+  fireEvent(target, touchEvent('pointerdown', 1_000, 10))
+  onHold()
+  fireEvent(target, touchEvent('click', 1_000 + heldMs, 10 + travel))
+}
+
+function touchEvent(type: string, timeStamp: number, clientX: number) {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY: 10, detail: 1 })
+  Object.defineProperties(event, { pointerType: { value: 'touch' }, timeStamp: { value: timeStamp } })
+
+  return event
+}
+
 async function settle(ms = 100) {
   await act(async () => {
     await new Promise(resolve => setTimeout(resolve, ms))
   })
 }
+
+const editor = () => screen.queryByRole('textbox', { name: 'Edit message' })
+
+describe('tap on a sent message (#176642)', () => {
+  beforeEach(() => {
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+  })
+
+  afterEach(() => {
+    delete window.document.documentElement.dataset.hermesDesktopHost
+    window.getSelection()?.removeAllRanges()
+  })
+
+  // The touch layout's plain bubble, and the button bubble a browser that
+  // reports a mouse as its main pointer keeps on a touch screen.
+  it.each([true, false])(
+    'opens the editor even when the tap left a selection behind (touch layout: %s)',
+    async layout => {
+      $touchPointer.set(layout)
+      render(<Harness onEdit={vi.fn(async () => {})} />)
+      const text = await screen.findByText('edit me please')
+
+      press(text, { onHold: () => selectText(text) })
+      expect(await screen.findByRole('textbox', { name: 'Edit message' })).toBeTruthy()
+    }
+  )
+
+  it('leaves a long press, a drag and a link to the browser', async () => {
+    $touchPointer.set(true)
+    render(<Harness onEdit={vi.fn(async () => {})} />)
+    const text = await screen.findByText('edit me please')
+
+    press(text, { heldMs: 700 })
+    press(text, { travel: 80 })
+    const link = text.appendChild(window.document.createElement('a'))
+    press(link)
+    await settle()
+    expect(editor()).toBeNull()
+
+    // The control: the same bubble does open on a tap.
+    press(text)
+    expect(await screen.findByRole('textbox', { name: 'Edit message' })).toBeTruthy()
+  })
+})
 
 // Regression for the desktop "editing a message, clicking the arrow does
 // nothing — I have to click revert" report.
@@ -88,93 +147,11 @@ async function settle(ms = 100) {
 // it. Capture process-level uncaught exceptions for the duration of the gesture
 // instead — an unguarded throw registers here and fails the test.
 describe('edit send arrow — macOS click gesture (blur races cancel)', () => {
-  it('touch prose stays selectable, and a tap on it opens the editor', async () => {
+  it('keeps touch prose outside the edit button, which opens the editor', async () => {
     $touchPointer.set(true)
     render(<Harness onEdit={vi.fn(async () => {})} />)
     const text = await screen.findByText('edit me please')
     expect(text.closest('button, [role="button"]')).toBeNull()
-
-    // A tap: press and release in place, then the click.
-    fireEvent.pointerDown(text, { clientX: 10, clientY: 10 })
-    fireEvent.pointerUp(text, { clientX: 10, clientY: 10 })
-    fireEvent.click(text)
-    expect(await screen.findByRole('textbox', { name: 'Edit message' })).toBeTruthy()
-  })
-
-  it('a drag-select on the touch bubble does not open the editor', async () => {
-    $touchPointer.set(true)
-    render(<Harness onEdit={vi.fn(async () => {})} />)
-    const text = await screen.findByText('edit me please')
-
-    fireEvent.pointerDown(text, { clientX: 10, clientY: 10 })
-    fireEvent.pointerUp(text, { clientX: 120, clientY: 10 })
-    selectText(text)
-    fireEvent.click(text)
-    // The editor mounts asynchronously, so assert only after it has had a
-    // chance to open; a synchronous check passes vacuously.
-    await settle()
-    expect(screen.queryByRole('textbox', { name: 'Edit message' })).toBeNull()
-  })
-
-  it('a right-click followed by a drag-select keeps the selection (no stale tap arm)', async () => {
-    render(<Harness onEdit={vi.fn(async () => {})} />)
-    const text = await screen.findByText('edit me please')
-    const bubble = screen
-      .getAllByRole('button', { name: 'Edit message' })
-      .find(button => button.dataset.slot !== 'aui_user-touch-edit')!
-
-    // Right-click: pointer events with no click, as for the reaction picker.
-    fireEvent.pointerDown(bubble, { clientX: 10, clientY: 10, button: 2 })
-    fireEvent.pointerUp(bubble, { clientX: 10, clientY: 10, button: 2 })
-
-    // Then drag-select and release with a live selection.
-    selectText(text)
-    fireEvent.pointerDown(bubble, { clientX: 10, clientY: 10, button: 0 })
-    fireEvent.pointerUp(bubble, { clientX: 120, clientY: 10, button: 0 })
-    fireEvent.click(bubble)
-    await settle()
-    expect(screen.queryByRole('textbox', { name: 'Edit message' })).toBeNull()
-  })
-
-  it('a long-press followed by a drag-select keeps the selection (no stale tap arm)', async () => {
-    render(<Harness onEdit={vi.fn(async () => {})} />)
-    const text = await screen.findByText('edit me please')
-    const bubble = screen
-      .getAllByRole('button', { name: 'Edit message' })
-      .find(button => button.dataset.slot !== 'aui_user-touch-edit')!
-
-    // Long-press: primary-button press and release in place, no click
-    // (selection handles appear instead).
-    fireEvent.pointerDown(bubble, { clientX: 10, clientY: 10, button: 0 })
-    fireEvent.pointerUp(bubble, { clientX: 10, clientY: 10, button: 0 })
-
-    // Then drag-select and release with a live selection.
-    selectText(text)
-    fireEvent.pointerDown(bubble, { clientX: 10, clientY: 10, button: 0 })
-    fireEvent.pointerUp(bubble, { clientX: 120, clientY: 10, button: 0 })
-    fireEvent.click(bubble)
-    await settle()
-    expect(screen.queryByRole('textbox', { name: 'Edit message' })).toBeNull()
-  })
-
-  it('a tap that leaves a selection behind still opens the editor', async () => {
-    render(<Harness onEdit={vi.fn(async () => {})} />)
-    const text = await screen.findByText('edit me please')
-    const bubble = screen
-      .getAllByRole('button', { name: 'Edit message' })
-      .find(button => button.dataset.slot !== 'aui_user-touch-edit')!
-
-    fireEvent.pointerDown(bubble, { clientX: 10, clientY: 10, button: 0 })
-    selectText(text)
-    fireEvent.pointerUp(bubble, { clientX: 10, clientY: 10, button: 0 })
-    fireEvent.click(bubble)
-    expect(await screen.findByRole('textbox', { name: 'Edit message' })).toBeTruthy()
-  })
-
-  it('the explicit touch edit button opens the editor', async () => {
-    $touchPointer.set(true)
-    render(<Harness onEdit={vi.fn(async () => {})} />)
-    await screen.findByText('edit me please')
     fireEvent.click(screen.getByRole('button', { name: 'Edit message' }))
     expect(await screen.findByRole('textbox', { name: 'Edit message' })).toBeTruthy()
   })

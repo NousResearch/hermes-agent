@@ -301,10 +301,21 @@ ${preamble()}
     }
     editorOpen = tied && editorShown(active);
   }
+  // A control that was already in the cell is not a grid editor opened for
+  // this edit. Enter on it can submit the form that owns it.
+  var permanent = !!(cell && active && cell.contains(active) &&
+    (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') &&
+    !(cell.classList && cell.classList.contains('ag-cell-inline-editing')) &&
+    !(active.closest && active.closest('.ag-cell-inline-editing, .ag-popup-editor, .handsontableInputHolder')));
+  var formOwned = !!(active && active.form);
+  var gridEditor = editorOpen && !permanent && active !== cell && active.isContentEditable !== true;
   return Promise.resolve(JSON.stringify({
     cellFocused: cellFocused,
     editorOpen: editorOpen,
     focused: tied,
+    formOwned: formOwned,
+    gridEditor: gridEditor,
+    permanent: permanent,
     success: true,
     tag: tag
   }));
@@ -317,10 +328,15 @@ ${preamble()}
   // hermes-cell-read
   var el = holder.aimed;
   if (!el) { return JSON.stringify({ success: false }); }
-  var secret = !!(el.closest && el.closest('[data-secret]')) ||
-    ((el.getAttribute('type') || '').toLowerCase() === 'password');
+  var control = el;
+  if (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') {
+    var inner = el.querySelector && el.querySelector('input, textarea');
+    if (inner && !(el.classList && el.classList.contains('ag-cell-inline-editing'))) { control = inner; }
+  }
+  var secret = !!(control.closest && control.closest('[data-secret]')) ||
+    ((control.getAttribute('type') || '').toLowerCase() === 'password');
   var value = '';
-  if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') { value = String(el.value || ''); }
+  if (control.tagName === 'INPUT' || control.tagName === 'TEXTAREA') { value = String(control.value || ''); }
   else { value = el.textContent || ''; }
   var want = ${JSON.stringify(expected)};
   return JSON.stringify({
@@ -728,21 +744,48 @@ async function focusedElsewhere(run: PreviewScriptRunner): Promise<null | string
   return focused === true ? null : String(tag || 'the page')
 }
 
-type CellFocus = { cellFocused: boolean; editorOpen: boolean; focused: boolean; tag: string }
+type CellFocus = {
+  cellFocused: boolean
+  editorOpen: boolean
+  focused: boolean
+  formOwned: boolean
+  gridEditor: boolean
+  permanent: boolean
+  tag: string
+}
 
 async function readCellFocus(run: PreviewScriptRunner): Promise<CellFocus> {
   const probe = await runJson(run, buildCellFocusScript())
 
   if (probe.kind !== 'answered') {
-    return { cellFocused: false, editorOpen: false, focused: false, tag: 'the page' }
+    return {
+      cellFocused: false,
+      editorOpen: false,
+      focused: false,
+      formOwned: false,
+      gridEditor: false,
+      permanent: false,
+      tag: 'the page'
+    }
   }
 
-  const result = probe.result as { cellFocused?: boolean; editorOpen?: boolean; focused?: boolean; tag?: string }
+  const result = probe.result as {
+    cellFocused?: boolean
+    editorOpen?: boolean
+    focused?: boolean
+    formOwned?: boolean
+    gridEditor?: boolean
+    permanent?: boolean
+    tag?: string
+  }
 
   return {
     cellFocused: result.cellFocused === true,
     editorOpen: result.editorOpen === true,
     focused: result.focused === true,
+    formOwned: result.formOwned === true,
+    gridEditor: result.gridEditor === true,
+    permanent: result.permanent === true,
     tag: String(result.tag || 'the page')
   }
 }
@@ -817,14 +860,21 @@ async function activateCell(
 async function readCellMatch(
   run: PreviewScriptRunner,
   expected: string
-): Promise<{ match: boolean; ok: boolean }> {
+): Promise<{ match: boolean; ok: boolean; secret: boolean; value: string }> {
   const trip = await runJson(run, buildCellReadScript(expected))
 
   if (trip.kind !== 'answered' || !trip.result.success) {
-    return { match: false, ok: false }
+    return { match: false, ok: false, secret: false, value: '' }
   }
 
-  return { match: (trip.result as { match?: boolean }).match === true, ok: true }
+  const result = trip.result as { match?: boolean; secret?: boolean; value?: string }
+
+  return {
+    match: result.match === true,
+    ok: true,
+    secret: result.secret === true,
+    value: String(result.value || '')
+  }
 }
 
 async function neighboursChanged(run: PreviewScriptRunner, remember: boolean): Promise<boolean> {
@@ -838,31 +888,44 @@ async function neighboursChanged(run: PreviewScriptRunner, remember: boolean): P
 async function finishCellEdit(
   run: PreviewScriptRunner,
   input: PreviewInputHandle,
-  text: string
-): Promise<string | null> {
-  // An open editor can look empty, or hold the new text, before the grid
-  // commits it. Read the cell only after that editor is closed.
+  text: string,
+  submit: boolean
+): Promise<{ enterSent: boolean; error: string | null }> {
   const focus = await readCellFocus(run)
+  let enterSent = false
 
-  if (focus.editorOpen) {
+  // Enter commits a grid editor. It must not be sent to a permanent control
+  // in the cell, and it must not submit a form unless the caller asked.
+  if (focus.gridEditor && (!focus.formOwned || submit)) {
     await pressKey(input, 'Enter')
+    enterSent = true
   }
 
   const read = await readCellMatch(run, text)
 
   if (!read.ok) {
-    return 'The cell could not be read back after the edit.'
+    return { enterSent, error: 'The edit was sent, but the cell could not be read back.' }
   }
 
   if (!read.match) {
-    return 'The cell did not end up with the intended value.'
+    const seen = read.secret ? 'a secret value' : JSON.stringify(read.value)
+
+    return {
+      enterSent,
+      error: `The edit was sent, but the cell read back as ${seen} instead of ${JSON.stringify(text)}.`
+    }
   }
 
   if (await neighboursChanged(run, false)) {
-    return 'A neighbouring cell changed during the edit, so the result was not trusted.'
+    const seen = read.secret ? 'a secret value' : JSON.stringify(read.value)
+
+    return {
+      enterSent,
+      error: `The edit was sent and the cell read back as ${seen}, but a neighbouring cell changed.`
+    }
   }
 
-  return null
+  return { enterSent, error: null }
 }
 
 async function aimTypedTarget(
@@ -953,15 +1016,19 @@ async function driveType(
     return stoppedType(signal, outcome.typed, text.length)
   }
 
-  if (cell) {
-    const failed = await finishCellEdit(run, input, text)
+  let enterSent = false
 
-    if (failed) {
-      return { error: failed, success: false }
+  if (cell) {
+    const finished = await finishCellEdit(run, input, text, action.submit === true)
+
+    if (finished.error) {
+      return { error: finished.error, success: false }
     }
+
+    enterSent = finished.enterSent
   }
 
-  if (action.submit) {
+  if (action.submit && !enterSent) {
     await pressKey(input, 'Enter')
   }
 

@@ -1320,6 +1320,7 @@ describe('actOnActivePreview (drive_preview tool)', () => {
         const editor = document.createElement('input')
         editor.id = 'editor'
         editor.value = cell.textContent || ''
+        cell.classList.add('ag-cell-inline-editing')
         cell.appendChild(editor)
         editor.focus()
 
@@ -1470,6 +1471,121 @@ describe('actOnActivePreview (drive_preview tool)', () => {
       expect(result.error).toMatch(/interrupt/i)
       expect(charKeys(page.send)).toEqual([])
       expect(cellText('b')).toBe('22')
+    } finally {
+      page.restore()
+    }
+  })
+
+  const withFormCell = () => {
+    const page = withLivePage(
+      '<form id="sheet"><table><tr>' +
+        '<td id="qty" role="gridcell" aria-label="Qty"><input id="qty-input" value="12" /></td>' +
+        '<td id="note" role="gridcell">keep</td>' +
+        '</tr></table></form>'
+    )
+    let submits = 0
+    document.getElementById('sheet')!.addEventListener('submit', event => {
+      event.preventDefault()
+      submits += 1
+    })
+    const inner = page.send.getMockImplementation()!
+
+    page.send.mockImplementation((event: { keyCode?: string; type: string }) => {
+      const field = document.getElementById('qty-input') as HTMLInputElement
+
+      if (event.type === 'mouseDown') {
+        field.focus()
+        ;(window as unknown as { __hermesHit?: { tag: string; trusted: boolean } }).__hermesHit = {
+          tag: 'TD',
+          trusted: true
+        }
+
+        return
+      }
+
+      if (event.type === 'keyDown' && event.keyCode === 'Enter' && field.form) {
+        field.form.requestSubmit()
+      }
+
+      inner(event)
+    })
+
+    return { page, submits: () => submits }
+  }
+
+  it('types into a form input inside a cell without submitting the form', async () => {
+    const form = withFormCell()
+
+    try {
+      const result = await actOnActivePreview({ kind: 'type', selector: '#qty', text: '15' })
+
+      expect(form.submits()).toBe(0)
+      expect(result.success).toBe(true)
+      expect((document.getElementById('qty-input') as HTMLInputElement).value).toBe('15')
+    } finally {
+      form.page.restore()
+    }
+  })
+
+  it('submits a form cell exactly once when submit is requested', async () => {
+    const form = withFormCell()
+
+    try {
+      const result = await actOnActivePreview({ kind: 'type', selector: '#qty', submit: true, text: '15' })
+
+      expect(result.success).toBe(true)
+      expect(form.submits()).toBe(1)
+    } finally {
+      form.page.restore()
+    }
+  })
+
+  it('says the edit was sent when the grid formats the value it reads back', async () => {
+    const page = withLivePage(
+      '<table><tr><td id="qty" role="gridcell" aria-label="Qty" tabindex="0">12</td></tr></table>'
+    )
+    const inner = page.send.getMockImplementation()!
+
+    page.send.mockImplementation((event: { keyCode?: string; type: string }) => {
+      inner(event)
+
+      if (event.type === 'char' && document.getElementById('qty')!.textContent === '99') {
+        document.getElementById('qty')!.textContent = '$99.00'
+      }
+    })
+
+    try {
+      const result = await actOnActivePreview({ kind: 'type', selector: '#qty', text: '99' })
+
+      expect(result.success).toBe(false)
+      expect(result.error).toMatch(/edit was sent/i)
+      expect(result.error).toContain('$99.00')
+    } finally {
+      page.restore()
+    }
+  })
+
+  it('says the edit was sent when a computed neighbour changes', async () => {
+    const page = withLivePage(
+      '<table><tr>' +
+        '<td id="qty" role="gridcell" aria-label="Qty" tabindex="0">12</td>' +
+        '<td id="total" role="gridcell">12</td>' +
+        '</tr></table>'
+    )
+    const inner = page.send.getMockImplementation()!
+
+    page.send.mockImplementation((event: { keyCode?: string; type: string }) => {
+      inner(event)
+      document.getElementById('total')!.textContent = document.getElementById('qty')!.textContent
+    })
+
+    try {
+      const result = await actOnActivePreview({ kind: 'type', selector: '#qty', text: '15' })
+
+      expect(document.getElementById('qty')!.textContent).toBe('15')
+      expect(result.success).toBe(false)
+      expect(result.error).toMatch(/edit was sent/i)
+      expect(result.error).toMatch(/neighbour/i)
     } finally {
       page.restore()
     }

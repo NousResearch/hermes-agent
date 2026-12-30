@@ -14,6 +14,7 @@ import contextlib
 import logging
 import threading
 import uuid
+from typing import Any
 
 from gateway.session_busy_controls import authorize
 from gateway.session_contract import SUBSCRIPTION_REQUIRED
@@ -137,7 +138,7 @@ def _side_agent(authority, policy, live, task_id, **overrides):
     from gateway.session_worker_construct import session_routing
     pr = session_routing(authority, policy)
     refresh_fallback = getattr(runner, '_refresh_fallback_model', None)
-    kwargs = dict(
+    kwargs: dict[str, Any] = dict(
         model=model, **{key: runtime.get(key) for key in _RUNTIME_KEYS if key in runtime},
         **_checkpoint_agent_kwargs(config),
         max_iterations=policy.max_turns, quiet_mode=True, verbose_logging=False,

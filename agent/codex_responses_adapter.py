@@ -14,8 +14,9 @@ import uuid
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, TypeGuard
 
-from agent.message_sanitization import coerce_tool_name, deterministic_call_id
+from agent.message_sanitization import coerce_tool_name
 from agent.prompt_builder import DEFAULT_AGENT_IDENTITY
+from agent.turn_tool_validation import fallback_call_id
 from hermes_cli.route_identity import normalize_route_base_url
 from session_rules.checkpoints import has_compaction_checkpoint, is_usable_checkpoint
 from session_rules.turns import _SUMMARY_END_MARKER, is_compaction_summary_message
@@ -607,13 +608,14 @@ def _resolve_call_id(
     raw_call_id: Any, raw_item_id: Any, fn_name: str, arguments: Any, index: int, *, canonicalize_fc: bool,
 ) -> str:
     """Pick a non-blank call_id: explicit -> embedded in ``call|fc`` id -> (replay only)
-    canonical ``call_<fc suffix>`` -> deterministic hash of name/arguments/index."""
+    canonical ``call_<fc suffix>`` -> ``fallback_call_id`` (the one owner, so every no-argument
+    spelling gets the same id here as at turn intake and persistence)."""
     embedded_call_id, embedded_response_item_id = _split_responses_tool_id(raw_item_id)
     call_id = raw_call_id if _nonblank(raw_call_id) else embedded_call_id
     if not _nonblank(call_id) and canonicalize_fc:
         call_id = _canonical_call_id_from_fc(embedded_response_item_id)
     if not _nonblank(call_id):
-        call_id = deterministic_call_id(fn_name, arguments, index)
+        call_id = fallback_call_id({"function": {"name": fn_name, "arguments": arguments}}, index)
     return call_id.strip()
 
 
@@ -867,7 +869,7 @@ def _replay_tool_call_items(
         if not _nonblank(fn_name):
             continue
         index = start_index + len(replayed)
-        call_id = _resolve_call_id(tc.get("call_id"), tc.get("id"), fn_name, str(arguments), index, canonicalize_fc=True)
+        call_id = _resolve_call_id(tc.get("call_id"), tc.get("id"), fn_name, arguments, index, canonicalize_fc=True)
         if active_variant_ids is not None:
             variant_pairs.append((tool_call_id_variants(tc), call_id))
         if video_calls is not None and fn_name == VIDEO_READ_TOOL:

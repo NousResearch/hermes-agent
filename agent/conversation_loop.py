@@ -1,9 +1,7 @@
 """The agent conversation loop — extracted from ``run_agent.AIAgent``.
 
 ``run_conversation(agent, ...)`` drives one user turn (model call, tool dispatch,
-retries, fallbacks, compression, post-turn hooks). Symbols that callers patch on
-``run_agent`` (``handle_function_call``, ``_set_interrupt``, ``OpenAI``) resolve via
-``_ra`` so those patches keep working."""
+retries, fallbacks, compression, post-turn hooks)."""
 
 from __future__ import annotations
 
@@ -464,12 +462,6 @@ def _maybe_grow_local_window(agent: Any, compressor: Any,
     except Exception as exc:
         logger.debug("local window growth check failed: %s", exc)
         return None
-
-
-def _ra():
-    """Lazy ``run_agent`` reference so patches on ``run_agent.*`` reach this code path."""
-    import run_agent
-    return run_agent
 
 
 def _nous_entitlement_message(capability: str, *, billing: bool = False) -> str:
@@ -1670,7 +1662,6 @@ def _run_conversation_turn(
             summarize_user_message_for_log=_summarize_user_message_for_log,
             set_session_context=set_session_context,
             set_current_write_origin=set_current_write_origin,
-            ra=_ra,
             title_user_message=title_user_message,
         )
     except PreflightCompressionTimedOut as _preflight_timeout_exc:

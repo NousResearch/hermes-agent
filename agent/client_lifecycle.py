@@ -10,6 +10,8 @@ import time
 from contextlib import suppress
 from typing import Any, Optional
 
+from browser.session_lifecycle import cleanup_browser
+from terminal_backends.lifecycle import cleanup_vm
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static, lazy_attr as _lazy_attr
 from hermes_cli.auth_constants import _decode_jwt_claims
 from hermes_cli.route_identity import normalize_route_base_url
@@ -179,7 +181,7 @@ def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb
 class ClientLifecycleMixin:
     def _close_task_resources(self, task_id: str) -> None:
         """Release task resources without treating a shared environment as process ownership."""
-        from run_agent import _quietly, cleanup_browser, cleanup_vm
+        from run_agent import _quietly
 
         def kill_processes() -> None:
             from terminal_backends.process_registry import process_registry

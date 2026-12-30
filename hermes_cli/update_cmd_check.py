@@ -161,6 +161,16 @@ def fetch_compare_branch(git_cmd: list[str], root: Path, branch: str, depth_args
     branches. ``main`` prefers upstream as the canonical reference; other branches go straight
     to origin, because a fork's branch usually has no upstream counterpart.
     """
+    from hermes_cli.update_repository import RepositoryUrlError, configured_fetch_args
+    try:
+        mirror_fetch = configured_fetch_args(depth_args, tracking_refspec("origin", branch))
+    except RepositoryUrlError as exc:
+        print(f"✗ {exc}")
+        sys.exit(1)
+    if mirror_fetch is not None:
+        # Configured mirror only. A failure is reported; GitHub and upstream are not tried.
+        print("→ Fetching from the configured update repository...")
+        return _git(git_cmd, root, mirror_fetch, **_uc()._no_prompt_git_kwargs()), f"origin/{branch}"
     if branch == "main":
         # A local probe (~6 ms) spares non-fork installs a failed network fetch (~0.3-1 s).
         if _git(git_cmd, root, ["remote", "get-url", "upstream"]).returncode == 0:
@@ -304,7 +314,10 @@ def fetch_release_tag(git_cmd: list[str], root: Path, request: dict) -> None:
     try:
         if _git(git_cmd, root, ["rev-parse", "--verify", "--quiet", f"refs/tags/{tag}"]).returncode == 0:
             return
-        fetched = _git(git_cmd, root, ["fetch", "--no-tags", "origin", f"refs/tags/{tag}:refs/tags/{tag}"],
+        from hermes_cli.update_repository import configured_fetch_args
+        tag_ref = f"refs/tags/{tag}:refs/tags/{tag}"
+        tag_fetch = configured_fetch_args(["--no-tags"], tag_ref) or ["fetch", "--no-tags", "origin", tag_ref]
+        fetched = _git(git_cmd, root, tag_fetch,
                        timeout=NETWORK_GIT_TIMEOUT_SECONDS, **no_prompt_git_kwargs())
         detail = (fetched.stderr or "").strip().splitlines()[-1:] if fetched.returncode else None
     except (OSError, subprocess.SubprocessError) as exc:  # custody refusals are OSErrors too

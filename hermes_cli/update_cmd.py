@@ -1382,6 +1382,8 @@ def _prepare_checkout_for_update(
     date, -1 when tips differ but the shallow count is unrecoverable."""
     if target_ref is None:
         target_ref = f"origin/{branch}"
+    from hermes_cli.update_repository import confirm_unrelated_history
+    confirm_unrelated_history(git_cmd, _m().PROJECT_ROOT, target_ref, assume_yes=assume_yes, input_fn=gw_input_fn)
     release_tag = target_ref != f"origin/{branch}"
     if release_tag:
         # A release lands detached at its exact commit, never merges into or
@@ -1583,7 +1585,7 @@ def _record_update_initiator() -> None:
             _completion_receipt.record_fact("initiator", "desktop")
 
 
-def _prepare_git_command(*, checkout_move=None) -> tuple[bool, list, bool]:
+def _prepare_git_command(*, checkout_move=None, assume_yes: bool = False) -> tuple[bool, list, bool]:
     """Return ``(use_zip_update, git_cmd, is_fork)``; ``sys.exit(1)`` when not a git repo
     on a non-Windows host (Windows falls back to ZIP: broken git file I/O, AV, NTFS filters).
     *checkout_move* binds the churn cleanups' file writes to the paused gateways' tree gate."""
@@ -1622,12 +1624,8 @@ def _prepare_git_command(*, checkout_move=None) -> tuple[bool, list, bool]:
     _normalize_managed_eol(git_cmd, _m().PROJECT_ROOT, checkout_move=checkout_move)
 
     origin_url = _m()._get_origin_url(git_cmd, _m().PROJECT_ROOT)
-    is_fork = _is_fork(origin_url)
-
-    if is_fork:
-        print("⚠ Updating from fork:")
-        print(f"  {origin_url}")
-        print()
+    from hermes_cli.update_repository import announce_update_origin
+    is_fork = announce_update_origin(origin_url, assume_yes=assume_yes, is_fork=_is_fork(origin_url))
     return use_zip_update, git_cmd, is_fork
 
 
@@ -1877,7 +1875,7 @@ def _cmd_update_impl(args, gateway_mode: bool):
         or _m()._desktop_dist_exists(desktop_dir)
         or bool(_m()._installed_desktop_apps()))
 
-    use_zip_update, git_cmd, is_fork = _prepare_git_command(checkout_move=_moves_for(_windows_gateway_resume))
+    use_zip_update, git_cmd, is_fork = _prepare_git_command(checkout_move=_moves_for(_windows_gateway_resume), assume_yes=assume_yes)
 
     completion_request = _source_completion_request(
         opts, _pre_update_plan, pre_update_snapshot_id, _windows_gateway_resume,
@@ -1922,13 +1920,9 @@ def _cmd_update_impl(args, gateway_mode: bool):
         # (#123346, #124645). Unshallow it (commits only) first.
         _heal_stale_shallow_checkout(_m().PROJECT_ROOT, branch)
 
-        if release_sha and target_is_head:
-            # Forward-only default: the checkout already contains the release; nothing to fetch.
-            fetch_args = None
-        elif release_sha:
-            fetch_args = ["fetch", "--no-tags", "origin", target_ref]
-        else:
-            fetch_args = ["fetch", "origin", _check.tracking_refspec("origin", branch)]
+        # Forward-only default: the checkout already contains the release; nothing to fetch.
+        from hermes_cli.update_repository import apply_fetch_args
+        fetch_args = apply_fetch_args(release_sha, target_is_head, target_ref, branch)
         from hermes_cli.gitlock import fetch_with_partial_clone_recovery, is_partial_clone_pack_objects_crash
         # Marking the unmarked packs clears the git 2.53+ partial-clone pack-objects crash (#124272).
         if fetch_args is None:

@@ -2406,6 +2406,11 @@ updates:
   #             installs where local source edits should not persist
   non_interactive_local_changes: "stash"
 
+  # Optional. Used only when this key is set to an https or ssh git URL.
+  # Missing, null, empty, or whitespace-only keeps the default GitHub update flow.
+  # Removing the key later returns the next update to that default. Origin is not rewritten.
+  # repository_url: "https://gitlab.example.com/group/hermes-agent.git"
+
 
 # =============================================================================
 # Web Dashboard

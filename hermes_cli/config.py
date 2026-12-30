@@ -2907,11 +2907,10 @@ def set_config_value(key: str, value: str, force: bool = False):
         from hermes_cli.config_key_notices import unknown_subkey_refusal
         _exit_invalid(unknown_subkey_refusal(key, suggestion))
 
-    if key == "display.language":
-        from hermes_cli.config_language import display_language_error
-        language_error = display_language_error(value)
-        if language_error:
-            _exit_invalid(language_error)
+    if key in ("display.language", "updates.repository_url"):
+        from hermes_cli.update_repository import config_set_refusal
+        if refusal := config_set_refusal(key, value):
+            _exit_invalid(refusal)
 
     from hermes_cli.config_secret_refs import masked_display_value
     config_path = get_config_path()

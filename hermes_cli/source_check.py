@@ -202,6 +202,14 @@ def _branch_tip(repository: str | None, branch: str, root: Path, git: str,
     # A successful empty ref advertisement alone proves a branch was deleted.
     # GitHub 404 can also mean a private repository: it must not heal a branch.
     failure = None
+    from hermes_cli.update_repository import RepositoryUrlError, configured_repository_url, mirror_branch_tip
+    try:
+        mirror = configured_repository_url()
+    except RepositoryUrlError as exc:
+        return None, False, str(exc)
+    if mirror is not None:
+        sha, error = mirror_branch_tip([git], root, branch)
+        return sha, False, error
     if repository:
         from hermes_cli.github_api import describe_github_failure, github_token
         try:
@@ -550,6 +558,12 @@ def _resolve_channel(result: dict, channel: str, co: _Checkout, *, forward_only:
 
 
 def _branch_remote(co: _Checkout, selected_branch: str) -> str:
+    from hermes_cli.update_repository import RepositoryUrlError, configured_repository_url
+    try:
+        if configured_repository_url() is not None:
+            return "origin"
+    except RepositoryUrlError:
+        return "origin"
     official_ssh = (co.repository and co.repository.lower() == OFFICIAL_REPOSITORY.lower()
                     and co.origin.lower().startswith(("git@", "ssh://")))
     # The public official repo does not require the user's SSH credentials.
@@ -594,7 +608,12 @@ def _behind_count(co: _Checkout, target: str) -> tuple[int, list[dict]]:
     if co.head == target or (_commit_is_local(co, target) and _git_ok(
             ["merge-base", "--is-ancestor", target, co.head], cwd=co.root, git=co.git)):
         return 0, []
-    if co.repository:
+    from hermes_cli.update_repository import RepositoryUrlError, configured_repository_url
+    try:
+        mirror = configured_repository_url()
+    except RepositoryUrlError:
+        mirror = "invalid"
+    if mirror is None and co.repository:
         payload = _github_compare(co.head, target, co.repository)
         ahead = (payload or {}).get("ahead_by")
         if isinstance(ahead, int) and not isinstance(ahead, bool) and ahead >= 0:
@@ -685,6 +704,13 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
     identity = {"root": str(root), "home": str(home), "head": co.head, "origin": co.origin, "branch": selected_branch,
                 "channel": channel, "embedded": embedded, "branchOverride": branch is not None, "channelProtocol": 4,
                 "forwardOnly": forward_only}
+    from hermes_cli.update_repository import RepositoryUrlError, configured_repository_url
+    try:
+        mirror = configured_repository_url()
+    except RepositoryUrlError as exc:
+        mirror = f"invalid:{exc}"
+    if mirror is not None:
+        identity["repositoryUrl"] = mirror
     cache_file = Path(cache_path) if cache_path is not None else home / "source-checks" / f"{install_id(root)}.json"
     now = time.time()
     cached = None if force else _cached_status(cache_file, identity, now)

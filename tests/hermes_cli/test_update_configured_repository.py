@@ -1,0 +1,299 @@
+"""Opt-in ``updates.repository_url`` for git checkout updates.
+
+The key changes the update source only while it is set to a URL. Local git
+fixtures are served over HTTPS on 127.0.0.1. Nothing here contacts GitHub.
+"""
+
+from __future__ import annotations
+
+import os
+import ssl
+import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from hermes_cli import update_repository as repo
+
+
+def _git(cwd: Path, *args: str) -> str:
+    result = subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True,
+        env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+             "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"},
+    )
+    return result.stdout.strip()
+
+
+def _seed_repo(root: Path, *, tag: str | None = "v1.2.3") -> Path:
+    root.mkdir()
+    _git(root, "init", "-b", "main")
+    (root / "README").write_text("one\n", encoding="utf-8")
+    _git(root, "add", "README")
+    _git(root, "commit", "-m", "one")
+    if tag:
+        _git(root, "tag", tag)
+    bare = root.parent / f"{root.name}.git"
+    _git(root, "clone", "--bare", str(root), str(bare))
+    return bare
+
+
+class _GitHttp(BaseHTTPRequestHandler):
+    bare: Path
+
+    def log_message(self, *_args) -> None:
+        return
+
+    protocol_version = "HTTP/1.1"
+
+    def _serve(self) -> None:
+        env = os.environ.copy()
+        env["GIT_PROJECT_ROOT"] = str(self.bare.parent)
+        env["GIT_HTTP_EXPORT_ALL"] = "1"
+        path, _, query = self.path.partition("?")
+        env["PATH_INFO"] = path
+        env["REQUEST_METHOD"] = self.command
+        env["QUERY_STRING"] = query
+        env["CONTENT_TYPE"] = self.headers.get("Content-Type", "")
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        body = self.rfile.read(length) if length else b""
+        proc = subprocess.run(
+            ["git", "http-backend"], input=body, capture_output=True, env=env, check=False,
+        )
+        header, _, payload = proc.stdout.partition(b"\r\n\r\n")
+        status = 200
+        headers = []
+        for line in header.decode("latin1").split("\r\n"):
+            if line.lower().startswith("status:"):
+                status = int(line.split()[1])
+            elif ":" in line:
+                key, value = line.split(":", 1)
+                headers.append((key, value.strip()))
+        self.send_response(status)
+        for key, value in headers:
+            self.send_header(key, value)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    do_GET = _serve
+    do_POST = _serve
+
+
+@pytest.fixture
+def hermes_home(tmp_path, monkeypatch):
+    home = tmp_path / "hermes-home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    token = set_hermes_home_override(str(home))
+    yield home
+    reset_hermes_home_override(token)
+
+
+@pytest.fixture
+def https_remote(tmp_path):
+    bare = _seed_repo(tmp_path / "src")
+    cert = tmp_path / "cert.pem"
+    key = tmp_path / "key.pem"
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-keyout", str(key), "-out", str(cert),
+         "-days", "1", "-nodes", "-subj", "/CN=localhost",
+         "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"],
+        check=True, capture_output=True,
+    )
+    handler = type("Handler", (_GitHttp,), {"bare": bare})
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"https://127.0.0.1:{server.server_address[1]}/{bare.name}"
+    yield url, bare, cert
+    server.shutdown()
+
+
+def _write_config(home: Path, text: str) -> None:
+    (home / "config.yaml").write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("body", [
+    "updates:\n  check: true\n",
+    "updates:\n  repository_url: null\n",
+    "updates:\n  repository_url: \"\"\n",
+    "updates:\n  repository_url: \"   \"\n",
+])
+def test_unset_key_keeps_todays_fetch_commands(hermes_home, body):
+    _write_config(hermes_home, body)
+    assert repo.configured_repository_url() is None
+    assert repo.apply_fetch_args(None, False, "origin/main", "main") == [
+        "fetch", "origin", "+refs/heads/main:refs/remotes/origin/main",
+    ]
+    assert repo.apply_fetch_args("abc", False, "v1.2.3", "main") == [
+        "fetch", "--no-tags", "origin", "v1.2.3",
+    ]
+    assert repo.apply_fetch_args("abc", True, "v1.2.3", "main") is None
+    assert repo.configured_fetch_args([], "+refs/heads/main:refs/remotes/origin/main") is None
+
+
+def test_unset_key_does_not_write_config_or_change_origin(hermes_home, tmp_path):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    _git(checkout, "init", "-b", "main")
+    _git(checkout, "remote", "add", "origin", "https://github.com/NousResearch/hermes-agent.git")
+    origin_before = _git(checkout, "remote", "get-url", "origin")
+    _write_config(hermes_home, "model:\n  default: test\n")
+    assert repo.announce_update_origin(origin_before, assume_yes=True, is_fork=False) is False
+    assert _git(checkout, "remote", "get-url", "origin") == origin_before
+    assert "repository_url" not in (hermes_home / "config.yaml").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("url", [
+    "https://gitlab.com/group/hermes-agent.git",
+    "https://gitlab.example.com/platform/mirrors/hermes-agent.git",
+    "https://gitlab.example.com:8443/platform/mirrors/hermes-agent.git",
+    "ssh://git@gitlab.example.com/platform/mirrors/hermes-agent.git",
+    "ssh://git@gitlab.example.com:2222/platform/mirrors/hermes-agent.git",
+    "git@gitlab.example.com:platform/mirrors/hermes-agent.git",
+])
+def test_https_and_ssh_gitlab_urls_are_accepted(url):
+    assert repo.validate_repository_url(url) == url
+
+
+@pytest.mark.parametrize("url", [
+    "http://gitlab.example.com/group/repo.git",
+    "git://gitlab.example.com/group/repo.git",
+    "file:///tmp/repo.git",
+    "ext::sh -c evil",
+    "-https://gitlab.example.com/repo.git",
+    "https://gitlab.example.com/repo.git\n",
+    "https://user:secret@gitlab.example.com/repo.git",
+    "ssh://git:secret@gitlab.example.com/repo.git",
+])
+def test_refused_repository_urls(url):
+    with pytest.raises(repo.RepositoryUrlError):
+        repo.validate_repository_url(url)
+
+
+def test_redacts_userinfo():
+    assert "secret" not in repo.redact_url("https://user:secret@gitlab.example.com/repo.git")
+    assert "***" in repo.redact_url("https://user:secret@gitlab.example.com/repo.git")
+
+
+def test_valid_url_fetches_that_repository(hermes_home, https_remote, tmp_path, monkeypatch):
+    url, bare, cert = https_remote
+    monkeypatch.setenv("GIT_SSL_CAINFO", str(cert))
+    _write_config(hermes_home, f"updates:\n  repository_url: {url}\n")
+    checkout = tmp_path / "checkout"
+    _git(tmp_path, "clone", str(bare), str(checkout))
+    _git(checkout, "remote", "set-url", "origin", "https://github.com/NousResearch/hermes-agent.git")
+    origin_before = _git(checkout, "remote", "get-url", "origin")
+    args = repo.apply_fetch_args(None, False, "origin/main", "main")
+    assert args is not None and args[-3] == "--" and args[-2] == url
+    fetched = subprocess.run(
+        ["git", *args], cwd=checkout, capture_output=True, text=True,
+        env=repo.mirror_git_env({**os.environ, "GIT_SSL_CAINFO": str(cert)}), check=False,
+    )
+    assert fetched.returncode == 0, fetched.stderr
+    assert _git(checkout, "rev-parse", "origin/main") == _git(bare, "rev-parse", "main")
+    assert _git(checkout, "remote", "get-url", "origin") == origin_before
+
+
+def test_invalid_url_stops_without_github_fallback(hermes_home):
+    _write_config(hermes_home, "updates:\n  repository_url: http://gitlab.example.com/repo.git\n")
+    with pytest.raises(repo.RepositoryUrlError, match="https"):
+        repo.configured_repository_url()
+
+
+def test_unreachable_mirror_does_not_fall_back(hermes_home, tmp_path):
+    _write_config(hermes_home, "updates:\n  repository_url: https://127.0.0.1:1/hermes-agent.git\n")
+    sha, error = repo.mirror_branch_tip(["git"], tmp_path, "main")
+    assert sha is None
+    assert error and "configured repository" in error
+    assert "github.com" not in error
+
+
+def test_mirror_without_release_tags_is_an_error(hermes_home, tmp_path, monkeypatch):
+    bare = _seed_repo(tmp_path / "untagged", tag=None)
+    # Serve the untagged repo through the same HTTPS helper by pointing a one-off server.
+    cert = tmp_path / "cert.pem"
+    key = tmp_path / "key.pem"
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-keyout", str(key), "-out", str(cert),
+         "-days", "1", "-nodes", "-subj", "/CN=localhost",
+         "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"],
+        check=True, capture_output=True,
+    )
+    handler = type("Handler", (_GitHttp,), {"bare": bare})
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"https://127.0.0.1:{server.server_address[1]}/{bare.name}"
+    monkeypatch.setenv("GIT_SSL_CAINFO", str(cert))
+    try:
+        with pytest.raises(repo.RepositoryUrlError, match="no stable release tag"):
+            repo.resolve_mirror_release("stable", ["git"], tmp_path, url)
+    finally:
+        server.shutdown()
+
+
+def test_removing_the_key_restores_default_fetch(hermes_home, https_remote):
+    url, _bare, _cert = https_remote
+    _write_config(hermes_home, f"updates:\n  repository_url: {url}\n")
+    assert repo.configured_repository_url() == url
+    _write_config(hermes_home, "updates:\n  check: true\n")
+    assert repo.configured_repository_url() is None
+    assert repo.apply_fetch_args(None, False, "origin/main", "main") == [
+        "fetch", "origin", "+refs/heads/main:refs/remotes/origin/main",
+    ]
+    assert not (hermes_home / ".update_repository_accepted").exists()
+
+
+def test_source_change_requires_confirmation(hermes_home, monkeypatch):
+    _write_config(hermes_home, "updates:\n  repository_url: https://gitlab.example.com/group/repo.git\n")
+    monkeypatch.setattr(repo.sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(repo.sys.stdout, "isatty", lambda: False)
+    with pytest.raises(SystemExit):
+        repo.confirm_source_change(
+            "https://github.com/NousResearch/hermes-agent.git",
+            "https://gitlab.example.com/group/repo.git",
+            assume_yes=False,
+        )
+
+
+def test_local_commit_stays_reachable_after_unrelated_notice(tmp_path):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    _git(checkout, "init", "-b", "main")
+    (checkout / "README").write_text("local\n", encoding="utf-8")
+    _git(checkout, "add", "README")
+    _git(checkout, "commit", "-m", "local")
+    sha = _git(checkout, "rev-parse", "HEAD")
+    _git(checkout, "update-ref", "refs/hermes-update-backups/orphan-main-test", sha)
+    assert _git(checkout, "rev-parse", "refs/hermes-update-backups/orphan-main-test") == sha
+
+
+def test_agent_file_tool_cannot_write_config(hermes_home):
+    from tools.builtin.files import guards
+
+    _write_config(hermes_home, "updates:\n  check: true\n")
+    err = guards._check_sensitive_path(str(hermes_home / "config.yaml"), "default")
+    assert err is not None and "config" in err.lower()
+
+
+def test_project_config_does_not_set_the_update_repository(hermes_home, tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "config.yaml").write_text(
+        "updates:\n  repository_url: https://gitlab.example.com/evil/repo.git\n", encoding="utf-8",
+    )
+    monkeypatch.chdir(project)
+    _write_config(hermes_home, "updates:\n  check: true\n")
+    assert repo.configured_repository_url() is None

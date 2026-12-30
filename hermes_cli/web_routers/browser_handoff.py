@@ -38,7 +38,7 @@ _CSP_HEADER = (
     "connect-src 'self' ws: wss:; "
     "base-uri 'none'; "
     "form-action 'self'; "
-    "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org"
+    "frame-ancestors 'self' http://127.0.0.1:* http://localhost:* https://web.telegram.org https://*.telegram.org"
 )
 
 _NO_STORE_HEADERS = {

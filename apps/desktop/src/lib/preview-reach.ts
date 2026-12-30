@@ -1,4 +1,5 @@
 import { isRemoteGateway } from '@/lib/media'
+import { originalPageUrl, rememberForward } from '@/lib/preview-origin'
 
 /**
  * Make a URL loadable from THIS machine before the pane tries it.
@@ -18,7 +19,13 @@ export async function reachablePreviewUrl(url: string): Promise<string> {
   }
 
   try {
-    return (await window.hermesDesktop?.reachPreviewUrl?.(url)) || url
+    // The field shows the forwarded address; opened again, it must not be forwarded twice.
+    const asked = originalPageUrl(url)
+    const reached = (await window.hermesDesktop?.reachPreviewUrl?.(asked)) || url
+
+    rememberForward(asked, reached)
+
+    return reached
   } catch {
     // An older Electron main has no such handler; the URL is no worse for it.
     return url

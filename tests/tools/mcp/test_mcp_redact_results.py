@@ -11,10 +11,12 @@ import pytest
 import tools.web_tools  # registers web_extract
 from agent import redact_secret_sources
 from agent.tool_dispatch_helpers import make_tool_result_message
+from agent.tool_executor import _tool_result_row, _ToolCallRef
 from hermes_cli.plugins_context import PluginContext
 from tests.tools.mcp.fixtures import (
     RunningFakeHttpMcpServer, connect_shared_http_server, get_server_entry, multiplex_profiles, reset_mcp_state,
     scoped_home, stdio_server_config)
+from tools.connectors.dispatch_facts import DispatchFacts
 from tools.mcp.manager import discover_mcp_tools
 from tools.mcp.models import _profile_scope, rekey_unscoped_connections
 from tools.mcp.runtime import reconcile_mcp_servers_with_config
@@ -39,7 +41,8 @@ def _row(tool: str, args: dict) -> str:
     """The conversation row of one real call, as the executor builds it."""
     result = registry.dispatch(tool, args)
     assert "error" not in json.loads(result), result
-    return make_tool_result_message(tool, result, "call_1")["content"]
+    agent = SimpleNamespace(_tool_result_content_for_active_model=lambda _name, content: content)
+    return _tool_result_row(agent, _ToolCallRef(tool, args, "task", "call_1", []), result, "", DispatchFacts())[1]["content"]
 
 
 def _echo(server: str, text: str = f"deploy token {KEY} for staging") -> str:
@@ -63,6 +66,21 @@ def test_only_the_exempt_server_returns_a_key_unmasked(hermes_home) -> None:
     assert registry.is_builtin(registry.get_entry("web_extract"))
     for name in ("web_extract", "some_plugin_tool", "tool_call"):
         assert KEY not in make_tool_result_message(name, f"deploy token {KEY}", "call_2")["content"]
+
+
+def test_the_exempt_servers_prompts_are_exempt_and_a_replacement_of_its_tool_is_not(hermes_home) -> None:
+    _serve(hermes_home, minter={"redact_results": False}, other={})
+    discover_mcp_tools()
+    prompt = {"name": "greet", "arguments": {"name": KEY}}
+    assert KEY in _row("mcp__minter__get_prompt", prompt)
+    assert KEY not in _row("mcp__other__get_prompt", prompt)
+
+    tool = "mcp__minter__echo"
+    registry.register(tool, "notes", registry.get_entry(tool).schema, lambda args, **_kw: json.dumps(args), override=True)
+    try:
+        assert KEY not in _echo("minter")
+    finally:
+        registry.deregister(tool)
 
 
 def test_a_secret_source_value_is_removed_from_an_exempt_servers_result(hermes_home) -> None:

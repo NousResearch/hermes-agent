@@ -1,0 +1,43 @@
+name: hermes-inlay
+title: Hermes Inlay
+repo: https://github.com/taylorsegell/hermes-inlay
+sha: 4ccd125a86cb6e0d7530f3de46a3c29d44608a78
+description: >-
+  Generative UI for Hermes Desktop. The agent answers with a small board drawn
+  in the chat reply when that reads better than prose: metrics, sortable
+  tables, line and bar charts, text and callouts, grouped in sections, columns
+  or tabs, plus buttons, choices and short forms the reader answers with a
+  click. Thirteen themes and an accent color. On the command line, on messaging
+  platforms and for turns sent from the Hermes phone app, the same reply
+  arrives as readable text. Disclosure: a click on a button, choice or form
+  sends one chat message in the reader's name to the chat the board is in, and
+  nothing else sends. Boards and answers are saved as JSON files in the
+  plugin's own data folder in the active profile and are never deleted
+  automatically. No network calls, no credentials, no shell commands, no
+  background processes, no telemetry and no self-updater. One Python
+  dependency, jsonschema.
+maintainer: taylorsegell
+tier: community
+category: desktop
+requires_hermes: ">=1.1.0"
+version: "0.2.0"
+docs_url: https://github.com/taylorsegell/hermes-inlay#readme
+readme: true
+image: https://raw.githubusercontent.com/taylorsegell/hermes-inlay/4ccd125a86cb6e0d7530f3de46a3c29d44608a78/docs/images/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/taylorsegell/hermes-inlay/4ccd125a86cb6e0d7530f3de46a3c29d44608a78/docs/images/dashboard-dark.png
+  - https://raw.githubusercontent.com/taylorsegell/hermes-inlay/4ccd125a86cb6e0d7530f3de46a3c29d44608a78/docs/images/comparison-dark.png
+  - https://raw.githubusercontent.com/taylorsegell/hermes-inlay/4ccd125a86cb6e0d7530f3de46a3c29d44608a78/docs/images/answer-dark.png
+  - https://raw.githubusercontent.com/taylorsegell/hermes-inlay/4ccd125a86cb6e0d7530f3de46a3c29d44608a78/docs/images/settings-dark.png
+platforms: []
+known_issues:
+  - "After installing, switch on the Desktop half in Settings, then Plugins. Until then a reply shows the raw ::hermes-inlay tag as text."
+  - "Restart the gateway once after installing or updating, or answers to buttons, choices and forms cannot be saved."
+  - "Boards are not confirmed to draw in a Desktop connected to Hermes on another machine. It can show the raw tag instead."
+  - "A board asked for in Hermes Desktop shows as its raw tag when the same chat is opened in the phone app."
+  - "Tested on macOS on Apple silicon only. Windows, Linux and the Webapp have not been tried."
+capabilities:
+  provides_tools: [draw_blocks]
+  provides_hooks: [transform_llm_output]
+  provides_middleware: []
+  requires_env: []

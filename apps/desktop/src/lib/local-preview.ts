@@ -1,4 +1,4 @@
-import { fileUrlToNativePath, pathToFileUrl, withoutLineReference } from '@hermes/shared'
+import { fileUrlToNativePath, lineReference, pathToFileUrl, withoutLineReference } from '@hermes/shared'
 import DOMPurify from 'dompurify'
 
 import { resolveAgentHostPath } from '@/lib/agent-path'
@@ -975,7 +975,32 @@ function remotePreviewTarget(rawTarget: string, cwd?: string | null): PreviewTar
   return localPreviewTarget(file ?? rawTarget, cwd)
 }
 
+/** `target`, opened at the line its link names. A file whose own name ends that way has no line, and
+ *  only a source view has lines to show, so rendered HTML gives way to it. */
+function atLinkedLine(target: PreviewTarget | null, rawTarget: string): PreviewTarget | null {
+  const raw = rawTarget.trim()
+  const reference = target?.kind === 'file' ? lineReference(raw) : null
+
+  if (!target || !reference || target.path?.endsWith(raw.slice(reference.path.length))) {
+    return target
+  }
+
+  const { end, start } = reference
+  const html = target.previewKind === 'html'
+
+  return { ...target, line: { end, start }, ...(html && { renderMode: 'source' as const }) }
+}
+
 export async function normalizeOrLocalPreviewTarget(
+  rawTarget: string,
+  cwd?: string | null,
+  scope?: DesktopFsSessionScope,
+  options?: { includeLocalDirectory?: boolean }
+): Promise<PreviewTarget | null> {
+  return atLinkedLine(await resolvePreviewTarget(rawTarget, cwd, scope, options), rawTarget)
+}
+
+async function resolvePreviewTarget(
   rawTarget: string,
   cwd?: string | null,
   scope?: DesktopFsSessionScope,

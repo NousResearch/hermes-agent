@@ -71,6 +71,7 @@ import { $focusedStoredSessionId } from '@/store/session-focus'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
 import { resolveBinaryPreviewDataUrl, useLocalFileAutoRefresh } from './preview-file-watch'
+import { usePreviewLineView, useSourceLineJump } from './preview-line-jump'
 import { MarkdownSpan } from './preview-math'
 import { usePreviewSelectAll } from './preview-select-all'
 import { type SourceBodyProps, WrappedSource } from './preview-wrapped-source'
@@ -81,6 +82,11 @@ const TEXT_PREVIEW_MAX_BYTES = 8 * 1024 * 1024
 const SOURCE_CHUNK_LINES = 200
 const SOURCE_LINE_PX = 20
 const SOURCE_OVERSCAN_LINES = 400
+
+// A selected line number tints its whole row in its own colour, from behind the text. The body positions it
+// (the row it is in, or the cell itself) and clips it.
+const SELECTED_ROW_WASH =
+  'before:pointer-events-none before:absolute before:inset-y-0 before:left-9 before:-z-10 before:w-[9999rem] before:bg-inherit before:opacity-60'
 
 // Math plugin for the static file preview, configured once at module scope.
 // Mirrors the chat transcript's plugin (`markdown-text.tsx`) — same memoized
@@ -673,9 +679,10 @@ function startLineDrag(event: ReactDragEvent<HTMLElement>, filePath: string, { e
 /** Windowed, syntax-highlighted source. The gutter's line selection produces a
  *  `path:line` composer ref, so it is inert without a `filePath` (artifact
  *  content has no path to reference lines against). */
-export function SourceView({ filePath, language, text }: { filePath?: string; language: string; text: string }) {
+export function SourceView({ filePath, language, tabId, text }: { filePath?: string; language: string; tabId?: string; text: string }) {
   const { t } = useI18n()
   const [selection, setSelection] = useState<LineSelection | null>(null)
+  const jumpRef = useSourceLineJump(tabId, text, setSelection)
   const inSelection = (line: number) => selection != null && line >= selection.start && line <= selection.end
 
   const handleLineClick = (event: ReactMouseEvent, line: number) => {
@@ -748,11 +755,14 @@ export function SourceView({ filePath, language, text }: { filePath?: string; la
         className={cn(
           'h-5 w-9 pr-2 leading-5 tabular-nums transition-colors',
           filePath && 'cursor-pointer',
+          selected && SELECTED_ROW_WASH,
           // A line-selection highlight, not a status: stays off the ds- status roles.
           selected
             ? 'bg-amber-200/45 text-amber-900 dark:bg-amber-300/20 dark:text-amber-100'
             : filePath && 'hover:text-foreground'
         )}
+        data-line-selected={selected || undefined}
+        data-source-line={line}
         draggable={Boolean(filePath)}
         key={line}
         onClick={event => handleLineClick(event, line)}
@@ -766,7 +776,11 @@ export function SourceView({ filePath, language, text }: { filePath?: string; la
 
   const Body = wrapsLongLines(language) ? WrappedSource : ScrollingSource
 
-  return <Body language={language} renderGutterCell={renderGutterCell} text={text} theme={SHIKI_THEME} />
+  return (
+    <div className="contents" ref={jumpRef}>
+      <Body language={language} renderGutterCell={renderGutterCell} text={text} theme={SHIKI_THEME} />
+    </div>
+  )
 }
 
 /** Code: every row is one fixed-height line, scrolled sideways when long. */
@@ -798,11 +812,11 @@ function ScrollingSource({ language, renderGutterCell, text, theme }: SourceBody
       }}
       {...selectAllProps}
     >
-      <div className="grid min-w-max grid-cols-[auto_minmax(0,1fr)] font-mono text-[0.7rem] leading-relaxed">
+      <div className="isolate grid min-w-max grid-cols-[auto_minmax(0,1fr)] overflow-x-clip font-mono text-[0.7rem] leading-relaxed">
         {beforeRows > 0 && <div aria-hidden className="col-span-2" style={{ height: beforeRows * SOURCE_LINE_PX }} />}
         {visibleChunks.map(chunk => (
           <Fragment key={chunk.start}>
-            <div className="select-none text-right text-muted-foreground/55">
+            <div className="select-none text-right text-muted-foreground/55 *:relative">
               {chunk.lines.map((_lineText, offset) => renderGutterCell(chunk.start + offset + 1))}
             </div>
             <div
@@ -821,6 +835,15 @@ function ScrollingSource({ language, renderGutterCell, text, theme }: SourceBody
 }
 
 export type PreviewViewMode = 'diff' | 'rendered' | 'source'
+
+/** The view a file opens in. Rendered text has no line numbers, so a link to a line shows the source. */
+function openingMode(atLine: boolean, hasDiff: boolean, isMarkdown: boolean): PreviewViewMode {
+  if (atLine) {
+    return 'source'
+  }
+
+  return hasDiff ? 'diff' : isMarkdown ? 'rendered' : 'source'
+}
 
 /** The editor state a (re)mounted preview starts from: the draft parked in the
  *  store when its body last unmounted dirty, else a clean read view. */
@@ -1198,6 +1221,8 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     }
   )
 
+  const lineView = usePreviewLineView(tabId, editing, () => setUserMode(null))
+
   // In source mode HTML files take the same path as plain text files; the
   // pane owns the rendered (webview) mode. `previewKind === 'binary'` arrives
   // when the file is forcibly previewed past the binary refusal screen.
@@ -1530,7 +1555,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   // never shifts the body — only the trailing controls and the body swap.
   if (editing) {
     return (
-      <div className="flex h-full flex-col overflow-hidden bg-transparent">
+      <div className="flex h-full flex-col overflow-hidden bg-transparent" ref={lineView.editorRef}>
         <PreviewModeSwitcher
           active="source"
           modes={[]}
@@ -1647,7 +1672,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
       modes.push('diff')
     }
 
-    const autoMode: PreviewViewMode = hasDiff ? 'diff' : isMarkdown ? 'rendered' : 'source'
+    const autoMode = openingMode(lineView.atLine, hasDiff, isMarkdown)
     // The pane hands an HTML file over only once Source was picked; that pick
     // outranks the diff-first default.
     const mode = userMode && modes.includes(userMode) ? userMode : onSelectRendered ? 'source' : autoMode
@@ -1707,11 +1732,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
                 showLineNumbers
               />
             ) : (
-              <SourceView
-                filePath={filePath}
-                language={sourceLanguage}
-                text={state.text}
-              />
+              <SourceView filePath={filePath} language={sourceLanguage} tabId={tabId} text={state.text} />
             )}
           </div>
         )}

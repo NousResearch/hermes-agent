@@ -69,7 +69,7 @@ function WrappedChunk({
     const row = chunk.start + offset
 
     return (
-      <div className="grid grid-cols-[auto_minmax(0,1fr)]" key={row}>
+      <div className="relative isolate grid grid-cols-[auto_minmax(0,1fr)] overflow-x-clip" key={row}>
         <div className="select-none text-right text-muted-foreground/55">{renderGutterCell(row + 1)}</div>
         <div className="preview-source-code min-w-0" data-find-row-start={row} data-selectable-text="true">
           {/* Same wrapping rules as CodeMirror's lineWrapping, so Edit never reflows the file. */}

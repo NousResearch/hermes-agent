@@ -105,15 +105,38 @@ export function isRootedPosixPath(path: string): boolean {
   return /^\/(?![\\/]|%2f|%5c)/i.test(path)
 }
 
-const LINE_REFERENCE_RE = /(?::\d+(?:[:-]\d+)?|#L\d+(?:-L?\d+)?)$/i
+const LINE_REFERENCE_RE = /(?::(\d+)(?:(?::\d+)|-(\d+))?|#L(\d+)(?:-L?(\d+))?)$/i
+
+// The number ending a web address (`localhost:5173`), or a file URL's query or named section
+// (`page.html?t=12:30`, `page.html#section:3`), is not a line.
+const NOT_A_LINE_RE = /^(?:https?:|file:[^?#]*(?:\?|#(?!L\d)))/i
+
+/** Lines of a file, counted from 1, both ends included. */
+export interface LineRange {
+  end: number
+  start: number
+}
 
 /**
- * `path` without a trailing line reference (`main.py:42`, `main.py:42:3`,
- * `main.py#L42-L58`), or null when it has none. `:` and `#` are legal in file
- * names, so a caller that can look tries the path as written first.
+ * A path's trailing line reference (`main.py:42`, `main.py:42:3`,
+ * `main.py#L42-L58`): the file it names and the lines, or null when it has
+ * none. `:` and `#` are legal in file names, so a caller that can look tries
+ * the path as written first.
  */
-export function withoutLineReference(path: string): null | string {
-  const bare = path.replace(LINE_REFERENCE_RE, '')
+export function lineReference(path: string): ({ path: string } & LineRange) | null {
+  const match = LINE_REFERENCE_RE.exec(path)
 
-  return bare && bare !== path ? bare : null
+  if (!match?.index || NOT_A_LINE_RE.test(path)) {
+    return null
+  }
+
+  const first = Math.max(1, Number(match[1] ?? match[3]))
+  const last = Math.max(1, Number(match[2] ?? match[4] ?? first))
+
+  return { end: Math.max(first, last), path: path.slice(0, match.index), start: Math.min(first, last) }
+}
+
+/** `path` without its trailing line reference, or null when it has none. */
+export function withoutLineReference(path: string): null | string {
+  return lineReference(path)?.path ?? null
 }

@@ -12,6 +12,7 @@ from typing import Optional
 
 from gateway.run_common import _UNSET
 from gateway.run_inbound_media import audio_marker, rehome_inbound_media, unavailable_attachment
+from gateway.session_transcript import observed_transcript_line
 from terminal_backends.credential_files import to_agent_visible_cache_path
 
 # Log-record parity with the origin module.
@@ -150,6 +151,17 @@ def transcript_note(transcript: str, path: str) -> str:
     return audio_marker(transcript, GatewayInboundTranscriptionMixin._agent_audio_path(path))
 
 
+def _add_observed_transcript(history: list[dict], note: str, transcript: str) -> None:
+    """Put the words above the newest clip's attachment *note* in the list this turn renders. The note is found
+    by text, as loading merges adjacent observed rows. Only the last match is the clip's: a sandbox that cannot
+    see the media cache leaves every voice note with the same text."""
+    for row in reversed(history):
+        if row.get("observed") and isinstance(row.get("content"), str) and note in row["content"]:
+            before, _, after = row["content"].rpartition(note)
+            row["content"] = before + observed_transcript_line(transcript) + note + after
+            return
+
+
 class GatewayInboundTranscriptionMixin:
     """STT enrichment and the once-only echo of pending voice transcripts."""
 
@@ -227,6 +239,37 @@ class GatewayInboundTranscriptionMixin:
                 _echo_meta = self._thread_metadata_for_source(source, self._reply_anchor_for_event(event))
                 await self._echo_stt_transcripts(_echo_adapter, source, _successful_transcripts, metadata=_echo_meta)
         return message_text
+
+    async def _transcribe_observed_voice(self, event, history: list[dict], session_key: str, audio_paths: list[str]) -> None:
+        """Before an addressed turn, put the words of the newest unaddressed voice message on its own observed
+        line: they are context like every other observed line, never part of the request. The stored row
+        keeps them, and a clip is tried once, so no later turn pays for it again."""
+        from gateway.run import _uses_telegram_observed_group_context
+        # Without the separate context block observed rows replay as ordinary history, which must not change.
+        if event.internal or not stt_enabled_for_turn(self) or not _uses_telegram_observed_group_context(event.channel_prompt):
+            return
+        if not any(row.get("observed") and "[audio '" in str(row.get("content")) for row in history or ()):
+            return
+        try:
+            from speech.transcription.transcriber import is_stt_enabled
+            if not await asyncio.to_thread(is_stt_enabled):
+                return
+        except Exception as exc:  # health: allow BLE001 -- the clip is context; the turn runs without it
+            logger.warning("Observed voice message skipped, speech-to-text is unavailable: %s", exc)
+            return
+        store = self.async_session_store  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if (voice := await store.latest_observed_voice(session_key)) is None:
+            return
+        transcript = None
+        # A reply to this very clip already carries its words in the message itself.
+        if not await asyncio.to_thread(lambda: _clip_digest(voice.path) in {_clip_digest(own) for own in audio_paths}):
+            try:
+                transcript, _note = await transcribe_one_clip(voice.path)
+            except Exception as exc:  # health: allow BLE001 -- as above; recorded below as tried, like any failed clip
+                logger.warning("Observed voice message could not be transcribed: %s", exc)
+        if transcript:
+            _add_observed_transcript(history, voice.note, transcript)
+        await store.record_observed_transcript(voice, transcript or "")
 
     def _busy_interrupt_text(self, event) -> Optional[str]:
         """What ``agent.interrupt()`` carries for a busy follow-up: its caption, else the media

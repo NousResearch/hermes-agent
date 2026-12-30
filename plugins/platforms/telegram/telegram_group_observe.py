@@ -50,3 +50,10 @@ def observed_media_note(cached) -> str:
     never carries the file inline: the note says so and how to open the cached file on demand."""
     how = _OBSERVED_MEDIA_TOOL.get(cached.kind, "your file tools on this path")
     return cached.context_note(guidance=f" (not attached inline; to look at it use {how})")
+
+
+def observed_media_metadata(msg, cached, note: str) -> dict:
+    """What a later turn needs from the observed row. ``voice_path`` marks a voice message (never a
+    music file): no agent tool can hear one, so the next addressed turn transcribes it."""
+    metadata = {"kind": cached.kind, "name": cached.display_name, "length": len(note)}
+    return {**metadata, "voice_path": cached.path} if getattr(msg, "voice", None) else metadata

@@ -8,6 +8,7 @@
 import { type RefObject, useEffect } from 'react'
 
 import { isElementInHiddenPane } from '@/components/pane-shell/pane-visibility'
+import { noteAgentTouch } from '@/lib/preview-touch'
 
 import { type PreviewInputEvent, registerPreviewInput, toWebviewInputSpace } from './preview-input'
 import { type PreviewScriptRunner, registerPreviewScriptRunner } from './preview-script-runner'
@@ -237,6 +238,7 @@ export function usePreviewDriveChannels(
           throw new Error('preview webview cannot take input events')
         }
 
+        noteAgentTouch(tabId)
         // The guest keeps its own (per-host) zoom, which the act engine's CSS
         // measurements do not include — ask the webview, not the window.
         webview.sendInputEvent(toWebviewInputSpace(event, webview.getZoomFactor?.()))

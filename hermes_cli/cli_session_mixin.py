@@ -219,13 +219,15 @@ class CLISessionMixin:
     base_url: str | None
     _provider_source: str | None
 
-    def _restore_session_cwd(self, session_meta: dict, *, quiet: bool = False) -> None:
+    def _restore_session_cwd(self, session_meta: dict, *, quiet: bool = False, mid_chat: bool = False) -> None:
         """Relaunch a resumed session in the directory it was started from.
 
         Idempotent; called from every resume path. Both ``os.chdir()`` and ``TERMINAL_CWD``
         are retargeted so the process and the terminal/code-exec tools agree (the local
         terminal backend snapshots cwd on first use, after this). No-op when no cwd was
         recorded, the directory is gone (dim warning, never a crash), or we're already there.
+        *mid_chat* (``/resume``): ``-w`` neither moves the process nor records its worktree, so "already there"
+        says nothing about where the terminal points; take the folder the gateway runs this chat in.
         """
         recorded = (session_meta or {}).get("cwd")
         if not recorded:
@@ -236,13 +238,22 @@ class CLISessionMixin:
         except OSError:
             current = None
         if current and os.path.realpath(recorded) == os.path.realpath(current):
+            if mid_chat:
+                from hermes_cli.gateway_tools_notify import gateway_store
+                from hermes_cli.terminal_env import local_backend_active, claim_session_cwd
+                store = gateway_store(self)
+                runs_in = ((store.current or {}).get("info") or {}).get("cwd") if store is not None else None
+                # A remote backend's TERMINAL_CWD is a folder on that host.
+                if runs_in and local_backend_active() and os.path.isdir(runs_in):
+                    claim_session_cwd(runs_in)
             return
         if not os.path.isdir(recorded):
             msg = t("cli.session.cwd_gone", recorded=recorded, current=current or ".")
         else:
             try:
                 os.chdir(recorded)
-                os.environ["TERMINAL_CWD"] = recorded
+                from hermes_cli.terminal_env import claim_session_cwd
+                claim_session_cwd(recorded)
                 msg = t("cli.session.cwd_restored", path=recorded)
             except OSError as e:
                 msg = t("cli.session.cwd_enter_failed", path=recorded, error=e)

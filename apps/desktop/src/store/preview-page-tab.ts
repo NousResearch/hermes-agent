@@ -1,6 +1,7 @@
 import { $layoutTree, isPaneVisible } from '@/components/pane-shell/tree/store'
 import { holdTabOpeners } from '@/components/pane-shell/tree/tab-opener'
 import { hostPathLabel } from '@/lib/external-link'
+import { noteUserOpen, userTouchedLast } from '@/lib/preview-touch'
 
 import { selectRightRailTab } from './layout'
 import {
@@ -89,6 +90,11 @@ export function openTabFromPage(openerId: string | undefined, url: string): bool
   }
 
   pageTabOpener.set(id, opener)
+  // The user's own click makes the new page one they visited; the agent's click does not.
+  if (userTouchedLast(opener)) {
+    noteUserOpen(url)
+  }
+
   holdTabOpeners(() => {
     updateTabs(offscreen, () => {
       setPendingRuntime(id, $pendingRuntimeByTab.get().get(opener) ?? null)

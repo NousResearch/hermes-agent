@@ -10,6 +10,7 @@
  */
 
 import { isElementInHiddenPane } from '@/components/pane-shell/pane-visibility'
+import { noteAgentTouch } from '@/lib/preview-touch'
 import type { PreviewOwner } from '@/store/preview-ownership'
 
 import { activePreviewTabFor } from './preview-active-tab'
@@ -42,6 +43,11 @@ export function registerPreviewNav(tabId: string, handle: PreviewNavHandle): () 
  *  focus is in the composer. */
 export function activePreviewNav(owner?: PreviewOwner): PreviewNavHandle | null {
   const tab = activePreviewTabFor(owner)
+
+  // Only the agent asks for a page this way; the user's gestures name the focused one.
+  if (tab) {
+    noteAgentTouch(tab.id)
+  }
 
   return (tab && handles.get(tab.id)) || null
 }

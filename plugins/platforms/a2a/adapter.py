@@ -181,11 +181,16 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
 
     def _json(self, code: int, payload: dict):
         body = json.dumps(payload).encode("utf-8")
-        self.send_response(code)
-        for k, v in (("Content-Type", "application/json"), ("Content-Length", str(len(body)))):
-            self.send_header(k, v)
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(code)
+            for k, v in (("Content-Type", "application/json"), ("Content-Length", str(len(body)))):
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            # The caller hung up first (e.g. its HTTP timeout fired during a long turn). The request
+            # itself already ran, so only the reply is lost; don't let socketserver dump a traceback.
+            logger.info("A2A: client disconnected before the %s reply was written", code)
 
     def _error(self, http_code: int, req_id: Any, code: int, message: str):
         self._json(http_code, _err(req_id, code, message))

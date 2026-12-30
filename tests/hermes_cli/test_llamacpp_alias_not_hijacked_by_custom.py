@@ -148,3 +148,41 @@ def test_no_local_server_is_not_read_as_the_custom_entry(monkeypatch):
     monkeypatch.setattr(endpoint, "resolve_llamacpp_endpoint", lambda **kw: None)
     monkeypatch.setattr(P, "_has_staged_local_models", lambda: False)
     assert P.resolve_provider_full("llamacpp", user_providers=CUSTOM) is None
+
+
+@pytest.mark.parametrize("section", ["providers", "custom_providers"])
+@pytest.mark.parametrize("name", ["llamacpp", "llama.cpp", "llama-cpp", "local", "ollama", "vllm"])
+def test_a_second_model_typed_on_the_users_own_server_of_that_name_stays_there(tmp_path, monkeypatch, section, name):
+    """Not on the managed server, and not at ``providers.custom``, also for a model the entry does not list."""
+    import json
+    import threading
+
+    from hermes_cli.config import get_compatible_custom_providers, load_config
+    from hermes_cli.model_switch import switch_model
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+    from tests.fixtures.local_and_custom_servers import StandIns, _server
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    servers = StandIns(tmp_path)
+    own = _server("own", ["mine-1"], lambda raw: None)
+    threading.Thread(target=own.serve_forever, daemon=True).start()
+    try:
+        servers.config("custom:custom")
+        path, url = tmp_path / "config.yaml", f"http://127.0.0.1:{own.server_port}/v1"
+        config = json.loads(path.read_text())
+        if section == "providers":
+            config["providers"][name] = {"base_url": url, "api_key": "own-server-key", "default_model": "mine-1"}
+        else:
+            config["custom_providers"] = [{"name": name, "base_url": url, "api_key": "own-server-key", "model": "mine-1"}]
+        path.write_text(json.dumps(config))
+        config = load_config()
+        chat = resolve_runtime_provider(requested=name)
+        assert chat["base_url"] == url
+        result = switch_model("mine-2", P.managed_local_identity(chat["provider"], url, chat["requested_provider"]),
+                              "mine-1", url, chat["api_key"], user_providers=config.get("providers"),
+                              custom_providers=get_compatible_custom_providers(config))
+        assert result.success, result.error_message
+        assert (result.base_url, result.api_key) == (url, "own-server-key")
+    finally:
+        own.shutdown()
+        own.server_close()
+        servers.close()

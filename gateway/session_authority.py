@@ -119,8 +119,8 @@ class LiveSession:
     # The compacted size an off-turn compaction published (``session_usage.publish_compacted_context``):
     # what ``session.stats`` / a resume snapshot answers until an agent measures the session again.
     compacted_context: dict | None = None
-    # A viewer attached while a guarded deferred pick awaits consent: the next boundary asks again.
-    reask_pick: bool = False
+    reask_pick: bool = False  # a viewer attached while a guarded deferred pick awaits consent: ask at the next boundary
+    local_pick: tuple | None = None  # ``(payload, error)`` that stops turns (session_deferred_pick._hold_for_local)
     # (principal, effort) of a ``/reasoning`` command that arrived while a turn ran: applied in memory at
     # once, committed to the policy at the next boundary (gateway/session_setting_commands.py).
     pending_reasoning: tuple | None = None

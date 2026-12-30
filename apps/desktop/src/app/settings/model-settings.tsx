@@ -815,10 +815,15 @@ function useProviderCatalog(scopeProfile: ProfileScope | undefined, epoch: { rea
   // model added from the composer is selectable here too.
   const customModels = useStore($customModels)
   const providers = useMemo(() => withCustomModels(catalogProviders, customModels), [catalogProviders, customModels])
-  const apply = useCallback((options: ModelOptionsResult) => setCatalogProviders(options.providers || []), [])
+  // Counts "Refresh models" answers: a page read that started before one holds an older, shorter list.
+  const refreshed = useRef(0)
+  const apply = useCallback((options: ModelOptionsResult) => {
+    refreshed.current += 1
+    setCatalogProviders(options.providers || [])
+  }, [])
   const refreshModels = useRefreshModels(scopeProfile, apply, { epoch })
 
-  return { providers, refreshModels, setCatalogProviders }
+  return { providers, refreshed, refreshModels, setCatalogProviders }
 }
 
 export function ModelSettings({
@@ -879,7 +884,7 @@ export function ModelSettings({
   // so a request in flight when the user switches profiles can't paint profile
   // A's models/providers into profile B (or fire onMainModelChanged for A).
   const profileEpoch = useRef(0)
-  const { providers, refreshModels, setCatalogProviders } = useProviderCatalog(scopeProfile, profileEpoch)
+  const { providers, refreshed, refreshModels, setCatalogProviders } = useProviderCatalog(scopeProfile, profileEpoch)
   useEffect(
     () => () => {
       profileEpoch.current += 1
@@ -899,6 +904,7 @@ export function ModelSettings({
   const refresh = useCallback(
     async ({ replaceSelection = false }: { replaceSelection?: boolean } = {}) => {
       const epoch = profileEpoch.current
+      const listed = refreshed.current
       setLoading(true)
       setError('')
       setSkewRestart(false)
@@ -952,7 +958,7 @@ export function ModelSettings({
           }
         }
 
-        if (modelOptions) {
+        if (modelOptions && refreshed.current === listed) {
           setCatalogProviders(modelOptions.providers || [])
         }
 
@@ -980,7 +986,7 @@ export function ModelSettings({
         }
       }
     },
-    [m.loadFailed, scopeProfile, setCatalogProviders, setCaughtError]
+    [m.loadFailed, refreshed, scopeProfile, setCatalogProviders, setCaughtError]
   )
 
   useEffect(() => {

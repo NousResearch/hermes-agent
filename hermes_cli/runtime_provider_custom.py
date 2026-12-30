@@ -762,6 +762,12 @@ def canonical_custom_identity(*, base_url: Optional[str] = None, config_provider
     return identity or custom_provider_slug(candidate_norm)
 
 
+def named_entry_serving(name: str, base_url: Any, *, config: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
+    """The user's entry called *name*, while it still serves *base_url*."""
+    entry = _get_named_custom_provider(name, config=config, resolve_credentials=False)
+    return entry if entry and _route_key(_entry_url(entry)) == _route_key(base_url) else None
+
+
 def session_provider_identity(provider: Any, requested_provider: Any, base_url: Any, model: Any = None, *,
                               config: Optional[dict[str, Any]] = None) -> str:
     """A session's identity: the requested entry while it still serves ``base_url``, else the endpoint's
@@ -773,8 +779,7 @@ def session_provider_identity(provider: Any, requested_provider: Any, base_url: 
     requested = _clean(requested_provider)
     url = _route_key(base_url)
     if url and requested.lower() not in {"", "custom", "auto"}:
-        entry = _get_named_custom_provider(requested, config=config, resolve_credentials=False)
-        if entry and _route_key(_entry_url(entry)) == url:
+        if named_entry_serving(requested, base_url, config=config):
             return requested
     if url:
         from hermes_cli.providers import on_managed_local_route
@@ -1049,10 +1054,24 @@ class LocalRuntimeUnavailableError(ValueError):
     """
 
     error_code = "local_runtime_unavailable"
+    waiting_model = ""  # the picked local model a held chat waits for: what failed, not the model it still has
 
     def __init__(self, message: str, *, retryable: bool = False) -> None:
         super().__init__(message)
         self.retryable = retryable
+
+
+class LocalPickPendingError(LocalRuntimeUnavailableError):
+    """The user picked the managed local model, and that switch has not taken effect for another reason than its
+    server: it waits for a confirmation, or failed. What they type now is meant for the local model, so the turn
+    stops instead of running on the previous one."""
+
+    error_code = "local_pick_pending"
+
+    def __init__(self, reason: str = "") -> None:
+        super().__init__(" ".join(filter(None, (
+            "The switch to the local model has not taken effect, so your message was not sent.", reason,
+            "Confirm the switch or pick another model, then send it again."))), retryable=True)
 
 
 def _resolve_llamacpp_runtime(requested_provider: str, explicit_api_key: Optional[str]) -> dict[str, Any]:

@@ -297,6 +297,7 @@ def _apply_model_switch(
     """``count_switch=False``: an internal swap (config adoption, MoA one-shot and its restore), not a
     user's /model pick, so it stays out of the shared-metrics switch count."""
     from hermes_cli.model_switch import parse_model_switch_args, switch_model
+    from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
     if parsed_flags is None:
         parsed_flags = parse_model_switch_args(raw_input)
     if getattr(parsed_flags, "is_reset", False):
@@ -325,7 +326,6 @@ def _apply_model_switch(
         custom_providers=custom_provs)
     if not result.success:
         if result.local_pick_failed:
-            from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
             raise LocalRuntimeUnavailableError(result.error_message)
         raise ValueError(result.error_message or "model switch failed")
     if persist_global:  # the exact plan, incl. conditional clears: still before any confirm or commit
@@ -381,6 +381,21 @@ def _apply_model_switch(
         "value": result.new_model, "warning": result.warning_message or "",
         "confirm_required": False,
         "scope": "once" if one_turn else ("global" if persist_global else "session")}
+
+
+def _moves_to_local(session: dict, raw: str) -> bool:
+    """Whether the switch *raw*, which did not take effect, was to the managed local model from another route:
+    the message being sent was then typed for the local model. An unreadable answer counts as yes."""
+    from hermes_cli.model_switch import parse_model_switch_args
+    from hermes_cli.providers import pick_moves_to_local
+    try:
+        flags = parse_model_switch_args(raw)
+        model = "reset" if getattr(flags, "is_reset", False) else flags.model_input
+        current = _current_model_runtime(session.get("agent"), "")[0]
+        return pick_moves_to_local(model, flags.explicit_provider or "", current, _load_cfg() or {})  # ty: ignore[unresolved-reference]  # server globals
+    except Exception:
+        logger.exception("Could not tell where the model switch %r leads", raw)  # ty: ignore[unresolved-reference]
+        return True
 
 
 def _reset_session_model_override(sid: str, session: dict) -> dict:
@@ -521,7 +536,7 @@ def _sync_agent_model_with_config(sid: str, session: dict) -> None:
             _persist_live_session_runtime(session)
         return
     raw = f"{model} --provider {provider}" if provider else model
-    from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
+    from hermes_cli.runtime_provider_custom import LocalPickPendingError, LocalRuntimeUnavailableError
     try:
         # This sync ADOPTS a config.yaml change; it must never write config back (that is
         # how `hermes --tui -m` once leaked into config.yaml).
@@ -533,6 +548,9 @@ def _sync_agent_model_with_config(sid: str, session: dict) -> None:
         session["config_model_seen"] = seen
         raise
     except Exception as e:
+        if _moves_to_local(session, raw):
+            session["config_model_seen"] = seen
+            raise LocalPickPendingError(str(e)) from e
         logger.warning("Configured model %s could not be adopted for session %s: %s", model, sid, e)
         from gateway.warning_notifications import render_notification
         render_notification(

@@ -79,6 +79,14 @@ def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notic
     return _default_model_if_unset(model, kwargs), kwargs
 
 
+def _refuse_unapplied_local_pick(runner, source):
+    from gateway.session_authorities import active_authority
+    live = getattr(active_authority(runner), 'sessions', {}).get(getattr(source, 'chat_id', None))
+    held = getattr(live, 'local_pick', None)
+    if held is not None:
+        raise held[1]
+
+
 def _default_model_if_unset(model, runtime_kwargs: dict):
     """Provider resolved but no model.default (`hermes auth add` without `hermes model`): use the
     provider's first catalog model. Returns *model* unchanged when set or when no default resolves."""
@@ -313,6 +321,8 @@ class GatewayTurnPrepareMixin:
         set_pending_primary_auth_failure(None)
         policy = policy_for_source(self, source) if source is not None else None
         if policy is not None:
+            if fallback:  # not a session control asking which route the chat still has
+                _refuse_unapplied_local_pick(self, source)
             return _resolve_policy_agent_runtime(self, policy, fallback=fallback, record_notice=record_notice)
         skey = self._resolve_session_key_or_none(source, session_key)
         model = _resolve_gateway_model(user_config)

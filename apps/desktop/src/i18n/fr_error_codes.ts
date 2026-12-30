@@ -25,6 +25,10 @@ export const frErrorCodes: Partial<ThreadCopy['errorCodes']> = {
     title: 'La clé API de cette conversation a changé',
     body: "Cette conversation a démarré avec une clé API qui a depuis été modifiée ou supprimée ; votre message n'a donc pas été envoyé. Une conversation ouverte ne passe jamais d'elle-même à une autre clé. Utilisez « Démarrer une nouvelle session » pour utiliser votre clé actuelle."
   },
+  local_pick_pending: {
+    title: 'Le passage au modèle local n’est pas terminé',
+    body: 'Votre message n’a été envoyé à aucun modèle. Réessayez pour terminer le changement et confirmez-le si demandé, ou choisissez un autre modèle.'
+  },
   local_runtime_unavailable: {
     title: 'Impossible de joindre le serveur de modèles local',
     body: 'Le serveur de modèles local ne tourne pas encore : il est peut-être encore en train de démarrer. Réessayez dans un instant, ou passez à un autre modèle.',

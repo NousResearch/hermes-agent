@@ -61,23 +61,16 @@ def _current_route(authority, live, old):
                           runtime.get('api_mode') or block.get('api_mode') or '')
 
 
-def resolve_model_pick(*, hold_local=False, **kwargs):
+def resolve_model_pick(**kwargs):
     """Off-loop for both session types. Even a same-provider switch can reuse an expired route.
 
     Judged by the resolved route's own credential: an ``anthropic`` route on Azure Foundry that
-    resolved ``model.api_key``/``key_env`` works beside a dead Anthropic OAuth row.
-
-    ``hold_local`` (a pick accepted while a reply ran): a pick of the local model whose server is not
-    running still puts the session on the local route. Its next turn then fails with the local server's own
-    message; dropped, the pick left that message to the previous model."""
+    resolved ``model.api_key``/``key_env`` works beside a dead Anthropic OAuth row."""
     from hermes_cli.model_switch import switch_model
     from hermes_cli.model_switch_providers import expired_oauth_pools
-    from hermes_cli.providers import LLAMACPP_PROVIDER_ID, normalize_provider, overlay_profile_id
+    from hermes_cli.providers import normalize_provider, overlay_profile_id
 
     result = switch_model(**kwargs)
-    if hold_local and result.local_pick_failed:
-        return replace(result, success=True, new_model=kwargs['raw_input'].strip(), error_message='',
-                       target_provider=LLAMACPP_PROVIDER_ID, api_mode='chat_completions')
     slug = result.target_provider or overlay_profile_id(normalize_provider(kwargs['explicit_provider']))
     if slug and (expiry := expired_oauth_pools(slug).get(slug)) and expiry.blocks(
             result.api_key if result.success else ''):
@@ -87,7 +80,7 @@ def resolve_model_pick(*, hold_local=False, **kwargs):
     return result
 
 
-async def prepare_model(authority, live, payload, prepared, *, hold_local=False):
+async def prepare_model(authority, live, payload, prepared):
     from gateway.session_policy import restore_policy, bind_launch_key, bound_route_holds, route_launch_key
     from gateway.session_policy_credentials import recover_config_secrets
     from hermes_cli.model_switch import apply_model_selection
@@ -108,7 +101,7 @@ async def prepare_model(authority, live, payload, prepared, *, hold_local=False)
         _provider_resolution_config, authority, config, old.ignore_user_config)
 
     def switch(**kwargs):
-        result = resolve_model_pick(hold_local=hold_local, **kwargs)
+        result = resolve_model_pick(**kwargs)
         return result, _alias_credential(authority, result)
     result, alias_credential = await asyncio.to_thread(switch, raw_input=payload['model'],
         current_provider=current.provider, current_model=current.model, current_base_url=current.base_url,
@@ -436,7 +429,7 @@ def _persisted_selection_context(authority, snapshot, current):
 async def _selection_guard_refusal(authority, live, payload, snapshot, current, result):
     """The shared selection-guard registry (cost, data-policy, large-context switch) runs before the
     commit. A flagged target is refused with ``status: confirmation_required`` and a ``confirm``
-    token bound to the resolved target, the selection it replaces and the session revision; nothing
+    token bound to the resolved target, the selection it replaces and the session's turns; nothing
     is written. Only that exact token in ``payload['confirm']`` applies it: a stale or foreign
     token (target re-resolved elsewhere, another switch landed, a turn settled) gets a fresh
     refusal, never a silent apply."""
@@ -459,10 +452,15 @@ async def _selection_guard_refusal(authority, live, payload, snapshot, current, 
         model_info=result.model_info, selection_context=context)
     if not warnings:
         return None
+    from gateway.session_persistence import authority_persistence
+    # The turn count, not the revision: a client marking the chat read as its turn ends (Desktop does, right
+    # after the ask) raises that one too, and the user's answer was always stale.
+    row = await authority_persistence(authority).aio.sessions.get(snapshot['target'])
+    generation = row.runtime_generation if row is not None else None
     binding = {'target': [result.new_model, result.target_provider, normalize_route_base_url(result.base_url),
                           result.api_mode or ''],
                'current': [current.model, current.provider, normalize_route_base_url(current.base_url)],
-               'session': [snapshot['target'], snapshot['target_revision']],
+               'session': [snapshot['target'], generation],
                'guards': sorted(w.kind for w in warnings)}
     token = hashlib.sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest()
     if payload.get('confirm') == token:

@@ -367,6 +367,8 @@
     "assistant.thread.errorCodes.invalid_response.title",
     "assistant.thread.errorCodes.launch_credentials_unavailable.body",
     "assistant.thread.errorCodes.launch_credentials_unavailable.title",
+    "assistant.thread.errorCodes.local_pick_pending.body",
+    "assistant.thread.errorCodes.local_pick_pending.title",
     "assistant.thread.errorCodes.local_runtime_unavailable.body",
     "assistant.thread.errorCodes.local_runtime_unavailable.bodyNoRetry",
     "assistant.thread.errorCodes.local_runtime_unavailable.title",

@@ -41,7 +41,8 @@ class _Handler(BaseHTTPRequestHandler):
                 {"index": 0, "message": message, "finish_reason": "stop"}]}).encode())
         chunk = {"id": "x", "object": "chat.completion.chunk", "model": body.get("model")}
         frames = [{**chunk, "choices": [{"index": 0, "delta": message, "finish_reason": None}]},
-                  {**chunk, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}]
+                  {**chunk, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                   "usage": {"prompt_tokens": 9000, "completion_tokens": 5, "total_tokens": 9005}}]
         self._send(("".join(f"data: {json.dumps(f)}\n\n" for f in frames) + "data: [DONE]\n\n").encode(), "text/event-stream")
 
     def log_message(self, *args):
@@ -68,12 +69,15 @@ class StandIns:
         for model in (SPARK, QWEN):
             (hermes_home / "models" / f"{model}.gguf").write_bytes(b"GGUF" + bytes(64))
 
-    def config(self, main: str) -> None:
-        """Main model *main*, beside a ``providers.custom`` entry on the outside endpoint."""
+    def config(self, main: str, *, confirm_tokens: int = 0) -> None:
+        """Main model *main*, beside a ``providers.custom`` entry on the outside endpoint and an endpoint-free
+        alias ``desk`` for a local model. *confirm_tokens*: the context size above which a switch asks first."""
         model = {"llamacpp": {"provider": "llamacpp", "default": SPARK},
                  "custom:custom": {"provider": "custom:custom", "default": REMOTE_MODEL}}[main]
         (self.home / "config.yaml").write_text(json.dumps({
-            "model": {**model, "context_length": 131072},
+            "model": {**model, "context_length": 131072,
+                      **({"switch_context_confirm_tokens": confirm_tokens} if confirm_tokens else {})},
+            "model_aliases": {"desk": {"model": SPARK, "provider": "llamacpp"}},
             "providers": {"custom": {"base_url": self.custom_url, "api_key": "remote-key", "default_model": REMOTE_MODEL}},
             "agent": {"api_max_retries": 1}, "compression": {"enabled": False}, "nous": {"guest": False},
             "platform_toolsets": {"cli": []}, "auxiliary": {"title_generation": {"enabled": False}}}))

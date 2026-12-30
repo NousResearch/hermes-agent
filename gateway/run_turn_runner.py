@@ -226,6 +226,10 @@ def _resolution_failure_identity(exc: Exception, policy, runner) -> dict[str, An
     can classify OAuth vs API-key recovery instead of defaulting to "Update API key"."""
     from hermes_cli.auth import AuthError
 
+    if waiting := getattr(exc, "waiting_model", ""):
+        # Named with the model the chat still has, clients read the failure as one of a route already left.
+        from hermes_cli.providers import LLAMACPP_PROVIDER_ID
+        return {"provider": LLAMACPP_PROVIDER_ID, "model": waiting}
     auth_links = [link for link in _cause_chain(exc) if isinstance(link, AuthError)]
     if any(link.code == "no_provider_configured" for link in auth_links):
         return {"provider_missing": True}

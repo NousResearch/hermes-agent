@@ -686,16 +686,37 @@ def moves_to_managed_local(current: str, target: str, user_providers: Optional[d
     return managed(target) and not managed(current)
 
 
+def pick_moves_to_local(model: str, provider: str, current: str, config: dict[str, Any]) -> bool:
+    """``moves_to_managed_local`` for a pick as it was made, before (or without) resolving it: a direct alias
+    stands for its own provider, ``reset`` for the configured one."""
+    from hermes_cli.config import get_compatible_custom_providers
+    from hermes_cli.model_switch import MODEL_SWITCH_RESET_TOKEN, _load_direct_aliases
+    name = model.strip().lower()
+    if name == MODEL_SWITCH_RESET_TOKEN:
+        block = config.get("model")
+        provider = str(block.get("provider") or "") if isinstance(block, dict) else ""
+    elif not provider:
+        alias = _load_direct_aliases(config).get(name)
+        provider = alias.provider if alias else ""
+    return moves_to_managed_local(current, provider, config.get("providers"), get_compatible_custom_providers(config))
+
+
 def managed_local_identity(provider: str, base_url: str, requested: Any = None) -> str:
-    """*provider*, or ``llamacpp`` for a bare ``custom`` route that is the managed local server's. A chat on that
-    server reports the generic ``custom``; read by name, that is the user's ``providers.custom`` entry, so a
-    model typed in the chat went to that endpoint. *requested* is the chat's own record of the provider it runs
-    on: it still answers once the server stopped or came back on another port."""
+    """*provider*, or the name a bare ``custom`` route really runs on when the alias table folded it away:
+    ``llamacpp`` for the managed local server, ``custom:<name>`` for the user's own entry called ``llama-cpp``,
+    ``ollama``, ``vllm``... Read by name, ``custom`` is the ``providers.custom`` entry, so a model typed in the
+    chat went to that endpoint. *requested* is the chat's own record of the provider it runs on: it still answers
+    once the managed server stopped or came back on another port."""
     if (provider or "").strip().lower() != "custom" or not base_url:
         return provider
+    from hermes_cli.runtime_provider_custom import _endpoint_identity, named_entry_serving
+    name = requested.strip().lower() if isinstance(requested, str) else ""
+    if name not in ("", "custom") and normalize_provider(name) == "custom":
+        entry = named_entry_serving(name, base_url)
+        if entry is not None:
+            return custom_provider_slug(entry["name"], entry.get("provider_key", ""))
     if on_managed_local_route(requested, base_url):
         return LLAMACPP_PROVIDER_ID
-    from hermes_cli.runtime_provider_custom import _endpoint_identity
     return LLAMACPP_PROVIDER_ID if _endpoint_identity(base_url) == LLAMACPP_PROVIDER_ID else provider
 
 

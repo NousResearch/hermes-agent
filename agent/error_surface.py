@@ -45,6 +45,7 @@ _REASON_TO_LAYER = {
     "gateway_connection": LAYER_GATEWAY, "host_error": LAYER_GATEWAY, "workspace_unavailable": LAYER_GATEWAY,
     "launch_credentials_unavailable": LAYER_GATEWAY,
     "local_runtime_unavailable": LAYER_ENDPOINT,  # the managed local model server is down
+    "local_pick_pending": LAYER_ENDPOINT,  # a switch to the local model that has not taken effect
     "truncated": LAYER_PROVIDER, "empty_response": LAYER_PROVIDER, "invalid_response": LAYER_PROVIDER,
     "context_overflow": LAYER_PROVIDER,  # a bigger-window model IS the fix, so Switch provider applies
     "malformed_tool_call": LAYER_PROVIDER,  # the model cannot emit valid arguments; another model can

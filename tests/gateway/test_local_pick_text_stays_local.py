@@ -8,65 +8,206 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures.child_env import hermes_child_env
-from tests.fixtures.local_and_custom_servers import HOLD, SPARK, StandIns
+from tests.fixtures.local_and_custom_servers import HOLD, REMOTE_MODEL, SPARK, StandIns
 from tests.gateway.fixtures.local_recovery_probe import daemon, websocket
 from tests.waiting import async_wait_until
 
 
-async def _call(ws, method, **params):
-    await ws.send(json.dumps({"jsonrpc": "2.0", "id": method, "method": method, "params": params}))
-    async with asyncio.timeout(30):
-        while (message := json.loads(await ws.recv())).get("id") != method:
-            pass
-    assert "result" in message, message
-    return message["result"]
+class _Chat:
+    """One chat of a real gateway process whose outside model is answering, with Local picked meanwhile."""
+
+    def __init__(self, ws, servers, home):
+        self.ws, self.servers, self.home, self.count, self.asks, self.asked = ws, servers, home, 0, [], 0
+        self.shown, self.failed, self.sides = [], [], []
+
+    async def call(self, method, **params):
+        self.count += 1
+        await self.ws.send(json.dumps({"jsonrpc": "2.0", "id": self.count, "method": method, "params": params}))
+        async with asyncio.timeout(60):
+            while (message := json.loads(await self.ws.recv())).get("id") != self.count:
+                self._seen(message)
+        assert "result" in message, message
+        return message["result"]
+
+    def _seen(self, message):
+        params = message.get("params") or {}
+        if params.get("type") == "btw.complete":
+            self.sides.append(params["payload"]["text"])
+        if params.get("type") == "message.complete" and "error_surface" in params["payload"]:
+            self.failed.append(params["payload"]["error_surface"])
+        if params.get("type") == "session.info" and "model" in params["payload"]:
+            self.shown.append(params["payload"]["model"])
+        if params.get("type") == "session.updated" and params["payload"].get("status") == "confirmation_required":
+            self.asks.append(params["payload"])
+
+    async def model(self, **payload):
+        return await self.mutate("model", **payload)
+
+    async def mutate(self, operation, **payload):
+        snap = await self.call("session.resume", session_id=self.sid)
+        return await self.call("session.mutate", session_id=self.sid, request_id=f"pick-{self.count}", operation=operation,
+                               payload=payload, expected_revision=snap["revision"],
+                               expected_generation=snap["execution_generation"])
+
+    async def open(self, **pick):
+        self.sid = (await self.call("session.create", source="tui", request_id="chat", toolsets=[]))["session_id"]
+        await self.turn("WARM")
+        await self.call("prompt.submit", session_id=self.sid, input_id="held", text=HOLD)
+        assert await asyncio.to_thread(self.servers.custom.held.wait, 30)
+        assert (await self.model(**pick))["status"] == "deferred"
+
+    def _settled(self, name):
+        with sqlite3.connect(self.home / "state.db") as db:
+            row = db.execute("SELECT status FROM session_admissions WHERE request_id=?", (name,)).fetchone()
+        return row and row[0] == "terminal"
+
+    async def settle(self, name):
+        await async_wait_until(lambda: self._settled(name), timeout=60, what=name)
+        await self.call("session.resume", session_id=self.sid)  # reads the events up to here
+
+    async def asked_since(self):
+        """An ask from after ``self.asked`` arrived (each attach asks again)."""
+        await self.call("session.resume", session_id=self.sid)
+        return len(self.asks) > self.asked
+
+    async def side_answered(self):
+        await self.call("session.resume", session_id=self.sid)
+        return self.sides
+
+    async def turn(self, name):
+        await self.call("prompt.submit", session_id=self.sid, input_id=name, text=name)
+        await self.settle(name)
+        self.asked = len(self.asks)  # an earlier ask is stale: the turn moved the chat's revision
+
+    async def finish_reply(self):
+        """A follow-up queued behind the reply runs at the boundary the pick is applied at."""
+        await self.call("prompt.submit", session_id=self.sid, input_id="PRIVATE queued", text="PRIVATE queued")
+        self.servers.custom.release.set()
+        await self.settle("PRIVATE queued")
 
 
-@pytest.mark.platforms("linux")
-def test_local_picked_during_a_reply_takes_the_chat_to_local_even_when_it_is_off(tmp_path):
+@pytest.fixture
+def gateway_chat(tmp_path):
+    """``run(drive, confirm_tokens=…)``: *drive* a ``_Chat`` on a gateway of its own; restarts by running again."""
     root, home, user = Path(__file__).resolve().parents[2], tmp_path / "state", tmp_path / "user"
     home.mkdir(mode=0o700)
     user.mkdir()
     servers = StandIns(home)
-    servers.config("custom:custom")
     env = hermes_child_env(("PATH", "LANG", "TZ"))
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root), PYTHONUNBUFFERED="1")
 
-    def settled(name):
-        with sqlite3.connect(home / "state.db") as db:
-            row = db.execute("SELECT status FROM session_admissions WHERE request_id=?", (name,)).fetchone()
-        return row and row[0] == "terminal"
+    def run(drive, *, confirm_tokens=0):
+        servers.config("custom:custom", confirm_tokens=confirm_tokens)
 
-    async def turn(ws, sid, name):
-        await _call(ws, "prompt.submit", session_id=sid, input_id=name, text=name)
-        await async_wait_until(lambda: settled(name), timeout=60, what=name)
-
-    async def drive(desc):
-        async with websocket(home, desc) as ws:
-            sid = (await _call(ws, "session.create", source="tui", request_id="chat", toolsets=[]))["session_id"]
-            await _call(ws, "prompt.submit", session_id=sid, input_id="held", text=HOLD)
-            assert await asyncio.to_thread(servers.custom.held.wait, 30)
-            snap = await _call(ws, "session.resume", session_id=sid)
-            picked = await _call(ws, "session.mutate", session_id=sid, request_id="pick", operation="model",
-                                 payload={"model": SPARK, "provider": "llamacpp"}, expected_revision=snap["revision"],
-                                 expected_generation=snap["execution_generation"])
-            assert picked["status"] == "deferred", picked
-            # One follow-up already queued behind the reply, one sent after it.
-            await _call(ws, "prompt.submit", session_id=sid, input_id="PRIVATE queued", text="PRIVATE queued")
-            servers.custom.release.set()
-            await async_wait_until(lambda: settled("PRIVATE queued"), timeout=60, what="the queued follow-up")
-            await turn(ws, sid, "PRIVATE later")
-            assert "PRIVATE" not in servers.custom_text()
-            servers.start_local()
-            await turn(ws, sid, "PRIVATE with the server on")
-        assert "PRIVATE with the server on" in servers.local_text()
-        assert "PRIVATE" not in servers.custom_text()
-
-    try:
+        async def session(desc):
+            async with websocket(home, desc) as ws:
+                await drive(_Chat(ws, servers, home))
         with daemon(root, home, env, barrier=False) as (_, desc):
-            asyncio.run(drive(desc))
-    finally:
-        servers.close()
+            asyncio.run(session(desc))
+    yield servers, run
+    servers.close()
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("pick", [{"model": SPARK, "provider": "llamacpp"}, {"model": "desk"}], ids=["model", "alias"])
+def test_local_picked_during_a_reply_with_its_server_off(gateway_chat, pick):
+    servers, run = gateway_chat
+
+    async def drive(chat):
+        await chat.open(**pick)
+        await chat.finish_reply()
+        await chat.turn("PRIVATE later")
+        await chat.call("prompt.btw", session_id=chat.sid, text="PRIVATE side question")
+        await async_wait_until(chat.side_answered, timeout=30, what="the side question's answer")
+        assert chat.sides[0].startswith("error: ") and "local model" in chat.sides[0], chat.sides
+        assert "PRIVATE" not in servers.custom_text()
+        servers.start_local()
+        await chat.turn("PRIVATE with the server on")
+        assert "PRIVATE with the server on" in servers.local_text()
+        assert f'"model": "{SPARK}"' in servers.local_text().replace('":"', '": "')  # never the alias itself
+        assert "PRIVATE" not in servers.custom_text()
+    run(drive)
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("server", ["off", "on"])
+def test_a_local_pick_that_needs_a_confirmation_holds_every_message(gateway_chat, server):
+    """A chat above ``model.switch_context_confirm_tokens``: asked, unanswered (or declined, which sends nothing)."""
+    servers, run = gateway_chat
+    if server == "on":
+        servers.start_local()
+
+    async def drive(chat):
+        await chat.open(model=SPARK, provider="llamacpp")
+        await chat.finish_reply()
+        await chat.turn("PRIVATE unanswered")
+        # Announced once: each repeat after a stopped turn made Desktop reload the chat and drop the error card.
+        assert chat.shown[-1] == SPARK and chat.shown.count(SPARK) == 1, chat.shown
+        # The failure names the model the chat waits for: named with the old one, Desktop dropped its card.
+        assert chat.failed[-1]["model"] == SPARK and chat.failed[-1]["code"] == {
+            "off": "local_runtime_unavailable", "on": "local_pick_pending"}[server], chat.failed
+        with sqlite3.connect(chat.home / "state.db") as db:  # what a restarted gateway has to go by
+            assert db.execute("SELECT 1 FROM state_meta WHERE key LIKE 'gateway.deferred_pick.%'").fetchone()
+        assert "PRIVATE" not in servers.custom_text()
+        if server == "off":
+            servers.start_local()
+            await chat.turn("PRIVATE server back, not confirmed")
+        assert "PRIVATE" not in servers.custom_text() + servers.local_text()
+        await async_wait_until(chat.asked_since, timeout=30, what="the ask after the last message")
+        ask = chat.asks[-1]
+        assert ask["target_model"] == SPARK and "committed_model" not in ask
+        # Desktop marks the chat read (a sidebar write) as the turn ends, which must not make the user's answer stale.
+        await chat.mutate("sidebar", pinned=True)
+        confirmed = await chat.model(**ask["payload"], confirm=ask["confirm"])
+        assert confirmed.get("status") != "confirmation_required", "the ask was stale when it was answered"
+        await chat.turn("PRIVATE confirmed")
+        assert "PRIVATE confirmed" in servers.local_text() and "PRIVATE" not in servers.custom_text()
+    run(drive, confirm_tokens=100)
+
+
+@pytest.mark.platforms("linux")
+def test_another_model_or_a_reset_releases_a_held_chat(gateway_chat):
+    servers, run = gateway_chat
+
+    async def drive(chat):
+        await chat.open(model=SPARK, provider="llamacpp")
+        await chat.finish_reply()
+        assert "PRIVATE queued" not in servers.custom_text()
+        await chat.model(model="reset")  # the configured model is the one the chat still has
+        await chat.turn("for the remote model")
+        assert "for the remote model" in servers.custom_text()
+    run(drive)
+
+
+@pytest.mark.parametrize("outcome", ["crash", "busy", "refused"])
+def test_no_reason_a_local_pick_did_not_commit_lets_the_turn_through(monkeypatch, outcome):
+    from types import SimpleNamespace
+
+    from gateway import session_deferred_pick as deferred
+    from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
+    pick = {"application_id": "a", "payload": {"model": SPARK, "provider": "llamacpp"}}
+
+    async def stored(*_a, **_k):
+        return SimpleNamespace(stored="raw", pick=pick)
+
+    async def commit(*_a, **_k):
+        return {"crash": {"status": "refused", "reason": "model_resolution_failed"}, "busy": None,
+                "refused": {"status": "refused", "reason": "invalid_params"}}[outcome]
+
+    async def forget(*_a, **_k):
+        raise AssertionError("the pick was dropped")
+    runtime = SimpleNamespace(deferred_pick=stored, forget_deferred_pick=forget)
+    monkeypatch.setattr("gateway.session_persistence.authority_persistence", lambda _a: SimpleNamespace(
+        aio=SimpleNamespace(runtime=runtime), scope=SimpleNamespace(profile_dir=None)))
+    monkeypatch.setattr("gateway.session_policy.policy_for_source", lambda *_a: SimpleNamespace(
+        effective=lambda *_a, **_k: ({"model": {"provider": "custom:custom"}}, REMOTE_MODEL)))
+    monkeypatch.setattr("gateway.session_local.load_profile_config", lambda _h: {})
+    monkeypatch.setattr("gateway.session_local.publish_local_session_info", lambda *_a: None)
+    monkeypatch.setattr(deferred, "_commit", commit)
+    live = SimpleNamespace(source=None, reask_pick=False, local_pick=None)
+    ref = SimpleNamespace(session_id="s")
+    asyncio.run(deferred._apply_pick(SimpleNamespace(runner=None), ref, live, {"admission_id": "m"}))
+    assert isinstance(live.local_pick[1], LocalRuntimeUnavailableError)
 
 
 def test_a_messaging_chat_on_local_is_not_answered_by_the_default_route(tmp_path, monkeypatch):

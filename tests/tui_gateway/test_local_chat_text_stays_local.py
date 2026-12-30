@@ -178,3 +178,25 @@ def test_an_open_chat_does_not_fall_back_when_the_default_became_local(rig):
         refused = app.turn(sid, text)
         assert "PRIVATE" not in servers.custom_text()
         assert refused["status"] == "error"
+
+
+@pytest.mark.platforms("linux")
+def test_a_queued_local_pick_that_needs_a_confirmation_holds_the_message(rig):
+    """The context passed the confirmation limit during the reply, after the pick was accepted."""
+    servers, start = rig
+    servers.config("custom:custom", confirm_tokens=100)
+    servers.start_local()
+    app = start()
+    sid = app.call("session.create", cols=80)["result"]["session_id"]
+    app.send(sid, HOLD)
+    assert servers.custom.held.wait(60)
+    pick = f"{SPARK} --provider llamacpp --session"
+    assert app.call("config.set", session_id=sid, key="model", value=pick)["result"]["deferred"] is True
+    servers.custom.release.set()
+    app.reply()
+    refused = app.turn(sid, "PRIVATE one")
+    assert "PRIVATE" not in servers.custom_text()
+    assert refused["status"] == "error" and refused["error_surface"]["code"] == "local_pick_pending", refused
+    app.call("config.set", session_id=sid, key="model", value=pick, confirm_expensive_model=True)
+    assert app.turn(sid, "PRIVATE two")["text"] == "answered by local"
+    assert "PRIVATE" not in servers.custom_text()

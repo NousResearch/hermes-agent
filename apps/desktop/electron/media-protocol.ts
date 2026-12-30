@@ -62,6 +62,15 @@ export interface MediaProtocolDependencies {
   resolveRemoteConnection: (scope: MediaRemoteScope) => Promise<MediaRemoteConnection>
 }
 
+/**
+ * Fetch options for a clip request to a gateway. A redirect fails the request: Chromium keeps custom
+ * headers when it follows one to another origin, so the session token and the connection's own access
+ * headers would reach whatever host the answer names. The gateway serves clips itself, never by redirect.
+ */
+export function remoteMediaFetchInit(credentials: 'include' | 'omit', headers: Headers, method: MediaRequestMethod) {
+  return { bypassCustomProtocolHandlers: true, credentials, headers, method, redirect: 'error' as const }
+}
+
 function parseMediaProtocolTarget(rawUrl: string): MediaProtocolTarget {
   const url = new URL(rawUrl)
   const mode = url.hostname as MediaProtocolMode

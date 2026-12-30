@@ -428,7 +428,7 @@ import {
 } from './managed-ssh-update'
 import { registerMcpOauthCallbackIpc } from './mcp-oauth-callback-ipc'
 import { isMediaCapturePermission } from './media-capture-permission'
-import { createMediaProtocolHandler, MEDIA_PROTOCOL, mediaProtocolDownloadName } from './media-protocol'
+import { createMediaProtocolHandler, MEDIA_PROTOCOL, mediaProtocolDownloadName, remoteMediaFetchInit } from './media-protocol'
 import { fetchLocalMedia } from './media-range'
 import { createMinimizeToTray } from './minimize-to-tray'
 import {
@@ -1833,12 +1833,7 @@ function registerMediaProtocol(): void {
     // Electron's file:// loader ignores Range, which prevents video seeking.
     fetchLocal: fetchLocalMedia,
     fetchRemote: (url, headers, method) =>
-      electronNet.fetch(url, {
-        bypassCustomProtocolHandlers: true,
-        credentials: 'omit',
-        headers,
-        method
-      }),
+      electronNet.fetch(url, remoteMediaFetchInit('omit', headers, method)),
     fetchRemoteWithCookies: (url, headers, method) => {
       const oauthSession = getOauthSessionForUrl(url)
 
@@ -1846,12 +1841,7 @@ function registerMediaProtocol(): void {
         throw new Error('OAuth session partition is unavailable.')
       }
 
-      return oauthSession.fetch(url, {
-        bypassCustomProtocolHandlers: true,
-        credentials: 'include',
-        headers,
-        method
-      })
+      return oauthSession.fetch(url, remoteMediaFetchInit('include', headers, method))
     },
     resolveLocalFile: async filePath => {
       // On a Windows host with a WSL backend the media path arrives as a

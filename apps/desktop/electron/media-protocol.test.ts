@@ -1,4 +1,6 @@
 import { mkdtemp, writeFile } from 'node:fs/promises'
+import { createServer, type RequestListener } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -11,7 +13,8 @@ import {
   type MediaProtocolDependencies,
   mediaProtocolDownloadName,
   mediaRequestHeaders,
-  remoteMediaEndpoint
+  remoteMediaEndpoint,
+  remoteMediaFetchInit
 } from './media-protocol'
 import { fetchLocalMedia } from './media-range'
 import { sshGatewayConnectionDescriptor } from './ssh-gateway-attach'
@@ -649,6 +652,58 @@ describe('createMediaProtocolHandler', () => {
       expect(mint.mock.calls).toEqual([['native-http', 'research']])
     } finally {
       unregister()
+    }
+  })
+
+  it.each(['token', 'bearer', 'cookie'])('never follows a gateway redirect with its %s credentials', async auth => {
+    const listen = async (handler: RequestListener) => {
+      const server = createServer(handler)
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+
+      return { origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, server }
+    }
+
+    const elsewhere = vi.fn()
+
+    const other = await listen((req, res) => {
+      elsewhere(req.headers)
+      res.end('other host')
+    })
+
+    const gateway = await listen((req, res) => {
+      if (req.url?.includes('moved')) {
+        res.writeHead(302, { location: `${other.origin}/clip.mp4` }).end()
+      } else {
+        res.end('clip')
+      }
+    })
+
+    try {
+      const handler = createMediaProtocolHandler(
+        dependencies({
+          ensureRemoteBearer: vi.fn(async () => (auth === 'bearer' ? 'native-access-token' : null)),
+          fetchRemote: (url, headers, method) => fetch(url, remoteMediaFetchInit('omit', headers, method)),
+          fetchRemoteWithCookies: (url, headers, method) =>
+            fetch(url, remoteMediaFetchInit('include', headers, method)),
+          resolveRemoteConnection: vi.fn(async () => ({
+            authMode: auth === 'token' ? ('token' as const) : ('oauth' as const),
+            baseUrl: gateway.origin,
+            headers: { 'x-access-proxy': 'proxy-secret' },
+            mode: 'remote' as const,
+            token: 'secret'
+          }))
+        })
+      )
+
+      const direct = await handler(request('hermes-media://remote/%2Ftmp%2Fclip.mp4'))
+      expect(await direct.text()).toBe('clip')
+
+      const redirected = await handler(request('hermes-media://remote/%2Ftmp%2Fmoved.mp4'))
+      expect(redirected.status).toBe(502)
+      expect(elsewhere).not.toHaveBeenCalled()
+    } finally {
+      gateway.server.close()
+      other.server.close()
     }
   })
 

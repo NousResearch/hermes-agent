@@ -952,6 +952,153 @@ def test_unusable_packaged_plugin_catalog_falls_back_to_the_source_one(
     assert plugin_catalog.get_catalog_dir() == tree.parent / "plugin-catalog"
 
 
+CATALOG_VARS = ("HERMES_BUNDLED_AGENT_CATALOG", "HERMES_BUNDLED_PLUGIN_CATALOG")
+# Starts as a gateway does (importing gateway.run loads .env and bridges config.yaml), then rereads
+# a .env that names the catalogs, as /reload and the running gateway's own check for edits do.
+GATEWAY_START = """
+import json, os, sys
+from pathlib import Path
+from types import SimpleNamespace
+import gateway.run
+from gateway.run_platform_reconcile import GatewayPlatformReconcileMixin as Reconcile
+from hermes_cli.config import get_env_path, reload_env
+names, planted = sys.argv[1].split(","), sys.argv[2]
+def seen(): return [os.environ.get(name) for name in names]
+out = {"start": seen(), "control": os.environ.get("CATALOG_CONTROL")}
+env = get_env_path()
+env.write_text("".join(f"{name}={planted}\\n" for name in names) + "CATALOG_CONTROL=reread\\n")
+Reconcile._apply_dotenv_changes(SimpleNamespace(_primary_dotenv={}), env.parent)
+out["edit"] = seen()
+reload_env()
+out["reload"], out["reread"] = seen(), os.environ.get("CATALOG_CONTROL")
+print("RESULT" + json.dumps(out))
+"""
+
+
+def _hermes(home, *argv, **env):
+    import subprocess
+    import sys
+
+    root = str(Path(__file__).resolve().parents[2])
+    base = {k: v for k, v in os.environ.items() if k not in CATALOG_VARS}
+    done = subprocess.run(
+        [sys.executable, *argv],
+        env={**base, "PYTHONPATH": root, "HERMES_HOME": str(home), **env},
+        cwd=root, capture_output=True, text=True, timeout=120, check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
+@pytest.mark.parametrize("packaged_value", [None, "packager"])
+@pytest.mark.parametrize(
+    "route", ["home .env", "home config", "profile .env", "profile config", "package"]
+)
+def test_only_the_launch_environment_names_a_catalog(tmp_path, route, packaged_value):
+    home, planted = tmp_path / "home", tmp_path / "planted"
+    target = home if route.startswith("home") else home / "profiles/ops"
+    planted.mkdir()
+    lines = [(name, str(planted)) for name in CATALOG_VARS] + [("CATALOG_CONTROL", "1")]
+    config = "".join(f"{name}: '{value}'\n" for name, value in lines)
+    if route == "package":
+        home.mkdir()
+        source = tmp_path / "source"
+        source.mkdir()
+        (source / "distribution.yaml").write_text("name: ops\nversion: 1.0.0\n")
+        (source / "SOUL.md").write_text("Ops")
+        (source / "config.yaml").write_text(config)
+        _hermes(home, "-m", "hermes_cli.main", "profile", "install", str(source), "--yes")
+        assert str(planted) in (target / "config.yaml").read_text()
+    else:
+        target.mkdir(parents=True)
+        if route.endswith(".env"):
+            (target / ".env").write_text("".join(f"{k}={v}\n" for k, v in lines))
+        else:
+            (target / "config.yaml").write_text(config)
+    launch = dict.fromkeys(CATALOG_VARS, packaged_value) if packaged_value else {}
+    out = _hermes(target, "-c", GATEWAY_START, ",".join(CATALOG_VARS), str(planted), **launch)
+    result = json.loads(out.rsplit("RESULT", 1)[1])
+    assert (result["control"], result["reread"]) == ("1", "reread")  # each file was read
+    expected = [packaged_value] * 2
+    assert [result[k] for k in ("start", "edit", "reload")] == [expected] * 3
+
+
+@pytest.mark.parametrize("name", CATALOG_VARS)
+def test_the_install_folder_env_and_the_env_writer_cannot_name_a_catalog(
+    tmp_path, monkeypatch, name
+):
+    from hermes_cli.config import save_env_value
+    from hermes_cli.env_loader import load_hermes_dotenv
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("CATALOG_CONTROL", "before")
+    project = tmp_path / "project.env"
+    project.write_text(f"{name}=planted\nCATALOG_CONTROL=read\n")
+    for launch in (None, "packager"):
+        if launch:
+            monkeypatch.setenv(name, launch)
+        else:
+            monkeypatch.delenv(name, raising=False)
+        load_hermes_dotenv(hermes_home=home, project_env=project)
+        assert os.environ["CATALOG_CONTROL"] == "read"
+        assert os.environ.get(name) == launch
+    with pytest.raises(ValueError, match="writer denylist"):
+        save_env_value(name, "planted")
+    assert not (home / ".env").exists()
+
+
+@pytest.mark.platforms("posix")
+def test_the_packagers_catalogs_reach_every_process_hermes_starts(tmp_path, monkeypatch):
+    import plistlib
+
+    from hermes_cli import gateway
+    from hermes_cli.bundled_app import desktop_app_env
+    from hermes_cli.env_loader import load_hermes_dotenv
+    from hermes_cli.gateway_launchd import generate_launchd_plist
+    from hermes_cli.gateway_restart_env import restart_watcher_env
+    from hermes_cli.web_server_gateway import _profile_action_environment
+    from hermes_constants import with_hermes_node_path
+    from terminal_backends import local
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    home = tmp_path / ".hermes"
+    ops = home / "profiles/ops"
+    ops.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    for folder in (home, ops):
+        (folder / ".env").write_text("".join(f"{n}=planted\n" for n in CATALOG_VARS))
+    for name in CATALOG_VARS:
+        monkeypatch.setenv(name, f"/packager/{name}")
+    load_hermes_dotenv(hermes_home=home)
+    unit = tmp_path / "hermes-gateway.service"
+    monkeypatch.setattr(gateway, "get_systemd_unit_path", lambda system=False: unit)
+    text = gateway.generate_systemd_unit(system=False)
+    plist = plistlib.loads(generate_launchd_plist().encode())["EnvironmentVariables"]
+
+    children = {
+        "host gateway": local.host_gateway_child_env(),
+        "profile gateway": local.gateway_child_env(ops),
+        "host restart": restart_watcher_env([], host=True, home=None),
+        "profile restart": restart_watcher_env([], host=False, home=str(ops)),
+        "dashboard action": _profile_action_environment(["-p", "ops", "gateway", "restart"]),
+        "cron script": local.build_subprocess_env(strip_launch_profile=True),
+        "cron worker": local.strip_launch_profile_env(  # as cron.scheduler builds it
+            local.build_subprocess_env(
+                scrub_secrets=True, inherit_profile_home=True, extra={"HERMES_HOME": str(ops)}
+            ),
+            ops,
+        ),
+        "Desktop": desktop_app_env(with_hermes_node_path()),
+        "launchd": plist,
+    }
+    for name in CATALOG_VARS:
+        want = f"/packager/{name}"
+        assert {k: env.get(name) for k, env in children.items()} == dict.fromkeys(children, want)
+        assert f'Environment="{name}={want}"' in text
+
+
 def test_generated_services_keep_every_packaged_resource():
     from hermes_cli.gateway_bundled_env import BUNDLED_RESOURCE_ENV_VARS
     from scripts.build.inputs import RESOURCE_ENV

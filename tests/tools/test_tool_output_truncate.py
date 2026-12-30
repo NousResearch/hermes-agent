@@ -71,7 +71,7 @@ def test_text_within_budget_passes_through_untouched(size):
 
 
 @pytest.mark.platforms("posix")
-def test_a_cell_gets_terminal_output_whole_and_a_direct_call_does_not():
+def test_a_cell_gets_terminal_output_whole_and_a_direct_call_does_not(monkeypatch):
     """A cut inside a script lands mid-value and breaks its parser; the cell's stdout cap bounds the context."""
     from tools.code_execution_rpc import dispatch_sandbox_call
     command = "printf '[\"'; head -c 150000 /dev/zero | tr '\\0' a; printf '\"]'"
@@ -80,3 +80,7 @@ def test_a_cell_gets_terminal_output_whole_and_a_direct_call_does_not():
     assert "full_output_path" not in in_cell
     direct = json.loads(handle_function_call("terminal", {"command": command}, task_id="cell-output"))
     assert _NOTICE.search(direct["output"]) and len(direct["output"]) <= 50_000
+    for chosen in (20_000, 120_000):  # a limit the user set holds inside a script too
+        monkeypatch.setattr("tools.results.get_max_bytes", lambda chosen=chosen: chosen)
+        in_cell = json.loads(dispatch_sandbox_call("terminal", {"command": command}, "cell-output"))
+        assert _NOTICE.search(in_cell["output"]) and len(in_cell["output"]) <= chosen

@@ -16,6 +16,8 @@ from agent.interrupt_control import note_model_response
 from agent.provider_projection import splice_provider_projection
 from agent.reasoning_carriers import typed_block_reasoning
 from agent.reasoning_promotion import is_signed_thinking_block
+from agent.redact import redact_for_egress
+from agent.redaction.cut import clean_cut
 from agent.think_scrubber import THINK_TAG_NAMES
 from agent.trajectory import has_incomplete_scratchpad
 from agent.turn_truncation import (
@@ -192,7 +194,9 @@ def _relay_thinking(agent: Any, content: str, assistant_message: Any = None) -> 
     parent display; a top-level agent with a structured callback gets ``reasoning.available``
     carrying extracted reasoning only — never the visible reply (#132477)."""
     _think_text = _REASONING_TAG_RE.sub('', (content or "").strip()).strip()
-    first_line = _think_text.split('\n')[0][:80] if _think_text else ""
+    # Cut in front of a secret, never through it: whoever shows the text can then still recognise and mask it.
+    first_line = _think_text.split('\n')[0]
+    first_line = first_line[:clean_cut(first_line, 80, redact_for_egress, keep="head")]
 
     if getattr(agent, '_delegate_depth', 0) > 0:
         # Subagent lane: an activity preview for the parent, never a reasoning block.
@@ -212,8 +216,11 @@ def _relay_thinking(agent: Any, content: str, assistant_message: Any = None) -> 
     reasoning_text = _reasoning_preview(agent, content, assistant_message)
     if not reasoning_text:
         return
+    reasoning_text = reasoning_text[:clean_cut(reasoning_text, 500, redact_for_egress, keep="head")]
+    if not reasoning_text:  # it starts with a secret longer than the cut
+        return
     try:
-        agent.tool_progress_callback("reasoning.available", "_thinking", reasoning_text[:500], None)
+        agent.tool_progress_callback("reasoning.available", "_thinking", reasoning_text, None)
     except Exception:
         pass
 

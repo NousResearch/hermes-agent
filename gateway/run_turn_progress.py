@@ -11,11 +11,14 @@ import threading
 import time
 from contextlib import suppress
 from datetime import datetime
+from functools import partial
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from agent.i18n import t
 from agent.interrupt_compat import _accepts_keyword
 from agent.compaction.assembly import strip_stale_dangerous_confirmations
+from agent.redact import redact_for_egress
+from agent.redact_phone_policy import chat_keeps_phone_numbers, redact_for_chat_egress
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
@@ -191,6 +194,20 @@ def publish_worker_tool_event(authority, session_id, generation, frame) -> bool:
     return True
 
 
+_LABEL_ARG_CHARS = 10_000  # a shortened label may link to its whole URL (Discord: 2,000 characters a message)
+
+
+def _chat_safe_args(args: Any, *, whole: bool = False) -> Any:
+    """Tool-call arguments as a chat may show them: secrets masked, also under their own key, before any cut.
+    Holds with ``security.redact_secrets`` off, like the reply itself. One-line labels need no more than
+    ``_LABEL_ARG_CHARS``, and masking a whole written file takes seconds; ``whole`` (verbose) keeps all."""
+    if not args:
+        return args
+    from agent.redaction.tool_args import hide_tool_args
+    hide = partial(redact_for_egress, keep_phone_numbers=chat_keeps_phone_numbers())
+    return hide_tool_args(args, hide, limit=None if whole else _LABEL_ARG_CHARS)
+
+
 def tool_log_line(ts: str, tool_name: str, preview: str | None) -> str:
     """One ``tool_progress: log`` line: ``<ts>  <tool>: "<preview>"``.
 
@@ -286,7 +303,7 @@ class GatewayTurnProgressMixin:
         if event_type == "_thinking" or tool_name == "_thinking":
             thinking_text = (preview if tool_name == "_thinking" else tool_name) if ctx._thinking_enabled else None
             if thinking_text:
-                ctx.progress_queue.put(t("gateway.progress.thinking_prefix", text=thinking_text))
+                ctx.progress_queue.put(t("gateway.progress.thinking_prefix", text=redact_for_chat_egress(thinking_text)))
             return
         # Native task cards consume the ID-bearing tool_start/tool_complete callbacks instead;
         # name-correlated text events would duplicate cards and mispair concurrent same-tool calls.
@@ -325,7 +342,8 @@ class GatewayTurnProgressMixin:
             from agent.subagents.spawn import SUBAGENT_FAILURE_STATUSES, format_subagent_failure_line
             if status in SUBAGENT_FAILURE_STATUSES and ctx._run_still_current():
                 line = format_subagent_failure_line(
-                    kwargs.get("goal"), status, error=kwargs.get("summary") or preview,
+                    redact_for_chat_egress(kwargs.get("goal") or ""), status,
+                    error=redact_for_chat_egress(kwargs.get("summary") or preview or ""),
                     duration_seconds=kwargs.get("duration_seconds"), failure_reason=kwargs.get("failure_reason"),
                 )
                 render_notification(
@@ -344,7 +362,7 @@ class GatewayTurnProgressMixin:
         try:
             if event_type == "tool.started" and tool_name and ctx._run_still_current():
                 from agent.display import build_status_phrase
-                adapter.set_status_text(ctx.source.chat_id, build_status_phrase(tool_name, args if ctx._live_status_mode == "full" else None))
+                adapter.set_status_text(ctx.source.chat_id, build_status_phrase(tool_name, _chat_safe_args(args) if ctx._live_status_mode == "full" else None))
             elif event_type == "tool.completed":
                 # Between tools the model is genuinely "thinking" again — revert to the static default.
                 adapter.set_status_text(ctx.source.chat_id, None)
@@ -407,6 +425,7 @@ class GatewayTurnProgressMixin:
             from agent.display import get_tool_verb
             verb = get_tool_verb(tool_name)
             return f"{emoji} {verb}…" if verb else t("gateway.progress.tool_pending", emoji=emoji, tool=tool_name)
+        args, preview = _chat_safe_args(args, whole=ctx.progress_mode == "verbose"), redact_for_chat_egress(preview) if preview else preview
         try:
             adapter = self._runner._delivery_adapter_for(ctx.source)
         except Exception:
@@ -1231,7 +1250,7 @@ class GatewayTurnProgressMixin:
         name = str(tool_name or "tool")
         self._ctx.progress_queue.put({
             "type": "tool.started", "tool_call_id": str(call_id or ""), "tool_name": name,
-            "preview": build_tool_preview(name, args or {}, max_len=64) or "",
+            "preview": build_tool_preview(name, _chat_safe_args(args) or {}, max_len=64) or "",
         })
 
     def native_tool_complete_callback(self, call_id, tool_name, args, result):

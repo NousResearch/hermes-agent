@@ -9,6 +9,7 @@ import functools
 import json
 import logging
 import os
+import re
 import threading
 import time
 from contextlib import suppress
@@ -18,8 +19,10 @@ from typing import Any, Callable, Dict, List, Protocol, runtime_checkable
 from agent.display import redact_tool_args_for_display
 from agent.provider_error_resets import responses_reset_fields
 from agent.reasoning_summaries import redact_reasoning_fields
-from agent.redact import redact_sensitive_text
+from agent.redact import redact_for_egress, redact_sensitive_text
 from agent.redact_phone_policy import redact_assistant_reply
+from agent.redaction.cut import clean_cut
+from agent.redaction.tool_args import hide_tool_args
 from agent.review_signals import restart_skill_review_count
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
 from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAME
@@ -349,6 +352,8 @@ _STABLE_ID_PREFIXES = {"commandExecution": "exec", "fileChange": "apply_patch"}
 _MCP_LIKE_ITEM_TYPES = {"mcpToolCall", "dynamicToolCall"}
 # Item types whose preview is the first 120 chars of one string field.
 _PREVIEW_FIELDS = {"commandExecution": "command", "webSearch": "query"}
+# A line break, tab or other control character as JSON writes it; group 1 is an escaped backslash, which stays.
+_JSON_BREAK_RE = re.compile(r"(\\\\)|\\(?:[nrtbf]|u00[01][0-9a-f])")
 
 
 def _delta_text(params: dict) -> str:
@@ -386,6 +391,11 @@ def _codex_item_to_args(item: dict) -> dict:
     return {"query": item.get("query") or ""} if item_type == "webSearch" else {}
 
 
+def _cut_preview(text: str) -> str:
+    """The first 120 characters, less when a secret crosses that end: its first part would not be recognised."""
+    return text[:clean_cut(text, 120, redact_for_egress, keep="head")]
+
+
 def _codex_item_to_preview(item: dict, args: dict | None = None) -> Any:
     """Short preview for the tool.started bubble; None when nothing useful (UI tolerates None).
 
@@ -393,7 +403,7 @@ def _codex_item_to_preview(item: dict, args: dict | None = None) -> Any:
     item_type = item.get("type") or ""
     if item_type in _PREVIEW_FIELDS:
         source = args if args is not None else item
-        return (source.get(_PREVIEW_FIELDS[item_type]) or "")[:120] or None
+        return _cut_preview(source.get(_PREVIEW_FIELDS[item_type]) or "") or None
     if item_type == "fileChange":
         paths = [c.get("path") for c in _item_changes(item) if c.get("path")]
         return (", ".join(paths[:3]) + (f", +{len(paths) - 3} more" if len(paths) > 3 else "")) if paths else None
@@ -401,7 +411,12 @@ def _codex_item_to_preview(item: dict, args: dict | None = None) -> Any:
         args = args if args is not None else item.get("arguments") or {}
         if isinstance(args, dict) and args:
             with suppress(TypeError, ValueError):
-                return json.dumps(args, ensure_ascii=False)[:120]
+                # Masked first: the JSON form and the cut can both hide a secret from whoever shows the preview.
+                hide = functools.partial(redact_for_egress, keep_phone_numbers=True)  # each surface has its own rule
+                shown = json.dumps(hide_tool_args(args, hide, limit=1_000), ensure_ascii=False)
+                # The preview is one line, and a space keeps what follows a line break readable for that rule: in
+                # ``\n+1415...`` the letter hides the number, in ``PASSWORD=***\nmake`` it ties the word to the mask.
+                return _cut_preview(_JSON_BREAK_RE.sub(lambda m: m[1] or " ", shown))
     return None
 
 

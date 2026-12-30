@@ -16,6 +16,8 @@ preview intact.
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from agent.agent_runtime_helpers import extract_reasoning
 from agent.turn_response_intake import normalize_model_response
 
@@ -78,3 +80,24 @@ def test_inline_thinking_block_is_relayed_without_the_reply():
         content="<REASONING_SCRATCHPAD>plan step one</REASONING_SCRATCHPAD>\nThe answer is 42.",
     )
     assert calls == [("reasoning.available", "_thinking", "plan step one", None)]
+
+
+@pytest.mark.parametrize("depth, limit", [(1, 80), (0, 500)])
+def test_the_relayed_text_is_never_cut_through_a_secret(depth, limit):
+    """A chat masks what it gets, and cannot recognise the first few characters of a key."""
+    key = "sk-" + "proj-" + "Ab3dE6fG9h" * 4
+    lead = "word " * (limit // 5 - 2)
+    [call] = _run(_Agent(depth), content="", reasoning=f"{lead}{key} and more") if not depth else \
+        _run(_Agent(depth), content=f"{lead}{key} and more")
+    assert call[2 if not depth else 1] == lead
+    plain = "word " * 200
+    [call] = _run(_Agent(depth), content=plain if depth else "", reasoning=None if depth else plain)
+    assert call[2 if not depth else 1].strip() == plain[:limit].strip()
+
+
+@pytest.mark.parametrize("text", [
+    "https://example.test/" + "p/" * 235 + "sk-" + "proj-" + "Ab3dE6fG9h" * 4,  # one word: no place to cut before the key
+    "-----BEGIN RSA " + "PRIVATE KEY-----\n" + ("MIIEpAIBAAKCAQEA7Yx" + "b" * 44 + "\n") * 20,
+])
+def test_no_empty_reasoning_event_when_nothing_can_be_shown(text):
+    assert _run(_Agent(0), content="", reasoning=text) == []

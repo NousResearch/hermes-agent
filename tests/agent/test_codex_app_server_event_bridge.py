@@ -27,6 +27,7 @@ from agent.codex_runtime import (
     _codex_item_to_tool_name,
     make_codex_app_server_event_bridge,
 )
+from agent.redact import redact_for_egress
 
 def _make_stub_agent() -> SimpleNamespace:
     """Minimal stand-in for AIAgent that records every callback fire."""
@@ -109,6 +110,31 @@ class TestCodexItemToPreview:
         })
         assert "/p0.py" in preview and "/p2.py" in preview
         assert "+2 more" in preview
+
+    @pytest.mark.parametrize("text, shown", [
+        ("first\nKEY", '{"note": "first sk-pro...'),  # JSON puts the letter n in front of the key
+        ("w " * 50 + "KEY", '{"note": "w w '),  # the key crosses the 120-character cut
+        ("w " * 50 + "+1415" + "5552671", '{"note": "w w '),  # so does a phone number, which each surface masks itself
+    ])
+    def test_tool_arguments_are_masked_before_the_preview_is_cut(self, text, shown):
+        key = "sk-" + "proj-" + "Ab3dE6fG9h" * 4
+        preview = _codex_item_to_preview({"type": "mcpToolCall", "arguments": {"note": text.replace("KEY", key)}})
+        assert preview.startswith(shown) and len(preview) <= 120
+        assert key[:9] not in preview and "+1415" not in preview, preview
+
+    @pytest.mark.parametrize("text, shown", [
+        ("Call back:\n+1415" + "5552671", '{"note": "Call back: +141****2671"}'),
+        ("export PASSWORD=demo12345\r\nmake clean", '{"note": "export PASSWORD=***  make clean"}'),
+        ("PASSWORD=demo12345\tmake", '{"note": "PASSWORD=*** make"}'),
+        ("C:\\new\\table", '{"note": "C:\\\\new\\\\table"}'),
+    ])
+    def test_a_chat_can_mask_the_preview_again(self, text, shown):
+        """The preview keeps phone numbers for the surfaces that show them; a chat masks them afterwards."""
+        assert redact_for_egress(_codex_item_to_preview({"type": "mcpToolCall", "arguments": {"note": text}})) == shown
+
+    def test_a_search_preview_is_not_cut_through_a_key(self):
+        query = "find " * 22 + "sk-" + "proj-" + "Ab3dE6fG9h" * 4
+        assert _codex_item_to_preview({"type": "webSearch", "query": query}) == "find " * 22
 
 class TestCodexItemCompletionPayload:
     def test_command_success_returns_aggregated_output(self):

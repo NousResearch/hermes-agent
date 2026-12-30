@@ -203,6 +203,7 @@ class MCPServerTask:
         self._refresh_lock = asyncio.Lock()
         self._rpc_lock = asyncio.Lock()
         self._pending_refresh_tasks: set[asyncio.Task] = set()
+        self._refresh_requested = False
         # A session can stay connected while a tools/list cursor crosses catalog versions.
         self._tools_revision = 0
         self._discovering_tools = False
@@ -258,30 +259,26 @@ class MCPServerTask:
         self._advance_generation()
         self.session = None
 
-    def _schedule_tools_refresh(self) -> Optional[asyncio.Task]:
+    def _schedule_tools_refresh(self) -> asyncio.Task:
         """Refresh tools in the background. Notifications that land while a refresh is live share it:
         one follow-up ``tools/list`` picks up whatever changed meanwhile, so a server flooding
         ``tools/list_changed`` cannot queue one paginated list per notification."""
-        self._tools_revision += 1
-        if self._discovering_tools:
-            return None  # Discovery owns the retry or follow-up until it releases the RPC lock.
-        return self._ensure_tools_refresh()
-
-    def _ensure_tools_refresh(self) -> asyncio.Task:
         live = next((t for t in self._pending_refresh_tasks if not t.done()), None)
         if live is not None:
+            self._refresh_requested = True
             return live
 
         async def _run():
             follow_up = False
             while True:
-                revision = self._tools_revision
+                self._refresh_requested = False
                 try:
                     await self._refresh_tools()
                 except Exception:
                     logger.exception("MCP server '%s': dynamic tool refresh failed", self.name)
-                # No await between checking the revision and the task finishing.
-                if revision == self._tools_revision:
+                # No await between this check and the task finishing: a notification either set the
+                # flag (go again) or finds this task done and starts a fresh one.
+                if not self._refresh_requested:
                     return
                 # Some servers notify on every answer. Let the first follow-up run
                 # immediately, then coalesce further notifications outside the locks.
@@ -326,7 +323,9 @@ class MCPServerTask:
                 payload = getattr(message, "root", message)
                 if isinstance(payload, globals()['ToolListChangedNotification']):
                     logger.info("MCP server '%s': received tools/list_changed notification", self.name)
-                    self._schedule_tools_refresh()
+                    self._tools_revision += 1
+                    if not self._discovering_tools:
+                        self._schedule_tools_refresh()
                     await asyncio.sleep(0)
                 elif isinstance(payload, globals()['PromptListChangedNotification']):
                     logger.debug("MCP server '%s': prompts/list_changed (ignored)", self.name)
@@ -1567,7 +1566,7 @@ class MCPServerTask:
                 self._discovering_tools = True
                 try:
                     # Bound the lock hold even if every traversal triggers a notification.
-                    for _ in range(2):
+                    for attempt in range(2):
                         revision = self._tools_revision
                         listing = await self._list_all_tools(self.session)
                         if listing is not None:
@@ -1577,8 +1576,10 @@ class MCPServerTask:
                         raise RuntimeError("Tool list changed during both discovery attempts")
                 finally:
                     self._discovering_tools = False
-                if revision != self._tools_revision:
-                    self._ensure_tools_refresh()
+                # A reconnect keeps the old registrations. Even a successful retry needs
+                # the notification's refresh to replace them with the current tools.
+                if revision != self._tools_revision or (attempt > 0 and self._registered_tool_names):
+                    self._schedule_tools_refresh()
         self._register_discovered_tools_if_needed()
 
     def _register_discovered_tools_if_needed(self) -> None:

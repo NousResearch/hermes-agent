@@ -70,6 +70,8 @@ def _slot_action(profile: str, profile_dir: Path, prior_state: str | None, start
 
 def _named_profile_dirs(hermes_home: Path) -> list[tuple[str, Path]]:
     """Every real named profile under ``$HERMES_HOME/profiles`` (``SOUL.md`` is the marker)."""
+    from hermes_cli.service_manager import validate_profile_name
+
     profiles_root = hermes_home / "profiles"
     if not profiles_root.is_dir():
         return []
@@ -81,6 +83,12 @@ def _named_profile_dirs(hermes_home: Path) -> list[tuple[str, Path]]:
         if entry.name == "default":
             log.warning("profiles/default/ exists — skipping to avoid colliding with the "
                         "reserved root-profile s6 slot")
+            continue
+        # Reject unusable slots before their saved state can trigger a root gateway start.
+        try:
+            validate_profile_name(entry.name)
+        except ValueError as exc:
+            log.warning("Skipping invalid profile directory %r: %s", entry.name, exc)
             continue
         found.append((entry.name, entry))
     return found

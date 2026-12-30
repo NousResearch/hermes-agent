@@ -21,6 +21,7 @@ from typing import Iterator, Optional
 # A ``.staging-*`` name: git and the build receipts already ignore it. A build sweeps it only when
 # it is unfinished; a ready one goes once a newer pack is verified.
 _PARKED = ".staging-parked"
+_REPLACED = ".staging-parked.previous"  # the waiting pack while a newer one takes its place
 _READY = "ready"  # written last: a pack without it is a leftover, never installed
 _POLL_S = 2.0
 _FAILED = 1
@@ -36,8 +37,20 @@ def is_parked(desktop_dir: Path) -> bool:
     return (parked_dir(desktop_dir) / _READY).is_file()
 
 
-def is_waiting_pack(staging_dir: Path) -> bool:
-    return staging_dir.name == _PARKED and is_parked(staging_dir.parent)
+def recover_parked(desktop_dir: Path) -> None:
+    """Put the waiting pack back when a build was stopped while replacing it. The caller holds the build lock."""
+    replaced = desktop_dir / _REPLACED
+    if (replaced / _READY).is_file() and not is_parked(desktop_dir):
+        shutil.rmtree(parked_dir(desktop_dir), ignore_errors=True)
+        os.rename(replaced, parked_dir(desktop_dir))
+
+
+def sweep_leftovers(desktop_dir: Path, prefix: str) -> None:
+    """Delete what earlier builds left in their staging folders, but keep a finished pack that waits."""
+    recover_parked(desktop_dir)
+    for stale in desktop_dir.glob(f"{prefix}*"):
+        if stale.name != _PARKED or not is_parked(desktop_dir):
+            shutil.rmtree(stale, ignore_errors=True)
 
 
 def discard_parked(desktop_dir: Path) -> None:
@@ -62,7 +75,7 @@ def park_while_desktop_runs(desktop_dir: Path, staging_dir: Path) -> bool:
     if sys.platform == "win32" or not _running(desktop_dir):
         return False
     parked = parked_dir(desktop_dir)
-    previous = staging_dir.with_name(staging_dir.name + ".previous")
+    previous = desktop_dir / _REPLACED
     # Publish the marker with the pack so even a full disk leaves the waiting build usable.
     (staging_dir / _READY).touch()
     replacing = is_parked(desktop_dir)
@@ -142,6 +155,7 @@ def ready_line(desktop_dir: Path, ready: str, source_mode: bool = False) -> str:
 def settle_parked_update(desktop_dir: Path, update_env: Optional[dict] = None) -> bool:
     """True when a parked pack makes a build unnecessary: installed now, or kept while the Desktop
     still runs. The caller holds the desktop build lock."""
+    recover_parked(desktop_dir)
     if not _parked_is_current(desktop_dir, update_env):
         return False
     if _running(desktop_dir):
@@ -204,7 +218,8 @@ def cancelled_for_uninstall(desktop_dir: Path, wait_s: float = 60) -> Iterator[N
         except OSError as exc:
             print(f"  ⚠ Could not lock the Desktop build folder ({exc}); removing the app anyway.")
         try:
-            (parked_dir(desktop_dir) / _READY).unlink(missing_ok=True)
+            for pack in (parked_dir(desktop_dir), desktop_dir / _REPLACED):
+                (pack / _READY).unlink(missing_ok=True)
         except OSError as exc:
             print(f"  ⚠ Could not cancel the waiting Hermes Desktop update: {exc}")
         yield

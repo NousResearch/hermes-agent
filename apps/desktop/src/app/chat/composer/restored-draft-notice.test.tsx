@@ -16,7 +16,7 @@ import {
   takeSessionDraft
 } from '@/store/composer'
 
-import { composerPlainText, RICH_INPUT_SLOT } from './rich-editor'
+import { composerPlainText } from './rich-editor'
 import type { ChatBarState } from './types'
 
 import { ChatBar } from './index'
@@ -65,33 +65,47 @@ function Harness({ storedSessionId }: { storedSessionId: null | string }) {
   )
 }
 
-/** Unsent text in a chat that turns out to be gone, then the new chat the app opens instead. */
-function openGoneChat() {
+const typed = () => composerPlainText(screen.getByRole('textbox'))
+
+/** Unsent text in a chat that turns out to be gone, then the new chat the app opens instead. The composer is a new one
+ *  when the gone chat had none on screen: after a relaunch, a chat behind another tab mounts nothing. */
+function openGoneChat(composer: 'new' | 'same') {
   stashSessionDraft('session-gone', 'my unsent words', [])
   const view = render(<Harness storedSessionId="session-gone" />)
   expect(screen.queryByText(en.composer.restoredDraftNotice)).toBeNull()
 
-  announceGoneSessionDraft('session-gone')
-  view.rerender(<Harness storedSessionId={null} />)
+  if (composer === 'new') {
+    view.unmount()
+    announceGoneSessionDraft('session-gone')
+    render(<Harness storedSessionId={null} />)
+  } else {
+    announceGoneSessionDraft('session-gone')
+    view.rerender(<Harness storedSessionId={null} />)
+  }
 
-  const typed = () => composerPlainText(view.container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!)
   expect(typed()).toBe('my unsent words')
   expect(screen.getByText(en.composer.restoredDraftNotice)).toBeTruthy()
-
-  return typed
 }
 
-it('a new chat shows the unsent text of a gone chat, says so and can undo it (#179235)', () => {
-  const typed = openGoneChat()
+it.each(['same', 'new'] as const)(
+  'a new chat in the %s composer shows the unsent text of a gone chat once, says so and can undo it (#179235)',
+  composer => {
+    openGoneChat(composer)
 
-  fireEvent.click(screen.getByRole('button', { name: en.composer.restoredDraftUndo }))
-  expect(typed()).toBe('')
-  expect(screen.queryByText(en.composer.restoredDraftNotice)).toBeNull()
-  expect(takeSessionDraft('session-gone').text).toBe('my unsent words')
-})
+    fireEvent.click(screen.getByRole('button', { name: en.composer.restoredDraftUndo }))
+    expect(typed()).toBe('')
+    expect(screen.queryByText(en.composer.restoredDraftNotice)).toBeNull()
+    expect(takeSessionDraft('session-gone').text).toBe('my unsent words')
+
+    cleanup()
+    render(<Harness storedSessionId={null} />)
+    expect(typed()).toBe('')
+    expect(screen.queryByText(en.composer.restoredDraftNotice)).toBeNull()
+  }
+)
 
 it('the next new chat starts empty and without the notice (#179235)', () => {
-  const typed = openGoneChat()
+  openGoneChat('same')
 
   act(() => void rotateFreshDraftKey())
   expect(typed()).toBe('')

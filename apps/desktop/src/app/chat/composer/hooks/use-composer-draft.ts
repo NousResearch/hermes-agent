@@ -809,13 +809,16 @@ export function useComposerDraft({
         migrateQueuedPrompts(freshKey, activeQueueSessionKey)
         adoptedHandoffKeyRef.current = activeQueueSessionKey
       }
-    } else if (!activeQueueSessionKey || isFreshDraftScope(activeQueueSessionKey)) {
+    }
+
+    if (!activeQueueSessionKey || isFreshDraftScope(activeQueueSessionKey)) {
       // The reverse handoff: a session the user was typing into turned out
       // to be gone and the window dropped to a fresh draft (#111868). The
       // outgoing composer's cleanup has already stashed the live text under
       // the dead key — whether that was this instance's previous scope or an
       // unmounted one's — so move it into the fresh draft when the gone
-      // verdict announced it. No announcement, no-op.
+      // verdict announced it. No announcement, no-op. Never an `else` of the
+      // forward handoff: a composer mounting on the fresh key passes both.
       adoptGoneSessionDraft()
     }
 

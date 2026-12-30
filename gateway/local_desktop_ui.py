@@ -234,12 +234,13 @@ def _install_workspace_hook() -> None:
 
 
 def _ask_result(turn, agent, method, params, timeout):
-    """One structured server request; the viewer's ``result`` dict, or None when none answered."""
+    """One structured server request: ``(result, outcome)``, the viewer's ``result`` dict (None when
+    none answered) and how the request ended (``session_server_requests.RequestOutcome``)."""
     from gateway.session_server_requests import ask_viewer_result
     authority, session_id, _generation = turn._approval_owner
     live = authority.sessions.get(session_id)
     if live is None:
-        return None
+        return None, "undelivered"
     return ask_viewer_result(live.event_stream, session_id, method, dict(params), timeout=timeout,
                              cancelled=lambda: bool(getattr(agent, "_interrupt_requested", False)))
 
@@ -254,10 +255,9 @@ def _theme(turn, agent, payload) -> dict:
             return json.loads(answer)
         except ValueError:
             return {"success": True, "text": answer}
-    started = time.monotonic()
-    result = _ask_result(turn, agent, "theme.pick", payload, _THEME_PICK_TIMEOUT_S)
+    result, outcome = _ask_result(turn, agent, "theme.pick", payload, _THEME_PICK_TIMEOUT_S)
     if result is None:
-        return {"timed_out": True} if time.monotonic() - started >= _THEME_PICK_TIMEOUT_S else {"cancelled": True}
+        return {"timed_out": True} if outcome == "timed_out" else {"cancelled": True}
     if isinstance(result.get("picked"), dict):
         return {"success": True, "picked": result["picked"]}
     if isinstance(result.get("said"), str) and result["said"].strip():
@@ -283,7 +283,8 @@ def _tour(turn, agent, payload) -> str:
 
 def _setup_beat(turn, agent, payload):
     from session_rules.onboarding_flow import CARD_TIMEOUT_S
-    return _ask_result(turn, agent, "setup_beat", payload, CARD_TIMEOUT_S)
+    result, _outcome = _ask_result(turn, agent, "setup_beat", payload, CARD_TIMEOUT_S)
+    return result
 
 
 def _ask(turn, agent, method, params, timeout):

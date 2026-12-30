@@ -126,3 +126,39 @@ def test_run_conversation_stamps_the_owner_verdict_once_at_the_turn_boundary():
     agent = _loop_agent()
     result = _run(agent, lambda _kwargs: _mock_response(content="all done", finish_reason="stop"))
     assert result[TURN_OUTCOME_KEY] == classify_turn_outcome(result) == "complete"
+
+
+def test_prepare_result_marks_partial_only_for_kept_model_answers():
+    """Failure notices (crash, timeout, SDK middleware) never masquerade as partial answers."""
+    row = {"payload": {"text": "hi"}}
+
+    # 1. Crashed admitted turn (session_authority.py:1882)
+    outcome, stored = prepare_result(row, "The admitted turn failed.", "failed", None)
+    val = stored["result"]
+    assert outcome == "failed"
+    assert not val.get("partial")
+    assert terminal_run_status(val) == ("failed", {"completed": False, "partial": False, "interrupted": False})
+    assert _program_outcome(val) == ("error", "")
+
+    # 2. SDK middleware failure / inactivity timeout (failed=True, failure notice in final_response, no error)
+    for notice in ("middleware exploded", "Turn timed out after 300s of inactivity."):
+        outcome, stored = prepare_result(
+            row, "", "failed",
+            {"result": {"final_response": notice, "failed": True, "completed": False, "messages": []}, "usage": {}},
+        )
+        val = stored["result"]
+        assert outcome == "failed"
+        assert not val.get("partial")
+        assert _program_outcome(val) == ("error", "")
+
+    # 3. Genuine loop_error / budget stop with retained model wrap-up text (completed=False, failed=False)
+    outcome, stored = prepare_result(
+        row, "", "completed",
+        {"result": {"final_response": "Here is what I found so far.", "completed": False, "failed": False, "messages": []}, "usage": {}},
+    )
+    val = stored["result"]
+    assert outcome == "failed"
+    assert val.get("partial") is True
+    assert terminal_run_status(val) == ("failed", {"completed": False, "partial": True, "interrupted": False})
+    assert _program_outcome(val) == ("done", "")
+

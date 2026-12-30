@@ -87,10 +87,13 @@ def prepare_result(row, response, outcome, result=None):
     value = result['result']
     outcome = settled_outcome(value, default=outcome)
     if outcome in ('failed', 'interrupted'):
+        # Mark `partial` only when the producer retained real model output rather than
+        # Hermes's own failure notice (crash, timeout, SDK middleware failure).
+        kept = value.get('answer_kept', value.get('completed') is False and not value.get('failed'))
+        if outcome == 'failed' and kept and value.get('final_response') and not value.get('error'):
+            value['partial'] = True
         value['failed' if outcome == 'failed' else 'interrupted'] = True
         value['completed'] = False
-        if outcome == 'failed' and value.get('final_response') and not value.get('error'):
-            value['partial'] = True
     stamp_turn_outcome(value)  # ensure receipts/rebuilt dicts always carry canonical turn_outcome
     if value.get('silenced') is True and outcome == 'completed':
         # Preserve the structured receipt and model-facing rows, but never replay the

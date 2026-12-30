@@ -497,6 +497,64 @@ class TestSandboxBrowserPerContainer:
         _in_home(tmp_path / "b", lambda: lifecycle.cleanup_single_session("b"))
         assert fake_containers.killed == [(shared, pid)]
 
+    def test_browser_exec_follows_each_sandbox_endpoint(self, fake_containers, isolated_sessions,
+                                                          monkeypatch, tmp_path):
+        """#141692: the harness keeps its first endpoint until --reload, even across tool calls."""
+        import json
+        from browser import session_cloud, session_sandbox
+        from terminal_backends import streams
+        from tools import browser_use_cli as cli
+        from tools.registry import registry
+
+        a, b = object(), object()
+        ports = {a: 51001, b: 51002}
+        monkeypatch.setattr(streams, "forward_port", lambda env, port, user=None: ports[env])
+        monkeypatch.setattr(session_cloud, "get_cloud_provider", lambda: None)
+        monkeypatch.setattr(bs, "_create_engine_session", session_sandbox.create_sandbox_session)
+        monkeypatch.setattr(cli, "_attach_vault_supervisor", lambda *args: None)
+        monkeypatch.setattr(cli, "_driven_daemons", {})
+        script = tmp_path / "harness.py"
+        script.write_text("""import os, sys
+from pathlib import Path
+latch = Path(__file__).with_name('daemon-' + os.environ.get('BU_NAME', 'default'))
+if '--reload' in sys.argv:
+    latch.unlink()
+else:
+    endpoint = os.environ['BU_CDP_WS']
+    if not latch.exists():
+        latch.write_text(endpoint + ' ' + sys.stdin.read().strip())
+    elif latch.read_text().split()[0] != endpoint:
+        sys.exit('browser-mismatch')  # 0.1.16 refuses to reuse a daemon on a different endpoint
+    print(latch.read_text())
+""", encoding="utf-8")
+        monkeypatch.setattr(cli, "_find_cli", lambda: [sys.executable, str(script)])
+
+        def drive(container, task, n):
+            fake_containers.current = container
+            result = json.loads(registry.dispatch("browser_exec", {"code": f"print({n})"},
+                                                  task_id=task, session_id="one" if container is a else "two"))
+            assert result["success"], result
+            return result["output"].strip()
+
+        first = drive(a, "chat-a", 1)
+        second = drive(b, "chat-b", 2)
+        pids = dict(fake_containers.running)
+        assert first == f"ws://127.0.0.1:51001/devtools/browser/{pids[a]} print(1)"
+        assert second == f"ws://127.0.0.1:51002/devtools/browser/{pids[b]} print(2)"
+        assert drive(a, "chat-a", 3) == first
+        assert drive(a, "next-turn", 5) == first
+        lifecycle.cleanup_browser("chat-a")
+        assert not fake_containers.killed
+        assert drive(a, "next-turn", 6) == first
+        lifecycle.cleanup_browser("next-turn")
+        assert fake_containers.killed == [(a, pids[a])]
+        assert [p.read_text() for p in tmp_path.glob("daemon-*")] == [second]
+        assert drive(b, "chat-b", 4) == second
+        lifecycle.cleanup_browser("chat-b")
+        assert fake_containers.killed == [(a, pids[a]), (b, pids[b])]
+        assert not list(tmp_path.glob("daemon-*"))
+        assert not isolated_sessions and not cli._driven_daemons
+
     def test_a_per_session_container_browser_stops_with_that_session(self, fake_containers, isolated_sessions):
         from browser.session_sandbox import create_sandbox_session
         first = fake_containers.current = object()  # container_persistent: false

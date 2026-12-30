@@ -35,8 +35,8 @@ from hermes_constants import get_hermes_home, hermes_home_key
 from pm.environments import site_import_paths
 from tools import browser_harness_lease as harness_lease
 from tools.browser_harness_dirs import (
-    daemon_env, daemon_identity, harness_current_target, harness_endpoint, harness_owner, harness_pid_file,
-    namespace_harness_dirs, sidecar_daemon_name)
+    backend_daemon_name, daemon_env, daemon_identity, harness_current_target, harness_endpoint,
+    harness_owner, harness_pid_file, namespace_harness_dirs, sidecar_daemon_name)
 from browser.lightpanda import merge_sane_path
 from browser import session_lifecycle
 from browser.session import REAL_PROFILE_SUFFIX, keeps_sign_ins, register_real_profile_session
@@ -168,7 +168,8 @@ def _export_session_cdp(env: dict, get_session_info: Callable[[str], Any], cache
                         fail_msg: Callable[[Exception], str], no_cdp_msg: str) -> Optional[str]:
     """Export the CDP endpoint from ``get_session_info(cache_key)``; error string on failure / no CDP."""
     try:
-        cdp = str((get_session_info(cache_key) or {}).get("cdp_url") or "")
+        info = get_session_info(cache_key) or {}
+        cdp = str(info.get("cdp_url") or "")
     except browser_connect.RealProfileSettingsUnreadable:
         raise  # not a browser that failed to start: _route_exec stops the call
     except Exception as e:
@@ -176,6 +177,8 @@ def _export_session_cdp(env: dict, get_session_info: Callable[[str], Any], cache
     if not cdp:
         return no_cdp_msg
     _set_cdp_env(env, cdp)
+    if not env.get("BU_NAME") and (name := backend_daemon_name(info)):
+        env["BU_NAME"] = name
     return None
 
 
@@ -1115,7 +1118,7 @@ def _exec_refusal(code: str, verdict: _CodeUrlVerdict,
 
 
 def _own_conversation_tab(env: dict, conversation: Optional[str]) -> None:
-    """Make ``conversation`` the tab owner of an unnamed call. Those calls share one daemon, where each owner keeps
+    """Make ``conversation`` the tab owner of an unnamed call. Calls on one browser share a daemon; each owner keeps
     its own tab: on a shared browser no conversation reads or navigates another's page (#141692)."""
     if conversation:
         # Hashed: the harness puts part of any owner that is not plain hex into the tab's title, where the page
@@ -1163,7 +1166,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     if route_err:
         return tool_error(route_err)
     if local_sidecar:
-        env["BU_NAME"] = sidecar_daemon_name(session)
+        env["BU_NAME"] = sidecar_daemon_name(env.get("BU_NAME", ""))
     _exec_route_is_sidecar[route_key] = local_sidecar
     local_engine = env.pop(_BOT_DESKTOP_BROWSER_SENTINEL, None)
     bot_desktop_browser = bool(local_engine)
@@ -1247,11 +1250,12 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             release_driven_daemon(daemon)
             harness_lease.release(lease)
 
-    if bot_desktop_browser:
-        from browser.session import run_fenced
-        dispatched = run_fenced({"features": {"local": True}}, dispatch)
-    else:
-        dispatched = dispatch()
+    with session_lifecycle.driving_session(session_cache_key):
+        if bot_desktop_browser:
+            from browser.session import run_fenced
+            dispatched = run_fenced({"features": {"local": True}}, dispatch)
+        else:
+            dispatched = dispatch()
     _reload_if_republished(env, generation)
     _own_harness_daemon(env)
     if "proc" not in dispatched:

@@ -631,7 +631,7 @@ class TestOwnTabPreamble:
 
 
 class TestUnnamedCallTabOwner:
-    """Unnamed calls share the ``default`` daemon, which gives every ``BH_OWNER`` its own tab: the owner is the
+    """On shared Chrome, unnamed calls share the ``default`` daemon. Each ``BH_OWNER`` has its own tab: the owner is the
     conversation, so chats, subagents and cron runs on one shared browser keep apart (#141692)."""
 
     @pytest.fixture
@@ -657,6 +657,30 @@ class TestUnnamedCallTabOwner:
 
     def test_a_conversation_keeps_its_tab_when_the_next_turn_has_a_new_task_id(self, call):
         assert call(task_id="turn-1", session_id="chat") == call(task_id="turn-2", session_id="chat")
+
+    @pytest.mark.parametrize("cloud", [False, True])
+    def test_one_conversation_can_reach_two_different_browsers(self, call, monkeypatch, cloud):
+        # The session fixture returns a different endpoint for each task. The tab owner
+        # stays the same, but reusing the driver would give browser-mismatch.
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "")
+        if cloud:
+            monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: object())
+            monkeypatch.setattr(bs, "get_session_info", lambda key: {"cdp_url": f"wss://cloud.example/{key}"})
+        first = call(task_id="turn-1", session_id="chat")
+        second = call(task_id="turn-2", session_id="chat")
+        assert first[0] != second[0] and first[1] == second[1]
+        assert call(task_id="turn-1", session_id="chat") == first
+
+    def test_cloud_fallback_to_a_persistent_browser_keeps_the_shared_driver(self, call, monkeypatch):
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "")
+        monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: object())
+        monkeypatch.setattr(bs, "get_session_info", lambda key: {
+            "cdp_url": "ws://127.0.0.1:47000/devtools/browser/shared", "features": {"local": True},
+            "shared_profile": True, "fallback_from_cloud": True, "fallback_reason": "offline"})
+        first = call(task_id="turn-1", session_id="chat")
+        assert first[0] == "default"
+        assert call(task_id="turn-2", session_id="chat") == first
+        assert call(task_id="turn-3", session_id="other")[1] != first[1]
 
     def test_a_caller_without_a_session_id_is_told_apart_by_task(self, call):
         assert call(task_id="a") != call(task_id="b")
@@ -1227,7 +1251,7 @@ class TestExecHybridPrivateUrlRouting:
         else:
             assert result["success"] is True, result
             assert self.local_keys == ["t::local"]
-            assert result["output"] == "_local_default"
+            assert result["output"].startswith("_local_")
 
     def test_long_sidecar_sessions_keep_distinct_daemons_through_cleanup(self):
         prefix = "x" * 57
@@ -1237,20 +1261,24 @@ class TestExecHybridPrivateUrlRouting:
 
         assert len(set(daemons)) == len(names)
         assert all(name.startswith("_") and len(name) <= 64 for name in daemons)
-        assert [bu_cli.session_lifecycle._named_daemon_name(key) for key in self.local_keys] == daemons
+        assert [bu_cli.session_lifecycle._session_daemon_name(key, {}) for key in self.local_keys] == daemons
 
     def test_sidecar_route_has_its_own_daemon_and_sticks_for_url_less_calls(self):
         """The harness daemon reads BU_CDP_* once at spawn, so the sidecar must not share the cloud
         route's daemon; a follow-up with no URL literal keeps driving the page the last call opened."""
-        steps = [('new_tab("https://example.com/")', "default"),
-                 (f'new_tab("{self.LAN}")', "_local_default"),
-                 ('print(js("document.title"))', "_local_default")]
+        def drive(task, code):
+            result = json.loads(bu_cli.browser_exec(code, task_id=task))
+            assert result["success"], result
+            return result["output"]
 
-        daemons = [json.loads(bu_cli.browser_exec(code, task_id="t"))["output"] for code, _ in steps]
-
-        assert daemons == [want for _, want in steps]
-        assert self.cloud_keys == ["t"]
-        assert self.local_keys == ["t::local", "t::local"]
+        cloud = drive("t", 'new_tab("https://example.com/")')
+        local = drive("t", f'new_tab("{self.LAN}")')
+        other = drive("u", f'new_tab("{self.LAN}")')
+        assert len({cloud, local, other}) == 3
+        assert drive("t", 'print(js("document.title"))') == local
+        assert drive("t", 'new_tab("https://example.com/")') == cloud
+        assert self.cloud_keys == ["t", "t"]
+        assert self.local_keys == ["t::local", "u::local", "t::local"]
 
 
 class TestBrowserExecApprovalGate:

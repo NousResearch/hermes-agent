@@ -38,6 +38,8 @@ from tools.builtin.files.models import (
     page_chunks, settle_tail, similar_names, skip_dense_prefix, tail_offset, tail_start)
 from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC_EXTS
 from tools.builtin.files.search import Searcher, _bundled_rg
+from tools.builtin.files.read_page import (
+    incomplete_read_error, line_count, newline_flag, page_is_short, sequential_page)
 from tools.builtin.files.utf16 import read_page_snippet
 from tools.builtin.files.v4a import OperationType, apply_v4a_operations, parse_v4a_patch
 from tools.builtin.files import native as _native_io
@@ -1120,7 +1122,7 @@ class ShellFileOperations(FileOperations):
         status = _strip_terminal_fence_leaks(status_seg).split()
         try:
             sample_rc, read_rc = int(status[0]), int(status[1])
-            cut_adds_newline = self._newline_flag(status[2]) if len(status) > 2 else True
+            cut_adds_newline = newline_flag(status[2]) if len(status) > 2 else True
         except (IndexError, ValueError):
             logger.debug(
                 "read_file: compound probe for %s has unparseable status %r; "
@@ -1153,11 +1155,11 @@ class ShellFileOperations(FileOperations):
 
         if read_rc != 0:
             return ReadResult(error=f"Failed to read file: {_strip_terminal_fence_leaks(page_seg)}")
-        file_ends_with_newline = self._newline_flag(tail_seg)
+        file_ends_with_newline = newline_flag(tail_seg)
         lost_tail = file_ends_with_newline is None and total_lines <= end_line and (
             file_size or total_lines or page_seg)
-        if lost_tail or self._page_is_short(
-                page_seg, offset, end_line, self._line_count(total_lines, file_size, file_ends_with_newline),
+        if lost_tail or page_is_short(
+                page_seg, offset, end_line, line_count(total_lines, file_size, file_ends_with_newline),
                 file_ends_with_newline, cut_adds_newline):
             logger.debug("read_file: compound probe for %s returned %d of its page's lines; "
                          "falling back to sequential probes", path, page_seg.count("\n"))
@@ -1386,95 +1388,25 @@ class ShellFileOperations(FileOperations):
         from tools.results import get_max_line_length
         line_clamp_bytes = 4 * get_max_line_length() + 1 + CONTEXT_CHARS
         end_line = offset + limit - 1
-        page_cmd = f"sed -n '{offset},{end_line}p' {self._escape_shell_arg(path)} | cut -b1-{line_clamp_bytes}"
-        read_output, failed = self._read_fenced_page(page_cmd)
+        read_output, total_lines, file_ends_with_newline, failed = sequential_page(
+            self, self._escape_shell_arg(path), offset, end_line, line_clamp_bytes, file_size)
         if failed is not None:
             return failed
-
-        wc_result = self._exec(f"wc -l < {self._escape_shell_arg(path)}")
-        try:
-            total_lines = int(_strip_terminal_fence_leaks(wc_result.stdout).strip())
-        except ValueError:
-            return self._incomplete_read_error("the line count was lost")
-
-        # Last-byte probe only when the page can include the file's unterminated last line.
-        file_ends_with_newline: Optional[bool] = None
-        if total_lines <= end_line and (file_size or total_lines or read_output):
-            tail_result = self._exec(f"tail -c 1 {self._escape_shell_arg(path)} | wc -l")
-            file_ends_with_newline = self._newline_flag(tail_result.stdout)
-            if tail_result.exit_code != 0 or file_ends_with_newline is None:
-                return self._incomplete_read_error("the end of the file was lost")
-        known_lines = self._line_count(total_lines, file_size, file_ends_with_newline)
-        cut_adds_newline = self._cut_adds_newline(read_output)
-        if self._page_is_short(read_output, offset, end_line, known_lines,
-                               file_ends_with_newline, cut_adds_newline):
-            # Lost lines, or a file that grew after the page was read: a second page is newer than the count.
-            read_output, failed = self._read_fenced_page(page_cmd)
-            if failed is not None:
-                return failed
-            if self._page_is_short(read_output, offset, end_line, known_lines,
-                                   file_ends_with_newline, self._cut_adds_newline(read_output)):
-                return self._incomplete_read_error("some of the requested lines were lost")
         return self._assemble_read_result(
             read_output, offset=offset, end_line=end_line, total_lines=total_lines,
             file_size=file_size, file_ends_with_newline=file_ends_with_newline)
-
-    def _read_fenced_page(self, page_cmd: str) -> tuple[str, Optional[ReadResult]]:
-        segments, read_rc, result = self._fenced_read(page_cmd)
-        if segments is None:  # backend that does not echo the fence: keep the raw page
-            return (result.stdout, None) if result.exit_code == 0 else (
-                "", ReadResult(error=f"Failed to read file: {result.stdout}"))
-        if read_rc != 0:
-            return "", ReadResult(error=f"Failed to read file: {segments[0] or result.stdout}")
-        return segments[0], None
-
-    def _cut_adds_newline(self, page: str) -> Optional[bool]:
-        if not page or page.endswith("\n"):
-            return True
-        return self._newline_flag(self._exec("printf x | cut -b1-1 | wc -l").stdout)
-
-    @staticmethod
-    def _newline_flag(reply: str) -> Optional[bool]:
-        """``tail -c 1 | wc -l``: whether the last byte is a newline, None when the reply is unusable."""
-        return {"0": False, "1": True}.get(_strip_terminal_fence_leaks(reply).strip())
-
-    @staticmethod
-    def _line_count(newlines: int, file_size: Optional[int], ends_with_newline: Optional[bool],
-                    page: str = "") -> int:
-        """``wc -l`` plus one when a nonempty file does not end with a newline (#3907)."""
-        has_content = bool(newlines or file_size or page)
-        return newlines + (1 if has_content and ends_with_newline is False else 0)
-
-    @staticmethod
-    def _page_is_short(page: str, offset: int, end_line: int, known_lines: int,
-                       file_ends_with_newline: Optional[bool] = None,
-                       cut_adds_newline: Optional[bool] = True) -> bool:
-        """Whether a ``sed | cut`` page is missing lines. BSD ``cut`` may omit the last newline."""
-        expected = min(known_lines, end_line) - offset + 1
-        newlines = page.count("\n")
-        tail = _strip_terminal_fence_leaks(page[page.rfind("\n") + 1:])
-        if (tail and cut_adds_newline is False and file_ends_with_newline is False
-                and known_lines <= end_line and newlines == expected - 1):
-            return False
-        return bool(tail) or newlines < expected
-
-    @staticmethod
-    def _incomplete_read_error(what: str) -> ReadResult:
-        """The backend answered only part of the read. Never reported as an empty or shorter file."""
-        return ReadResult(error=(f"Failed to read file: {what} in the backend's reply. "
-                                 "This does not mean the file is empty. Retry the read."))
 
     def _assemble_read_result(self, read_output: str, *, offset: int, end_line: int,
                               total_lines: int, file_size: Optional[int],
                               file_ends_with_newline: Optional[bool]) -> ReadResult:
         """Turn a raw ``sed | cut`` page into the final ``ReadResult``."""
         read_output = _strip_terminal_fence_leaks(read_output)
-        total_lines = self._line_count(total_lines, file_size, file_ends_with_newline, read_output)
+        total_lines = line_count(total_lines, file_size, file_ends_with_newline, read_output)
         # Empty page: empty file, past EOF, or a lost reply. Fence noise is stripped first.
         if not read_output and not offset > total_lines > 0:
             if file_size == 0 and total_lines == 0:
                 return ReadResult(content="", total_lines=0, file_size=0, hint="File is empty (0 bytes).")
-            return self._incomplete_read_error("the requested lines were lost")
+            return incomplete_read_error("the requested lines were lost")
         if offset == 1:  # only the first chunk can carry a BOM (byte 0)
             read_output, _ = _strip_bom(read_output)
         truncated = total_lines > end_line

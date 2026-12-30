@@ -11,7 +11,10 @@ import pytest
 from gateway.config import GatewayConfig, Platform
 from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource, SessionStore
-from tests.fixtures.storage_read import session_row, transcript_rows
+from persistence.conversation.messages import ConversationRequest, TranscriptView
+from session_rules.machinery_kind import PLUGIN_NOTICE_METADATA_KEY
+from session_rules.turns import MODEL_ONLY_DISPLAY_METADATA_KEY
+from tests.fixtures.storage_read import conversation, session_row, transcript_rows
 from tests.fixtures.storage_seed import seed_messages
 
 
@@ -111,3 +114,33 @@ async def test_here_or_no_thread_branches_in_place(store, text, adapter):
         # ``--here`` never even asks the platform for a thread.
         assert adapter.calls == ([] if "--here" in text else [("123", "side quest")])
     assert "side quest" in reply
+
+
+@pytest.mark.asyncio
+async def test_a_branch_keeps_whose_message_each_row_is(store):
+    """Untyped, a plugin's hidden notice or a background result would be the person's own message in the copy: shown
+    as one, and the last one ``/undo`` takes back."""
+    source = _discord_channel_source()
+    parent = _seed(store, source)
+    seed_messages(store.persistence, parent.session_id,
+                  {"role": "user", "content": "watcher stopped", "display_kind": "hidden",
+                   "display_metadata": {PLUGIN_NOTICE_METADATA_KEY: True}},
+                  {"role": "assistant", "content": "noted"},
+                  {"role": "user", "content": "job finished", "display_kind": "internal_notification",
+                   "display_metadata": {"presentation": "notice"}},
+                  # Two replies a compaction joined for the model: the chat shows their archived originals.
+                  {"role": "assistant", "content": "good\n\nand mirrored",
+                   "display_metadata": {MODEL_ONLY_DISPLAY_METADATA_KEY: True}})
+    runner = _runner(store, None)
+
+    await runner._handle_branch_command(MessageEvent(text="/branch side quest", source=source))
+
+    branch = store.get_or_create_session(source)
+    typed = [[(m["content"], m["display_kind"], m["display_metadata"]) for m in transcript_rows(
+        store.persistence, sid) if m.get("display_kind")] for sid in (parent.session_id, branch.session_id)]
+    assert branch.session_id != parent.session_id and typed[0] == typed[1] and len(typed[1]) == 2
+    # The originals of a joined reply stay with the parent, so the branch shows the join.
+    shown = conversation(store.persistence, branch.session_id, ConversationRequest(view=TranscriptView.DISPLAY))
+    assert [m["content"] for m in shown if m["role"] == "assistant"] == ["world", "noted", "good\n\nand mirrored"]
+    undone = store.rewind_session(branch.session_id, 1)
+    assert (undone["target_text"], undone["turns_undone"]) == ("hello", 1)

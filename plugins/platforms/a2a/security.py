@@ -328,17 +328,39 @@ def post_callback(url: str, body: bytes, headers: dict, *, localhost_mode: bool,
 
 
 _AUDIT_SCAN_CHARS = 2000
+_AUDIT_SUMMARY_CHARS = 500
+# A private-key header with no footer of its kind after it: PEM and PGP armor.
+_UNCLOSED_KEY_RE = re.compile(r"-----BEGIN([A-Z ]*PRIVATE KEY(?: BLOCK)?-----)(?![\s\S]*-----END\1)")
+# A quoted string and its closing quote, empty when the text ends first. JSON inside a JSON string comes first,
+# because its quotes are only escaped characters to the string around it.
+_QUOTED_RES = tuple((quote, re.compile(
+    rf"(?<![^\s:=,\[({{]){re.escape(quote)}(?:(?!{re.escape(quote)})(?:\\.|[^\\]))*+({re.escape(quote)}|)", re.DOTALL))
+    for quote in ('\\"', '"', "'"))
+
+
+def _cut_for_audit(text: str) -> str:
+    """The start of a long *text*, ended so that the scrub still sees what the cut left unfinished. Past the
+    summary's length an unfinished word or quoted value is dropped: it only shows if masking shortens the text.
+    A last word that starts inside the summary is kept: it may be the whole message."""
+    text = text[:_AUDIT_SCAN_CHARS]
+    cut = max(text.rfind(sep, _AUDIT_SUMMARY_CHARS) for sep in " \n\"',")  # minified JSON has no spaces
+    text = text[:cut + 1 or _AUDIT_SCAN_CHARS]
+    if key := _UNCLOSED_KEY_RE.search(text):
+        text = text[:key.start()] + "[REDACTED PRIVATE KEY]"
+    for quote, quoted in _QUOTED_RES:
+        start = next((m.start() for m in quoted.finditer(text) if not m.group(1)), None)
+        if start is not None:
+            text = text[:start] if start >= _AUDIT_SUMMARY_CHARS else text + quote
+    return text
 
 
 def _audit_summary(text: str) -> str:
     """The first 500 characters of *text*, masked before the clip: a token cut at the limit would no longer
     match its pattern. Only the start is scanned, because the scrub is slow on some repeated text and a peer
-    may send 1 MB. The scan ends at a word break near its limit, so that it cuts no token either."""
+    may send 1 MB."""
     if len(text) > _AUDIT_SCAN_CHARS:
-        tail = _AUDIT_SCAN_CHARS - 200  # a longer last word is kept: it is no short token, and may be the message
-        cut = max(text.rfind(ws, tail, _AUDIT_SCAN_CHARS) for ws in " \n")
-        text = text[:cut if cut >= 0 else _AUDIT_SCAN_CHARS]
-    return redact_for_egress(text, urls=True)[:500]
+        text = _cut_for_audit(text)
+    return redact_for_egress(text, urls=True)[:_AUDIT_SUMMARY_CHARS]
 
 
 def audit(direction: str, peer: str, task_id: str, summary: str) -> None:

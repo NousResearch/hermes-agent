@@ -104,6 +104,10 @@ _FIELD_OPERATORS: tuple[tuple[str, Callable[[Any, Any], bool]], ...] = (
 )
 
 
+class _FilterTooDeep(Exception):
+    pass
+
+
 class WebhookRouteProcessor:
     """Evaluate declarative filters and optional script transforms."""
 
@@ -131,14 +135,25 @@ class WebhookRouteProcessor:
                 return _MISSING
         return value
 
+    MAX_FILTER_DEPTH = 100
+
     def filter_matches(self, spec: Any, payload: dict, event_type: str, headers: Any) -> bool:
         """Evaluate one declarative webhook filter spec (``all``/``any``/``not`` combinators, then field ops)."""
+        try:
+            return self._filter_matches(spec, payload, event_type, headers, 0)
+        except _FilterTooDeep:
+            logger.warning("[webhook] Ignoring overly nested filter spec (depth exceeded)")
+            return False
+
+    def _filter_matches(self, spec: Any, payload: dict, event_type: str, headers: Any, depth: int = 0) -> bool:
+        if depth > self.MAX_FILTER_DEPTH:
+            raise _FilterTooDeep()
         if not isinstance(spec, dict):
             logger.warning("[webhook] Ignoring invalid filter spec: %r", spec)
             return False
 
         def _sub(item) -> bool:
-            return self.filter_matches(item, payload, event_type, headers)
+            return self._filter_matches(item, payload, event_type, headers, depth + 1)
 
         for key, combine in (("all", all), ("any", any)):
             if key in spec:

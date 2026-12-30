@@ -9,9 +9,39 @@ so the set of keys Hermes writes is read from the renderer itself. ``unit_servic
 from __future__ import annotations
 
 import functools
+import re
 import shlex
 from dataclasses import dataclass
 from pathlib import Path
+
+from hermes_cli.gateway_ld_library_path import is_appimage_mount_path
+
+
+_SYSTEMD_OPTIONAL_DIRECTIVES = ("RestartMaxDelaySec", "RestartSteps")
+_WINDOWS_INTEROP_DIR = re.compile(
+    r"/mnt/[a-z]/windows(?:/system32(?:/wbem|/windowspowershell/v1\.0|/openssh)?)?/?", re.IGNORECASE,
+)
+
+
+def unit_comparison_text(text: str, *, system: bool, wsl: bool) -> str:
+    """Ignore directives older hosts drop and shell-specific paths in system services.
+
+    Compare the managed Node, profile and Unix bin directories in order. WSL shells
+    can resolve the same interop tools with different casing, spelling or order.
+    A stale AppImage mount still needs a rewrite even if the current shell omits it.
+    """
+    lines = []
+    for line in text.splitlines():
+        if line.partition("=")[0].strip() in _SYSTEMD_OPTIONAL_DIRECTIVES:
+            continue
+        if system and (ld := re.fullmatch(r'Environment="LD_LIBRARY_PATH=((?:[^"\\]|\\.)+)"', line)):
+            if not any(is_appimage_mount_path(entry) for entry in ld[1].split(":")):
+                continue
+        if wsl and (path := re.fullmatch(r'Environment="PATH=([^"]+)"', line)):
+            entries = [entry for entry in path[1].split(":") if not _WINDOWS_INTEROP_DIR.fullmatch(entry)]
+            line = f'Environment="PATH={":".join(entries)}"'
+        lines.append(line)
+    return "\n".join(lines)
 
 
 @dataclass(frozen=True)
@@ -115,7 +145,6 @@ def generated_service_keys() -> frozenset[str]:
     """Every ``[Service]`` key a Hermes system unit can carry: a reference unit with an account, a
     watchdog and the optional environment blocks, plus the directives older Hermes releases wrote
     (``_SYSTEMD_OPTIONAL_DIRECTIVES``)."""
-    from hermes_cli.gateway import _SYSTEMD_OPTIONAL_DIRECTIVES
     from hermes_cli.gateway_bundled_env import systemd_env_line
 
     env = systemd_env_line("REFERENCE", "1")

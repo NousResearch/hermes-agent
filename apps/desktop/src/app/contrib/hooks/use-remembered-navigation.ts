@@ -12,7 +12,8 @@ import {
   ownerHasListed,
   setLastFocusedChat
 } from '@/store/last-focused-chat'
-import { $launchRestore, launchKeepsNewChat, settleLaunchRestore } from '@/store/launch-restore'
+import { $launchRestore, settleLaunchRestore } from '@/store/launch-restore'
+import { launchKeepsNewChat } from '@/store/left-on-new-chat'
 import { normalizeProfileKey } from '@/store/profile'
 import { $remoteLaunchActive, $remoteLaunchPicture } from '@/store/remote-launch'
 import { savedResumeLastSession } from '@/store/resume-last-session'

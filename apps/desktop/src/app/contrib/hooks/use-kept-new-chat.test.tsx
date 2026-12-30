@@ -3,8 +3,16 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { clearSessionDraft, stashSessionDraft } from '@/store/composer'
-import { launchKeepsNewChat } from '@/store/launch-restore'
-import { $newChatProfile, $newChatRoute, pinNewChatRoute } from '@/store/profile'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { setConnectionsRegistry } from '@/store/connections'
+import { launchKeepsNewChat } from '@/store/left-on-new-chat'
+import {
+  $newChatProfile,
+  $newChatRoute,
+  isLegacyNewChatProfile,
+  pinLegacyNewChatProfile,
+  pinNewChatRoute
+} from '@/store/profile'
 
 import { useKeptNewChat } from './use-kept-new-chat'
 import { useRememberedNavigation } from './use-remembered-navigation'
@@ -16,7 +24,8 @@ vi.mock('@/store/windows', async original => ({
   isMainWindow: () => shown.mainWindow
 }))
 
-const WORK = { connectionId: 'vps', profile: 'work' }
+// An SSH connection that serves the backend profile `work` under its own name.
+const WORK = { connectionId: 'vps', profile: 'default', targetProfile: 'work' }
 
 const launch = (over: Partial<Parameters<typeof useKeptNewChat>[0]> = {}) =>
   renderHook(useKeptNewChat, {
@@ -37,6 +46,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   clearSessionDraft(null)
+  $connectionsRegistry.set(null)
   forgetPin()
 })
 
@@ -49,6 +59,29 @@ it('gives an unsent new chat back to the agent it was for, before the gateway an
   launch()
 
   expect($newChatRoute.get()).toMatchObject(WORK)
+})
+
+it('gives an unsent new chat back to a profile that has no saved connection', () => {
+  pinLegacyNewChatProfile('work')
+  stashSessionDraft(null, 'for work on this device', [])
+  launch({ userActed: true }).unmount()
+  forgetPin()
+
+  launch()
+
+  expect(isLegacyNewChatProfile('work')).toBe(true)
+})
+
+it('keeps the text but not the agent when its connection was removed', () => {
+  pinNewChatRoute(WORK)
+  stashSessionDraft(null, 'for work on the VPS', [])
+  launch({ userActed: true }).unmount()
+  launch()
+
+  act(() => setConnectionsRegistry({ connections: [], primary: 'local', secureTokenStorage: true, version: 2 }))
+
+  expect($newChatRoute.get()).toBeNull()
+  expect(launchKeepsNewChat()).toBe(true)
 })
 
 it('names no agent once the user left the new chat for another one', () => {

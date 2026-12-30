@@ -2,13 +2,22 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useRef, useState } from 'react'
 
 import { browserDraftOwnerFromHash } from '@/lib/browser-session-url'
-import { $activeConnectionId } from '@/store/connections'
-import { keptNewChatOwner, launchKeepsNewChat, rememberNewChatShown } from '@/store/launch-restore'
-import { $activeGatewayProfile, $newChatProfile, $newChatRoute, pinNewChatRoute } from '@/store/profile'
+import { $activeConnectionId, $connectionsRegistry } from '@/store/connections'
+import { keptNewChatOwner, launchKeepsNewChat, rememberNewChatShown } from '@/store/left-on-new-chat'
+import {
+  $activeGatewayProfile,
+  $newChatProfile,
+  $newChatRoute,
+  isLegacyNewChatProfile,
+  pinLegacyNewChatProfile,
+  pinNewChatRoute
+} from '@/store/profile'
 import { isMainWindow } from '@/store/windows'
 
 import { appViewForPath, isOverlayView, NEW_CHAT_ROUTE } from '../../routes'
+import { prepareNewSessionFor } from '../../session/new-session-route'
 import { adoptRoutedNewChatOwner, isRoutedDraftOwnerActive } from '../../session/routed-draft-owner'
+import { clearRemovedDraftBinding } from '../../settings/disconnect-connection'
 
 interface KeptNewChatParams {
   locationPathname: string
@@ -31,13 +40,23 @@ export function useKeptNewChat({ locationPathname, profileReady, userActed }: Ke
   const profile = useStore($newChatProfile)
   const activeProfile = useStore($activeGatewayProfile)
   const activeConnection = useStore($activeConnectionId)
+  const registry = useStore($connectionsRegistry)
 
   // Pinned at once: a message sent before the gateway is up belongs to that agent too.
   useEffect(() => {
-    if (kept) {
-      pinNewChatRoute(kept)
+    if (kept?.connectionId) {
+      pinNewChatRoute({ ...kept, connectionId: kept.connectionId })
+    } else if (kept) {
+      pinLegacyNewChatProfile(kept.profile)
     }
   }, [kept])
+
+  // Its connection was removed since: the text stays, for the agent the window opens on.
+  useEffect(() => {
+    if (kept?.connectionId && registry && !registry.connections.some(({ id }) => id === kept.connectionId)) {
+      clearRemovedDraftBinding(kept.connectionId)
+    }
+  }, [kept, registry])
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- a one-time lifecycle latch
   useEffect(() => {
@@ -49,13 +68,26 @@ export function useKeptNewChat({ locationPathname, profileReady, userActed }: Ke
     const pinned = $newChatRoute.get()
 
     // The user may have picked another agent, or opened a chat, while the gateway was coming up.
+    if (locationPathname !== NEW_CHAT_ROUTE) {
+      return
+    }
+
+    if (!kept.connectionId) {
+      if (isLegacyNewChatProfile(kept.profile)) {
+        prepareNewSessionFor({ profile: kept.profile, route: null })
+      }
+
+      return
+    }
+
+    const owner = { ...kept, connectionId: kept.connectionId }
+
     if (
-      locationPathname === NEW_CHAT_ROUTE &&
-      pinned?.connectionId === kept.connectionId &&
-      pinned.profile === kept.profile &&
-      !isRoutedDraftOwnerActive(kept)
+      pinned?.connectionId === owner.connectionId &&
+      pinned.profile === owner.profile &&
+      !isRoutedDraftOwnerActive(owner)
     ) {
-      adoptRoutedNewChatOwner(kept)
+      adoptRoutedNewChatOwner(owner)
     }
   }, [kept, locationPathname, profileReady])
 

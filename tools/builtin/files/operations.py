@@ -893,6 +893,7 @@ class ShellFileOperations(FileOperations):
             'm="$(stat -c%a "$t" 2>/dev/null || stat -f%Lp "$t" 2>/dev/null || true)"; '
             '[ -n "$m" ] && chmod "$m" "$tmp" 2>/dev/null || true; '
             "fi; "
+            f"{_native_io.READ_ONLY_SHELL_CHECK}"
             'cat > "$tmp"; '
             # A dropped connection looks like the end of the content to `cat`: swap only the whole of it.
             f'[ "$(wc -c < "$tmp")" -eq {size} ] '

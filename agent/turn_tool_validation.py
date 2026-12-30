@@ -23,6 +23,7 @@ from agent.message_sanitization import (
     close_interrupted_tool_sequence,
     deterministic_call_id,
     normalize_provider_tool_call_ids,
+    restore_template_tokens,
 )
 from tools.results import tool_may_have_side_effect
 from session_rules.turns import coalesce_tool_call_id
@@ -419,7 +420,7 @@ def validate_tool_calls(
     undecodable_ids: set[str] = set()
     for tc in tool_calls:
         raw_args = tc.function.arguments
-        args = _normalize_tool_args(raw_args)
+        args = restore_template_tokens(agent, _normalize_tool_args(raw_args))
         tc.function.arguments = args
         # A structured list is serialized above and then refused below as a non-object.
         if isinstance(raw_args, dict) or args == "{}":

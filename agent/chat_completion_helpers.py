@@ -52,7 +52,7 @@ from session_rules.turns import _IMAGE_PART_TYPES, flatten_message_text
 from session_rules.tool_call_entries import is_no_arguments
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, data_use_requirement, stamp_message_timestamp
 from agent.message_sanitization import (
-    _sanitize_messages_surrogates, _sanitize_surrogates, _repair_tool_call_arguments,
+    _sanitize_messages_surrogates, _sanitize_surrogates, _repair_tool_call_arguments, neutralize_local_template_tokens,
     PROVIDER_ERROR_FINISH_REASONS, normalize_finish_reason as _normalize_finish_reason, strip_images_for_rejecting_model,
 )
 from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_reasoning_fields,
@@ -2114,10 +2114,10 @@ def _iteration_summary_api_messages(agent, messages: list) -> list:
     from agent.codex_headers import replays_arguments_as_written
     from agent.conversation_loop import _canonicalize_api_tool_calls, _clone_message_for_send
     _canonicalize_api_tool_calls(api_messages, as_written=replays_arguments_as_written(agent))
-    # Third closing pass of the main path: lone surrogates -> U+FFFD (else the SDK's utf-8 wire encode raises and
-    # burns the summary retries). It works in place on dicts shared with history, so clone first like the main path.
+    # Main path's closing passes (surrogates crash the SDK's encode). In place on history's dicts, so clone first.
     api_messages = [_clone_message_for_send(m) for m in api_messages]
     _sanitize_messages_surrogates(api_messages)
+    neutralize_local_template_tokens(api_messages, agent)
     return api_messages
 
 

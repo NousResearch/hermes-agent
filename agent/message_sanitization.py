@@ -60,6 +60,100 @@ def coerce_tool_name(name: Any, fallback: str = "invalid_tool_call") -> str:
     return coerced[:64] or fallback
 
 
+# Chat-template control tokens. Pipes: ChatML/Qwen ``<|im_start|>``, Llama ``<|eot_id|>``, Harmony
+# ``<|channel|>``, Phi ``<|/tool|>``, DeepSeek ``<｜User｜>``, Gemma 4 ``<|turn>``/``<turn|>``. Words: Gemma
+# ``<start_of_turn>``, Qwen ``<tool_call>``, Llama 2 ``<<SYS>>``, Mistral ``[INST]``.
+# Self-hosted servers (llama.cpp, vLLM, Ollama) tokenize the rendered prompt with special-token
+# parsing on, so the literal text in a web page or file becomes a REAL role boundary: a forged
+# turn escapes the ``untrusted_tool_result`` wrapper (Qwen2.5 on llama.cpp, wrapped web_extract
+# result: obeyed the forged turn 3 of 5), and even a benign template file splits the conversation.
+# Forged conversations are a top real-world class in Perplexity's BrowseSafe++ corpus.
+# ``<s>``/``</s>`` are left alone: they collide with HTML strikethrough.
+_TOKEN_NAME = r"[A-Za-z0-9_\u2581./\-]{1,64}"
+_ANGLE_TOKEN = (rf'[|\uff5c](?:{_TOKEN_NAME}|")[|\uff5c]?|{_TOKEN_NAME}[|\uff5c]'
+                r"|(?:start|end)_of_turn|/?tool_(?:call|response)|</?SYS>")
+_SQUARE_TOKEN = r"/?(?:INST|SYSTEM_PROMPT|TOOL_RESULTS|TOOL_CALLS|AVAILABLE_TOOLS|TOOL_CONTENT|THINK)"
+_TEMPLATE_TOKEN_RE = re.compile(rf"<({_ANGLE_TOKEN})>|\[({_SQUARE_TOKEN})\]")
+# Look-alike brackets: (angle, square) pairs. The second style is for a conversation that already
+# holds the first as ordinary text, so what Hermes rewrote stays distinguishable from what was there.
+_LOOKALIKE_STYLES = (("\u2039\u203a", "\uff3b\uff3d"), ("\u27e8\u27e9", "\u27e6\u27e7"))
+_LOOKALIKE_RE = re.compile(rf"[\u2039\u27e8](?:{_ANGLE_TOKEN})[\u203a\u27e9]|[\uff3b\u27e6]{_SQUARE_TOKEN}[\uff3d\u27e7]")
+# Transports that name no server: the models behind them run elsewhere.
+_MARKER_SCHEMES = ("moa://", "acp://", "acp+tcp://")
+
+
+class _TokenRewrite:
+    """One request's pass over its rows in order. The style depends only on the rows before (and in)
+    the current one, so an unchanged prefix renders the same bytes every turn."""
+
+    def __init__(self) -> None:
+        self.originals: dict[str, str] = {}
+        self._literal: set[str] = set()
+
+    def __call__(self, text: str) -> str:
+        self._literal.update(_LOOKALIKE_RE.findall(text))
+        angle, square = _LOOKALIKE_STYLES[bool(self._literal)]
+
+        def swap(match: re.Match) -> str:
+            body, (left, right) = (match[1], angle) if match[1] else (match[2], square)
+            lookalike = f"{left}{body}{right}"
+            self.originals[lookalike] = match[0]
+            return lookalike
+        return _TEMPLATE_TOKEN_RE.sub(swap, text)
+
+    def restorable(self) -> dict[str, str]:
+        """Look-alike -> token, without the ones the conversation also holds as ordinary text."""
+        return {k: v for k, v in self.originals.items() if k not in self._literal}
+
+
+def neutralize_local_template_tokens(api_messages: list, agent: Any) -> bool:
+    """On a self-hosted route (a local/LAN URL, or a ``custom``/``lmstudio`` endpoint wherever it
+    runs), swap template tokens' outer brackets for look-alikes (``‹|im_start|›``, ``［INST］``) in the
+    ``user``/``tool`` rows of a per-call API copy: the model still reads them, the tokenizer never
+    matches one. An assistant row's tool-call arguments too: ``restore_template_tokens`` put the real
+    tokens back there. System and assistant text is Hermes's own. Named vendor APIs escape message
+    text before tokenizing, so their rows stay byte-exact."""
+    from agent.model_metadata import is_local_endpoint
+
+    agent._rewritten_template_tokens = {}
+    base_url = str(getattr(agent, "base_url", None) or "")
+    if base_url.startswith(_MARKER_SCHEMES) or getattr(agent, "provider", None) not in ("custom", "lmstudio") and not (
+        base_url and is_local_endpoint(base_url)
+    ):
+        return False
+    rewrite, found = _TokenRewrite(), False
+    for msg in api_messages:
+        role = msg.get("role") if isinstance(msg, dict) else None
+        if role in ("user", "tool"):
+            content = msg.get("content")
+            parts = [(p, "text") for p in content if isinstance(p, dict)] if isinstance(content, list) else [(msg, "content")]
+            fields = [*parts, (msg, "name")]
+        elif role == "assistant":
+            calls = [tc.get("function") for tc in msg.get("tool_calls") or () if isinstance(tc, dict)]
+            fields = [(fn, "arguments") for fn in calls if isinstance(fn, dict)]
+        else:
+            continue
+        for container, key in fields:
+            found |= _fix_str_field(container, key, rewrite)
+    agent._rewritten_template_tokens = rewrite.restorable()
+    return found
+
+
+def restore_template_tokens(agent: Any, arguments: str) -> str:
+    """Tool-call *arguments* (JSON) with every look-alike the last request put in front of the model
+    turned back into the token it stands for, so an edit, search or command copied from a file carries
+    the file's own text. Look-alikes that were ordinary text in the conversation stay as they are."""
+    originals = getattr(agent, "_rewritten_template_tokens", None)
+    if not originals:
+        return arguments
+    try:
+        parsed = json.loads(arguments)
+    except ValueError:
+        return arguments  # refused by the caller's own JSON check
+    changed = _sanitize_structure(parsed, lambda text: _LOOKALIKE_RE.sub(lambda m: originals.get(m[0], m[0]), text))
+    return json.dumps(parsed, ensure_ascii=False) if changed else arguments
+
+
 def _strip_non_ascii(text: str) -> str:
     """Drop non-ASCII characters — last resort for ASCII-only system encodings (LANG=C)."""
     if text.isascii():

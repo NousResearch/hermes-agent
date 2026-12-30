@@ -20,6 +20,7 @@ describe('resolveTypedAddress', () => {
     '16:9',
     '3.14',
     '24/7',
+    'tcp/ip',
     'e.g',
     'wait...',
     'me@example.com',
@@ -61,6 +62,7 @@ describe('resolveTypedAddress', () => {
     // A bare word is a host once it has been opened as one.
     ['devbox', 'http://devbox'],
     ['wiki', 'https://wiki'],
+    ['wiki/page', 'https://wiki/page'],
     // A sign-in goes to its host, never to the search site.
     ['ada:hunter2@nas', 'http://ada:hunter2@nas']
   ])('opens %s', (text, url) => {

@@ -113,7 +113,8 @@ function looksLikeAddress(text: string, parts: HostParts): boolean {
     return /^(?!mailto:)[^/?#@]+:[^/?#]*@/i.test(text)
   }
 
-  if (port || rest.startsWith('/') || host.startsWith('[') || ipv4(host) || /^(?:.+\.)?localhost$/.test(host)) {
+  // `tcp/ip` is words; `router/` and `example.com/a` are places.
+  if (port || rest === '/' || (rest.startsWith('/') && host.includes('.')) || host.startsWith('[') || ipv4(host) || /^(?:.+\.)?localhost$/.test(host)) {
     return true
   }
 
@@ -150,7 +151,7 @@ export function normalizePreviewAddress(value: string, openedOrigin?: OpenedOrig
     return null
   }
 
-  const openedBefore = !parts.port && !parts.rest && Boolean(openedOrigin?.(parts.host))
+  const openedBefore = !parts.port && /^(?:\/\S*)?$/.test(parts.rest) && Boolean(openedOrigin?.(parts.host))
 
   return openedBefore || looksLikeAddress(text, parts) ? withGuessedScheme(text, parts, openedOrigin) : null
 }

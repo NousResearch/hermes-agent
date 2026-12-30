@@ -47,12 +47,20 @@ interface DesktopHalfMismatchNoticeProps {
   profile: null | string
   /** The agent's display name. */
   agentLabel: string
+  /** A native client can instead install the exact recorded Git tree. */
+  remoteRepairAvailable?: boolean
 }
 
 /** The mismatch line and its one action. The action copies the agent's half over the app's through the
  *  same reconcile copy and marker, then reloads it: the app never switches copies by itself. A native
  *  window's remote backend keeps its packages on another machine, so it says so instead. */
-export function DesktopHalfMismatchNotice({ agent, agentLabel, desktop, profile }: DesktopHalfMismatchNoticeProps) {
+export function DesktopHalfMismatchNotice({
+  agent,
+  agentLabel,
+  desktop,
+  profile,
+  remoteRepairAvailable = false
+}: DesktopHalfMismatchNoticeProps) {
   const { t } = useI18n()
   const p = t.skills.plugins
   // The Webapp's connection reads as remote, but its plugin folder and the agents' packages are on the
@@ -101,9 +109,11 @@ export function DesktopHalfMismatchNotice({ agent, agentLabel, desktop, profile 
     >
       <span>{p.desktopHalfMismatch(agentLabel, mismatch.agent, mismatch.app)}</span>
       {remote || !adopt ? (
-        <Tip label={p.desktopHalfRemoteTip}>
-          <span className="text-(--ui-text-tertiary)">{p.desktopHalfRemote}</span>
-        </Tip>
+        remoteRepairAvailable ? null : (
+          <Tip label={p.desktopHalfRemoteTip}>
+            <span className="text-(--ui-text-tertiary)">{p.desktopHalfRemote}</span>
+          </Tip>
+        )
       ) : refusedHere ? (
         <Tip label={p.desktopHalfRefused(desktop.name, refusedHere)}>
           <span>

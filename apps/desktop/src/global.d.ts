@@ -884,6 +884,9 @@ declare global {
         sha?: string
         /** The catalog entry being installed: a standalone plugin records it so its card shows it installed. */
         catalogName?: string
+        /** Bulk repair must install the package named in consent; stale repairs also name the observed local commit. */
+        repairPackage?: string
+        repairPreviousSha?: string
       }) => Promise<{
         ok: boolean
         pluginName?: string

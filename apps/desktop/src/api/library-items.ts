@@ -35,6 +35,11 @@ export function resetLibraryItemsCapability(): void {
   unsupported.clear()
 }
 
+/** A saved connection now dials another gateway (same id): the old one's missing route says nothing about it. */
+export function clearLibraryItemsUnsupported(connectionId: string): void {
+  unsupported.delete(connectionId.trim())
+}
+
 const connectionOf = (scope: ProfileScope): string =>
   (typeof scope === 'object' && scope?.connectionId?.trim()) || getApiRequestConnection() || ''
 

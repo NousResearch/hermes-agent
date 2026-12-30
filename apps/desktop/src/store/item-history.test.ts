@@ -347,3 +347,18 @@ it('clears the older history when the gateway switch wipe runs', async () => {
 
   expect($itemHistory.get().local).toBeUndefined()
 })
+
+it('does not skip a chat a deletion shifted back onto the boundary page', async () => {
+  const served = gateway(100)
+
+  await refreshAllItems()
+  await loadOlderItems()
+  await loadOlderItems()
+  expect(history()!.pages).toBe(2)
+
+  // Archived on another client: everything younger shifts back one place, so c90 now ends page 2, not page 3.
+  served.chats.splice(served.chats.findIndex(chat => chat.id === 'c36'), 1)
+  await loadOlderItems()
+
+  expect(files(Object.values(history()!.chats))).toContain('/work/c90-v1.md')
+})

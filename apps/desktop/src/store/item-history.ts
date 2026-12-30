@@ -342,17 +342,20 @@ function shiftedChats(before: null | number | undefined, after: null | number | 
 
 /** The pages this ask lists: one new page for a load more (plus any page a chat newly pushed out of the recent
  *  window landed on), or every loaded page for a refresh, plus the pages a burst shifted chats onto. */
-function pagesToRead(owner: string, further: boolean, shifted: number): number[] {
+function pagesToRead(owner: string, further: boolean, delta: number): number[] {
   const { pages } = historyOf(owner)
-  const lead = Math.ceil(shifted / INDEXED_CHAT_WINDOW)
+  const ahead = Math.ceil(Math.max(0, delta) / INDEXED_CHAT_WINDOW)
 
   if (further) {
-    const gaps = Array.from({ length: lead }, (_, index) => index + 1).filter(page => page <= pages + 1)
+    const gaps = Array.from({ length: ahead }, (_, index) => index + 1).filter(page => page <= pages + 1)
+    const behind = Math.ceil(Math.max(0, -delta) / INDEXED_CHAT_WINDOW)
+    const start = Math.max(1, pages - behind)
+    const boundary = Array.from({ length: behind ? pages - start + 1 : 0 }, (_, index) => start + index)
 
-    return [...new Set([...gaps, pages + 1])]
+    return [...new Set([...gaps, ...boundary, pages + 1])]
   }
 
-  return Array.from({ length: pages + lead }, (_, index) => index + 1)
+  return Array.from({ length: pages + ahead }, (_, index) => index + 1)
 }
 
 async function run(owner: string, further: boolean, shift = 0): Promise<void> {
@@ -364,7 +367,7 @@ async function run(owner: string, further: boolean, shift = 0): Promise<void> {
   }
 
   const removalSnapshot = captureSessionTombstoneGenerations()
-  let shifted = shift
+  let moved = shift
 
   try {
     if (further) {
@@ -372,7 +375,8 @@ async function run(owner: string, further: boolean, shift = 0): Promise<void> {
       // older page: bring the window up to date first, or stop here when it cannot be.
       const before = ownerIndex(owner).listed
       await refreshItemIndex()
-      shifted = shiftedChats(before, ownerIndex(owner).listed)
+      const after = ownerIndex(owner).listed
+      moved = typeof before === 'number' && typeof after === 'number' ? after - before : 0
       const { error } = ownerIndex(owner)
 
       if (activeItemIndexOwner() !== owner) {
@@ -384,7 +388,7 @@ async function run(owner: string, further: boolean, shift = 0): Promise<void> {
       }
     }
 
-    const listed = await listOlder(owner, pagesToRead(owner, further, shifted), further, !further, generation)
+    const listed = await listOlder(owner, pagesToRead(owner, further, moved), further, !further, generation)
 
     if (activeItemIndexOwner() !== owner || !current()) {
       return

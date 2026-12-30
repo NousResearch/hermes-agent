@@ -39,6 +39,22 @@ function Harness({ messages }: { messages: ThreadMessage[] }) {
   )
 }
 
+const longAnswer = { ...assistantMessage(), content: [{ text: 'paint the boat shed', type: 'text' }] } as ThreadMessage
+
+/** Selects the first word under `root`, and returns it. */
+function selectWord(root: Element): string {
+  const text = window.document.createTreeWalker(root, NodeFilter.SHOW_TEXT).nextNode()!
+  const word = text.textContent!.split(' ')[0]!
+  const range = window.document.createRange()
+
+  range.setStart(text, 0)
+  range.setEnd(text, word.length)
+  window.getSelection()?.removeAllRanges()
+  window.getSelection()?.addRange(range)
+
+  return word
+}
+
 beforeEach(() => {
   $replyTargets.set({})
   markActiveComposer('main')
@@ -104,6 +120,49 @@ describe('reply / quote-reply (HADESK-838)', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Reply' }))
 
     await waitFor(() => expect(replyTargetFor('chat-1')).toMatchObject({ author: 'assistant' }))
+  })
+
+  it.each([
+    { author: 'assistant', message: longAnswer, slot: 'aui_assistant-message-content' },
+    { author: 'user', message: userMessage('user-1', 'first question'), slot: 'aui_user-message-root' }
+  ])('quotes the text selected in the $author message, as it was when Reply was pressed', async ({ author, message, slot }) => {
+    render(<Harness messages={[message]} />)
+
+    const reply = await screen.findByRole('button', { name: 'Reply' })
+    const words = selectWord(window.document.querySelector(`[data-slot="${slot}"] [data-reply-content]`)!)
+
+    fireEvent.pointerDown(reply)
+    // A touch browser drops the selection between the press and the click.
+    window.getSelection()?.removeAllRanges()
+    fireEvent.click(reply)
+
+    await waitFor(() => expect(replyTargetFor('chat-1')).toMatchObject({ author, excerpt: words, messageId: message.id }))
+  })
+
+  it('quotes the message holding the selection when the response has several', async () => {
+    const earlier = { ...longAnswer, id: 'assistant-0' } as ThreadMessage
+
+    render(<Harness messages={[userMessage('user-1', 'first question'), earlier, assistantMessage()]} />)
+
+    const reply = (await screen.findAllByRole('button', { name: 'Reply' })).at(-1)!
+    const words = selectWord(window.document.querySelector('[data-reply-message-id="assistant-0"] [data-reply-content]')!)
+
+    fireEvent.pointerDown(reply)
+    fireEvent.click(reply)
+
+    await waitFor(() => expect(replyTargetFor('chat-1')).toMatchObject({ excerpt: words, messageId: 'assistant-0' }))
+  })
+
+  it('quotes the whole message when the selection is in another one', async () => {
+    render(<Harness messages={[userMessage('user-1', 'first question'), assistantMessage()]} />)
+
+    const [userReply] = await screen.findAllByRole('button', { name: 'Reply' })
+
+    selectWord(window.document.querySelector('[data-slot="aui_assistant-message-content"] [data-reply-content]')!)
+    fireEvent.pointerDown(userReply!)
+    fireEvent.click(userReply!)
+
+    await waitFor(() => expect(replyTargetFor('chat-1')).toMatchObject({ excerpt: 'first question', messageId: 'user-1' }))
   })
 
   it('marks only assistant prose as quotable, never reasoning or tool chrome', async () => {

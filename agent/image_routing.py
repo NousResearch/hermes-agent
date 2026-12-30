@@ -545,6 +545,20 @@ _MAGIC: tuple[tuple[tuple[tuple[int, bytes], ...], str], ...] = (
 )
 
 
+# What may stand before an SVG's root element: XML declaration, processing instructions, comments. A doctype
+# names the root element, so it answers the question itself.
+_SVG_PROLOG_RE = re.compile(rb"\s+|<\?.*?\?>|<!--.*?-->", re.DOTALL)
+_SVG_ROOT_RE = re.compile(rb"<(?:!doctype\s+)?(?:[\w.-]+:)?svg(?:[\s/>\[]|\Z)", re.IGNORECASE)
+
+
+def _is_svg(raw: bytes) -> bool:
+    """Whether the document's root element is ``svg``: an HTML page with an inline ``<svg>`` is not an image."""
+    pos = 3 if raw.startswith(b"\xef\xbb\xbf") else 0
+    while prolog := _SVG_PROLOG_RE.match(raw, pos):
+        pos = prolog.end()
+    return _SVG_ROOT_RE.match(raw, pos) is not None
+
+
 def _sniff_mime_from_bytes(raw: bytes) -> Optional[str]:
     """Detect image MIME from magic bytes; None if unrecognised."""
     if not raw:
@@ -552,15 +566,13 @@ def _sniff_mime_from_bytes(raw: bytes) -> Optional[str]:
     for conditions, mime in _MAGIC:
         if all(raw[off:off + len(sig)] == sig for off, sig in conditions):
             return mime
-    # SVG is text: look for an <svg tag near the start (skip BOM/whitespace).
-    head = raw[:512].lstrip().lower()
-    return "image/svg+xml" if head.startswith((b"<?xml", b"<svg")) and b"<svg" in head else None
+    return "image/svg+xml" if _is_svg(raw) else None  # text, so no signature
 
 
 def _sniff_mime_from_base64(data: str) -> Optional[str]:
     """Magic-byte MIME sniffed from the head of a base64 payload; None if unrecognised or that head isn't
     valid base64. Identification only: the rest of the payload is neither decoded nor validated."""
-    head = data[:684]  # 513 bytes: covers the 512-byte window _sniff_mime_from_bytes searches for <svg
+    head = data[:684]  # 513 bytes: every signature, and an <svg> root behind a short prolog
     try:
         return _sniff_mime_from_bytes(base64.b64decode(head[:len(head) - len(head) % 4], validate=True))
     except ValueError:  # binascii.Error (junk, whitespace) or non-ASCII text

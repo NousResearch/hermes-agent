@@ -1113,9 +1113,8 @@ def _(rid, params: dict) -> dict:
         return err
     # The name alone must not make a file an image: the provider refuses the turn that carries it.
     from agent.image_routing import _sniff_mime_from_bytes, _transcode_to_png
-    # An SVG may open with a BOM or a comment: found by its tag, as tools/image_source.py does.
-    if (_sniff_mime_from_bytes(img_bytes) is None and b"<svg" not in img_bytes[:4096].lower()
-            and _transcode_to_png(img_bytes) is None):
+    mime, png = _sniff_mime_from_bytes(img_bytes), None
+    if mime is None and (png := _transcode_to_png(img_bytes)) is None:
         return _err(rid, 4017, "data is not an image")
     filename = str(params.get("filename", "") or "")
     ext_hint = str(params.get("ext", "") or "").strip().lower()
@@ -1124,6 +1123,10 @@ def _(rid, params: dict) -> dict:
     ext = _sniff_image_ext(img_bytes, filename or (f"x{ext_hint}" if ext_hint else ""))
     if ext not in _allowed_image_extensions():
         return _err(rid, 4016, f"unsupported image extension: {ext}")
+    if png is not None:  # only Pillow knows the format: under an image name the original would be sent mislabelled
+        img_bytes, ext = png, ".png"
+    elif mime == "image/svg+xml":
+        ext = ".svg"
     try:
         img_path = _queue_attached_image(session, img_bytes, ext, prefix="upload")
     except Exception as e:

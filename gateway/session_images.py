@@ -57,7 +57,8 @@ def _stage(directory, params):
         raise AuthorityRefusal('invalid_params')
     # The name alone must not make a file an image: the provider refuses the turn that carries it.
     from agent.image_routing import _sniff_mime_from_bytes, _transcode_to_png
-    if _sniff_mime_from_bytes(data) is None and _transcode_to_png(data) is None:
+    png = None
+    if _sniff_mime_from_bytes(data) is None and (png := _transcode_to_png(data)) is None:
         raise AuthorityRefusal('invalid_params')
     hint = params.get('ext', '').strip().lower().lstrip('.')
     ext = _sniff_image_ext(data, params.get('filename') or (f'x.{hint}' if hint else ''))
@@ -70,6 +71,8 @@ def _stage(directory, params):
             '.gif': 'image/gif', '.webp': 'image/webp'}.get(ext)
     if mime is None:
         raise AuthorityRefusal('invalid_params')
+    if png is not None:  # only Pillow knows the format: under an image name the original would be sent mislabelled
+        data, ext, mime = png, '.png', 'image/png'
     try:
         path = stage_image_bytes(directory, data, ext, prefix='upload')
     except OSError as exc:

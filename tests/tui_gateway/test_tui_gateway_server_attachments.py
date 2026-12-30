@@ -1,6 +1,7 @@
 """image.attach_bytes, pdf.attach, and billing tests (split from test_tui_gateway_server.py)."""
 from pathlib import Path
 import pytest
+from agent.image_routing import build_native_content_parts
 from tui_gateway import server
 import shutil
 import sys
@@ -106,8 +107,13 @@ def test_image_attach_bytes_rejects_invalid_base64(monkeypatch, tmp_path):
     assert resp["error"]["code"] == 4017
 
 
+@pytest.mark.parametrize("data", [
+    b"not an image",
+    b"<html><body><svg></svg></body></html>",
+    b"<?xml version='1.0'?><!DOCTYPE html><html><body><svg></svg></body></html>",
+], ids=["text", "html-inline-svg", "xhtml-inline-svg"])
 @pytest.mark.parametrize("name", [{}, {"filename": "shot.png"}, {"ext": "jpg"}])
-def test_image_attach_bytes_rejects_non_image_bytes(monkeypatch, tmp_path, name):
+def test_image_attach_bytes_rejects_non_image_bytes(monkeypatch, tmp_path, name, data):
     """Neither the ``.png`` fallback nor the client's name makes arbitrary bytes an image."""
     import base64
     _attach_bytes_cli(monkeypatch)
@@ -116,7 +122,7 @@ def test_image_attach_bytes_rejects_non_image_bytes(monkeypatch, tmp_path, name)
     monkeypatch.setitem(server._sessions, "abx7", session)
 
     resp = server.handle_request({"id": "1", "method": "image.attach_bytes", "params": {
-        "session_id": "abx7", "content_base64": base64.b64encode(b"not an image").decode(), **name}})
+        "session_id": "abx7", "content_base64": base64.b64encode(data).decode(), **name}})
     assert resp["error"]["code"] == 4017
     assert not session.get("attached_images")
     assert not (tmp_path / "images").exists()
@@ -161,22 +167,43 @@ def _big_tiff():
     return raw.getvalue()
 
 
-@pytest.mark.parametrize("name, data", [
-    ("scan.tif", _big_tiff),
-    ("art.svg", lambda: b"<!-- exported --><svg xmlns='http://www.w3.org/2000/svg'/>"),
-    ("art.svg", lambda: b"\xef\xbb\xbf<svg xmlns='http://www.w3.org/2000/svg'/>"),
-], ids=["bigtiff", "svg-comment", "svg-bom"])
-def test_image_attach_bytes_accepts_images_without_a_listed_signature(monkeypatch, tmp_path, name, data):
-    """The signature table does not know these; they attached before the byte check and still do."""
+_SVG = b"<svg xmlns='http://www.w3.org/2000/svg'/>"
+_SVG_DOCTYPE = (b"<?xml version='1.0'?>\n<!DOCTYPE svg PUBLIC '-//W3C//DTD SVG 1.1//EN' 'svg11.dtd' [\n"
+                b"<!ENTITY ns_svg 'http://www.w3.org/2000/svg'>\n]>\n")
+
+
+@pytest.mark.parametrize("name", ["", "shot.png", "own"])
+@pytest.mark.parametrize("own, data, stored", [
+    ("scan.tif", _big_tiff, ".png"),
+    ("shot.png", lambda: b"P3 1 1 255 0 0 0", ".png"),
+    ("art.svg", lambda: _SVG, ".svg"),
+    ("art.svg", lambda: b"<!-- exported -->" + _SVG, ".svg"),
+    ("art.svg", lambda: b"\xef\xbb\xbf" + _SVG, ".svg"),
+    ("art.svg", lambda: _SVG_DOCTYPE + _SVG, ".svg"),
+    ("art.svg", lambda: b"<!DOCTYPE svg [<!ENTITY label 'a]>b'>]>" + _SVG, ".svg"),
+    ("art.svg", lambda: b"<!--" + b"x" * 70_000 + b"-->" + _SVG, ".svg"),
+    ("art.svg", lambda: b"<svg:svg xmlns:svg='http://www.w3.org/2000/svg'/>", ".svg"),
+], ids=["bigtiff", "ppm", "svg", "svg-comment", "svg-bom", "svg-doctype", "svg-entity-bracket", "svg-long-comment", "svg-prefixed"])
+def test_image_attach_bytes_accepts_images_without_a_listed_signature(monkeypatch, tmp_path, own, data, stored, name):
+    """The signature table does not know these. What is stored is what the name says, so the model
+    gets a real PNG, or no image part for an SVG, never other bytes labelled ``image/png``."""
     import base64
     _attach_bytes_cli(monkeypatch)
-    monkeypatch.setattr(sys.modules["cli"], "_IMAGE_EXTENSIONS", {".tif", ".svg"})
+    monkeypatch.setattr(sys.modules["cli"], "_IMAGE_EXTENSIONS", {".png", ".tif", ".svg"})
     monkeypatch.setattr(server, "_hermes_home", tmp_path)
     monkeypatch.setitem(server._sessions, "abx8", _session())
 
     resp = server.handle_request({"id": "1", "method": "image.attach_bytes", "params": {
-        "session_id": "abx8", "content_base64": base64.b64encode(data()).decode(), "filename": name}})
-    assert resp["result"]["attached"] is True
+        "session_id": "abx8", "content_base64": base64.b64encode(data()).decode(),
+        "filename": own if name == "own" else name}})
+    path = Path(resp["result"]["path"])
+    assert path.suffix == stored
+    parts, skipped = build_native_content_parts("look", [str(path)])
+    if stored == ".svg":
+        assert path.read_bytes() == data() and skipped == [str(path)] and len(parts) == 1
+    else:
+        assert path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+        assert parts[1]["image_url"]["url"].startswith("data:image/png;base64,iVBORw0KGgo")
 
 
 def test_image_attach_bytes_rejects_unsupported_extension(monkeypatch, tmp_path):

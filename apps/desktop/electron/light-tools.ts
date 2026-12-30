@@ -314,13 +314,17 @@ export class LightTools {
     return done
   }
 
-  /** This build's own Git while it is still packed: where its bash will be, and whether the user removed it or the last try ended without it. */
-  packedGit(): { gaveUp: boolean; shell: string } | null {
+  /**
+   * This build's own Git while it is still packed: where its bash will be, whether the user removed it or the last
+   * try ended without it, and whether it is going in now (an older one it replaces may already be gone).
+   */
+  packedGit(): { gaveUp: boolean; settling: boolean; shell: string } | null {
     const pin = this.host.pins.git
 
     return pin?.bundled && (this.settling || this.wanted().includes('git'))
       ? {
           gaveUp: this.removed || this.status === 'failed' || this.status === 'cancelled',
+          settling: this.settling,
           shell: path.join(this.host.root, `git-${pin.version}`, GIT_FILES[0])
         }
       : null

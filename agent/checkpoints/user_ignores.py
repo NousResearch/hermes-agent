@@ -24,7 +24,8 @@ def config_ignored(working_dir: str, paths: list[str]) -> set[str]:
     """The ``paths`` (relative to ``working_dir``) that ``info/exclude`` or ``core.excludesFile`` ignores.
 
     A file the project tracks is not ignored. ``.gitignore`` matches are left out: the store reads those
-    files itself, and a rollback may be undoing a change to one. Empty outside a git repository.
+    files itself, and a rollback may be undoing a change to one. Empty outside a git repository, and when
+    the enclosing one ignores ``working_dir`` itself: that says nothing about the files of the project in it.
     """
     from terminal_backends.local import build_subprocess_env
 
@@ -37,16 +38,17 @@ def config_ignored(working_dir: str, paths: list[str]) -> set[str]:
         # fsmonitor off: git would run the program a repository's own config names.
         out = subprocess.run(
             [git, "-c", "core.fsmonitor=false", "check-ignore", "-v", "-z", "--stdin"],
-            input=b"\0".join(map(os.fsencode, paths)), capture_output=True, env=env, cwd=working_dir,
+            input=b"\0".join(map(os.fsencode, [".", *paths])), capture_output=True, env=env, cwd=working_dir,
             timeout=_TIMEOUT_S, creationflags=windows_hide_flags(), check=False).stdout
     except (OSError, subprocess.TimeoutExpired):
         return set()
     fields = [os.fsdecode(field) for field in out.split(b"\0")]
     # Records are (source, line, pattern, path). A project .gitignore has a relative source; a global
     # excludes file may have that name too, but is named by its full path.
-    return {path for source, pattern, path in zip(fields[0::4], fields[2::4], fields[3::4])
-            if not pattern.startswith("!")
-            and (os.path.isabs(source) or os.path.basename(source) != ".gitignore")}
+    found = {path for source, pattern, path in zip(fields[0::4], fields[2::4], fields[3::4])
+             if not pattern.startswith("!")
+             and (os.path.isabs(source) or os.path.basename(source) != ".gitignore")}
+    return set() if "." in found else found
 
 
 def checkout_tree(commit_hash: str, file_path: Optional[str], spec: str, tree_out: str, store: Path, abs_dir: str,

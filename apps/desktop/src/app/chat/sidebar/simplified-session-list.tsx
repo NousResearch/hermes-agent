@@ -848,7 +848,8 @@ function StoredSessionRow({
     }
   }, [])
 
-  const pinned = props.pinnedIds.has(sessionRowKey(row))
+  // The Pinned section never lists an archived chat, so only its own flag tells it is pinned.
+  const pinned = props.pinnedIds.has(sessionRowKey(row)) || Boolean(row.archived && row.pinned)
   const ambiguous = props.ambiguousIds.has(row.id)
   // Carried into a pane a chat opens there (split · stack · link), as it does from classic. A row
   // whose id is live in two owners has no single target a bare-id drop can name, so both its drag

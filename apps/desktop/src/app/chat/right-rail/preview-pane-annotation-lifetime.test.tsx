@@ -51,7 +51,8 @@ async function setup() {
     endPreviewGuestActivity: async held => {
       leases.delete(held)
     },
-    executePreviewGuestScript: async () => undefined,
+    // The overlay's word that the page is covered for the picture.
+    executePreviewGuestScript: async () => true,
     capturePreview: capture
   }
   fireEvent.click(rendered.getByRole('button', { name: 'Annotate' }))

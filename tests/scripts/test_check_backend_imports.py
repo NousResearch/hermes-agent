@@ -256,6 +256,31 @@ def test_harnesses_tests_and_the_storage_layer_are_not_checked(tmp_path, rel):
     assert _run(tmp_path).returncode == 0
 
 
+_SQLITE_SEQUENCE_SOURCE = (
+    "def dump(conn):\n    return conn.execute('SELECT * FROM sqlite_sequence').fetchall()\n"
+)
+
+
+def test_the_managed_runtime_tree_is_not_checked(tmp_path):
+    rel = ".hermes-runtime/python/gen/cpython/lib/python3.11/sqlite3/dump.py"
+    _write(tmp_path, {rel: _SQLITE_SEQUENCE_SOURCE})
+
+    assert _run(tmp_path).returncode == 0
+    assert _run(tmp_path, paths=iter([rel])).returncode == 0
+
+
+def test_an_ordinary_source_sqlite_sequence_query_still_fails(tmp_path):
+    rel = "hermes_cli/dump.py"
+    _write(tmp_path, {rel: _SQLITE_SEQUENCE_SOURCE})
+
+    full = _run(tmp_path)
+    assert full.returncode == 1, full.stdout
+    assert f"{rel}:2 state-db-sql (sqlite_sequence)" in full.stdout
+    scoped = _run(tmp_path, paths=iter([rel]))
+    assert scoped.returncode == 1, scoped.stdout
+    assert f"{rel}:2 state-db-sql (sqlite_sequence)" in scoped.stdout
+
+
 def test_an_allowlisted_file_passes(tmp_path):
     _write(tmp_path, {
         "hermes_cli/probe.py": _SESSIONS_ON_A_PASSED_CONNECTION,

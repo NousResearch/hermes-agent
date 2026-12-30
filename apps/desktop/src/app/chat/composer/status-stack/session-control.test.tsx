@@ -634,7 +634,9 @@ describe('ComposerStatusStack session-control UI', () => {
   // 13. action rejection produces alert/live feedback
   it('raises no alert about a late control read while the turn runs, and one if it is still failing after', () => {
     const error = requestTimedOutText(30, 'session.control.read')
-    $sessionControlBySession.set({ [SID]: { capability: 'unknown', error, loading: false, pendingAction: null, snapshot: null } })
+    $sessionControlBySession.set({
+      [SID]: { capability: 'unknown', error, loading: false, pendingAction: null, snapshot: null }
+    })
     $busy.set(true)
     renderStack()
     expect(screen.queryByRole('alert')).toBeNull()

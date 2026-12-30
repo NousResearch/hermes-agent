@@ -132,3 +132,32 @@ def test_many_header_pairs_without_an_object_are_read_once():
         assert secret not in quoted_authorization.redact_quoted_authorization(
             text, lambda _value: "***", lambda _value: False, lambda _word: True)
     assert walk.call_count == 1
+
+
+_NAME, _VALUE = '"name":"Authorization"', '"value":"Token 9f8e7d6c5b4a39281706f5e4d3c2b1a0"'
+_COMMENTS = ['"comment":"Send Authorization header"', r'"comment":"say \"Authorization\" or {Authorization} now"',
+             r'"comment":"a \"name\":\"Authorization\" pair"', '"comment":{"text":"Authorization } {"}']
+
+
+@pytest.mark.parametrize("comment", _COMMENTS)
+@pytest.mark.parametrize("layout", [
+    "{{{c},{n},{v}}}", "{{{n},{c},{v}}}", "{{{n},{v},{c}}}", "{{{v},{c},{n}}}", "{{{c},{v},{c},{n},{c}}}",
+    "[{{{c}}},{{{n},{v}}}]", '{{"x":{{{c}}},{n},{v}}}'])
+def test_a_mention_of_the_name_does_not_expose_the_header(comment, layout):
+    import json
+    text = layout.format(c=comment, n=_NAME, v=_VALUE)
+    for shown in (text, json.dumps(json.loads(text), indent=2), json.dumps({"body": text})):
+        masked = redact_sensitive_text(shown, force=True, file_read=True)
+        assert masked == shown.replace("9f8e7d6c5b4a39281706f5e4d3c2b1a0", "9f8e7d...b1a0")
+
+
+def test_a_mention_does_not_expose_a_header_whose_object_starts_before_the_text():
+    text = f"{_COMMENTS[0]},{_NAME},{_VALUE}}}"
+    assert "9f8e7d6c5b4a39281706f5e4d3c2b1a0" not in redact_sensitive_text(text, force=True, file_read=True)
+
+
+def test_an_object_start_is_found_across_read_steps():
+    """The scan reads backwards in steps; a quote behind backslashes on a step's edge still counts once."""
+    for size in range(80):
+        text = '{"comment":"Authorization ' + "x" * size + '\\\\\\"' + "y" * 20 + f'",{_NAME},{_VALUE}}}'
+        assert "9f8e7d6c5b4a39281706f5e4d3c2b1a0" not in redact_sensitive_text(text, force=True, file_read=True)

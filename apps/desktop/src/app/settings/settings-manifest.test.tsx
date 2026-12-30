@@ -3,7 +3,7 @@ import { cleanup, render, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { TRANSLATIONS } from '@/i18n'
+import { TEST_CATALOGS } from '@/i18n/catalogs.test-util'
 import { normalize } from '@/lib/text'
 import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
@@ -28,12 +28,12 @@ const paletteMatches = (target: SettingSearchTarget, query: string): boolean => 
 }
 
 const matchedIds = (query: string): string[] =>
-  settingSearchTargets(TRANSLATIONS.en)
+  settingSearchTargets(TEST_CATALOGS.en)
     .filter(target => paletteMatches(target, query))
     .map(target => target.id)
 
 const target = (id: string): SettingSearchTarget =>
-  settingSearchTargets(TRANSLATIONS.en).find(candidate => candidate.id === id)!
+  settingSearchTargets(TEST_CATALOGS.en).find(candidate => candidate.id === id)!
 
 beforeEach(() => {
   $shellChoice.set(true)
@@ -47,7 +47,7 @@ afterEach(() => {
 
 describe('the redesign’s settings in search', () => {
   it('finds Interface mode by a locale’s own mode names', () => {
-    const t = TRANSLATIONS.zh
+    const t = TEST_CATALOGS.zh
     const row = settingSearchTargets(t, true, 'zh').find(target => target.id === SETTING_IDS.appearance.interfaceMode)!
 
     for (const query of [
@@ -112,16 +112,16 @@ describe('the redesign’s settings in search', () => {
   it('keeps classic’s labels and leaves the redesign-only rows out of classic', () => {
     $shellChoice.set(false)
 
-    expect(target(SETTING_IDS.appearance.introSplash).label).toBe(TRANSLATIONS.en.settings.appearance.introSplashTitle)
-    expect(target(SETTING_IDS.appearance.uiScale).label).toBe(TRANSLATIONS.en.settings.appearance.uiScaleTitle)
-    expect(target(SETTING_IDS.appearance.embeds).label).toBe(TRANSLATIONS.en.settings.appearance.embedsTitle)
+    expect(target(SETTING_IDS.appearance.introSplash).label).toBe(TEST_CATALOGS.en.settings.appearance.introSplashTitle)
+    expect(target(SETTING_IDS.appearance.uiScale).label).toBe(TEST_CATALOGS.en.settings.appearance.uiScaleTitle)
+    expect(target(SETTING_IDS.appearance.embeds).label).toBe(TEST_CATALOGS.en.settings.appearance.embedsTitle)
     expect(target(SETTING_IDS.appearance.chatTextScale).label).toBe(
-      TRANSLATIONS.en.settings.appearance.chatTextScaleTitle
+      TEST_CATALOGS.en.settings.appearance.chatTextScaleTitle
     )
-    expect(settingSearchTargets(TRANSLATIONS.en).map(row => row.id)).not.toContain(
+    expect(settingSearchTargets(TEST_CATALOGS.en).map(row => row.id)).not.toContain(
       SETTING_IDS.appearance.readingWidth
     )
-    expect(settingSearchTargets(TRANSLATIONS.en).map(row => row.id)).not.toContain(SETTING_IDS.appearance.artwork)
+    expect(settingSearchTargets(TEST_CATALOGS.en).map(row => row.id)).not.toContain(SETTING_IDS.appearance.artwork)
   })
 })
 
@@ -169,7 +169,7 @@ describe('the redesign’s deep-link anchors', () => {
     const row = byId(SETTING_IDS.appearance.composerAutopredict)
 
     expect(row).not.toBeNull()
-    expect(row?.textContent).toContain(TRANSLATIONS.en.settings.appearance.composerAutopredictTitle)
+    expect(row?.textContent).toContain(TEST_CATALOGS.en.settings.appearance.composerAutopredictTitle)
   })
 
   it('highlights an advanced row directly on the flattened overview', async () => {
@@ -197,21 +197,21 @@ describe('the redesign’s deep-link anchors', () => {
 
 describe('classic compatibility and live shell switching', () => {
   it('keeps "User Message Bubble" and localized classic labels searchable under portal', () => {
-    const enTargets = settingSearchTargets(TRANSLATIONS.en, true, 'en')
+    const enTargets = settingSearchTargets(TEST_CATALOGS.en, true, 'en')
     const bubble = enTargets.find(target => target.id === SETTING_IDS.appearance.userBubble)
 
     expect(bubble?.label).toBe('Message bubble transparency')
     expect(bubble && paletteMatches(bubble, 'User Message Bubble')).toBe(true)
 
-    const deTargets = settingSearchTargets(TRANSLATIONS.de, true, 'de')
+    const deTargets = settingSearchTargets(TEST_CATALOGS.de, true, 'de')
     const deSplash = deTargets.find(target => target.id === SETTING_IDS.appearance.introSplash)
 
-    expect(deSplash && paletteMatches(deSplash, TRANSLATIONS.de.settings.appearance.introSplashTitle)).toBe(true)
+    expect(deSplash && paletteMatches(deSplash, TEST_CATALOGS.de.settings.appearance.introSplashTitle)).toBe(true)
   })
 
   it('drops the rows the Portal no longer draws from its search', () => {
-    const portalIds = settingSearchTargets(TRANSLATIONS.en, true, 'en').map(target => target.id)
-    const classicIds = settingSearchTargets(TRANSLATIONS.en, false, 'en').map(target => target.id)
+    const portalIds = settingSearchTargets(TEST_CATALOGS.en, true, 'en').map(target => target.id)
+    const classicIds = settingSearchTargets(TEST_CATALOGS.en, false, 'en').map(target => target.id)
 
     expect(portalIds).not.toContain(SETTING_IDS.appearance.appActions)
     expect(portalIds).not.toContain(SETTING_IDS.appearance.tabStrip)
@@ -226,7 +226,7 @@ describe('classic compatibility and live shell switching', () => {
 
 describe('gateway autostart search availability', () => {
   const originalDesktop = window.hermesDesktop
-  const searchIds = (portal: boolean) => settingSearchTargets(TRANSLATIONS.en, portal, 'en').map(target => target.id)
+  const searchIds = (portal: boolean) => settingSearchTargets(TEST_CATALOGS.en, portal, 'en').map(target => target.id)
 
   afterEach(() => {
     window.hermesDesktop = originalDesktop

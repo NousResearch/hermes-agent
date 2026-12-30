@@ -30,7 +30,10 @@ def _truncate_token(value: Optional[str], visible: int = 6) -> str:
     if not value:
         return ""
     if callable(value) and not isinstance(value, str):
-        return "<entra-id-bearer>"
+        from agent.credential_source import ENTRA_ID, credential_source
+
+        # Name a tagged provider's source (``<key-cmd-bearer>``); untagged keeps the Entra form.
+        return f"<{credential_source(value) or ENTRA_ID}-bearer>"
     s = str(value)
     if s.count(".") >= 2:
         s = s.rsplit(".", 1)[-1]
@@ -81,6 +84,25 @@ def own_credential_pool(provider_id: str) -> list[Any]:
     return list(rows) if isinstance(rows, list) else []
 
 
+def _store_holds_login(store: dict[str, Any], provider_id: str, *, pool: bool = True) -> bool:
+    providers = store.get("providers")
+    if isinstance(providers, dict) and isinstance(providers.get(provider_id), dict):
+        return True
+    rows = store.get("credential_pool")
+    rows = rows.get(provider_id) if pool and isinstance(rows, dict) else None
+    return isinstance(rows, list) and bool(rows)
+
+
+def _profile_owns_login(provider_id: str) -> bool:
+    """The active profile has a sign-in of its own for *provider_id*, dead or alive, rather than the
+    default profile's (or none). An agent CLI's login is always the profile's own."""
+    from agent.anthropic_credentials import _get_hermes_oauth_file
+    from hermes_cli.auth import _load_auth_store, pool_is_per_profile
+
+    return (pool_is_per_profile(provider_id) or _store_holds_login(_load_auth_store(), provider_id)
+            or (provider_id == "anthropic" and _get_hermes_oauth_file().exists()))
+
+
 def login_inherited_from_root(provider_id: str) -> bool:
     """True in a named profile whose ``auth.json`` holds nothing for *provider_id* while the default
     profile's does: the login it shows is root's, read through the root fallback
@@ -92,16 +114,8 @@ def login_inherited_from_root(provider_id: str) -> bool:
     if _global_auth_file_path() is None:
         return False
 
-    def _holds(store: dict[str, Any], *, pool: bool) -> bool:
-        providers = store.get("providers")
-        if isinstance(providers, dict) and isinstance(providers.get(provider_id), dict):
-            return True
-        rows = store.get("credential_pool")
-        rows = rows.get(provider_id) if pool and isinstance(rows, dict) else None
-        return isinstance(rows, list) and bool(rows)
-
-    return not _holds(_load_auth_store(), pool=True) and _holds(
-        _load_global_auth_store(), pool=not pool_is_per_profile(provider_id))
+    return not _store_holds_login(_load_auth_store(), provider_id) and _store_holds_login(
+        _load_global_auth_store(), provider_id, pool=not pool_is_per_profile(provider_id))
 
 
 def _anthropic_pool_status() -> Optional[dict[str, Any]]:
@@ -211,6 +225,20 @@ def _external_process_cli_command(provider_id: str, default: str) -> str:
     except Exception:
         pass
     return default
+
+
+def _profile_cli_command(provider_id: str, command: str) -> str:
+    """A ``hermes ...`` sign-in command pinned to the profile it must run in. ``auth add`` names the
+    caller's profile only when the login is that profile's own, else the default profile the others
+    inherit from: a ``-p`` sign-in there would add a second grant shadowing it. A vendor CLI's
+    command, or one that already names a profile, is returned as is."""
+    from hermes_constants import get_default_hermes_root, profile_cli_selector
+
+    head, _, rest = command.partition(" ")
+    if head != "hermes" or not rest or rest.startswith("-p "):
+        return command
+    at_root = rest.startswith("auth add ") and not _profile_owns_login(provider_id)
+    return f"hermes {profile_cli_selector(get_default_hermes_root() if at_root else None)}{rest}"
 
 
 def _scoped_card(entry: dict[str, Any]) -> dict[str, Any]:

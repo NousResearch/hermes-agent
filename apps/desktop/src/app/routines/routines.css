@@ -88,7 +88,7 @@
 
 .routines-row {
   display: flex;
-  width: 100%;
+  flex: 1;
   min-width: 0;
   min-height: 0;
   align-items: center;
@@ -101,8 +101,25 @@
   cursor: pointer;
 }
 
-.routines-row + .routines-row {
+.routines-row-item {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.routines-row-item + .routines-row-item {
   border-top: 1px solid var(--portal-stroke-divider);
+}
+
+/* The row's hover band is its click target up to the card's edges; beside a Dismiss (2rem, after the
+   0.5rem gap) it runs on under that button, which stays on top. */
+.routines-row-item > .routines-row:not(:last-child) {
+  --row-bleed-end: 2.5rem;
+}
+
+.routines-row + button {
+  position: relative;
 }
 
 .routines-row:focus-visible {

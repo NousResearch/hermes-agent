@@ -17,6 +17,8 @@ import {
   configureGatewayRegistry,
   setPrimaryGateway
 } from '@/store/gateway'
+import { $notifications } from '@/store/notifications'
+import { draftChatKey, trackDraftProjectChange } from '@/store/portal-project-draft'
 import {
   $activeGatewayProfile,
   $newChatConnectionId,
@@ -37,6 +39,7 @@ import {
   _resetSessionOwnerHintsForTests,
   getSessionOwnerHint,
   mergeSessionPage,
+  rotateFreshDraftKey,
   sessionMatchesStoredId,
   setActiveSessionId,
   setAwaitingResponse,
@@ -342,6 +345,7 @@ function Harness({
     getRouteToken: () => 'token',
     handleSkinCommand: () => '',
     openMemoryGraph: () => undefined,
+    openPickedSession: () => undefined,
     refreshSessions: async () => undefined,
     requestGateway,
     resumeStoredSession: sessionActions.resumeSession,
@@ -495,6 +499,42 @@ describe('profile rail: a fresh Omar chat keeps its exact registry owner across 
   }
 
   const calls = (socket: MockGateway) => socket.request.mock.calls.map(call => call[0] as string)
+
+  it.each([
+    { change: 'the draft is replaced', move: () => void rotateFreshDraftKey() },
+    { change: 'another agent is picked', move: () => $newChatProfile.set('default') }
+  ])('a send waiting for its project is dropped, not sent elsewhere, when $change', async ({ move }) => {
+    const { handle, omarSocket, primary } = await bootProfileRailOmar()
+    const picking = deferred<void>()
+    const change = trackDraftProjectChange(draftChatKey(), picking.promise)
+
+    const sent = handle.submitText('for omar only')
+    move()
+    picking.resolve()
+    await change
+
+    expect(await sent).toBe(false)
+    // No composer shows the replaced draft, so the notice hands the words back.
+    expect($notifications.get().at(0)?.action?.label).toBe('Copy')
+
+    for (const socket of [primary, omarSocket, ...sockets]) {
+      expect(calls(socket)).not.toContain('session.create')
+      expect(calls(socket)).not.toContain('prompt.submit')
+    }
+  })
+
+  it('a send waiting for its project goes out once when nothing else changed', async () => {
+    const { handle, omarSocket } = await bootProfileRailOmar()
+    const picking = deferred<void>()
+    void trackDraftProjectChange(draftChatKey(), picking.promise)
+
+    const sent = handle.submitText('for omar only')
+    expect(calls(omarSocket)).not.toContain('session.create')
+    picking.resolve()
+
+    expect(await sent).toBe(true)
+    expect(calls(omarSocket).filter(method => method === 'prompt.submit')).toHaveLength(1)
+  })
 
   it('an ordinary profile pick supersedes the legacy default pin on the active registry source', async () => {
     setPrimaryGateway(makePrimary() as never, 'default')

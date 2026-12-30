@@ -88,7 +88,7 @@ _PRUNE_STR_FILTERS = (
     "source", "title_like", "end_reason", "cwd_prefix", "model_like", "provider",
     "user_id", "chat_id", "chat_type", "branch_like")
 _PRUNE_NUM_FILTERS = (
-    "min_messages", "max_messages", "min_tokens", "max_tokens", "min_cost", "max_cost",
+    "min_messages", "max_messages", "min_tokens", "max_tokens",
     "min_tool_calls", "max_tool_calls")
 
 
@@ -814,6 +814,10 @@ async def get_session_detail(session_id: str, profile: Optional[str] = None, req
         entry = store.sessions.summary(sid) if sid and hasattr(store.sessions, "summary") else None
         if entry is not None:
             session = entry.as_list_row()
+            # Unprojected, so say here what the listing says: this parent is the segment the chat was
+            # compacted from. Desktop otherwise reads it as a branch.
+            if store.lineage.is_compression_child(entry.session):
+                session["continuation_kind"] = "compression"
             session["is_active"] = _is_active(session, time.time())
             drop_dead_turn_clock(session)
         else:
@@ -825,6 +829,14 @@ async def get_session_detail(session_id: str, profile: Optional[str] = None, req
         # clients resolve them to whichever gateway happened to be active.
         session["profile"] = _serving_profile(profile)
         session["is_default_profile"] = session["profile"] == "default"
+        # Single-row delta refreshes need the same live-turn signal as projects.tree
+        # so mid-turn deltas keep a separate-process turn in Working and end-of-turn
+        # deltas clear it immediately instead of falling back to the 300s is_active window.
+        from tui_gateway.project_tree_paging import session_is_running_for_home
+
+        session["is_running"] = session_is_running_for_home(
+            session, str(_history_profile_home(profile)), persistence=store
+        )
         # A cron run's liveness is scheduler ownership, not the 300s activity
         # window (#88443): a run inside a long tool call is still owned. A
         # unified-runtime run's local id names no job, so stamp its identity first.
@@ -960,7 +972,9 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     every retry (``refusing truncation without fallback``). Hide them the same way the
     Desktop collapses other display-only rows; typed notices stay for the timeline.
     """
-    from agent.compaction.compaction_display import project_compaction_message_for_display
+    from agent.compaction.ui.display import project_compaction_message_for_display
+    from session_rules.bot_chat_cron import cron_notice_view
+    from session_rules.typed_ask import typed_ask_view
     from session_rules.turns import (
         describe_skill_invocation, is_compaction_summary_message, is_compression_continuation_marker,
         steer_display_text, withheld_prompt_text,
@@ -986,8 +1000,13 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     projected_messages = []
     for message in messages:
         message = _with_tool_call_labels(without_voice_transcript(message))  # model-only speech stays off display
+        # Unwrap compaction before cutting the image turn's injected context, while the
+        # original parts are still available.
+        sent = (typed_ask_view(project_compaction_message_for_display(message))
+                if message.get("role") == "user" else None)
         if coerce is not None:
             message = coerce(message)
+            sent = None if sent is None else coerce(sent)
         # Same read-side typing as session.resume (tui_gateway/session_history.py).
         failed_turn = not message.get("display_kind") and untyped_failed_turn_display_kind(
             message.get("role"), message.get("content"))
@@ -1004,6 +1023,10 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
             projected_compaction = project_compaction_message_for_display(message)
             if projected_compaction is not None and projected_compaction["content"] != message.get("content"):
                 message = {**message, "display_content": projected_compaction["content"]}
+        if sent is not None:
+            message = {**message, "display_content": sent["content"]}
+        if (notice := cron_notice_view(message)) is not None:
+            message = {**notice, "content": message["content"], "display_content": notice["content"]}
         # A /skill, /plan, /learn, /init or /blueprint turn shows the command, not its prompt (same as session.resume).
         if message.get("role") == "user" and (command := describe_skill_invocation(
                 message.get("display_content", message.get("content")), separator=" ")):
@@ -1027,7 +1050,7 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
             # Keep the physical content for inspection/export compatibility;
             # Desktop consumes this display-only projection. A legacy hidden
             # wrapper must not hide a successfully recovered live ask.
-            projected["display_content"] = display_view.get("content")
+            projected["display_content"] = (sent or display_view).get("content")
             # A refused ask embedded in a carrier keeps its content_refused tag so the reopened
             # transcript still renders the greyed refused block (#149708 review).
             if projected.get("display_kind") != CONTENT_REFUSED_DISPLAY_KIND:
@@ -1092,13 +1115,20 @@ def _history_session_id(store, sid: str, owner: str) -> tuple[str, str]:
     return sid, sid
 
 
+# Read contracts this route honours, named in its own reply: the process serving REST may be older than the
+# gateway a client's socket reaches. ``session-history-reads-v1``: the default (active) view keeps the live
+# ``model_only`` rows of a rotated chat, and ``omit_tool_outputs`` works.
+_MESSAGE_READ_CAPABILITIES = ["session-history-reads-v1"]
+
+
 @manage_router.get("/api/sessions/{session_id}/messages")
 async def get_session_messages(
     session_id: str, profile: Optional[str] = None, limit: Optional[int] = Query(None, ge=0),
     offset: int = Query(0, ge=0), order: Optional[str] = Query(None),
     include_compacted: bool = Query(False), inline_images: bool = Query(True),
     tool_preview_chars: _ToolPreviewChars = None,
-    before_cursor: Optional[str] = None, request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
+    before_cursor: Optional[str] = None, omit_tool_outputs: bool = False,
+    request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
     if order not in (None, "oldest", "latest"):
         raise HTTPException(status_code=400, detail="order must be one of: oldest, latest")
     view = TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE
@@ -1116,7 +1146,8 @@ async def get_session_messages(
         # pagination anchors at the start; the default view is the latest page.
         default_page = limit is None and parsed_cursor is None
         latest_page = order == "latest" or parsed_cursor is not None or (order is None and default_page)
-        _limit = 500 if limit is None else min(limit, 500)
+        # Without tool outputs a row is small; a very long chat then needs a few pages, not dozens.
+        _limit = 500 if limit is None else min(limit, 5000 if omit_tool_outputs else 500)
         # Include compression-ancestor messages so the REST transcript
         # matches the gateway's session.resume (which uses
         # include_ancestors=True). Without this, the desktop's REST
@@ -1126,7 +1157,7 @@ async def get_session_messages(
         page = store.messages.read_transcript_page(read_sid, TranscriptRead(
             view=view, limit=_limit, offset=offset, latest=latest_page,
             before_cursor=parsed_cursor, include_lineage=True,
-            tool_preview_chars=tool_preview_chars))
+            tool_preview_chars=tool_preview_chars, omit_tool_outputs=omit_tool_outputs))
         rows = [row.as_wire_row() for row in page.rows]
         return sid, _limit, latest_page, rows, page.has_more, page.next_cursor, heal and (store.scope.profile_dir, heal)
 
@@ -1158,6 +1189,7 @@ async def get_session_messages(
         "profile": _serving_profile(profile),
         "messages": projected_messages,
         "pagination": pagination,
+        "capabilities": _MESSAGE_READ_CAPABILITIES,
     }
     return payload if request is None else await _on_transcript_pool(_conditional_list_response, request, payload)
 

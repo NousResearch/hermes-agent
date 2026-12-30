@@ -23,6 +23,6 @@ export function createDashboardSessionMutations(fetchJSON: <T>(path: string, ini
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ ...frozen, ...baseIdentity,
             ...(method === 'PATCH' ? { expected_generation: generation } : {}), profile: profile || undefined }) });
-      }, method === 'POST');
+      }, { importing: method === 'POST' });
   };
 }

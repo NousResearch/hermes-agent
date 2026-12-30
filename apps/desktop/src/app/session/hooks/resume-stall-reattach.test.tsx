@@ -4,6 +4,7 @@ import type { MutableRefObject } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useChatConnectionStatus } from '@/app/chat/connection-status'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import {
   $resumeExhaustedSessionId,
   $sessionResumeRequest,
@@ -18,6 +19,7 @@ import { _supersedeSignalCountForTests, singleFlightSessionResume } from './use-
 import { MAX_RESUME_STALL_ATTEMPTS, resumeStallDelayMs } from './use-resume-reattach'
 import { retryManualRouteResume, useRouteResume } from './use-route-resume'
 import { MAX_RESUME_RETRIES, resumeRetryDelayMs } from './use-session-actions/resume-latches'
+import { $historySignIn, offerHistorySignIn } from './use-session-actions/transcript-reauth'
 
 const reconnectGateway = vi.hoisted(() => vi.fn(async () => undefined))
 const machineOverride = vi.hoisted(() => new Map<string, string>())
@@ -238,6 +240,129 @@ describe('a chat whose resume stalls on a healthy connection', () => {
       } else {
         dataset.hermesDesktopHost = host
       }
+    }
+  })
+
+  it('resumes a pop-out on the profile its URL names after a reload (#168649)', () => {
+    vi.useFakeTimers()
+    const previous = window.location.href
+    const pin = { connectionId: 'local', profile: 'alpha' }
+    const owner = expect.objectContaining({ connectionId: 'local', profile: 'beta' })
+    const resumeSession = vi.fn<Props['resumeSession']>(async () => undefined)
+    try {
+      // What a reload leaves: the window opened for alpha, its hash on a beta chat, and no request in memory.
+      window.history.replaceState(null, '', '/?win=secondary&connectionId=local&profile=alpha#/session-1?profile=beta')
+      const props = strandedProps(resumeSession, { locationSearch: '?profile=beta' })
+      const { rerender } = render(<Harness {...props} />)
+      rerender(<Harness {...props} resumeFailedSessionId="session-1" />)
+      advance(resumeRetryDelayMs(0))
+      rerender(<Harness {...props} gatewayState="closed" />)
+      rerender(<Harness {...props} />)
+      expect(resumeSession.mock.calls.map(call => call[2])).toEqual([owner, owner, owner])
+
+      rerender(<Harness {...props} locationPathname="/another" locationSearch="" routedSessionId="another" />)
+      expect(resumeSession).toHaveBeenLastCalledWith('another', true, pin)
+    } finally {
+      cleanup()
+      $resumeVisit.set({ expiredSequence: 0 })
+      window.history.replaceState(null, '', previous)
+    }
+  })
+
+  it('resumes a pop-out on the profile its history entry names after Back, even while disconnected (#168649)', () => {
+    vi.useFakeTimers()
+    const previous = window.location.href
+    const pin = { connectionId: 'local', profile: 'alpha' }
+    const owner = expect.objectContaining({ connectionId: 'local', profile: 'beta' })
+    const resumeSession = vi.fn<Props['resumeSession']>(async () => undefined)
+    const other = { locationPathname: '/another', locationSearch: '', routedSessionId: 'another' }
+    try {
+      window.history.replaceState(null, '', '/?win=secondary&connectionId=local&profile=alpha#/another')
+      const props = strandedProps(resumeSession, { locationSearch: '?profile=beta' })
+      const { rerender } = render(<Harness {...props} {...other} />)
+      expect(resumeSession).toHaveBeenLastCalledWith('another', true, pin)
+      resumeSession.mockClear()
+
+      rerender(<Harness {...props} historyTraversal />)
+      rerender(<Harness {...props} historyTraversal resumeFailedSessionId="session-1" />)
+      advance(resumeRetryDelayMs(0))
+      expect(resumeSession.mock.calls.map(call => call[2])).toEqual([owner, owner])
+
+      // The window's own chat names no agent, so it stays on the window's.
+      rerender(<Harness {...props} {...other} historyTraversal />)
+      expect(resumeSession).toHaveBeenLastCalledWith('another', true, pin)
+      rerender(<Harness {...props} gatewayState="closed" historyTraversal />)
+      rerender(<Harness {...props} historyTraversal />)
+      expect(resumeSession).toHaveBeenLastCalledWith('session-1', true, owner)
+
+      // Back while offline, then Settings opened and closed (a REPLACE, not a POP) before the chat binds.
+      const settings = { currentView: 'settings', locationPathname: '/settings', locationSearch: '', routedSessionId: null }
+      rerender(<Harness {...props} {...other} historyTraversal />)
+      rerender(<Harness {...props} gatewayState="closed" historyTraversal />)
+      rerender(<Harness {...props} {...settings} gatewayState="closed" />)
+      resumeSession.mockClear()
+      rerender(<Harness {...props} gatewayState="closed" />)
+      rerender(<Harness {...props} />)
+      rerender(<Harness {...props} resumeFailedSessionId="session-1" />)
+      advance(resumeRetryDelayMs(0))
+      expect(resumeSession.mock.calls.map(call => call[2])).toEqual([owner, owner])
+    } finally {
+      cleanup()
+      $resumeVisit.set({ expiredSequence: 0 })
+      window.history.replaceState(null, '', previous)
+    }
+  })
+
+  it('leaves a chat that needs a sign-in alone, so a slow sign-in still reopens it', async () => {
+    vi.useFakeTimers()
+    const owner = { connectionId: 'studio', profile: 'default' }
+    let finishSignIn: (result: { connected: boolean; ok: boolean }) => void = () => undefined
+    const previousDesktop = window.hermesDesktop
+    window.hermesDesktop = {
+      oauthLoginConnectionConfig: () => new Promise(resolve => (finishSignIn = resolve))
+    } as never
+    $connectionsRegistry.set({
+      connections: [{ authMode: 'oauth', id: 'studio', kind: 'remote', label: 'Studio', url: 'https://studio.example' }],
+      primary: 'studio',
+      version: 2
+    } as never)
+    machineOverride.set('studio', 'open')
+
+    try {
+      // Every resume withdraws the offer at entry, as resumeSession does.
+      const resumeSession = vi.fn(async () => $historySignIn.set(null))
+      render(<Harness {...strandedProps(resumeSession, { locationSearch: '?connection=studio&profile=default' })} />)
+      resumeSession.mockClear()
+      act(() => {
+        offerHistorySignIn({
+          error: new Error('401: {"error":"session_expired","reason":"invalid_or_expired_session"}'),
+          isCurrent: () => true,
+          owner,
+          scope: owner,
+          storedSessionId: 'session-1'
+        })
+      })
+      act(() => {
+        $historySignIn.get()!.signIn()
+      })
+
+      runStallCycle()
+      expect(resumeSession).not.toHaveBeenCalled()
+      expect($resumeExhaustedSessionId.get()).toBeNull()
+
+      vi.useRealTimers()
+      finishSignIn({ connected: true, ok: true })
+      await vi.waitFor(
+        () => expect($sessionResumeRequest.get()).toMatchObject({ ownerRoute: owner, sessionId: 'session-1' }),
+        { timeout: 10_000 }
+      )
+    } finally {
+      cleanup()
+      window.hermesDesktop = previousDesktop
+      $resumeVisit.set({ expiredSequence: 0 })
+      $connectionsRegistry.set(null)
+      $historySignIn.set(null)
+      $sessionResumeRequest.set(null)
     }
   })
 

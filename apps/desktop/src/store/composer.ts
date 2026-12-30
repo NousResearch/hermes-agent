@@ -22,6 +22,7 @@ import {
   writeDraftStash
 } from './composer-draft-stash'
 import { recordDislike, recordFriction } from './desktop-metrics'
+import { trackUnsentInput } from './unsent-input'
 
 /** Release blob: chip previews created for OS image drops (see #63682). */
 export function revokeAttachmentPreviewUrl(url?: string | null) {
@@ -349,6 +350,9 @@ const draftsBySession = new Map<string, SessionDraft>(
     .filter((entry): entry is [string, StashEntry & { text: string }] => entry[1].text !== null)
     .map(([key, { text }]) => [key, { attachments: [], text }])
 )
+
+// Drafts of chats that are not on screen; each mounted composer reports its own.
+trackUnsentInput(() => [...draftsBySession.values()].some(draft => draft.attachments.length > 0))
 
 /**
  * Patch one asynchronous attachment occurrence wherever the main composer owns

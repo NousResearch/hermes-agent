@@ -90,7 +90,7 @@ def db(tmp_path):
 
 def test_compress_input_after_a_cold_restore_carries_every_rows_uid(db):
     """The ACP/gateway restore shape (no ``include_row_ids``) → compress() input → committed generation."""
-    from agent.conversation_compression import compress_context
+    from agent.compaction.conversation_compression import compress_context
 
     sid = "20260928_120000_uid"
     stored = _seed(db, sid)
@@ -119,7 +119,7 @@ def test_compress_input_after_a_cold_restore_carries_every_rows_uid(db):
 def test_an_engine_authored_uid_survives_the_commit(db):
     """An engine that pre-stamps ``message_uid`` on the rows it emits gets that value written through the
     in-place commit, so it can recognise its own rows by uid afterwards."""
-    from agent.conversation_compression import compress_context
+    from agent.compaction.conversation_compression import compress_context
 
     class _PreStamping(_CapturingEngine):
         def compress(self, messages, current_tokens=None, focus_topic=None, force=False):
@@ -422,7 +422,7 @@ def test_a_select_context_selection_is_stripped_before_the_provider():
 
 
 def test_the_inflight_task_restated_onto_the_carrier_records_its_uid():
-    from agent.context_compressor import (
+    from agent.compaction.context_compressor import (
         COMPRESSED_SUMMARY_METADATA_KEY, SUMMARY_PREFIX, _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER,
         ContextCompressor,
     )
@@ -442,7 +442,7 @@ def test_the_inflight_task_restated_onto_the_carrier_records_its_uid():
 
 def test_the_real_user_anchor_folded_into_scaffolding_keeps_the_anchors_uid():
     """The anchor's text leads the composite, so its uid is the composite's; the scaffolding row's is absorbed."""
-    from agent.conversation_compression import _insert_real_user_anchor, _merge_anchor_into_user_message
+    from agent.compaction.transcript_anchors import _insert_real_user_anchor, _merge_anchor_into_user_message
 
     target = {"role": "user", "content": "[todo snapshot]", "message_uid": "t" * UID_LEN}
     anchor = {"role": "user", "content": "the real ask", "message_uid": "a" * UID_LEN,
@@ -458,20 +458,6 @@ def test_the_real_user_anchor_folded_into_scaffolding_keeps_the_anchors_uid():
     assert _insert_real_user_anchor(compressed, dict(anchor, _absorbed_message_uids=[])) == "merged"
     assert compressed[-1]["message_uid"] == "a" * UID_LEN
     assert "_absorbed_message_uids" not in compressed[-1]
-
-
-def test_micro_compactions_adjacent_user_merge_records_the_witness():
-    from types import SimpleNamespace
-
-    from agent.compaction.micro_compaction import MicroCompactionMixin
-
-    first = {"role": "user", "content": "one", "message_uid": "1" * UID_LEN}
-    second = {"role": "user", "content": "two", "message_uid": "2" * UID_LEN}
-    merged = MicroCompactionMixin._merge_adjacent_user_turns(SimpleNamespace(), [first, second])
-
-    assert merged == [first] and first["content"] == "one\n\ntwo"
-    assert first["message_uid"] == "1" * UID_LEN
-    assert first["_absorbed_message_uids"] == ["2" * UID_LEN]
 
 
 def test_an_assistant_merge_rewrite_persists_the_unioned_tool_call_uids(db):

@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 import os
 
-from agent.conversation_compression import (
+from agent.compaction.conversation_compression import (
     _claim_compressor_attempt,
     _mark_compressor_working_attempt,
     compress_context,

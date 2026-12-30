@@ -31,6 +31,7 @@ import {
   endCliAttempt,
   isCurrentCliAttempt
 } from '@/store/cli-sign-in-attempt'
+import { otherMachineName } from '@/store/connection-names'
 import {
   $freeTierStatus,
   ackFreeTierNotice,
@@ -48,7 +49,7 @@ import { $setupGuidePhase } from '@/store/onboarding-phase'
 import { afterOnboardingSurfaceClear, onboardingSurfaceOpen } from '@/store/onboarding-presence'
 import { captureOnboardingScope, type OnboardingScope } from '@/store/onboarding-scope'
 import { requestRoute } from '@/store/recovery-requests'
-import { setModelPickerOpen } from '@/store/session'
+import { $connection, setModelPickerOpen } from '@/store/session'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 import type { AppHandoffStatus, OAuthPollResponse, OAuthProvider, OAuthStartResponse } from '@/types/hermes'
 
@@ -1666,13 +1667,14 @@ export async function recheckExternalSignin(ctx: OnboardingContext) {
   // A `saved_model` card's command saved its own pick (for a discontinued login, another provider):
   // confirm that choice instead of writing this card's provider back as the default (#161244).
   const target: DefaultsSource = provider.completion === 'saved_model' ? SAVED_MODEL : [provider.id]
+  const machine = otherMachineName(ctx.scope?.connectionId || $connection.get()?.connectionId)
   await completeWithModelConfirm(ctx, provider.name, target, reason =>
     setFlow({
       status: 'error',
       provider,
       message:
         reason?.trim() ||
-        `Hermes still cannot reach ${provider.name}. Run \`${provider.cli_command}\` in a terminal first.`
+        `Hermes still cannot reach ${provider.name}. Run \`${provider.cli_command}\` in a terminal${machine ? ` on ${machine}` : ''} first.`
     })
   )
 }

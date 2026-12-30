@@ -114,6 +114,9 @@ export interface ErrorSurface {
    *  (OPENAI_API_KEY). Deep-links Settings → Keys to that row. Absent from
    *  older backends. */
   apiKeyEnv?: string
+  /** Auth layer only: no provider was ever set up, so the fix is setup, not a
+   *  new key. Absent from older backends. */
+  providerMissing?: boolean
   /** Free-tier codes: the backend's own plain sentence for this failure (it
    *  names the wait, the model, the way forward). Shown as the card body. */
   message?: string
@@ -261,6 +264,10 @@ function toolsMayHaveRunField(raw: { tools_may_have_run?: unknown }): Pick<Error
   return raw.tools_may_have_run === true ? { toolsMayHaveRun: true } : {}
 }
 
+function providerMissingField(raw: { provider_missing?: unknown }): Pick<ErrorSurface, 'providerMissing'> {
+  return raw.provider_missing === true ? { providerMissing: true } : {}
+}
+
 /** Validate a wire payload into an ErrorSurface, or null when absent/garbled. */
 // health: allow CC -- usage-window: one branch for the optional usageLimit payload (parsed in parseUsageLimit); over target on main
 export function parseErrorSurface(value: unknown, errorText?: string): ErrorSurface | null {
@@ -280,6 +287,7 @@ export function parseErrorSurface(value: unknown, errorText?: string): ErrorSurf
     org_id?: unknown
     provider?: unknown
     provider_label?: unknown
+    provider_missing?: unknown
     resets_at?: unknown
     retryable?: unknown
     tools_may_have_run?: unknown
@@ -310,6 +318,7 @@ export function parseErrorSurface(value: unknown, errorText?: string): ErrorSurf
       : {}),
     ...(usageLimit ? { usageLimit } : {}),
     ...freeModelField(raw),
+    ...providerMissingField(raw),
     ...toolsMayHaveRunField(raw)
   }
 
@@ -490,6 +499,7 @@ export type ErrorActionId =
   | 'sign_in_again'
   | 'sign_in_free_tier'
   | 'connect_provider'
+  | 'set_up_provider'
   | 'switch_provider'
   | 'choose_model'
   | 'compress'
@@ -616,6 +626,10 @@ function stripBlindRetryActions(actions: ErrorCardActions): ErrorCardActions {
 }
 
 function authCardActions(surface: ErrorSurface): ErrorCardActions {
+  if (surface.providerMissing) {
+    return { primary: 'set_up_provider', secondary: 'retry' }
+  }
+
   if (!isOAuthReauthSurface(surface)) {
     return { primary: 'update_api_key', secondary: 'retry' }
   }

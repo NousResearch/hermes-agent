@@ -1067,6 +1067,293 @@ test('resolveRenamePath: brace rename collapsing a segment', () => {
   assert.equal(resolveRenamePath('src/{lib => }/file.ts'), 'src/file.ts')
 })
 
+test('a review row whose name looks like a glob acts on that file only', async () => {
+  const dir = makeRepo()
+  const target = path.join(dir, 'weird[1].txt')
+  const decoy = path.join(dir, 'weird1.txt')
+
+  fs.writeFileSync(target, 'base\n')
+  fs.writeFileSync(decoy, 'base\n')
+  execFileSync('git', ['add', '-A'], { cwd: dir })
+  execFileSync('git', ['commit', '-qm', 'pair'], { cwd: dir })
+  fs.appendFileSync(target, 'target edit\n')
+  fs.appendFileSync(decoy, 'decoy edit\n')
+
+  const staged = () => execFileSync('git', ['diff', '--cached', '--name-only'], { cwd: dir, encoding: 'utf8' }).split('\n').filter(Boolean)
+  const diff = await reviewDiff(dir, 'weird[1].txt', 'uncommitted', null, false, 'git')
+
+  assert.match(diff, /target edit/)
+  assert.doesNotMatch(diff, /decoy edit/)
+  await reviewStage(dir, 'weird[1].txt', 'git')
+  assert.deepEqual(staged(), ['weird[1].txt'])
+  execFileSync('git', ['add', '--', 'weird1.txt'], { cwd: dir })
+  await reviewUnstage(dir, 'weird[1].txt', 'git')
+  assert.deepEqual(staged(), ['weird1.txt'])
+  await reviewRevert(dir, 'weird[1].txt', 'git')
+  fs.writeFileSync(path.join(dir, 'new[1].txt'), 'x\n')
+  fs.writeFileSync(path.join(dir, 'new1.txt'), 'y\n')
+  await reviewRevert(dir, 'new[1].txt', 'git')
+
+  assert.equal(fs.readFileSync(target, 'utf8'), 'base\n')
+  assert.equal(fs.readFileSync(decoy, 'utf8'), 'base\ndecoy edit\n')
+  assert.ok(!fs.existsSync(path.join(dir, 'new[1].txt')))
+  assert.ok(fs.existsSync(path.join(dir, 'new1.txt')))
+})
+
+// The index, not a pattern, decides what revert sees: a file that was staged is
+// in it, so `checkout` (not in HEAD) failed and `clean` skipped it — a silent
+// no-op for the row the user confirmed.
+function revertStatus(dir: string) {
+  return execFileSync('git', ['status', '--porcelain'], { cwd: dir, encoding: 'utf8' })
+    .split('\n')
+    .filter(Boolean)
+}
+
+test('revert discards a staged new file instead of leaving it staged', async () => {
+  const dir = makeRepo()
+
+  fs.writeFileSync(path.join(dir, 'new.txt'), 'fresh\n')
+  await reviewStage(dir, 'new.txt', 'git')
+  assert.deepEqual(revertStatus(dir), ['A  new.txt'])
+
+  await reviewRevert(dir, 'new.txt', 'git')
+
+  assert.deepEqual(revertStatus(dir), [])
+  assert.ok(!fs.existsSync(path.join(dir, 'new.txt')))
+})
+
+test('revert all discards a staged new file next to a tracked edit', async () => {
+  const dir = makeRepo()
+
+  fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+  fs.writeFileSync(path.join(dir, 'new.txt'), 'fresh\n')
+  execFileSync('git', ['add', '-A'], { cwd: dir })
+
+  await reviewRevert(dir, null, 'git')
+
+  assert.deepEqual(revertStatus(dir), [])
+  assert.equal(fs.readFileSync(path.join(dir, 'tracked.txt'), 'utf8'), 'tracked\n')
+  assert.ok(!fs.existsSync(path.join(dir, 'new.txt')))
+})
+
+test('revert works in a repository that has no commits yet', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-desktop-git-unborn-'))
+
+  tempDirs.push(dir)
+  execFileSync('git', ['init', '-q'], { cwd: dir })
+  fs.writeFileSync(path.join(dir, 'new.txt'), 'fresh\n')
+  await reviewStage(dir, 'new.txt', 'git')
+
+  await reviewRevert(dir, null, 'git')
+
+  assert.deepEqual(revertStatus(dir), [])
+  assert.ok(!fs.existsSync(path.join(dir, 'new.txt')))
+})
+
+test('revert removes force-added ignored files while keeping unrelated ignored files', async () => {
+  const dir = makeRepo()
+
+  fs.writeFileSync(path.join(dir, '.gitignore'), '*.ignored\n')
+  execFileSync('git', ['add', '.gitignore'], { cwd: dir })
+  execFileSync('git', ['commit', '-qm', 'add gitignore'], { cwd: dir })
+
+  fs.writeFileSync(path.join(dir, 'keep.ignored'), 'keep\n')
+  fs.writeFileSync(path.join(dir, 'single.ignored'), 'drop-one\n')
+  execFileSync('git', ['add', '-f', 'single.ignored'], { cwd: dir })
+
+  await reviewRevert(dir, 'single.ignored', 'git')
+
+  assert.deepEqual(revertStatus(dir), [])
+  assert.ok(!fs.existsSync(path.join(dir, 'single.ignored')))
+  assert.ok(fs.existsSync(path.join(dir, 'keep.ignored')))
+
+  fs.writeFileSync(path.join(dir, 'bulk.ignored'), 'drop-all\n')
+  execFileSync('git', ['add', '-f', 'bulk.ignored'], { cwd: dir })
+
+  await reviewRevert(dir, null, 'git')
+
+  assert.deepEqual(revertStatus(dir), [])
+  assert.ok(!fs.existsSync(path.join(dir, 'bulk.ignored')))
+  assert.ok(fs.existsSync(path.join(dir, 'keep.ignored')))
+})
+
+test('revert from a subdirectory uses the listed root path', async () => {
+  const dir = makeRepo()
+  const sub = path.join(dir, 'sub')
+
+  fs.mkdirSync(sub)
+  fs.writeFileSync(path.join(dir, 'new.py'), 'discard')
+  fs.writeFileSync(path.join(sub, 'new.py'), 'keep')
+  execFileSync('git', ['add', '-A'], { cwd: dir })
+  const { files } = await reviewList(sub, 'uncommitted', null, 'git')
+
+  assert.deepEqual(files.map(file => file.path), ['new.py', 'sub/new.py'])
+  await reviewRevert(sub, 'new.py', 'git')
+  assert.deepEqual(revertStatus(dir), ['A  sub/new.py'])
+  assert.ok(!fs.existsSync(path.join(dir, 'new.py')))
+  assert.equal(fs.readFileSync(path.join(sub, 'new.py'), 'utf8'), 'keep')
+})
+
+test('revert restores both ends of a staged rename without overwriting a recreated source', async () => {
+  const dir = makeRepo()
+
+  execFileSync('git', ['mv', 'tracked.txt', 'renamed.txt'], { cwd: dir })
+  await reviewRevert(dir, 'renamed.txt', 'git')
+
+  assert.deepEqual(revertStatus(dir), [])
+  assert.ok(!fs.existsSync(path.join(dir, 'renamed.txt')))
+  assert.equal(fs.readFileSync(path.join(dir, 'tracked.txt'), 'utf8'), 'tracked\n')
+
+  // Recreated source: unstage the deletion and remove the destination, but keep the new source content.
+  execFileSync('git', ['mv', 'tracked.txt', 'renamed.txt'], { cwd: dir })
+  fs.writeFileSync(path.join(dir, 'tracked.txt'), 'recreated\n')
+  await reviewRevert(dir, 'renamed.txt', 'git')
+
+  assert.ok(!fs.existsSync(path.join(dir, 'renamed.txt')))
+  assert.equal(fs.readFileSync(path.join(dir, 'tracked.txt'), 'utf8'), 'recreated\n')
+  assert.deepEqual(revertStatus(dir), [' M tracked.txt'])
+
+  // Hardlink and symlink recreated sources pointing at the destination must also be preserved.
+  await reviewRevert(dir, 'tracked.txt', 'git')
+  execFileSync('git', ['mv', 'tracked.txt', 'renamed.txt'], { cwd: dir })
+  fs.writeFileSync(path.join(dir, 'renamed.txt'), 'hardlinked-edit\n')
+  fs.linkSync(path.join(dir, 'renamed.txt'), path.join(dir, 'tracked.txt'))
+  await reviewRevert(dir, 'renamed.txt', 'git')
+  assert.ok(!fs.existsSync(path.join(dir, 'renamed.txt')))
+  assert.equal(fs.readFileSync(path.join(dir, 'tracked.txt'), 'utf8'), 'hardlinked-edit\n')
+
+  await reviewRevert(dir, 'tracked.txt', 'git')
+  execFileSync('git', ['mv', 'tracked.txt', 'renamed.txt'], { cwd: dir })
+  fs.symlinkSync('renamed.txt', path.join(dir, 'tracked.txt'))
+  await reviewRevert(dir, 'renamed.txt', 'git')
+  assert.ok(!fs.existsSync(path.join(dir, 'renamed.txt')))
+  assert.ok(fs.lstatSync(path.join(dir, 'tracked.txt')).isSymbolicLink())
+
+  // On a case-sensitive filesystem, recreating a case-differing source must also be preserved.
+  fs.unlinkSync(path.join(dir, 'tracked.txt'))
+  await reviewRevert(dir, 'tracked.txt', 'git')
+  execFileSync('git', ['mv', 'tracked.txt', 'Tracked.txt'], { cwd: dir })
+  if (!fs.existsSync(path.join(dir, 'tracked.txt'))) {
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'case-recreated\n')
+    await reviewRevert(dir, 'Tracked.txt', 'git')
+    assert.ok(!fs.existsSync(path.join(dir, 'Tracked.txt')))
+    assert.equal(fs.readFileSync(path.join(dir, 'tracked.txt'), 'utf8'), 'case-recreated\n')
+  }
+})
+
+test.each(['foo', null])('revert flattened rename: %s', async target => {
+  const dir = makeRepo()
+  const folder = path.join(dir, 'foo')
+  const nested = path.join(folder, 'foo')
+  const temp = path.join(dir, 'temp')
+
+  fs.mkdirSync(folder)
+  fs.writeFileSync(nested, 'original')
+  execFileSync('git', ['add', 'foo/foo'], { cwd: dir })
+  execFileSync('git', ['commit', '-qm', 'nested'], { cwd: dir })
+  fs.renameSync(nested, temp)
+  fs.rmdirSync(folder)
+  fs.renameSync(temp, folder)
+  execFileSync('git', ['add', '-A'], { cwd: dir })
+  await reviewRevert(dir, target, 'git')
+  assert.equal(fs.readFileSync(nested, 'utf8'), 'original')
+  assert.deepEqual(revertStatus(dir), [])
+})
+
+test('revert all skips vanished children beneath a restored file', async () => {
+  const dir = makeRepo()
+  const mod = path.join(dir, 'mod')
+
+  fs.writeFileSync(mod, 'original')
+  execFileSync('git', ['add', 'mod'], { cwd: dir })
+  execFileSync('git', ['commit', '-qm', 'file'], { cwd: dir })
+  fs.unlinkSync(mod)
+  fs.mkdirSync(mod)
+  fs.writeFileSync(path.join(mod, 'index'), 'nested')
+  execFileSync('git', ['add', '-A'], { cwd: dir })
+  await reviewRevert(dir, null, 'git')
+  assert.equal(fs.readFileSync(mod, 'utf8'), 'original')
+})
+
+test('revert all keeps ignored children of a replaced file', async () => {
+  const dir = makeRepo()
+  const entry = path.join(dir, 'conf')
+
+  fs.writeFileSync(path.join(dir, '.gitignore'), '*.ignored\n')
+  fs.writeFileSync(entry, 'staged')
+  execFileSync('git', ['add', 'conf', '.gitignore'], { cwd: dir })
+  execFileSync('git', ['commit', '-qm', 'ignore local files', '--', '.gitignore'], { cwd: dir })
+  fs.unlinkSync(entry)
+  fs.mkdirSync(entry)
+  fs.writeFileSync(path.join(entry, 'local.ignored'), 'keep')
+
+  await reviewRevert(dir, null, 'git')
+  assert.ok(fs.existsSync(path.join(entry, 'local.ignored')))
+})
+
+test('revert refuses to replace a file at a rename source parent', async () => {
+  const dir = makeRepo()
+  const parent = path.join(dir, 'run')
+
+  fs.mkdirSync(parent)
+  fs.writeFileSync(path.join(parent, 'a'), 'original')
+  execFileSync('git', ['add', 'run/a'], { cwd: dir })
+  execFileSync('git', ['commit', '-qm', 'nested file'], { cwd: dir })
+  execFileSync('git', ['mv', 'run/a', 'a'], { cwd: dir })
+  fs.rmdirSync(parent)
+  fs.writeFileSync(parent, 'keep')
+
+  await assert.rejects(reviewRevert(dir, 'a', 'git'), /obstructed/)
+  assert.equal(fs.readFileSync(parent, 'utf8'), 'keep')
+  assert.ok(fs.existsSync(path.join(dir, 'a')))
+})
+
+test('revert restores a staged rename from a subdirectory even when diff.relative=true', async () => {
+  const dir = makeRepo()
+  const sub = path.join(dir, 'sub')
+
+  fs.mkdirSync(sub)
+  fs.writeFileSync(path.join(sub, 'old.txt'), 'nested\n')
+  execFileSync('git', ['add', 'sub/old.txt'], { cwd: dir })
+  execFileSync('git', ['commit', '-qm', 'add nested'], { cwd: dir })
+  execFileSync('git', ['config', 'diff.relative', 'true'], { cwd: dir })
+  execFileSync('git', ['mv', 'sub/old.txt', 'sub/new.txt'], { cwd: dir })
+
+  await reviewRevert(sub, 'sub/new.txt', 'git')
+
+  assert.deepEqual(revertStatus(dir), [])
+  assert.ok(!fs.existsSync(path.join(sub, 'new.txt')))
+  assert.equal(fs.readFileSync(path.join(sub, 'old.txt'), 'utf8'), 'nested\n')
+})
+
+test('revert all refuses when a merge or sequencer operation is in progress', async () => {
+  const dir = makeRepo()
+
+  fs.writeFileSync(path.join(dir, 'incoming.txt'), 'theirs\n')
+  execFileSync('git', ['add', 'incoming.txt'], { cwd: dir })
+  fs.writeFileSync(path.join(dir, '.git', 'MERGE_HEAD'), '0000000000000000000000000000000000000000\n')
+
+  await assert.rejects(reviewRevert(dir, null, 'git'), /in progress/)
+  assert.ok(fs.existsSync(path.join(dir, 'incoming.txt')))
+
+  fs.unlinkSync(path.join(dir, '.git', 'MERGE_HEAD'))
+  fs.mkdirSync(path.join(dir, '.git', 'sequencer'))
+
+  await assert.rejects(reviewRevert(dir, null, 'git'), /in progress/)
+  assert.ok(fs.existsSync(path.join(dir, 'incoming.txt')))
+})
+
+test('revert rejects instead of reporting success when git cannot write the index', async () => {
+  const dir = makeRepo()
+
+  fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+  fs.writeFileSync(path.join(dir, '.git', 'index.lock'), '')
+
+  await assert.rejects(reviewRevert(dir, 'tracked.txt', 'git'), /index\.lock/)
+  await assert.rejects(reviewRevert(dir, null, 'git'), /index\.lock/)
+  assert.equal(fs.readFileSync(path.join(dir, 'tracked.txt'), 'utf8'), 'changed\n')
+})
+
 test('repoStatus reports an untracked directory without recursively listing its contents', async () => {
   const dir = makeRepo()
   const nested = path.join(dir, 'generated', 'deep')
@@ -1110,9 +1397,15 @@ test('reviewList caps the file payload returned to the renderer', async () => {
     fs.writeFileSync(path.join(dir, `untracked-${String(i).padStart(4, '0')}.txt`), 'generated\n')
   }
 
+  // Sorts after every file above, so its row is past the cap.
+  fs.mkdirSync(path.join(dir, 'zz-new'))
+  fs.writeFileSync(path.join(dir, 'zz-new', 'notes.txt'), 'work\n')
+
   const result = await reviewList(dir, 'uncommitted', null, 'git')
 
   assert.equal(result.files.length, REVIEW_FILE_CAP)
+  assert.equal(result.total, REVIEW_FILE_CAP + 11)
+  assert.equal(result.newFolders, 1)
 })
 
 const mockExecFile = vi.mocked(await import('node:child_process')).execFile
@@ -1154,6 +1447,37 @@ test('reviewCreatePr falls back to the generic message when gh reports no stderr
   failGh('')
 
   await assert.rejects(reviewCreatePr(dir, 'git', 'gh'), /is gh installed and authenticated\?/)
+})
+
+test('reviewShipInfo is ready when only a spare gh account is stale', async () => {
+  const dir = makeRepo()
+
+  // `gh auth status` fails over the stale account while the login this repository uses works.
+  ;(mockExecFile as unknown as { mockImplementation: (impl: unknown) => unknown }).mockImplementation(
+    (_bin: string, args: string[], _opts: object, callback: ExecFileCallback) =>
+      callback(args[0] === 'repo' ? null : new Error('command failed'), '', '')
+  )
+
+  assert.deepEqual(await reviewShipInfo(dir, 'gh', 'git'), { ghReady: true, pr: null })
+})
+
+// The rail polls while the agent may be committing in the same repository, and git rewrites the
+// index only under index.lock. Status and diff each refresh a stat-dirty index in their own way.
+test('automatic rail and review reads never rewrite the index', async () => {
+  const dir = makeRepo()
+  const index = path.join(dir, '.git', 'index')
+  const stale = new Date(Date.now() - 3_600_000)
+
+  fs.utimesSync(path.join(dir, 'tracked.txt'), stale, stale)
+  const before = fs.readFileSync(index)
+
+  assert.equal((await repoStatus(dir, 'git'))?.changed, 0)
+  assert.deepEqual((await reviewList(dir, 'uncommitted', null, 'git')).files, [])
+  assert.deepEqual(fs.readFileSync(index), before)
+
+  // Control: a plain `git diff` on the same tree rewrites it, even with optional locks off.
+  execFileSync('git', ['diff', '--numstat'], { cwd: dir, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } })
+  assert.notDeepEqual(fs.readFileSync(index), before)
 })
 
 test('gitBin=null degrades reads and refuses mutations without spawning git or gh', async () => {

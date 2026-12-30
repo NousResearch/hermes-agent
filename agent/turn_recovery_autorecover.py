@@ -75,7 +75,7 @@ def ladder_wait_seconds(cycle: int, api_error: Any) -> float:
 
 
 def _stop_hint(agent: Any) -> str:
-    return _STOP_HINTS.get(str(getattr(agent, "platform", "") or "").lower(), _DEFAULT_STOP_HINT)
+    return _STOP_HINTS.get(str(agent.platform or "").lower(), _DEFAULT_STOP_HINT)
 
 
 def _answer_streamed(agent: Any) -> bool:

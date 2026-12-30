@@ -63,7 +63,7 @@ def test_a_job_skipped_many_times_tells_the_person_once_until_it_recovers(cron_s
             path.write_text(code, encoding="utf-8")
             scheduler.run_one_job(cron_store.get_job(job_id))
             assert len(told) == notices, told
-        assert told[0] == (f"⏸️ Cron 'Water' skipped a run: check.py changed after you approved it. To approve the new version, ask "
+        assert told[0] == ("⏸️ Cron 'Water' skipped a run: check.py changed after you approved it. To approve the new version, ask "
                            "Hermes to resume this job, or resume it from the command line. If the approved version comes "
                            "back, the job runs again.")
 

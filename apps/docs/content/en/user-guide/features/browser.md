@@ -164,6 +164,7 @@ browser:
   executable_path: ""     # Chromium binary to launch instead of the packaged one
   user_data_dir: ""       # persistent profile directory; "" = fresh profile per session
   chromium_args: []       # extra Chromium command-line flags, e.g. ["--lang=de-DE"]
+  chromium_sandbox: auto  # required = never start Chromium without its own sandbox
   headed: false           # true = visible window
   command_timeout: 30     # Chromium launch timeout floor (seconds)
   inactivity_timeout: 120 # close an idle browser after N seconds
@@ -172,6 +173,21 @@ browser:
 `browser.user_data_dir` keeps cookies and logins across sessions: every session
 then shares that one profile directory. Leave it empty for isolated, throwaway
 browsing.
+
+**Chromium's own sandbox.** Chromium usually cannot set up its sandbox as root,
+in a Docker container, or on a host that refuses unprivileged user namespaces.
+With `browser.chromium_sandbox: auto` (the default) Hermes starts it with
+`--no-sandbox` there, so browsing works; the pages it opens are then held back
+only by the container or the user account around the browser. With
+`browser.chromium_sandbox: required` Hermes never adds that flag and refuses a
+`--no-sandbox` in `browser.chromium_args`: where Chromium then cannot set up its
+sandbox, `browser_exec` returns the reason instead of starting a browser, and the
+Agent Screen's Browser icon does not open one. An empty value counts as `auto`;
+any other value is read as `required`. The setting covers the Chromium that
+Hermes starts on its own host from then on; restart a running Agent Screen so
+its Browser icon picks it up. It does not cover a browser that is already
+running, a cloud browser, a browser you attached with `/browser connect`,
+Lightpanda, or the Chromium inside a [terminal sandbox's screen](bot-screen.md).
 
 ### Headed mode (visible browser window)
 

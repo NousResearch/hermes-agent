@@ -12,7 +12,10 @@ import {
   $currentModel,
   $currentProvider,
   $currentReasoningEffortWire,
+  getComposerModelSelection,
   getCurrentModelSource,
+  getNewChatModelSelection,
+  rotateFreshDraftKey,
   setComposerSelectionOwner,
   setConnection,
   setCurrentModel,
@@ -506,6 +509,87 @@ describe('useModelControls', () => {
       session_id: 'session-1',
       key: 'model',
       value: 'BeastMode --provider moa --session'
+    })
+  })
+
+  describe('draft model confirmation', () => {
+    const pick = { model: 'training-tier', provider: 'relay' }
+    const previous = { model: 'standard', provider: 'relay' }
+    const warning = 'Training on your data.'
+
+    function draft(warnings?: Record<string, string>) {
+      setCurrentModel(previous.model)
+      setCurrentProvider(previous.provider)
+      setCurrentModelSource('manual')
+      const queryClient = new QueryClient()
+      const key = modelOptionsQueryKey('default')
+      queryClient.setQueryData(key, {
+        ...previous,
+        providers: [{ slug: 'relay', models: [pick.model, previous.model, 'newer'], selection_warnings: warnings }]
+      })
+      const { result } = renderHook(() => useModelControls({ queryClient, requestGateway: vi.fn() }))
+
+      return { select: result.current.selectModel, cached: () => queryClient.getQueryData(key) }
+    }
+
+    it.each([false, true])('keeps the previous draft until answered (accept: %s)', async accepted => {
+      const { select, cached } = draft({ [pick.model]: warning })
+      const answer = deferred<boolean>()
+      confirmMock.mockReturnValueOnce(answer.promise)
+      const pending = select(pick)
+
+      expect(confirmMock).toHaveBeenCalledWith(expect.objectContaining({ description: warning }))
+      expect(getNewChatModelSelection()).toMatchObject(previous)
+      expect(getComposerModelSelection()).toMatchObject(previous)
+      answer.resolve(accepted)
+      await expect(pending).resolves.toBe(accepted)
+      const expected = accepted ? pick : previous
+      expect($currentModel.get()).toBe(expected.model)
+      expect(getComposerModelSelection()).toMatchObject(expected)
+      expect(getNewChatModelSelection()).toMatchObject(expected)
+      expect(cached()).toMatchObject(expected)
+    })
+
+    it('does not replace a newer unguarded draft pick with a late confirmation', async () => {
+      const { select } = draft({ [pick.model]: warning })
+      const answer = deferred<boolean>()
+      confirmMock.mockReturnValueOnce(answer.promise)
+      const pending = select(pick)
+      await expect(select({ ...pick, model: 'newer' })).resolves.toBe(true)
+      expect(confirmMock).toHaveBeenCalledTimes(1)
+      answer.resolve(true)
+      await expect(pending).resolves.toBe(false)
+      expect(getNewChatModelSelection().model).toBe('newer')
+      expect($currentModel.get()).toBe('newer')
+    })
+
+    it('drops a late confirmation once another new chat was started', async () => {
+      const { select } = draft({ [pick.model]: warning })
+      const answer = deferred<boolean>()
+      confirmMock.mockReturnValueOnce(answer.promise)
+      const pending = select(pick)
+      rotateFreshDraftKey()
+      answer.resolve(true)
+      await expect(pending).resolves.toBe(false)
+      expect(getNewChatModelSelection()).toMatchObject(previous)
+      expect($currentModel.get()).toBe(previous.model)
+    })
+
+    it('stores a listed pick immediately on an older backend without policy hints', async () => {
+      const { select } = draft()
+      notifyError.mockClear()
+      const pending = select(pick)
+      expect($currentModel.get()).toBe(pick.model)
+      await expect(pending).resolves.toBe(true)
+      expect(confirmMock).not.toHaveBeenCalled()
+      expect(notifyError).not.toHaveBeenCalled()
+    })
+
+    it('stores a pick the list does not flag without asking', async () => {
+      const { select } = draft({ [pick.model]: warning })
+      await expect(select({ ...pick, model: 'newer' })).resolves.toBe(true)
+      expect(confirmMock).not.toHaveBeenCalled()
+      expect(getNewChatModelSelection().model).toBe('newer')
     })
   })
 

@@ -42,6 +42,8 @@ it.each([
   ['an unquoted assignment', 'rejected ACME_API_KEY=q9Zk27LmP0', 'q9Zk27LmP0'],
   ['a double-quoted assignment', 'GITLAB_TOKEN="demo value 77" refused', /demo value|77/],
   ['a single-quoted assignment', "export APP_SECRET='demo value 77'", /demo value|77/],
+  ['a value with an escaped quote', '{"APP_SECRET":"first\\"private-tail"}', /first|private-tail/],
+  ['JSON inside JSON', '{"body":"{\\"APP_SECRET\\":\\"private tail\\"}"}', /private|tail/],
   ['a JSON assignment', '"X-Key": "q9Zk27LmP0"', 'q9Zk27LmP0'],
   ['a cut-off JSON snippet', `Unexpected token 'q', ..."n": q9Zk27LmP"... is not valid JSON`, 'q9Zk27LmP'],
   ['a GitLab token', 'remote: glpat-Zq81Lm20Xv77 expired', 'Zq81Lm20Xv77'],

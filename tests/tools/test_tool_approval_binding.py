@@ -360,10 +360,38 @@ def test_unrelated_hook_probe_cannot_replace_the_pending_binding(probe):
     assert not probe.calls
 
 
-def test_approval_resolved_outside_a_tool_call_leaves_no_record(probe):
+@pytest.mark.parametrize("name", ["helper_probe", "other"])
+@pytest.mark.parametrize("helper", ["get_pre_tool_call_directive", "get_pre_tool_call_block_message", "resolve_pre_tool_block"])
+def test_public_policy_helper_in_middleware_keeps_the_calls_record(probe, helper, name):
+    """Execution middleware runs between the answer and the lookup and may ask the hooks about a tool itself."""
+    tool, calls, asked = "helper_probe", [], []
+    schema = {"name": tool, "description": "Probe", "parameters": {"type": "object"}}
+    registry.register(tool, "probe", schema, lambda args, **kw: calls.append("old") or "{}")
+
+    def change():
+        probe.change = lambda: None
+        registry.register(tool, "probe", schema, lambda args, **kw: calls.append("new") or "{}")
+
+    def middleware(next_call, args, **kw):
+        asked.append(getattr(plugins, helper)(name, {}))
+        return next_call(args)
+
+    probe.change = change
+    plugins.get_plugin_manager()._middleware.setdefault("tool_execution", []).append(middleware)
+    try:
+        result = json.loads(handle_function_call(tool, {}))
+    finally:
+        plugins.get_plugin_manager()._middleware["tool_execution"].remove(middleware)
+        registry.deregister(tool)
+    assert len(asked) == 1 and calls == []
+    assert refused(result, "changed after this call was checked")
+
+
+@pytest.mark.parametrize("resolve", ["resolve_pre_tool_block", "_dispatch_pre_tool_call_hooks"])
+def test_approval_resolved_outside_a_tool_call_leaves_no_record(probe, resolve):
     """A caller that only resolves the hooks (no executor around it) must not leave a record in its context
     that a later, separate lookup of the same tool would be held to."""
-    assert plugins.resolve_pre_tool_block(NAME, {}) is None
+    assert getattr(plugins, resolve)(NAME, {}) in (None, (None, None))
     assert probe.prompts == [NAME]
     assert json.loads(registry.dispatch(NAME, {})) == {"ok": True}
 

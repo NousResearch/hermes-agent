@@ -36,7 +36,7 @@ from hermes_cli.commands import registered_command_key
 from hermes_cli.config import load_config_readonly
 from hermes_cli.config_env_routing import note_loaded_plugin_env
 from hermes_cli.middleware import VALID_MIDDLEWARE
-from tools.tool_binding import begin_policy, expect_prompt, note_asked, prompt_seen
+from tools.tool_binding import begin_policy, expect_prompt, note_asked, prompt_seen, tool_call_scope
 from hermes_cli.plugin_capabilities import plugin_capability_granted
 from hermes_cli.plugin_sdk import LegacyNotices
 from hermes_cli.relay_plugin_cutover import RELAY_PLUGINS_CONFIG_ENV, legacy_relay_plugin_keys
@@ -1469,6 +1469,7 @@ def _get_pre_tool_call_directive_details(
     return _PreToolCallDirective(modified_args=modified_args)
 
 
+@tool_call_scope()  # a plugin may ask this inside a call: that call keeps its own record
 def get_pre_tool_call_directive(
     tool_name: str, args: Optional[dict[str, Any]], **hook_kwargs: Any
 ) -> tuple[Optional[str], Optional[str]]:
@@ -1486,6 +1487,7 @@ def get_pre_tool_call_block_message(
     return message if directive == "block" else None
 
 
+@tool_call_scope()
 def resolve_pre_tool_block(
     tool_name: str, args: Optional[dict[str, Any]], **hook_kwargs: Any
 ) -> Optional[str]:

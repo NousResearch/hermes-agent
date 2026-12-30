@@ -1,5 +1,7 @@
 """Known attachments must recover without requiring another provider webhook (#30989/#127423)."""
 
+import asyncio
+import json
 from unittest.mock import AsyncMock
 
 import pytest
@@ -108,6 +110,7 @@ async def test_pending_image_does_not_block_another_message_and_survives_replace
     monkeypatch.setattr(old, "handle_message", accept)
     await old._handle_webhook(Request(attachments=[{"guid": "image", "mimeType": "image/jpeg"}]))
     await waiting.wait()
+    assert old.holds_unadmitted_input()
     await old._handle_webhook(_FakeBlueBubblesRequest({"type": "new-message", "data": {
         "guid": "distinct", "text": "another message", "handle": {"address": "sender@example.test"},
         "chats": [{"guid": "iMessage;-;sender@example.test", "style": 45}],
@@ -121,6 +124,7 @@ async def test_pending_image_does_not_block_another_message_and_survives_replace
     monkeypatch.setattr(replacement, "_wait_for_attachment_retry", AsyncMock())
     replacement.adopt_held_inbound(old)
     await settle(replacement)
+    assert not replacement.holds_unadmitted_input()
     assert [(e.text, e.media_urls) for e in delivered] == [
         ("another message", []), ("caption", ["/tmp/synthetic.jpg"])]
 
@@ -164,3 +168,77 @@ async def test_known_image_http_500_for_69_seconds_then_real_cache_write(monkeyp
     assert delivered[0].text == "caption"
     assert Path(delivered[0].media_urls[0]).read_bytes() == png
     assert now[0] >= 69
+
+@pytest.mark.asyncio
+async def test_caption_arriving_during_download_is_delivered_once(monkeypatch):
+    instance = adapter()
+    entered, release = asyncio.Event(), asyncio.Event()
+    delivered = []
+
+    async def download(*args):
+        entered.set()
+        await release.wait()
+        return "/tmp/ready.txt"
+
+    async def accept(event):
+        event._gateway_accepted = True
+        delivered.append((event.text, event.media_urls))
+
+    monkeypatch.setattr(instance, "_download_attachment", download)
+    monkeypatch.setattr(instance, "handle_message", accept)
+    files = [{"guid": "ready", "mimeType": "text/plain"}]
+    first = asyncio.create_task(instance._handle_webhook(Request(text="", attachments=files)))
+    await asyncio.wait_for(entered.wait(), 5)
+    update = asyncio.create_task(instance._handle_webhook(Request(event="updated-message", attachments=files)))
+    await asyncio.sleep(0)
+    release.set()
+    assert [res.status for res in await asyncio.gather(first, update)] == [200, 200]
+    assert delivered == [("caption", ["/tmp/ready.txt"])]
+
+
+@pytest.mark.asyncio
+async def test_partial_late_batch_delivers_ready_sibling_at_deadline(monkeypatch):
+    from types import SimpleNamespace
+    from plugins.platforms.bluebubbles import inbound
+
+    instance = adapter()
+    now = [0.0]
+    delivered = []
+    monkeypatch.setattr(inbound, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    async def wait(delay):
+        now[0] += 100
+
+    async def accept(event):
+        event._gateway_accepted = True
+        delivered.append((event.text, event.media_urls))
+
+    monkeypatch.setattr(instance, "_wait_for_attachment_retry", wait)
+    monkeypatch.setattr(instance, "_download_attachment", AsyncMock(return_value="/tmp/ready.txt"))
+    monkeypatch.setattr(instance, "handle_message", accept)
+    await instance._handle_webhook(Request())
+    files = [{"guid": "ready"}, {"guid": "pending", "transferState": 1}]
+    await instance._handle_webhook(Request(event="updated-message", attachments=files))
+    await settle(instance)
+    assert now[0] == 300 and len(delivered) == 2
+    assert delivered[0] == ("caption", [])
+    assert "caption" not in delivered[1][0] and "could not be retrieved" in delivered[1][0]
+    assert delivered[1][1] == ["/tmp/ready.txt"]
+    files[1]["transferState"] = 5
+    monkeypatch.setattr(instance, "_download_attachment", AsyncMock(return_value="/tmp/late.txt"))
+    await instance._handle_webhook(Request(event="updated-message", attachments=files))
+    assert delivered[2:] == [("(attachment)", ["/tmp/late.txt"])]
+
+
+@pytest.mark.asyncio
+async def test_missing_message_id_cannot_start_an_orphan_retry():
+    instance = adapter()
+    req = Request(attachments=[{"guid": "pending", "transferState": 1}])
+    body = json.loads(req.body)
+    del body["data"]["guid"]
+    req.body = json.dumps(body).encode()
+    try:
+        assert (await instance._handle_webhook(req)).status == 400
+        assert not instance.holds_unadmitted_input()
+    finally:
+        await instance.disconnect()

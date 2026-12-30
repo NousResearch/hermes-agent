@@ -80,18 +80,22 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
     async def _wait_for_attachment_retry(delay):
         await asyncio.sleep(delay)
 
-    def _schedule_attachment_retry(self, payload, state, message_id):
+    def holds_unadmitted_input(self):
+        """An idle restart must wait for messages already acknowledged to the server."""
+        return any(state.users or state.retry_task is not None for state in self._inbound_messages.values())
+
+    def _schedule_inbound_retry(self, payload, state, message_id):
         state.retry_payload = payload
         if not state.attachment_deadline:
             state.attachment_deadline = time.monotonic() + _ATTACHMENT_WAIT_SECONDS
         if state.retry_task is not None and not state.retry_task.done():
             return
-        task = asyncio.create_task(self._retry_pending_attachments(state, message_id))
+        task = asyncio.create_task(self._retry_pending_inbound(state, message_id))
         state.retry_task = task
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
 
-    async def _retry_pending_attachments(self, state, message_id):
+    async def _retry_pending_inbound(self, state, message_id):
         # Hold only this message between attempts; other messages may continue in this chat.
         state.users += 1
         try:
@@ -325,7 +329,7 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
                     current.attachment_deadline = held.attachment_deadline
         for message_id, state in list(self._inbound_messages.items()):
             if state.retry_payload is not None:
-                self._schedule_attachment_retry(state.retry_payload, state, message_id)
+                self._schedule_inbound_retry(state.retry_payload, state, message_id)
         for message_id, state in list(self._inbound_messages.items()):
             if len(self._inbound_messages) <= _INBOUND_CACHE_SIZE:
                 break
@@ -412,9 +416,11 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
                 self._merge_inbound_record(record, hydrated)
             except (httpx.HTTPError, OSError, ValueError) as exc:
                 logger.warning("[bluebubbles] inbound hydration failed: %s", type(exc).__name__)
+                if message_id and self._has_pending_inbound_content(message_id):
+                    self._schedule_inbound_retry(payload, state, message_id)
             chat_guid, chat_identifier, sender = self._resolve_chat_and_sender(payload, record)
         if not self._has_real_chat_guid(chat_guid):
-            logger.warning("[bluebubbles] ignoring message with no resolvable chat GUID")
+            logger.debug("[bluebubbles] waiting for a complete chat GUID")
             return None
         is_group = self._is_group_record(record, chat_guid)
         chat_id = self._canonical_session_chat_id(chat_guid, chat_identifier, sender, is_group)
@@ -447,71 +453,86 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
         state.retry_payload = None
         return False
 
-    async def _deliver_inbound_message(self, payload, state, message_id, route):
-        from aiohttp import web
-
-        _chat_guid, chat_id, chat_identifier, sender, is_group = route
-        record = state.record
-        chat_type = "group" if is_group else "dm"
-        gated = is_group and self.require_mention
-        text = self._value(record.get("text"), record.get("message"), record.get("body")) or ""
-        if gated and text and not self._message_matches_mention_patterns(text):
-            return _ok()
-        await authorization_ready(self)
-        authorized = self._is_sender_authorized(sender, chat_type, chat_id) is True
-        has_attachments = bool(record.get("attachments"))
-        if has_attachments and authorized:
-            await self._refresh_pending_attachments(state, message_id)
-            text = self._value(record.get("text"), record.get("message"), record.get("body")) or ""
-        spoken = (gated and not text and voice_mention_gate_enabled(self.config.extra)
-                  and any(_is_voice_attachment(att) for att in record.get("attachments") or []
-                          if isinstance(att, dict)))
-        if gated and not spoken:
-            if not self._message_matches_mention_patterns(text):
-                return _ok()
-            text = self._clean_mention_text(text)
-
-        media_urls, media_types, msg_type, collected, voice_paths = [], [], MessageType.TEXT, set(), []
-        if has_attachments and authorized:
-            self._restore_admitted_content(state, message_id)
-            media_urls, media_types, msg_type, collected, voice_paths = await self._collect_attachments(
-                record, state=state)
-            pending = {att["guid"] for att in record.get("attachments") or []
-                       if isinstance(att, dict) and att.get("guid")} - state.delivered - collected
-            if pending:
-                if time.monotonic() < state.attachment_deadline:
-                    self._schedule_attachment_retry(payload, state, message_id)
-                    return _ok()
-                if state.accepted:
-                    return web.json_response({"error": "attachments not ready"}, status=503)
-                text = (text + "\n\n[An attachment was included, but could not be retrieved within five minutes.]").strip()
-        elif not authorized:
-            state.retry_payload = None
-
-        if state.accepted and not media_urls:
-            return _ok()
-        chats = record.get("chats") or []
-        chat_name = self._value(chats[0].get("displayName") if chats and isinstance(chats[0], dict) else None,
-                                chat_identifier, chat_id)
-        source = self.build_source(chat_id=chat_id, chat_name=chat_name, chat_type=chat_type,
-                                   user_id=sender, user_name=sender, chat_id_alt=chat_identifier)
+    def _inbound_source(self, route, record):
+        guid, chat_id, identifier, sender, is_group = route
+        chat = next((c for c in record.get("chats") or [] if isinstance(c, dict)
+                     and guid in (c.get("guid"), c.get("chatGuid"), c.get("[auth-key]"))), {})
+        source = self.build_source(chat_id=chat_id, chat_name=self._value(chat.get("displayName"), identifier, chat_id),
+                                   chat_type="group" if is_group else "dm",
+                                   user_id=sender, user_name=sender, chat_id_alt=identifier)
         # The adapter guard reads platform overrides, while the session store also
         # sees the global default. Carry the group choice with the authenticated sender.
         if is_group and self.config.extra.get("group_sessions_per_user") is False:
             source.shared_session = True
-        if spoken and not state.accepted:
-            if not await self._spoken_mention_matches(state, source, media_urls, voice_paths):
+        return source
+
+    def _caption(self, record):
+        return self._value(record.get("text"), record.get("message"), record.get("body")) or ""
+
+    def _allows_media(self, record, gated):
+        if not gated:
+            return True
+        if text := self._caption(record):
+            return self._message_matches_mention_patterns(text)
+        return voice_mention_gate_enabled(self.config.extra) and any(
+            _is_voice_attachment(a) for a in record.get("attachments") or [] if isinstance(a, dict))
+
+    async def _deliver_inbound_message(self, payload, state, message_id, route):
+        from aiohttp import web
+
+        record = state.record
+        source = self._inbound_source(route, record)
+        gated = source.chat_type == "group" and self.require_mention
+        if gated and self._caption(record) and not self._allows_media(record, gated):
+            state.retry_payload = None
+            return _ok()
+        await authorization_ready(self)
+        authorized = self._is_sender_authorized(source.user_id, source.chat_type, source.chat_id) is True
+        has_attachments = bool(record.get("attachments"))
+        urls, types, kind, collected, voice_paths = [], [], MessageType.TEXT, set(), []
+        pending = set()
+        if has_attachments and authorized:
+            await self._refresh_pending_attachments(state, message_id)
+            if not self._allows_media(record, gated):
+                state.retry_payload = None
                 return _ok()
-            msg_type = MessageType.VOICE
-        if state.accepted or (not text and has_attachments):
+            self._restore_admitted_content(state, message_id)
+            urls, types, kind, collected, voice_paths = await self._collect_attachments(record, state=state)
+            pending = {att["guid"] for att in record.get("attachments") or []
+                       if isinstance(att, dict) and att.get("guid")} - state.delivered - collected
+            if pending and time.monotonic() < state.attachment_deadline:
+                if not message_id:
+                    return web.json_response({"error": "pending media requires a message id"}, status=400)
+                self._schedule_inbound_retry(payload, state, message_id)
+                return _ok()
+        elif not authorized:
+            state.retry_payload = None
+
+        # A second webhook can enrich this same record during any await above.
+        # Recheck policy and caption after download, before claiming this GUID.
+        if not self._allows_media(record, gated):
+            state.retry_payload = None
+            return _ok()
+        text = self._caption(record)
+        if gated and not text and not state.accepted:
+            if not await self._spoken_mention_matches(state, source, urls, voice_paths):
+                return _ok()
+            kind = MessageType.VOICE
+        elif gated:
+            text = self._clean_mention_text(text)
+        if state.accepted and not urls:
+            return _ok()
+        if state.accepted or (not text and has_attachments and not pending):
             text = "(attachment)"
+        if pending:
+            text = (text + "\n\n[An attachment was included, but could not be retrieved within five minutes.]").strip()
         if not text:
             return web.json_response({"error": "missing message fields"}, status=400)
         event = MessageEvent(
-            text=text, message_type=msg_type, source=source,
+            text=text, message_type=kind, source=source,
             raw_message={**payload, "data": deepcopy(record)}, message_id=message_id,
             reply_to_message_id=self._value(record.get("threadOriginatorGuid"), record.get("associatedMessageGuid")),
-            media_urls=media_urls, media_types=media_types)
+            media_urls=urls, media_types=types)
         return await self._admit_inbound_event(event, state, collected, authorized)
 
     def _start_session_processing(self, event, session_key, *, interrupt_event=None):

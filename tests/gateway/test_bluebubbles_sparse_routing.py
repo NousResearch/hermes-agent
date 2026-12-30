@@ -93,3 +93,35 @@ async def test_metadata_completion_admits_only_retained_content(pending):
         assert len(requests) == requests_before_replay
         if pending == "none":
             assert requests == []
+
+
+@pytest.mark.asyncio
+async def test_temporary_lookup_failure_recovers_without_another_webhook(monkeypatch):
+    from tests.gateway.bluebubbles_test_support import adapter, settle
+    bb = adapter()
+    admitted = []
+    ready = False
+
+    def transport(request):
+        if not ready:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"data": {"chats": _GROUP}})
+
+    async def wait(delay):
+        nonlocal ready
+        ready = True
+
+    async def accept(event):
+        event._gateway_accepted = True
+        admitted.append((event.source.chat_id, event.text))
+
+    monkeypatch.setattr(bb, "_wait_for_attachment_retry", wait)
+    monkeypatch.setattr(bb, "handle_message", accept)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+        bb.client = client
+        req = _Request("updated-message", guid="pending", handle={"address": "alice@example.test"}, text="hello")
+        req.query = {"password": bb._webhook_secret}
+        assert (await bb._handle_webhook(req)).status == 200
+        await settle(bb)
+        assert admitted == [("iMessage;+;actual-group", "hello")]
+        assert not bb.holds_unadmitted_input()

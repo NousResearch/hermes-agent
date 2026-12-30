@@ -134,12 +134,13 @@ describe('resolveSpokenReply', () => {
     expect(spokenReplyOf('s')?.id).toBe('9')
   })
 
-  it('does not migrate a live reply to a different submission at the same index', () => {
-    const live = assistant('assistant-stream-s')
-    markAssistantIdSpoken('s', [{ ...user('u1'), submissionId: 'first' }, live], live.id)
-    const next = [{ ...user('u2'), submissionId: 'second' }, assistant('9')]
+  it('follows a live reply to its stored row when a compaction moved its turn', () => {
+    const stored = toChatMessages([{ role: 'assistant', id: 9, message_uid: 'answer', content: 'Done.' }])
+    const live = { ...stored[0], id: 'assistant-stream-s', messageUid: undefined }
+    live.parts = [{ ...assistantTextPart('Done.'), sourceRowId: 9 }]
+    markAssistantIdSpoken('s', [user('u1'), assistant('8'), user('u2'), live], live.id)
 
-    expect(resolveSpokenReply('s', next)?.id).toBe(live.id)
+    expect(resolveSpokenReply('s', [user('u2'), ...stored])).toMatchObject({ id: stored[0].id, messageUid: 'answer' })
   })
 
   it('follows the last text row of a folded tool bubble, not the progress row', () => {

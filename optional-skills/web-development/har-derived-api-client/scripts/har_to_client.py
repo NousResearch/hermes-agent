@@ -71,17 +71,21 @@ IN_PATH = re.compile(r"((?<![\w-])[\w-]+=|\bbearer%20)([^/;]+)", re.IGNORECASE)
 _THING = (r"(?:(?:user|account|customer|member|profile|project|org(?:ani[sz]ation)?|team|tenant|workspace"
           r"|group|store|shop|site|client|owner|repo)s?|(?:compan|repositor)(?:y|ies))")
 PLAIN_PAIR = re.compile(
-    rf"(?:^|[^a-z]|(?-i:(?<=[a-z])(?=[A-Z])))(?:(?:{_THING}[_.\[-]*(?:(?:uu)?ids?|slugs?)|uids?)\]?=[\w|-]{{1,36}}"
-    rf"|{_THING}[_-]?key=(?-i:[A-Z][A-Z0-9]{{1,9}}-\d{{1,9}})|(?:partition|cache|shard|routing)[_-]?key=\S{{1,100}}"
-    rf"|(?:(?<!remember[_-]){_THING}(?:[_.-]?(?:name|slug))?|username|role|plan|theme|lang(?:uage)?|locale|time[_-]?zone|tz|currency"
+    rf"(?:^|[^a-z]|(?-i:(?<=[a-z])(?=[A-Z])))(?:(?:{_THING}[_.\[-]*(?:uu)?ids?|uids?)\]?=[\w|-]{{1,36}}"
+    rf"|(?:{_THING}[_.-]?slugs?|(?:sub)?domains?|host(?:name)?s?)=[\w.:-]{{1,100}}"
+    rf"|{_THING}[_.-]?key=(?-i:[A-Z][A-Z0-9]{{1,9}}-\d{{1,9}})|(?:partition|cache|shard|routing)[_-]?key=\S{{1,100}}"
+    rf"|(?:(?<!remember)(?<!remember[_-]){_THING}(?:[_.-]?name)?|username|role|plan|theme|lang(?:uage)?|locale|time[_-]?zone|tz|currency"
     r"|country|region)=[\w ./+-]{1,19}|e?mail=[^\s@]+@[^\s@]+"
     r"|(?:at|exp|iat|nbf|expires(?:[_-]?in)?|expiry|expiration|created|updated|date|time|timestamp|ts)=\d{1,13}"
     r"|(?:ur[il]|path|href|next|return(?:[_-]?to)?|redirect(?:[_-]?(?:to|ur[il]))?)=/[^\s=]*"
     r"|[\w-]+=(?:\d{4}-\d\d-\d\d(?:[T ][\d:.+Z-]*)?|[A-Z][a-z]{2}, \d\d[ -][A-Z][a-z]{2}[ -][\w: ]+))$"
     r"|^(?:(?:realm|qop|alg(?:orithm)?|method|version)=[\w ./:@+-]{1,60}|nc=[0-9a-f]{8})$", re.IGNORECASE)
-# A base URL, not a private link: nothing after the host looks random (8 characters or more with a digit).
+# A base URL, not a private link: nothing after the host looks random (8 letters and digits in a row), and
+# it is not the value of a field that can only hold a credential, as "session" or "auth" can hold others.
 PLAIN_URL = re.compile(
-    r"(?:https?|wss?)://(?![^/\s]*@|\S*[\w-]{20}|[^/?#\s]*[/?#](?:\S*[^\w-])?(?=[\w-]{8})[\w-]*\d)\S+", re.IGNORECASE)
+    r"(?:https?|wss?)://(?![^/\s]*@|\S*[\w-]{20}|[^/?#\s]*[/?#](?:\S*[^a-z0-9])?(?=[a-z]*\d)(?=\d*[a-z])[a-z0-9]{8})\S+",
+    re.IGNORECASE)
+LINK_FIELD = re.compile(r"(?:token|secret|credential|passw(?:or)?d)s?(?:\.|$)", re.IGNORECASE)
 
 
 def is_secret_name(name: str) -> bool:
@@ -102,7 +106,7 @@ def is_plain(name: str, value: str) -> bool:
     """For a single value. A long one is not searched: that would take the square of its length."""
     if len(name) + len(value) > 200:
         return False
-    return bool(PLAIN_URL.fullmatch(value)
+    return bool((PLAIN_URL.fullmatch(value) and not LINK_FIELD.search(name))
                 or ("=" not in value and not is_secret_name(name) and PLAIN_PAIR.search(f"{name}={value}")))
 
 
@@ -176,8 +180,7 @@ class Redactor:
                  if len(unquote(k)) >= 8 and (len(unquote(k)) >= 20 or re.search(r"\d", unquote(k)))}
         words = any_of(sorted(known, key=len, reverse=True))
         self._known = re.compile(r"(?<![\w-])eyJ[\w-]{8,}\.[\w.-]+" + (words and f"|{words}"))  # JWTs too
-        # Host names have no case. A value with a dot in it is more likely the name of the site itself.
-        self._labels = sorted({unquote(k).lower() for k in known if "." not in unquote(k)}, key=len, reverse=True)
+        self._labels = sorted({unquote(k).lower() for k in known}, key=len, reverse=True)  # host names have no case
         self._found, self._hosts = None, {}
 
     def sent_and_set(self, req: dict, resp: dict) -> None:
@@ -186,6 +189,8 @@ class Redactor:
         for name, value in pairs(req.get("headers")):
             if name.lower() == "cookie":
                 cookies += [pair.partition("=")[::2] for pair in value.split(";")]
+            elif name.lower() == "user-agent":
+                self.text(value)
             elif LOGIN_HEADER.search(name) and not is_plain(name, unquote(value)):
                 self.learn(name, value)
                 value = re.sub(r"\bSignedHeaders=[^,\s]*", "", value)  # AWS: names of headers, no values
@@ -234,8 +239,7 @@ class Redactor:
         self.learn_in_text(m[0][len(m[1]):])
         return m[1] + HIDDEN
 
-    def _userinfo(self, m: re.Match) -> str:
-        user, password = m[1], m[2] or ""
+    def userinfo(self, user: str, password: str) -> str:
         self.learn("password", password)
         if not password or len(user) >= 20:  # https://<token>@host, https://<token>:x-oauth-basic@host
             self.learn("email", user)  # so an address stays ordinary
@@ -249,7 +253,7 @@ class Redactor:
         return m[1] + HIDDEN
 
     def text(self, text: str) -> str:
-        text = USERINFO_IN_TEXT.sub(self._userinfo, self._known.sub(HIDDEN, text))
+        text = USERINFO_IN_TEXT.sub(lambda m: self.userinfo(m[1], m[2] or ""), self._known.sub(HIDDEN, text))
         text = SCHEME_IN_TEXT.sub(self._scheme, text)
         shown, end = [], 0
         for name in NAME_IN_TEXT.finditer(text):
@@ -316,8 +320,10 @@ class Redactor:
     def host(self, netloc: str) -> str:
         if netloc not in self._hosts:  # a recording has few hosts and may have thousands of values
             host = netloc.rpartition("@")[2]
+            lower = host.lower()
             for label in self._labels:
-                if label in host.lower():
+                # Not the name of the site itself, which a session may repeat.
+                if label in lower and not ("." in label and f".{lower.partition(':')[0]}".endswith(f".{label}")):
                     host = re.sub(re.escape(label), HIDDEN, host, flags=re.IGNORECASE)
             self._hosts[netloc] = host
         return self._hosts[netloc]
@@ -336,8 +342,8 @@ class Redactor:
                 h["value"] = HIDDEN
         for q in req.get("queryString", []):
             q["name"], q["value"] = self.text(q["name"]), self.field(q["name"], q["value"])
-        USERINFO_IN_TEXT.sub(self._userinfo, req["url"])  # to learn it, as the next two loops
         url = urlsplit(req["url"])
+        self.userinfo(url.username or "", url.password or "")  # only to learn it, as in the next two loops
         for name, value in parse_qsl(f"{url.query}&{url.fragment}", keep_blank_values=True):
             self.field(name, value)  # har_capture_cdp.py leaves queryString empty
         for name, value in pairs(req.get("postData", {}).get("params")):

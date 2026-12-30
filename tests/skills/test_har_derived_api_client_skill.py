@@ -336,7 +336,13 @@ _T = "Tok7777Secret-TEST"
     (_entry(f"{_API}/a;jsessionid={_T}/list", {}), _T),
     (_entry(f"{_API}/a/Bearer%20{_T}", {}), _T),
     (_entry(f"{_API}/a", {"X-Auth-Method": _T}), _T),
-    (_entry(f"{_API}/a", {"X-Session-Version": _T, "X-Auth-Realm": _T}), _T),
+    (_entry(f"{_API}/a", {"X-Session-Version": _T}), _T),
+    (_entry(f"{_API}/a", {"X-Auth-Realm": _T}), _T),
+    (_entry(f"{_API}/a", {"User-Agent": f"App/1.0 token={_T}"}), _T),
+    (_entry(f"https://bob:{_T}'x@api.example.com/v1/a", {}), f"{_T}'x"),
+    (_entry(f"{_API}/a", {"Cookie": f"rememberUser={_T}"}), _T),
+    (_entry(f"{_API}/a", {}, response=json.dumps({"credentials": {"url": "https://example.com/t/jNaSecretWbK"}})), "https://example.com/t/jNaSecretWbK"),
+    (_entry(f"{_API}/a", {}, response=json.dumps({"session": {"url": "https://example.com/t/Ab3dSecret9hIj0"}})), "https://example.com/t/Ab3dSecret9hIj0"),
     (_entry(f"{_API}/a", {"Cookie": f"remember_user={_T}"}), _T),
     (_entry(f"{_API}/a", {}, response=json.dumps({"session": {"method": _T}})), _T),
     (_entry(f"{_API}/a", {"X-Tenant-Key": _T}), _T),
@@ -436,6 +442,9 @@ def test_what_a_login_header_repeats_of_its_request_stays_readable(tmp_path):
 
 def test_every_printed_part_of_a_request_is_redacted(tmp_path):
     """Heading, replay hint, login file key, User-Agent, media types and odd header names."""
+    dotted = _entry("https://ab.key-7777.example.com/v1/x", {"X-Api-Key": "Ab.Key-7777"})
+    assert "=== GET https://[hidden].example.com/v1/x  (x1)" in _summary(tmp_path / "dotted.har", [dotted])
+
     entry = _entry(f"https://bob:pw-TEST-7777@{_T.lower()}.example.com/v1/x", {
         "X-Api-Key": _T, "User-Agent": f"App/1.0 {_T}", ":x-auth-token": "hdr-TEST-7777"}, method="POST", post=(f"text/plain; token={_T}", "{}"))
     out = _summary(tmp_path / "out.har", [entry])
@@ -449,18 +458,28 @@ def test_every_printed_part_of_a_request_is_redacted(tmp_path):
     assert saved == {endpoint: {"x-api-key": _T, "x-auth-token": "hdr-TEST-7777"}}
 
 
-def test_the_host_stays_readable_when_the_session_names_it(tmp_path):
-    out = _summary(tmp_path / "out.har", [_entry(f"{_API}/a", {}, response='{"session": {"domain": "api.example.com", "host": "eu1.example.com"}}'),
-                                         _entry("https://eu1.example.com/v1/a", {})])
+@pytest.mark.parametrize("echo_first", [False, True])
+@pytest.mark.parametrize("session, seen", [
+    ({"domain": "api.example.com", "origin": "eu1.example.com"}, ["https://api.example.com:8443/v1/a", "https://eu1.example.com/v1/a"]),
+    ({"subdomain": "customer-123", "hosts": ["customer-456"]}, ["https://customer-123.example.com/a", "https://customer-456.example.com/a"]),
+    ({"teams": [{"slug": f"sales-department-north-america-east-{n}"} for n in (1, 2)]},
+     [f"{_API}/teams/sales-department-north-america-east-{n}" for n in (1, 2)]),
+    ({"projects": [{"key": "DEV-12345"}, {"key": "DEV-12346"}]}, [f"{_API}/items/DEV-12345", f"{_API}/items/DEV-12346"]),
+])
+def test_what_a_session_names_does_not_merge_endpoints(tmp_path, session, seen, echo_first):
+    source, later = _entry(f"{_API}/me", {}, response=json.dumps({"session": session})), [_entry(url, {"X-Api-Key": f"tok-TEST-{n}"}) for n, url in enumerate(seen)]
+    _summary(tmp_path / "out.har", [*later, source] if echo_first else [source, *later])
 
-    assert f"=== GET {_API}/a  (x1)" in out and "=== GET https://eu1.example.com/v1/a  (x1)" in out
+    saved = json.loads((tmp_path / "out.login.json").read_text(encoding="utf-8"))
+    assert saved == {f"GET {url}": {"x-api-key": f"tok-TEST-{n}"} for n, url in enumerate(seen)}
 
 
-def test_a_long_slug_does_not_hide_the_endpoint(tmp_path):
-    out = _summary(tmp_path / "out.har", [_entry(f"{_API}/me", {}, response='{"session": {"team": {"slug": "sales-department-us-1"}}}'),
-                                         _entry(f"{_API}/teams/sales-department-us-1", {})])
+def test_a_versioned_base_url_below_a_session_stays_readable(tmp_path):
+    body = '{"next": "https://api.example.com/api-v2024/items"}'
+    out = _summary(tmp_path / "out.har", [
+        _entry(f"{_API}/me", {}, response='{"session": {"url": "https://api.example.com/api-v2024"}}'), _entry(f"{_API}/a", {}, response=body)])
 
-    assert f"=== GET {_API}/teams/sales-department-us-1  (x1)" in out
+    assert f"    {body}\n" in out
 
 
 def test_header_names_in_an_aws_signature_stay_readable(tmp_path):

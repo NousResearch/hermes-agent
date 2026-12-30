@@ -22,6 +22,16 @@ _K = "platform.google_chat.setup_files."
 _EXITED = object()  # _run_helper marker: helper called sys.exit but the step tolerates it
 
 
+def upload_refused_notice(filename: str, path: str) -> str:
+    """The ``/setup-files`` notice (plus host path) posted when a file could not be uploaded."""
+    return "\n".join([
+        t("platform.google_chat.attachment_fallback.header", filename=filename),
+        t("platform.google_chat.attachment_fallback.explain"),
+        t("platform.google_chat.attachment_fallback.activate"),
+        t("platform.google_chat.attachment_fallback.host_path", path=path),
+    ])
+
+
 async def _run_captured(fn: Callable[..., Any], *args: Any) -> str:
     """Run ``fn`` in a thread with stdout captured (the oauth helpers print their output)."""
     buf = io.StringIO()

@@ -13,22 +13,23 @@ from hermes_cli.profiles import normalize_profile_name, validate_profile_name
 _log = logging.getLogger(__name__)
 
 
-def normalize_profile_cap_overrides(raw: Any) -> dict[str, int]:
+def normalize_profile_cap_overrides(raw: Any, *, warned: set[str] | None = None) -> dict[str, int]:
     """Normalize names like task assignment and ignore invalid entries individually."""
     if raw is None:
-        return {}
+        raw = {}
     key = "kanban.max_in_progress_per_profile_overrides"
     if not isinstance(raw, Mapping):
         _log.warning("Invalid %s. Expected a mapping of profile names to positive integers.", key)
         return {}
 
+    invalid: set[str] = set()
     normalized: dict[str, int] = {}
     for raw_profile, raw_limit in raw.items():
         try:
             profile = normalize_profile_name(raw_profile)
             validate_profile_name(profile)
         except ValueError:
-            _log.warning("Ignoring invalid profile name %r in %s. Use a valid profile ID.", raw_profile, key)
+            invalid.add(f"Ignoring invalid profile name {raw_profile!r} in {key}. Use a valid profile ID.")
             continue
         # Quoted integers are common in existing cap settings. Avoid int(True)
         # and int(2.5), which silently turn invalid values into working caps.
@@ -38,9 +39,15 @@ def normalize_profile_cap_overrides(raw: Any) -> dict[str, int]:
             except ValueError:  # Python's integer string conversion length limit
                 raw_limit = None
         if type(raw_limit) is not int or raw_limit < 1:
-            _log.warning("Ignoring invalid %s[%r]. Expected an integer of at least 1.", key, profile)
+            invalid.add(f"Ignoring invalid {key}[{profile!r}]. Expected an integer of at least 1.")
             continue
         normalized[profile] = raw_limit
+    # Live reloads should warn again only after an entry was fixed or removed.
+    for message in sorted(invalid.difference(warned or ())):
+        _log.warning("%s", message)
+    if warned is not None:
+        warned.clear()
+        warned.update(invalid)
     return normalized
 
 

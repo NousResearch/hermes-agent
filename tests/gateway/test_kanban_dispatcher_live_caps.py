@@ -55,16 +55,23 @@ def test_cap_edits_apply_without_a_restart_and_a_bad_read_keeps_them(tmp_path, m
     assert settings.max_in_progress == 1
 
 
-def test_profile_overrides_at_boot_and_on_live_edits(tmp_path, monkeypatch):
+def test_profile_overrides_at_boot_and_on_live_edits(tmp_path, monkeypatch, caplog):
     key = "max_in_progress_per_profile_overrides"
-    path = _home(tmp_path, monkeypatch, f"kanban:\n  {key}: {{Alpha: 1}}\n")
+    path = _home(tmp_path, monkeypatch, f"kanban:\n  {key}: {{Alpha: 1, beta: 0}}\n")
     settings = kwd._resolve_dispatcher_settings(load_config()["kanban"], kb)
     dispatcher = kwd._KanbanDispatcher(kb, settings)
     assert settings.max_in_progress_per_profile_overrides == {"alpha": 1}
 
-    _write(path, f"kanban:\n  {key}: {{alpha: 3, beta: 0}}\n")
+    def warnings_for(name):
+        return sum(key in rec.message and name in rec.message for rec in caplog.records
+                   if rec.levelno == logging.WARNING)
+
+    assert warnings_for("beta") == 1
+    dispatcher.refresh_caps(load_config)
+    _write(path, f"kanban:\n  {key}: {{alpha: 3, beta: 0, gamma: true}}\n")
     dispatcher.refresh_caps(load_config)
     assert settings.max_in_progress_per_profile_overrides == {"alpha": 3}
+    assert warnings_for("beta") == warnings_for("gamma") == 1
     with monkeypatch.context() as same_tick:
         # A concurrent empty load can look just like the normal empty default.
         same_tick.setattr("hermes_cli.config_backend.config_cache_version_or_none", lambda _path: ("same",))
@@ -77,6 +84,10 @@ def test_profile_overrides_at_boot_and_on_live_edits(tmp_path, monkeypatch):
     _write(path, "kanban:\n  max_in_progress_per_profile: 2\n")
     dispatcher.refresh_caps(load_config)
     assert settings.max_in_progress_per_profile_overrides == {}
+    _write(path, f"kanban:\n  {key}: {{beta: 0, gamma: 1}}\n")
+    dispatcher.refresh_caps(load_config)
+    assert warnings_for("beta") == 2
+    assert settings.max_in_progress_per_profile_overrides == {"gamma": 1}
 
 
 def test_a_paused_board_stays_paused_through_a_half_saved_or_typod_config(tmp_path, monkeypatch):

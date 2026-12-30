@@ -47,6 +47,7 @@ class _DispatcherSettings:
     default_assignee: Optional[str]
     max_in_progress_per_profile: Optional[int]
     max_in_progress_per_profile_overrides: dict[str, int] = field(default_factory=dict)
+    override_warnings: set[str] = field(default_factory=set, repr=False)
 
 
 def _resolve_dispatcher_settings(kanban_cfg: dict, kb: Any) -> _DispatcherSettings:
@@ -107,6 +108,7 @@ def _resolve_dispatcher_settings(kanban_cfg: dict, kb: Any) -> _DispatcherSettin
         logger.info("kanban dispatcher: default_assignee=%r (unassigned ready tasks "
                     "will route to this profile)", default_assignee)
 
+    override_warnings: set[str] = set()
     return _DispatcherSettings(
         interval=interval,
         max_spawn=max_spawn,
@@ -121,7 +123,8 @@ def _resolve_dispatcher_settings(kanban_cfg: dict, kb: Any) -> _DispatcherSettin
         # quota / browser pool gets overwhelmed by a fan-out.
         max_in_progress_per_profile=_positive_int_setting(kanban_cfg, "max_in_progress_per_profile"),
         max_in_progress_per_profile_overrides=normalize_profile_cap_overrides(
-            kanban_cfg.get("max_in_progress_per_profile_overrides")),
+            kanban_cfg.get("max_in_progress_per_profile_overrides"), warned=override_warnings),
+        override_warnings=override_warnings,
     )
 
 
@@ -143,21 +146,14 @@ def _positive_cap(key: str, raw: Any) -> Optional[int]:
     return value
 
 
-def _live_overrides(raw: Any) -> dict[str, int]:
-    if raw is not None and not isinstance(raw, dict):
-        raise _UntrustedCapRead("kanban.max_in_progress_per_profile_overrides must be a mapping")
-    return normalize_profile_cap_overrides(raw)
-
-
 _LIVE_CAP_PARSERS = {
     "max_spawn": _spawn_cap,
     "max_in_progress": lambda raw: _kbd().resolve_max_in_progress(_positive_cap("max_in_progress", raw)),
     "max_in_progress_per_profile": lambda raw: _positive_cap("max_in_progress_per_profile", raw),
-    "max_in_progress_per_profile_overrides": _live_overrides,
 }
 
 
-def _live_caps(load_config) -> dict:
+def _live_caps(load_config, override_warnings: set[str]) -> dict:
     """The concurrency caps from a fresh config read; raises ``_UntrustedCapRead`` instead of guessing."""
     from hermes_cli.config import get_config_path, read_raw_config
     from hermes_cli.config_backend import config_cache_version_or_none
@@ -193,11 +189,16 @@ def _live_caps(load_config) -> dict:
                and raw_kanban.get(key) is not None and kanban_cfg.get(key) is None]
     # An interleaved empty load replaces this mapping with its empty default.
     overrides = "max_in_progress_per_profile_overrides"
-    if overrides not in managed_keys and raw_kanban.get(overrides) and kanban_cfg.get(overrides) == {}:
+    entries = kanban_cfg.get(overrides)
+    if entries is not None and not isinstance(entries, dict):
+        raise _UntrustedCapRead(f"kanban.{overrides} must be a mapping")
+    if overrides not in managed_keys and raw_kanban.get(overrides) and not entries:
         dropped.append(overrides)
     if dropped:
         raise _UntrustedCapRead(f"the load lost kanban.{dropped[0]} that config.yaml sets (a save interleaved it)")
-    return {key: parse(kanban_cfg.get(key)) for key, parse in _LIVE_CAP_PARSERS.items()}
+    caps = {key: parse(kanban_cfg.get(key)) for key, parse in _LIVE_CAP_PARSERS.items()}
+    caps[overrides] = normalize_profile_cap_overrides(entries, warned=override_warnings)
+    return caps
 
 
 class _KanbanDispatcher:
@@ -231,7 +232,7 @@ class _KanbanDispatcher:
         made every tick raise). Warned once per bad stretch, not per tick.
         """
         try:
-            live = _live_caps(load_config)
+            live = _live_caps(load_config, self.settings.override_warnings)
         except _UntrustedCapRead as exc:
             if not self._cap_read_warned:
                 logger.warning("kanban dispatcher: cap re-read skipped (%s); keeping the current caps", exc)
@@ -294,7 +295,7 @@ class _KanbanDispatcher:
         fingerprint = self.board_db_fingerprint(slug)
         if not self._quarantine_lifted(slug, fingerprint):
             return None
-        kwargs = {k: v for k, v in asdict(self.settings).items() if k != "interval"}
+        kwargs = {k: v for k, v in asdict(self.settings).items() if k not in {"interval", "override_warnings"}}
         try:
             # No explicit init_db(): connect() runs the migration once per
             # process (see the matching note in the notifier collector).

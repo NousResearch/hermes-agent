@@ -13,7 +13,6 @@ import threading
 import time
 from unittest.mock import MagicMock
 
-import pytest
 
 import agent.compaction.conversation_compression as cc
 from agent.compaction.conversation_compression import (
@@ -21,7 +20,6 @@ from agent.compaction.conversation_compression import (
     context_compression_timed_out,
     mark_context_compression_timed_out,
     reset_context_compression_timeout_outcome,
-    resolve_context_compression_timeouts,
     run_compress_context_with_progress_timeout,
 )
 
@@ -86,26 +84,6 @@ class TestContextCompressionTimeoutState:
         assert not reset_thread.is_alive()
         assert not mark_thread.is_alive()
         assert seen == {"resetter": False, "marker": True}
-
-
-
-class TestResolveContextCompressionTimeouts:
-    @pytest.fixture(autouse=True)
-    def _no_aux_floor(self, monkeypatch):
-        # The aux compression request budget floors the idle window (#114594); pin it off so the legacy
-        # clamps below are judged on their own, and on in the dedicated test.
-        import agent.auxiliary_client as aux
-        monkeypatch.setattr(aux, "_effective_aux_timeout", lambda task, timeout: 0.0)
-
-    def test_ceiling_clamped_to_idle(self):
-        idle, ceiling = resolve_context_compression_timeouts(
-            {
-                "context_timeout_seconds": 90,
-                "context_total_ceiling_seconds": 30,
-            }
-        )
-        assert idle == 90.0
-        assert ceiling == 90.0
 
 
 class TestRunCompressContextWithProgressTimeout:

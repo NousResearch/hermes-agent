@@ -6,6 +6,7 @@ import React, { useRef, useState } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { resetOverlayState } from '../app/overlayStore.js'
+import { setSlashCatalog } from '../app/slashCatalog.js'
 import { resetUiState } from '../app/uiStore.js'
 import { useInputHandlers } from '../app/useInputHandlers.js'
 import { useSubmission } from '../app/useSubmission.js'
@@ -40,6 +41,7 @@ let unmount = () => {}
 
 afterEach(() => {
   unmount()
+  setSlashCatalog(null)
   resetUiState()
   resetOverlayState()
 })
@@ -144,5 +146,17 @@ it.each([
 
   stdin.send(key)
   await vi.waitFor(() => expect(seen.input).toBe('/status'))
+  expect(seen.slash).not.toHaveBeenCalled()
+})
+
+it('Enter before the menu catches up keeps a partial name instead of running the command it expands to', async () => {
+  setSlashCatalog({ canon: { '/undo': '/undo' } } as any)
+  const { seen, stdin } = mount()
+  stdin.send('/')
+  await vi.waitFor(() => expect(seen.rows[0]).toBe('/new'))
+
+  stdin.send('und\r')
+  await vi.waitFor(() => expect(seen.rows).toEqual([])) // the menu for `/und` has landed
+  expect(seen.input).toBe('/und')
   expect(seen.slash).not.toHaveBeenCalled()
 })

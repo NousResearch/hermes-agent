@@ -107,6 +107,9 @@ Ordinary **New Window** (`⌘⇧N` / `Ctrl+Shift+N`) inherits its opener's devic
 profile only at startup, not as a window-specific default. Later device/profile
 selections remain authoritative for new chats unless a desktop default is set.
 
+Gateway-only picks preserve the saved Sessions grouping and All profiles view,
+including pins from other profiles. An explicit profile pick narrows the view.
+
 Navigation must preserve context. A background session finishing, a tool result
 arriving, or a project refresh may update badges and cached data; it must not
 replace the foreground transcript or steal focus.

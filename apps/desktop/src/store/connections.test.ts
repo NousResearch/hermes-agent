@@ -990,14 +990,30 @@ describe('selectConnection', () => {
     }
   })
 
-  it('a user-initiated source switch still collapses "All profiles"', async () => {
+  it('keeps the all-profiles browse view when picking gateways and returning', async () => {
     setConnectionsRegistry(registry)
     $connection.set({ connectionId: 'local', mode: 'local' })
     $showAllProfiles.set(true)
 
     await selectConnection('homelab')
+    expect($showAllProfiles.get()).toBe(true)
+    await selectConnection('local')
+    expect($showAllProfiles.get()).toBe(true)
+    // Picking the already-live gateway must keep the same browse view too.
+    await selectConnection('local')
+    expect($showAllProfiles.get()).toBe(true)
+  })
 
-    expect(ensureGatewayAgent).toHaveBeenCalledWith('homelab', 'default', expect.anything())
+  it('narrows the browse view only when a specific profile is picked', async () => {
+    setConnectionsRegistry(registry)
+    $connection.set({ connectionId: 'local', mode: 'local' })
+    $showAllProfiles.set(true)
+
+    await selectConnection('homelab', { profile: 'ops' })
+    expect($showAllProfiles.get()).toBe(false)
+
+    $showAllProfiles.set(true)
+    await selectConnection('homelab', { profile: 'ops' })
     expect($showAllProfiles.get()).toBe(false)
   })
 

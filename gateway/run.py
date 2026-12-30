@@ -4597,15 +4597,22 @@ def _claim_host_gateway_role(force: bool = False) -> None:
     # The host lock can be free after a standalone owner exits while a coexisting
     # multiplexer remains live. Its per-home channel still governs our opt-out.
     if not force:
-        from gateway.host_attach import REFUSE, standalone_attach_decision
+        from gateway.host_attach import (
+            REFUSE,
+            _backoff_transient_host_attach,
+            standalone_attach_decision,
+        )
         decision = standalone_attach_decision(get_hermes_home(), None)
         if decision is not None and decision.outcome == REFUSE:
             from gateway.restart import GATEWAY_SERVICE_RESTART_EXIT_CODE
             print(decision.message)
+            _backoff_transient_host_attach()
             raise SystemExit(GATEWAY_SERVICE_RESTART_EXIT_CODE)
     try:
         outcome, error = hr.claim_host_lock(hr.ROLE_GATEWAY)
         if outcome is hr.HostLockOutcome.ACQUIRED:
+            from gateway.status import record_start_and_check_storm
+            record_start_and_check_storm(event="success")
             # PROVISIONAL: an owner exists, its served set is not decided yet (multiplex is
             # settled by the runner, and the attach channel is not bound for another moment).
             # Publishing a guessed set here parked a second profile's supervised unit against
@@ -4637,7 +4644,12 @@ def _claim_host_gateway_role(force: bool = False) -> None:
                        hr.describe(owner) if owner else "another process")
         return
     from gateway.host_attach import (
-        ATTACH_CHANNEL_WAIT_S, START, host_gateway, launched_by_other_tenant, standalone_attach_decision,
+        ATTACH_CHANNEL_WAIT_S,
+        START,
+        _backoff_transient_host_attach,
+        host_gateway,
+        launched_by_other_tenant,
+        standalone_attach_decision,
     )
     from hermes_cli.profiles import profile_is_standalone
     if owner is not None and launched_by_other_tenant(owner.home, get_hermes_home()):
@@ -4660,6 +4672,7 @@ def _claim_host_gateway_role(force: bool = False) -> None:
                 return
             from gateway.restart import GATEWAY_SERVICE_RESTART_EXIT_CODE
             print(decision.message)
+            _backoff_transient_host_attach()
             raise SystemExit(GATEWAY_SERVICE_RESTART_EXIT_CODE)
     if _owner_is_standalone():
         # COMPOSITION with #118236: `host_attach.decide` sent us here with START precisely because
@@ -4709,6 +4722,7 @@ def _refuse_second_host_gateway(owner) -> None:
     this profile was already handled before the claim, and ``--replace`` does not skip the lock.
     """
     from gateway import host_rendezvous as hr
+    from gateway.host_attach import _backoff_transient_host_attach
     from gateway.restart import GATEWAY_SERVICE_RESTART_EXIT_CODE
 
     who = hr.describe(owner) if owner else "owner unknown (its record is gone)"
@@ -4722,6 +4736,7 @@ def _refuse_second_host_gateway(owner) -> None:
         f"   (--replace does not skip this check; it only replaces an owner that serves this profile.)")
     logger.error("Refusing to start a second gateway on this host: %s", who)
     print(message)
+    _backoff_transient_host_attach()
     raise SystemExit(GATEWAY_SERVICE_RESTART_EXIT_CODE)
 
 

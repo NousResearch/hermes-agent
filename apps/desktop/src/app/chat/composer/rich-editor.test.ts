@@ -10,7 +10,6 @@ import {
   composerHtml,
   composerPlainText,
   deleteSelectionInEditor,
-  editorUsesBlockLineBreaks,
   insertComposerContentsAtCaret,
   insertLineBreakAtCaret,
   normalizeComposerEditorDom,
@@ -748,12 +747,7 @@ describe('caret reveal after programmatic inserts', () => {
 describe('WebKit line breaks — Safari stores Shift+Enter as a block', () => {
   // Chromium stores a line break as the inline <br> the editor is modelled on; WebKit
   // stores a block, which the cleanup reads as Chromium's junk (#152086). On WebKit the
-  // editor inserts the break itself. navigator.vendor is the engine signal; jsdom ships
-  // Safari's, so each test pins it.
-  const originalVendor = Object.getOwnPropertyDescriptor(window.navigator, 'vendor')
-  const vendor = (value: string) => {
-    Object.defineProperty(window.navigator, 'vendor', { configurable: true, value })
-  }
+  // editor inserts the break itself (the keydown path is webkit-shift-enter.test.tsx).
 
   function editorWith(html: string): HTMLElement {
     const editor = document.createElement('div')
@@ -774,20 +768,6 @@ describe('WebKit line breaks — Safari stores Shift+Enter as a block', () => {
 
   afterEach(() => {
     document.body.replaceChildren()
-
-    if (originalVendor) {
-      Object.defineProperty(window.navigator, 'vendor', originalVendor)
-    } else {
-      delete (window.navigator as { vendor?: string }).vendor
-    }
-  })
-
-  it('recognises WebKit by its vendor string alone', () => {
-    vendor('Apple Computer, Inc.')
-    expect(editorUsesBlockLineBreaks()).toBe(true)
-
-    vendor('Google LLC')
-    expect(editorUsesBlockLineBreaks()).toBe(false)
   })
 
   it('ends a line with a pair of breaks, the caret between them', () => {

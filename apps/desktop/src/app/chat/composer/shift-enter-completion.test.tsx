@@ -87,12 +87,17 @@ async function openEmojiList(text: string) {
   return { container, editor, onSubmit }
 }
 
-// jsdom ships Safari's vendor string; this file tests the Chromium path (the WebKit path has its
-// own tests in webkit-shift-enter.test.tsx).
-const originalVendor = Object.getOwnPropertyDescriptor(window.navigator, 'vendor')
+// The engine signal is `isWebKitEngine` (the `AppleWebKit/` token, not the vendor string); jsdom
+// ships Chromium's frozen 537.36, so this file tests the Chromium path and the WebKit case pins a
+// Safari user agent (the rest of the WebKit coverage is webkit-shift-enter.test.tsx).
+const CHROMIUM_UA =
+  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+const SAFARI_UA =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15'
+const originalUserAgent = Object.getOwnPropertyDescriptor(window.navigator, 'userAgent')
 
 beforeEach(() => {
-  Object.defineProperty(window.navigator, 'vendor', { configurable: true, value: 'Google LLC' })
+  Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: CHROMIUM_UA })
   setReactionsEnabled(true)
   vi.stubGlobal(
     'fetch',
@@ -111,10 +116,10 @@ afterEach(() => {
   mainComposerScope.clear()
   setReactionsEnabled(false)
   window.document.documentElement.removeAttribute('data-hermes-desktop-host')
-  if (originalVendor) {
-    Object.defineProperty(window.navigator, 'vendor', originalVendor)
+  if (originalUserAgent) {
+    Object.defineProperty(window.navigator, 'userAgent', originalUserAgent)
   } else {
-    delete (window.navigator as { vendor?: string }).vendor
+    delete (window.navigator as { userAgent?: string }).userAgent
   }
   vi.unstubAllGlobals()
 })
@@ -146,7 +151,7 @@ describe('Shift+Enter with a completion list open', () => {
   })
 
   it('on WebKit inserts a line break instead of taking the row', async () => {
-    Object.defineProperty(window.navigator, 'vendor', { configurable: true, value: 'Apple Computer, Inc.' })
+    Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: SAFARI_UA })
     const { editor } = await openEmojiList('hello :smi')
 
     const shiftEnter = createEvent.keyDown(editor, { key: 'Enter', shiftKey: true })

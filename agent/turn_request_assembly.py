@@ -16,7 +16,7 @@ from typing import Any
 from agent.codex_headers import replays_arguments_as_written
 from agent.delegation_context import is_delegated_child_context
 from agent.image_replay import shorten_attachment_notes
-from agent.message_sanitization import _sanitize_messages_surrogates
+from agent.message_sanitization import _sanitize_messages_surrogates, merge_codex_interims_for_chat
 from agent.compaction.context_accounting import anchored_context_tokens
 from agent.prompt_caching import build_prompt_cache_plan, effective_cache_ttl
 from agent.turn_context import build_api_messages
@@ -179,6 +179,7 @@ def assemble_api_request(
         api_messages, drop_codex_reasoning_items=_cross_protocol,
         drop_nudge_marker=_CODEX_INCOMPLETE_NUDGE if _cross_protocol else None,
     )
+    api_messages = merge_codex_interims_for_chat(agent, api_messages)
 
     # Normalize whitespace and tool-call JSON for bit-perfect prefixes across turns
     # (KV-cache reuse on local servers, better cloud cache hits); API copy only.

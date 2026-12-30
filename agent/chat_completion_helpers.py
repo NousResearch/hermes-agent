@@ -52,7 +52,7 @@ from session_rules.turns import _IMAGE_PART_TYPES, flatten_message_text
 from session_rules.tool_call_entries import is_no_arguments
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, data_use_requirement, stamp_message_timestamp
 from agent.message_sanitization import (
-    _sanitize_messages_surrogates, _sanitize_surrogates, _repair_tool_call_arguments,
+    _sanitize_messages_surrogates, _sanitize_surrogates, _repair_tool_call_arguments, merge_codex_interims_for_chat,
     PROVIDER_ERROR_FINISH_REASONS, normalize_finish_reason as _normalize_finish_reason, strip_images_for_rejecting_model,
 )
 from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_reasoning_fields,
@@ -2101,7 +2101,7 @@ def _iteration_summary_api_messages(agent, messages: list) -> list:
     # nested list shared with history.
     strip_images_for_rejecting_model(agent, api_messages)
     # Thinking-only assistant turns 400 on Anthropic-family providers; _thinking_prefill must survive until here.
-    api_messages = agent._drop_thinking_only_and_merge_users(api_messages)
+    api_messages = merge_codex_interims_for_chat(agent, agent._drop_thinking_only_and_merge_users(api_messages))
     for api_msg in api_messages:  # underscore scaffolding: the transport's sweeper is bypassed here
         if isinstance(api_msg, dict):
             for internal_key in [k for k in api_msg if isinstance(k, str) and k.startswith("_")]:

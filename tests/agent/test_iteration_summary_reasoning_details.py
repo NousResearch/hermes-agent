@@ -5,6 +5,7 @@ builder the main loop uses (hermes-agent#70233)."""
 
 import copy
 import json
+import logging
 from collections import OrderedDict
 from types import SimpleNamespace
 
@@ -15,6 +16,7 @@ from agent.anthropic_message_convert import convert_tools_to_anthropic
 from agent.anthropic_thinking_replay import remember_rejected_thinking
 from agent.chat_completion_helpers import _build_api_kwargs_for_mode, _iteration_summary_api_messages
 from agent.prompt_cache_boundary import register_stable_prefix
+from agent.turn_request_assembly import assemble_api_request
 from run_agent import AIAgent
 
 _HISTORY: list[dict] = [
@@ -59,6 +61,33 @@ def test_text_signature_on_aliased_route(make_agent, provider, base_url, keep):
     wire = _build_api_kwargs_for_mode(agent, history)["messages"]
     assert [m.get("extra_content") for m in wire if m["role"] == "assistant"] == [signature if keep else None] * 2
     assert all("reasoning_details" not in m for m in wire)
+    assert history == before
+
+
+@pytest.mark.parametrize("api_mode, replies, sealed", [
+    ("chat_completions", ["part one\npart two"], []),
+    ("codex_responses", ["part one", "part two"], ["ENC-1", "ENC-2"]),
+])
+def test_codex_interim_rows_merge_only_on_chat_completions(make_agent, api_mode, replies, sealed):
+    agent = make_agent("https://proxy.example/v1", "custom")
+    agent.api_mode = api_mode
+    history = [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "part one", "finish_reason": "incomplete",
+         "codex_reasoning_items": [{"type": "reasoning", "encrypted_content": "ENC-1"}]},
+        {"role": "assistant", "content": "part two", "finish_reason": "stop",
+         "codex_reasoning_items": [{"type": "reasoning", "encrypted_content": "ENC-2"}]},
+        {"role": "user", "content": "next"},
+    ]
+    before = copy.deepcopy(history)
+    agent._current_turn_timestamp = 1.0
+    turn = assemble_api_request(
+        agent, messages=history, current_turn_user_idx=3, _ext_prefetch_cache="", _plugin_user_context="",
+        active_system_prompt="SYS", pending_moa_prepared_request=None, request_logger=logging.getLogger(__name__),
+    ).api_messages
+    for wire in (turn, _iteration_summary_api_messages(agent, history)):
+        assert [m["content"] for m in wire if m["role"] == "assistant"] == replies
+    assert [i["encrypted_content"] for m in turn for i in m.get("codex_reasoning_items", ())] == sealed
     assert history == before
 
 

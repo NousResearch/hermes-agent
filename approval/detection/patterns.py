@@ -29,7 +29,7 @@ from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_
 from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
 from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
 from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operands
-from approval.detection.shell_tokens import _shell_segment_tokens, _shell_tokens_with_spans
+from approval.detection.shell_tokens import _shell_segment_tokens, _shell_tokens_with_spans, _without_redirections
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
 from approval.detection.powershell_options import _PS_ENCODED_COMMAND_SWITCH
@@ -1353,6 +1353,31 @@ def _execution_flag_findings(command: str):
                     finding = _read_tool_exec_flag(executable_name, args)
                     if finding:
                         yield (f"arbitrary program execution via {executable_name} {finding[0]}", finding[1])
+    yield from _redirected_flag_findings(command)
+
+
+def _redirected_flag_findings(command: str):
+    """The findings of a shell or interpreter with a redirection among its arguments (``bash 2>/dev/null -c CMD``).
+    A reading of its own: a quoted ``'>'`` argument looks like a redirection here, and the plain reading keeps it."""
+    if "<" not in command and ">" not in command:
+        return
+    for segment in _iter_top_level_shell_segments(command, whole_redirects=True):
+        for start, _, word in _iter_shell_command_word_spans(segment):
+            executable = _deobfuscate_shell_word_for_detection(word)
+            family = _interpreter_family(executable)
+            if family is None and os.path.basename(executable).lower() not in _SHELL_NAMES:
+                continue
+            args = (_shell_segment_tokens(_shell_command_segment(segment, start), 0) or [])[1:]
+            argv = _without_redirections(args)
+            if argv == args:
+                continue
+            if family is None:
+                found, payload = _bash_exec_payload(argv)
+                if found:
+                    yield ("shell command via -c/-lc flag", payload)
+            elif _interpreter_exec_flag(family, argv):
+                yield ("script execution via -e/-c flag",
+                       _powershell_command_payload(argv) if family == "powershell" else None)
 
 
 def _eval_payload(args: list[str]) -> str | None:

@@ -4,6 +4,7 @@ one for quoted-grep-operand handling.
 Moved verbatim from :mod:`approval.detection.patterns` (size ratchet); see `_quoted_grep_pattern_spans` there.
 """
 
+import re
 import shlex
 
 from approval.detection.parser_budget import _scan_shell
@@ -19,6 +20,28 @@ def _shell_segment_tokens(segment: str, start: int) -> list[str] | None:
         return list(lexer)
     except ValueError:
         return None
+
+
+_REDIRECTED_FD_RE = re.compile(r"\d+|&|\{\w+\}")
+
+
+def _without_redirections(args: list[str]) -> list[str]:
+    """*args* from :func:`_shell_segment_tokens` as the program gets them: the shell takes a redirection out
+    wherever it stands, so in ``bash 2>/dev/null -c CMD`` the first argument is ``-c``. A process substitution
+    ``<(cmd -c x)`` is an argument, the file the program reads."""
+    kept: list[str] = []
+    index = 0
+    while index < len(args):
+        if args[index] and not args[index].strip("<>") and not "".join(args[index + 1:index + 2]).startswith("("):
+            if kept and _REDIRECTED_FD_RE.fullmatch(kept[-1]):
+                kept.pop()
+            index += 1
+            if args[index:index + 1] in (["&"], ["|"]):  # `>& file`, `>| file`
+                index += 1
+        else:
+            kept.append(args[index])
+        index += 1
+    return kept
 
 
 def _backtick_end_from(segment: str, i: int) -> int | None:

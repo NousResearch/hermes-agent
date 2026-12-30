@@ -291,3 +291,14 @@ def test_startup_route_pin_exemptions_follow_runtime_identity(monkeypatch, raw, 
         user_providers={"synthetic": {"base_url": "https://api.synthetic.new/openai/v1"}})
     assert (route.model, route.provider) == expected
 
+
+def test_bare_custom_pin_counts_only_with_an_endpoint(monkeypatch):
+    """Bare ``custom`` with no endpoint is the credential ladder's OpenRouter rung, not a pinned
+    endpoint: the prefix keeps routing as on main. With ``CUSTOM_BASE_URL`` it is a real pin."""
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
+    monkeypatch.delenv("CUSTOM_BASE_URL", raising=False)
+    route = model_switch.resolve_startup_model_route("deepseek:deepseek-chat", pinned_provider="custom")
+    assert (route.model, route.provider) == ("deepseek-chat", "deepseek")
+    monkeypatch.setenv("CUSTOM_BASE_URL", "http://127.0.0.1:9/v1")
+    route = model_switch.resolve_startup_model_route("deepseek:deepseek-chat", pinned_provider="custom")
+    assert (route.model, route.provider) == ("deepseek:deepseek-chat", "")

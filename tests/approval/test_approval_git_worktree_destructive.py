@@ -1,30 +1,13 @@
-"""`git restore` and `git checkout -- <path>` destroy uncommitted work too.
+"""`git restore`, `git checkout -- <path>` and `git switch --discard-changes` destroy uncommitted work.
 
-`DANGEROUS_PATTERNS` has a block headed *"Git destructive operations that can
-lose uncommitted work or rewrite shared history"* (tools/approval.py, just above
-the `git reset --hard` entry). It covers `reset --hard`, `push --force`,
-`clean -f` and `branch -D` — and neither of the two other commands that
-overwrite the working tree from the index.
-
-Nothing recovers from either. The reflog holds commits; it does not hold
-unstaged edits.
-
-The gating is deliberately narrow on the `checkout` side. `git checkout <branch>`
-refuses rather than discards when it would lose changes, and `git checkout -b`
-creates; prompting on those would prompt on the most common git command there
-is. Only a pathspec (`--`, or a bare `.`) or `-f`/`--force` is matched.
-
-On the `restore` side the exclusion is `--staged` without `--worktree`, which is
-the unstage idiom and touches only the index. Short-flag spellings are treated
-as dangerous on purpose: `_normalize_command_for_detection` lowercases before
-matching, and git distinguishes `-S` (`--staged`) from `-s` (`--source`) by case
-alone, so after folding they are the same token. Failing closed there costs one
-prompt; failing open costs the file.
+The reflog holds commits, not unstaged edits, so nothing recovers from them. Only the discarding spellings
+prompt: `git checkout <branch>`, `git switch <branch>` and `-b`/`-c` refuse rather than discard, and
+`git restore --staged` (`-S`) touches only the index.
 """
 
 import pytest
 
-from tools.approval import detect_dangerous_command
+from approval.gate import detect_dangerous_command
 
 
 _DESTROYS_UNCOMMITTED_WORK = [
@@ -57,6 +40,12 @@ _DESTROYS_UNCOMMITTED_WORK = [
     # a path that merely CONTAINS the text of the exemption flag must not
     # suppress the prompt for the whole segment
     "git restore -- ./--staged",
+    # git's own global options before the verb, and the case-sensitive short flags
+    "git -C /repo restore .",
+    "git -c core.pager=cat checkout -- app.py",
+    "git restore -SW app.py",
+    "git restore -S -W app.py",
+    "git restore -s HEAD~1 app.py",
     # still caught when it is not the first command in the line
     "cd /repo && git restore .",
     "git fetch && git checkout -- .",
@@ -67,6 +56,8 @@ _MUST_NOT_PROMPT = [
     # treated as benign by tests/tools/test_self_repo_guard.py.
     "git restore --staged pyproject.toml",
     "git restore --staged .",
+    "git restore -S app.py",
+    "git -C /repo checkout main",
     # switching branches refuses rather than discards
     "git checkout main",
     "git checkout -b feature/x",

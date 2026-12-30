@@ -58,6 +58,7 @@ import {
   type PackageOrigin,
   patchPlugin,
   pluginActive,
+  pluginGrantId,
   type PluginHandle,
   type PluginKind,
   type PluginRecord,
@@ -907,8 +908,8 @@ const disk = new Map<string, DiskPlugin>()
 let watching = false
 /** The scan in flight, if any. */
 let scanInFlight: null | Promise<void> = null
-/** The last scan could not read every plugin folder. */
-let foldersUnread = false
+/** Some plugin folder has not been read: no scan got through all of them yet, or the newest one could not. */
+let foldersUnread = true
 
 /** The folder a path is in, either separator (Windows paths). */
 const parentDir = (path: string) => path.replace(/[\\/][^\\/]*$/, '')
@@ -1493,6 +1494,7 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
 
     const seen = new Set<string>()
     let unread = false
+    foldersUnread = true
 
     for (const root of roots) {
       let entries
@@ -1645,20 +1647,62 @@ function knownId(record: DiskPlugin): string | undefined {
   )
 }
 
-/** The file of row *rowId* when the id of its plugin cannot be told, else null. */
-export function unidentifiedPluginFile(rowId: string): null | string {
-  const record = disk.get($pluginRecords.get()[rowId]?.file ?? '')
+/** The id whose grants go when this folder does: its `grantId`, unless that was only read from the folder while
+ *  another folder's id is unknown, and so may be the same. */
+function clearableId(record: DiskPlugin): null | string {
+  const id = grantId(record)
 
-  return record && !knownId(record) ? record.file : null
+  if (id === (record.id ?? diskPluginFolders()[record.file]?.id)) {
+    return id
+  }
+
+  return foldersUnread || [...disk.values()].some(other => other !== record && !knownId(other)) ? null : id
+}
+
+const diskPluginOfRow = (rowId: string) => disk.get($pluginRecords.get()[rowId]?.file ?? '')
+
+/** The id whose folder and page access uninstalling row *rowId* clears, or null when it is not certain. */
+export function removablePluginGrantId(rowId: string): null | string {
+  const record = diskPluginOfRow(rowId)
+
+  return record ? clearableId(record) : pluginGrantId(rowId)
+}
+
+/** The file of row *rowId* when uninstalling it can leave access behind, because the id that is under cannot be
+ *  told for certain; else null. */
+export function unidentifiedPluginFile(rowId: string): null | string {
+  const record = diskPluginOfRow(rowId)
+
+  return record && (!knownId(record) || (grantId(record) && !clearableId(record))) ? record.file : null
 }
 
 export const isDiskPluginInstalled = (file: string): boolean => disk.has(file)
 
-/** Every id an installed plugin has or, going by its folder, may have. *certain*: no installed plugin's id is
- *  unknown, so an id that is not among them is no installed plugin's. */
-export function pluginIdsInUse(): { certain: boolean; ids: Set<string> } {
+/** How long to wait for a scan to end before going by what it found so far. */
+const SCAN_WAIT_MS = 30_000
+
+/** Every id an installed plugin has or, going by its folder, may have, once no scan is under way. *certain*: no
+ *  installed plugin's id is unknown, so an id that is not among them is no installed plugin's. *complete*: false
+ *  when a scan did not end in time, so installed plugins can be missing. */
+export async function pluginIdsInUse(): Promise<{ certain: boolean; complete: boolean; ids: Set<string> }> {
+  let complete = true
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const late = new Promise<void>(resolve => {
+    timer = setTimeout(() => {
+      complete = false
+      resolve()
+    }, SCAN_WAIT_MS)
+  })
+
+  while (scanInFlight && complete) {
+    await Promise.race([scanInFlight, late])
+  }
+
+  clearTimeout(timer)
+
   const ids = new Set(Object.values(diskPluginFolders()).map(folder => folder.id))
-  let certain = !foldersUnread
+  let certain = complete && !foldersUnread
 
   for (const row of Object.values($pluginRecords.get())) {
     if (!disk.has(row.file ?? '')) {
@@ -1673,13 +1717,13 @@ export function pluginIdsInUse(): { certain: boolean; ids: Set<string> } {
     names.forEach(name => name && ids.add(name))
   }
 
-  return { certain, ids }
+  return { certain, complete, ids }
 }
 
 /** Forget a disk entry whose folder is gone: unload its registration, drop
  *  its inventory rows and its preview-script grants, stop its file watch. */
 function retireDiskPlugin(file: string, record: DiskPlugin): void {
-  const id = grantId(record)
+  const id = clearableId(record)
 
   if (id) {
     // A later plugin reusing this id must ask the user again, never inherit.
@@ -1732,7 +1776,7 @@ export async function uninstallDiskPlugin(
   }
 
   // Read first: a scan that sees the folder go may retire the entry before this resolves.
-  const id = grantId(record)
+  const id = clearableId(record)
   const result = await remove({ name: record.origin })
 
   if (!result?.ok) {

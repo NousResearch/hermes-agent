@@ -1302,6 +1302,156 @@ describe('access that is left when the id of a removed plugin cannot be told', (
     expect(pages()).toEqual(['accent'])
   })
 
+  /** Hold the read of `notes`, an installed plugin that is on, until `release()`. */
+  function holdNotes(): () => void {
+    let release = () => undefined as void
+    const gate = new Promise<void>(resolve => (release = resolve))
+    onRead = file => (file === fileOf('notes') ? gate : undefined)
+
+    return release
+  }
+
+  it('waits for the first scan to finish before it says what is left', async () => {
+    saveChoices({ accent: true, notes: true })
+    fileGrants = { accent: ['/vault'], notes: ['/notes'] }
+    savePages('accent', 'notes')
+    folders = { alpha: { source: computed('sample') }, notes: { source: pluginSource('notes') } }
+    const release = holdNotes()
+    vi.resetModules()
+    loader = await import('./runtime-loader')
+    store = await import('./plugins-store')
+    loader.watchRuntimePlugins()
+    await vi.waitFor(() => expect(rows().sample?.status).toBe('loaded'))
+
+    const { offerUnclaimedAccess } = await import('./unclaimed-plugin-access')
+    const offered = offerUnclaimedAccess(fileOf('gone'), 'picker')
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(await notices()).toEqual([])
+
+    release()
+    await offered
+    const [notice] = await notices()
+    expect(notice.message).toContain('accent')
+    expect(notice.message).not.toContain('notes')
+    expect(notice.message).not.toContain('may belong')
+    notice.action!.onClick()
+    await vi.waitFor(() => expect(pages()).toEqual(['notes']))
+    await vi.waitFor(() => expect(fileGrants).toEqual({ notes: ['/notes'] }))
+  })
+
+  it.each(['click', 'retry'])('the button waits for a scan that finds a plugin with that access: %s', async kind => {
+    saveChoices({ accent: true, notes: true })
+    fileGrants = { accent: ['/vault'], notes: ['/notes'] }
+    savePages('accent', 'notes')
+    folders = { picker: half(computed('accent')) }
+    await launch()
+    await uninstall('package')
+    let [notice] = await notices()
+    expect(notice.message).toContain('notes')
+
+    if (kind === 'retry') {
+      vi.mocked(window.hermesDesktop.pluginFiles!.revoke).mockRejectedValueOnce(new Error('disk full'))
+      notice.action!.onClick()
+      await vi.waitFor(async () => expect((await notices())[0]?.kind).toBe('error'))
+      ;[notice] = await notices()
+    }
+
+    folders = { notes: { source: pluginSource('notes') } }
+    const release = holdNotes()
+    const scan = loader.discoverRuntimePlugins()
+    notice.action!.onClick()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    release()
+    await scan
+    await vi.waitFor(() => expect(fileGrants).toEqual({ notes: ['/notes'] }))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(fileGrants).toEqual({ notes: ['/notes'] })
+    expect(pages()).toEqual(['notes'])
+  })
+
+  it('looks again before each id, so a plugin that is added meanwhile keeps its access', async () => {
+    saveChoices({ accent: true, notes: true })
+    fileGrants = { accent: ['/vault'], notes: ['/notes'] }
+    folders = { picker: half(computed('accent')) }
+    await launch()
+    await uninstall('package')
+    const [notice] = await notices()
+
+    vi.mocked(window.hermesDesktop.pluginFiles!.revoke).mockImplementationOnce(async id => {
+      delete fileGrants[id]
+      folders = { notes: { source: pluginSource('notes') } }
+      await loader.discoverRuntimePlugins()
+
+      return { ok: true, removed: 1 }
+    })
+    notice.action!.onClick()
+    await new Promise(resolve => setTimeout(resolve, 80))
+    expect(fileGrants).toEqual({ notes: ['/notes'] })
+  })
+
+  it('a scan that does not end: the notice says it is not certain, and the button clears nothing', async () => {
+    saveChoices({ accent: true })
+    fileGrants = { accent: ['/vault'] }
+    savePages('accent')
+    folders = { picker: half(computed('accent')) }
+    await launch()
+    await uninstall('package')
+    const { $notifications } = await import('@/store/notifications')
+    const { offerUnclaimedAccess } = await import('./unclaimed-plugin-access')
+    $notifications.set([])
+
+    folders = { notes: { source: pluginSource('notes') } }
+    const release = holdNotes()
+    const scan = loader.discoverRuntimePlugins()
+
+    /** Run the loader's wait for the scan to its end. */
+    const waitOut = async () => {
+      const timers = vi.mocked(globalThis.setTimeout).mock.calls
+      await vi.waitFor(() => expect(timers.some(([, delay]) => delay === 30_000)).toBe(true))
+      timers.filter(([, delay]) => delay === 30_000).forEach(([ring]) => (ring as () => void)())
+      vi.mocked(globalThis.setTimeout).mockClear()
+    }
+
+    const offered = offerUnclaimedAccess(fileOf('picker'), 'picker')
+    await waitOut()
+    await offered
+    const [notice] = await notices()
+    expect(notice.message).toContain('may belong')
+
+    notice.action!.onClick()
+    await waitOut()
+    await vi.waitFor(async () => expect((await notices())[0]?.kind).toBe('error'))
+    expect(fileGrants).toEqual({ accent: ['/vault'] })
+    expect(pages()).toEqual(['accent'])
+
+    release()
+    await scan
+  })
+
+  it.each(['package', 'plugin'] as const)(
+    'a %s whose id was only read from its text, beside one whose id is unknown: the notice instead',
+    async kind => {
+      saveChoices({ accent: false })
+      fileGrants = { accent: ['/vault'] }
+      savePages('accent')
+      folders = {
+        other: { marker: { package: 'other' }, source: computed('accent') },
+        picker: kind === 'package' ? half(pluginSource('accent')) : { source: pluginSource('accent') }
+      }
+      await launch()
+      await uninstall(kind)
+
+      const [notice] = await notices()
+      expect(notice.message).toContain('may belong')
+      expect(fileGrants).toEqual({ accent: ['/vault'] })
+      expect(pages()).toEqual(['accent'])
+
+      notice.action!.onClick()
+      await vi.waitFor(() => expect(fileGrants).toEqual({}))
+      expect(pages()).toEqual([])
+    }
+  )
+
   it('a revoke that fails is reported, with the button to try again', async () => {
     saveChoices({ accent: true })
     fileGrants = { accent: ['/vault'] }
@@ -1326,7 +1476,11 @@ describe('access that is left when the id of a removed plugin cannot be told', (
     saveChoices({ accent: false, kan: true, other: false })
     fileGrants = Object.fromEntries(access.map(id => [id, ['/vault']]))
     savePages(...access)
-    folders = { other: { marker: { package: 'other' }, source: computed('sample') }, picker: half(source) }
+    folders = { picker: half(source) }
+
+    if (access.includes('other')) {
+      folders.other = { marker: { package: 'other' }, source: computed('sample') }
+    }
 
     await withBundled('kan')
     await loader.discoverRuntimePlugins()

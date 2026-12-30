@@ -291,6 +291,32 @@ def test_memory_status_lists_installed_providers_from_their_manifests(install, a
     assert "← active" in out and "available ✓" in out
 
 
+@pytest.mark.parametrize(("description", "shown"), [
+    ("keeps notes\n\n  and\ttasks\r\n", "keeps notes and tasks"),
+    ("keeps \x1b[1mnotes\x1b[0m\x07 and tasks", "keeps notes and tasks"),
+    ("\n", "installed plugin"),
+])
+def test_a_description_stays_on_one_line(client, install, monkeypatch, capsys, description, shown):
+    from hermes_cli import memory_setup
+    from hermes_constants import get_hermes_home
+
+    install("user")
+    manifest = get_hermes_home() / "plugins" / "notes" / "plugin.yaml"
+    manifest.write_text(json.dumps({"name": "notes", "description": description}), encoding="utf-8")
+    _config()
+    offered = {}
+    monkeypatch.setattr(memory_setup, "_curses_select",
+                        lambda title, items, **kw: offered.update(items) or memory_setup._CANCELLED)
+
+    memory_setup.memory_command(SimpleNamespace(memory_command="setup", provider=None))
+    capsys.readouterr()
+    memory_setup.memory_command(SimpleNamespace(memory_command=None))
+
+    assert offered["notes"] == f"— {shown}"
+    assert f"    • notes  ({shown})" in capsys.readouterr().out.split("\n")
+    assert _status_row(client)["description"] == description  # clients get the manifest text
+
+
 def test_a_provider_folder_named_like_the_built_in_store_is_not_selected_by_that_word(install):
     made = install("user", "none")
     _config(selected="none")

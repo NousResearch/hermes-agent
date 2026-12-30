@@ -767,6 +767,16 @@ class TestMediaDeliveryDefaultMode:
         }[folder.name]
         assert self._delivered(folder, stores + ordinary) == ordinary
 
+    def test_a_credential_file_linked_into_a_cache_is_not_delivered(self, tmp_path, monkeypatch):
+        """A sign-in file may be a link. Its target stays refused in Hermes' own cache, under both names."""
+        hermes_dir = self._homes(tmp_path, monkeypatch, tmp_path / "home/.hermes/cache/documents")
+        assert self._delivered(hermes_dir, ["cache/documents/shared.json"]) == ["cache/documents/shared.json"]
+        try:
+            (hermes_dir / "auth.json").symlink_to(hermes_dir / "cache/documents/shared.json")
+        except OSError:
+            pytest.skip("symlinks not available here")
+        assert self._delivered(hermes_dir, ["cache/documents/shared.json", "auth.json"]) == []
+
     def test_a_sandbox_or_kanban_folder_that_is_the_user_home_leaves_other_folders_deliverable(self, tmp_path, monkeypatch):
         """Only the sandboxes and boards below such a folder hold stores of Hermes, not the folder around them."""
         self._homes(tmp_path, monkeypatch)
@@ -797,12 +807,11 @@ class TestMediaDeliveryDefaultMode:
         monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(hermes_dir / "sessions"))
         assert self._delivered(hermes_dir, ["sessions/a.json"]) == ["sessions/a.json"]
 
-    def test_a_cached_file_is_delivered_without_resolving_the_denylists(self, tmp_path, monkeypatch):
-        """A reply can carry many cached images, and both lists grow with the number of profiles."""
+    def test_a_cached_file_is_delivered_without_resolving_the_delivery_denylist(self, tmp_path, monkeypatch):
+        """A reply can carry many cached images, and the list grows with the number of profiles."""
         images = tmp_path / "home" / ".hermes" / "cache" / "images"
         self._homes(tmp_path, monkeypatch, images)
         looked = []
-        monkeypatch.setattr("gateway.platforms.base.get_read_block_error", looked.append)
         monkeypatch.setattr("gateway.platforms.base._path_under_denied_prefix", lambda *a: looked.append(a))
         assert self._delivered(images, ["a.png", ".env"]) == ["a.png"]
         assert self._delivered(tmp_path / "home/.hermes/profiles/beta/cache/images", ["b.png"]) == ["b.png"]

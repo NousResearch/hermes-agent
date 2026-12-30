@@ -1038,9 +1038,9 @@ def validate_media_delivery_path(
 def _delivery_verdict(resolved: Path) -> Optional[bool]:
     """False: never deliverable (env file / denylisted). True: under a cache / operator allowlist root. None: neither."""
     # Read-blocked anywhere by agent/file_safety, so denied even under an allowlist root (resolved, case-folded).
-    own = _in_own_cache(resolved)
-    if is_project_env_basename(resolved.name) or (not own and get_read_block_error(str(resolved))):
+    if is_project_env_basename(resolved.name) or get_read_block_error(str(resolved)):
         return False
+    own = _in_own_cache(resolved)
     for root in _media_delivery_allowed_roots():
         if (at := _resolve_path(root, expand=True)) and _path_is_within(resolved, at) and (
                 own or not ((homes := _store_homes_in(root, at)) and _path_under_denied_prefix(resolved, homes))):

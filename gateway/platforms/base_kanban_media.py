@@ -49,8 +49,8 @@ def _automatic_media_roots() -> list[Path]:
 
 
 def _in_own_cache(resolved: Path) -> bool:
-    """True for a file in a cache folder that is where Hermes put it. Hermes keeps no store there, so the read guard
-    and the denylist are not resolved for it. A cache folder linked to another place gets the full check."""
+    """True for a file in a cache folder that is where Hermes put it. Hermes keeps no store there, so the
+    delivery denylist is not resolved for it. A cache folder linked to another place gets the full check."""
     from gateway.platforms import base
     return any(
         base._path_is_within(resolved, at)

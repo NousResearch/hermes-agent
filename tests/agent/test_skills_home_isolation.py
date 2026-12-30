@@ -198,3 +198,21 @@ def test_linked_skill_visibility_follows_config_without_restart(tmp_path, monkey
         assert ("foreign-only" in _listed()) == allowed
         assert ("foreign-only" in build_skills_system_prompt()) == allowed
         assert json.loads(skill_view("foreign-only"))["success"] == allowed
+
+
+def test_create_in_linked_category_respects_profile_sharing(tmp_path, monkeypatch):
+    from tools.skill_manager_tool import skill_manage
+
+    home = tmp_path / ".hermes"
+    local = home / "skills"
+    local.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    foreign = tmp_path / ".openclaw" / "skills"
+    foreign.mkdir(parents=True)
+    _link(local / "shared", foreign)
+    content = "---\nname: new-skill\ndescription: Use for testing creation.\n---\n\n# Test\n"
+    for allowed in (False, True):
+        _configure(home, allow=allowed)
+        result = json.loads(skill_manage("create", "new-skill", content=content, category="shared"))
+        assert result["success"] == allowed, result
+        assert (foreign / "new-skill" / "SKILL.md").exists() == allowed

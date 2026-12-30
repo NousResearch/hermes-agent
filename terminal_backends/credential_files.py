@@ -22,6 +22,7 @@ from hermes_cli.home_data_layout import SKILL_UNMOUNTABLE_SUBPATHS
 from hermes_constants import get_default_hermes_root, get_hermes_dir, get_hermes_home
 
 from agent.provider_media import GENERATED_SUBDIR, MEDIA_CACHE_MAX_AGE_HOURS
+from agent import skill_utils
 from agent.skill_utils import EXCLUDED_SKILL_DIRS
 
 try:  # pragma: no cover - exercised via the fail-closed test below
@@ -237,14 +238,11 @@ def _skill_dir_roots(container_base: str) -> Iterator[tuple[Path, str]]:
     project-local at ``<base>/project_skills/<i>`` (own namespace so paths stay stable if external_dirs change).
     """
     base = container_base.rstrip("/")
-    try:
-        from agent.skill_utils import get_external_skills_dirs, get_project_skills_dirs, skill_root_allowed
-    except ImportError:
-        return
     skills_dir = get_hermes_home() / "skills"
-    if skills_dir.is_dir() and skill_root_allowed(skills_dir):
+    if skills_dir.is_dir() and skill_utils.skill_root_allowed(skills_dir):
         yield skills_dir, f"{base}/skills"
-    for label, dirs in (("external_skills", get_external_skills_dirs()), ("project_skills", get_project_skills_dirs())):
+    for label, dirs in (("external_skills", skill_utils.get_external_skills_dirs()),
+                        ("project_skills", skill_utils.get_project_skills_dirs())):
         yield from ((d, f"{base}/{label}/{idx}") for idx, d in enumerate(dirs) if d.is_dir())
 
 

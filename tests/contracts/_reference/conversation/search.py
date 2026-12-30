@@ -35,7 +35,7 @@ _REBUILD_ADMISSION_WAIT_SECONDS = 5.0
 _TRIGRAM_EXCLUDED_SOURCES = ("cron", "subagent")
 _CJK_RANGES = ((0x4E00, 0x9FFF), (0x3400, 0x4DBF), (0x20000, 0x2A6DF), (0x3000, 0x303F), (0x3040, 0x309F), (0x30A0, 0x30FF), (0xAC00, 0xD7AF))
 _OPERATORS = frozenset({"AND", "OR", "NOT"})
-_SPECIAL_RE = re.compile(r"""[+{}():"^@/#&|~\[\]<>,;!?$=\\']""")
+_SPECIAL_RE = re.compile(r"""[+{}():"^@/#&|~\[\]<>,;!?$=\\'`]""")
 _QUOTED_RE = re.compile(r'"[^"]*"')
 _UNIT_RE = re.compile(r'"[^"]+"|\S+')
 _SNIPPET_TOKENS = 40
@@ -82,7 +82,7 @@ def sanitize_query(query: str) -> str:
     if "%" in text and not any(_is_cjk(char) for char in text):
         text = text.replace("%", " ")
     text = re.sub(r"\*+", "*", text)
-    text = re.sub(r"(^|\s)\*", r"\1", text)
+    text = re.sub(r"(^|\s)\*", r"\1", text).rstrip(". ")
     text = re.sub(r"(?i)^(AND|OR|NOT)\b\s*", "", text.strip())
     text = re.sub(r"(?i)\s+(AND|OR|NOT)\s*$", "", text.strip())
     text = re.sub(r"\b(\w+(?:[._-]\w+)+)\b", r'"\1"', text)

@@ -1006,7 +1006,7 @@ same auth gate as the rest of `/api/`.
 | `GET /api/credentials/pool` | List pooled rotation keys (redacted) |
 | `POST /api/credentials/pool` | Add a key. Body: `{provider, api_key, label?}` |
 | `DELETE /api/credentials/pool/{provider}/{index}` | Remove a key (1-based index) |
-| `GET /api/memory` | Active provider + available providers + built-in file sizes |
+| `GET /api/memory` | Active provider + installed providers + built-in file sizes. A provider that is not turned on has `not_loaded: true`: its readiness was not looked up |
 | `PUT /api/memory/provider` | Select a provider (empty = built-in only) |
 | `POST /api/memory/reset` | Reset built-in memory. Body: `{target: all\|memory\|user}` |
 | `POST /api/gateway/start` · `/stop` · `/restart` | Gateway lifecycle (backgrounded) |

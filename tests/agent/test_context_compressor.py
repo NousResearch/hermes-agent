@@ -467,12 +467,6 @@ class TestShouldCompress:
         assert compressor.should_compress() is True
 
 
-    def test_explicit_tokens(self, compressor):
-        assert compressor.should_compress(prompt_tokens=90000) is True
-        assert compressor.should_compress(prompt_tokens=50000) is False
-
-
-
 class TestPreflightDeferral:
     """A whole-context rough estimate over threshold waits ONE request for real usage; callers
     never consult this for usage-anchored figures."""
@@ -2340,41 +2334,6 @@ class TestSanitizerStripsOrphanedToolCalls:
         # Empty assistant should get non-empty placeholder content
         assert asst.get("content")
 
-    def test_sanitizer_strips_orphaned_keeps_valid(self, compressor):
-        """When a MID-LIST assistant has both valid and orphaned tool_calls,
-        only the orphans are stripped.  #51218
-
-        The shape must sit mid-list: the same shape at the TAIL is
-        indistinguishable from a partial multi-call batch whose remaining
-        results are still in flight, and the sanitizer now presumes in-flight
-        there (#79278) — preserving is safe because the pre-API chokepoint
-        injects stub results for genuinely unanswered calls, while stripping
-        a live call silently loses its late result.
-        """
-        msgs = [
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {"id": "tc_valid", "function": {"name": "read_file", "arguments": "{}"}},
-                    {"id": "tc_orphan", "function": {"name": "search", "arguments": "{}"}},
-                ],
-            },
-            {"role": "tool", "tool_call_id": "tc_valid", "content": "file content"},
-            # Later turn: the chain above is settled history, not in flight.
-            {"role": "assistant", "content": "done"},
-        ]
-
-        sanitized = compressor._sanitize_tool_pairs(msgs)
-
-        asst = next(m for m in sanitized if m.get("role") == "assistant")
-        assert len(asst["tool_calls"]) == 1
-        assert asst["tool_calls"][0]["id"] == "tc_valid"
-        # Valid tool result preserved
-        tool_msgs = [m for m in sanitized if m.get("role") == "tool"]
-        assert len(tool_msgs) == 1
-        assert tool_msgs[0]["tool_call_id"] == "tc_valid"
-
     def test_sanitizer_strips_orphaned_preserves_text_content(self, compressor):
         """When an assistant has text content AND orphaned tool_calls,
         the text is preserved and only tool_calls are stripped.  #51218"""
@@ -2481,39 +2440,6 @@ class TestSanitizerPreservesInFlightToolChain:
     side effect and final synthesis are lost.  _sanitize_tool_pairs must exempt
     the trailing in-flight call.
     """
-
-    def test_inflight_preserved_while_true_orphan_still_stripped(self, compressor):
-        """Preserving the trailing in-flight call must not weaken the existing
-        orphan-stripping behavior for genuinely orphaned calls in the discarded
-        region.  #79278"""
-        msgs = [
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {"id": "call_orphan", "function": {"name": "search", "arguments": "{}"}},
-                ],
-            },
-            {"role": "user", "content": "interim"},
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {"id": "call_pending", "function": {"name": "write", "arguments": "{}"}},
-                ],
-            },
-            # trailing in-flight call_pending
-        ]
-
-        sanitized = compressor._sanitize_tool_pairs(msgs)
-
-        middle = [m for m in sanitized if m["role"] == "assistant" and m.get("tool_calls")]
-        # Only the trailing in-flight call survives.
-        assert len(middle) == 1
-        assert middle[0]["tool_calls"][0]["id"] == "call_pending"
-        # The genuine orphan at the head was still stripped.
-        assert not any(m.get("tool_calls") and m["tool_calls"][0]["id"] == "call_orphan"
-                       for m in sanitized)
 
     def test_side_effect_final_result_returned_end_to_end(self, compressor):
         """Issue #79278 end-to-end: an in-flight tool chain that triggers

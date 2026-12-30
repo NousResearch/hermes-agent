@@ -538,6 +538,7 @@ class ExternalRestoreRoots:
     roots: frozenset[Path]  # resolved, under ``home``
     hermes_root: Path  # the Hermes home the import restores into; its installation's proxy tokens are never written
     installed: frozenset[str] = frozenset()  # the memory providers installed when the import started
+    turned_off: tuple[str, ...] = ()  # those of them in plugins.disabled: not loaded, so their paths are unknown
 
     def target(self, rel: str) -> Path:
         """The path ``_external/<rel>`` is written to, its folder resolved, so the folder judged is
@@ -559,6 +560,11 @@ class ExternalRestoreRoots:
         if protected_destination(target) and target.is_relative_to(self.hermes_root.resolve()):
             raise _LocalState("local import state is never restored")
         if not any(target.is_relative_to(root) for root in self.roots):
+            if self.turned_off:
+                names = ", ".join(f"'{display_text(name)}'" for name in self.turned_off)
+                raise _Undeclared(f"no memory provider that is turned on declares this path, and {names} "
+                                  f"{'are' if len(self.turned_off) > 1 else 'is'} turned off; "
+                                  "turn the provider it belongs to back on, then re-run the import")
             raise _Undeclared("no installed memory provider declares this path; "
                               "install the provider, then re-run the import")
         return target
@@ -616,6 +622,16 @@ class ExternalPlan:
         lines = {self.refusal(m, self.refused[m]): self.refusal(m, reason) for m in self.undeclared}
         return replace(self, rerun=self.undeclared, arrived=arrived), [lines.get(line, line) for line in errors]
 
+    def _turned_off_lines(self) -> list[str]:
+        """For left-out files a turned-off provider may own: how to turn each such provider back on. Read
+        after the restore, which may have replaced the ``plugins.disabled`` that listed it."""
+        if not self.undeclared:
+            return []
+        from plugins.memory import parked_provider_notice
+        return [parked_provider_notice(name) or f"Memory provider '{display_text(name)}' is no longer turned off "
+                "in the restored configuration; re-running the import may restore its files."
+                for name in self.roots.turned_off]
+
     def unless_rerun(self, step: Callable[..., None], *args: Any) -> None:
         """Run ``step`` unless the import has to run again; that run does it."""
         if not self.rerun:
@@ -627,7 +643,7 @@ class ExternalPlan:
         else failed."""
         head = f"Import incomplete: {skipped} file(s) were not restored (see Warnings above)."
         if not self.rerun:
-            return f"{head} Fix the cause and re-run the import."
+            return "\n".join([f"{head} Fix the cause and re-run the import.", *self._turned_off_lines()])
         others = skipped - len(self.rerun)
         plugins = ", ".join(f"'{display_text(name)}'" for name in self.arrived)
         # On an s6 host --keep-host starts the gateway again after each run and pauses it for the next.
@@ -683,18 +699,20 @@ def _declared_roots(declared: Any, home: Path) -> set[Path]:
 def external_restore_roots(has_external: bool) -> ExternalRestoreRoots:
     """Collect the ``backup_paths()`` of every installed memory provider (not only the active one:
     a restore brings back the archive's provider choice, which may differ from this machine's).
-    Providers are loaded only when the archive carries ``_external/`` members."""
-    from plugins.memory import list_memory_provider_names, load_memory_provider
+    Providers are loaded only when the archive carries ``_external/`` members; one in
+    ``plugins.disabled`` stays unloaded and is recorded as turned off."""
+    from plugins.memory import list_memory_provider_names, load_memory_provider, memory_provider_turned_off
     home = Path.home().resolve()
     roots: set[Path] = set()
     names = list_memory_provider_names() if has_external else []
-    for name in names:
+    turned_off = tuple(name for name in names if memory_provider_turned_off(name))
+    for name in (name for name in names if name not in turned_off):
         try:
             provider = load_memory_provider(name, register_skills=False)
             roots |= _declared_roots(provider.backup_paths(), home) if provider else set()
         except Exception as exc:  # one broken plugin must not block the rest of the restore
             logger.warning("backup_paths() of memory provider %r is not used: %s", name, exc, exc_info=True)
-    return ExternalRestoreRoots(home, frozenset(roots), get_hermes_home(), frozenset(names))
+    return ExternalRestoreRoots(home, frozenset(roots), get_hermes_home(), frozenset(names), turned_off)
 
 
 def result_home(parts: tuple[str, ...]) -> tuple[str, ...] | None:

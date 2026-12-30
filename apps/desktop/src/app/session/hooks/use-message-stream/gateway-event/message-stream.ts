@@ -26,7 +26,7 @@ import { notify } from '@/store/notifications'
 import { continueReplyPause, endContinuedReplyPause, markReplyPaused } from '@/store/paused-replies'
 import { flashPetActivity, markPetUnread, setPetActivity } from '@/store/pet'
 import { clearAllPrompts } from '@/store/prompts'
-import { providerWaitText, setSessionModelThinking, setSessionProviderWait } from '@/store/provider-wait'
+import { providerWaitText, setSessionFinishing, setSessionModelThinking, setSessionProviderWait } from '@/store/provider-wait'
 import { setCurrentUsage, setTurnStartedAt } from '@/store/session'
 import { refreshSupportedSessionControlAfterTurn } from '@/store/session-control'
 import { $focusedStoredSessionId } from '@/store/session-focus'
@@ -521,6 +521,11 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
     // bottom-of-thread status row instead of leaving only an unlabeled timer.
     if (sessionId) {
       setSessionProviderWait(sessionId, providerWaitText(coerceGatewayText(payload?.text)))
+
+      // Spinner words open every model step, so the turn is not finishing after all.
+      if (payload?.text) {
+        setSessionFinishing(sessionId, false)
+      }
     }
 
     return true
@@ -540,6 +545,15 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
     // A stopped turn can still emit a frame or two before the backend notices.
     if (sessionId && !deps.sessionInterrupted(sessionId)) {
       setSessionModelThinking(sessionId, true)
+    }
+
+    return true
+  }
+
+  if (event.type === 'turn.finishing') {
+    // The model has answered. Words the wait only: the turn ends at message.complete.
+    if (sessionId && !deps.sessionInterrupted(sessionId)) {
+      setSessionFinishing(sessionId, true)
     }
 
     return true

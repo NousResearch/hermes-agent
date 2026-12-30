@@ -29,13 +29,13 @@ from approval.detection.fetch_exec import (
 from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_grep_pattern_spans  # re-exported
 from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
 from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
-from approval.detection.output_options import OUTPUT_OPTION_TOOLS, SED_NAMES, output_operands
+from approval.detection.output_options import ESCAPED_TEXT_TOOLS, ESCAPED_TEXT_WRITE_RE, OUTPUT_OPTION_TOOLS, output_operands
 from approval.detection.shell_tokens import _shell_tokens_with_spans, words_without_redirections
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
 from approval.detection.powershell_options import _PS_ENCODED_COMMAND_SWITCH
 from approval.detection.quoted_args import unquoted_word_variant
-from approval.detection.quoted_newlines import _mask_quoted_newlines, with_plain_redirects
+from approval.detection.quoted_newlines import _mask_quoted_newlines, join_continued_lines, with_plain_redirects
 from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATION_SELECTOR_RE
 from approval.detection.wmic import WmicShadowDeleteMatcher
 from approval.detection.remote_power import SshRemotePowerMatcher
@@ -1012,7 +1012,7 @@ def _normalize_command_for_detection(command: str) -> str:
     return _IFS_RE.sub(' ', command)
 
 
-def _fold_command_text(command: str) -> str:
+def _fold_command_text(command: str, *, join_lines: bool = True) -> str:
     """The part of the normalization that leaves the shell's quotes and escapes in place."""
     # Decode $'...' first: the escape strip below would turn $'\x72\x6d' into $'x72x6d', and the
     # home fold must see the decoded absolute path.
@@ -1021,7 +1021,7 @@ def _fold_command_text(command: str) -> str:
     # Collapse backslash-newline continuations (`rm -rf \<newline>/` runs as `rm -rf /`). MUST
     # precede the generic escape strip below, whose [^\n] class skips newlines and would leave the
     # backslash wedged between tokens, defeating the structured rm/mkfs/dd patterns incl. the HARDLINE floor.
-    command = re.sub(r'\\\r?\n', '', command)
+    command = re.sub(r'\\\r?\n', '', command) if join_lines else command
     # Fold absolute user/Hermes home prefixes to ~/ and ~/.hermes/ so the static patterns catch /home/alice/.bashrc
     # and C:\Users\alice\.bashrc. Resolved at detection time (not import time) so it tracks HOME/HERMES_HOME set
     # later. MUST run before the backslash strip (which would dissolve C:\Users\alice to C:Usersalice). Hermes home
@@ -1869,7 +1869,7 @@ def _output_option_write_findings(command: str, tools: frozenset[str] = OUTPUT_O
         name = os.path.basename(_deobfuscate_shell_word_for_detection(word)).lower()
         if name not in tools:
             continue
-        if name in SED_NAMES:  # its script is the first operand, so nothing of a redirection may stay before it
+        if name in ESCAPED_TEXT_TOOLS:  # the place of a word decides what it is, so nothing of a redirection may stay
             args = words_without_redirections(command, start)[1:]
         else:  # redirections stay in as inert operands
             args = (_shell_segment_tokens(_shell_command_segment(command, start), 0) or [])[1:]
@@ -1882,23 +1882,24 @@ def _output_option_write_findings(command: str, tools: frozenset[str] = OUTPUT_O
                 return
 
 
-def _sed_write_findings(command: str, eval_depth: int = 0):
-    """The output-option rule for sed, read from text that still has its escapes and empty quotes: without them
-    `-e '' -e SCRIPT` loses an argument and an escaped `)` or `>` becomes syntax, which hides the script."""
+def _escaped_text_writes(command: str, eval_depth: int = 0) -> bool:
+    """Whether a sed or find names a sensitive target, read from text that still has its escapes and empty quotes:
+    without them sed's `-e '' -e SCRIPT` loses an argument, and an escaped `)` or `>` becomes syntax, which hides sed's
+    script and what follows a group of find's tests."""
     for source in heredoc_scan_sources(command, _SHELL_NAMES_RE):
         for text in dict.fromkeys((source, escape_bytes_as_text(source))):
-            masked = _mask_quoted_newlines(expand_ansi_c_quotes(text))
-            texts = (masked,)
-            if re.search(r"\\\r?\n", text):
-                # Two readings: the fold joins lines at every backslash-newline, also after a comment or an escaped
-                # backslash, where the shell starts a new command, so mark the starts first; and a line joined inside
-                # eval's quotes must be joined before the mask blanks its newline.
-                texts = (_mark_command_starts(masked, marker=" \n"), _mask_quoted_newlines(_fold_command_text(text)))
-            for shell in texts:
-                shell = _IFS_RE.sub(" ", _fold_command_text(shell))
-                yield from _output_option_write_findings(shell, SED_NAMES)
-                for payload, payload_depth in _nested_payloads(shell, eval_depth, None):
-                    yield from _sed_write_findings(payload, payload_depth)
+            shell = _IFS_RE.sub(" ", _fold_command_text(join_continued_lines(expand_ansi_c_quotes(text)), join_lines=False))
+            if any(_output_option_write_findings(shell, ESCAPED_TEXT_TOOLS)) or any(
+                    _escaped_text_writes(*payload) for payload in _nested_payloads(shell, eval_depth, None)):
+                return True
+    return False
+
+
+def _file_write_findings(command: str, variant: str):
+    """The output-option rule for *variant* of *command*, and for the sed and find commands of *command* as written."""
+    yield from _output_option_write_findings(variant)
+    if ESCAPED_TEXT_WRITE_RE.search(variant) and _parser_budget.memo(_escaped_text_writes, command):
+        yield _OUTPUT_OPTION_WRITE_DESCRIPTION
 
 
 def _execution_flag_findings_both_reads(command: str):
@@ -1925,10 +1926,8 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         (pattern_re, description) for pattern_re, description in DANGEROUS_PATTERNS_COMPILED if description in only
     ]
     capped: list[str] = []
-    names_sed = False
     for command_variant in _command_detection_variants(command, capped=capped):
         command_lower = _lower_preserving_flags(command_variant)
-        names_sed = names_sed or "sed" in command_lower
         masked_lower: str | None = None
         for pattern_re, description in patterns:
             if description in _QUOTE_MASKED_DANGEROUS_DESCRIPTIONS or description == _PS_PIPE_ALIAS_DESCRIPTION:
@@ -1949,7 +1948,7 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
             elif pattern_re.search(command_lower):
                 yield description
         if only is None:
-            yield from _output_option_write_findings(command_variant)
+            yield from _file_write_findings(command, command_variant)
     if capped and only is None:
         yield _PARSER_LIMIT_DESCRIPTION
     if only is not None:
@@ -1957,7 +1956,6 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         if _INVISIBLE_UNICODE_DESCRIPTION in only and _HIDDEN_VARIATION_SELECTOR_RE.search(command):
             yield _INVISIBLE_UNICODE_DESCRIPTION
         return
-    yield from _sed_write_findings(command) if names_sed else ()
     for description, _ in _execution_flag_findings_both_reads(command):
         yield description
     if _is_shell_token_spliced_gateway_lifecycle(command):

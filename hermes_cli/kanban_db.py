@@ -1603,9 +1603,8 @@ def task_graph_contexts(conn: sqlite3.Connection, task_ids: Iterable[str]) -> di
             f"WHERE l.{own} IN ({placeholders}) ORDER BY l.{own}, t.id", tuple(ordered_ids),
         ).fetchall():
             contexts[row["owner_id"]][bucket].append(
-                {"id": row["id"], "title": row["title"], "status": row["status"]}
-            )
-    return contexts
+                {"id": row["id"], "title": row["title"], "status": row["status"]})
+    return add_workspace_waits(conn, contexts)
 
 
 def task_graph_context(conn: sqlite3.Connection, task_id: str) -> dict:
@@ -2077,8 +2076,10 @@ def _claim_and_open_run(
     conn: sqlite3.Connection, task_id: str, source_status: str, lock: str, expires: int, now: int,
     *, event_extra: Optional[dict] = None, expect_assignee: Optional[str] = None,
 ) -> Optional[int]:
-    """CAS ``source_status -> running`` (and still ``expect_assignee``'s, when given), open a
-    run row, emit ``claimed``; None when the CAS lost. Caller holds the txn."""
+    """CAS ``source_status -> running`` (and still ``expect_assignee``'s, when given), open a run row, emit
+    ``claimed``; None when the CAS lost or a running card works in this directory. Caller holds the txn."""
+    if refuse_busy_workspace_claim(conn, task_id):
+        return None
     cur = conn.execute(
         f"""
         UPDATE tasks
@@ -4070,12 +4071,10 @@ from hermes_cli.kanban_db_connect import (
     write_txn,
 )
 from hermes_cli.kanban_db_workspace import (
-    _anchor_relative_artifacts,
-    _artifact_event_fields,
-    _cleanup_workspace,
-    _is_managed_scratch_path,
+    _anchor_relative_artifacts, _artifact_event_fields, _cleanup_workspace, _is_managed_scratch_path,
     _managed_scratch_path_info,
     _scratch_workspace,
+    add_workspace_waits, refuse_busy_workspace_claim,
 )
 from hermes_cli.kanban_db_schedule import schedule_task, wake_due_scheduled
 from hermes_cli.kanban_db_dispatch import (

@@ -1,9 +1,7 @@
 """The agent conversation loop — extracted from ``run_agent.AIAgent``.
 
 ``run_conversation(agent, ...)`` drives one user turn (model call, tool dispatch,
-retries, fallbacks, compression, post-turn hooks). Symbols that callers patch on
-``run_agent`` (``handle_function_call``, ``_set_interrupt``, ``OpenAI``) resolve via
-``_ra`` so those patches keep working."""
+retries, fallbacks, compression, post-turn hooks)."""
 
 from __future__ import annotations
 
@@ -50,6 +48,7 @@ from agent.turn_api_error import handle_api_error
 from agent.turn_api_request import RequestDeferred, build_api_request, handle_refused_api_attempt
 from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 from agent.turn_failure_copy import failed_turn_notice, site_copy, stamp_turn_outcome
+from agent.turn_trace_fact import begin_turn_trace, end_turn_trace
 from agent.turn_final_response import finish_text_response
 from agent.turn_finalizer import finalize_turn
 from agent.turn_iteration_prep import (
@@ -464,12 +463,6 @@ def _maybe_grow_local_window(agent: Any, compressor: Any,
     except Exception as exc:
         logger.debug("local window growth check failed: %s", exc)
         return None
-
-
-def _ra():
-    """Lazy ``run_agent`` reference so patches on ``run_agent.*`` reach this code path."""
-    import run_agent
-    return run_agent
 
 
 def _nous_entitlement_message(capability: str, *, billing: bool = False) -> str:
@@ -1232,15 +1225,6 @@ def _provider_overflow_exhausted_result(
     )
 
 
-def _arm_fallback_restart(agent, _retry) -> None:
-    """After a successful fallback activation: arm ``restart_with_rebuilt_messages``. Callers also
-    zero ``retry_count`` / ``compression_attempts`` and ``break`` the retry loop; the restart
-    re-enters ``prepare_iteration``, the single owner that rebinds the system prompt to the new
-    route, and rebuilds the request from it."""
-    _retry.primary_recovery_attempted = False
-    _retry.restart_with_rebuilt_messages = True
-
-
 def _ensure_cached_system_prompt_static(agent, system_message=None) -> None:
     """Rebuild ``_cached_system_prompt_static`` when caching becomes active (#72626): sessions
     restored under a cache-off primary would otherwise fall back to the legacy layout after
@@ -1670,7 +1654,6 @@ def _run_conversation_turn(
             summarize_user_message_for_log=_summarize_user_message_for_log,
             set_session_context=set_session_context,
             set_current_write_origin=set_current_write_origin,
-            ra=_ra,
             title_user_message=title_user_message,
         )
     except PreflightCompressionTimedOut as _preflight_timeout_exc:
@@ -1789,7 +1772,8 @@ def run_conversation(
     Every envelope that leaves the loop — success, partial/error, interrupt, retry-exhausted, tool-limit,
     preflight timeout, codex runtime — passes through here, so the ``{turn_id, current_turn_user_idx}``
     pair is stamped beside the exact ``messages`` it addresses, after every history rewrite, and the
-    one turn-outcome verdict (``classify_turn_outcome``) is stamped once as ``turn_outcome``."""
+    one turn-outcome verdict (``classify_turn_outcome``) is stamped once as ``turn_outcome``, and the optional
+    ``turn_trace_callback`` gets its one ``TurnTraceFact``."""
     from agent.turn_context import export_current_turn_boundary
     from agent.turn_finalizer import fence_result_reply, settle_held_final
     from agent.prompt_cache_lifecycle import end_turn_prompt_cache_warming
@@ -1806,6 +1790,7 @@ def run_conversation(
     agent._hold_silence_reply = hold_silence_reply is True
     begin_turn_steering(agent)
     turn_tool_tally.reset(agent)
+    trace_baseline = begin_turn_trace(agent)  # None (no allocation) without a turn_trace_callback
     agent._voice_review_reasoning = None
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
     # it does not embed the same pixels a second time into the same request (#76411).
@@ -1851,6 +1836,8 @@ def run_conversation(
     _close_durable_failed_turn(agent, result)
     from agent.reply_delivery import export_pending_reply
     export_pending_reply(agent, result)
+    # After every export, so the fact sees the final result of every returned turn (early ones included).
+    end_turn_trace(agent, trace_baseline, result)
     return result
 
 

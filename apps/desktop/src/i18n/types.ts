@@ -55,13 +55,14 @@ import type { UpdateChannelCopy } from './types_update_channel'
 import type { UpdateWaitCopy } from './types_update_wait'
 import type { VersionHistoryTranslations } from './types_version_history'
 
-/** The locales compiled into the app (`TRANSLATIONS`). */
+/** The locales whose catalogs the app bundles: English in the boot graph, the
+ *  rest code-split behind `loadBundledCatalog` (`./catalog`). */
 export type BundledLocale = 'en' | 'zh' | 'zh-hant' | 'ja' | 'ar' | 'ru' | 'fr' | 'de' | 'es'
 
 /** Any language id the app can render: a bundled locale, or one a plugin /
  *  the backend registered at runtime (`registerAppLocale`). Lowercase
  *  BCP-47-ish (`pl`, `pt-br`). Resolve strings through the registry, never
- *  by indexing `TRANSLATIONS` directly. */
+ *  by indexing a bundled catalog directly. */
 export type Locale = string
 
 /** One error-card entry: a short title and one plain sentence. Either may
@@ -103,6 +104,8 @@ export type ToolTitleKey =
 
 interface ToolTitleCopy {
   done: string
+  /** The row's title when its own status is an error (never the completed wording). */
+  failed?: string
   pending: string
   pendingAction: string
 }
@@ -4190,6 +4193,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     saveScopeChanged: string
     diskChangedTitle: string
     diskChangedBody: string
+    diskChangedKeepBoth: string
+    keepBoth: string
     overwrite: string
     discardReload: string
     console: {
@@ -4216,6 +4221,16 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       embeddedPreviewHint: string
       appFailedToBoot: string
       serverNotFound: string
+      siteSignInTitle: string
+      siteSignInBody: string
+      siteSignInUser: string
+      siteSignInPassword: string
+      siteSignInRetry: string
+      siteSignInSubmit: string
+      certificateTitle: string
+      certificateBody: string
+      certificateLocalBody: string
+      certificateOpenAnyway: string
       remoteLoopback: string
       failedToLoad: string
       tryAgain: string
@@ -4230,11 +4245,20 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       showConsole: string
       hideDevTools: string
       openDevTools: string
+      zoom: string
+      zoomIn: string
+      zoomOut: string
+      resetZoom: (percent: number) => string
       goBack: string
       goForward: string
       reload: string
       address: string
       addressPlaceholder: string
+      stopLoading: string
+      searchWeb: (text: string) => string
+      recentPages: string
+      clearRecentPages: string
+      removeRecentPage: (page: string) => string
       blankPageBody: string
       finishedRestarting: (message?: string) => string
       failedRestarting: (message: string) => string

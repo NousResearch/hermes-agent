@@ -690,7 +690,13 @@ def _kill_cli_process_group(proc) -> None:
     if os.name == "nt":
         from hermes_cli._subprocess_compat import windows_hide_flags
         with contextlib.suppress(OSError, subprocess.SubprocessError):
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL,
+            try:
+                from hermes_platform.resolver.windows_system import system_tool  # health: allow PLC0415 -- a partly updated install may lack it
+                taskkill = system_tool("taskkill")
+            except ImportError:  # partly updated install without the resolver: run it by name
+                taskkill = None
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], executable=taskkill,
+                           stdin=subprocess.DEVNULL,
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
                            check=False, creationflags=windows_hide_flags())
         return

@@ -38,7 +38,7 @@ from utils import is_truthy_value
 from session_rules.session_ids import new_session_id
 from terminal_backends.local import hermes_subprocess_env
 from agent.fast_mode import STATIC_TIERS
-from agent.interrupt_scope import InterruptScope  # the TUI turn claim token (session["_turn_claim"])
+from tui_gateway.turn_claim import TurnClaim  # the TUI turn claim (session["_turn_claim"]) and what it owns
 from agent.compaction.assembly import canonicalize_replay_history
 from agent.reasoning_effort import session_effort_wire
 from agent.voice_turn_route import next_turn_view
@@ -1043,7 +1043,7 @@ _PREVIEW_ACTION_BRIDGE_UNAVAILABLE = json.dumps({
     "error": ("No Hermes Desktop window answered the preview action request. The drive_preview / "
               "annotate_preview bridge is served by the desktop app's renderer, which updates "
               "separately from this backend, so an app build older than the tool has nothing "
-              "listening. Update the Hermes Desktop app, open a page with open_preview, and try "
+              "listening. Update the Hermes Desktop app, open a page with desktop_preview, and try "
               "again in this session after a short cooldown.")})
 
 # One in-flight cooldown-expiry reprobe per session: concurrent callers fail fast.

@@ -226,6 +226,29 @@ describe('external link helpers', () => {
     expect($previewTabs.get()).toHaveLength(0)
   })
 
+  // #149383: Shift+click replaced the page being read. Ctrl/Cmd still wins over Shift.
+  it('Shift+click opens a link in a new in-app tab beside the open page', async () => {
+    installDesktopBridge()
+    render(
+      <>
+        <ExternalLink href="https://example.com/first">First</ExternalLink>
+        <ExternalLink href="https://example.com/second">Second</ExternalLink>
+      </>
+    )
+    const urls = () => $previewTabs.get().map(tab => tab.target.url)
+
+    fireEvent.click(screen.getByRole('link', { name: 'First' }))
+    await waitFor(() => expect(urls()).toEqual(['https://example.com/first']))
+    fireEvent.click(screen.getByRole('link', { name: 'Second' }), { shiftKey: true })
+    await waitFor(() => expect(urls()).toEqual(['https://example.com/first', 'https://example.com/second']))
+
+    fireEvent.click(screen.getByRole('link', { name: 'Second' }), {
+      shiftKey: true,
+      ...(IS_MAC ? { metaKey: true } : { ctrlKey: true })
+    })
+    expect(window.hermesDesktop?.openExternal).toHaveBeenCalledExactlyOnceWith('https://example.com/second')
+  })
+
   it('sends an Electron plain click to the OS browser when always external is on', () => {
     const openExternal = vi.fn().mockResolvedValue(undefined)
     installDesktopBridge({ openExternal: openExternal as unknown as Window['hermesDesktop']['openExternal'] })

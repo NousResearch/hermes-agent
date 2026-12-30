@@ -141,6 +141,7 @@ def _stamp_unsaved(agent, result: dict, saved) -> None:
 def _resolve_budget_fallback(
     agent, *, final_response, api_call_count, interrupted, failed, messages, _turn_exit_reason,
     _pending_verification_response, _pending_verification_response_previewed, logger,
+    current_turn_user_idx=None, active_system_prompt=None,
 ) -> tuple[Any, Any, bool, Any]:
     """Iteration-budget exhaustion. Returns ``(final_response, _turn_exit_reason,
     preserved_verification_fallback, interrupted)``."""
@@ -182,7 +183,11 @@ def _resolve_budget_fallback(
                 # The summary request carries ``messages`` (including any staged steer) directly through
                 # ``_interruptible_api_call`` without ``perform_api_call``: close staging before dispatch.
                 note_model_dispatch(agent)
-                final_response = agent._handle_max_iterations(messages, api_call_count)
+                # The turn's anchor and prompt: the summary rebuilds the loop's projection of the same rows.
+                final_response = agent._handle_max_iterations(
+                    messages, api_call_count, current_turn_user_idx=current_turn_user_idx,
+                    active_system_prompt=active_system_prompt,
+                )
                 if len(messages) > _pre_summary_len and messages[-1].get("role") == "assistant":
                     note_model_response(agent)
             except InterruptedError:
@@ -666,7 +671,7 @@ def finalize_turn(
     agent, *, final_response, api_call_count, interrupted, failed, messages, conversation_history,
     effective_task_id, turn_id, user_message, original_user_message, _should_review_memory,
     _turn_exit_reason, _pending_verification_response=None,
-    _pending_verification_response_previewed=False,
+    _pending_verification_response_previewed=False, current_turn_user_idx=None, active_system_prompt=None,
 ):
     """Run the post-loop finalization and return the turn ``result`` dict."""
     from agent.conversation_loop import logger
@@ -681,7 +686,7 @@ def finalize_turn(
         _turn_exit_reason=_turn_exit_reason,
         _pending_verification_response=_pending_verification_response,
         _pending_verification_response_previewed=_pending_verification_response_previewed,
-        logger=logger,
+        logger=logger, current_turn_user_idx=current_turn_user_idx, active_system_prompt=active_system_prompt,
     )
 
     _restore_unsubmitted_corrections(agent, messages, interrupted)
@@ -856,6 +861,7 @@ def finalize_turn(
     if isinstance(final_response, str):
         final_response = _sanitize_surrogates(final_response)
 
+    _compressor_prompt_tokens = getattr(agent.context_compressor, "last_prompt_tokens", 0)
     result = {
         "final_response": final_response,
         "last_reasoning": _last_turn_reasoning(messages),
@@ -880,9 +886,8 @@ def finalize_turn(
         **{key: getattr(agent, f"session_{key}") for key in _SESSION_TOKEN_KEYS},
         # Gateway SessionEntry persists an API reading, never the preflight display seed.
         "last_prompt_tokens": (
-            getattr(agent.context_compressor, "last_real_prompt_tokens", agent.context_compressor.last_prompt_tokens)
-            if getattr(agent.context_compressor, "last_prompt_tokens", 0) > 0
-            else getattr(agent.context_compressor, "last_prompt_tokens", 0)
+            getattr(agent.context_compressor, "last_real_prompt_tokens", _compressor_prompt_tokens)
+            if _compressor_prompt_tokens > 0 else _compressor_prompt_tokens
         ) or 0,
         **{key: getattr(agent, f"session_{key}") for key in _SESSION_COST_KEYS},
         # Requested service tier, for billing audits (`hermes -z --usage-file`).

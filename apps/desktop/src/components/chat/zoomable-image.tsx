@@ -20,9 +20,11 @@ import { useImageDownload } from '@/hooks/use-image-download'
 import { useI18n } from '@/i18n'
 import { ChevronLeft, ChevronRight, Download, ZoomIn, ZoomOut } from '@/lib/icons'
 import {
+  LIGHTBOX_OWNER_ATTR,
   LIGHTBOX_SRC_ATTR,
   lightboxNeighbors,
   type LightboxNeighbors,
+  lightboxOccurrence,
   lightboxThumbnailButton,
   NO_LIGHTBOX_NEIGHBORS,
   revealLightboxThumbnail
@@ -30,6 +32,7 @@ import {
 import { cn } from '@/lib/utils'
 import {
   $transcriptLightbox,
+  adoptTranscriptLightbox,
   closeHostedLightbox,
   closeTranscriptLightbox,
   openTranscriptLightbox,
@@ -65,6 +68,19 @@ export interface LightboxGallery extends LightboxNeighbors {
   onStep: (src: string) => void
 }
 
+// Unique across React roots: `useId` restarts per root, and a chat pane can
+// mount its own. Only the instance holding the stored id draws a viewer.
+let lightboxOwnerSequence = 0
+
+/** Open the viewer owned by the thumbnail element `anchor`. */
+function openThumbnail(src: string, anchor: HTMLElement | null | undefined) {
+  const owner = anchor?.getAttribute(LIGHTBOX_OWNER_ATTR)
+
+  if (anchor && owner) {
+    openTranscriptLightbox(src, owner, lightboxOccurrence(anchor, src))
+  }
+}
+
 const LightboxHostContext = createContext<string | null>(null)
 
 /**
@@ -97,7 +113,7 @@ export function TranscriptLightboxHost({ children, sessionId }: { children: Reac
           copy={t.desktop}
           filePath={image?.filePath}
           onClick={download}
-          onOpenChange={open => !open && closeTranscriptLightbox(src)}
+          onOpenChange={open => !open && closeHostedLightbox(host)}
           open={current !== null}
           // A remounted row has a new thumbnail; a retracted drawer has none.
           returnFocus={() =>
@@ -128,14 +144,16 @@ export function ZoomableImage({
   // thumbnail (`src`) stays the cheap paint.
   const fullSrc = zoomSrc || src || ''
   const { download, saving } = useImageDownload(fullSrc)
-  // The open flag lives in a store keyed by source identity, not local state:
-  // transcript rows (and the markdown leaves inside them) remount routinely
-  // while a turn streams — the render-budget slice can drop the row, and the
-  // streaming re-parse re-mounts AST leaves — which used to close a
-  // user-opened lightbox with no gesture (#123018). A remounted row reads the
-  // same store and re-presents its own open dialog.
-  const openLightbox = useStore($transcriptLightbox)
-  const lightboxOpen = openLightbox !== null && !openLightbox.hosted && openLightbox.src === fullSrc
+  // The open entry lives in a store, not local state: transcript rows (and the
+  // markdown leaves inside them) remount while a turn streams — the render-
+  // budget slice can drop the row, and the streaming re-parse re-mounts AST
+  // leaves — which used to close a user-opened lightbox with no gesture
+  // (#123018). It names this instance as the owner, though, so the other copy
+  // of an image with the same source does not draw a second viewer (#175935).
+  const [owner] = useState(() => `lightbox-${++lightboxOwnerSequence}`)
+  const lightbox = useStore($transcriptLightbox)
+  const lightboxOpen =
+    lightbox !== null && !lightbox.hosted && lightbox.src === fullSrc && lightbox.owner === owner
   const host = useContext(LightboxHostContext)
   const canOpen = Boolean(src)
   const anchorRef = useRef<HTMLSpanElement>(null)
@@ -145,23 +163,34 @@ export function ZoomableImage({
   // its siblings; any other image has none.
   const [neighbors, setNeighbors] = useState<LightboxNeighbors>(NO_LIGHTBOX_NEIGHBORS)
 
+  // A remounted copy inherits the open viewer from its occurrence; one whose
+  // owner is still mounted leaves it alone.
+  useEffect(() => {
+    const anchor = anchorRef.current
+
+    if (anchor) {
+      adoptTranscriptLightbox(fullSrc, owner, anchor)
+    }
+  }, [fullSrc, owner])
+
   useEffect(() => {
     setNeighbors(lightboxOpen ? lightboxNeighbors(anchorRef.current, fullSrc) : NO_LIGHTBOX_NEIGHBORS)
   }, [lightboxOpen, fullSrc])
 
   const gallery: LightboxGallery = {
     ...neighbors,
-    onStep: target => {
-      revealLightboxThumbnail(anchorRef.current, target)
-      openTranscriptLightbox(target)
-    }
+    onStep: target => openThumbnail(target, revealLightboxThumbnail(anchorRef.current, target))
   }
 
   const openImage = () => {
+    if (!host) {
+      return openThumbnail(fullSrc, anchorRef.current)
+    }
+
     const opener = thumbnailRef.current
     const chat = opener?.closest('[data-slot="thread"]') ?? null
 
-    openTranscriptLightbox(fullSrc, host ? { alt, chat, filePath, host, opener } : undefined)
+    openTranscriptLightbox(fullSrc, owner, null, { alt, chat, filePath, host, opener })
   }
 
   return (
@@ -170,7 +199,7 @@ export function ZoomableImage({
         className={cn('group/image relative inline-block max-w-full align-top', containerClassName)}
         data-slot={slot ?? 'aui_zoomable-image'}
         ref={anchorRef}
-        {...(src ? { [LIGHTBOX_SRC_ATTR]: fullSrc } : {})}
+        {...(src ? { [LIGHTBOX_OWNER_ATTR]: owner, [LIGHTBOX_SRC_ATTR]: fullSrc } : {})}
       >
         <button
           aria-label={canOpen ? copy.openImage : undefined}
@@ -197,7 +226,9 @@ export function ZoomableImage({
           filePath={filePath}
           gallery={gallery}
           onClick={download}
-          onOpenChange={open => (open ? openImage() : closeTranscriptLightbox(fullSrc))}
+          onOpenChange={open =>
+            open ? openImage() : closeTranscriptLightbox(fullSrc, owner)
+          }
           open={lightboxOpen}
           // Closing returns to this image's own thumbnail, also when the
           // viewer was opened on another one and stepped here. A step away

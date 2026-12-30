@@ -1453,6 +1453,8 @@ export const host = {
 // -- react bridge -------------------------------------------------------------
 
 export type { DesktopSettingKey, DesktopSettingValues } from './settings'
+/** Unread marks and hidden chats' read state; see `./unread`. */
+export * from './unread'
 
 // -- ui: the design language --------------------------------------------------
 
@@ -1893,26 +1895,6 @@ export { trackRoomView } from '@/store/room-views'
  *  resolves its owner through this scope (or the roster's `canonical_session`),
  *  never through the stored title alone. */
 export { $botChatScopes, $botChatSessionIds, type SessionTileWorkspaceScope } from '@/store/session-states'
-/** THE unread store behind `SessionStatusDot`'s emerald dot. A plugin that
- *  learns out-of-band that a session produced something the user hasn't seen
- *  (a roster poll's activity watermark, say) writes HERE rather than keeping
- *  its own unread map — core's dot only paints what this store claims, and a
- *  parallel map means a second badge that drifts. Works for sessions core
- *  cannot see: a hidden session is never in the session list, so the backend
- *  watermark can never claim it, but the transient marker resolves to the id
- *  you pass. Key every call by the SAME stored id you hand the dot.
- *  `markSessionUnreadFinished` lights it, `ackStoredSessionId` clears it when
- *  the user opens the session, `forgetSessionUnread` drops it when the session
- *  is gone. Pass the owning profile — a hidden session has no row to read it
- *  from, and the persisted half is bucketed per profile. */
-export {
-  ackStoredSessionId,
-  forgetBotChatUnread,
-  forgetSessionUnread,
-  markSessionUnreadFinished,
-  setBotChatUnreadOwners,
-  waitForBotChatReply
-} from '@/store/session-unread'
 export { usePortalShell } from '@/store/shell-variant'
 /** `sidebarNav.prefs`: hide / re-order the sidebar's nav rows by CONTRIBUTING a
  *  preference (union of hides, `capabilities` never hidden; the first order

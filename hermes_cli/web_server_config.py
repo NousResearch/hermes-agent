@@ -508,13 +508,13 @@ def _schema_with_dynamic_provider_options() -> dict[str, dict[str, Any]]:
 
 def _validated_main_model_selection(
     cfg: dict, provider: str, model: str, base_url: str = "", api_key: str = "",
-    explicit_endpoint: Optional[bool] = None,
+    explicit_endpoint: Optional[bool] = None, saving_endpoint: bool = False,
 ) -> "ModelSwitchResult":
     """:func:`hermes_cli.model_assignment.validated_main_model_selection` for a dashboard route: a
     rejected pick is a 400 with the switch's reason."""
     from hermes_cli.model_assignment import ModelAssignmentRejected, validated_main_model_selection
     try:
-        return validated_main_model_selection(cfg, provider, model, base_url, api_key, explicit_endpoint)
+        return validated_main_model_selection(cfg, provider, model, base_url, api_key, explicit_endpoint, saving_endpoint)
     except ModelAssignmentRejected as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

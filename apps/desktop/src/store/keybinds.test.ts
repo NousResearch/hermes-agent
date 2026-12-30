@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { act, renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const STORAGE_KEY = 'hermes.desktop.keybinds'
@@ -98,6 +99,27 @@ describe('keybinds store persist vs late-registered contributed actions', () => 
     setBinding('session.new', ['mod+2'])
     expect(conflictsFor('session.new', 'mod+2')).toContain('profile.switch.2')
     expect(conflictsFor('profile.switch.2', 'mod+2')).toContain('session.new')
+  })
+
+  it('runs an action the user put on a chord before any shipped default there', async () => {
+    const { $comboIndex, conflictsFor, resetBinding, setBinding } = await import('./keybinds')
+    const { useKeybindHint } = await import('@/lib/keybinds/use-keybind-hint')
+
+    const { result } = renderHook(() => useKeybindHint('view.editPreview'))
+    expect(result.current).toMatch(/E$/)
+
+    act(() => setBinding('keybinds.openPanel', ['mod+e']))
+    expect($comboIndex.get().get('mod+e')).toEqual(['keybinds.openPanel', 'view.editPreview'])
+    // The Edit button stops naming a chord that no longer edits, and both rows report the clash.
+    expect(result.current).toBeNull()
+    expect(conflictsFor('keybinds.openPanel', 'mod+e')).toEqual(['view.editPreview'])
+    expect(conflictsFor('view.editPreview', 'mod+e')).toEqual(['keybinds.openPanel'])
+
+    // Two shipped defaults keep their order.
+    expect($comboIndex.get().get('mod+n')).toEqual(['agents.new', 'session.new'])
+
+    act(() => resetBinding('keybinds.openPanel'))
+    expect(result.current).toMatch(/E$/)
   })
 
   it('treats Backspace and Delete during capture as a cleared binding', async () => {

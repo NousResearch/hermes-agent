@@ -565,6 +565,12 @@ def _approval_body(cmd: str, desc: str, *, always: bool = False) -> list:
     return body
 
 
+class _ReplyChainError(Exception):
+    def __init__(self, status: int):
+        super().__init__(status)
+        self.status = status
+
+
 class TeamsAdapter(BasePlatformAdapter):
     """Microsoft Teams adapter using the microsoft-teams-apps SDK."""
     # Answers /p/<profile>/... on the default listener for a served secondary (shared_ingress).
@@ -593,6 +599,9 @@ class TeamsAdapter(BasePlatformAdapter):
         self._require_mention: bool = self._parse_require_mention(config)
         # Outbound activity ids (bounded) so require_mention can exempt replies to our own messages.
         self._sent_ids: deque = deque(maxlen=500)
+        # Stable Teams chat ID by opaque DM conversation ID. Never cache a last root.
+        self._thread_reply_chains: dict[str, str] = {}
+        self._reply_channels: dict[str, str] = {}
         # prompt id → (command preview, reason, card kind) for the resolved card; button data carries only the
         # id, because a copy per button can push a long non-ASCII command past Teams' ~28 KB card cap.
         self._approval_previews: dict[str, tuple[str, str, str]] = {}
@@ -747,6 +756,33 @@ class TeamsAdapter(BasePlatformAdapter):
             text = re.sub(r"<at>[^<]*</at>\s*", "", text).strip()
         from_account = activity.from_
         user_id = getattr(from_account, "aad_object_id", None) or getattr(from_account, "id", "")
+        # SDK 2.3 reply() starts a thread even for a top-level DM. Keep
+        # the root on the event, never as a mutable "last root" per chat.
+        # A thread_id on SessionSource would fork the existing DM history.
+        data = getattr(activity, "channel_data", None)
+        anchor = ""
+        kind = getattr(conv, "conversation_type", None)
+        if kind in ("personal", "channel") and data is not None:
+            fields = data.model_dump(by_alias=True) if hasattr(data, "model_dump") else data
+            key = "chat" if kind == "personal" else "channel"
+            if isinstance(fields, dict):
+                container = fields.get(key)
+                chain = fields.get("replyChain")
+                target = container.get("id") if isinstance(container, dict) else None
+                root = chain.get("id") if isinstance(chain, dict) else None
+            else:
+                target = getattr(getattr(data, key, None), "id", None)
+                root = getattr(getattr(data, "reply_chain", None), "id", None)
+            if (isinstance(target, str) and _TEAMS_CONV_ID_RE.fullmatch(target)
+                    and isinstance(root, str) and re.fullmatch(r"[1-9][0-9]*", root)):
+                if kind == "channel":
+                    self._reply_channels[conv.id] = target
+                    anchor = root
+                elif msg_id and root != msg_id:
+                    self._thread_reply_chains[conv.id] = target
+                    anchor = root
+        if kind == "channel" and not anchor:
+            anchor = None  # Legacy SDK reply path.
         source = self.build_source(
             chat_id=conv.id,
             chat_name=getattr(conv, "name", None) or "",
@@ -765,6 +801,7 @@ class TeamsAdapter(BasePlatformAdapter):
         msg_type = next((t for kind, t in _MEDIA_KIND_PRECEDENCE if kind in media_kinds), MessageType.TEXT)
         await self.handle_message(MessageEvent(
             text=text, source=source, message_type=msg_type, message_id=msg_id,
+            reply_anchor_override=anchor,
             media_urls=[path for path, _, _ in media], media_types=[mt for _, mt, _ in media]))
 
     @staticmethod
@@ -960,6 +997,25 @@ class TeamsAdapter(BasePlatformAdapter):
             logger.error("[teams] send_exec_approval failed: %s", (shown := describe_proxy_error(e, env_proxy_for_redaction(*_TEAMS_SDK_URLS))) or e, exc_info=not shown)
             return SendResult(success=False, error=shown or str(e), retryable=True)
 
+    async def _post_reply_chain(self, chat_id: str, root_id: str, content: str) -> Optional[str]:
+        """Send a personal chat reply to the top-level message in the Teams chat."""
+        import aiohttp
+
+        raw = self._extra.get("service_url") or _get_scoped_secret("TEAMS_SERVICE_URL", "") or _DEFAULT_TEAMS_SERVICE_URL
+        service_url = _validate_teams_service_url(raw)
+        if not service_url:
+            raise ValueError("Invalid Teams service URL")
+        token = await self._get_botframework_token()
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15), trust_env=gateway_trust_env()) as session:
+            async with session.post(
+                f"{service_url}v3/conversations/{chat_id}/replyChains/{root_id}",
+                json={"type": "message", "text": content, "textFormat": "markdown"},
+                headers={"Authorization": f"Bearer {token}"}, allow_redirects=False,
+            ) as response:
+                if not 200 <= response.status < 300:
+                    raise _ReplyChainError(response.status)
+                return (await response.json()).get("id") if response.status != 204 else None
+
     async def send(
         self, chat_id: str, content: str, reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None
     ) -> SendResult:
@@ -969,11 +1025,21 @@ class TeamsAdapter(BasePlatformAdapter):
         for chunk in self.truncate_message(self.format_message(content)):
             try:
                 if reply_to and reply_to.isdigit() and reply_to != "0":
+                    chain_chat_id = self._thread_reply_chains.get(chat_id)
                     try:
-                        result = await self._app.reply(chat_id, reply_to, chunk)
-                    except Exception as reply_err:
-                        # Group chats 400 on threaded sends; the SDK has no typed HTTP errors → fall back on any.
-                        logger.debug("Teams reply() failed, falling back to flat send: %s", reply_err)
+                        if chain_chat_id:
+                            last_message_id = await self._post_reply_chain(chain_chat_id, reply_to, chunk)
+                            if last_message_id:
+                                self._sent_ids.append(last_message_id)
+                            continue
+                        result = await self._app.reply(self._reply_channels.get(chat_id, chat_id), reply_to, chunk)
+                    except Exception as exc:  # health: allow BLE001 -- SDK errors can expose signed URLs in tracebacks. Always fall back.
+                        if chain_chat_id:
+                            # Never log the request URL, token, or message body.
+                            logger.warning("Teams replyChains failed, falling back to flat send: %s",
+                                           getattr(exc, "status", None) or type(exc).__name__)
+                        else:
+                            logger.debug("Teams reply() failed, falling back to flat send: %s", type(exc).__name__)
                         result = await self._app.send(chat_id, chunk)
                 else:
                     result = await self._app.send(chat_id, chunk)

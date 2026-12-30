@@ -160,6 +160,9 @@ test.each([
 ])('closing a Windows shell $name before the kill (#175941)', async ({ expected, replies }) => {
   const { fake, session } = await startSession({ isWindows: true })
 
+  // The query exists only because the shell starts below the restored history.
+  assert.equal(spawnMock.fn.mock.lastCall?.[2].conptyInheritCursor, true)
+
   const invoke = (operation: string, ...args: unknown[]) =>
     (handles.map.get(`hermes:terminal:${operation}`) as (...args: unknown[]) => boolean)({}, session.id, ...args)
 

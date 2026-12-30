@@ -7,13 +7,18 @@
   overflow-wrap: anywhere;
 }
 .app-pack {
-  gap: 1rem;
   color: var(--ui-text-secondary);
-  font-size: var(--portal-type-meta-size, 0.8125rem);
 }
 .app-pack-row {
   padding-block: 0.75rem;
   gap: 0.25rem;
+}
+.app-pack strong,
+.app-pack h4 {
+  color: var(--ui-text-primary);
+}
+.app-pack-row:first-child {
+  padding-top: 0;
 }
 .app-pack-row + .app-pack-row,
 .app-pack-review {
@@ -33,9 +38,6 @@
 }
 .app-pack-state {
   justify-content: space-between;
-}
-.app-pack .app-pack-actions h3 {
-  margin: 0;
 }
 .app-pack [role='alert'] {
   color: var(--dt-destructive);

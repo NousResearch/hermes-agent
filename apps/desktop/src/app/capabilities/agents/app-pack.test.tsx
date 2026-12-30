@@ -7,12 +7,12 @@ import * as gateway from '@/store/gateway'
 import { $notifications } from '@/store/notifications'
 
 import {
-  AppPack,
   type AppPackActions,
   appPackConfigureHref,
   type AppPackDependency,
   appPackPlugin,
-  type AppPackProps
+  type AppPackProps,
+  useAppPack
 } from './app-pack'
 import { appPackCopy } from './app-pack-copy'
 
@@ -39,10 +39,21 @@ const actions = {
   prepareInstall: vi.fn(),
   verifyInstall: vi.fn(),
   configure: vi.fn(),
-  applyUpdate: vi.fn(),
-  startChat: vi.fn()
+  applyUpdate: vi.fn()
 } satisfies AppPackActions
-const props: AppPackProps = { owner, actions, dependencies: [plugin], skills: [{ name: 'sprite-sheet' }] }
+const props: AppPackProps = { owner, actions, dependencies: [plugin] }
+/** The pieces the sheet spreads over its cards and footer. */
+function AppPack(props: AppPackProps) {
+  const pack = useAppPack(props)
+  return (
+    <>
+      {pack.update}
+      <ul>{pack.items.map(item => pack.row(item, <strong>{item.title || item.name}</strong>))}</ul>
+      <output>{pack.progress(pack.items)}</output>
+      {pack.status}
+    </>
+  )
+}
 const lookup = { status: 'found', entry: { name: 'art', sha: ref, repo: 'org/kit', subdir: 'art' } }
 const inspection = {
   ok: true,
@@ -358,23 +369,6 @@ it('allows applying an update that explicitly preserves every conflicting edit',
   await waitFor(() => expect(actions.applyUpdate).toHaveBeenCalledWith(owner, update, untouched))
 })
 
-it('lets people start a chat while optional status is loading', async () => {
-  render(<AppPack {...props} loading />)
-  click('Start chat')
-  await waitFor(() => expect(actions.startChat).toHaveBeenCalledWith(owner))
-})
-
-it('previews skills, purpose, costs and scope without setup or review before Add', () => {
-  render(<AppPack {...props} owner={null} />)
-  const heading = screen.getByRole('heading', { name: 'Included plugins' })
-  expect(heading.parentElement?.textContent).toBe(heading.textContent)
-  for (const text of [c.preview, 'sprite-sheet', 'Draw sprites', 'Credits per image', c.agent]) {
-    expect(screen.getByText(text)).toBeTruthy()
-  }
-  expect(screen.queryByRole('button')).toBeNull()
-  expect(rpc).not.toHaveBeenCalled()
-})
-
 it('keeps the key, payment caution and choices ahead of expandable plugin details', () => {
   const description = 'Long service disclosure. '.repeat(50).trim()
   render(<AppPack {...props} dependencies={[{ ...plugin, cost: undefined, description, requiresEnv: ['ART_KEY'] }]} />)
@@ -393,19 +387,16 @@ it('keeps the key, payment caution and choices ahead of expandable plugin detail
   expect(rpc).not.toHaveBeenCalled()
 })
 
-it('allows skipping optional work and starting chat without consent or an install', async () => {
+it('allows skipping optional work without consent or an install', async () => {
   render(
     <AppPack
       {...props}
       dependencies={[plugin, { kind: 'connector', name: 'drive', required: true, status: 'ready' }]}
     />
   )
-  expect(screen.getByRole('heading', { name: 'Apps it can use' })).toBeTruthy()
   click(c.skip)
   await waitFor(() => expect(actions.refresh).toHaveBeenCalledWith(owner))
   expect(actions.skip).toHaveBeenCalledWith(owner, plugin)
-  click('Start chat')
-  await waitFor(() => expect(actions.startChat).toHaveBeenCalledWith(owner))
   expect(rpc).not.toHaveBeenCalled()
 })
 
@@ -513,7 +504,7 @@ it('retries a failed owner-scoped action, never shows exception contents and dis
   actions.configure.mockReturnValueOnce(pending.promise)
   render(<AppPack {...props} dependencies={[item]} />)
   click(c.configure)
-  expect((button('Start chat') as HTMLButtonElement).disabled).toBe(true)
+  expect((button('Refresh') as HTMLButtonElement).disabled).toBe(true)
   expect(screen.queryByRole('button', { name: c.skip })).toBeNull()
   pending.reject(new Error('sensitive backend output'))
   await screen.findByRole('alert')
@@ -710,7 +701,7 @@ it('includes the server focus parameter on MCP configure links', () => {
   expect(url.searchParams.get('server')).toBe('wire')
 })
 
-it('renders a distinct recalled status and reason for removed plugins before and after Add', () => {
+it('reports a removed plugin before Add and shows its status and reason after it', () => {
   const report = {
     profile: owner.profile,
     name: plugin.name,
@@ -734,15 +725,7 @@ it('renders a distinct recalled status and reason for removed plugins before and
   expect(installed).toMatchObject({ status: 'recalled', removedReason: 'Steals API keys' })
   expect(installed.action).toBeUndefined()
 
-  const view = render(<AppPack {...props} dependencies={[preview]} owner={null} />)
-  const previewStatus = screen.getByText('Removed from catalog')
-  const previewReason = screen.getByText('Steals API keys')
-  expect(previewStatus.className).toContain('text-destructive')
-  expect(previewReason.className).toContain('text-destructive')
-  expect(screen.queryByText(c.charges)).toBeNull()
-  expect(screen.queryByText(c.blocked)).toBeNull()
-
-  view.rerender(<AppPack {...props} dependencies={[installed]} owner={owner} />)
+  render(<AppPack {...props} dependencies={[installed]} owner={owner} />)
   const installedStatus = screen.getByText('Removed from catalog')
   const installedReason = screen.getByText('Steals API keys')
   expect(installedStatus.className).toContain('text-destructive')

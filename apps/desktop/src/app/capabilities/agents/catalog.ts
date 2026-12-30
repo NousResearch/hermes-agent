@@ -229,12 +229,18 @@ export function profileIdFor(title: string) {
   return PROFILE_ID_ARG_RE.test(id) && !['default', 'hermes', 'root', 'test', 'sudo', 'tmp'].includes(id) ? id : ''
 }
 
-export function suggestedTitle(recipe: AgentRecipe, names: string[]) {
+/** Thrown when another agent on the machine already has the name. */
+export class AgentNameTaken extends Error {}
+
+/** The agent's own name, or the first free numbered one. A title without a usable ID falls back to the catalog's. */
+export function suggestedName(recipe: AgentRecipe, names: readonly string[]) {
   const taken = new Set(names.filter(Boolean).map(name => name.toLowerCase()))
-  let title = recipe.name
-  for (let n = 2; taken.has(profileIdFor(title)); n += 1) {
-    const suffix = ` ${n}`
-    title = recipe.name.slice(0, 64 - suffix.length).trimEnd() + suffix
+  for (let n = 1; ; n += 1) {
+    const suffix = n > 1 ? ` ${n}` : ''
+    const title = recipe.name.slice(0, 64 - suffix.length).trimEnd() + suffix
+    const id = profileIdFor(title) || profileIdFor(recipe.id + suffix)
+    if (!taken.has(id)) {
+      return { title, id }
+    }
   }
-  return title
 }

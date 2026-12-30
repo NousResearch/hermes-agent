@@ -1,13 +1,13 @@
 import './app-pack.css'
 
 import { useStore } from '@nanostores/react'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { type ReactNode, useLayoutEffect, useRef, useState } from 'react'
 
 import type { CatalogAttempt, CatalogRoutineChange, CatalogUpdateChoices } from '@/api/profiles'
 import { Button } from '@/components/ui/button'
 import { $pluginRecords } from '@/contrib/plugins-store'
 import { useI18n } from '@/i18n'
-import { ChevronDown, MessageSquareText } from '@/lib/icons'
+import { ChevronDown } from '@/lib/icons'
 import { COMMIT_SHA_RE } from '@/store/agent-plugins'
 import { $notifications, dismissNotification, type NotificationInput, notify } from '@/store/notifications'
 
@@ -66,12 +66,9 @@ export interface AppPackActions {
   enableMcp?: (owner: AppPackOwner, item: AppPackDependency) => Result
   /** Grant reviewed pending capabilities (and enable if disabled) strictly on this copy. */
   approvePlugin?: (owner: AppPackOwner, item: AppPackDependency) => Result
-  /** Omit when AgentDetails already provides its sticky Start chat / Open draft button. */
-  startChat?: (owner: AppPackOwner) => Result
 }
 
 export interface AppPackProps {
-  skills: readonly { name: string; title?: string; description?: string }[]
   dependencies: readonly AppPackDependency[]
   /** null is review-only, before Add. */
   owner: AppPackOwner | null
@@ -213,12 +210,6 @@ const keyOf = (item: AppPackDependency) =>
 
 const reminderId = (owner: AppPackOwner, item: AppPackDependency) =>
   `market-key:${JSON.stringify([owner.connectionId, owner.profile, item.name, item.ref])}`
-
-/** Kept inside the existing sheet. Remounting retires reviews, drafts and work from the previous copy. */
-export function AppPack(props: AppPackProps) {
-  const { owner } = props
-  return <Contents key={JSON.stringify([owner?.connectionId, owner?.profile, owner?.remote])} {...props} />
-}
 
 function canReviewPlugin(actions: AppPackActions, item: AppPackDependency) {
   return Boolean(
@@ -379,9 +370,21 @@ function panelActive(
   )
 }
 
-function Contents({
+interface PackState {
+  /** The copy this belongs to. What another copy left open or failed is not shown on this one. */
+  copy: string
+  panel?: RowPanel
+  working?: string
+  error?: { message: string; key: string }
+  /** A timed-out write may still land. Until the next successful status check, do not
+   *  offer another install or apply against the stale preview (chat remains available). */
+  needsRefresh?: boolean
+}
+
+/** The setup of one installed copy, as pieces the sheet places in its cards and footer. They share one
+ *  open review, one running action and one status check. */
+export function useAppPack({
   owner,
-  skills,
   dependencies: rows,
   update,
   actions,
@@ -395,35 +398,41 @@ function Contents({
   const c = useAppPackCopy()
   const market = useMarketCopy()
   const { t } = useI18n()
-  const [panel, setPanel] = useState<RowPanel>()
-  const [working, setWorking] = useState<string>()
-  const [error, setError] = useState<{ message: string; key: string }>()
-  // A timed-out write may still land. Until the next successful status check, do not
-  // offer another install or apply against the stale preview (chat remains available).
-  const [needsRefresh, setNeedsRefresh] = useState(false)
-  const failed = loadFailed || needsRefresh
-  const current = useRef(false)
+  const copy = JSON.stringify([owner?.connectionId, owner?.profile, owner?.remote])
+  const [saved, setSaved] = useState<PackState>({ copy })
+  const { panel, working, error, needsRefresh }: PackState = saved.copy === copy ? saved : { copy }
+  const failed = Boolean(loadFailed || needsRefresh)
+  const shown = useRef<string>(undefined)
   const reminders = useRef(new Map<string, NotificationInput>())
-  const lock = useRef(false)
+  const lock = useRef<string>(undefined)
   const refreshedAfterSave = useRef(false)
   const valid = owner && isAppPackOwner(owner) ? owner : null
   const disabled = Boolean(working || busy || loading)
-  const hasPlugins = dependencies.some(item => item.kind === 'plugin')
   const isReady = (item: AppPackDependency) =>
     item.status === 'ready' && (!item.desktopStatus || item.desktopStatus === 'ready')
   const ready = dependencies.filter(isReady).length
   const optionalOnly = dependencies.every(item => isReady(item) || item.required === false)
   const unsetEnv = unsetEnvNames(dependencies)
   const active = panelActive(panel, dependencies, unsetEnv)
+  /** False once the sheet closed or moved to another copy: late results then change nothing here. */
+  const isCurrent = () => shown.current === copy
+  function patch(next: Partial<PackState>) {
+    if (isCurrent()) {
+      setSaved(old => ({ ...(old.copy === copy ? old : {}), ...next, copy }))
+    }
+  }
+  const setPanel = (next?: RowPanel) => patch({ panel: next })
+  const setError = (next?: PackState['error']) => patch({ error: next })
+  const setNeedsRefresh = (next: boolean) => patch({ needsRefresh: next })
   useLayoutEffect(() => {
-    current.current = true
+    shown.current = copy
     const pending = reminders.current
     return () => {
-      current.current = false
+      shown.current = undefined
       pending.forEach(notify)
       pending.clear()
     }
-  }, [])
+  }, [copy])
   // The sheet owns setup while open. A verified Ready row also retires the
   // exact reminder left by a previous visit to this copy and plugin revision.
   useLayoutEffect(() => {
@@ -453,31 +462,26 @@ function Contents({
       }
     }
   }, [valid, rows, failed, error, loading])
-  useLayoutEffect(() => {
-    if (!active || failed) {
-      setPanel(undefined)
-    }
-  }, [active, failed])
+  if (panel && (!active || failed)) {
+    setSaved(old => ({ ...old, panel: undefined }))
+  }
 
   async function run(key: string, task: () => Result, message = c.failed) {
-    if ((loading && key !== 'chat') || working || busy || lock.current || !current.current) {
+    if (loading || working || busy || lock.current === copy || !isCurrent()) {
       return
     }
-    lock.current = true
-    setWorking(key)
-    setError(undefined)
+    lock.current = copy
+    patch({ working: key, error: undefined })
     onBusyChange?.(true)
     try {
       await task()
     } catch {
-      if (current.current) {
-        setError({ key, message })
-      }
+      setError({ key, message })
     } finally {
-      lock.current = false
-      if (current.current) {
-        setWorking(undefined)
+      if (lock.current === copy) {
+        lock.current = undefined
       }
+      patch({ working: undefined })
       onBusyChange?.(false)
     }
   }
@@ -485,15 +489,10 @@ function Contents({
   async function refresh(target: AppPackOwner) {
     try {
       await actions.refresh(target)
-      if (current.current) {
-        setNeedsRefresh(false)
-      }
+      setNeedsRefresh(false)
       return true
     } catch {
-      if (current.current) {
-        setNeedsRefresh(true)
-        setError({ key: 'refresh', message: c.refreshError })
-      }
+      patch({ needsRefresh: true, error: { key: 'refresh', message: c.refreshError } })
       return false
     }
   }
@@ -516,7 +515,7 @@ function Contents({
     const enableServer = () =>
       void run(key, async () => {
         await actions.enableMcp?.(target, item)
-        if (current.current) {
+        if (isCurrent()) {
           await refresh(target)
         }
       })
@@ -526,7 +525,7 @@ function Contents({
         async () => {
           setPanel(undefined)
           await actions.prepareInstall?.(target, item)
-          if (!current.current) {
+          if (!isCurrent()) {
             return
           }
           const next = await inspectAppPackPlugin(
@@ -537,9 +536,7 @@ function Contents({
             item.title,
             item.catalogRef
           )
-          if (current.current) {
-            setPanel({ kind: 'review', key, review: next })
-          }
+          setPanel({ kind: 'review', key, review: next })
         },
         c.reviewError
       )
@@ -547,10 +544,10 @@ function Contents({
       run(key, async () => {
         const result = await installAppPackPlugin(checked, {
           copy: t.settings.plugins.installModal,
-          isCurrent: () => current.current,
+          isCurrent,
           onMissingEnv: notice => {
             const id = reminderId(target, item)
-            if (current.current) {
+            if (isCurrent()) {
               reminders.current.set(id, { ...notice, id })
             } else {
               notify({ ...notice, id })
@@ -560,9 +557,7 @@ function Contents({
             void Promise.resolve()
               .then(() => actions.configure(target, item))
               .catch(() => {
-                if (current.current) {
-                  setError({ key, message: c.failed })
-                }
+                setError({ key, message: c.failed })
               })
           }
         }).catch(() => ({ status: 'uncertain' as const }))
@@ -595,7 +590,7 @@ function Contents({
       }
       void run(key, async () => {
         await actions.configure(target, item)
-        if (current.current) {
+        if (isCurrent()) {
           await refresh(target)
         }
       })
@@ -610,7 +605,7 @@ function Contents({
             setPanel(undefined)
             void run(key, async () => {
               await actions.approvePlugin?.(target, item)
-              if (current.current) {
+              if (isCurrent()) {
                 await refresh(target)
               }
             })
@@ -686,7 +681,11 @@ function Contents({
     )
   }
 
-  function renderActions() {
+  /** What the whole check says, with its retry. Not tied to a row. */
+  function renderStatus() {
+    if (owner && !valid) {
+      return <p role="alert">{c.ownerError}</p>
+    }
     if (!valid) {
       return null
     }
@@ -695,6 +694,7 @@ function Contents({
         {failed || (error && !dependencies.some(item => keyOf(item) === error.key)) ? (
           <p role="alert">{error?.message ?? c.refreshError}</p>
         ) : null}
+        {!failed && !loading && optionalOnly && ready < dependencies.length && <p>{c.fallback}</p>}
         {(loading || (working && !dependencies.some(item => keyOf(item) === working))) && (
           <span role="status">{t.common.loading}</span>
         )}
@@ -710,16 +710,6 @@ function Contents({
         >
           {failed || error?.key === 'refresh' ? market.retry : t.common.refresh}
         </Button>
-        {actions.startChat && (
-          <Button
-            disabled={Boolean(working || busy)}
-            onClick={() => void run('chat', () => actions.startChat?.(valid), market.fail)}
-            size="sm"
-          >
-            <MessageSquareText aria-hidden />
-            {market.chat}
-          </Button>
-        )}
       </div>
     )
   }
@@ -733,7 +723,6 @@ function Contents({
             {item.removedReason}
           </p>
         )}
-        {!owner && item.server?.enabled === false && <p>{market.offUntil}</p>}
         {serverKeys.length > 0 && <p>{c.setKeysFirst(serverKeys.join(', '))}</p>}
         {item.server && <McpDisclosure server={item.server} />}
         {item.knownIssues?.map(issue => (
@@ -780,111 +769,65 @@ function Contents({
     )
   }
 
-  function renderDependencies() {
-    if (!dependencies.length) {
-      return null
-    }
+  /** One item's setup on this copy. `lead` names it the way its card does. */
+  function row(item: AppPackDependency, lead: ReactNode) {
+    const key = keyOf(item)
+    const names = item.requiresEnv?.length ? item.requiresEnv : item.missingEnv
     return (
-      <div>
+      <li className="app-pack-row" key={credentialKey(item)}>
         <div className="app-pack-actions">
-          <h3>{dependencies.every(item => item.kind === 'plugin') ? c.plugins : market.apps}</h3>
-          {valid && !failed && !loading && <span role="status">{c.progress(ready, dependencies.length)}</span>}
+          {lead}
+          {item.scope && <span>{c[item.scope]}</span>}
         </div>
-        {!owner && hasPlugins && <p>{c.preview}</p>}
-        {valid && !failed && !loading && optionalOnly && ready < dependencies.length && <p>{c.fallback}</p>}
-        <ul>
-          {dependencies.map(item => {
-            const key = keyOf(item)
-            const names = item.requiresEnv?.length ? item.requiresEnv : item.missingEnv
-            return (
-              <li className="app-pack-row" key={credentialKey(item)}>
-                <div className="app-pack-actions">
-                  <strong>{item.title || item.name}</strong>
-                  <span>
-                    {market[item.kind]} · {item.required === false ? market.optional : market.required}
-                  </span>
-                  {item.scope && <span>{c[item.scope]}</span>}
-                </div>
-                {!owner && (item.status === 'blocked' || item.status === 'recalled') && (
-                  <span className={item.status === 'recalled' ? 'font-medium text-destructive' : undefined}>
-                    {c[item.status]}
-                  </span>
-                )}
-                {names && names.length > 0 && (
-                  <div>
-                    {t.catalog.requires} <code dir="ltr">{names.join(', ')}</code>
-                  </div>
-                )}
-                {item.cost ? (
-                  <strong>{item.cost}</strong>
-                ) : (
-                  item.kind === 'plugin' && item.status !== 'recalled' && <span>{c.charges}</span>
-                )}
-                {item.pendingCapabilities && item.pendingCapabilities.length > 0 && (
-                  <code>{item.pendingCapabilities.join(', ')}</code>
-                )}
-                {renderState(item)}
-                {!failed && error?.key === key && <p role="alert">{error.message}</p>}
-                {renderNotes(item)}
-              </li>
-            )
-          })}
-        </ul>
-      </div>
-    )
-  }
-
-  function renderOverview() {
-    return (
-      <>
-        {skills.length > 0 && (
+        {names && names.length > 0 && (
           <div>
-            <h3>{c.skills}</h3>
-            <ul className="market-tools">
-              {skills.map(skill => (
-                <li className="market-pill" key={skill.name} title={skill.description}>
-                  {skill.title || skill.name}
-                </li>
-              ))}
-            </ul>
+            {t.catalog.requires} <code dir="ltr">{names.join(', ')}</code>
           </div>
         )}
-        {owner && !valid && <p role="alert">{c.ownerError}</p>}
-        {!owner && loading && <p role="status">{t.common.loading}</p>}
-        {!owner && failed && <p role="alert">{c.refreshError}</p>}
-      </>
+        {item.cost ? (
+          <strong>{item.cost}</strong>
+        ) : (
+          item.kind === 'plugin' && item.status !== 'recalled' && <span>{c.charges}</span>
+        )}
+        {item.pendingCapabilities && item.pendingCapabilities.length > 0 && (
+          <code>{item.pendingCapabilities.join(', ')}</code>
+        )}
+        {renderState(item)}
+        {!failed && error?.key === key && <p role="alert">{error.message}</p>}
+        {renderNotes(item)}
+      </li>
     )
   }
 
-  if (!skills.length && !dependencies.length && !update && !loading && !failed) {
-    return null
+  return {
+    items: dependencies,
+    row,
+    isReady,
+    failed,
+    status: renderStatus(),
+    /** "1 of 2 set up", once the copy has answered. */
+    progress: (items: readonly AppPackDependency[]) =>
+      valid && !failed && !loading ? c.progress(items.filter(isReady).length, items.length) : undefined,
+    update: valid && update && actions.applyUpdate && !failed && (
+      <UpdateReview
+        apply={choices =>
+          void run(
+            'update',
+            async () => {
+              try {
+                await actions.applyUpdate?.(valid, update, choices)
+              } finally {
+                // Even a failed commit can invalidate a preview. Never replay the write.
+                await refresh(valid)
+              }
+            },
+            c.updateError
+          )
+        }
+        disabled={disabled}
+        key={update.reviewId}
+        update={update}
+      />
+    )
   }
-  return (
-    <section className="app-pack">
-      {renderOverview()}
-      {renderDependencies()}
-      {valid && update && actions.applyUpdate && !failed && (
-        <UpdateReview
-          apply={choices =>
-            void run(
-              'update',
-              async () => {
-                try {
-                  await actions.applyUpdate?.(valid, update, choices)
-                } finally {
-                  // Even a failed commit can invalidate a preview. Never replay the write.
-                  await refresh(valid)
-                }
-              },
-              c.updateError
-            )
-          }
-          disabled={disabled}
-          key={update.reviewId}
-          update={update}
-        />
-      )}
-      {renderActions()}
-    </section>
-  )
 }

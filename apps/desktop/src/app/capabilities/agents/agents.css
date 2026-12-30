@@ -8,50 +8,6 @@
   display: block;
   text-wrap: pretty;
 }
-.market-receipt {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  font-size: 0.875rem;
-  color: var(--portal-text-brand);
-}
-.market-target {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-}
-.market-starters button:hover,
-.market-includes summary:hover {
-  background: var(--chrome-action-hover);
-}
-.market-cover {
-  position: relative;
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  width: 4.5rem;
-  height: 4.5rem;
-  overflow: hidden;
-  color: var(--portal-text-brand, var(--primary));
-  background: var(--portal-surface-brand-selected, var(--ui-bg-quaternary));
-  font-size: 2rem;
-  border-radius: var(--portal-radius-surface);
-}
-.market-scroll > [data-slot='sheet-description'] {
-  color: var(--ui-text-secondary);
-}
-.market-byline,
-.market-install p:not(.text-destructive),
-.market-target span,
-.market-source {
-  font-size: 0.8125rem;
-  color: var(--ui-text-tertiary);
-}
-.market-caution {
-  margin-top: 0.5rem;
-  font-size: 0.8125rem;
-  color: var(--ui-text-secondary);
-}
 .market-empty {
   display: grid;
   gap: 1rem;
@@ -62,175 +18,6 @@
 .market-error {
   padding-block: 1rem;
 }
-.market-detail {
-  font-size: 0.875rem;
-  color: var(--ui-text-primary);
-  background: var(--portal-surface-elevated, var(--ui-chat-bubble-background));
-}
-.market-scroll {
-  min-height: 0;
-  overflow-y: auto;
-  padding: 1.625rem 1.5rem 2rem;
-  scrollbar-gutter: stable;
-  scrollbar-width: thin;
-  scrollbar-color: var(--ui-text-tertiary) transparent;
-  line-height: 1.5;
-}
-.market-person {
-  display: flex;
-  overflow-wrap: anywhere;
-  gap: 1rem;
-  align-items: center;
-  /* Clears the sheet's close button, which is on the right in every language. */
-  padding-right: 1.25rem;
-  margin-bottom: 1rem;
-}
-.market-person > div:last-child {
-  flex: 1;
-  min-width: 0;
-}
-.market-name {
-  display: grid;
-  gap: 0.375rem;
-  margin-bottom: 0.375rem;
-}
-.market-cover img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-.market-cover:has(img) span {
-  visibility: hidden;
-}
-.market-person [data-slot='sheet-title'] {
-  font-family: var(--portal-font-display, inherit);
-  font-size: 2rem;
-  line-height: 1.15;
-  font-weight: 350;
-  margin-bottom: 0.375rem;
-}
-.market-scroll > [data-slot='sheet-description'] {
-  font-size: 0.9375rem;
-  line-height: 1.55;
-  text-wrap: pretty;
-}
-.market-source {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-  margin-top: 0.625rem;
-}
-.market-source a {
-  color: var(--portal-text-brand, var(--primary));
-  text-decoration: underline;
-  text-underline-offset: 0.2em;
-}
-.market-scroll h3 {
-  font-size: 1rem;
-  margin: 1.125rem 0 0.25rem;
-  font-weight: 600;
-}
-.market-starters > p,
-.market-includes section > p {
-  color: var(--ui-text-secondary);
-  margin-bottom: 0.625rem;
-}
-.market-starters > div {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
-.market-starters button,
-.market-includes summary {
-  display: flex;
-  align-items: baseline;
-  gap: 0.75rem;
-  cursor: pointer;
-  text-align: start;
-  padding: 0.625rem 0.75rem;
-  border-radius: var(--portal-radius-card, var(--radius-sm));
-}
-.market-starters button {
-  border-radius: 999px;
-  background: var(--portal-surface-card, var(--ui-bg-quaternary));
-  text-wrap: pretty;
-}
-.market-starters svg,
-.market-starters svg,
-.market-includes summary svg {
-  flex-shrink: 0;
-  align-self: flex-start;
-  margin-top: 0.15rem;
-  color: var(--ui-text-tertiary);
-}
-.market-starters button[aria-pressed='true'] {
-  background: var(--portal-surface-brand-selected, var(--ui-bg-quaternary));
-  box-shadow: inset 0 0 0 1px var(--portal-text-brand, var(--primary));
-}
-.market-starters button[aria-pressed='true'] svg {
-  color: var(--portal-text-brand, var(--primary));
-}
-.market-includes section details {
-  border-bottom: 1px solid var(--portal-stroke-divider, var(--ui-stroke-secondary));
-  border-top: 1px solid var(--portal-stroke-divider, var(--ui-stroke-secondary));
-}
-.market-includes summary {
-  margin-inline: -0.5rem;
-  padding: 0.625rem 0.5rem;
-}
-.market-includes summary span {
-  flex: 1;
-  font-weight: 500;
-}
-.market-includes details[open] > summary > svg:last-child {
-  transform: rotate(180deg);
-}
-.market-includes section details p {
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-  margin-bottom: 1rem;
-  color: var(--ui-text-secondary);
-  user-select: text;
-}
-.market-install {
-  display: grid;
-  gap: 0.625rem;
-  padding: 1.25rem 1.5rem 1.5rem;
-  margin-top: auto;
-  border-top: 1px solid var(--portal-stroke-divider, var(--ui-stroke-secondary));
-  overflow-wrap: anywhere;
-  max-height: 50%;
-  overflow-y: auto;
-  flex-shrink: 0;
-}
-.market-target {
-  justify-content: space-between;
-  font-weight: 500;
-}
-.market-install > button {
-  /* On a phone the notes above can fill this scrolling footer; its action stays in reach. */
-  position: sticky;
-  bottom: 0;
-  margin-top: 0.25rem;
-  min-height: var(--portal-dialog-action-height, 2.75rem);
-}
-
-.market-starters button:focus-visible,
-.market-includes summary:focus-visible {
-  outline: 2px solid var(--portal-text-brand, var(--primary));
-}
-.market-credit,
-.market-byline {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-}
-.market-credit {
-  overflow-wrap: anywhere;
-}
 /* A handle such as @name keeps its order in a right-to-left interface. */
 .agent-market .catalog-card-topline > :first-child {
   unicode-bidi: plaintext;
@@ -239,110 +26,474 @@
 .agent-market .catalog-card-topline > :not(:first-child) {
   max-width: 75%;
 }
-.market-starters button {
-  scroll-margin-block: 1.25rem;
-}
-.market-includes {
+
+/* The agent sheet. The box, its insets and its title type come from sheet.css. */
+.market-detail {
+  color: var(--ui-text-primary);
+  line-height: 1.5;
   overflow-wrap: anywhere;
+}
+.market-close {
+  position: absolute;
+  z-index: 1;
+  /* On the right in every language, as the sheet is. */
+  top: calc(env(safe-area-inset-top, 0px) + 0.75rem);
+  right: calc(env(safe-area-inset-right, 0px) + 0.875rem);
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: var(--portal-radius-control, var(--radius-sm));
   color: var(--ui-text-secondary);
 }
-.market-includes h3,
-.market-includes strong {
+.market-close:hover {
+  background: var(--chrome-action-hover);
   color: var(--ui-text-primary);
 }
-.market-includes strong {
-  font-weight: 500;
-}
-.market-includes section > p:has(strong) {
-  display: grid;
-  grid-template-columns: minmax(5.5rem, 24%) 1fr;
-  column-gap: 0.5rem;
-  margin-bottom: 0.375rem;
-}
-.market-includes .market-group summary {
-  margin-block-start: 0.625rem;
-  align-items: center;
-  justify-content: space-between;
-  padding-block: 0.5rem;
-}
-.market-group h3 {
-  margin: 0;
-}
-.market-granted,
-.market-includes > .app-pack,
-.market-includes > [role='status'] {
-  margin-top: 1.125rem;
-}
-.market-includes > .app-pack > .app-pack-review:first-child {
-  padding-top: 0;
-  border-top: 0;
-}
-.market-preview li,
-.market-tools {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.25rem 0.5rem;
-  padding-block: 0.25rem;
-}
-.market-preview li + li {
-  border-top: 1px solid var(--portal-stroke-divider, var(--ui-stroke-secondary));
-}
-.market-preview span,
-.market-preview li p {
-  font-size: 0.8125rem;
-}
-.market-preview li p {
-  flex-basis: 100%;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-.market-server {
-  flex-basis: 100%;
-  min-width: 0;
-  font-size: 0.8125rem;
-  overflow-wrap: anywhere;
-  user-select: text;
-}
-.market-pill {
-  padding: 0.125rem 0.5rem;
-  font-size: 0.8125rem;
-  background: var(--portal-surface-card, var(--ui-bg-quaternary));
-  border-radius: 999px;
-}
-.market-pill[data-elevated='true'] {
-  color: var(--ui-text-primary);
-  box-shadow: inset 0 0 0 1px var(--ui-text-tertiary);
-}
-.market-target {
-  gap: 0.5rem;
-}
-.market-management {
-  display: flex;
-  justify-content: space-between;
-  gap: 0.25rem;
-  margin-inline: -0.5rem;
-  flex-wrap: wrap;
-}
-.market-target [data-slot='select-trigger'] {
-  max-width: 75%;
-}
-.market-target [data-slot='select-trigger'] > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--ui-text-primary);
-}
-.market-receipt svg {
-  flex-shrink: 0;
+.market-detail :is(.market-close, .market-info, .market-chip, .market-plugin-name):focus-visible,
+.market-card-head h3 button:focus-visible::after {
+  outline: 2px solid var(--portal-text-brand, var(--primary));
+  outline-offset: 1px;
 }
 .market-scroll {
-  scroll-padding-block: 1.25rem;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scroll-padding-block: 9rem 1rem;
+}
+.market-head {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 1.125rem;
+  padding-block: calc(env(safe-area-inset-top, 0px) + 4.375rem) 1.5rem;
+  background: var(--portal-surface-elevated, var(--ui-sidebar-surface-background));
+}
+.market-avatar {
+  position: relative;
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  overflow: hidden;
+  border-radius: var(--portal-radius-round, 999px);
+  background: var(--portal-surface-brand-selected, var(--ui-bg-quaternary));
+  color: var(--portal-text-brand, var(--primary));
+  font-size: var(--portal-type-display-sm-size, 1.25rem);
+}
+.market-avatar img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.market-avatar:has(img) span {
+  visibility: hidden;
+}
+.market-identity {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+}
+.market-byline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  color: var(--ui-text-secondary);
+}
+.market-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.25rem;
+  padding-bottom: 1rem;
+}
+.market-card {
+  --market-pad: 1.375rem;
+  border-radius: var(--portal-radius-sheet-card, var(--radius-lg));
+  background: var(--portal-surface-card, var(--ui-bg-quaternary));
+}
+.market-text > h3 {
+  margin: 0 1.375rem 0.5rem;
+  font-size: var(--portal-type-tray-card-title-size, 1rem);
+  font-weight: 600;
+}
+.market-text > .market-card,
+.market-recall,
+.market-update {
+  display: grid;
+  gap: 0.625rem;
+  padding: 1.0625rem var(--market-pad);
+}
+.market-text > .market-card {
+  border-radius: var(--portal-radius-tile, var(--radius-lg));
+}
+.market-card [data-slot='sheet-description'] {
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+.market-source {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  color: var(--ui-text-secondary);
+}
+.market-source a {
+  color: var(--portal-text-brand, var(--primary));
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.market-card-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: 3.5rem;
+  padding: 0.4375rem var(--market-pad);
+}
+.market-card-head h3 button {
+  font-weight: 600;
+  text-align: start;
+  outline: none;
+  cursor: pointer;
+}
+.market-card-head h3 button::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--portal-radius-sheet-card, var(--radius-lg));
+}
+.market-card-head:hover {
+  border-radius: var(--portal-radius-sheet-card, var(--radius-lg));
+  background: var(--chrome-action-hover);
+}
+.market-info {
+  position: relative;
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  color: var(--ui-text-secondary);
+}
+.market-info svg,
+.market-caret {
+  width: 1rem;
+  height: 1rem;
+}
+.market-card-value {
+  display: grid;
+  flex: 1;
+  color: var(--ui-text-secondary);
+  text-align: end;
+}
+.market-caret {
+  flex-shrink: 0;
+  margin-inline-start: 0.5rem;
+  transition: transform var(--portal-motion-fast, 120ms);
+}
+.market-card[data-open] .market-caret {
+  transform: rotate(180deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .market-caret {
+    transition: none;
+  }
+}
+.market-card-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5rem;
+  padding: 0 var(--market-pad) 1.0625rem;
+}
+.market-card-body[hidden] {
+  display: none;
+}
+.market-card-body p,
+.market-card-body li > span:not(.market-chip, .market-plugin, .market-type) {
+  color: var(--ui-text-secondary);
+}
+.market-card-body h4 {
+  font-weight: 600;
+}
+.market-card-body h4:not(:first-child) {
+  margin-top: 0.25rem;
+}
+.market-instructions {
+  white-space: pre-wrap;
+  user-select: text;
+}
+.market-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.market-chips > li {
+  max-width: 100%;
+}
+.market-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  max-width: 100%;
+  min-height: 2rem;
+  padding: 0.25rem 0.875rem;
+  border-radius: var(--portal-radius-surface, var(--radius-sm));
+  background: var(--portal-surface-control-hover, var(--ui-bg-tertiary));
+  font-weight: 600;
+  text-align: start;
+}
+button.market-chip:not(.market-more) {
+  cursor: default;
+}
+.market-more {
+  color: var(--ui-text-secondary);
+}
+.market-chip[data-elevated] {
+  box-shadow: inset 0 0 0 1px var(--ui-text-tertiary);
+}
+.market-chip svg,
+.market-legend svg,
+.market-notice svg {
+  flex-shrink: 0;
+  width: 1rem;
+  height: 1rem;
+}
+.market-legend {
+  display: flex;
+  gap: 0.375rem;
+}
+.market-rows {
+  display: grid;
+  gap: 0.375rem;
+}
+.market-rows > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.125rem 0.5rem;
+}
+.market-rows > li:not(:has(> .market-plugin)) + li {
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--portal-stroke-divider, var(--ui-stroke-secondary));
+}
+.market-rows > li > :is(p, .market-server, .market-plugin) {
+  flex-basis: 100%;
+}
+.market-rows strong,
+.app-pack strong {
+  font-weight: 600;
+}
+.market-server {
+  min-width: 0;
+  color: var(--ui-text-secondary);
+  user-select: text;
+}
+.market-server code {
+  color: var(--ui-text-primary);
+}
+.market-type {
+  padding: 0.125rem 0.4375rem;
+  border-radius: var(--portal-radius-card, var(--radius-sm));
+  background: var(--portal-surface-control, var(--ui-bg-tertiary));
+  color: var(--ui-text-secondary);
+  font-size: var(--portal-type-meta-size, 0.75rem);
+}
+.market-plugin {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  min-width: 0;
+}
+.market-rows .market-plugin {
+  padding: 0.375rem;
+  border-radius: var(--portal-radius-surface, var(--radius-sm));
+  background: var(--portal-surface-control, var(--ui-bg-tertiary));
+}
+.market-plugin-name {
+  min-width: 0;
+  font-weight: 600;
+  text-align: start;
+}
+button.market-plugin-name {
+  cursor: default;
+}
+.market-plugin-logo {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: var(--portal-radius-surface, var(--radius-sm));
+  background: var(--portal-surface-control-hover, var(--ui-bg-tertiary));
+}
+.market-plugin-logo svg {
+  width: 1rem;
+  height: 1rem;
 }
 .market-routine-toggle {
   margin-inline-start: auto;
 }
-.market-routines-link {
-  margin-top: 0.25rem;
+
+/* At most half the sheet. Only its notes scroll: the actions and what is pinned above them stay in view. */
+.market-footer {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: 0.75rem;
+  max-height: 50%;
+  padding-top: 1.25rem;
+}
+.market-footer::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: var(--sheet-inset-right);
+  left: var(--sheet-inset-left);
+  border-top: 1px solid var(--portal-stroke-divider, var(--ui-stroke-secondary));
+}
+/* A review or a key field needs the room while it is open. */
+.market-footer:has(.app-pack-review) {
+  max-height: 75%;
+}
+.market-footer > * {
+  flex-shrink: 0;
+}
+.market-notes {
+  display: grid;
+  flex: 0 1 auto;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.market-notes:empty {
+  display: none;
+}
+.market-required {
+  display: grid;
+  gap: 0.375rem;
+}
+.market-required h3 {
+  font-weight: 600;
+}
+.market-quiet {
+  color: var(--ui-text-secondary);
+  font-weight: 500;
+}
+.market-model-key {
+  display: grid;
+  gap: 0.5rem;
+}
+.market-model-key > div {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.125rem 0.625rem;
+}
+.market-model-key label {
+  font-weight: 600;
+}
+.market-model-key > div > p {
+  grid-column: 2;
+}
+.market-notice {
+  display: flex;
+  gap: 0.625rem;
+  padding: 0.625rem 1rem;
+  border-radius: var(--portal-radius-sheet-card, var(--radius-lg));
+  background: var(--portal-surface-card, var(--ui-bg-quaternary));
+  color: var(--ui-text-secondary);
+}
+.market-notice svg {
+  margin-top: 0.15em;
+}
+.market-touch-note {
+  display: none;
+  color: var(--ui-text-secondary);
+}
+@media (hover: none) {
+  .market-touch-note {
+    display: block;
+  }
+}
+.market-actions,
+.market-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+/* The primary action ends the row, and is last when the row wraps. */
+.market-actions > :last-child {
+  margin-inline-start: auto;
+}
+.market-copy {
+  justify-content: space-between;
+}
+.market-copy [data-slot='select-trigger'] {
+  max-width: 75%;
+}
+.market-receipt {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--portal-text-brand, var(--primary));
+}
+.market-receipt svg {
+  flex-shrink: 0;
+  width: 1rem;
+  height: 1rem;
+}
+
+@media (width <= 640px) {
+  .market-head {
+    gap: 0.875rem;
+    padding-block: calc(env(safe-area-inset-top, 0px) + 1.375rem) 1.25rem;
+  }
+  .market-identity [data-slot='sheet-title'] {
+    /* Clears Close. */
+    padding-right: 2.25rem;
+  }
+  .market-body {
+    gap: 0.75rem;
+  }
+  .market-card {
+    --market-pad: 1rem;
+  }
+  .market-text > h3 {
+    margin-inline: 1rem;
+  }
+}
+@media (width > 640px) {
+  .market-head > .market-avatar {
+    margin-inline-start: 2.1875rem;
+  }
+  .market-footer {
+    padding-bottom: 2.5rem;
+  }
+}
+/* A short window, or a zoomed one: the header gives its room to the text. */
+@media (height <= 600px) {
+  .market-head {
+    position: static;
+    padding-top: calc(env(safe-area-inset-top, 0px) + 1.375rem);
+  }
+  .market-scroll {
+    scroll-padding-top: 1rem;
+  }
+  .market-footer {
+    gap: 0.5rem;
+    padding-top: 0.75rem;
+    padding-bottom: var(--sheet-inset-bottom);
+  }
 }

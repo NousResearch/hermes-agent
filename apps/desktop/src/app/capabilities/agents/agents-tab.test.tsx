@@ -11,7 +11,7 @@ import { resetAgentStarters } from '@/store/agent-starters'
 
 import { paper, rows, tutor } from './agent-fixtures'
 import { AgentsTab } from './agents-tab'
-import { useAgentCatalog } from './catalog'
+import { AgentNameTaken, useAgentCatalog } from './catalog'
 
 const api = vi.hoisted(() => ({
   installed: [] as CatalogProfile[],
@@ -23,6 +23,8 @@ const api = vi.hoisted(() => ({
   entries: undefined as AgentCatalogRow[] | undefined,
   error: null as string | null,
   refresh: vi.fn(),
+  modelKey: null as { name: string | null } | null | undefined,
+  outdated: false,
   add: vi.fn(),
   chat: vi.fn()
 }))
@@ -87,6 +89,8 @@ afterEach(() => {
   api.names = ['daily-newspaper']
   api.error = null
   api.receiptsPending = false
+  api.modelKey = null
+  api.outdated = false
 })
 it('opens a linked agent for review after loading, then replaces just its query parameter on close', async () => {
   const container = gallery(`/capabilities?tab=agents&agent=${tutor.name}&keep=1`)
@@ -107,8 +111,8 @@ it('goes from a linked review to the new copy’s chat in one click after Add', 
   fireEvent.click(sheet.getByRole('button', { name: 'Add agent' }))
   fireEvent.click(await sheet.findByRole('button', { name: 'Start chat' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-  expect(api.add).toHaveBeenCalledExactlyOnceWith(paper.name, paper.name, paper.title)
-  expect(api.chat).toHaveBeenCalledExactlyOnceWith(paper.name, undefined)
+  expect(api.add).toHaveBeenCalledExactlyOnceWith(paper.name, paper.name, paper.title, {})
+  expect(api.chat).toHaveBeenCalledExactlyOnceWith(paper.name)
 })
 
 it('explains an installed agent the catalog removed and still lets you chat', async () => {
@@ -130,9 +134,9 @@ it('explains an installed agent the catalog removed and still lets you chat', as
   expect(alert).not.toContain('paused')
   expect(sheet.queryByRole('button', { name: 'Add another copy' })).toBeNull()
   expect(sheet.queryByText('No tools requested')).toBeNull()
-  expect(sheet.getByText('Can access this device or its browser.')).toBeTruthy()
+  expect(sheet.getByText('Device access unknown')).toBeTruthy()
   fireEvent.click(sheet.getByRole('button', { name: 'Start chat' }))
-  await waitFor(() => expect(api.chat).toHaveBeenCalledWith('my-copy', undefined))
+  await waitFor(() => expect(api.chat).toHaveBeenCalledWith('my-copy'))
 })
 
 it('ends the catalog with the developer banner, which opens the agent submission guide', async () => {
@@ -164,7 +168,7 @@ it('lets users dismiss a missing agent link and browse the catalog', async () =>
   expect(screen.queryByRole('dialog')).toBeNull()
 })
 
-it('shows boundaries, app requirements, playbooks, paused schedules and elevated permissions before adding', async () => {
+it('shows boundaries, requirements, skills, paused schedules and elevated permissions before adding', async () => {
   const recipe: AgentCatalogRow = {
     ...paper,
     job: 'Summarize unread mail.',
@@ -182,34 +186,44 @@ it('shows boundaries, app requirements, playbooks, paused schedules and elevated
   }
   fetchCatalog.mockResolvedValueOnce(Response.json([recipe]))
   const sheet = await details()
-  fireEvent.click(sheet.getByText('Apps it can use · 4'))
   for (const text of [
-    'What it does',
-    'Job',
+    'What this agent does',
     'Summarize unread mail.',
-    'Not my job',
     'Send replies.',
-    'Apps it can use · 4',
     'Gmail',
-    'Read mail.',
     'GitHub',
     'Linear',
     'MAILBOX_ID',
-    'Playbooks · 2',
     'Inbox review',
-    'Group new messages.',
     'Daily Digest',
-    'Routines · 2',
     'Weekday digest',
     'Daily summary.',
     'Monday to Friday at 7:00 AM',
     'Every Monday, Wednesday, and Friday at 9:30 AM',
+    '6 listed by author',
+    'Device access unknown',
     'Can access this device or its browser.'
   ]) {
     expect(sheet.getByText(text)).toBeTruthy()
   }
-  expect(sheet.getByText('Gmail').closest('li')?.textContent).toContain('Required')
-  expect(sheet.getByText('GitHub').closest('li')?.textContent).toContain('Optional')
+  expect(sheet.queryByText(/Playbook/)).toBeNull()
+  // Closed cards say how much is in them.
+  for (const [name, value] of [
+    ['Skills', '2'],
+    ['Conversation starters', '1'],
+    ['Instructions', 'Read only'],
+    ['Optional plugins', '1'],
+    ['MCP servers', '1'],
+    ['Routines', '2']
+  ]) {
+    const toggle = sheet.getByRole('button', { name })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(toggle.closest('section')?.querySelector('.market-card-value')?.textContent).toBe(value)
+  }
+  const required = sheet.getByRole('heading', { name: /^Required/ }).closest('section')!
+  expect(required.closest('[data-sheet-footer]')).toBeTruthy()
+  expect(within(required).getByText('Gmail')).toBeTruthy()
+  expect(within(required).queryByText('GitHub')).toBeNull()
   expect(sheet.getAllByText('Starts paused')).toHaveLength(2)
   expect(screen.getByRole('dialog').querySelectorAll('[data-elevated=true]')).toHaveLength(5)
   expect(api.add).not.toHaveBeenCalled()
@@ -240,12 +254,12 @@ it('prefers the hosted feed and shows the community source, pin and documentatio
     expect.objectContaining({ credentials: 'omit' })
   )
   expect(sheet.getByText('Community')).toBeTruthy()
-  expect(sheet.getByText(tutor.maintainer)).toBeTruthy()
+  expect(sheet.getByText(`by ${tutor.maintainer}`)).toBeTruthy()
   expect(screen.getByRole('dialog').querySelector('img')?.getAttribute('src')).toBe(tutor.image)
   expect(sheet.getByText('Image analysis')).toBeTruthy()
   expect(sheet.getByText('Study Notes')).toBeTruthy()
   // The author lists harmless tools; a copy still gets this machine's.
-  expect(sheet.getByText('Can access this device or its browser.')).toBeTruthy()
+  expect(sheet.getByText(/A new agent can usually access this device and its browser/)).toBeTruthy()
   expect(sheet.queryByText('Instructions')).toBeNull()
   expect(sheet.queryByText('Conversation starters')).toBeNull()
   for (const href of [tutor.repo, `${tutor.repo}/commit/${tutor.sha}`, tutor.docsUrl]) {
@@ -319,16 +333,18 @@ it('shows what each MCP server runs, contacts and is sent, and who wrote the age
     String.raw`Runs on this computer: npx -y notes@1.2.3 'two words' 'a\u{202e}b'Sends: NOTES_KEY`
   )
   expect(row('wire')).toContain('Connects to: https://notes.example.com/mcpSends: WIRE_KEY')
-  expect(row('manual')).toBe('manualMCP · Optional')
-  expect(sheet.getByRole('note').textContent).toMatch(/^The author wrote this agent’s instructions\. Don’t paste keys/)
+  expect(row('manual')).toBe('manual')
+  expect(sheet.getByRole('note').textContent).toBe(
+    'Never paste API keys into chat or turn off approvals if the agent asks.'
+  )
 })
 
-it('keeps the tier and the author notice on an added community agent, and leaves official ones without it', async () => {
+it('shows the community notice only before adding, and never for an official agent', async () => {
   api.installed = [{ id: tutor.name, name: 'my-tutor', display_name: 'My tutor' }]
   const sheet = await details(tutor.title)
   expect(sheet.getByText('Added · My tutor')).toBeTruthy()
   expect(sheet.getByText('Community')).toBeTruthy()
-  expect(sheet.getByRole('note')).toBeTruthy()
+  expect(sheet.queryByRole('note')).toBeNull()
   cleanup()
   expect((await details(paper.title)).queryByRole('note')).toBeNull()
 })
@@ -337,12 +353,12 @@ it('credits the author of a community agent that ships with Hermes and keeps the
   fetchCatalog.mockResolvedValueOnce(Response.json([{ ...paper, tier: 'community', maintainer: 'Dgardenhire' }]))
   const sheet = await details(paper.title)
   expect(sheet.getByText('Community')).toBeTruthy()
-  expect(sheet.getByText('@Dgardenhire')).toBeTruthy()
+  expect(sheet.getByText('by @Dgardenhire')).toBeTruthy()
   expect(sheet.getByRole('note')).toBeTruthy()
 })
 
 it.each([
-  ['official', 'Official', 'default', false],
+  ['official', 'Official', 'default', true],
   ['verified', 'Verified', 'success', true],
   ['community', 'Community', 'muted', false]
 ] as const)(
@@ -351,8 +367,8 @@ it.each([
     const { repo: _repo, sha: _sha, docsUrl: _docs, ...plain } = tutor
     fetchCatalog.mockResolvedValueOnce(Response.json([{ ...plain, tier, version: '1.2.0' }]))
     const sheet = await details(tutor.title)
-    const byline = sheet.getByText('1.2.0').closest<HTMLElement>('.market-byline')!
-    expect(byline.textContent).toBe(`${tutor.maintainer}${label}1.2.0`)
+    const byline = sheet.getByText('v1.2.0').closest<HTMLElement>('.market-byline')!
+    expect(byline.textContent).toBe(`by ${tutor.maintainer}${label}v1.2.0`)
     const badge = byline.querySelector('[data-slot="badge"]')!
     expect(badge.getAttribute('data-variant')).toBe(tone)
     expect(Boolean(badge.querySelector('svg'))).toBe(check)
@@ -407,40 +423,112 @@ it('uses the first three unranked entries and lets a category narrow the gallery
   expect(grid.getAllByRole('article')).toHaveLength(1)
   expect(grid.getByText(tutor.title)).toBeTruthy()
 })
-it('offers a distinct name without treating a name collision as an installation', async () => {
+it('asks for another name on Add only when the agent’s own is taken', async () => {
   api.add.mockResolvedValue({ name: 'daily-newspaper-2', warnings: [] })
   const sheet = await details()
-  const input = sheet.getByRole<HTMLInputElement>('textbox', { name: 'Agent name' })
-  expect(input.value).toBe('Daily Newspaper 2')
-  fireEvent.change(input, { target: { value: 'Daily Newspaper' } })
-  expect(sheet.getByRole<HTMLButtonElement>('button', { name: 'Add agent' }).disabled).toBe(true)
-  // Cancel closes the field too, but the name it will add stays in view.
-  fireEvent.click(sheet.getByRole('button', { name: 'Cancel' }))
-  expect(sheet.queryByRole('textbox', { name: 'Agent name' })).toBeNull()
-  expect(sheet.getByText('Daily Newspaper 2')).toBeTruthy()
+  expect(screen.queryByRole('textbox', { name: 'Agent name' })).toBeNull()
   fireEvent.click(sheet.getByRole('button', { name: 'Add agent' }))
-  await sheet.findByRole('button', { name: 'Start chat' })
-  expect(api.add).toHaveBeenCalledWith(paper.name, 'daily-newspaper-2', 'Daily Newspaper 2')
+  const dialog = within(await screen.findByRole('dialog', { name: 'Name already in use' }))
+  const input = dialog.getByRole<HTMLInputElement>('textbox', { name: 'Agent name' })
+  expect(input.value).toBe('Daily Newspaper 2')
+  expect(input.matches(':focus')).toBe(true)
+  for (const [value, message] of [
+    ['Daily Newspaper', 'That name is in use. Choose another.'],
+    ['', 'Use a different name with letters or']
+  ]) {
+    fireEvent.change(input, { target: { value } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Add agent' }))
+    expect(dialog.getByRole('alert').textContent).toContain(message)
+  }
+  expect(api.add).not.toHaveBeenCalled()
+  fireEvent.change(input, { target: { value: 'Daily Newspaper 2' } })
+  fireEvent.click(dialog.getByRole('button', { name: 'Add agent' }))
+  await screen.findByRole('button', { name: 'Start chat' })
+  expect(api.add).toHaveBeenCalledExactlyOnceWith(paper.name, 'daily-newspaper-2', 'Daily Newspaper 2', {})
   expect(api.chat).not.toHaveBeenCalled()
 })
-it('keeps an installation after a chat failure and retries only the unsent draft', async () => {
-  api.add.mockResolvedValue({ name: 'daily-newspaper-2', warnings: [] })
+it('asks for another name when someone took it between the check and the Add', async () => {
+  api.names = []
+  api.add
+    .mockRejectedValueOnce(new AgentNameTaken('taken'))
+    .mockResolvedValueOnce({ name: 'daily-newspaper-2', warnings: [] })
+  const sheet = await details()
+  fireEvent.click(sheet.getByRole('button', { name: 'Add agent' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Name already in use' }))
+  expect(dialog.getByRole<HTMLInputElement>('textbox').value).toBe('Daily Newspaper 2')
+  fireEvent.click(dialog.getByRole('button', { name: 'Add agent' }))
+  await screen.findByRole('button', { name: 'Start chat' })
+  expect(api.add).toHaveBeenCalledTimes(2)
+})
+it('adds nothing when the name dialog is cancelled, and keeps the sheet', async () => {
+  const sheet = await details()
+  fireEvent.click(sheet.getByRole('button', { name: 'Add agent' }))
+  const input = await screen.findByRole('textbox', { name: 'Agent name' })
+  fireEvent.keyDown(input, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Agent name' })).toBeNull())
+  expect(screen.getByRole('dialog', { name: paper.title }).getAttribute('data-state')).toBe('open')
+  expect(api.add).not.toHaveBeenCalled()
+})
+it('copies the model key only when that is chosen for this Add, and forgets the choice', async () => {
+  api.names = []
+  api.modelKey = { name: 'OPENROUTER_API_KEY' }
+  api.add.mockResolvedValue({ name: paper.name, warnings: ['Your model key was not copied.'] })
+  const box = () => screen.getByRole('checkbox', { name: 'Use my model key for this agent' })
+  let sheet = await details()
+  const note = 'This agent uses your model, but needs its own model key before it can answer.'
+  expect(box().getAttribute('aria-checked')).toBe('false')
+  expect(sheet.getByText(note)).toBeTruthy()
+  expect(sheet.getByText('Copies OPENROUTER_API_KEY to this agent. Its tools may be able to read it.')).toBeTruthy()
+  fireEvent.click(box())
+  expect(sheet.queryByText(note)).toBeNull()
+  fireEvent.click(sheet.getByRole('button', { name: 'Close' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  cleanup()
+  sheet = await details()
+  expect(box().getAttribute('aria-checked')).toBe('false')
+  fireEvent.click(box())
+  fireEvent.click(sheet.getByRole('button', { name: 'Add agent' }))
+  // A copy that failed is reported like any other Add warning.
+  expect(await sheet.findByText('Your model key was not copied.')).toBeTruthy()
+  expect(api.add).toHaveBeenCalledExactlyOnceWith(paper.name, paper.name, paper.title, { use_model_key: true })
+  expect(screen.queryByRole('checkbox')).toBeNull()
+})
+it.each([
+  ['nothing', null, null],
+  ['only that a key may be needed', undefined, /It may need its own model key/]
+])('says %s about the model key when the machine answers %s', async (_what, modelKey, text) => {
+  api.modelKey = modelKey
+  const sheet = await details()
+  expect(sheet.queryByRole('checkbox')).toBeNull()
+  expect(Boolean(sheet.queryByText(text ?? /model key/))).toBe(Boolean(text))
+})
+it('asks for a Hermes update, without a retry, when the machine is too old', async () => {
+  fetchCatalog.mockResolvedValueOnce(Response.json(rows))
+  api.outdated = true
+  api.error = '404: Not Found'
+  const sheet = await details()
+  expect(sheet.getByRole('alert').textContent).toContain('Update Hermes first.')
+  expect(sheet.queryByRole('button', { name: 'Try again' })).toBeNull()
+  expect(sheet.getByRole<HTMLButtonElement>('button', { name: 'Add agent' }).disabled).toBe(true)
+})
+it('keeps an installation after a chat failure and retries only the chat', async () => {
+  api.names = []
+  api.add.mockResolvedValue({ name: paper.name, warnings: [] })
   api.chat.mockRejectedValueOnce(new Error('Unavailable')).mockResolvedValueOnce(undefined)
   const sheet = await details()
-  fireEvent.click(sheet.getByText(paper.starters[0].label))
-  expect(api.add).not.toHaveBeenCalled()
-  fireEvent.click(sheet.getByRole('button', { name: 'Add agent and open draft' }))
+  fireEvent.click(sheet.getByRole('button', { name: 'Add agent' }))
+  fireEvent.click(await sheet.findByRole('button', { name: 'Start chat' }))
   await sheet.findByRole('alert')
-  fireEvent.click(sheet.getByRole('button', { name: 'Open draft' }))
+  fireEvent.click(sheet.getByRole('button', { name: 'Start chat' }))
   await waitFor(() => expect(api.chat).toHaveBeenCalledTimes(2))
-  expect(api.chat).toHaveBeenLastCalledWith('daily-newspaper-2', paper.starters[0].prompt)
+  expect(api.chat).toHaveBeenLastCalledWith(paper.name)
   expect(api.add).toHaveBeenCalledTimes(1)
 })
 it('uses persisted receipt identity after a rename', async () => {
   api.installed = [{ id: paper.name, name: 'breakfast' }]
   const sheet = await details()
   fireEvent.click(sheet.getByRole('button', { name: 'Start chat' }))
-  await waitFor(() => expect(api.chat).toHaveBeenCalledWith('breakfast', undefined))
+  await waitFor(() => expect(api.chat).toHaveBeenCalledWith('breakfast'))
   expect(api.add).not.toHaveBeenCalled()
 })
 it('orders featured agents by rank and filters by the actual tier without opening details', async () => {
@@ -503,53 +591,53 @@ it('uses a friendly name for a separate copy and routes chat and settings to tha
   expect(settings()).toBe('/settings?agentProfile=daily-newspaper&connection=office')
   fireEvent.click(sheet.getByRole('button', { name: 'Add another copy' }))
   expect(sheet.getByText('This device')).toBeTruthy()
-  fireEvent.change(sheet.getByLabelText('Agent name'), { target: { value: 'Café Morning' } })
-  fireEvent.click(sheet.getByRole('button', { name: 'Add agent' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Name already in use' }))
+  fireEvent.change(dialog.getByLabelText('Agent name'), { target: { value: 'Café Morning' } })
+  fireEvent.click(dialog.getByRole('button', { name: 'Add agent' }))
   await sheet.findByRole('button', { name: 'Start chat' })
-  expect(api.add).toHaveBeenCalledWith(paper.name, 'cafe-morning', 'Café Morning')
+  expect(api.add).toHaveBeenCalledWith(paper.name, 'cafe-morning', 'Café Morning', {})
+  await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull())
   expect(settings()).toBe('/settings?agentProfile=cafe-morning&connection=office')
   fireEvent.click(sheet.getByRole('button', { name: 'Start chat' }))
-  await waitFor(() => expect(api.chat).toHaveBeenCalledWith('cafe-morning', undefined))
+  await waitFor(() => expect(api.chat).toHaveBeenCalledWith('cafe-morning'))
 })
-it('offers Rename and discloses plain-language permissions and instructions below the starters', async () => {
-  api.names = []
+it('opens a card on its title only, and explains a term without opening it', async () => {
   const sheet = await details()
-  expect(sheet.queryByRole('textbox', { name: 'Agent name' })).toBeNull()
-  expect(sheet.getByText('@NousResearch')).toBeTruthy()
+  expect(sheet.getByText('by @NousResearch')).toBeTruthy()
   expect(screen.getByRole('dialog').querySelector('img')?.getAttribute('src')).toContain('avatar.webp')
-  expect(sheet.getByText('Intended tools')).toBeTruthy()
-  expect(sheet.getByText('Web search and reading')).toBeTruthy()
-  expect(sheet.getByText('Search past chats')).toBeTruthy()
-  const disclosure = sheet.getByText('Instructions')
-  expect(disclosure.closest('details')?.querySelector('p')?.textContent).toBe(paper.instructions)
-  expect(
-    sheet.getByText(paper.starters[0].label).compareDocumentPosition(disclosure) & Node.DOCUMENT_POSITION_FOLLOWING
-  ).toBeTruthy()
-  fireEvent.click(sheet.getByText('Rename'))
-  expect(sheet.getByRole<HTMLInputElement>('textbox', { name: 'Agent name' }).value).toBe(paper.title)
+  expect(sheet.queryByText('Rename')).toBeNull()
+  const card = sheet.getByRole('button', { name: 'Instructions' })
+  const body = card.ownerDocument.getElementById(card.getAttribute('aria-controls')!)!
+  expect(body.hidden).toBe(true)
+  const info = sheet.getByRole('button', { name: 'About Instructions' })
+  fireEvent.click(info)
+  expect(await screen.findByRole('tooltip')).toHaveProperty(
+    'textContent',
+    'Guidance from the author on how to work with an agent.'
+  )
+  expect(body.hidden).toBe(true)
+  fireEvent.keyDown(info, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
+  expect(screen.getByRole('dialog').getAttribute('data-state')).toBe('open')
+  fireEvent.click(card)
+  expect(body.hidden).toBe(false)
+  expect(body.textContent).toBe(paper.instructions)
 })
-it('does not carry a selected starter into a different copy', async () => {
-  api.installed = [{ id: paper.name, name: 'daily-newspaper', display_name: 'Gazette', starters: [...paper.starters] }]
+it('previews starters without letting one be picked', async () => {
   const sheet = await details()
-  fireEvent.click(sheet.getByText(paper.starters[0].label))
-  await sheet.findByText('Open draft')
-  fireEvent.click(sheet.getByText('Add another copy'))
-  expect(sheet.getByRole('button', { name: 'Add agent' })).toBeTruthy()
-  fireEvent.click(sheet.getByText('Cancel'))
-  expect(sheet.getByRole('button', { name: 'Start chat' })).toBeTruthy()
+  fireEvent.click(sheet.getByRole('button', { name: 'Conversation starters' }))
+  expect(sheet.getByText(paper.starters[0].label)).toBeTruthy()
+  expect(sheet.queryByRole('button', { name: paper.starters[0].label })).toBeNull()
 })
-it('offers an installed copy its own starters, not those of a release it has not applied', async () => {
+it('shows an installed copy its own starters, not those of a release it has not applied', async () => {
   const own = { label: 'Weekly recap', prompt: 'Recap my week.' }
   fetchCatalog.mockResolvedValueOnce(Response.json([{ ...paper, version: '2.0' }]))
   api.installed = [{ id: paper.name, name: 'breakfast', version: '1.0', starters: [own] }]
-  api.chat.mockResolvedValue(true)
   const sheet = await details()
   expect(sheet.queryByText(paper.starters[0].label)).toBeNull()
-  fireEvent.click(sheet.getByRole('button', { name: own.label }))
-  fireEvent.click(sheet.getByRole('button', { name: 'Open draft' }))
-  await waitFor(() => expect(api.chat).toHaveBeenCalledExactlyOnceWith('breakfast', own.prompt))
+  expect(sheet.getByText(own.label)).toBeTruthy()
 })
-it('offers no starters on a recalled copy and drops one selected on another copy', async () => {
+it('shows no starters on a recalled copy, and those of the copy that is picked', async () => {
   const scroll = Element.prototype.scrollIntoView
   Element.prototype.scrollIntoView = vi.fn()
   onTestFinished(() => {
@@ -565,26 +653,22 @@ it('offers no starters on a recalled copy and drops one selected on another copy
     fireEvent.keyDown(sheet.getByRole('combobox', { name: 'Your copy' }), { key: 'ArrowDown' })
     fireEvent.click(await screen.findByRole('option', { name }))
   }
-  fireEvent.click(sheet.getByRole('button', { name: paper.starters[0].label }))
-  expect(sheet.getByRole('button', { name: 'Open draft' })).toBeTruthy()
+  expect(sheet.getByText(paper.starters[0].label)).toBeTruthy()
   await choose('Gone')
   expect(await sheet.findByText('Security problem')).toBeTruthy()
   expect(sheet.queryByText('Conversation starters')).toBeNull()
   expect(sheet.queryByText(paper.starters[0].label)).toBeNull()
   expect(sheet.getByRole('button', { name: 'Start chat' })).toBeTruthy()
   await choose('Active')
-  expect((await sheet.findByRole('button', { name: paper.starters[0].label })).getAttribute('aria-pressed')).toBe(
-    'false'
-  )
+  expect(await sheet.findByText(paper.starters[0].label)).toBeTruthy()
   expect(sheet.getByRole('button', { name: 'Start chat' })).toBeTruthy()
 })
 it('keeps the drawer open if the chat handoff is superseded', async () => {
   api.installed = [{ id: paper.name, name: 'breakfast', starters: [...paper.starters] }]
   api.chat.mockResolvedValue(false)
   const sheet = await details()
-  fireEvent.click(sheet.getByText(paper.starters[0].label))
-  fireEvent.click(sheet.getByText('Open draft'))
+  fireEvent.click(sheet.getByRole('button', { name: 'Start chat' }))
   await waitFor(() => expect(api.chat).toHaveBeenCalledOnce())
-  await waitFor(() => expect(sheet.getByRole<HTMLButtonElement>('button', { name: 'Open draft' }).disabled).toBe(false))
-  expect(sheet.getByRole('button', { name: paper.starters[0].label }).getAttribute('aria-pressed')).toBe('true')
+  await waitFor(() => expect(sheet.getByRole<HTMLButtonElement>('button', { name: 'Start chat' }).disabled).toBe(false))
+  expect(screen.getByRole('dialog').getAttribute('data-state')).toBe('open')
 })

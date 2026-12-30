@@ -3,6 +3,7 @@ import { hashKey, skipToken, useQuery, useQueryClient } from '@tanstack/react-qu
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
+import { getStatus } from '@/api/config'
 import { saveMcpServerEnabled } from '@/api/mcp'
 import {
   type CatalogAttempt,
@@ -12,7 +13,6 @@ import {
   updateCatalogProfile
 } from '@/api/profiles'
 import { hermesConfigKey } from '@/app/hooks/use-config-record'
-import { Button } from '@/components/ui/button'
 import { $pluginRecords } from '@/contrib/plugins-store'
 import { marketSkipKey } from '@/lib/market-skip-prefs'
 import { storedStringRecord } from '@/lib/storage'
@@ -22,16 +22,17 @@ import { agentOverviewQueries } from '../../agent-settings/overview-queries'
 import { pluginServersQueryKey } from '../connectors/data/keys'
 
 import {
-  AppPack,
   type AppPackActions,
   appPackConfigureHref,
   type AppPackDependency,
-  type AppPackOwner
+  type AppPackOwner,
+  useAppPack
 } from './app-pack'
 import { useAppPackCopy } from './app-pack-copy'
 import { withDesktopState } from './app-pack-dependencies'
 import { isAppPackOwner } from './app-pack-install'
 import type { AgentRecipe } from './catalog'
+import { missingRoute, needsNewerHermes } from './gateway-support'
 import { useMarketCopy } from './market-copy'
 import { saveMarketSkip } from './market-setup-choices'
 import { decisionKey, reportedPlugin, samePlugin, setupItems, updatePreview, validateSetup } from './market-setup-data'
@@ -118,7 +119,13 @@ function useDecisions(owner: AppPackOwner | null, id: string, items: AppPackDepe
 
 /** Only the open sheet reads setup. A new copy starts with no status, even
  * when a previous copy has a request in flight or a review open. */
-export function useMarketSetup(recipe: AgentRecipe, profile: string | undefined, market: Market) {
+export function useMarketSetup(
+  recipe: AgentRecipe,
+  profile: string | undefined,
+  market: Market,
+  busy: boolean,
+  onBusyChange: (busy: boolean) => void
+) {
   const copy = useMarketCopy()
   const labels = useAppPackCopy()
   const navigate = useNavigate()
@@ -179,7 +186,22 @@ export function useMarketSetup(recipe: AgentRecipe, profile: string | undefined,
     }
     return present(item)
   })
-  const needsReview = current.length > 0
+  // The gateway checks this too, but answers with the same error as for a broken package.
+  const { requiresHermes } = recipe
+  const hermes = useQuery({
+    queryKey: ['market-hermes', route?.connectionId],
+    queryFn: async () => (await getStatus(route)).version,
+    enabled: Boolean(requiresHermes && route && !profile),
+    networkMode: 'always',
+    retry: false,
+    gcTime: 0
+  })
+  /** Only a newer Hermes on that machine helps. Trying again cannot. */
+  const outdated =
+    market.outdated ||
+    (failed && missingRoute(query.error)) ||
+    (!profile && recipe.bundled && market.entries?.some(row => row.name === id) === false) ||
+    (!profile && needsNewerHermes(requiresHermes, hermes.data))
 
   function reviewUpdate() {
     const update =
@@ -210,11 +232,7 @@ export function useMarketSetup(recipe: AgentRecipe, profile: string | undefined,
     const pinned = recipe.plugins.some(row => row.ref)
     // Older catalog POST models forbid extra fields. Never replay a failed Add
     // without pins; only use the old shape on a missing setup route for a plain agent.
-    const legacy =
-      !pinned &&
-      /(?:^|\s)(?:404|405)(?::?\s*(?:\{"detail":\s*")?(?:Not Found|Method Not Allowed)(?:"\})?)?$/i.test(
-        query.error?.message ?? ''
-      )
+    const legacy = !pinned && missingRoute(query.error)
     const waiting = enabled && query.isPending
     const failed =
       (!enabled && Boolean(pinned || (profile && source)) && !market.receiptsPending && !market.error) ||
@@ -432,56 +450,47 @@ export function useMarketSetup(recipe: AgentRecipe, profile: string | undefined,
     )
   }
   const guidance = dependencies.filter(item => requiresCli(item) && hashKey([...key, decisionKey(item)]) === guide)
-  const panel = (busy: boolean, onBusyChange: (busy: boolean) => void) => (
-    <>
-      {pending && <p>{copy.requiredUpdate}</p>}
-      <AppPack
-        actions={actions}
-        busy={busy}
-        dependencies={dependencies}
-        failed={failed}
-        loading={waiting}
-        onBusyChange={onBusyChange}
-        owner={owner}
-        skills={recipe.skills}
-        update={preview}
-      />
-      {owner &&
-        guidance.map(item => (
-          <section key={decisionKey(item)}>
-            <h3>
-              {labels.needsConsent} · {item.title || item.name}
-            </h3>
-            <p role="status">
-              {copy.grants} <bdi>{market.machine}</bdi>
-            </p>
-            <code className="select-text wrap-anywhere" dir="ltr">
-              {grantCommand(item)}
-            </code>
-          </section>
-        ))}
-      {!owner && failed && (
-        <Button disabled={busy || query.isFetching} onClick={() => void query.refetch()} size="sm" variant="outline">
-          {copy.retry}
-        </Button>
-      )}
-      {notice?.route === hashKey(key) &&
-        notice.warnings.map(warning => (
-          <p key={warning} role="status">
-            {warning}
-          </p>
-        ))}
-    </>
-  )
-  function showsPanel() {
-    return Boolean(data || pinned || failed || recipe.skills.length || (profile && !legacy && source))
-  }
+  // An older machine has no setup for an added copy: its rows then only say what the agent declares.
+  const managed = Boolean(owner && !legacy)
+  const pack = useAppPack({
+    actions,
+    busy,
+    dependencies,
+    failed,
+    loading: waiting,
+    onBusyChange,
+    owner: managed ? owner : null,
+    update: preview
+  })
 
   return {
     owner: owner && isAppPackOwner(owner) ? owner : null,
-    panel: showsPanel() ? panel : undefined,
-    blocked: !profile && (waiting || failed || (pinned && !data)),
-    needsReview,
+    managed,
+    pack,
+    /** Permissions this machine can only grant from its command line. */
+    guides:
+      managed &&
+      guidance.map(item => (
+        <section key={decisionKey(item)}>
+          <h4>
+            {labels.needsConsent} · {item.title || item.name}
+          </h4>
+          <p role="status">
+            {copy.grants} <bdi>{market.machine}</bdi>
+          </p>
+          <code className="select-text wrap-anywhere" dir="ltr">
+            {grantCommand(item)}
+          </code>
+        </section>
+      )),
+    pendingUpdate: pending,
+    warnings: notice?.route === hashKey(key) ? notice.warnings : [],
+    waiting,
+    failed,
+    outdated,
+    retrying: query.isFetching,
+    retry: () => void query.refetch(),
+    blocked: !profile && (waiting || failed || outdated || Boolean(pinned && !data)),
     toolsets: data?.toolsets,
     off: owner ? current.filter(item => item.server?.enabled === false) : [],
     release: reviewedRelease()

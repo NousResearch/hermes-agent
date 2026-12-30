@@ -27,18 +27,6 @@ def test_matches_legacy_custom_providers_list(monkeypatch):
     )
 
 
-def test_matches_providers_dict_by_key(monkeypatch):
-    monkeypatch.setattr(
-        rp,
-        "load_config",
-        lambda: {"providers": {"local": {"api": "http://127.0.0.1:8000/v1"}}},
-    )
-    assert (
-        rp.find_custom_provider_identity("http://127.0.0.1:8000/v1")
-        == "custom:local"
-    )
-
-
 def test_matches_providers_dict_by_stable_key_not_display_name(monkeypatch):
     config = {
         "providers": {

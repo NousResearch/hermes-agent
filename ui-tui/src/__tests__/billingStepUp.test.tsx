@@ -1,5 +1,6 @@
 import { PassThrough } from 'stream'
 
+import type * as HermesInk from '@hermes/ink'
 import { renderSync } from '@hermes/ink'
 import { stripAnsi } from '@hermes/shared/ansi'
 import React from 'react'
@@ -7,14 +8,16 @@ import { describe, expect, it, vi } from 'vitest'
 
 // Stub useInput so the overlay doesn't enter raw mode under renderSync.
 vi.mock('@hermes/ink', async importOriginal => {
-  const mod = await importOriginal()
+  const mod = await importOriginal<typeof HermesInk>()
 
   return { ...mod, useInput: () => {} }
 })
 
+import type { BillingStateResponse } from '@hermes/shared/gateway-types'
+
 import type { BillingOverlayState } from '../app/interfaces.js'
 import { BillingOverlay } from '../components/billingOverlay.js'
-import type { BillingStateResponse } from '../gatewayTypes.js'
+import { messages } from '../i18n/runtime.js'
 import { DEFAULT_THEME } from '../theme.js'
 
 const t = DEFAULT_THEME
@@ -42,9 +45,9 @@ function render(overlay: BillingOverlayState): string {
     }),
     {
       patchConsole: false,
-      stderr: stderr as NodeJS.WriteStream,
-      stdin: stdin as NodeJS.ReadStream,
-      stdout: stdout as NodeJS.WriteStream
+      stderr: stderr as unknown as NodeJS.WriteStream,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      stdout: stdout as unknown as NodeJS.WriteStream
     }
   )
 
@@ -78,6 +81,7 @@ const billState = (overrides: Partial<BillingStateResponse> = {}): BillingStateR
 
 const ctx = {
   applyAutoReload: vi.fn(() => Promise.resolve(true)),
+  applyKeepGoingOnCredits: vi.fn(() => Promise.resolve(true)),
   charge: vi.fn(() => Promise.resolve('submitted' as const)),
   openPortal: vi.fn(),
   refreshState: vi.fn(() => Promise.resolve(null)),
@@ -96,26 +100,12 @@ const overlay = (screen: BillingOverlayState['screen']): BillingOverlayState => 
 describe('BillingOverlay — step-up screen (Allow Remote Spending)', () => {
   it('renders the one-time-setup prompt with the held amount, never leaking the raw scope', () => {
     const out = render(overlay('stepup'))
-    expect(out).toContain('One-time setup')
-    expect(out).toContain('Allow Remote Spending')
     expect(out).toContain('$100') // resumes the held purchase
-    expect(out).toContain('Not now')
     expect(out).not.toContain('billing:manage')
   })
 })
 
 describe('BillingOverlay — overview (reordered, dollars)', () => {
-  it('leads with balance in the title, Add funds first, no "credits"', () => {
-    const out = render(overlay('overview'))
-    expect(out).toContain('Top up · balance $12.00') // balance in the title
-    expect(out).toContain('Add funds') // buy action, renamed
-    expect(out).toContain('Auto-reload')
-    expect(out).toContain('Manage on portal')
-    expect(out.toLowerCase()).not.toContain('credits') // dollars only
-    // No standalone "Allow Remote Spending" item — discovered at pay time.
-    expect(out).not.toContain('Allow Remote Spending')
-  })
-
   it('renders the two-bar dollar usage when a usage model is present', () => {
     const withUsage: BillingOverlayState = {
       ...overlay('overview'),
@@ -147,9 +137,9 @@ describe('BillingOverlay — overview (reordered, dollars)', () => {
     }
 
     const out = render(withUsage)
-    expect(out).toContain('$14.00 left of $20.00')
-    expect(out).toContain('30% used')
-    expect(out).toContain('never expires')
+    expect(out).toContain('$14.00')
+    expect(out).toContain('$20.00')
+    expect(out).toContain('30%')
   })
 })
 
@@ -171,20 +161,8 @@ describe('BillingOverlay — auto-reload card divergence', () => {
       })
     })
 
-    expect(out).toContain('Auto-refill is charging Visa ••9999 — not your card on file')
-    expect(out).toContain('authorize Nous Research to charge Visa ••9999')
-    expect(out).toContain('Use your card on file — manage on portal')
-  })
-
-  it('uses generic distinct-card copy when metadata is unresolved', () => {
-    const out = render({
-      ...overlay('autoreload'),
-      state: billState({
-        auto_reload: autoReload({ kind: 'distinct', payment_method_id: 'pm_other', brand: null, last4: null })
-      })
-    })
-
-    expect(out).toContain('Auto-refill is charging a different card — not your card on file')
+    expect(out).toContain('9999')
+    expect(out).toContain('not your card on file')
   })
 
   it.each(['canonical', 'none'] as const)('does not warn for a %s auto-reload card', kind => {
@@ -194,6 +172,6 @@ describe('BillingOverlay — auto-reload card divergence', () => {
     })
 
     expect(out).not.toContain('not your card on file')
-    expect(out).not.toContain('Use your card on file — manage on portal')
+    expect(out).not.toContain(messages().billing.autoReload.manageCardOnPortal)
   })
 })

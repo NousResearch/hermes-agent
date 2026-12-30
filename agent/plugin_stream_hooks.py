@@ -27,7 +27,7 @@ _STOP = object()
 class _ConsumerDispatcher:
     hook_name: str
     callback: Callable[..., Any]
-    events: "queue.Queue[tuple[contextvars.Context, dict[str, Any]] | object]"
+    events: queue.Queue[tuple[contextvars.Context, dict[str, Any]] | object]
     thread: threading.Thread | None = None
 
 
@@ -39,7 +39,7 @@ def _callback_name(callback: Callable[..., Any]) -> str:
     return getattr(callback, "__name__", repr(callback))
 
 
-def _put_drop_oldest(events: "queue.Queue[Any]", item: Any) -> bool:
+def _put_drop_oldest(events: queue.Queue[Any], item: Any) -> bool:
     """put_nowait; on a full queue evict the oldest pending event and retry once."""
     try:
         events.put_nowait(item)
@@ -81,6 +81,7 @@ def _worker(dispatcher: _ConsumerDispatcher) -> None:
                 get_plugin_manager()._report_hook_failure(dispatcher.hook_name, dispatcher.callback, payload, exc)
         finally:
             dispatcher.events.task_done()
+        item = context = payload = None  # waiting for the next event must not pin this one's payload
 
 
 def _registered_callbacks(hook_name: str) -> tuple[Callable[..., Any], ...]:
@@ -154,14 +155,26 @@ def has_reasoning_stream_observer_hooks() -> bool:
 
 
 def stream_reasoning_deltas_enabled() -> bool:
-    """Return True only when the user opted plugins into reasoning deltas."""
+    """Return True only when the user opted plugins into reasoning deltas.
+
+    Read-only scalar lookup: skips ``load_config()``'s deepcopy. Callers on the token path
+    should still cache the result per stream (``_fire_reasoning_delta`` does)."""
     try:
         from hermes_cli import config as config_mod
-        config = config_mod.load_config()
+        config = config_mod.load_config_readonly()
         return bool(config_mod.cfg_get(config, "plugins", "stream_reasoning_deltas", default=False))
     except Exception:
         logger.debug("failed to read plugins.stream_reasoning_deltas", exc_info=True)
         return False
+
+
+def stop_dispatchers_of(callbacks: list[Callable[..., Any]]) -> None:
+    """End the workers of *callbacks*, whose plugins are unloaded, without waiting for a call in progress."""
+    gone = {id(callback) for callback in callbacks}
+    with _dispatcher_lock:
+        stale = [_dispatchers.pop(key) for key in list(_dispatchers) if key[1] in gone]
+    for dispatcher in stale:
+        _put_drop_oldest(dispatcher.events, _STOP)
 
 
 def shutdown_plugin_stream_hook_dispatcher(timeout: float = 1.0) -> None:

@@ -461,6 +461,7 @@ function TouchUserBubble({
 }: TouchUserBubbleProps) {
   const copy = useI18n().t.assistant.thread
   const aui = useAui()
+  const takesEdits = useAuiState(s => s.thread.capabilities.edit)
   const { isTap, onPress } = useTapPress()
   const stopOrRestore = showStop || showRestore
   const clusterRoom = canReply && stopOrRestore ? 'pr-22' : (canReply || stopOrRestore) && 'pr-11'
@@ -480,7 +481,7 @@ function TouchUserBubble({
       <div
         className={cn(className, 'cursor-text')}
         data-selectable-text="true"
-        onClick={editable ? editOnTap : undefined}
+        onClick={editable && takesEdits ? editOnTap : undefined}
         onPointerDown={onPress}
       >
         {children}

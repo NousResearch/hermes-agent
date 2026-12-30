@@ -43,21 +43,34 @@ _MARKED_RE = re.compile(f"{_MARK}(\\d+){_MARK}")
 _ESCAPED_BREAK_WORD_RE = re.compile(r"(\\[nrtbf])([A-Za-z0-9][A-Za-z0-9_./+=~-]{9,}+)")
 _JSON_STRING = r'"(?:[^"\\]|\\.)*+"'
 _JSON_STRING_RE = re.compile(_JSON_STRING)
-_JSON_START_RE = re.compile(r"\s*[{\[]")
+_JSON_START_RE = re.compile(r"\s*[{\[\"]")
 # Neighbouring strings of one list; the name of an object's next field is not one of them.
 _JSON_STRINGS_RE = re.compile(rf"{_JSON_STRING}(?:\s*,\s*{_JSON_STRING}(?!\s*:))*+")
+_KEY_WORD_RE = re.compile("PRIVATE|KEY")  # one of the two is whole when a marker is split over two strings
 _KEY_ARMOR_RE = re.compile(r"-----(BEGIN|END)[A-Z ]*PRIVATE KEY(?: BLOCK)?-----")
 # A full line of a key's base64: 40 or more characters with a digit and six capitals. Few capitals: a path. Pure
 # hex: a digest.
 _KEY_RUN_RE = re.compile(
     r"(?<![A-Za-z0-9+/=])(?=(?:[a-z0-9+/=]*+[A-Z]){6})(?=[A-Za-z+/=]*+[0-9])(?![0-9A-Fa-f]++(?![G-Zg-z+/=]))"
     r"[A-Za-z0-9+/=]{40,}+")
-# What may stand between it and the only armor line of a list that was cut: a header, a blank line or, before END,
-# the short last line.
-_KEY_HEADER_RE = re.compile(r"(?:(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset):.*)?")
-_KEY_LAST_LINE_RE = re.compile(r"[A-Za-z0-9+/=]{1,39}")
-# A flag's neighbour in a list that is a name or a type (an option table), not a value.
-_PLAIN_WORDS_RE = re.compile(r'"[a-z]+(?:[_-][a-z]+)*(?:\[\])?"')
+# One line of a key as a file, a search hit, a quote, a diff or source code shows it: a line number or a quote mark,
+# the base64, a closing quote. A key's header and a blank line count, with no base64.
+_KEY_LINE_RE = re.compile(
+    r"\s*+(?:(?:[\w./-]+[:-])?\d{1,7}(?:[ \t]*+[|:)-]|\s))?[\s>|#*\"'`-]*+"
+    r"(?:(?P<base64>[A-Za-z0-9+/=]*+)(?:\\[nrt])*+[\"'`]?[\s,;+\\]*+"
+    r"|(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset):.*)", re.DOTALL)
+_LINE_RE = re.compile(r"[^\r\n]*+(?:\r\n|\r|\n)|[^\r\n]++")
+_KEY_LINE_WIDTHS = (64, 70, 76)  # PEM, OpenSSH, PGP
+_KEY_LINE_MASK = "[REDACTED PRIVATE KEY]"
+# A row of an option table, as opposed to a command: the flag comes first, or right after its short form, and its
+# neighbour is a name or a type.
+_OPTION_ROW_START_RE = re.compile(r'\[\s*(?:"-[A-Za-z]"\s*,\s*)?\Z')
+_PLAIN_WORDS_RE = re.compile(r'"[A-Z]?[a-z]+(?:[_-][a-z]+)*(?:\[\])?"')
+# The same inside one text: a flag with its aligned help sentence, and a declaration that names its parameter
+# (``@click.option("--token", "access_token")``).
+_DOCUMENTED_FLAG_RE = re.compile(
+    r"(?<![\w-])--[a-z][a-z-]*+(?=[ \t]{2,}[A-Z][a-z]+ [a-z]+\b)"
+    r"|(?<=\([\"'])--[a-z][a-z-]*+(?=([\"']),\s*\1[a-z]+(?:_[a-z]+){0,2}\1\s*[,)])")
 _SURROGATE_RE = re.compile("[\ud800-\udfff]")
 _JSON_DECODER = json.JSONDecoder()
 
@@ -77,6 +90,8 @@ def _mask(text: str, mask_plain) -> str:
             _, end = _JSON_DECODER.raw_decode(text, start)
         except (ValueError, RecursionError):
             break
+        if text[start] == '"' and (pos or text[end:].strip()):
+            break  # a text that opens with a quotation, not one JSON string
         out += [text[pos:start], _mask_document(text[start:end])]
         pos = end
     return "".join([*out, mask_plain(text[pos:])])
@@ -92,62 +107,93 @@ def _mask_document(document: str) -> str:
         if raw not in seen:
             value = json.loads(raw)
             masked = _mask(value, _mask_field)
-            # Half of a surrogate pair can only be written as an escape: raw, it is no valid UTF-8.
-            ascii_only = raw.isascii() or _SURROGATE_RE.search(masked) is not None
-            seen[raw] = raw if masked == value else json.dumps(masked, ensure_ascii=ascii_only)
+            seen[raw] = raw if masked == value else _spell(masked, raw)
         return seen[raw]
 
     # The two rules that look across strings check the setting here; the redactor does it for a single string.
-    if "PRIVATE KEY" in document and _redact_enabled():
+    if _KEY_WORD_RE.search(document) and _redact_enabled():
         document = _JSON_STRINGS_RE.sub(_mask_key_lines, document)
     masked = _JSON_STRING_RE.sub(mask_string, document)
     # An argument list keeps a flag and its value in two strings, so only the document shows the pair.
     return _CLI_SECRET_ARGV_RE.sub(_mask_argument, masked) if '"-' in masked and _redact_enabled() else masked
 
 
+def _spell(value: str, raw: str) -> str:
+    """``value`` as a JSON string in place of ``raw``. Half of a surrogate pair can only be written as an escape:
+    raw, it is no valid UTF-8."""
+    return json.dumps(value, ensure_ascii=raw.isascii() or _SURROGATE_RE.search(value) is not None)
+
+
 def _mask_key_lines(match: re.Match[str]) -> str:
-    """A list of strings with the body of a private key that is spread over them masked."""
-    if "PRIVATE KEY" not in match.group():
+    """A list of strings with the body of a private key that is spread over them masked. The strings are read as
+    one text: an item can hold one line of the key or several."""
+    if not _KEY_WORD_RE.search(match.group()):
         return match.group()
-    body = _key_body([json.loads(raw) for raw in _JSON_STRING_RE.findall(match.group())])
-    position = itertools.count()
-    return _JSON_STRING_RE.sub(
-        lambda m: '"[REDACTED PRIVATE KEY]"' if next(position) in body else m.group(), match.group())
+    items = [_LINE_RE.findall(json.loads(raw)) or [""] for raw in _JSON_STRING_RE.findall(match.group())]
+    # Where a line can be split over two items: the edges of an item of several lines.
+    edges: set[int] = set()
+    lines: list[str] = []
+    for item in items:
+        if len(item) > 1:
+            edges |= {len(lines), len(lines) + len(item) - 1}
+        lines += item
+    body = _key_body(lines, edges)
+    rest, position = iter(items), itertools.count()
+
+    def mask_item(string: re.Match[str]) -> str:
+        item = next(rest)
+        hits = [next(position) in body for _ in item]
+        if not any(hits):
+            return string.group()
+        masked = _KEY_LINE_MASK if all(hits) else "".join(
+            _KEY_LINE_MASK + line[len(line.rstrip("\r\n")):] if hit else line for hit, line in zip(hits, item))
+        return _spell(masked, string.group())
+
+    return _JSON_STRING_RE.sub(mask_item, match.group())
 
 
-def _key_body(lines: list[str]) -> set[int]:
+def _key_body(lines: list[str], edges: set[int]) -> set[int]:
     """The positions of a key's lines: between a BEGIN and an END line or, in a list that was cut and has only one
     of the two, next to it."""
+    # The two halves of a split line count as the whole line: a marker, or a line of a key by its width. A word after
+    # a full line is no half.
+    whole_lines = list(lines)
+    for left in {left for at in edges for left in (at - 1, at) if 0 <= left < len(lines) - 1}:
+        whole = lines[left] + lines[left + 1]
+        if not lines[left].endswith(("\r", "\n")) and (
+                len(whole.strip()) in _KEY_LINE_WIDTHS or not _KEY_ARMOR_RE.search(lines[left])
+                and not _KEY_ARMOR_RE.search(lines[left + 1]) and _KEY_ARMOR_RE.search(whole)):
+            whole_lines[left] = whole_lines[left + 1] = whole
+    # The base64 of each line; None for a line that is no part of a key.
+    base64 = [found["base64"] or "" if (found := _KEY_LINE_RE.fullmatch(line)) else None for line in whole_lines]
     body: set[int] = set()
     begin: int | None = None
-    for at, line in enumerate(lines):
+    for at, line in enumerate(whole_lines):
         for kind in _KEY_ARMOR_RE.findall(line):
-            if kind == "END":
-                body.update(_partial_key_body(lines, at, -1) if begin is None else _whole_key_body(lines, begin, at))
-                begin = None
-            else:
-                if begin is not None:
-                    body.update(_partial_key_body(lines, begin, 1))
-                begin = at
-    if begin is not None:
-        body.update(_partial_key_body(lines, begin, 1))
+            body.update(_run_next_to(base64, edges, at, 1 if kind == "BEGIN" else -1))
+            if kind == "END" and begin is not None:
+                body.update(_whole_key_body(lines, base64, begin, at))
+            begin = at if kind == "BEGIN" else None
     return body
 
 
-def _whole_key_body(lines: list[str], begin: int, end: int) -> list[int]:
-    """Every line but prose, if one of them holds a key line: two search hits can quote the markers too."""
+def _whole_key_body(lines: list[str], base64: list[str | None], begin: int, end: int) -> list[int]:
+    """Everything between the two markers if it reads as one key, however short its lines are. Two search hits or
+    source code can quote the markers too: there only a line about as wide as a key's counts."""
     between = range(begin + 1, end)
-    text = {at for at in between if _KEY_RUN_RE.search(lines[at])}
-    return [at for at in between if at in text or " " not in lines[at].strip()] if text else []
+    runs = [run for at in between if (run := base64[at]) is not None]
+    if len(runs) == len(between) and _KEY_RUN_RE.search("".join(runs)):
+        return list(between)
+    return [at for at in between if (wide := _KEY_RUN_RE.search(lines[at])) and len(wide.group()) >= 60]
 
 
-def _partial_key_body(lines: list[str], armor: int, step: int) -> range:
+def _run_next_to(base64: list[str | None], edges: set[int], armor: int, step: int) -> range:
+    """The full key lines next to a marker, with the headers, blank lines and split lines between them."""
     last, at = armor, armor + step
-    while 0 <= at < len(lines):
-        line = lines[at].strip()
-        if _KEY_RUN_RE.fullmatch(line):
+    while 0 <= at < len(base64) and (run := base64[at]) is not None:
+        if _KEY_RUN_RE.fullmatch(run) or at in edges and last != armor and (len(run) >= 16 or run.endswith("=")):
             last = at
-        elif not (_KEY_HEADER_RE.fullmatch(line) or at == armor - 1 and _KEY_LAST_LINE_RE.fullmatch(line)):
+        elif run and at not in edges and at != armor - 1:  # before END: the short last line
             break
         at += step
     return range(armor + 1, last + 1) if step > 0 else range(last, armor)
@@ -157,7 +203,10 @@ def _mask_argument(match: re.Match[str]) -> str:
     value = match.group("value")
     # ``docker login`` in one list and ``-p`` in an object further on are not one command.
     crosses_object = re.search(r"[{}]", _JSON_STRING_RE.sub("", match.group("flag"))) is not None
-    if value[0] != '"' or crosses_object or _PLAIN_WORDS_RE.fullmatch(value):
+    # Only the text just before the flag is looked at, so a long list stays linear.
+    option_row = match.group("flag").startswith('"-') and _OPTION_ROW_START_RE.search(
+        match.string[max(0, match.start() - 40):match.start()])
+    if value[0] != '"' or crosses_object or option_row and _PLAIN_WORDS_RE.fullmatch(value):
         return match.group()
     return _mask_flag_value(match, lambda _value: '"***"')
 
@@ -181,6 +230,8 @@ def _mask_plain(text: str) -> str:
 
     # A text that already holds the stand-in is masked whole: a kept value could not be told apart.
     held = _LONE_BASE64_JSON_RE.sub(hold, text) if "eyJ" in text and _MARK not in text else text
+    if "--" in held and _MARK not in text:
+        held = _DOCUMENTED_FLAG_RE.sub(hold, held)
     masked = _redact(held)
     if "\\" in masked:
         masked = _ESCAPED_BREAK_WORD_RE.sub(mask_word, masked)

@@ -615,10 +615,12 @@ def _redact_secret_source_content(content: Any, *, key_shapes: bool = False) -> 
     return content
 
 
-# Tools Hermes ships that hand back text from outside (chat messages, a terminal pane, what an image shows) without
-# running the redactor. Its other tools mask their output themselves, or return the agent's own words and skills,
-# which it edits by quoting them and so has to see unchanged.
-_UNMASKED_SHIPPED_TOOLS = frozenset({"discord", "discord_admin", "read_terminal", "video_analyze", "vision_analyze"})
+# Tools Hermes ships that hand back text from outside (chat messages, a terminal pane, a page in the preview, a
+# window's controls, what an image shows) without running the redactor. Its other tools mask their output themselves,
+# or return the agent's own words and skills, which it edits by quoting them and so has to see unchanged.
+_UNMASKED_SHIPPED_TOOLS = frozenset({
+    "computer_use", "desktop_preview", "discord", "discord_admin", "drive_preview", "read_terminal", "read_window_below",
+    "video_analyze", "vision_analyze"})
 
 
 def _needs_key_masking(name: str) -> bool:

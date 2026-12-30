@@ -13,8 +13,12 @@ import time
 import pytest
 
 # Each registers the tools Hermes ships under its name.
+import tools.computer_use_tool
 import tools.discord_tool
+import tools.drive_preview_tool
+import tools.preview_tool
 import tools.read_terminal_tool
+import tools.read_window_tool
 import tools.terminal_tool
 import tools.todo_tool
 import tools.vision_tools
@@ -140,7 +144,8 @@ def test_a_result_that_holds_the_stand_in_is_masked_whole(served_tools):
     assert cursor not in row and GITHUB_KEY not in row
 
 
-@pytest.mark.parametrize("name", ["discord", "discord_admin", "read_terminal", "vision_analyze", "video_analyze"])
+@pytest.mark.parametrize("name", ["discord", "discord_admin", "read_terminal", "vision_analyze", "video_analyze",
+                                  "desktop_preview", "drive_preview", "read_window_below", "computer_use"])
 def test_a_shipped_tool_that_returns_outside_text_unmasked_is_masked(name):
     assert registry.is_builtin(registry.get_entry(name))
 
@@ -298,6 +303,102 @@ def test_a_lone_key_marker_does_not_mask_its_neighbours(served_tools):
 ], ids=["word", "type", "name", "another-object"])
 def test_a_word_next_to_a_flag_in_a_list_is_kept(served_tools, row):
     assert _masked(json.dumps({"options": [row]})) == json.dumps({"options": [row]})
+
+
+@pytest.mark.parametrize("number", ["{}|", "{}: ", "  {} | ", "{}\t", "key.pem:{}:", "key.pem-{}-"])
+@pytest.mark.parametrize("cut", ["whole", "head", "tail"])
+def test_a_numbered_private_key_list_is_masked(served_tools, number, cut):
+    _assert_key_list_masked([number.format(n) + line for n, line in enumerate(_key_lines(), 1)], cut)
+
+
+@pytest.mark.parametrize("mark", ["> {}", "> > {}", "# {}", " * {}", "-{}", "+{}", '"{}\\n"', "'{}',", '    "{}\\n" +'])
+@pytest.mark.parametrize("cut", ["whole", "head", "tail"])
+def test_a_quoted_private_key_list_is_masked(served_tools, mark, cut):
+    _assert_key_list_masked([mark.format(line) for line in _key_lines()], cut)
+
+
+def _assert_key_list_masked(lines, cut):
+    lines = {"whole": lines, "head": lines[:3], "tail": lines[1:]}[cut]
+
+    masked = json.loads(_masked(json.dumps(["$ show", *lines, "done"])))
+
+    assert masked == ["$ show", *[line if "PRIVATE KEY" in line else REDACTED_LINE for line in lines], "done"]
+
+
+@pytest.mark.parametrize("width", [16, 32])
+def test_a_private_key_with_short_lines_is_masked(served_tools, width):
+    begin, *body, end = _key_lines()
+    text = "".join(body)
+    lines = [begin, *[text[at:at + width] for at in range(0, len(text), width)], end]
+
+    assert json.loads(_masked(json.dumps(lines))) == [begin, *[REDACTED_LINE] * (len(lines) - 2), end]
+
+
+@pytest.mark.parametrize("cut", ["whole", "head", "tail"])
+def test_a_private_key_in_chunks_that_split_its_lines_is_masked(served_tools, cut):
+    begin, first, second, last, end = _key_lines()
+    lines = {"whole": [begin, first, second, first, last, end], "head": [begin, first, second, first],
+             "tail": [first, second, first, last, end]}[cut]
+    text = "\n".join(["$ show the file", *lines, "exit status 0", "bye"])
+
+    for size in range(66, 160):
+        masked = "".join(json.loads(_masked(json.dumps([text[at:at + size] for at in range(0, len(text), size)]))))
+
+        assert not any(line[at:at + 16] in masked for line in (first, second) for at in range(len(line) - 15)), size
+        assert masked.startswith("$ show the file\n") and masked.endswith("exit status 0\nbye")
+
+
+def test_the_last_chunk_of_a_cut_private_key_is_masked_and_a_word_after_it_kept(served_tools):
+    begin, first, second, *_ = _key_lines()
+
+    assert json.loads(_masked(json.dumps([f"{begin}\n{first}\n{second[:30]}"]))) == [f"{begin}\n" + "\n".join([REDACTED_LINE] * 2)]
+    assert json.loads(_masked(json.dumps([f"{begin}\n{first}", "done"])))[1] == "done"
+    assert json.loads(_masked(json.dumps([f"$ show\n{begin}", first, "done"]))) == [f"$ show\n{begin}", REDACTED_LINE, "done"]
+
+
+def test_a_key_line_between_notes_and_both_markers_is_masked(served_tools):
+    begin, first, *_, end = _key_lines()
+    lines = [begin, "the first line:", f"body = {first}", "and so on", end]
+
+    assert json.loads(_masked(json.dumps(lines))) == [*lines[:2], REDACTED_LINE, *lines[3:]]
+
+
+def test_source_code_that_names_both_key_markers_is_kept(served_tools):
+    begin, *_, end = _key_lines()
+    name = "EncryptedPKCS8PrivateKeyInformationStreamDecoder"
+    for code in ([f'if (pem.startsWith("{begin}")) {{', f"  return new {name}(", "    options", "  );", "}",
+                  f'if (pem.endsWith("{end}")) {{'],
+                 [f'BEGIN = "{begin}"', f"decoder = {name}", "", f'END = "{end}"'],
+                 [f"# {begin}", f"from keys import {name}", f"# {end}"]):
+        assert _masked(json.dumps(code)) == json.dumps(code)
+
+
+@pytest.mark.parametrize("args", [["app", "--password"], ["app", "--verbose", "--password"], ["docker", "login", "-p"]])
+def test_a_passphrase_in_a_command_is_masked(served_tools, args):
+    phrase = "-".join(["correct", "horse", "battery", "staple"])
+
+    assert json.loads(_masked(json.dumps([*args, phrase]))) == [*args, "***"]
+
+
+def test_documentation_of_a_credential_flag_is_kept(served_tools):
+    flag = "--" + "token"
+    word = "authentication" + "_token"
+    for doc in ([[flag, "String"], ["-t", flag, "String[]"]], f'@click.option("{flag}", "{word}")',
+                f"@click.option('{flag}', '{word}', help='x')", f"  {flag}  Authentication token to use"):
+        assert _masked(json.dumps({"doc": doc})) == json.dumps({"doc": doc})
+        assert isinstance(doc, list) or _masked(doc) == doc
+
+    for text in (f"app {flag}  {OPAQUE} next", f"app {flag} Correcthorsebattery now", f'run("{flag}", "{OPAQUE}")'):
+        assert _masked(text) != text
+
+
+@pytest.mark.parametrize("space", ["", "\n"])
+def test_a_result_that_is_one_json_string_stays_valid(served_tools, space):
+    masked = _masked(json.dumps("run --password=" + OPAQUE) + space)
+
+    assert OPAQUE not in masked and json.loads(masked).startswith("run --password=")
+    assert GITHUB_KEY not in _masked(f'"Export" {GITHUB_KEY}')
+    assert OPAQUE not in _masked(f'"--password", "{OPAQUE}"')  # no single string: the pair is read as one text
 
 
 def test_a_password_in_a_url_is_masked_and_a_signed_link_is_kept(served_tools):

@@ -1147,6 +1147,28 @@ async def test_forward_and_reply_to_a_forward_carry_the_forwarded_text(adapter, 
     event = adapter.handle_message.await_args.args[0]
     assert event.text == "/stop\ndisk full" and event.get_command() is None
 
+    voice = _forward("", 71)
+    voice.channel, voice.mentions, voice.created_at = channel, [], datetime.now(UTC)
+    clip = SimpleNamespace(id=9, filename="v.ogg", content_type="audio/ogg", size=1, url="https://cdn/v.ogg")
+    voice.message_snapshots[0].attachments = [clip]
+    monkeypatch.setattr(adapter, "_collect_attachment_media", collect := AsyncMock(return_value=([], [], [], None)))
+    await adapter._handle_message(voice)
+    assert not adapter.handle_message.await_args.args[0].allow_gateway_control  # nor may its speech answer a prompt
+    quote = make_message(channel=channel, content="who is this?")
+    quote.reference = SimpleNamespace(message_id=71, resolved=voice, type=SimpleNamespace(name="default"))
+    await adapter._handle_message(quote)
+    assert clip not in collect.await_args.args[0]  # and quoting it does not make it the user's speech
+
+    picture = _forward("", 72)
+    picture.message_snapshots[0].attachments = [SimpleNamespace(id=10, filename="p.png", content_type="image/png", size=1,
+                                                                url="https://cdn/p.png")]
+    collect.side_effect = lambda files, _others: ([f.url for f in files], [f.content_type for f in files], [None] * len(files), None)
+    answer = make_message(channel=channel, content="yes")
+    answer.reference = SimpleNamespace(message_id=72, resolved=picture, type=SimpleNamespace(name="default"))
+    await adapter._handle_message(answer)
+    event = adapter.handle_message.await_args.args[0]
+    assert (event.typed_text, event.media_origin) == ("yes", {"https://cdn/p.png": "quoted"})  # not the answer's own file
+
     reply = make_message(channel=channel, content="what does this mean?")
     reply.reference = SimpleNamespace(message_id=70, resolved=_forward("deploy at 5pm", 70),
                                       type=SimpleNamespace(name="default"))
@@ -1158,7 +1180,7 @@ async def test_forward_and_reply_to_a_forward_carry_the_forwarded_text(adapter, 
 
 @pytest.mark.asyncio
 async def test_backfill_reads_forwards_embeds_and_the_thread_starter(adapter, monkeypatch):
-    monkeypatch.setenv("DISCORD_ALLOW_BOTS", "all")
+    monkeypatch.delenv("DISCORD_ALLOW_BOTS", raising=False)  # the default leaves other bots out, but not the starter
     alice = SimpleNamespace(id=56, display_name="Alice", name="Alice", bot=False)
     monitor = SimpleNamespace(id=60, display_name="Monitor", name="Monitor", bot=True)
     alert = make_history_message(author=monitor, content="", msg_id=500)
@@ -1178,3 +1200,5 @@ async def test_backfill_reads_forwards_embeds_and_the_thread_starter(adapter, mo
     assert "(thread starter) [Monitor [bot]] CI failed main is red" in result
     assert "[Alice] [Forwarded] logs from staging" in result
     assert result.index("thread starter") < result.index("logs from staging")
+    # A forum post's opening message is in the thread itself, so it is not repeated as the starter.
+    assert "thread starter" not in await adapter._fetch_channel_context(thread, before=SimpleNamespace(id=500))

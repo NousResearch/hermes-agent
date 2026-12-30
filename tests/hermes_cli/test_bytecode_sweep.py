@@ -13,6 +13,8 @@ updaters).
 
 from pathlib import Path
 
+import pytest
+
 from hermes_cli import main as hermes_main
 from hermes_cli import main_web_build
 
@@ -78,3 +80,176 @@ def test_clear_plugin_bytecode_removes_nested_caches(tmp_path):
     assert not nested.exists()
 
 
+
+
+def test_a_package_the_checkout_moved_leaves_no_directory_behind(monkeypatch, tmp_path):
+    """Git removes a moved package's files but keeps its directory while ``__pycache__`` is in it;
+    the sweep emptied it, and the empty directory imported as a namespace package that hid the
+    package's new location. A directory that still holds a user's file is kept."""
+    import subprocess
+
+    repo = tmp_path / "repo"
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+    (repo / "pkg" / "sub").mkdir(parents=True)
+    (repo / "notes").mkdir()
+    for rel in ("pkg/__init__.py", "pkg/sub/__init__.py", "notes/__init__.py", "kept.py"):
+        (repo / rel).write_text("x = 1\n", encoding="utf-8")
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "test@example.invalid")
+    git("config", "user.name", "Test")
+    git("add", ".")
+    git("commit", "-qm", "flat")
+    flat = git("rev-parse", "HEAD")
+    (repo / "src").mkdir()
+    git("mv", "pkg", "src/pkg")
+    git("rm", "-q", "notes/__init__.py")
+    git("commit", "-qm", "move pkg under src")
+    git("checkout", "-q", "--detach", flat)
+    monkeypatch.setattr(hermes_main, "PROJECT_ROOT", repo)
+    hermes_main._sweep_stale_bytecode_if_checkout_changed()
+    for cache in ("pkg/__pycache__", "pkg/sub/__pycache__", "notes/__pycache__"):
+        (repo / cache).mkdir()
+        (repo / cache / "m.cpython-311.pyc").write_bytes(b"stale")
+    (repo / "notes" / "mine.txt").write_text("user file\n", encoding="utf-8")
+    git("checkout", "-q", "main")
+    assert (repo / "pkg" / "sub").is_dir(), "sanity: git leaves the directory while __pycache__ is in it"
+
+    hermes_main._sweep_stale_bytecode_if_checkout_changed()
+
+    assert not (repo / "pkg").exists()
+    assert (repo / "notes" / "mine.txt").is_file()
+    assert (repo / "src" / "pkg" / "sub" / "__init__.py").is_file()
+
+
+def test_a_sweep_that_cannot_list_dropped_files_keeps_the_old_fingerprint(monkeypatch, tmp_path):
+    """A failed ``git diff`` used to count as "nothing to prune", and the new fingerprint then hid the
+    old commit from every later sweep. The old fingerprint stays, so the next launch retries."""
+    import subprocess
+
+    from hermes_cli import main_web_build as build
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.email=t@e.invalid", "-c", "user.name=T", "commit", "-q",
+                    "--allow-empty", "-m", "c"], cwd=repo, check=True)
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True,
+                          text=True).stdout.strip()
+    recorded = f"git:refs/heads/main:{head}"
+    (repo / build._BYTECODE_FINGERPRINT_FILE).write_text(recorded, encoding="utf-8")
+    (repo / ".git" / "refs" / "heads" / "main").write_text("b" * 40 + "\n", encoding="utf-8")
+    monkeypatch.setattr(hermes_main, "PROJECT_ROOT", repo)
+
+    hermes_main._sweep_stale_bytecode_if_checkout_changed()
+
+    assert (repo / build._BYTECODE_FINGERPRINT_FILE).read_text(encoding="utf-8") == recorded
+
+
+@pytest.mark.platforms("linux")
+def test_dropped_directory_keeps_exact_filename_bytes(monkeypatch, tmp_path):
+    import os
+    import subprocess
+
+    repo = tmp_path / "repo"
+    dropped = repo / os.fsdecode(b"old-\xff")
+    dropped.mkdir(parents=True)
+    (dropped / "__init__.py").write_text("", encoding="utf-8")
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, timeout=30)
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "test@example.invalid")
+    git("config", "user.name", "Test")
+    git("add", ".")
+    git("commit", "-qm", "before")
+    monkeypatch.setattr(hermes_main, "PROJECT_ROOT", repo)
+    hermes_main._sweep_stale_bytecode_if_checkout_changed()
+    _make_pycache(repo, dropped.name)
+    git("rm", "--", f"{dropped.name}/__init__.py")
+    git("commit", "-qm", "drop package")
+    unrelated = repo / "old-\ufffd"
+    unrelated.mkdir()
+
+    hermes_main._sweep_stale_bytecode_if_checkout_changed()
+
+    assert unrelated.is_dir(), "lossy decoding must not target a different directory"
+    assert not dropped.exists()
+
+
+# ---------------------------------------------------------------------------
+# Post-update sweep: precompile runtime bytecode after clearing __pycache__
+# (Regression for #166346)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.platforms("posix")
+def test_update_bytecode_sweep_precompiles_runtime_packages_and_skips_tests(monkeypatch, tmp_path):
+    """``_sweep_bytecode_after_update`` clears stale caches and precompiles runtime
+    modules source-adjacent even when the completion process runs with a temporary
+    ``sys.pycache_prefix`` or ``PYTHONDONTWRITEBYTECODE=1``."""
+    import importlib.util
+    import sys
+
+    from hermes_cli import update_cmd_maint
+
+    repo = _make_repo(tmp_path, sha="c" * 40)
+    stale_cache = _make_pycache(repo)
+    (repo / "hermes_cli" / "__init__.py").write_text("", encoding="utf-8")
+    mod = repo / "hermes_cli" / "sample.py"
+    mod.write_text("VALUE = 1\n", encoding="utf-8")
+    root_mod = repo / "cli.py"
+    root_mod.write_text("ENTRY = 2\n", encoding="utf-8")
+    (repo / "tests").mkdir()
+    (repo / "tests" / "__init__.py").write_text("", encoding="utf-8")
+    test_mod = repo / "tests" / "test_sample.py"
+    test_mod.write_text("def test_ok(): assert True\n", encoding="utf-8")
+
+    expected_mod_pyc = Path(importlib.util.cache_from_source(str(mod)))
+    expected_root_pyc = Path(importlib.util.cache_from_source(str(root_mod)))
+    temp_cache = tmp_path / "ephemeral-pycache"
+
+    monkeypatch.setattr(hermes_main, "PROJECT_ROOT", repo)
+    monkeypatch.setattr(hermes_main, "_refresh_bootstrap_cache_scripts", lambda branch: None)
+    monkeypatch.setattr(sys, "pycache_prefix", str(temp_cache))
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+    monkeypatch.setenv("PYTHONPYCACHEPREFIX", str(temp_cache))
+
+    update_cmd_maint._sweep_bytecode_after_update("main")
+
+    assert not (stale_cache / "main.cpython-311.pyc").exists()
+    assert expected_mod_pyc.is_file()
+    assert expected_root_pyc.is_file()
+    assert not (repo / "tests" / "__pycache__").exists()
+    assert not any(
+        p.name.startswith(("sample.", "cli."))
+        for p in (temp_cache.rglob("*.pyc") if temp_cache.exists() else ())
+    )
+    recorded = (repo / main_web_build._BYTECODE_FINGERPRINT_FILE).read_text(encoding="utf-8")
+    assert recorded.strip().endswith("c" * 40)
+
+
+@pytest.mark.platforms("posix")
+def test_update_bytecode_sweep_best_effort_when_precompile_fails(monkeypatch, tmp_path, capsys):
+    """A precompile failure never reverts the fingerprint stamp or records a bytecode_sweep follow-up."""
+    from hermes_cli import update_cmd_maint, update_receipt
+
+    repo = _make_repo(tmp_path, sha="d" * 40)
+    stale_cache = _make_pycache(repo)
+    (repo / "hermes_cli" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "hermes_cli" / "broken.py").write_text("def broken(:\n", encoding="utf-8")
+
+    followups: list[tuple[str, str]] = []
+    monkeypatch.setattr(hermes_main, "PROJECT_ROOT", repo)
+    monkeypatch.setattr(hermes_main, "_refresh_bootstrap_cache_scripts", lambda branch: None)
+    monkeypatch.setattr(update_receipt, "record_followup", lambda step, reason, **kw: followups.append((step, reason)))
+
+    update_cmd_maint._sweep_bytecode_after_update("main")
+
+    assert not (stale_cache / "main.cpython-311.pyc").exists()
+    assert not followups
+    assert "Precompiled" not in capsys.readouterr().out
+    recorded = (repo / main_web_build._BYTECODE_FINGERPRINT_FILE).read_text(encoding="utf-8")
+    assert recorded.strip().endswith("d" * 40)

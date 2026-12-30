@@ -9,24 +9,30 @@
  * along; the desktop import applies it so the receiving user gets the whole
  * look — theme, layout, skills — as a ready-to-use profile.
  *
- * Paths, not bytes, cross the renderer↔backend boundary: the native save/open
- * dialogs and the backend share the filesystem for local and pooled backends.
+ * An export is streamed from the machine that owns the profile and saved on this
+ * one (`hermesDesktop.profile.downloadArchive`), so no gateway sees a path picked
+ * here. An import still names a path the backend reads, which needs a backend on
+ * this machine.
  */
 
 import { isLayoutNode, normalize } from '@/components/pane-shell/tree/model'
 import { $layoutTree, markActivePreset, persistTree } from '@/components/pane-shell/tree/store'
-import { exportProfileArchive, importProfileArchive } from '@/hermes'
+import { getApiRequestConnection, importProfileArchive } from '@/hermes'
 import { translateNow } from '@/i18n'
-import { modePref, skinPref, type ThemeMode } from '@/themes/context'
+import { UnsupportedProfileExportRouteError } from '@/lib/browser-profile'
+import { dropBrowserProfilePrefs } from '@/lib/browser-profile-prefs'
+import { BrowserApiError } from '@/lib/browser-transport'
+import { exportedSkin, modePref, skinPref, type ThemeMode } from '@/themes/context'
 import { BUILTIN_THEMES } from '@/themes/presets'
 import type { DesktopTheme } from '@/themes/types'
 import { $userThemes, installUserTheme, resolveTheme } from '@/themes/user-themes'
 import type { ProfileDesktopOverlay } from '@/types/hermes'
 
-import { notify, notifyError } from './notifications'
+import { dismissNotification, notify, notifyError } from './notifications'
 import {
   $activeGatewayProfile,
   $profileColors,
+  freshSessionServed,
   normalizeProfileKey,
   refreshActiveProfile,
   selectProfile,
@@ -43,9 +49,9 @@ const OVERLAY_VERSION = 1
  * The layout tree is global (one window layout, not per-profile) — it rides
  * along so the receiver can opt into the sender's whole interface.
  */
-export function buildDesktopOverlay(profile: string): ProfileDesktopOverlay {
+export function buildDesktopOverlay(profile: string, connectionId?: null | string): ProfileDesktopOverlay {
   const key = normalizeProfileKey(profile)
-  const skin = skinPref.resolve(key)
+  const skin = exportedSkin(key, connectionId)
   const mode = modePref.resolve(key)
 
   // Bundle the full definition of any non-built-in theme the skin points at,
@@ -65,19 +71,6 @@ export function buildDesktopOverlay(profile: string): ProfileDesktopOverlay {
     profileColor: $profileColors.get()[key] ?? null,
     layoutTree: $layoutTree.get()
   }
-}
-
-/** Export `profile` (backend archive + desktop overlay) to `output` (or the
- *  backend's staging dir when omitted). Returns the archive path. */
-export async function exportProfileBundle(profile: string, output?: string): Promise<string> {
-  const overlay = buildDesktopOverlay(profile)
-
-  const { archive } = await exportProfileArchive(profile, {
-    extraFiles: { [DESKTOP_OVERLAY_FILENAME]: JSON.stringify(overlay, null, 2) },
-    output
-  })
-
-  return archive
 }
 
 const isThemeMode = (value: unknown): value is ThemeMode => value === 'light' || value === 'dark' || value === 'system'
@@ -134,12 +127,21 @@ export function applyDesktopOverlay(profile: string, overlay: null | ProfileDesk
   }
 }
 
-/** Import an archive, apply its desktop overlay, return the new profile name. */
-export async function importProfileBundle(archive: string, name?: string): Promise<string> {
+interface ImportedProfile {
+  /** Settings the import did not keep. */
+  leftOut: string[]
+  name: string
+}
+
+/** Import an archive and apply its desktop overlay. */
+export async function importProfileBundle(archive: string, name?: string): Promise<ImportedProfile> {
   const result = await importProfileArchive(archive, name)
+  // An import never lands on a live profile's name, so a folder or startup profile stored under
+  // it was left by a profile deleted before delete dropped them.
+  dropBrowserProfilePrefs(result.name)
   applyDesktopOverlay(result.name, result.desktop)
 
-  return result.name
+  return { leftOut: result.left_out ?? [], name: result.name }
 }
 
 /** The profile the export pickers should default to — the active one. */
@@ -154,35 +156,79 @@ export function activeProfileKey(): string {
 
 const ARCHIVE_FILTERS = [{ extensions: ['tar.gz', 'tgz'], name: 'Hermes profile' }]
 
-/** Pick a save location and export `profile` (default: the active one).
- *  Returns the archive path, or null when the user cancelled. */
-export async function runExportProfileFlow(profile?: string): Promise<null | string> {
-  const target = normalizeProfileKey(profile ?? activeProfileKey())
-  const pick = window.hermesDesktop?.selectSavePath
-
-  if (!pick) {
-    return null
+// Older gateways without `/api/profiles/{name}/export/download` answer 405
+// (from the SPA GET catch-all), a bare 404 Not Found, or an HTML SPA fallback.
+// A 404 carrying a profile- or connection-specific detail is a real error.
+function isUnsupportedDownloadRouteError(error: unknown): boolean {
+  if (error instanceof UnsupportedProfileExportRouteError) {
+    return true
   }
 
-  const output = await pick({
-    title: translateNow('profiles.exportProfile'),
-    defaultPath: `${target}.tar.gz`,
-    filters: ARCHIVE_FILTERS
-  })
+  if (!(error instanceof BrowserApiError)) {
+    return false
+  }
 
-  if (!output) {
-    return null
+  if (error.status === 405) {
+    return true
+  }
+
+  if (error.status !== 404) {
+    return false
   }
 
   try {
-    const archive = await exportProfileBundle(target, output)
-    notify({ kind: 'success', title: translateNow('profiles.exported'), message: archive })
+    const parsed = JSON.parse(error.body) as { detail?: unknown }
 
-    return archive
-  } catch (error) {
-    notifyError(error, translateNow('profiles.failedExport'))
+    return typeof parsed.detail === 'string' && parsed.detail.trim().toLowerCase() === 'not found'
+  } catch {
+    return true
+  }
+}
+
+/** Save an archive of `profile` (default: the active one) on this computer, from the connection that
+ *  owns it (default: the active one). Returns where it went, or null when cancelled or failed. */
+export async function runExportProfileFlow(
+  profile?: string,
+  options?: { connectionId?: null | string }
+): Promise<null | string> {
+  const target = normalizeProfileKey(profile ?? activeProfileKey())
+  const download = window.hermesDesktop?.profile?.downloadArchive
+
+  if (!download) {
+    notifyError(new Error(translateNow('profiles.exportNeedsHost', target)), translateNow('profiles.failedExport'))
 
     return null
+  }
+
+  // Staging a large agent takes minutes; without this nothing on screen says it is still going.
+  const progress = notify({ durationMs: 0, message: target, title: translateNow('preview.reportExport.exporting') })
+
+  try {
+    const connectionId = options?.connectionId || getApiRequestConnection()
+
+    const saved = await download(target, {
+      connectionId,
+      extraFiles: { [DESKTOP_OVERLAY_FILENAME]: JSON.stringify(buildDesktopOverlay(target, connectionId), null, 2) },
+      title: translateNow('profiles.exportProfile')
+    })
+
+    if (!saved) {
+      return null
+    }
+
+    const savedAs = saved.path ?? saved.filename
+    notify({ kind: 'success', title: translateNow('profiles.exported'), message: savedAs })
+
+    return savedAs
+  } catch (error) {
+    notifyError(
+      isUnsupportedDownloadRouteError(error) ? new Error(translateNow('profiles.exportNeedsHost', target)) : error,
+      translateNow('profiles.failedExport')
+    )
+
+    return null
+  } finally {
+    dismissNotification(progress)
   }
 }
 
@@ -202,12 +248,24 @@ export async function runImportProfileFlow(): Promise<null | string> {
   }
 
   try {
-    const name = await importProfileBundle(archive)
+    const { leftOut, name } = await importProfileBundle(archive)
     notify({ kind: 'success', title: translateNow('profiles.imported'), message: name })
     // Same landing as CreateProfileDialog's onCreated: refresh the list, then
     // switch into the new profile on a fresh chat.
     await refreshActiveProfile()
     selectProfile(name)
+
+    if (leftOut.length) {
+      // Opening the fresh chat clears ordinary notices. This one names what the user has to set again,
+      // so it comes after that and does not time out.
+      await freshSessionServed()
+      notify({
+        durationMs: 0,
+        kind: 'info',
+        message: leftOut.join(', '),
+        title: translateNow('profiles.importLeftOut')
+      })
+    }
 
     return name
   } catch (error) {

@@ -2,10 +2,10 @@
 ``tools/connectors/mcp_oauth.py``.
 
 The carded path replaces ``_ACTIVE[(hermes_home, server_name)]`` with the new
-flow and cancels the older attempt. ``probe_with_rollback.undo`` skips its
-restore whenever a *different* flow owns the slot, so a new flow that never
-became viable must not remain the owner: the older attempt's rollback has to
-stay able to put the pre-attempt token snapshot back.
+flow and cancels the older attempt. A replacement that fails to bind, register
+or spawn its worker must not remain the owner: it has to hand the slot back to
+the older attempt, remove the session record it registered so the dead flow no
+longer counts as active, and release any bound listener.
 """
 
 import asyncio
@@ -15,7 +15,7 @@ import pytest
 
 from hermes_constants import get_hermes_home
 from tools.connectors import mcp_oauth
-from tools.mcp_dashboard_oauth import DashboardOAuthFlow
+from tools.mcp.auth.flows import DashboardOAuthFlow
 from tui_gateway import mcp_oauth_sessions
 
 
@@ -37,7 +37,9 @@ def _cfg() -> dict:
 
 
 def _flow(server_name: str, flow_id: str) -> DashboardOAuthFlow:
-    return DashboardOAuthFlow(flow_id, server_name, None, _home(), "")
+    return DashboardOAuthFlow(
+        flow_id=flow_id, server_name=server_name, hermes_home=_home(), redirect_uri=""
+    )
 
 
 class _FakeHttpd:
@@ -54,64 +56,14 @@ class _FakeHttpd:
 
 def _seed_older(server_name: str = "srv") -> DashboardOAuthFlow:
     older = _flow(server_name, "older-flow")
-    older.backup = {"saved": "tokens"}
     mcp_oauth._ACTIVE[(_home(), server_name)] = older
     return older
 
 
 def test_a_failed_receiver_bind_leaves_the_older_attempt_in_place(monkeypatch):
     """choose_callback_receiver raises before the swap: _ACTIVE keeps the older
-    flow, it is never canceled, and its undo() still restores the snapshot."""
+    flow, it is never canceled, and no session record is created."""
     older = _seed_older()
-
-    class _Storage:
-        instances = []
-
-        def __init__(self, server_name):
-            self.server_name = server_name
-            self.restored = []
-            _Storage.instances.append(self)
-
-        def snapshot(self):
-            return {"baseline": self.server_name}
-
-        def restore(self, backup):
-            self.restored.append(backup)
-
-    class _Manager:
-        def __init__(self):
-            self.restored_entries = []
-
-        def remove(self, server_name, hermes_home=None):
-            return {"previous": server_name}
-
-        def restore_entry(self, server_name, entry, hermes_home=None):
-            self.restored_entries.append((server_name, entry))
-
-    manager = _Manager()
-    probe_started = threading.Event()
-    probe_gate = threading.Event()
-
-    def fake_probe(server_name, cfg, connect_timeout=None, details=None):
-        probe_started.set()
-        probe_gate.wait(10)
-        raise RuntimeError("probe failed")
-
-    monkeypatch.setattr("tools.mcp_oauth.HermesTokenStorage", _Storage)
-    monkeypatch.setattr("tools.mcp_oauth_manager.get_manager", lambda: manager)
-    monkeypatch.setattr("hermes_cli.mcp_config._probe_single_server", fake_probe)
-
-    worker_errors = []
-
-    def older_worker():
-        try:
-            mcp_oauth.probe_with_rollback("srv", _cfg(), _home(), older, False)
-        except Exception as exc:  # the probe failure we injected
-            worker_errors.append(exc)
-
-    thread = threading.Thread(target=older_worker, daemon=True)
-    thread.start()
-    assert probe_started.wait(5)
 
     monkeypatch.setattr(
         mcp_oauth,
@@ -121,21 +73,14 @@ def test_a_failed_receiver_bind_leaves_the_older_attempt_in_place(monkeypatch):
     with pytest.raises(ValueError):
         mcp_oauth.start("srv", cfg=_cfg(), url_timeout=5)
 
-    try:
-        assert mcp_oauth._ACTIVE[(_home(), "srv")] is older
-        assert not older.cancelled
-    finally:
-        probe_gate.set()
-    thread.join(5)
-    assert worker_errors, "the older worker should have observed the probe failure"
-
-    assert _Storage.instances[0].restored == [{"baseline": "srv"}]
-    assert manager.restored_entries == [("srv", {"previous": "srv"})]
+    assert mcp_oauth._ACTIVE[(_home(), "srv")] is older
+    assert not older.cancelled
+    assert mcp_oauth_sessions._sessions == {}
 
 
 def test_a_failed_session_registration_restores_the_older_attempt(monkeypatch):
     """register_flow raises after the swap: _ACTIVE must hand ownership back so
-    the older flow's undo() does not see a dead replacement as the owner."""
+    the older attempt is not shadowed by a dead replacement."""
     older = _seed_older()
     httpd = _FakeHttpd()
     captured = []
@@ -157,13 +102,14 @@ def test_a_failed_session_registration_restores_the_older_attempt(monkeypatch):
     assert mcp_oauth._ACTIVE[(_home(), "srv")] is older
     assert not older.cancelled, "the older attempt must only be canceled once the replacement runs"
     assert captured[0].snapshot().get("status") == "error"
+    assert mcp_oauth_sessions._sessions == {}
     assert httpd.shutdown_calls == 1
     assert httpd.server_close_calls == 1
 
 
 def test_a_failed_worker_start_drops_ownership_when_there_was_no_older(monkeypatch):
     """Thread.start() raises with no older attempt: _ACTIVE must not keep the
-    dead flow as the owner of the slot."""
+    dead flow as the owner of the slot, and its session record must be released."""
     httpd = _FakeHttpd()
     captured = []
 
@@ -184,15 +130,45 @@ def test_a_failed_worker_start_drops_ownership_when_there_was_no_older(monkeypat
     with pytest.raises(RuntimeError, match="cannot spawn worker"):
         mcp_oauth.start("srv", cfg=_cfg(), url_timeout=5)
 
+    flow = captured[0]
     assert (_home(), "srv") not in mcp_oauth._ACTIVE
-    assert captured[0].snapshot().get("status") == "error"
+    assert flow.snapshot().get("status") == "error"
+    assert flow.worker_done
+    assert mcp_oauth_sessions._sessions == {}
     assert httpd.shutdown_calls == 1
     assert httpd.server_close_calls == 1
 
 
+def test_a_failed_worker_start_does_not_wedge_the_server_slot(monkeypatch):
+    """A failed replacement's session record must not count as an in-progress
+    flow (tui_gateway.mcp_oauth_sessions.start_flow rejects a second flow for
+    the same server while one is active) and must not burn a pending slot."""
+    older = _seed_older()
+    httpd = _FakeHttpd()
+
+    monkeypatch.setattr(
+        mcp_oauth, "choose_callback_receiver", lambda flow, cfg, uri: httpd
+    )
+
+    real_thread = threading.Thread
+
+    class _Unstartable(real_thread):
+        def start(self):
+            raise RuntimeError("cannot spawn worker")
+
+    monkeypatch.setattr(mcp_oauth.threading, "Thread", _Unstartable)
+
+    with pytest.raises(RuntimeError, match="cannot spawn worker"):
+        mcp_oauth.start("srv", cfg=_cfg(), url_timeout=5)
+
+    assert mcp_oauth._ACTIVE[(_home(), "srv")] is older
+    assert not older.cancelled
+    assert mcp_oauth_sessions._sessions == {}
+
+
 def test_a_successful_replacement_still_owns_the_active_slot(monkeypatch):
-    """Once the new worker is running it owns the slot: the older attempt is
-    canceled and its backup is inherited so rollback stays suppressed."""
+    """Once the new worker is running it owns the slot and the older attempt is
+    canceled."""
     older = _seed_older()
     httpd = _FakeHttpd()
     release = threading.Event()
@@ -225,7 +201,6 @@ def test_a_successful_replacement_still_owns_the_active_slot(monkeypatch):
         assert mcp_oauth._ACTIVE[(_home(), "srv")] is attempt.flow
         assert attempt.flow.flow_id in mcp_oauth_sessions._sessions
         assert older.cancelled
-        assert attempt.flow.inherited_backup == {"saved": "tokens"}
     finally:
         release.set()
     attempt.flow._worker_done.wait(5)
@@ -235,17 +210,16 @@ def test_a_successful_replacement_still_owns_the_active_slot(monkeypatch):
 
 
 def test_e2e_a_failed_authorize_retry_keeps_the_first_attempt_alive(monkeypatch):
-    """Real manage_connections authorize -> _CatalogBackend -> mcp_oauth.start on the
+    """Real manage_connections authorize -> _McpBackend -> mcp_oauth.start on the
     no-card path: a retry whose receiver setup fails must fail its own target only,
     leaving the first attempt as _ACTIVE owner, uncanceled, and a healthy retry must
     still take the slot."""
     import json
 
     import tools.connectors.mcp as connectors_mcp
-    from tools.connectors.mcp import _CatalogBackend
+    from tools.connectors.mcp import _McpBackend
     from tools.connectors.tool import manage_connections
 
-    monkeypatch.setattr(connectors_mcp, "_catalog_names", lambda: ["srv"])
     monkeypatch.setattr(connectors_mcp, "_configured_names", lambda: ["srv"])
     monkeypatch.setattr(
         "hermes_cli.mcp_config._get_mcp_servers", lambda: {"srv": _cfg()}
@@ -277,7 +251,7 @@ def test_e2e_a_failed_authorize_retry_keeps_the_first_attempt_alive(monkeypatch)
         return json.loads(
             manage_connections(
                 {"action": "authorize", "connectors": [{"name": "srv", "mcp": True}]},
-                mcp_backend=_CatalogBackend(),
+                mcp_backend=_McpBackend(),
                 session_id="e2e",
             )
         )
@@ -324,12 +298,12 @@ def test_a_serve_thread_failure_closes_the_bound_receiver(monkeypatch):
 
     closed = []
 
-    class _RecordingHTTPServer(http.server.HTTPServer):
+    class _RecordingHTTPServer(http.server.ThreadingHTTPServer):
         def server_close(self):
             closed.append(self)
             super().server_close()
 
-    monkeypatch.setattr(mcp_oauth.http.server, "HTTPServer", _RecordingHTTPServer)
+    monkeypatch.setattr(mcp_oauth.http.server, "ThreadingHTTPServer", _RecordingHTTPServer)
 
     real_thread = threading.Thread
 

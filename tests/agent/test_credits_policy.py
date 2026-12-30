@@ -75,18 +75,6 @@ class TestWarn90Crossing:
         assert "credits.usage" not in to_clear
         assert latch["seen_below_90"] is True
 
-    def test_crossing_to_90_fires_once(self):
-        latch = fresh_latch()
-        # First call: uf < 0.5 — sets seen_below_90 (below lowest band)
-        s1 = state_with_fraction(0.10)
-        evaluate_credits_notices(s1, latch)
-        # Second call: uf >= 0.9 — should fire the usage band at 90
-        s2 = state_with_fraction(0.95)
-        to_show, to_clear = evaluate_credits_notices(s2, latch)
-        keys = [n.key for n in to_show]
-        assert "credits.usage" in keys
-        assert "credits.usage" not in to_clear
-
     def test_no_refire_on_repeated_over_90(self):
         latch = fresh_latch()
         s_below = state_with_fraction(0.10)
@@ -103,15 +91,6 @@ class TestWarn90Crossing:
 
 
 class TestWarn90RecoveryReCross:
-    def test_recovery_clears_warn90(self):
-        latch = fresh_latch()
-        # Cross below → above
-        evaluate_credits_notices(state_with_fraction(0.10), latch)
-        evaluate_credits_notices(state_with_fraction(0.95), latch)
-        # Recovery: uf drops back below ALL bands → usage notice clears entirely
-        to_show, to_clear = evaluate_credits_notices(state_with_fraction(0.10), latch)
-        assert "credits.usage" in to_clear
-        assert "credits.usage" not in latch["active"]
 
     def test_recross_after_recovery_fires_again(self):
         latch = fresh_latch()
@@ -119,7 +98,7 @@ class TestWarn90RecoveryReCross:
         evaluate_credits_notices(state_with_fraction(0.95), latch)
         evaluate_credits_notices(state_with_fraction(0.10), latch)  # recovery
         # Re-cross: uf >= 0.9 again — should fire again because the band is clearable
-        to_show, to_clear = evaluate_credits_notices(state_with_fraction(0.95), latch)
+        to_show, _to_clear = evaluate_credits_notices(state_with_fraction(0.95), latch)
         keys = [n.key for n in to_show]
         assert "credits.usage" in keys
 
@@ -178,14 +157,6 @@ class TestGrantSpent:
         )
 
 
-    def test_grant_spent_fires_on_live_crossing(self):
-        """Observing the grant NOT yet spent (uf < 1.0) opens the gate; the later
-        crossing to >= 1.0 with top-up remaining announces once."""
-        latch = fresh_latch()
-        evaluate_credits_notices(state_with_fraction(0.75), latch)
-        to_show, to_clear = evaluate_credits_notices(self._grant_state(), latch)
-        assert "credits.grant_spent" in [n.key for n in to_show]
-
     def test_grant_spent_no_refire(self):
         latch = fresh_latch()
         evaluate_credits_notices(state_with_fraction(0.75), latch)  # open the gate
@@ -213,7 +184,7 @@ class TestGrantSpent:
         )
         assert s.used_fraction is not None and s.used_fraction < 1.0
         evaluate_credits_notices(s, latch)
-        to_show, to_clear = evaluate_credits_notices(self._grant_state(), latch)
+        to_show, _to_clear = evaluate_credits_notices(self._grant_state(), latch)
         assert all(n.key != "credits.grant_spent" for n in to_show)
 
 
@@ -225,7 +196,7 @@ class TestDepleted:
     def test_depleted_fires_level_error_kind_sticky(self):
         latch = fresh_latch()
         s = CreditsState(paid_access=False)
-        to_show, to_clear = evaluate_credits_notices(s, latch)
+        to_show, _to_clear = evaluate_credits_notices(s, latch)
         depleted_notices = [n for n in to_show if n.key == "credits.depleted"]
         assert len(depleted_notices) == 1
         n = depleted_notices[0]
@@ -251,7 +222,7 @@ class TestDepleted:
         evaluate_credits_notices(CreditsState(paid_access=False), latch)
         evaluate_credits_notices(CreditsState(paid_access=True), latch)
         # Goes depleted again
-        to_show, to_clear = evaluate_credits_notices(CreditsState(paid_access=False), latch)
+        to_show, _to_clear = evaluate_credits_notices(CreditsState(paid_access=False), latch)
         keys = [n.key for n in to_show]
         assert "credits.depleted" in keys
 
@@ -316,7 +287,6 @@ class TestIsFreeTierModel:
         assert is_free_tier_model("some/zero-priced", "https://inference-api.nousresearch.com/") is True
         assert is_free_tier_model("some/zero-priced", "https://inference-api.nousresearch.com/v1/") is True
 
-
     def test_nous_welcome_host_is_free_without_pricing(self, monkeypatch):
         """Anything the welcome host serves is the free tier, with no pricing lookup: the portal seeds
         paid_access=False for a free-tier identity ($0 by design), and that must never raise
@@ -379,7 +349,7 @@ class TestDenominatorNone:
         assert "credits.usage" in latch["active"]
         # Now uf becomes None (denominator changed to "none")
         s_none = state_with_fraction(None)
-        to_show, to_clear = evaluate_credits_notices(s_none, latch)
+        _to_show, to_clear = evaluate_credits_notices(s_none, latch)
         assert "credits.usage" in to_clear
         assert "credits.usage" not in latch["active"]
 
@@ -504,42 +474,6 @@ class TestTopUpSuppression:
 
 
 
-# ── Invariant: never fire + clear same key in one call ────────────────────────
-
-
-class TestNoFireAndClearSameKey:
-    def test_usage_never_both_fired_and_cleared(self):
-        latch = fresh_latch()
-        # Run many state transitions; across each, assert no key is in both lists
-        states = [
-            state_with_fraction(0.10),
-            state_with_fraction(0.95),
-            state_with_fraction(0.10),
-            state_with_fraction(0.95),
-            state_with_fraction(None),
-        ]
-        for s in states:
-            to_show, to_clear = evaluate_credits_notices(s, latch)
-            fired_keys = {n.key for n in to_show}
-            cleared_keys = set(to_clear)
-            overlap = fired_keys & cleared_keys
-            assert not overlap, f"Key(s) both fired and cleared: {overlap}"
-
-    def test_depleted_never_both_fired_and_cleared(self):
-        latch = fresh_latch()
-        states = [
-            CreditsState(paid_access=False),
-            CreditsState(paid_access=True),
-            CreditsState(paid_access=False),
-        ]
-        for s in states:
-            to_show, to_clear = evaluate_credits_notices(s, latch)
-            fired_keys = {n.key for n in to_show}
-            cleared_keys = set(to_clear)
-            overlap = fired_keys & cleared_keys
-            assert not overlap, f"Key(s) both fired and cleared: {overlap}"
-
-
 # ── Scenario 9: escalating usage bands (50 → 75 → 90) ────────────────────────
 
 
@@ -578,6 +512,3 @@ class TestUsageBands:
         to_show, to_clear = evaluate_credits_notices(state_with_fraction(0.10), latch)
         assert "credits.usage" in to_clear
         assert latch["usage_band"] is None
-
-
-

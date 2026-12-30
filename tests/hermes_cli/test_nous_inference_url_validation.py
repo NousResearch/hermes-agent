@@ -28,9 +28,7 @@ from hermes_cli.auth import (
     _validate_nous_inference_url_from_network,
 )
 
-
 class TestValidatorRules:
-
 
     def test_attacker_host_rejected(self, caplog):
         with caplog.at_level(logging.WARNING, logger="hermes_cli.auth"):
@@ -39,8 +37,6 @@ class TestValidatorRules:
                 is None
             )
         assert any("attacker.com" in rec.message for rec in caplog.records)
-
-
 
     def test_default_inference_url_is_in_allowlist(self):
         """Sanity check: DEFAULT_NOUS_INFERENCE_URL must itself validate.
@@ -54,51 +50,6 @@ class TestValidatorRules:
             _validate_nous_inference_url_from_network(DEFAULT_NOUS_INFERENCE_URL)
             == DEFAULT_NOUS_INFERENCE_URL.rstrip("/")
         )
-
-
-
-class TestCallSiteWiring:
-    """Verify the validator is actually wired into all auth.py NETWORK call sites.
-
-    These are not behaviour-end-to-end tests (the surrounding code is
-    several hundred lines per site with extensive HTTP mocking
-    requirements). They're text-grep contracts: if anyone replaces
-    ``_validate_nous_inference_url_from_network`` with the un-validated
-    ``_optional_base_url`` again, the test catches it.
-
-    Each site lives inside ``resolve_nous_runtime_credentials`` and one
-    helper (``_extend_state_from_refresh``). The shape we guard against
-    is ``<helper>_url = _optional_base_url(<payload>.get("inference_base_url"))``
-    — that's what the unsafe pre-fix code looked like, and the only
-    semantic difference between the safe and unsafe helpers is the
-    host-allowlist check.
-    """
-
-    def _read_auth_source(self):
-        # The Nous refresh sites live in auth_nous.py (split out of auth.py);
-        # read both so the guard tolerates relocation but still fires on deletion.
-        import hermes_cli.auth as _auth_mod
-        import hermes_cli.auth_nous as _nous_mod
-        from pathlib import Path
-        return "".join(
-            Path(m.__file__).read_text(encoding="utf-8") for m in (_auth_mod, _nous_mod)
-        )
-
-
-
-
-
-class TestEnvOverrideNotGated:
-    """The documented dev/staging env-var override must keep working.
-
-    ``NOUS_INFERENCE_BASE_URL`` is read by ``resolve_nous_runtime_credentials``
-    via ``os.getenv`` — that path doesn't pass through the validator
-    (env values are trusted because the user set them themselves).
-    Verify the env-var read site does NOT consult the validator, so a
-    user running against a non-allowlisted staging host via env is not
-    inadvertently broken by this fix.
-    """
-
 
 
 class TestHealsPoisonedStoredValue:
@@ -116,7 +67,7 @@ class TestHealsPoisonedStoredValue:
     """
 
     def test_refresh_resets_rejected_url_to_default(self, monkeypatch):
-        import hermes_cli.auth as auth
+        from hermes_cli import auth
         import hermes_cli.auth_nous as hermes_cli_auth_nous
 
         poisoned = "https://stg-inference-api.nousresearch.com/v1"
@@ -164,7 +115,6 @@ class TestHealsPoisonedStoredValue:
             "rejected Portal URL must heal to the production default, "
             f"got {result['inference_base_url']!r}"
         )
-
 
 class TestEnvOverrideWins:
     """``NOUS_INFERENCE_BASE_URL`` must win over the stored value for the
@@ -223,11 +173,10 @@ class TestEnvOverrideWins:
             "agent_key": "ak-123",
         }
 
-
     def test_no_refresh_env_override_not_persisted(self, monkeypatch):
         """The env override is a runtime overlay: it must never be written
         back into the stored state (auth.json)."""
-        import hermes_cli.auth as auth
+        from hermes_cli import auth
 
         state = self._base_state(auth, auth.DEFAULT_NOUS_INFERENCE_URL)
         self._patch_no_refresh(monkeypatch, auth, state)
@@ -240,12 +189,11 @@ class TestEnvOverrideWins:
             f"runtime overlay, got {state['inference_base_url']!r}"
         )
 
-
     def test_no_refresh_heals_poisoned_stored_without_env(self, monkeypatch):
         """A poisoned stored staging host (persisted before the allowlist)
         still heals to the default when no env override is present — the
         #50265 no-refresh-read-path heal, folded in here."""
-        import hermes_cli.auth as auth
+        from hermes_cli import auth
 
         state = self._base_state(auth, self.STAGING)
         self._patch_no_refresh(monkeypatch, auth, state)
@@ -256,13 +204,3 @@ class TestEnvOverrideWins:
             "poisoned stored URL must heal to the production default on the "
             f"no-refresh read path, got {result['base_url']!r}"
         )
-
-
-
-class TestProxyAdapterEnvOverride:
-    """The Nous proxy adapter is the second chokepoint: it re-validates the
-    base_url returned by resolve_nous_runtime_credentials() against the prod
-    allowlist. That re-validation must not clobber a legitimate
-    NOUS_INFERENCE_BASE_URL staging override.
-    """
-

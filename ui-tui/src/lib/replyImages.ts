@@ -1,10 +1,11 @@
 // The local images an assistant reply embeds — `![alt](path "title")` or a whole `MEDIA:<path>`
 // line — outside fenced code, in order, deduplicated, at most four. Mirrors
 // agent/terminal_image.py::reply_image_paths (the classic CLI's copy); keep the two in step.
-// A relative path is taken from `cwd`; `file://` is a local path; remote URLs are skipped; `exists`
-// (the local disk check, omitted for a remote gateway whose disk this process cannot see) runs
-// before the limit, so mistaken paths never crowd out a real picture.
+// A relative path is taken from `cwd`; `file://` is a local path; remote URLs are skipped. Files
+// are checked before the limit, so mistaken paths never crowd out a real picture; `onThisDisk` is
+// false for a remote gateway, whose disk this process cannot see.
 
+import { existsSync } from 'fs'
 import { homedir } from 'os'
 import { isAbsolute, join } from 'path'
 
@@ -15,7 +16,7 @@ const FENCE_RE = /^\s*(`{3,}|~{3,})(.*)$/
 const RENDERABLE_RE = /\.(?:png|jpe?g|gif|webp|bmp|tiff?|ico)$/i
 const LIMIT = 4
 
-export function replyImagePaths(text: string, cwd: string, exists: (path: string) => boolean = () => true): string[] {
+export function replyImagePaths(text: string, cwd: string, onThisDisk: boolean): string[] {
   if (!text.includes('![') && !text.includes('MEDIA:')) {
     return []
   }
@@ -52,7 +53,7 @@ export function replyImagePaths(text: string, cwd: string, exists: (path: string
 
       const path = isAbsolute(target) ? target : join(cwd, target)
 
-      if (!found.includes(path) && exists(path)) {
+      if (!found.includes(path) && (!onThisDisk || existsSync(path))) {
         found.push(path)
 
         if (found.length === LIMIT) {

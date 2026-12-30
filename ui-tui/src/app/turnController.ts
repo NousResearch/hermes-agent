@@ -1,5 +1,3 @@
-import { existsSync } from 'fs'
-
 import type {
   MessageCompletePayload,
   SubagentEventPayload,
@@ -46,7 +44,7 @@ import { getUiState, patchUiState, sessionCwd } from './uiStore.js'
 // remote gateway's files are not on this disk: its image.render answers for them instead.
 function replyImages(text: string, turn: number): Pick<Msg, 'imageRevision' | 'images'> {
   const remote = Boolean(process.env.HERMES_TUI_GATEWAY_URL?.trim())
-  const images = replyImagePaths(text, sessionCwd() || process.cwd(), remote ? undefined : existsSync)
+  const images = replyImagePaths(text, sessionCwd() || process.cwd(), !remote)
 
   return images.length ? { imageRevision: `reply-${turn}`, images } : {}
 }

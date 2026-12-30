@@ -285,6 +285,47 @@ it('reads a container path again at the host path this computer has it under', a
   expect(progress.at(-1)?.hits[0]?.excerpt.match).toBe('Sailing')
 })
 
+it("names a local chat's own machine when the window is connected to another one", async () => {
+  const api = vi.fn(async () => ({ path: '/out/notes.md', text: 'Cobalt orchard' }))
+
+  vi.stubGlobal('hermesDesktop', { api })
+  $connection.set({ connectionId: 'box', mode: 'remote', profile: 'shipping' } as never)
+
+  const item: ArtifactRecord = {
+    href: '',
+    id: 'notes',
+    kind: 'file',
+    label: 'notes.md',
+    profile: 'design',
+    sessionId: 'here',
+    sessionTitle: 'Here',
+    timestamp: 1,
+    value: '/out/notes.md'
+  }
+  const chat: IndexedChat = {
+    connectionId: 'local',
+    items: [],
+    key: 'local:design:here',
+    lastActive: 10,
+    marker: null,
+    profile: 'design',
+    sessionId: 'here',
+    title: 'Here',
+    updatedAt: 0
+  }
+
+  await scanTextFiles({
+    chats: { [chat.key]: chat },
+    files: [item],
+    onProgress: () => undefined,
+    phrase: 'cobalt',
+    signal: new AbortController().signal
+  })
+
+  // The chat's file is on this computer, so the read names `local` rather than the window's machine.
+  expect(api.mock.calls[0]?.[0]).toMatchObject({ connectionId: 'local', profile: 'design' })
+})
+
 it('quotes the passage around a match without splitting an emoji', () => {
   const excerpt = findExcerpt(`${'🌲'.repeat(80)}x a.b ${'🌲'.repeat(80)}`, phrasePattern('A.B'))
 

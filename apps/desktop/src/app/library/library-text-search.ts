@@ -10,7 +10,7 @@ import { LANGUAGE_BY_EXT } from '@/lib/preview-file-target'
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
 
-import { chatOfItem, filePathHere, itemOrigin, itemOwner, readItemFile } from './library-actions'
+import { chatOfItem, filePathHere, itemOrigin, readItemFile } from './library-actions'
 
 /** One search reads at most this many files, newest first... */
 export const MAX_FILES = 200
@@ -105,7 +105,11 @@ async function readHere(path: string) {
 async function readItemText(item: ArtifactRecord, chat: IndexedChat | undefined) {
   const path = filePathFromMediaPath(item.value)
   const here = await filePathHere(path, itemOrigin(item, chat))
-  const owner = itemOwner(chat) ?? { profile: chat?.profile ?? item.profile }
+  // `itemOwner` drops the `local` id its save bridge has no use for; a read needs it, or a window
+  // connected to another machine would send this chat's own files there.
+  const owner = chat
+    ? { connectionId: chat.connectionId, profile: chat.profile || undefined }
+    : { profile: item.profile }
   const scope = { owner, sessionId: item.sessionId }
 
   return here

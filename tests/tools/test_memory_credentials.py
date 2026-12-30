@@ -212,3 +212,69 @@ def test_a_staged_replacement_by_masked_form_is_reviewed_as_it_will_be_saved(sto
     assert store.preview_pending_operations("memory", [op])[0]["after"] == "Staging uses SSO"
     assert apply_memory_pending({"action": "batch", "target": "memory", "operations": [op]}, store)["success"]
     assert store._entries_for("memory") == ["Staging uses SSO"]
+
+
+def _look_alikes(store, tmp_path, count, *others):
+    """*count* saved credentials with the same wording, and the one text the model sees for all of them."""
+    entries = [f"Deploy key ghp_{SECRET}{n}" for n in range(count)]
+    (tmp_path / "MEMORY.md").write_text("\n§\n".join([*entries, *others]), encoding="utf-8")
+    masked = _shown(store)
+    assert {mask_credentials(entry) for entry in entries} == {masked}
+    return entries, {"action": "remove", "old_text": masked}
+
+
+@pytest.mark.parametrize("others", [(), ("Likes tea",), ("Likes tea", "literal copy")])
+def test_as_many_removes_as_look_alikes_delete_exactly_those(store, tmp_path, others):
+    _, remove = _look_alikes(store, tmp_path, 2)
+    kept = [f"{remove['old_text']} (note)" if other == "literal copy" else other for other in others]
+    _look_alikes(store, tmp_path, 2, *kept)
+    prompt = store.format_for_system_prompt("memory")
+    reply = _ask(store, remove, remove)
+    assert reply["success"] and store._entries_for("memory") == kept
+    assert (tmp_path / "MEMORY.md").read_text(encoding="utf-8") == "\n§\n".join(kept)
+    agent = SimpleNamespace(_memory_store=store)
+    arguments = json.dumps({"target": "memory", "operations": [remove, remove]})
+    stage_memory_note(agent, prompt, [
+        {"tool_calls": [{"id": "1", "function": {"name": "memory", "arguments": arguments}}]},
+        {"role": "tool", "tool_call_id": "1", "content": json.dumps(reply)}])
+    assert not agent._memory_note
+
+
+@pytest.mark.parametrize("saved,sent", [(2, 1), (2, 3), (3, 2), (1, 2)])
+def test_any_other_number_of_removes_changes_nothing_and_says_how_many_look_the_same(store, tmp_path, saved, sent):
+    _, remove = _look_alikes(store, tmp_path, saved)
+    # The longer note contains the same text: a spare remove must not fall through to it.
+    _look_alikes(store, tmp_path, saved, f"{remove['old_text']} (note)", "Likes tea")
+    before = (tmp_path / "MEMORY.md").read_bytes()
+    reply = _ask(store, *[remove] * sent)
+    assert not reply["success"] and (tmp_path / "MEMORY.md").read_bytes() == before
+    assert f"{saved} saved entr" in reply["error"] and f"exactly {saved} identical" in reply["error"]
+    assert "memory file" in reply["error"] and "more specific" not in reply["error"]
+
+
+@pytest.mark.parametrize("action", ["remove", "patch"])
+def test_one_edit_of_a_shared_masked_form_is_refused_with_the_way_out(store, tmp_path, action):
+    entries, remove = _look_alikes(store, tmp_path, 2)
+    op = {**remove, "action": action, **({"content": "Uses SSO"} if action == "patch" else {})}
+    for reply in (_ask(store, op), json.loads(memory_tool(**op, store=store))):
+        assert not reply["success"] and "exactly 2 identical" in reply["error"]
+    assert store._entries_for("memory") == entries
+    # The real text still selects its own entry.
+    assert json.loads(memory_tool("remove", old_text=entries[1], store=store))["success"]
+    assert store._entries_for("memory") == entries[:1]
+
+
+@pytest.mark.parametrize("alone", [False, True])
+def test_a_staged_delete_of_look_alikes_removes_only_the_reviewed_ones(store, tmp_path, monkeypatch, alone):
+    from approval import write_approval as wa
+    monkeypatch.setattr("tools.skill_provenance.is_unattended_review", lambda: True)
+    staged = []
+    monkeypatch.setattr(wa, "stage_write", lambda kind, payload, **kw: staged.append(payload) or {"id": "1"})
+    entries, remove = _look_alikes(store, tmp_path, 2)
+    assert not _ask(store, remove)["success"] and not staged
+    assert _ask(store, remove, remove)["staged"] and store._entries_for("memory") == entries
+    assert [op["matched_entry"] for op in staged[0]["operations"]] == entries
+    later = [] if alone else [f"Deploy key ghp_{SECRET}9"]
+    (tmp_path / "MEMORY.md").write_text("\n§\n".join([*later, *entries]), encoding="utf-8")
+    assert apply_memory_pending(staged[0], store)["success"]
+    assert store._entries_for("memory") == later

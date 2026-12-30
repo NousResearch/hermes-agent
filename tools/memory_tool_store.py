@@ -267,6 +267,24 @@ def _substring_matches(entries: list[str], old_text: str) -> list[int]:
             if needle in _normalize_for_match(e) or needle in _normalize_for_match(shown[i])]
 
 
+def _whole_matches(entries: list[str], old_text: str) -> list[int]:
+    """Indices of entries that *old_text* quotes in full, as saved or as the model reads them."""
+    return [i for i, e in enumerate(entries) if e == old_text or mask_credentials(e) == old_text]
+
+
+def _look_alike_error(entries: list[str], old_text: str, removes: int = 1) -> Optional[str]:
+    """Why an edit quoting a masked entry in full is refused, or None. Entries that differ only in a hidden value look
+    the same to the model, so it deletes them together: *removes* identical removes must cover every one of them."""
+    same = {entries[i] for i in _whole_matches(entries, old_text)}
+    if same <= {old_text} or len(same) == removes:
+        return None
+    count = len(same)
+    return (f"{count} saved {'entry looks' if count == 1 else 'entries look'} exactly like old_text once credentials are hidden, "
+            f"so nothing was changed. To delete {'it' if count == 1 else 'all of them'}, send one batch with exactly {count} identical "
+            f"{'remove' if count == 1 else 'removes'} of that text. To change or keep only some, the user can tell them apart by "
+            "editing the memory file.")
+
+
 def _find_unique_match(entries: list[str], old_text: str) -> tuple[Optional[int], bool]:
     """``(index, ambiguous)`` for entries matching *old_text*. A whole-entry
     EXACT match (``old_text == entry``) takes absolute priority — substring
@@ -274,8 +292,7 @@ def _find_unique_match(entries: list[str], old_text: str) -> tuple[Optional[int]
     entry stays addressable even when its full text is contained inside a
     longer sibling entry (remove('test') vs '...tests pass...'). Exact-duplicate
     matches are safe (first wins); distinct matches → ``(None, True)``."""
-    exact = [i for i, e in enumerate(entries) if e == old_text or mask_credentials(e) == old_text]
-    matches = exact or _substring_matches(entries, old_text)
+    matches = _whole_matches(entries, old_text) or _substring_matches(entries, old_text)
     if len({entries[i] for i in matches}) > 1:
         return None, True
     return (matches[0] if matches else None), False
@@ -805,6 +822,8 @@ class MemoryStore:
         if matched_entry is not None:
             idx = _pinned_index(entries, matched_entry)
             return idx if idx is not None else _error(_stale_entry_message(matched_entry), "stale_entry")
+        if look_alike := _look_alike_error(entries, old_text):
+            return _error(look_alike, "ambiguous")
         idx, ambiguous = _find_unique_match(entries, old_text)
         if ambiguous:
             return _error(f"Multiple entries matched '{old_text}'. Be more specific.", "ambiguous",
@@ -867,13 +886,14 @@ class MemoryStore:
     @staticmethod
     def _apply_batch_op(working: list[str], act: str, content: str, old_text: str, pos: str,
                         matched_entry: Optional[str] = None, *,
-                        singleton: bool, hidden: set[str]) -> tuple[Optional[str], Any, str, Optional[str]]:
+                        singleton: bool, hidden: set[str], removes: int = 1) -> tuple[Optional[str], Any, str, Optional[str]]:
         """Apply one batch op to *working*; return ``(error message, previous content, failure class,
         patched entry)`` — on a zero-match error the second value is that op's ``closest_entries``
         instead, and the fourth is the entry a patch produced (None for every other op).
         Previous content is captured before each replace/remove, under the store lock.
         It is published only after the entire batch has been validated and persisted.
         A staged op's *matched_entry* selects exactly that entry, as in ``_locate``.
+        *removes* counts this remove and the identical ones after it, which may delete look-alike entries together.
         """
         if act == "add":
             if not content:
@@ -897,6 +917,10 @@ class MemoryStore:
             idx = _pinned_index(working, matched_entry)
             if idx is None:
                 return f"{pos}: {_stale_entry_message(matched_entry)}", None, "stale_entry", None
+        elif look_alike := _look_alike_error(working, old_text, removes):
+            return f"{pos}: {look_alike}", None, "ambiguous", None
+        elif removes > 1 and (same := _whole_matches(working, old_text)):
+            idx = same[0]
         else:
             idx, ambiguous = _find_unique_match(working, old_text)
             if ambiguous:
@@ -988,9 +1012,11 @@ class MemoryStore:
                         content = _disk_text(content)
                 if act == "add" and content and content in working:
                     unchanged.append(i + 1)
+                identical = [o for o in ops[i:] if act == "remove" == o.get("action") and not o.get("matched_entry")
+                             and (o.get("old_text") or "").strip() == old_text]
                 msg, previous_content, failure_class, after = self._apply_batch_op(
                     working, act, content, old_text, f"Operation {i + 1} ({act or 'unknown'})",
-                    op.get("matched_entry"), singleton=len(ops) == 1, hidden=self._hidden)
+                    op.get("matched_entry"), singleton=len(ops) == 1, hidden=self._hidden, removes=len(identical) or 1)
                 if msg:  # a failed op's second value is its closest_entries (or None)
                     return self._batch_failure(target, msg, failure_class, closest_entries=previous_content)
                 matched.append(previous_content)
@@ -999,7 +1025,11 @@ class MemoryStore:
                     dropped.append(previous_content)
                 if after is not None:
                     produced[i + 1] = after
-            if entries and not working and not (len(ops) == 1 and ops[0].get("action") == "remove"):
+            quoted = {(op.get("old_text") or "").strip() for op in ops if op.get("action") == "remove"}
+            # Look-alike entries can only be deleted together, so their one-text batch is as deliberate as a single remove.
+            together = all(op.get("action") == "remove" for op in ops) and len(quoted) == 1 and (
+                len(ops) == 1 or len(_whole_matches(entries, *quoted)) == len(entries))
+            if entries and not working and not together:
                 # #103419: a consolidation batch that removes the last entry would
                 # commit an empty file as a normal successful write. Refuse; a batch of
                 # exactly one remove is the deliberate single delete (operations[] is the

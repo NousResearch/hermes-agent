@@ -103,6 +103,9 @@ def _redact_fallback_entry(entry: Any, route_name: str, index: int, raw_entry: A
     if raw_key:
         row["api_key"] = redacted_credential_preview(raw_key)
         row[_FALLBACK_KEY_ID_FIELD] = _fallback_key_token(route_name, index, raw_key)
+    elif isinstance(raw_entry, dict) and raw_entry != entry:
+        # Different templates can resolve to the same endpoint. Keep their identity across model edits.
+        row[_FALLBACK_KEY_ID_FIELD] = _fallback_key_token(route_name, index, repr(raw_entry))
     return row
 
 
@@ -313,11 +316,11 @@ def _restore_fallback_providers(
     ``(provider, base_url)`` endpoint. Uses server-issued ``_fallback_key_id`` when present, strips it
     before persistence, and fails closed (400) when unmatched, forged, reused, or ambiguous."""
     stored_keys = _stored_fallback_keys(raw_fallbacks, effective_fallbacks, source_route_name)
-    unkeyed_raw = [
-        item for item in _fallback_list(raw_fallbacks)
+    unkeyed_raw = {
+        _fallback_key_token(source_route_name, index, repr(item)): item
+        for index, item in enumerate(_fallback_list(raw_fallbacks))
         if isinstance(item, dict) and not _raw_api_key(item)
-    ]
-    used_unkeyed: set[int] = set()
+    }
     result: list[Any] = []
     pending: list[tuple[int, dict[str, Any], str, tuple[str, str, bool], dict[str, Any], bool, str]] = []
 
@@ -340,12 +343,9 @@ def _restore_fallback_providers(
             row["api_key"] = submitted_key.strip()
         else:
             row.pop("api_key", None)
-            expanded_row = _expand_env_vars(row)
-            for ui, raw_fb in enumerate(unkeyed_raw):
-                if ui not in used_unkeyed and _expand_env_vars(raw_fb) == expanded_row:
-                    used_unkeyed.add(ui)
-                    _restore_fallback_env_refs(row, raw_fb, expanded_row)
-                    break
+            raw_fb = unkeyed_raw.pop(token_str, None)
+            if raw_fb is not None:
+                _restore_fallback_env_refs(row, raw_fb, _expand_env_vars(raw_fb))
         result.append(row)
 
     if not pending:

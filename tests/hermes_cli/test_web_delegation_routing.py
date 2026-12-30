@@ -637,6 +637,29 @@ def test_deleting_colliding_fallback_and_editing_remaining_model_keeps_original_
     }]
 
 
+def test_unkeyed_fallback_keeps_its_endpoint_template_after_removal_and_model_edit(client, homes):
+    _, work = homes
+    (work / ".env").write_text("FIRST_URL=https://gw.example/v1\nSECOND_URL=https://gw.example/v1\n", encoding="utf-8")
+    _write_work_routes(work, [{
+        "name": "fast", "description": "Quick", "provider": "openrouter", "model": "main",
+        "fallback_providers": [
+            {"provider": "local", "model": "a", "base_url": "${FIRST_URL}"},
+            {"provider": "local", "model": "b", "base_url": "${SECOND_URL}"},
+        ],
+    }])
+    block = client.get("/api/delegation/routing?profile=work").json()["model_map"]
+    rows = block["options"][0]["fallback_providers"]
+    assert rows[1]["base_url"] == "https://gw.example/v1"
+    rows.pop(0)
+    rows[0]["model"] = "new"
+    response = client.put("/api/delegation/backends/model_map?profile=work", json=block)
+    assert response.status_code == 200, response.text
+    saved = _delegation(work)["backends"]["model_map"]["options"][0]
+    assert saved["fallback_providers"] == [
+        {"provider": "local", "model": "new", "base_url": "${SECOND_URL}"},
+    ]
+
+
 def test_env_referenced_effort_and_tier_display_effectively_allow_unrelated_edits_and_preserve_raw_refs(
     client, homes, monkeypatch,
 ):

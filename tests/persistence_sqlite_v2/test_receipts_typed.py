@@ -204,6 +204,38 @@ FLOOR_KNOWN_RED = (
 )
 
 
+@pytest.mark.skipif(os.environ.get("TYPED_PARITY_OUT") is not None, reason="the parity run itself")
+def test_every_write_verb_leaves_the_typed_columns_equal_to_the_decoded_body(tmp_path: Path, pytestconfig):
+    """The suites of every write verb of ``turns.payload_json`` and ``receipts.result_json``, run with the parity
+    plugin: after each test, each row of each store it made has the typed columns of its decoded body."""
+    out = tmp_path / "parity.json"
+    here = Path(__file__).parent
+    deselect = []
+    if sqlite3.sqlite_version_info <= FLOOR_SQLITE:
+        # The ids are relative to the outer run's rootdir, so the inner run is pinned to it.
+        prefix = Path(os.path.relpath(here, pytestconfig.rootpath)).as_posix()
+        deselect = ["--rootdir", str(pytestconfig.rootpath),
+                    *[arg for test in FLOOR_KNOWN_RED for arg in ("--deselect", f"{prefix}/{test}")]]
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p",
+         "tests.persistence_sqlite_v2.typed_parity_plugin", *deselect, *[str(here / s) for s in _VERB_SUITES]],
+        env={**os.environ, "TYPED_PARITY_OUT": str(out)}, capture_output=True, text=True, timeout=1500, check=False)
+    stats = json.loads(out.read_text())
+    assert proc.returncode == 0, proc.stdout[-2000:]
+    # Each floor id still names a test of the suites: a renamed one would leave its red in the run unexcused.
+    assert not deselect or re.search(rf"(?<!\d){len(FLOOR_KNOWN_RED)} deselected", proc.stdout), proc.stdout[-2000:]
+    assert stats["mismatches"] == []
+    assert stats["receipts"] > 400 and stats["turns"] > 500, {k: v for k, v in stats.items() if k != "unfilled"}
+    # A row with every typed cell NULL comes only from a test named as a raw seed of that table (review F9), and a
+    # store the plugin cannot inspect only from a test that damages it on purpose.
+    def named(test: str) -> str:
+        return test.split("::")[0].split("/")[-1] + "::" + test.split("::")[1]
+
+    unnamed = [row for row in stats["unfilled"] if tuple([*named(row["test"]).split("::"), row["table"]]) not in RAW_SEEDS]
+    assert unnamed == [], unnamed
+    assert {named(e["test"]) for e in stats["errors"]} <= DAMAGED, stats["errors"]
+
+
 # ── runtime.picks.branched_at: the first match in key order (review F2) ──────
 
 

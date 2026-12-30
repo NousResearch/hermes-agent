@@ -400,9 +400,14 @@ def _print_update_summary(*, node_failures: list, desktop_build_ok: bool, pre_up
 _SQLITE_FILE_SUFFIXES = ("", "-wal", "-shm", "-journal")
 
 
+def _kept_payloads_path(kept: Path) -> Path:
+    return kept.with_name(f"{kept.name}.payloads.db")
+
+
 def _discard_kept_state_db(kept: Path) -> None:
-    for suffix in _SQLITE_FILE_SUFFIXES:
-        kept.with_name(kept.name + suffix).unlink(missing_ok=True)
+    for base in (kept, _kept_payloads_path(kept)):
+        for suffix in _SQLITE_FILE_SUFFIXES:
+            base.with_name(base.name + suffix).unlink(missing_ok=True)
 
 
 def _state_db_unchanged_since_kept(state_path: Path, kept: Path) -> bool:
@@ -458,6 +463,13 @@ def _keep_replaced_state_db(state_path: Path, kept: Path) -> None:
     # Windows denies reads across the write lock in -shm. SQLite rebuilds this index from -wal.
     pairs = [(source.with_name(source.name + suffix), kept.with_name(kept.name + suffix))
              for suffix in _SQLITE_FILE_SUFFIXES if suffix != "-shm"]
+    payloads = source.with_name("payloads.db")
+    if payloads.exists():
+        kept_payloads = _kept_payloads_path(kept)
+        pairs.extend(
+            (payloads.with_name(payloads.name + suffix), kept_payloads.with_name(kept_payloads.name + suffix))
+            for suffix in _SQLITE_FILE_SUFFIXES if suffix != "-shm"
+        )
     argv = [sys.executable, "-c", _COPY_ASIDE_CHILD, *(os.fspath(path) for pair in pairs for path in pair)]
     # A backup that failed after its first step reaches the fallback, which copies again: a -wal
     # kept by the first copy must not sit beside a main file the second copy replaced.
@@ -535,6 +547,12 @@ def _tables_missing_after_restore(state_path: Path, snap_state: Path) -> list[st
         return None
 
 
+def _is_sqlite_v2_home(home: Path) -> bool:
+    from persistence_assembly import configured_provider
+
+    return configured_provider(home) == "sqlite-v2"
+
+
 def _keep_and_restore_state_db(state_path: Path, snap_state: Path) -> bool:
     from hermes_cli.backup import verify_sqlite_integrity
     from hermes_cli.backup_restore import _safe_restore_db, before_store_publish
@@ -563,20 +581,28 @@ def _keep_and_restore_state_db(state_path: Path, snap_state: Path) -> bool:
         print(f"  ✗ Auto-restore file copy failed: {copy_failures[-1]}")
         print("    state.db was not restored.")
         return False
+    sqlite_v2 = _is_sqlite_v2_home(state_path.parent)
     if not published:
         # A restore can fail after it unlinked or partly rewrote state.db; then the copy is the
         # only pre-restore image left, so it is dropped only when the live files are untouched.
         if kept.exists() and not _state_db_unchanged_since_kept(state_path, kept):
             print("  ✗ Auto-restore failed part-way; state.db may be missing or changed.")
             print(f"    The pre-restore state.db is kept at {kept}")
-            print(f"    Salvage it with `hermes sessions recover --source {kept} --output <new-path> --allow-partial`")
+            if sqlite_v2:
+                print("    Restore from a known-good backup (partial salvage does not apply to sqlite-v2).")
+            else:
+                print(f"    Salvage it with `hermes sessions recover --source {kept} --output <new-path> --allow-partial`")
             return False
         _discard_kept_state_db(kept)
         _print_restore_refused()
         return False
     print(f"  ⚠ Replaced state.db kept at {kept}")
-    print(f"    Rows newer than snapshot {snap_state.parent.name} are only there: salvage them with")
-    print(f"    `hermes sessions recover --source {kept} --output <new-path> --allow-partial`")
+    if sqlite_v2:
+        print(f"    Rows newer than snapshot {snap_state.parent.name} are only there; partial salvage")
+        print("    does not apply to sqlite-v2, so keep it for inspection or restore from a newer backup.")
+    else:
+        print(f"    Rows newer than snapshot {snap_state.parent.name} are only there: salvage them with")
+        print(f"    `hermes sessions recover --source {kept} --output <new-path> --allow-partial`")
     # The restore ran; only SQLite finding bad bytes in the result is a failure (#147938).
     restored = verify_sqlite_integrity(state_path, check_header=True, run_pragma=True)
     # Only a result SQLite read cleanly is compared; a locked one (valid None) stays deferred (#147938).

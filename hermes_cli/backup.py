@@ -20,7 +20,7 @@ from hermes_constants import (
     archived_tombstone_name, display_hermes_home, named_profile_is_live, restoring_profile_homes,
 )
 from persistence.core.admin import AdminUnsupported
-from persistence_assembly import open_store_admin, profile_scope, store_exists
+from persistence_assembly import configured_provider, profile_scope, store_exists
 from sqlite_support import RETIRED_GENERATION_DIR_SUFFIX, is_zeroed_sqlite_file
 
 from agent.provider_media import GENERATED_SUBDIR
@@ -28,7 +28,7 @@ from hermes_cli.archive_safe import archive_parts_or_empty, normalize_archive_pa
 from hermes_cli.backup_atomic import _atomic_output_path, publish_private_tree
 from hermes_cli.backup_integrity import verify_sqlite_integrity
 from hermes_cli.backup_members import _write_zip_file, restore_sandbox_member, sandbox_db_copy, sandbox_location
-from hermes_cli.backup_members.store import store_copy_order, store_size
+from hermes_cli.backup_members.store import STORE_SIDE_FILES, StoreImport, owner_store_admin, refuse_other_store, snapshot_entry_size, store_copy_order
 from hermes_cli.backup_sqlite import _safe_copy_db
 from hermes_cli.backup_staging import print_backup_residue, prune_backup_staging, staged_backup_file, sweep_backup_folders, warn_legacy_backup_file
 from hermes_cli.config_backend import drop_other_access, require_file_tooling, supports_file_tooling
@@ -182,7 +182,7 @@ _ZIP_MEMBER_READ_ERRORS: tuple[type[BaseException], ...] = (
 # vault.key / vault.json.enc: the local credential vault (agent/vault_store.py)
 # IS included in backups (user-entered secrets, not regenerable — unlike the
 # excluded browser-profile/ snapshot) but must come back owner-only.
-_SECRET_FILE_NAMES = {".env", "auth.json", "state.db", "vault.key", "vault.json.enc", "rich_sent_index.json"}
+_SECRET_FILE_NAMES = {".env", "auth.json", "state.db", *STORE_SIDE_FILES, "vault.key", "vault.json.enc", "rich_sent_index.json"}
 
 # Reserved archive subtree for memory-provider state OUTSIDE HERMES_HOME (e.g. ~/.honcho, via
 # MemoryProvider.backup_paths()), stored and restored relative to the user's home; paths not
@@ -378,7 +378,7 @@ def _snapshot_db(src: Path, dst: Path) -> bool:
     with ``_safe_copy_db``; False, with *dst* removed, when none can be made."""
     if not _is_store_file(src):
         return _safe_copy_db(src, dst)
-    admin = open_store_admin(src)
+    admin = owner_store_admin(src)
     return not isinstance(admin, AdminUnsupported) and admin.backup_to(dst)
 
 
@@ -408,7 +408,7 @@ def _write_zip_entries(
         try:
             warn_legacy_backup_file(abs_path)
             sandbox = sandbox_location(abs_path, rel_path.parts)
-            if abs_path.suffix == ".db":
+            if abs_path.suffix == ".db" and not any(p.startswith("state.db.pre-v2-") for p in rel_path.parts):
                 with sandbox_db_copy(sandbox, out_path.parent) if sandbox else nullcontext(abs_path) as source:
                     size = _zip_sqlite_snapshot(zf, source, rel_path, out_path)
                 if size is None:
@@ -887,7 +887,7 @@ def _import_members_exclusive(
     live_here = set(unchecked_records) | _records_of_live_profiles(members, prefix, hermes_root)  # pre-flight's stay skipped
 
     results = ResultRestore(hermes_root)
-    for member in sorted(members, key=lambda name: result_home(archive_parts_or_empty(name.removeprefix(prefix))) is not None):
+    for member in (store := StoreImport(hermes_root, prefix, _EXTERNAL_PREFIX, keep_host, live_here, results)).ordered(zf, members):
         # ``_external/`` provider state restores home-relative (e.g. ~/.honcho/config.json), NOT under HERMES_HOME.
         if member.startswith(_EXTERNAL_PREFIX):
             if not member[len(_EXTERNAL_PREFIX):]:
@@ -910,14 +910,13 @@ def _import_members_exclusive(
             continue
 
         # Match integrity preflight, also checking the resolved destination and keep-host policy.
-        if _import_skipped(rel, hermes_root) or (keep_host is not None and keep_host.skips(parts)) or (
-                archived_tombstone_name(parts) in live_here or results.keep_existing(parts)):
+        if store.left_out(rel, parts):
             skipped_runtime.extend(() if is_profile_staging(parts) else (rel,))  # left out, not this host's
             continue
 
         target = hermes_root.joinpath(*parts)
 
-        if refusal := restore_refusal(hermes_root, parts):
+        if refusal := restore_refusal(hermes_root, parts) or store.refusal(target):
             errors.append(f"  {rel}: {refusal}")
             continue
 
@@ -931,7 +930,7 @@ def _import_members_exclusive(
             if target.suffix == ".db":
                 # Count before the write: afterwards the rows this import
                 # drops are gone and there is nothing left to compare.
-                before = _count_session_rows(target)
+                before = store.rows_before(target)
                 kanban_before = None if before else _count_kanban_rows(target)
                 # Count the staged bytes, not the live file a writer may refill after the restore.
                 count = _count_session_rows if before else _count_kanban_rows if kanban_before else None
@@ -953,7 +952,7 @@ def _import_members_exclusive(
         except (OSError, *_ZIP_MEMBER_READ_ERRORS) as exc:
             if keep_host is not None and keep_host.messaging_off and target.name == "config.yaml":
                 keep_host.failed_configs.add(target.parent)
-            errors.append(f"  {rel}: {exc}")
+            errors.append(f"  {rel}: {store.failed(target, exc)}")
 
         _print_import_progress(restored, file_count)
 
@@ -1173,7 +1172,7 @@ def _create_quick_snapshot_locked(
         if max_file_size is None:
             return False
         try:
-            size = store_size(path) if rel_name == "state.db" else path.stat().st_size
+            size = snapshot_entry_size(path, rel_name)
         except OSError:
             return False
         if size <= max_file_size:
@@ -1502,7 +1501,7 @@ def _restore_quick_snapshot_exclusive(snapshot_id: str, home: Path) -> bool:
     with exclusive_maintenance(homes):
         # Epoch safety is a whole-profile preflight: copying config first would
         # both partially roll back the profile and report a refused DB as success.
-        if not _snapshot_epochs_restorable(meta.get("files", {}), _entry_paths):
+        if not _snapshot_epochs_restorable(meta.get("files", {}), _entry_paths) or refuse_other_store(meta, snap_dir, home):
             return False
 
         restored = 0
@@ -1526,6 +1525,8 @@ def _restore_quick_snapshot_exclusive(snapshot_id: str, home: Path) -> bool:
             dst.parent.mkdir(parents=True, exist_ok=True)
             if _restore_snapshot_entry(rel, src, dst):
                 restored += 1
+            elif rel == "state.db" and configured_provider(home) == "sqlite-v2":
+                return False  # its other two files belong to the state.db that was refused
             elif rel == "auth.json":
                 auth_restore_failed = True
 

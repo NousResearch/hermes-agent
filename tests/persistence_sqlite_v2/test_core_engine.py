@@ -1,5 +1,6 @@
 """The sqlite-v2 core engine (spec 036 task w1-core): the three-file bootstrap and its schema, the holder's write
-strategy and fences, the statement observers and registry, the shared seams, the package wiring and the assembly."""
+strategy and fences, the statement observers and registry, the shared seams and the package wiring.
+``test_core_assembly.py`` covers the assembly."""
 
 from __future__ import annotations
 
@@ -1715,15 +1716,6 @@ def test_store_handle_carries_every_persistence_store_attribute(home: Path):
         for name in declared:
             assert getattr(store, name) is not None, name
         assert not (home / "state.db").exists()                # opening a handle touches no file
-        for attribute in _stub_attributes(store):
-            repository = getattr(store, attribute)
-            verb = next(name for name in sorted(dir(repository)) if not name.startswith("_")
-                        and any(_required_args(repository, name)))
-            args, kwargs = _required_args(repository, verb)
-            with pytest.raises(NotImplementedError, match=f"{attribute}.{verb}"):
-                getattr(repository, verb)(*args, **kwargs)
-            with pytest.raises(TypeError):                     # the stub keeps the protocol signature
-                getattr(repository, verb)()
         assert store.health.probe().detail == "not initialized"
         store.ready()
         assert store.health.probe().status == "ok" and store.health.storage_state() is StorageState.OK
@@ -1789,18 +1781,6 @@ def test_translated_raises_each_store_failure_as_its_contract_error_chaining_the
         raise KeyError("k")
     with translated():
         pass
-
-
-def _required_args(repository, verb: str) -> tuple[list, dict]:
-    """None for every required parameter of a stub verb: the positional ones, then the keyword-only ones."""
-    params = list(inspect.signature(getattr(type(repository), verb)).parameters.values())[1:]
-    required = [p for p in params if p.default is inspect.Parameter.empty]
-    positional = [None for p in required if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
-    return positional, {p.name: None for p in required if p.kind is p.KEYWORD_ONLY}
-
-
-def _stub_attributes(store) -> list[str]:
-    return [a for a in CAPABILITY_ATTRIBUTES if isinstance(getattr(store, a), _backend._Unimplemented)]
 
 
 def test_stub_sentinels_name_exactly_the_modules_still_unimplemented():

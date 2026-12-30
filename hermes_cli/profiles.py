@@ -22,7 +22,7 @@ from hermes_cli.archive_safe import (
 from hermes_cli import config_backend as _config_backend, profiles_run_elsewhere, projects_db
 from hermes_cli.plugin_identity import plugin_working_copies
 from hermes_cli.profiles_config import _migrate_profile_config_if_outdated
-from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, SECRET_CACHE_STORES, STORE_SIDE_FILES, is_proxy_token_path, provider_plugin_snapshot_dir
+from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, HOST_MANAGED_ROOT_DIRS, KEPT_STORE_PREFIXES, PM_RUNTIME_ROOT_DIRS, SECRET_CACHE_STORES, STORE_SIDE_FILES, is_proxy_token_path, provider_plugin_snapshot_dir
 from hermes_cli.profiles_remove import _rmtree_make_writable, _rmtree_with_retry, delete_failed_error, delete_incomplete_message, record_delete_finished, release_held_by_this_process, wait_profile_unowned
 from hermes_cli.profiles_export_scrub import (
     GATEWAY_CONNECTION_STORE_RE as _GATEWAY_CONNECTION_STORE_RE, GATEWAY_CONNECTION_STORES as _GATEWAY_CONNECTION_STORES,
@@ -151,7 +151,7 @@ def _clone_all_copytree_ignore(source_dir: Path):
         ignored = _non_exportable_entries(directory, names) | provider_plugin_snapshot_dir(directory, names, source_dir)
         ignored |= plugin_working_copies(directory, names, source_dir)
         if at_root:
-            ignored.update(root_exclude & set(names))
+            ignored.update(n for n in names if n in root_exclude or n.startswith(KEPT_STORE_PREFIXES))
             ignored.update(n for n in names if _GATEWAY_CONNECTION_STORE_RE.fullmatch(n.casefold()) or is_proxy_token_path((n,)))
         return ignored
 

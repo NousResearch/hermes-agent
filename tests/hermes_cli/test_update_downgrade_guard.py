@@ -13,6 +13,7 @@ from unittest.mock import Mock
 import pytest
 
 from hermes_cli import update_downgrade_guard as guard
+from persistence.sqlite_v2 import _ddl
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_session
 
@@ -276,3 +277,27 @@ def test_the_commit_presence_probe_reads_only_the_commit(repo, monkeypatch):
     assert source_releases._commit_is_local(["git"], repo, head) is True
     assert outputs == [f"{head}\n"]
     assert source_releases._commit_is_local(["git"], repo, "0123456789abcdef0123456789abcdef01234567") is False
+
+
+@pytest.mark.parametrize("neighbour", ["sqlite", "sqlite-v2"])
+@pytest.mark.parametrize("running", ["sqlite", "sqlite-v2"])
+def test_a_neighbours_history_is_read_by_its_own_storage_provider(tmp_path, monkeypatch, running, neighbour):
+    """The update runs from one profile and guards every profile's store. The snapshot it names is one that can be
+    restored there: taken under the provider the profile uses."""
+    root, work = tmp_path / "root", tmp_path / "root" / "profiles" / "work"
+    for home, provider in ((root, running), (work, neighbour)):
+        home.mkdir(parents=True)
+        (home / "config.yaml").write_text(f"persistence:\n  provider: {provider}\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda h, *, strict=False: [("work", work)])
+    _ledgered_store(work)
+    assert guard._ledgered_profiles(root) == [("work", work)]
+
+    _pre_cutover_snapshot(work, "20261001-000000-pre-update")  # holds no config.yaml: the current store
+    newer = work / "state-snapshots" / "20261008-000000-pre-update"
+    newer.mkdir()
+    (newer / "config.yaml").write_text("persistence:\n  provider: sqlite-v2\n", encoding="utf-8")
+    with closing(sqlite3.connect(newer / "state.db")) as conn:
+        conn.execute("CREATE TABLE turns (seq INTEGER)")
+        conn.execute(f"PRAGMA application_id = {_ddl.STAMPS['state.db'].application_id}")
+    assert guard._pre_runtime_snapshot(work) == ("20261001-000000-pre-update" if neighbour == "sqlite" else None)

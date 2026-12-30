@@ -40,6 +40,8 @@ def _add_rename_and_discard(sessions_subparsers) -> None:
     add_discard_parser(sessions_subparsers)
     from hermes_cli.sessions_adopt import add_adopt_parser
     add_adopt_parser(sessions_subparsers)
+    from hermes_cli.sessions_migrate_store import add_migrate_store_parser
+    add_migrate_store_parser(sessions_subparsers)
 
 
 def _add_refresh_prompts(sessions_subparsers) -> None:
@@ -311,9 +313,11 @@ def build_sessions_parser(subparsers, *, cmd_sessions: Callable) -> None:
     sessions_recover.add_argument("--chunk-size", type=int, default=1000,
         help="Rows committed per recovery batch (default: 1000)")
     _flag(sessions_recover, "--allow-partial",
-        help="Best-effort salvage across damaged row ranges (last-resort page-level "
-            "salvage when schemas are unreadable requires sqlite3 3.55.0+ on PATH); "
-            "the output remains separate and every skipped range is recorded")
+        help="Best-effort salvage across damaged row ranges on the current store only "
+            "(last-resort page-level salvage when schemas are unreadable requires "
+            "sqlite3 3.55.0+ on PATH; a damaged sqlite-v2 store is refused — restore "
+            "from a backup instead); the output remains separate and every skipped "
+            "range is recorded")
     sessions_recover.add_argument(
         "--report", type=Path, help="JSON report path (defaults to <output>.recovery.json)")
 

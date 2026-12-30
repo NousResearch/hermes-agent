@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -494,6 +495,75 @@ def test_a_restore_from_another_store_drops_its_mismatched_projections(tmp_path:
     # recreated empty for the restored store, so a command that only reads opens it at once
     with closing(StoreHolder(db, read_only=True)._new_reader()) as conn:
         assert conn.execute("SELECT id FROM sessions").fetchall() == [("theirs",)]
+
+
+def _modes(db: Path) -> dict[str, int]:
+    return {name: stat.S_IMODE(db.with_name(name).stat().st_mode) for name in FILES}
+
+
+def _delete_store(db: Path) -> None:
+    for name in FILES:
+        for suffix in ("", "-wal", "-shm"):
+            db.with_name(name + suffix).unlink(missing_ok=True)
+
+
+@pytest.fixture
+def common_umask() -> Iterator[None]:
+    """The usual umask, under which SQLite creates 0644 files."""
+    previous = os.umask(0o022)
+    yield
+    os.umask(previous)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("with_projections", [True, False])
+@pytest.mark.parametrize(("live_mode", "snapshot_mode", "expected"), [
+    (0o600, 0o644, 0o600), (None, 0o644, 0o600), (0o660, 0o660, 0o660), (0o644, 0o644, 0o640)])
+def test_a_restore_never_widens_a_file_of_the_store(tmp_path: Path, db: Path, common_umask: None, live_mode: int | None,
+                                                    snapshot_mode: int, expected: int, with_projections: bool):
+    bundle = tmp_path / "b" / "state.db"
+    bundle.parent.mkdir()
+    assert _admin(db).backup_to(bundle)
+    if not with_projections:
+        bundle.with_name("projections.db").unlink()
+    for path in bundle.parent.iterdir():
+        path.chmod(snapshot_mode)
+    if live_mode is None:
+        _delete_store(db)
+    else:
+        for name in FILES:
+            db.with_name(name).chmod(live_mode)
+    assert _admin(db).restore_from(bundle) is True
+    # recreating projections.db opens the store writable, which makes every file owner-only
+    assert _modes(db) == dict.fromkeys(FILES, expected if with_projections else 0o600)
+
+
+@pytest.mark.platforms("posix")
+def test_a_stopped_restore_of_a_missing_store_stays_owner_only(tmp_path: Path, db: Path, common_umask: None):
+    bundle = tmp_path / "b" / "state.db"
+    bundle.parent.mkdir()
+    assert _admin(db).backup_to(bundle)
+    for path in bundle.parent.iterdir():
+        path.chmod(0o644)
+    _delete_store(db)
+
+    def stop() -> None:
+        raise RuntimeError("stopped")
+
+    assert _admin(db).restore_from(bundle, before_publish=stop) is False
+    assert stat.S_IMODE(db.stat().st_mode) == 0o600
+    assert _admin(db).restore_from(bundle) is True
+    assert _modes(db) == dict.fromkeys(FILES, 0o600)
+
+
+@pytest.mark.platforms("posix")
+def test_a_new_store_and_a_recovered_one_are_owner_only(tmp_path: Path, common_umask: None):
+    db = _store(tmp_path / "new")
+    assert _modes(db) == dict.fromkeys(FILES, 0o600)
+    _seed(db, "s1", blob=b"x" * 70_000)
+    output = tmp_path / "recovered.db"
+    report = _admin(db).recover_transcripts(db, output)
+    assert {stat.S_IMODE(Path(path).stat().st_mode) for path in (output, report["payloads_output"])} == {0o600}
 
 
 def test_the_preflight_snapshot_keeps_the_newest_two(db: Path):

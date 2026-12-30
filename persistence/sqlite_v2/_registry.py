@@ -20,7 +20,7 @@ from persistence.core.health import StorageProbe, StorageState
 from . import _holder as holder_module
 from . import sql_registry
 from ._ddl import StoreFileMissing
-from ._holder import StoreHolder, _identity, storage_corrupt
+from ._holder import StoreHolder, _identity, refuse_planted_link, storage_corrupt
 
 __all__ = [
     "V2StorageHealth", "acquire", "borrow_live", "close_all", "close_all_under", "is_current", "probe_store",
@@ -83,6 +83,7 @@ def _close_quietly(holder: StoreHolder) -> None:
 def acquire(db_path: Path | str) -> StoreHolder:
     """The shared writable holder for ``db_path`` (a ``state.db`` path), opening it on first use; bumps its refcount.
     A replaced file retires the old generation and opens the new one. Raises whatever opening raises."""
+    refuse_planted_link(Path(db_path).expanduser())            # judged before resolving hides the link
     path = _resolve(db_path)
     with _path_lock(path):
         with _lock:

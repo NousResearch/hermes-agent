@@ -108,25 +108,27 @@ def target_predates_runtime(git_cmd, root: Path, target_ref: str, *,
 def _has_ledger_rows(db_path: Path) -> bool:
     if not db_path.is_file():
         return False
+    from hermes_cli.backup_restore import owner_store_admin
     from persistence.core.admin import AdminUnsupported
-    from persistence_assembly import open_store_admin
-    admin = open_store_admin(db_path)
+    admin = owner_store_admin(db_path)
     # No ledger tables yet, unreadable, or no admin to read them: nothing an older release would trip on.
     return not isinstance(admin, AdminUnsupported) and admin.has_runtime_ledger_rows(db_path)
 
 
 def _pre_runtime_snapshot(home: Path) -> str | None:
-    """Newest quick snapshot of ``home`` holding a state.db from before the runtime ledger."""
+    """Newest quick snapshot of ``home`` holding a state.db from before the runtime ledger. A snapshot taken under the
+    other storage provider is passed over: it cannot be restored into this home."""
     from hermes_cli.backup import _quick_snapshot_root
     from persistence import STORE_FAILURES
     from persistence.core.admin import AdminUnsupported
-    from persistence_assembly import open_store_admin
+    from persistence_assembly import configured_provider, open_store_admin
+    provider = configured_provider(home)
     root = _quick_snapshot_root(home)
     for snap in sorted(root.iterdir(), reverse=True) if root.is_dir() else ():
         db = snap / "state.db"
-        if snap.name.startswith(".") or not db.is_file():
+        if snap.name.startswith(".") or not db.is_file() or configured_provider(snap) != provider:
             continue
-        admin = open_store_admin(db)
+        admin = open_store_admin(db, provider=provider)
         if isinstance(admin, AdminUnsupported):
             continue
         try:

@@ -37,7 +37,7 @@ from persistence.core.admin import SessionRecoverySafetyError, SessionRecoverySo
 
 from .. import _ddl, sql_registry
 from ..ddl.state import RECEIPT_TYPED, TURN_TYPED, receipt_typed_text, turn_typed
-from .._holder import JOURNAL_SIZE_LIMIT, new_ulid
+from .._holder import JOURNAL_SIZE_LIMIT, create_owner_only, new_ulid
 from ._base import COUNT_MESSAGES, COUNT_SESSIONS, PAYLOADS_DB, STATE_DB, writer
 
 __all__ = ["ALIAS_TABLE", "SEGMENT_COLUMNS", "alias_data_refusal", "recover"]
@@ -231,6 +231,7 @@ def _refuse_source(conn: sqlite3.Connection, source: Path, held: dict[str, int])
 def _create_output(output: Path, store_id: str) -> sqlite3.Connection:
     """A fresh sqlite-v2 ``state.db`` at ``output`` (created whole by the provider's DDL), open with foreign keys
     off for the copy."""
+    create_owner_only(output)
     conn = sqlite3.connect(str(output), isolation_level=None)
     conn.execute(f"PRAGMA journal_size_limit = {JOURNAL_SIZE_LIMIT}").fetchone()
 

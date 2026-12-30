@@ -398,7 +398,7 @@ class DoctorAdmin(AdminTarget):
         aside = self._move_projections_aside(keep=backup)
         try:
             self._create_projections()
-        except sqlite3.Error as exc:                      # e.g. payloads.db is missing too, which nothing can rebuild
+        except (sqlite3.Error, OSError) as exc:           # e.g. payloads.db is missing too, which nothing can rebuild
             report.update(error=str(exc), backup_path=None if aside is None else str(aside))
             return report
         report.update(repaired=True, strategy="rebuild_projections",

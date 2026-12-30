@@ -130,6 +130,15 @@ def _report_database_holders(name: str, db_path: Path) -> None:
         check_info(f"{name}: no other process holds it right now — the offline conversion can run")
 
 
+def _leave_wal_command(name: str, path: Path) -> str:
+    """The command that takes the database out of WAL. A sqlite-v2 store has no other journal mode: its way out is back
+    to the current store, whose rebuilt file stays out of WAL where the configuration or the folder rules it out."""
+    from persistence_assembly import configured_provider
+    if name == "state.db" and configured_provider(path.parent) == "sqlite-v2":
+        return "`hermes sessions migrate-store --rollback reverse` (sqlite-v2 runs only in WAL)"
+    return f"`hermes sessions set-journal-mode delete{'' if name == 'state.db' else f' --db {path}'}`"
+
+
 def _report_database_journal_modes(hermes_home: Path | None = None, version_info: tuple[int, ...] | None = None) -> None:
     """List each database's journal mode; warn on WAL under a vulnerable SQLite, and on a configured
     ``database.journal_mode: delete`` that never took effect."""
@@ -163,7 +172,7 @@ def _report_database_journal_modes(hermes_home: Path | None = None, version_info
                        "(the setting never applied: an existing WAL database is never live-downgraded"
                        + ("; also exposed to the WAL-reset bug" if vulnerable else "")
                        + ". Stop every Hermes process for this profile, then run "
-                       f"`hermes sessions set-journal-mode delete{'' if name == 'state.db' else f' --db {path}'}`)")
+                       f"{_leave_wal_command(name, path)})")
             _report_database_holders(name, path)
         elif error is not None:
             if vulnerable:
@@ -178,14 +187,14 @@ def _report_database_journal_modes(hermes_home: Path | None = None, version_info
                 exposed.append(name)
             check_warn(f"{name} is in WAL mode on a cross-VM filesystem (virtiofs/9p, {size})",
                        "(WAL can silently corrupt across the VM boundary; stop every Hermes process and run "
-                       f"`hermes sessions set-journal-mode delete{'' if name == 'state.db' else f' --db {path}'}`, then "
+                       f"{_leave_wal_command(name, path)}, then "
                        "set `database.journal_mode: delete` — or move the database onto a native/named volume)")
         elif mode == "wal" and _path_on_network_fs(str(path)):
             # #110848 remainder: an existing WAL file on a network mount keeps WAL (never live-downgraded); its
             # -shm locks are network round trips, and concurrent writers are one step from silent corruption.
             check_warn(f"{name} is in WAL mode on a network filesystem (nfs/cifs/smb/sshfs, {size})",
                        "(WAL shared-memory locking is slow and unsafe across network filesystems; stop every Hermes "
-                       f"process and run `hermes sessions set-journal-mode delete{'' if name == 'state.db' else f' --db {path}'}`, "
+                       f"process and run {_leave_wal_command(name, path)}, "
                        "then set `database.journal_mode: delete` — or move the database onto local disk)")
         elif mode == "wal" and vulnerable:
             exposed.append(name)

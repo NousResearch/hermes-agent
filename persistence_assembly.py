@@ -290,7 +290,45 @@ def _assemble(provider: str, stores: Mapping[str, Path], *, read_only: bool = Fa
 
         return SQLiteBackend(stores, read_only=read_only, read_patience_s=read_patience_s, check_drift=check_drift,
                              record_init_error=record_init_error)
+    if provider == "sqlite-v2":
+        from persistence.sqlite_v2 import SQLiteV2Backend
+        from persistence.sqlite_v2.authority import runtime as v2_runtime
+        from persistence.sqlite_v2.housekeeping import _portability as v2_portability
+
+        _wire_sqlite_v2_hooks(v2_runtime, v2_portability)
+        return SQLiteV2Backend(stores, read_only=read_only, read_patience_s=read_patience_s, check_drift=check_drift,
+                               record_init_error=record_init_error)
     raise ValueError(f"unknown persistence provider {provider!r}")
+
+
+def _wire_sqlite_v2_hooks(v2_runtime: Any, v2_portability: Any) -> None:
+    """Install the app-layer profile-ownership and active-project checks on sqlite-v2 without importing app modules
+    inside ``persistence.sqlite_v2``."""
+    from persistence import AuthorityRefusal
+
+    def _check_unowned(profile_dir: Path) -> None:
+        from gateway.runtime_ownership import canonical_home, held_by_this_process, runtime_lock_held_elsewhere
+        from gateway.status import _live_pid_from_record, _read_gateway_lock_record
+
+        home = canonical_home(profile_dir)
+        lock_path = home / "gateway.lock"
+        if held_by_this_process(home) or not lock_path.exists() or not runtime_lock_held_elsewhere(home):
+            return
+        record = _read_gateway_lock_record(lock_path)
+        owner = _live_pid_from_record(record) if record else None
+        raise AuthorityRefusal(
+            "ownership_conflict",
+            field="runtime_epoch",
+            detail=f"profile {home} is owned by {f'pid {owner}' if owner else 'another process'}",
+        )
+
+    def _check_active_project(profile_dir: Path, project_id: str) -> bool:
+        from hermes_cli.projects_db import is_active_project_id
+
+        return bool(is_active_project_id(profile_dir, project_id))
+
+    v2_runtime.set_ownership_check(_check_unowned)
+    v2_portability.set_project_check(_check_active_project)
 
 
 def _state_db(scope: ProfileScope) -> Path:

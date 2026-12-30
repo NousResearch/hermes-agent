@@ -374,3 +374,102 @@ def test_restored_db_locked_by_another_process_is_not_called_damaged(tmp_path, m
     out = capsys.readouterr().out
     assert "WAS replaced" not in out and "Auto-restored" in out, out
     assert _row_count(home / "state.db") == 5
+
+
+def _damage_v2_sessions_btree(path: Path) -> None:
+    with closing(sqlite3.connect(path, isolation_level=None)) as conn:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        page = conn.execute("SELECT rootpage FROM sqlite_master WHERE name='sessions'").fetchone()[0]
+        page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+    with path.open("r+b") as stream:
+        stream.seek((page - 1) * page_size)
+        stream.write(b"\xff" * 8)
+
+
+def test_sqlite_v2_auto_restore_advice_does_not_recommend_allow_partial(tmp_path, monkeypatch, capsys):
+    """Damaged sqlite-v2 stores are refused even with --allow-partial; auto-restore advice
+    must point sqlite-v2 profiles to restoring a backup rather than partial salvage."""
+    import persistence_assembly
+    from hermes_cli import backup
+    from tests.fixtures.storage_seed import seed_session
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "config.yaml").write_text("persistence:\n  provider: sqlite-v2\n", encoding="utf-8")
+    with persistence_assembly.open_persistence(persistence_assembly.profile_scope(home=home), eager=True) as store:
+        seed_session(store, "chat", "cli")
+    persistence_assembly.close_all_stores()
+
+    snap_id = backup.create_quick_snapshot(hermes_home=home)
+    _damage_v2_sessions_btree(home / "state.db")
+
+    update_cmd_maint._verify_and_restore_one_state_db(home, label="default home", snapshot_id=snap_id)
+
+    out = capsys.readouterr().out
+    assert "Auto-restored from snapshot" in out, out
+    assert "--allow-partial" not in out
+    assert "backup" in out.lower()
+
+
+def test_auto_restore_keeps_payloads_db_beside_replaced_sqlite_v2_db(tmp_path, monkeypatch):
+    """When auto-restore replaces a damaged sqlite-v2 store, the kept backup must also include
+    payloads.db so messages over 64 KB written after the snapshot are not lost."""
+    import persistence_assembly
+    from hermes_cli import backup
+    from persistence import SessionId
+    from persistence.conversation.messages import NewMessage
+    from tests.fixtures.storage_seed import seed_session
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "config.yaml").write_text("persistence:\n  provider: sqlite-v2\n", encoding="utf-8")
+    with persistence_assembly.open_persistence(persistence_assembly.profile_scope(home=home), eager=True) as store:
+        seed_session(store, "chat", "cli")
+    persistence_assembly.close_all_stores()
+
+    snap_id = backup.create_quick_snapshot(hermes_home=home)
+
+    big = "L" * 100_000
+    with persistence_assembly.open_persistence(persistence_assembly.profile_scope(home=home), eager=True) as store:
+        store.messages.append(SessionId("chat"), NewMessage(role="user", content=big))
+    persistence_assembly.close_all_stores()
+    with closing(sqlite3.connect(home / "payloads.db", isolation_level=None)) as conn:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    expected_payloads = (home / "payloads.db").read_bytes()
+
+    _damage_v2_sessions_btree(home / "state.db")
+
+    update_cmd_maint._verify_and_restore_one_state_db(home, label="default home", snapshot_id=snap_id)
+
+    kept = min(home.glob("state.db.replaced-*"), key=lambda path: len(path.name))
+    kept_payloads = kept.with_name(f"{kept.name}.payloads.db")
+    assert kept_payloads.exists()
+    assert kept_payloads.read_bytes() == expected_payloads
+    assert _should_exclude(Path(kept_payloads.name))
+
+
+def test_keep_and_discard_replaced_state_db_handles_payloads_sidecars(tmp_path):
+    """_keep_replaced_state_db copies payloads.db and its non-shm sidecars, and
+    _discard_kept_state_db removes all of them."""
+    state = tmp_path / "state.db"
+    state.write_bytes(b"state")
+    payloads = tmp_path / "payloads.db"
+    payloads.write_bytes(b"payloads")
+    (tmp_path / "payloads.db-wal").write_bytes(b"payloads-wal")
+    (tmp_path / "payloads.db-journal").write_bytes(b"payloads-journal")
+    (tmp_path / "payloads.db-shm").write_bytes(b"payloads-shm")
+    kept = tmp_path / "state.db.replaced-20260101-000000-1"
+
+    update_cmd_maint._keep_replaced_state_db(state, kept)
+
+    kept_payloads = kept.with_name(f"{kept.name}.payloads.db")
+    assert kept_payloads.read_bytes() == b"payloads"
+    assert kept_payloads.with_name(kept_payloads.name + "-wal").read_bytes() == b"payloads-wal"
+    assert kept_payloads.with_name(kept_payloads.name + "-journal").read_bytes() == b"payloads-journal"
+    assert not kept_payloads.with_name(kept_payloads.name + "-shm").exists()
+
+    update_cmd_maint._discard_kept_state_db(kept)
+
+    assert not list(tmp_path.glob("state.db.replaced-*"))

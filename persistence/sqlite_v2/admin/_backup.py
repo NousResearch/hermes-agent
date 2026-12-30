@@ -27,7 +27,7 @@ from persistence.core import io_guard
 
 from .. import _ddl, _registry, sql_registry
 from .._backend import _store_error, translated
-from .._holder import JOURNAL_SIZE_LIMIT, _uri
+from .._holder import JOURNAL_SIZE_LIMIT, _uri, create_owner_only
 from ..authority._runtime_compat import compat_facts
 from . import _holders, _integrity, _recovery
 from ._base import (
@@ -233,6 +233,12 @@ class _PrePublishFailed(Exception):
     """``before_publish`` raised, or the snapshot cannot be published with writers held off: nothing was published."""
 
 
+def _widest_mode(path: Path) -> int:
+    """The permission bits a restore over ``path`` may leave: the live file's own without world access, owner-only for a
+    missing one. Snapshots written by older releases are 0644 and would open up a live 0600 database."""
+    return path.stat().st_mode & 0o770 if path.exists() else 0o700
+
+
 def _publish(src: Path, dst: Path, inside: Optional[Callable[[], None]] = None) -> None:
     """Write ``src``'s pages into ``dst`` through the backup API, keeping ``dst``'s inode. ``inside`` runs once within
     the first backup step: ``dst``'s write lock is held (no other writer of it can commit) and none of its pages has
@@ -395,6 +401,7 @@ class BackupAdmin(AdminTarget):
             logger.error("Refusing restore of %s: neither the snapshot nor the store has a payloads.db", self.db_path)
             return False
         try:
+            modes = {name: snapshot.stat().st_mode & _widest_mode(path) for name, path in targets.items()}
             with tempfile.TemporaryDirectory(prefix=".restore-", dir=self.db_path.parent) as work:
                 record = self._with_floor(snapshot, floor, Path(work))
                 projections = sources.get(PROJECTIONS_DB)
@@ -408,17 +415,20 @@ class BackupAdmin(AdminTarget):
                         _add_bodies(sources[PAYLOADS_DB], targets[PAYLOADS_DB])
 
                 _publish(record, targets[STATE_DB], inside)
+                for name in sources:
+                    with suppress(OSError):
+                        targets[name].chmod(modes[name])
                 if projections is not None:
                     _publish(projections, targets[PROJECTIONS_DB])
                 else:
                     _remove(targets[PROJECTIONS_DB])              # derived: recreated empty, the jobs refill it
+                    create_owner_only(targets[PROJECTIONS_DB])
+                    with suppress(OSError):                       # before the open: the sidecars take the file's mode
+                        targets[PROJECTIONS_DB].chmod(modes[PROJECTIONS_DB])
                     try:
                         self._create_projections()
-                    except sqlite3.Error as exc:                  # the record and the bodies are restored all the same
+                    except (sqlite3.Error, OSError) as exc:       # the record and the bodies are restored all the same
                         logger.warning("Restored %s, but it does not open yet: %s", self.db_path, exc)
-                for name in sources:
-                    with suppress(OSError):
-                        targets[name].chmod(snapshot.stat().st_mode)
         except _PrePublishFailed as exc:
             logger.error("Restore of %s stopped before publication: %s", self.db_path, exc)
             return False
@@ -430,6 +440,7 @@ class BackupAdmin(AdminTarget):
     def _restore_file(self, snapshot: Path, before_publish: Optional[Callable[[], None]]) -> bool:
         """A single-file handle's restore (another Hermes SQLite file): the snapshot's pages into the file."""
         try:
+            mode = snapshot.stat().st_mode & _widest_mode(self.db_path)
             _publish(snapshot, self.db_path, before_publish)
         except _PrePublishFailed as exc:
             logger.error("Restore of %s stopped before publication: %s", self.db_path, exc)
@@ -438,7 +449,7 @@ class BackupAdmin(AdminTarget):
             logger.error("SQLite restore of %s -> %s failed: %s", snapshot, self.db_path, exc)
             return False
         with suppress(OSError):
-            self.db_path.chmod(snapshot.stat().st_mode)
+            self.db_path.chmod(mode)
         return True
 
     @staticmethod

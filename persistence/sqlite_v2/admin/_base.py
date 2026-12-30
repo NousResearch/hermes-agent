@@ -19,7 +19,7 @@ from persistence.core import io_guard
 
 from .. import _registry, sql_registry
 from .._backend import translated
-from .._holder import JOURNAL_SIZE_LIMIT, StoreHolder, _uri
+from .._holder import JOURNAL_SIZE_LIMIT, StoreHolder, _uri, create_owner_only
 
 __all__ = [
     "COPY_ORDER", "COUNT_MESSAGES", "COUNT_SESSIONS", "PAYLOADS_DB", "PROJECTIONS_DB", "STATE_DB", "AdminTarget",
@@ -68,8 +68,10 @@ def read_only(path: Path, *, timeout: float = 1.0) -> Iterator[sqlite3.Connectio
 
 @contextmanager
 def writer(path: Path, *, timeout: float = 1.0) -> Iterator[sqlite3.Connection]:
-    """One autocommit connection that may write ``path``, with the writers' WAL size limit, closed on exit."""
+    """One autocommit connection that may write ``path`` (created owner-only when absent), with the writers' WAL size
+    limit, closed on exit."""
     io_guard.check_storage_io("write")
+    create_owner_only(path)
     with closing(sqlite3.connect(str(path), timeout=timeout, isolation_level=None)) as conn:
         conn.execute(f"PRAGMA journal_size_limit = {JOURNAL_SIZE_LIMIT}").fetchone()
         yield conn
@@ -106,7 +108,7 @@ class AdminTarget:
         all three files. When the store refuses, no blank file is left in its place."""
         try:
             StoreHolder(self.db_path).close()
-        except sqlite3.Error:
+        except (sqlite3.Error, OSError):                  # OSError: a planted link, or a mode that cannot be set
             path = self.files[PROJECTIONS_DB]
             for suffix in ("", "-journal", "-wal", "-shm"):
                 path.with_name(path.name + suffix).unlink(missing_ok=True)

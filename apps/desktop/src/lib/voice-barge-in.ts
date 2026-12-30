@@ -454,8 +454,8 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
       }
 
       let talkFrames = 0
-      // The shared mic compares its two captures and finds the reply's echo in them (or cannot tell yet).
-      let echoPossible = false
+      // Until the shared mic's uncancelled capture shows there is no echo path (it may have none).
+      let echoPossible = true
 
       const settleDoubt = (open: NonNullable<typeof doubt>, level: number, now: number, isCurrent: boolean) => {
         if (level < MIN_TRIGGER_LEVEL) {

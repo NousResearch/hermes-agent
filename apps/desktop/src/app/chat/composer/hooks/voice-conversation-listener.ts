@@ -87,29 +87,29 @@ export function createConversationListener(voiceAudible: () => boolean): Convers
     releaseMic()
     const pending = openSharedMic(copy, isCurrent, voiceAudible)
     opening = pending
-    const opened = await pending
 
-    if (opening !== pending) {
-      opened.release()
-      throw new DOMException('Capture cancelled', 'AbortError')
+    try {
+      const opened = await pending
+
+      if (opening !== pending) {
+        opened.release()
+        throw new DOMException('Capture cancelled', 'AbortError')
+      }
+
+      mic = opened
+
+      return opened
+    } finally {
+      opening = opening === pending ? null : opening
     }
-
-    opening = null
-    mic = opened
-
-    return opened
   }
 
-  let reopening = false
-
   const reopenMic: ConversationListener['reopenMic'] = async (copy, isCurrent) => {
-    if (reopening) {
+    if (opening) {
       return false
     }
 
-    reopening = true
     const opened = await ensureMic(copy, isCurrent).catch(() => null)
-    reopening = false
 
     return opened !== null && isCurrent()
   }

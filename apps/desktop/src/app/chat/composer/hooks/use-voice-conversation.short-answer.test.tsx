@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, type Mock, vi } from 'vitest'
 
+import { readCardAnswer, type VoicePrompt, type VoicePrompts } from '@/store/voice-prompts'
 import type { fakeSharedMic as FakeSharedMic } from '@/test/fake-shared-mic'
 
 import type { MicRecorderOptions, MicRecording } from './use-mic-recorder'
@@ -12,7 +13,7 @@ import { isDoubtAnswered } from './voice-conversation-heard'
 
 type Mic = ReturnType<typeof FakeSharedMic>
 
-const room = vi.hoisted(() => ({ clock: 0, mics: [] as Mic[] }))
+const room = vi.hoisted(() => ({ clock: 0, mics: [] as Mic[], opens: async () => undefined as void }))
 
 const playback = vi.hoisted(() => ({
   finish: null as (() => void) | null,
@@ -76,6 +77,7 @@ vi.mock('./use-mic-recorder', async () => {
 
   return {
     openSharedMic: async () => {
+      await room.opens()
       const mic = fakeSharedMic({ audioTimeMs: () => room.clock })
       room.mics.push(mic)
 
@@ -108,6 +110,7 @@ beforeEach(() => {
   vi.stubGlobal('MediaRecorder', FakeRecorder)
   room.clock = 0
   room.mics.length = 0
+  room.opens = async () => undefined
   recorder.stop.mockResolvedValue(null)
 })
 
@@ -117,13 +120,14 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-/** A call whose reply `text` is being read over speakers. */
-async function hearing(text: string) {
+/** A call whose reply `text` is being read over speakers. `echoPath`: the uncancelled capture says so. */
+async function hearing(text: string, voicePrompts?: VoicePrompts, echoPath = true) {
   const state = { reply: null as { id: string; pending: boolean; text: string } | null }
   const turn = { begins: () => undefined as void }
   // A sent message makes the agent busy, as in the app.
   const onSubmit = vi.fn(async (_text: string) => turn.begins())
-  const onAside = vi.fn(async () => true)
+  const onAside = vi.fn(async (_text: string) => true)
+  const onStopWord = vi.fn()
   const answers: ((text: string) => void)[] = []
 
   const onTranscribeAudio = vi.fn(async () => new Promise<string>(resolve => void answers.push(resolve)))
@@ -140,7 +144,9 @@ async function hearing(text: string) {
         onAside,
         onSubmit,
         onTranscribeAudio,
-        pendingResponse: () => state.reply
+        onStopWord,
+        pendingResponse: () => state.reply,
+        voicePrompts
       }),
     { initialProps: { busy: false } }
   )
@@ -176,8 +182,11 @@ async function hearing(text: string) {
     playback.play.mockClear()
     hook.rerender({ busy: false })
     await waitFor(() => expect(playback.play).toHaveBeenCalledWith(words))
-    // Both captures carry the reply: there is an echo path.
-    await act(async () => room.mics.at(-1)?.emitTalk({ talking: false, talkOver: false, uncancelled: false }))
+    if (echoPath) {
+      // Both captures carry the reply.
+      await act(async () => room.mics.at(-1)?.emitTalk({ talking: false, talkOver: false, uncancelled: false }))
+    }
+
     await sound(0, 1_000)
     playback.stop.mockClear()
   }
@@ -202,7 +211,20 @@ async function hearing(text: string) {
     await sound(0, 500)
   }
 
-  return { answer, hook, onAside, onSubmit, onTranscribeAudio, pause, replies, replyEnds, say, sound, transcribed }
+  return {
+    answer,
+    hook,
+    onAside,
+    onStopWord,
+    onSubmit,
+    onTranscribeAudio,
+    pause,
+    replies,
+    replyEnds,
+    say,
+    sound,
+    transcribed
+  }
 }
 
 it.each([
@@ -274,7 +296,7 @@ it('"No." over a reply that says "another" stops it and is sent', async () => {
   expect(call.onSubmit.mock.lastCall?.[0]).toBe('No.')
 })
 
-it('words the user goes on with after the reply ended follow the short answer in one message', async () => {
+it('words the user goes on with after the reply ended follow the short answer on their own', async () => {
   const call = await hearing(TRAIN)
   await call.answer()
   await call.replyEnds()
@@ -283,8 +305,200 @@ it('words the user goes on with after the reply ended follow the short answer in
   await call.transcribed('Change it.')
   expect(call.onSubmit).not.toHaveBeenCalled()
   await call.say('Make it Friday morning instead.')
+  await waitFor(() => expect(call.onAside).toHaveBeenCalledTimes(1))
+  await call.pause(150)
+  expect(call.onSubmit.mock.calls.map(([text]) => text)).toEqual(['Change it.'])
+  expect(call.onAside.mock.calls.map(([text]) => text)).toEqual(['Make it Friday morning instead.'])
+})
+
+it('"Stop." said after a short answer that is still being transcribed ends the call and discards it', async () => {
+  const call = await hearing(TRAIN)
+  await call.answer()
+  await call.replyEnds()
+  await waitFor(() => expect(call.hook.result.current.status).toBe('listening'))
+  await act(async () => recorder.start.mock.lastCall?.[0]?.onSpeechStart?.())
+  recorder.stop.mockResolvedValueOnce({ audio: new Blob(['q']), durationMs: 900, heardSpeech: true })
+  await act(async () => recorder.start.mock.lastCall?.[0]?.onSilence?.())
+  const starts = recorder.start.mock.calls.length
+  await call.transcribed('Change it.')
+  await call.transcribed('Stop.')
+  // Nothing follows it.
+  await waitFor(() => expect(recorder.start.mock.calls.length).toBeGreaterThan(starts))
+  await act(async () => recorder.start.mock.lastCall?.[0]?.onSilence?.())
+  await waitFor(() => expect(call.onStopWord).toHaveBeenCalledTimes(1))
+  await call.pause(150)
+  expect(call.onSubmit).not.toHaveBeenCalled()
+  expect(call.onAside).not.toHaveBeenCalled()
+})
+
+it('Mute in the moment after "Stop." does not end the call', async () => {
+  const call = await hearing(TRAIN)
+  await call.replyEnds()
+  await waitFor(() => expect(call.hook.result.current.status).toBe('listening'))
+  await call.say('Stop.')
+  await waitFor(() => expect(call.hook.result.current.status).toBe('listening'))
+  await act(async () => call.hook.result.current.toggleMute())
+  await call.pause(50)
+  expect(call.onStopWord).not.toHaveBeenCalled()
+})
+
+it('muted and unmuted twice while the microphone is slow to open, the rest of the reply can be interrupted', async () => {
+  const call = await hearing(TRAIN)
+  room.opens = () => new Promise(resolve => void setTimeout(resolve, 60))
+
+  for (let press = 0; press < 4; press += 1) {
+    await act(async () => call.hook.result.current.toggleMute())
+    await call.pause(5)
+  }
+
+  await waitFor(() => expect(room.mics.at(-1)?.mic.release).not.toHaveBeenCalled())
+  await call.pause(100)
+  await call.sound(0, 1_000)
+  await call.answer()
+  await call.transcribed('Change it.')
   await waitFor(() => expect(call.onSubmit).toHaveBeenCalledTimes(1))
-  expect(call.onSubmit.mock.lastCall?.[0]).toBe('Change it. Make it Friday morning instead.')
+})
+
+it('a microphone that failed to open is opened by the next unmute', async () => {
+  const call = await hearing(TRAIN)
+
+  room.opens = async () => {
+    room.opens = async () => undefined
+    throw new Error('busy')
+  }
+
+  for (let press = 0; press < 4; press += 1) {
+    await act(async () => call.hook.result.current.toggleMute())
+    await call.pause(5)
+  }
+
+  await call.sound(0, 1_000)
+  await call.answer()
+  await call.transcribed('Change it.')
+  await waitFor(() => expect(call.onSubmit).toHaveBeenCalledTimes(1))
+})
+
+it('without the uncancelled capture a slip of the canceller only mutes the reply for a moment', async () => {
+  const call = await hearing(TRAIN, undefined, false)
+  await call.answer()
+  await call.transcribed('book another train')
+  expect(playback.stop).not.toHaveBeenCalled()
+  expect(call.hook.result.current.status).toBe('speaking')
+})
+
+/** A call whose turn waits on `card`, which is being read aloud. */
+async function askedAloud(card: Pick<VoicePrompt, 'choices' | 'kind' | 'question'>, speech: string) {
+  const prompt: VoicePrompt = { ...card, key: 'card-1', sessionId: 's1' }
+  const open: { card: null | VoicePrompt } = { card: null }
+
+  // The store's own rule for what answers a card; only the sending is a stand-in.
+  const answer = vi.fn(async (asked: VoicePrompt, words: string) => {
+    const takes = asked.kind === 'clarify' || readCardAnswer(asked, words) !== null
+    open.card = takes ? null : open.card
+
+    return takes
+  })
+
+  const call = await hearing(TRAIN, { answer, pending: () => open.card, readAnswer: readCardAnswer, speech: () => speech })
+  await call.replyEnds()
+  await waitFor(() => expect(call.hook.result.current.status).toBe('listening'))
+  await call.say('Paint the house.')
+  await waitFor(() => expect(call.hook.result.current.status).toBe('thinking'))
+  call.onSubmit.mockClear()
+  open.card = prompt
+  await waitFor(() => expect(playback.play).toHaveBeenCalledWith(speech))
+  await act(async () => room.mics.at(-1)?.emitTalk({ talking: false, talkOver: false, uncancelled: false }))
+  await call.sound(0, 1_000)
+  answer.mockClear()
+
+  return { ...call, card: answer }
+}
+
+const COLOR = [
+  { choices: ['Blue', 'Green'], kind: 'clarify', question: 'Which color?' },
+  'Which color? Your options: 1, Blue; 2, Green.'
+] as const
+
+const APPROVAL = [
+  { choices: [], kind: 'approval', question: 'run rm -rf build' },
+  'Hermes wants to run rm -rf build. Should it go ahead? Say yes or no.'
+] as const
+
+it.each([
+  ['Blue.', COLOR],
+  ['2', COLOR],
+  ['The second one.', COLOR],
+  ['Go ahead.', APPROVAL],
+  ['Yes.', APPROVAL],
+  ['No.', APPROVAL]
+])('"%s" over the card that is read aloud answers it', async (words, [card, speech]) => {
+  const call = await askedAloud({ ...card, choices: [...card.choices] }, speech)
+  await call.answer()
+  await call.transcribed(words)
+  await waitFor(() => expect(call.card.mock.calls.map(([, said]) => said)).toEqual([words]))
+  expect(call.onAside).not.toHaveBeenCalled()
+  expect(call.onSubmit).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['Should it go ahead? Say yes or no.', APPROVAL],
+  ['it go ahead say yes', APPROVAL],
+  ['Your options: 1, Blue; 2, Green.', COLOR],
+  ['options one blue', COLOR],
+  ["Quick call, you're up.", COLOR]
+])('the voice reading the card does not answer it: "%s"', async (words, [card, speech]) => {
+  const call = await askedAloud({ ...card, choices: [...card.choices] }, speech)
+  await call.answer()
+  await call.transcribed(words)
+  await call.pause(150)
+  expect(call.card).not.toHaveBeenCalled()
+  expect(call.onAside).not.toHaveBeenCalled()
+})
+
+it('the voice reading an approval gets one chance to be mistaken for a yes, like on main, not several', async () => {
+  const call = await askedAloud({ ...APPROVAL[0], choices: [] }, APPROVAL[1])
+
+  // Echo, then more echo that speech-to-text writes down as a yes.
+  await call.answer()
+  await call.transcribed('go ahead say')
+  await call.sound(0, 1_000)
+  await call.answer()
+  await call.transcribed('Okay.')
+  await call.pause(150)
+  expect(call.card).not.toHaveBeenCalled()
+  expect(playback.stop).not.toHaveBeenCalled()
+
+  // A no still counts.
+  await call.sound(0, 1_000)
+  await call.answer()
+  await call.transcribed('No.')
+  await waitFor(() => expect(call.card.mock.calls.map(([, said]) => said)).toEqual(['No.']))
+})
+
+it('once the card is read, a yes approves it whatever was misheard before', async () => {
+  const call = await askedAloud({ ...APPROVAL[0], choices: [] }, APPROVAL[1])
+  await call.answer()
+  await call.transcribed('go ahead say')
+  await call.sound(0, 1_000)
+  await act(async () => playback.finish?.())
+  await call.sound(0, 1_000)
+  await call.answer()
+  await call.sound(0, 1_500)
+  await call.transcribed('Yes.')
+  await waitFor(() => expect(call.card.mock.calls.map(([, said]) => said)).toEqual(['Yes.']))
+})
+
+it('"Wait." then "Yes." over a card: each goes out on its own, and "Yes." answers it', async () => {
+  const call = await askedAloud({ ...APPROVAL[0], choices: [] }, APPROVAL[1])
+  await call.answer()
+  await call.answer()
+  await call.sound(0, 300)
+  await call.answer()
+  await call.transcribed('Wait.')
+  await call.transcribed('Yes.')
+  await waitFor(() => expect(call.card.mock.calls.map(([, said]) => said)).toEqual(['Wait.', 'Yes.']))
+  await call.pause(150)
+  expect(call.onAside.mock.calls.map(([said]) => said)).toEqual(['Wait.'])
 })
 
 it.each(['book another train', 'tomorrow', 'Subs by www.zeoranger.co.uk'])(
@@ -356,6 +570,9 @@ it('a newer reply is read to the end before the short answer goes out', async ()
 it.each([
   ['No.', 'Should I book another train now?', true],
   ['No.', 'There is no direct train.', true],
+  ['No.', 'Now.', true],
+  ['Yes.', 'Yes?', true],
+  ['Tuesday.', 'Tuesday?', true],
   ['Art.', 'Start with the party.', true],
   ['Tuesday.', 'Shall we say Tuesday or Wednesday?', true],
   ['Ja.', 'Im Januar ist es kalt.', true],

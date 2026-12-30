@@ -5,6 +5,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import time
 import wave
 from pathlib import Path
@@ -523,6 +524,13 @@ class TestWhisperHallucinationFilter:
             assert is_whisper_hallucination(heard) is True, heard
             assert shipped.match(heard), heard  # the Desktop's direct path agrees
         assert is_whisper_hallucination("Thanks for watching 👍") is True
+
+    @pytest.mark.parametrize("caption", ["**BEEP** ", "*a* ", "[music] ", "== x == ", "**a** *b* == c == ", "Bye. "])
+    def test_many_captions_and_then_speech_are_read_in_one_pass(self, caption):
+        """A pattern with several readings per caption never comes back from this: its own process."""
+        code = ("import sys; from speech.voice_mode_transcript import is_whisper_hallucination as noise; "
+                "sys.exit(noise(sys.argv[1]) or not noise(sys.argv[2]))")
+        subprocess.run([sys.executable, "-c", code, caption * 200 + "what now", caption * 200], check=True, timeout=60)
 
 
 # ============================================================================

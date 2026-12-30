@@ -53,7 +53,7 @@ import {
 } from '@/store/voice-live-owners'
 import { $voiceOwner, claimVoice, conversationElsewhere, mintVoiceToken, releaseVoice } from '@/store/voice-owner'
 import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
-import { answerVoicePrompt, pendingVoicePrompt, type VoicePrompts, voicePromptSpeech } from '@/store/voice-prompts'
+import { answerVoicePrompt, pendingVoicePrompt, readCardAnswer, type VoicePrompts, voicePromptSpeech } from '@/store/voice-prompts'
 import { retainVoiceStreamPaint } from '@/store/voice-stream-paint'
 import { pauseWakeWord, resumeWakeAfterVoice } from '@/store/wake-word'
 
@@ -322,6 +322,7 @@ export function useComposerVoice({
   /** Clarify questions and approvals this chat's turn blocks on, asked and answered by voice. */
   const voicePrompts: VoicePrompts = {
     answer: answerVoicePrompt,
+    readAnswer: readCardAnswer,
     pending: () => pendingVoicePrompt(sessionId),
     speech: prompt =>
       voicePromptSpeech(prompt, {

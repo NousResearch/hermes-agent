@@ -383,9 +383,10 @@ def _shape_message(m: TranscriptRow | MessageRecord, anchor_id: Optional[int] = 
                    max_content_len: Optional[int] = None, derived: bool = False,
                    anchor_args_max: Optional[int] = _ANCHOR_TOOL_ARGS_MAX,
                    redact: Callable[[str], str] = redact_derived_text,
-                   session_model: Optional[str] = None) -> dict[str, Any]:
+                   session_model: Optional[str] = None, chat_model: Optional[str] = None) -> dict[str, Any]:
     """Slim a stored row; keeps ``content`` even when empty (tool-call-only turns). A reply written by another
-    model than *session_model*, the one the response names, carries its own ``model``.
+    model than *session_model*, the one the response names, carries its own ``model``;
+    a row without a record counts as the chat's current *chat_model*.
 
     ``derived`` marks rows surfaced by a discovery query rather than an explicit
     ``session_id`` read: those resurface across sessions, so they get the same
@@ -397,7 +398,8 @@ def _shape_message(m: TranscriptRow | MessageRecord, anchor_id: Optional[int] = 
     if derived:
         content = _redact_derived_value(content, redact)
     entry = {"id": m.id, "role": m.role, "content": content, "timestamp": m.timestamp}
-    if session_model and (writer := _reply_model(m)) and writer != session_model:
+    writer = _reply_model(m) or (chat_model if m.role == "assistant" else None)
+    if session_model and writer and writer != session_model:
         entry["model"] = writer
     stored = (m.display_metadata or {}).get(DATA_USE)
     if isinstance(stored, list) and stored:
@@ -584,8 +586,9 @@ def _discover_payload(persistence, query: str, detail: str, results: list, **ext
     return _ok(mode="discover", query=query, detail=detail, results=results, count=len(results), **extra, **rebuild)
 
 
-def _bookend(rows: tuple[MessageRecord, ...], redact: Callable[[str], str], model: str) -> list[dict[str, Any]]:
-    return [_shape_message(m, max_content_len=1200, derived=True, redact=redact, session_model=model) for m in rows
+def _bookend(rows: tuple[MessageRecord, ...], redact: Callable[[str], str], model: str, chat_model: str) -> list[dict[str, Any]]:
+    return [_shape_message(m, max_content_len=1200, derived=True, redact=redact, session_model=model,
+                           chat_model=chat_model) for m in rows
             if not (isinstance(m.content, str) and _is_compaction_summary(m.content))]
 
 
@@ -664,7 +667,8 @@ def _hydrate_hit(persistence, lineage_root: str, hit: SearchHit, result_detail: 
     # lineage's root can be months older than the matched conversation (#103184).
     session_meta = _get_session_meta(persistence, hit_sid) or _get_session_meta(persistence, lineage_root)
     anchor = next((m for m in view.window if m.id == msg_id), None)
-    model = _reply_model(anchor) or (session_meta.model if session_meta is not None else None) or hit.model or "unknown"
+    chat_model = (session_meta.model if session_meta is not None else None) or hit.model or "unknown"
+    model = _reply_model(anchor) or chat_model
     return _discovery_entry(
         lineage_root, session_id=hit_sid,
         when=_format_timestamp((session_meta.started_at if session_meta is not None else None) or hit.session_started),
@@ -673,11 +677,11 @@ def _hydrate_hit(persistence, lineage_root: str, hit: SearchHit, result_detail: 
         title=redact_derived_text(session_meta.title if session_meta else None) or None,
         matched_role=hit.role, match_message_id=msg_id,
         snippet=_derived_snippet(hit.snippet, anchor, redact),
-        bookend_start=_bookend(view.bookend_start, redact, model) if full else [],
+        bookend_start=_bookend(view.bookend_start, redact, model, chat_model) if full else [],
         messages=[_shape_message(m, anchor_id=msg_id, max_content_len=4000, derived=True, redact=redact,
-                                 session_model=model)
+                                 session_model=model, chat_model=chat_model)
                   for m in view.window if full or m.id == msg_id],
-        bookend_end=_bookend(view.bookend_end, redact, model) if full else [],
+        bookend_end=_bookend(view.bookend_end, redact, model, chat_model) if full else [],
         messages_before=view.before, messages_after=view.after,
         detail=result_detail)
 

@@ -44,3 +44,24 @@ def test_a_preset_reply_names_the_model_that_answered():
     assert acting_model(SimpleNamespace(provider="moa", model="default", client=client)) == "claude-x"
     client.last_aggregator_slot = None  # nothing answered yet
     assert acting_model(SimpleNamespace(provider="moa", model="default", client=client)) == "default"
+
+
+def test_an_unlabelled_older_reply_is_not_credited_to_the_matched_replys_model(tmp_path):
+    """A hit names its own writer; a neighbour stored before the record existed must still read as the chat's model."""
+    with open_persistence(profile_scope(home=tmp_path), eager=True) as db:
+        seed_session(db, "mixed", "cli", model="model-b")
+        old, _ask, _new = seed_messages(
+            db, "mixed", {"role": "assistant", "content": "an older answer"}, {"role": "user", "content": "go on"},
+            {"role": "assistant", "content": "the zebra ledger", "display_metadata": {"model": "model-a"}})
+    with open_persistence_reader(tmp_path) as persistence:
+        hit = json.loads(session_search(query="zebra", detail="full", persistence=persistence))["results"][0]
+    assert hit["model"] == "model-a"
+    assert {m["id"]: m.get("model") for m in hit["messages"] if m["role"] == "assistant"}[old] == "model-b"
+
+
+def test_a_branched_chat_keeps_who_wrote_each_reply():
+    from gateway.slash_commands_session import _branch_message
+
+    row = {"role": "assistant", "content": "x", "display_metadata": {"model": "model-a", "other": 1}}
+    assert _branch_message(row).display_metadata == {"model": "model-a"}
+    assert _branch_message({"role": "user", "content": "x"}).display_metadata is None

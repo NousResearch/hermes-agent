@@ -245,6 +245,7 @@ export function useLocalFileAutoRefresh(
   filePath: string,
   sessionId: string | undefined,
   editingRef: RefObject<boolean>,
+  savingRef: RefObject<boolean>,
   baselineRef: RefObject<string>,
   setConflict: (value: boolean) => void,
   setSelfReload: (updater: (n: number) => number) => void,
@@ -263,20 +264,33 @@ export function useLocalFileAutoRefresh(
 
     let active = true
 
-    void readText(filePath, sessionId)
-      .then(current => {
-        if (active && editingRef.current && !current.binary && (current.text ?? '') !== baselineRef.current) {
-          setConflict(true)
-        }
-      })
-      .catch(() => {
-        // Keep the editor and unsaved draft intact on transient read errors; Save still checks disk.
-      })
+    // The editor stays open over its own saves, and each one brings this check. A save in flight compares
+    // the disk itself, and one that landed during the read makes what was read our own older text: read again.
+    const check = async (): Promise<void> => {
+      const baseline = baselineRef.current
+      const current = await readText(filePath, sessionId)
+
+      if (!active || !editingRef.current || savingRef.current || current.binary) {
+        return
+      }
+
+      if (baselineRef.current !== baseline) {
+        return check()
+      }
+
+      if ((current.text ?? '') !== baseline) {
+        setConflict(true)
+      }
+    }
+
+    void check().catch(() => {
+      // Keep the editor and unsaved draft intact on transient read errors; Save still checks disk.
+    })
 
     return () => {
       active = false
     }
-  }, [autoReloadKey, baselineRef, editingRef, filePath, readText, sessionId, setConflict, setSelfReload])
+  }, [autoReloadKey, baselineRef, editingRef, filePath, readText, savingRef, sessionId, setConflict, setSelfReload])
 }
 
 export async function resolveBinaryPreviewDataUrl(

@@ -10,7 +10,7 @@ const OPEN_MARK_MS = 10_000
 
 const userLast = new Map<string, boolean>()
 const agentAt = new Map<string, number>()
-const userOpens = new Map<string, number>()
+const userOpens = new Map<string, { at: number; tabId?: string }>()
 
 export function noteUserTouch(tabId: string): void {
   userLast.set(tabId, true)
@@ -32,12 +32,21 @@ export const userTouchedLast = (tabId: string): boolean => userLast.get(tabId) =
 
 /** The user is opening `url` in the Browser from elsewhere in the app (a link, a menu). */
 export function noteUserOpen(url: string): void {
-  userOpens.set(url, Date.now())
+  userOpens.set(url, { at: Date.now() })
 }
 
 /** A tab was pointed at `url` from outside: by the user when marked above,
- *  otherwise by the agent or by a restored tab. */
+ *  otherwise by the agent or by a restored tab. The mark is good for one tab,
+ *  which may ask twice: a pane can mount more than once. */
 export function noteTabOpened(tabId: string, url: string): void {
-  userLast.set(tabId, Date.now() - (userOpens.get(url) ?? 0) < OPEN_MARK_MS)
-  userOpens.delete(url)
+  const mark = userOpens.get(url)
+  const byUser = mark !== undefined && (mark.tabId ?? tabId) === tabId && Date.now() - mark.at < OPEN_MARK_MS
+
+  userLast.set(tabId, byUser)
+
+  if (byUser) {
+    mark.tabId = tabId
+  } else if (mark && Date.now() - mark.at >= OPEN_MARK_MS) {
+    userOpens.delete(url)
+  }
 }

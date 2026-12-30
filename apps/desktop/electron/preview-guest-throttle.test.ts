@@ -85,7 +85,12 @@ describe('applyPreviewGuestAttachPrefs', () => {
 
     applyPreviewGuestAttachPrefs(prefs, previewPartitionForProfile('work'), '/preload.js')
 
-    expect(prefs).toEqual({ preload: '/preload.js', backgroundThrottling: true, webSecurity: true })
+    expect(prefs).toEqual({
+      preload: '/preload.js',
+      backgroundThrottling: true,
+      nodeIntegrationInSubFrames: true,
+      webSecurity: true
+    })
   })
 
   it('installs the permission policy on preview-family jars only', () => {

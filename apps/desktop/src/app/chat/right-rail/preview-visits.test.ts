@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { originalPageUrl, rememberForward } from '@/lib/preview-origin'
-import { noteAgentTouch, noteTabOpened, noteUserOpen, noteUserTouch } from '@/lib/preview-touch'
+import { noteAgentTouch, noteTabOpened, noteUserOpen, noteUserTouch, userTouchedLast } from '@/lib/preview-touch'
 
 import { watchVisitedPages } from './preview-visits'
 
@@ -88,5 +88,15 @@ describe('watchVisitedPages', () => {
     land('https://link.test/')
 
     expect(urls()).toEqual(['https://link.test/'])
+  })
+
+  it('keeps it for that tab when its pane mounts twice, and not for the agent’s tab', () => {
+    noteUserOpen('https://twice.test/')
+    noteTabOpened('tab', 'https://twice.test/')
+    noteTabOpened('tab', 'https://twice.test/')
+    expect(userTouchedLast('tab')).toBe(true)
+
+    noteTabOpened('agent-tab', 'https://twice.test/')
+    expect(userTouchedLast('agent-tab')).toBe(false)
   })
 })

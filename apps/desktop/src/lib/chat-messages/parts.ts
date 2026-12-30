@@ -782,10 +782,36 @@ export function appendReasoningPart(parts: ChatMessagePart[], delta: string, tim
   return appendStreamPart(parts, 'reasoning', delta, timestamp).parts
 }
 
+function matchStoredTailAtOffset(
+  text: string,
+  start: number,
+  delta: string,
+  offset: number
+): { delta: string; end: number; rest: string } | null {
+  const end = start + text.length
+
+  if (offset >= end || offset + delta.length <= start) {
+    return null
+  }
+
+  const deltaStart = Math.max(0, start - offset)
+  const deltaEnd = Math.min(delta.length, end - offset)
+  const tailStart = Math.max(0, offset - start)
+  const tailEnd = tailStart + (deltaEnd - deltaStart)
+
+  if (delta.slice(deltaStart, deltaEnd) !== text.slice(tailStart, tailEnd)) {
+    return null
+  }
+
+  const left = end - (offset + delta.length)
+
+  return { delta: delta.slice(deltaEnd), end, rest: left > 0 ? text.slice(-left) : '' }
+}
+
 function consumeStoredTailByText(
   covered: { end: number; text: string },
   delta: string,
-  keep: (text: string) => ChatMessagePart[]
+  keep: (text: string, end?: number) => ChatMessagePart[]
 ): { delta: string; parts: ChatMessagePart[] } {
   if (covered.text.startsWith(delta)) {
     return { delta: '', parts: keep(covered.text.slice(delta.length)) }
@@ -801,8 +827,10 @@ function consumeStoredTailByText(
   const trimmed = covered.text.trimStart()
 
   if (trimmed && trimmed.length < covered.text.length) {
+    const start = covered.end - covered.text.length
+
     if (trimmed.startsWith(delta)) {
-      return { delta: '', parts: keep(trimmed.slice(delta.length)) }
+      return { delta: '', parts: keep(trimmed.slice(delta.length), start + trimmed.length) }
     }
 
     if (delta.startsWith(trimmed)) {
@@ -818,8 +846,9 @@ function consumeStoredTailByText(
  * `delta` less what the tail part's adopted stored reply already shows, and the
  * parts after that. A stamped delta is placed by its segment `offset`, so a
  * chunk past one the reconnect lost is still recognised as covered — provided
- * the overlapped bytes match `covered.text`, so a whitespace difference between
- * the stored reply and the raw stream never slices characters off a new sentence.
+ * the overlapped bytes match `covered.text` (or its whitespace-shifted tail),
+ * so a whitespace difference between the stored reply and the raw stream never
+ * slices characters off a new sentence or duplicates a post-gap fragment.
  */
 function consumeStoredTail(
   parts: ChatMessagePart[],
@@ -833,7 +862,10 @@ function consumeStoredTail(
   }
 
   const { storedTail: covered, ...plain } = tail
-  const keep = (text: string) => [...parts.slice(0, -1), text ? { ...tail, storedTail: { ...covered, text } } : plain]
+  const keep = (text: string, end = covered.end) => [
+    ...parts.slice(0, -1),
+    text ? { ...tail, storedTail: { end, text } } : plain
+  ]
 
   if (offset !== undefined) {
     if (offset >= covered.end) {
@@ -841,20 +873,19 @@ function consumeStoredTail(
     }
 
     const start = covered.end - covered.text.length
+    const direct = matchStoredTailAtOffset(covered.text, start, delta, offset)
 
-    if (offset + delta.length > start) {
-      const deltaStart = Math.max(0, start - offset)
-      const deltaEnd = Math.min(delta.length, covered.end - offset)
-      const tailStart = Math.max(0, offset - start)
-      const tailEnd = tailStart + (deltaEnd - deltaStart)
+    if (direct) {
+      return { delta: direct.delta, parts: keep(direct.rest, direct.end) }
+    }
 
-      if (delta.slice(deltaStart, deltaEnd) === covered.text.slice(tailStart, tailEnd)) {
-        const left = covered.end - (offset + delta.length)
+    const trimmed = covered.text.trimStart()
 
-        return {
-          delta: delta.slice(deltaEnd),
-          parts: keep(left > 0 ? covered.text.slice(-left) : '')
-        }
+    if (trimmed && trimmed.length < covered.text.length) {
+      const shifted = matchStoredTailAtOffset(trimmed, start, delta, offset)
+
+      if (shifted) {
+        return { delta: shifted.delta, parts: keep(shifted.rest, shifted.end) }
       }
     }
 

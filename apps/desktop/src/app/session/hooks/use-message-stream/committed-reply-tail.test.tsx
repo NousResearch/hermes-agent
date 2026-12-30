@@ -217,4 +217,34 @@ describe('a live row that adopted the stored reply', () => {
 
     expect(replies()).toEqual(['Result.\n\nWorld! Morning! One note.'])
   })
+
+  it('drops a partial chunk past a lost gap inside a whitespace-shifted stored tail without duplicating it', async () => {
+    const { delta, flush, reconnect, replies, send, stream } = harness()
+    const storedPage: ChatMessage[] = [
+      page[0],
+      {
+        id: '17-assistant',
+        role: 'assistant',
+        rowId: 17,
+        parts: [{ type: 'text', text: 'Result.\n\nWorld! ', sourceRowId: 17 }]
+      }
+    ]
+
+    await send('message.start', { turn_id: TURN })
+    await delta('Result.', 0)
+    await flush()
+    const baseline = stream.state().messages
+    await delta('\n', 7)
+    await flush()
+
+    reconnect(storedPage, baseline)
+
+    // "Wor" at offset 8..11 was lost to the reconnect; "ld! " arrives at offset 11
+    // against storedTail `{ end: 16, text: "\nWorld! " }`, then the next sentence lands at 15.
+    await delta('ld! ', 11)
+    await delta('Morning! One note.', 15)
+    await flush()
+
+    expect(replies()).toEqual(['Result.\n\nWorld! Morning! One note.'])
+  })
 })

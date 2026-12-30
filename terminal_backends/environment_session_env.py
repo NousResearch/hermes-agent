@@ -338,7 +338,8 @@ def _passthrough_save_restore(names: Iterable[str]) -> tuple[list[str], list[str
 # read. Git runs the value through sh, only when it needs an editor and inside the repository, so it reads the live config.
 _NOOP_EDITOR = "true|:|*/true"
 _GIT_EDITOR = (
-    'no_terminal_for_editor(){ case "$(git config core.editor || echo "${VISUAL:-${EDITOR-}}")" in '
+    'no_terminal_for_editor(){ v=; [ "${TERM:-dumb}" = dumb ] || v=${VISUAL-}; '  # git skips VISUAL there too
+    'case "$(git config core.editor || echo "${v:-${EDITOR-}}")" in '
     f'{_NOOP_EDITOR}) ;; *) false ;; esac; }}; no_terminal_for_editor')
 _GIT_SEQUENCE_EDITOR = (  # git falls back to GIT_EDITOR for the rebase plan
     'no_terminal_for_plan(){ case "$(git config sequence.editor)" in '

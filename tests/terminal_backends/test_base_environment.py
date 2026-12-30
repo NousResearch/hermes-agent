@@ -195,7 +195,7 @@ def test_bare_git_commit_aborts_instead_of_opening_the_inherited_editor(tmp_path
 
 @pytest.mark.platforms("posix")
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
-@pytest.mark.parametrize("choice", ["GIT_EDITOR", "EDITOR", "core.editor", "-c"])
+@pytest.mark.parametrize("choice", ["GIT_EDITOR", "EDITOR", "TERM=dumb VISUAL=vim EDITOR", "core.editor", "-c"])
 def test_a_do_nothing_editor_the_user_chose_still_amends(tmp_path, monkeypatch, choice):
     """Unattended git setups name ``true`` in any of git's places; those commands must not start failing. A real
     editor in the same place is refused."""

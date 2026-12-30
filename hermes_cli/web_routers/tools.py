@@ -25,9 +25,10 @@ from hermes_cli.web_models import (
     ToolsetProviderSelect, ToolsetToggle)
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
 from hermes_cli.web_routers._common import (
-    _profile_cli_args, _profile_scope, _spawn_hermes_action,
+    _config_profile_scope, _profile_cli_args, _profile_scope, _spawn_hermes_action,
     config_write_allowed_or_409, config_write_scope, env_write_allowed_or_409,
     log as _log, scoped_to_thread, spawn_profile_action)
+from hermes_cli.web_routers.save_gate import SAVE_GATE
 
 router = APIRouter()
 
@@ -346,7 +347,8 @@ async def toggle_toolset(name: str, body: ToolsetToggle, profile: Optional[str] 
     """Enable/disable a configurable toolset for its configuration platform
     (``platform_toolsets.cli`` for most; platform-restricted toolsets target
     their own platform) via the same ``_save_platform_tools`` the CLI uses."""
-    from hermes_cli.tools_config import _CONFIG_ONLY_TOOLSETS, _save_platform_tools, _toolset_configuration_platform
+    from hermes_cli.tools_config import (
+        _CONFIG_ONLY_TOOLSETS, _configurable_keys, _save_platform_tools, _toolset_configuration_platform)
     from tools.toolsets import _get_platform_tools
 
     target_platform = _toolset_configuration_platform(name)
@@ -369,7 +371,10 @@ async def toggle_toolset(name: str, body: ToolsetToggle, profile: Optional[str] 
                 enabled.add(name)
             else:
                 enabled.discard(name)
-            _save_platform_tools(config, target_platform, enabled)
+            _save_platform_tools(
+                config, target_platform, enabled,
+                offered_plugin_toolset_keys=set() if name in _configurable_keys() else {name},
+            )
 
     await asyncio.to_thread(_run)
     _invalidate_toolsets_cache()
@@ -728,15 +733,16 @@ async def save_toolset_env(name: str, body: ToolsetEnvUpdate, profile: Optional[
 
             saved: list[str] = []
             skipped: list[str] = []
-            for key, value in body.env.items():
-                if key in submitted:
-                    try:
-                        save_env_value(key, submitted[key])
-                    except ValueError as exc:
-                        raise _bad_request(str(exc))
-                    saved.append(key)
-                else:
-                    skipped.append(key)
+            with SAVE_GATE.save():
+                for key in body.env:
+                    if key in submitted:
+                        try:
+                            save_env_value(key, submitted[key])
+                        except ValueError as exc:
+                            raise _bad_request(str(exc))
+                        saved.append(key)
+                    else:
+                        skipped.append(key)
 
             status = {k: bool(get_env_value(k)) for k in allowed}
         return saved, skipped, status
@@ -779,7 +785,8 @@ _DEFAULT_PROBE_TERMINAL_BACKEND = _probe_terminal_backend
 async def get_terminal_backends(profile: Optional[str] = None):
     """Terminal backend rows with health probes: ``status`` is ``ready`` /
     ``needs_setup`` / ``unavailable``; a probe failure is a status, never an
-    error response."""
+    error response. A probe can take seconds (``docker version`` on a stopped engine), so it
+    never runs under ``_profile_scope``'s process-wide lock."""
     use_cache = _probe_terminal_backend is _DEFAULT_PROBE_TERMINAL_BACKEND
     cache_key = profile or ""
     if use_cache:
@@ -790,7 +797,7 @@ async def get_terminal_backends(profile: Optional[str] = None):
                 return hit[1]
 
     def _read():
-        with _profile_scope(profile):
+        with _config_profile_scope(profile):
             config = load_config()
             terminal_cfg = config.get("terminal")
             if not isinstance(terminal_cfg, dict):
@@ -847,6 +854,12 @@ _COMPUTER_USE_STATUS_CACHE_LOCK = threading.Lock()
 _COMPUTER_USE_STATUS_CACHE: dict[str, tuple[float, dict]] = {}
 _COMPUTER_USE_STATUS_TTL_SECONDS = 5.0
 
+
+@router.get("/api/tools/browser/real-profile")
+async def get_browser_real_profile(profile: Optional[str] = None):
+    """Browsers + profiles real-profile browsing can use on THIS host, for the desktop picker."""
+    from hermes_cli.browser_connect import list_real_profile_candidates
+    return await scoped_to_thread(profile, list_real_profile_candidates)
 
 @router.get("/api/tools/computer-use/status")
 async def get_computer_use_status(profile: Optional[str] = None):

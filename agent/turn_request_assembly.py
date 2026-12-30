@@ -13,12 +13,15 @@ from dataclasses import dataclass
 import logging
 from typing import Any
 
+from agent.codex_headers import replays_arguments_as_written
 from agent.delegation_context import is_delegated_child_context
+from agent.image_replay import shorten_attachment_notes
 from agent.message_sanitization import _sanitize_messages_surrogates
-from agent.usage_anchor import anchored_context_tokens
+from agent.compaction.context_accounting import anchored_context_tokens
 from agent.prompt_caching import build_prompt_cache_plan, effective_cache_ttl
 from agent.turn_context import build_api_messages
 from agent.turn_empty_response import add_empty_response_retry_hint
+from agent.turn_surface_tools import request_tools
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -135,7 +138,7 @@ def assemble_api_request(
     # Context selection may replace the request with a fresh clone of canonical history.
     # Re-apply durable rejection suppression and cached image shrinks after that final replacement hook.
     from agent.anthropic_thinking_replay import apply_rejected_thinking_suppression
-    from agent.conversation_compression_image_shrink import apply_cached_image_shrinks
+    from agent.compaction.media import apply_cached_image_shrinks
 
     apply_rejected_thinking_suppression(agent, api_messages)
     apply_cached_image_shrinks(agent, api_messages)
@@ -147,7 +150,7 @@ def assemble_api_request(
     # when prune fires, and the Anthropic adapter's keep-window never sees
     # OpenAI-style tool-result image_url parts. The per-call clone is rewritten in
     # place; persisted history is untouched.
-    from agent.context_compressor import evict_stale_outbound_tool_images
+    from agent.compaction.media import evict_stale_outbound_tool_images
     from agent.image_eviction_policy import outbound_retired_image_ids
 
     evict_stale_outbound_tool_images(api_messages, outbound_retired_image_ids(agent))
@@ -162,6 +165,9 @@ def assemble_api_request(
             agent._emit_warning(_heal_notice)
     except Exception:
         logger.debug("sanitizer heal notice delivery failed", exc_info=True)
+
+    # Pair each turn's own hints and media before merging destroys its part boundaries.
+    shorten_attachment_notes(api_messages)
 
     # Drop thinking-only assistant turns + merge adjacent users, API copy only:
     # Anthropic-style backends 400 on a trailing `thinking` block; history keeps it.
@@ -179,7 +185,7 @@ def assemble_api_request(
     for am in api_messages:
         if isinstance(am.get("content"), str):
             am["content"] = am["content"].strip()
-    _canonicalize_api_tool_calls(api_messages)
+    _canonicalize_api_tool_calls(api_messages, as_written=replays_arguments_as_written(agent))
 
     # Strip lone surrogates (U+D800-U+DFFF) that some Ollama-served models emit;
     # they crash json.dumps() inside the OpenAI SDK and trigger the 3-retry cycle.
@@ -193,7 +199,7 @@ def assemble_api_request(
     # Build the request-local cache sections LAST, after every transcript mutation;
     # the canonical tool registry stays undecorated. Marked ``content`` becomes text
     # blocks the whitespace pass skips, so the same row's bytes vary across turns.
-    tools_for_api = agent.tools
+    tools_for_api = request_tools(agent, agent.tools)
     if agent._use_prompt_caching and agent.provider != "moa":
         _initial_cache_plan = plan_request_cache(agent, api_messages, tools_for_api)
         api_messages = _initial_cache_plan.messages

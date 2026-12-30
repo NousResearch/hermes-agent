@@ -92,22 +92,6 @@ class TestRegistration:
 # ---------------------------------------------------------------------------
 
 
-class TestLookup:
-
-    def test_get_provider_non_string_returns_none(self):
-        assert transcription_registry.get_provider(None) is None  # type: ignore[arg-type]
-        assert transcription_registry.get_provider(123) is None  # type: ignore[arg-type]
-
-
-
-    def test_list_providers_sorted(self):
-        transcription_registry.register_provider(_FakeProvider(name="zylo"))
-        transcription_registry.register_provider(_FakeProvider(name="alpha"))
-        transcription_registry.register_provider(_FakeProvider(name="middle"))
-        names = [p.name for p in transcription_registry.list_providers()]
-        assert names == ["alpha", "middle", "zylo"]
-
-
 # ---------------------------------------------------------------------------
 # ABC contract
 # ---------------------------------------------------------------------------

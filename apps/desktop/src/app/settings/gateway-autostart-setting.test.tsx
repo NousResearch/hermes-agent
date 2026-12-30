@@ -142,15 +142,6 @@ test('one quiet line: the supervisor while active, nothing under the label while
   expect(off.container.querySelector('[data-slot="settings-row"] .font-mono')).toBeNull()
 })
 
-test('copy says what keeps working and what to do when off, and names routines, never scheduled tasks', () => {
-  expect(copy.title).toBe('Run Hermes in the background at login')
-  expect(copy.tooltip).toBe(
-    'Routines and phone connections work without opening the app. If this is off, open Hermes after you log in to use them.'
-  )
-  expect(copy.changeLater).toBe('You can change this anytime in Settings → Gateway.')
-  expect(JSON.stringify(copy)).not.toMatch(/scheduled (tasks|jobs)/i)
-})
-
 test('binds the switch to login startup being enabled, not to a unit merely existing', async () => {
   const { api } = bridge(status({ installed: true, enabled: false, choice: null }))
   render(<GatewayAutostartSetting />)

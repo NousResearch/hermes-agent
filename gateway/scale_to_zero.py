@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import random
 import socket
@@ -57,13 +58,14 @@ def scale_to_zero_enabled(environ: Optional[dict] = None) -> bool:
 
 def parse_idle_timeout_seconds(cfg_value: Any,
                                default_minutes: int = DEFAULT_IDLE_TIMEOUT_MINUTES) -> float:
-    """Coerce ``scale_to_zero.idle_timeout_minutes`` to seconds. Non-numeric / non-positive
-    degrades to the default (never <= 0: instant dormancy)."""
+    """Coerce ``scale_to_zero.idle_timeout_minutes`` to seconds. Non-numeric / non-positive /
+    non-finite (including minutes overflowing when scaled) degrades to the default (never <= 0:
+    instant dormancy; never NaN/inf: silently never idle)."""
     try:
-        minutes = float(cfg_value)
-    except (TypeError, ValueError):
-        minutes = 0.0
-    return (float(default_minutes) if minutes <= 0 else minutes) * 60.0
+        seconds = float(cfg_value) * 60.0
+    except (TypeError, ValueError, OverflowError):  # OverflowError: YAML int too big for float
+        seconds = 0.0
+    return seconds if 0 < seconds < math.inf else float(default_minutes) * 60.0
 
 
 def messaging_is_relay_only_or_absent(platforms: Iterable[Any]) -> bool:

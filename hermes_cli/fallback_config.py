@@ -225,6 +225,42 @@ def get_fallback_chain(config: dict[str, Any] | None) -> list[dict[str, Any]]:
     return chain
 
 
+def apply_fallback_chain_to_agent(agent: Any, chain: list | None) -> None:
+    """Keep a cached agent's fallback chain aligned with current config.
+
+    Skips the rewrite while a cooldown holds the agent on an activated fallback provider
+    (``restore_primary_runtime`` owns that lifecycle); otherwise replaces the chain so
+    mid-uptime ``fallback_providers`` edits apply without a restart.
+
+    When primary is active (or cooldown expired), replace the chain so mid-uptime ``fallback_providers``
+    edits take effect without requiring a gateway restart (#60955).
+
+    Lives here, not on ``GatewayRunner``: the classic CLI calls it on every turn, and importing
+    ``gateway.run`` for it cost the first Enter of every chat ~100 ms.
+    """
+    if agent is None:
+        return
+    new_chain = list(chain or [])
+    if getattr(agent, "_fallback_activated", False):
+        # Lazy: the CLI imports this module at startup, and the owner pulls in the error classifier.
+        from agent.fallback_cooldown import is_rate_limit_cooldown_active
+        if is_rate_limit_cooldown_active(agent):
+            return
+    old_chain = list(getattr(agent, "_fallback_chain", []) or [])
+    agent._fallback_chain = new_chain
+    agent._fallback_model = new_chain[0] if new_chain else None
+    if not getattr(agent, "_fallback_activated", False):
+        agent._fallback_index = 0
+    # A config edit means the user changed something — drop the session-scoped unavailability
+    # memo so re-configured entries (e.g. credentials added mid-uptime) get retried. Only on real
+    # content change, so the per-message no-op refresh keeps the memo's rate-limiting benefit.
+    # See #60955.
+    if new_chain != old_chain:
+        unavailable = getattr(agent, "_unavailable_fallback_keys", None)
+        if unavailable:
+            unavailable.clear()
+
+
 def scoped_fallback_chain(
     inherited: list[dict[str, Any]] | None, declared: Any, *, pinned: bool, owner: str,
 ) -> list[dict[str, Any]] | None:

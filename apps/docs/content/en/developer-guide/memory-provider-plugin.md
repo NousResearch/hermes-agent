@@ -6,6 +6,11 @@ description: "How to build a memory provider plugin for Hermes Agent"
 
 # Building a Memory Provider Plugin
 
+:::caution[Legacy native API]
+`ctx.register_memory_provider` is deprecated for new Python plugins. Use `plugin.memory(factory)` with [`MemoryProvider`](./plugins/sdk/providers.md#memory-provider) and the [memory types](./plugins/sdk/memory.md); start with the [Python SDK guide](./plugins/sdk-guide.md).
+Existing plugins keep loading, and this page documents their API.
+:::
+
 Memory provider plugins give Hermes Agent persistent, cross-session knowledge beyond the built-in MEMORY.md and USER.md. This guide covers how to build one.
 
 :::tip
@@ -131,7 +136,8 @@ fields; callers may initialize a provider without an agent or a session database
 | `agent_identity` | Active agent name, when available. |
 | `resumed` | `True` when an earlier turn of this session id ran (the agent continues a stored transcript: `--resume`, a gateway chat after a restart, a reopened Desktop/TUI session). `False` for a new session id: a subagent, a cron run, a fresh chat. A `/branch` child seeded with copied history is `True`. A mid-process `/resume` arrives through `on_session_switch()` instead. |
 | `message_count` | Messages already stored for this session id. On TUI/Desktop it can include the prompt being submitted, so a fresh chat may report `1` with `resumed` `False`. |
-| `agent_workspace`, `agent_context` | Runtime agent scope. `agent_workspace` is `hermes`; `agent_context` is `cron` for scheduler runs, `subagent` for `delegate_task` children, else `primary` — skip automatic writes for the non-primary values. A provider that opts in to keeping cron turns still never sees a run that delivered nothing: when the job's final reply is `[SILENT]` (or empty), the host skips that run's `sync_turn`, `queue_prefetch` and `on_session_end`. |
+| `agent_workspace`, `agent_context` | Runtime agent scope. `agent_workspace` is `hermes`; `agent_context` is `cron` for scheduler runs, `subagent` for `delegate_task` children, `flush` for the gateway's temporary compaction agents (session hygiene and manual `/compress`), else `primary` — skip automatic writes for the non-primary values. A `flush` agent runs no turns and carries the conversation's own `platform` and gateway identity; it loads the provider only for `compression.checkpoint_required`, so a checkpoint provider must still honor `on_pre_compress(require_checkpoint=True)` there. A provider that opts in to keeping cron turns still never sees a run that delivered nothing: when the job's final reply is `[SILENT]` (or empty), the host skips that run's `sync_turn`, `queue_prefetch` and `on_session_end`. |
+| `status_callback`, `warning_callback` | `callable(text)` on the interactive local surfaces that render status out-of-band: CLI, TUI and Desktop. Absent on messaging platforms (Telegram, Slack, Discord, …), where each line would arrive as a chat message, and for cron and subagent runs; check before calling. Status lines show as lifecycle status; warnings follow the user's `display.warning_notifications` setting. Safe to call from a background thread; a line emitted from `sync_turn` can land after the reply. |
 | `notice_callback` | Call once with an `AgentNotice` (`agent.credits_tracker.AgentNotice`) when the provider pauses or degrades for the session — out of credits, rejected credential. Passed by every `AIAgent` build (read with `kwargs.get` and guard for `None`: older Hermes omits it, and a direct `MemoryManager.initialize_all()` call may too). It resolves against the active driver's notice sink at call time; emissions are not buffered, so a notice fired while no sink is attached is dropped. Gateway surfaces wire the sink per turn after the build — mid-session degradations are delivered, an emit during `initialize()` itself is not. Under `plugins.isolation: host` the callback crosses as a callable reference and behaves the same; a callback whose receiver is gone (a superseded turn) no-ops. |
 
 Read optional keys with `kwargs.get(...)`; older Hermes versions omit the newer ones (`resumed`,
@@ -172,6 +178,18 @@ cwd. It does not move an already-running Codex thread, reinitialize memory
 providers, change an existing Honcho session identity, or invalidate the cached
 system prompt. Provider initialization still receives the construction-time
 workspace; absent or empty cwd remains unpinned.
+
+## Session history
+
+Implement `bind_store(self, store: MemoryStore)` to receive a read-only session reader
+before `initialize` on a primary agent. Import `MemoryStore` from `agent.memory_provider`.
+`store.recent(20)` looks at the most recent 20 active rows of the current session and returns
+user and assistant text in chronological order. Each `MemoryMessage` has `role` and `text`.
+Tool output, structured content and display-only rows are excluded. The host applies the same
+redaction as for other memory callbacks. The limit must be between 1 and 100.
+
+The reader follows session switches. A missing store, a different profile or a closed
+manager yields no rows. Do not keep the reader across initializations.
 
 ## Required Methods
 
@@ -222,11 +240,28 @@ each operation's previous content reflects earlier operations in that batch.
 Older Hermes versions can omit `previous_content`. Providers that require exact
 identity should skip destructive mirroring when it is absent.
 
+An add whose entry is already in the store changes nothing and is not sent, so
+repeating the same write reaches your provider once. Staged (awaiting approval)
+and refused writes are never sent. `metadata["scope_version"]` is a content hash
+of the target's committed entries after the write: identical content has the
+same version in every process. A provider that consolidates in the background
+can record versions with `agent.memory_provider.CommittedScopeVersions`:
+
+```python
+self.versions.note(target, metadata["scope_version"])   # in on_memory_write
+examined = self.versions.pending()                       # before a review
+...                                                      # review those scopes
+self.versions.mark_examined(examined)                    # after it succeeds
+```
+
+`mark_examined` clears only the versions that review saw. A scope written again
+while the review ran stays pending for the next one.
+
 ### Oversized prefetch results
 
 External `prefetch()` results are returned in full by default, preserving the
-provider's relevance-ranked recall, up to a safety ceiling of 10×
-`hooks.output_spill.max_chars` (at least 100,000 characters) above which they
+provider's relevance-ranked recall, up to a safety ceiling of 100,000 characters
+(or 10× `hooks.output_spill.max_chars` when that is set and more) above which they
 still spill. Keep your own recall budget well under that. To opt into spilling oversized results for
 the active agent, set:
 
@@ -235,8 +270,8 @@ memory:
   prefetch_spill_enabled: true  # default: false
 ```
 
-When enabled, results above the shared `hooks.output_spill.max_chars` threshold
-(default `10,000` characters) are written to a private spill file and replaced
+When enabled, results above `10,000` characters (or above
+`hooks.output_spill.max_chars` when it is set) are written to a private spill file and replaced
 with the configured head/tail preview plus its path. The default preview keeps
 only the first and last `500` characters; the model must read the file to recover
 the middle. Results at or below the threshold remain unchanged.
@@ -294,9 +329,7 @@ and each refusal names `compression.checkpoint_required` as the key to disable.
 
 The gate binds to every compaction authority the host runs, not just the
 Hermes summarizer: server-side native compaction (`compression.codex_responses_native`)
-is suppressed while the gate is armed, post-turn micro-compaction
-(`compression.micro_compact`) is forced off at agent init (it absorbs old
-exchanges into a rolling summary with no checkpoint hook in its path), the
+is suppressed while the gate is armed, the
 proactive tool-result prune (`compression.proactive_prune_tokens`) is
 suppressed at its call site (off by default, so a default install has nothing
 to suppress there), and the `codex_app_server` API mode is refused at agent
@@ -545,7 +578,33 @@ Hermes can't verify a provider's internals. A provider that keeps a process-wide
 
 ## Testing
 
-See `tests/agent/test_memory_provider.py` and adjacent memory tests (`tests/agent/test_memory_session_switch.py`, `tests/agent/test_memory_user_id.py`, `tests/agent/test_memory_provider_init.py`) for end-to-end patterns.
+Drive your provider through a real agent with `tests/plugins/memory/provider_harness.py`. It runs
+real turns (the `AIAgent` facade, the real `MemoryManager` and turn loop, with only the model
+faked), so hooks fire in the host's own order: `initialize`, then per turn `on_turn_start` →
+`prefetch` → `sync_turn` → `queue_prefetch`, then `on_session_end` and `shutdown`. Hand-ordered
+hook calls are how a provider ships green and blank: a test that calls `queue_prefetch` right
+before `prefetch` hides a cache that `on_turn_start` resets.
+
+```python
+from tests.plugins.memory.provider_harness import ProviderHarness
+
+def test_recall_reaches_the_model():
+    with ProviderHarness(MyProvider(), platform="telegram") as h:
+        h.turn("my cat is called Miso")
+        h.turn("what is my cat called?")
+        h.end_session()
+    assert "Miso" in h.prefetched[-1]   # prefetch returned it on turn 2
+    assert "Miso" in h.latest_recall    # and its <memory-context> block reached turn 2's message
+    print(h.hook_order, h.init_kwargs)  # what the provider saw, in order
+```
+
+Check recall with `h.latest_recall`, not `h.requests[-1]`: each request also carries the earlier
+turns as history, so text from turn 1 is there whether or not recall was injected.
+
+Run it from a hermes-agent checkout with `scripts/run_tests.sh` (the suite isolates `HERMES_HOME`;
+the harness writes `memory.provider` to that home's config).
+
+Lower-level patterns: `tests/agent/test_memory_provider.py` and adjacent memory tests (`tests/agent/test_memory_session_switch.py`, `tests/agent/test_memory_user_id.py`, `tests/agent/test_memory_provider_init.py`) for end-to-end patterns.
 
 ```python
 from agent.memory_manager import MemoryManager

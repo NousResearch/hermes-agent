@@ -33,6 +33,7 @@ from session_rules.hosted_rooms import (
 from session_rules.legacy_local import same_owner
 
 from .._backend import SQLiteStore, register_repository, translated
+from .._state.common import key_prefix_range
 from ._hosted_rooms_common import _epoch, fenced_update as _fenced_update, table_exists
 from ._hosted_rooms_legacy_import import _copy_rows
 from ._hosted_rooms_schema import ROOMS_STEP, _RETIRE_FROM_ROOMS
@@ -560,21 +561,29 @@ class SQLiteHostedRoomRepository:
     # ── writes on state.db ──────────────────────────────────────────────────
 
     def claim_owner(self, *, epoch: int, room_id: str, actor: str, owner: OwnerRule | None) -> None:
-        with translated():
-            self._store.holder()._execute_write(
-                lambda conn: _claim_owner_locked(conn, epoch, room_id, actor, owner, create=False))
+        # Without ``create`` this only checks the stored owner, and every room request asks: a read keeps it off the writer.
+        with translated(), self._store.holder()._read_ctx() as conn:
+            _claim_owner_locked(conn, epoch, room_id, actor, owner, create=False)
 
     # Binds the session's transport once; a different binding for the same session is refused.
     def bind_transport(self, *, epoch: int, session_id: str, binding: str) -> None:
         key = TRANSPORT_PREFIX + session_id
 
-        def persist(conn: sqlite3.Connection) -> None:
+        def bound(conn: sqlite3.Connection) -> bool:
             _epoch(conn, epoch)
             old = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
             if old is not None and old[0] != binding:
                 raise AuthorityRefusal('permission_denied')
-            conn.execute('INSERT OR IGNORE INTO state_meta(key,value) VALUES(?,?)', (key, binding))
+            return old is not None
+
+        def persist(conn: sqlite3.Connection) -> None:
+            if not bound(conn):
+                conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?)', (key, binding))
         with translated():
+            # Every request to a member binds first, several a second while its turn runs: only the first one writes.
+            with self._store.holder()._read_ctx() as conn:
+                if bound(conn):
+                    return
             self._store.holder()._execute_write(persist)
 
     # Titles and hides a room session; a title another session holds raises ``TitleConflict``.
@@ -929,9 +938,10 @@ class SQLiteHostedRoomRepository:
 
     # The ids of every room with a recorded owner.
     def owned_rooms(self) -> frozenset[str]:
+        # Writers use OWNER_PREFIX exactly, as do owner()/probe_room_owner() equality reads.
         with translated(), self._store.holder()._read_ctx() as conn:
             return frozenset(r[0][len(OWNER_PREFIX):] for r in conn.execute(
-                'SELECT key FROM state_meta WHERE key LIKE ?', (OWNER_PREFIX + '%',)))
+                'SELECT key FROM state_meta WHERE key >= ? AND key < ?', key_prefix_range(OWNER_PREFIX)))
 
     # Probes the owner key with a short lock wait and no schema step.
     def probe_room_owner(self, room_id: str) -> bool:

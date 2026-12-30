@@ -187,7 +187,7 @@ def secret_snapshot_batch() -> Iterator[None]:
         _SNAPSHOT_BATCH.reset(t1)
 
 
-def current_profile_secret_snapshot() -> ProfileSecretSnapshot:
+def current_profile_secret_snapshot(*, read: Optional[tuple[Path, Mapping[str, str]]] = None) -> ProfileSecretSnapshot:
     """The snapshot of the profile this code runs for: the active secret scope's home, else ``get_hermes_home()``.
     Empty in a frozen-policy worker, whose installed scope is its only source. Under multiplexing with no scope
     bound, only that home's own ``.env`` as written, as the readers read it before: no profile is named, so no
@@ -211,15 +211,20 @@ def current_profile_secret_snapshot() -> ProfileSecretSnapshot:
         if cached is not None:
             return cached
     if multiplex and scope is None:
-        own = profile_env.load_env_file(home / ".env")
+        own = _own_dotenv(home, read)
         snap = ProfileSecretSnapshot(home, own, dict.fromkeys(own, Layer.PROFILE_DOTENV))
     else:
         owned = _owns(home, None)
-        layers = _layers(home, process_home=owned, launch_env=None, process_globals=_DOTENV_LAYERS if owned else ())
+        layers = _layers(home, process_home=owned, launch_env=None, process_globals=_DOTENV_LAYERS if owned else (), read=read)
         snap = _walk(home, layers, process_home=owned, template_env=None)
     if batch is not None and batch_key is not None:
         batch[batch_key] = snap
     return snap
+
+
+def _own_dotenv(home: Path, read: Optional[tuple[Path, Mapping[str, str]]]) -> Mapping[str, str]:
+    path = home / ".env"
+    return read[1] if read is not None and read[0] == path else profile_env.load_env_file(path)
 
 
 def prefer_profile_value(name: str, values: Mapping[str, str],
@@ -236,7 +241,8 @@ def prefer_profile_value(name: str, values: Mapping[str, str],
 
 
 def _layers(home: Path, *, process_home: Optional[bool], launch_env: Optional[Mapping[str, str]],
-            process_globals: Collection[Layer] = (Layer.PROFILE_DOTENV,)) -> dict[Layer, dict[str, str]]:
+            process_globals: Collection[Layer] = (Layer.PROFILE_DOTENV,),
+            read: Optional[tuple[Path, Mapping[str, str]]] = None) -> dict[Layer, dict[str, str]]:
     """Each layer's values as read, dotenv templates still raw: the walk decides which value wins first. A dotenv
     layer keeps its process-global names only if in *process_globals*: a scope's ``.env`` (whatever the file
     says), the readers' both files for the process's own home (as the load applies them) and neither for another."""
@@ -251,7 +257,7 @@ def _layers(home: Path, *, process_home: Optional[bool], launch_env: Optional[Ma
         return {k: v for k, v in values.items()
                 if not is_launch_only_env_key(k) and (keep_global or not profile_env.is_global_env(k))}
 
-    dotenv = dotenv_layer(Layer.PROFILE_DOTENV, profile_env.load_env_file(home / ".env"))
+    dotenv = dotenv_layer(Layer.PROFILE_DOTENV, _own_dotenv(home, read))
     managed = dotenv_layer(Layer.MANAGED_DOTENV, load_managed_env())
     try:
         from hermes_cli.env_loader import get_secret_source_record

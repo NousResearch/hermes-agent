@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.module_clock import install_tick_clock
+
 
 TOOLS_DIR = Path(__file__).resolve().parents[2] / "tools"
 
@@ -164,7 +166,6 @@ def test_managed_modal_execute_times_out_and_cancels(monkeypatch):
     managed_modal = _load_tool_module("terminal_backends.managed_modal", "../terminal_backends/managed_modal.py")
 
     calls = []
-    monotonic_values = iter([0.0, 0.0, 0.0, 12.5, 12.5])
 
     def fake_request(method, url, headers=None, json=None, timeout=None):
         calls.append((method, url, json, timeout))
@@ -181,7 +182,7 @@ def test_managed_modal_execute_times_out_and_cancels(monkeypatch):
         raise AssertionError(f"Unexpected request: {method} {url}")
 
     monkeypatch.setattr(managed_modal.requests, "request", fake_request)
-    monkeypatch.setattr(managed_modal.time, "monotonic", lambda: next(monotonic_values))
+    install_tick_clock(monkeypatch, managed_modal, (0.0, 0.0, 0.0, 12.5, 12.5))
     monkeypatch.setattr(managed_modal.time, "sleep", lambda _: None)
 
     env = managed_modal.ManagedModalEnvironment(image="python:3.11")

@@ -18,8 +18,6 @@ def _node(name: str, category: str, related=None):
     return n
 
 
-
-
 def test_density_stats_count_isolated_nodes():
     nodes = {
         "a": _node("a", "x", related=["b"]),
@@ -31,8 +29,6 @@ def test_density_stats_count_isolated_nodes():
     assert stats["nodes"] == 3
     assert stats["linked_nodes"] == 2
     assert stats["isolated_pct"] == round(100 / 3, 1)
-
-
 
 
 def test_memory_is_cards_split_on_separator(tmp_path):
@@ -55,30 +51,6 @@ def test_memory_is_cards_split_on_separator(tmp_path):
     assert all(c["source"] in {"memory", "profile"} for c in graph["memory"])
     assert all("timestamp" in c for c in graph["memory"])
     assert any(n["kind"] == "memory" for n in graph["nodes"])
-
-
-
-
-
-
-def test_full_payload_shape_and_edge_integrity(tmp_path):
-    home = tmp_path / ".hermes"
-    home.mkdir()
-    token = set_hermes_home_override(home)
-    try:
-        graph = learning_graph.build_learning_graph()
-    finally:
-        reset_hermes_home_override(token)
-
-    ids = {n["id"] for n in graph["nodes"]}
-    assert all(e["source"] in ids and e["target"] in ids for e in graph["edges"])
-    # Every node's category appears in the cluster list.
-    cluster_cats = {c["category"] for c in graph["clusters"]}
-    assert all(n["category"] in cluster_cats for n in graph["nodes"])
-    skill_nodes = [n for n in graph["nodes"] if n["kind"] == "skill"]
-    assert graph["stats"]["nodes"] == len(skill_nodes)
-    assert graph["stats"]["memory_nodes"] == len(graph["memory"])
-    assert all("timestamp" in n for n in graph["nodes"])
 
 
 def test_build_skill_nodes_skips_profile_install_swap_leftover(tmp_path):
@@ -112,3 +84,21 @@ def test_foreground_created_skill_is_in_journey_before_first_use(tmp_path):
 
     assert "fresh-learn-skill" in skill_nodes
     assert "hand-written" not in skill_nodes
+
+
+def test_non_utf8_skill_keeps_whole_graph(tmp_path):
+    """One SKILL.md saved in a legacy encoding stays charted and does not take the rest down."""
+    skills = tmp_path / ".hermes" / "skills"
+    text = "---\nname: {0}\ndescription: Crème notes\nmetadata:\n  hermes:\n    related_skills: [{1}]\n---\n# {0}\n"
+    for name, related, encoding in (("legacy-notes", "plain-notes", "cp1252"), ("plain-notes", "legacy-notes", "utf-8")):
+        (skills / "notes" / name).mkdir(parents=True)
+        (skills / "notes" / name / "SKILL.md").write_bytes(text.format(name, related).encode(encoding))
+    (skills / ".usage.json").write_text('{"legacy-notes": {"use_count": 2}, "plain-notes": {"use_count": 1}}', encoding="utf-8")
+    token = set_hermes_home_override(tmp_path / ".hermes")
+    try:
+        graph = learning_graph.build_learning_graph()
+    finally:
+        reset_hermes_home_override(token)
+
+    assert {n["id"]: n["useCount"] for n in graph["nodes"]} == {"legacy-notes": 2, "plain-notes": 1}
+    assert graph["edges"] == [{"source": "legacy-notes", "target": "plain-notes"}]

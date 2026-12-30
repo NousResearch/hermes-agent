@@ -179,6 +179,18 @@ def test_unresolved_held_decides_between_the_proof_and_the_watermark_path(backen
         assert all(states[r.id] is RowVisibility.COMPACTION_ARCHIVED for r in (first, dup_a, dup_b))
 
 
+def test_an_unpersisted_held_message_never_claims_a_row_appended_after_the_watermark(backend, scope_a):
+    repo = backend.open(scope_a).messages
+    (seen,) = _seed(repo, _msg("seen", 0))
+    watermark = repo.active_watermark(SESSION)
+    # Another surface appends the text this turn holds unpersisted while the summary runs.
+    appended = _seed(repo, _msg("same prompt", 1))[-1]
+    coverage = HeldCoverage(covered_ids=(seen.id,), unresolved=(HeldMessage(role="user", content="same prompt"),))
+    repo.compact(SESSION, [_msg("SUMMARY", 5, "assistant")], watermark=watermark, coverage=coverage)
+    assert _live(repo) == [("assistant", "SUMMARY"), ("user", "same prompt")]
+    assert _states(repo)[appended.id] is RowVisibility.REWOUND  # cloned live, not summarized away
+
+
 def test_a_refused_held_compaction_changes_nothing(backend, scope_a):
     store_a = backend.open(scope_a)
     repo = backend.open(scope_a).messages

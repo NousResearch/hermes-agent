@@ -20,6 +20,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from hermes_cli.config import get_config_path, read_raw_config
 from hermes_cli.web_deps import late
 from hermes_cli.web_routers._common import config_write_allowed_or_409, corrupt_store_as_status, http_failure
+from hermes_cli.web_routers.save_gate import SAVE_GATE
 from hermes_cli.web_server_profiles import (
     _approval_mode_of, _aux_task_summary, _aux_usage_rows, _broadcast_gateway_session_info, _is_other_profile, _merge_aux_into_by_model,
 )
@@ -30,6 +31,7 @@ router = APIRouter()
 # Late-bound so a test's monkeypatch on the owning module wins at call time.
 _open_session_db_for_profile = late("_open_session_db_for_profile", "hermes_cli.web_server_sessions")
 _session_db_path_for_profile = late("_session_db_path_for_profile", "hermes_cli.web_server_sessions")
+_config_profile_scope = late("_config_profile_scope", "hermes_cli.web_server_profiles")
 _profile_scope = late("_profile_scope", "hermes_cli.web_server_profiles")
 save_config = late("save_config", "hermes_cli.config")
 
@@ -60,7 +62,7 @@ def _raw_config_sig(path_str: str) -> Optional[tuple[int, int]]:
 async def get_config_raw(profile: Optional[str] = None, request: Request = None):
     """Raw config.yaml text plus its resolved path.
 
-    ``path`` is resolved inside ``_profile_scope`` so the Config page header
+    ``path`` is resolved inside ``_config_profile_scope`` so the Config page header
     shows the file the switched profile actually reads/writes — /api/status's
     ``config_path`` is machine-global and always reports the dashboard
     process's own profile, which is wrong under the global profile switcher.
@@ -82,15 +84,17 @@ async def get_config_raw(profile: Optional[str] = None, request: Request = None)
         if not supports_file_tooling():
             # The raw editor shows the file's bytes; a non-file backend has no file.
             raise HTTPException(status_code=409, detail="This config backend has no raw config file")
-        with _profile_scope(profile):
+        with _config_profile_scope(profile):
             path = get_config_path()
-        path_str = str(path)
-        sig = _raw_config_sig(path_str)
-        if sig is None:  # config-reader: ok — file tooling (gated above)
-            payload = {"yaml": "", "path": path_str}
-        else:
-            payload = {"yaml": path.read_text(encoding="utf-8-sig"), "path": path_str}  # config-reader: ok — file tooling (gated above)
-        return payload, (path_str, sig)
+        # The editor saves this text back as the whole file, so it must never be a half-finished save.
+        with SAVE_GATE.read():
+            path_str = str(path)
+            sig = _raw_config_sig(path_str)
+            if sig is None:  # config-reader: ok — file tooling (gated above)
+                payload = {"yaml": "", "path": path_str}
+            else:
+                payload = {"yaml": path.read_text(encoding="utf-8-sig"), "path": path_str}  # config-reader: ok — file tooling (gated above)
+            return payload, (path_str, sig)
 
     payload, fp = await asyncio.to_thread(_run)
     if request is None:

@@ -1,3 +1,4 @@
+import { clipUnits } from '@hermes/shared/text-clip'
 import { atom } from 'nanostores'
 
 import { translateNow } from '@/i18n'
@@ -237,7 +238,7 @@ function sessionLabel(runtimeSessionId: string): string {
   const row = ownerLookupSessionRows().find(session => sessionMatchesStoredId(session, storedId))
   const name = row?.title?.trim() || row?.preview?.trim() || shortSessionId(storedId)
 
-  return name.length > 80 ? `${name.slice(0, 80).trimEnd()}…` : name
+  return name.length > 80 ? `${clipUnits(name, 80).trimEnd()}…` : name
 }
 
 /** Sidebar naming order (title → preview → short id) via the locale's
@@ -322,7 +323,12 @@ export function readHostNotifySupport(): Promise<void> | undefined {
     const created = { known: Promise.resolve(), supported: false }
     created.known = (bridge.notifySupported?.() ?? Promise.resolve(false)).then(
       supported => void (created.supported = supported === true),
-      () => undefined
+      () => {
+        // Allow retry on transient IPC rejection instead of latching false for the window's lifetime.
+        if (hostNotifySupport.get(bridge) === created) {
+          hostNotifySupport.delete(bridge)
+        }
+      }
     )
     hostNotifySupport.set(bridge, (entry = created))
   }

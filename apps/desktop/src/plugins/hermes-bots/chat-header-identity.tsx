@@ -20,7 +20,7 @@ import type {
 import { avatarColor, botAppearance, BotBadge } from './avatar'
 import { isBackfilledFacePng } from './avatar-image'
 import { $focusedBotOwner, focusedRosterOwner } from './bot-state'
-import { CANONICAL_CHAT_TITLE } from './canonical-chat'
+import { CANONICAL_CHAT_TITLE, isCanonicalChatOnScreen } from './canonical-chat'
 import { $botMeta, $lastRoster, isActiveRosterBot } from './data'
 import { displayName } from './labels'
 import { botRosterMeta, botWorkspaceOwnerKey } from './routing'
@@ -30,20 +30,13 @@ import type { RosterRow } from './types'
 const BADGE_SIZE = 16
 
 /** The bot whose canonical chat this stored id is. Matches the durable
- *  registry id or the compression-lineage tip, the same pair the roster's
- *  click and preview identity resolve through. */
+ *  registry id, the compression-lineage tip, or an id the chat had before. */
 function botForStoredId(roster: readonly RosterRow[], storedId: string): null | RosterRow {
   if (!storedId || !Array.isArray(roster)) {
     return null
   }
 
-  return (
-    roster.find(bot => {
-      const canonical = bot?.canonical_session
-
-      return String(canonical?.id ?? '') === storedId || String(canonical?.resolved_id ?? '') === storedId
-    }) ?? null
-  )
+  return roster.find(bot => isCanonicalChatOnScreen(bot, storedId)) ?? null
 }
 
 /** The bot a canonical chat was opened as, from the Bot Mode scope the shell

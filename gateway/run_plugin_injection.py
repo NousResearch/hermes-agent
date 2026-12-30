@@ -325,7 +325,8 @@ class GatewayPluginInjectionMixin:
                                                                plugin_home=plugin_home)
         if not self._plugin_messaging_session_owned(session_key, plugin_home=plugin_home, plugin_id=plugin_id):
             return False
-        if not self._plugin_injection_authorized(source, plugin_id=plugin_id, target=f"session={session_key}"):
+        if not await self._authorize_source_prepared(source, lambda: self._plugin_injection_authorized(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                source, plugin_id=plugin_id, target=f"session={session_key}")):
             return False
 
         adapter = self._delivery_adapter_for(source)
@@ -457,7 +458,8 @@ class GatewayPluginInjectionMixin:
         if adapter is None:
             logger.warning("Plugin message injection: adapter for %s went away before dispatch", target)
             return False
-        if not self._plugin_injection_authorized(source, plugin_id=plugin_id, target=target):
+        if not await self._authorize_source_prepared(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                source, lambda: self._plugin_injection_authorized(source, plugin_id=plugin_id, target=target)):
             return False
         session_key = self._session_key_for_source(source)
         async with self._plugin_injection_scope(source):

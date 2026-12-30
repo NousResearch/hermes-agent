@@ -15,18 +15,17 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from utils.unchanged_empty import UnchangedEmpty
+
 logger = logging.getLogger("gateway.run")
 
 _IDLE_CACHE_MAX = 256
 _idle_cache_lock = threading.Lock()
 # (kind, db_path_str) -> settled (dev, ino, db_mtime_ns, db_size, wal_mtime_ns, wal_size)
-# Only stores PROVEN-FALSE ("no pending work") results for settled on-disk SQLite files.
-# Any write to state.db or state.db-wal moves the signature and forces a live SQLite check.
 _idle_false_cache: dict[tuple[str, str], tuple] = {}
 
 
 def _settled_state_db_sig(db_path: Path) -> Optional[tuple]:
-    """Return a settled file signature for *db_path* (+ its WAL), or None when missing/racy."""
     try:
         st = os.stat(db_path)
     except OSError:
@@ -50,8 +49,6 @@ def _settled_state_db_sig(db_path: Path) -> Optional[tuple]:
 
 
 def _cached_false_gate(kind: str, db_path: Path, probe: Callable[[], bool]) -> bool:
-    """Short-circuit a proven-False idle probe when *db_path* (+ WAL) has not moved since the last
-    settled False answer. Never caches True and always runs live when the file is missing or racy."""
     key = (kind, str(db_path))
     sig = _settled_state_db_sig(db_path)
     if sig is not None:
@@ -67,6 +64,16 @@ def _cached_false_gate(kind: str, db_path: Path, probe: Callable[[], bool]) -> b
                 _idle_false_cache.clear()
             _idle_false_cache[key] = sig
     return result
+
+# The watchers' own memory. The gates themselves always read: idle exit decides on them.
+_watched_stores = UnchangedEmpty()
+
+
+def store_files(profile_home: Path) -> tuple[Path, Path]:
+    db = Path(profile_home) / "state.db"
+    if db.is_symlink():
+        db = Path(os.path.realpath(db))
+    return db, db.with_name(f"{db.name}-wal")
 
 
 def _profile_session_db_probe(profile_home: Path) -> Optional[Any]:
@@ -159,9 +166,21 @@ def record_root_store_idle(kind: str, db_path: Optional[Path], *, has_work: bool
         _idle_false_cache[key] = sig
 
 
+def watched_heartbeat_ids(profile_home: Path) -> Optional[set[str]]:
+    """``profile_active_heartbeat_ids`` for the restore poll: a store unchanged since it held none is not read."""
+    ids: Optional[set[str]] = set()
+
+    def read() -> bool:
+        nonlocal ids
+        ids = profile_active_heartbeat_ids(profile_home)
+        return ids is None or bool(ids)
+
+    _watched_stores.has_work(("heartbeat", str(profile_home)), store_files(profile_home), read)
+    return ids
+
+
 async def off_loop_gate(runner: object, probe: Callable[[], bool]) -> bool:
-    """Run a sync gate through the runner's executor hop. Runners without one (bare test stand-ins
-    for the handoff watcher) keep the historical always-enter behaviour."""
+    """Run a sync gate through the runner's executor hop; bare test stand-ins fail open."""
     offload = getattr(runner, "_run_in_executor_with_context", None)
     if not callable(offload):
         return True
@@ -184,13 +203,7 @@ def cached_handoff_watch_scopes(
         dir_mtime = None
     now = time.monotonic()
     cached = getattr(runner, "_handoff_scopes_cache", None)
-    if (
-        cached is not None
-        and cached[0] is config
-        and cached[1] is resolver
-        and cached[2] == dir_mtime
-        and now - cached[3] < _HANDOFF_SCOPES_TTL_S
-    ):
+    if cached is not None and cached[0] is config and cached[1] is resolver and cached[2] == dir_mtime and now - cached[3] < _HANDOFF_SCOPES_TTL_S:
         return list(cached[4])
     scopes: list = [(None, None)]
     ok = True
@@ -218,3 +231,16 @@ async def list_pending_handoffs_guarded(store: Any, profile_name: Optional[str])
     if db_path is not None:
         record_root_store_idle("handoff_root", db_path, has_work=bool(pending))
     return pending
+
+
+async def scopes_with_work(runner: object, scopes: list, gate: Callable[[Path], bool]) -> list:
+    """Select served profile scopes with pending work using the watcher cache."""
+    offload = getattr(runner, "_run_in_executor_with_context", None)
+    if not callable(offload) or all(home is None for _name, home in scopes):
+        return scopes
+
+    def select() -> list:
+        return [(name, home) for name, home in scopes if home is None or _watched_stores.has_work(
+            (gate, str(home)), store_files(home), lambda home=home: gate(home))]
+
+    return await offload(select)

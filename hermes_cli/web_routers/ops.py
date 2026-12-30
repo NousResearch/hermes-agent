@@ -105,11 +105,14 @@ async def approve_pairing(body: PairingApprove):
     if not platform or not target:
         raise HTTPException(status_code=400, detail="platform and request_id or code are required")
 
+    from gateway.pairing import PairingStoreUnreadableError
+
     by_request_id = bool(body.request_id) or store.looks_like_request_id(target)
-    if by_request_id:
-        result = await asyncio.to_thread(store.approve_request, platform, target)
-    else:
-        result = await asyncio.to_thread(store.approve_code, platform, target.upper())
+    approve = store.approve_request if by_request_id else store.approve_code
+    try:
+        result = await asyncio.to_thread(approve, platform, target if by_request_id else target.upper())
+    except PairingStoreUnreadableError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if result:
         return {"ok": True, "user": result}
     # Lockout only gates the code path — a stale request id must not surface
@@ -650,14 +653,9 @@ async def get_memory_status(profile: Optional[str] = None, request: Request = No
         home = Path(get_hermes_home())
         mem_dir = home / "memories"
         key = (
-            str(home),
-            profile or "",
-            _ops_stat_sig(home / "config.yaml"),
-            _ops_stat_sig(home / ".env"),
-            _ops_stat_sig(mem_dir / "MEMORY.md"),
-            _ops_stat_sig(mem_dir / "USER.md"),
-            _ops_stat_sig(home / "plugins"),
-            id(load_config._resolve()),
+            str(home), profile or "", _ops_stat_sig(home / "config.yaml"), _ops_stat_sig(home / ".env"),
+            _ops_stat_sig(mem_dir / "MEMORY.md"), _ops_stat_sig(mem_dir / "USER.md"),
+            _ops_stat_sig(home / "plugins"), id(load_config._resolve()),
             id(_discover_memory_provider_statuses._resolve()),
         )
         hit = _ops_cache_get(_MEMORY_STATUS_CACHE, key)
@@ -674,7 +672,9 @@ async def get_memory_status(profile: Optional[str] = None, request: Request = No
             for fname, key_name in _MEMORY_FILES:
                 path = mem_dir / fname
                 files[key_name] = path.stat().st_size if path.exists() else 0
-            payload = {"active": active, "providers": _discover_memory_provider_statuses(), "builtin_files": files}
+            from approval import write_approval as wa
+            payload = {"active": active, "providers": _discover_memory_provider_statuses(),
+                       "builtin_files": files, "pending_count": wa.pending_count(wa.MEMORY)}
         return _ops_cache_put(_MEMORY_STATUS_CACHE, key, payload)
 
     body, etag = await config_scoped_to_thread(profile, _run)
@@ -1001,7 +1001,7 @@ async def create_hook(body: HookCreate, profile: Optional[str] = None):
         approved = False
         if body.approve:
             try:
-                shell_hooks._record_approval(event, command)
+                shell_hooks.record_approval(event, command)
                 approved = True
             except Exception:
                 _log.exception("hook consent record failed")

@@ -59,7 +59,7 @@ import { deriveBusySubmitState } from './busy-submit-state'
 import { ComposerDockGlow, ComposerPopoutChrome, QueuedEditBanner } from './chat-bar-parts'
 import { ComposerCodingStatus } from './coding-status'
 import { useCompactControlsSheet } from './compact-controls-sheet'
-import { applyComposerListEnter, composerListMarkerOnSpace } from './composer-lists'
+import { handleComposerEnterKey, handleComposerSpaceKey } from './composer-keyboard'
 import { ComposerTopSlot } from './composer-top-slot'
 import {
   acceptsTriggerCompletion,
@@ -111,7 +111,7 @@ import { useStatusDrawer } from './hooks/use-status-drawer'
 import { useSessionStatusPresence } from './hooks/use-status-presence'
 import { shouldConvertPasteToAttachment } from './large-paste'
 import { ActionBadges } from './micro-actions'
-import { chipTypedPathOnSpace, pathifyRefs } from './path-refs'
+import { pathifyRefs } from './path-refs'
 import { pausedReplyControls, queueableReplyPause } from './paused-reply'
 import { ClassicComposerBody } from './portal/classic-composer-body'
 import { usePortalAnnouncer } from './portal/portal-announcer'
@@ -141,13 +141,7 @@ import { ComposerTriggerPopover } from './trigger-popover'
 import type { ChatBarProps } from './types'
 import { isRedoShortcut, isUndoShortcut } from './undo-history'
 import { UrlDialog } from './url-dialog'
-import {
-  chipTypedUrlOnSpace,
-  linkifyUrls,
-  markdownLinkFor,
-  resolveExactLinkPaste,
-  selectionLinkLabel
-} from './url-refs'
+import { linkifyUrls, markdownLinkFor, resolveExactLinkPaste, selectionLinkLabel } from './url-refs'
 import { VoiceActivity, VoicePlaybackActivity } from './voice-activity'
 
 
@@ -1152,28 +1146,8 @@ export const ChatBar = memo(function ChatBar({
       return
     }
 
-    // A typed link finished with a space chips like a pasted one — the space
-    // itself rides along inside the insert. Same for a bare `@path` — a
-    // hand-typed or Tab-descended path chips into the `@file:`/`@folder:` ref it
-    // means, instead of submitting as plain text the backend never resolves.
-    //
-    // Both conversions only ever run on Space, and both bail before mutating
-    // otherwise. One undo point covers all three conditional edits: each banks
-    // the pre-edit state only when it is about to mutate, so a declining attempt
-    // leaves that state valid for the next one.
-    // A typed list marker at the start of a line opens a bullet: `- `, `* `
-    // and `+ ` become the composer's `• ` (serialized back to `- ` on send).
-    // It runs before the chip-on-space pair because a bare marker line can
-    // never be a URL or a path.
-    if (
-      event.key === ' ' &&
-      withUndoPoint(
-        beforeEdit =>
-          composerListMarkerOnSpace(event.currentTarget, beforeEdit) ||
-          chipTypedUrlOnSpace(event, beforeEdit) ||
-          chipTypedPathOnSpace(event, beforeEdit)
-      )
-    ) {
+    // Typed list markers, links and paths finish their conversion on Space.
+    if (event.key === ' ' && withUndoPoint(beforeEdit => handleComposerSpaceKey(event, beforeEdit))) {
       event.preventDefault()
       flushEditorToDraft(event.currentTarget)
 
@@ -1406,17 +1380,16 @@ export const ChatBar = memo(function ChatBar({
       const editorText = liveComposerDraft(editorRef.current, draftRef.current)
       const hasLivePayload = editorText.trim().length > 0 || attachments.length > 0
 
-      if (blockEnter(hasLivePayload)) {
-        return
-      }
-
-      // Enter inside a list item edits the list instead of sending: it opens
-      // the next item (same marker, numbered lists increment) or leaves an
-      // empty one. Cmd/Ctrl+Enter still queues, and the Send button still
-      // sends while the caret is in a list — the Codex composer's rule.
-      if (applyComposerListEnter(event.currentTarget, event.repeat, recordUndoPoint)) {
-        flushEditorToDraft(event.currentTarget)
-
+      if (
+        handleComposerEnterKey({
+          blockEnter,
+          editor: event.currentTarget,
+          flushEditorToDraft: () => flushEditorToDraft(event.currentTarget),
+          hasLivePayload,
+          recordUndoPoint,
+          repeat: event.repeat
+        })
+      ) {
         return
       }
 

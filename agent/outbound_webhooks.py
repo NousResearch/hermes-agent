@@ -307,8 +307,9 @@ class _Masker:
     names and strings thousands of times, and at exit the worker has five seconds for all that is queued."""
 
     def __init__(self, secrets: _Secrets) -> None:
+        # A registered value that is itself a JSON document also counts without the space around it.
         self._documents = {_unix_lines(value.strip()): mask for value, mask in secrets if _is_json_document(value)}
-        self._exact = secrets
+        self._exact = tuple(sorted({**dict(secrets), **self._documents}.items(), key=lambda pair: len(pair[0]), reverse=True))
         self._tokens = _JSON_STRING_RE
         if self._documents:
             documents = "|".join(map(_any_line_ends, self._documents))
@@ -378,7 +379,10 @@ class _Masker:
 @as_read
 def _mask_exact(text: str, secrets: _Secrets) -> str:
     for value, mask in secrets:
-        text = text.replace(value, mask)
+        if "\n" in value:
+            text = re.sub(_any_line_ends(value), lambda _match, mask=mask: mask, text)
+        else:
+            text = text.replace(value, mask)
     return text
 
 

@@ -389,6 +389,20 @@ def test_other_quoted_text_keeps_its_words(fire):
     assert after["c"].endswith(' is the one"') and TOKEN not in after["c"]
 
 
+@pytest.mark.parametrize(("registered", "shown"), [
+    pytest.param('{\n "pin": "plain opaque value 99"\n}', '{\r\n "pin": "plain opaque value 99"\r\n}', id="arrives-with-crlf"),
+    pytest.param('{\r\n "pin": "plain opaque value 99"\r\n}', '{\n "pin": "plain opaque value 99"\n}', id="registered-with-crlf"),
+    pytest.param(' {"pin": "plain opaque value 99"}\n', '{"pin": "plain opaque value 99"}', id="registered-with-outer-spaces"),
+])
+def test_registered_json_document_is_masked_inside_other_text(fire, registered, shown):
+    register_vault_redaction_value(registered)
+    try:
+        _, body = fire(result=f"out:\t{shown} done")
+    finally:
+        clear_vault_redaction_values()
+    assert json.loads(body)["extra"]["result"] == f"out:\t{REDACTED_VAULT_VALUE} done"
+
+
 def test_signature_covers_the_masked_body(fire):
     headers, body = fire(args={"command": f"export K={TOKEN}"})
     assert TOKEN not in body.decode("utf-8")

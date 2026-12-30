@@ -100,6 +100,8 @@ def _delete_over(items):
     _delete_over(r"'C:\a', $env:LOCALAPPDATA + '\b'").replace("$p =", "dir C:\\x[1\n$p =", 1),
     r"""pwsh -c '$dirs.ForEach{ Remove-Item "C:\a", $_ + "\b" }'""",
     "pwsh -c '$o = New-Object Foo\n@(\"C:\\a\", $env:LOCALAPPDATA + \"\\b\") | Remove-Item -Recurse'",
+    # `-f` after a command or its options is a flag, for the `rm` of Linux and macOS.
+    r"""pwsh -c 'rm -r -f "/tmp/a", $HOME + "/b"'""",
     # The command starts or ends on a continued line.
     "cd /tmp && \\\n" + _delete_over(r"'C:\a', $env:LOCALAPPDATA + '\b'"),
     _delete_over(r"'C:\a', $env:LOCALAPPDATA + '\b'") + " \\\n && echo ok",
@@ -107,6 +109,7 @@ def _delete_over(items):
     # The script is a substituted heredoc whose body has an apostrophe, or comes in on stdin.
     "pwsh -c \"$(cat <<'EOF'\n$p = 'C:\\a', $env:LOCALAPPDATA + '\\b'\nrm $p\nWrite-Host \"Couldn't\"\nEOF\n)\"",
     "pwsh -c \"$(cat <<'EOF'\nWrite-Host \"Can't\"\n$p = 'C:\\a', $env:LOCALAPPDATA + '\\b'\nrm $p\nWrite-Host \"Don't\"\nEOF\n)\"",
+    "pwsh -c \"\\$p = 'C:\\a', \\$env:LOCALAPPDATA + '\\b'; rm \\$p; $(cat <<'EOF'\nWrite-Host 1\nEOF\n)\"",
     r'''pwsh -c "\$p = 'C:\a', \$env:LOCALAPPDATA + '\b'; rm \$p; echo $(basename "it's")" ''',
     "pwsh -NoProfile -Command - <<'EOF'\n$p = 'C:\\a', $env:LOCALAPPDATA + '\\b'\nRemove-Item $p -Recurse\nEOF",
     "pwsh -NoProfile -Command - <<EOF\n\\$p = 'C:\\a', \\$env:LOCALAPPDATA + '\\b'\nRemove-Item \\$p -Recurse\nEOF",
@@ -160,6 +163,7 @@ def test_other_deletes_stay_with_the_reviewer(smart_cli, command):
     # Not a PowerShell script: another program's name, a script file's arguments, text that is only written out.
     r"""./lint-powershell "Remove-Item 'C:\a', $env:X + '\b'" """,
     r"""pwsh -NoProfile -ep Bypass -File ./lint.ps1 "Remove-Item 'C:\a', $env:X + '\b'" """,
+    "pwsh -File ./note.ps1 -Body \"$(cat <<'EOF'\nRemove-Item 'C:\\a', $env:X + '\\b'\nEOF\n)\"",
     r"""pwsh ./lint.ps1 "Remove-Item 'C:\a', $env:X + '\b'" """,
     "cat <<'EOF' > notes.txt\npwsh -c \"Remove-Item 'C:\\a', $env:X + '\\b'\"\nEOF",
     "cat <<'EOF' > notes.txt; pwsh -c \"Get-Date\"\nRemove-Item 'C:\\a', $env:X + '\\b'\nEOF",

@@ -67,9 +67,12 @@ def deletes_over_split_list(script: str) -> bool:
     (``$s.Replace('a', $b + 'c')``) build no list; those in a cmdlet's brackets (``rm('a', $b + 'c')``) do."""
     if not _DELETE_VERB_RE.search(script):
         return False
-    brackets = [_Bracket()]
+    brackets, previous = [_Bracket()], ""
     for token in _TOKEN_RE.finditer(script):
         kind, text, current = token.lastgroup or "word", token[0], brackets[-1]
+        if kind == "operator" and previous == "word" and text in ("-f", "-F"):
+            kind = "word"  # `rm -r -f a, b`: a flag, there is no value in front of it to format
+        previous = previous if kind == "blank" else kind
         if kind == "plus" and current.item in (_IN_ITEM, _AFTER_ITEM):
             return True
         if kind == "open":
@@ -100,13 +103,13 @@ def _powershell_scripts(command: str):
 
     def arguments(start: int) -> str:
         segment = _shell_command_segment(command, start)
-        # shlex takes the quotes in the body of a `"$(cat <<'EOF'` argument for the shell's: that script is read as is.
-        substituted = _SUBSTITUTED_HEREDOC_RE.search(segment)
+        # shlex takes the quotes in the body of a `"$(cat <<'EOF'` argument for the shell's: the body is read as is.
+        substituted, body = _SUBSTITUTED_HEREDOC_RE.search(segment), ""
         if substituted:
-            return segment[substituted.end():]
+            segment, body = segment[:substituted.start()].rstrip("\"'"), " " + segment[substituted.end():]
         # The backslash of a continued line may end the segment. Without tokens the script starts at the first quote.
         tokens = _shell_segment_tokens(segment, 0) or _shell_segment_tokens(segment.rstrip("\\"), 0)
-        return " ".join(tokens[1:]) if tokens else re.split("[\"']", segment, maxsplit=1)[-1]
+        return (" ".join(tokens[1:]) if tokens else re.split("[\"']", segment, maxsplit=1)[-1]) + body
 
     # Text that `cat` only writes out is no command.
     command = mask_heredoc_bodies_for_shell_scan(command, code_consumers=False)

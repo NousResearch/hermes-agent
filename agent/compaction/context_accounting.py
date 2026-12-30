@@ -144,8 +144,15 @@ def _priced(anchor: Any) -> Optional[PricedPrefix]:
     return anchor.priced if isinstance(anchor, UsageAnchor) else None
 
 
+def _checkpoint_view(agent: Any, messages: list[dict[str, Any]]) -> tuple[int, Optional[bool]]:
+    from session_rules.checkpoints import newest_checkpoint_carrier
+    from agent.codex_responses_adapter import has_replayable_native_compaction_checkpoint
+    index = newest_checkpoint_carrier(messages, "codex_reasoning_items")
+    return index, has_replayable_native_compaction_checkpoint(agent, [messages[index]]) if index >= 0 else None
+
+
 def capture_usage_anchor(prompt_tokens: Any, completion_tokens: Any, messages: list[dict[str, Any]],
-                         *, previous: Any = None) -> Optional[dict[str, Any]]:
+                         *, previous: Any = None, agent: Any = None) -> Optional[dict[str, Any]]:
     """Build a usage anchor from provider-reported usage, or None when usage is unusable. ``previous`` is an
     anchor of the same transcript, whose digests are reused where its messages are unchanged."""
     try:
@@ -158,6 +165,7 @@ def capture_usage_anchor(prompt_tokens: Any, completion_tokens: Any, messages: l
     last = messages[-1]
     priced = _price_prefix(messages, len(messages), _priced(previous))
     return UsageAnchor({
+        **({"checkpoint_replayed": False} if agent is not None and _checkpoint_view(agent, messages)[1] is False else {}),
         "prompt_tokens": pt,
         "completion_tokens": max(0, ct),
         "base_count": len(messages),
@@ -199,12 +207,18 @@ def unpriced_delta(messages: list[dict[str, Any]], anchor: dict[str, Any]) -> li
     return delta
 
 
-def anchored_context_tokens(messages: list[dict[str, Any]], anchor: Optional[dict[str, Any]], *, charge_stale_thinking: bool = True) -> Optional[int]:
+def anchored_context_tokens(messages: list[dict[str, Any]], anchor: Optional[dict[str, Any]], *, charge_stale_thinking: bool = True, agent: Any = None) -> Optional[int]:
     """Anchored prompt+completion tokens plus a rough estimate of ONLY the messages appended since;
     None when the anchor is missing or stale. The anchored response's own reply is skipped (already
     in completion_tokens). ``charge_stale_thinking`` is forwarded to the delta estimate."""
     if not isinstance(anchor, dict) or not isinstance(messages, list) or not _anchor_matches(messages, anchor):
         return None
+    # Older readings with a checkpoint assumed replay. A route switch can change the wire without changing a row.
+    if agent is not None:
+        index, replay = _checkpoint_view(agent, messages)
+        if index >= 0 and (index >= int(anchor["base_count"]) or replay != anchor.get("checkpoint_replayed", True)):
+            set_usage_anchor(agent, None)
+            return None
     from agent.model_metadata import estimate_messages_tokens_rough
 
     total = int(anchor["prompt_tokens"]) + int(anchor.get("completion_tokens") or 0)
@@ -273,6 +287,7 @@ def _serialize(anchor: Any) -> Optional[dict[str, Any]]:
     ):
         return None
     return {"prompt_tokens": pt, "completion_tokens": max(0, ct), "base_count": base_count,
+            **({"checkpoint_replayed": False} if anchor.get("checkpoint_replayed") is False else {}),
             "base_last_role": role if isinstance(role, str) else None, "base_last_fp": fp,
             "base_prefix_fp": prefix_fp, **({"prompt_only": True} if anchor.get("prompt_only") is True else {})}
 

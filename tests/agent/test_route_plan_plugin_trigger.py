@@ -8,16 +8,23 @@ attempt unused, and turn-start preflight neither compacts nor warns.
 
 from __future__ import annotations
 
+import json
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent.compaction.context_accounting import capture_usage_anchor
 from agent.compaction.turn.preflight_flow import (
     TurnCompactionGuard, compress_after_tool_results, run_preflight_gate, run_turn_start_compaction,
 )
 from agent.context_engine import ContextEngine
+from agent.model_metadata import estimate_tokens_rough
+from persistence_assembly import open_persistence, profile_scope
 from run_agent import AIAgent
+from tests.fixtures.storage_read import conversation
+from tests.fixtures.storage_seed import seed_messages, seed_session
 
 WINDOW, OWN_TRIGGER = 100_000, 200_000
 
@@ -94,6 +101,57 @@ def test_turn_start_preflight_compacts_between_the_window_and_the_engine_trigger
     )
     assert len(engine.compress_calls) >= 1 and WINDOW <= engine.compress_calls[0] < OWN_TRIGGER
     assert out.compressed is True
+
+
+@pytest.mark.parametrize("plugin", [True, False])
+def test_checkpoint_usage_at_first_send(tmp_path, plugin):
+    session_id = "resumed"
+    rows = _rows(26, 100_000)
+    rows[0]["content"] = "start"
+    rows[-1].update(content="done", codex_reasoning_items=[
+        {"type": "compaction", "encrypted_content": "sealed", "_issuer_kind": "codex_backend", "_issuer_model": "gpt-5.6"}])
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        seed_session(store, session_id, "test", title="Resumed session")
+        seed_messages(store, session_id, *rows)
+        store.sessions.patch_model_config(session_id, {"_usage_anchor": capture_usage_anchor(110_000, 10, rows)})
+
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        history = conversation(store, session_id)
+        agent = AIAgent(model="gpt-5.6", provider="openai-codex", api_mode="codex_responses",
+                        base_url="https://chatgpt.com/backend-api/codex", api_key="test-key",
+                        quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=[],
+                        session_id=session_id, persistence=store)
+        engine = _OverWindowEngine()
+        if plugin:
+            agent.context_compressor = engine
+        agent.context_compressor.context_length = 200_000
+        agent.context_compressor.threshold_tokens = 150_000
+        sent = []
+
+        def send(body, **kwargs):
+            saved = store.sessions.get_model_config_value(session_id, "_usage_anchor")
+            sent.append((body, agent._usage_anchor, saved, list(engine.compress_calls)))
+            return SimpleNamespace(
+                output=[SimpleNamespace(type="message", status="completed",
+                                        content=[SimpleNamespace(type="output_text", text="Resumed")])],
+                usage=SimpleNamespace(input_tokens=500, output_tokens=10, total_tokens=510),
+                status="completed", incomplete_details=None, model=agent.model)
+
+        with (patch.object(agent, "_run_codex_stream", side_effect=send),
+              patch.object(agent, "_compress_context", wraps=agent._compress_context) as compress):
+            result = agent.run_conversation("after restart", conversation_history=history)
+        assert result["completed"] and len(sent) == 1
+        body, anchor, saved, passes = sent[0]
+        assert saved == anchor
+        if plugin:
+            assert passes and passes[0] >= 600_000
+            assert compress.call_args_list[0].kwargs["trigger"] == "turn_start_threshold"
+            assert anchor is None and "context_management" not in body
+        else:
+            compress.assert_not_called()
+            assert body["input"][0]["type"] == "compaction"
+            assert anchor is None  # the built-in compressor drops it at resume, as before
+        assert estimate_tokens_rough(json.dumps(body)) < 200_000
 
 
 def test_post_tool_compaction_compacts_after_the_engine_rederived_its_trigger(agent_with_engine) -> None:

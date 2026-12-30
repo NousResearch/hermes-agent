@@ -122,7 +122,11 @@ def update_one(name: str, target: Path, console, *, interactive: bool = True, fo
     from hermes_cli.plugins_auto_update import plugin_update_lock, unattended_gate
     with plugin_update_lock(target):
         gate = unattended_gate(name, target) if unattended else None
-        return _update_one_locked(name, target, console, interactive=interactive, force=force, surface_gate=gate)
+        moved = _update_one_locked(name, target, console, interactive=interactive, force=force, surface_gate=gate)
+    if moved:  # the update settles any "needs your review" notice the gateway left queued for it
+        from hermes_cli.plugins_cadence import withdraw_plugin_update_notice
+        withdraw_plugin_update_notice(name)
+    return moved
 
 
 def _update_one_locked(name: str, target: Path, console, *, interactive: bool = True, force: bool = False,
@@ -414,6 +418,10 @@ def _dashboard_update_locked(name: str, target: Path, *, accept_capabilities: bo
             new_target = target.parent / result.installed_name
             deps = _pc()._python_dependency_summary(new_target, warnings) if result.changed else []
             activated = activate_plugin_now(result.installed_name) if result.changed else {}
+            if result.changed:  # the re-pin settles any "needs your review" notice the gateway queued
+                from hermes_cli.plugins_cadence import withdraw_plugin_update_notice
+                withdraw_plugin_update_notice(result.installed_name)
+                withdraw_plugin_update_notice(name)  # a manifest rename moved the dir; the notice named it
             return {"ok": True, "name": result.installed_name, "sha": result.sha, "unchanged": not result.changed,
                     "python_dependencies": deps, "warnings": warnings, **activated}
         added: list[str] = []
@@ -436,6 +444,9 @@ def _dashboard_update_locked(name: str, target: Path, *, accept_capabilities: bo
     _post_pull_housekeeping(target, _pc()._console())
     unchanged = "Already up to date" in msg
     activated = {} if unchanged else activate_plugin_now(target.name)
+    if not unchanged:  # the pull settles any "needs your review" notice the gateway left queued for it
+        from hermes_cli.plugins_cadence import withdraw_plugin_update_notice
+        withdraw_plugin_update_notice(name)
     return {"ok": True, "name": name, "output": msg, "unchanged": unchanged, "warnings": added, **activated}
 
 

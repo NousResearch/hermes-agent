@@ -63,6 +63,50 @@ def _queue_notice(home: Path, message: str) -> bool:
         return False
 
 
+def drop_kept_notices(match, *, home: Path | None = None) -> int:
+    """Remove every kept notice ``match(message)`` accepts, under the notice lock; returns how many.
+
+    For a notice a later pass made obsolete — the gateway queueing "needs your review" for a plugin pin
+    and then applying that pin on a later check: the line would otherwise sit in the queue and reach the
+    next turn someone sees as a review there is nothing left to do about. Lines that are not Hermes'
+    own JSON strings are kept as they are, and a home with nothing queued takes no lock.
+    """
+    import json
+
+    if home is None:
+        from hermes_constants import get_hermes_home
+        home = Path(get_hermes_home())
+    home = Path(home)
+    if not _notice_file(home).exists():  # the common case: no lock taken
+        return 0
+    try:
+        with _notices_locked(home) as path:
+            if not path.exists():  # another claimant took them first
+                return 0
+            kept: list[str] = []
+            dropped = 0
+            for line in path.read_text(encoding="utf-8-sig").splitlines():
+                try:
+                    message = str(json.loads(line))
+                except ValueError:  # a line from outside Hermes: kept as it is
+                    kept.append(line)
+                    continue
+                if match(message):
+                    dropped += 1
+                else:
+                    kept.append(line)
+            if not dropped:
+                return 0
+            if kept:
+                from utils import atomic_write_text
+                atomic_write_text(path, "".join(f"{line}\n" for line in kept))
+            else:
+                path.unlink()
+    except OSError:  # unwritable home or lock timeout: the notice stays kept, as a failed claim does
+        return 0
+    return dropped
+
+
 def _claim_notices(home: Path) -> list[str]:
     """Take every notice kept for *home*, exactly once across processes: read and removed under the notice
     lock, so of several agents starting at once only one gets (and delivers) them. A crash before the

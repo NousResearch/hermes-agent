@@ -152,7 +152,7 @@ class TestSubfolderCwdReadsTheProject:
         assert (sub / "note.txt").read_text(encoding="utf-8") == "sub original\n"
         assert (root / "note.txt").read_text(encoding="utf-8") == "root edited\n"
 
-    @pytest.mark.skipif(os.name == "nt", reason="POSIX allows a literal backslash in a file name")
+    @pytest.mark.platforms("posix")
     def test_a_pathspec_magic_selection_is_never_rewritten(self, mgr, project):
         root, sub, memo = project
         literal = root / "notes\\v1.txt"

@@ -7,7 +7,7 @@ No module state lives here; ``BaseEnvironment`` supplies quoting hooks.
 
 import re
 import shlex
-from typing import Iterable
+from typing import Iterable, Mapping
 
 # Bridged per-session vars (gateway.session_context._VAR_MAP) are injected fresh onto every
 # command's process env and must NEVER persist in the shared bash snapshot: one long-lived
@@ -340,6 +340,16 @@ NONINTERACTIVE_GIT_ENV = {
     "GIT_EDITOR": "false", "GIT_SEQUENCE_EDITOR": "false", "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "Never"}
 
 
+# A user who already chose a do-nothing editor meant it: `git rebase --continue` and `git commit --amend` run on it.
+_NOOP_GIT_EDITORS = ("true", ":")
+
+
+def noninteractive_git_env(inherited: Mapping[str, str]) -> dict[str, str]:
+    """*inherited* plus NONINTERACTIVE_GIT_ENV; its own do-nothing ``GIT_EDITOR`` stays."""
+    editor = inherited.get("GIT_EDITOR")
+    return {**inherited} | NONINTERACTIVE_GIT_ENV | ({"GIT_EDITOR": editor} if editor in _NOOP_GIT_EDITORS else {})
+
+
 def _wrap_command_script(
     command: str, *, quoted_cwd: str, quoted_snap: str, snap_tmp_template: str,
     passthrough_names: Iterable[str], snapshot_ready: bool, cwd_marker: str,
@@ -389,7 +399,8 @@ def _wrap_command_script(
     parts += [
         'export AI_AGENT="${AI_AGENT:-hermes-agent}" HERMES_AGENT="${HERMES_AGENT:-true}"',
         'export GIT_PAGER="${GIT_PAGER:-cat}" PAGER="${PAGER:-cat}"',
-        "export " + " ".join(f"{k}={v}" for k, v in NONINTERACTIVE_GIT_ENV.items()),
+        f'case "${{GIT_EDITOR-}}" in {"|".join(_NOOP_GIT_EDITORS)}) ;; *) GIT_EDITOR=false ;; esac; export GIT_EDITOR '
+        + " ".join(f"{k}={v}" for k, v in NONINTERACTIVE_GIT_ENV.items() if k != "GIT_EDITOR"),
         # ``--`` keeps hyphen-prefixed directory names from being parsed as options.
         _cd_with_fallback(quoted_cwd, cwd_fallback_marker),
         f"{run} {secret_fd}>&-{f' {secret_src}>&- {secret_restore}<&-' if snapshot_ready and secret_src else ''}"

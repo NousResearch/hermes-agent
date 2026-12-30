@@ -51,6 +51,7 @@ from persistence.conversation.sessions import (
     SkillScaffoldedSession,
 )
 from session_rules.legacy_local import same_owner
+from utils.text import sanitize_display_text
 
 from .._authority import authority_state
 from .sessions_titles_config import ascii_lower
@@ -83,7 +84,7 @@ def _shape_preview(raw: Any) -> str:
     text = str(raw or "").strip()
     if not text:
         return ""
-    text = skill_preview_text(text.replace("\n", " ").replace("\r", " "))
+    text = sanitize_display_text(skill_preview_text(text.replace("\n", " ").replace("\r", " "))).strip()
     return text[:_PREVIEW_MAX_CHARS] + "..." if len(text) > _PREVIEW_MAX_CHARS else text
 
 

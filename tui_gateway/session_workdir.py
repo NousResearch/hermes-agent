@@ -1034,19 +1034,25 @@ def _persist_session_cwd_and_schedule_git_meta(session: dict, cwd: str, *, db=No
     return generation
 
 
-def _set_session_cwd(session: dict, cwd: str) -> str:
+def _set_session_cwd(session: dict, cwd: str, *, idle_only: bool = False) -> str:
+    """Move *session* to *cwd* and return the resolved folder. *idle_only*: ``""``, with nothing changed, when a turn
+    runs by the time the folder is checked (that can wait on plugins and secrets, off the RPC reader), and no turn
+    starts before the move is done: it ends the session's terminal, which a new turn would be using."""
     from hermes_constants import translate_cwd_for_wsl_backend
     cwd = translate_cwd_for_wsl_backend(str(cwd))
     resolved = _workspace_cwd(session.get("profile_home"), cwd)
-    # An explicit user choice: persisted as the workspace (not the launch-dir fallback), superseding a settle-adopted
-    # cwd — and PINNED, so the settle reconcile cannot drag it to another worktree the agent merely visited.
-    session.update(cwd=resolved, explicit_cwd=True, cwd_pinned=True, cwd_from_settle=False)
-    _register_session_cwd(session)
-    # The synchronous DB write claims ordering authority; git probes may publish only for that exact generation.
-    _persist_session_cwd_and_schedule_git_meta(session, resolved)
-    with contextlib.suppress(Exception):
-        from terminal_backends.lifecycle import cleanup_vm
-        cleanup_vm(session["session_key"])
+    with (session.get("history_lock") if idle_only else None) or contextlib.nullcontext():
+        if idle_only and session.get("running"):
+            return ""
+        # An explicit user choice: persisted as the workspace (not the launch-dir fallback), superseding a settle-adopted
+        # cwd — and PINNED, so the settle reconcile cannot drag it to another worktree the agent merely visited.
+        session.update(cwd=resolved, explicit_cwd=True, cwd_pinned=True, cwd_from_settle=False)
+        _register_session_cwd(session)
+        # The synchronous DB write claims ordering authority; git probes may publish only for that exact generation.
+        _persist_session_cwd_and_schedule_git_meta(session, resolved)
+        with contextlib.suppress(Exception):
+            from terminal_backends.lifecycle import cleanup_vm
+            cleanup_vm(session["session_key"])
     return resolved
 
 

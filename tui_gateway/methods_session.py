@@ -967,14 +967,14 @@ def _(rid, params: dict) -> dict:
 # ── cwd / workspace / live-session bookkeeping ───────────────────────
 @_session_method("session.cwd.set")
 def _(rid, params: dict, session: dict) -> dict:
-    if session.get("running"):
-        return _err(rid, 4009, "session busy")
     if not (raw := _str_param(params, "cwd")):
         return _err(rid, 4016, "cwd required")
     try:
-        cwd = _set_session_cwd(session, raw)
+        cwd = "" if session.get("running") else _set_session_cwd(session, raw, idle_only=True)
     except ValueError as e:
         return _err(rid, 4017, str(e))
+    if not cwd:  # a turn runs, or started while the folder was being checked
+        return _err(rid, 4009, "session busy")
     info = _cwd_info(session, cwd)
     _emit("session.info", params.get("session_id", ""), info)
     return _ok(rid, info)

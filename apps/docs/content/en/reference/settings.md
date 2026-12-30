@@ -493,6 +493,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `dashboard.compute_host_respawn_max` | `3` |  |  | [Advanced settings](./advanced-settings.md) |
 | `dashboard.drain_auth.min_secret_chars` | `43` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `dashboard.drain_auth.scope` | `"drain"` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `dashboard.hsts` | `false` |  |  | [Webapp Authentication](../user-guide/features/webapp-auth.md) |
 | `dashboard.oauth.client_id` | empty |  |  | [Webapp Authentication](../user-guide/features/webapp-auth.md) |
 | `dashboard.oauth.portal_url` | empty |  |  | [Webapp Authentication](../user-guide/features/webapp-auth.md) |
 | `dashboard.public_url` | empty |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |

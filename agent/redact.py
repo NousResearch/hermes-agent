@@ -24,7 +24,7 @@ from agent.redact_connstr import _CONNSTR_SECRET_KEY_RE, _KV_CONNSTR_GATE_RE, _r
 from agent.redact_control_split import mask_control_split_tokens, mask_prefix_matches
 from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder, redact_db_url_query_passwords
 from agent.redact_discord import _redact_discord_tokens
-from agent.redaction.array_params import mask_array_params
+from agent.redaction.array_params import mask_array_params, mask_ticket_param
 from agent.redaction.as_read import as_read
 from agent.redaction.field_dumps import _YAML_CFG_NAMES, redact_labelled_fields
 from agent.redaction.gates import (
@@ -1200,7 +1200,7 @@ def redact_log_urls(text: str) -> str:
     """
     if not text or "://" not in text or not _redact_enabled():
         return text
-    return _redact_strict_url_credentials(text)
+    return mask_ticket_param(_redact_strict_url_credentials(text))
 
 
 def _redact_form_body(text: str) -> str:

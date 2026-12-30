@@ -591,7 +591,7 @@ it('shows where results go now and after a delivery-only update, and can keep th
   render(<AppPack {...props} update={{ ...plain, changes: ['routine:weekly:delivery'], routines: [moved] }} />)
   click(c.reviewUpdate)
   expect(screen.getByRole('heading', { name: `Weekly report · ${c.delivery}` }).nextElementSibling?.textContent).toBe(
-    'Kept in Runs only → inbox'
+    'Kept in Runs only → Hermes Inbox'
   )
   expect(screen.getByText(c.pauses)).toBeTruthy()
   fireEvent.click(screen.getByRole('checkbox', { name: c.keepRunning }))
@@ -938,4 +938,19 @@ it.each([
   expect(screen.getByText(c.newRequirement).closest('section')!.textContent).toBe(`${c.newRequirement}NEW_KEY`)
   expect(screen.getByText(c.changedFiles(1)).closest('section')!.textContent).not.toContain('NEW_KEY')
   expect(screen.queryByText(/required key/)).toBeNull()
+})
+
+it('names the Hermes Inbox among several destinations', () => {
+  const row = {
+    ...weekly,
+    active: false,
+    can_keep: false,
+    before: { delivery: 'inbox' },
+    after: { delivery: 'inbox,slack' }
+  }
+  render(<AppPack {...props} update={{ ...plain, routines: [row] }} />)
+  click(c.reviewUpdate)
+  expect(screen.getByRole('heading', { name: `Weekly report · ${c.delivery}` }).nextElementSibling?.textContent).toBe(
+    'Hermes Inbox → Hermes Inbox · Slack'
+  )
 })

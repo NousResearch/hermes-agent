@@ -1665,7 +1665,7 @@ _HOME_PREFIXES = ("$HOME/", "${HOME}/")
 def _is_secret_file_arg(arg: str) -> bool:
     """``.env``-style, shell rc or credential-store basename (``.netrc``, ``.pgpass``, ...)
     anywhere; ``credentials`` / ``config`` only under ``.aws`` (the bare names are too generic), and
-    ``config.yaml`` and the login files only under a ``.hermes`` directory, ``$HERMES_HOME``, or the resolved
+    the names of ``is_home_secret_file`` only under a ``.hermes`` directory, ``$HERMES_HOME``, or the resolved
     Hermes home (never arbitrary YAML). The resolved-home arm is what covers native Windows,
     where the home directory is ``%LOCALAPPDATA%\\hermes`` and carries no ``.hermes`` segment."""
     path = arg.strip("\"'").replace("\\", "/")

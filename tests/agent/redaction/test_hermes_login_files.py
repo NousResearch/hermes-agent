@@ -22,7 +22,9 @@ STORE = json.dumps({
     "cat ~/.hermes/auth.json.corrupt",
     "cat ~/.hermes/.anthropic_oauth.json",
     "cat ~/.hermes/shared/nous_auth.json",
+    "cat ~/.hermes/auth/google_oauth.json",
     "cat ~/.hermes/google_token.json",
+    "cat ~/.hermes/mcp-tokens/linear.json",
     "cat ~/.hermes/profiles/work/mcp-tokens/linear.json",
     "cat $HERMES_HOME/mcp-tokens/*",
     "grep -r token ~/.hermes/mcp-tokens",
@@ -107,12 +109,42 @@ def test_an_unfinished_token_is_masked_past_its_known_prefix(end):
     assert TOKEN[:20] not in redact_sensitive_text(text, force=True, file_read=True, secret_file=True)
 
 
+@pytest.mark.parametrize("name", [
+    "config.yaml.bak", "config.yaml.bak-2026-07-24", "config.yaml.bak.20260901", "config.yaml.backup",
+    "config.yaml.pre-upgrade", "config.yaml.orig", "config.yaml.old", "config.yaml.save", "config.yaml~",
+])
+def test_copies_of_the_config_are_masked_like_the_config(name):
+    text = f"model:\n  default: gpt-5\n  api_key: {TOKEN}\n"
+    out = redact_terminal_output(text, f"cat ~/.hermes/{name}", force=True)
+    assert TOKEN not in out
+    assert "default: gpt-5" in out
+    assert redact_terminal_output(text, f"cat /srv/project/{name}", force=True) == text
+
+
+def test_read_file_masks_a_copy_of_the_config(tmp_path, monkeypatch):
+    from tools.builtin.files import tool
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    copy = home / "config.yaml.bak"
+    copy.write_text(f"model:\n  default: gpt-5\n  api_key: {TOKEN}\n", encoding="utf-8")
+    out = tool.registry.dispatch("read_file", {"path": str(copy)}, task_id="config-copy")
+    assert "default: gpt-5" in out
+    assert TOKEN not in out
+
+
 @pytest.mark.parametrize("command", [
     "cat tests/fixtures/auth.json",
     "cat tests/fixtures/nous_auth.json",
     "cat fixtures/mcp-tokens/linear.json",
     "cat ~/.hermes/nous_auth.md",
     "cat ~/.hermes/skills/x/README.md",
+    "cat ~/.hermes/config.yaml.pdf",
+    "cat ~/.hermes/config.yaml.preview",
+    "cat ~/.hermes/skills/x/google_oauth.json",
+    "cat /srv/project/mcp-tokens/x.json",
 ])
 def test_other_files_keep_their_text(command):
     text = f'{{"access_token": "test", "token": "example-value", "agent_key": "{TOKEN}"}}\n"token": "{TOKEN}'

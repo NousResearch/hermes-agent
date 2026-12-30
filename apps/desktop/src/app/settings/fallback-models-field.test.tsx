@@ -603,6 +603,24 @@ describe('FallbackModelsField', () => {
     expect($visibleModels.get()?.has('proxy::hermes-custom')).toBe(false)
   })
 
+  it('keeps custom entry open after reselecting the catalog provider of a keyed alias', async () => {
+    const office = { name: 'Office', slug: 'custom:office', aliases: ['office'], models: ['old'] }
+    getGlobalModelOptions.mockResolvedValue({ providers: [office] })
+    const saved = { provider: 'office', model: 'old', _fallback_key_id: 'row-1' }
+    const onChange = renderField([saved])
+    await waitFor(() => expect(screen.getByLabelText('Fallback 1 Provider').textContent).toBe('Office'))
+    fireEvent.click(screen.getByLabelText('Fallback 1 Provider'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Office', selected: false }))
+    fireEvent.click(screen.getByLabelText('Fallback 1 Model'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Custom model…' }))
+    const input = screen.getByRole('textbox', { name: 'Fallback 1 Model' })
+    fireEvent.change(input, { target: { value: 'n' } })
+    expect(screen.getByRole('textbox', { name: 'Fallback 1 Model' })).toBe(input)
+    fireEvent.change(input, { target: { value: 'new' } })
+    fireEvent.blur(input)
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([{ ...saved, model: 'new' }])
+  })
+
   it('preserves stored provider spelling on keyed same-provider reselection and clears it on a genuine switch', async () => {
     getGlobalModelOptions.mockResolvedValue({
       providers: [

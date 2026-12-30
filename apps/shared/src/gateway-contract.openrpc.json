@@ -60402,6 +60402,18 @@
       ]
     },
     {
+      "name": "plugins.changed",
+      "summary": "An installed plugin's own page (its desktop half) was added, replaced or removed; refresh the app's copy.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/ChangeSignalPayload"
+          }
+        }
+      ]
+    },
+    {
       "name": "preview.close",
       "summary": "Close the preview pane or one tab.",
       "params": [

@@ -878,6 +878,8 @@ interface DiskPlugin {
   root: DiskRoot
   /** A saved choice is what keeps it off, rather than the default. */
   switchedOff?: boolean
+  /** The marker its loaded copy came with: a new copy has another one. */
+  marker?: null | string
   /** Passes in a row that could not tell what the folder is. */
   unsettled?: number
   /** The user turned it on and no load has succeeded yet. */
@@ -1281,7 +1283,7 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
     return deferDiskPlugin(entry, { marker, problem, source }, Boolean(entry.wanted))
   }
 
-  Object.assign(entry, identity)
+  Object.assign(entry, identity, { marker })
   entry.declaredId = declared
 
   const turnOn = requested(entry, source, first)
@@ -1434,10 +1436,22 @@ async function watchDiskPluginSource(desktop: NonNullable<Window['hermesDesktop'
   }
 }
 
-/** A linked source changed: copy it over the app-root half (Electron's
- *  reconcile — the one writer of that folder), then reload every copy that
- *  pass replaced and re-bind its watch, which the folder swap orphaned. */
-async function resyncLinkedDiskPlugins(): Promise<void> {
+/** Whether a package's folder holds another copy than the one loaded from it. */
+async function hasNewCopy(desktop: NonNullable<Window['hermesDesktop']>, record: DiskPlugin): Promise<boolean> {
+  if (!record.marker) {
+    return false
+  }
+
+  const marker = (await readFolderFiles(desktop, record.dir, [PACKAGE_MARKER]))?.[0]
+
+  return typeof marker === 'string' && marker !== record.marker
+}
+
+/** A package's half changed (a linked source was saved, or an update replaced it): copy it over the app-root
+ *  half (Electron's reconcile — the one writer of that folder), then reload every copy that is not the one
+ *  running here and re-bind its watch, which the folder swap orphaned. The marker tells a copy another window
+ *  made. Every other plugin keeps running untouched. */
+export async function resyncDiskPlugins(): Promise<void> {
   const desktop = window.hermesDesktop
 
   if (!desktop?.reconcileDesktopPlugins) {
@@ -1447,7 +1461,7 @@ async function resyncLinkedDiskPlugins(): Promise<void> {
   const touched = new Set((await desktop.reconcileDesktopPlugins().catch(() => [])) ?? [])
 
   for (const record of disk.values()) {
-    if (!touched.has(parentDir(record.file))) {
+    if (!touched.has(parentDir(record.file)) && !(await hasNewCopy(desktop, record))) {
       continue
     }
 
@@ -1850,7 +1864,7 @@ export function watchRuntimePlugins(): void {
 
     for (const record of disk.values()) {
       if (record.sourceWatchId === id) {
-        void resyncLinkedDiskPlugins()
+        void resyncDiskPlugins()
 
         return
       }

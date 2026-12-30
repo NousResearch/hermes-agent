@@ -39,17 +39,19 @@ def _digest(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
+def _result_dict(result: Any) -> dict[str, Any]:
+    """The JSON object a tool result starts with (a guardrail note may follow it), else {}."""
+    try:
+        data, _end = json.JSONDecoder().raw_decode(result) if isinstance(result, str) else (None, 0)
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def _shown_text(result: Any) -> str:
     """The text a tool result shows the model, plain and without ``read_file``'s ``N|`` line numbers:
     ``content`` (``read_file``) or ``output`` (``terminal``) of the JSON a guardrail note may follow."""
-    if not isinstance(result, str):
-        return ""
-    try:
-        data, _end = json.JSONDecoder().raw_decode(result)
-    except ValueError:
-        return ""
-    if not isinstance(data, dict):
-        return ""
+    data = _result_dict(result)
     if isinstance(content := data.get("content"), str):
         text = re.sub(r"^\d+\|", "", content, flags=re.MULTILINE)
     else:
@@ -237,12 +239,12 @@ class SubdirectoryHintTracker:
             return None  # hosted: the paths name the agent's sandbox; nothing is resolved here
         if self._home_is_working_dir:
             return None
-        directories = self._extract_directories(tool_name, tool_args)
+        directories = self._extract_directories(tool_name, tool_args, result)
         shown = _shown_text(result) if directories else ""
         all_hints = [h for d in directories if (h := self._load_hints_for_directory(d, shown))]
         return "\n\n" + "\n\n".join(all_hints) if all_hints else None
 
-    def _extract_directories(self, tool_name: str, args: dict[str, Any]) -> list:
+    def _extract_directories(self, tool_name: str, args: dict[str, Any], result: Any = None) -> list:
         """Extract directory paths from tool call arguments."""
         candidates: set[Path] = set()
         for key in _PATH_ARG_KEYS:
@@ -252,6 +254,15 @@ class SubdirectoryHintTracker:
         cmd = args.get("command", "") if tool_name in _COMMAND_TOOLS else None
         if isinstance(cmd, str):
             self._extract_paths_from_command(cmd, candidates)
+        # A V4A patch names its files only in its ``*** Update File:`` headers, never in ``path``. The result
+        # lists them resolved (a relative header follows the terminal's ``cd``); a failed patch has only the headers.
+        v4a = args.get("patch") if tool_name == "patch" else None
+        if isinstance(v4a, str) and v4a.strip():
+            from tools.builtin.files.tool import _collect_v4a_header_paths
+            collected = _collect_v4a_header_paths(v4a)
+            headers = collected[0] if isinstance(collected, tuple) else ()  # a string is a refusal
+            for raw in _result_dict(result).get("files_modified") or headers:
+                self._add_path_candidate(raw, candidates)
         return list(candidates)
 
     def _add_path_candidate(self, raw_path: str, candidates: set[Path]):

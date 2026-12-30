@@ -1,12 +1,12 @@
 """Classic terminal presentation of authority events and fenced controls."""
 import asyncio
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 import logging
 import sys
 import uuid
 
 from agent.turn_lineage import launched_by_hermes_turn
-from hermes_cli.gateway_client import GatewayClientError, cli_reply_surface
+from hermes_cli.gateway_client import DISCONNECTED, NOT_SENT, GatewayClientError, cli_reply_surface
 from utils.text import TerminalText, terminal_text
 
 logger = logging.getLogger(__name__)
@@ -360,6 +360,28 @@ class GatewayChatView:
             # still appear as they stream; the last one lands with `_complete`.
             print(self.shown.setdefault(admission, TerminalText()).feed(text), end="")
 
+    def _drain_held(self):
+        """The view stops following its turns: show the reply text a terminal still holds back, once."""
+        held = [text for shown in self.shown.values() if (text := shown.feed("", final=True))]
+        self.shown.clear()
+        for text in held:
+            print(text, flush=True)
+
+    @contextmanager
+    def _draining_held(self):
+        """However the chat ends (/quit, a lost connection, closed input), held text precedes its last message."""
+        try:
+            yield
+        finally:
+            self._drain_held()
+
+    def _print_error(self, exc):
+        from storage_user_copy import disk_full_notice, says_disk_full
+        if str(exc) in (DISCONNECTED, NOT_SENT):  # the chat ends right after this line
+            self._drain_held()
+        lost = "Your message was not sent."
+        print(f"Error: {disk_full_notice(lost) if says_disk_full(exc) else client_error_text(exc)}", file=sys.stderr)
+
     def _complete(self, admission, payload):
         text = payload.get("text") or payload.get("content") or ""
         streamed, cut = self.streams.pop(admission, ""), self.cut.pop(admission, None)
@@ -545,6 +567,8 @@ class GatewayChatView:
 
     async def adopt(self, snapshot):
         """Attach this view to another session's snapshot (a branch, /new)."""
+        if snapshot['stored_session_id'] != self.session_id:  # /model and /compress stay on a running turn
+            self._drain_held()
         self.session_id = snapshot['stored_session_id']
         self.generation = snapshot['execution_generation']
         self.prompts = {p['prompt_id']: p for p in snapshot.get('prompts', [])}
@@ -727,7 +751,7 @@ class GatewayChatView:
             prompt_symbol = get_active_prompt_symbol("❯ ")
             self._composer = prompt if sys.stdin.isatty() else None
             self._resync_program_resume_on_sigcont()
-            with patch_stdout():
+            with patch_stdout(), self._draining_held():
                 while not self.failure:
                     self._sync_program_resume()  # a finished turn may have saved the session
                     try:
@@ -750,10 +774,7 @@ class GatewayChatView:
                         self._program_resume.keep()
                         return 0
                     except GatewayClientError as exc:
-                        from storage_user_copy import disk_full_notice, says_disk_full
-                        lost = "Your message was not sent."
-                        print(f"Error: {disk_full_notice(lost) if says_disk_full(exc) else client_error_text(exc)}",
-                              file=sys.stderr)
+                        self._print_error(exc)
                 raise self.failure
         finally:
             renderer.cancel()

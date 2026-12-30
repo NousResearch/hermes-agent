@@ -21,3 +21,21 @@ def redact(request):
 def test_network_path_password_is_masked(redact, password, prefix, suffix):
     text = f"{prefix}//user:{password}@host/share{suffix}"
     assert redact(text) == f"{prefix}//user:***@host/share{suffix}"
+
+
+@pytest.mark.parametrize("text", [
+    "<//localhost:8080>help@example.org",
+    "\u5730\u5740\uff1a//localhost:8080\uff0c\u8054\u7cfbhelp@example.org",
+    "\u5730\u5740\uff1a//localhost:8080\u3002help@example.org",
+    "<//localhost:8080\uff08help@example.org",
+    "\u5730\u5740\uff1a//localhost:8080\uff1bhelp@example.org",
+    "<//cdn.example.org>\u3002contact:helpdesk@example.org",
+    "<//cdn.example.org>contact:maintainers@example.org",
+    "[\u5730\u5740\uff1a//localhost:8080](mailto:helpdesk@example.org)",
+    "\u5730\u5740\uff1a//localhost:8080(helpdesk@example.org)",
+    "[\u5730\u5740\uff1a//cdn.example.org](mailto:helpdesk@example.org)",
+    "\u5730\u5740\uff1a//localhost:8080,helpdesk@example.org",
+    '<img src="//cdn.example.org/a.png">',
+])
+def test_an_address_after_the_path_is_not_a_login(redact, text):
+    assert redact(text) == text

@@ -532,7 +532,7 @@ def is_always_blocked_url(url: str) -> bool:
         return False
     except Exception as exc:
         # Parse/unexpected errors are not "always blocked"; caller decides fail-open/closed.
-        logger.debug("is_always_blocked_url error for %s: %s", url, exc)
+        logger.debug("is_always_blocked_url error (%s)", type(exc).__name__)
         return False
 
 
@@ -612,7 +612,8 @@ def check_url(url: str, *, public_only: bool = False) -> UrlVerdict:
         return UrlVerdict.SAFE
     except Exception as exc:  # health: allow BLE001 -- the guard fails closed on whatever parsing raises
         # Fail closed: parsing edge cases must not become SSRF bypass vectors.
-        logger.warning("Blocked request — URL safety check error for %s: %s", url, exc)
+        # The class only: the URL may be a presigned link, and the error text can repeat it.
+        logger.warning("Blocked request — URL safety check error (%s)", type(exc).__name__)
         return UrlVerdict.BLOCKED
 
 

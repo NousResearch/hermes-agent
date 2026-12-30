@@ -806,6 +806,7 @@ gateway:
     stopped_before_finishing: "⚠️ Tuve que detenerme antes de terminar{reason}. Usa /retry para intentarlo de nuevo, o /compress si esta conversación se ha vuelto muy larga."
     no_response: "⚠️ El procesamiento terminó, pero no se generó ninguna respuesta. Puede ser un error pasajero — intenta enviar tu mensaje de nuevo."
     previous_turn_cleanup: "⚠️ Tu mensaje no se procesó (el turno anterior aún se estaba limpiando). Envíalo de nuevo."
+    public_run_failed: "⚠️ Esta ejecución automática falló antes de terminar. Quien administra este bot puede ver la causa en el registro del gateway."
     unexpected_silence: "⚠️ El modelo devolvió solo un marcador de silencio para un mensaje que necesitaba respuesta. Inténtalo de nuevo o reformúlalo."
     empty_response_model_label: "El modelo"
     empty_response_final: "{model} no produjo una respuesta final, ni siquiera tras los reintentos. Envía `continue` para intentarlo de nuevo, o cambia de modelo con /model."
@@ -2992,6 +2993,7 @@ cli:
     import:
       usage: "Uso: /backup import <archivo.tar.gz> [--name <nombre>]"
       imported: "✓ Perfil '{name}' importado en {path}"
+      left_out: "No se copió del config.yaml compartido (configúralo tú si lo necesitas): {settings}"
       wrapper_created: "Wrapper creado: {path}"
       use_it: "Úsalo con: hermes -p {name}"
     stop:

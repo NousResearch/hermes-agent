@@ -91,7 +91,8 @@ export function zoneFrameStyle({
   }
 
   if (verticalCollapse) {
-    return { paddingTop: titlebarHeight }
+    // A rail under the self-drawn window buttons starts below them (window-controls-reserve.ts).
+    return { paddingTop: portal ? `var(--zone-controls-reach, ${titlebarHeight}px)` : titlebarHeight }
   }
 
   return portal ? ({ '--zone-band-height': '0px' } as CSSProperties) : undefined

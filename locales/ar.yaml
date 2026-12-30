@@ -806,6 +806,7 @@ gateway:
     stopped_before_finishing: "⚠️ اضطررت إلى التوقف قبل الانتهاء{reason}. استخدم /retry لإعادة المحاولة، أو /compress إن كانت هذه المحادثة قد طالت كثيرًا."
     no_response: "⚠️ اكتملت المعالجة لكن لم يُولَّد أي رد. قد يكون هذا خطأ عابرًا — جرّب إرسال رسالتك مجددًا."
     previous_turn_cleanup: "⚠️ لم تُعالج رسالتك (كان الدور السابق لا يزال قيد التنظيف). يُرجى إرسالها مجددًا."
+    public_run_failed: "⚠️ فشل هذا التشغيل الآلي قبل أن يكتمل. يمكن لمن يشغّل هذا البوت معرفة السبب في سجل البوابة."
     unexpected_silence: "⚠️ أعاد النموذج علامة صمت فقط لرسالة كانت تحتاج إلى رد. حاول مجددًا أو أعد الصياغة."
     empty_response_model_label: "النموذج"
     empty_response_final: "لم ينتج {model} ردًا نهائيًا، حتى بعد إعادة المحاولات. أرسل `continue` للمحاولة مجددًا، أو بدّل النموذج عبر /model."
@@ -2992,6 +2993,7 @@ cli:
     import:
       usage: "الاستخدام: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ تم استيراد الملف التعريفي '{name}' في {path}"
+      left_out: "لم يُنسخ من config.yaml المشترك (اضبطه بنفسك إذا احتجت إليه): {settings}"
       wrapper_created: "تم إنشاء الغلاف: {path}"
       use_it: "لاستخدامه: hermes -p {name}"
     stop:

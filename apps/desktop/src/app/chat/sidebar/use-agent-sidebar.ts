@@ -50,7 +50,7 @@ import { $sessionWindows } from '@/store/session-windows'
 import { $archivedSessions, $archivedSessionsLoading, loadArchivedSessions } from '@/store/sidebar-archive'
 import { $sidebarEffectiveHideMessaging, $sidebarMessagingEligible } from '@/store/sidebar-messaging'
 
-import { byChatActivity, type TurnActivity, type TurnRank } from './portal/agent-chat-order'
+import { byChatActivity, type TurnActivity } from './portal/agent-chat-order'
 import { fullWindowConnections, messagingPageOwners } from './portal/agent-paging'
 import { isDelegatedSubagent } from './portal/portal-branch-groups'
 import {
@@ -127,7 +127,7 @@ export function mergeSidebarCandidateRows(
   )
 }
 
-/** Carry live-turn ranks onto candidate rows that merging cloned or replaced (e.g. preserving
+/** Carry live-turn activity onto candidate rows that merging cloned or replaced (e.g. preserving
  *  `is_running: true` from a project-tree row) so object-keyed `TurnActivity` lookups still hit. */
 function resolveMergedTurnActivity(
   rows: readonly SessionInfo[],
@@ -138,24 +138,24 @@ function resolveMergedTurnActivity(
     return turns
   }
 
-  const rankByOwner = new Map<string, TurnRank>()
+  const activityByOwner = new Map<string, number>()
 
-  for (const [row, rank] of turns) {
-    rankByOwner.set(ownerKeyFor(row), rank)
+  for (const [row, activity] of turns) {
+    activityByOwner.set(ownerKeyFor(row), activity)
   }
 
-  let next: Map<SessionInfo, TurnRank> | undefined
+  let next: Map<SessionInfo, number> | undefined
 
   for (const row of rows) {
     if (turns.has(row)) {
       continue
     }
 
-    const rank = rankByOwner.get(ownerKeyFor(row))
+    const activity = activityByOwner.get(ownerKeyFor(row))
 
-    if (rank) {
+    if (activity !== undefined) {
       next ??= new Map(turns)
-      next.set(row, rank)
+      next.set(row, activity)
     }
   }
 
@@ -333,7 +333,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     () =>
       archivedSessions
         .filter(row => !row.hidden && row.archived && !removed.has(row.id) && !removed.has(sessionRowKey(row)))
-        .sort((a, b) => (b.last_active ?? b.started_at) - (a.last_active ?? a.started_at)),
+        .sort(byChatActivity()),
     [archivedSessions, removed]
   )
 

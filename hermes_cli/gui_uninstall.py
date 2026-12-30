@@ -150,8 +150,10 @@ def uninstall_gui(hermes_home: Path | None = None, *, remove_userdata: bool = Tr
                 log_success(f"Removed {path}")
                 removed.append(path)
         return found
-    log_info("Removing built GUI artifacts (renderer, release, node_modules)...")
-    _remove_existing([*source_built_gui_artifacts(home), desktop_install_record()])
+    from hermes_cli.desktop_parked_update import cancelled_for_uninstall
+    with cancelled_for_uninstall(home / "hermes-agent" / "apps" / "desktop"):
+        log_info("Removing built GUI artifacts (renderer, release, node_modules)...")
+        _remove_existing([*source_built_gui_artifacts(home), desktop_install_record()])
     log_info("Removing installed desktop app...")
     if not _remove_existing(packaged_gui_app_paths()):
         log_info("No packaged desktop app found in standard locations")

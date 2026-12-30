@@ -806,6 +806,7 @@ gateway:
     stopped_before_finishing: "⚠️ B'éigean dom stopadh roimh chríochnú{reason}. Úsáid /retry le triail eile a bhaint as, nó /compress má tá an comhrá seo éirithe an-fhada."
     no_response: "⚠️ Críochnaíodh an phróiseáil ach níor gineadh aon fhreagra. Seans gur earráid neamhbhuan í seo — bain triail as do theachtaireacht a sheoladh arís."
     previous_turn_cleanup: "⚠️ Níor próiseáladh do theachtaireacht (bhí an seal roimhe seo fós á ghlanadh). Seol í arís le do thoil."
+    public_run_failed: "⚠️ Theip ar an rith uathoibríoch seo sular críochnaíodh é. Is féidir leis an té a ritheann an bot seo an chúis a fháil i loga an gateway."
     unexpected_silence: "⚠️ Níor chuir an tsamhail ar ais ach marcóir tosta do theachtaireacht a raibh freagra de dhíth uirthi. Bain triail eile as nó athfhoclaigh í."
     empty_response_model_label: "An tsamhail"
     empty_response_final: "Níor thug {model} freagra deiridh, fiú tar éis atrialacha. Seol `continue` chun triail eile a bhaint as, nó athraigh an tsamhail le /model."
@@ -2992,6 +2993,7 @@ cli:
     import:
       usage: "Úsáid: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ Iompórtáladh an phróifíl '{name}' ag {path}"
+      left_out: "Níor cóipeáladh ón config.yaml comhroinnte (socraigh féin iad más gá): {settings}"
       wrapper_created: "Cruthaíodh clúdach: {path}"
       use_it: "Úsáid é: hermes -p {name}"
     stop:

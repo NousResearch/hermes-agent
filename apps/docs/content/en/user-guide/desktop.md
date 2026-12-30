@@ -61,6 +61,27 @@ these shortcuts preserve each destination's current agent and machine scope. The
 stays visible when sessions are hidden. Sessions appear only in Chats; other global pages
 use that space, and returning to Chats preserves your sidebar visibility preference.
 
+A file row's **Attach to draft** button adds that file to the chat you are drafting in (the one
+**Chats** takes you back to, split or tab included), next to whatever you already typed. Nothing is
+sent until you send it. Hermes uses the file from the source chat, even if the receiving chat has a
+file with the same name. Only a draft on the same machine and profile can take it. For files larger
+than 16 MiB on the gateway computer, Hermes attaches the file there rather than downloading it
+through the preview reader. Files in a separate SSH workspace still use the reader's size limit.
+If the file changed since the chat listed it, Hermes asks before attaching the current version.
+If it changes again before you send, Hermes stops and asks you to attach it again.
+
+Tick the box on Library files and images to select several; Shift+click selects a range, and the
+selection is kept while you search, change tabs or open a preview. **Download ZIP** saves them as one
+archive and names any item it could not include, such as one that is gone or too large. **Attach to
+draft** adds the selected files to the chat you are drafting in, **Ask in new chat** starts a new
+draft on the machine and profile that own them, and **Continue in chat** adds them to the draft of
+the chat they came from when they share one. Files are added all together or not at all, and nothing
+is sent for you. These buttons add files, not images; links are not selectable.
+
+You can also drag files and images from the Library onto a chat that is open beside it. Dragging a
+ticked item takes the whole selection. The items must belong to that chat's own machine and profile.
+Files keep the same check before sending, and pictures are attached like any picture you drop.
+
 Enabled plugins that contribute pages appear beneath Routines in the rail.
 Select a page to open it; when you return to Chats you land back in the conversation you left,
 on the same machine and agent. If you were working in a split or a stacked tab, Chats brings that
@@ -286,7 +307,12 @@ The center of the app. You get:
 - **Independent background drafts** — hidden chat tabs can update their drafts without moving the caret or selection in the visible composer.
 - **Unsent drafts survive a lost session** — a draft you typed into a chat whose session no longer exists (deleted elsewhere, or a stale tab after an agent rename or wiped backend) is carried into the fresh chat the app falls back to, with an inline **Restored your unsent message** strip above the input. **Undo** puts the text back where it was; nothing is sent, navigated, or focused on your behalf, and the strip appears once per lost draft.
 - **Directive chip actions** — hover an actionable reference (such as a URL) to reveal its action pill. A short grace period lets you move from the chip to the pill before it dismisses. The pill stays available while you move within it; after leaving, unrelated pointer movement does not delay dismissal. Clicking its action preserves the draft selection.
+- **Library views** — **Grouped** shows a sample of each kind. **List** puts everything in one timeline, and **Grid** uses cards. Sort by newest, oldest or name. **Filters** narrows results by date or chat, with agent and machine choices when more than one is available. These controls only affect indexed results.
+- **Library search** — Search by name, path, URL or chat title. The tabs count matching items. Use **View all** or switch tabs to narrow the results without retyping. Press Escape to return from an image or Markdown preview to the item you opened.
+- **Library previews** — click a file to see it in the Library: images, Markdown, PDF, web pages, CSV and TSV tables, code and text, audio and video. Other types, such as Word files and archives, open in their own app. The arrows step to the next item, and in a wide window **Show beside the list** keeps the list in view. In an image preview, **Compare** puts a second image next to the open one at the same zoom; the arrows then change the second image.
 - **Show in Explorer / Finder** — every file Hermes shows you has a folder button that opens your file manager with the file selected: file cards, images, audio and video, edited files, the preview rail and the Library. It appears only when the file is on this computer. For an agent on another machine that means a file it wrote or worked on here through [Execution on this computer](./features/execution-on-this-computer.md); its other files stay on its own machine and offer **Download**. The Webapp never shows it.
+- **Library on a narrow window or phone** — each file and link row ends with a **⋯** menu: the full path or URL, copy, open, **Download** (files) and **Open chat**, plus the folder action when the file is on this computer.
+- **Library versions and copies** — a file in the Library has a clock button for its [saved versions](./checkpoints-and-rollback.md) and **Save a copy**, which saves the file's current contents where you choose. The Library lists files where they are; it does not keep copies of them, so save one if you need the file to outlast its folder.
 - **A right-hand preview rail** — render web pages, files, and tool outputs side by side while you keep chatting.
 - **Export a Markdown report** — open **Export** on a rendered `.md` preview to see which formats the computer running Hermes can write. Word needs the documents environment (`hermes pm environment documents --extra documents`); PDF also needs LibreOffice. Unavailable formats are disabled with a reason. Export saves only the selected formats from the text visible when you opened the menu. Look beside the report for `<name>-export` (a new folder with a suffix on repeat exports). In Word and PDF, `[n]` links to the corresponding Sources entry, HTTP(S) links are clickable, and tables, evidence quotes and local charts are carried over. Failed checks stop publication. Open the PDF or Markdown copy from the notification, or use **Show in folder** for local files. SSH workspace exports aren't supported. The `microsoft-office` skill's `report_export.py` provides the same export from the command line.
 - **Browser address field** — type an address to open it or words to search the web (DuckDuckGo). Text without a space is searched only when it is plainly a word, or two or three short ones joined by a slash (`tcp/ip`). Everything else, such as an address, a sign-in (`name:password@host`), an app link or a file path, opens, or the field turns red. Text with a space is searched, unless it holds `://` or `name@host`. Without a typed scheme, servers on your own machine or network (`192.168.1.20:3000`, `nas.local`, `devbox:5173`) open as `http`, everything else as `https`. While a page loads, the reload button is **Stop**; **Esc** in the address field stops it too.
@@ -397,7 +423,7 @@ On the shared gateway, `/retry` with attachments sends the last question again a
 
 If Desktop closes before an image message is acknowledged, reopen its original chat. The **Restore image draft** button above the composer restores the saved text and image attachment together; press Send to retry the original submission. It never sends automatically or replaces a newer draft.
 
-The **Artifacts** view collects what your sessions generate — **images, files, and links** — into one searchable, browsable gallery. Open it from the sidebar, the command palette (**Artifacts — Browse generated outputs**), or a `nav.artifacts` shortcut you bind yourself. It indexes recent session outputs automatically; every artifact shows which session produced it with a jump back to that chat, and images and files open in a preview with download / open-in-browser / copy actions.
+The **Artifacts** view collects what your sessions generate — **images, files, and links** — into one searchable, browsable gallery. Open it from the sidebar, the command palette (**Artifacts — Browse generated outputs**), or a `nav.artifacts` shortcut you bind yourself. It indexes the outputs of your 30 most recent sessions automatically. In the redesigned **Library**, the line at the foot says how many chats the items come from, and **Search older chats** looks through 30 more each time you press it. The gateway keeps the list of items it found per chat (names, paths and links, never messages), so another browser or computer opens the Library without reading those chats again; deleting a chat deletes its list. Every artifact shows which session produced it with a jump back to that chat, and images and files open in a preview with download / open-in-browser / copy actions.
 
 ### Windows, tabs & panes
 

@@ -816,6 +816,7 @@ gateway:
     stopped_before_finishing: "⚠️ Meg kellett állnom, mielőtt befejeztem volna{reason}. Próbáld újra a /retry paranccsal, vagy használd a /compress parancsot, ha a beszélgetés nagyon hosszúra nyúlt."
     no_response: "⚠️ A feldolgozás befejeződött, de nem született válasz. Ez lehet átmeneti hiba — küldd el újra az üzenetet."
     previous_turn_cleanup: "⚠️ Az üzeneted nem lett feldolgozva (az előző kör lezárása még tartott). Küldd el újra."
+    public_run_failed: "⚠️ Ez az automatikus futás meghiúsult, mielőtt befejeződött volna. A bot üzemeltetője az átjáró naplójában találja az okát."
     unexpected_silence: "⚠️ A modell csak csendjelzőt adott vissza egy olyan üzenetre, amely választ igényelt. Próbáld újra, vagy fogalmazd át."
     empty_response_model_label: "A modell"
     empty_response_final: "{model} ezúttal az újrapróbálkozások után sem adott végső választ. Küldj egy `continue` üzenetet az újrapróbáláshoz, vagy válts modellt a /model paranccsal."
@@ -3009,6 +3010,7 @@ cli:
     import:
       usage: "Használat: /backup import <archive.tar.gz> [--name <név>]"
       imported: "✓ A(z) '{name}' profil importálva ide: {path}"
+      left_out: "Nem lett átvéve a megosztott config.yaml fájlból (szükség esetén állítsd be magad): {settings}"
       wrapper_created: "Indítószkript létrehozva: {path}"
       use_it: "Használat: hermes -p {name}"
     stop:

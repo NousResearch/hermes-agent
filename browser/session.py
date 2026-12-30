@@ -314,6 +314,14 @@ def _create_cloud_session_or_fallback(cache_key: str, provider) -> dict[str, Any
     return session_info
 
 
+def _create_sandbox_only_session(cache_key: str) -> dict[str, Any]:
+    """The terminal sandbox's browser, or an error: whatever the settings say by now, nothing starts on this host."""
+    from browser.session_sandbox import create_sandbox_session  # health: allow PLC0415 -- session_sandbox imports this module
+    if desktop_runtime.tool_placement() != placement.TERMINAL:
+        raise RuntimeError("the browser is no longer placed in the terminal sandbox, so it was not started")
+    return {**create_sandbox_session(cache_key), "real_profile_choice": None}  # as _create_local_session records it
+
+
 def _create_session_for_key(cache_key: str, force_local: bool) -> dict[str, Any]:
     """Fresh session (runs OUTSIDE the lock: cloud mode makes a network call, a launch takes seconds)."""
     from browser.session_cdp import get_cdp_override
@@ -417,9 +425,11 @@ def register_real_profile_session(cache_key: str, cdp_url: str) -> dict[str, Any
         return _publish(cache_key, info, hermes_home_key())
 
 
-def get_session_info(cache_key: Optional[str] = None) -> dict[str, Any]:
+def get_session_info(cache_key: Optional[str] = None, *, sandbox_only: bool = False) -> dict[str, Any]:
     """Get or create the session for ``cache_key`` (thread-safe); starts the inactivity janitor and touches
-    activity. A ``::local`` key forces a local browser even with a cloud provider configured."""
+    activity. A ``::local`` key forces a local browser even with a cloud provider configured. ``sandbox_only``:
+    create only the terminal sandbox's browser, raising instead of starting any other (one already cached under
+    the key is still returned)."""
     from browser import session_lifecycle as _lifecycle
     from browser.session_cdp import ensure_cdp_supervisor, live_cdp_generation
     key = cache_key or "default"
@@ -433,7 +443,7 @@ def get_session_info(cache_key: Optional[str] = None) -> dict[str, Any]:
     home_key = hermes_home_key()
     for attempt in range(_STALE_ENDPOINT_RETRIES + 1):
         generation = live_cdp_generation(home_key)
-        session_info = _create_session_for_key(key, force_local)
+        session_info = _create_sandbox_only_session(key) if sandbox_only else _create_session_for_key(key, force_local)
         with _cleanup_lock:
             if key in _active_sessions:  # created concurrently during the launch: don't leak ours
                 winner = _active_sessions[key]

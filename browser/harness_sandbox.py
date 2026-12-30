@@ -22,6 +22,7 @@ CDP client on the host) or own the harness daemon from the host; the sandbox's l
 from __future__ import annotations
 
 import base64
+import hashlib
 import logging
 import re
 import subprocess
@@ -30,21 +31,24 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional
 
+from hermes_constants import hermes_home_key
+
 logger = logging.getLogger(__name__)
 
 HOST = "host"
 SANDBOX = "sandbox"
 _PLACEMENTS = (HOST, SANDBOX)
 
-# The wrapper reports its own outcomes out of band, as a status line on stderr, never as an exit code: the
-# harness forwards the code's own exit status, so any code we picked (or timeout(1)'s 124/137) could be the
-# script's sys.exit() and would be misread.
-_STATUS_MARKER = "\x1ehermes-wrapper-status\x1e"
+# The wrapper reports its own outcomes out of band, as one block on stderr, never as an exit code: the harness
+# forwards the code's own exit status, so any code we picked (or timeout(1)'s 124/137) could be the script's
+# sys.exit() and would be misread. The block sits between two markers that carry a random value of this call, so
+# text the script or a process it left behind prints to the same stderr is not taken for it. (Not a secret from
+# the script, which could read the wrapper's argv: all it could forge is its own call's result.) In the block: a
+# status line (empty when there is nothing to report), the workspace path, then the call's new tabs, one per line.
+_REPORT_MARKER = "\x1ehermes-wrapper-report\x1e"
 _STATUS_HARNESS_MISSING = "harness-missing"
 _STATUS_WORKSPACE = "workspace-failed"
 _STATUS_TIMEOUT = "timeout"
-# Marker the wrapper prints on stderr before the tabs this call created (read back for session teardown).
-_TARGETS_MARKER = "\x1ehermes-created-targets\x1e"
 _SHOT_MAX_BYTES = 20 * 1024 * 1024
 _DAEMON_IDLE_EXIT_S = "1800"
 _TASK_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -54,21 +58,28 @@ _TARGET_ID_RE = re.compile(r"[A-Za-z0-9-]{1,64}")  # a DevTools target id; teard
 # as "not installed", outside the timeout below.
 _HARNESS_INSTALLED = "import importlib.util, sys; sys.exit(importlib.util.find_spec('browser_harness') is None)"
 
-# $1 workspace leaf, $2 timeout seconds, $3 launcher source; env carries BU_* for the harness. The harness
-# runs as a child (not exec) so the created-tabs log is reported after it exits, whatever its status, a
-# timeout included. A 124/137 counts as the timeout only when the deadline actually passed: the same codes
-# from an early exit are the script's own (or an OOM kill) and are passed through as its status.
+# $1 workspace leaf, $2 timeout seconds, $3 launcher source, $4 this call's report value, $5 profile tag; env
+# carries BU_* for the harness. The harness runs as a child (not exec) so the created-tabs log is reported after
+# it exits, whatever its status, a timeout included. A 124/137 counts as the timeout only when the deadline
+# actually passed: the same codes from an early exit are the script's own (or an OOM kill) and are passed through
+# as its status.
+# Profiles can share a sandbox (an ssh account, docker_shared_container_key), and the harness names a daemon by
+# BU_NAME alone, so each profile gets its own workspace, tmp dir (screenshots, logs) and runtime dir (sockets),
+# as on the host. The runtime dir is a short one in /tmp: a 64-character session name leaves an AF_UNIX path 34
+# bytes for it. /tmp may be shared, so a name there that is not our own real directory is a failure.
 _WRAPPER = (
-    'st() { printf "\\n%s%s\\n" "' + _STATUS_MARKER + '" "$1" >&2; }; '
-    'ws="${HOME:-/tmp}/.hermes/browser-use/workspace/$1"; '
-    'mkdir -p "$ws" || { st ' + _STATUS_WORKSPACE + '; exit 1; }; '
-    'export BH_AGENT_WORKSPACE="$ws"; '
+    'n=$4; base="${HOME:-/tmp}/.hermes/browser-use/$5"; ws="$base/workspace/$1"; run="/tmp/hbh-$(id -u)-$5"; '  # no-tmp: ok — sandbox path, AF_UNIX sun_path budget; claimed 0700 and ownership-checked
+    'report() { printf "\\n%s%s\\n%s\\n%s\\n%s\\n%s%s\\n" "' + _REPORT_MARKER + '" "$n" "$1" "$ws" "$2" "'
+    + _REPORT_MARKER + '" "$n" >&2; }; '
+    '{ mkdir -p "$ws" && { mkdir -m 700 "$run" 2>/dev/null || { [ -d "$run" ] && [ ! -L "$run" ] && [ -O "$run" ]; }; } '
+    '&& chmod 700 "$run"; } || { report ' + _STATUS_WORKSPACE + '; exit 1; }; '
+    'export BH_AGENT_WORKSPACE="$ws" BH_RUNTIME_DIR="$run" BH_RUNTIME_DIR_SHARED=1 BH_TMP_DIR="$base/tmp" BH_TMP_DIR_SHARED=1; '
     'command -v python3 >/dev/null 2>&1 && python3 -c "' + _HARNESS_INSTALLED + '" >/dev/null 2>&1 '
-    '|| { st ' + _STATUS_HARNESS_MISSING + '; exit 1; }; '
+    '|| { report ' + _STATUS_HARNESS_MISSING + '; exit 1; }; '
     't="$ws/.created-targets-$$"; : > "$t"; export HERMES_BROWSER_CREATED_TARGETS_FILE="$t"; '
-    's=$(date +%s); timeout -k 10 "$2" python3 -c "$3"; rc=$?; '
-    'if { [ $rc -eq 124 ] || [ $rc -eq 137 ]; } && [ $(( $(date +%s) - s )) -ge "$2" ]; then st ' + _STATUS_TIMEOUT + '; fi; '
-    'printf "%s\\n" "' + _TARGETS_MARKER + '" >&2; cat "$t" >&2 2>/dev/null; rm -f "$t"; exit $rc'
+    's=$(date +%s); timeout -k 10 "$2" python3 -c "$3"; rc=$?; status=; '
+    'if { [ $rc -eq 124 ] || [ $rc -eq 137 ]; } && [ $(( $(date +%s) - s )) -ge "$2" ]; then status=' + _STATUS_TIMEOUT + '; fi; '
+    'report "$status" "$(cat "$t" 2>/dev/null)"; rm -f "$t"; exit $rc'
 )
 
 # $1 max age seconds, $2 max bytes, then candidate paths: the position of the first one that is a fresh, bounded
@@ -113,7 +124,7 @@ def route_refusal(local: bool, *, cdp_env_set: bool) -> Optional[str]:
         return ("browser.harness_placement: sandbox drives the sandbox's own browser, but a BU_CDP_* "
                 "endpoint is set for this process. Unset it, or set harness_placement: host.")
     from browser.lightpanda import using_lightpanda_engine
-    from browser.session_cdp import get_cdp_override
+    from browser.session_cdp import get_cdp_override_raw
     from browser.session_cloud import get_cloud_provider
     from browser.session_real_profile import real_profile_consented
     # Both start on this host whatever the placement, so they are refused before a session is asked for: the
@@ -124,7 +135,7 @@ def route_refusal(local: bool, *, cdp_env_set: bool) -> Optional[str]:
     if using_lightpanda_engine():
         return ("browser.harness_placement: sandbox drives the sandbox's own browser, but browser.engine is "
                 "lightpanda, which runs on this host. Set browser.engine: auto, or harness_placement: host.")
-    if get_cdp_override():
+    if get_cdp_override_raw():  # is it configured, no discovery request to an endpoint this call will not use
         return ("browser.harness_placement: sandbox drives the sandbox's own browser, but browser.cdp_url "
                 "(/browser connect) points elsewhere. Disconnect it, or set harness_placement: host.")
     if get_cloud_provider() is not None:
@@ -146,14 +157,15 @@ def _is_sandbox_session(info: dict[str, Any]) -> bool:
 def browser_session(cache_key: str) -> dict[str, Any]:
     """The sandbox browser session for ``cache_key``, starting the sandbox's screen and browser when needed. A
     session cached under the key by another route (made before harness_placement changed, say) is closed once
-    and replaced, so a retry can recover; never a host browser."""
+    and replaced, so a retry can recover. Never a host browser: the settings may have changed since
+    :func:`route_refusal` (someone may have been asked for approval in between), so neither lookup may start one."""
     from browser.session import get_session_info
     from browser.session_lifecycle import cleanup_single_session
-    info = get_session_info(cache_key) or {}
+    info = get_session_info(cache_key, sandbox_only=True) or {}
     if not _is_sandbox_session(info):
         logger.info("harness_sandbox: replacing non-sandbox session cached under %s", cache_key)
         cleanup_single_session(cache_key)
-        info = get_session_info(cache_key) or {}
+        info = get_session_info(cache_key, sandbox_only=True) or {}
     if not _is_sandbox_session(info):
         raise SandboxHarnessError("browser_exec could not get the sandbox's browser for this session "
                                   "(the browser did not start in the terminal sandbox).")
@@ -169,7 +181,11 @@ def run(code: str, info: dict[str, Any], *, session: str, task_id: Optional[str]
     from browser.session_sandbox import exec_target
     from terminal_backends import streams
     env, user = exec_target()
-    leaf = _TASK_SAFE_RE.sub("_", str(task_id or "default"))[:80] or "default"
+    leaf = _TASK_SAFE_RE.sub("_", str(task_id or "default"))[:80]
+    if leaf in ("", ".", ".."):  # not a directory of its own
+        leaf = "default"
+    profile = f"p-{hashlib.sha256(hermes_home_key().encode()).hexdigest()[:12]}"
+    marker = _REPORT_MARKER + (nonce := uuid.uuid4().hex)
     # BH_UPDATE_CHECK=0: the image pins the harness; its "run --update" hint would have the agent unpin it.
     # BH_IDLE_EXIT: nothing on the host stops a daemon in there, and every session name starts its own; an
     # unused one exits by itself, as the host's idle-daemon expiry does for host daemons.
@@ -179,7 +195,7 @@ def run(code: str, info: dict[str, Any], *, session: str, task_id: Optional[str]
         child_env["BU_NAME"] = session
     elif owner:
         child_env["BH_OWNER"] = owner
-    argv = ["bash", "-c", _WRAPPER, "hermes-browser-exec", leaf, str(int(timeout)), launcher_source]
+    argv = ["bash", "-c", _WRAPPER, "hermes-browser-exec", leaf, str(int(timeout)), launcher_source, nonce, profile]
     exec_timed_out = False
     try:
         proc = streams.run_in(env, argv, child_env=child_env, user=user, timeout=timeout + 30,
@@ -192,36 +208,34 @@ def run(code: str, info: dict[str, Any], *, session: str, task_id: Optional[str]
     except (OSError, RuntimeError) as exc:
         raise SandboxHarnessError(f"browser_exec could not run in the terminal sandbox: {exc}") from exc
     stdout = raw_out.decode("utf-8", "replace")
-    # The wrapper prints its list last: a marker the script printed itself is part of the script's stderr.
-    stderr, marker, targets = raw_err.decode("utf-8", "replace").rpartition(_TARGETS_MARKER)
-    if not marker:  # the wrapper stopped before the harness ran
-        stderr, targets = targets, ""
-    stderr, status = _split_status(stderr)
+    stderr, status, workspace, targets = _split_report(raw_err.decode("utf-8", "replace"), marker)
     if status == _STATUS_HARNESS_MISSING:
         raise SandboxHarnessError(
             "browser-harness is not installed in the terminal sandbox, so browser_exec cannot run there. Use "
             "a sandbox image that ships it (a `nousresearch/hermes-sandbox:desktop` built from this release "
             "or later; older published tags do not), or install `browser-harness` in yours.")
     if status == _STATUS_WORKSPACE:
-        raise SandboxHarnessError("browser_exec could not create its workspace in the terminal sandbox.")
+        raise SandboxHarnessError("browser_exec could not create its workspace and runtime directories in "
+                                  "the terminal sandbox.")
     return {
         "timed_out": exec_timed_out or status == _STATUS_TIMEOUT,
-        "stdout": stdout, "stderr": stderr.rstrip("\n"), "returncode": returncode,
-        "workspace": f"~/.hermes/browser-use/workspace/{leaf}",
-        "created_targets": list(dict.fromkeys(t.strip() for t in targets.splitlines()
-                                              if _TARGET_ID_RE.fullmatch(t.strip()))),
+        "stdout": stdout, "stderr": stderr, "returncode": returncode, "workspace": workspace,
+        "created_targets": targets,
         "cdp_url": info.get("cdp_url") or "",
     }
 
 
-def _split_status(stderr: str) -> tuple[str, Optional[str]]:
-    """``stderr`` without the wrapper's status line, and that status (None when the wrapper reported none).
-    Only the last marker counts: the wrapper prints its status after the harness has exited."""
-    head, sep, tail = stderr.rpartition(_STATUS_MARKER)
-    if not sep:
-        return stderr, None
-    status, _, rest = tail.partition("\n")
-    return head.rstrip("\n") + rest, status.strip() or None
+def _split_report(stderr: str, marker: str) -> tuple[str, str, str, list[str]]:
+    """``(script stderr, status, workspace path, created tabs)``: the wrapper's block between the two ``marker``
+    lines, and everything around it (a process the script left behind can still write after the block). All
+    empty but the first when the exec ended before the wrapper reported."""
+    before, found, rest = stderr.partition(f"{marker}\n")
+    if not found:
+        return stderr.rstrip("\n"), "", "", []
+    block, _, after = rest.partition(f"{marker}\n")
+    status, workspace, *targets = [*block.split("\n"), "", ""]
+    own = "\n".join(part for part in (before.rstrip("\n"), after.rstrip("\n")) if part)
+    return own, status, workspace, list(dict.fromkeys(t for t in targets if _TARGET_ID_RE.fullmatch(t)))
 
 
 def copy_screenshot(paths: list[str], max_age_s: float, dest_dir: Path) -> Optional[str]:

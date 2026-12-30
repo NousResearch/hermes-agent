@@ -12,6 +12,7 @@ import base64
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -34,6 +35,15 @@ _SANDBOX_INFO = {
 }
 
 
+_MARK = b"<wrapper marker>"  # in a scripted reply: the marker of the call that is answered
+_WS = "/home/pn/.hermes/browser-use/p-1/workspace/t"
+
+
+def _report(*targets, status=""):
+    """The block the wrapper ends its stderr with."""
+    return b"\n" + _MARK + "\n".join(["", status, _WS, *targets, ""]).encode() + _MARK + b"\n"
+
+
 class _Exec:
     """Records ``streams.run_in`` calls and answers with a scripted CompletedProcess."""
 
@@ -45,6 +55,8 @@ class _Exec:
         self.calls.append(SimpleNamespace(env=env, argv=list(argv), child_env=dict(child_env or {}), user=user,
                                           timeout=timeout, stdin=stdin))
         rc, out, err = self.reply
+        if hs._WRAPPER in argv:  # as the wrapper prints it: its marker carries the value of this call
+            err = err.replace(_MARK, hs._REPORT_MARKER.encode() + argv[-2].encode())
         return subprocess.CompletedProcess(argv, rc, out, err)
 
 
@@ -52,7 +64,7 @@ class _Exec:
 def sandbox(monkeypatch):
     """A sandbox session and exec target; never a real container."""
     fake = _Exec()
-    monkeypatch.setattr(bs, "get_session_info", lambda key: dict(_SANDBOX_INFO))
+    monkeypatch.setattr(bs, "get_session_info", lambda key, **kw: dict(_SANDBOX_INFO))
     monkeypatch.setattr(session_sandbox, "exec_target", lambda: ("sandbox-env", "pn"))
     monkeypatch.setattr(streams, "run_in", fake)
     return fake
@@ -83,7 +95,7 @@ def routes(monkeypatch):
              "real_profile": False, "lightpanda": False}
     monkeypatch.setattr(session_real_profile, "real_profile_consented", lambda: state["real_profile"])
     monkeypatch.setattr(lightpanda, "using_lightpanda_engine", lambda: state["lightpanda"])
-    monkeypatch.setattr(session_cdp, "get_cdp_override", lambda: state["override"])
+    monkeypatch.setattr(session_cdp, "get_cdp_override_raw", lambda: state["override"])
     monkeypatch.setattr(session_cloud, "get_cloud_provider", lambda: state["provider"])
     monkeypatch.setattr(bd_placement, "resolve", lambda: state["where"])
     return state
@@ -107,6 +119,14 @@ def test_routes_that_leave_the_sandbox_are_refused(routes, change, needle):
     assert refusal and needle in refusal
 
 
+def test_a_configured_cdp_endpoint_is_refused_without_contacting_it(routes, monkeypatch):
+    """A stale endpoint would hold every refused call for the discovery timeout."""
+    from browser import session_cdp
+    routes["override"] = "http://127.0.0.1:9"
+    monkeypatch.setattr(session_cdp, "resolve_cdp_override", lambda url: pytest.fail("the endpoint was contacted"))
+    assert "browser.cdp_url" in hs.route_refusal(False, cdp_env_set=False)
+
+
 def test_browser_outside_the_sandbox_is_refused(routes):
     from bots.desktop import placement as bd_placement
     routes["where"] = bd_placement.Placement(bd_placement.GATEWAY, "local")
@@ -118,20 +138,20 @@ def test_browser_outside_the_sandbox_is_refused(routes):
 # ── the in-sandbox exec ────────────────────────────────────────────────────────────────────────────────
 
 def test_run_execs_in_the_sandbox_against_its_loopback_endpoint(sandbox):
-    sandbox.reply = (0, b"title: Example\n", b"warn\n" + hs._TARGETS_MARKER.encode() + b"\nT1\nT2\nT1\n")
+    sandbox.reply = (0, b"title: Example\n", b"warn\n" + _report("T1", "T2", "T1"))
     ran = hs.run("print(page_info())", dict(_SANDBOX_INFO), session="r7k2", task_id="task/1", timeout=40,
                  launcher_source="LAUNCHER")
     call, = sandbox.calls
     assert call.env == "sandbox-env" and call.user == "pn"
     assert call.stdin == b"print(page_info())"
-    assert call.argv[:2] == ["bash", "-c"] and call.argv[3:] == ["hermes-browser-exec", "task_1", "40", "LAUNCHER"]
+    assert call.argv[:2] == ["bash", "-c"] and call.argv[3:7] == ["hermes-browser-exec", "task_1", "40", "LAUNCHER"]
     # The sandbox-side endpoint, never the host forward; nothing from the host's environment.
     assert call.child_env == {"BU_CDP_WS": _SANDBOX_INFO["sandbox_cdp_url"], "ANONYMIZED_TELEMETRY": "false",
                               "BH_UPDATE_CHECK": "0", "BH_IDLE_EXIT": "1800", "BU_NAME": "r7k2"}
     assert call.timeout > 40
     assert ran["stdout"] == "title: Example\n" and ran["stderr"] == "warn"
     assert ran["created_targets"] == ["T1", "T2"] and ran["cdp_url"] == _SANDBOX_INFO["cdp_url"]
-    assert ran["returncode"] == 0 and ran["workspace"].endswith("/task_1")
+    assert ran["returncode"] == 0 and ran["workspace"] == _WS  # the sandbox's own absolute path
 
 
 _HOST_INFO = {"cdp_url": "ws://127.0.0.1:1/x", "features": {"local": True}}
@@ -139,7 +159,7 @@ _HOST_INFO = {"cdp_url": "ws://127.0.0.1:1/x", "features": {"local": True}}
 
 def test_no_session_is_handed_out_when_no_sandbox_browser_can_be_had(sandbox, monkeypatch):
     closed = []
-    monkeypatch.setattr(bs, "get_session_info", lambda key: dict(_HOST_INFO))
+    monkeypatch.setattr(bs, "get_session_info", lambda key, **kw: dict(_HOST_INFO))
     monkeypatch.setattr("browser.session_lifecycle.cleanup_single_session", closed.append)
     with pytest.raises(hs.SandboxHarnessError, match="did not start in the terminal sandbox"):
         hs.browser_session("k")
@@ -149,15 +169,40 @@ def test_no_session_is_handed_out_when_no_sandbox_browser_can_be_had(sandbox, mo
 def test_a_cached_host_session_is_replaced_so_a_retry_recovers(sandbox, monkeypatch):
     """A session cached under the key by another route is closed once and the sandbox one is created."""
     cache = {"k": dict(_HOST_INFO)}
-    monkeypatch.setattr(bs, "get_session_info", lambda key: cache.setdefault(key, dict(_SANDBOX_INFO)))
+    monkeypatch.setattr(bs, "get_session_info", lambda key, **kw: cache.setdefault(key, dict(_SANDBOX_INFO)))
     monkeypatch.setattr("browser.session_lifecycle.cleanup_single_session", lambda key: cache.pop(key))
     ran = hs.run("1", hs.browser_session("k"), session="", task_id=None, timeout=10, launcher_source="L")
     assert ran["cdp_url"] == _SANDBOX_INFO["cdp_url"]
     assert sandbox.calls[0].child_env["BU_CDP_WS"] == _SANDBOX_INFO["sandbox_cdp_url"]
 
 
-def _status(word):
-    return f"\n{hs._STATUS_MARKER}{word}\n".encode()
+@pytest.mark.parametrize("cached", [True, False])
+def test_a_placement_that_changed_meanwhile_starts_no_host_browser(sandbox, monkeypatch, cached):
+    """The route was checked before the approval prompt; the settings may differ once somebody has answered it.
+    Through the real session layer."""
+    from bots.desktop import placement as bd_placement
+    from browser import launcher
+    monkeypatch.undo()
+    monkeypatch.setattr(bd_placement, "resolve", lambda: bd_placement.Placement(bd_placement.GATEWAY, "docker"))
+    monkeypatch.setattr(launcher, "launch_chromium", lambda *a, **k: pytest.fail("a host browser was started"))
+    monkeypatch.setattr("browser.session_lifecycle.start_cleanup_thread", lambda: None)
+    monkeypatch.setattr(bs, "_active_sessions", {"k": {**_HOST_INFO, "session_name": "h"}} if cached else {})
+    monkeypatch.setattr(bs, "_backend_dead", lambda info: False)
+    with pytest.raises(RuntimeError, match="no longer placed in the terminal sandbox"):
+        hs.browser_session("k")
+    assert bs._active_sessions == {}
+
+
+def test_the_sandbox_only_lookup_starts_the_sandbox_browser(monkeypatch):
+    from bots.desktop import placement as bd_placement, runtime
+    monkeypatch.setattr(runtime, "tool_placement", lambda: bd_placement.TERMINAL)
+    monkeypatch.setattr(session_sandbox, "create_sandbox_session", lambda key: {**_SANDBOX_INFO, "session_name": key})
+    monkeypatch.setattr("browser.session_lifecycle.start_cleanup_thread", lambda: None)
+    monkeypatch.setattr(bs, "_active_sessions", {})
+    info = hs.browser_session("k")
+    assert info["sandbox_cdp_url"] == _SANDBOX_INFO["sandbox_cdp_url"] and bs._active_sessions["k"] == info
+    # As every session made with the real profile off: turning it on later replaces this one on the host path.
+    assert info["real_profile_choice"] is None
 
 
 @pytest.mark.parametrize("status, needle", [
@@ -165,7 +210,7 @@ def _status(word):
     (hs._STATUS_WORKSPACE, "workspace"),
 ])
 def test_run_maps_wrapper_status_lines(sandbox, status, needle):
-    sandbox.reply = (1, b"", _status(status))
+    sandbox.reply = (1, b"", _report(status=status))
     with pytest.raises(hs.SandboxHarnessError, match=needle):
         hs.run("1", dict(_SANDBOX_INFO), session="", task_id=None, timeout=10, launcher_source="L")
 
@@ -173,34 +218,65 @@ def test_run_maps_wrapper_status_lines(sandbox, status, needle):
 @pytest.mark.parametrize("rc", [86, 87, 124, 137])
 def test_the_scripts_own_exit_codes_are_never_misread(sandbox, rc):
     """The harness forwards the code's sys.exit(): no exit code means a wrapper failure or a timeout."""
-    sandbox.reply = (rc, b"ran fine\n", hs._TARGETS_MARKER.encode() + b"\n")
+    sandbox.reply = (rc, b"ran fine\n", _report())
     ran = hs.run(f"print('ran fine'); raise SystemExit({rc})", dict(_SANDBOX_INFO), session="", task_id=None,
                  timeout=10, launcher_source="L")
     assert ran["returncode"] == rc and ran["stdout"] == "ran fine\n" and not ran["timed_out"]
 
 
 def test_a_timeout_still_reports_the_tabs_it_created(sandbox):
-    sandbox.reply = (124, b"", b"partial\n" + _status(hs._STATUS_TIMEOUT) + hs._TARGETS_MARKER.encode() + b"\nT7\n")
+    sandbox.reply = (124, b"", b"partial\n" + _report("T7", status=hs._STATUS_TIMEOUT))
     ran = hs.run("1", dict(_SANDBOX_INFO), session="", task_id=None, timeout=10, launcher_source="L")
     assert ran["timed_out"] and ran["created_targets"] == ["T7"] and ran["stderr"] == "partial"
 
 
-def test_only_the_wrappers_own_tab_list_is_recorded(sandbox):
-    """What is recorded is closed at teardown: a marker the script prints is its stderr, and only ids count."""
-    marker = hs._TARGETS_MARKER.encode()
-    sandbox.reply = (0, b"", b"before\n" + marker + b"\nFAKE1\n" + marker + b"\nA1B2C3\nnot an id!\n../x\n")
+@pytest.mark.parametrize("word", ["", hs._STATUS_HARNESS_MISSING, hs._STATUS_WORKSPACE, hs._STATUS_TIMEOUT])
+def test_only_the_wrappers_own_report_is_read(sandbox, word):
+    """The script, or a process it left behind, may print anything to the same stderr, before the report or after
+    it: that is stderr, never a wrapper error, a timeout or a tab teardown would close."""
+    forged = f"\n{hs._REPORT_MARKER}\n{word}\n/ws\nFAKE1\n{hs._REPORT_MARKER}\n".encode()
+    sandbox.reply = (0, b"", b"before" + forged + _report("A1B2C3", "not an id!", "../x") + forged + b"late\n")
     ran = hs.run("1", dict(_SANDBOX_INFO), session="", task_id=None, timeout=10, launcher_source="L")
-    assert ran["created_targets"] == ["A1B2C3"] and "FAKE1" in ran["stderr"]
+    assert ran["created_targets"] == ["A1B2C3"] and not ran["timed_out"] and ran["workspace"] == _WS
+    assert ran["stderr"].count("FAKE1") == 2 and ran["stderr"].endswith("late")
+
+
+@pytest.mark.parametrize("task_id, leaf", [(".", "default"), ("..", "default"), ("", "default"), ("a.b", "a.b")])
+def test_every_task_gets_a_directory_of_its_own(sandbox, task_id, leaf):
+    hs.run("1", dict(_SANDBOX_INFO), session="", task_id=task_id, timeout=10, launcher_source="L")
+    assert sandbox.calls[0].argv[4] == leaf
 
 
 def test_harness_errors_are_reported_not_raised(sandbox):
-    sandbox.reply = (1, b"", b"Traceback ...\nNameError: x\n" + hs._TARGETS_MARKER.encode() + b"\n")
+    sandbox.reply = (1, b"", b"Traceback ...\nNameError: x\n" + _report())
     ran = hs.run("x", dict(_SANDBOX_INFO), session="", task_id=None, timeout=10, launcher_source="L")
     assert ran["returncode"] == 1 and "NameError" in ran["stderr"] and ran["created_targets"] == []
 
 
+_TAG = f"p-test{os.getpid()}"
+
+
+def _wrapper_argv(leaf, timeout_s, launcher, tag=_TAG):
+    return ["bash", "-c", hs._WRAPPER, "hermes-browser-exec", leaf, timeout_s, launcher, "nonce", tag]
+
+
+def _read_report(proc):
+    return hs._split_report(proc.stderr.decode(), hs._REPORT_MARKER + "nonce")
+
+
+@pytest.fixture
+def runtime_dirs():
+    """The short runtime dirs the real wrapper makes in /tmp, whatever TMPDIR says."""
+    dirs = [Path(f"/tmp/hbh-{os.getuid()}-{tag}") for tag in (_TAG, f"{_TAG}b")]  # no-tmp: ok — the wrapper's own path, removed below
+    yield dirs
+    for path in dirs:
+        if path.is_symlink():
+            path.unlink()
+        shutil.rmtree(path, ignore_errors=True)
+
+
 @pytest.mark.platforms("linux")  # the scripts run in the Linux sandbox: GNU timeout, stat -c, base64
-def test_wrapper_script_contract_under_bash(tmp_path):
+def test_wrapper_script_contract_under_bash(tmp_path, runtime_dirs):
     """The real wrapper: workspace under $HOME, harness probe, launcher run with stdin, tab log reported."""
     bindir = tmp_path / "bin"
     bindir.mkdir()
@@ -212,20 +288,20 @@ def test_wrapper_script_contract_under_bash(tmp_path):
         "exit 5\n", encoding="utf-8")
     fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
     env = {"PATH": f"{bindir}:/usr/bin:/bin", "HOME": str(tmp_path / "home"), "BU_CDP_WS": "ws://in"}
-    argv = ["bash", "-c", hs._WRAPPER, "hermes-browser-exec", "t1", "20", "LAUNCHER"]
+    argv = _wrapper_argv("t1", "20", "LAUNCHER")
     proc = subprocess.run(argv, input=b"print(1)", capture_output=True, env=env, timeout=30, check=False)
     assert proc.returncode == 5
     out = proc.stdout.decode()
-    assert f"ws={tmp_path}/home/.hermes/browser-use/workspace/t1 cdp=ws://in" in out and "print(1)" in out
-    _, _, targets = proc.stderr.decode().partition(hs._TARGETS_MARKER)
-    assert targets.split() == ["TAB9"]
-    assert not list((tmp_path / "home/.hermes/browser-use/workspace/t1").glob(".created-targets-*"))
+    workspace = f"{tmp_path}/home/.hermes/browser-use/{_TAG}/workspace/t1"
+    assert f"ws={workspace} cdp=ws://in" in out and "print(1)" in out
+    assert _read_report(proc) == ("", "", workspace, ["TAB9"])
+    assert not list(Path(workspace).glob(".created-targets-*"))
     missing = subprocess.run(argv, input=b"", capture_output=True, env={**env, "PROBE_RC": "1"}, timeout=30, check=False)
-    assert hs._split_status(missing.stderr.decode())[1] == hs._STATUS_HARNESS_MISSING
+    assert _read_report(missing)[1] == hs._STATUS_HARNESS_MISSING
 
 
 @pytest.mark.platforms("linux")  # the scripts run in the Linux sandbox: GNU timeout, stat -c, base64
-def test_the_installed_check_finds_the_harness_without_importing_it(tmp_path):
+def test_the_installed_check_finds_the_harness_without_importing_it(tmp_path, runtime_dirs):
     """Importing the harness runs the workspace's agent_helpers.py, so an error there would read as "not
     installed", and the helpers would run twice, once outside the timeout."""
     package = tmp_path / "site" / "browser_harness"
@@ -239,21 +315,21 @@ def test_the_installed_check_finds_the_harness_without_importing_it(tmp_path):
     python3.chmod(python3.stat().st_mode | stat.S_IXUSR)
     env = {"PATH": f"{bindir}:/usr/bin:/bin", "HOME": str(tmp_path / "home"), "PYTHONPATH": str(tmp_path / "site"),
            "IMPORT_LOG": str(tmp_path / "import.log")}
-    argv = ["bash", "-c", hs._WRAPPER, "hermes-browser-exec", "t1", "20", "print('launched')"]
+    argv = _wrapper_argv("t1", "20", "print('launched')")
     found = subprocess.run(argv, input=b"", capture_output=True, env=env, timeout=30, check=False)
     assert found.returncode == 0 and found.stdout == b"launched\n"
     assert not (tmp_path / "import.log").exists()
     missing = subprocess.run(argv, input=b"", capture_output=True, env={**env, "PYTHONPATH": ""}, timeout=30, check=False)
-    assert hs._split_status(missing.stderr.decode().partition(hs._TARGETS_MARKER)[0])[1] == hs._STATUS_HARNESS_MISSING
+    assert _read_report(missing)[1] == hs._STATUS_HARNESS_MISSING
 
 
 @pytest.mark.platforms("linux")  # the scripts run in the Linux sandbox: GNU timeout, stat -c, base64
 @pytest.mark.parametrize("body, timeout_s, expect_status, expect_rc", [
     ('sleep 5', "1", hs._STATUS_TIMEOUT, 124),   # the deadline passed: a timeout, tabs still reported
-    ('exit 124', "20", None, 124),               # the script's own 124 before the deadline: passed through
-    ('exit 86', "20", None, 86),
+    ('exit 124', "20", "", 124),                 # the script's own 124 before the deadline: passed through
+    ('exit 86', "20", "", 86),
 ])
-def test_wrapper_reports_timeouts_out_of_band(tmp_path, body, timeout_s, expect_status, expect_rc):
+def test_wrapper_reports_timeouts_out_of_band(tmp_path, runtime_dirs, body, timeout_s, expect_status, expect_rc):
     bindir = tmp_path / "bin"
     bindir.mkdir()
     fake = bindir / "python3"
@@ -263,12 +339,48 @@ def test_wrapper_reports_timeouts_out_of_band(tmp_path, body, timeout_s, expect_
         f'echo TAB1 >> "$HERMES_BROWSER_CREATED_TARGETS_FILE"; {body}\n', encoding="utf-8")
     fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
     env = {"PATH": f"{bindir}:/usr/bin:/bin", "HOME": str(tmp_path / "home")}
-    argv = ["bash", "-c", hs._WRAPPER, "hermes-browser-exec", "t1", timeout_s, "LAUNCHER"]
+    argv = _wrapper_argv("t1", timeout_s, "LAUNCHER")
     proc = subprocess.run(argv, input=b"", capture_output=True, env=env, timeout=40, check=False)
-    before, _, targets = proc.stderr.decode().partition(hs._TARGETS_MARKER)
-    assert proc.returncode == expect_rc
-    assert hs._split_status(before)[1] == expect_status
-    assert targets.split() == ["TAB1"]
+    _, status, _, targets = _read_report(proc)
+    assert (proc.returncode, status, targets) == (expect_rc, expect_status, ["TAB1"])
+
+
+@pytest.mark.platforms("linux")  # the scripts run in the Linux sandbox: GNU timeout, stat -c, base64
+def test_profiles_sharing_a_sandbox_share_no_harness_state(tmp_path, runtime_dirs):
+    """The harness names a daemon by BU_NAME in its runtime dir: one dir for two profiles is one tab for both."""
+    launcher = ("import os; print('\\n'.join(os.environ[k] for k in "
+                "('BH_RUNTIME_DIR', 'BH_TMP_DIR', 'BH_AGENT_WORKSPACE')))")
+    site = tmp_path / "site" / "browser_harness"
+    site.mkdir(parents=True)
+    (site / "__init__.py").write_text("", encoding="utf-8")
+    env = {"PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin", "HOME": str(tmp_path / "home"),
+           "PYTHONPATH": str(site.parent)}
+
+    def dirs(tag):
+        proc = subprocess.run(_wrapper_argv("t1", "20", launcher, tag), capture_output=True, env=env, timeout=30, check=False)
+        return _read_report(proc)[1], proc.stdout.decode().split()
+    (_, a), (_, b), (_, again) = dirs(_TAG), dirs(f"{_TAG}b"), dirs(_TAG)
+    assert len(a) == 3 and a == again and not set(a) & set(b)
+    ours, other = runtime_dirs
+    assert a[0] == str(ours) and stat.S_IMODE(ours.stat().st_mode) == 0o700
+    # A name in the shared /tmp that is not our own directory is an error, never a place for the sockets.
+    other.rmdir()
+    other.symlink_to(tmp_path)
+    assert dirs(f"{_TAG}b") == (hs._STATUS_WORKSPACE, [])
+
+
+def test_the_profile_tag_names_the_profile_and_leaves_room_for_the_socket(sandbox, tmp_path):
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from tools.browser_harness_dirs import fits_socket_budget, socket_dir_budget
+    for home in ("a", "b", "a"):
+        token = set_hermes_home_override(tmp_path / home)
+        try:
+            hs.run("1", dict(_SANDBOX_INFO), session="s", task_id="t", timeout=10, launcher_source="L")
+        finally:
+            reset_hermes_home_override(token)
+    a, b, again = (call.argv[-1] for call in sandbox.calls)
+    assert a == again != b
+    assert fits_socket_budget(f"/tmp/hbh-4294967294-{a}", socket_dir_budget("linux"))  # no-tmp: ok — a length, not a path
 
 
 def test_screenshot_is_copied_out_by_bytes(sandbox, tmp_path):
@@ -351,7 +463,7 @@ def no_host_harness(monkeypatch):
     monkeypatch.setattr(bu_cli, "_run_cli_killing_process_group", boom)
     monkeypatch.setattr(bu_cli, "_placement_cfg", lambda: {"harness_placement": "sandbox"})
     monkeypatch.setattr(bu_cli, "_sandbox_exec_refusal", lambda code: None)
-    monkeypatch.setattr(bs, "get_session_info", lambda key: dict(_SANDBOX_INFO))
+    monkeypatch.setattr(bs, "get_session_info", lambda key, **kw: dict(_SANDBOX_INFO))
 
 
 def test_browser_exec_runs_in_sandbox_and_never_on_host(no_host_harness, monkeypatch, tmp_path):
@@ -559,7 +671,7 @@ def sandboxed_exec(sandbox, routes, no_host_harness, monkeypatch):
     """browser_exec through the real sandbox run, up to the exec into the (fake) sandbox."""
     monkeypatch.setattr(bu_cli, "build_browser_env", dict)
     monkeypatch.setattr(bu_cli, "record_session_created_targets", lambda *a, **k: None)
-    sandbox.reply = (0, b"ok\n", hs._TARGETS_MARKER.encode() + b"\n")
+    sandbox.reply = (0, b"ok\n", _report())
     return sandbox
 
 
@@ -594,7 +706,7 @@ def screen_starts_with_the_session(sandboxed_exec, monkeypatch):
     from bots.desktop import runtime
     events = []
 
-    def get_session_info(key):
+    def get_session_info(key, **kw):
         events.append("session")
         return dict(_SANDBOX_INFO)
     monkeypatch.setattr(bs, "get_session_info", get_session_info)
@@ -607,7 +719,7 @@ def test_a_takeover_during_the_run_discards_the_result_but_records_its_tabs(scre
     from bots.desktop import lease
     recorded = []
     monkeypatch.setattr(bu_cli, "record_session_created_targets", lambda key, targets, cdp_url: recorded.append(targets))
-    sandboxed_exec.reply = (0, b"the page a person is typing into\n", hs._TARGETS_MARKER.encode() + b"\nT3\n")
+    sandboxed_exec.reply = (0, b"the page a person is typing into\n", _report("T3"))
     run_in = streams.run_in
 
     def taken_over_meanwhile(*a, **kw):
@@ -627,7 +739,7 @@ def test_a_takeover_while_the_browser_starts_runs_nothing(screen_starts_with_the
     from bots.desktop import lease
     get_session_info = bs.get_session_info
 
-    def taken_over_during_the_start(key):
+    def taken_over_during_the_start(key, **kw):
         lease.acquire("viewer-1")
         return get_session_info(key)
     monkeypatch.setattr(bs, "get_session_info", taken_over_during_the_start)
@@ -641,7 +753,7 @@ def test_a_takeover_while_the_browser_starts_runs_nothing(screen_starts_with_the
 def test_a_stop_requested_while_the_browser_starts_runs_nothing(sandboxed_exec, monkeypatch):
     stop = []
 
-    def get_session_info(key):
+    def get_session_info(key, **kw):
         stop.append(True)  # the user pressed stop while the sandbox browser came up
         return dict(_SANDBOX_INFO)
     monkeypatch.setattr(bs, "get_session_info", get_session_info)
@@ -671,7 +783,7 @@ def test_the_sandbox_path_keeps_the_url_policy_and_the_session_name_check(sandbo
 
 def test_an_operator_cdp_endpoint_in_the_environment_is_refused(sandbox, routes, no_host_harness, monkeypatch):
     """Through the real harness environment, not a stand-in for it."""
-    monkeypatch.setattr(bs, "get_session_info", lambda key: pytest.fail("a session was asked for"))
+    monkeypatch.setattr(bs, "get_session_info", lambda key, **kw: pytest.fail("a session was asked for"))
     monkeypatch.setenv("BU_CDP_WS", "ws://127.0.0.1:9/devtools/browser/x")
     assert "BU_CDP_" in json.loads(bu_cli.browser_exec("print(1)", task_id="t"))["error"]
 
@@ -691,7 +803,7 @@ def test_an_exec_that_never_returns_is_reported_as_a_timeout(sandboxed_exec, mon
 
     def hangs(env, argv, **kw):
         raise subprocess.TimeoutExpired(argv, kw["timeout"], output=b"partial",
-                                        stderr=hs._TARGETS_MARKER.encode() + b"\nT7\n")
+                                        stderr=_report("T7").replace(_MARK, hs._REPORT_MARKER.encode() + argv[-2].encode()))
     monkeypatch.setattr(streams, "run_in", hangs)
     assert "timed out after 5s" in json.loads(bu_cli.browser_exec("print(1)", task_id="t", timeout_s=5))["error"]
     assert recorded == [["T7"]]
@@ -699,7 +811,7 @@ def test_an_exec_that_never_returns_is_reported_as_a_timeout(sandboxed_exec, mon
 
 def test_no_browser_is_started_for_a_route_the_sandbox_cannot_serve(sandboxed_exec, routes, monkeypatch):
     """The real profile and Lightpanda start on the host: refused before the session layer launches one."""
-    monkeypatch.setattr(bs, "get_session_info", lambda key: pytest.fail("a session was asked for"))
+    monkeypatch.setattr(bs, "get_session_info", lambda key, **kw: pytest.fail("a session was asked for"))
     for route in ("real_profile", "lightpanda"):
         routes[route] = True
         out = json.loads(bu_cli.browser_exec("print(1)", task_id="t"))
@@ -749,7 +861,7 @@ def test_the_approval_prompt_says_where_the_script_runs(monkeypatch):
 
 
 def test_a_sandbox_timeout_warns_against_repeating_the_action(sandboxed_exec):
-    sandboxed_exec.reply = (124, b"", _status(hs._STATUS_TIMEOUT) + hs._TARGETS_MARKER.encode() + b"\n")
+    sandboxed_exec.reply = (124, b"", _report(status=hs._STATUS_TIMEOUT))
     error = json.loads(bu_cli.browser_exec("click(1, 1)", task_id="t"))["error"]
     assert "timed out" in error and "Do not repeat an action" in error
 

@@ -56,9 +56,9 @@ _KEY_RUN_RE = re.compile(
 # One line of a key as a file, a search hit, a quote, a diff or source code shows it: a line number or a quote mark,
 # the base64, a closing quote. A key's header and a blank line count, with no base64.
 _KEY_LINE_RE = re.compile(
-    r"\s*+(?:(?:[\w./-]+[:-])?\d{1,7}(?:[ \t]*+[|:)-]|\s))?(?:[\s>|#*\"'`-]|\+(?=[\s\"'`]))*+"
+    r"\s*+(?:(?:[\w./-]+[:-])?\d{1,7}(?:[ \t]*+[|:)-]|\s))?(?:[\s>|#*\"'`-]|\+(?![A-Za-z0-9+/]))*+"
     r"(?:(?P<base64>[A-Za-z0-9+/=]*+)(?:\\[nrt])*+[\"'`]?[\s,;+\\]*+"
-    r"|(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset):.*)", re.DOTALL)
+    r"|\+?(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset):.*)", re.DOTALL)
 _LINE_RE = re.compile(r"[^\r\n]*+(?:\r\n|\r|\n)|[^\r\n]++")
 _KEY_LINE_WIDTHS = (64, 70, 76)  # PEM, OpenSSH, PGP
 _KEY_LINE_MASK = "[REDACTED PRIVATE KEY]"
@@ -66,10 +66,10 @@ _KEY_LINE_MASK = "[REDACTED PRIVATE KEY]"
 # empty cell or a number, and its neighbour is a name or a type.
 _OPTION_ROW_START_RE = re.compile(r'\[\s*(?:(?:"(?:-[A-Za-z])?"|null|\d+)\s*,\s*)?\Z')
 _PLAIN_WORDS_RE = re.compile(r'"[A-Z]?[a-z]+(?:[_-][a-z]+)*(?:\[\])?"')
-# The same inside one text: a flag with its aligned help sentence, and a declaration that names its parameter
-# (``@click.option("--token", "access_token")``).
+# The same inside one text: a flag at the start of a line with its aligned help sentence, and a declaration that
+# names its parameter (``@click.option("--token", "access_token")``).
 _DOCUMENTED_FLAG_RE = re.compile(
-    r"(?<![\w-])--[a-z][a-z-]*+(?=[ \t]{2,}[A-Za-z]+ [A-Za-z]+\b)"
+    r"(?m:^)[ \t]*+(?:-\w,?[ \t]++)?--[a-z][a-z-]*+(?=[ \t]{2,}[A-Za-z]+ [A-Za-z]+\b)"
     r"|\(\s*+(?:([\"'])-\w\1,\s*+)?([\"'])--[a-z][a-z-]*+(?=\2,\s*\2[a-z]+(?:_[a-z]+){0,2}\2\s*[,)])")
 _SURROGATE_RE = re.compile("[\ud800-\udfff]")
 _JSON_DECODER = json.JSONDecoder()

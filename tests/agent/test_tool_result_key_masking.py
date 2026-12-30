@@ -363,10 +363,12 @@ def test_a_key_line_between_notes_and_both_markers_is_masked(served_tools):
     assert json.loads(_masked(json.dumps(lines))) == [*lines[:2], REDACTED_LINE, *lines[3:]]
 
 
-@pytest.mark.parametrize("cut", ["whole", "tail"])
-def test_a_pgp_key_list_with_a_checksum_line_is_masked(served_tools, cut):
-    *lines, end = _key_lines("PGP ", " BLOCK")
-    lines = {"whole": [*lines, "=aB3d", end], "tail": [*lines[1:], "=aB3d", end]}[cut]
+@pytest.mark.parametrize("mark", ["{}", "+{}"])
+@pytest.mark.parametrize("cut", ["whole", "head", "tail"])
+def test_a_pgp_key_list_with_a_header_and_a_checksum_line_is_masked(served_tools, mark, cut):
+    begin, first, second, last, end = [mark.format(line) for line in _key_lines("PGP ", " BLOCK")]
+    lines = [begin, mark.format("Version: 2"), mark.format(""), first, second, last, mark.format("=aB3d"), end]
+    lines = {"whole": lines, "head": lines[:5], "tail": lines[3:]}[cut]
 
     masked = json.loads(_masked(json.dumps(lines)))
 
@@ -404,7 +406,7 @@ def test_documentation_of_a_credential_flag_is_kept(served_tools):
     word = "authentication" + "_token"
     for doc in ([[flag, "String"], ["-t", flag, "String[]"]], f'@click.option("{flag}", "{word}")',
                 f"@click.option('{flag}', '{word}', help='x')", f"  {flag}  Authentication token to use",
-                f"  {flag}  Use OAuth credentials", f"  {flag}  OAuth token to use", f"  {flag}  authentication token to use",
+                f"  {flag}  Use OAuth credentials", f"Options:\n  -t, {flag}  OAuth token to use", f"  {flag}  authentication token to use",
                 f'@click.option("-t", "{flag}", "github_{word}")', f'add(\n    "{flag}",\n    "github_{word}",\n)',
                 [["", flag, "description"], [None, flag, "description"], [7, flag, "description"]]):
         assert _masked(json.dumps({"doc": doc})) == json.dumps({"doc": doc})
@@ -413,7 +415,7 @@ def test_documentation_of_a_credential_flag_is_kept(served_tools):
     nested = json.dumps({"commands": [{"options": [["-t", flag, "description"]]}]}, indent=8)
     assert _masked(nested) == nested
 
-    for text in (f"app {flag}  {OPAQUE} next", f"app {flag} Correcthorsebattery now", f'run("{flag}", "{OPAQUE}")'):
+    for text in (f"app {flag}  {OPAQUE} next", f"app {flag} Correcthorsebattery now", f"app {flag}  correcthorsebattery now", f'run("{flag}", "{OPAQUE}")'):
         assert _masked(text) != text
 
 

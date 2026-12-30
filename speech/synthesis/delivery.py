@@ -365,7 +365,8 @@ def _concat_audio_files(audio_paths: list[str], output_path: str, *, voice_compa
             shutil.copyfile(audio_paths[0], output_path)
         return output_path
     ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg:
+    # The concat demuxer decodes every chunk with the first one's codec: mixed Ogg codecs come out garbled.
+    if not ffmpeg or len({_sniff_ogg_codec(p) for p in audio_paths}) > 1:
         return None
     destination = Path(output_path)
     destination.parent.mkdir(parents=True, exist_ok=True)

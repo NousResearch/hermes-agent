@@ -16,7 +16,8 @@ import urllib.request
 from typing import Any, Optional
 from urllib.parse import urlparse, urlsplit
 
-from agent.error_classifier import ManagedWorkerPoisonedError, _extract_status_code
+from agent.error_classifier import _extract_status_code
+from agent.errors import ManagedWorkerPoisonedError
 from hermes_scope import carry
 from utils import env_int
 
@@ -38,6 +39,18 @@ def _streams_llamacpp(agent) -> bool:
 def stale_giveup() -> int:
     """Consecutive stale attempts after which calls fail at once; 0 turns the breaker off."""
     return env_int("HERMES_STREAM_STALE_GIVEUP", 5)
+
+
+def _rejects_stream_options(exc: BaseException) -> bool:
+    """A 400/422 whose body names ``stream_options`` as an unknown/extra field: strict
+    OpenAI-compatible endpoints (Azure AI Foundry MaaS, Pydantic ``extra_forbidden``) reject
+    the usage extension outright (#9705). Distinct from "stream not supported", which turns
+    streaming off on this route (``_disable_streaming`` is a route verdict)."""
+    if getattr(exc, "status_code", None) not in (400, 422):
+        return False
+    body = f"{getattr(exc, 'body', '') or ''} {exc}".lower()
+    return "stream_options" in body and any(
+        k in body for k in ("extra", "not supported", "unrecognized", "unexpected", "unknown"))
 
 
 def _local_server_answers(agent) -> bool:
@@ -110,7 +123,7 @@ class PoisonedWorkerRecovery:
         self.dispatched = 0
 
     @classmethod
-    def start(cls, agent, api_kwargs: dict) -> Optional["PoisonedWorkerRecovery"]:
+    def start(cls, agent, api_kwargs: dict) -> Optional[PoisonedWorkerRecovery]:
         """None for any route this process cannot recycle."""
         sup = _managed_supervisor_for(agent)
         model = str(api_kwargs.get("model") or "")
@@ -171,7 +184,7 @@ class PoisonedWorkerRecovery:
         def _recycle() -> None:
             try:
                 self.supervisor.recycle_model(self.model, generation)
-            except Exception as exc:  # re-raised on the waiting thread
+            except Exception as exc:  # health: allow BLE001 -- handed to the waiting thread, which logs it and fails the turn
                 failure.append(exc)
             finally:
                 done.set()
@@ -201,6 +214,34 @@ def call_with_worker_recovery(agent, api_kwargs: dict, send):
             if found is None:
                 raise
             recovery.replace(found)
+
+
+def recover_streaming_worker(call, error: Exception) -> Optional[bool]:
+    """``_StreamingCall``'s pre-delivery hook for ``PoisonedWorkerRecovery``, ahead of the unmask probe it
+    pre-empts. True = retry on the replacement; False = terminal; None = the ordinary policy applies."""
+    recovery = call._worker_recovery
+    if recovery is None or call.deltas_were_sent["yes"]:
+        return None
+    try:
+        found = recovery.should_recover(error)
+        if found is None:
+            return None
+        call._cancel_current_stream_attempt("poisoned_worker_recycle")
+        call.clients.close_once("poisoned_worker_recycle")
+        stale_timeout = call._stream_stale_timeout
+        call._stream_stale_timeout = float("inf")  # a model load is not the dead attempt's silence
+        try:
+            recovery.replace(found)
+        finally:
+            call._stream_stale_timeout = stale_timeout
+            call.last_chunk_time["t"] = time.time()
+    except ManagedWorkerPoisonedError as poisoned:
+        call.result["error"] = poisoned
+        return False
+    # Not a network retry: like the stream_options compat retry it must not consume (or
+    # overrun) the transient budget, or a last-attempt strike ends the loop with no result.
+    call._compat_retries += 1
+    return True
 
 
 def _managed_local_load_notice(agent, api_kwargs: dict) -> Optional[str]:

@@ -230,6 +230,5 @@ def test_stop_during_the_replacement_interrupts_instead_of_waiting(managed):
 def test_unmanaged_route_keeps_the_ordinary_policy(managed):
     from agent.chat_completion_local import PoisonedWorkerRecovery
 
-    _, router = managed
     agent = SimpleNamespace(base_url="https://api.example.com/v1")
     assert PoisonedWorkerRecovery.start(agent, {"model": MODEL}) is None

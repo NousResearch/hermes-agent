@@ -18,6 +18,7 @@ from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 
 from agent.compaction.policy import MESSAGE_COUNT_LIMIT
 from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
+from agent.errors import (InvalidProviderResponseError, ManagedWorkerPoisonedError, MoAPresetNotFoundError, RedirectRefusedError, gemini_prompt_block_marker)
 from agent.google_quota_errors import google_quota_wall
 from agent.provider_error_resets import body_reset, names_spent_minute_window
 from agent.retry_utils import (
@@ -37,21 +38,6 @@ PROVIDER_STREAM_NON_JSON_ERROR_CODE = "provider_stream_non_json_data"
 # them, so the session switches to non-streaming instead of re-streaming into the same
 # window. See ``chat_completion_helpers._maybe_disable_streaming``.
 PROVIDER_STREAM_EMPTY_FRAME_ERROR_CODE = "provider_stream_empty_frame"
-
-
-class ManagedWorkerPoisonedError(Exception):
-    """The managed llama-server child serving ``model`` answered "Compute error" with its backend
-    in error state, and the one replacement did not help (it failed the same way, or could not be
-    started). Raised in place of the provider's 500 so the turn loop fails fast instead of
-    retrying a worker the server itself declared unrecoverable (#132778)."""
-
-    def __init__(self, model: str, detail: str, *, generation: int):
-        self.model = model
-        self.generation = generation
-        super().__init__(
-            f"Local model {model!r}: the llama-server worker's GPU backend is in an error state and "
-            f"replacing it once did not help (generation {generation}) — {detail}"
-        )
 
 
 # ── Error taxonomy ──────────────────────────────────────────────────────
@@ -630,7 +616,6 @@ _V_FORMAT_ERROR = _v(_R.format_error, **_ABORT_FALLBACK)
 # A different provider (direct instead of the aggregator; another host's TLS chain) can fix these.
 _V_POLICY_BLOCKED = _v(_R.provider_policy_blocked, **_ABORT_FALLBACK)
 _V_SSL_CERT = _v(_R.ssl_cert_verification, **_ABORT_FALLBACK)
-_V_LOCAL_BACKEND_POISONED = _v(_R.local_backend_poisoned, **_ABORT_FALLBACK)
 _V_CONTEXT_OVERFLOW = _v(_R.context_overflow, should_compress=True)
 _V_PAYLOAD_TOO_LARGE = _v(_R.payload_too_large, should_compress=True)
 _V_OVERLOADED, _V_SERVER_ERROR, _V_TIMEOUT, _V_UNKNOWN = map(_v, (_R.overloaded, _R.server_error, _R.timeout, _R.unknown))
@@ -1050,7 +1035,7 @@ def _nous_welcome_tier(c: _Ctx) -> Optional[Verdict]:
 def _is_gemini_prompt_block(error: Exception) -> bool:
     """The native Gemini adapter's ``promptFeedback.blockReason`` error, matched on its structured code
     (a 200 with no candidates, so no status or body to classify; the message text is not trusted)."""
-    return _from_cause_chain(error, _gemini_prompt_block_marker, False)
+    return _from_cause_chain(error, gemini_prompt_block_marker, False)
 
 
 def _has_content_policy_code(c: _Ctx) -> bool:
@@ -1062,14 +1047,11 @@ def _has_content_policy_code(c: _Ctx) -> bool:
         isinstance(t, str) and t.strip().lower() in _CONTENT_POLICY_CODES for t in typed)
 
 
-def _gemini_prompt_block_marker(exc: Any) -> Optional[bool]:
-    is_block = type(exc).__name__ == "GeminiAPIError" and getattr(exc, "code", None) == "gemini_prompt_blocked"
-    return True if is_block else None
-
-
 def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
     """Highest-priority provider-specific shapes that a status code would misroute."""
     msg, status = c.msg, c.status_code
+    if isinstance(c.error, ManagedWorkerPoisonedError):  # #132778: ahead of the status of the 500 it wraps
+        return _v(_R.local_backend_poisoned, **_ABORT_FALLBACK)
     # Deterministic for this context: another provider would receive the same connector result.
     if c.code == "data_policy_denied":
         return _v(_R.data_policy_denied, retryable=False, should_fallback=False)
@@ -1134,18 +1116,11 @@ def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
     return None
 
 
-def _local_runtime_special_cases(c: _Ctx) -> Optional[Verdict]:
-    # The stream layer already replaced the managed worker once; a second strike is deterministic
-    # for this backend, so neither the retry budget nor the same-route backoff can help.
-    return _V_LOCAL_BACKEND_POISONED if isinstance(c.error, ManagedWorkerPoisonedError) else None
-
-
 def _moa_special_cases(c: _Ctx) -> Optional[Verdict]:
     # Local MoA streaming adapter-shape bugs are not a provider outage; falling
     # back would silently replace the MoA route with a single model (#55933).
     if c.provider_slug == "moa" and any(s in str(c.error) for s in _MOA_ADAPTER_SHAPE_BUGS):
         return _v(_R.format_error, retryable=False)
-    from agent.errors import InvalidProviderResponseError, MoAPresetNotFoundError, RedirectRefusedError
     typed = ((MoAPresetNotFoundError, _v(_R.model_not_found, retryable=False)),  # renamed/deleted preset: config error
              (InvalidProviderResponseError, _v(_R.incomplete_response, **_ABORT_FALLBACK)),
              (RedirectRefusedError, _v(_R.unknown, **_ABORT_FALLBACK)))  # every resend meets the same redirect
@@ -1231,8 +1206,7 @@ def _by_status(c: _Ctx) -> Optional[Verdict]:
 # HTTP status → MoA shapes → structured error code → message patterns → SSL → disconnect +
 # large session → transport types → bare stream error type → unknown (retryable with backoff).
 _STAGES: Sequence[Callable[[_Ctx], Optional[Verdict]]] = (
-    _plugin_verdict, _profile_verdict, _provider_special_cases, _local_runtime_special_cases,
-    _by_status, _moa_special_cases,
+    _plugin_verdict, _profile_verdict, _provider_special_cases, _by_status, _moa_special_cases,
     _by_error_code, _by_message, _by_transport, lambda c: _by_error_code(c, last_resort=True),
 )
 

@@ -295,14 +295,6 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
                 result = result.replace(f"\x00{tag}{i}\x00", original)
         return result
 
-    def format_poll_question(self, content: str) -> str:
-        text = self._sanitize_outbound_text(content).strip()
-        if any(marker in text for marker in ("```", "~~~", "<<")):
-            return text
-        text = re.sub(r"^\*\*([^*`\n]+:)\*\* `([^`\n]+)`$", r"\1 \2", text, flags=re.MULTILINE)
-        text = re.sub(r"^\*\*([^*`\n]+:)\*\*(?=\s|$)", r"\1", text, flags=re.MULTILINE)
-        return re.sub(r"(?<= )\*\*(\"[^\"*`\n]+\")\*\*(?=[.,](?:\s|$))", r"\1", text)
-
 
 def locate_whatsapp_bridge_dir(project_root: Optional[Path] = None) -> Path:
     """Read-only bridge lookup for diagnostics: resolve_whatsapp_bridge_dir()'s choice without its write

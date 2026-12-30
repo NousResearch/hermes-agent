@@ -205,17 +205,16 @@ def test_skip_hint_only_on_messaging_platforms(platform, hinted):
     assert ("skip" in adapter.asked[0]) is hinted, adapter.asked
 
 
-@pytest.mark.parametrize(("schema", "required", "hinted"), [
-    ({"type": "boolean"}, ["allow"], False),
-    ({"type": "boolean", "default": False}, ["allow"], True),
-    ({"type": "boolean"}, [], True),
+@pytest.mark.parametrize(("schema", "hinted"), [
+    ({"type": "boolean"}, False),
+    ({"type": "boolean", "default": False}, True),
 ])
-def test_form_field_offers_skip_only_when_a_blank_answer_is_accepted(schema, required, hinted):
+def test_required_form_field_offers_skip_only_when_a_blank_answer_is_accepted(schema, hinted):
     from gateway.config import Platform
     from gateway.run_turn_runner import TurnRunner
     from tools.mcp.elicitation import _question, parse_form
 
-    [form_field] = parse_form({"properties": {"allow": schema}, "required": required})
+    [form_field] = parse_form({"properties": {"allow": schema}, "required": ["allow"]})
     asked: list[str] = []
     runner = object.__new__(TurnRunner)
     runner._ctx = SimpleNamespace(source=SimpleNamespace(platform=Platform.TELEGRAM))

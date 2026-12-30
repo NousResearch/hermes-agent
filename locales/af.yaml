@@ -1754,6 +1754,8 @@ slash:
     description: "Soek, installeer, ondersoek of bestuur vaardighede"
   memory:
     description: "Hersien hangende geheueskrywings / wissel die goedkeuringshek"
+  autolearn:
+    description: "Wys of stel hoe geredelik Hermes self herinneringe en vaardighede stoor"
   bundles:
     description: "Lys vaardigheidsbundels (aliasse /<name> vir meerdere vaardighede)"
   pet:

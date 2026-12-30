@@ -441,3 +441,18 @@ def test_dispatch_runs_under_the_enqueuing_profile_context(tmp_path, monkeypatch
 
     assert q.pending_count() == 0
     assert seen == [(on_home, on_home, "on")]
+
+
+def test_level_changed_while_queued_applies_at_dispatch(tmp_path, monkeypatch):
+    """A review can wait half an hour; the user's newer level wins, the rest of its snapshot stays."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text(
+        "auxiliary:\n  background_review:\n    level: low\n    model: newer\n", encoding="utf-8")
+    q, _clock = _make_queue()
+    seen = []
+    agent = types.SimpleNamespace(_spawn_background_review_now=lambda **kwargs: seen.append(kwargs["task_cfg"]))
+    snapshot = {"level": "high", "model": "older"}
+    q.enqueue(agent, "s1", {"task_cfg": snapshot})
+    q._dispatch(q._pending["s1"])
+    assert seen == [{"level": "low", "model": "older"}]
+    assert snapshot["level"] == "high"

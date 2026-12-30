@@ -1489,6 +1489,9 @@ export const frOverrides = {
         protectLastN: 'Messages récents protégés'
       },
       auxiliary: {
+        backgroundReview: {
+          level: 'Apprentissage automatique'
+        },
         compression: {
           timeout: 'Délai du modèle de compression (s)'
         }
@@ -4337,6 +4340,7 @@ export const frOverrides = {
       '/wake': 'Contrôler l’écoute du mot d’activation du bureau [on|off|status]',
       '/tools': 'Gérer les outils : /tools [list|disable|enable] [name...]',
       '/memory': 'Examiner les écritures mémoire en attente / activer ou désactiver la validation',
+      '/autolearn': 'Afficher ou définir la facilité avec laquelle Hermes enregistre de lui-même souvenirs et compétences',
       '/bundles': 'Lister les lots de skills (alias /<name> pour plusieurs skills)',
       '/pet': 'Afficher/masquer ou adopter une mascotte petdex (/pet, /pet list, /pet boba)',
       '/hatch': 'Générer une nouvelle mascotte (ouvre le générateur)',

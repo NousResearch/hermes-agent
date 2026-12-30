@@ -1754,6 +1754,8 @@ slash:
     description: "Cuardaigh, suiteáil, scrúdaigh, nó bainistigh scileanna"
   memory:
     description: "Athbhreithnigh scríobhanna cuimhne atá ag fanacht / scoránaigh geata an cheadaithe"
+  autolearn:
+    description: "Taispeáin nó socraigh cé chomh réidh is a shábhálann Hermes cuimhní agus scileanna uaidh féin"
   bundles:
     description: "Liostáil cuachta scileanna (ailiasanna /<name> do scileanna iomadúla)"
   pet:

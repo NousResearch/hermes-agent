@@ -1771,6 +1771,8 @@ slash:
     description: "Skillek keresése, telepítése, megtekintése vagy kezelése"
   memory:
     description: "Függőben lévő memóriaírások átnézése / a jóváhagyási kapu be-/kikapcsolása"
+  autolearn:
+    description: "Annak megjelenítése vagy beállítása, hogy a Hermes magától milyen könnyen ment emlékeket és készségeket"
   bundles:
     description: "Skillcsomagok listázása (/<name> aliasok több skillhez)"
   pet:

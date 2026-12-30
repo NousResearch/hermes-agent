@@ -1754,6 +1754,8 @@ slash:
     description: "Skill'leri ara, kur, incele veya yönet"
   memory:
     description: "Bekleyen bellek yazımlarını incele / onay kapısını aç/kapat"
+  autolearn:
+    description: "Hermes'in anıları ve becerileri kendiliğinden ne kadar kolay kaydedeceğini göster veya ayarla"
   bundles:
     description: "Skill paketlerini listele (birden çok skill için /<name> takma adları)"
   pet:

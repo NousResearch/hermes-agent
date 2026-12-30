@@ -1821,6 +1821,8 @@ slash:
     description: "Search, install, inspect, or manage skills"
   memory:
     description: "Review pending memory writes / toggle the approval gate"
+  autolearn:
+    description: "Show or set how readily Hermes saves memories and skills on its own"
   bundles:
     description: "List skill bundles (aliases /<name> for multiple skills)"
   pet:

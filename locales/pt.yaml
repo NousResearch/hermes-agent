@@ -1754,6 +1754,8 @@ slash:
     description: "Buscar, instalar, inspecionar ou gerenciar skills"
   memory:
     description: "Revisar gravações de memória pendentes / alternar a barreira de aprovação"
+  autolearn:
+    description: "Mostrar ou definir com que facilidade o Hermes guarda memórias e skills por conta própria"
   bundles:
     description: "Listar pacotes de skills (aliases /<nome> para várias skills)"
   pet:

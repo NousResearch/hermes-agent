@@ -61,7 +61,12 @@ const CONFIG_SUBPAGE_DEFINITIONS: Record<string, ConfigSubpageDefinition[]> = {
     }
   ],
   memory: [
-    { id: 'persistent', labelKey: 'memoryPersistent', prefixes: ['memory.'] },
+    {
+      id: 'persistent',
+      labelKey: 'memoryPersistent',
+      fields: ['auxiliary.background_review.level'],
+      prefixes: ['memory.']
+    },
     {
       id: 'context',
       labelKey: 'memoryContext',

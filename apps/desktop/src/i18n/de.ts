@@ -1483,6 +1483,9 @@ export const deOverrides = {
         protectLastN: 'Geschützte letzte Nachrichten'
       },
       auxiliary: {
+        backgroundReview: {
+          level: 'Automatisches Lernen'
+        },
         compression: {
           timeout: 'Timeout des Komprimierungsmodells (s)'
         }
@@ -4331,6 +4334,7 @@ export const deOverrides = {
       '/wake': 'Desktop-Aktivierungswort-Listener steuern [on|off|status]',
       '/tools': 'Tools verwalten: /tools [list|disable|enable] [name...]',
       '/memory': 'Ausstehende Gedächtnis-Schreibvorgänge prüfen / Genehmigungssperre umschalten',
+      '/autolearn': 'Anzeigen oder festlegen, wie bereitwillig Hermes von selbst Erinnerungen und Skills speichert',
       '/bundles': 'Skill-Bundles auflisten (Aliasse /<name> für mehrere Skills)',
       '/pet': 'Ein Petdex-Maskottchen umschalten oder adoptieren (/pet, /pet list, /pet boba)',
       '/hatch': 'Ein neues Haustier erzeugen (öffnet den Generator)',

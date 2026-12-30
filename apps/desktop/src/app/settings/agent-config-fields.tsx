@@ -24,7 +24,15 @@ const PRIMARY_GROUPS: Record<string, readonly { label: GroupLabel; keys: readonl
     }
   ],
   memory: [
-    { label: 'memory', keys: ['memory.memory_enabled', 'memory.user_profile_enabled', 'memory.provider'] },
+    {
+      label: 'memory',
+      keys: [
+        'memory.memory_enabled',
+        'memory.user_profile_enabled',
+        'auxiliary.background_review.level',
+        'memory.provider'
+      ]
+    },
     { label: 'longChats', keys: ['context.engine', 'compression.enabled'] }
   ],
   voice: [

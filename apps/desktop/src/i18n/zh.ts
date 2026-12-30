@@ -1213,6 +1213,9 @@ export const zhOverrides = {
         protectLastN: '保护最近消息'
       },
       auxiliary: {
+        backgroundReview: {
+          level: '自动学习'
+        },
         compression: {
           timeout: '压缩模型超时（秒）'
         }
@@ -3780,6 +3783,7 @@ export const zhOverrides = {
       '/wake': '控制桌面的唤醒词监听器 [on|off|status]',
       '/tools': '管理工具',
       '/memory': '查看待处理的记忆写入，或切换批准闸门',
+      '/autolearn': '显示或设置 Hermes 自动保存记忆与技能的积极程度',
       '/bundles': '列出技能包（可用 /<name> 作为多个技能的别名）',
       '/pet': '切换或领养 petdex 吉祥物（/pet、/pet list、/pet boba）',
       '/hatch': '生成新的宠物（打开宠物生成器）',

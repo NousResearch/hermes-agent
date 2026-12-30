@@ -1754,6 +1754,8 @@ slash:
     description: "スキルの検索、インストール、確認、または管理"
   memory:
     description: "保留中のメモリ書き込みをレビュー / 承認ゲートを切り替え"
+  autolearn:
+    description: "Hermes が記憶とスキルを自動保存する積極度を表示または設定"
   bundles:
     description: "スキルバンドルを一覧表示（複数スキルのエイリアス /<name>）"
   pet:

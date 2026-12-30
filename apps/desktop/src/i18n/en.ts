@@ -3788,6 +3788,7 @@ export const en: Translations = {
       '/wake': 'Control the desktop wake-word listener [on|off|status]',
       '/tools': 'Manage tools: /tools [list|disable|enable] [name...]',
       '/memory': 'Review pending memory writes / toggle the approval gate',
+      '/autolearn': 'Show or set how readily Hermes saves memories and skills on its own',
       '/bundles': 'List skill bundles (aliases /<name> for multiple skills)',
       '/pet': 'Toggle or adopt a petdex mascot (/pet, /pet list, /pet boba)',
       '/hatch': 'Generate a new pet (opens the pet generator)',

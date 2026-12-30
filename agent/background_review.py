@@ -21,6 +21,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from agent.child_identity import ChildIdentity
 from agent.i18n import t
 from agent.prompt_cache_scope import conversation_id, resolve_prompt_cache_scope_safe
+from agent.review_levels import DEFAULT_REVIEW_LEVEL, REVIEW_LEVEL_TEXT, ReviewLevel, parse_review_level
 from agent.thread_scoped_output import thread_scoped_silence
 from agent.turn_surface_tools import request_tools
 
@@ -474,7 +475,8 @@ def _digest_history(messages_snapshot: list[dict], tail: int = 24) -> list[dict]
 
 
 # Review prompts. AIAgent exposes them as class attributes (``_MEMORY_REVIEW_PROMPT`` etc.) so
-# per-agent overrides work; the text lives here.
+# per-agent overrides work; the text lives here. The ``{fields}`` are the passages that vary with
+# ``auxiliary.background_review.level`` (agent/review_levels.py).
 # Shared by the memory-only and combined review prompts: the memory tool has two targets and the
 # fork must pick one per fact. Without this the reviewer wrote profile data into MEMORY.md and the
 # same lesson into both stores until both hit their size limits (#30220).
@@ -499,9 +501,9 @@ _MEMORY_ROUTING_BLOCK = (
     "out — a wrong fact misleads every future session.\n\n"
 )
 
-_MEMORY_REVIEW_PROMPT = (
+_MEMORY_REVIEW_TEMPLATE = (
     "Review the conversation above and consider saving to memory if appropriate.\n\n"
-    "Memory has " + _MEMORY_ROUTING_BLOCK +
+    "Memory has " + _MEMORY_ROUTING_BLOCK + "{memory_rule}"
     "If something stands out, save it once, in the right store, using the memory tool with the "
     "matching target. If nothing is worth saving, just say 'Nothing to save.' and stop."
 )
@@ -564,14 +566,12 @@ _DO_NOT_CAPTURE_BLOCK = (
     "work' as a standalone constraint.\n\n"
 )
 
-_SKILL_REVIEW_PROMPT = (
-    "Review the conversation above and update the skill library. Be ACTIVE — most sessions produce "
-    "at least one skill update, even if small. A pass that does nothing is a missed learning "
-    "opportunity, not a neutral outcome.\n\n"
+_SKILL_REVIEW_TEMPLATE = (
+    "Review the conversation above and update the skill library. {skill_stance}"
     "Target shape of the library: CLASS-LEVEL skills, each with a SKILL.md of always-on rules and a "
     "small `references/` set of topical depth. Not a flat list of narrow one-session skills, and "
-    "not an umbrella hoarding a references/ file per session. This shapes HOW you update, not "
-    "WHETHER you update.\n\n" + _LESSON_LAYER_BLOCK +
+    "not an umbrella hoarding a references/ file per session. {skill_shape_note}\n\n"
+    + _LESSON_LAYER_BLOCK +
     "Signals to look for (any one of these warrants action):\n"
     "  • User corrected your style, tone, format, legibility, or verbosity. Frustration signals "
     "like 'stop doing X', 'this is too verbose', 'don't format like this', 'why are you "
@@ -580,8 +580,7 @@ _SKILL_REVIEW_PROMPT = (
     "skill(s) to embed the preference so the next session starts already knowing.\n"
     "  • User corrected your workflow, approach, or sequence of steps. Encode the correction as a "
     "pitfall or explicit step in the skill that governs that class of task.\n"
-    "  • Non-trivial technique, fix, workaround, debugging path, or tool-usage pattern emerged "
-    "that a future session would benefit from. Capture it.\n"
+    "{skill_technique_signal}"
     "  • A skill that got loaded or consulted this session turned out to be wrong, missing a step, "
     "or outdated. Patch it NOW.\n\n"
     "Preference order — prefer the earliest action that fits, but do pick one when a signal above "
@@ -611,11 +610,7 @@ _SKILL_REVIEW_PROMPT = (
     "     Add support files via skill_manage action=write_file with file_path starting "
     "'references/', 'templates/', or 'scripts/'. The umbrella's SKILL.md should gain a one-line "
     "pointer to any new support file so future agents know it exists.\n"
-    "  4. CREATE A NEW CLASS-LEVEL UMBRELLA SKILL when no existing skill covers the class. The "
-    "name MUST be at the class level. The name MUST NOT be a specific PR number, error string, "
-    "feature codename, library-alone name, or 'fix-X / debug-Y / audit-Z-today' session artifact. "
-    "If the proposed name only makes sense for today's task, it's wrong — fall back to (1), (2), "
-    "or (3).\n\n"
+    "{skill_create_step}"
     "Read-before-write (ENFORCED — skill_manage refuses otherwise): before you patch or edit an "
     "existing skill's SKILL.md, call skill_view(name) for that skill during this review. Before "
     "you overwrite or remove an EXISTING supporting file, call skill_view(name, file_path=...) for "
@@ -632,17 +627,13 @@ _SKILL_REVIEW_PROMPT = (
     "If you notice two existing skills that overlap, note it in your reply — the background "
     "curator handles consolidation at scale. Never delete a skill here.\n\n"
     "Do NOT capture" + _DO_NOT_CAPTURE_BLOCK +
-    "'Nothing to save.' is a real option but should NOT be the default. If the session ran "
-    "smoothly with no corrections and produced no new technique, just say 'Nothing to save.' and "
-    "stop. Otherwise, act."
+    "{skill_close}"
 )
 
-_COMBINED_REVIEW_PROMPT = (
+_COMBINED_REVIEW_TEMPLATE = (
     "Review the conversation above and update two things:\n\n"
-    "**Memory**: " + _MEMORY_ROUTING_BLOCK +
-    "**Skills**: how to do this class of task. Be ACTIVE — most sessions produce at least one "
-    "skill update. A pass that does nothing is a missed learning opportunity, not a neutral "
-    "outcome.\n\n"
+    "**Memory**: " + _MEMORY_ROUTING_BLOCK + "{memory_rule}"
+    "**Skills**: how to do this class of task. {combined_stance}"
     "Target shape of the skill library: CLASS-LEVEL skills with a SKILL.md of always-on rules and a "
     "small `references/` set of topical depth — not narrow one-session skills, and not an umbrella "
     "hoarding a references/ file per session.\n\n" + _LESSON_LAYER_BLOCK +
@@ -651,7 +642,7 @@ _COMBINED_REVIEW_PROMPT = (
     "is a FIRST-CLASS skill signal, not just a memory signal. 'stop doing X', 'don't format like "
     "this', 'I hate when you Y' — embed the lesson in the skill that governs that task so the next "
     "session starts fixed.\n"
-    "  • Non-trivial technique, fix, workaround, or debugging path emerged.\n"
+    "{combined_technique_signal}"
     "  • A skill that was loaded or consulted turned out wrong, missing, or outdated — patch it "
     "now.\n\n"
     "Preference order for skills — pick the earliest that fits:\n"
@@ -666,9 +657,7 @@ _COMBINED_REVIEW_PROMPT = (
     "`templates/<name>.<ext>` for starter files meant to be copied and modified; "
     "`scripts/<name>.<ext>` for statically re-runnable actions (verification, fixture generators, "
     "probes). Add a one-line pointer in SKILL.md so future agents find them.\n"
-    "  4. CREATE A NEW CLASS-LEVEL UMBRELLA when nothing exists. Name at the class level — NOT a "
-    "PR number, error string, codename, library-alone name, or 'fix-X / debug-Y' session artifact. "
-    "If the name only fits today's task, fall back to (1), (2), or (3).\n\n"
+    "{combined_create_step}"
     "Read-before-write (ENFORCED — skill_manage refuses otherwise): before patching or editing an "
     "existing skill's SKILL.md, call skill_view(name) during this review; before overwriting or "
     "removing an EXISTING supporting file, call skill_view(name, file_path=...) for that exact "
@@ -685,9 +674,31 @@ _COMBINED_REVIEW_PROMPT = (
     "If you notice overlapping existing skills, mention it — the background curator handles "
     "consolidation. Never delete a skill here.\n\n"
     "Do NOT capture as skills" + _DO_NOT_CAPTURE_BLOCK +
-    "Act on whichever of the two dimensions has real signal. If genuinely nothing stands out on "
-    "either, say 'Nothing to save.' and stop — but don't reach for that conclusion as a default."
+    "{combined_close}"
 )
+
+_REVIEW_TEMPLATES = {
+    "_MEMORY_REVIEW_PROMPT": _MEMORY_REVIEW_TEMPLATE, "_SKILL_REVIEW_PROMPT": _SKILL_REVIEW_TEMPLATE,
+    "_COMBINED_REVIEW_PROMPT": _COMBINED_REVIEW_TEMPLATE,
+}
+_LEVEL_PROMPTS: dict[ReviewLevel, dict[str, str]] = {
+    level: {name: template.format_map(vars(text)) for name, template in _REVIEW_TEMPLATES.items()}
+    for level, text in REVIEW_LEVEL_TEXT.items()
+}
+_MEMORY_REVIEW_PROMPT = _LEVEL_PROMPTS[DEFAULT_REVIEW_LEVEL]["_MEMORY_REVIEW_PROMPT"]
+_SKILL_REVIEW_PROMPT = _LEVEL_PROMPTS[DEFAULT_REVIEW_LEVEL]["_SKILL_REVIEW_PROMPT"]
+_COMBINED_REVIEW_PROMPT = _LEVEL_PROMPTS[DEFAULT_REVIEW_LEVEL]["_COMBINED_REVIEW_PROMPT"]
+
+
+def _review_prompt(agent: Any, name: str, task_cfg: Optional[dict[str, Any]], *, explicit: bool) -> str:
+    """The prompt for one review: a per-agent override, else the shipped text at the configured
+    level. A review the user asked for (``explicit``) always gets the default level: they already
+    decided there is something to save."""
+    shipped = _LEVEL_PROMPTS[DEFAULT_REVIEW_LEVEL][name]
+    prompt = getattr(agent, name, shipped)
+    if explicit or prompt != shipped:
+        return prompt
+    return _LEVEL_PROMPTS[parse_review_level(_background_review_task_config(task_cfg).get("level"))][name]
 
 
 def _preview(text: str, limit: int) -> str:
@@ -1519,7 +1530,7 @@ def _run_review_fork(
         finish_background_review_run(agent, review_run)
         return
     if skip_skills:
-        prompt = getattr(agent, "_MEMORY_REVIEW_PROMPT", _MEMORY_REVIEW_PROMPT)
+        prompt = _review_prompt(agent, "_MEMORY_REVIEW_PROMPT", task_cfg, explicit=False)
     _track_review_fork(agent, st.review_agent, register=True)
     from hermes_cli.plugins import set_thread_tool_whitelist, clear_thread_tool_whitelist
     review_whitelist, configured_extra_tools = _review_tool_whitelist(st.review_agent, task_cfg, review_memory)
@@ -1712,10 +1723,10 @@ def spawn_background_review_thread(
     request as native parts; callers check it first with :func:`check_review_media`."""
     if task_cfg is None:
         task_cfg = _background_review_task_config()
-    # Per-agent overrides (agent._MEMORY_REVIEW_PROMPT etc.) keep working.
-    name = _PROMPT_NAME_BY_SCOPE[(review_memory, review_skills)]
-    prompt = getattr(agent, name, globals()[name])
-    if focus := (focus or "").strip():
+    focus = (focus or "").strip()
+    prompt = _review_prompt(agent, _PROMPT_NAME_BY_SCOPE[(review_memory, review_skills)], task_cfg,
+                            explicit=explicit or bool(focus))
+    if focus:
         prompt = (
             f"{prompt}\n\nThe user explicitly requested this review with the following "
             f"focus — prioritize it over the general instructions above:\n{focus}"

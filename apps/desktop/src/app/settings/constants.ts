@@ -642,6 +642,9 @@ export const FIELD_LABELS: Record<string, string> = defineFieldCopy({
     protectLastN: 'Protected Recent Messages'
   },
   auxiliary: {
+    backgroundReview: {
+      level: 'Auto-learning'
+    },
     compression: {
       timeout: 'Compression model timeout (s)'
     }
@@ -864,6 +867,7 @@ export const SECTIONS: DesktopConfigSection[] = [
     keys: [
       'memory.memory_enabled',
       'memory.user_profile_enabled',
+      'auxiliary.background_review.level',
       'memory.memory_char_limit',
       'memory.user_char_limit',
       'memory.provider',

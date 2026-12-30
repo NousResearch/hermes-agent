@@ -1007,6 +1007,9 @@ export const jaOverrides = {
         protectLastN: '保護する直近メッセージ'
       },
       auxiliary: {
+        backgroundReview: {
+          level: '自動学習'
+        },
         compression: {
           timeout: '圧縮モデルのタイムアウト（秒）'
         }
@@ -2917,6 +2920,7 @@ export const jaOverrides = {
       '/wake': 'デスクトップのウェイクワード検出を制御 [on|off|status]',
       '/tools': 'エージェントが使えるツールを切り替え',
       '/memory': '保留中のメモリ書き込みを確認し、承認を切り替え',
+      '/autolearn': 'Hermes が記憶とスキルを自動保存する積極度を表示または設定',
       '/bundles': 'スキルバンドルを一覧表示',
       '/pet': 'petdex マスコットを切り替え',
       '/hatch': '新しいペットを生成',

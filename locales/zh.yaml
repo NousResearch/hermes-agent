@@ -1754,6 +1754,8 @@ slash:
     description: "搜索、安装、查看或管理技能"
   memory:
     description: "审阅待写入的记忆 / 开关审批门控"
+  autolearn:
+    description: "显示或设置 Hermes 自动保存记忆与技能的积极程度"
   bundles:
     description: "列出技能包（为多个技能提供 /<name> 别名）"
   pet:

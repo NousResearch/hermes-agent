@@ -161,6 +161,7 @@ export const zhHantChat = {
       '/wake': '控制桌面的喚醒詞監聽器 [on|off|status]',
       '/tools': '管理工具',
       '/memory': '檢視待處理的記憶寫入，或切換核准閘門',
+      '/autolearn': '顯示或設定 Hermes 自動儲存記憶與技能的積極程度',
       '/bundles': '列出技能套件（可用 /<name> 作為多個技能的別名）',
       '/pet': '切換或領養 petdex 吉祥物（/pet、/pet list、/pet boba）',
       '/hatch': '產生新的寵物（開啟寵物產生器）',

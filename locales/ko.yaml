@@ -1754,6 +1754,8 @@ slash:
     description: "스킬 검색, 설치, 확인 또는 관리"
   memory:
     description: "대기 중인 메모리 쓰기 리뷰 / 승인 게이트 전환"
+  autolearn:
+    description: "Hermes가 메모리와 스킬을 스스로 저장하는 적극성을 표시하거나 설정"
   bundles:
     description: "스킬 번들 목록 (여러 스킬을 묶은 /<name> 별칭)"
   pet:

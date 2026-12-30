@@ -487,7 +487,7 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
     result: dict[str, Any] = {
         "status": "error", "stdout": captured_stream(cell_payload, "stdout"), "stderr": captured_stream(cell_payload, "stderr"),
         "traceback": cell_payload.get("traceback", ""), "tool_calls_made": tool_call_counter[0], "kernel": kernel_info,
-        "tool_errors": tool_errors_since(tool_call_log),
+        "tool_errors": tool_errors_since(tool_call_log), "stdout_clipped": bool(cell_payload.get("stdout_clipped")),
     }
     if cell_status not in ("ok", "exit"):
         result["in_flight"] = in_flight or in_flight_fields(tool_call_log)
@@ -507,7 +507,6 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
     kernel.execution_count = kernel_info["execution_count"] = int(cell_payload.get("execution_count", 0) or 0)
     if cell_status in ("ok", "exit"):
         result["status"] = "success"
-    result["stdout_clipped"] = bool(cell_payload.get("stdout_clipped"))
     result["stderr_clipped"] = bool(cell_payload.get("stderr_clipped"))
     if state_reset:
         kernel_info["state_reset"] = True

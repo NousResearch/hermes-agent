@@ -769,8 +769,9 @@ def run_import(args) -> Optional[int]:
             try:
                 from hermes_cli.profiles import (
                     create_wrapper_script, check_alias_collision,
-                    _is_wrapper_dir_in_path, _get_wrapper_dir, _wrapper_dir_path_hint,
+                    _is_wrapper_dir_in_path, _get_wrapper_dir,
                 )
+                from hermes_cli.profiles_config import _wrapper_dir_path_hint
                 for entry in sorted(profiles_dir.iterdir()):
                     if not entry.is_dir():
                         continue
@@ -795,8 +796,7 @@ def run_import(args) -> Optional[int]:
                         print(f"  Profile aliases skipped:  {', '.join(skipped)}")
                     if not _is_wrapper_dir_in_path():
                         print(f"\n  Note: {_get_wrapper_dir()} is not in your PATH.")
-                        for line in _wrapper_dir_path_hint():
-                            print(line)
+                        print("\n".join(_wrapper_dir_path_hint()))
             except ImportError:
                 # hermes_cli.profiles might not be available (fresh install)
                 if any(profiles_dir.iterdir()):

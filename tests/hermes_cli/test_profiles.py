@@ -1903,10 +1903,11 @@ def test_count_skills_publishes_timestamp_after_the_walk(tmp_path, monkeypatch):
 def test_wrapper_dir_path_hint_is_platform_specific():
     """The not-in-PATH hint must speak the user's shell: PowerShell / the user
     Path variable on Windows, bash/zsh config elsewhere (#175996 item 1)."""
-    win = "\n".join(profiles._wrapper_dir_path_hint("win32"))
+    from hermes_cli.profiles_config import _wrapper_dir_path_hint
+    win = "\n".join(_wrapper_dir_path_hint("win32"))
     assert "bashrc" not in win and "export PATH" not in win
     assert "PowerShell" in win
     assert str(profiles._get_wrapper_dir()) in win
-    posix = "\n".join(profiles._wrapper_dir_path_hint("linux"))
+    posix = "\n".join(_wrapper_dir_path_hint("linux"))
     assert "~/.bashrc or ~/.zshrc" in posix
     assert 'export PATH="$HOME/.local/bin:$PATH"' in posix

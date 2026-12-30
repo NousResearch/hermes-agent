@@ -84,6 +84,13 @@ from agent.compaction.persistence.store import (
     UNREAD_ROWS_BLOCK, _active_watermark, _capture_authoritative_cooldown_under_lease, _checkpoint_blocked,
     _checkpoint_incapable, _cover_unseen_rows, held_history_predates_commit, held_watermark,
 )
+# Rolling-update shims: the previous release's modules import these from this hub at call time (e.g. its
+# ``runtime_bridge._sync_persisted_markers``), and a process updated in place may hold those modules while
+# loading this one. Current callers import them from their owners. Retire with the other update shims.
+from agent.compaction.attempt import _COMPRESSOR_COOLDOWN_STATE_FIELDS, _caller_attempt_is_current
+from agent.compaction.transcript_anchors import (
+    _PRUNED_SKILL_RELOAD_NOTICE_HEADER, _stamp_scoped_twins, conversation_history_after_compression,
+)
 
 logger = logging.getLogger(__name__)
 

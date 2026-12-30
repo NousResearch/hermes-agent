@@ -709,9 +709,13 @@ class HandoffAndInflightMixin:
             # No handoff was emitted — nothing reordered the instruction.
             return compressed
 
+        from agent.compaction.row_kinds import is_real_user_message
+
         for msg in compressed[carrier_idx + 1:]:
-            if self._is_real_user_turn(msg):
-                # A real request already follows the summary (a runtime nudge is not one).
+            # A real text request already follows the summary. A runtime nudge is not one, and neither is a
+            # captionless image: it stays in the tail but carries no words to stand in for the request.
+            # ``is_real_user_message`` rechecks scaffolding beside an older cached ``cut_plan`` predicate.
+            if self._is_real_user_turn(msg) and is_real_user_message(msg):
                 return compressed
 
         carrier = compressed[carrier_idx]
@@ -896,7 +900,7 @@ class HandoffAndInflightMixin:
             if role == "assistant":
                 if _closes_turn(msg):
                     return None
-            elif role == "user" and cls._is_real_user_turn(msg):
+            elif role == "user" and cls._is_real_user_turn(msg) and is_real_user_message(msg):
                 own = _request_units(cls._turn_request_text(msg))
                 units[:0] = own
                 sources.insert(0, msg)

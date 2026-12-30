@@ -11,6 +11,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from agent.compaction import cut_plan, row_kinds
+from agent.message_metadata import MERGED_TURN_PREFIX
 from agent.compaction._scaffolding import is_user_role_scaffolding
 from agent.conversation_loop import _get_continuation_prompt
 from session_rules import turns
@@ -22,8 +23,9 @@ _RUNTIME_SEEDS = (
     turns._LEGACY_LENGTH_CONTINUATION_NETWORK_STUB,
     turns._LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX + "(write_file) was too large",
     _get_continuation_prompt(True, ["write_file"]),
-    "[System: Your previous response was truncated",
-    "[System: The previous response was cut off",
+    # Older tail wordings: recognized while the bracket closes the whole text.
+    "[System: Your previous response was truncated. Please continue.]",
+    "[System: The previous response was cut off by the provider. Resume the task.]",
     turns._CODEX_INCOMPLETE_NUDGE,
     turns._CODEX_ACK_CONTINUATION_NUDGE,
     turns._DEGENERATE_FINAL_NUDGE,
@@ -76,3 +78,33 @@ def test_a_producer_flagged_row_is_never_a_person_to_compaction(flag: str) -> No
     assert is_user_role_scaffolding(row)
     assert not row_kinds.is_real_user_message(row)
     assert not cut_plan.is_real_user_turn(row)
+
+
+_NUDGES = (
+    turns._LENGTH_CONTINUATION_OUTPUT_LIMIT,
+    turns._LENGTH_CONTINUATION_NETWORK_STUB,
+    turns._LEGACY_LENGTH_CONTINUATION_NETWORK_STUB,
+    "[System: Your previous response was truncated. Please continue.]",
+)
+
+
+@given(nudge=st.sampled_from(_NUDGES), stamp=st.sampled_from(_TIMESTAMPS),
+       question=st.from_regex(r"[a-z][a-z ,.?]{0,30}", fullmatch=True), sep=st.sampled_from((" ", "\n", "\n\n")))
+def test_words_typed_after_a_quoted_nudge_keep_the_row_a_person(nudge, stamp, question, sep) -> None:
+    row = {"role": "user", "content": stamp + nudge + sep + question}
+    assert not any(_verdicts(row).values()), _verdicts(row)
+    assert turns.user_row_provenance(row).human_text.endswith(question)
+
+
+def test_a_merged_part_quoting_a_nudge_keeps_its_question() -> None:
+    first = turns._LENGTH_CONTINUATION_OUTPUT_LIMIT
+    second = turns._LENGTH_CONTINUATION_OUTPUT_LIMIT + " why do I see this?"
+    row = {"role": "user", "content": first + "\n\n" + second, MERGED_TURN_PREFIX: first}
+    verdict = turns.user_row_provenance(row)
+    assert verdict.has_merged_human and verdict.human_text == second
+    assert not any(_verdicts(row).values()), _verdicts(row)
+
+
+def test_an_unclosed_or_reopened_bracket_is_not_a_nudge() -> None:
+    for text in ("[System: The previous response was cut off, why [x]", "[System: Your previous response was truncated"):
+        assert not turns.is_runtime_user_text(text), text

@@ -75,6 +75,8 @@ from agent.compaction.stubs import (
     unfinished_outcome,
 )
 from agent.compaction.transcript_anchors import _PRUNED_SKILL_RELOAD_NOTICE_HEADER
+# Rechecked beside ``self._is_real_user_turn``: an older cached ``assembly``/``cut_plan`` predicate omits it.
+from agent.compaction._scaffolding import is_user_role_scaffolding
 from agent.compaction.protocols import MessageRoleReader, MessageWatermarkReader, class_provides
 from agent.compaction.summary_input import TYPED_TURNS_POINTER, typed_summary_messages
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
@@ -1250,7 +1252,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         skill body are not the user's words, so they never fill the sample (``_typed_user_text``)."""
         for message in reversed(messages):
             # The summary input's own test: notices, background results, nudges and snapshots are not the user.
-            if not self._is_real_user_turn(message):
+            if not (self._is_real_user_turn(message) and not is_user_role_scaffolding(message)):
                 continue
             typed = typed_ask_text(message) or _typed_user_text(_turns._content_text_for_contains(message.get("content")))
             if typed.strip():
@@ -1305,7 +1307,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             # Typed rows (async-delegation results, notices; not /steer) and flagged nudges are not user input.
             typed_turns = typed_summary_messages(
                 turns_to_summarize, records, slices,
-                self._is_real_user_turn,
+                lambda m: self._is_real_user_turn(m) and not is_user_role_scaffolding(m),
                 self._render_tool_args_for_summary, recovery_hint=searchable,
             )
             content_to_summarize = TYPED_TURNS_POINTER

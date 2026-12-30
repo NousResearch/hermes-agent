@@ -242,10 +242,11 @@ _LEGACY_LENGTH_CONTINUATION_NETWORK_STUB = (
 )
 # The dropped-tools variant interpolates tool names; matched by prefix.
 _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX = "[System: Your previous tool call "
-# Every other length-continuation nudge (the three above included) opens with one of these. Matched by
-# prefix, so a nudge carrying appended text or an older tail wording still reads as runtime scaffolding.
-_LENGTH_CONTINUATION_TRUNCATED_PREFIX = "[System: Your previous response was truncated"
-_LENGTH_CONTINUATION_CUT_OFF_PREFIX = "[System: The previous response was cut off"
+# A truncated/cut-off nudge in any tail wording (the three above and older ones): the whole text must be that
+# one bracketed block, so user words typed after a quoted nudge keep the row a person's turn.
+LENGTH_CONTINUATION_NUDGE = re.compile(
+    r"\[System: (?:Your previous response was truncated|The previous response was cut off)[^\[\]]*\]"
+)
 
 
 # Codex/Responses turns that returned only internal reasoning: a bare retry would be
@@ -584,14 +585,15 @@ def is_runtime_user_text(content: Any) -> bool:
     text = strip_leading_timestamp_prefixes(_content_text_for_contains(content).lstrip()).strip()
     if not text:
         return False
-    return _LEGACY_BACKGROUND_NOTICE.match(text) is not None or text in {
+    if _LEGACY_BACKGROUND_NOTICE.match(text) or LENGTH_CONTINUATION_NUDGE.fullmatch(text):
+        return True
+    return text in {
         COMPRESSION_CONTINUATION_USER_CONTENT, _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT,
         MAX_ITERATIONS_SUMMARY_REQUEST, _CODEX_INCOMPLETE_NUDGE, _CODEX_ACK_CONTINUATION_NUDGE,
         _DEGENERATE_FINAL_NUDGE, _DROPPED_TOOLCALL_NUDGE_CONTENT, _EMPTY_TOOL_RESPONSE_NUDGE,
     } or text.startswith((
         _BACKGROUND_PROCESS_NOTIFICATION_PREFIX, HOOK_WAKE_PREFIX, TODO_INJECTION_HEADER + "\n",
-        _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX, _LENGTH_CONTINUATION_TRUNCATED_PREFIX,
-        _LENGTH_CONTINUATION_CUT_OFF_PREFIX, *EXTRA_RUNTIME_USER_PREFIXES,
+        _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX, *EXTRA_RUNTIME_USER_PREFIXES,
     ))
 
 

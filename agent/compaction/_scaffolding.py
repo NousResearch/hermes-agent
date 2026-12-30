@@ -38,6 +38,16 @@ try:
     from tools.todo_tool import TODO_INJECTION_FOOTER
 except ImportError:
     TODO_INJECTION_FOOTER = "[End of preserved task list]"
+try:
+    from session_rules.turns import LENGTH_CONTINUATION_NUDGE
+except ImportError:  # a cached ``turns`` that matched only the current nudge wordings, exactly
+    LENGTH_CONTINUATION_NUDGE = re.compile(
+        r"\[System: (?:Your previous response was truncated|The previous response was cut off)[^\[\]]*\]"
+    )
+# Runtime openings a cached pre-provenance ``turns`` may not know; the current ``turns`` owns these markers.
+_PRE_PROVENANCE_RUNTIME_PREFIXES = (
+    "[System: Your previous tool call ", "[IMPORTANT: Background process ", HOOK_WAKE_PREFIX,
+)
 
 def _message_text(message: Any) -> str:
     content = message.get("content") if isinstance(message, dict) else None
@@ -65,11 +75,13 @@ def is_user_role_scaffolding(message: dict) -> bool:
     """A runtime row in the user role: its producer flag, a lone task-list snapshot, or what
     ``session_rules.turns.user_row_provenance`` (the one owner of runtime text) calls synthetic."""
     if user_row_provenance is None:
-        # A cached pre-provenance ``session_rules.turns``: flags and the hook-wake marker it predates.
+        # A cached pre-provenance ``session_rules.turns``: flags and the runtime text it may not recognize.
         if has_scaffolding_flag(message):
             return True
         text = strip_leading_timestamp_prefixes(_message_text(message).lstrip()).strip()
-        return text.startswith(HOOK_WAKE_PREFIX) or _TODO_HEADER_LINE.match(text) is not None
+        if text.startswith(_PRE_PROVENANCE_RUNTIME_PREFIXES):
+            return True
+        return _is_lone_runtime_block(text)
     verdict = user_row_provenance(message)
     if verdict.is_synthetic and not verdict.is_summary:
         return True
@@ -77,8 +89,12 @@ def is_user_role_scaffolding(message: dict) -> bool:
         return False
     if has_scaffolding_flag(message):
         return True
-    text = strip_leading_timestamp_prefixes(verdict.human_text.lstrip()).strip()
-    return _TODO_HEADER_LINE.match(text) is not None
+    return _is_lone_runtime_block(strip_leading_timestamp_prefixes(verdict.human_text.lstrip()).strip())
+
+
+def _is_lone_runtime_block(text: str) -> bool:
+    """A task-list snapshot, or a length-continuation nudge in a tail wording a cached ``turns`` predates."""
+    return _TODO_HEADER_LINE.match(text) is not None or LENGTH_CONTINUATION_NUDGE.fullmatch(text) is not None
 
 
 # A footer closes the block only on a line of its own, and ``close_todo_snapshot`` indents any such

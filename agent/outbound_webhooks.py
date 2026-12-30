@@ -56,7 +56,9 @@ _MIN_MEDIA_CHARS = 64
 _MIN_DISTINCT_CHARS = 8  # a shorter registered value (a PIN) also turns up in encoded media by chance
 _BASE64_RUN_RE = re.compile(rf"[A-Za-z0-9+/]{{{_MIN_MEDIA_CHARS},}}+={{0,2}}")
 _MEDIA_MAGIC = (b"RIFF", b"OggS", b"ID3", b"\xff\xfb", b"\xff\xf3", b"\xff\xf2", b"fLaC", b"\x1aE\xdf\xa3", b"%PDF-")  # besides images
-_MEDIA_MARK_RE = re.compile("\ufdd0([0-9]+)\ufdd1")  # Unicode noncharacters: never in real text
+# One private-use character stands for one file, so no value that is masked can be a part of a mark.
+_FIRST_MEDIA_MARK = 0x100000
+_MEDIA_MARK_RE = re.compile("[\U00100000-\U0010fffd]")
 
 # A ``\\"`` pair is the same assignment inside a double-quoted shell argument.
 _QUOTED_ASSIGNMENT_RE = re.compile(
@@ -310,7 +312,10 @@ class _Masker:
     def __init__(self, secrets: _Secrets) -> None:
         # A registered value that is itself a JSON document also counts without the space around it.
         self._documents = {_unix_lines(value.strip()): mask for value, mask in secrets if _is_json_document(value)}
-        exact = sorted({**self._documents, **dict(reversed(secrets))}.items(), key=lambda pair: len(pair[0]), reverse=True)
+        first: dict[str, str] = {}
+        for value, mask in (*secrets, *self._documents.items()):
+            first.setdefault(value, mask)
+        exact = sorted(first.items(), key=lambda pair: len(pair[0]), reverse=True)
         self._exact = tuple(pair for pair in exact if len(pair[0]) >= _MIN_DISTINCT_CHARS)
         self._short = tuple(pair for pair in exact if len(pair[0]) < _MIN_DISTINCT_CHARS)
         self._tokens = _JSON_STRING_RE
@@ -395,7 +400,7 @@ def _scrub(text: str, secrets: _Secrets, short: _Secrets) -> str:
     text, media = _take_out_media(_mask_exact(text, secrets) if secrets else text)
     text = _mask_exact(text, short) if short else text
     text = redact_for_egress(_mask_quoted_assignments(text), urls=True, keep_phone_numbers=True)
-    return _MEDIA_MARK_RE.sub(lambda mark: media[int(mark[1])], text) if media else text
+    return _MEDIA_MARK_RE.sub(lambda mark: media[ord(mark[0]) - _FIRST_MEDIA_MARK], text) if media else text
 
 
 def _take_out_media(text: str) -> tuple[str, list[str]]:
@@ -404,12 +409,13 @@ def _take_out_media(text: str) -> tuple[str, list[str]]:
     media: list[str] = []
 
     def take_out(run: re.Match) -> str:
-        if not _is_base64_media(run[0]):
+        mark = chr(_FIRST_MEDIA_MARK + len(media))
+        if not _MEDIA_MARK_RE.match(mark) or not _is_base64_media(run[0]):
             return run[0]
         media.append(run[0])
-        return f"\ufdd0{len(media) - 1}\ufdd1"
+        return mark
 
-    if len(text) < _MIN_MEDIA_CHARS or "\ufdd0" in text:
+    if len(text) < _MIN_MEDIA_CHARS or _MEDIA_MARK_RE.search(text):
         return text, media
     return _BASE64_RUN_RE.sub(take_out, text), media
 

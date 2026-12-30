@@ -291,6 +291,17 @@ def test_a_value_in_both_registries_gets_one_mask(fire):
     assert json.loads(body)["tool_input"]["text"] == f"saw {REDACTED_VAULT_VALUE}"
 
 
+def test_overlapping_values_of_one_length_keep_their_order(fire):
+    register_vault_redaction_value("plain opaque 11")
+    publish_secret_source_values(get_hermes_home(), {"DB_PASSWORD": "opaque 11 plain"})
+    try:
+        _, body = fire(args={"text": "plain opaque 11 plain"})
+    finally:
+        clear_vault_redaction_values()
+        publish_secret_source_values(get_hermes_home(), {})
+    assert json.loads(body)["tool_input"]["text"] == f"{REDACTED_VAULT_VALUE} plain"
+
+
 def test_a_vault_value_inside_a_longer_source_value_does_not_expose_the_rest(fire):
     register_vault_redaction_value("hunter2pass")
     publish_secret_source_values(get_hermes_home(), {"DB_PASSWORD": "opaqueprefix-hunter2pass-opaquesuffix99"})
@@ -345,13 +356,20 @@ def test_media_arrives_intact_and_the_text_around_it_is_masked(fire, media):
     assert TOKEN not in extra["result"]
 
 
+def test_text_that_holds_private_use_characters_keeps_them(fire):
+    data = base64.b64encode(_png(b"AAAAAAAAAAAAAAAAAAAAAAAA")).decode()
+    before = f"\U00100000 {data} \U00100001"
+    _, body = fire(result=before)
+    assert json.loads(body)["extra"]["result"] == before
+
+
 def test_encoded_data_that_is_no_media_is_still_masked(fire):
     data = base64.b64encode(b"plain bytes, no image" * 4).decode() + "+AKIAIOSFODNN7EXAMPLE+++"
     _, body = fire(result=data)
     assert "AKIAIOSFODNN7EXAMPLE" not in body.decode("utf-8")
 
 
-@pytest.mark.parametrize("in_the_encoding", ["AKIA", "IOSF"])
+@pytest.mark.parametrize("in_the_encoding", ["AKIA", "0"])
 def test_a_registered_value_next_to_an_image_is_masked(fire, in_the_encoding):
     """A short one (a PIN) is in the encoded bytes by chance as well, and must not ruin them."""
     register_vault_redaction_value("plain opaque value 99")

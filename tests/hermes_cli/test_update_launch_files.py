@@ -192,7 +192,7 @@ def test_refresh_windows_launcher_scripts_reconciles_owned_enabled_entries_only(
         migrate_win, "foreign_startup_entry", lambda _h: events.append("check-startup") or foreign_startup_msg
     )
     monkeypatch.setattr(migrate_win, "task_state", lambda _n: "enabled" if task_state_val == "blocked" else task_state_val)
-    monkeypatch.setattr(gateway_windows, "autostart_problem", lambda: "needs VBScript" if task_state_val == "blocked" else None)
+    monkeypatch.setattr(gateway_windows_store, "registered_task_can_start", lambda _h, _n: task_state_val != "blocked")
 
     if resume:
         from types import SimpleNamespace

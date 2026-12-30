@@ -379,11 +379,15 @@ def runs_store_launcher(home: Path, task_name: str) -> bool:
     from an install outside the package: its update must not take auto-start over from the Store app."""
     if is_packaged_program(_python()):
         return False
-    launcher, _command = _registered_launcher_info(home, task_name)
-    if launcher is None:  # a task Windows does not describe: judge the files it may run
-        base = home / "gateway-service" / _w()._sanitize_filename(task_name)
-        launcher = next((path for suffix in (LAUNCHER_SUFFIX, ".vbs")
-                         if (path := base.with_name(base.name + suffix)).exists()), base)
+    launcher, command = _registered_launcher_info(home, task_name)
+    if launcher is not None and command is not None:
+        return _starts_store_alias(launcher)
+    # Windows does not describe the task, or a legacy entry names no program: judge each file it may run.
+    base = home / "gateway-service" / _w()._sanitize_filename(task_name)
+    return any(_starts_store_alias(base.with_name(base.name + suffix)) for suffix in (LAUNCHER_SUFFIX, ".vbs"))
+
+
+def _starts_store_alias(launcher: Path) -> bool:
     try:
         text = launcher_text(read_definition(launcher))
         if launcher.name.lower().endswith(LAUNCHER_SUFFIX):
@@ -394,6 +398,12 @@ def runs_store_launcher(home: Path, task_name: str) -> bool:
     except (OSError, ValueError):
         return False
     return alias is not None and alias_present(alias)
+
+
+def registered_task_can_start(home: Path, task_name: str) -> bool:
+    """Whether the registered task can reach the gateway at sign-in, so nothing beside it is needed."""
+    registered, _command = _registered_launcher_info(home, task_name)
+    return autostart_problem() is None and not launcher_blocked(home, task_name, launcher_path=registered)
 
 
 def _exists(program: str) -> bool:

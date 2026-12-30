@@ -120,6 +120,12 @@ def test_a_script_update_leaves_the_store_apps_working_login_item_alone(store, m
     monkeypatch.setattr(gateway_windows, "get_task_name", lambda: name)
     monkeypatch.setattr(gateway_windows, "get_task_script_path", lambda: cmd)
     monkeypatch.setattr(gateway_windows, "_assert_windows", lambda: None)
+    # A leftover Startup .vbs, whose launcher may be gone, must not stand in for the undescribed task.
+    startup = tmp_path / "Startup"
+    startup.mkdir()
+    (startup / f"{name}.vbs").write_text("leftover", encoding="utf-16")
+    monkeypatch.setattr(gateway_windows, "get_startup_entry_path", lambda: startup / f"{name}.lnk")
+    monkeypatch.setattr(gateway_windows, "_legacy_startup_entry_path", lambda: startup / f"{name}.cmd")
     replaced = []
     monkeypatch.setattr(gateway_windows, "reconcile_scheduled_task", replaced.append)
     monkeypatch.setattr(migrate_win, "task_state", lambda _name: "enabled")
@@ -130,6 +136,24 @@ def test_a_script_update_leaves_the_store_apps_working_login_item_alone(store, m
     after = {path.name: path.read_bytes() for path in cmd.parent.iterdir()}
     assert (after == before) is alias_on
     assert replaced == ([] if alias_on or not described else [name])
+
+
+@pytest.mark.parametrize("vbscript, python_exists, starts", [(True, True, True), (True, False, False), (False, True, False)])
+def test_a_legacy_task_that_cannot_run_is_not_a_working_login_item(store, monkeypatch, tmp_path, vbscript, python_exists, starts):
+    """An update removes Startup entries beside a task only when that task reaches the gateway."""
+    as_unpackaged(monkeypatch)
+    python = tmp_path / "venv" / "python.exe"
+    python.parent.mkdir()
+    if python_exists:
+        python.touch()
+    vbs = tmp_path / "Hermes_Gateway.vbs"
+    monkeypatch.setattr(gateway_windows, "_hermes_home", lambda: store.home)
+    monkeypatch.setattr(gateway_windows, "get_task_name", lambda: "Hermes_Gateway")
+    monkeypatch.setattr(gateway_windows_store, "vbs_runtime_available", lambda: vbscript)
+    monkeypatch.setattr(gateway_windows_store, "_registered_launcher_info", lambda _home, _name: (vbs, "wscript.exe"))
+    monkeypatch.setattr(gateway_windows_store, "_read_launcher_file", lambda path: (path, str(store.home), str(python)))
+
+    assert gateway_windows_store.registered_task_can_start(store.home, "Hermes_Gateway") is starts
 
 
 def _script_install(store, monkeypatch, tmp_path, python_exists=True):

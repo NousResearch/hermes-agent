@@ -56,6 +56,8 @@ def _relative_name(root: Path, working_dir: str, path: str) -> str:
     """``path`` (absolute or relative) as its name under ``root``. No ``..`` and no symlink below the
     root: git tracks the link itself, so the file it points at has no versions under this name."""
     raw = Path(path)
+    if raw.parts[:1] == ("~",):  # a chat may name its file ``~/notes.md``: this host's own home, as the file reads do
+        raw = raw.expanduser()
     if "\0" in path or ".." in raw.parts:
         raise FileVersionError("This is not a valid file path.")
     if raw.is_absolute():

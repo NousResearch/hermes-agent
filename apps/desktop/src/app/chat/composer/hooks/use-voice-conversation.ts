@@ -5,7 +5,6 @@ import { type ResolvedOwner, resolveOwnerNow } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { IncrementalSpeechSentenceBuffer } from '@/lib/speech-text'
 import { syncSttLease, VOICE_INPUT_LEASE } from '@/lib/stt-lease'
-import { startThinkingSound, stopThinkingSound } from '@/lib/thinking-sound'
 import { cachedVoiceAck, warmVoiceAcks } from '@/lib/voice-ack-cache'
 import { audibleSpeechBetween } from '@/lib/voice-audible-speech'
 import { monitorSpeechDuringPlayback } from '@/lib/voice-barge-in'
@@ -32,7 +31,7 @@ import type { VoicePrompts } from '@/store/voice-prompts'
 import { useComposerScope } from '../scope'
 
 import { type MicRecording, useMicRecorder } from './use-mic-recorder'
-import { useVoiceAcknowledgement } from './use-voice-acknowledgement'
+import { useVoiceAcknowledgement, useVoiceThinkingSound } from './use-voice-acknowledgement'
 import {
   type ConversationListener,
   createConversationListener,
@@ -46,6 +45,7 @@ import {
   type PendingVoiceResponse,
   useSpokenReply
 } from './voice-conversation-speech'
+import { type QuietCount, quietOver, quietTakeMs } from './wake-call-quiet'
 
 export type ConversationStatus = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking'
 
@@ -61,6 +61,10 @@ interface VoiceConversationOptions {
    *  Fired when the user speaks while the model is still generating. */
   onInterrupt?: () => Promise<void> | void
   onStopWord?: () => void
+  /** End the call once nobody has spoken for this long (wake-call-quiet.ts); null: never. */
+  quietLimitMs?: null | number
+  /** The quiet limit was reached: the call is over. */
+  onQuietEnd?: () => void
   /** Hand words said while a turn runs to that turn (a side question, "how's it going?") instead of
    *  interrupting it; false when the turn refused them. */
   onAside?: (text: string) => Promise<boolean> | boolean
@@ -242,6 +246,8 @@ export function useVoiceConversation({
   onFatalError,
   onInterrupt,
   onStopWord,
+  quietLimitMs = null,
+  onQuietEnd,
   onAside,
   onSubmit,
   beginSpokenLine,
@@ -321,6 +327,8 @@ export function useVoiceConversation({
   onAsideRef.current = onAside
   const voicePromptsRef = useRef(voicePrompts)
   voicePromptsRef.current = voicePrompts
+  // The call's quiet limit and how long nobody has spoken (wake-call-quiet.ts).
+  const quietRef = useRef<QuietCount>({ limitMs: quietLimitMs, onEnd: onQuietEnd, since: null })
   // The card asked aloud (its key): the next utterance answers it.
   const askedPromptRef = useRef<null | string>(null)
 
@@ -373,7 +381,9 @@ export function useVoiceConversation({
     onSubmitRef.current = onSubmit
     onStopWordRef.current = onStopWord
     beforeMicOpenRef.current = beforeMicOpen
-  }, [beforeMicOpen, onInterrupt, onStopWord, onSubmit])
+    quietRef.current.limitMs = quietLimitMs
+    quietRef.current.onEnd = onQuietEnd
+  }, [beforeMicOpen, onInterrupt, onQuietEnd, onStopWord, onSubmit, quietLimitMs])
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
@@ -388,6 +398,10 @@ export function useVoiceConversation({
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     busyRef.current = busy
+    // Hermes' work is not quiet: the count stops with it and starts over when it is done. Nor is a
+    // user still being heard over it.
+    const waiting = !busy && statusRef.current === 'listening' && !bargeCapturePendingRef.current
+    quietRef.current.since = waiting ? Date.now() : null
   }, [busy])
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
@@ -523,6 +537,18 @@ export function useVoiceConversation({
       return
     }
 
+    if ($voicePlayback.get().status === 'speaking') {
+      // Hermes is talking (a card asked aloud): that is not quiet.
+      quietRef.current.since = null
+    } else if (quietOver(quietRef.current, Date.now())) {
+      // Nobody spoke for the call's limit: it ends, as it does on a spoken "stop".
+      dropSpeechSession()
+      setStatus('idle')
+      quietRef.current.onEnd?.()
+
+      return
+    }
+
     if (rearm) {
       pendingStartRef.current = true
     }
@@ -599,9 +625,8 @@ export function useVoiceConversation({
 
         if (!isTranscribable(result, forceTranscribe) || !onTranscribeAudio) {
           take?.cancel()
-          resumeAfterEmptyTake(
-            enabledRef.current && !mutedRef.current && !busyRef.current && statusRef.current !== 'speaking'
-          )
+          // Also when the take ended in a typed turn: the listen waits for that work to be done.
+          resumeAfterEmptyTake(enabledRef.current && !mutedRef.current && statusRef.current !== 'speaking')
 
           return
         }
@@ -621,6 +646,9 @@ export function useVoiceConversation({
 
             return
           }
+
+          // Someone spoke.
+          quietRef.current.since = null
 
           if (consumeStopPhrase(transcript)) {
             return
@@ -657,9 +685,15 @@ export function useVoiceConversation({
             return
           }
 
+          // Someone spoke, though their words are lost: they get the whole limit to say them again.
+          if (result.heardSpeech) {
+            quietRef.current.since = null
+          }
+
           notifyError(error, voiceCopy.transcriptionFailed)
 
-          if (enabledRef.current && !mutedRef.current && !busyRef.current) {
+          // Also when a typed turn is running: the listen waits for that work to be done.
+          if (enabledRef.current && !mutedRef.current) {
             pendingStartRef.current = true
           }
 
@@ -712,6 +746,9 @@ export function useVoiceConversation({
     const conversation = conversationRef.current
 
     if (!conversation || !enabledRef.current || mutedRef.current || busyRef.current) {
+      // A call that begins while Hermes works listens when the work is done.
+      pendingStartRef.current = Boolean(conversation) && busyRef.current
+
       return
     }
 
@@ -744,6 +781,7 @@ export function useVoiceConversation({
 
       take = listener.beginTake(conversation.owner)
       takeRef.current = take
+      const openedAt = Date.now()
       // VAD tuning mirrors `speech.voice.mode` defaults so the browser loop matches the CLI.
       // The hold is the take's: adaptive on the live transcript while STT streams, else
       // `voice.silence_duration` (seeded by useHermesConfig) when the user set it, else the
@@ -752,7 +790,9 @@ export function useVoiceConversation({
         mic,
         silenceLevel: 0.075,
         silenceMs: take.holdMs,
-        idleSilenceMs: stopPendingRef.current ? STOP_FOLLOW_UP_MS : IDLE_LISTEN_MS,
+        idleSilenceMs: stopPendingRef.current
+          ? STOP_FOLLOW_UP_MS
+          : quietTakeMs(quietRef.current, IDLE_LISTEN_MS, openedAt),
         onSpeechStart: take.speechStarted,
         onPcm: take.pushPcm,
         onError: error => {
@@ -780,6 +820,7 @@ export function useVoiceConversation({
       }
 
       setStatus('listening')
+      quietRef.current.since ??= openedAt
       // Same warm-up as push-to-talk dictation: a cold local model loads while
       // the user speaks instead of inside the transcription timeout (#105955).
       // Sent on every listening start: the idle watcher may have evicted the
@@ -1479,6 +1520,7 @@ export function useVoiceConversation({
     const owner = resolveOwnerNow(pinned ?? ownerRef.current)
     conversationRef.current = { owner, speaks: true, warmup: Promise.resolve() }
     stopPendingRef.current = false
+    quietRef.current.since = null
     listener.probeStreaming(owner)
     whenCallCannotSpeak(conversationRef)
     void warmVoiceAcks([voiceCopy.ackCode, voiceCopy.ackDefault, voiceCopy.ackWeb], owner, { fresh: true })
@@ -1566,6 +1608,7 @@ export function useVoiceConversation({
 
     if (next) {
       // Muted means no audio leaves the device: the shared mic closes too and reopens on unmute.
+      quietRef.current.since = null
       clearTurnTimeout()
       releaseCapture()
       setStatus('idle')
@@ -1600,35 +1643,7 @@ export function useVoiceConversation({
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true })
   }, [enabled, stopTurn])
 
-  // Ambient "thinking" sound: while the agent works (status 'thinking') no
-  // audio flows, which reads as dead air mid-conversation. Calm bubble blips
-  // fill the gap; they stop the INSTANT speech starts, the mic re-arms, or the
-  // conversation ends. Gated by voice.thinking_sound + the shared sound mute.
-  // They wait for the acknowledgement's decision and never follow a spoken one:
-  // "Checking that now." then blips would be two fillers for one wait.
-  useEffect(() => {
-    if (!enabled || muted || (status !== 'thinking' && status !== 'speaking')) {
-      stopThinkingSound()
-
-      return undefined
-    }
-
-    // 'speaking' starts with the reply's first text; the blips hold until its audio does.
-    const follow = () =>
-      $ackPhase.get() === 'skipped' && (status === 'thinking' || $voicePlayback.get().status !== 'speaking')
-        ? startThinkingSound()
-        : stopThinkingSound()
-
-    follow()
-    const unsubscribePlayback = $voicePlayback.listen(follow)
-    const unsubscribePhase = $ackPhase.listen(follow)
-
-    return () => {
-      unsubscribePlayback()
-      unsubscribePhase()
-      stopThinkingSound()
-    }
-  }, [$ackPhase, enabled, muted, status])
+  useVoiceThinkingSound($ackPhase, enabled, muted, status)
 
   // A card the turn is blocked on is asked out loud once, between other speech.
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- records which card was asked (a key), not an atom mirror

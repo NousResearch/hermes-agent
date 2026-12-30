@@ -100,7 +100,7 @@ type KanbanMessages = {
   // drawer — activity prose
   evtCreated: (where: string, assignee: string) => string
   evtMovedTo: (col: string) => string
-  evtParentReopened: (parent: string) => string
+  evtCardReopened: (card: string) => string
   evtAssignedTo: (assignee: string) => string
   evtUnassigned: string
   evtCommentBy: (author: string) => string
@@ -142,7 +142,11 @@ type KanbanMessages = {
   evtReviewRequested: string
   evtChangesRequested: string
   evtReviewReopened: string
-  evtBlockLoop: string
+  evtBlockLoop: (col: string) => string
+  evtReviewPaused: string
+  evtExitCode: (code: string) => string
+  evtSignal: (signal: string) => string
+  evtTimeLimit: (ran: string, limit: string) => string
   evtSplitFailed: string
   evtNoProfile: (name: string) => string
   someone: string
@@ -362,7 +366,7 @@ export const en: KanbanMessages = {
   evtCreated: (where, assignee) =>
     `created${where ? ` in ${where}` : ''}${assignee ? ` · assigned to ${assignee}` : ''}`,
   evtMovedTo: col => `moved to ${col}`,
-  evtParentReopened: parent => `parent ${parent} reopened`,
+  evtCardReopened: card => `${card} reopened`,
   evtAssignedTo: assignee => `assigned to ${assignee}`,
   evtUnassigned: 'unassigned',
   evtCommentBy: author => `comment by ${author}`,
@@ -404,7 +408,11 @@ export const en: KanbanMessages = {
   evtReviewRequested: 'sent to review',
   evtChangesRequested: 'changes requested',
   evtReviewReopened: 'sent back from review',
-  evtBlockLoop: 'blocked again for the same reason — needs human input',
+  evtBlockLoop: col => `blocked again — moved to ${col}`,
+  evtReviewPaused: 'review paused — a card it depends on was reopened',
+  evtExitCode: code => `exit code ${code}`,
+  evtSignal: signal => `killed by signal ${signal}`,
+  evtTimeLimit: (ran, limit) => `ran ${ran} s, limit ${limit} s`,
   evtSplitFailed: 'could not be planned automatically',
   evtNoProfile: name => `not started — no profile named ${name}`,
   someone: 'someone',
@@ -623,7 +631,7 @@ const ja: KanbanMessages = {
   introGotIt: '了解',
   evtCreated: (where, assignee) => `作成${where ? `（${where}）` : ''}${assignee ? `・${assignee} に割り当て` : ''}`,
   evtMovedTo: col => `${col} へ移動`,
-  evtParentReopened: parent => `親 ${parent} が再オープン`,
+  evtCardReopened: card => `${card} が再オープン`,
   evtAssignedTo: assignee => `${assignee} に割り当て`,
   evtUnassigned: '割り当て解除',
   evtCommentBy: author => `${author} のコメント`,
@@ -665,7 +673,11 @@ const ja: KanbanMessages = {
   evtReviewRequested: 'レビューに送信',
   evtChangesRequested: '変更をリクエスト',
   evtReviewReopened: 'レビューから差し戻し',
-  evtBlockLoop: '同じ理由で再びブロック — 人間の入力が必要',
+  evtBlockLoop: col => `再びブロック — ${col} へ移動`,
+  evtReviewPaused: 'レビューを一時停止 — 依存先のカードが再オープン',
+  evtExitCode: code => `終了コード ${code}`,
+  evtSignal: signal => `シグナル ${signal} で強制終了`,
+  evtTimeLimit: (ran, limit) => `${ran} 秒実行、上限 ${limit} 秒`,
   evtSplitFailed: '自動で計画できませんでした',
   evtNoProfile: name => `未開始 — プロファイル ${name} がありません`,
   someone: '誰か',
@@ -883,7 +895,7 @@ const zh: KanbanMessages = {
   introGotIt: '知道了',
   evtCreated: (where, assignee) => `已创建${where ? `（${where}）` : ''}${assignee ? `・分配给 ${assignee}` : ''}`,
   evtMovedTo: col => `移动到 ${col}`,
-  evtParentReopened: parent => `父任务 ${parent} 已重新打开`,
+  evtCardReopened: card => `${card} 已重新打开`,
   evtAssignedTo: assignee => `分配给 ${assignee}`,
   evtUnassigned: '取消分配',
   evtCommentBy: author => `${author} 的评论`,
@@ -925,7 +937,11 @@ const zh: KanbanMessages = {
   evtReviewRequested: '已提交审查',
   evtChangesRequested: '已要求修改',
   evtReviewReopened: '已从审查退回',
-  evtBlockLoop: '因相同原因再次受阻 — 需要人工输入',
+  evtBlockLoop: col => `再次受阻 — 已移动到 ${col}`,
+  evtReviewPaused: '审查已暂停 — 所依赖的卡片已重新打开',
+  evtExitCode: code => `退出代码 ${code}`,
+  evtSignal: signal => `被信号 ${signal} 终止`,
+  evtTimeLimit: (ran, limit) => `已运行 ${ran} 秒，上限 ${limit} 秒`,
   evtSplitFailed: '无法自动规划',
   evtNoProfile: name => `未启动 — 没有名为 ${name} 的配置文件`,
   someone: '某人',
@@ -1141,7 +1157,7 @@ const zhHant: KanbanMessages = {
   introGotIt: '知道了',
   evtCreated: (where, assignee) => `已建立${where ? `（${where}）` : ''}${assignee ? `・指派給 ${assignee}` : ''}`,
   evtMovedTo: col => `移至 ${col}`,
-  evtParentReopened: parent => `父任務 ${parent} 已重新開啟`,
+  evtCardReopened: card => `${card} 已重新開啟`,
   evtAssignedTo: assignee => `指派給 ${assignee}`,
   evtUnassigned: '取消指派',
   evtCommentBy: author => `${author} 的留言`,
@@ -1183,7 +1199,11 @@ const zhHant: KanbanMessages = {
   evtReviewRequested: '已提交審查',
   evtChangesRequested: '已要求修改',
   evtReviewReopened: '已從審查退回',
-  evtBlockLoop: '因相同原因再次受阻 — 需要人工輸入',
+  evtBlockLoop: col => `再次受阻 — 已移至 ${col}`,
+  evtReviewPaused: '審查已暫停 — 所相依的卡片已重新開啟',
+  evtExitCode: code => `結束代碼 ${code}`,
+  evtSignal: signal => `被訊號 ${signal} 終止`,
+  evtTimeLimit: (ran, limit) => `已執行 ${ran} 秒，上限 ${limit} 秒`,
   evtSplitFailed: '無法自動規劃',
   evtNoProfile: name => `未啟動 — 沒有名為 ${name} 的設定檔`,
   someone: '某人',

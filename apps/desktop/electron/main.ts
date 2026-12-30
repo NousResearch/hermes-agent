@@ -13563,7 +13563,7 @@ async function enumerateRegistryAgentSources(registry = readAvailableConnections
         const sourceKind = rosterSourceKind(connection)
         let sourceFailureDetail = ''
 
-        let raw: ConnectionAgents & { needsSignIn?: boolean }
+        let raw: ConnectionAgents & { needsSignIn?: boolean; resting?: true }
 
         try {
           // SSH roster listing must never spawn a dashboard. A stale
@@ -13630,7 +13630,8 @@ async function enumerateRegistryAgentSources(registry = readAvailableConnections
           }
         }
 
-        if (raw.error && raw.error !== 'connect-on-demand') {
+        // A resting source was not asked, so its repeated error is not a new failure to log.
+        if (raw.error && raw.error !== 'connect-on-demand' && !raw.resting) {
           const diagnostic = redactSecrets([raw.error, sourceFailureDetail].filter(Boolean).join(' | '))
             .replace(/[\r\n]+/g, ' ')
             .slice(0, 800)
@@ -13653,6 +13654,7 @@ async function enumerateRegistryAgentSources(registry = readAvailableConnections
           connection,
           ...remembered,
           ...(raw.needsSignIn ? { needsSignIn: true } : {}),
+          ...(raw.resting ? { resting: true } : {}),
           ...(raw.installId ? { installId: raw.installId } : {}),
           ...(raw.profileMetadata ? { profileMetadata: raw.profileMetadata } : {})
         }
@@ -13673,11 +13675,12 @@ ipcMain.handle('hermes:agents:roster', async (_event, options?: { force?: boolea
     // instead of appending duplicates (remote-only desktops doubled every
     // bot otherwise; see #88344).
     primaryConnectionId: registry.primary,
-    sources: enumerations.map(({ connection, error, installId, profiles, needsSignIn }) => ({
+    sources: enumerations.map(({ connection, error, installId, profiles, needsSignIn, resting }) => ({
       connectionId: connection.id,
       label: connection.label,
       kind: connection.kind,
       ...rosterSourceStatus({ profiles, error, needsSignIn, kind: rosterSourceKind(connection) }),
+      ...(resting ? { resting } : {}),
       ...(installId ? { installId } : {})
     }))
   }

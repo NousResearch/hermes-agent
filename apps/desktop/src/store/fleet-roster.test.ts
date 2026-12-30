@@ -319,4 +319,33 @@ describe('fleet roster recovery', () => {
     await refreshFleetRoster({ force: true })
     expect(getAgentRoster).toHaveBeenLastCalledWith({ force: true })
   })
+
+  it('rereads past the stale window without forcing a resting source', async () => {
+    const getAgentRoster = vi.fn().mockResolvedValue(recovered)
+    vi.stubGlobal('window', { hermesDesktop: { getAgentRoster } })
+
+    await refreshFleetRoster()
+    await refreshFleetRoster()
+    expect(getAgentRoster).toHaveBeenCalledTimes(1)
+
+    await refreshFleetRoster({ reread: true })
+    expect(getAgentRoster).toHaveBeenCalledTimes(2)
+    expect(getAgentRoster).toHaveBeenLastCalledWith()
+  })
+
+  it('keeps a user force that joins an already queued reread', async () => {
+    const getAgentRoster = vi.fn().mockResolvedValue(recovered)
+    vi.stubGlobal('window', { hermesDesktop: { getAgentRoster } })
+
+    const first = refreshFleetRoster()
+    const reread = refreshFleetRoster({ reread: true })
+    const forced = refreshFleetRoster({ force: true })
+    await Promise.all([first, reread, forced])
+
+    expect(getAgentRoster).toHaveBeenCalledTimes(2)
+    expect(getAgentRoster).toHaveBeenLastCalledWith({ force: true })
+
+    await refreshFleetRoster({ reread: true })
+    expect(getAgentRoster).toHaveBeenLastCalledWith()
+  })
 })

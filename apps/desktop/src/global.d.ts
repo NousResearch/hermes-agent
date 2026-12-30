@@ -1622,6 +1622,8 @@ export interface DesktopAgentRoster {
     label: string
     kind: DesktopConnectionKind
     reachable: boolean
+    /** Set when this source was not asked: it is resting after an overload and `error` is the earlier failure. */
+    resting?: boolean
     error?: string
     needsSignIn?: boolean
     // Stable backend identity (/api/status install_id) when known.

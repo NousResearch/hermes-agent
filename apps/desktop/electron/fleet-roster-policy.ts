@@ -128,6 +128,8 @@ export interface EnumeratedHttpRosterSource<TConnection> {
   needsSignIn?: boolean
   profileMetadata?: Record<string, RosterProfileMetadata>
   profiles: null | string[]
+  /** The source was not asked: `error` repeats the failure that started its cooldown. */
+  resting?: true
   sourceFailureDetail: string
 }
 
@@ -146,7 +148,7 @@ export async function enumerateHttpRosterSource<TConnection extends { id: string
   const finish = sourceKind === 'local' ? undefined : beginRosterDial(connection.id, force, now)
 
   if (typeof finish === 'string') {
-    return { connection, error: finish, profiles: null, sourceFailureDetail: '' }
+    return { connection, error: finish, profiles: null, resting: true, sourceFailureDetail: '' }
   }
 
   try {

@@ -62,6 +62,9 @@ describe('fleet roster overload backoff policy', () => {
     const resting = await read()
     expect(resting.profiles).toBeNull()
     expect(resting.error).toBe(first.error)
+    // Only the repeat is marked, so callers never log it or read it as a fresh answer.
+    expect(resting.resting).toBe(true)
+    expect(first.resting).toBeUndefined()
     expect(dial).toHaveBeenCalledTimes(3)
 
     dial.mockResolvedValueOnce({ body: { profiles: [{ name: 'atlas', bot_title: 'Atlas' }] }, installId: 'inst-1' })

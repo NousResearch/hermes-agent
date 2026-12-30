@@ -159,3 +159,24 @@ it('queues one re-enumeration when the roster-ready push lands during the first 
   expect(getAgentRoster).toHaveBeenCalledTimes(2)
   expect($fleetRoster.get()?.agents.map(agent => agent.profile)).toEqual(['night-owl'])
 })
+
+it('never forces a resting source when the gateway keeps reopening', async () => {
+  const roster: DesktopAgentRoster = {
+    agents: [],
+    sources: [{ connectionId: 'cloud', label: 'Cloud', kind: 'cloud', reachable: false, error: 'timed out' }]
+  }
+  const getAgentRoster = vi.fn().mockResolvedValue(roster)
+  window.hermesDesktop = { getAgentRoster } as never
+
+  $gatewayState.set('connecting')
+  renderHook(() => useFleetRoster(true))
+  await act(async () => undefined)
+
+  for (let i = 0; i < 3; i += 1) {
+    await act(async () => $gatewayState.set('open'))
+    await act(async () => $gatewayState.set('connecting'))
+  }
+
+  expect(getAgentRoster).toHaveBeenCalledTimes(4)
+  expect(getAgentRoster.mock.calls.every(([options]) => !options?.force)).toBe(true)
+})

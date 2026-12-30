@@ -1,0 +1,58 @@
+import { describe, expect, it } from 'vitest'
+
+import { toChatMessages } from './hydration'
+
+const MEMORY_CONTEXT = [
+  '<memory-context>',
+  '[Runtime note: recalled memory follows]',
+  '',
+  'The user prefers short answers.',
+  '</memory-context>'
+].join('\n')
+
+const historyText = (content: string) => {
+  const [message] = toChatMessages([{ content, role: 'user', timestamp: 1 }] as never)
+
+  return { message, text: message.parts.map(part => ('text' in part ? part.text : '')).join('') }
+}
+
+describe('toChatMessages with a screenshot followed by a memory-context block', () => {
+  it('keeps the screenshot as an attachment when the memory block trails the markers', () => {
+    const { message, text } = historyText(
+      ['Please check this screenshot.', '', '[Image attached at: /tmp/shot.png]', '[screenshot]', MEMORY_CONTEXT].join(
+        '\n'
+      )
+    )
+
+    expect(text).toBe('Please check this screenshot.')
+    expect(message.attachmentRefs).toEqual(['@image:/tmp/shot.png'])
+  })
+
+  it('keeps several screenshots when a blank line separates the memory block', () => {
+    const { message, text } = historyText(
+      [
+        'Compare both.',
+        '',
+        '[Image attached at: /tmp/first.png]',
+        '[Image attached: /tmp/second.png]',
+        '[screenshot]',
+        '[screenshot]',
+        '',
+        MEMORY_CONTEXT
+      ].join('\n')
+    )
+
+    expect(text).toBe('Compare both.')
+    expect(message.attachmentRefs).toEqual(['@image:/tmp/first.png', '@image:/tmp/second.png'])
+  })
+
+  it('keeps a literal memory-context mention the user typed in the caption', () => {
+    const caption = 'Compare with <memory-context>example</memory-context> please.'
+    const { message, text } = historyText(
+      [caption, '', '[Image attached at: /tmp/shot.png]', '[screenshot]', MEMORY_CONTEXT].join('\n')
+    )
+
+    expect(text).toBe(caption)
+    expect(message.attachmentRefs).toEqual(['@image:/tmp/shot.png'])
+  })
+})

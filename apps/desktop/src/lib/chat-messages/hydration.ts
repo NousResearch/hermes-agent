@@ -51,16 +51,22 @@ const ATTACHED_CONTEXT_HEADER_RE = /(?:^|\n)--- Attached Context ---[ \t]*\r?\n/
 const LEGACY_HEARTBEAT_ROW_RE = /^\[Background process \S+ heartbeat #\d+ /
 const CONTEXT_REF_RE = /@(file|folder|url|image|tool|terminal):(?:"[^"\n]+"|'[^'\n]+'|`[^`\n]+`|\S+)/g
 
+// A legacy row can carry the model-facing memory-context block after the user's
+// prompt; it is not part of what the user wrote, so it stays out of the bubble
+// and out of the attachment suffix match.
+const TRAILING_MEMORY_CONTEXT_RE = /(?:^|\r?\n)[ \t]*<memory-context>[\s\S]*?<\/memory-context>[ \t\r]*(?:\r?\n)*$/i
+
 // Native ingress persists the image-routing hints followed by one placeholder
 // per flattened image part. Recognize that suffix only, not quoted caption prose.
 function persistedImageRefs(text: string) {
-  const suffix = /\n\n((?:\[Image attached(?: at)?: [^\n]+\]\n)+)((?:\[screenshot\](?:\n|$))+)$/.exec(text)
+  const prompt = text.replace(TRAILING_MEMORY_CONTEXT_RE, '')
+  const suffix = /\n\n((?:\[Image attached(?: at)?: [^\n]+\]\n)+)((?:\[screenshot\](?:\n|$))+)$/.exec(prompt)
 
   if (!suffix) { return extractImageRefs(text) }
   const paths = [...suffix[1].matchAll(/^\[Image attached(?: at)?: (.+)\]$/gm)].map(match => match[1])
 
   if (paths.length !== suffix[2].split('[screenshot]').length - 1) { return extractImageRefs(text) }
-  const extracted = extractImageRefs(text.slice(0, suffix.index))
+  const extracted = extractImageRefs(prompt.slice(0, suffix.index))
 
   return { cleanedText: extracted.cleanedText, refs: [...extracted.refs, ...paths.map(path => `@image:${formatRefValue(path)}`)] }
 }

@@ -1120,8 +1120,8 @@ def _foreign_startup_entries(home) -> Iterator[str]:
                 definition = " ".join(f'"{part}"' for part in cmd)
             else:
                 definition = launcher_text(raw)
-        except (OSError, ValueError, Unverified):
-            yield f"{entry} cannot be read, so whose home it runs is unknown"
+        except (OSError, ValueError, Unverified) as exc:
+            yield f"{entry} {_unreadable(exc)}, so whose home it runs is unknown"
             continue
         # a legacy .cmd entry sets HERMES_HOME itself; a task's XML is no launcher and names none
         if (why := _foreign_definition(definition, home, homes=service_definition_homes(definition))) is not None:
@@ -1129,15 +1129,21 @@ def _foreign_startup_entries(home) -> Iterator[str]:
 
 
 def other_home_autostart(home) -> Optional[str]:
-    """Which registration provably runs another home, else None. Unlike the checks above, one that cannot
-    be read does not count: ``doctor --fix`` must still clear a leftover entry whose launcher is gone."""
+    """Which registration runs, or may run, another home, else None. Unlike the checks above, a missing or
+    broken launcher does not count: ``doctor --fix`` must still clear a leftover entry whose launcher is
+    gone. One Windows denies access to does: it may work."""
     from hermes_cli import gateway_windows as w
     task = foreign_task(home)
     reasons = [*([f"Scheduled Task {w.get_task_name()} {task}"] if task else []), *_foreign_startup_entries(home)]
-    return next((why for why in reasons if _OTHER_HOME in why), None)
+    return next((why for why in reasons if _OTHER_HOME in why or _DENIED in why), None)
 
 
 _OTHER_HOME = "runs HERMES_HOME="
+_DENIED = "cannot be read (access denied)"
+
+
+def _unreadable(exc: Exception) -> str:
+    return _DENIED if isinstance(exc, PermissionError) else "cannot be read"
 
 
 def _foreign_definition(definition: str, home, commands: Iterable[str] = (),
@@ -1151,8 +1157,8 @@ def _foreign_definition(definition: str, home, commands: Iterable[str] = (),
     for launcher in launchers:
         try:
             homes += service_definition_homes(launcher_text(read_definition(Path(launcher))))
-        except (OSError, ValueError, Unverified):
-            return f"starts {launcher}, which cannot be read, so whose home it runs is unknown"
+        except (OSError, ValueError, Unverified) as exc:
+            return f"starts {launcher}, which {_unreadable(exc)}, so whose home it runs is unknown"
     if not homes:
         return "starts a launcher that names no HERMES_HOME, so whose home it runs is unknown"
     mine = _resolve(home)

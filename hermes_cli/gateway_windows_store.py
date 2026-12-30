@@ -355,6 +355,8 @@ def task_launcher_script() -> Path | None:
     if runs_store_launcher(w._hermes_home(), w.get_task_name()):
         return None
     if is_packaged_program(_python()):
+        if _runs_script_install_cmd(w._hermes_home(), w.get_task_name()):
+            return None
         found = _launcher_identity(w._hermes_home(), w.get_task_name())
         if found:
             program = found[2]
@@ -367,6 +369,20 @@ def task_launcher_script() -> Path | None:
             ):
                 return None
     return w._write_task_script()
+
+
+def _runs_script_install_cmd(home: Path, task_name: str) -> bool:
+    """Whether the task runs the ``.cmd`` itself, as the oldest script installs registered it: rewriting
+    that file already changes what sign-in starts."""
+    _launcher, command = _registered_launcher_info(home, task_name)
+    if command is None or not command.lower().endswith(".cmd"):
+        return False
+    try:
+        return "\\windowsapps\\" not in launcher_text(read_definition(Path(command))).lower()
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):  # it may work: not provably ours to replace
+        return True
 
 
 _VBS_ALIAS_GUARD = re.compile(

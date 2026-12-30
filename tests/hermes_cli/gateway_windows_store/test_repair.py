@@ -156,7 +156,7 @@ def test_one_packages_repair_leaves_another_packages_working_task_alone(store, m
     data["argv"][0] = data["argv"][0].replace("sznbd6dv1j3v4", "0123456789abc")
     spec.write_text(json.dumps(data), encoding="utf-8")
     before = spec.read_bytes()
-    xml = gateway_windows._build_scheduled_task_xml(name, spec, "DESKTOP-1\\owner")
+    xml = gateway_windows._build_scheduled_task_xml(name, spec, "DESKTOP-1\\owner").replace(PER_PACKAGE_GATEWAY, other)
     monkeypatch.setattr(gateway_windows, "get_task_name", lambda: name)
     monkeypatch.setattr(gateway_windows, "get_task_script_path", lambda: cmd)
     monkeypatch.setattr(gateway_windows, "is_task_registered", lambda: True)
@@ -165,6 +165,27 @@ def test_one_packages_repair_leaves_another_packages_working_task_alone(store, m
     assert gateway_windows.reconcile_scheduled_task(name) is not alias_on
     assert (spec.read_bytes() == before) is alias_on
     assert bool(drifted) is not alias_on
+
+
+@pytest.mark.parametrize("program, kept", [(r"C:\hermes\venv\Scripts\python.exe", True), (PYTHON, False)])
+def test_a_store_repair_keeps_a_script_installs_cmd_task(store, monkeypatch, drifted, program, kept):
+    """The oldest script installs registered the ``.cmd`` itself, so rewriting it changes what sign-in starts
+    even when Windows then refuses the new task."""
+    from tests.hermes_cli.test_gateway_runtime_service_legacy_task import _legacy_task_xml
+
+    store.present.add(PER_PACKAGE_GATEWAY)
+    name = f"Hermes_Gateway_{service.service_suffix(store.home)}"
+    cmd = store.home / "gateway-service" / f"{name}.cmd"
+    cmd.parent.mkdir(exist_ok=True)
+    cmd.write_text(f'@echo off\r\n"{program}" -m hermes_cli.main gateway run\r\n', encoding="utf-8")
+    before = cmd.read_bytes()
+    monkeypatch.setattr(gateway_windows, "get_task_name", lambda: name)
+    monkeypatch.setattr(gateway_windows, "get_task_script_path", lambda: cmd)
+    monkeypatch.setattr(gateway_windows, "is_task_registered", lambda: True)
+    monkeypatch.setattr(gateway_windows, "_query_scheduled_task_xml", lambda _name: _legacy_task_xml(str(cmd)))
+
+    assert gateway_windows.reconcile_scheduled_task(name) is not kept
+    assert (cmd.read_bytes() == before) is kept
 
 
 @pytest.mark.parametrize("gui_python", [True, False])

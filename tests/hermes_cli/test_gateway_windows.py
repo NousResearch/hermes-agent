@@ -642,6 +642,30 @@ def test_doctor_keeps_another_homes_login_item_and_clears_a_dead_leftover(monkey
     assert bool(f.manual_issues) is kept
 
 
+def test_doctor_keeps_a_login_item_windows_does_not_let_it_read(monkeypatch, tmp_path):
+    import sys
+    from hermes_cli import doctor_platform, gateway_runtime_service_identity as identity
+    from hermes_cli.doctor_report import Finding
+
+    startup, _script = _startup_with_fallback_and_legacy_entries(monkeypatch, tmp_path)
+    before = sorted(p.name for p in startup.iterdir())
+
+    def denied(path):
+        raise PermissionError(13, "Access is denied", str(path))
+
+    monkeypatch.setattr(identity, "read_definition", denied)
+    monkeypatch.setattr(gateway_windows, "is_task_registered", lambda: True)
+    monkeypatch.setattr(gateway_windows, "_hermes_home", lambda: tmp_path / "mine")
+    monkeypatch.setattr(gateway_migrate_backends_windows, "foreign_task", lambda _home: None)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    f = Finding()
+    doctor_platform._check_windows_gateway_autostart(True, f)
+
+    assert sorted(p.name for p in startup.iterdir()) == before
+    assert f.manual_issues
+
+
 def test_status_names_and_uninstall_removes_pre_suffix_launchers(monkeypatch, tmp_path, capsys):
     """#116157: a Scheduled Task ``Hermes_Gateway`` and a Startup ``Hermes_Gateway.vbs`` left from before
     per-profile suffixes are invisible to every ``get_task_name()``-keyed operation. ``status`` must name

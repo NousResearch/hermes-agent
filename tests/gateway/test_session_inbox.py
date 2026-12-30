@@ -439,3 +439,21 @@ async def test_inbox_treats_terminal_cron_admission_as_not_running_even_if_ended
     assert listed_settled['items'][0]['running'] is False
     await continue_if_inbox(_connection(owner), SessionRef(owner.profile_id, sid))
     assert owner.persistence.bindings.receipt(sid).policy['source'] == 'gui'
+
+
+@pytest.mark.asyncio
+async def test_a_run_not_proven_dead_stays_running(owner, tmp_path):
+    """A run whose process could not be verified (admission ``unknown``, e.g. a held detached worker) may
+    still be working: the Inbox keeps it running and view-only until the owner settles it."""
+    from gateway.session_contract import SessionRef
+    from gateway.session_inbox import continue_if_inbox, list_items
+    from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
+    sid = _filed_run(owner, tmp_path, ended=False)
+    owner.persistence.admissions.admit(epoch=owner.epoch, principal_id=CRON_PRINCIPAL_ID, session_id=sid,
+                                       request_id='cron:job-1:fire-1', payload={'text': 'run'})
+    claimed = owner.persistence.admissions.claim(epoch=owner.epoch, session_id=sid)
+    assert owner.persistence.admissions.mark_unknown(
+        epoch=owner.epoch, admission_id=claimed.admission_id, generation=claimed.generation) == 'unknown'
+    assert (await list_items(_connection(owner), None, {}))['items'][0]['running'] is True
+    await continue_if_inbox(_connection(owner), SessionRef(owner.profile_id, sid))
+    assert owner.persistence.bindings.receipt(sid).policy['source'] == 'cron'

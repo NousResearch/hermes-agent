@@ -4,7 +4,7 @@ GNU sed permutes its arguments, so `sed -E -i ...`, `sed -e ... -i FILE` and `se
 """
 
 # The arguments of one sed: a quoted string is one atom (`'s|a|b|;p'` ends nothing), and the run stops at the
-# next `sed`, whose own search covers the rest. A `$(...)` or backtick span is another command's text, and a
+# next `sed`, whose own search covers the rest. A one-line `$(...)` (not nested) or backtick span is another command's text, and a
 # `#` comment or the `)` that closes the sed's own subshell ends the arguments.
 _SED_ARGS = r'''(?:"[^"]*"|'[^']*'|\([^()\n]*\)|`[^`\n]*`|(?!\bsed\s|(?<=\s)#)[^\n;&|"'()`])*?'''
 # -i in a cluster of flags that take no value (`-Ei`, `-ni.bak`; in `-es/i/x/` the letter is script), and

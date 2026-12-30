@@ -221,7 +221,8 @@ def test_a_document_keeps_its_own_spelling_around_a_masked_value(served_tools):
 
 
 @pytest.mark.parametrize("args", [["app", "--password", OPAQUE], ["docker", "login", "-p", OPAQUE],
-                                  ["app", "--token", "\u00e9" + OPAQUE + "\u00e9"]], ids=["flag", "login", "escaped"])
+                                  ["docker", "login", "${REGISTRY}", "-p", OPAQUE],
+                                  ["app", "--token", "\u00e9" + OPAQUE + "\u00e9"]], ids=["flag", "login", "login-variable", "escaped"])
 def test_a_flag_and_its_value_in_an_argument_list_are_still_masked(served_tools, args):
     masked = _masked(json.dumps({"cmd": args, "page": 7}))
 
@@ -244,6 +245,75 @@ def test_a_private_key_marker_does_not_reach_into_other_fields(served_tools):
 
     assert _masked(content) == content
     assert _masked(json.dumps([record["line"], "prose", CURSOR])) == json.dumps([record["line"], "prose", CURSOR])
+
+
+def _key_lines(kind="", block=""):
+    name = f"{kind}PRIVATE KEY{block}-----"
+    return ["-----BEGIN " + name, "MIIEowIBAAKCAQEA" + "7k2vAb1/" * 6, "q7Rt" * 16, "QFBgc=", "-----END " + name]
+
+
+REDACTED_LINE = "[REDACTED PRIVATE" + " KEY]"
+
+
+@pytest.mark.parametrize("spell", [
+    lambda line: line + "\n", lambda line: line + "\r\n", lambda line: line + "\r", lambda line: line + " \f\v",
+    lambda line: "    " + line, lambda line: "12|" + line, lambda line: line.replace("q7Rt", "q7Rt" * 80),
+], ids=["lf", "crlf", "cr", "trailing-space", "indent", "line-number", "long-line"])
+@pytest.mark.parametrize("armor", [("",), ("PGP ", " BLOCK")], ids=["pem", "pgp"])
+def test_a_private_key_list_is_masked_whatever_its_lines_look_like(served_tools, spell, armor):
+    lines = [spell(line) for line in _key_lines(*armor)]
+
+    masked = json.loads(_masked(json.dumps({"source": lines, "page": 7})))
+
+    assert masked == {"source": [lines[0], *[REDACTED_LINE] * 3, lines[4]], "page": 7}
+
+
+def test_a_private_key_list_that_was_cut_is_masked(served_tools):
+    begin, first, second, last, end = _key_lines()
+    header = "Proc-Type: 4,ENCRYPTED"
+
+    head = json.loads(_masked(json.dumps([begin, header, "", first, second, "done", first])))
+    tail = json.loads(_masked(json.dumps(["$ tail", first, second, last, end, first])))
+    both = json.loads(_masked(json.dumps([begin, first, begin, second, last, end])))
+
+    assert head == [begin, *[REDACTED_LINE] * 4, "done", first]
+    hits = [begin, first, "see the setup page", end]
+    assert json.loads(_masked(json.dumps(hits))) == [begin, REDACTED_LINE, *hits[2:]]
+    assert tail == ["$ tail", *[REDACTED_LINE] * 3, end, first]
+    assert both == [begin, REDACTED_LINE, begin, *[REDACTED_LINE] * 2, end]
+
+
+def test_a_lone_key_marker_does_not_mask_its_neighbours(served_tools):
+    begin, *_, end = _key_lines()
+    for lines in ([begin, "docs/howto/generate", CURSOR], [begin, "5F" * 32], ["prose", CURSOR, end], [begin, "", end[:9]],
+                  [begin, "docs/reference/configuration/API/v2/credentials/examples", "done"],
+                  [begin, "src/components/UserProfileEditor/DialogFooterButtons", "done"],
+                  ["Example: " + begin, "README.md", "Set up WindowsServer2022", "Example: " + end], {"line": begin, "lastSuccessfulCredentialRotationDateTimeV2": 1}):
+        assert _masked(json.dumps(lines)) == json.dumps(lines)
+
+
+@pytest.mark.parametrize("row", [
+    ["--token", "description"], ["--token", "string[]"], ["--secret", "my-app-secret-name"],
+    ["docker", "login", {"ports": ["-p", "8080:80"]}],
+], ids=["word", "type", "name", "another-object"])
+def test_a_word_next_to_a_flag_in_a_list_is_kept(served_tools, row):
+    assert _masked(json.dumps({"options": [row]})) == json.dumps({"options": [row]})
+
+
+def test_a_password_in_a_url_is_masked_and_a_signed_link_is_kept(served_tools):
+    """As in a source-file read: a link's query passes, the login in front of its host does not."""
+    link = "https://files.example.test/report.pdf?token=opaque123&sig=3f9a1c7e5b2d4f60"
+
+    masked = json.loads(_masked(json.dumps({"login": f"https://alice:{OPAQUE}@files.example.test/a.pdf", "link": link})))
+
+    assert masked == {"login": "https://alice:***@files.example.test/a.pdf", "link": link}
+
+
+def test_half_a_surrogate_pair_next_to_a_masked_key_stays_an_escape(served_tools):
+    masked = _masked('{"s": "\u00e9 \\ud83d ' + GITHUB_KEY + '"}')
+
+    assert GITHUB_KEY not in masked
+    assert json.loads(masked.encode())["s"].startswith("\u00e9 \ud83d ")
 
 
 @pytest.mark.parametrize("text", ["Next page:\n" + CURSOR, "a\t" + CURSOR, "https://api.example.test/?q=x%3D" + CURSOR],
@@ -269,3 +339,5 @@ def test_the_redact_secrets_setting_turns_it_off(served_tools, monkeypatch):
     monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)
 
     assert GITHUB_KEY in _row("mcp_demo_read", f"token {GITHUB_KEY}")
+    for content in (["app", "--password", OPAQUE], _key_lines()):
+        assert _masked(json.dumps(content)) == json.dumps(content)

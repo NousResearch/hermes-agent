@@ -916,6 +916,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `memory.user_char_limit` | `1375` |  |  | [Memory in Plain English](../getting-started/memory-explained.md) |
 | `memory.user_profile_enabled` | `true` |  |  | [Webhooks](../user-guide/messaging/webhooks.mdx) |
 | `memory.write_approval` | `false` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `memory.write_approval_scope` | `"all"` |  |  | [Persistent Memory](../user-guide/features/memory.md) |
 
 ## moa [#moa]
 
@@ -1192,6 +1193,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `skills.tier1_advisory` | `true` |  |  | [Skills System](../user-guide/features/skills.md) |
 | `skills.trusted_project_dirs` | empty |  |  | [Skills System](../user-guide/features/skills.md) |
 | `skills.write_approval` | `false` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `skills.write_approval_scope` | `"all"` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 
 ## slack [#slack]
 

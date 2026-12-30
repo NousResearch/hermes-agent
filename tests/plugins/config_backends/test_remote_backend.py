@@ -83,6 +83,44 @@ def test_boot_fetch_runs_inside_load_hermes_dotenv(plane):
     assert len(_gets(plane)) == 1
 
 
+@pytest.mark.parametrize(("locks", "expected_scope"), [
+    pytest.param(("skills.write_approval",), "all", id="gate-only"),
+    pytest.param(("skills.write_approval", "skills.write_approval_scope"), "background", id="both-leaves"),
+    pytest.param(("skills",), "background", id="prefix"),
+    pytest.param((), "background", id="neither"),
+])
+def test_remote_write_approval_lock_requires_a_scope_lock_to_narrow(plane, locks, expected_scope):
+    from approval import write_approval as wa
+
+    plane.upper = {"skills": {"write_approval": True}}
+    plane.upper_locks = [{"path": path, "level": "tenant"} for path in locks]
+    scope_values = plane.upper if {"skills", "skills.write_approval_scope"}.intersection(locks) else plane.profile("default")["values"]
+    scope_values.setdefault("skills", {})["write_approval_scope"] = "background"
+
+    assert wa.write_approval_mode(wa.SKILLS) == (True, expected_scope)
+    assert wa.write_approval_scope(wa.SKILLS) == expected_scope
+    assert wa.evaluate_gate(wa.SKILLS).stage is (expected_scope == "all")
+
+
+@pytest.mark.parametrize("error", [OSError, ConfigBackendUnavailable], ids=["os-error", "backend-unavailable"])
+def test_remote_write_approval_lock_lookup_error_keeps_full_scope(plane, monkeypatch, error):
+    from approval import write_approval as wa
+
+    plane.upper = {"skills": {"write_approval": True, "write_approval_scope": "background"}}
+    plane.upper_locks = [{"path": "skills", "level": "tenant"}]
+    locked = backend_mod.RemoteBackend.locked
+
+    def fail_scope_lookup(self, home, key):
+        if key == "skills.write_approval_scope":
+            raise error("lock metadata unavailable")
+        return locked(self, home, key)
+
+    monkeypatch.setattr(backend_mod.RemoteBackend, "locked", fail_scope_lookup)
+    assert wa.write_approval_mode(wa.SKILLS) == (True, wa.SCOPE_ALL)
+    assert wa.write_approval_scope(wa.SKILLS) == wa.SCOPE_ALL
+    assert wa.evaluate_gate(wa.SKILLS).stage
+
+
 # --- fail-closed boot ---------------------------------------------------------------------
 
 def test_boot_retries_then_exits_on_outage(plane):

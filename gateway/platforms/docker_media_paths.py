@@ -423,7 +423,9 @@ def _on_link(path: Path, mounts: list[tuple[Path, Path]]) -> bool:
         for name in path.parts[len(container.parts):] if container in path.parents else ():
             at = os.path.join(at, name)
             try:
-                if stat.S_ISLNK(os.lstat(at).st_mode):
+                info = os.lstat(at)
+                # Windows stores a container's link as a reparse point that Python does not report as a symlink.
+                if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
                     return True
             except PermissionError:
                 return True

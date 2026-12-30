@@ -4,7 +4,9 @@ import contextlib
 import json
 import os
 import posixpath
+import stat
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -585,6 +587,20 @@ def test_a_container_folder_closed_to_the_gateway_can_hold_a_link(linked, closed
                    ["/data/notes.txt", "/data/netrc", "/data/keys/id_rsa"], closed=[folder]) == kept
     finally:
         folder.chmod(0o700)
+
+
+@pytest.mark.platforms("posix")
+def test_a_link_windows_does_not_report_as_one_is_asked_about(linked, monkeypatch):
+    """A link made in a container on a Windows folder: ``lstat`` there says a file that is a reparse point."""
+    run, _dotfiles, _sandboxes = linked
+
+    def lstat(path):
+        info = os.lstat(path)
+        return SimpleNamespace(st_mode=stat.S_IFREG, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT) if (
+            stat.S_ISLNK(info.st_mode)) else info
+
+    monkeypatch.setattr("gateway.platforms.docker_media_paths.os", SimpleNamespace(**{**vars(os), "lstat": lstat}))
+    assert run({"home/.netrc": "/data/netrc"}, ["/data/netrc", "/data/notes.txt"]) == [("dotfiles", "notes.txt")]
 
 
 @pytest.mark.platforms("posix")

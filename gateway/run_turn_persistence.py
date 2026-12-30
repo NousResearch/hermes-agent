@@ -263,7 +263,7 @@ class GatewayTurnPersistenceMixin:
             return _resolve_gateway_display_bool(
                 config, key, "show_reasoning",
                 default=bool(getattr(self, "_show_reasoning", False)), platform=source.platform,
-                require_platform_override_for={Platform.MATTERMOST},
+                require_platform_override_for=set(_REASONING_PLATFORM_OPT_IN),
             )
         except Exception:
             logger.debug("show_reasoning resolution failed; using the gateway default", exc_info=True)

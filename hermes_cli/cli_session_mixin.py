@@ -16,6 +16,7 @@ from agent.i18n import t
 from hermes_cli.stdio import tolerate_lost_stdout
 from hermes_constants import get_hermes_home
 from session_rules.session_ids import new_session_id
+from utils.text import sanitize_display_text
 from pathlib import Path
 from rich.console import Console
 from rich.markup import escape as _escape
@@ -434,7 +435,7 @@ class CLISessionMixin:
             f"{t('cli.session.column_last_active'):<13} {t('cli.session.column_id')}")
         _cli_visible_print(f"  {'─' * 3} {'─' * 32} {'─' * 40} {'─' * 13} {'─' * 24}")
         for idx, session in enumerate(sessions, start=1):
-            title = session.get("title") or "—"
+            title = sanitize_display_text(session.get("title") or "") or "—"
             preview = (session.get("preview") or "")[:38]
             last_active = _relative_time(session.get("last_active"), session_id=session.get("id"))
             _cli_visible_print(f"  {idx:<3} {title:<32} {preview:<40} {last_active:<13} {session['id']}")
@@ -496,7 +497,7 @@ class CLISessionMixin:
             flush_tool_summary()
             visible_index += 1
 
-            content_text = "" if content is None else str(content)
+            content_text = sanitize_display_text("" if content is None else str(content))
             preview = content_text[:preview_limit]
             suffix = "..." if len(content_text) > preview_limit else ""
             if role == "user":
@@ -852,7 +853,8 @@ class CLISessionMixin:
                 return None
 
         self._publish_truncated_history(truncated, invalidate_prompt=False)
-        print(t("cli.session.retrying", preview=f"{last_message[:60]}{'...' if len(last_message) > 60 else ''}"))
+        shown = sanitize_display_text(last_message)
+        print(t("cli.session.retrying", preview=f"{shown[:60]}{'...' if len(shown) > 60 else ''}"))
         return last_message
 
     def undo_last(self, n: int = 1, prefill: bool = True):
@@ -880,8 +882,9 @@ class CLISessionMixin:
             return
         removed_text, removed_count = rewound
         key = "cli.session.undo_ok_one" if turns_undone == 1 else "cli.session.undo_ok_other"
+        shown = sanitize_display_text(removed_text)
         print(t(key, count=turns_undone, messages=removed_count,
-                backup=f"{removed_text[:60]}{'...' if len(removed_text) > 60 else ''}"))
+                backup=f"{shown[:60]}{'...' if len(shown) > 60 else ''}"))
         print(f"  {t('cli.session.undo_remaining', count=len(self.conversation_history))}")
         # Editable, not auto-sent (Claude-Code-style).
         if prefill and removed_text:

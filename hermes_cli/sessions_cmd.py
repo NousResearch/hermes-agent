@@ -20,6 +20,7 @@ from persistence.core.errors import PersistenceError, PermanentStoreError, Autho
 from persistence.housekeeping.maintenance import PruneCriteria
 from session_retention import prune_with_cleanup
 from session_rules.session_files import session_file_stem
+from utils.text import sanitize_display_text
 
 
 def get_hermes_home():
@@ -387,7 +388,7 @@ def _cmd_list(args, *, persistence=None):
     def _ws(s):  # repo/dir basename, "—" when unbound
         key = _ws_key(s)
         return ((os.path.basename(key.rstrip("/\\")) or key) if key else "—")[:16]
-    _title = lambda s, n: (s.get("title") or "—")[:n]
+    _title = lambda s, n: (sanitize_display_text(s.get("title") or "") or "—")[:n]
     _preview = lambda s, n: s.get("preview", "")[:n]
     _ago = lambda s: _relative_time(s.get("last_active"), session_id=s["id"])
 

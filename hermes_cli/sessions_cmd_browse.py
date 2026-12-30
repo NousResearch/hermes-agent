@@ -6,6 +6,7 @@ from typing import Optional
 from hermes_cli.curses_ui import read_key
 from hermes_cli.timefmt import relative_time as _relative_time
 from persistence.core.errors import SessionWriteGuarded
+from utils.text import sanitize_display_text
 
 
 def _session_status_tag(status: Optional[str]) -> str:
@@ -28,7 +29,7 @@ def _annotate_session_statuses(sessions: list, store) -> None:
 
 def _label(s: dict) -> str:
     """Title, else preview, else id."""
-    return (s.get("title") or "").strip() or (s.get("preview") or "").strip() or s["id"]
+    return sanitize_display_text(s.get("title") or "").strip() or (s.get("preview") or "").strip() or s["id"]
 
 
 def _clip(text: str, n: int) -> str:
@@ -58,7 +59,7 @@ _FIXED_COLS = 3 + 5 + 2 + 5 + 2 + 12 + 6 + 18 + 6
 def _format_row(s: dict, max_x: int) -> str:
     name_width = max(20, max_x - _FIXED_COLS)
     sid = s["id"][:18]
-    name = ((s.get("title") or "").strip() or (s.get("preview") or "").strip())[:name_width] or sid
+    name = (sanitize_display_text(s.get("title") or "").strip() or (s.get("preview") or "").strip())[:name_width] or sid
     return (
         f"{name:<{name_width}}  {_session_status_tag(s.get('_status')):<5}  "
         f"{_msgs_str(s):>5}  {_relative_time(s.get('last_active'), session_id=s['id']):<10}  "

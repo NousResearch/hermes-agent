@@ -11,6 +11,7 @@ from typing import Any, Mapping, MutableMapping, Optional
 
 from session_rules import turns
 from session_rules.typed_ask import typed_ask_view
+from utils.text import sanitize_display_text
 
 #: ``display_metadata`` key of a row only the model sees.
 MODEL_ONLY_KEY = turns.MODEL_ONLY_DISPLAY_METADATA_KEY
@@ -243,6 +244,7 @@ def prompt_text(content: Any, display_kind: Optional[str], summary: bool, *,
 def prompt_preview(content: Any, display_kind: Optional[str], summary: bool, display_metadata: Optional[Mapping[str, Any]]) -> str:
     """The timeline preview of a user row, ``""`` when it is no human prompt."""
     text = " ".join(prompt_text(content, display_kind, summary, display_metadata=display_metadata).split())
+    text = text and (" ".join(sanitize_display_text(text).split()) or "\u2026")
     return text if len(text) <= 120 else text[:119].rstrip() + "\u2026"
 
 

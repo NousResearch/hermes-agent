@@ -14,6 +14,7 @@ from typing import Any
 from persistence.conversation.sessions import PREVIEW_MAX_CHARS
 from process_identity import persistent_record_pidns_checkable, pid_namespace_id
 from session_rules.turns import SKILL_EXCERPT_JOINT, _without_replay_frame, describe_skill_invocation
+from utils.text import sanitize_display_text
 
 
 # Persisted title provenance: automatic display labels are not user-selected identities.
@@ -75,7 +76,9 @@ def _shape_preview(raw: Any) -> str:
         return ""
     text = text.replace("\n", " ").replace("\r", " ")
     described = describe_skill_invocation(text)
-    text = described if described is not None else text.split(SKILL_EXCERPT_JOINT)[0]
+    # Senders' escape sequences go after the skill parse (it reads the joint, a control character) and before the cut,
+    # which could split one.
+    text = sanitize_display_text(described if described is not None else text.split(SKILL_EXCERPT_JOINT)[0]).strip()
     return text[:_PREVIEW_MAX_CHARS] + "..." if len(text) > _PREVIEW_MAX_CHARS else text
 
 

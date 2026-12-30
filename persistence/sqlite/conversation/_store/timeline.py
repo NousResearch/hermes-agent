@@ -12,6 +12,7 @@ from session_rules.turns import (
     project_compaction_message_for_display, steer_display_text, steer_marker_text, user_originated_turn_view,
 )
 from session_rules.user_provenance import EXTRA_RUNTIME_USER_PREFIXES
+from utils.text import sanitize_display_text
 from persistence.sqlite.conversation._store.compaction_display import (
     display_copy_order_sql, legacy_copy_filter, not_a_later_copy_sql,
 )
@@ -150,6 +151,8 @@ def _prompt_text(content, display_kind, summary, display_metadata, api_content=N
 
 def _prompt_preview(db, content, display_kind, summary, display_metadata):
     text = " ".join(_prompt_text(content, display_kind, summary, display_metadata, for_display=True).split())
+    # A prompt of nothing but control codes is still a prompt: it keeps its place and the count.
+    text = text and (" ".join(sanitize_display_text(text).split()) or "…")
     return text if len(text) <= 120 else text[:119].rstrip() + "…"
 
 

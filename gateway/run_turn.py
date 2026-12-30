@@ -653,7 +653,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             try:
                 choices = (frame := json.loads(data)).get("choices") or []
                 content = choices[0].get("delta", {}).get("content", "") if choices else ""
-                ending.note(frame)
+                ending.note(frame, content)
             except (json.JSONDecodeError, TypeError, AttributeError, IndexError):
                 return False
             if content:
@@ -729,7 +729,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 {"role": "user", "content": message},
                 {"role": "assistant", "content": full_response},
             ],
-            "api_calls": 1, "tools": [], **ending.settle(full_response, safe_proxy_url_for_log(proxy_url)),
+            "api_calls": 1, "tools": [], **ending.settle(full_response, cut_off, safe_proxy_url_for_log(proxy_url)),
             "history_offset": len(history),
             "session_id": session_id,
             "response_previewed": _stream_consumer is not None and bool(full_response),

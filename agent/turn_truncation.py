@@ -383,11 +383,14 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
     )
     if filled is not None:
         notice = _WINDOW_FILLED.format(prompt=filled[0], ctx=filled[1])
-        return st.end_turn(
+        verdict = st.end_turn(
             f"{partial_response}\n\n{notice}" if partial_response else notice,
             f"Prompt used {filled[0]} of {filled[1]} context tokens; no room to answer",
             answer_kept=bool(partial_response),
         )
+        if partial_response and verdict.result:
+            verdict.result["answer_text"] = partial_response  # without the notice: a public comment posts only this
+        return verdict
     return st.end_turn(
         partial_response or _CEILING_NO_TEXT,
         "Response remained truncated after 4 continuation attempts",

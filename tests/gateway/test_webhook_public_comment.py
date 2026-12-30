@@ -44,14 +44,24 @@ def posted(tmp_path_factory):
 
 @pytest.mark.platforms('posix')
 @pytest.mark.parametrize('mode, scenario, comments', [
+    ('agent', 'dropped-401', [KEPT]),
+    ('agent', 'dropped-402', [KEPT]),
+    ('agent', 'dropped-invalid', [KEPT]),
+    ('agent', 'closed-401', [KEPT]),
+    ('agent', 'stalled-tool-401', [KEPT]),
     ('agent', 'recovered', [REVIEW]),
+    ('agent', 'quoting-401', [f'{QUOTING}\n\n{NEUTRAL}']),
     ('agent', 'plain-401', [NEUTRAL]),
     ('agent', 'answered', [REVIEW]),
+    ('proxy', 'streamed-error', [KEPT]),
+    ('proxy', 'streamed-cancelled', [KEPT]),
+    ('proxy', 'bare-error', [KEPT]),
+    ('proxy', 'closed-early', [KEPT]),
     ('proxy', 'error-as-content', [NEUTRAL]),
     ('proxy', 'hermes-failure-copy', [NEUTRAL]),
     ('proxy', 'answered', [REVIEW]),
 ])
-def test_a_run_posts_its_review_or_the_neutral_line(posted, mode, scenario, comments):
+def test_a_failed_run_posts_the_review_it_has_and_never_the_error(posted, mode, scenario, comments):
     assert posted(mode)[scenario]['comments'] == comments
 
 

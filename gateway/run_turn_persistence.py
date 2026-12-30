@@ -191,7 +191,9 @@ class GatewayTurnPersistenceMixin:
             # processed" lines are new inbound messages for its turn loop (#137027).
             if _notices_allowed:
                 response = _normalize_empty_agent_response(agent_result, response, history_len=len(history))
-            response = _sanitize_gateway_final_response(source.platform, response)
+            # A review kept from a failed public run may open with "HTTP 401": it is not an error to replace.
+            response = _sanitize_gateway_final_response(source.platform, response, replace_errors=not (
+                agent_result.get("answer_text") and public_failure_notice()))
 
         # The agent thread already updated the contextvar; propagate to SessionEntry + _save() only
         # if the binding still points at the session this run was launched against.

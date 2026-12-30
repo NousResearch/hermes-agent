@@ -137,6 +137,17 @@ _LOGIN_DIAL: contextvars.ContextVar[bool] = contextvars.ContextVar("session_rela
 _BROWSER_BASE: contextvars.ContextVar[str] = contextvars.ContextVar("session_relay_browser_base", default="")
 
 
+def _browser_base_of(ws: Any) -> str:
+    """``prefix.browser_base`` for a client's socket, "" when it cannot be told. Only a card's sign-in
+    needs the address, so failing to work it out never keeps a chat from connecting."""
+    from hermes_cli.dashboard_auth.prefix import browser_base
+    try:
+        return browser_base(ws)
+    except Exception:  # health: allow BLE001 -- see above: no address is a normal answer here
+        _log.debug("session relay: no browser address for this socket", exc_info=True)
+        return ""
+
+
 def signed_in(identity: dict | None) -> bool:
     """Whether the dashboard admitted this socket on a sign-in (a Web app tab, the mobile app, a remote
     Desktop): not a native grant (provider ``local``: a terminal client or the local Desktop, which
@@ -549,7 +560,6 @@ class SessionRelay:
         """Accept the client, dial the gateway for its profile and pipe frames both ways until either
         end closes; the closing end's code is passed to the other. ``local``: the in-process path (an
         awaitable factory), taken instead when no gateway runs and none may be started here."""
-        from hermes_cli.dashboard_auth.prefix import browser_base
         from hermes_cli.web_session_sockets import admission_of
 
         # Read once, now: a sign-out clears the live record before it closes this socket, and a
@@ -573,7 +583,7 @@ class SessionRelay:
                 raise home_error or GatewayUnavailable("profile_unknown")
             # The dial runs as a task, which copies this context when it is created.
             self.homes.add(home)
-            login, base = _LOGIN_DIAL.set(signed_in(identity)), _BROWSER_BASE.set(browser_base(ws))
+            login, base = _LOGIN_DIAL.set(signed_in(identity)), _BROWSER_BASE.set(_browser_base_of(ws))
             try:
                 dialed = await _dial_with_client_watch(ws, home, ticket_subject(identity))
             finally:

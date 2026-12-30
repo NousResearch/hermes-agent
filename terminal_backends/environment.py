@@ -43,6 +43,7 @@ from terminal_backends.environment_session_env import (
 )
 from terminal_backends.environment_processes import LongLivedProcessMixin
 from terminal_backends.environment_wait import _WaitTrace
+from terminal_backends.foreground_cleanup import ForegroundCleanup, kill_cleanup_target
 from terminal_backends.sudo import SUDO_DIAGNOSTIC_CUES, SUDO_DIAGNOSTIC_RE
 from terminal_backends.sudo_askpass import fill_timeout_token, sudo_askpass_supported_once
 from utils import atomic_json_write, env_var_enabled, file_signature, read_json_or_empty
@@ -62,6 +63,7 @@ _DEBUG_INTERRUPT = env_var_enabled("HERMES_DEBUG_INTERRUPT")
 # The inner poll loop is what returns partial output + returncode 124; this outer bound only exists for when
 # that loop itself never returns (family A of #94285: a blocked wait that silently disables asyncio timers).
 _EXECUTE_WAIT_BOUND_GRACE_S = 2.0
+_FOREGROUND_CLEANUP_BUDGET_S = 4.0
 
 if _DEBUG_INTERRUPT:
     # quiet_mode forces the `tools` logger to ERROR on CLI startup, which would
@@ -529,7 +531,8 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         self, proc: ProcessHandle, timeout: int = 120, *,
         bounded_capture: bool = False, watch_interrupt_tid: int | None = None,
         output=None, yield_handler: Callable[[ProcessHandle, str, str], dict] | None = None,
-        hard_stop_only: bool = False) -> dict:
+        hard_stop_only: bool = False,
+        foreground_cleanup: ForegroundCleanup | None = None) -> dict:
         """Poll-based wait with interrupt checking and stdout draining (shared, not overridden).
         ``yield_handler(proc, output_so_far, held_back)``: when the tool thread is asked to yield
         (``tools.context.request_yield`` — a user message arrived mid-command), the drain
@@ -562,8 +565,8 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         trace.enter()
 
         def _kill_and_join():
-            self._kill_process(proc)
-            drain_thread.join(timeout=2)
+            cleanup = foreground_cleanup or ForegroundCleanup(_FOREGROUND_CLEANUP_BUDGET_S)
+            cleanup.run(lambda: self._kill_process(proc), drain=drain_thread)
 
         try:
             # Poll every 2 ms for the first 50 ms, then back off toward 200 ms: an exponential
@@ -618,10 +621,12 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         # The drain thread exits promptly after bash does (~300ms idle check);
         # a long join here would itself indicate a bug in the drain loop.
         drain_thread.join(timeout=2)
-        try:
-            proc.stdout.close()
-        except Exception:
-            pass
+        stdout = proc.stdout
+        if stdout is not None:
+            try:
+                stdout.close()
+            except Exception:
+                pass
         trace.natural_exit(proc.returncode)
 
         # Join the stdin writer before reading its error list: a child that exits without
@@ -642,7 +647,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
     def _kill_process(self, proc: ProcessHandle):
         """Terminate a process. Subclasses may override for process-group kill."""
         try:
-            proc.kill()
+            kill_cleanup_target(proc)
         except (ProcessLookupError, PermissionError, OSError):
             pass
 
@@ -787,10 +792,14 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         # The activity callback is thread-local and the wait runs on the
         # deadline worker, so copy it across or long commands look idle.
         parent_activity_cb = get_activity_callback()
-        proc_holder: list = []
+        spawned_for_timeout: ProcessHandle | None = None
+        spawn_publication = threading.Lock()
+        gave_up = threading.Event()
         output_holder: list = []
+        cleanup = ForegroundCleanup(_FOREGROUND_CLEANUP_BUDGET_S)
 
         def _spawn_and_wait() -> dict:
+            nonlocal spawned_for_timeout
             if parent_activity_cb is not None:
                 set_activity_callback(parent_activity_cb)
             entered_epoch = _enter_foreground_spawn()
@@ -805,12 +814,23 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                 return {"output": f"[command not started: {exc}]", "returncode": 130}
             finally:
                 kill_mode = _leave_foreground_spawn(self, spawned, entered_epoch)
-            proc_holder.append(spawned)
+            assert spawned is not None  # _run_bash returned a handle; errors already propagated
             try:
+                with spawn_publication:
+                    late_spawn = gave_up.is_set()
+                    if not late_spawn:
+                        spawned_for_timeout = spawned
                 if kill_mode == "force":  # the hard-exit kill may have stopped waiting for us before we registered
                     _quiet_kill(self._force_kill_process, spawned)
+                elif late_spawn:
+                    # The backstop saw no child and started no teardown. Give
+                    # this newly published handle its only bounded attempt.
+                    ForegroundCleanup(_FOREGROUND_CLEANUP_BUDGET_S).run(
+                        lambda: self._kill_process(spawned))
                 elif kill_mode == "graceful":  # graceful cleanup already timed out; self-kill so child cannot escape
                     _quiet_kill(self._kill_process, spawned)
+                if late_spawn:
+                    return {"output": "", "returncode": 124, "hermes_timed_out": True}
                 # The fallback line leads the stream; pulled out before capture so truncation can't cut it.
                 output = _new_output_collector(
                     spawned, bounded_capture, control_marker=self._cwd_fallback_marker if allow_cwd_fallback else "",
@@ -818,17 +838,17 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                 output_holder.append(output)
                 return self._wait_for_process(
                     spawned, timeout=effective_timeout, bounded_capture=bounded_capture,
-                    watch_interrupt_tid=parent_tid, output=output,
-                    **({"yield_handler": yield_handler} if yield_handler is not None else {}))  # ty: ignore[invalid-argument-type]  # one known key
+                    watch_interrupt_tid=parent_tid, output=output, foreground_cleanup=cleanup,
+                    yield_handler=yield_handler)
             finally:
                 _unregister_foreground_spawn(spawned)
 
-        gave_up = threading.Event()
-
         def _on_timeout() -> None:
-            gave_up.set()  # first: a question a plugin still asks for this command is dropped, a late yes starts nothing
-            if proc_holder:
-                self._kill_spawned_tree(proc_holder[0])
+            with spawn_publication:
+                gave_up.set()  # drop any still-pending plugin approval before taking ownership
+                target = spawned_for_timeout
+            if target is not None:
+                cleanup.run(lambda: self._kill_process(target))
 
         # Hard wall-clock backstop: ``_wait_for_process`` polls to ``effective_timeout`` on the
         # tool thread; if that is the event-loop thread, or the wait never returns (Windows
@@ -854,6 +874,8 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         except (KeyboardInterrupt, SystemExit):
             _on_timeout()
             raise
+        finally:
+            cleanup.retire()
 
         result: dict[str, Any]
         if bounded.timed_out:
@@ -895,20 +917,6 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         proc = self._run_bash(command, timeout=timeout, stdin_data=stdin_data)
         return self._wait_for_process(proc, timeout=timeout, hard_stop_only=True)
 
-    def _kill_spawned_tree(self, spawned) -> None:
-        """Best-effort kill of a wedged spawned process and its tree (backstop path)."""
-        try:
-            self._kill_process(spawned)
-        except Exception:
-            logger.debug("terminal wait-bound kill_process failed", exc_info=True)
-        pid = getattr(spawned, "pid", None)
-        if not pid:
-            return
-        try:
-            from agent.deadline import kill_process_tree
-            kill_process_tree(int(pid))
-        except Exception:
-            logger.debug("terminal wait-bound kill_process_tree failed", exc_info=True)
 
     # --- Shared helpers ---
     def __del__(self):

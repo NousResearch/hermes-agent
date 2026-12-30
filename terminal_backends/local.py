@@ -27,7 +27,11 @@ from agent.turn_lineage import mark_turn_child_env
 from hermes_constants import get_hermes_home_override, get_process_hermes_home
 from hermes_constants_scratch import subtree_touched_since, written_since
 from terminal_backends.environment import BaseEnvironment, _SHELL_ENV_NAME_RE
-from terminal_backends.environment_output import _pipe_stdin
+from terminal_backends.environment_output import ProcessHandle, _pipe_stdin
+from terminal_backends.foreground_cleanup import (
+    cleanup_active, cleanup_remaining, has_cleanup_owner, kill_cleanup_target,
+    kill_snapshotted_child, pin_cleanup_child, pin_foreground_group,
+)
 from hermes_cli._subprocess_compat import agent_job_prefix, windows_hide_flags
 from hermes_cli.plugins_session_env import session_env_names
 from hermes_cli.process_identity import own_process_groups, release_process_groups
@@ -1171,7 +1175,7 @@ def _wait_for_group_exit(proc, pgid: int, timeout: float) -> bool:
 
 def _stop_foreground_scope_unit(proc) -> None:
     unit = getattr(proc, "_hermes_scope_unit", None)
-    if unit and not systemd_scope._stop_systemd_unit(unit):
+    if unit and cleanup_active() and not systemd_scope._stop_systemd_unit(unit):
         logger.debug(
             "foreground scope %s could not be reaped; the unit may "
             "outlive the command (its cgroup still holds survivors)", unit)
@@ -1179,7 +1183,7 @@ def _stop_foreground_scope_unit(proc) -> None:
 
 @dataclass
 class _PendingPosixGroupKill:
-    proc: object
+    proc: ProcessHandle
     pgid: int
     expected_start: object
     descendants: list
@@ -1211,42 +1215,68 @@ def _signal_group_frozen(pgid, sig) -> None:
     cancellation. Stopped, every member holds ``sig`` pending and takes it on SIGCONT before
     running another instruction. Linux signals the group under one lock and skips this.
     The stop is best-effort: a failure there must never block the signal itself."""
-    darwin = sys.platform == "darwin"
-    if darwin:
-        with contextlib.suppress(OSError):
+    if not cleanup_active():
+        return
+    stopped = False
+    if sys.platform == "darwin":
+        try:
             os.killpg(pgid, signal.SIGSTOP)  # windows-footgun: ok — darwin only
+            stopped = True
+        except OSError:
+            pass
     try:
-        os.killpg(pgid, sig)  # windows-footgun: ok — POSIX only (see _IS_WINDOWS gate in caller)
+        if cleanup_active():
+            os.killpg(pgid, sig)  # windows-footgun: ok — POSIX only (see _IS_WINDOWS gate in caller)
     finally:
-        if darwin:
+        if stopped:
+            # Undo our stop even on retirement, while the original group is pinned.
             with contextlib.suppress(OSError):
                 os.killpg(pgid, signal.SIGCONT)  # windows-footgun: ok — darwin only
 
 
-def _start_posix_group_term(proc) -> _PendingPosixGroupKill | None:
+def _start_posix_group_term(proc, *, group_pin: contextlib.ExitStack | None = None) -> _PendingPosixGroupKill | None:
     """Phase 1 of POSIX group teardown: snapshot descendants and send SIGTERM without waiting.
     Returns a pending token when the group needs a TERM grace wait + SIGKILL escalation, or
     None when teardown already completed."""
     expected_start = getattr(proc, "_hermes_pgid_start", None)
+    bounded_child = has_cleanup_owner() and isinstance(proc, subprocess.Popen)
+    if not cleanup_active() or (bounded_child and proc.returncode is not None):
+        return None
     try:
         pgid = os.getpgid(proc.pid)
     except ProcessLookupError:
         if (pgid := getattr(proc, "_hermes_pgid", None)) is None:
             raise
     descendants = _snapshot_descendants(proc.pid)
+    if not cleanup_active():
+        return None
     if not _leader_is_ours(pgid, expected_start):
-        _sweep_escaped_descendants(descendants, pgid)
+        if not has_cleanup_owner():
+            _sweep_escaped_descendants(descendants, pgid)
         return None
     if pgid == os.getpgrp():
+        if bounded_child:
+            # No group signal is safe here. Authenticate the snapshot before
+            # targeting its descendants individually, without keeping the lock.
+            with pin_cleanup_child(proc) as pinned:
+                if not pinned:
+                    return None
         _kill_known_pids(proc, descendants)
         _sweep_escaped_descendants(descendants, pgid)
         return None
     try:
+        authorized = group_pin is None or group_pin.enter_context(pin_foreground_group(proc, pgid))
+        if not authorized:
+            return None
         _signal_group_frozen(pgid, signal.SIGTERM)
     except ProcessLookupError:
+        if group_pin is not None:
+            group_pin.close()
         _sweep_escaped_descendants(descendants, pgid)
         return None
     except PermissionError:
+        if group_pin is not None:
+            group_pin.close()
         # macOS answers killpg with EPERM (not ESRCH) once the group's only members are unreaped
         # zombies (#116855). Signal snapshotted PIDs directly instead of letting EPERM escape.
         _kill_known_pids(proc, descendants)
@@ -1266,7 +1296,7 @@ def _sleep_until_earliest(earliest_due: float | None, pause: float = 0.05) -> No
     if earliest_due is None:
         return
     sleep_s = min(pause, max(0.0, earliest_due - time.monotonic()))
-    if sleep_s > 0:
+    if (sleep_s := cleanup_remaining(sleep_s)) > 0:
         time.sleep(sleep_s)
 
 
@@ -1276,6 +1306,8 @@ def _escalate_posix_group(item: _PendingPosixGroupKill, *, stop_scopes: bool) ->
         _complete_posix_group_item(item, sweep=False, stop_scopes=stop_scopes)
         return None
     try:
+        if not cleanup_active():
+            return None
         os.killpg(item.pgid, signal.SIGKILL)  # windows-footgun: ok — POSIX only (caller gated)
     except ProcessLookupError:
         _complete_posix_group_item(item, sweep=True, stop_scopes=stop_scopes)
@@ -1294,6 +1326,7 @@ def _finish_posix_group_kills(
     kill_wait_s: float = 2.0,
     stop_scopes: bool = False,
     fast_poll: bool = False,
+    group_pin: contextlib.ExitStack | None = None,
 ) -> None:
     """Phase 2+3 of POSIX group teardown: share one TERM grace wait across all ``items``, fan out
     SIGKILL to survivors, share one exit wait, then sweep escaped descendants and stop scopes."""
@@ -1302,7 +1335,7 @@ def _finish_posix_group_kills(
     waiting = list(items)
     escalated: list[tuple[_PendingPosixGroupKill, float]] = []
 
-    while waiting:
+    while waiting and cleanup_active():
         now = time.monotonic()
         still_waiting: list[_PendingPosixGroupKill] = []
         earliest_due: float | None = None
@@ -1322,7 +1355,10 @@ def _finish_posix_group_kills(
             _sleep_until_earliest(earliest_due, pause)
             pause = min(0.05, pause * 2)
 
-    while escalated:
+    if group_pin is not None:
+        group_pin.close()
+
+    while escalated and cleanup_active():
         now = time.monotonic()
         still_escalated: list[tuple[_PendingPosixGroupKill, float]] = []
         earliest_due = None
@@ -1330,7 +1366,7 @@ def _finish_posix_group_kills(
             due = kill_sent_at + kill_wait_s
             if not _group_is_alive(item.proc, item.pgid) or now >= due:
                 with contextlib.suppress(subprocess.TimeoutExpired, OSError):
-                    item.proc.wait(timeout=0.2)
+                    item.proc.wait(timeout=cleanup_remaining(0.2))
                 _complete_posix_group_item(item, sweep=True, stop_scopes=stop_scopes)
             else:
                 still_escalated.append((item, kill_sent_at))
@@ -1345,6 +1381,8 @@ def _sweep_escaped_descendants(descendants: list, pgid: int) -> None:
     — after TERM→KILL so in-group members keep their grace; psutil's identity-aware
     Process skips recycled PIDs. POSIX-only (see _IS_WINDOWS gate in caller)."""
     for child in descendants:
+        if not cleanup_active():
+            return
         try:
             if not child.is_running():
                 continue
@@ -1353,7 +1391,7 @@ def _sweep_escaped_descendants(descendants: list, pgid: int) -> None:
                     continue  # group-kill already covers it
             except OSError:  # ProcessLookupError / PermissionError included
                 pass
-            child.kill()
+            kill_snapshotted_child(child)
         except Exception:
             continue
 
@@ -1395,9 +1433,10 @@ def _kill_process_group_posix(proc, *, fast_poll: bool = False) -> None:
     grandchildren under load. POSIX-only (_IS_WINDOWS handled by the caller).
     PID-reuse guard (#43044): the group is only signalled while its leader's start
     time still matches the spawn-time baseline — a recycled PGID is never killed."""
-    pending = _start_posix_group_term(proc)
-    if pending is not None:
-        _finish_posix_group_kills([pending], fast_poll=fast_poll)
+    with contextlib.ExitStack() as group_pin:
+        pending = _start_posix_group_term(proc, group_pin=group_pin)
+        if pending is not None:
+            _finish_posix_group_kills([pending], fast_poll=fast_poll, group_pin=group_pin)
 
 
 def _force_kill_group_posix(proc) -> None:
@@ -1417,19 +1456,36 @@ def _force_kill_group_posix(proc) -> None:
 def _kill_known_pids(proc, descendants) -> None:
     """KILL the wrapper and its snapshotted descendants by PID (idempotent on zombies)."""
     for target in (proc, *descendants):
+        if not cleanup_active():
+            return
         with contextlib.suppress(Exception):
-            target.kill()
+            if target is proc:
+                kill_cleanup_target(proc)
+            else:
+                kill_snapshotted_child(target)
 
 
 def _kill_process_windows(proc) -> None:
     """Identity-checked terminate (start time guards against PID reuse), else kill."""
+    if not cleanup_active():
+        return
+
+    def still_owned() -> bool:
+        # Popen retains the original process handle; poll that handle, not a
+        # freshly opened PID, after any potentially blocking identity check.
+        return cleanup_active() and proc.poll() is None and cleanup_active()
+
     try:
         from gateway.status import get_process_start_time, terminate_pid
-        terminate_pid(proc.pid, force=True, expected_start_time=get_process_start_time(proc.pid))
+        expected_start = get_process_start_time(proc.pid)
+        if not has_cleanup_owner():
+            terminate_pid(proc.pid, force=True, expected_start_time=expected_start)
+        elif still_owned():
+            terminate_pid(proc.pid, force=True, expected_start_time=expected_start, still_owned=still_owned)
     except Exception:
-        proc.kill()
+        kill_cleanup_target(proc)
     with contextlib.suppress(subprocess.TimeoutExpired, OSError):
-        proc.wait(timeout=2.0)
+        proc.wait(timeout=cleanup_remaining(2.0))
 
 
 # --- Foreground cgroup isolation for gateway-spawned local commands -----------------
@@ -1880,7 +1936,7 @@ class LocalEnvironment(HostEnvShell):
             (_kill_process_windows if _IS_WINDOWS else _kill_process_group_posix)(proc)
         except Exception as exc:
             with contextlib.suppress(Exception):
-                proc.kill()
+                kill_cleanup_target(proc)
             if not isinstance(exc, OSError):  # ProcessLookupError / PermissionError are expected
                 raise
         finally:

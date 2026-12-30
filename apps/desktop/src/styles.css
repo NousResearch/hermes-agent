@@ -2651,7 +2651,14 @@ body.guest-pointer-lock :is(webview, iframe) {
 /* Inline diff rows keep their utility-class padding; just floor the height. */
 [data-slot='file-diff-panel'] .shiki code .line {
   min-height: 1.25rem;
+}
+
+[data-slot='file-diff-panel']:not([data-wrap-lines]) .shiki code .line {
   white-space: pre;
+}
+
+[data-slot='file-diff-panel'][data-wrap-lines] .shiki code {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 /* Source rows are a fixed editor-height box so source⇄diff toggling never

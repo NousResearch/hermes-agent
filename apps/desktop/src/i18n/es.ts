@@ -5238,6 +5238,7 @@ export const esOverrides = {
     folderTip: cwd => cwd,
     openFolder: 'Abrir carpeta',
     refreshTree: 'Actualizar árbol',
+    wrapLines: 'Ajustar líneas',
     collapseAll: 'Contraer todas las carpetas',
     showIgnored: 'Mostrar archivos ignorados por git',
     hideIgnored: 'Ocultar archivos ignorados por git',

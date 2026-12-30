@@ -5254,6 +5254,7 @@ export const deOverrides = {
     folderTip: cwd => cwd,
     openFolder: 'Ordner öffnen',
     refreshTree: 'Baum aktualisieren',
+    wrapLines: 'Zeilen umbrechen',
     collapseAll: 'Alle Ordner einklappen',
     showIgnored: 'Von Git ignorierte Dateien anzeigen',
     hideIgnored: 'Von Git ignorierte Dateien ausblenden',

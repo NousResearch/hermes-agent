@@ -614,6 +614,7 @@ export const arChrome = {
     folderTip: cwd => cwd,
     openFolder: 'فتح مجلد',
     refreshTree: 'تحديث الشجرة',
+    wrapLines: 'التفاف الأسطر',
     collapseAll: 'طي الكل',
     showIgnored: 'إظهار الملفات المتجاهلة في git',
     hideIgnored: 'إخفاء الملفات المتجاهلة في git',

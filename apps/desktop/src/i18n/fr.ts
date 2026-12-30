@@ -5263,6 +5263,7 @@ export const frOverrides = {
     folderTip: cwd => cwd,
     openFolder: 'Ouvrir le dossier',
     refreshTree: "Actualiser l'arbre",
+    wrapLines: 'Retour automatique à la ligne',
     collapseAll: 'Réduire tous les dossiers',
     showIgnored: 'Afficher les fichiers ignorés par Git',
     hideIgnored: 'Masquer les fichiers ignorés par Git',

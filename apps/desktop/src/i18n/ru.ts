@@ -3923,6 +3923,7 @@ export const ruOverrides = {
     folderTip: cwd => cwd,
     openFolder: 'Открыть папку',
     refreshTree: 'Обновить дерево',
+    wrapLines: 'Переносить строки',
     collapseAll: 'Свернуть все папки',
     showIgnored: 'Показать файлы из gitignore',
     hideIgnored: 'Скрыть файлы из gitignore',

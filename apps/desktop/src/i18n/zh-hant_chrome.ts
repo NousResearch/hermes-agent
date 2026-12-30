@@ -552,6 +552,7 @@ export const zhHantChrome = {
     folderTip: cwd => cwd,
     openFolder: '開啟資料夾',
     refreshTree: '重新整理檔案樹',
+    wrapLines: '自動換行',
     collapseAll: '收合所有資料夾',
     showIgnored: '顯示 gitignore 的檔案',
     hideIgnored: '隱藏 gitignore 的檔案',

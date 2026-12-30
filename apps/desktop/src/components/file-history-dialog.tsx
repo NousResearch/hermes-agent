@@ -4,6 +4,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { agentSettingsSubpageHref } from '@/app/agent-settings/settings-routes'
 import { MarkdownPreview, SourceView } from '@/app/chat/right-rail/preview-file'
 import { FileDiffPanel } from '@/components/chat/diff-lines'
+import { DiffWrapToggle } from '@/components/chat/diff-wrap-toggle'
 import { PageLoader } from '@/components/page-loader'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -293,6 +294,7 @@ function VersionPreview({ path, preview }: { path: string; preview: FileVersionP
           <span className="min-w-0 flex-1 text-xs text-muted-foreground">
             {view === 'diff' ? copy.changesHint : diff === '' ? copy.same : preview.unavailable}
           </span>
+          {view === 'diff' && <DiffWrapToggle />}
         </div>
       )}
       <div className="min-h-0 flex-1 overflow-auto" data-seen-root="">

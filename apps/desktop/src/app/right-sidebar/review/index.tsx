@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 
 import { FileDiffPanel } from '@/components/chat/diff-lines'
+import { DiffWrapToggle } from '@/components/chat/diff-wrap-toggle'
 import { DiffSkeleton, TreeSkeleton } from '@/components/chat/skeletons'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -97,6 +98,7 @@ function ReviewPaneHeader({
           <Codicon name={treeMode === 'tree' ? 'list-flat' : 'list-tree'} size="0.8125rem" />
         </Button>
       </Tip>
+      <DiffWrapToggle />
       {showGitChrome && (
         <>
           <Tip label={c.stageAll}>

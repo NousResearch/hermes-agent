@@ -25,11 +25,13 @@ export function MemoryStatusBadge({ provider }: { provider?: MemoryProviderInfo 
 export function MemoryCredentialsNote({
   config,
   provider,
+  values,
 }: {
   config: MemoryProviderConfig | null;
   provider?: MemoryProviderInfo | null;
+  values: Record<string, unknown>;
 }) {
-  if (!provider || !needsCredentials(provider, config)) return null;
+  if (!provider || !needsCredentials(provider, config, values)) return null;
   return (
     <p className="border border-warning/50 px-3 py-2 text-xs text-warning">
       Provider dependencies are installed. Add the required credentials or self-hosted URL below, then save the provider.

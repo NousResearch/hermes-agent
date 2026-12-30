@@ -8,6 +8,7 @@ import { runDashboardPluginUpdate } from "@/lib/plugin-update";
 import { InstalledPluginsHeader } from "@/pages/PluginsPage_updateAll";
 import { MemoryCredentialsNote, MemoryStatusBadge } from "@/pages/PluginsPage_memoryStatus";
 import {
+  fieldIsVisible,
   setupHasDetails,
   setupHasInstallableSteps,
   withOpenedSetup,
@@ -52,14 +53,6 @@ function fieldInitialValue(field: MemoryProviderField): MemoryFormValue {
   if (field.kind === "secret") return "";
   if (field.kind === "boolean") return Boolean(field.value);
   return String(field.value ?? "");
-}
-
-function fieldIsVisible(field: MemoryProviderField, values: Record<string, MemoryFormValue>) {
-  if (!field.when) return true;
-  return Object.entries(field.when).every(([key, expected]) => {
-    const current = values[key];
-    return String(current ?? "") === String(expected);
-  });
 }
 
 function SetupCommandBlock({ code, label }: { code: string; label: string }) {
@@ -629,7 +622,7 @@ export default function PluginsPage() {
                     />
                   )}
 
-                  <MemoryCredentialsNote config={memoryConfig} provider={selectedMemoryInfo} />
+                  <MemoryCredentialsNote config={memoryConfig} provider={selectedMemoryInfo} values={memoryValues} />
 
                   {selectedMemoryName && memoryConfigBusy && (
                     <div className="flex items-center gap-2 text-sm text-muted-foreground">

@@ -86,6 +86,23 @@ afterEach(async () => {
   vi.resetAllMocks();
 });
 
+it("asks for a credential only while the form shows its field", async () => {
+  const notes = settings("notes", true);
+  const token = notes.fields[0];
+  const options = ["local", "cloud"].map((value) => ({ value, label: value }));
+  notes.fields = [
+    { ...token, key: "mode", label: "Mode", kind: "select", value: "local", is_set: true, options },
+    { ...token, when: { mode: "cloud" } },
+  ];
+  api.getMemoryProviderConfig.mockResolvedValue(notes);
+  await openPage();
+  await choose("mem-provider", "notes");
+  expect(text()).not.toContain(CREDENTIALS_HINT);
+
+  await choose("memory-mode", "cloud");
+  expect(text()).toContain(CREDENTIALS_HINT);
+});
+
 describe("switching between memory providers", () => {
   it("shows setup steps only once the selected provider's own settings arrive", async () => {
     const notes = held<MemoryProviderConfig>();

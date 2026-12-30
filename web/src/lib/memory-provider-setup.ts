@@ -1,4 +1,9 @@
-import type { MemoryProviderConfig, MemoryProviderSetupInfo, MemoryProviderSetupResponse } from "@/lib/api";
+import type {
+  MemoryProviderConfig,
+  MemoryProviderField,
+  MemoryProviderSetupInfo,
+  MemoryProviderSetupResponse,
+} from "@/lib/api";
 
 export interface MemoryProviderInfo {
   name: string;
@@ -57,15 +62,27 @@ export function withSetupResult(
     : config;
 }
 
-/** Whether to ask for credentials: a provider the list did not load may need none at all. */
+/** Whether the form shows a field, given the values entered so far. */
+export function fieldIsVisible(field: MemoryProviderField, values: Record<string, unknown>): boolean {
+  if (!field.when) return true;
+  return Object.entries(field.when).every(([key, expected]) => {
+    const current = values[key];
+    return String(current ?? "") === String(expected);
+  });
+}
+
+/** Whether to ask for credentials: a provider the list did not load may need none at all, and a field the
+ *  form does not show for the entered `values` is not missing. */
 export function needsCredentials(
   provider: MemoryProviderInfo,
   config: MemoryProviderConfig | null,
+  values: Record<string, unknown>,
 ): boolean {
   if (provider.status !== "needs_config") return false;
   if (!isNotActiveYet(provider)) return true;
   if (config?.name !== provider.name) return false;
   return Boolean(
-    config.setup?.dependencies_installed && config.fields.some((field) => field.required && !field.is_set),
+    config.setup?.dependencies_installed &&
+    config.fields.some((field) => field.required && !field.is_set && fieldIsVisible(field, values)),
   );
 }

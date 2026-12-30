@@ -66,11 +66,11 @@ describe("a memory provider the list did not load", (): void => {
   });
 
   it("asks for credentials only when a required one is missing", (): void => {
-    expect(needsCredentials(listed, null)).toBe(false);
-    expect(needsCredentials(listed, opened(false))).toBe(false);
-    expect(needsCredentials(listed, opened(true, false))).toBe(false);
-    expect(needsCredentials(listed, opened(true))).toBe(true);
-    expect(needsCredentials({ ...listed, not_loaded: undefined }, null)).toBe(true);
+    expect(needsCredentials(listed, null, {})).toBe(false);
+    expect(needsCredentials(listed, opened(false), {})).toBe(false);
+    expect(needsCredentials(listed, opened(true, false), {})).toBe(false);
+    expect(needsCredentials(listed, opened(true), {})).toBe(true);
+    expect(needsCredentials({ ...listed, not_loaded: undefined }, null, {})).toBe(true);
   });
 
   it("does not call a turned-off provider merely inactive", (): void => {

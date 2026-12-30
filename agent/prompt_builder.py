@@ -598,6 +598,9 @@ def hud_surface_note(valid_tool_names: set[str] | None = None,
 # Models whose system prompt is sent as the 'developer' role (stronger instruction-following weight);
 # swapped at the API boundary in _build_api_kwargs().
 DEVELOPER_ROLE_MODELS = ("gpt-5", "codex")
+# Hosts known to honour that role. Another OpenAI-compatible relay may refuse it (#41125) or silently
+# drop the message, losing the whole system prompt (#81278), so it gets the standard ``system`` role.
+DEVELOPER_ROLE_HOSTS = ("openai.com", "azure.com", "openrouter.ai", "nousresearch.com")
 
 # The renderer works even when a terminal session has no Desktop tools pinned.
 DESKTOP_REPLY_HINT = (

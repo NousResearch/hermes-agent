@@ -21,6 +21,41 @@ def test_profile_user_precedence_alias_and_false():
                                   config={}).system_role == "developer"
 
 
+@pytest.mark.parametrize("base_url, role", [
+    ("https://api.openai.com/v1", "developer"), ("https://eu.api.openai.com/v1", "developer"),
+    ("https://acme.openai.azure.com/openai/v1", "developer"), ("https://acme.services.ai.azure.com/openai/v1", "developer"),
+    ("https://openrouter.ai/api/v1", "developer"), ("https://inference-api.nousresearch.com/v1", "developer"),
+    ("http://127.0.0.1:8000/v1", "system"), ("https://opencode.ai/zen/go/v1", "system"),
+    ("https://openai.com.relay.example/v1", "system"),
+])
+def test_developer_role_only_on_hosts_that_honour_it(base_url, role):
+    """A relay may refuse the ``developer`` role or drop the message, and with it the whole system prompt
+    (#81278). A role the user or the provider declared still wins, either way."""
+    assert resolve_request_compat(model="gpt-5.4", base_url=base_url, config={}).system_role == role
+    for chosen in ("system", "developer"):
+        declared = {"model_overrides": {"custom": {"gpt-5.4": {"system_role": chosen}}}}
+        assert resolve_request_compat(model="gpt-5.4", provider="custom", base_url=base_url,
+                                      config=declared).system_role == chosen
+
+
+@pytest.mark.parametrize("requested", ["my-relay", "custom:my-relay"])
+def test_role_declared_under_a_named_relay_wins(requested):
+    """The relay runs as ``custom`` and its name arrives lowercased; its own section beats the shared one."""
+    config = {"model_overrides": {"My-Relay": {"gpt-5.4": {"system_role": "developer", "max_tokens_param": "max_tokens"}},
+                                  "custom": {"gpt-5.4": {"system_role": "system"}}}}
+    compat = resolve_request_compat(model="gpt-5.4", provider="custom", requested_provider=requested,
+                                    base_url="https://relay.example/v1", config=config)
+    assert (compat.system_role, compat.max_tokens_param) == ("developer", None)
+    other = resolve_request_compat(model="gpt-5.4", provider="custom", requested_provider="other-relay",
+                                   base_url="https://other.example/v1", config=config)
+    assert other.system_role == "system"
+
+
+def test_provider_without_a_configured_url_is_judged_by_its_own():
+    go = ProviderProfile(name="opencode-go", base_url="https://opencode.ai/zen/go/v1")
+    assert resolve_request_compat(model="gpt-5.6-luna", provider="opencode-go", profile=go, config={}).system_role == "system"
+
+
 def test_invalid_overrides_do_not_raise():
     config = {"model_overrides": {"custom": {"m": {"max_tokens_param": 7, "system_role": [],
               "prompt_cache_key": 0, "stream_usage": "false", "unsupported_params": "temperature"}}}}

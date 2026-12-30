@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -133,6 +133,38 @@ it('drops a search whose phrase changed while files were still being read', asyn
   type('cobalt')
   expect(await screen.findByRole('button', { name: 'Search inside 4 text files' })).toBeTruthy()
   expect(screen.queryByText('Searching inside files…')).toBeNull()
+})
+
+it('keeps both the match and the partial-read notice for a cut-short file', async () => {
+  read = path => Promise.resolve({ path, text: 'Cobalt orchard note', truncated: path === '/out/huge.log.txt' })
+
+  fireEvent.click(await search('cobalt orchard'))
+  await screen.findByText('Searched 4 text files.')
+
+  const hits = [...window.document.querySelectorAll<HTMLElement>('.library-text-hits .library-text-hit')]
+  expect(hits).toHaveLength(2)
+  expect(hits.every(hit => hit.textContent?.includes('Cobalt orchard'))).toBe(true)
+
+  // Finding the phrase in the part that was read does not excuse the part that was not.
+  const problems = screen.getByText('3 files not fully searched').closest<HTMLElement>('details')!
+  expect(within(problems).getByText('/huge.log.txt')).toBeTruthy()
+  expect(within(problems).getByText('too large, only the first part was searched')).toBeTruthy()
+})
+
+it('hides "No matches" only on the tabs where inside-file hits are shown', async () => {
+  // The tab press scrolls its own button into view; jsdom has no scrollIntoView.
+  Element.prototype.scrollIntoView = vi.fn()
+
+  fireEvent.click(await search('cobalt orchard'))
+  await screen.findByText('Searched 4 text files.')
+  expect(screen.queryByText('No matches')).toBeNull()
+
+  // An image's tab has no room for a passage found in a text file.
+  fireEvent.click(screen.getByRole('tab', { name: /^Images/ }))
+  expect(await screen.findByText('No matches')).toBeTruthy()
+
+  fireEvent.click(screen.getByRole('tab', { name: /^Files/ }))
+  await waitFor(() => expect(screen.queryByText('No matches')).toBeNull())
 })
 
 it('quotes the passage around a match without splitting an emoji', () => {

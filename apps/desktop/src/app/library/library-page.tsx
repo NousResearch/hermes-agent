@@ -62,6 +62,8 @@ const ALL_IMAGES = 4
 const ALL_ROWS = 6
 /** All's table strips, each the head of its own tab. */
 const TABLE_KINDS = ['file', 'link'] as const
+/** The tabs that list a passage found inside a file: elsewhere a hit cannot stand in for "no matches". */
+const INSIDE_TABS: Partial<Record<ArtifactFilter, true>> = { all: true, file: true }
 
 // Filter tabs now render horizontally via Foundations 03.1 PageTabs (HADESK-265 §6).
 
@@ -592,7 +594,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
             body={body}
             error={index.error}
             filtered={activeFilters(filters) > 0}
-            foundInside={Boolean(inside.scan?.hits.length)}
+            foundInside={Boolean(INSIDE_TABS[tab] && inside.scan?.hits.length)}
             loading={loading}
             noMatches={query ? searchText : ''}
             onRetry={() => void refreshItems()}

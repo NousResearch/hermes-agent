@@ -99,11 +99,13 @@ async function searchFile(item: ArtifactRecord, chat: IndexedChat | undefined, p
     }
 
     const text = file.text ?? ''
-    const excerpt = findExcerpt(text, pattern)
 
-    return excerpt
-      ? { chars: text.length, excerpt }
-      : { chars: text.length, reason: file.truncated ? 'partial' : undefined }
+    // Both facts stand on their own: a cut-short file keeps its match and its partial read.
+    return {
+      chars: text.length,
+      excerpt: findExcerpt(text, pattern) ?? undefined,
+      reason: file.truncated ? 'partial' : undefined
+    }
   } catch {
     return { chars: 0, reason: 'unreadable' }
   }
@@ -135,7 +137,10 @@ export async function scanTextFiles({ chats, files, onProgress, phrase, signal }
 
       if (outcome?.excerpt) {
         progress.hits.push({ excerpt: outcome.excerpt, item })
-      } else if (outcome?.reason) {
+      }
+
+      // Not a fallback for a miss: what a file found and what it could not read are both reported.
+      if (outcome?.reason) {
         progress.problems.push({ item, reason: outcome.reason })
       }
     })

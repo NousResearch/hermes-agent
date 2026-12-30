@@ -175,8 +175,9 @@ def _rg_over_texts(rg: str, texts: dict[str, str], pattern: str, output_mode: st
 
 def _format_hits(hits: dict[str, Any], output_mode: str,
                  redact: Callable[[str, str], str]) -> dict[str, Any]:
+    out: dict[str, Any]
     if output_mode == "files_only":
-        out: dict[str, Any] = {"document_files": list(hits)}
+        out = {"document_files": list(hits)}
         total = len(hits)
     elif output_mode == "count":
         out = {"document_counts": hits}

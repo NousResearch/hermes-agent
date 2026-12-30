@@ -165,7 +165,7 @@ def test_a_substitution_inside_a_quoted_pattern_is_still_seen(command):
 
 
 @pytest.mark.parametrize("payload", [
-    "eval 'reboot'", "env -S 'reboot'", "su -c 'reboot'", "runuser -c 'reboot'",
+    "eval 'reboot'", "env -S 'reboot'", "su -c 'reboot'", "runuser -c 'reboot'", "xargs su -c 'reboot'",
 ])
 @pytest.mark.parametrize("form", [
     'echo "$(grep -c "a|b" f; {})"', 'echo "`grep -c "a|b" f; {}`"', 'echo "$(grep -c "a;b" f | {})"',

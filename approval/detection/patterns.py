@@ -1045,6 +1045,9 @@ _SIMPLE_SHELL_LITERAL_RE = re.compile(r"^[A-Za-z0-9_./:@%+=,-]+$")
 _ENV_ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
 _COMMAND_WRAPPER_WORDS = {"sudo", "env", "exec", "nohup", "setsid", "time", "command", "builtin",
                           "nice", "timeout", "stdbuf", "ionice", "chrt", "taskset", "chroot"}
+# Launchers only the execution-flag scan looks behind. Not in the set above: the grep scanner would then
+# fail closed on `… | xargs grep -P`, whose pattern arrives on stdin.
+_EXEC_SCAN_WRAPPER_WORDS = frozenset({"xargs"})
 _SUDO_OPTIONS_WITH_ARG = {"-c", "--close-from", "-g", "--group", "-h", "--host", "-p", "--prompt", "-u", "--user"}
 # Adapted from embwl0x's command-position work in #76063. Option operands are
 # data, not executable positions; option spelling remains case-sensitive.
@@ -1057,9 +1060,12 @@ _COMMAND_WRAPPER_OPTIONS_WITH_ARG = {
     "timeout": {"-k", "--kill-after", "-s", "--signal"},
     "stdbuf": {"-e", "--error", "-i", "--input", "-o", "--output"},
     "ionice": {"-c", "--class", "-n", "--classdata"},
+    # GNU findutils xargs (+ BSD -J/-R/-S): -i/-e/-l and --replace/--eof/--max-lines take only ATTACHED values.
+    "xargs": {"-a", "--arg-file", "-d", "--delimiter", "-E", "-I", "-J", "-L", "-n", "--max-args", "-P",
+              "--max-procs", "-R", "-s", "-S", "--max-chars", "--process-slot-var"},
 }
 _COMMAND_WRAPPER_NON_EXECUTING_OPTIONS = {
-    "command": {"-v", "-V"}, "chrt": {"-p", "--pid"},
+    "command": {"-v", "-V"}, "chrt": {"-p", "--pid"}, "xargs": {"--help", "--version"},
     "ionice": {"-p", "--pid", "--pgid", "--uid"}, "taskset": {"-p", "--pid"},
     # sudo's list / validate / remove-timestamp modes take no command (`sudo -k cmd` does run it).
     "sudo": {"-l", "--list", "-v", "--validate", "-K", "--remove-timestamp"},
@@ -1347,7 +1353,7 @@ def _nested_read_findings(command: str):
     own boundary (not through the enclosing `)"`), with and without its redirections, which are not
     argv (`bash 2>x -c`). Added, not replacing: normalized text can turn `\\)` / `\\>` into operators."""
     for segment in _iter_quote_context_segments(command):
-        for start, family, name in _iter_exec_words(segment):
+        for start, family, name in _iter_exec_words(segment, _EXEC_SCAN_WRAPPER_WORDS):
             bounded = _shell_command_segment(segment, start)
             tokens = _shell_segment_tokens(bounded, 0)
             argv = _shell_segment_tokens(_blank_shell_redirections(bounded), 0) if tokens else None
@@ -1355,10 +1361,10 @@ def _nested_read_findings(command: str):
                 yield from _command_word_findings(family, name, argv[1:], tokens)
 
 
-def _iter_exec_words(segment: str):
+def _iter_exec_words(segment: str, extra_wrappers: frozenset[str] = frozenset()):
     """Yield ``(start, interpreter_family, name)`` for each command word a check below reads; other
     commands are not lexed at all."""
-    for start, _, word in _iter_shell_command_word_spans(segment):
+    for start, _, word in _iter_shell_command_word_spans(segment, extra_wrappers):
         executable = _deobfuscate_shell_word_for_detection(word)
         name = os.path.basename(executable).lower()
         family = _interpreter_family(executable)
@@ -1565,7 +1571,7 @@ def _mark_command_starts(command: str, marker: str = "\n", skip=()) -> str:
     return _splice(command, [(o, o, marker) for o in offsets]) if offsets else command
 
 
-def _iter_shell_command_word_spans(command: str):
+def _iter_shell_command_word_spans(command: str, extra_wrappers: frozenset[str] = frozenset()):
     """Yield command-position words that may be executable names."""
     from approval.detection.wrappers import _is_query_option
     for pos in _iter_shell_command_starts(command):
@@ -1607,7 +1613,7 @@ def _iter_shell_command_word_spans(command: str):
             if _ENV_ASSIGNMENT_RE.fullmatch(word):
                 continue
             yield (word_start, word_end, word)
-            if name not in _COMMAND_WRAPPER_WORDS:
+            if name not in _COMMAND_WRAPPER_WORDS and name not in extra_wrappers:
                 break
             wrapper, options = name, True
             positionals = _COMMAND_WRAPPER_POSITIONAL_ARGS.get(name, 0)

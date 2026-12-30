@@ -13,8 +13,8 @@ from approval.detection.shell_tokens import _shell_tokens_with_spans
 
 _GREP_NAMES = frozenset({"grep", "egrep", "fgrep"})
 _UNSCANNABLE_RE = re.compile(r"""(?<!<)<<(?!<)|\$'|(?<![\w$-])case(?![\w-])|\\#""")
-# What can make the quote-context read differ from the flat one.
-_SECOND_READ_RE = re.compile(r"""\$\(|[`<>]""")
+# What can make the quote-context read differ from the flat one (or launches a command only it sees).
+_SECOND_READ_RE = re.compile(r"""\$\(|[`<>]|x[\\\n'"]*a[\\\n'"]*r[\\\n'"]*g[\\\n'"]*s""")
 _ONE_STRING_RE = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*\"""")
 # Text of a word that cannot start a command: escapes, single quotes, double quotes without one inside.
 _INERT_TEXT_RE = re.compile(r"""\\.|'[^']*'|"(?:\\.|(?!\$\()[^"\\`])*\"""")

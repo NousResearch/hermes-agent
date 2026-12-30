@@ -764,10 +764,11 @@ export const clearQueuedPromptDrainFailures = (key: string | null | undefined, i
 /** Hold the entries of a send that may have arrived (`QueuedPromptEntry.deliveryUnknown`). */
 export const holdUnconfirmedQueuedPrompts = (key: string | null | undefined, entries: QueuedPromptEntry[]): void => {
   const sid = sidOf(key)
-  const ids = new Set(entries.map(entry => entry.id))
+  // By submission: words edited since were never sent.
+  const sent = new Set(entries.map(queuedSubmissionId))
 
   if (sid) {
-    mutateSession(sid, queue => queue.map(e => (ids.has(e.id) ? { ...e, deliveryUnknown: true } : e)))
+    mutateSession(sid, queue => queue.map(e => (sent.has(queuedSubmissionId(e)) ? { ...e, deliveryUnknown: true } : e)))
   }
 }
 

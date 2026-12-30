@@ -37,7 +37,7 @@ import {
 import { activeGateway } from '@/store/gateway'
 import { notify, notifyError } from '@/store/notifications'
 import { isReplyPaused, useReplyPaused } from '@/store/paused-replies'
-import { useQueuedChatOffline } from '@/store/queued-chat-route'
+import { queuedChatOffline, useQueuedChatOffline } from '@/store/queued-chat-route'
 import { clearReplyTarget, type ReplyTarget, replyTargetFor } from '@/store/reply-target'
 import { $sessionsLoading } from '@/store/session'
 
@@ -270,6 +270,8 @@ export function useComposerQueue({
   const drainingQueueRef = useRef(false)
   // The row a send-now promoted while busy: the settle drain sends it alone, as the per-row send it is.
   const sendNowIdRef = useRef<null | string>(null)
+  // The same press until its one try starts: the user's own send, which may dial or wake the machine.
+  const pressedSendRef = useRef<null | string>(null)
   const drainFailuresRef = useRef(new Map<string, number>())
   const [drainRetryTick, setDrainRetryTick] = useState(0)
 
@@ -780,6 +782,7 @@ export function useComposerQueue({
         // settle drain must flow — unlike a Stop/Esc halt, which parks.
         promoteQueuedPrompt(activeQueueSessionKey, id)
         sendNowIdRef.current = id
+        pressedSendRef.current = id
         unparkQueuedPrompts(activeQueueSessionKey)
         triggerHaptic('selection')
         void Promise.resolve(onCancel('advance'))
@@ -931,12 +934,17 @@ export function useComposerQueue({
   const autoDrainNext = useCallback(() => {
     // A planned transition of the profile's backend holds the queue like a running turn; it drains once
     // the transition has completed.
-    // So does its machine being away or asleep: only the user's own Send dials or wakes it.
-    if (backendSwitching || busy || offline || queueParked || drainingQueueRef.current || !activeQueueSessionKey) {
+    if (backendSwitching || busy || queueParked || drainingQueueRef.current || !activeQueueSessionKey) {
       return
     }
 
     const entry = pickDrainHead(queuedPrompts)
+    const pressed = Boolean(entry && pressedSendRef.current === entry.id)
+
+    // So does its machine being away or asleep: only the user's own Send dials or wakes it.
+    if (offline && !pressed) {
+      return
+    }
 
     if (!entry || (drainFailuresRef.current.get(entry.id) ?? 0) >= MAX_AUTO_DRAIN_ATTEMPTS) {
       return
@@ -966,8 +974,16 @@ export function useComposerQueue({
     }
 
     // By id: inside the claim the head may already be gone — sent by another
-    // window — which is not a failed send.
-    void runDrain(entries => entries.find(e => e.id === entry.id), sendNowIdRef.current !== entry.id, true)
+    // window — which is not a failed send. The wait for the claim may also have outlasted the connection.
+    pressedSendRef.current = null
+    void runDrain(
+      entries =>
+        !pressed && queuedChatOffline(activeQueueSessionKey)
+          ? undefined
+          : entries.find(e => e.id === entry.id && !e.deliveryUnknown),
+      sendNowIdRef.current !== entry.id,
+      !pressed
+    )
       .then(sent => {
         if (sent === false) {
           onFail()

@@ -1,3 +1,4 @@
+import { GatewayTransportError } from '@hermes/shared'
 import { cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -84,6 +85,7 @@ it('a queued send to a restarted legacy backend recovers the session and is sent
 
 it.each([
   ['a lost answer holds the queued message', new Error('WebSocket closed'), false, 2, 1],
+  ['a socket closed before the send leaves it free to go', new GatewayTransportError('not_connected', 'socket is not open'), false, 2, 0],
   ['a busy refusal is retried', Object.assign(new Error('session busy'), { code: 4009 }), true, 4, 0]
 ])('an identityless queued send: %s (#178324)', async (_name, failure, sent, calls, held) => {
   const submits: Record<string, unknown>[] = []

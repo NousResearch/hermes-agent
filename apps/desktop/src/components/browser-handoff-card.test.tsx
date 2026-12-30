@@ -54,24 +54,24 @@ it('renders Computer Action needed card, transitions to live Take over sheet, th
 
   expect(sessionAwaitingInput('session-a').get()).toBe(true)
 
-  render(<PromptOverlays sessionId="session-a" />)
+  const { baseElement } = render(<PromptOverlays sessionId="session-a" />)
 
   // State 1: "Computer — Action needed" card
-  expect(document.body.textContent).toContain('Computer')
-  expect(document.body.textContent).toContain('Action needed')
-  expect(document.body.textContent).toContain('github.com')
+  expect(baseElement.textContent).toContain('Computer')
+  expect(baseElement.textContent).toContain('Action needed')
+  expect(baseElement.textContent).toContain('github.com')
 
   // State 2: Click "Take over" -> embeds live takeover sheet iframe
-  const takeOverBtn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('Take over'))
+  const takeOverBtn = Array.from(baseElement.querySelectorAll('button')).find(b => b.textContent?.includes('Take over'))
   expect(takeOverBtn).toBeTruthy()
   fireEvent.click(takeOverBtn!)
 
-  const liveIframe = document.querySelector('iframe') as HTMLIFrameElement
+  const liveIframe = baseElement.querySelector('iframe') as HTMLIFrameElement
   expect(liveIframe).toBeTruthy()
   expect(liveIframe.getAttribute('src')).toBe('http://127.0.0.1:9120/api/browser-handoff/tok_test_123?embed=1')
 
   // State 3: Click "I'm done" -> responds { value: 'done' }, clears request, shows "Computer · Done · Open computer"
-  const doneBtn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes("I'm done"))
+  const doneBtn = Array.from(baseElement.querySelectorAll('button')).find(b => b.textContent?.includes("I'm done"))
   expect(doneBtn).toBeTruthy()
   fireEvent.click(doneBtn!)
 
@@ -82,11 +82,13 @@ it('renders Computer Action needed card, transitions to live Take over sheet, th
   expect(sessionAwaitingInput('session-a').get()).toBe(false)
 
   // Reopening "Open computer" renders a strictly sandboxed read-only iframe (`sandbox=""`).
-  const reopenBtn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('Open computer'))
+  const reopenBtn = Array.from(baseElement.querySelectorAll('button')).find(b =>
+    b.textContent?.includes('Open computer')
+  )
   expect(reopenBtn).toBeTruthy()
   fireEvent.click(reopenBtn!)
 
-  const doneIframe = document.querySelector('iframe') as HTMLIFrameElement
+  const doneIframe = baseElement.querySelector('iframe') as HTMLIFrameElement
   expect(doneIframe).toBeTruthy()
   expect(doneIframe.getAttribute('sandbox')).toBe('')
 })

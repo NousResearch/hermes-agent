@@ -79,12 +79,31 @@ test('forgetting an idle window leaves another active window alone', () => {
   assert.deepEqual(cache.current(), ACTIVE)
 })
 
-test('a forgotten window stops counting once the grace window passes', () => {
+test('silence after a crash does not clear the last published turn', () => {
+  // Window B reported idle first, then Window A started a turn and crashed.
+  // Nothing newer superseded A's report, so the quit guard must keep warning.
+  let nowMs = 0
+  const cache = createActiveWorkCache({ now: () => nowMs })
+
+  cache.record(2, IDLE)
+  cache.record(1, ACTIVE)
+  cache.forget(1)
+
+  nowMs = 61_000
+  assert.equal(cache.current().count, 1)
+
+  // The window coming back idle is a real report, and clears it.
+  cache.record(1, IDLE)
+  assert.deepEqual(cache.current(), IDLE)
+})
+
+test('a superseded forgotten report expires after the grace window', () => {
   let nowMs = 0
   const cache = createActiveWorkCache({ now: () => nowMs, graceMs: 1_000 })
 
   cache.record(1, ACTIVE)
   cache.forget(1)
+  cache.record(2, IDLE)
 
   nowMs = 999
   assert.equal(cache.current().count, 1)

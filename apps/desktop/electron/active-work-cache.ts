@@ -40,10 +40,15 @@ export function createActiveWorkCache(options: { now?: () => number; graceMs?: n
   const now = options.now ?? Date.now
   const graceMs = options.graceMs ?? ACTIVE_WORK_GRACE_MS
   const reports = new Map<number, WindowReport>()
+  // Renderer whose report arrived last. That turn is the freshest evidence we
+  // have, so no other window's silence may expire it; only a report superseded
+  // by a later publish gives way to the grace timer.
+  let lastPublisher: number | undefined
 
   return {
     record(id, work) {
       reports.set(id, { work: turnsOnly(work) })
+      lastPublisher = id
     },
 
     forget(id) {
@@ -67,7 +72,9 @@ export function createActiveWorkCache(options: { now?: () => number; graceMs?: n
       const nowMs = now()
 
       for (const [id, report] of reports) {
-        if (report.goneAt !== undefined && nowMs - report.goneAt >= graceMs) {
+        const superseded = id !== lastPublisher
+
+        if (superseded && report.goneAt !== undefined && nowMs - report.goneAt >= graceMs) {
           reports.delete(id)
         }
       }

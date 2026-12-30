@@ -2908,7 +2908,7 @@ export const jaOverrides = {
       '/hatch': '新しいペットを生成',
       '/learn': 'ディレクトリ、URL、会話、メモから再利用可能なスキルを学ぶ',
       '/init': 'リポジトリを調べて AGENTS.md の指示を作成または更新',
-      '/suggestions': '提案された自動化を確認し、採用または却下',
+      '/suggestions': '提案された自動化を確認',
       '/blueprint': 'ブループリントから自動化を設定',
       '/browser': 'エージェントのブラウザーを管理 [connect|disconnect|status]',
       '/palette': 'コマンドパレットを開く',

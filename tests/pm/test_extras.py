@@ -189,14 +189,21 @@ def test_plugins_can_still_ask_for_whisper_by_its_former_name(monkeypatch):
     extras.ensure_import("stt-whisper")
     assert asked == ["whisper"]
 
-    # `pm.sync_venv(['stt-whisper'], explicit=True)` was the documented install command.
-    import pm.client
-    sent = []
+    # `pm.sync_venv(['stt-whisper'], explicit=True)` was the documented install command; `hermes pm install
+    # --extra stt-whisper` reaches the same function.
+    import pm.install
+
+    class Reached(Exception):
+        pass
+
+    def policy(names, *, repair):
+        raise Reached(names)
+
     monkeypatch.setattr("pm.environments.refuse_dependency_change", lambda: None)
-    monkeypatch.setattr(pm.client, "is_runtime", lambda: False)
-    monkeypatch.setattr(pm.client, "_request", lambda _op, body, **_kw: sent.append(body["extras"]))
-    pm.client.sync_venv(["stt-whisper"], explicit=True)
-    assert sent == [["whisper"]]
+    monkeypatch.setattr(pm.install, "_feature_policy", policy)
+    with pytest.raises(Reached) as sent:
+        pm.install.sync_venv(["stt-whisper"], explicit=True)
+    assert sent.value.args == (["whisper"],)
 
 
 def test_faster_whisper_carriers_pin_av_below_pyav19():

@@ -344,9 +344,6 @@ def sync_venv(extras=None, *, explicit=False, plugins: PluginInput | None = None
     from pm.environments import refuse_dependency_change, running_from_selected_environment
 
     refuse_dependency_change()
-    if extras:
-        from pm.extras import current_name
-        extras = [current_name(extra) for extra in extras]
     if extras and not explicit and not repair and not running_from_selected_environment(
             paths.repo_root() if project_root is None else Path(project_root)):
         # A lazy extra may only extend the environment this process runs from. From any other

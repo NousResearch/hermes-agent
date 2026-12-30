@@ -22,7 +22,8 @@ from agent.message_sanitization import _FULL_ARGS_LOG_BOUND, coerce_tool_name
 from agent.request_tool_rows import drop_results_without_ids
 from session_rules.plain_batches import plain_run_end
 from session_rules.session_files import safe_session_filename_component
-from session_rules.turns import coalesce_tool_call_id, tool_call_id_variants, tool_call_name, tool_result_id_variants
+from session_rules.tool_call_names import tool_call_name
+from session_rules.turns import _msg_has_payload, coalesce_tool_call_id, repair_message_sequence, tool_call_id_variants, tool_result_id_variants
 from agent.cache_bounds import publish_lru
 from agent.intent_ack_wording import ACTION_RE, FUTURE_RE, WORKSPACE_RE, waits_on_user
 from agent.agent_init_session import agent_interface
@@ -45,7 +46,6 @@ from agent.retry_utils import in_flight_credit_hold, reset_delay_from_message, r
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
 from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot, live_pool_entry
 from utils import base_url_host_matches, base_url_hostname, env_var_enabled, atomic_json_write
-from session_rules.turns import _msg_has_payload, repair_message_sequence
 logger = logging.getLogger(__name__)
 run_agent_logger = logging.getLogger("run_agent")  # records keep the origin module's logger name
 

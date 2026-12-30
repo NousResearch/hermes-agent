@@ -46,6 +46,8 @@ RUN apt-get -o Acquire::Retries=3 update && \
 # Same digest as sqlite_build: the built libsqlite must match this libc.
 FROM debian:trixie-20261218@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c AS runtime_base
 
+LABEL org.opencontainers.image.source="https://github.com/NousResearch/hermes-agent"
+
 # Disable Python stdout buffering to ensure logs are printed immediately.
 # Do not write .pyc files at runtime: /opt/hermes is immutable in the
 # published container and writable state belongs under /opt/data.

@@ -22,7 +22,7 @@ import {
   prepareDeveloperToolPanel
 } from '@/app/redesign/developer-tool-panel'
 import { togglePaneReveal } from '@/components/pane-shell'
-import { findGroup } from '@/components/pane-shell/tree/model'
+import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
   $activeTreeGroup,
   $layoutTree,
@@ -66,6 +66,7 @@ import {
 import { watchPreviewDraftScope } from '@/store/preview-draft-scope'
 import { $dirtyPreviewUrls, $pendingPreviewDiscards, dequeuePreviewDiscard } from '@/store/preview-edit'
 import { explicitOpenBlocksZone, PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
+import { pageTabOpener } from '@/store/preview-ownership'
 import { $focusedTreePaneId } from '@/store/session-focus'
 import { $portalShell } from '@/store/shell-variant'
 import { canOpenBrowserWindow } from '@/store/windows'
@@ -262,6 +263,34 @@ function PreviewDraftDot({ tabId }: { tabId: string }) {
 
 const previewPaneId = (tabId: string) => `${PREVIEW_TILE_PREFIX}:${tabId}`
 
+/** The strip holding the page that opened this tab, without the tab itself; null when it is not docked. */
+function openerStrip(tabId: string): null | { pane: string; panes: string[] } {
+  const opener = pageTabOpener.get(tabId)
+  const tree = $layoutTree.get()
+  const pane = opener ? previewPaneId(opener) : ''
+  const panes = opener && tree ? findGroupOfPane(tree, pane)?.panes : undefined
+
+  return panes ? { pane, panes: panes.filter(id => id !== previewPaneId(tabId)) } : null
+}
+
+/** A page's new tab goes right after the page; one returning together with it keeps the list's order. */
+function slotAfterOpener(tabId: string): string | undefined {
+  if (!pageTabOpener.has(tabId)) {
+    return undefined
+  }
+
+  const strip = openerStrip(tabId)
+
+  if (strip) {
+    return strip.panes[strip.panes.indexOf(strip.pane) + 1]
+  }
+
+  const tabs = $previewTabs.get()
+  const next = tabs[tabs.findIndex(tab => tab.id === tabId) + 1]
+
+  return next && previewPaneId(next.id)
+}
+
 /** Where a NEW preview tile stacks. In the redesign's wide side panel every
  *  preview is one of its tabs, so it docks against the panel whatever its kind
  *  (a file peek used to open its own column while only a URL joined the panel).
@@ -272,6 +301,12 @@ const previewPaneId = (tabId: string) => `${PREVIEW_TILE_PREFIX}:${tabId}`
  *  anchor arriving with it (store.ts). */
 function existingPreviewAnchor(tabId: string): string | undefined {
   const own = previewPaneId(tabId)
+  const opener = openerStrip(tabId)
+
+  if (opener) {
+    return opener.pane
+  }
+
   const portalHost = portalPreviewHostPane()
 
   if (portalHost && portalHost !== own) {
@@ -484,6 +519,7 @@ const watchPreviewTileMirror = paneMirror<{ id: string }>({
   // (#93610), turning three file opens into three ever-narrower columns.
   dir: tab => (existingPreviewAnchor(tab.id) ? 'center' : 'right'),
   anchor: tab => existingPreviewAnchor(tab.id),
+  before: tab => slotAfterOpener(tab.id),
   minWidth: '22rem',
   // A Browser stacked into the tool panel folds with it on a deep sash drag (the left
   // sidebar's mirror): hide the panel's tools first; alone in a zone of its own, the tile

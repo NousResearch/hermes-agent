@@ -1,27 +1,34 @@
 // Preload for the preview pane's `<webview>` guests. main.ts installs this
-// file via `will-attach-webview` on the `persist:hermes-preview` partition
-// only (see `installPreviewGuestPreload`), so no other webview inherits it.
+// file via `will-attach-webview` on the preview partition family only
+// (see `installPreviewGuestPreload`), so no other webview inherits it. It runs
+// in every frame of the page (`applyPreviewGuestAttachPrefs`).
 //
 // The guest runs with contextIsolation, so this preload shares the guest's
-// DOM but never its JavaScript world. A preview page's `target="_blank"`
-// anchors (Streamlit traceback's "Ask Google" / "Ask …" buttons —
-// #112941) are intercepted here in the DOM's capture phase and handed to the
-// host renderer via `sendToHost`; the host admits the scheme and routes the
-// URL through the audited `hermes:openExternal` channel. A guest URL never
-// becomes an Electron popup and this side never opens anything by itself.
-//
-// Deliberate scope: only trusted anchor clicks are forwarded. A page's direct
-// `window.open` calls stay blocked (the webview has no `allowpopups`): hooking
-// them would mean reaching into the guest's JS world, and this preload exposes
-// nothing there.
+// DOM but never its JavaScript world, and exposes nothing to it. What a page
+// may open is decided in the main process (preview-guest-popups.ts); this side
+// reports which frame a real press landed in, and hands over a
+// Ctrl/Cmd+Shift-clicked link, whose URL the host admits and routes through
+// the audited `hermes:openExternal` channel.
 
-import { installGuestExternalHandoff } from './preview-guest-preload'
+import { GUEST_PRESS_CHANNEL, GUEST_SPEND_CHANNEL } from './preview-guest-gesture'
+import { installGuestExternalHandoff, installGuestPressReport } from './preview-guest-preload'
 
-const electron = require('electron') as {
-  ipcRenderer: { sendToHost(channel: string, ...args: unknown[]): void }
+const { ipcRenderer } = require('electron') as {
+  ipcRenderer: {
+    send(channel: string, ...args: unknown[]): void
+    sendSync(channel: string): unknown
+    sendToHost(channel: string, ...args: unknown[]): void
+  }
 }
 
+installGuestPressReport({
+  addEventListener: (type, listener, capture) =>
+    window.addEventListener(type, listener as unknown as EventListener, capture),
+  report: (kind, at, link) => ipcRenderer.send(GUEST_PRESS_CHANNEL, kind, at, link)
+})
+
 installGuestExternalHandoff({
-  addEventListener: (type, listener, capture) => document.addEventListener(type, listener, capture),
-  sendToHost: (channel, ...args) => electron.ipcRenderer.sendToHost(channel, ...args)
+  addEventListener: (type, listener, capture) => window.addEventListener(type, listener, capture),
+  sendToHost: (channel, ...args) => ipcRenderer.sendToHost(channel, ...args),
+  spendPress: () => ipcRenderer.sendSync(GUEST_SPEND_CHANNEL) === true
 })

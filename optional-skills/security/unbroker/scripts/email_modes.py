@@ -19,6 +19,16 @@ import paths
 _LINK_RE = re.compile(r"https?://[^\s\"'<>)\]]+", re.IGNORECASE)
 _VERIFY_HINTS = ("opt", "remov", "verif", "confirm", "unsubscrib", "suppress", "delete", "privacy")
 
+# A declared address on one of these does not make the domain the broker's: anyone can get a page
+# (told apart only by its path), a subdomain, or a mailbox there.
+_SHARED_HOSTS = {"google.com", "forms.gle", "office.com", "cloud.microsoft", "jotform.com", "airtable.com",
+                 "surveymonkey.com", "smartsheet.com", "hsforms.com", "onetrust.com", "trustarc.com"}
+_TENANT_HOSTS = {"zendesk.com", "freshdesk.com", "typeform.com", "formstack.com", "wufoo.com",
+                 "github.io", "wixsite.com", "wordpress.com"}
+_COUNTRY_SUFFIX = r"(ac|co|com|edu|gob|gov|gv|ltd|me|ne|net|or|org|plc)\.[a-z]{2}"  # co.uk, com.au
+_FREEMAIL = {"gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com", "aol.com",
+             "icloud.com", "me.com", "fastmail.com", "proton.me", "protonmail.com", "gmx.com", "zoho.com"}
+
 
 def render_draft(broker: dict, fields: dict, out_dir: Path | None = None) -> Path:
     """Mode A: write a ready-to-send opt-out email for the operator to send."""
@@ -47,20 +57,38 @@ def render_request_draft(broker: dict, fields: dict, kind: str = "generic",
     return fp
 
 
+def _host(address: str) -> str:
+    """Lower-case hostname of a URL or email address, without port, path or query; "" when it has none."""
+    try:
+        host = (urlsplit(address if "://" in address else "//" + address).hostname or "").rstrip(".")
+    except ValueError:
+        return ""
+    return host if re.fullmatch(r"[a-z0-9.-]+\.[a-z0-9-]+", host) else ""
+
+
+def _own_domain(host: str) -> str:
+    """The part of a declared host that belongs to the broker alone; "" when none of it does."""
+    labels = host.split(".")
+    tail = ".".join(labels[-2:])
+    if tail in _SHARED_HOSTS:
+        return ""
+    if tail in _TENANT_HOSTS or re.fullmatch(_COUNTRY_SUFFIX, tail):
+        return ".".join(labels[-3:]) if len(labels) > 2 else ""
+    return tail  # mailer.intelius.com -> intelius.com
+
+
 def broker_domains(broker: dict) -> list[str]:
     """Domains this broker legitimately mails from (site domains + optout email domain)."""
-    domains: list[str] = []
+    hosts: list[str] = []
     for section in ("optout", "search"):
         url = ((broker.get(section) or {}).get("url")) or ""
-        m = re.search(r"https?://([^/]+)", url)
-        if m:
-            domains.append(m.group(1).lower().removeprefix("www."))
-    opt_email = (broker.get("optout") or {}).get("email")
-    if opt_email and "@" in opt_email:
-        domains.append(opt_email.rsplit("@", 1)[-1].lower())
-    # strip subdomains to the registrable-ish tail (mailer.intelius.com -> intelius.com)
-    tails = {".".join(d.split(".")[-2:]) for d in domains if d}
-    return sorted(tails)
+        m = re.search(r"https?://\S+", url, re.IGNORECASE)
+        hosts.append(_host(m.group(0) if m else url))
+    opt_email = (broker.get("optout") or {}).get("email") or ""
+    mail_host = _host(opt_email) if "@" in opt_email else ""
+    if mail_host not in _FREEMAIL:
+        hosts.append(mail_host)
+    return sorted({_own_domain(h) for h in hosts if h} - {""})
 
 
 def _on_broker_domain(link: str, domains: list[str]) -> bool:
@@ -69,18 +97,12 @@ def _on_broker_domain(link: str, domains: list[str]) -> bool:
     The host is what a browser would open, so a spelling that parsers read differently
     (a backslash, a host with other characters) never counts.
     """
-    try:
-        # sentence punctuation right after a bare host is captured with the link
-        host = (urlsplit(link).hostname or "").rstrip(".,;!")
-    except ValueError:
-        return False
-    if "\\" in link or not re.fullmatch(r"[a-z0-9.-]+", host):
-        return False
-    return any(host == d or host.endswith("." + d) for d in domains)
+    host = _host(link)
+    return "\\" not in link and any(host == d or host.endswith("." + d) for d in domains)
 
 
-def extract_verification_link(email_body: str, broker: dict | None = None) -> str | None:
-    """Return the most likely opt-out/verification link from an email body.
+def score_verification_link(email_body: str, broker: dict | None = None) -> tuple[int, str | None]:
+    """Return (score, link) for the best opt-out/verification link in an email body, or (0, None).
 
     Anti-phishing: a link is only returned if its host is on one of the broker's own
     domains; an opt-out hint in the URL ranks it higher. The broker's name elsewhere in
@@ -88,7 +110,8 @@ def extract_verification_link(email_body: str, broker: dict | None = None) -> st
     """
     domains = broker_domains(broker or {})
     best_score, best_link = 0, None
-    for link in _LINK_RE.findall(email_body or ""):
+    for found in _LINK_RE.findall(email_body or ""):
+        link = found.rstrip(".,;!")  # sentence punctuation, not part of the URL
         if not _on_broker_domain(link, domains):
             continue
         score = 3
@@ -96,4 +119,9 @@ def extract_verification_link(email_body: str, broker: dict | None = None) -> st
             score += 2
         if score > best_score:
             best_score, best_link = score, link
-    return best_link
+    return best_score, best_link
+
+
+def extract_verification_link(email_body: str, broker: dict | None = None) -> str | None:
+    """Return the most likely opt-out/verification link from an email body."""
+    return score_verification_link(email_body, broker)[1]

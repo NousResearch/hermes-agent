@@ -41,6 +41,7 @@ import badbool
 import brokers
 import config
 import dossier
+import email_modes
 import emailer
 import pdd
 import legal
@@ -480,10 +481,10 @@ _VERIFICATION_LINK_ROWS = [
     (f"https://other.example/optout/verify first, then {_SPOKEO_LINK}", _SPOKEO_LINK),
     (f"https://www.spokeo.com/about and {_SPOKEO_LINK}", _SPOKEO_LINK),
     ("Open https://email.spokeo.com/c/abc to continue", "https://email.spokeo.com/c/abc"),
-    ("Finish at https://www.spokeo.com.", "https://www.spokeo.com."),
-    ("Visit https://www.spokeo.com, then wait", "https://www.spokeo.com,"),
-    ("Visit https://www.spokeo.com; then wait", "https://www.spokeo.com;"),
-    ("Visit https://www.spokeo.com! Then wait", "https://www.spokeo.com!"),
+    ("Finish at https://www.spokeo.com.", "https://www.spokeo.com"),
+    ("Visit https://www.spokeo.com, then wait", "https://www.spokeo.com"),
+    ("Visit https://www.spokeo.com; then wait", "https://www.spokeo.com"),
+    ("Visit https://www.spokeo.com! Then wait", "https://www.spokeo.com"),
     ("spokeo.com https://other.example,.www.spokeo.com/optout/verify", None),
 ]
 
@@ -507,6 +508,36 @@ def test_verification_link_accepts_the_optout_address_domain():
               "optout": {"url": "https://www.x.example/optout", "email": "privacy@x-mail.example"}}
     text = "Confirm: https://links.x-mail.example/confirm/1"
     assert emailer.link_from_messages([{"from": "a@b.example", "text": text}], broker)["link"].endswith("/confirm/1")
+
+
+_DECLARED_ADDRESS_ROWS = [
+    # (declared opt-out URL, declared address, link in the email, returned)
+    ("https://docs.google.com/forms/d/e/1/viewform", None, "https://sites.google.com/view/optout", False),
+    ("https://docs.google.com/forms/d/e/1/viewform", None, "https://docs.google.com/forms/d/e/2/viewform", False),
+    ("https://submit-irm.trustarc.com/services/validation/1", None, "https://other.trustarc.com/optout", False),
+    ("https://broker.zendesk.com/hc/requests/new", None, "https://other.zendesk.com/optout", False),
+    ("https://broker.zendesk.com/hc/requests/new", None, "https://broker.zendesk.com/verify/1", True),
+    ("https://www.ukbroker.co.uk/optout", None, "https://other.co.uk/optout", False),
+    ("https://www.ukbroker.co.uk/optout", None, "https://mail.ukbroker.co.uk/verify/1", True),
+    ("https://co.uk/", None, "https://other.co.uk/optout", False),
+    (None, "ukbroker@gmail.com", "https://other.gmail.com/optout", False),
+    ("https://www.acme.example?optout=1", None, "https://www.acme.example/optout/verify", True),
+    ("https://www.acme.example:443/optout", None, "https://www.acme.example/optout/verify", True),
+    ("Visit https://www.acme.example/optout", None, "https://www.acme.example/optout/verify", True),
+    ("www.acme.example/optout", None, "https://www.acme.example/optout/verify", True),
+    ("https://[www.acme.example/optout", None, "https://www.acme.example/optout/verify", False),
+    ("https://www.acme.example:443/optout", None, "https://other.example/optout/verify", False),
+    (None, "privacy@acmemail.example?subject=OptOut", "https://links.acmemail.example/verify/1", True),
+]
+
+
+def test_declared_address_admits_only_hosts_the_broker_controls():
+    for url, address, link, returned in _DECLARED_ADDRESS_ROWS:
+        broker = {"id": "x", "search": {"url": None}, "optout": {"url": url, "email": address}}
+        expected = link if returned else None
+        assert email_modes.extract_verification_link(f"Open {link}", broker) == expected, (url, address, link)
+        hit = emailer.link_from_messages([{"from": "a@b.example", "text": f"Open {link}"}], broker)
+        assert (hit or {}).get("link") == expected, (url, address, link)
 
 
 # --- ledger: follow-up scheduling + due queue ------------------------------------------------

@@ -1,0 +1,191 @@
+"""Authorization credentials written as a quoted value.
+
+A JSON request dump (``"Authorization": "Token …"``), a HAR/Postman header object (``name``/``key``
+and ``value`` fields in any order), the same escaped inside a JSON string, and a JS/YAML literal
+(``Authorization: "Basic …"``). The raw-header rule in agent/redact_headers.py stops at the quote.
+
+Strings are read escape-aware at their own nesting depth, so an escaped quote never ends a value.
+Each scan is linear: a backslash run is entered once and an object is walked once.
+"""
+
+import re
+from itertools import pairwise
+
+_NAME_RE = re.compile(r"(?<![\w-])(?:Proxy-)?Authorization(?![\w-])", re.IGNORECASE)
+_GAP = r"(?:\s|\\+[nrt])*+"  # whitespace, also as a pretty-printed dump inside a JSON string spells it
+_COLON_RE = re.compile(rf"{_GAP}:{_GAP}")
+_COMMA_RE = re.compile(rf"{_GAP},{_GAP}")
+_ARRAY_RE = re.compile(rf"\[{_GAP}")
+_PAIR_NAME_RE = re.compile(rf"([\"'])(?:name|key)(\\*+)\1{_GAP}:{_GAP}\Z", re.IGNORECASE)
+_OPEN_RE = re.compile(r"(\\*+)([\"'])")
+_QUOTE = r"(?<!\\)(\\*+)([\"'])"
+_TOKEN_RE = re.compile(_QUOTE + r"|[{}]")
+_STOP_RE = re.compile(_QUOTE + r"|[\r\n]")
+_PAIR_NAME_KEYS = frozenset({"name", "key"})
+
+_SCHEME_RE = re.compile(r"[A-Za-z][\w.+-]*\s+(?=\S)")
+_KNOWN_SCHEMES = frozenset({
+    "bearer", "basic", "bot", "token", "digest", "negotiate", "ntlm", "oauth", "apikey", "hawk", "aws4-hmac-sha256"})
+_WORD_SPLIT_RE = re.compile(r"[\s,;\"'\\]+")
+# An identifier or sample with a short number: ``oauth2ClientCredentials``, ``test-token-123``.
+_IDENTIFIER_RE = re.compile(r"(?!.*[a-z]{15})(?:[A-Z]?[a-z]{3,}+\d?|[vV]\d{1,3}|[-_.](?:\d{1,4}(?![a-zA-Z\d]))?)++")
+# ``\/`` and ``\u003d``: how some JSON encoders spell characters of a token.
+_ESCAPE_RE = re.compile(r"(?<!\\)\\++(?:u([0-9a-fA-F]{4})|/)")
+# Sample or prose words, not a credential: ``YOUR_API_KEY``, ``my-test-token``.
+_PLAIN_WORDS_RE = re.compile(r"(?:[a-z]{1,14}(?:[-_.][a-z]{1,14})*+|[A-Z]{1,14}(?:[-_.][A-Z]{1,14})*+)")
+
+
+def _quote_kind(run: int, depth: int) -> str:
+    """A quote behind *run* backslashes, seen from a string opened behind *depth*: the string's own
+    ``delimiter``, an ``escaped`` quote inside it, or the end of the text the string is ``outer`` to."""
+    if run < depth:
+        return "outer"
+    pairs, rest = divmod(run - depth, depth + 1)
+    return "delimiter" if not rest and pairs % 2 == 0 else "escaped"
+
+
+def _string_end(text: str, start: int, depth: int, quote: str) -> int:
+    """Where the string whose content begins at *start* ends; a cut-off one ends with its line."""
+    for m in _STOP_RE.finditer(text, start):
+        if not m.group(2):
+            return m.start()
+        if m.group(2) == quote and (kind := _quote_kind(len(m.group(1)), depth)) != "escaped":
+            return m.end() - 1 - depth if kind == "delimiter" else m.start()
+    return len(text)
+
+
+def _object_start(text: str, floor: int, pos: int, depth: int, quote: str) -> int:
+    """Just past the ``{`` of the object that holds the string opening at *pos*, or *floor*."""
+    nested, inside = 0, False
+    for m in reversed(list(_TOKEN_RE.finditer(text, floor, pos))):
+        if m.group(2):
+            if m.group(2) == quote:
+                kind = _quote_kind(len(m.group(1)), depth)
+                if kind == "outer":
+                    return m.end()
+                inside ^= kind == "delimiter"
+        elif not inside:
+            if m.group() == "{" and not nested:
+                return m.end()
+            nested += 1 if m.group() == "}" else -1
+    return floor
+
+
+def _object_strings(text: str, start: int, depth: int, quote: str) -> "tuple[list[tuple[int, int]], int]":
+    """Content spans of the strings directly in the object that begins at *start*, and its end."""
+    spans, nested, pos = [], 0, start
+    while m := _TOKEN_RE.search(text, pos):
+        pos = m.end()
+        if m.group(2):
+            if m.group(2) != quote or (kind := _quote_kind(len(m.group(1)), depth)) == "escaped":
+                continue
+            if kind == "outer":
+                return spans, m.start()
+            end = _string_end(text, pos, depth, quote)
+            if not nested:
+                spans.append((m.end(), end))
+            pos = min(end + depth + 1, len(text))
+        elif m.group() == "}":
+            if not nested:
+                return spans, m.start()
+            nested -= 1
+        else:
+            nested += 1
+    return spans, len(text)
+
+
+def _is_credential(word: str) -> bool:
+    from agent.redact import _is_flag_path_reference, _looks_like_opaque_credential
+    if "://" in word or word[:1] in "$<" or any(c in word for c in "(){}[]") or _PLAIN_WORDS_RE.fullmatch(word) or _IDENTIFIER_RE.fullmatch(word):
+        return False
+    return _looks_like_opaque_credential(word) and not _is_flag_path_reference("", word)
+
+
+def _masked(value: str, mask) -> "str | None":
+    """*value* with its credential masked and scheme word kept; None when it holds none."""
+    from agent.redact_headers import is_reference_value
+    scheme = _SCHEME_RE.match(value)
+    lead, raw = (scheme.group(), value[scheme.end():]) if scheme else ("", value)
+    rest = _ESCAPE_RE.sub(lambda m: chr(int(m[1], 16)) if m[1] else "/", raw)
+    if is_reference_value(rest):
+        return None
+    words = [word for word in _WORD_SPLIT_RE.split(rest) if word]
+    if len(words) == 1 and words[0] == rest:
+        if not _is_marked(rest) and (_is_credential(rest) or lead.strip().lower() == "basic" and _is_basic_pair(rest)):
+            return lead + (mask(rest) if rest == raw else "***")
+        return None
+    # Several parameters (``Digest username=…, response=…``): partial masks could split an escape.
+    if lead.strip().lower() in _KNOWN_SCHEMES and any(
+            _is_credential(p) for p in map(_parameter_value, words) if not _is_marked(p)):
+        return lead + "***"
+    return None
+
+
+def _is_marked(word: str) -> bool:
+    return "***" in word or "..." in word or "«redacted" in word
+
+
+def _parameter_value(word: str) -> str:
+    """``response=6629…`` is judged by its value; base64 padding is not a separator."""
+    value = word.partition("=")[2]
+    return value if value.strip("=") else word
+
+
+def _is_basic_pair(value: str) -> bool:
+    import base64
+    import binascii
+    try:
+        return b":" in base64.b64decode(value, validate=True)
+    except (binascii.Error, ValueError):
+        return False
+
+
+def _value_spans(text: str, pos: int, depth: "int | None") -> "list[tuple[int, int]]":
+    """Content spans of the string at *pos*, or of each string in the array there. *depth*: the quoted key's own."""
+    spans: list[tuple[int, int]] = []
+    array = _ARRAY_RE.match(text, pos)
+    pos = array.end() if array else pos
+    while (opening := _OPEN_RE.match(text, pos)) and depth in (None, len(opening.group(1))):
+        run = len(opening.group(1))
+        end = _string_end(text, opening.end(), run, opening.group(2))
+        spans.append((opening.end(), end))
+        comma = _COMMA_RE.match(text, end + run + 1) if array else None
+        if not comma:
+            break
+        pos = comma.end()
+    return spans
+
+
+def redact_quoted_authorization(text: str, mask) -> str:
+    """Mask quoted Authorization values with *mask*; references, samples and prose stay."""
+    spans: list[tuple[int, int]] = []
+    floor, budget = 0, 8 * len(text)  # objects nested in one another are each walked; bounded for crafted input
+    for name in _NAME_RE.finditer(text):
+        before = name.start() - 1
+        quoted = before >= 0 and text[before] in "\"'"
+        depth, after = 0, name.end()
+        if quoted:
+            while before > depth and text[before - 1 - depth] == "\\":
+                depth += 1
+            close = _OPEN_RE.match(text, after)
+            if not close or close.group(2) != text[before] or len(close.group(1)) != depth:
+                continue
+            after = close.end()
+        if colon := _COLON_RE.match(text, after):
+            spans += _value_spans(text, colon.end(), depth if quoted else None)
+        elif (quoted and budget > 0 and (key := _PAIR_NAME_RE.search(text[max(0, before - depth - 64):before - depth]))
+                and key.group(1) == text[before] and len(key.group(2)) == depth):
+            start = _object_start(text, floor, before - depth, depth, text[before])
+            strings, end = _object_strings(text, start, depth, text[before])
+            budget -= end - start
+            fields = {text[a:b].lower(): value for (a, b), value in pairwise(strings)
+                      if (m := _COLON_RE.match(text, b + depth + 1)) and m.end() == value[0] - depth - 1}
+            if any(fields.get(key) == name.span() for key in _PAIR_NAME_KEYS) and "value" in fields:
+                spans.append(fields["value"])
+        floor = name.end()
+    out, pos = [], 0
+    for start, end in sorted(set(spans)):
+        if start >= pos and (masked := _masked(text[start:end], mask)) is not None:
+            out += [text[pos:start], masked]
+            pos = end
+    return "".join(out) + text[pos:] if out else text

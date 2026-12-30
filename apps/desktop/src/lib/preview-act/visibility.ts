@@ -165,7 +165,7 @@ export function visibilityKit(doc: Document, win: null | Window, secrets: Secret
   }
 
   const live = (el: Element): boolean => {
-    for (let at = el; at.isConnected; ) {
+    for (let at = el; at.isConnected;) {
       if (at.ownerDocument === doc) {
         return true
       }
@@ -278,7 +278,7 @@ export function visibilityKit(doc: Document, win: null | Window, secrets: Secret
 
   /** `outer.contains(node)` that also follows slots and shadow hosts. */
   const holds = (outer: Element, node: Element): boolean => {
-    for (let at: Element | null = node; at; ) {
+    for (let at: Element | null = node; at;) {
       if (at === outer) {
         return true
       }
@@ -427,7 +427,7 @@ export function visibilityKit(doc: Document, win: null | Window, secrets: Secret
     let midX = rect.left + rect.width / 2
     let midY = rect.top + rect.height / 2
 
-    for (let at: Element | null = el; at; ) {
+    for (let at: Element | null = el; at;) {
       const view = viewOf(at)
 
       // Hit-test in the element's own tree: the document answers with the

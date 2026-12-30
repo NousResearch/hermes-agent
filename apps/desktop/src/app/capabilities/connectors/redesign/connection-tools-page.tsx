@@ -199,20 +199,11 @@ export function ConnectionToolsPage({
 
       {status === null ? (
         rows.length === 0 ? (
-          <EmptyState
-            className="conn-tools-empty"
-            description={copy.tools.emptyBody}
-            title={copy.tools.emptyTitle}
-          />
+          <EmptyState className="conn-tools-empty" description={copy.tools.emptyBody} title={copy.tools.emptyTitle} />
         ) : (
           <>
             {editor.notice ? <ToolsNotice copy={copy} notice={editor.notice} /> : null}
-            <ConnectionToolsToolbar
-              appName={card.name}
-              filter={filter}
-              onFilterChange={patchFilter}
-              tools={rows}
-            />
+            <ConnectionToolsToolbar appName={card.name} filter={filter} onFilterChange={patchFilter} tools={rows} />
             <ConnectionToolsBody
               canEdit={canEdit}
               copy={copy}
@@ -278,10 +269,7 @@ function ToolsMenu({
         {canRemove ? (
           <>
             <DropdownMenuSeparator />
-            <DropdownMenuItem
-              onSelect={() => (local ? onRemove?.() : onDisconnect())}
-              variant="destructive"
-            >
+            <DropdownMenuItem onSelect={() => (local ? onRemove?.() : onDisconnect())} variant="destructive">
               {local ? copy.card.remove : `${copy.card.disconnect}…`}
             </DropdownMenuItem>
           </>
@@ -355,13 +343,7 @@ function ToolsStatus({ card, copy, onDisconnect, onReconnect, phase, retry }: To
     )
   }
 
-  return (
-    <EmptyState
-      className="conn-tools-empty"
-      description={strings.offBody}
-      title={strings.offTitle(card.name)}
-    />
-  )
+  return <EmptyState className="conn-tools-empty" description={strings.offBody} title={strings.offTitle(card.name)} />
 }
 
 function ToolsSkeleton({ copy }: { copy: ConnectionsCopy }) {
@@ -384,14 +366,7 @@ interface ConnectionToolsBodyProps {
   rows: readonly ToolRowModel[]
 }
 
-function ConnectionToolsBody({
-  canEdit,
-  copy,
-  editor,
-  filter,
-  onClearFilter,
-  rows
-}: ConnectionToolsBodyProps) {
+function ConnectionToolsBody({ canEdit, copy, editor, filter, onClearFilter, rows }: ConnectionToolsBodyProps) {
   const filtered = useMemo(() => filterConnectionTools(rows, filter), [filter, rows])
   const groups = useMemo(() => groupToolsByArea(filtered), [filtered])
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
@@ -525,10 +500,7 @@ function ToolRowItem({
   const strings = t.connectorsPage.tools
   const name = toolDisplayName(tool.name || tool.slug)
   const on = editor.isOn(tool.slug)
-  const badge =
-    on && isKnownFacet(tool.facet)
-      ? { ...FACET_BADGES[tool.facet], label: copy.badges[tool.facet] }
-      : null
+  const badge = on && isKnownFacet(tool.facet) ? { ...FACET_BADGES[tool.facet], label: copy.badges[tool.facet] } : null
 
   return (
     <div className="conn-tools-row" data-off={on ? undefined : ''} data-tool={tool.slug}>
@@ -543,12 +515,7 @@ function ToolRowItem({
           <DisclosureCaret open={expanded} />
         </button>
 
-        <button
-          aria-expanded={expanded}
-          className="conn-tool-name-button"
-          onClick={onToggleExpanded}
-          type="button"
-        >
+        <button aria-expanded={expanded} className="conn-tool-name-button" onClick={onToggleExpanded} type="button">
           <span className="conn-tool-name">{name}</span>
         </button>
 
@@ -567,9 +534,7 @@ function ToolRowItem({
 
       {expanded ? (
         <div className="conn-tool-details">
-          {tool.description.trim() === '' ? null : (
-            <p className="conn-tool-description">{tool.description}</p>
-          )}
+          {tool.description.trim() === '' ? null : <p className="conn-tool-description">{tool.description}</p>}
           <code className="conn-tool-slug">
             {copy.tools.toolNamePrefix} {tool.slug}
           </code>

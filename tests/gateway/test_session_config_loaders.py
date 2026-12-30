@@ -183,12 +183,16 @@ async def test_prefill_is_read_when_the_session_is_created_and_dropped_with_it(t
         close_stores_under(owner.persistence.scope.profile_dir)
 
 
-def test_bg_side_agent_uses_the_sessions_provider_routing(tmp_path):
-    """``/bg`` through its handler: the side agent it constructs routes with the session's
-    ``provider_routing``, not the runner's daemon-start copy."""
+@pytest.mark.parametrize('route, expected_tier', [
+    ({'provider': 'openai-codex', 'model': 'gpt-6.2-astra', 'api_key': 'test-key'}, 'ultrafast'),
+    ({}, None),  # The local endpoint in CONFIG does not support Ultrafast.
+])
+def test_bg_side_agent_uses_the_sessions_provider_routing(tmp_path, route, expected_tier):
+    """The /bg agent gets the session's provider routing and only sends a tier on eligible routes."""
     import asyncio
     import run_agent
     from gateway import session_tui_side
+    from gateway.run import GatewayRunner
     from gateway.session_contract import SessionRef
     from tests.gateway.test_local_create_env_refs import _owner
     home = tmp_path / 'home'
@@ -210,10 +214,11 @@ def test_bg_side_agent_uses_the_sessions_provider_routing(tmp_path):
         monkeypatch.setattr(run_agent, 'AIAgent', Agent)
         owner, connection = await _owner(home, monkeypatch)
         owner.runner._provider_routing = {'only': ['DaemonStart']}
+        owner.runner._resolve_turn_agent_config = GatewayRunner._resolve_turn_agent_config.__get__(owner.runner)
         owner.runner._peek_session_state = lambda key: None
         owner.runner._adapter_for_source = lambda source: owner.runner.adapters.get(source.platform)
         try:
-            ref, _policy = _create(owner, connection, home, 'bg')
+            ref, _policy = _create(owner, connection, home, 'bg', service_tier='ultrafast', **route)
             connection.subscriptions[ref.session_id] = 'sub'
             reply = await session_tui_side.background(connection, SessionRef(owner.profile_id, ref.session_id),
                                                       {'session_id': ref.session_id, 'text': 'BG'})
@@ -227,6 +232,7 @@ def test_bg_side_agent_uses_the_sessions_provider_routing(tmp_path):
     with pytest.MonkeyPatch.context() as monkeypatch:
         asyncio.run(probe(monkeypatch))
     assert (built['providers_allowed'], built['provider_sort']) == (['Fresh'], 'price'), built
+    assert built['request_overrides'].get('service_tier') == expected_tier
 
 
 CONFIG = ('platform_toolsets: {cli: []}\n'

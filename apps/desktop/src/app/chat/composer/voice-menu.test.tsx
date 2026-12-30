@@ -88,7 +88,9 @@ const BASE_WAKE = {
   notice: '',
   pending: false,
   phrase: 'hey hermes',
-  unheard: [], unsaved: '', unsavedIf: ''
+  unheard: [],
+  unsaved: '',
+  unsavedIf: ''
 }
 
 beforeEach(() => {
@@ -151,8 +153,20 @@ describe('VoiceEngineRows missing key navigation (HADESK-87)', () => {
       available: false,
       engines: {
         'gemini-live': { available: true, model: 'gemini-3.8-live', reason: null, source: null, voice: 'Kore' },
-        'gpt-live': { available: false, model: 'gpt-live-1', reason: 'no OpenAI API key', source: null, voice: 'marin' },
-        'grok-live': { available: false, model: 'grok-voice-latest', reason: 'no xAI API key', source: null, voice: 'ara' }
+        'gpt-live': {
+          available: false,
+          model: 'gpt-live-1',
+          reason: 'no OpenAI API key',
+          source: null,
+          voice: 'marin'
+        },
+        'grok-live': {
+          available: false,
+          model: 'grok-voice-latest',
+          reason: 'no xAI API key',
+          source: null,
+          voice: 'ara'
+        }
       },
       greeting: true,
       mode: 'chained',
@@ -180,7 +194,12 @@ describe('VoiceEngineRows missing key navigation (HADESK-87)', () => {
       return [url.pathname, url.searchParams.get('tab'), url.searchParams.get('pview'), url.searchParams.get('key')]
     }
 
-    expect(opened('Grok Voice: sign in or add an xAI API key')).toEqual(['/settings', 'providers', 'keys', 'XAI_API_KEY'])
+    expect(opened('Grok Voice: sign in or add an xAI API key')).toEqual([
+      '/settings',
+      'providers',
+      'keys',
+      'XAI_API_KEY'
+    ])
     expect(opened('GPT-Live: sign in to Nous or ChatGPT, or add an OpenAI API key')).toEqual([
       '/settings',
       'providers',
@@ -199,7 +218,13 @@ describe('VoiceEngineRows Grok Voice sign-in', () => {
     $voiceLiveStatus.set({
       available: false,
       engines: {
-        'grok-live': { available: false, model: 'grok-voice-latest', reason: 'no credential', source: null, voice: 'ara' }
+        'grok-live': {
+          available: false,
+          model: 'grok-voice-latest',
+          reason: 'no credential',
+          source: null,
+          voice: 'ara'
+        }
       },
       greeting: true,
       mode: 'chained',
@@ -231,7 +256,13 @@ describe('VoiceEngineRows engine family', () => {
       available: true,
       engines: {
         'gemini-live': { available: true, model: 'gemini-3.8-live', reason: null, source: null, voice: 'Laomedeia' },
-        'gpt-live': { available: false, model: 'gpt-live-1', reason: 'no OpenAI API key', source: null, voice: 'marin' },
+        'gpt-live': {
+          available: false,
+          model: 'gpt-live-1',
+          reason: 'no OpenAI API key',
+          source: null,
+          voice: 'marin'
+        },
         'grok-live': { available: true, model: 'grok-voice-latest', reason: null, source: null, voice: 'eve' }
       },
       greeting: true,
@@ -263,10 +294,23 @@ describe('VoiceEngineRows engine family', () => {
 describe('VoiceEngineRows in a split of two agents (#137801)', () => {
   it("shows each composer its own agent's engines, writes a pick to that agent only, and offers no other agent's Keys page", async () => {
     const engines = (grok: boolean) => ({
-      'grok-live': { available: grok, model: 'grok-voice-latest', reason: grok ? null : 'no xAI API key', source: null, voice: 'rex' }
+      'grok-live': {
+        available: grok,
+        model: 'grok-voice-latest',
+        reason: grok ? null : 'no xAI API key',
+        source: null,
+        voice: 'rex'
+      }
     })
     const entry = (mode: 'chained' | 'grok-live', grok: boolean) => ({
-      available: grok, engines: engines(grok), greeting: true, mode, model: '', reason: null, selected: mode, voice: ''
+      available: grok,
+      engines: engines(grok),
+      greeting: true,
+      mode,
+      model: '',
+      reason: null,
+      selected: mode,
+      voice: ''
     })
     const key = (connectionId: string, profile: string) => voiceLiveOwnerKey({ connectionId, profile })!
     $voiceLiveOwnerStatuses.set({
@@ -409,7 +453,9 @@ describe('VoiceEngineRows in a split of two agents (#137801)', () => {
       })
       await act(async () => undefined)
       // No session for B: the call either opened for A or ended on the owner change.
-      expect(rig.live.slice(sessions).filter(session => JSON.stringify(session.owner) !== JSON.stringify(A))).toEqual([])
+      expect(rig.live.slice(sessions).filter(session => JSON.stringify(session.owner) !== JSON.stringify(A))).toEqual(
+        []
+      )
       expect(pinned.hook.result.current.voiceConversationActive).toBe(false)
       cleanup()
 

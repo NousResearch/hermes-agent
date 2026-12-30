@@ -105,7 +105,12 @@ function ScaledChatStage() {
               <div aria-hidden="true" className="shrink-0" style={{ height: 'var(--thread-last-message-clearance)' }} />
             </div>
           </div>
-          <div aria-hidden="true" className="aui-sticky-prompt-edge hidden" data-slot="aui_sticky-prompt-edge" ref={edgeRef} />
+          <div
+            aria-hidden="true"
+            className="aui-sticky-prompt-edge hidden"
+            data-slot="aui_sticky-prompt-edge"
+            ref={edgeRef}
+          />
         </div>
         <ScrollToBottomButton sessionId={SESSION_ID} />
       </div>

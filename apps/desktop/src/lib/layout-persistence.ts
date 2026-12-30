@@ -127,7 +127,8 @@ export function createLayoutPersistence(initial: LayoutScope, persistent: boolea
       }
 
       const raw = persistent
-        ? ((key === LAYOUT_KEYS.tree ? readWindowKey : readKey)(keyFor(key)) ?? (hasLegacyFallback(scope) ? (legacy.get(key) ?? null) : null))
+        ? ((key === LAYOUT_KEYS.tree ? readWindowKey : readKey)(keyFor(key)) ??
+          (hasLegacyFallback(scope) ? (legacy.get(key) ?? null) : null))
         : null
 
       if (raw !== null) {

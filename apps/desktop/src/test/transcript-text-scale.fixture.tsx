@@ -21,10 +21,13 @@ document.documentElement.classList.add('dark')
 Object.assign(window, { setChatTextScale })
 
 const at = new Date('2026-05-01T00:00:00.000Z')
-const PATCH_DIFF = '--- a/src/main.ts\n+++ b/src/main.ts\n@@ -1,2 +1,2 @@\n-export const main = () => foo()\n+export const main = () => bar()\n'
-const USAGE = 'slash:/usage\nSession Token Usage\nInput tokens:                 13,527\n\nNous Plan\nToday  [||        ]  20% used'
+const PATCH_DIFF =
+  '--- a/src/main.ts\n+++ b/src/main.ts\n@@ -1,2 +1,2 @@\n-export const main = () => foo()\n+export const main = () => bar()\n'
+const USAGE =
+  'slash:/usage\nSession Token Usage\nInput tokens:                 13,527\n\nNous Plan\nToday  [||        ]  20% used'
 
-const hits = (count: number) => Array.from({ length: count }, (_, index) => ({ title: `Hit ${index}`, url: `https://example.com/${index}` }))
+const hits = (count: number) =>
+  Array.from({ length: count }, (_, index) => ({ title: `Hit ${index}`, url: `https://example.com/${index}` }))
 
 const search = (id: string, query: string, count: number) => ({
   type: 'tool-call',
@@ -96,7 +99,11 @@ const MESSAGES = [
 
 const PAUSED = { seq: 9, kind: 'discussion_paused', payload: {} } as CanonicalGroupEvent
 
-const LABELS = { statusWorking: 'working', typing: '{name} is typing', typingTool: '{name} is running {tool}' } as RoomStatusLabels
+const LABELS = {
+  statusWorking: 'working',
+  typing: '{name} is typing',
+  typingTool: '{name} is running {tool}'
+} as RoomStatusLabels
 
 function FixtureApp() {
   const runtime = useExternalStoreRuntime<ThreadMessage>({ messages: MESSAGES, isRunning: true, onNew: async () => {} })
@@ -117,7 +124,12 @@ function FixtureApp() {
             </RoomNoticeRow>
             <CanonicalGroupPausedRow event={PAUSED} paused={{ actionable: false, count: 12 }} />
             <CanonicalGroupContinuedRow />
-            <RoomTypingRow avatar={null} labels={LABELS} name="scout" status={{ kind: 'working', startedAt: Date.now() / 1000 }} />
+            <RoomTypingRow
+              avatar={null}
+              labels={LABELS}
+              name="scout"
+              status={{ kind: 'working', startedAt: Date.now() / 1000 }}
+            />
           </div>
         </div>
       </div>

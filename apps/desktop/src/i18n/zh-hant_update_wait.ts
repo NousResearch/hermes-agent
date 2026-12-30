@@ -1,8 +1,7 @@
 export const zhHantUpdateWait = {
   preflightHeading: (count: number) => `目前有 ${count} 項活躍工作正在執行`,
   preflightBody: '進行中的工作不會被自動中斷。現在開始更新會等待這些工作完成後再重新啟動。',
-  windowsAppBody:
-    'Hermes 會關閉並等待這些工作完成，最長 10 分鐘，然後更新並重新開啟。屆時仍在執行的工作將被停止。',
+  windowsAppBody: 'Hermes 會關閉並等待這些工作完成，最長 10 分鐘，然後更新並重新開啟。屆時仍在執行的工作將被停止。',
   preflightErrorHeading: '無法檢查活躍工作',
   retryCheck: '重新檢查',
   updateWhenIdle: '閒置時更新',

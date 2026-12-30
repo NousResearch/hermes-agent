@@ -366,13 +366,13 @@ function OAuthPicker({
   // names it (Nous · free tier) and offers the sign-in that keeps its connectors.
   const isConnected = providerSignedIn
   // A known expired account needs a visible recovery, never a Connected badge or a hidden first sign-in.
-  const expiredRows = ordered.filter(p => p.status?.expired === true).map(provider => (
-    <ExpiredAccountRow key={provider.id} onSelect={select} provider={provider} />
-  ))
+  const expiredRows = ordered
+    .filter(p => p.status?.expired === true)
+    .map(provider => <ExpiredAccountRow key={provider.id} onSelect={select} provider={provider} />)
   // A failed check says nothing about the login, so it is never listed as signed out.
-  const uncheckedRows = ordered.filter(p => p.status?.check_failed === true).map(provider => (
-    <UncheckedAccountRow key={provider.id} onCheck={onCheckAgain} provider={provider} />
-  ))
+  const uncheckedRows = ordered
+    .filter(p => p.status?.check_failed === true)
+    .map(provider => <UncheckedAccountRow key={provider.id} onCheck={onCheckAgain} provider={provider} />)
   const active = ordered.filter(p => p.status?.expired !== true && p.status?.check_failed !== true)
   const featured = active.find(p => p.id === FEATURED_ID && !isConnected(p)) ?? null
   const rest = featured ? active.filter(p => p.id !== FEATURED_ID) : active
@@ -489,7 +489,9 @@ function UncheckedAccountRow({ onCheck, provider }: { onCheck: () => Promise<voi
     <div className={redesign ? 'portal-provider-row' : 'px-3'}>
       <div className="flex flex-wrap items-center justify-between gap-3 py-2.5">
         <div className="min-w-0">
-          <div className="text-[length:var(--conversation-text-font-size)] font-semibold">{providerTitle(provider)}</div>
+          <div className="text-[length:var(--conversation-text-font-size)] font-semibold">
+            {providerTitle(provider)}
+          </div>
           <p className="mt-1 text-xs font-medium text-ds-warning">{t.settings.providers.signInCheckFailed}</p>
           {provider.status.error && (
             <p className="mt-1 text-xs leading-5 wrap-anywhere text-muted-foreground">{provider.status.error}</p>
@@ -503,7 +505,13 @@ function UncheckedAccountRow({ onCheck, provider }: { onCheck: () => Promise<voi
   )
 }
 
-function ExpiredAccountRow({ onSelect, provider }: { onSelect: (provider: OAuthProvider) => void; provider: OAuthProvider }) {
+function ExpiredAccountRow({
+  onSelect,
+  provider
+}: {
+  onSelect: (provider: OAuthProvider) => void
+  provider: OAuthProvider
+}) {
   const { t } = useI18n()
   const email = connectedAccountEmail(provider)
   const redesign = usePortalShell()

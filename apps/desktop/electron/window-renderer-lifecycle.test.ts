@@ -586,8 +586,7 @@ test('a crash loop that also takes the recovery page runs each recovery hook onc
   const hooks: string[] = []
   const win = makeFakeWindow()
 
-  const crash = () =>
-    win.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: -1073740791 })
+  const crash = () => win.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: -1073740791 })
 
   // Both hooks may load an error page, whose renderer then crashes the same way.
   const loadPage = (hook: string) => {

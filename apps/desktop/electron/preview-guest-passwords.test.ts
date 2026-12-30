@@ -107,10 +107,28 @@ test('does not hide a short value that a code box happens to share, nor tell the
 /** The reveal, as a page draws it: what was there, what the user had typed, what
  *  comes instead, and what that field shows when it arrives. */
 const swaps: [name: string, was: string, typed: string, now: string, shows: string][] = [
-  ['three characters, same id, new parent', '<label><input type=password id=a1></label>', 'Try', '<label><input id=a1></label>', 'Try'],
+  [
+    'three characters, same id, new parent',
+    '<label><input type=password id=a1></label>',
+    'Try',
+    '<label><input id=a1></label>',
+    'Try'
+  ],
   ['nothing typed yet, same id', '<p><input type=password id=a2></p>', '', '<p><input id=a2></p>', ''],
-  ['nothing typed yet, same name elsewhere', '<p><input type=password name=a3></p>', '', '<div><b><input name=a3></b></div>', ''],
-  ['same purpose', '<p><input type=password autocomplete=new-password></p>', '', '<p><input autocomplete=new-password></p>', ''],
+  [
+    'nothing typed yet, same name elsewhere',
+    '<p><input type=password name=a3></p>',
+    '',
+    '<div><b><input name=a3></b></div>',
+    ''
+  ],
+  [
+    'same purpose',
+    '<p><input type=password autocomplete=new-password></p>',
+    '',
+    '<p><input autocomplete=new-password></p>',
+    ''
+  ],
   ['one character, no name at all', '<p><input type=password></p>', 'x', '<div><input></div>', 'x'],
   ['one character, another id', '<p><input type=password id=a4></p>', 'x', '<p><input id=a4-text></p>', 'x'],
   ['a textarea', '<p><input type=password name=a5></p>', 'ab', '<p><textarea name=a5></textarea></p>', 'ab']
@@ -192,7 +210,9 @@ test('knows password and repeat swapped together, through several toggles', asyn
 
   for (let n = 0; n < 6; n++) {
     document.body.innerHTML = form(n % 2 ? 'text' : 'password')
-    inputs().slice(1).forEach((field, at) => (field.value = values[at]))
+    inputs()
+      .slice(1)
+      .forEach((field, at) => (field.value = values[at]))
     await settled()
 
     if (n % 2) {
@@ -201,7 +221,9 @@ test('knows password and repeat swapped together, through several toggles', asyn
 
     press(document.body)
     values = values.map((value, at) => value + 'ab'[at])
-    inputs().slice(1).forEach((field, at) => (field.value = values[at]))
+    inputs()
+      .slice(1)
+      .forEach((field, at) => (field.value = values[at]))
   }
 })
 
@@ -250,7 +272,10 @@ const heard: [how: string, by: () => void][] = [
   ['the page loaded', () => document.dispatchEvent(new Event('DOMContentLoaded', { bubbles: true }))],
   ['the focus went into a frame', () => window.dispatchEvent(new Event('blur'))],
   ['a field elsewhere got the focus', () => document.body.dispatchEvent(new Event('focusin', { bubbles: true }))],
-  ['a key was pressed on a button', () => document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: ' ' }))],
+  [
+    'a key was pressed on a button',
+    () => document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: ' ' }))
+  ],
   ['another field was asked about', () => known(document.body.appendChild(document.createElement('input')))]
 ]
 

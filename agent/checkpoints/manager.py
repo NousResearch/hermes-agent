@@ -995,7 +995,7 @@ class CheckpointManager:
         self._checkpointed_dirs.clear()
 
     def unsupported_backend_reason(self, task_id: str = "default") -> Optional[str]:
-        """Explain why host checkpoints are off limits for a container-backed session.
+        """Explain why host checkpoints are off limits for a container- or remote-backed session.
 
         Classifies the task's backend at call time (nothing is remembered), so /rollback is
         refused before the first mutation and follows a backend change within the session."""
@@ -1005,7 +1005,7 @@ class CheckpointManager:
             return None
         return (
             f"Checkpoints are not taken for terminal.backend={backend}: "
-            "file paths belong to the container, not this host."
+            "file paths belong to that backend, not this host."
         )
 
     # ------------------------------------------------------------------

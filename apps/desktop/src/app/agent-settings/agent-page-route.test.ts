@@ -53,7 +53,7 @@ describe('agent page routing (HADESK-380)', () => {
     expect(page('panel=settings&tab=config:voice')).toEqual({ kind: 'legacy', section: 'voice' })
     expect(page('panel=settings&tab=config:safety')).toEqual({
       choice: 'approvals',
-      kind: 'overview',
+      kind: 'overview'
     })
     expect(page('panel=settings&tab=agent:name')).toEqual({ choice: 'name', kind: 'overview' })
   })

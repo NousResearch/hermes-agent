@@ -138,7 +138,11 @@ describe('Remote execution for an SSH alias', () => {
     const toggle = screen.getByRole('switch', { name: 'Remote execution' })
     fireEvent.click(toggle)
     await waitFor(() => expect($notifications.get()[0]?.message).toMatch(/refresh/i))
-    expect(setMode).toHaveBeenCalledWith(owner, 'on', createHash('sha256').update(userDeviceTargetKey(target)).digest('hex'))
+    expect(setMode).toHaveBeenCalledWith(
+      owner,
+      'on',
+      createHash('sha256').update(userDeviceTargetKey(target)).digest('hex')
+    )
     const refresh = $notifications.get()[0].action
     expect(refresh?.label).toBe('Refresh')
     await act(async () => {
@@ -154,7 +158,8 @@ describe('Remote execution for an SSH alias', () => {
     $connectionsRegistry.set(registry)
     $userDevice.set({ agents: {}, defaultMode: 'off', descriptor })
     const ripgrep = vi.fn(async (action: string) => ({
-      status: action === 'install' ? 'installed' : 'missing', version: '15.2.0'
+      status: action === 'install' ? 'installed' : 'missing',
+      version: '15.2.0'
     }))
     Object.assign(window.hermesDesktop!.userDevice!, { ripgrep })
 

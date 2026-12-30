@@ -36,7 +36,12 @@ describe('Markdown destinations on the Artifacts page', () => {
         ].join('\n')
       ).sort()
     ).toEqual(
-      ['/home/u/My Pictures/q3 chart.png', '/srv/out/logo.png', '/srv/out/notes_(v2).md', '~/Reports/Q3 (final).pdf'].sort()
+      [
+        '/home/u/My Pictures/q3 chart.png',
+        '/srv/out/logo.png',
+        '/srv/out/notes_(v2).md',
+        '~/Reports/Q3 (final).pdf'
+      ].sort()
     )
   })
 
@@ -45,6 +50,10 @@ describe('Markdown destinations on the Artifacts page', () => {
       { content: 'Saved ![render](<C:\\Users\\me\\My Renders\\frame 01.webp>)', role: 'assistant', timestamp: 2000 }
     ])
 
-    expect(artifact).toMatchObject({ kind: 'image', label: 'frame 01.webp', value: 'C:\\Users\\me\\My Renders\\frame 01.webp' })
+    expect(artifact).toMatchObject({
+      kind: 'image',
+      label: 'frame 01.webp',
+      value: 'C:\\Users\\me\\My Renders\\frame 01.webp'
+    })
   })
 })

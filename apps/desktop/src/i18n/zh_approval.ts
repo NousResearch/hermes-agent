@@ -51,8 +51,7 @@ export const zhApproval: Partial<ApprovalCopy> = {
   },
   spend: {
     title: '开始生成这个付费视频吗？',
-    timedOutSystemLine:
-      '审批超时——视频未开始，也未扣费。如果仍需要，请让 Hermes 重试。'
+    timedOutSystemLine: '审批超时——视频未开始，也未扣费。如果仍需要，请让 Hermes 重试。'
   },
   schedule: {
     title: '安排此任务？',
@@ -61,11 +60,9 @@ export const zhApproval: Partial<ApprovalCopy> = {
     alwaysTitle: '始终允许新的计划任务？',
     alwaysDescription:
       'Hermes 将不经询问直接创建计划任务。从 config.yaml 的 command_allowlist 中移除 cron_create 即可重新开启询问。',
-    timedOutSystemLine:
-      '审批已超时 — 任务未创建。请让 Hermes 重试，或在 设置 → 安全 → 审批超时 中提高上限。',
+    timedOutSystemLine: '审批已超时 — 任务未创建。请让 Hermes 重试，或在 设置 → 安全 → 审批超时 中提高上限。',
     editTitle: '修改此任务？',
-    editTimedOutSystemLine:
-      '审批已超时 — 任务未修改。请让 Hermes 重试，或在 设置 → 安全 → 审批超时 中提高上限。',
+    editTimedOutSystemLine: '审批已超时 — 任务未修改。请让 Hermes 重试，或在 设置 → 安全 → 审批超时 中提高上限。',
     batchTitle: '安排这些任务？',
     batchSelected: (kept: number, total: number) => `已选 ${kept}/${total}`,
     batchNone: '至少选择一个任务才能允许',

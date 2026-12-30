@@ -46,7 +46,7 @@ def entry_scoped_pool(pool: Any, pool_key: str, entry: Optional[dict[str, Any]],
     Ownership: a pool the entry shares with a same-named built-in yields only the entry's rows when
     the entry declares a credential. Origin binding: a row is kept only when it is one the entry
     re-seeds from its current config (``env:<its key_env>``, the ``config:`` row seeded from it or
-    holding its key, ``model_config`` on the model block's address) or it recorded the same origin
+    holding its key, ``model_config`` holding its key) or it recorded the same origin
     (scheme/host/port) as ``base_url``, so no key entered for one host, nor a built-in's seeded account,
     nor the key another entry declares under a shared name, follows the entry (#148352). A
     manual row that recorded no address is bound to the entry's current one first when the pool is
@@ -66,6 +66,9 @@ def entry_scoped_pool(pool: Any, pool_key: str, entry: Optional[dict[str, Any]],
     rows = pool.entries()
     kept = [row for row in rows if (whole or row_owned_by_entry(row, entry))
             and _row_serves(row, own, target, pool.provider, entry)]
+    if not entry_declares_credential(entry) and any(row.source == "model_config" for row in kept):
+        # The ``model:`` block's key is for this very address: no same-named entry's key is borrowed beside it.
+        kept = [row for row in kept if not str(row.source or "").startswith("config:")]
     if len(kept) == len(rows):
         return pool
     if not kept:
@@ -120,16 +123,17 @@ def _row_serves(row: Any, own_sources: set[str], target: str, pool_key: str, ent
     from agent.credential_pool import _get_custom_provider_config, _norm_url, _normalize_custom_pool_name as norm
     from utils import same_base_url_origin
     source = str(getattr(row, "source", "") or "").strip()
-    if source == "model_config":  # the ``model:`` block's key, for that block's address only
-        return _norm_url(getattr(row, "base_url", "")) == _norm_url(target)
-    if source.startswith("config:"):
+    if source == "model_config" and _norm_url(getattr(row, "base_url", "")) != _norm_url(target):
+        return False  # the ``model:`` block's key, for that block's address only
+    if source == "model_config" or source.startswith("config:"):
         # Pools are shared by NAME, so the source does not say which entry declared the key. It serves the entry
         # it was seeded from and entries declaring that same key (one account listed once per model); an entry
         # naming another credential never takes it, and a key-less one only on the key's own origin (below).
-        def ident(e: dict[str, Any]) -> Any:  # the config key, else (legacy list entries) name and address
-            return norm(str(e.get("provider_key") or "")) or (norm(str(e.get("name") or "")), _norm_url(e.get("base_url")))
-        if ident(_get_custom_provider_config(pool_key) or {}) == ident(entry) or (
-                getattr(row, "access_token", None) == (str(entry.get("api_key") or "").strip() or None)):
+        def ident(e: dict[str, Any]) -> Any:  # the config key, else (legacy list entries) name, address and model
+            return norm(str(e.get("provider_key") or "")) or (
+                norm(str(e.get("name") or "")), _norm_url(e.get("base_url")), str(e.get("model") or "").strip().lower())
+        if _entry_holds_credential(entry, str(getattr(row, "access_token", None) or ""), "") or (
+                source != "model_config" and ident(_get_custom_provider_config(pool_key) or {}) == ident(entry)):
             return True
         if entry_declares_credential(entry):
             return False
@@ -346,10 +350,41 @@ def _entry_supplies_builtin_route_key(snap: dict[str, Any]) -> bool:
 
 
 def named_custom_entry(provider_name: Optional[str], config: Optional[dict] = None) -> Optional[tuple[str, dict[str, Any]]]:
-    """``(normalized_name, entry)`` of the configured custom entry ``provider_name`` names, else None."""
+    """``(normalized_name, entry)`` of the configured custom entry ``provider_name`` names, else None.
+
+    Resolution reads ``providers:`` first; the merged list view reads legacy entries first and drops the
+    second of two entries with one name, address and model. Where the two then mean different accounts on
+    one address (or the view has no match), resolution's entry is the answer: the session runs on its key.
+    A key-less one names no account, so the list view's answer stands unless the ``model:`` block's key is
+    its own (``bare_custom_key_owner``), which the session then runs on."""
     from agent.credential_pool import providers as cp
     aliases = cp._requested_custom_name_aliases(provider_name) if provider_name else set()
-    return next(((n, e) for n, e in cp._iter_custom_providers(config) if aliases & cp._custom_entry_name_aliases(n, e)), None) if aliases else None
+    if not aliases:
+        return None
+    config = (cp._load_config_safe() if config is None else config) or {}
+    named = next(((n, e) for n, e in cp._iter_custom_providers(config) if aliases & cp._custom_entry_name_aliases(n, e)), None)
+    from hermes_cli.runtime_provider_custom import named_custom_provider_config_path
+    chosen = _providers_entry_at(named_custom_provider_config_path(str(provider_name), config), config)
+    if chosen is None or not (entry_declares_credential(chosen[1])
+                              or bare_custom_key_owner(chosen[1]["base_url"], config) == (True, chosen)):
+        return named
+    if named is None or (cp._norm_url(named[1].get("base_url")) == cp._norm_url(chosen[1]["base_url"]) and any(
+            named[1].get(k) != chosen[1].get(k) for k in _DECLARED_CREDENTIAL_KEYS)):
+        return chosen
+    return named
+
+
+def _providers_entry_at(path: Optional[tuple], config: dict) -> Optional[tuple[str, dict[str, Any]]]:
+    """``(normalized_name, entry)`` of the ``providers:`` entry at a config path resolution returned, else None."""
+    from agent.credential_pool import _normalize_custom_pool_name
+    from hermes_cli.config_providers import _normalize_custom_provider_entry
+    if path is None or path[0] != "providers":
+        return None
+    try:
+        entry = _normalize_custom_provider_entry(config["providers"][path[1]], provider_key=path[1])
+    except TypeError:  # an option key that is not a string: the merged list view has no entry for it either
+        return None
+    return (_normalize_custom_pool_name(entry["name"]), entry) if entry else None
 
 
 def custom_entry_for_identity(provider: Optional[str], config: Optional[dict] = None) -> Optional[tuple[str, dict[str, Any]]]:
@@ -359,7 +394,7 @@ def custom_entry_for_identity(provider: Optional[str], config: Optional[dict] = 
     built-in name means its same-keyed entry only when the resolver routes it there (#151775).
     None for a built-in, bare ``custom`` and ``auto``: the one test of "is this a custom entry's
     identity" for every pool acquisition, never a name prefix."""
-    from agent.credential_pool.providers import CUSTOM_POOL_PREFIX, _iter_custom_providers, _load_config_safe, _normalize_custom_pool_name
+    from agent.credential_pool.providers import CUSTOM_POOL_PREFIX, _load_config_safe
     name = str(provider or "").strip().lower()
     if not name or name in {"auto", "custom", "main"}:
         return None
@@ -371,9 +406,7 @@ def custom_entry_for_identity(provider: Optional[str], config: Optional[dict] = 
     path = named_custom_provider_config_path(name, config)
     if path is None or path[0] != "providers":
         return None if path is None else named_custom_entry(name, config)
-    key = _normalize_custom_pool_name(str(path[1]))
-    return next(((n, e) for n, e in _iter_custom_providers(config)
-                 if _normalize_custom_pool_name(str(e.get("provider_key") or "")) == key), None)
+    return _providers_entry_at(path, config)
 
 
 def pool_for_aux_provider(provider: Optional[str], pool_key: str, load: Callable[[str], Any],
@@ -464,7 +497,7 @@ def runtime_entry_owner(provider: Optional[str], requested_provider: Optional[st
     if not custom or (match := custom_entry_for_endpoint(base_url, name)) is None:
         return None
     norm_name, entry = match
-    provenance = {k: entry.get(k) for k in ("provider_key", "base_url", "key_env", "api_key_env")}
+    provenance = {k: entry.get(k) for k in ("provider_key", "base_url", "model", "key_env", "api_key_env")}
     return {"name": norm_name, **provenance, "declares_credential": entry_declares_credential(entry)}
 
 

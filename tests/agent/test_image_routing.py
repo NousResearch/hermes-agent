@@ -545,6 +545,17 @@ class TestProbeEndpointCredentialPairing:
         }
         assert self._probed(cfg) == [("http://b.test/v1", ProbeAuth("", {}))]
 
+    def test_a_keyless_entry_is_probed_without_a_same_named_entrys_key(self):
+        from hermes_cli.config import save_config
+        url = "http://a.test/v1"
+        cfg = {
+            "model": {"provider": "openai"},
+            "providers": {"other": {"name": "Shared", "base_url": url, "api_key": _fake_key("other")},
+                          "openai": {"name": "Shared", "base_url": url}},
+        }
+        save_config(cfg)
+        assert self._probed(cfg) == [(url, ProbeAuth("", {}))]
+
     @pytest.mark.parametrize("port,key,headers", [
         (19842, "", {}), (19843, "", {"X-Account": "chosen"}), (19844, _fake_key("chosen"), {}),
     ])

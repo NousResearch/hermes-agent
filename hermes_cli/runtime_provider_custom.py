@@ -135,7 +135,7 @@ def _main_endpoint_probe_key(rp, model_cfg: dict[str, Any], base_url: str) -> Op
 def _named_entry_probe_key(rp, entry: dict[str, Any], base_url: str) -> Optional[str]:
     """:func:`_resolve_named_custom_runtime`'s credential for *entry*, as a probe sends it; a pool's
     pick as :func:`_pool_probe_key` returns it, else the entry's own string key or None."""
-    pooled = _pool_probe_key(rp, base_url, entry.get("provider_key") or entry.get("name"))
+    pooled = _pool_probe_key(rp, base_url, entry.get("provider_key") or entry.get("name"), entry)
     if pooled is not None:
         return pooled
     key = _named_entry_key(rp, entry, base_url, str(entry.get("name") or "custom"))
@@ -155,10 +155,10 @@ def _model_block_probe_key(rp, model_cfg: dict[str, Any], base_url: str, *, cust
     return key if isinstance(key, str) and key else None
 
 
-def _pool_probe_key(rp, base_url: str, provider_name: Any) -> Optional[str]:
+def _pool_probe_key(rp, base_url: str, provider_name: Any, entry: Optional[dict[str, Any]] = None) -> Optional[str]:
     """The key of the row the custom pool owning *base_url* would select, None when no pool serves it; a loopback
     endpoint's unusable legacy key is "" (the runtime sends its ``no-key-required`` placeholder)."""
-    picked = _custom_pool_pick(rp, base_url, provider_name, probe=True)
+    picked = _custom_pool_pick(rp, base_url, provider_name, probe=True, entry=entry)
     if picked is None:
         return None
     key = picked[2]
@@ -487,7 +487,7 @@ def _named_entry_wire(rp, requested_provider: str, entry: dict[str, Any], model:
     api_mode = entry.get("api_mode") or rp._detect_api_mode_for_url(base_url) or "chat_completions"
     routed = _opencode_entry_wire(rp, requested_provider, entry, model, api_mode, base_url)
     if routed != (api_mode, base_url) and _custom_pool_pick(
-            rp, base_url, entry.get("provider_key") or entry.get("name"), probe=True) is not None:
+            rp, base_url, entry.get("provider_key") or entry.get("name"), probe=True, entry=entry) is not None:
         return api_mode, base_url  # a pooled entry returns before the OpenCode rule
     return routed
 

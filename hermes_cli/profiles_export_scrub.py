@@ -206,8 +206,8 @@ def _is_literal_credential(name: str, value: object, role: str) -> bool:
 def _scrub_config(text: str) -> str:
     """config.yaml keeps credentials under plain keys (``api_key``, ``password_hash``, ``secret``) that
     only the redactor's key-name pass sees, and that pass skips lines holding a URL, where
-    ``token=`` may be a query param meant to pass through, and is off here for any text with one. A config nearly always holds one
-    (``base_url``), so each field is judged on its key and parsed value. The round-trip keeps
+    ``token=`` may be a query param meant to pass through. It is off here for any text with a URL, which a
+    config nearly always holds (``base_url``), so each field is judged on its key and parsed value. The round-trip keeps
     comments and layout, and a masked value stays valid YAML."""
     import hermes_yaml
     from agent.redact import _redact_private_key_blocks, redact_sensitive_text
@@ -311,7 +311,8 @@ def scrub_export_secrets(staged: Path) -> None:
         if path == staged / "skills" / ".bundled_manifest" and _BUNDLED_MANIFEST_RE.fullmatch(text):
             continue
         masked = _mask_secret_envelopes(text)
-        redacted = _scrub_config(masked) if _is_config_yaml(path) else redact_sensitive_text(masked, force=True)
+        redacted = _scrub_config(masked) if _is_config_yaml(path) else redact_sensitive_text(
+            masked, force=True, url_stops_key_names=True)  # a script has to run after it: ``password: str,``
         if redacted == text:
             continue
         # Only the masked values may differ from the source: its BOM and CRLF line endings stay.

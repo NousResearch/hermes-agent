@@ -1,5 +1,7 @@
 """A URL keeps its parameters readable on its own line; it does not unmask the settings around it."""
 
+import time
+
 import pytest
 
 from agent.redact import redact_sensitive_text, redact_terminal_output
@@ -36,9 +38,34 @@ def test_a_setting_next_to_a_url_line_is_masked(show, line, layout):
     "https://auth.example/authorize?client=desktop&\nauth_token=abc123xyz789\nPress Enter",
     "https://auth.example/authorize?client=desk\ntop&auth_token=abc123xyz789",
     "https://auth.example/authorize?client=desktop&sco\npe=a&\nauth_token=abc123xyz789",
+    "https://auth.example/authorize?client=desktop&\r\nauth_token=abc123xyz789\r\n",
+    "  https://auth.example/authorize?client=desktop&\n  scope=read&\n  user_token=abc123xyz789",
+    "https://downloads.example.com/customers/northwind/december/\nreport.pdf?expires=3600&auth_token=abc123xyz789",
+    "https://accounts.example.com/reset?user=alice.example&lang=en&source=mail&reset_\ntoken=abc123xyz789",
 ])
 def test_the_parameters_of_a_link_stay_readable(text):
     assert redact_sensitive_text(text) == text
+
+
+@pytest.mark.parametrize("url", [
+    "SAS_URL=https://acct.blob.example/c?sv=1&sig=ZXhhbXBsZQ==", "NEXT_URL=https://relay.example/login?next=",
+    "Did you open https://relay.example/s?", "RELAY=https://relay.example/x?raw", "see https://relay.example/x#install",
+])
+@pytest.mark.parametrize("value", [SECRET, SECRET + "==", SECRET[:8] + "&" + SECRET[8:]])
+def test_settings_below_a_link_are_masked(url, value):
+    out = redact_sensitive_text(f"{url}\ndb_password={value}\napi_token={value}\n")
+    assert out.startswith(url + "\n") and SECRET[8:] not in out
+
+
+def test_both_words_of_a_quoted_value_are_masked():
+    assert redact_sensitive_text(f'{URL}\ndb_password = "{SECRET[:8]} {SECRET[8:]}"') == f'{URL}\ndb_password = "***"'
+
+
+def test_a_line_full_of_links_is_read_in_one_pass():
+    line = '"api_key":"","urls":[' + ",".join(f'"https://a.example/p{i}?x=1"' for i in range(4_000)) + "] end"
+    start = time.perf_counter()
+    assert redact_sensitive_text(f"{line}\ndb_password={SECRET}") == f"{line}\ndb_password=***"
+    assert time.perf_counter() - start < 5
 
 
 def test_a_rule_that_spans_lines_still_sees_them_together():

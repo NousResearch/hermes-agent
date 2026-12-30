@@ -53,7 +53,7 @@ def test_models_download_once_per_profile_and_reject_bad_bytes(tmp_path, monkeyp
         with pytest.raises(HashError):
             cpp.ensure_whisper_cpp_models("base")
         assert cached.read_bytes() == b"corrupt"  # failed transfer was never published
-        with pytest.raises(ValueError, match="currently supports"):
+        with pytest.raises(ValueError, match="stt.local.model tinyasr"):
             cpp.ensure_whisper_cpp_models("small")
     finally:
         server.shutdown()

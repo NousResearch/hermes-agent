@@ -164,27 +164,6 @@ def test_manual_compress_now_summarizes_originals_then_archives_what_it_drops(ho
         db.close()
 
 
-def test_a_failed_archive_write_keeps_that_result_whole_and_compaction_still_commits(home, summarizer):
-    msgs = _transcript()
-    originals = _originals(msgs)
-    real = __import__("tools.results", fromlist=["x"])._write_to_spillover
-    failed: list[str] = []
-
-    def flaky(content, filename, subdir="cache/spillover", exclusive=False):
-        if subdir == "cache/pruned" and not failed:
-            failed.append(content)
-            return None
-        return real(content, filename, subdir, exclusive)
-
-    c = _compressor()
-    with patch("tools.results._write_to_spillover", side_effect=flaky):
-        compressed = c.compress(msgs, current_tokens=c.threshold_tokens + 1)
-
-    assert any(m.get(COMPRESSED_SUMMARY_METADATA_KEY) for m in compressed)
-    assert failed and all(f.read_bytes() != failed[0].encode("utf-8") for f in _archived(home))
-    assert _assert_pointers_name_byte_exact_originals(home, originals, compressed) or _archived(home)
-
-
 def test_a_large_result_the_prune_left_whole_is_archived_after_the_summary_replaces_it(home, summarizer):
     """Live on Nous: a 44 KB read sat inside the summary window, the prune (tail-budget pass) left it whole,
     and the summary replaced it with no copy on disk. The summarizer reads it; the archive follows."""

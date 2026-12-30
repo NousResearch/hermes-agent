@@ -67,6 +67,20 @@ class StateMetaRepository(Protocol):
         """
         ...
 
+    def create_if_absent(self, key: str, value: str, *,
+                         on_rolled_back: Optional[Callable[[], None]] = None,
+                         on_attempt_settled: Optional[Callable[[bool], None]] = None) -> bool:
+        """Write ``value`` only while ``key`` was never set; ``True`` when it wrote, ``False`` when a
+        row already exists. The absence check and the insert are ONE store operation, so a caller
+        promoting a memory-only state can never overwrite a goal another writer created meanwhile —
+        the loss a read-then-write sequence would allow. Empty ``key`` raises ``ValueError`` before
+        any store access; a read-only assembly refuses with a typed store error.
+
+        ``False`` is a certain noncommit; a raised error alone is not. ``on_rolled_back`` and
+        ``on_attempt_settled`` carry the signals ``set`` documents.
+        """
+        ...
+
     def set_at_admission_boundary(self, key: str, encode: Callable[[int], str], *, expected: str | None = None,
                                   on_rolled_back: Optional[Callable[[], None]] = None,
                                   on_attempt_settled: Optional[Callable[[bool], None]] = None) -> bool:

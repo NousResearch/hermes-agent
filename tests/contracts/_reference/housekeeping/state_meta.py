@@ -68,6 +68,15 @@ class InMemoryStateMetaRepository:
         table[key] = value
         return True
 
+    def create_if_absent(self, key: str, value: str) -> bool:
+        scope = self._backend.scope
+        require_key(key)
+        table = state_meta_table(self._backend, scope)
+        if key in table:
+            return False
+        table[key] = value
+        return True
+
     def set_at_admission_boundary(self, key: str, encode: Callable[[int], str], *, expected: str | None = None) -> bool:
         from .._authority import authority_state
 

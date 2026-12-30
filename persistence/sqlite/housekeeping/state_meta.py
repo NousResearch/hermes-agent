@@ -52,6 +52,16 @@ class SQLiteStateMetaRepository:
                                                      on_rolled_back=on_rolled_back,
                                                      on_attempt_settled=on_attempt_settled)
 
+    def create_if_absent(self, key: str, value: str, *,
+                         on_rolled_back: Callable[[], None] | None = None,
+                         on_attempt_settled: Callable[[bool], None] | None = None) -> bool:
+        if not key:
+            raise ValueError("state_meta key must be non-empty")
+        with translated():
+            return self._store.holder().create_meta_if_absent(
+                key, value, on_rolled_back=on_rolled_back,
+                on_attempt_settled=on_attempt_settled)
+
     def set_at_admission_boundary(self, key: str, encode: Callable[[int], str], *, expected: str | None = None,
                                   on_rolled_back: Callable[[], None] | None = None,
                                   on_attempt_settled: Callable[[bool], None] | None = None) -> bool:

@@ -163,6 +163,9 @@ def _gate_clear(mgr, arg):
 
 def _subgoals(mgr, arg, render):
     if not mgr.has_goal():
+        if mgr.authority_invalid:
+            raise goals.GoalStoreUnavailable(
+                "Goal state could not be read back; cannot report the goal until it is")
         return GoalCommandResult(render("gateway.subgoal.no_goal", "No active goal. Set one with /goal <text>."))
     return GoalCommandResult(f"{mgr.status_line()}\n{mgr.render_subgoals()}")
 
@@ -308,6 +311,11 @@ def dispatch_goal_command(
     rest = tokens[1].strip() if len(tokens) > 1 else ""
     prefix = "Invalid goal"
     try:
+        # A manager whose authority was invalidated holds a DROPPED state, which looks exactly like
+        # "this session has no goal". Every handler below interprets absence, so establish which one
+        # it is before any of them can tell the user there is nothing to clear, edit or inspect.
+        if mgr.authority_invalid:
+            mgr.refresh()
         if verb == "--":
             # Verbatim goal text for goals that start with a control word (`/goal -- pause the cron`).
             return _set(mgr, rest, drafting=False, last_user_message=last_user_message,

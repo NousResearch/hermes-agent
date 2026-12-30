@@ -31,6 +31,7 @@ from typing import Any, Callable, Generator, Literal, Optional, Protocol, TypeVa
 from hermes_constants import mkdir_under_hermes_home
 from persistence.core.answering import client_waiting
 from persistence.core.io_guard import check_storage_io
+from persistence.sqlite import _settlement
 from persistence.sqlite._state.common import (
     escape_like as _escape_like, key_prefix_ranges_casefold, stat_db_file_identity as _stat_db_file_identity,
 )
@@ -928,43 +929,6 @@ class StoreHolder:
             self._wal_lock_guard = _lockguard.hold(self.db_path)
         return conn
 
-    @staticmethod
-    def _settle_failed_attempt(conn: sqlite3.Connection,
-                               on_rolled_back: Optional[Callable[[], None]],
-                               ) -> tuple[bool, bool, bool]:
-        """Roll back a failed attempt and report what it proved.
-
-        Returns ``(stored_nothing, reported, unprovable)``. A COMMIT that ended the transaction
-        itself may have landed, so the transaction being still open is the only proof of a
-        noncommit — and only if the rollback then succeeds. A rollback that FAILS settles nothing
-        either way: SQLite's own teardown may have committed, so nothing is reported and the
-        settlement stays unknown rather than denying a write that may have landed.
-        """
-        if not conn.in_transaction:
-            # Nothing to roll back and nothing stored: the write never opened a transaction.
-            return False, False, False
-        try:
-            conn.rollback()
-        except Exception:  # health: allow BLE001 -- a rollback that fails settles nothing either way
-            # The rollback is unconditional — a failed attempt must never leave its transaction
-            # open for the next writer — but it proves nothing, so nothing is reported.
-            return False, on_rolled_back is not None, on_rolled_back is not None
-        if on_rolled_back is not None:
-            on_rolled_back()
-            return True, True, False
-        # Rolled back with no reporter: it certainly stored nothing, but nobody asked to be told.
-        return True, False, False
-
-    @staticmethod
-    def _report_terminal(callback: Optional[Callable[[bool], None]], stored_nothing: bool) -> None:
-        """Tell the caller what the FINAL attempt of this logical write settled.
-
-        Kept separate from ``on_rolled_back`` (which is per-attempt) so a retry that contended once
-        and then committed cannot leave its earlier rollback looking like the operation's outcome.
-        """
-        if callback is not None:
-            callback(bool(stored_nothing))
-
     def _execute_write(  # health: allow CC -- lock retry, rollback and repair share one deadline
         self, fn: Callable[[sqlite3.Connection], T], patience_s: Optional[float] = None,
         *, on_rolled_back: Optional[Callable[[], None]] = None,
@@ -1027,14 +991,14 @@ class StoreHolder:
                         # it open did not. Whether this attempt stored nothing is only provable if
                         # the rollback succeeded — see ``_settle_failed_attempt``.
                         settled_nothing, attempt_reported, rollback_unprovable = (
-                            self._settle_failed_attempt(conn, on_rolled_back))
+                            _settlement.settle_failed_attempt(conn, on_rolled_back))
                         raise
                 # Success: this attempt stored its work, so any earlier failed attempt's
                 # "stored nothing" report no longer describes the outcome the caller sees.
                 # The terminal report is what a caller classifies from — an intermediate retry's
                 # rollback must not survive a commit as evidence the operation stored nothing.
                 settled_nothing = False
-                self._report_terminal(on_attempt_settled, False)
+                _settlement.report_terminal(on_attempt_settled, False)
                 # Success — periodic best-effort checkpoint + FTS merge.
                 self._write_count += 1
                 if self._write_count % self._CHECKPOINT_EVERY_N_WRITES == 0:
@@ -1047,7 +1011,7 @@ class StoreHolder:
                 if on_rolled_back is not None:
                     on_rolled_back()  # the callback never ran: nothing was stored
                     attempt_reported = True
-                self._report_terminal(on_attempt_settled, True)
+                _settlement.report_terminal(on_attempt_settled, True)
                 raise
             except (SessionCompressionInProgressError, CompressionInProgress):
                 # Transient (see _COMPRESSION_BUSY_WAIT_S): a steer landing mid-compression must not abort.
@@ -1104,7 +1068,7 @@ class StoreHolder:
                         continue
                     # Terminal for this logical write: report what the FINAL attempt settled, so a
                     # caller cannot inherit an earlier retry's "stored nothing" as the outcome.
-                    self._report_terminal(on_attempt_settled, not fn_started or settled_nothing)
+                    _settlement.report_terminal(on_attempt_settled, not fn_started or settled_nothing)
                     raise  # non-lock error, callback already ran, or patience exhausted
                 if isinstance(exc, sqlite3.DatabaseError):
                     # An out-of-band replace surfaces as this same corruption class; in-file repair
@@ -1125,7 +1089,7 @@ class StoreHolder:
                 # Terminal for this logical write: report what the FINAL attempt settled, so a
                 # caller cannot inherit an earlier retry's "stored nothing" as the outcome. A
                 # failed rollback proves nothing, so it reports "unknown" rather than a noncommit.
-                self._report_terminal(on_attempt_settled,
+                _settlement.report_terminal(on_attempt_settled,
                                       (not fn_started or settled_nothing) and not rollback_unprovable)
                 raise
 
@@ -1684,6 +1648,25 @@ class StoreHolder:
             self._execute_write(lambda conn: conn.execute(sql, (key, value)),
                                 patience_s=patience_s, on_rolled_back=on_rolled_back,
                                 on_attempt_settled=on_attempt_settled)
+
+    def create_meta_if_absent(self, key: str, value: str, *,
+                              on_rolled_back: Optional[Callable[[], None]] = None,
+                              on_attempt_settled: Optional[Callable[[bool], None]] = None) -> bool:
+        """Insert ``state_meta[key]`` only while no row exists; one atomic statement decides both.
+
+        ``INSERT OR IGNORE`` is the absence check and the write at once, so a concurrent creator
+        wins and this caller learns it (``False``) instead of overwriting. A row with an empty value
+        still counts as present: absence means the key was never set.
+        """
+        def do(conn) -> int:
+            rowcount = conn.execute(
+                "INSERT OR IGNORE INTO state_meta (key, value) VALUES (?, ?)",
+                (key, value)).rowcount
+            if rowcount is None or rowcount < 0:
+                rowcount = conn.execute("SELECT changes()").fetchone()[0]
+            return rowcount
+        return self._execute_write(do, on_rolled_back=on_rolled_back,
+                                   on_attempt_settled=on_attempt_settled) == 1
 
     def replace_meta(self, key: str, expected: str, value: str, *,
                      on_rolled_back: Optional[Callable[[], None]] = None,

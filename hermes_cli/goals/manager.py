@@ -31,6 +31,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from home_retirement import per_home
 from persistence.core.errors import (PersistenceError, StoreContention, StoreQuarantined,
                                      StoreReplaced, StoreUnavailable)
+from hermes_cli.goals import progress as _progress
 from hermes_cli.goals import rotation
 from hermes_cli.goals.row import (
     GoalRowStatus,
@@ -894,6 +895,8 @@ BUDGET_PAUSE_PREFIX = "turn budget exhausted"
 UNACHIEVABLE_PAUSE_PREFIX = "judged unachievable: "
 NEEDS_USER_PAUSE_PREFIX = "waiting on you: "
 NEEDS_USER_HINT = "waiting on you — resumes when you reply that it is done, or /goal resume"
+# A memory-only promotion lost to a goal another writer already persisted.
+_OTHER_GOAL_REFUSAL = "Goal was not saved: the store holds a different goal for this session"
 BLOCKED_VERDICTS = frozenset({"blocked", "needs_user", "needs_external"})
 # Idle verify-turn delays after a needs_external pause and after each failed automatic check; past the
 # last, it holds. Surfaces without an idle tick count reply checks instead.
@@ -918,16 +921,19 @@ class GoalStoreUnavailable(RuntimeError):
     carry the same user-visible contract — the command reports an error and requests no
     effect — but they are not the same outcome, so they are not the same exception.
     Chaining the store error keeps the cause in the traceback.
+
+    ``certain_noncommit``: proved by the store's own settlement, not just an unreachable store.
     """
+
+    certain_noncommit = False
 
 
 class GoalOutcomeUnknown(RuntimeError):
     """A goal mutation whose outcome could not be established.
 
     The store raised, but nothing proves the write stored nothing, so it may have committed.
-    Reporting this as a refusal would deny a write that landed; reporting it as a success would
-    claim one that may not have. Callers must therefore say the outcome is unknown and request
-    no effect, and must not retry the write on their own.
+    Reporting it as a refusal would deny a write that landed; as a success would claim one that may
+    not have. Callers say the outcome is unknown, request no effect, and do not retry it.
     """
 
 
@@ -1024,15 +1030,10 @@ class GoalManager:
         self.session_id = rotation.live_session(_get_session_db(), self.session_id, _meta_key)
         status, state = read_goal_strict(self.session_id, _get_session_db, GoalState.from_json)
         if status is GoalRowStatus.PRESENT and state is not None:
-            self._state, self._persisted_identity = state, _identity(state)
-            self._authority_invalid = False
-            return
-        if status is GoalRowStatus.ABSENT:
-            self._state, self._persisted_identity = None, None
-            self._authority_invalid = False
+            self._adopt_persisted_row(state)
             return
         self._state, self._persisted_identity = None, None
-        self._authority_invalid = True
+        self._authority_invalid = status is not GoalRowStatus.ABSENT
 
     # --- introspection ------------------------------------------------
 
@@ -1045,6 +1046,11 @@ class GoalManager:
 
     def has_goal(self) -> bool:
         return self._state is not None and self._state.status in {"active", "paused"}
+
+    @property
+    def authority_invalid(self) -> bool:
+        """True when the row was never established; must not be read as "no goal"."""
+        return self._authority_invalid
 
     def awaiting_user(self) -> bool:
         """Paused by a needs-user verdict whose blocker checks are not used up (those resume by themselves)."""
@@ -1065,49 +1071,17 @@ class GoalManager:
         return self._state is not None and self._state.has_contract()
 
     def status_line(self) -> str:
-        s = self._state
-        if s is None or s.status == "cleared":
-            return "No active goal. Set one with /goal <text>."
-        turns = f"{s.turns_used}/{s.max_turns} turns"
-        sub = f", {len(s.subgoals)} subgoal{'s' if len(s.subgoals) != 1 else ''}" if s.subgoals else ""
-        con = ", contract" if self.has_contract() else ""
-        gat = f", {len(s.gates)} gate{'s' if len(s.gates) != 1 else ''}" if s.gates else ""
-        meta = f"{turns}{sub}{con}{gat}"
-        if s.status == "active":
-            if s.waiting_on_session and _session_waiting(s.waiting_on_session):
-                return f"⏳ Goal (parked on {s.waiting_reason or f'session {s.waiting_on_session}'}, {meta}): {s.goal}"
-            if s.waiting_on_pid and _pid_alive(s.waiting_on_pid):
-                return f"⏳ Goal (parked on {s.waiting_reason or f'pid {s.waiting_on_pid}'}, {meta}): {s.goal}"
-            if s.waiting_until and time.time() < s.waiting_until:
-                remaining = int(s.waiting_until - time.time())
-                wr = s.waiting_reason or f"{remaining}s"
-                return f"⏳ Goal (parked {remaining}s — {wr}, {meta}): {s.goal}"
-            return f"⊙ Goal (active, {meta}): {s.goal}"
-        if s.status == "paused":
-            if self.awaiting_user():
-                return f"⏸ Goal ({NEEDS_USER_HINT}, {meta} — {(s.paused_reason or '')[len(NEEDS_USER_PAUSE_PREFIX):]}): {s.goal}"
-            # Nothing else restarts this pause: name the way out ahead of the (often long,
-            # width-truncated) reason, or a judge pause reads as permanent.
-            extra = f" — {s.paused_reason}" if s.paused_reason else ""
-            hint = (f"/goal continue for {s.max_turns} more turns"
-                    if (s.paused_reason or "").startswith(BUDGET_PAUSE_PREFIX) else GOAL_RESUME_HINT)
-            return f"⏸ Goal (paused — {hint}, {meta}{extra}): {s.goal}"
-        if s.status == "done":
-            return f"✓ Goal done ({meta}): {s.goal}"
-        return f"Goal ({s.status}, {meta}): {s.goal}"
+        return _progress.status_line(self._state, self.awaiting_user(), self.has_contract())
 
     # --- mutation -----------------------------------------------------
 
     def _save(self, *, new_blocker: bool = False, state: Optional[GoalState] = None) -> GoalState:
         """Persist a state, advancing the persisted identity only on a CONFIRMED write.
 
-        The store tells the truth about a landed write by returning; it cannot tell the truth about
-        a failed one by raising, because the error may follow the commit. Outcomes are therefore
-        separated by evidence, using the store's TERMINAL report — an earlier retry's rollback is
-        not evidence about the attempt whose outcome the caller sees.
-
-        A missing store is a drop, not a write, and the identity must not claim it does. ``state``
-        overrides the working state for an unpublished write (a replacement candidate).
+        The store cannot say a failed write did not land, so outcomes are separated by evidence
+        using its TERMINAL report — an earlier retry's rollback says nothing about the attempt
+        whose outcome the caller sees. ``state`` overrides the working state for an unpublished
+        write (a replacement candidate).
         """
         if state is None:
             state = self._state
@@ -1136,6 +1110,18 @@ class GoalManager:
             db = _get_session_db()
             if db is None:
                 return self._save_best_effort(state, new_blocker)
+            if not self._had_persisted:
+                # No snapshot to write against: promote only onto proven absence.
+                self._recover_memory_only()
+                if not db.state_meta.create_if_absent(
+                        _meta_key(self.session_id), state.to_json(),
+                        on_rolled_back=outcome.rolled_back,
+                        on_attempt_settled=outcome.attempt_settled):
+                    # A creator won between the read and the insert: adopt it and refuse.
+                    self._recover_memory_only()
+                    raise GoalStoreUnavailable(_OTHER_GOAL_REFUSAL)
+                self._confirm_write(state)
+                return state
             write_goal(db, _meta_key(self.session_id), state, new_blocker, outcome=outcome)
             self._confirm_write(state)
             return state
@@ -1150,6 +1136,32 @@ class GoalManager:
         self._persisted_identity = _identity(state)
         self._writes_committed += 1
         self._had_persisted = True
+
+    def _adopt_persisted_row(self, state: GoalState) -> None:
+        """Adopt a row a READ established. Every durable read lands here, so the store's later
+        disappearance is a lost update, not a bootstrap window."""
+        self._state = state
+        self._persisted_identity = _identity(state)
+        self._had_persisted = True
+        self._authority_invalid = False
+
+    def _recover_memory_only(self) -> None:
+        """Establish durable authority before a memory-only state is allowed to write.
+
+        An unconditional write would silently replace any goal another writer created meanwhile.
+        Promotion is therefore conditioned on the row's ABSENCE at the moment of the write
+        (``create_if_absent``); an existing row wins and the manager adopts what stands.
+        """
+        status, existing = read_goal_strict(self.session_id, _get_session_db, GoalState.from_json)
+        if status is GoalRowStatus.PRESENT and existing is not None:
+            self._adopt_persisted_row(existing)
+            raise GoalStoreUnavailable(_OTHER_GOAL_REFUSAL)
+        if status is not GoalRowStatus.ABSENT:
+            # The row cannot be read: promoting on a guess is the overwrite this guards against.
+            self._state, self._persisted_identity = None, None
+            self._authority_invalid = True
+            raise GoalStoreUnavailable(
+                "Goal state could not be read back; refusing to promote an unpersisted goal")
     def _save_best_effort(self, state: GoalState, new_blocker: bool) -> GoalState:
         """No store available: keep the working state, advance nothing.
 
@@ -1158,8 +1170,12 @@ class GoalManager:
         success would claim a change the store does not hold.
         """
         if self._had_persisted:
-            raise GoalStoreUnavailable(
-                "Goal was not saved: the session store is unavailable")
+            # A row exists and this write never reached it: a certain noncommit. The caller settles
+            # the cache — ``_guarded_apply`` reconciles an in-place mutation, while a replacement
+            # never published its candidate and keeps the previous state as-is.
+            exc = GoalStoreUnavailable("Goal was not saved: the session store is unavailable")
+            exc.certain_noncommit = True
+            raise exc
         _warn_dropped_write("GoalManager", "goal", self.session_id)
         return state
 
@@ -1173,20 +1189,16 @@ class GoalManager:
         self.superseded = False
         status, state = read_goal_strict(self.session_id, _get_session_db, GoalState.from_json)
         if status is GoalRowStatus.PRESENT and state is not None:
-            self._state, self._persisted_identity = state, _identity(state)
-            self._authority_invalid = False
-            self._restore_guard_snapshot()
+            self._adopt_persisted_row(state)
             return
-        if status is GoalRowStatus.ABSENT:
-            self._state, self._persisted_identity = None, None
-            self._authority_invalid = False
+        self._state, self._persisted_identity = None, None
+        self._authority_invalid = status is not GoalRowStatus.ABSENT
+        if not self._authority_invalid:
+            # The row is established again (present or proven absent): the enclosing guard keeps
+            # the snapshot it started with.
             self._restore_guard_snapshot()
-            return
-        logger.debug("GoalManager: reconcile after refused write could not read the row (%s)",
-                     status.value)
-        self._state = None
-        self._persisted_identity = None
-        self._authority_invalid = True
+        else:
+            logger.debug("GoalManager: reconcile after refused write could not read the row")
 
     def _restore_guard_snapshot(self) -> None:
         """Put the enclosing guard's snapshot back after a settlement cleared it."""
@@ -1220,7 +1232,7 @@ class GoalManager:
         if self._state is None or not self.has_goal():
             raise RuntimeError("no active goal")
         if expected_title not in (None, self._state.goal) or expected_created_at not in (None, self._state.created_at):
-            raise ValueError("Goal changed. Reopen the editor to see the current goal.")  # same text set again: created_at differs
+            raise ValueError("Goal changed. Reopen the editor to see the current goal.")
         return self._state
 
     def _require_active(self) -> GoalState:
@@ -1299,6 +1311,16 @@ class GoalManager:
                 apply()
                 try:
                     self._save()
+                except GoalStoreUnavailable as exc:
+                    # A CONFIRMED refusal: nothing landed. The mutation may already be in the
+                    # working state (a pause, a clear), so reconcile it against the row before
+                    # reporting — otherwise "cleared" would sit in the cache while the row still
+                    # says active.
+                    if getattr(exc, "certain_noncommit", False):
+                        self._reconcile_after_refusal()
+                    raise
+                except GoalOutcomeUnknown:
+                    raise
                 except PersistenceError as exc:
                     if exc.certain_noncommit:
                         self._refuse_uncommitted(exc)
@@ -1517,9 +1539,7 @@ class GoalManager:
 
     def render_subgoals(self) -> str:
         """Public helper for the /goal add|remove|subgoals forms."""
-        if self._state is None:
-            return "(no active goal)"
-        return self._state.render_subgoals_block() or "(no subgoals — use /goal add <criterion> to add criteria)"
+        return _progress.render_subgoals(self._state)
 
     # --- /goal gate quality gates ---------------------------------------
 
@@ -1559,21 +1579,7 @@ class GoalManager:
         return self._clear_items("gates")
 
     def render_gates(self) -> str:
-        """Public helper for the /goal gate slash command."""
-        if self._state is None:
-            return "(no active goal)"
-        if not self._state.gates:
-            return "(no quality gates — use /goal gate add <command> to require one)"
-        lines = []
-        for i, g in enumerate(self._state.gates, start=1):
-            status = ""
-            if g.last_exit_code == 0:
-                status = " ✓ passing"
-            elif g.last_exit_code is not None:
-                status = f" ✗ failing (exit {g.last_exit_code}, attempt {g.attempts}/{g.max_retries})"
-            lock = f" (frozen: {', '.join(g.frozen)})" if g.frozen else ""
-            lines.append(f"- {i}. $ {g.command}{lock}{status}")
-        return "\n".join(lines)
+        return _progress.render_gates(self._state)
 
     def _check_gates(self) -> Optional[dict[str, Any]]:
         """Run quality gates in order; return a decision dict on failure.
@@ -1670,14 +1676,12 @@ class GoalManager:
             still = time.time() < s.waiting_until
             if still and s.waiting_on_delegations > 0:
                 # Set because of live delegations: lift the moment one of them returned.
-                live = count_active_delegations(self.session_id)
-                if live < s.waiting_on_delegations:
-                    still = False
+                still = count_active_delegations(self.session_id) >= s.waiting_on_delegations
         else:
             return False
-        if still and s.waiting_since and s.waiting_until == 0.0 and time.time() - s.waiting_since > _MAX_BARRIER_WAIT_S:
-            logger.info("goal %s: wait barrier on %s exceeded %ds; resuming judging",
-                        self.session_id, s.waiting_on_session or s.waiting_on_pid, _MAX_BARRIER_WAIT_S)
+        if still and s.waiting_since and not s.waiting_until and time.time() - s.waiting_since > _MAX_BARRIER_WAIT_S:
+            logger.info("goal %s: wait barrier exceeded %ds; resuming judging",
+                        self.session_id, _MAX_BARRIER_WAIT_S)
             still = False
         if not still:
             self.stop_waiting()
@@ -1686,14 +1690,12 @@ class GoalManager:
     # --- the main entry point called after every turn -----------------
 
     def _waiting_decision(self, state: GoalState) -> dict[str, Any]:
-        if state.waiting_on_session is not None:
-            tgt = f"session {state.waiting_on_session}"
-        elif state.waiting_on_pid is not None:
-            tgt = f"pid {state.waiting_on_pid}"
-        else:
-            tgt = f"{max(0, int(state.waiting_until - time.time()))}s remaining"
+        tgt = (f"session {state.waiting_on_session}" if state.waiting_on_session is not None
+               else f"pid {state.waiting_on_pid}" if state.waiting_on_pid is not None
+               else f"{max(0, int(state.waiting_until - time.time()))}s remaining")
         reason = state.waiting_reason or tgt
-        return _decision("active", False, None, "waiting", reason, f"⏳ Goal parked — waiting on {tgt}: {reason}")
+        return _decision("active", False, None, "waiting", reason,
+                         f"⏳ Goal parked — waiting on {tgt}: {reason}")
 
     def _apply_wait_directive(self, wait_directive: dict[str, Any], reason: str) -> Optional[dict[str, Any]]:
         """Judge said WAIT (a timed back-off): set the barrier and park. The counted turn stands (the

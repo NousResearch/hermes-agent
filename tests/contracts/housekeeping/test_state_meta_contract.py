@@ -169,6 +169,26 @@ def test_meta_can_capture_the_admission_boundary_on_a_conditional_write(backend,
     assert first.seq <= int(meta.get("goal:s")) < second.seq
 
 
+def test_create_if_absent_writes_only_while_no_row_exists(backend, scope_a):
+    store_a = backend.open(scope_a)
+    # CONTRACT: the first write creates and reports True.
+    assert store_a.state_meta.create_if_absent("goal:new", "first") is True
+    assert store_a.state_meta.get("goal:new") == "first"
+    # CONTRACT: an existing row wins; the second writer is told it did not write.
+    assert store_a.state_meta.create_if_absent("goal:new", "second") is False
+    assert store_a.state_meta.get("goal:new") == "first"
+    with pytest.raises(ValueError):
+        store_a.state_meta.create_if_absent("", "value")
+
+
+def test_create_if_absent_treats_an_empty_value_as_present(backend, scope_a):
+    store_a = backend.open(scope_a)
+    # CONTRACT: absence means the key was never set; a stored empty string is still a row.
+    store_a.state_meta.set("goal:empty", "")
+    assert store_a.state_meta.create_if_absent("goal:empty", "value") is False
+    assert store_a.state_meta.get("goal:empty") == ""
+
+
 def test_replace_writes_only_over_the_expected_value(backend, scope_a):
     store_a = backend.open(scope_a)
     # CONTRACT: replace on a never-set key writes nothing.

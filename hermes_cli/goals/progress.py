@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -102,3 +103,68 @@ def _truncate(text: str, limit: int) -> str:
     if not text:
         return ""
     return text if len(text) <= limit else text[:limit] + "… [truncated]"
+
+
+def status_line(state, awaiting_user: bool, has_contract: bool) -> str:
+    """One-line summary of a goal's state, for ``/goal status`` and the gateway notices."""
+    # Local imports: these live in the manager module, which imports this one.
+    from hermes_cli.goals.manager import (
+        BUDGET_PAUSE_PREFIX, GOAL_RESUME_HINT, NEEDS_USER_HINT, NEEDS_USER_PAUSE_PREFIX,
+        _pid_alive, _session_waiting,
+    )
+    s = state
+    if s is None or s.status == "cleared":
+        return "No active goal. Set one with /goal <text>."
+    turns = f"{s.turns_used}/{s.max_turns} turns"
+    sub = f", {len(s.subgoals)} subgoal{'s' if len(s.subgoals) != 1 else ''}" if s.subgoals else ""
+    con = ", contract" if has_contract else ""
+    gat = f", {len(s.gates)} gate{'s' if len(s.gates) != 1 else ''}" if s.gates else ""
+    meta = f"{turns}{sub}{con}{gat}"
+    if s.status == "active":
+        if s.waiting_on_session and _session_waiting(s.waiting_on_session):
+            return f"⏳ Goal (parked on {s.waiting_reason or f'session {s.waiting_on_session}'}, {meta}): {s.goal}"
+        if s.waiting_on_pid and _pid_alive(s.waiting_on_pid):
+            return f"⏳ Goal (parked on {s.waiting_reason or f'pid {s.waiting_on_pid}'}, {meta}): {s.goal}"
+        if s.waiting_until and time.time() < s.waiting_until:
+            remaining = int(s.waiting_until - time.time())
+            wr = s.waiting_reason or f"{remaining}s"
+            return f"⏳ Goal (parked {remaining}s — {wr}, {meta}): {s.goal}"
+        return f"⊙ Goal (active, {meta}): {s.goal}"
+    if s.status == "paused":
+        if awaiting_user:
+            return f"⏸ Goal ({NEEDS_USER_HINT}, {meta} — {(s.paused_reason or '')[len(NEEDS_USER_PAUSE_PREFIX):]}): {s.goal}"
+        # Nothing else restarts this pause: name the way out ahead of the (often long,
+        # width-truncated) reason, or a judge pause reads as permanent.
+        extra = f" — {s.paused_reason}" if s.paused_reason else ""
+        hint = (f"/goal continue for {s.max_turns} more turns"
+                if (s.paused_reason or "").startswith(BUDGET_PAUSE_PREFIX) else GOAL_RESUME_HINT)
+        return f"⏸ Goal (paused — {hint}, {meta}{extra}): {s.goal}"
+    if s.status == "done":
+        return f"✓ Goal done ({meta}): {s.goal}"
+    return f"Goal ({s.status}, {meta}): {s.goal}"
+
+
+def render_gates(state) -> str:
+    """Public helper for the /goal gate slash command."""
+    """Public helper for the /goal gate slash command."""
+    if state is None:
+        return "(no active goal)"
+    if not state.gates:
+        return "(no quality gates — use /goal gate add <command> to require one)"
+    lines = []
+    for i, g in enumerate(state.gates, start=1):
+        status = ""
+        if g.last_exit_code == 0:
+            status = " ✓ passing"
+        elif g.last_exit_code is not None:
+            status = f" ✗ failing (exit {g.last_exit_code}, attempt {g.attempts}/{g.max_retries})"
+        lock = f" (frozen: {', '.join(g.frozen)})" if g.frozen else ""
+        lines.append(f"- {i}. $ {g.command}{lock}{status}")
+    return "\n".join(lines)
+
+
+def render_subgoals(state) -> str:
+    """Public helper for the /goal add|remove|subgoals forms."""
+    if state is None:
+        return "(no active goal)"
+    return state.render_subgoals_block() or "(no subgoals — use /goal add <criterion> to add criteria)"

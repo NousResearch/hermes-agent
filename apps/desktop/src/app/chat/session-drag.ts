@@ -68,7 +68,13 @@ import {
 } from '@/store/session'
 import { unpinSessionDurable } from '@/store/session-pin-sync'
 import { sessionRowForOwner } from '@/store/session-row-owner'
-import { $sessionTiles, nextSessionTileForWorkspace, openSessionTile, type TileDock } from '@/store/session-states'
+import {
+  $botChatScopes,
+  $sessionTiles,
+  nextSessionTileForWorkspace,
+  openSessionTile,
+  type TileDock
+} from '@/store/session-states'
 import { $portalShell } from '@/store/shell-variant'
 
 import { requestComposerInsertRefs } from './composer/focus'
@@ -130,6 +136,29 @@ function snapshotSurfaces(): SurfaceSnapshot[] {
  *  shared {@link tileZoneHost} (tile-zone-host.ts) so the eligibility answer
  *  is byte-identical to what the zone overlay paints. */
 
+/** Main's own tab was dropped on a strip or an edge: move its pane there. The chat loaded in main
+ *  never opens as a tile, so the tile path below ignored the drop (#170416). A Bot Chat does open
+ *  as one, so only its reorder within main's own strip lands here. */
+function moveMainTab(storedSessionId: string, split: { anchor: string; before?: null | string; pos: TileDock }): boolean {
+  const tree = $layoutTree.get()
+  const target = tree ? findGroupOfPane(tree, split.anchor) : null
+  const reorder = split.pos === 'center' && target?.panes.includes('workspace')
+
+  if (!target || (!reorder && $botChatScopes.get()[storedSessionId])) {
+    return false
+  }
+
+  moveTreePane('workspace', { before: split.before, groupId: target.id, pos: split.pos })
+
+  const landed = findGroupOfPane($layoutTree.get() ?? target, 'workspace')
+
+  if (landed) {
+    noteActiveTreeGroup(landed.id)
+  }
+
+  return true
+}
+
 /**
  * Begin dragging a session — a sidebar row OR a tile's own tab (same drop
  * language either way: stack, split, or composer link). Sub-threshold releases
@@ -143,7 +172,7 @@ export function startSessionDrag(
   e: ReactPointerEvent<HTMLElement>,
   opts?: {
     onTap?: () => void
-    /** Main's own tab moves the existing pane when reordered within its strip. */
+    /** Main's own tab moves the existing pane (see `moveMainTab`). */
     sourcePane?: 'workspace'
     /**
      * Whether this drag resolves the sidebar's own pin · unpin targets (Pinned, and every other
@@ -353,15 +382,8 @@ export function startSessionDrag(
 
     onCommit() {
       if (split) {
-        if (opts?.sourcePane === 'workspace' && split.pos === 'center') {
-          const tree = $layoutTree.get()
-          const mainGroup = tree ? findGroupOfPane(tree, 'workspace') : null
-
-          if (mainGroup?.panes.includes(split.anchor)) {
-            moveTreePane('workspace', { groupId: mainGroup.id, pos: 'center', before: split.before })
-
-            return
-          }
+        if (opts?.sourcePane === 'workspace' && moveMainTab(payload.id, split)) {
+          return
         }
 
         const fromMain = payload.id === $selectedStoredSessionId.get()

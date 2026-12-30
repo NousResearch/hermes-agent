@@ -25,7 +25,12 @@ import { NO_PROJECT_ID } from './sidebar/projects/workspace-groups'
 vi.mock('@/store/session-states', async () => {
   const { atom } = await import('nanostores')
 
-  return { $sessionTiles: atom([]), nextSessionTileForWorkspace: vi.fn(() => null), openSessionTile: vi.fn() }
+  return {
+    $botChatScopes: atom({}),
+    $sessionTiles: atom([]),
+    nextSessionTileForWorkspace: vi.fn(() => null),
+    openSessionTile: vi.fn()
+  }
 })
 vi.mock('@/store/profile', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -150,6 +155,21 @@ describe('session drop targeting across stacked tabs', () => {
     expect(requestFreshSession).not.toHaveBeenCalled()
     expect(closeTreePane).not.toHaveBeenCalled()
     expect(requestComposerInsertRefs).not.toHaveBeenCalled()
+  })
+
+  it('splits the main tab out when it is dropped on an edge', () => {
+    const row = mountStackedTabs()
+    $layoutTree.set(group(['workspace', 'session-tile:visible'], { id: 'g1', active: 'session-tile:visible' }))
+    $selectedStoredSessionId.set('dragged')
+
+    dragTo(row, 980, 400, { sourcePane: 'workspace' })
+
+    expect($layoutTree.get()).toMatchObject({
+      children: [{ panes: ['session-tile:visible'] }, { panes: ['workspace'] }],
+      orientation: 'row'
+    })
+    expect($selectedStoredSessionId.get()).toBe('dragged')
+    expect(openSessionTile).not.toHaveBeenCalled()
   })
 
   it('links into the visible tab’s composer, not the tab kept alive behind it', () => {

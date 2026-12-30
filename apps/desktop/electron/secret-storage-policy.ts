@@ -69,6 +69,19 @@ export function writeSecretStoragePolicy(policy: SecretStoragePolicy, io: Secret
   io.writeText(JSON.stringify({ on: policy.on === true, migrated: policy.migrated === true }))
 }
 
+/** The policy in force. `set` saves first: when that throws, the saved policy stays in force. */
+export function createSecretStoragePolicyStore(io: SecretStoragePolicyIo) {
+  let current: SecretStoragePolicy | null = null
+
+  return {
+    get: (): SecretStoragePolicy => (current ??= readSecretStoragePolicy(io)),
+    set: (next: SecretStoragePolicy): void => {
+      writeSecretStoragePolicy(next, io)
+      current = { on: next.on === true, migrated: next.migrated === true }
+    }
+  }
+}
+
 /** One stored secret blob as it appears on disk. */
 interface StoredSecret {
   encoding?: string

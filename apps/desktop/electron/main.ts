@@ -243,7 +243,6 @@ import { parseDataUrl } from './data-url'
 import { createDataUrlReadMaxSetting } from './data-url-read-max-setting'
 import { extractDeepLink, handleLaunchDeepLink, registerDeepLinkProtocol as registerDeepLinkProtocolWith } from './deep-link-protocol'
 import { createPreflightGatewayRunner, DEFAULT_PLUGINS_POOL_PREFLIGHT_TIMEOUT_SECONDS, defaultPluginsBootStep } from './default-plugins-preflight'
-import { DEFAULT_PROJECT_DIR_CONFIG_FILENAME, writeDefaultProjectDirFile } from './default-project-dir'
 import { looksLikeDesktopAppBinary } from './desktop-app-binary'
 import { loadOrCreateInstallationId, sshOwnershipId } from './desktop-installation'
 import { createDesktopLogBuffer } from './desktop-log-buffer'
@@ -550,8 +549,7 @@ import {
   parseQuickEntrySettingsPatch,
   parseQuickEntrySubmit,
   quickEntryWindowBounds,
-  sanitizeQuickEntrySettings,
-  writeQuickEntrySettingsFile
+  sanitizeQuickEntrySettings
 } from './quick-entry'
 import { installQuickEntryWindowPicker } from './quick-entry-window-picker-ipc'
 import { createQuitFinalization } from './quit-finalization'
@@ -625,10 +623,8 @@ import { registerSaveDialogIpc } from './save-text-file'
 import { dropOldScriptCache, privilegedSchemes } from './script-cache'
 import {
   classifyStoredSecret,
-  readSecretStoragePolicy,
-  SECRET_STORAGE_POLICY_FILE,
-  type SecretStoragePolicy,
-  writeSecretStoragePolicy
+  createSecretStoragePolicyStore,
+  SECRET_STORAGE_POLICY_FILE
 } from './secret-storage-policy'
 import { selectPathsDialogProperties } from './select-paths-dialog'
 import { binaryRuns, cachedBinaryResolver, selectRunnableBinary } from './select-runnable-binary'
@@ -644,6 +640,7 @@ import {
   SESSION_WINDOW_MIN_HEIGHT,
   SESSION_WINDOW_MIN_WIDTH
 } from './session-windows'
+import { writeSettingFile } from './setting-file'
 import { ensureLoginShellPath } from './shell-path'
 import { adoptShellPreference, shellMessages } from './shell-wording'
 import { createSourcePythonBackend, resolveSourceInstallationBackend, type SourceBackend } from './source-backend'
@@ -4604,6 +4601,8 @@ function sanitizeWorkspaceCwd(cwd) {
 // renderer (see app/settings/sessions-settings.tsx). Stored as JSON in
 // userData so it survives self-updates without bleeding into the new
 // install. `null` means "no preference, fall back to the usual chain".
+const DEFAULT_PROJECT_DIR_CONFIG_FILENAME = 'project-dir.json'
+
 function defaultProjectDirConfigPath() {
   return path.join(app.getPath('userData'), DEFAULT_PROJECT_DIR_CONFIG_FILENAME)
 }
@@ -4626,18 +4625,6 @@ function readDefaultProjectDir(usable = directoryExists) {
   }
 
   return null
-}
-
-function writeDefaultProjectDir(dir: null | string) {
-  const target = defaultProjectDirConfigPath()
-
-  try {
-    writeDefaultProjectDirFile(target, dir)
-  } catch (error) {
-    const message = errorMessage(error)
-    rememberLog(`[settings] write default project dir failed: ${message}`)
-    throw new Error(`Could not save default project directory: ${message}`, { cause: error })
-  }
 }
 
 const installedRuntimeGate = createInstalledRuntimeGate(process.env, rememberLog)
@@ -7106,26 +7093,10 @@ function purgeLegacyPortalCookiesAtStartup() {
 // ---------------------------------------------------------------------------
 const SECRET_STORAGE_POLICY_PATH = path.join(app.getPath('userData'), SECRET_STORAGE_POLICY_FILE)
 
-const _secretStoragePolicyIo = {
+const { get: secretStoragePolicy, set: setSecretStoragePolicy } = createSecretStoragePolicyStore({
   readText: () => fs.readFileSync(SECRET_STORAGE_POLICY_PATH, 'utf8'),
   writeText: (text: string) => writeSecretFileAtomic(SECRET_STORAGE_POLICY_PATH, text, { encoding: 'utf8' })
-}
-
-let _secretStoragePolicy: SecretStoragePolicy | null = null
-
-function secretStoragePolicy(): SecretStoragePolicy {
-  if (!_secretStoragePolicy) {
-    _secretStoragePolicy = readSecretStoragePolicy(_secretStoragePolicyIo)
-  }
-
-  return _secretStoragePolicy
-}
-
-function setSecretStoragePolicy(next: SecretStoragePolicy) {
-  const normalized: SecretStoragePolicy = { on: next.on === true, migrated: next.migrated === true }
-  writeSecretStoragePolicy(normalized, _secretStoragePolicyIo)
-  _secretStoragePolicy = normalized
-}
+})
 
 /**
  * Keychain availability as the renderer should see it. With encryption
@@ -12072,15 +12043,6 @@ function readQuickEntrySettings() {
   }
 }
 
-function writeQuickEntrySettings(settings) {
-  try {
-    writeQuickEntrySettingsFile(QUICK_ENTRY_CONFIG_PATH, settings)
-  } catch (error) {
-    rememberLog(`[quick-entry] write failed: ${errorMessage(error)}`)
-    throw error
-  }
-}
-
 function quickEntryUrl() {
   if (DEV_SERVER) {
     return `${DEV_SERVER.endsWith('/') ? DEV_SERVER.slice(0, -1) : DEV_SERVER}/?win=quick#/`
@@ -14804,15 +14766,7 @@ const nativeNotifications = registerNativeNotifications({
 const dataUrlReadMax = createDataUrlReadMaxSetting(path.join(app.getPath('userData'), 'data-url-read-max.json'))
 
 ipcMain.handle('hermes:data-url-read-max:get', () => dataUrlReadMax.get())
-ipcMain.handle('hermes:data-url-read-max:set', async (_event, maxMb) => {
-  try {
-    return await dataUrlReadMax.set(maxMb)
-  } catch (error) {
-    rememberLog(`[data-url-read-max] write failed: ${errorMessage(error)}`)
-
-    throw error
-  }
-})
+ipcMain.handle('hermes:data-url-read-max:set', (_event, maxMb) => dataUrlReadMax.set(maxMb))
 
 ipcMain.handle('hermes:readFileDataUrl', async (_event, filePath, mode) => {
   // Backend-reported paths are WSL/POSIX (`/home/...`, `/mnt/c/...`); on a
@@ -15323,7 +15277,7 @@ ipcMain.handle('hermes:quick-entry:settings:set', async (_event, patch) => {
     return { ...quickEntryShortcut.current(), enabled: current.enabled, error: 'invalid' }
   }
 
-  writeQuickEntrySettings(next)
+  writeSettingFile(QUICK_ENTRY_CONFIG_PATH, next)
   return applyQuickEntrySettings(next)
 })
 
@@ -15507,7 +15461,7 @@ ipcMain.handle('hermes:openPreviewInBrowser', async (_event, url) => {
 
 // User-configurable default project directory. The renderer reads this on
 // settings mount and seeds the value into the picker; writing back persists
-// it via writeDefaultProjectDir so resolveHermesCwd picks it up on the next
+// it via writeSettingFile so resolveHermesCwd picks it up on the next
 // session spawn (no app restart needed).
 ipcMain.handle('hermes:setting:defaultProjectDir:get', async () => ({
   dir: readDefaultProjectDir(),
@@ -15528,7 +15482,7 @@ ipcMain.handle('hermes:setting:defaultProjectDir:set', async (_event, dir) => {
     }
   }
 
-  writeDefaultProjectDir(next)
+  writeSettingFile(defaultProjectDirConfigPath(), next ? { dir: path.resolve(next) } : {})
 
   return { dir: next }
 })

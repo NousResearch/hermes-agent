@@ -132,7 +132,12 @@ for step in sys.argv[2:]:
         claim_session_cwd(arg)
     elif verb in ("resume", "startup_resume"):  # mid-chat /resume, or `hermes chat --resume`, of a chat from this folder
         from hermes_cli.cli_session_mixin import CLISessionMixin
-        CLISessionMixin._restore_session_cwd(None, {"cwd": arg}, quiet=True, mid_chat=verb == "resume")
+        from hermes_cli.gateway_session_store import GatewaySessionStore
+        from types import SimpleNamespace
+        store = GatewaySessionStore.__new__(GatewaySessionStore)
+        store.current = {"info": {"cwd": arg}}  # where the gateway runs the chat; its row says the launch folder
+        CLISessionMixin._restore_session_cwd(SimpleNamespace(_session_db=store), {"cwd": os.getcwd()}, quiet=True,
+                                             mid_chat=verb == "resume")
     elif verb == "cli_config":  # cli.py's import-time load_cli_config()
         from hermes_cli.cli_config_load import load_cli_config
         load_cli_config()
@@ -167,6 +172,7 @@ os.write(1, ("TERMINAL_CWD=" + os.environ.get("TERMINAL_CWD", "") + os.linesep).
     "reload-env-keeps-the-claim-over-a-dotenv-line",  # /reload under a claim
     "ssh-resume-is-not-claimed",  # a host folder resumed under SSH: the next bridge restores terminal.cwd
     "resume-of-the-original-chat-leaves-the-worktree",  # -w, /resume a chat from the launch folder, reload
+    "resume-of-a-worktree-chat-returns-to-its-worktree",  # its row also says the launch folder
     "startup-resume-keeps-the-worktree",  # `-w --resume` of that same chat stays in its worktree
     "ssh-resume-in-the-launch-folder-keeps-the-remote-folder",  # nothing local replaces a remote folder
     "tui-cwd-never-claims",  # a multi-session backend's /cwd follows a later terminal.cwd change
@@ -197,6 +203,8 @@ def test_whose_folder_wins_across_launch_reload_and_gateway_import(tmp_path, cas
         "ssh-resume-is-not-claimed": ([f"config={ssh_cfg}", "launch", f"claim={wt}", "reload"], "/remote/project"),
         "resume-of-the-original-chat-leaves-the-worktree": (
             ["launch", f"claim={wt}", f"resume={launch_dir}", "reload"], launch_dir),
+        "resume-of-a-worktree-chat-returns-to-its-worktree": (
+            ["launch", f"claim={launch_dir}", f"resume={wt}", "reload"], wt),
         "startup-resume-keeps-the-worktree": (["launch", f"claim={wt}", f"startup_resume={launch_dir}", "reload"], wt),
         "ssh-resume-in-the-launch-folder-keeps-the-remote-folder": (
             [f"config={ssh_cfg}", "launch", f"resume={launch_dir}"], "/remote/project"),

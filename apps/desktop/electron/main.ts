@@ -151,7 +151,7 @@ import { shouldAttemptCloudBootCascade } from './cloud-boot-cascade'
 import { routeCloudSignInToMainWindow } from './cloud-signin-window'
 import { installCommandScreenshot } from './command-screenshot'
 import { composerImageTimestamp } from './composer-image-name'
-import { writeComposerPaste } from './composer-paste'
+import { writeComposerPaste, writePrivateComposerFile } from './composer-paste'
 import { applyConnectionChange, cancelSshStateForward, teardownSshState } from './connection-apply'
 import {
   connectionInstallIds,
@@ -5218,8 +5218,6 @@ async function writeComposerImage(buffer, ext = '.png', name = '') {
 
   const normalizedExt = rawExt.startsWith('.') ? rawExt : `.${rawExt}`
   const safeExt = /^\.[a-z0-9]{1,5}$/.test(normalizedExt) ? normalizedExt : '.png'
-  const dir = path.join(app.getPath('userData'), 'composer-images')
-  await fs.promises.mkdir(dir, { recursive: true })
   const stamp = composerImageTimestamp()
   const random = crypto.randomBytes(3).toString('hex')
 
@@ -5234,10 +5232,8 @@ async function writeComposerImage(buffer, ext = '.png', name = '') {
     .slice(0, 80)
 
   const fileName = safeName ? `${safeName}_${random}${safeExt}` : `composer_${stamp}_${random}${safeExt}`
-  const filePath = path.join(dir, fileName)
-  await fs.promises.writeFile(filePath, buffer)
 
-  return filePath
+  return writePrivateComposerFile(path.join(app.getPath('userData'), 'composer-images'), fileName, buffer)
 }
 
 function expandUserPath(filePath) {

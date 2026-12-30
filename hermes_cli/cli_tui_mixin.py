@@ -1581,9 +1581,10 @@ class CLITuiMixin:
     def _tui_collapse_paste(self, text: str, line_count: int, *, fallback: bool) -> str:
         """Save a large paste under ~/.hermes/pastes and return the placeholder for the buffer."""
         from cli import _hermes_home, datetime, logger
+        from hermes_constants import ensure_private_store
         self._tui_paste_counter += 1
         paste_dir = _hermes_home / "pastes"
-        paste_dir.mkdir(parents=True, exist_ok=True)
+        ensure_private_store(paste_dir, home=_hermes_home)  # a paste can hold credentials
         paste_file = paste_dir / f"paste_{self._tui_paste_counter}_{datetime.now().strftime('%H%M%S')}.txt"
         paste_file.write_text(text, encoding="utf-8")
         logger.info(

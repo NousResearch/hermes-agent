@@ -2,7 +2,8 @@
 
 Every descriptor is judged by identity, ``(st_dev, st_ino)``, never by its name alone: Linux enumerates
 ``/proc/<pid>/fd``; macOS asks libproc, which keeps a descriptor's identity and last pathname after an unlink (psutil
-hides unlinked descriptors there); any other host falls back to psutil's open-file list, matched by resolved path.
+hides unlinked descriptors there); Windows asks its Restart Manager, as the current store does; any other host falls back
+to psutil's open-file list, matched by resolved path.
 A scan that cannot finish never reads as quiet: ``foreign_holders`` reports it as a holder with pid -1.
 """
 
@@ -311,6 +312,9 @@ def foreign_holders(db_path: Path) -> list[tuple[int, str]]:
 
     holders: list[tuple[int, str]] = []
     try:
+        if sys.platform == "win32":                       # psutil's open-file list takes seconds per file there
+            from persistence.sqlite._state.holders import _windows_restart_manager_holders
+            return _windows_restart_manager_holders(db_path)
         found = _matching(match)
         if found is None:
             return _psutil_holders(set(family.values()))

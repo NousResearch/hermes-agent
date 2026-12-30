@@ -154,7 +154,8 @@ def test_projections_db_alone_at_another_version_is_rebuilt_as_today(tmp_path):
     _stamp(home, 100, ("projections.db",))
     rep = V2StoreAdmin(home / "state.db", read_only=False).repair_schema()
     assert rep["repaired"] is True and rep["strategy"] == "rebuild_projections" and rep["error"] is None
-    assert Path(rep["backup_path"]).exists() and not (home / "projections.db").exists()
+    assert Path(rep["backup_path"]).exists()
+    StoreHolder(home / "state.db", read_only=True).close()      # recreated empty, at this version
 
 
 @pytest.mark.parametrize("how", ["not_v2", "wrecked"])

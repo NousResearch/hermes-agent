@@ -101,6 +101,17 @@ class AdminTarget:
         except FileNotFoundError:
             return True
 
+    def _create_projections(self) -> None:
+        """Create the store's missing ``projections.db``, empty, for the jobs to refill: a command that only reads needs
+        all three files. When the store refuses, no blank file is left in its place."""
+        try:
+            StoreHolder(self.db_path).close()
+        except sqlite3.Error:
+            path = self.files[PROJECTIONS_DB]
+            for suffix in ("", "-journal", "-wal", "-shm"):
+                path.with_name(path.name + suffix).unlink(missing_ok=True)
+            raise
+
     @contextmanager
     def _reader(self) -> Iterator[Any]:
         """One snapshot read of the store on a read-only holder (stamps and the store generation checked), closed on

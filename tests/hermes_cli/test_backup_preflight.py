@@ -167,3 +167,24 @@ def test_preflight_syncs_the_snapshot_entry_after_publishing(tmp_path, monkeypat
 
     replace_at = events.index(("replace", published.stat().st_ino))
     assert ("fsync", home.stat().st_ino) in events[replace_at:]
+
+
+def test_preflight_keeps_the_large_bodies_beside_the_snapshot_and_prunes_them_with_it(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    for name in ("state.db", "payloads.db"):
+        with sqlite3.connect(home / name) as setup:
+            setup.execute("CREATE TABLE t (body TEXT)")
+            setup.execute("INSERT INTO t VALUES (?)", (name,))
+        setup.close()
+    taken = [Path(preflight_state_db(home)["path"]) for _ in range(3)]
+
+    def bodies(snapshot):
+        return snapshot.with_name(f"{snapshot.name}.payloads.db")
+    assert sorted(path.name for path in home.glob("state.db.pre-update-emergency-*")) == sorted(
+        path.name for snapshot in taken[1:] for path in (snapshot, bodies(snapshot)))
+    for snapshot in taken[1:]:
+        for path, name in ((snapshot, "state.db"), (bodies(snapshot), "payloads.db")):
+            conn = sqlite3.connect(path)
+            assert conn.execute("SELECT body FROM t").fetchall() == [(name,)]
+            conn.close()

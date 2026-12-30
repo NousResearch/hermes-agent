@@ -3,8 +3,8 @@ journal mode, the exclusive repair connection, schema repair and the change stam
 store with the record's complaint first.
 
 ``projections.db`` is derived and rebuildable: its damage is reported (marked ``(rebuildable)``) but never counts as
-structural damage of the store, and ``repair_schema`` repairs it by moving the damaged file aside so the next writable
-open creates it empty for the jobs to refill. A damaged ``state.db`` or ``payloads.db`` is salvaged offline with
+structural damage of the store, and ``repair_schema`` repairs it by moving the damaged file aside and creating it empty
+for the jobs to refill. A damaged ``state.db`` or ``payloads.db`` is salvaged offline with
 ``hermes sessions recover``.
 """
 
@@ -109,6 +109,14 @@ def _store_opens(directory: Path) -> Optional[str]:
         if not _is_corruption(exc) and "locked" in str(exc).lower():
             return HealthCheckUnavailable(f"the store is locked; the open probe could not run: {exc}")
         return str(exc)
+    for name in (STATE_DB, PAYLOADS_DB):                 # the probes above and below read almost none of the pages
+        try:
+            with read_only(directory / name) as conn:
+                rows = _integrity.check(conn, limit=1)
+        except sqlite3.Error as exc:
+            return _mark(name, str(exc))
+        if rows != ["ok"]:
+            return _mark(name, str(rows[0]))
     for name in (STATE_DB, PAYLOADS_DB, PROJECTIONS_DB):
         reason = _probe_write(directory / name, name)
         if reason is not None:
@@ -358,8 +366,8 @@ class DoctorAdmin(AdminTarget):
         return before, target
 
     def repair_schema(self, *, backup: bool = True) -> dict[str, Any]:
-        """Repair a store whose rebuildable ``projections.db`` is malformed or damaged: move it (and its sidecars) aside
-        as the backup, so the next writable open creates it empty and the jobs refill it from ``state.db``. Nothing to
+        """Repair a store whose rebuildable ``projections.db`` is missing, malformed or damaged: move it (and its
+        sidecars) aside as the backup and create it empty, for the jobs to refill from ``state.db``. Nothing to
         repair answers ``repaired: False`` with no error; damage in ``state.db`` or ``payloads.db`` answers an error
         naming the offline salvage, and either file at another schema version answers its version refusal. Refuses
         (an error in the report) while another process holds the store. Returns ``{repaired, strategy, backup_path,
@@ -367,6 +375,8 @@ class DoctorAdmin(AdminTarget):
         self._require_writable("repair_schema")
         report: dict[str, Any] = {"repaired": False, "strategy": None, "backup_path": None, "error": None}
         damaged = self._damaged_files()
+        if not damaged and self._projections_unusable():
+            damaged = [PROJECTIONS_DB]
         if not damaged:
             return report
         if damaged != [PROJECTIONS_DB]:
@@ -378,13 +388,18 @@ class DoctorAdmin(AdminTarget):
         return self._rebuild_projections(report, backup=backup)
 
     def _rebuild_projections(self, report: dict[str, Any], *, backup: bool) -> dict[str, Any]:
-        """Move ``projections.db`` aside (kept as ``backup_path`` when ``backup``) while no process holds the store;
-        the next writable open creates it empty and the jobs refill it from ``state.db``."""
+        """Move ``projections.db`` aside (kept as ``backup_path`` when ``backup``) while no process holds the store and
+        create it empty; the jobs refill it from ``state.db``."""
         refusal = self.held_refusal(command="repair", force_hint=None)
         if refusal is not None or _registry.wal_active(self.db_path):
             report["error"] = refusal or f"{self.db_path} is open in this process; close the store first"
             return report
         aside = self._move_projections_aside(keep=backup)
+        try:
+            self._create_projections()
+        except sqlite3.Error as exc:                      # e.g. payloads.db is missing too, which nothing can rebuild
+            report.update(error=str(exc), backup_path=None if aside is None else str(aside))
+            return report
         report.update(repaired=True, strategy="rebuild_projections",
                       backup_path=None if aside is None else str(aside))
         return report
@@ -425,11 +440,22 @@ class DoctorAdmin(AdminTarget):
                     damaged.append(name)
         return damaged
 
+    def _projections_unusable(self) -> bool:
+        """Whether ``projections.db`` is missing beside a record, or lacks a declared table or column."""
+        path = self.files.get(PROJECTIONS_DB)
+        if path is None or self._absent():
+            return False
+        if not path.exists():
+            return True
+        with read_only(path) as conn:
+            return _ddl.schema_drift(conn, PROJECTIONS_DB) is not None
+
     def _move_projections_aside(self, *, keep: bool) -> Optional[Path]:
         """Move ``projections.db`` and its sidecars to ``projections.db.damaged-<stamp>`` (deleted when ``keep`` is
-        False); the next writable open creates the file empty."""
+        False); the path it was kept at, None when there was none to keep."""
         source = self.files[PROJECTIONS_DB]
         aside = source.with_name(f"{source.name}.damaged-{time.strftime('%Y%m%dT%H%M%S')}")
+        kept = keep and source.exists()
         for suffix in ("", "-wal", "-shm"):
             path = source.with_name(source.name + suffix)
             if path.exists():
@@ -437,7 +463,7 @@ class DoctorAdmin(AdminTarget):
                     shutil.move(str(path), str(aside.with_name(aside.name + suffix)))
                 else:
                     path.unlink()
-        return aside if keep else None
+        return aside if kept else None
 
     def change_stamp(self) -> Optional[int]:
         """Newest ``st_mtime_ns`` of ``state.db``, ``payloads.db`` and their WALs (the derived ``projections.db``

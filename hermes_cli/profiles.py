@@ -98,6 +98,8 @@ _CLONE_ALL_DEFAULT_EXCLUDE_ROOT: frozenset[str] =  frozenset({
 _CLONE_ALL_HISTORY_EXCLUDE_ROOT: frozenset[str] = frozenset({
     "projects.db", "projects.db-wal", "projects.db-shm", "projects.db-journal",
     "state.db", "state.db-wal", "state.db-shm", "sessions", "backups", "state-snapshots", "checkpoints", ".transferred-by",
+    # A sqlite-v2 store's other two files: without the state.db they belong to, the clone's store will not open.
+    "payloads.db", "payloads.db-wal", "payloads.db-shm", "projections.db", "projections.db-wal", "projections.db-shm",
     "cron", "webapp", "backend_migration", "backend_migration.json", "proxy_token",  # webapp/: its sign-in; backend_migration*: its migration; proxy_token: source proxy caller token
 })
 

@@ -5,7 +5,8 @@ Every gateway session key encodes the profile that owns the conversation (``agen
 ``agent:<name>:...`` for a named one). On a sqlite-v2 store the key and the profile label live on
 ``session_origins``, the parent edge on ``links``, the routing index on ``routes``, the Telegram topic tables on
 ``topic_bindings``/``topic_modes``, and a local session's policy receipt either as the ``create`` receipt at
-``local_policy:<id>`` (where the migration carries it) or under its ``state_meta`` key, as is an API binding.
+``local_policy:<id>`` (where the migration carries it) or under its ``state_meta`` key, as is an API binding (its receipt
+the ``bind`` one at ``bind:<id>``).
 
 A move is two single-store transactions, copy into the target then delete from the source: a crash between them
 leaves a duplicate, which the next run settles (``import_moved_session`` answers ``present``). Message, part, reaction
@@ -41,8 +42,10 @@ __all__ = ["V2ProfileRepairAdmin"]
 
 # Every profile's pre-multiplex standalone gateway minted keys in the default namespace, whatever profile it served.
 _LEGACY_MAIN_PREFIX = "agent:main:"
-# Where a local session's receipts live: the migrated ``create`` receipt, and the ``state_meta`` keys.
+# Where a session's receipts live: the ``create`` receipt of a local one, the ``bind`` receipt of an API one, and the
+# ``state_meta`` keys of either.
 _LOCAL_RECEIPT_KEY = "create:"
+_API_RECEIPT_KEY = "bind:"
 _POLICY_META_PREFIX = "gateway.local_policy.v1:"
 _API_BINDING_META_PREFIX = "gateway.api.binding.v1."
 _EMPTY_TOPIC_COUNTS = {"bindings_relabelled": 0, "bindings_duplicates_removed": 0, "mode_rows_relabelled": 0}
@@ -162,9 +165,10 @@ _DEFAULT_TOPICS = _d("default_topics", "SELECT chat_id, thread_id, session_key F
                                        "WHERE profile_name = 'default' ORDER BY chat_id, thread_id")
 _COUNT_ALL = _d("count_messages_all", "SELECT COUNT(*) FROM messages WHERE session_id = ?")
 _RECEIPTS_OF_NAMESPACE = _d("namespace_receipts", f"""
-    SELECT o.session_id, r.result_json, m1.value, m2.value
+    SELECT o.session_id, r.result_json, b.result_json, m1.value, m2.value
     FROM session_origins o
     LEFT JOIN receipts r ON r.key = '{_LOCAL_RECEIPT_KEY}' || o.session_id
+    LEFT JOIN receipts b ON b.key = '{_API_RECEIPT_KEY}' || o.session_id
     LEFT JOIN state_meta m1 ON m1.key = '{_POLICY_META_PREFIX}' || o.session_id
     LEFT JOIN state_meta m2 ON m2.key = '{_API_BINDING_META_PREFIX}' || o.session_id
     WHERE o.session_key >= ? AND o.session_key < ?""",
@@ -188,7 +192,7 @@ _SEVER = _d("sever", "UPDATE links SET from_session_id = NULL WHERE session_id =
 _REKEY_ORIGIN = _d("rekey_origin", "UPDATE session_origins SET session_key = ?, profile_name = ?, origin_text = ? "
                                    "WHERE session_id = ? AND session_key = ?")
 _SET_ORIGIN_TEXT = _d("set_origin_text", "UPDATE session_origins SET origin_text = ? WHERE session_id = ?")
-_LOCAL_RECEIPT = _d("local_receipt", "SELECT key, result_json FROM receipts WHERE key = ? AND kind = 'create'")
+_LOCAL_RECEIPT = _d("local_receipt", "SELECT key, result_json FROM receipts WHERE key = ? AND kind IN ('create', 'bind')")
 _SET_LOCAL_RECEIPT = _d("set_local_receipt", "UPDATE receipts SET result_json = ?1, r_session_id = ?3, r_lineage = ?4, r_target = ?5, r_route = "
                                              "?6, r_operation = ?7, r_status = ?8, r_revision = ?9, r_branched = ?10 WHERE key = ?2")
 _META = _d("meta", "SELECT key, value FROM state_meta WHERE key = ?")
@@ -300,6 +304,7 @@ _IMPORT_SIDECARS = _d("move.insert.sidecars", """
     INSERT INTO session_runtime (session_id, sidecars_json, updated_at) VALUES (?1, ?2, ?3)
     ON CONFLICT(session_id) DO UPDATE SET sidecars_json = excluded.sidecars_json, updated_at = excluded.updated_at""")
 _PRESENT = _d("move.present", "SELECT 1 FROM sessions WHERE id = ?")
+_DETACH_CHILDREN = _d("move.detach_children", "UPDATE links SET from_session_id = NULL WHERE from_session_id = ?")
 _TITLE_TAKEN = _d("move.title_taken", "SELECT EXISTS (SELECT 1 FROM sessions WHERE title = ?1)")
 
 
@@ -474,9 +479,10 @@ class V2ProfileRepairAdmin(AdminTarget):
                 elif isinstance(key, str) and key.startswith(new_ns) and _rekey_origin(text, profile) != text:
                     texts += conn.execute(_SET_ORIGIN_TEXT, (_rekey_origin(text, profile), sid)).rowcount
             for sid in wanted:
-                row = conn.execute(_LOCAL_RECEIPT, (_LOCAL_RECEIPT_KEY + sid,)).fetchone()
-                if row is not None and (fixed := _rekey_receipt(row[1], new_ns, profile, legacy)) != row[1]:
-                    conn.execute(_SET_LOCAL_RECEIPT, (fixed, row[0], *receipt_typed_text(fixed)))
+                for prefix in (_LOCAL_RECEIPT_KEY, _API_RECEIPT_KEY):
+                    row = conn.execute(_LOCAL_RECEIPT, (prefix + sid,)).fetchone()
+                    if row is not None and (fixed := _rekey_receipt(row[1], new_ns, profile, legacy)) != row[1]:
+                        conn.execute(_SET_LOCAL_RECEIPT, (fixed, row[0], *receipt_typed_text(fixed)))
                 for prefix in (_POLICY_META_PREFIX, _API_BINDING_META_PREFIX):
                     row = conn.execute(_META, (prefix + sid,)).fetchone()
                     if row is not None and (fixed := _rekey_receipt(row[1], new_ns, profile, legacy)) != row[1]:
@@ -641,13 +647,14 @@ class V2ProfileRepairAdmin(AdminTarget):
 
     def delete_moved_session(self, session_id: str) -> bool:
         """Remove a session this store no longer owns after the target confirmed it, through the shared delete engine
-        (its closure, the schema's cascades, then the post-commit purge of its derived rows); whether it was
-        removed."""
+        (the schema's cascades, then the post-commit purge of its derived rows); whether it was removed. Children left
+        behind are detached first, so a delegate child that did not move stays; the routes are the caller's to fix."""
         with self._writer("delete_moved_session") as holder:
             def apply(conn: Any) -> Optional[delete_engine.DeleteTxnResult]:
                 if not conn.execute(_PRESENT, (session_id,)).fetchone():
                     return None
-                return delete_engine.execute_delete_in_txn(conn, [session_id], mode="closure")
+                conn.execute(_DETACH_CHILDREN, (session_id,))
+                return delete_engine.execute_delete_in_txn(conn, [session_id], mode="discard")
 
             result = holder.write(apply)
             if result is None:

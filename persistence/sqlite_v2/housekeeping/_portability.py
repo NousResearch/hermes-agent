@@ -12,8 +12,8 @@ writes nothing on any rejection. Each new row is created as
 ``SessionRepository.create`` creates one (session, origin, prefix), then gets its start, end, title, view flags and
 usage totals (one ``absolute`` usage entry) and its messages, appended as entries with their parts (bodies over the
 spill threshold go to payloads.db first); a message exported inactive is restored archived: a compacted one under a
-``prune`` cover, any other under a ``rewind`` cover. Parent edges are linked last, kept only when the parent exists
-in the store or the payload and closes no cycle.
+``prune`` cover, any other under a ``rewind`` cover; copies of one message (one uid) show once. Parent edges are linked
+last, kept only when the parent exists in the store or the payload and closes no cycle.
 
 Project membership: an imported ``project_id`` is kept only while ``set_project_check``'s injected callable says it
 names an active project in this profile (``""`` is an explicit detach and is always kept); without a check installed
@@ -29,9 +29,9 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
-from persistence import Conflict, SessionId
+from persistence import Conflict, RowVisibility, SessionId
 from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptView
-from persistence.conversation.sessions import NewSession, sanitize_title
+from persistence.conversation.sessions import MAX_TITLE_LENGTH, NewSession, sanitize_title
 from persistence.core.conventions import stored_instant
 from persistence.housekeeping.maintenance import (
     IMPORT_MAX_MESSAGES_PER_SESSION, IMPORT_MAX_SESSION_BYTES, IMPORT_MAX_SESSIONS, IMPORT_MAX_TOTAL_BYTES,
@@ -43,10 +43,13 @@ from session_rules.session_ids import new_session_id
 
 from .. import sql_registry
 from .._backend import translated
-from ..conversation._messages_append import encode
-from ..conversation._messages_log import insert_entries, insert_parts
+from ..conversation._messages_append import _mirror_reactions, encode
+from ..conversation._messages_compact import _carried_cells
+from ..conversation._messages_display import _restated_uids, display_set
+from ..conversation._messages_log import append_edit, insert_entries, insert_parts
 from ..conversation._messages_rewrites import _cover
-from ..conversation._parts import entry_kind, entry_role
+from ..conversation._messages_rows import LIVE_CARRY_SLOT, Row
+from ..conversation._parts import CONTENT_SLOT, Part, cells_from_parts, entry_kind, entry_role
 from ..conversation._payloads import spill
 from ..conversation._session_graph import Graph, last_active as read_last_active
 from ..conversation._paging import read_page
@@ -110,6 +113,8 @@ _EXISTS = _SESSION_EXISTS
 # statement reads before it runs, so an export's snapshot pins all three at once (three primary-key seeks).
 _EXPORT_PIN = _q("export.pin", """SELECT EXISTS (SELECT 1 FROM sessions WHERE id = ?1),
        EXISTS (SELECT 1 FROM pj.session_rollup WHERE session_id = ?1), EXISTS (SELECT 1 FROM pl.payloads WHERE sha256 = ?1)""")
+_ANNOUNCED = _q("export.announced", """SELECT x.message_id, x.author, x.at FROM reactions x INDEXED BY reactions_session
+    CROSS JOIN reaction_takes t ON t.reaction_id = x.id WHERE x.session_id = ?1""")
 _TITLE_TAKEN = _q("title_taken", "SELECT 1 FROM sessions INDEXED BY sessions_title WHERE title = ?1 LIMIT 1")
 _PARENT_OF = _q("parent_of", "SELECT from_session_id FROM links WHERE session_id = ?1")
 _LINK = _q("link", """INSERT INTO links(session_id, kind, from_session_id, created_at) VALUES (?1, ?2, ?3, ?4)
@@ -371,12 +376,49 @@ def _at(timestamp: Any, default: float) -> float:
     return default if at is None else at
 
 
+def _shown_once(session_id: str, messages: Sequence[Mapping[str, Any]], entries: Sequence[tuple],
+                parts: Sequence[Any]) -> tuple[list[Any], list[tuple[int, int, list[Part]]]]:
+    """The rows' parts with every copy a display does not show hidden, and ``(first, copy, cells)`` (row indexes) for
+    each message shown in its first row's place as a later copy. An export lists a compacted message as its archived
+    row and the copy the compaction kept, both under one uid; the store shows it once, as its own compaction writes it
+    (``_messages_compact``): the first row shown with the copy's cells, the copy hidden."""
+    hidden = list(parts)
+    keys = [entry[5] for entry in entries]
+    if len(set(keys)) == len(keys) and not any(m.get("absorbed_message_uids") for m in messages):
+        return hidden, []                                 # no uid twice, and no summary standing for another message
+    probes = []
+    for index, (message, (kind, role, at, finish, tokens, uid), own) in enumerate(zip(messages, entries, parts)):
+        visibility = (RowVisibility.ACTIVE if _coerce_or(message.get("active"), int, 1) else
+                      RowVisibility.COMPACTION_ARCHIVED if _coerce_or(message.get("compacted"), int, 0) else
+                      RowVisibility.REWOUND)
+        cells = cells_from_parts({"role": role, "created_at": at, "token_count": tokens, "finish_reason": finish,
+                                  "legacy_uid": uid, "kind": kind}, own)
+        probes.append(Row(id=index, session_id=session_id, seq=index, kind=kind, cells=cells, visibility=visibility,
+                          revision=0, parts=list(own)))
+    places: dict[int, int] = {}
+    keep, carried = set(), []
+    for row in display_set(probes, sort_positions=places):
+        first = probes[places[row.id]]
+        frame = bool(row.cells.get("_compressed_summary") or _restated_uids(row))
+        if first.id == row.id or (first.role != row.role and not frame):  # an edit carries every cell but its role
+            keep.add(row.id)
+            continue
+        keep.add(first.id)                                # a summary or restatement carries none (``_messages_compact``)
+        carried.append((first.id, row.id, [] if frame else _carried_cells(first, row.parts, row.parts)))
+    for probe in probes:
+        if probe.id not in keep and probe.visibility is not RowVisibility.REWOUND:
+            hidden[probe.id] = [dataclasses.replace(part, audience="model") if part.ordinal == CONTENT_SLOT else part
+                                for part in probe.parts]
+    return hidden, carried
+
+
 def _write_messages(conn: Any, session_id: str, messages: Sequence[Mapping[str, Any]], rows: Sequence[NewMessage],
                     uids: Sequence[Any], parts: Sequence[Any], now: float) -> None:
     if not rows:
         return
     entries = [(entry_kind(m), entry_role(m.role), _at(m.timestamp, now), m.finish_reason,
                 m.token_count if type(m.token_count) is int else None, u.message_uid) for m, u in zip(rows, uids)]
+    parts, carried = _shown_once(session_id, messages, entries, parts)
     placed = insert_entries(conn, session_id, entries)
     call_seqs: dict[str, int] = {}
     batch = []
@@ -384,12 +426,34 @@ def _write_messages(conn: Any, session_id: str, messages: Sequence[Mapping[str, 
         batch.append((mid, seq, p, dict(call_seqs)))
         call_seqs.update({part.call_id: seq for part in p if part.kind == "tool_call" and part.call_id})
     insert_parts(conn, session_id, batch)
+    _mirror_reactions(conn, session_id, [(mid, m) for (mid, _seq), m in zip(placed, rows)], now)
     # A row exported inactive stays inactive and out of the counters: compacted under a prune cover, any other under a
     # rewind cover.
     for (_mid, seq), message in zip(placed, messages):
         if not _coerce_or(message.get("active"), int, 1):
             kind = "prune" if _coerce_or(message.get("compacted"), int, 0) else "rewind"
             _cover(conn, session_id, kind, seq, seq, now)
+    for first, copy, cells in carried:
+        live = _coerce_or(messages[copy].get("active"), int, 1)
+        marker = [Part(LIVE_CARRY_SLOT, "annotation", "plain", audience="display", body=str(placed[copy][0]))] if live else []
+        if marker or cells:
+            append_edit(conn, session_id, placed[first][1], "display", [*marker, *cells], now=now)
+
+
+def _suffixed(title: str, session_id: str) -> str:
+    suffix = f" ({session_id[-12:]})"
+    return title[:MAX_TITLE_LENGTH - len(suffix)] + suffix
+
+
+def _import_title(conn: Any, title: Any, session_id: str) -> Optional[str]:
+    """The stored form of a given title: one over the limit is cut, with the id's tail when the cut title is taken."""
+    if not isinstance(title, str):
+        return None
+    text = " ".join(title.split())
+    stored = sanitize_title(text[:MAX_TITLE_LENGTH])
+    if stored and len(text) > MAX_TITLE_LENGTH and conn.execute(_TITLE_TAKEN, (stored,)).fetchone():
+        return _suffixed(stored, session_id)
+    return stored
 
 
 def _write_row(conn: Any, raw: Mapping[str, Any], messages: Sequence[Mapping[str, Any]], encoded: tuple,
@@ -410,7 +474,7 @@ def _write_row(conn: Any, raw: Mapping[str, Any], messages: Sequence[Mapping[str
     row = read_rows(conn, [session_id])[0]
     if raw.get("git_branch") is not None:
         set_facets(conn, row, {"git_branch": raw.get("git_branch")}, "import", now=now)
-    title = sanitize_title(raw["title"]) if isinstance(raw.get("title"), str) else None
+    title = _import_title(conn, raw.get("title"), session_id)
     if title:
         set_title_cells(conn, row, title, None)
     flags = {col: 1 if _coerce_or(raw.get(col), int, 0) else 0 for col in _IMPORT_FLAG_COLS}
@@ -492,6 +556,23 @@ def _find_foreign(conn: Any, origin: Mapping[str, Any]) -> Optional[str]:
     return None
 
 
+def _with_announced(conn: Any, session_id: str, messages: Sequence[Any]) -> Sequence[Any]:
+    """``messages`` with ``seen`` on each reaction the agent was told about, as the current store's export has it: an
+    import then does not announce it again. Read only for a transcript holding a reaction."""
+    if not any((m.display_metadata or {}).get("reactions") for m in messages):
+        return messages
+    taken = {tuple(row) for row in conn.execute(_ANNOUNCED, (session_id,))}
+    out = []
+    for message in messages:
+        listed = (message.display_metadata or {}).get("reactions")
+        if isinstance(listed, list):
+            message = dataclasses.replace(message, display_metadata={**message.display_metadata, "reactions": [
+                {**item, "seen": True} if isinstance(item, dict)
+                and (message.id, item.get("author"), item.get("at")) in taken else item for item in listed]})
+        out.append(message)
+    return out
+
+
 # ------------------------------------------------------------------ the mixin
 
 class SessionPortability:
@@ -539,7 +620,7 @@ class SessionPortability:
                             row.ended_at, read_last_active(conn, session_id) if last_active is None else last_active,
                             time.time()):
                         row = dataclasses.replace(row, turn_started_at=None)
-                    messages = read_page(conn, session_id, TranscriptRead(view=view)).rows
+                    messages = _with_announced(conn, session_id, read_page(conn, session_id, TranscriptRead(view=view)).rows)
                     break
             holder.drain_usage(session_id)
             drained = True
@@ -558,7 +639,10 @@ class SessionPortability:
             ancestors = [str(session_id)]
             while (parent := graph.continued_parent(graph.get(ancestors[-1]))) and parent not in ancestors:
                 ancestors.append(parent)
-            lineage = [*reversed(ancestors), *graph.forward_chain(str(session_id))[1:]]
+            lineage = [*reversed(ancestors)]
+            while (child := next((kid for kid in graph.continuation_kids(lineage[-1]) if kid not in lineage
+                                  and graph.continued_parent(graph.get(kid)) == lineage[-1]), None)) is not None:
+                lineage.append(child)
         segments = tuple(seg for seg in (self._export(sid, include_compacted, include_inactive) for sid in lineage)
                          if seg is not None)
         if not segments:
@@ -649,8 +733,9 @@ class SessionPortability:
             if conn.execute(_SESSION_EXISTS, (session_id,)).fetchone() or is_retired(conn, session_id):
                 raise Conflict("session", session_id)
             raw = dict(item["session"])
-            if title and conn.execute(_TITLE_TAKEN, (title,)).fetchone():
-                raw["title"] = f"{title} ({session_id[-12:]})"
+            stored = sanitize_title(" ".join(title.split())[:MAX_TITLE_LENGTH])
+            if stored and conn.execute(_TITLE_TAKEN, (stored,)).fetchone():
+                raw["title"] = _suffixed(stored, session_id)
             _write_row(conn, raw, item["messages"], encoded, session_id, own_profile=own, project_id=None,
                        now=time.time())
             conn.execute(_SET_ORIGIN_TEXT, (session_id, json.dumps({"imported_from": origin_cells}), profile))

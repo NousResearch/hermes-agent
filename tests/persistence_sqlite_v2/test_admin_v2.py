@@ -199,9 +199,39 @@ def test_projections_damage_is_rebuildable_and_never_structural(db: Path):
     assert admin.has_structural_damage() is False
     report = admin.repair_schema()
     assert report["repaired"] is True and report["strategy"] == "rebuild_projections" and report["error"] is None
-    assert Path(report["backup_path"]).exists() and not projections.exists()
-    StoreHolder(db).close()                           # the next writable open recreates it empty
+    assert Path(report["backup_path"]).exists()
+    StoreHolder(db, read_only=True).close()           # recreated empty: a command that only reads opens the store
     assert admin.integrity_check() == "ok"
+
+
+def test_repair_creates_a_missing_projections_file(db: Path):
+    db.with_name("projections.db").unlink()
+    report = _admin(db).repair_schema()
+    assert report == {"repaired": True, "strategy": "rebuild_projections", "backup_path": None, "error": None}
+    StoreHolder(db, read_only=True).close()
+    for name in ("payloads.db", "projections.db"):    # nothing can rebuild the bodies: the report says so
+        db.with_name(name).unlink()
+    report = _admin(db).repair_schema()
+    assert report["repaired"] is False and "payloads.db is missing" in report["error"]
+
+
+def test_a_store_that_may_not_create_projections_leaves_no_blank_one(tmp_path: Path, db: Path,
+                                                                     monkeypatch: pytest.MonkeyPatch):
+    from persistence.sqlite_v2.admin import _base
+
+    projections, snapshot = db.with_name("projections.db"), tmp_path / "copy.db"
+    _seed(db, "s1")
+    assert _admin(db).backup_to(snapshot)
+    _raw(db, "UPDATE sessions SET title = 'later'")
+
+    def refuse(_path):                                    # step 1, where WAL is off: the new file stays blank
+        projections.write_bytes(b"")
+        raise sqlite3.OperationalError("a sqlite-v2 store runs only in SQLite's WAL mode")
+    monkeypatch.setattr(_base, "StoreHolder", refuse)
+    assert _admin(db).restore_from(snapshot) is True      # the record is back, whatever the derived file does
+    assert _raw(db, "SELECT title FROM sessions") == [(None,)] and not projections.exists()
+    report = _admin(db).repair_schema()
+    assert report["repaired"] is False and "WAL mode" in report["error"] and not projections.exists()
 
 
 def test_record_damage_is_structural_and_not_schema_repaired(db: Path):
@@ -263,24 +293,44 @@ def test_a_write_probe_that_cannot_take_the_lock_is_unavailable_not_damage(db: P
 
 
 def test_a_foreign_process_is_a_holder(db: Path):
-    code = (f"import sqlite3, sys; c = sqlite3.connect({str(db)!r}); c.execute('SELECT 1 FROM store').fetchall(); "
-            "print('ready', flush=True); sys.stdin.readline()")
+    code = (f"import os, sqlite3, sys; c = sqlite3.connect({str(db)!r}); c.execute('SELECT 1 FROM store').fetchall(); "
+            "print(os.getpid(), flush=True); sys.stdin.readline()")
     child = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     try:
-        assert child.stdout.readline().strip() == "ready"
+        pid = int(child.stdout.readline())                # child.pid is a launcher's in a Windows virtual environment
         admin = _admin(db)
         holders = admin.foreign_holders()
-        assert child.pid in {pid for pid, _path in holders}, holders
+        assert pid in {found for found, _path in holders}, holders
         assert admin.live_writer_holds() is True
         refusal = admin.held_refusal(command="optimize-storage")
-        assert refusal is not None and f"PID {child.pid}" in refusal
-        assert child.pid in {pid for pid, _path in admin.vacuum_blockers()}
-        assert (admin.holder_count() or 0) >= 1
+        assert refusal is not None and f"PID {pid}" in refusal
+        assert pid in {found for found, _path in admin.vacuum_blockers()}
+        count = admin.holder_count()                      # not known on Windows, as on the current store
+        assert count is None if sys.platform == "win32" else count >= 1
     finally:
         child.stdin.close()
         child.wait(timeout=10)
 
 
+@pytest.mark.platforms("windows")
+def test_the_holder_check_of_all_three_files_is_quick_on_windows(db: Path):
+    code = (f"import os, sqlite3, sys; c = sqlite3.connect({str(db)!r}); c.execute('SELECT 1 FROM store').fetchall(); "
+            "print(os.getpid(), flush=True); sys.stdin.readline()")
+    child = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        pid = int(child.stdout.readline())
+        started = time.monotonic()
+        refusal = _admin(db).held_refusal(command="repair")
+        took = time.monotonic() - started
+    finally:
+        child.stdin.close()
+        child.wait(timeout=10)
+    assert refusal is not None and f"PID {pid}" in refusal
+    assert took < 4, f"{took:.1f} s"                      # an open-file walk took about 5 s for each of the three
+    assert _admin(db).held_refusal(command="repair") is None
+
+
+@pytest.mark.platforms("posix")                       # Windows refuses to unlink an open file
 def test_an_unlinked_wal_generation_is_a_deleted_sidecar_holder(tmp_path: Path):
     db = tmp_path / "loose.db"
     with closing(sqlite3.connect(str(db), isolation_level=None)) as conn:
@@ -330,7 +380,6 @@ def test_schema_drift_names_the_file_and_rebuilds_projections(db: Path):
     assert admin.reconcile_drift_for_browse() is False
     report = admin.repair_declarative_schema(backup=False)
     assert report == {"repaired": True, "strategy": "rebuild_projections", "backup_path": None, "error": None}
-    StoreHolder(db).close()
     assert admin.schema_drift_reason() is None
     with closing(sqlite3.connect(str(db), isolation_level=None)) as conn:
         conn.execute("DROP TABLE chat_labels")
@@ -434,8 +483,7 @@ def test_a_restore_from_another_store_drops_its_mismatched_projections(tmp_path:
     assert _admin(other).backup_to(copy)
     copy.with_name("projections.db").unlink()
     assert _admin(db).restore_from(copy) is True
-    assert not db.with_name("projections.db").exists()
-    StoreHolder(db).close()                                     # recreated for the restored store
+    # recreated empty for the restored store, so a command that only reads opens it at once
     with closing(StoreHolder(db, read_only=True)._new_reader()) as conn:
         assert conn.execute("SELECT id FROM sessions").fetchall() == [("theirs",)]
 
@@ -604,6 +652,33 @@ def test_stale_legacy_receipts_are_found_and_rekeyed(db: Path):
     assert receipt == {"route": "agent:work:api:w2", "entry": {"session_key": "agent:work:api:w2"}}
     entry = json.loads(_raw(db, "SELECT entry_text FROM routes WHERE session_key = 'agent:work:api:w2'")[0][0])
     assert entry == {"session_key": "agent:work:api:w2", "origin": {"profile": "work"}}
+
+
+def test_an_api_chats_binding_receipt_moves_with_its_key(db: Path):
+    from persistence.sqlite_v2.ddl.state import RECEIPT_TYPED, receipt_typed_text
+
+    legacy, moved = "agent:main:api_server:dm:c", "agent:work:api_server:dm:c"
+    binding = json.dumps({"session_id": "api", "route": legacy, "entry": {
+        "session_key": legacy, "session_id": "api", "origin": {"platform": "api_server", "profile": "default"}}})
+    _seed(db, "api", key=legacy, source="api_server", chat_id="c")
+    _raw(db, f"INSERT INTO receipts (key, kind, session_id, result_json, created_at, {', '.join(RECEIPT_TYPED)}) "
+             f"VALUES ('bind:api', 'bind', 'api', ?, 0, {', '.join('?' * len(RECEIPT_TYPED))})",
+         (binding, *receipt_typed_text(binding)))
+    repair = _repair(db)
+    assert repair.rekey_legacy_main_sessions(["api"], "work") == 1
+
+    def stored() -> tuple[str, dict, str]:
+        [(key,)] = _raw(db, "SELECT session_key FROM session_origins WHERE session_id = 'api'")
+        [(text, route)] = _raw(db, "SELECT result_json, r_route FROM receipts WHERE key = 'bind:api'")
+        return key, json.loads(text), route
+    key, receipt, route = stored()
+    assert key == receipt["route"] == receipt["entry"]["session_key"] == route == moved
+    assert receipt["entry"]["origin"]["profile"] == "work"
+    # What an earlier rekey of only the key left behind is found, and settled by running the repair again.
+    _raw(db, "UPDATE receipts SET result_json = ?, r_route = ? WHERE key = 'bind:api'", (binding, legacy))
+    assert repair.stale_legacy_receipt_ids("work") == ["api"]
+    assert repair.rekey_legacy_main_sessions(["api"], "work") == 0
+    assert repair.stale_legacy_receipt_ids("work") == [] and stored() == (key, receipt, route)
 
 
 def test_legacy_main_keys_move_to_the_profile_namespace_in_one_transaction(db: Path):

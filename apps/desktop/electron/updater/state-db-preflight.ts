@@ -14,7 +14,7 @@ const TIMEOUT_SLACK_MS = 60_000
 export function stateDbPreflightTimeoutMs(home: string): number {
   let bytes = 0
 
-  for (const name of ['state.db', 'state.db-wal']) {
+  for (const name of ['state.db', 'state.db-wal', 'payloads.db', 'payloads.db-wal']) {
     try {
       bytes += fs.statSync(path.join(home, name)).size
     } catch {

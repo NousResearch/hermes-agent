@@ -17,25 +17,21 @@ from persistence.conversation.messages import (
 )
 
 from .. import _lineage, sql_registry
-from ._lineage_graph import across_overflow_resets
 from ._messages_display import has_copies
-from ._messages_rows import _HEAD, _MSG, _TAKEN_BACK, LATER_TEXT_COPY, LIVE_CARRY_SLOT, NOT_TAKEN_BACK, SEQ_MAX, Row, display_index, load_ids, load_page
+from ._messages_rows import _HEAD, _MSG, _TAKEN_BACK, LATER_TEXT_COPY, NOT_TAKEN_BACK, SEQ_MAX, Row, display_index, load_ids, load_page
 
 __all__ = [
     "active_ids",
     "anchor_seq",
     "blocked_tool_results",
-    "carried_original",
-    "continuation_chain",
     "conversation_revision",
     "cooldown",
-    "cooldown_snapshot",
     "copy_spans",
+    "cooldown_snapshot",
     "count_all",
     "count_around",
     "count_view",
     "cursor_counts",
-    "display_chain",
     "display_count",
     "gateway_owner_row",
     "has_any_message",
@@ -168,15 +164,6 @@ ORDER BY 2 DESC""",
 _BY_UID = sql_registry.declare(
     "messages.by_uid", "hot read",
     "SELECT id FROM messages INDEXED BY messages_legacy_uid WHERE session_id = ?1 AND legacy_uid = ?2",
-)
-
-_CARRIED_ORIGINAL = sql_registry.declare(
-    "messages.carried_original", "hot read",
-    f"""SELECT MIN(o.id) FROM messages e INDEXED BY messages_edits
-CROSS JOIN parts p ON p.message_id = e.id AND p.ordinal = {LIVE_CARRY_SLOT}
-CROSS JOIN messages o ON o.session_id = ?1 AND o.seq = e.to_seq
-WHERE e.session_id = ?1 AND e.kind != 'message' AND e.kind = 'edit' AND e.seq > ?2
-  AND e.edit_op = 'display' AND p.audience = 'display' AND p.body = ?3""",
 )
 
 # Each named uid's first and newest stored copy in the session (main 3a507a1971a, f539b361289: the newest copy of a
@@ -326,24 +313,14 @@ def message_session(conn: Any, message_id: int) -> Optional[str]:
     return row[0] if row else None
 
 
-def resume_chain(conn: Any, session_id: str, *, display: bool = False) -> list[str]:
+def resume_chain(conn: Any, session_id: str) -> list[str]:
     """The session's resume lineage: its continuation ancestors and itself, oldest first (the resolved id; the raw id
-    when it names no session). ``display``: a read that only shows messages also crosses an overflow reset."""
+    when it names no session)."""
     resolved = _lineage.resolve_session_id(conn, session_id)
     if resolved is None:
         return [session_id]
-    return display_chain(conn, resolved) if display else continuation_chain(conn, resolved)
-
-
-def continuation_chain(conn: Any, session_id: str) -> list[str]:
-    """The stored session ``session_id`` and its continuation ancestors, oldest first."""
-    chain = list(_lineage.lineage_session_ids(conn, session_id))
-    return chain[:chain.index(session_id) + 1] if session_id in chain else [session_id]
-
-
-def display_chain(conn: Any, session_id: str) -> list[str]:
-    """:func:`continuation_chain` as a read that only shows messages walks it: across each overflow reset too."""
-    return across_overflow_resets(conn, continuation_chain(conn, session_id), lambda sid: continuation_chain(conn, sid))
+    chain = list(_lineage.lineage_session_ids(conn, resolved))
+    return chain[:chain.index(resolved) + 1] if resolved in chain else [resolved]
 
 
 def conversation_revision(conn: Any, session_id: str, *, include_lineage: bool) -> ConversationRevision:
@@ -361,7 +338,7 @@ def resume_count(conn: Any, session_id: str, *, cap: int, tip_only: bool) -> int
     if tip_only:
         return count_view(conn, session_id, view="active", cap=cap)
     total = 0
-    for sid in resume_chain(conn, session_id, display=True):
+    for sid in resume_chain(conn, session_id):
         total += count_view(conn, sid, view="resume", cap=cap - total)
         if total >= cap:
             break
@@ -402,12 +379,6 @@ def uid_rows(conn: Any, session_id: str, uid: str, *, in_write: bool = False) ->
     """Every row of the session carrying ``uid`` (its copies), in seq order (a messages_legacy_uid seek)."""
     ids = [int(r[0]) for r in conn.execute(_BY_UID, (session_id, uid))]
     return load_ids(conn, session_id, ids, in_write=in_write)[0] if ids else []
-
-
-def carried_original(conn: Any, session_id: str, seq: int, copy_id: int) -> Optional[int]:
-    """The displayed original's row id for a hidden carried copy, else None."""
-    row = conn.execute(_CARRIED_ORIGINAL, (session_id, int(seq), str(int(copy_id)))).fetchone()
-    return int(row[0]) if row and row[0] is not None else None
 
 
 def copy_spans(conn: Any, session_id: str, uids: Sequence[str]) -> dict[str, tuple[int, int]]:

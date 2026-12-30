@@ -50,6 +50,7 @@ from ..conversation._session_graph import (
 from ..conversation._session_listing import ascii_lower, under
 from ..conversation._session_rows import _SEGMENT_LIVE_COUNTS, live_counts, read_rows
 from ..conversation.lineage import compression_component
+from ..projections import rollup
 from . import delete_engine, projections_maint
 from ._portability import SessionPortability
 
@@ -81,16 +82,20 @@ _RECLAIM_LEASES = _q("reclaim_leases", """UPDATE leases SET holder = NULL, expir
     WHERE session_id IN (SELECT value FROM json_each(?1))
       AND resource = ?2 AND holder IS NOT NULL AND +expires_at <= ?3""",
     reason="the swept rows (a JSON array), each a primary-key seek", expect="SCAN j")
-_USAGE_TOTALS = _q("usage_totals", """WITH t(sid) AS (SELECT DISTINCT value FROM json_each(?1)),
+# The provider is the session's own (the rule ``sessions.get`` answers by), not the one that served its last call.
+_WINNER = rollup._ROUTE_WINNER.replace("?1", "u.session_id")
+_USAGE_TOTALS = _q("usage_totals", f"""WITH t(sid) AS (SELECT DISTINCT value FROM json_each(?1)),
     b(sid, abs_id) AS (SELECT u.session_id, MAX(u.id) FROM t CROSS JOIN usage u ON u.session_id = t.sid
                        WHERE u.entry = 'absolute' GROUP BY u.session_id)
     SELECT u.session_id, SUM(u.input_tokens + u.output_tokens), SUM(u.actual_cost_usd),
            SUM(u.estimated_cost_usd),
-           (SELECT p.billing_provider FROM usage p INDEXED BY usage_session WHERE p.session_id = u.session_id
-            AND p.entry = 'call' AND p.billing_provider IS NOT NULL ORDER BY p.id DESC LIMIT 1)
+           COALESCE((SELECT w.billing_provider FROM usage w WHERE w.id = {_WINNER}),
+                    (SELECT x.billing_provider FROM usage x INDEXED BY usage_session WHERE x.session_id = u.session_id
+                     AND x.id >= COALESCE({_WINNER}, 0) AND x.entry IN ('call', 'absolute') AND {rollup._ACCOUNTED}
+                     AND x.billing_provider IS NOT NULL ORDER BY x.id LIMIT 1))
     FROM t CROSS JOIN usage u ON u.session_id = t.sid
     WHERE u.id = (SELECT b.abs_id FROM b WHERE b.sid = u.session_id)
-       OR (u.entry = 'call' AND u.id > COALESCE((SELECT b.abs_id FROM b WHERE b.sid = u.session_id), 0))
+       OR (u.entry IN ('call', 'route') AND u.id > COALESCE((SELECT b.abs_id FROM b WHERE b.sid = u.session_id), 0))
     GROUP BY u.session_id""",
     reason="the usage rows of the filtered sessions only (a JSON array) by usage_session; the GROUP BY sorts those rows",
     expect="usage_session (session_id=?)")

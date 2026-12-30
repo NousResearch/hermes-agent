@@ -154,16 +154,16 @@ def test_the_listing_decodes_no_model_config_outside_the_lineages(store: Any,
         child(store, "plain-parent", f"plain-{k}", SessionLineageKind.NONE)
         end(store, f"plain-{k}", at=time.time() - DAY, started=time.time() - DAY)
     decoded: list[str] = []
-    real = _session_graph.Node.has_any_fork_marker
+    real = _session_graph.Node.is_fork_of_parent
 
-    def counting(self: Any) -> bool:
+    def counting(self: Any, **kwargs: Any) -> bool:
         decoded.append(self.id)
-        return real(self)
-    monkeypatch.setattr(_session_graph.Node, "has_any_fork_marker", counting)
+        return real(self, **kwargs)
+    monkeypatch.setattr(_session_graph.Node, "is_fork_of_parent", counting)
     found = store.maintenance.list_prune_candidates(90, whole_lineages=True)
     assert "plain-parent" in {c.session_id for c in found}
     assert not {d for d in decoded if d.startswith("plain-")}, decoded
-    assert len(set(decoded)) <= 12, decoded
+    assert 0 < len(set(decoded)) <= 12, decoded
 
 
 # ------------------------------------------------------------------ L22 HK-F13: the prune

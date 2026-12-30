@@ -7,8 +7,7 @@ body the record's copy names); the emergency snapshot keeps its bodies at ``<sna
 either form. The record is published with every other writer of it held off: ``before_publish`` and the bodies'
 publication run inside its first backup step, so the bodies land before the record that names them. Without a
 ``payloads.db`` beside the snapshot the store's own is kept (bodies are content-addressed, so it is a superset), and
-without a ``projections.db`` of the snapshot's store the derived file is dropped for the next writable open to
-recreate and the jobs to refill.
+without a ``projections.db`` of the snapshot's store the derived file is recreated empty for the jobs to refill.
 """
 
 from __future__ import annotations
@@ -260,6 +259,28 @@ def _publish(src: Path, dst: Path, inside: Optional[Callable[[], None]] = None) 
         src_conn.backup(dst_conn, pages=1, progress=progress)
 
 
+_BODY = "sha256, size, media_type, encoding, data, created_at"
+_ALL_BODIES = sql_registry.declare("admin.restore.bodies", "admin", f"SELECT {_BODY} FROM payloads",
+                                   reason="admin restore: one pass over the snapshot's bodies", expect="SCAN payloads")
+_ADD_BODY = sql_registry.declare("admin.restore.add_body", "admin",
+                                 f"INSERT OR IGNORE INTO payloads ({_BODY}) VALUES (?, ?, ?, ?, ?, ?)")
+
+
+def _add_bodies(src: Path, dst: Path) -> None:
+    """Give ``dst`` the bodies of ``src`` it lacks. Bodies are keyed by hash and never change, so the store keeps its own
+    and a stopped restore loses nothing. A damaged ``src`` raises before anything is written; a ``dst`` that is missing
+    or known to be damaged takes the snapshot's pages whole."""
+    if not verify_sqlite_integrity(src)["valid"]:
+        raise sqlite3.DatabaseError(f"the snapshot's {src.name} did not pass its integrity check")
+    if not dst.exists() or verify_sqlite_integrity(dst)["valid"] is False:
+        return _publish(src, dst)
+    io_guard.check_storage_io("write")
+    with read_only(src) as bodies, writer(dst) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.executemany(_ADD_BODY, bodies.execute(_ALL_BODIES))
+        conn.execute("COMMIT")
+
+
 class BackupAdmin(AdminTarget):
     def _bundle(self, base: Path) -> dict[str, Path]:
         """Where a copy written to ``base`` keeps each file, in copy order: the siblings under their own names beside a
@@ -384,13 +405,17 @@ class BackupAdmin(AdminTarget):
                     if before_publish is not None:
                         before_publish()
                     if PAYLOADS_DB in sources:
-                        _publish(sources[PAYLOADS_DB], targets[PAYLOADS_DB])
+                        _add_bodies(sources[PAYLOADS_DB], targets[PAYLOADS_DB])
 
                 _publish(record, targets[STATE_DB], inside)
                 if projections is not None:
                     _publish(projections, targets[PROJECTIONS_DB])
                 else:
-                    _remove(targets[PROJECTIONS_DB])              # derived: recreated and refilled on the next open
+                    _remove(targets[PROJECTIONS_DB])              # derived: recreated empty, the jobs refill it
+                    try:
+                        self._create_projections()
+                    except sqlite3.Error as exc:                  # the record and the bodies are restored all the same
+                        logger.warning("Restored %s, but it does not open yet: %s", self.db_path, exc)
                 for name in sources:
                     with suppress(OSError):
                         targets[name].chmod(snapshot.stat().st_mode)

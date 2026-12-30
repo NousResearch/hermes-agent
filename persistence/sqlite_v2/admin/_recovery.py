@@ -1,4 +1,4 @@
-"""Offline transcript recovery of a damaged sqlite-v2 ``state.db``: salvage every readable row into a new file.
+"""Offline transcript recovery of a damaged sqlite-v2 ``state.db``: copy the tables that read whole into a new file.
 
 SQLite never opens the source: its bytes (and its ``-wal``/``-journal``) are copied into a work folder first, and
 every read runs on that copy. The output is a fresh sqlite-v2 ``state.db`` created whole by the provider's DDL; each
@@ -6,8 +6,14 @@ table of the record is copied ``chunk_size`` rows at a time in declaration order
 copy and checked after it by ``PRAGMA foreign_key_check`` (declaration order is not parents first: ``prefixes`` is
 declared before the two body tables it references). The host-local runtime tables (backends, session runtime,
 subscription runtime, hygiene runtime) are losable by design and left empty, but for each session's sidecar config
-keys (``session_runtime.sidecars_json``), which are carried. A ``payloads.db`` beside a source named
-``state.db`` is copied beside an output named ``state.db``, so the recovered record keeps its bodies.
+keys (``session_runtime.sidecars_json``), which are carried. The source's large bodies (the ``payloads.db`` beside it, or
+an emergency snapshot's ``<source>.payloads.db``) are a second output file, which the report names as
+``payloads_output``: ``payloads.db`` beside an output named ``state.db``, else ``<output>.payloads.db``. The recovered
+record is installed with it, as ``state.db`` and ``payloads.db``; alone it does not open.
+
+It does not read around damage. A source whose ``sessions``, ``messages`` or ``parts`` does not read whole is refused, a
+partial recovery (``allow_partial``) included; any other table that does not read whole is not copied, and the report names
+it as ``missing``. What a partial recovery adds is to go on past the rows the output's schema rejects, which it counts.
 
 The output carries no segment value: a source holding a non-NULL segment column is refused before any output exists,
 naming what it holds. A source holding the alias table is a store of an older schema version, which the version
@@ -32,7 +38,7 @@ from persistence.core.admin import SessionRecoverySafetyError, SessionRecoverySo
 from .. import _ddl, sql_registry
 from ..ddl.state import RECEIPT_TYPED, TURN_TYPED, receipt_typed_text, turn_typed
 from .._holder import JOURNAL_SIZE_LIMIT, new_ulid
-from ._base import PAYLOADS_DB, STATE_DB, writer
+from ._base import COUNT_MESSAGES, COUNT_SESSIONS, PAYLOADS_DB, STATE_DB, writer
 
 __all__ = ["ALIAS_TABLE", "SEGMENT_COLUMNS", "alias_data_refusal", "recover"]
 
@@ -88,13 +94,23 @@ def _sidecar(path: Path, suffix: str) -> Path:
     return path if not suffix else path.with_name(path.name + suffix)
 
 
+_NAMED_BODIES = sql_registry.declare(
+    "admin.recover.named_bodies", "admin",
+    "SELECT COUNT(DISTINCT p.blob_sha256) FROM parts p WHERE p.blob_sha256 IS NOT NULL",
+    reason="admin salvage: every spilled body the recovered record names, all of them missing when none was carried",
+    expect="parts_blob")
+
+
 def _bodies(source: Path, output: Optional[Path]) -> Optional[tuple[Path, Path]]:
-    """``(source payloads.db, output payloads.db)`` when the salvage carries the bodies: both named ``state.db`` and
-    a ``payloads.db`` beside the source."""
-    if output is None or source.name != STATE_DB or output.name != STATE_DB:
+    """``(source payloads.db, output payloads.db)`` when the salvage carries the bodies: ``<source>.payloads.db`` (an
+    emergency snapshot's) or the ``payloads.db`` beside the source. An output not named ``state.db`` keeps its bodies
+    at ``<output>.payloads.db``, where a restore finds them."""
+    if output is None:
         return None
-    sibling = source.with_name(PAYLOADS_DB)
-    return (sibling, output.with_name(PAYLOADS_DB)) if sibling.is_file() else None
+    kept = (source.with_name(f"{source.name}.{PAYLOADS_DB}"), source.with_name(PAYLOADS_DB))
+    found = next((path for path in kept if path.is_file()), None)
+    name = PAYLOADS_DB if output.name == STATE_DB else f"{output.name}.{PAYLOADS_DB}"
+    return None if found is None else (found, output.with_name(name))
 
 
 def _validate(source: Path, output: Optional[Path], work_dir: Optional[Path]) -> tuple[Path, Optional[Path], Path]:
@@ -173,7 +189,7 @@ def _inspect(conn: sqlite3.Connection, held: Optional[dict[str, int]] = None) ->
         try:
             rows = _count(conn.execute(select), table, {} if held is None else held)
             report["tables"][table] = {"available": True, "rows": rows}
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, UnicodeDecodeError) as exc:   # a garbled schema: SQLite quotes it in an error that is no text
             report["tables"][table] = {"available": False, "rows": None, "error": str(exc)}
     for table in _REQUIRED:
         if not report["tables"][table]["available"]:
@@ -326,26 +342,49 @@ def _verify(output: Path, expected: dict[str, Optional[int]], copy: dict[str, di
         integrity = [str(row[0]) for row in conn.execute("PRAGMA integrity_check")]
         if integrity != ["ok"]:
             errors.append(f"integrity check: {'; '.join(integrity[:5])}")
+        counts = {"sessions": conn.execute(COUNT_SESSIONS).fetchone()[0],
+                  "messages": conn.execute(COUNT_MESSAGES).fetchone()[0]}
         dangling = conn.execute("PRAGMA foreign_key_check").fetchall()
         if dangling:
             errors.append(f"{len(dangling)} row(s) reference a missing parent (first in {dangling[0][0]})")
-        if bodies is not None:
+        damaged = False
+        if bodies is None:
+            missing = int(conn.execute(_NAMED_BODIES).fetchone()[0])
+        else:
             conn.execute("ATTACH DATABASE ? AS pl", (str(bodies),))
             missing = int(conn.execute(_MISSING_BODIES).fetchone()[0])
-    loss = [table for table, rows in expected.items() if rows is not None and copy[table]["copied_rows"] < rows]
-    return {"errors": errors, "loss_detected": bool(loss or missing), "short_tables": loss, "missing_bodies": missing,
-            "complete": not loss and not missing and all(entry["status"] == "copied" for entry in copy.values()),
+            found = [str(row[0]) for row in conn.execute("PRAGMA pl.integrity_check(5)")]
+            if damaged := found != ["ok"]:
+                errors.append(f"{bodies.name} integrity check: {'; '.join(found)}")
+    loss = [table for table, rows in expected.items() if rows is None or copy[table]["copied_rows"] < rows]
+    return {"errors": errors, "table_counts": counts, "loss_detected": bool(loss or missing or damaged),
+            "short_tables": loss, "missing_bodies": missing,
+            "complete": not (loss or missing or damaged) and all(entry["status"] == "copied" for entry in copy.values()),
             "healthy": not errors}
 
 
 def recover(source: Path, output: Path, *, inspect_only: bool = False, work_dir: Optional[Path] = None,
             chunk_size: int = 1_000, progress_cb: Optional[Callable[[dict[str, Any]], None]] = None,
             allow_partial: bool = False) -> dict[str, Any]:
-    """``StoreAdmin.recover_transcripts`` for a sqlite-v2 store (see the module docstring)."""
+    """``StoreAdmin.recover_transcripts`` for a sqlite-v2 store (see the module docstring). A recovery that raises leaves
+    no output file, so the same command can be run again."""
     if not inspect_only and chunk_size <= 0:
         raise SessionRecoverySafetyError("chunk_size must be greater than zero")
     source, resolved, root = _validate(source, None if inspect_only else output, work_dir)
     bodies = _bodies(source, resolved)
+    try:
+        return _recover(source, resolved, bodies, root, inspect_only=inspect_only, chunk_size=chunk_size,
+                        progress_cb=progress_cb, allow_partial=allow_partial)
+    except BaseException:                                 # both were absent (``_validate``): what is there is this run's
+        for path in () if resolved is None else (resolved, *(() if bodies is None else (bodies[1],))):
+            for suffix in _PROTECTED:
+                _sidecar(path, suffix).unlink(missing_ok=True)
+        raise
+
+
+def _recover(source: Path, resolved: Optional[Path], bodies: Optional[tuple[Path, Path]], root: Path, *,
+             inspect_only: bool, chunk_size: int, progress_cb: Optional[Callable[[dict[str, Any]], None]],
+             allow_partial: bool) -> dict[str, Any]:
     watched = (source,) if bodies is None else (source, bodies[0])
     before = _fingerprint(*watched)
     with tempfile.TemporaryDirectory(prefix="hermes-session-recovery-", dir=str(root)) as work:
@@ -370,10 +409,7 @@ def recover(source: Path, output: Path, *, inspect_only: bool = False, work_dir:
             if not inspection["recoverable"]:
                 raise SessionRecoverySourceError(
                     f"Required canonical tables are not readable: {'; '.join(inspection['errors'])}. "
-                    + ("A sqlite-v2 store has no page-level salvage: restore a backup instead."
-                       if allow_partial else
-                       "Re-run with --allow-partial to salvage every readable row into a new database (the source is "
-                       "never modified)."))
+                    "A sqlite-v2 store has no page-level salvage: restore a backup instead.")
             _refuse_source(src, source, held)
             assert resolved is not None
             if bodies is not None and bodies_copy is not None:
@@ -406,7 +442,8 @@ def recover(source: Path, output: Path, *, inspect_only: bool = False, work_dir:
         verification["errors"].append("the source database bundle changed during recovery")
     return {
         "operation": "recover", "source": str(source), "output": str(resolved), "source_unchanged": unchanged,
-        "inspection": inspection, "copy": copied, "payloads": payloads, "allow_partial": allow_partial,
+        "inspection": inspection, "copy": copied, "payloads": payloads,
+        "payloads_output": None if bodies is None else str(bodies[1]), "allow_partial": allow_partial,
         "verification": verification, "complete": bool(verification["complete"] and unchanged),
         "partial": bool(verification["loss_detected"]), "verified": bool(verification["healthy"] and unchanged),
         "installed": False, "runtime_state": {"policy": "host-local runtime tables left empty, each session's sidecar "

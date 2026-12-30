@@ -36,9 +36,10 @@ def home(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def store(home: Path) -> Iterator[Any]:
-    backend = SQLiteV2Backend({str(home): home / "state.db"})
+    scope = ProfileScope(profile_dir=home, name="default")
+    backend = SQLiteV2Backend({scope.hermes_home_key: home / "state.db"})
     try:
-        yield backend.open(ProfileScope(profile_dir=home, name="default"))
+        yield backend.open(scope)
     finally:
         backend.close()
 

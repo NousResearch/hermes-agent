@@ -335,6 +335,10 @@ def _should_exclude(rel_path: Path) -> bool:
     return name in _EXCLUDED_NAMES or name.startswith(_EXCLUDED_PREFIXES) or name.endswith(_EXCLUDED_SUFFIXES)
 
 
+def _store_file_order(name: str) -> int:
+    return {"state.db": 1, "payloads.db": 2}.get(name, 0)
+
+
 def _iter_backup_files(hermes_root: Path, out_path: Path, skipped_dirs: Optional[set] = None):
     """Yield ``(abs_path, rel_path)`` for every file a full backup should hold.
 
@@ -355,7 +359,8 @@ def _iter_backup_files(hermes_root: Path, out_path: Path, skipped_dirs: Optional
         # No walk may follow a junction.
         dirnames[:] = prune_backup_staging(
             Path(dirpath), [name for name in kept if not _is_link_path(Path(dirpath) / name)])
-        for fname in filenames:
+        # A sqlite-v2 store's files, in the order a live store is copied in: the bodies last, so none a record names is missed.
+        for fname in sorted(filenames, key=_store_file_order):
             rel = rel_dir / fname
             fpath = hermes_root / rel
             # zipfile.write() follows file symlinks, so skip links before any archive write can
@@ -1168,11 +1173,15 @@ def _create_quick_snapshot_locked(
     root = _quick_snapshot_root(home)
 
     def _too_large(path: Path, rel_name: str) -> bool:
-        """True (and warn) when ``path`` exceeds the max_file_size cap."""
+        """True (and warn) when ``path`` exceeds the max_file_size cap. The store is one item: its copy brings a
+        sqlite-v2 store's two other files along, so they count too."""
         if max_file_size is None:
             return False
         try:
             size = path.stat().st_size
+            if rel_name == "state.db":
+                size += sum(extra.stat().st_size for name in ("payloads.db", "projections.db")
+                            if (extra := path.with_name(name)).is_file())
         except OSError:
             return False
         if size <= max_file_size:

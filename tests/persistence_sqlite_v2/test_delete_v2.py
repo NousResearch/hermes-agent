@@ -671,6 +671,170 @@ def test_export_lineage_and_all(store: Any):
     assert store.maintenance.export_all(source="nope") == ()
 
 
+def test_a_prune_removes_the_prompt_tools_and_folder_only_its_sessions_used(store: Any, tmp_path: Path):
+    old = time.time() - 200 * DAY
+    for name, prompt, tools, cwd in (("gone", "unique prompt", "old_tool", "/work/gone"),
+                                     ("other", "shared prompt", "shared_tool", "/work/other"),
+                                     ("kept", "shared prompt", "shared_tool", "/work/kept")):
+        create(store, name, system_prompt=prompt, cwd=cwd)
+        store.sessions.update_tool_pin(sid(name), [{"name": tools}])
+        if name != "kept":
+            end(store, name, at=old, started=old)
+    assert set(store.maintenance.prune_sessions(90, media_root=str(tmp_path)).deleted_ids) == {"gone", "other"}
+    assert raw(store, "SELECT system_prompt FROM prefix_prompts") == [("shared prompt",)]
+    assert [json.loads(text) for text, in raw(store, "SELECT tools_json FROM prefix_tools")] == [[{"name": "shared_tool"}]]
+    assert {cwd for cwd, in raw(store, "SELECT cwd FROM prefixes")} == {"/work/kept"}
+    assert store.sessions.get(sid("kept")).system_prompt == "shared prompt"
+    assert raw(store, "PRAGMA foreign_key_check") == []
+
+
+def _shown(store: Any, name: str) -> list[Any]:
+    return [m.content for m in store.messages.read_transcript(sid(name), TranscriptRead(view=TranscriptView.DISPLAY))]
+
+
+def _exported(store: Any, name: str) -> dict[str, Any]:
+    from hermes_cli.session_export import to_legacy_export_dict
+
+    return json.loads(json.dumps(to_legacy_export_dict(
+        store.maintenance.export_session(sid(name), include_inactive=True))))
+
+
+def _reimport(store: Any, name: str) -> str:
+    result = store.maintenance.import_sessions([{**_exported(store, name), "id": f"{name}-again"}])
+    assert result.ok and result.imported == 1
+    return f"{name}-again"
+
+
+def test_a_compacted_chat_shows_each_message_once_after_an_import(store: Any):
+    from persistence.conversation.messages import Watermark
+
+    create(store, "chat")
+    at = time.time() - DAY
+    store.messages.append_batch(sid("chat"), [
+        NewMessage(role, f"{role} {k}", timestamp=at + 2 * k + (role == "assistant"))
+        for k in range(1, 6) for role in ("user", "assistant")])
+    for round_ in (1, 2):                                     # the kept head is archived again by the second one
+        rows = store.messages.read_transcript(sid("chat"))
+        kept = [NewMessage(r.role, r.content, timestamp=r.timestamp, message_uid=r.message_uid) for r in rows]
+        store.messages.compact(sid("chat"), [*kept[:2], NewMessage("user", f"SUMMARY {round_}", compressed_summary=True),
+                                             *kept[-2:]], watermark=Watermark(rows[-1].id), carried_tail_count=2)
+    before, live = _shown(store, "chat"), [m.content for m in store.messages.read_transcript(sid("chat"))]
+    assert before[:2] == ["user 1", "assistant 1"] and before.count("user 1") == 1
+    again = _reimport(store, "chat")
+    assert _shown(store, again) == before
+    assert [m.content for m in store.messages.read_transcript(sid(again))] == live
+    assert _shown(store, _reimport(store, again)) == before
+
+
+@pytest.mark.parametrize("twice", [False, True], ids=["compacted once", "compacted twice"])
+@pytest.mark.parametrize("where", ["on the summary", "on the summary after a kept head", "in its own row"])
+def test_a_question_restated_by_a_compaction_keeps_its_own_words_after_an_import(store: Any, where: str, twice: bool):
+    from persistence.conversation.messages import Watermark
+    from session_rules.turns import (
+        _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER, INFLIGHT_TASK_RESTATEMENT, SUMMARY_PREFIX,
+    )
+
+    question, chat = "refactor the parser please", sid("cut")
+    create(store, "cut")
+    store.messages.append_batch(chat, [NewMessage("user", "old question"), NewMessage("assistant", "old answer"),
+                                       NewMessage("user", question)])
+    for round_ in range(2 if twice else 1):               # the turn goes on, and is compacted again while it is open
+        call = {"id": f"c{round_}", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}
+        store.messages.append_batch(chat, [
+            NewMessage("assistant", f"working {round_}", tool_calls=(call,)),
+            NewMessage("tool", f"output {round_}", tool_call_id=f"c{round_}", tool_name="terminal")])
+        rows = store.messages.read_transcript(chat)
+        if round_ == 0:
+            asked, head = rows[2], rows[:2] if where.endswith("head") else []
+        kept = [NewMessage(r.role, r.content, timestamp=r.timestamp, message_uid=r.message_uid) for r in head]
+        restated = f"{_INFLIGHT_TASK_REPLAY_HEADER}\n{question}"
+        summary = f"{SUMMARY_PREFIX}\nEarlier work {round_}.\n\n{_SUMMARY_END_MARKER}"
+        if where == "in its own row":
+            frame = [NewMessage("assistant", summary, compressed_summary=True),
+                     NewMessage("user", restated, message_uid=asked.message_uid,
+                                display_metadata={INFLIGHT_TASK_RESTATEMENT: True})]
+        else:
+            frame = [NewMessage("user", f"{summary}\n\n{restated}", compressed_summary=True,
+                                absorbed_message_uids=(asked.message_uid,))]
+        store.messages.compact(chat, [*kept, *frame], watermark=Watermark(rows[-1].id))
+    before, live = _shown(store, "cut"), [m.content for m in store.messages.read_transcript(chat)]
+    assert before.count(question) == 1
+    again = _reimport(store, "cut")
+    twice_over = _reimport(store, again)
+    for name in (again, twice_over):
+        assert _shown(store, name) == before
+        assert [m.content for m in store.messages.read_transcript(sid(name))] == live
+
+
+def test_a_shortened_tool_result_shows_once_after_an_import(store: Any):
+    from persistence.conversation.messages import HeldMessage, PrunedRowChange
+
+    create(store, "tooled")
+    call = {"id": "call-1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}
+    store.messages.append_batch(sid("tooled"), [
+        NewMessage("user", "run it"), NewMessage("assistant", "running", tool_calls=(call,)),
+        NewMessage("tool", "LONG OUTPUT", tool_call_id="call-1", tool_name="terminal"), NewMessage("assistant", "done")])
+    row = store.messages.read_transcript(sid("tooled"))[2]
+
+    def tool(content: str) -> NewMessage:
+        return NewMessage("tool", content, timestamp=row.timestamp, tool_call_id="call-1", tool_name="terminal",
+                          message_uid=row.message_uid)
+    held = HeldMessage("tool", row.content, tool_call_id="call-1", row_id=row.id, message_uid=row.message_uid)
+    store.messages.rewrite_pruned_rows(sid("tooled"), [PrunedRowChange(
+        original=held, replacement=tool("SHORT"), before=tool("LONG OUTPUT"))])
+    assert _shown(store, "tooled") == ["run it", "running", "SHORT", "done"]
+    assert _shown(store, _reimport(store, "tooled")) == ["run it", "running", "SHORT", "done"]
+
+
+def test_reactions_of_an_imported_chat_clear_and_are_announced(store: Any):
+    create(store, "src")
+    store.messages.append_batch(sid("src"), [NewMessage("user", "hi"), NewMessage("assistant", "yo"),
+                                             NewMessage("assistant", "seen before")])
+    _user, reply, older = store.messages.read_transcript(sid("src"))
+    store.messages.set_reaction(sid("src"), older.id, "heart", author="user")
+    store.messages.take_unseen_reactions(sid("src"), author="user")
+    store.messages.set_reaction(sid("src"), reply.id, "+1", author="user")
+    payload = _exported(store, "src")
+    for name in ("clear", "announce"):
+        assert store.maintenance.import_sessions([{**payload, "id": name}]).ok
+    row = store.messages.read_transcript(sid("clear"))[1]
+    assert [r["emoji"] for r in row.display_metadata["reactions"]] == ["+1"]
+    assert store.messages.set_reaction(sid("clear"), row.id, "+1", author="user") == ()
+    assert "reactions" not in (store.messages.read_transcript(sid("clear"))[1].display_metadata or {})
+    unseen = store.messages.take_unseen_reactions(sid("announce"), author="user")
+    assert [u.emoji for u in unseen] == ["+1"]
+    assert store.messages.take_unseen_reactions(sid("announce"), author="user") == ()
+
+
+def _compressed_branch(store: Any, *, pinned: bool = False, tip_days: float = 1) -> None:
+    """``B``, a branch of a session not in the store, compressed into ``C``, which carries B's marker."""
+    now = time.time()
+    marker = {"_branched_from": "origin-chat"}
+
+    def chat(session_id: str, days: float, **fields: Any) -> dict[str, Any]:
+        return {"id": session_id, "source": "cli", "started_at": now - days * DAY, "model_config": marker,
+                "messages": [{"role": "user", "content": f"in {session_id}", "timestamp": now - days * DAY}], **fields}
+    result = store.maintenance.import_sessions([
+        chat("B", 200, ended_at=now - 199 * DAY, end_reason="compression", pinned=int(pinned)),
+        chat("C", tip_days, parent_session_id="B", ended_at=now - tip_days * DAY + 60, end_reason="cli_close")])
+    assert result.ok and result.imported == 2
+
+
+def test_a_compressed_branch_is_pruned_and_exported_as_one_chat(store: Any, tmp_path: Path):
+    _compressed_branch(store)
+    assert store.maintenance.list_prune_candidates(90, whole_lineages=True) == ()
+    assert store.maintenance.prune_sessions(90, media_root=str(tmp_path)).deleted_ids == ()
+    for asked in ("B", "C"):
+        assert store.maintenance.export_session_lineage(sid(asked)).lineage_session_ids == ("B", "C")
+    assert store.maintenance.auto_archive_lineage(sid("C")) is True
+    assert raw(store, "SELECT session_id, archived FROM session_views ORDER BY 1") == [("B", "auto"), ("C", "auto")]
+
+
+def test_a_pin_keeps_the_continuation_of_a_branch(store: Any, tmp_path: Path):
+    _compressed_branch(store, pinned=True, tip_days=190)
+    assert store.maintenance.prune_sessions(90, media_root=str(tmp_path)).deleted_ids == ()
+
+
 def test_retained_tree_reads(store: Any, tmp_path: Path):
     tree = tmp_path / "tree"
     tree.mkdir()
@@ -740,3 +904,21 @@ def test_prune_is_constant_in_n(store: Any, tmp_path: Path):
             assert store.maintenance.prune_sessions(90, media_root=str(tmp_path)).count == size
         windows.append(window)
     assert_independent_of_n(*windows, "prune_sessions")
+
+
+@pytest.mark.parametrize("continued_by_a_person", [False, True])
+def test_a_delete_takes_a_compressed_delegates_next_session_unless_a_person_continued_it(
+        store: Any, tmp_path: Path, continued_by_a_person: bool):
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+
+    seed_conversation(store, "root", exchanges=1)
+    child(store, "root", "worker", SessionLineageKind.DELEGATE)
+    config = {"_chat_adopted": True} if continued_by_a_person else {"_delegate_from": "root"}
+    store.lineage.publish_compression_child(
+        sid("worker"), CompressionChild(session_id=sid("next"), source="subagent", model="m1", model_config=config),
+        [NewMessage(role="user", content="summary")], require_compression_lease=False)
+    announced = store.sessions.delete_targets(sid("root"))
+    removed = store.sessions.delete(sid("root"), media_root=str(tmp_path))
+    assert set(removed) == set(announced)
+    assert exists(store, "next") is continued_by_a_person

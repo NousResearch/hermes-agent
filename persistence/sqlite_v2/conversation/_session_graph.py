@@ -22,7 +22,6 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
-from persistence.conversation.messages import CONTENT_REFUSED_DISPLAY_KIND
 from persistence.conversation.sessions import END_REASON_COMPRESSION, parse_model_config
 from persistence.core.conventions import stored_instant
 
@@ -61,28 +60,6 @@ def voice_chat_sql(sid: str) -> str:
         FROM prefixes vx INDEXED BY p1_prefixes_narrow WHERE vx.sha256 = {newest_prefix(sid, 'vm')}) IS 1)"""
 
 
-def _shown_only_sql(sid: str) -> str:
-    """Session ``sid`` keeps a message on display that the model no longer reads (refused, or stopped before its turn
-    began): an archived row, not taken back, whose display kind, as its newest display edit left it, says so. Read off
-    the session's covers, so a session no cover archived anything of costs one seek."""
-    return f"""EXISTS (SELECT 1 FROM messages kc INDEXED BY messages_edits CROSS JOIN messages km
-        ON km.session_id = kc.session_id AND km.seq BETWEEN kc.from_seq AND kc.to_seq
-        WHERE kc.session_id = {sid} AND kc.kind != 'message' AND kc.kind IN ('compaction','prune') AND km.kind IN {_MSG}
-          AND COALESCE(
-              (SELECT kp.body FROM messages ke INDEXED BY messages_edit_target
-               CROSS JOIN parts kp ON kp.message_id = ke.id AND kp.ordinal = 8
-               WHERE ke.session_id = km.session_id AND ke.kind = 'edit' AND ke.to_seq = km.seq
-                 AND ke.edit_op IN ('content','api_content','display','prune_rewrite') ORDER BY ke.seq DESC LIMIT 1),
-              (SELECT kp.body FROM parts kp WHERE kp.message_id = km.id AND kp.ordinal = 8))
-              = '{CONTENT_REFUSED_DISPLAY_KIND}'
-          AND NOT EXISTS (SELECT 1 FROM messages kr INDEXED BY messages_edits
-                          WHERE kr.session_id = km.session_id AND kr.kind != 'message' AND kr.kind = 'rewind'
-                            AND kr.seq > km.seq AND km.seq BETWEEN kr.from_seq AND kr.to_seq)
-          AND NOT EXISTS (SELECT 1 FROM messages kd INDEXED BY messages_edit_target
-                          WHERE kd.session_id = km.session_id AND kd.kind = 'edit' AND kd.to_seq = km.seq
-                            AND kd.edit_op = 'deactivate'))"""
-
-
 _NODE_SELECT = """
     g.id, g.id, NULL, 1, s.created_at, s.title, s.title_source, s.ended_at, s.end_reason, NULL, NULL, NULL,
     k.kind, k.from_session_id, NULL,
@@ -112,17 +89,14 @@ _HAS_MIN = f"""
         AND c.kind IN {_MSG} ORDER BY c.seq LIMIT 1 OFFSET MAX(?2 - 1, 0)) IS NOT NULL ELSE 1 END"""
 
 # The ``min_message_count`` probe of every other node read: whether at least ?2 of them are live (no later compaction,
-# prune or rewind covers them), newest first: a chat whose messages were all undone is below a minimum of one. 1 when
-# they are, else 0; 2 for a chat below a minimum of one that still shows a message kept from the model
-# (``_shown_only_sql``), which a listing's floor lets through as it does a voice-only chat (main e83155cc7d8).
+# prune or rewind covers them), newest first: a chat whose messages were all undone is below a minimum of one.
 _HAS_LIVE = f"""
-    CASE WHEN ?2 <= 0 THEN 1 WHEN (SELECT 1 FROM messages c WHERE c.session_id = q.sid AND c.seq < {_SEQ_END}
+    CASE WHEN ?2 > 0 THEN (SELECT 1 FROM messages c WHERE c.session_id = q.sid AND c.seq < {_SEQ_END}
         AND c.kind IN {_MSG} AND NOT EXISTS (
             SELECT 1 FROM messages v INDEXED BY messages_edits_seq
             WHERE v.session_id = q.sid AND v.kind != 'message' AND v.kind IN ('compaction','prune','rewind')
               AND v.seq > c.seq AND c.seq BETWEEN v.from_seq AND v.to_seq)
-        ORDER BY c.seq DESC LIMIT 1 OFFSET MAX(?2 - 1, 0)) IS NOT NULL THEN 1
-        WHEN ?2 = 1 AND {_shown_only_sql('q.sid')} THEN 2 ELSE 0 END"""
+        ORDER BY c.seq DESC LIMIT 1 OFFSET MAX(?2 - 1, 0)) IS NOT NULL ELSE 1 END"""
 
 
 def _node_statement(name: str, targets: str, *, reason: str, expect: str, rollup: bool = True,
@@ -178,8 +152,7 @@ _G_RECENT = f"""rs(m, r, f) AS (SELECT COALESCE(MAX(msg_through), 0), COALESCE(M
         UNION ALL
         SELECT id, created_at FROM sessions INDEXED BY sessions_created WHERE created_at > (SELECT f FROM rs)),
     top(sid, at) AS (SELECT r.session_id, r.last_activity_at FROM pj.session_rollup r INDEXED BY session_rollup_recent
-                     WHERE (?7 <= 0 OR r.live_count >= ?7 OR (?7 <= 1 AND ({voice_chat_sql('r.session_id')}
-                                OR (r.live_count = 0 AND {_shown_only_sql('r.session_id')}))))
+                     WHERE (?7 <= 0 OR r.live_count >= ?7 OR (?7 <= 1 AND {voice_chat_sql('r.session_id')}))
                        AND (?8 IS NULL OR ((r.last_activity_at < ?8 OR (r.last_activity_at = ?8 AND r.session_id > ?9))
                             AND NOT EXISTS (SELECT 1 FROM tail tt WHERE tt.sid = r.session_id
                                             AND (tt.at > ?8 OR (tt.at = ?8 AND tt.sid <= ?9)))))
@@ -500,20 +473,6 @@ class Node:
             c = self.cells
             self._last_active = _recency(self.id, c["started"], c["activity_at"], c["tail_msg_at"], c["rollup_msg_at"])
         return self._last_active
-
-    def last_message_at(self) -> Optional[float]:
-        """The newest trusted stored message time of this session, or None when it holds no message."""
-        c = self.cells
-        stamps = [v for v in (c["tail_msg_at"], c["rollup_msg_at"])
-                  if v is not None and stored_instant(v, session_id=self.id, field="last_active") is not None]
-        return float(max(stamps)) if stamps else None
-
-    def unread(self) -> bool:
-        """Unread when a message postdates ``last_read_at`` or ``last_read_at == 0``; NULL means read."""
-        last_read = self.cells["last_read_at"]
-        if last_read is None:
-            return False
-        return float(last_read) == 0.0 or (self.last_message_at() or 0.0) > float(last_read)
 
     def activity_or_start(self) -> float:
         stamp = self.cells["activity_at"]

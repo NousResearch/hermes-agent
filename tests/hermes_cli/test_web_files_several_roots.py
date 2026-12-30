@@ -393,6 +393,26 @@ def test_a_named_folder_ending_in_a_blank_does_not_open_its_neighbour(client, mo
     assert client.get("/api/files", params={"path": str(extra)}).status_code == 200
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("name", ["backend_migration/bak.json", "backend_migration.json"])
+def test_a_link_in_the_migration_store_is_neither_listed_nor_deleted(client, roots, monkeypatch, name):
+    first, second, _outside = roots
+    monkeypatch.setenv("HERMES_HOME", str(first))
+    (second / "plain.json").write_text("{}", encoding="utf-8")
+    link = first / name
+    link.parent.mkdir(exist_ok=True)
+    for place in (link, first / "ordinary.json"):
+        place.symlink_to(second / "plain.json")
+
+    names = [entry["name"] for entry in client.get("/api/files", params={"path": str(link.parent)}).json()["entries"]]
+    assert link.name not in names
+    assert _delete(client, link) == 403
+    assert link.is_symlink()
+    assert "ordinary.json" in [entry["name"] for entry in client.get("/api/files").json()["entries"]]
+    assert _delete(client, first / "ordinary.json") == 200
+    assert (second / "plain.json").is_file()
+
+
 @pytest.mark.platforms("posix")  # expanduser() of an unknown user does not fail on Windows
 def test_a_further_folder_that_cannot_be_resolved_opens_nothing_and_blocks_nothing(client, monkeypatch, tmp_path):
     first, outside = tmp_path / "first", tmp_path / "outside"

@@ -847,8 +847,8 @@ def list_managed_files(request: Request, path: Optional[str] = None):
         entries = []
         for entry in scan:
             entry_path = Path(entry.path)
-            real = _scan_entry_realpath(base, entry)
-            if _is_local_sensitive_path(entry_path, stores if real is None else near, real):
+            if _is_local_sensitive_path(entry_path, near, os.path.join(base, entry.name)) or (  # a link's target too
+                    _scan_entry_realpath(base, entry) is None and _is_local_sensitive_path(entry_path, stores)):
                 continue
             metadata = _managed_file_entry(policy, entry_path, skip_missing=True)
             if metadata is not None:

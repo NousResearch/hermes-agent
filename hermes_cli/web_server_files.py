@@ -537,13 +537,17 @@ def _managed_candidate(policy: ManagedFilesPolicy, text: str) -> Path:
 
 def _managed_link_itself(policy: ManagedFilesPolicy, raw_path: str | None) -> Path | None:
     """Where the link *raw_path* names sits, or None when it names no link. 403 for a link kept outside the
-    locked folders, even when it points into them."""
+    locked folders or in a credential store, wherever it points."""
+    from hermes_cli.web_routers.files import _is_local_sensitive_path
+
     candidate = _managed_candidate(policy, _path_text(raw_path))
     if not (candidate.is_symlink() or is_junction(candidate)):
         return None
     place = _canonical_path(candidate.parent) / candidate.name
     if policy.outside(place):
         raise HTTPException(status_code=403, detail="Path outside managed files root")
+    if _is_local_sensitive_path(place, real=str(place)):  # ``real``: judge the link's place, not its target
+        raise HTTPException(status_code=403, detail="Writing sensitive files is not allowed")
     return place
 
 

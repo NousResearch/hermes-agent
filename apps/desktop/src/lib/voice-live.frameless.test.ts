@@ -85,7 +85,12 @@ function mockPeer(protocol: string | undefined) {
 
 async function connected(protocol: string | undefined, own: Partial<VoiceLiveHandlers> = {}) {
   const { receive, sent } = mockPeer(protocol)
-  const session = new VoiceLiveSession({ onClosed: () => undefined, onDelegation: () => undefined, onError: () => undefined, ...own })
+  const session = new VoiceLiveSession({
+    onClosed: () => undefined,
+    onDelegation: () => undefined,
+    onError: () => undefined,
+    ...own
+  })
   await session.start([])
 
   return { receive, sent, session }
@@ -116,67 +121,70 @@ describe('GPT-Live on the ChatGPT sign-in (frameless bidi)', () => {
   // `repeated`: the tail is lost again on the retry. The voice asks once, then Hermes gets what was
   // heard, so a hand-off that always carries extra words can never stall every request. `settled`: the
   // same, with the retry's hand-off coming only after its words settled as an aside.
-  it.each(['missing', 'late', 'repeated', 'settled'])('checks for a %s transcript tail before submitting to Hermes', async timing => {
-    vi.useFakeTimers()
-    const { receive, sent } = mockPeer('frameless_bidi')
-    const onSubmit = vi.fn()
-    const hook = renderHook(() =>
-      useVoiceLiveConversation({
-        busy: false,
-        consumePendingResponse: vi.fn(),
-        enabled: true,
-        mode: 'gpt-live',
-        onSubmit,
-        pendingResponse: () => null,
-        seedHistory: () => []
-      })
-    )
-    await act(async () => {
-      await hook.result.current.start()
-    })
-
-    const first = 'Dime qué día es el 14 de diciembre.'
-    const last = ' Usa solo la fecha, no mi agenda.'
-    const say = (text: string) => receive({ ...FRAMES.user, item: { ...FRAMES.user.item, text } })
-    const handoff = (id: string, text: string) =>
-      receive({
-        ...FRAMES.delegation,
-        item: { ...FRAMES.delegation.item, id, content: [{ type: 'input_text', text }] }
-      })
-
-    await act(async () => {
-      say(first)
-      handoff('one', first + last)
-      if (timing === 'late') {
-        await vi.advanceTimersByTimeAsync(500)
-        say(last)
-      }
-      await vi.advanceTimersByTimeAsync(2500)
-    })
-
-    if (timing !== 'late') {
-      expect(onSubmit).not.toHaveBeenCalled()
-      expect(sent).toContainEqual(
-        expect.objectContaining({
-          channel: 'speakable',
-          content: [expect.objectContaining({ text: expect.stringMatching(/repeat/i) })],
-          delegation_item_id: 'one'
+  it.each(['missing', 'late', 'repeated', 'settled'])(
+    'checks for a %s transcript tail before submitting to Hermes',
+    async timing => {
+      vi.useFakeTimers()
+      const { receive, sent } = mockPeer('frameless_bidi')
+      const onSubmit = vi.fn()
+      const hook = renderHook(() =>
+        useVoiceLiveConversation({
+          busy: false,
+          consumePendingResponse: vi.fn(),
+          enabled: true,
+          mode: 'gpt-live',
+          onSubmit,
+          pendingResponse: () => null,
+          seedHistory: () => []
         })
       )
       await act(async () => {
-        say(timing === 'missing' ? first + last : first)
-        if (timing === 'settled') {
-          await vi.advanceTimersByTimeAsync(2000)
+        await hook.result.current.start()
+      })
+
+      const first = 'Dime qué día es el 14 de diciembre.'
+      const last = ' Usa solo la fecha, no mi agenda.'
+      const say = (text: string) => receive({ ...FRAMES.user, item: { ...FRAMES.user.item, text } })
+      const handoff = (id: string, text: string) =>
+        receive({
+          ...FRAMES.delegation,
+          item: { ...FRAMES.delegation.item, id, content: [{ type: 'input_text', text }] }
+        })
+
+      await act(async () => {
+        say(first)
+        handoff('one', first + last)
+        if (timing === 'late') {
+          await vi.advanceTimersByTimeAsync(500)
+          say(last)
         }
-        // A paraphrase must not replace or block user words.
-        handoff('two', timing === 'missing' ? 'Check the day of the week.' : first + last)
         await vi.advanceTimersByTimeAsync(2500)
       })
-    }
 
-    expect(onSubmit).toHaveBeenCalledOnce()
-    expect(onSubmit.mock.calls[0][0]).toBe(timing === 'repeated' || timing === 'settled' ? first : first + last)
-  })
+      if (timing !== 'late') {
+        expect(onSubmit).not.toHaveBeenCalled()
+        expect(sent).toContainEqual(
+          expect.objectContaining({
+            channel: 'speakable',
+            content: [expect.objectContaining({ text: expect.stringMatching(/repeat/i) })],
+            delegation_item_id: 'one'
+          })
+        )
+        await act(async () => {
+          say(timing === 'missing' ? first + last : first)
+          if (timing === 'settled') {
+            await vi.advanceTimersByTimeAsync(2000)
+          }
+          // A paraphrase must not replace or block user words.
+          handoff('two', timing === 'missing' ? 'Check the day of the week.' : first + last)
+          await vi.advanceTimersByTimeAsync(2500)
+        })
+      }
+
+      expect(onSubmit).toHaveBeenCalledOnce()
+      expect(onSubmit.mock.calls[0][0]).toBe(timing === 'repeated' || timing === 'settled' ? first : first + last)
+    }
+  )
 
   it('a status question the voice answers never asks for a repeat, whatever words the hand-off adds', async () => {
     vi.useFakeTimers()
@@ -230,7 +238,13 @@ describe('GPT-Live on the ChatGPT sign-in (frameless bidi)', () => {
     session.setMuted(true)
 
     // The set the call accepts (its own error lists them).
-    const accepted = ['session.context.append', 'delegation.context.append', 'input_audio.pause', 'input_audio.resume', 'session.close']
+    const accepted = [
+      'session.context.append',
+      'delegation.context.append',
+      'input_audio.pause',
+      'input_audio.resume',
+      'session.close'
+    ]
     const types = sent.map(frame => String(frame.type))
     expect(types.filter(type => !accepted.includes(type))).toEqual([])
     expect(sent).toContainEqual(
@@ -242,7 +256,11 @@ describe('GPT-Live on the ChatGPT sign-in (frameless bidi)', () => {
       })
     )
     expect(sent).toContainEqual(
-      expect.objectContaining({ channel: 'commentary', delegation_item_id: FRAMES.delegation.item.id, type: 'delegation.context.append' })
+      expect.objectContaining({
+        channel: 'commentary',
+        delegation_item_id: FRAMES.delegation.item.id,
+        type: 'delegation.context.append'
+      })
     )
     expect(sent).toContainEqual(expect.objectContaining({ channel: 'commentary', type: 'session.context.append' }))
     expect(types).toContain('input_audio.pause')
@@ -271,6 +289,8 @@ describe('GPT-Live on an API key (Live API events)', () => {
     receive({ delegation: { id: 'item_1', target: 'client', type: 'delegation' }, type: 'session.delegation.created' })
     session.speak('item_1', 'It is 11:42 PM.')
 
-    expect(sent).toContainEqual(expect.objectContaining({ content: 'It is 11:42 PM.', type: 'session.commentary.append' }))
+    expect(sent).toContainEqual(
+      expect.objectContaining({ content: 'It is 11:42 PM.', type: 'session.commentary.append' })
+    )
   })
 })

@@ -184,7 +184,7 @@ function regexEnd(source: string, slash: number): number {
   return -1
 }
 
-function codeRanges(source: string): Array<[number, number]> {
+export function codeRanges(source: string): Array<[number, number]> {
   const ranges: Array<[number, number]> = []
   const stack: Array<'expr' | 'template'> = []
   let state: 'block-comment' | 'code' | 'double' | 'line-comment' | 'single' | 'template' = 'code'

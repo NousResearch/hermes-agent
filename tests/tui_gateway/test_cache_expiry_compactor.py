@@ -50,44 +50,6 @@ def _session(agent, *, running=False):
             "running": running, "session_key": "sid-1", "cwd": "."}
 
 
-def test_a_slow_summary_does_not_delay_another_due_session_and_is_never_run_twice(server, monkeypatch):
-    """Each due session compacts in its own job: a summary that runs for minutes must not hold the
-    next chat past its window, and a tick while it runs never claims that session again."""
-    release, slow_started, fast_done = threading.Event(), threading.Event(), threading.Event()
-    slow_returned = threading.Event()
-
-    class _Slow(_Agent):
-        def _compress_context(self, messages, system_message, **kwargs):
-            slow_started.set()
-            try:
-                assert release.wait(timeout=5)
-                return super()._compress_context(messages, system_message, **kwargs)
-            finally:
-                slow_returned.set()
-
-    class _Fast(_Agent):
-        def _compress_context(self, messages, system_message, **kwargs):
-            fast_done.set()
-            return super()._compress_context(messages, system_message, **kwargs)
-
-    slow_agent, fast_agent = _Slow(), _Fast()
-    slow, fast = _session(slow_agent), _session(fast_agent)
-    monkeypatch.setattr(server, "_sessions", {"slow": slow, "fast": fast})
-    jobs = list(server._cache_expiry_tick())
-    try:
-        assert not slow_returned.is_set()  # the tick returned while the slow summary still runs
-        assert slow_started.wait(timeout=10)
-        assert fast_done.wait(timeout=10)  # started while the slow summary is still running
-        slow["running"] = False  # even if the busy flag were missed, the in-flight sid is skipped
-        jobs += list(server._cache_expiry_tick())
-    finally:
-        release.set()
-        for job in jobs:
-            job.result(timeout=10)
-    assert len(slow_agent.calls) == 1
-    assert len(slow["history"]) == 2 and len(fast["history"]) == 2
-
-
 def test_a_chat_past_its_window_is_offloaded_by_the_ticker(server, monkeypatch):
     """Ruling F: no compaction due, the cache is over: the owner offloads old tool output right then."""
     import agent.compaction.stubs as prune

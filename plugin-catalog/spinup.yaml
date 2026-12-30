@@ -1,18 +1,18 @@
 name: spinup
 repo: https://github.com/singhguri/spinup-connect
-sha: a1bbf63c86216811ba4a3ea2a491c800e1a527e3
+sha: 566d8cf40c6416117ad6c12164ac6ffb9f8c7243
 subdir: hermes
 title: "Spinup"
-description: "Run Hermes on an open model (Qwen, Gemma, gpt-oss or a GGUF from Hugging Face) on a GPU that Spinup rents for you. The model is always called spinup and means whichever one you are running. Disclosure: Spinup is a paid service, invite-only for now, billed by the time the server runs. Prompts, tool schemas, tool results and SPINUP_API_KEY go to https://spinnup.ca/v1, which passes them to the server the user rented at Hostinger, Runpod, Vast.ai or GPU.ai. The Desktop sign-in is an approve-in-browser flow (POST https://spinnup.ca/auth/hermes/start and /poll) that sends the computer's name, and Hermes saves the key it returns as SPINUP_API_KEY. Submitted by the maker of Spinup. The plugin reads and writes no files itself. No tools, hooks, background processes, telemetry or self-updates."
+description: "Run Hermes on an open model (Qwen, Gemma, gpt-oss or a GGUF from Hugging Face) on a GPU that Spinup rents for you. The model is always called spinup and means whichever one you are running. Disclosure: Spinup is a paid service, invite-only for now, billed by the time the server runs. Prompts, tool schemas, tool results and SPINUP_API_KEY go to https://spinnup.ca/v1, which passes them to the server the user rented, which runs at a company that rents out GPUs. The Desktop sign-in is an approve-in-browser flow (POST https://spinnup.ca/auth/hermes/start and /poll) that sends the computer's name, and Hermes saves the key it returns as SPINUP_API_KEY. Submitted by the maker of Spinup. The plugin reads and writes no files itself. No tools, hooks, background processes, telemetry or self-updates."
 maintainer: singhguri
 tier: community
 category: models
 requires_hermes: ">=0.23.0"
 docs_url: https://spinnup.ca/guides/hermes
 version: "1.1.0"
-image: https://raw.githubusercontent.com/singhguri/spinup-connect/a1bbf63c86216811ba4a3ea2a491c800e1a527e3/docs/banner.png
+image: https://raw.githubusercontent.com/singhguri/spinup-connect/566d8cf40c6416117ad6c12164ac6ffb9f8c7243/docs/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/singhguri/spinup-connect/a1bbf63c86216811ba4a3ea2a491c800e1a527e3/docs/allow.png
+  - https://raw.githubusercontent.com/singhguri/spinup-connect/566d8cf40c6416117ad6c12164ac6ffb9f8c7243/docs/allow.png
 platforms: []
 capabilities:
   provides_tools: []

@@ -22,6 +22,66 @@ const GATEWAY_SESSION_NOT_FOUND_CODE = 4001
  *  without importing the heal module. */
 export const healsByStoredId = new Map<string, number>()
 
+export interface SessionRebindInfo {
+  recovered: readonly string[]
+  startedAt: number
+}
+
+const rebindListeners = new Set<(ids: readonly string[], info: SessionRebindInfo) => void>()
+
+let sessionEventClock = 0
+
+/** Monotonic logical clock shared between session rebind dispatch and
+ *  background process refreshes so a seed sent after `session.activate` /
+ *  `session.resume` started can be distinguished from a later rebind without
+ *  wall-clock timers. */
+export function nextSessionClock(): number {
+  return ++sessionEventClock
+}
+
+/** Successful rebinds per session id. A poll issued before the latest one was
+ *  answered for the binding it replaced, so its "gone" verdict is stale. */
+const rebindsBySession = new Map<string, number>()
+
+export function sessionRebindCount(sid: string): number {
+  return rebindsBySession.get(sid) ?? 0
+}
+
+/** Subscribe to successful `session.resume` / `session.activate` rebinds.
+ *  Canonical gateways keep the same session id across reconnects and resumes,
+ *  so hooks keyed only on `sessionId` never re-run unless notified here. */
+export function onSessionRebound(listener: (ids: readonly string[], info: SessionRebindInfo) => void): () => void {
+  rebindListeners.add(listener)
+
+  return () => {
+    rebindListeners.delete(listener)
+  }
+}
+
+/** The verdict a structured refusal's `data.reason` gives, or undefined when the
+ *  error carries no string reason. The reason is authoritative over code and
+ *  message: 4001 is shared by every authority refusal, and only `not_found`
+ *  means the session is gone (`permission_denied`, `session_busy`, ... do not).
+ *  Read off any object, not only a `JsonRpcGatewayError`: a frame bridged over
+ *  IPC arrives as a plain object with the same fields. */
+function notFoundRefusalVerdict(error: unknown): boolean | undefined {
+  const data = error && typeof error === 'object' ? (error as { data?: unknown }).data : undefined
+  const reason = data && typeof data === 'object' ? (data as { reason?: unknown }).reason : undefined
+
+  return typeof reason === 'string' ? reason === 'not_found' : undefined
+}
+
+/** Whether a foreground request (prompt recovery, by-id REST probes) failed
+ *  because the session does not exist. A structured refusal decides by its
+ *  reason; anything else falls back to the legacy "session not found" text,
+ *  which the REST 404 body and IPC-wrapped rethrows both carry. Looser than
+ *  `isSessionGoneForBackgroundPolling` on text (callers here act on one
+ *  request's failure, not latch a runtime off) and stricter on code: a bare
+ *  4001 without a reason is any validation refusal, not proof of absence. */
+export function isSessionNotFoundError(error: unknown): boolean {
+  return notFoundRefusalVerdict(error) ?? /session not found/i.test(error instanceof Error ? error.message : String(error))
+}
+
 /** A gone session is unrecoverable for THIS runtime id; a timeout or transport
  *  blip is not. Only the former may stop a poll — misclassifying a transient
  *  failure would silently freeze a healthy session.
@@ -33,11 +93,10 @@ export const healsByStoredId = new Map<string, number>()
  *  are accepted only with a bare "session not found" body — a tool or report
  *  string that merely mentions the phrase must not latch a live runtime. */
 export function isSessionGoneForBackgroundPolling(error: unknown): boolean {
-  const data = error && typeof error === 'object' ? (error as { data?: unknown }).data : undefined
-  const reason = data && typeof data === 'object' ? (data as { reason?: unknown }).reason : undefined
+  const refusal = notFoundRefusalVerdict(error)
 
-  if (typeof reason === 'string') {
-    return reason === 'not_found'
+  if (refusal !== undefined) {
+    return refusal
   }
 
   if (error instanceof JsonRpcGatewayError && typeof error.code === 'number') {
@@ -120,11 +179,29 @@ function reboundSessionIds(method: string, params: Record<string, unknown>, resu
 export function resetBackgroundPollingGuardAfterRebind(
   method: string,
   params: Record<string, unknown>,
-  result: unknown
+  result: unknown,
+  startedAt = 0
 ): void {
-  for (const id of reboundSessionIds(method, params, result)) {
-    goneSessions.delete(id)
+  const ids = reboundSessionIds(method, params, result)
+
+  if (ids.length === 0) {
+    return
+  }
+
+  const recovered: string[] = []
+
+  for (const id of ids) {
+    if (goneSessions.delete(id)) {
+      recovered.push(id)
+    }
     healsByStoredId.delete(id)
+    rebindsBySession.set(id, sessionRebindCount(id) + 1)
+  }
+
+  const info: SessionRebindInfo = { recovered, startedAt }
+
+  for (const listener of rebindListeners) {
+    listener(ids, info)
   }
 }
 

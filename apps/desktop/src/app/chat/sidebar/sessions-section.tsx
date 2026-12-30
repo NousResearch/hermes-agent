@@ -30,7 +30,7 @@ import {
 import { sessionPinId } from '@/store/session'
 import { $sessionDotStateById, hasLiveTurn } from '@/store/session-dot-state'
 
-import { SidebarDateDivider, SidebarSectionMeta } from './chrome'
+import { SIDEBAR_FOCUS_VISIBLE, SidebarDateDivider, SidebarSectionMeta } from './chrome'
 import { GatewayProfileGroups } from './gateway-groups'
 import { mergeVisibleReorder, orderRowsWithinGroups, reorderableRowIds } from './order'
 import {
@@ -41,6 +41,7 @@ import {
   SidebarWorkspaceGroup,
   type SidebarWorkspaceTree
 } from './projects'
+import type { NewSessionOwner } from './projects/gateway-project-rows'
 import { WorkspaceAddButton } from './projects/workspace-header'
 import { ReorderableList, useSortableBindings } from './reorderable-list'
 import { SidebarSessionSkeletons } from './section-states'
@@ -50,7 +51,7 @@ import { VirtualSessionList } from './virtual-session-list'
 export const VIRTUALIZE_THRESHOLD = 25
 
 interface SidebarSectionHeaderProps {
-  label: string
+  label?: string
   open: boolean
   onToggle: () => void
   action?: React.ReactNode
@@ -71,6 +72,10 @@ function SidebarSectionHeader({
   icon,
   collapsible = true
 }: SidebarSectionHeaderProps) {
+  if (label === undefined) {
+    return null
+  }
+
   const labelBody = (
     <>
       {icon}
@@ -83,15 +88,19 @@ function SidebarSectionHeader({
     <div className="group/section flex shrink-0 items-center justify-between gap-1 pb-1 pt-1.5">
       {collapsible ? (
         <button
+          aria-expanded={open}
           // min-w-0 lets the label truncate at narrow sidebar widths instead of
           // pushing the header's trailing action icons out of view.
-          className="group/section-label flex w-fit min-w-0 items-center gap-1 bg-transparent text-left leading-none"
+          className={cn(
+            'group/section-label flex w-fit min-w-0 items-center gap-1 rounded-sm bg-transparent text-left leading-none',
+            SIDEBAR_FOCUS_VISIBLE
+          )}
           onClick={onToggle}
           type="button"
         >
           {labelBody}
           <DisclosureCaret
-            className="text-(--ui-text-tertiary) opacity-0 transition group-hover/section-label:opacity-100"
+            className="text-(--ui-text-tertiary) opacity-0 transition group-hover/section-label:opacity-100 group-focus-visible/section-label:opacity-100"
             open={open}
           />
         </button>
@@ -104,18 +113,22 @@ function SidebarSectionHeader({
 }
 
 interface SidebarSessionsSectionProps {
-  label: string
+  label?: string
   open: boolean
   onToggle: () => void
   sessions: SessionInfo[]
   activeSessionId: null | string
   onResumeSession: (sessionId: string, session?: SessionInfo) => void
-  onDeleteSession: (sessionId: string) => void
-  onArchiveSession: (sessionId: string) => void
-  onBranchSession?: (sessionId: string, profile?: string) => void
-  onTogglePin: (sessionId: string) => void
+  onDeleteSession: (sessionId: string, session?: SessionInfo) => void
+  /** `session` is the clicked row: its `archived` flag is what the menu
+   *  showed, so it decides Archive vs Unarchive. */
+  onArchiveSession: (sessionId: string, session?: SessionInfo) => void
+  onBranchSession?: (sessionId: string, profile?: string, session?: SessionInfo) => void
+  /** `session` is the clicked row: its (connection, profile) decides which same-id copy the
+   *  pin write targets. */
+  onTogglePin: (sessionId: string, session?: SessionInfo) => void
   onToggleUnread: (sessionId: string) => void
-  onNewSessionInWorkspace?: (path: null | string) => void
+  onNewSessionInWorkspace?: (path: null | string, owner?: NewSessionOwner) => void
   /** Create a new session as a tile at a drop target (drag from a project "+"). */
   onNewSessionSplit?: NewSessionSplitHandler
   pinned: boolean
@@ -146,6 +159,7 @@ interface SidebarSessionsSectionProps {
   // The entered project's flattened content: main-checkout sessions render
   // directly (no redundant repo/branch header); only linked worktrees nest.
   projectContent?: SidebarProjectTree
+  projectContentPaging?: { hasMore: boolean; loadingMore: boolean; loadOlder: () => void }
   // Live git lanes (`git worktree list`) for repos in the entered project —
   // a VISUAL enhancer only (empty lanes), never session membership.
   projectRepoWorktrees?: Record<string, HermesGitWorktree[]>
@@ -163,7 +177,7 @@ interface SidebarSessionsSectionProps {
   // orderRowsWithinGroups). Chronology decides the groups; this decides the
   // sequence inside one, so a reorder no longer costs the whole list its
   // dividers. Pinned passes nothing — its rows arrive in pin order already.
-  manualOrderIds?: string[]
+  manualOrderIds?: readonly string[]
   // The flat session list is the only hand-reorderable surface (grouped/project
   // views sort deterministically), so it owns the one ReorderableList.
   onReorderSessions?: (ids: string[]) => void
@@ -223,6 +237,7 @@ export function SidebarSessionsSection({
   projectsLoading = false,
   onEnterProject,
   projectContent,
+  projectContentPaging,
   projectRepoWorktrees,
   liveSessions,
   removedSessionIds,
@@ -249,7 +264,7 @@ export function SidebarSessionsSection({
   const nodeOpen = useStore($sidebarWorkspaceNodeOpen)
   const isListGroupOpen = useCallback((key: string) => nodeOpen[listGroupNodeId(key)] ?? true, [nodeOpen])
   const sectionOpen = collapsible ? open : true
-  const hasGroupedSessions = Boolean(groups?.some(group => group.sessions.length > 0))
+  const hasGroupedSessions = Boolean(groups?.some(group => group.sessions.length > 0 || group.mode === 'profile'))
   // A defined project list is itself content (even an empty project should
   // render as a drill-in row so the user can see it exists).
   const hasProjectOverview = Boolean(projectOverview?.length)
@@ -282,10 +297,10 @@ export function SidebarSessionsSection({
         card,
         isPinned: pinned,
         isSelected: session.id === activeSessionId,
-        onArchive: () => onArchiveSession(session.id),
-        onBranch: onBranchSession ? () => onBranchSession(session.id, session.profile) : undefined,
-        onDelete: () => onDeleteSession(session.id),
-        onPin: () => onTogglePin(sessionPinId(session)),
+        onArchive: () => onArchiveSession(session.id, session),
+        onBranch: onBranchSession ? () => onBranchSession(session.id, session.profile, session) : undefined,
+        onDelete: () => onDeleteSession(session.id, session),
+        onPin: () => onTogglePin(sessionPinId(session), session),
         onToggleUnread: () => onToggleUnread(session.id),
         onResume: () => onResumeSession(session.id, session),
         reorderable: draggable && !branchStem,
@@ -489,9 +504,7 @@ export function SidebarSessionsSection({
   if (showProjectsSkeleton) {
     inner = <SidebarSessionSkeletons />
   } else if (projectContent) {
-    // Entered a project: the back row is always present, then either the
-    // (overlay-aware) content or a clean empty state — never a bare spinner or a
-    // blank pane while lanes hydrate.
+    // Entered a project: back row + overlay-aware content or empty state.
     inner = (
       <>
         {projectBackRow}
@@ -500,14 +513,13 @@ export function SidebarSessionsSection({
             liveSessions={liveSessions}
             onNewSession={onNewSessionInWorkspace}
             onNewSessionSplit={onNewSessionSplit}
+            paging={projectContentPaging}
             project={projectContent}
             removedSessionIds={removedSessionIds}
             renderRows={renderRowsDated}
             repoWorktrees={projectRepoWorktrees}
           />
-        ) : (
-          emptyState
-        )}
+        ) : emptyState}
       </>
     )
   } else if (showEmptyState) {

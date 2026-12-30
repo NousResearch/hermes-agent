@@ -8,19 +8,15 @@ only exists on the Hermes host.
 from __future__ import annotations
 
 import contextlib
+import threading
+from types import SimpleNamespace
 
 import pytest
 
 from tui_gateway import server
-from hermes_state import SessionDB
-
-
-class _ImmediateThread:
-    def __init__(self, *, target, **_kwargs):
-        self._target = target
-
-    def start(self):
-        self._target()
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_read import session_row
+from tests.fixtures.storage_seed import seed_session
 
 
 @pytest.fixture
@@ -34,9 +30,9 @@ def backend(monkeypatch):
 
 @pytest.fixture
 def db(tmp_path, monkeypatch):
-    db = SessionDB(db_path=tmp_path / "state.db")
+    db = open_persistence(profile_scope(home=tmp_path))
     monkeypatch.setattr(server, "_get_db", lambda: db)
-    monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
+    monkeypatch.setattr(server, "_persist_session_git_meta", lambda *_args: None)
     monkeypatch.setattr(server.git_probe, "branch", lambda _cwd: None)
     monkeypatch.setattr(server.git_probe, "common_repo_root", lambda _cwd: None)
     yield db
@@ -45,7 +41,7 @@ def db(tmp_path, monkeypatch):
 
 @pytest.fixture
 def resume_db(db, monkeypatch, tmp_path):
-    """``session.resume`` against the real SessionDB, agent build and side schedulers off."""
+    """``session.resume`` against the real store, agent build and side schedulers off."""
     for name, value in {
         "_resolve_model": lambda: "test-model",
         "_enable_gateway_prompts": lambda: None,
@@ -128,7 +124,7 @@ def test_named_profile_resume_does_not_adopt_a_root_launch_dir(db):
     profile.mkdir(parents=True, exist_ok=True)
     (profile / "config.yaml").write_text("terminal:\n  backend: ssh\n")
     stale = _hermes_home_subdir("home")
-    db.create_session("named", source="tui", model="m", cwd=stale)
+    seed_session(db, "named", "tui", model="m", cwd=stale)
     session = {"session_key": "named", "source": "tui", "cwd": "~", "profile_home": str(profile)}
     server._sessions["sid-named"] = session
     try:
@@ -142,17 +138,17 @@ def test_named_profile_resume_does_not_adopt_a_root_launch_dir(db):
 def test_resume_leaves_a_set_aside_row_unchanged(backend, db):
     """With ``terminal.cwd`` set the session falls back to it as explicit; the stored row is still not rewritten."""
     stale = _hermes_home_subdir("home")
-    db.create_session("aside", source="tui", model="m", cwd=stale)
+    seed_session(db, "aside", "tui", model="m", cwd=stale)
     session = _hydrate(db, "aside", {"session_key": "aside", "source": "tui", "cwd": "/remote/default", "explicit_cwd": True})
     assert session["cwd"] == "/remote/default"
-    assert db.get_session("aside")["cwd"] == stale
+    assert session_row(db, "aside")["cwd"] == stale
 
 
 @pytest.mark.parametrize("stored", ["~", "~/proj"])
 def test_resume_keeps_a_remote_tilde_cwd_when_home_is_inside_hermes_home(backend, db, monkeypatch, tmp_path, stored):
     """The Docker image's HOME (``/opt/data/home``) sits inside HERMES_HOME; ``~`` still names the REMOTE home."""
     monkeypatch.setenv("HOME", _hermes_home_subdir("home"))
-    db.create_session("tilde", source="tui", model="m", cwd=stored)
+    seed_session(db, "tilde", "tui", model="m", cwd=stored)
     session = _hydrate(db, "tilde", {"session_key": "tilde", "source": "tui", "cwd": str(tmp_path)})
 
     assert session["cwd"] == stored
@@ -162,16 +158,16 @@ def test_resume_keeps_a_remote_tilde_cwd_when_home_is_inside_hermes_home(backend
 def test_resume_does_not_adopt_a_stored_hermes_home_cwd(backend, db, tmp_path):
     """The ticket: a row stamped with ``/opt/data/home`` before this rule existed."""
     stale = _hermes_home_subdir("home")
-    db.create_session("legacy", source="tui", model="m", cwd=stale)
+    seed_session(db, "legacy", "tui", model="m", cwd=stale)
     session = _hydrate(db, "legacy", {"session_key": "legacy", "source": "tui", "cwd": str(tmp_path)})
 
     assert session["cwd"] == str(tmp_path)
     assert not session.get("explicit_cwd")
-    assert db.get_session("legacy")["cwd"] == stale  # left as-is: every resume heals it again
+    assert session_row(db, "legacy")["cwd"] == stale  # left as-is: every resume heals it again
 
 
 def test_resume_keeps_a_stored_remote_workspace(backend, db, tmp_path):
-    db.create_session("picked", source="tui", model="m", cwd="/home/me/proj")
+    seed_session(db, "picked", "tui", model="m", cwd="/home/me/proj")
     session = _hydrate(db, "picked", {"session_key": "picked", "source": "tui", "cwd": str(tmp_path)})
 
     assert session["cwd"] == "/home/me/proj"
@@ -179,12 +175,12 @@ def test_resume_keeps_a_stored_remote_workspace(backend, db, tmp_path):
 
 
 def test_resume_without_a_stored_cwd_does_not_persist_the_launch_dir(backend, db, tmp_path):
-    db.create_session("fresh", source="tui", model="m")
+    seed_session(db, "fresh", "tui", model="m")
     session = _hydrate(db, "fresh", {"session_key": "fresh", "source": "tui", "cwd": str(tmp_path)})
 
     assert session["cwd"] == str(tmp_path)
     assert not session.get("explicit_cwd")
-    assert db.get_session("fresh")["cwd"] is None
+    assert session_row(db, "fresh")["cwd"] is None
 
 
 @pytest.mark.parametrize("name", ["local", "docker"])
@@ -192,15 +188,15 @@ def test_host_backends_resume_unchanged(backend, db, tmp_path, name):
     """Docker installs on the local or docker backend keep adopting a stored cwd under HERMES_HOME."""
     backend(name)
     stored = _hermes_home_subdir("home")
-    db.create_session("host", source="tui", model="m", cwd=stored)
+    seed_session(db, "host", "tui", model="m", cwd=stored)
     session = _hydrate(db, "host", {"session_key": "host", "source": "tui", "cwd": str(tmp_path)})
 
     assert session["cwd"] == stored
     assert not session.get("explicit_cwd")
 
-    db.create_session("host-fresh", source="tui", model="m")
+    seed_session(db, "host-fresh", "tui", model="m")
     _hydrate(db, "host-fresh", {"session_key": "host-fresh", "source": "tui", "cwd": str(tmp_path)})
-    assert db.get_session("host-fresh")["cwd"] == str(tmp_path)
+    assert session_row(db, "host-fresh")["cwd"] == str(tmp_path)
 
 
 @pytest.mark.parametrize(("explicit", "expected"), [(False, None), (True, "/home/me/proj")])
@@ -216,11 +212,62 @@ def test_ssh_branch_seed_skips_the_launch_dir(backend, monkeypatch, explicit, ex
     assert seen["cwd"] == expected
 
 
+@pytest.mark.parametrize("explicit", [False, True])
+def test_ssh_branch_keeps_parent_cwd_at_the_time_of_branching(resume_db, monkeypatch, tmp_path, explicit):
+    from tools import terminal_tool
+
+    monkeypatch.setenv("TERMINAL_ENV", "ssh")
+    monkeypatch.setenv("TERMINAL_CWD", "~")
+    monkeypatch.setattr(server, "_start_session_services", lambda *_args: None)
+    monkeypatch.setattr(server, "_make_agent", lambda *_args, **kw: SimpleNamespace(
+        model="test-model", session_id=kw["session_id"], build_cwd=kw["cwd_override"],
+    ))
+
+    cwd = "/remote/project" if explicit else str(tmp_path)
+    stored_cwd = cwd if explicit else None
+    parent = {
+        "session_key": "parent-branch", "source": "tui", "cwd": cwd, "explicit_cwd": explicit,
+        "agent": SimpleNamespace(model="test-model"), "running": False,
+        "history": [{"role": "user", "content": "branch this"}], "history_lock": threading.Lock(),
+    }
+    seed_session(resume_db, parent["session_key"], "tui", model="test-model", cwd=stored_cwd)
+    monkeypatch.setitem(server._sessions, "parent-live", parent)
+
+    persist = server._persist_branch
+    child_key = None
+
+    def persist_then_move(db, key, *args, **kwargs):
+        nonlocal child_key
+        child_key = key
+        persist(db, key, *args, **kwargs)
+        server._set_session_cwd(parent, "/remote/other-project")
+
+    monkeypatch.setattr(server, "_persist_branch", persist_then_move)
+    try:
+        reply = server.handle_request({
+            "id": "branch", "method": "session.branch",
+            "params": {"session_id": "parent-live", "name": "child"},
+        })
+        assert "error" not in reply, reply
+        result = reply["result"]
+        child = server._sessions[result["session_id"]]
+        assert parent["cwd"] == "/remote/other-project"
+        assert child["agent"].build_cwd == cwd
+        assert child["cwd"] == cwd
+        assert child["explicit_cwd"] is explicit
+        assert session_row(resume_db, result["stored_session_id"])["cwd"] == stored_cwd
+        assert terminal_tool.resolve_task_overrides(result["stored_session_id"])["cwd"] == (cwd if explicit else "~")
+    finally:
+        terminal_tool.clear_task_env_overrides(parent["session_key"])
+        if child_key is not None:
+            terminal_tool.clear_task_env_overrides(child_key)
+
+
 KEY = "20261003_120000_c0ffee"
 
 
 def test_session_resume_does_not_adopt_a_stored_hermes_home_cwd(backend, resume_db, tmp_path):
-    resume_db.create_session(KEY, source="tui", model="test-model", cwd=_hermes_home_subdir("home"))
+    seed_session(resume_db, KEY, "tui", model="test-model", cwd=_hermes_home_subdir("home"))
     live = _resume_live(KEY)
 
     assert live["cwd"] == str(tmp_path)
@@ -228,7 +275,7 @@ def test_session_resume_does_not_adopt_a_stored_hermes_home_cwd(backend, resume_
 
 
 def test_session_resume_keeps_a_stored_remote_workspace(backend, resume_db):
-    resume_db.create_session(KEY, source="tui", model="test-model", cwd="/home/me/proj")
+    seed_session(resume_db, KEY, "tui", model="test-model", cwd="/home/me/proj")
     live = _resume_live(KEY)
 
     assert live["cwd"] == "/home/me/proj"
@@ -239,7 +286,7 @@ def test_session_resume_keeps_a_stored_remote_workspace(backend, resume_db):
 def test_session_resume_on_host_backends_unchanged(backend, resume_db, name):
     backend(name)
     stored = _hermes_home_subdir("home")
-    resume_db.create_session(KEY, source="tui", model="test-model", cwd=stored)
+    seed_session(resume_db, KEY, "tui", model="test-model", cwd=stored)
     live = _resume_live(KEY)
 
     assert live["cwd"] == stored

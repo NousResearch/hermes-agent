@@ -3,9 +3,16 @@
 The owner reserves identity before construction. Closing the local store remains
 separate from ending its session and settling execution (including deferred work).
 """
+from typing import Any
 
 
 class RuntimeSessionLifecycleMixin:
+    # Set by ``RuntimeSessionStore`` at construction and on each adoption.
+    rpc: Any
+    scope: dict[str, Any]
+    turn_clock: bool
+    compression_count: bool
+
     def create_session(self, session_id, source, *, model=None, model_config=None,
                        system_prompt=None, user_id=None, session_key=None, chat_id=None,
                        chat_type=None, thread_id=None, parent_session_id=None, cwd=None,
@@ -47,9 +54,18 @@ class RuntimeSessionLifecycleMixin:
     def get_next_title_in_lineage(self, base_title):
         return self._apply('session.next_title', {'base_title': base_title})['value']
 
-    def touch_session_activity(self, session_id, ts=None, *, description=None, provenance=None):
+    def touch_session_activity(self, session_id, ts=None, *, description=None, provenance=None, turn_started_at=None):
         self._session(session_id)
-        self._apply('session.activity', {'ts': ts, 'description': description, 'provenance': provenance})
+        clock = {'turn_started_at': turn_started_at} if turn_started_at is not None and self.owner_takes_turn_clock() else {}
+        self._apply('session.activity', {'ts': ts, 'description': description, 'provenance': provenance, **clock})
+
+    def owner_takes_turn_clock(self):
+        # As ``owner_takes_compaction_prompt``: a restarted owner this worker never adopted has advertised nothing.
+        return self.turn_clock and getattr(self.rpc, 'successor_epoch', None) in (None, self.scope.get('epoch'))
+
+    def owner_takes_compression_count(self):
+        # The same rule: only an owner this worker adopted can have advertised the ``compression.count`` receipt.
+        return self.compression_count and getattr(self.rpc, 'successor_epoch', None) in (None, self.scope.get('epoch'))
 
     def clear_session_activity_labels(self, session_id):
         self._session(session_id)
@@ -73,9 +89,12 @@ class RuntimeSessionLifecycleMixin:
         return self._apply('session.message_api_content',
                            {'row_id': row_id, 'content': content, 'api_content': api_content})['value']
 
-    def set_user_message_content(self, session_id, row_id, content):
+    def set_user_message_content(self, session_id, row_id, content, display_metadata=None):
         self._session(session_id)
-        return self._apply('session.user_content', {'row_id': row_id, 'content': content})['value']
+        payload = {'row_id': row_id, 'content': content}
+        if display_metadata is not None:
+            payload['display_metadata'] = display_metadata
+        return self._apply('session.user_content', payload)['value']
 
     def end_session(self, session_id, end_reason):
         self._session(session_id)

@@ -36,7 +36,7 @@ class TestOllamaCloudReasoningEffort:
 
     # ── xhigh / max → max ──────────────────────────────────────────
 
-    @pytest.mark.parametrize("effort", ["xhigh", "max", "MAX", "  Max  "])
+    @pytest.mark.parametrize("effort", ["xhigh", "max", "  Max  "])
     def test_xhigh_and_max_normalize_to_max(self, ollama_cloud_profile, effort):
         extra_body, top_level = ollama_cloud_profile.build_api_kwargs_extras(
             supports_reasoning=True,

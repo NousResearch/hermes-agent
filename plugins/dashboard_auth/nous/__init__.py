@@ -6,14 +6,18 @@ when a client_id (``dashboard.oauth.client_id`` / ``HERMES_DASHBOARD_OAUTH_CLIEN
 Portal JWKS with ``aud`` = bare client_id. Portal issues a 24h *rotating* refresh token with
 reuse detection: the middleware MUST persist ``Session.refresh_token`` back to the cookie on
 every refresh or the next refresh replays a rotated token and revokes the whole session.
+
+While the gateway serves the Webapp, its sign-in uses the client Web Access registered for the
+Webapp instead of the configured one (``hermes_cli.dashboard_auth.listener_client``).
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Optional
 
-from hermes_cli.dashboard_auth import LoginStart, ProviderError, Session
+from hermes_cli.dashboard_auth import (
+    InvalidCodeError, LoginStart, ProviderError, Session, TokenPrincipal, listener_client)
 from plugins.dashboard_auth._shared import (
     DEFAULT_TOKEN_LEEWAY_SECONDS,
     JwtOAuthProvider,
@@ -36,6 +40,12 @@ _DEFAULT_PORTAL_URL = "https://portal.nousresearch.com"
 _SCOPE = "agent_dashboard:access"  # contract C3
 _EXPECTED_CONTRACT_VERSION = 1  # contract C11
 
+#: ``sid`` prefixes of the sessions the Portal's token exchange (RFC 8693) opens for its native apps:
+#: Hermes Desktop and the Hermes mobile apps. A browser login's auth-code grant carries ``acg_``.
+_NATIVE_APP_SID_PREFIXES = ("hdk_", "hmb_")
+#: The auth-code grant's session: a browser login on this listener can hold its token.
+_BROWSER_LOGIN_SID_PREFIX = "acg_"
+
 LAST_SKIP_REASON: str = ""  # cleared on every register() so restarts don't leak stale reasons
 
 
@@ -44,6 +54,9 @@ class NousDashboardAuthProvider(JwtOAuthProvider):
 
     name = "nous"
     display_name = "Nous Research"
+    supports_peer_pass = True
+    single_account = True  # Portal admits only the account that registered this agent client
+    _warned_foreign_pass = False  # issued_to_native_app's one WARNING per provider
 
     def __init__(self, *, client_id: str, portal_url: str, token_leeway: float = DEFAULT_TOKEN_LEEWAY_SECONDS) -> None:
         # Defense-in-depth: register() filters too, but a malformed id must never construct a provider.
@@ -95,16 +108,72 @@ class NousDashboardAuthProvider(JwtOAuthProvider):
 
 
     def _claims_for(self, access_token: str) -> dict[str, Any]:
+        # Every dashboard grant mints ``agent_dashboard:access``. A token for this agent without it,
+        # a peer pass or one minted for another purpose with no ``scope`` claim, is no dashboard session.
+        claims = self._agent_claims(access_token)
+        if _SCOPE not in _scopes(claims):
+            raise InvalidCodeError(f"token does not grant {_SCOPE}")
+        return claims
+
+    def issued_to_native_app(self, *, token: str) -> bool:
+        """A Portal machine pass: minted by the token exchange for a native app (``sid`` of a Desktop
+        or mobile session) or derived from a Hermes install's login (the RFC 8693 ``act`` claim). A
+        browser login's token (``sid`` ``acg_``, the auth-code grant) is never one, whatever else it
+        carries. Read from the UNVERIFIED claims: this only admits the token, ``verify_session``
+        verifies it."""
+        import jwt  # lazy, as verify_jwt
+
+        try:
+            claims = jwt.decode(token, options={"verify_signature": False})
+        except jwt.InvalidTokenError:
+            return False
+        sid = claims.get("sid")
+        sid = sid if isinstance(sid, str) else ""
+        if sid.startswith(_BROWSER_LOGIN_SID_PREFIX):
+            return False
+        if not (sid.startswith(_NATIVE_APP_SID_PREFIXES) or isinstance(claims.get("act"), dict)):
+            return False
+        # Only a pass THIS provider would verify: another stacked session provider's browser login
+        # with a look-alike sid or ``act`` must not be admitted here and then verified elsewhere.
+        audience = claims.get("aud")
+        audiences = audience if isinstance(audience, list) else [audience]
+        if claims.get("iss") == self._portal_url and self._client_id in audiences:
+            return True
+        # Refused before verify_jwt, whose "Audience doesn't match" would otherwise say why: a
+        # mis-set client_id or portal URL refuses every pass, so say so (once, no token content).
+        if not self._warned_foreign_pass:
+            self._warned_foreign_pass = True
+            logger.warning(
+                "%s: refused a Portal machine pass issued for another portal or machine; this "
+                "listener accepts iss=%s aud=%s (check the Nous provider's portal_url/client_id)",
+                _TAG, self._portal_url, self._client_id)
+        return False
+
+    def verify_peer_pass(self, *, token: str) -> Optional[TokenPrincipal]:
+        try:
+            claims = self._agent_claims(token)
+        except InvalidCodeError:
+            return None
+        user_id = str(claims.get("sub") or "")
+        if not user_id:
+            return None
+        return TokenPrincipal(principal=user_id, provider=self.name, scopes=tuple(sorted(_scopes(claims))))
+
+    def _agent_claims(self, access_token: str) -> dict[str, Any]:
+        """Claims of a Portal access token minted for this agent, whatever it grants."""
         claims = verify_jwt(
             access_token, self._get_jwks_client(), algorithms=["RS256"],
             audience=self._client_id,  # contract C2: bare client_id
             issuer=self._portal_url, label="access token", leeway=self._token_leeway)
         # Contract C9: agent_instance_id is "should" not "must" — tolerated when absent
-        # (the aud check already binds the token to this instance).
+        # (the aud check already binds the token to this instance). A token for another
+        # instance is not ours, like a foreign aud: a rejection, never a 503.
         token_instance_id = claims.get("agent_instance_id")
         if token_instance_id is not None and token_instance_id != self._agent_instance_id:
-            raise ProviderError(
+            raise InvalidCodeError(
                 f"agent_instance_id mismatch: token={token_instance_id!r} vs configured={self._agent_instance_id!r}")
+        # A contract version this agent does not support stays a 503: every token Portal
+        # mints would fail it, so treating it as "not ours" would only log everyone out.
         contract_version = claims.get("oauth_contract_version")
         if contract_version is None:
             logger.warning(
@@ -122,6 +191,11 @@ class NousDashboardAuthProvider(JwtOAuthProvider):
             self.name, claims, access_token=access_token, refresh_token=refresh_token, org_id=str(claims.get("org_id") or ""))
 
 
+def _scopes(claims: dict[str, Any]) -> set[str]:
+    raw = claims.get("scope")
+    return set(raw.split()) if isinstance(raw, str) else set()
+
+
 # ---- Plugin entry point ----
 
 def _load_config_oauth_section() -> dict:
@@ -131,21 +205,23 @@ def _load_config_oauth_section() -> dict:
 def _settings() -> dict:
     """Resolve NousDashboardAuthProvider kwargs; the skip reason names BOTH configuration surfaces."""
     section = _load_config_oauth_section()
+    own = listener_client.current()  # a plugin reload while the listener uses its own client keeps it
+    if own is not None:
+        return {"client_id": own[0], "portal_url": own[1],
+                "token_leeway": parse_leeway(section.get("token_leeway"))}
     client_id = resolve_env_or_cfg("HERMES_DASHBOARD_OAUTH_CLIENT_ID", section.get("client_id", ""))
     portal_url = resolve_env_or_cfg("HERMES_DASHBOARD_PORTAL_URL", section.get("portal_url", "")) or _DEFAULT_PORTAL_URL
     if not client_id:
         raise SkipRegistration(
             "HERMES_DASHBOARD_OAUTH_CLIENT_ID is not set (and dashboard.oauth.client_id "
-            "in config.yaml is empty). The Nous Portal provisions this env var (shape "
-            "'agent:{instance_id}') when it deploys a Hermes Agent instance — set it to "
-            "your provisioned client id (either as an env var or under "
-            "dashboard.oauth.client_id in config.yaml), or pass --insecure to skip the "
-            "OAuth gate entirely.")
+            "in config.yaml is empty). Run `hermes webapp register` to register a Nous Portal "
+            "OAuth client for the Webapp, or set an 'agent:{instance_id}' client id via "
+            "HERMES_DASHBOARD_OAUTH_CLIENT_ID or dashboard.oauth.client_id in config.yaml.")
     if not client_id.startswith("agent:"):
         raise SkipRegistration(
             f"HERMES_DASHBOARD_OAUTH_CLIENT_ID={client_id!r} doesn't match the contract "
-            f"shape 'agent:{{instance_id}}'. The Nous Portal provisions this value at deploy "
-            f"time; check your Fly app's secrets or override with the value from the Portal admin UI.",
+            "shape 'agent:{instance_id}'. Run `hermes webapp register` or set a valid "
+            "client id from the Nous Portal.",
             level="warning")
     return {"client_id": client_id, "portal_url": portal_url,
             # Clock-skew tolerance for access-token exp/nbf/iat (config.yaml only; default 60s, 0 = strict).
@@ -155,9 +231,24 @@ def _settings() -> dict:
 def register(ctx) -> None:
     """Register ``NousDashboardAuthProvider`` when a client_id is configured."""
     global LAST_SKIP_REASON
+    listener_client.offer(_swap_provider)
     LAST_SKIP_REASON = ""
     kwargs, LAST_SKIP_REASON = register_provider(ctx, logger, _TAG, NousDashboardAuthProvider, _settings)
     if kwargs is not None:
         logger.info(
             "dashboard-auth-nous: registered provider (client_id=%s, portal=%s, token_leeway=%ss)",
             kwargs["client_id"], kwargs["portal_url"], kwargs["token_leeway"])
+
+
+def _swap_provider() -> Callable[[], None]:
+    """Put a provider on the listener's own client (``listener_client.use`` has made it current) in
+    place of the registered one; the returned undo puts that one, or none, back."""
+    from hermes_cli.dashboard_auth.registry import (
+        register_global_provider, restore_registration, snapshot_registration)
+
+    previous = snapshot_registration(NousDashboardAuthProvider.name)
+    provider = NousDashboardAuthProvider(**_settings())
+    register_global_provider(provider)
+    def _teardown() -> None:
+        restore_registration(NousDashboardAuthProvider.name, provider, previous)
+    return _teardown

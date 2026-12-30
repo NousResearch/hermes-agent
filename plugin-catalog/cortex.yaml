@@ -1,0 +1,21 @@
+name: cortex
+title: Cortex
+repo: https://github.com/leesummerdesigns/cortex
+sha: 484d3918223a8809686fdccbe0cb741d604fbe5d
+subdir: integrations/hermes
+version: "1.0.0"
+description: "Memory provider for Cortex, a free and open-source Mac app that turns a folder of Markdown notes (an Obsidian vault works as is) into memory for AI tools. Loads your core notes and active persona in every session, recalls matching notes before each reply, and proposes new memories you review in the app. Requires Cortex installed and opened once (macOS 15 or later). Disclosure — Core, persona and recalled notes enter the conversation sent to your model provider. The separately installed Cortex Mac helper logs searches locally, can change the shared persona immediately and may download Apple language assets on first use. runs the helper Cortex installs in ~/Library/Application Support/Cortex/bin while a session is open and reads Cortex's preferences file to find the vault; the plugin makes no network calls, but core notes and recalled notes become part of the conversation your model provider receives. Messaging access is limited to direct messages from accounts you list; group chats get nothing, cron jobs get nothing unless you allow read-only access."
+maintainer: leesummerdesigns
+tier: community
+category: memory
+requires_hermes: ">=1.1.0"
+platforms: [macos]
+docs_url: https://github.com/leesummerdesigns/cortex/blob/484d3918223a8809686fdccbe0cb741d604fbe5d/integrations/hermes/README.md
+screenshots:
+  - https://raw.githubusercontent.com/leesummerdesigns/cortex/484d3918223a8809686fdccbe0cb741d604fbe5d/.github/map-recall.jpg
+  - https://raw.githubusercontent.com/leesummerdesigns/cortex/484d3918223a8809686fdccbe0cb741d604fbe5d/.github/map.jpg
+capabilities:
+  provides_tools: [cortex_read_note, cortex_recall, cortex_remember, cortex_switch_persona]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

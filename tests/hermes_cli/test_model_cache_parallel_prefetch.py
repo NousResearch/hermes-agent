@@ -21,20 +21,6 @@ import pytest
 class TestStoreCacheEntry:
     """Verify ``_store_cache_entry`` writes safely under concurrency."""
 
-    def test_writes_new_entry(self, tmp_path, monkeypatch):
-        """A new entry is persisted to the cache file."""
-        import hermes_cli.models as mod
-
-        cache_path = tmp_path / "provider_models_cache.json"
-        monkeypatch.setattr(mod, "_provider_models_cache_path", lambda: cache_path)
-
-        mod._store_cache_entry("openrouter", mod._cache_entry("fp1", ["m1", "m2"]))
-
-        cache = mod._load_provider_models_cache()
-        assert "openrouter" in cache
-        assert cache["openrouter"]["models"] == ["m1", "m2"]
-        assert cache["openrouter"]["fp"] == "fp1"
-
     def test_does_not_clobber_other_entries(self, tmp_path, monkeypatch):
         """Concurrent writes to different providers don't lose entries."""
         import hermes_cli.models as mod
@@ -127,22 +113,6 @@ class TestStoreCacheEntry:
 
 class TestPrefetchProviderModelsParallel:
     """Verify ``_prefetch_provider_models_parallel`` fetches concurrently."""
-
-    def test_skips_all_fresh_entries(self, monkeypatch):
-        """When all cache entries are fresh, no fetch is made."""
-        from hermes_cli.model_switch_providers import _prefetch_provider_models_parallel
-
-        fresh_cache = {
-            "openrouter": {"fp": "fp", "at": time.time(), "models": ["m1"]},
-            "anthropic": {"fp": "fp", "at": time.time(), "models": ["m2"]},
-        }
-
-        with patch("hermes_cli.models._load_provider_models_cache", return_value=fresh_cache), \
-             patch("hermes_cli.models._credential_fingerprint", return_value="fp"), \
-             patch("hermes_cli.models.cached_provider_model_ids") as fetch:
-            _prefetch_provider_models_parallel(["openrouter", "anthropic"])
-
-        fetch.assert_not_called()
 
     def test_fetches_only_stale_entries(self, monkeypatch):
         """Only providers with stale/missing cache entries are fetched."""

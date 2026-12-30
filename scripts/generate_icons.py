@@ -43,7 +43,7 @@ fitted face and hair stay fixed. Standalone wordmarks remain centered.
 
 GENERATED OUTPUTS ARE COMMITTED. Regular builds and installs consume them and
 never render; flavored release bundles (canary/commit) render to a product dir.
-icons-freshness-check.yml regenerates, runs --check, and fails on any diff.
+The icon step of repo-guards.yml regenerates, runs --check, and fails on any diff.
 
 Rendering: resvg (resvg-py) for SVG -> PNG fidelity at every size.
 Containers: Pillow for multi-size .ico and .icns.
@@ -78,15 +78,15 @@ Outputs (99 files):
   apps/bootstrap-installer/src-tauri/icons/icon.ico        16,32,64,128,256
   apps/bootstrap-installer/src-tauri/icons/icon.icns       16..1024
   apps/bootstrap-installer/public/nous-girl.png   256x256 squircle mark (light)
-  website/static/img/logo.png                     1772x1799 girl alone, transparent (light)
-  website/static/img/logo-dark.png                1772x1799 girl alone, transparent (dark)
-  website/static/img/nous-logo.png                150x150 on white (opaque)
-  website/static/img/nous-logo-dark.png           150x150 on #0d1117 (opaque)
-  website/static/img/favicon-16x16.png            16x16
-  website/static/img/favicon-32x32.png            32x32
-  website/static/img/apple-touch-icon.png         180x180
-  website/static/img/favicon.ico                  16,32,48
-  website/static/img/favicon.svg                  copy of the light master
+  apps/docs/public/img/logo.png                     1772x1799 girl alone, transparent (light)
+  apps/docs/public/img/logo-dark.png                1772x1799 girl alone, transparent (dark)
+  apps/docs/public/img/nous-logo.png                150x150 on white (opaque)
+  apps/docs/public/img/nous-logo-dark.png           150x150 on #0d1117 (opaque)
+  apps/docs/public/img/favicon-16x16.png            16x16
+  apps/docs/public/img/favicon-32x32.png            32x32
+  apps/docs/public/img/apple-touch-icon.png         180x180
+  apps/docs/public/img/favicon.ico                  16,32,48
+  apps/docs/public/img/favicon.svg                  copy of the light master
   web/public/favicon.ico                          16,32,48
 """
 
@@ -102,7 +102,8 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from PIL import Image
+from defusedxml import ElementTree as SafeET
+from PIL import IcnsImagePlugin, IcoImagePlugin, Image
 
 try:
     import resvg_py
@@ -116,9 +117,10 @@ except ImportError:
 # on the runtime dependencies without the application package installed
 # (Docker, bundles). tests/scripts/test_icon_flavors.py pins it to the canonical one.
 _CANARY_TAG_RE = re.compile(
-    r"^v(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
-    r"\+canary\.20\d{6}T\d{6}Z$"
+    r"^canary\.(?P<stamp>20\d{6}T\d{6}Z)-v(?P<core>(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$"
 )
+# Commit claims use the same stamped grammar, but retain the SHA badge identity.
+_COMMIT_TAG_RE = re.compile(_CANARY_TAG_RE.pattern.replace("canary", "commit"))
 
 # The nous dark background (#0d1117) — fixed dark tile/background everywhere.
 DARK_HEX = "#0d1117"
@@ -233,13 +235,13 @@ CHECK_SIZES: dict[str, tuple[str, tuple[int, int]]] = {
     "apps/bootstrap-installer/src-tauri/icons/128x128.png": ("PNG", (128, 128)),
     "apps/bootstrap-installer/src-tauri/icons/128x128@2x.png": ("PNG", (256, 256)),
     "apps/bootstrap-installer/public/nous-girl.png": ("PNG", (256, 256)),
-    "website/static/img/logo.png": ("PNG", (1772, 1799)),
-    "website/static/img/logo-dark.png": ("PNG", (1772, 1799)),
-    "website/static/img/nous-logo.png": ("PNG", (150, 150)),
-    "website/static/img/nous-logo-dark.png": ("PNG", (150, 150)),
-    "website/static/img/favicon-16x16.png": ("PNG", (16, 16)),
-    "website/static/img/favicon-32x32.png": ("PNG", (32, 32)),
-    "website/static/img/apple-touch-icon.png": ("PNG", (180, 180)),
+    "apps/docs/public/img/logo.png": ("PNG", (1772, 1799)),
+    "apps/docs/public/img/logo-dark.png": ("PNG", (1772, 1799)),
+    "apps/docs/public/img/nous-logo.png": ("PNG", (150, 150)),
+    "apps/docs/public/img/nous-logo-dark.png": ("PNG", (150, 150)),
+    "apps/docs/public/img/favicon-16x16.png": ("PNG", (16, 16)),
+    "apps/docs/public/img/favicon-32x32.png": ("PNG", (32, 32)),
+    "apps/docs/public/img/apple-touch-icon.png": ("PNG", (180, 180)),
 }
 
 # (relpath, kind, arg)
@@ -279,15 +281,15 @@ TARGETS: list[tuple[str, str, object]] = [
     ("apps/bootstrap-installer/src-tauri/icons/icon.icon/Assets/art-dark.png", "icon_art", "white"),
     ("apps/bootstrap-installer/src-tauri/icons/icon.icon/Assets/mono.png", "icon_mono", None),
     ("apps/bootstrap-installer/public/nous-girl.png", "girl_light", 256),
-    ("website/static/img/logo.png", "logo", None),
-    ("website/static/img/logo-dark.png", "logo_dark", None),
-    ("website/static/img/nous-logo.png", "png_white", 150),
-    ("website/static/img/nous-logo-dark.png", "png_dark_white", 150),
-    ("website/static/img/favicon-16x16.png", "png", 16),
-    ("website/static/img/favicon-32x32.png", "png", 32),
-    ("website/static/img/apple-touch-icon.png", "png", 180),
-    ("website/static/img/favicon.ico", "ico", [16, 32, 48]),
-    ("website/static/img/favicon.svg", "svg_copy", None),
+    ("apps/docs/public/img/logo.png", "logo", None),
+    ("apps/docs/public/img/logo-dark.png", "logo_dark", None),
+    ("apps/docs/public/img/nous-logo.png", "png_white", 150),
+    ("apps/docs/public/img/nous-logo-dark.png", "png_dark_white", 150),
+    ("apps/docs/public/img/favicon-16x16.png", "png", 16),
+    ("apps/docs/public/img/favicon-32x32.png", "png", 32),
+    ("apps/docs/public/img/apple-touch-icon.png", "png", 180),
+    ("apps/docs/public/img/favicon.ico", "ico", [16, 32, 48]),
+    ("apps/docs/public/img/favicon.svg", "svg_copy", None),
     ("web/public/favicon.ico", "ico", [16, 32, 48]),
 ]
 
@@ -362,7 +364,7 @@ def background_inner(art: IconArt, name: str) -> tuple[str, int, int]:
     if art.colors:
         text = text.replace('fill="#ffffff"', f'fill="{art.colors[0]}"')
         text = text.replace(f'fill="{DARK_HEX}"', f'fill="{art.colors[1]}"')
-    root = ET.fromstring(text)
+    root = SafeET.fromstring(text)
     m = re.fullmatch(r"0 0 (\d+(?:\.\d+)?) (\d+(?:\.\d+)?)", root.get("viewBox", ""))
     assert m, f"cannot parse viewBox of {name}"
     w, h = float(m.group(1)), float(m.group(2))
@@ -461,7 +463,7 @@ def portrait_layer(art: IconArt, girl: str, bg: str, join_bottom: float) -> ET.E
     """The registered girl with her lowest nodes dragged down to `join_bottom`
     (the border's inner edge) so hair meets the ring instead of floating."""
     box = GIRL_BOXES[bg]
-    portrait = ET.fromstring(girl_layer(art, girl, box, align="xMidYMax"))
+    portrait = SafeET.fromstring(girl_layer(art, girl, box, align="xMidYMax"))
     _, y, portrait_width, portrait_height = box
     _, by, bw, bh = girl_bbox(art, girl)
     scale = min(portrait_width / bw, portrait_height / bh)
@@ -479,7 +481,7 @@ def compose_svg(art: IconArt, girl: str, bg: str, *, badge: bool = True) -> str:
     coordinate space (resvg scales to whatever output size is requested, so
     the composition is size-agnostic — no manual box scaling)."""
     inner, w, h = background_inner(art, bg)
-    background = ET.fromstring(f"<g>{inner}</g>")
+    background = SafeET.fromstring(f"<g>{inner}</g>")
     tile = background.find("{http://www.w3.org/2000/svg}rect")
     assert tile is not None, f"no background rectangle in {bg}"
     geometry = {key: float(tile.attrib[key]) for key in ("x", "y", "width", "height", "rx")}
@@ -859,7 +861,7 @@ def build_art(source: Path) -> tuple[IconArt, IconArt]:
     tag = os.environ.get("HERMES_PAYLOAD_TAG", "")
     commit = os.environ.get("HERMES_BUILD_COMMIT", "")
     if commit:
-        if tag:
+        if tag and not _COMMIT_TAG_RE.fullmatch(tag):
             raise ValueError("Commit builds cannot also select HERMES_PAYLOAD_TAG")
         if not re.fullmatch(r"[a-f0-9]{40}", commit):
             raise ValueError("HERMES_BUILD_COMMIT requires an exact full 40-character SHA")
@@ -867,6 +869,40 @@ def build_art(source: Path) -> tuple[IconArt, IconArt]:
     if _CANARY_TAG_RE.match(tag.strip()):
         return art, IconArt(source, colors=("#f5cc32", "#443808"))
     return art, art
+
+
+TEXT_KINDS = frozenset({"svg", "svg_dark", "svg_copy", "icon_manifest"})
+
+
+def decoded_frames(data: bytes) -> list[tuple]:
+    """Every frame of a PNG/ICO/ICNS as (format, size, mode, palette, transparency, pixels)."""
+    im = Image.open(io.BytesIO(data))
+    if isinstance(im, IcoImagePlugin.IcoImageFile):
+        frames = [im.ico.getimage(size) for size in sorted(im.ico.sizes())]
+    elif isinstance(im, IcnsImagePlugin.IcnsImageFile):
+        frames = [im.icns.getimage(size) for size in sorted(im.icns.itersizes())]
+    else:
+        frames = [im]
+    return [(im.format, f.size, f.mode, f.getpalette(), f.info.get("transparency"), f.tobytes()) for f in frames]
+
+
+def write_target(path: Path, kind: str, data: bytes) -> None:
+    """Write `data`, unless the file already holds the same decoded image.
+
+    The PNG streams Pillow's bundled zlib-ng emits are not reproducible on CI
+    runners: one Repository guards run re-encoded the committed
+    128x128@2x.png (11953 -> 11969 bytes) while its byte-identical twin
+    nous-girl.png, rendered from the same SVG at the same size in the same
+    process, came out unchanged. The decoded image is the contract.
+    """
+    if kind not in TEXT_KINDS and path.is_file():
+        old = path.read_bytes()
+        try:
+            if old == data or decoded_frames(old) == decoded_frames(data):
+                return
+        except (OSError, ValueError):
+            pass  # an unreadable file on disk is replaced; a bad `data` fails verify
+    path.write_bytes(data)
 
 
 def cmd_write(source: Path, out: Path) -> int:
@@ -879,7 +915,7 @@ def cmd_write(source: Path, out: Path) -> int:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             selected = desktop_art if rel.startswith("apps/desktop/") else art
-            path.write_bytes(target_bytes(selected, kind, arg))
+            write_target(path, kind, target_bytes(selected, kind, arg))
             written += 1
         except Exception as exc:
             failures += 1

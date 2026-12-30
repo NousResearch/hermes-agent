@@ -1,9 +1,17 @@
 import { act, cleanup, render } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { useLayoutEffect } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
+import type { HermesConnection } from '@/global'
+import {
+  $connection,
+  $selectedStoredSessionId,
+  forgetSessionOwnerHintsForSession,
+  setSessionOwnerHint
+} from '@/store/session'
 
-import { __resetBackendSkinSync } from './backend-sync'
+import { $backendCustomCSS, __resetBackendSkinSync } from './backend-sync'
 import { modePref, skinPref, ThemeProvider, useTheme } from './context'
 import { midnightTheme } from './presets'
 import { requestMode, requestTheme } from './request'
@@ -64,6 +72,123 @@ describe('requestTheme', () => {
 
     expect(ctx.mode).toBe('dark')
     expect(modePref.resolve('default')).toBe('dark')
+  })
+
+  it('keeps a request with the chat that received it if focus moves before the next paint', () => {
+    const home = 'saved-home-chat'
+    const work = 'saved-work-chat'
+    setSessionOwnerHint(home, { connectionId: 'local', profile: 'home', targetProfile: 'home' })
+    setSessionOwnerHint(work, { connectionId: 'local', profile: 'work', targetProfile: 'work' })
+    skinPref.assign('home', 'noir')
+    modePref.assign('home', 'light')
+    skinPref.assign('work', 'mono')
+    modePref.assign('work', 'light')
+
+    try {
+      $selectedStoredSessionId.set(home)
+      renderProbe()
+      act(() => {
+        requestTheme('midnight')
+        requestMode('dark')
+        $selectedStoredSessionId.set(work)
+      })
+
+      expect(skinPref.resolve('work')).toBe('mono')
+      expect(modePref.resolve('work')).toBe('light')
+      expect(skinPref.resolve('home')).toBe('midnight')
+      expect(modePref.resolve('home')).toBe('dark')
+    } finally {
+      act(() => $selectedStoredSessionId.set(null))
+      forgetSessionOwnerHintsForSession(home)
+      forgetSessionOwnerHintsForSession(work)
+    }
+  })
+
+  it('paints only the incoming palette when focus and the owner stylesheet change together', () => {
+    const work = 'saved-work-chat'
+    $connection.set({ mode: 'local', sharedPrimary: true } as HermesConnection)
+    setSessionOwnerHint(work, { connectionId: 'local', profile: 'work', targetProfile: 'work' })
+    skinPref.assign('work', 'midnight')
+    skinPref.assign('default', 'noir')
+    modePref.assign('default', 'dark')
+    $backendCustomCSS.set({ noir: 'body { color: red; }' })
+
+    const paints: string[] = []
+    function PaletteReader() {
+      ctx = useTheme()
+      useLayoutEffect(() => {
+        paints.push(cssVar('--theme-background-seed'))
+      })
+
+      return null
+    }
+
+    try {
+      render(
+        <ThemeProvider>
+          <PaletteReader />
+        </ThemeProvider>
+      )
+      paints.length = 0
+      act(() => $selectedStoredSessionId.set(work))
+      expect(ctx.themeName).toBe('midnight')
+      expect(paints).toEqual([ctx.theme.colors.background])
+    } finally {
+      act(() => $selectedStoredSessionId.set(null))
+      forgetSessionOwnerHintsForSession(work)
+      act(() => $connection.set(null))
+    }
+  })
+
+  it('holds transitions through the first paint even between two dark skins', () => {
+    vi.useFakeTimers()
+    try {
+      skinPref.assign('default', 'noir')
+      modePref.assign('default', 'dark')
+      renderProbe()
+      const root = window.document.documentElement
+      delete root.dataset.themeSwitching
+      act(() => ctx.setTheme('midnight'))
+      vi.advanceTimersToNextFrame()
+      expect(root.dataset.themeSwitching).toBeDefined()
+      act(() => ctx.setTheme('noir'))
+      vi.advanceTimersToNextFrame()
+      expect(root.dataset.themeSwitching).toBeDefined()
+      vi.advanceTimersToNextFrame()
+      expect(root.dataset.themeSwitching).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([null, 'noir'])('keeps a late Marketplace pick in Work with fallback %s', fallback => {
+    const work = 'saved-work-chat'
+    $connection.set({ mode: 'local', sharedPrimary: true } as HermesConnection)
+    setSessionOwnerHint(work, { connectionId: 'local', profile: 'work', targetProfile: 'work' })
+    if (fallback) {
+      skinPref.assign('work', 'mono')
+      skinPref.assign('default', fallback)
+    }
+
+    try {
+      $selectedStoredSessionId.set(work)
+      renderProbe()
+      const onInstalled = ctx.setTheme
+      act(() => $selectedStoredSessionId.set(null))
+      const initial = ctx.themeName
+      act(() => onInstalled('midnight'))
+
+      expect(ctx.themeName).toBe(initial)
+      act(() => $selectedStoredSessionId.set(work))
+      expect(ctx.themeName).toBe('midnight')
+      act(() => $selectedStoredSessionId.set(null))
+      expect(ctx.themeName).toBe(initial)
+      expect(skinPref.stored('default')).toBe(fallback)
+    } finally {
+      act(() => $selectedStoredSessionId.set(null))
+      forgetSessionOwnerHintsForSession(work)
+      act(() => $connection.set(null))
+    }
   })
 
   it('refuses a name that does not resolve, leaving the appearance untouched', () => {

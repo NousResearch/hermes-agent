@@ -84,6 +84,8 @@ def _strip_format_characters(text: str) -> str:
     Only ``Cf`` is dropped — a whitespace or punctuation character still fails the
     match, and a response left empty by this is the empty-response path, not silence.
     """
+    if text.isascii():  # ASCII contains no Unicode format characters.
+        return text
     return "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
 
 

@@ -551,6 +551,7 @@ export const frOverrides = {
       ackWeb: 'Je vérifie tout de suite.',
       promptApproval: what => `Hermes veut ${what}. Il continue ? Dites oui ou non.`,
       promptChoices: list => `Vos options : ${list}.`,
+      promptNotChosen: 'Je n’ai rien choisi.',
       fullAnswerInChat: 'La réponse complète est dans le chat.',
       progressCode: 'Je suis toujours dessus, je regarde les détails.',
       progressCodeLater: 'Je continue, je rassemble le tout.',

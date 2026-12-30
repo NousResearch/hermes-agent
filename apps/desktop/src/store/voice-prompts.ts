@@ -11,6 +11,7 @@ import {
   replayPendingApproval,
   sessionApprovalRequests
 } from './prompts'
+import { spokenChoice, unclearChoice } from './spoken-choice'
 
 /**
  * A blocking card (a clarify question or an approval) raised by the turn a voice conversation is
@@ -30,15 +31,22 @@ export interface VoicePrompt {
 export interface VoicePromptCopy {
   approval: (what: string) => string
   choices: (list: string) => string
+  /** Said before a card that is read again: the answer to it was not clear. */
+  notChosen: string
 }
 
-/** The seam a voice conversation uses: what is pending, how to ask it, how to answer it. */
+/** Whether the words answered the card. 'again': they were about it but picked nothing, so they are
+ *  used up, the card stays open and it is read again. */
+export type VoiceAnswer = 'again' | boolean
+
+/** The seam a voice conversation uses: what is pending, how to ask it (`again`: once more, after an
+ *  unclear answer), how to answer it. */
 export interface VoicePrompts {
   /** What the words are to the card: a clear yes that approves it, another answer it takes, or null. */
   readAnswer?: (prompt: VoicePrompt, transcript: string) => 'answers' | 'approves' | null
   pending: () => null | VoicePrompt
-  speech: (prompt: VoicePrompt) => string
-  answer: (prompt: VoicePrompt, transcript: string) => Promise<boolean>
+  speech: (prompt: VoicePrompt, again?: boolean) => string
+  answer: (prompt: VoicePrompt, transcript: string) => Promise<VoiceAnswer>
 }
 
 const SPOKEN_DETAIL_MAX_CHARS = 160
@@ -95,14 +103,15 @@ export function pendingVoicePrompt(sessionId: null | string | undefined): null |
 }
 
 /** What the voice says to ask it. */
-export function voicePromptSpeech(prompt: VoicePrompt, copy: VoicePromptCopy): string {
+export function voicePromptSpeech(prompt: VoicePrompt, copy: VoicePromptCopy, again = false): string {
   if (prompt.kind === 'approval') {
     return copy.approval(prompt.question)
   }
 
   const list = prompt.choices.map((choice, index) => `${index + 1}, ${choice}`).join('; ')
+  const question = list ? `${prompt.question} ${copy.choices(list)}` : prompt.question
 
-  return list ? `${prompt.question} ${copy.choices(list)}` : prompt.question
+  return again ? `${copy.notChosen} ${question}` : question
 }
 
 const normalize = (text: string) =>
@@ -142,48 +151,6 @@ export function spokenApproval(transcript: string): 'deny' | 'once' | null {
   return !QUESTION_RE.test(transcript) && YES_ONLY_RE.test(said) ? 'once' : null
 }
 
-const ORDINALS: Readonly<Record<string, number>> = {
-  fifth: 4,
-  first: 0,
-  fourth: 3,
-  second: 1,
-  third: 2
-}
-
-const NUMBERS: Readonly<Record<string, number>> = { five: 4, four: 3, one: 0, three: 2, two: 1 }
-
-/** The choice an answer names: its label, an ordinal ("the second one", "last"), or "option 2". */
-export function spokenChoice(transcript: string, choices: readonly string[]): null | string {
-  const said = normalize(transcript)
-  // The whole label said wins, then the longest one contained: "Paris, Texas" is not "Paris".
-  const named =
-    choices.find(choice => normalize(choice) === said) ??
-    choices
-      .filter(choice => normalize(choice) && said.includes(normalize(choice)))
-      .sort((a, b) => normalize(b).length - normalize(a).length)[0]
-
-  if (named) {
-    return named
-  }
-
-  const words = said.split(' ')
-  const ordinal = words.find(word => word in ORDINALS || word === 'last')
-
-  const index =
-    ordinal === 'last'
-      ? choices.length - 1
-      : ordinal
-        ? ORDINALS[ordinal]
-        : (() => {
-            const at = words.findIndex(word => /^(?:option|number|choice)$/.test(word))
-            const pick = at >= 0 ? words[at + 1] : words.length === 1 ? words[0] : undefined
-
-            return pick === undefined ? -1 : /^\d+$/.test(pick) ? Number(pick) - 1 : (NUMBERS[pick] ?? -1)
-          })()
-
-  return index >= 0 && index < choices.length ? choices[index] : null
-}
-
 async function answerSpokenApproval(sessionId: string, choice: 'deny' | 'once'): Promise<boolean> {
   const request = sessionApprovalRequests(sessionId).get()[0]
 
@@ -199,9 +166,10 @@ async function answerSpokenApproval(sessionId: string, choice: 'deny' | 'once'):
   return true
 }
 
-/** Answer the prompt with what the user said. False when the words do not answer it or it is already
- *  gone. A choice-based clarify keeps non-exact refusals pending, including the free-text fallback. */
-export async function answerVoicePrompt(prompt: VoicePrompt, transcript: string): Promise<boolean> {
+/** Answer the prompt with what the user said. False when the words do not answer it (an approval
+ *  needs a yes or a no) or it is already gone. A clarify takes a clearly named choice, else the words;
+ *  words that refuse a choice or name two leave the card open ('again', spoken-choice.ts). */
+export async function answerVoicePrompt(prompt: VoicePrompt, transcript: string): Promise<VoiceAnswer> {
   if (pendingVoicePrompt(prompt.sessionId)?.key !== prompt.key) {
     return false
   }
@@ -212,14 +180,13 @@ export async function answerVoicePrompt(prompt: VoicePrompt, transcript: string)
     return choice ? answerSpokenApproval(prompt.sessionId, choice) : false
   }
 
-  const said = normalize(transcript)
+  const choice = spokenChoice(transcript, prompt.choices)
 
-  // Exact labels such as "Cancel" remain valid; other refusals must not fall through to free text.
-  if (prompt.choices.length && NO_RE.test(said) && !prompt.choices.some(choice => normalize(choice) === said)) {
-    return false
+  if (choice === null && unclearChoice(transcript, prompt.choices)) {
+    return 'again'
   }
 
-  const answer = spokenChoice(transcript, prompt.choices) ?? transcript.trim()
+  const answer = choice ?? transcript.trim()
 
   return Boolean(answer) && answerParkedCard(prompt.sessionId, answer)
 }

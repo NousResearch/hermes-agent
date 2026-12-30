@@ -186,6 +186,9 @@ export function liveEndedMessage(
 }
 
 
+/** cancel_hermes with a question card open waits this long for the words it is for. */
+const CANCEL_WORDS_WAIT_MS = 2_000
+
 /** A stop phrase with nothing after it (or nothing at all). */
 const isBareStop = (prompt: string) => !prompt || isVoiceStopCommand(prompt)
 
@@ -911,6 +914,49 @@ export function useVoiceLiveConversation({
       return askedRepeat
     }
 
+    /** cancel_hermes while a question card is open can be the user's answer to it ("Cancel" of Cancel /
+     *  Send): true when the card took the words, or there is nothing left to cancel. The call can come
+     *  before they are written. */
+    const cardTakesCancel = async (epoch: number) => {
+      const until = Date.now() + CANCEL_WORDS_WAIT_MS
+
+      while (session.userWordsSettled?.() === false && Date.now() < until && stillOwns(session, undefined, epoch)) {
+        await new Promise(resolve => window.setTimeout(resolve, 50))
+      }
+
+      // The call ended, or another cancel came first, meanwhile.
+      if (!stillOwns(session, undefined, epoch)) {
+        return true
+      }
+
+      const heard = delegationPrompt(session.contextWindow(), delegatedThroughRef.current)
+      const claim = askedCard.claimCancel(utteranceIdRef.current, userUtteranceRef.current.trim() || heard.prompt)
+
+      return claim !== null && (await cardHandled(claim, heard.through, epoch))
+    }
+
+    /** cancel_hermes: the running task and what waits behind it stop, unless a question card took the words. */
+    const cancelTask = async (context: LiveTranscriptFragment[], utterance: number, epoch: number) => {
+      const cardFirst = askedCard.openQuestion() !== null || askedCard.picked(utterance)
+
+      if (cardFirst && (await cardTakesCancel(epoch))) {
+        return
+      }
+
+      delegationGenRef.current += 1
+      cancelEpochRef.current += 1
+      // "Cancel that" is taken: it never opens the next request.
+      delegatedThroughRef.current = delegationPrompt(context, delegatedThroughRef.current).through
+      cancelRunning()
+      cancelWaiting()
+      setDelegation(null)
+      forgetUnsaid()
+      progressNoteRef.current = null
+      sentNoteRef.current = null
+      resultFlowingRef.current = false
+      refreshStatus()
+    }
+
     const handlers: VoiceLiveHandlers = {
       onAuthFallback: whileCurrent(fallback => latest.current.onAuthFallback?.(fallback, modeRef.current)),
       // The voice model answers a bare "stop" itself (it just goes quiet) and
@@ -961,9 +1007,11 @@ export function useVoiceLiveConversation({
             return
           }
 
-          void askedCard.claim(utteranceIdRef.current, utterance)
+          const id = utteranceIdRef.current
+          void askedCard.claim(id, utterance)
 
-          if (isVoiceStopCommand(utterance)) {
+          // "Cancel" that picked the card's Cancel ends nothing.
+          if (isVoiceStopCommand(utterance) && !askedCard.picked(id)) {
             stopTimerRef.current = window.setTimeout(() => {
               stopTimerRef.current = null
 
@@ -1049,23 +1097,11 @@ export function useVoiceLiveConversation({
           return
         }
 
-        const generation = ++delegationGenRef.current
-
         if (options?.action === 'cancel') {
-          cancelEpochRef.current += 1
-          // "Cancel that" is taken: it never opens the next request.
-          delegatedThroughRef.current = delegationPrompt(context, delegatedThroughRef.current).through
-          cancelRunning()
-          cancelWaiting()
-          setDelegation(null)
-          forgetUnsaid()
-          progressNoteRef.current = null
-          sentNoteRef.current = null
-          resultFlowingRef.current = false
-          refreshStatus()
-
-          return
+          return cancelTask(context, utterance, epoch)
         }
+
+        const generation = ++delegationGenRef.current
 
         // What the user just said became a Hermes request: its prompt row shows it.
         spokenLines.delegated()
@@ -1414,14 +1450,13 @@ export function useVoiceLiveConversation({
       }
     }
 
-    /** Before any reply: ask a blocking card aloud once, or say a progress line on a long silence. */
+    /** Before any reply: ask a blocking card aloud (again after an unclear answer), or say a
+     *  progress line on a long silence. */
     const speakWhileWaiting = (now: number, hasReply: boolean) => {
-      const prompts = latest.current.voicePrompts
-      const prompt = prompts?.pending() ?? null
+      const prompt = latest.current.voicePrompts?.pending() ?? null
 
-      if (prompt && askedCard.isNew(prompt) && floorRef.current.free(now)) {
-        askedCard.markAsked(prompt)
-        session.speak(delegationId, prompts?.speech(prompt) ?? prompt.question)
+      if (prompt && askedCard.isDue(prompt) && floorRef.current.free(now)) {
+        session.speak(delegationId, askedCard.ask(prompt))
       }
 
       const note = progressNoteRef.current

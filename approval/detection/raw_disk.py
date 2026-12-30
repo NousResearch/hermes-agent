@@ -1,8 +1,10 @@
-"""Raw disk writes the text rules on the hardline floor do not name: disk erasers, macOS disks, LVM/RAID
-volumes and quoted device operands.
+"""Raw disk writes the text rules do not name: disk erasers, macOS disks, LVM/RAID volumes and quoted
+device operands.
 
-Nothing here can be approved, so only a real write counts: a rehearsal or help run, a disk image or
-loop device (files, not disks) and text that merely names a command all stay runnable.
+A tool that only erases or formats is refused and cannot be approved, so only a real write counts: a
+rehearsal or help run, a disk image or loop device (files, not disks) and text that merely names a
+command all stay runnable. Writing data to a disk (`dd`, `>`, `cp`, `tee`) is also how people flash an SD
+card or restore a backup, so it asks; the plain /dev/sd* spellings stay refused by the text rules.
 """
 
 import posixpath
@@ -14,8 +16,6 @@ from approval.detection.shell_commands import ShellCommand, read_shell, unquoted
 
 WIPE_DESCRIPTION = "wipe raw block device"
 _FORMAT_DESCRIPTION = "format raw block device"
-_DD_DESCRIPTION = "dd to raw block device"
-_REDIRECT_DESCRIPTION = "redirect to raw block device"
 _COPY_DESCRIPTION = "write to block device"
 
 _DEVICE_RE = re.compile(
@@ -33,7 +33,8 @@ _DISKUTIL_WRITES = frozenset({
 
 
 def _is_disk(path: str, lvm: bool = False) -> bool:
-    """With *lvm*, also /dev/<group>/<volume>: only for programs that write devices, not for `>`."""
+    """With *lvm*, also /dev/<group>/<volume>: only for tools that erase or format, since tapes and
+    virtio ports share that shape."""
     if not path.startswith("/"):
         return False
     path = re.sub("^//+", "/", posixpath.normpath(path))
@@ -84,7 +85,6 @@ _WRITERS: dict[str, tuple[str, Callable[[list[str]], bool]]] = {
     "mke2fs": (_FORMAT_DESCRIPTION, lambda a: _on_disk(a, "bCdEefgGiIJlLmMNoOrtTUz", unless={"-n"})),
     "mkswap": (_FORMAT_DESCRIPTION, lambda a: _on_disk(a, "eLoipsUv", unless={"-h"})),
     "diskutil": (_FORMAT_DESCRIPTION, _diskutil),
-    "dd": (_DD_DESCRIPTION, lambda a: any(arg.startswith("of=") and _is_disk(arg[3:], lvm=True) for arg in a)),
 }
 
 
@@ -113,24 +113,33 @@ def _names_a_disk(command: str) -> bool:
 
 
 def raw_disk_write(command: str) -> str | None:
-    """The hardline description when *command* destroys a disk's contents on this machine."""
+    """The hardline description when *command* erases or formats a disk on this machine."""
     if not _names_a_disk(command):
         return None
-    for text, commands in read_shell(command):
+    for _, commands in read_shell(command):
         if finding := next(filter(None, map(_written_disk, commands)), None):
             return finding
-        if ">" in text and _redirects_to_disk(text):
-            return _REDIRECT_DESCRIPTION
     return None
 
 
+def _copy_targets(command: ShellCommand) -> list[str]:
+    """The paths a data-writing tool writes to."""
+    name, args = command.name, command.argv[1:]
+    if name == "dd":
+        return [arg[3:] for arg in args if arg.startswith("of=")]
+    operands = [arg for arg in args if not arg.startswith("-")]
+    if name == "tee":
+        return operands
+    if name not in ("cp", "mv", "install"):
+        return []
+    return operands[-1:]
+
+
 def disk_copy_findings(command: str) -> Iterator[str]:
-    """`tee`/`cp`/`mv`/`install` onto a disk: a prompt, as those tools already get for /dev/sd*."""
+    """`dd`, `>`, `tee`, `cp`, `mv` or `install` onto a disk: a prompt, as for /dev/sd*."""
     if not _names_a_disk(command):
         return
-    for _, commands in read_shell(command):
-        for launched in commands:
-            operands = [arg for arg in launched.argv[1:] if not arg.startswith("-")]
-            targets = operands if launched.name == "tee" else operands[-1:] if launched.name in ("cp", "mv", "install") else []
-            if any(map(_is_disk, targets)):
-                yield _COPY_DESCRIPTION
+    for text, commands in read_shell(command):
+        if any(_is_disk(target) for launched in commands for target in _copy_targets(launched)) or (
+                ">" in text and _redirects_to_disk(text)):
+            yield _COPY_DESCRIPTION

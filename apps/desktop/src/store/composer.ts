@@ -538,20 +538,30 @@ export type ComposerDraftSyncMode = 'flush' | 'reload'
 interface ComposerDraftSyncDetail {
   mode: ComposerDraftSyncMode
   target: string
+  scope?: string | null
 }
 
-export function requestComposerDraftSync(mode: ComposerDraftSyncMode, target = 'main'): void {
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent<ComposerDraftSyncDetail>(DRAFT_SYNC_EVENT, { detail: { mode, target } }))
+/** A scoped request only touches the named draft. False means its editor is busy editing a queued row. */
+export function requestComposerDraftSync(mode: ComposerDraftSyncMode, target = 'main', scope?: string | null): boolean {
+  if (typeof window === 'undefined') {
+    return true
   }
+
+  return window.dispatchEvent(
+    new CustomEvent<ComposerDraftSyncDetail>(DRAFT_SYNC_EVENT, { cancelable: true, detail: { mode, scope, target } })
+  )
 }
 
-export function onComposerDraftSyncRequest(handler: (detail: ComposerDraftSyncDetail) => void): () => void {
+export function onComposerDraftSyncRequest(handler: (detail: ComposerDraftSyncDetail) => boolean | void): () => void {
   if (typeof window === 'undefined') {
     return () => undefined
   }
 
-  const listener = (event: Event) => handler((event as CustomEvent<ComposerDraftSyncDetail>).detail)
+  const listener = (event: Event) => {
+    if (handler((event as CustomEvent<ComposerDraftSyncDetail>).detail) === false) {
+      event.preventDefault()
+    }
+  }
   window.addEventListener(DRAFT_SYNC_EVENT, listener)
 
   return () => window.removeEventListener(DRAFT_SYNC_EVENT, listener)

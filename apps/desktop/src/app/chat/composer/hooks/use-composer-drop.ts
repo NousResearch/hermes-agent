@@ -179,6 +179,7 @@ export function useComposerDrop({
     const attached = await dropLibraryPicks(picks, {
       add: attachments.add,
       attachFiles: (files, current) => !refusesUpload() && attach(files, current),
+      editingQueue: Boolean(queueEntryId),
       isCurrent,
       // A split names its own chat; the main composer sends to the selected one.
       target: () => draftTarget(target.startsWith('tile:') ? target.slice(5) : $selectedStoredSessionId.get())

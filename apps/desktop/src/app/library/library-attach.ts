@@ -1,6 +1,7 @@
 import { ambientOwnerConnectionId, sessionFileOwnerScope } from '@/api/client'
 import { type ArtifactRecord } from '@/app/artifacts/artifact-utils'
 import type { IndexedChat } from '@/app/artifacts/item-index-snapshot'
+import { refuseLibraryChipsInQueue } from '@/app/chat/composer/hooks/library-chip-queue'
 import { chatReturnTile } from '@/app/chat/sidebar/chat-return'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
@@ -111,13 +112,20 @@ function addToDraft(
   key: null | string,
   attachments: readonly ComposerAttachment[],
   composers: readonly string[]
-): void {
-  composers.forEach(composer => requestComposerDraftSync('flush', composer))
+): boolean {
+  if (composers.some(composer => !requestComposerDraftSync('flush', composer, key))) {
+    refuseLibraryChipsInQueue(attachments)
+
+    return false
+  }
+
   const draft = takeSessionDraft(key)
   const added = new Set(attachments.map(attachment => attachment.id))
   const kept = draft.attachments.filter(existing => !added.has(existing.id))
   stashSessionDraft(key, draft.text, [...kept, ...attachments])
-  composers.forEach(composer => requestComposerDraftSync('reload', composer))
+  composers.forEach(composer => requestComposerDraftSync('reload', composer, key))
+
+  return true
 }
 
 /** A Library item with the chat that lists it. */
@@ -238,7 +246,10 @@ function commitToDraft(
     return false
   }
 
-  addToDraft(key, chips, [now.composer])
+  if (!addToDraft(key, chips, [now.composer])) {
+    return false
+  }
+
   noteAttached(chips)
 
   return true
@@ -275,6 +286,7 @@ const sendsAsImage = (item: ArtifactRecord) =>
 
 /** The composer a drop landed on. */
 export interface LibraryDropDestination {
+  editingQueue?: boolean
   add: (attachment: ComposerAttachment) => void
   /** The composer's own drop pipeline, for image bytes. */
   attachFiles: (files: { file: File; path: string }[], isCurrent: () => boolean) => unknown
@@ -288,7 +300,7 @@ export interface LibraryDropDestination {
  *  items' machine and profile. All or nothing until the composer takes over; never sends. */
 export async function dropLibraryPicks(
   picks: readonly LibraryPick[],
-  { add, attachFiles, isCurrent, target }: LibraryDropDestination
+  { add, attachFiles, editingQueue, isCurrent, target }: LibraryDropDestination
 ): Promise<boolean> {
   const owner = sharedOwner(picks)
   const started = target()
@@ -316,6 +328,12 @@ export async function dropLibraryPicks(
     return false
   }
 
+  const files = chips.filter((_, index) => !sendsAsImage(stored[index]!.item))
+
+  if (editingQueue && refuseLibraryChipsInQueue(files)) {
+    return false
+  }
+
   let images: { file: File; path: string }[]
 
   try {
@@ -338,7 +356,7 @@ export async function dropLibraryPicks(
     return refuse()
   }
 
-  chips.filter((_, index) => !sendsAsImage(stored[index]!.item)).forEach(add)
+  files.forEach(add)
 
   if (images.length > 0) {
     await attachFiles(images, isCurrent)
@@ -385,7 +403,12 @@ export async function continueWithLibraryPicks(picks: readonly LibraryPick[], op
   }
 
   // The chat may be on screen in the main composer or in its own split.
-  addToDraft(resolveComposerSessionKey(sessionId, $sessions.get()), chips, ['main', `tile:${sessionId}`])
+  const key = resolveComposerSessionKey(sessionId, $sessions.get())
+
+  if (!addToDraft(key, chips, ['main', `tile:${sessionId}`])) {
+    return false
+  }
+
   open()
   noteAttached(chips)
 

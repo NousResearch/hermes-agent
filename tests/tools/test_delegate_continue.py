@@ -199,6 +199,24 @@ def test_a_child_without_toolsets_continues_without_any():
     assert [build["enabled_toolsets"] for build in model.builds] == [[], []]
 
 
+@pytest.mark.parametrize("own, narrowed", [(["web"], []), (["web", "file"], ["file"])])
+def test_a_continue_under_a_parent_with_fewer_toolsets_narrows_that_run_only(own, narrowed):
+    """The run gets what the parent has now; the child's own saved list is what the next continue starts from."""
+    from agent.subagents.spawn import delegate_task
+
+    model, parent = _ScriptedModel(), _parent()
+    parent.enabled_toolsets = own
+    with patch("run_agent.AIAgent", side_effect=model):
+        sid, _ = _spawn(parent, "write the parser")
+        for now in (["file"], ["web", "file", "terminal"]):
+            parent.enabled_toolsets = now
+            out = json.loads(delegate_task(action="continue", subagent_id=sid, message="go on", background=True,
+                                           parent_agent=parent))
+            assert out.get("status") == "dispatched", out
+            _completion(out["delegation_id"])
+    assert [build["enabled_toolsets"] for build in model.builds] == [own, narrowed, own]
+
+
 @pytest.mark.parametrize("site", ["agent", "registry"])
 @pytest.mark.parametrize("named", [
     {"model": "other-model"},

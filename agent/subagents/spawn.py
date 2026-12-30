@@ -434,7 +434,9 @@ def _build_child_agent(
     bind_child_root(child, parent_agent)
     child._delegate_profile_home = profile_home  # _ChildRun.await_child runs the conversation in this scope
     child._delegate_resume = {  # for action='continue'
-        "goal": goal, "context": context, "toolsets": list(child_toolsets), "sender_id": sender,
+        # A continued child keeps its own saved list: what its parent lacks right now narrows this run only.
+        "goal": goal, "context": context, "toolsets": list(child_toolsets if toolsets is None else toolsets),
+        "sender_id": sender,
         "endpoint": endpoint_identity(rt["provider"], rt["base_url"]),  # a digest: the URL may carry a key
     }
     if child_pool is not None:

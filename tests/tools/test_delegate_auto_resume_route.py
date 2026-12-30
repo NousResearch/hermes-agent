@@ -95,6 +95,29 @@ def test_a_child_without_toolsets_resumes_without_any(tmp_path):
     assert [child["enabled_toolsets"] for child in model.builds] == [[], []]
 
 
+def test_a_run_narrowed_by_its_parents_continue_is_not_resumed_with_its_full_list(tmp_path):
+    """The record keeps the child's own list, and a stand-in parent would grant all of it: the parent's own continue
+    ends automatic resumes, so the run its parent narrowed stays with the parent."""
+    from agent.subagents.auto_resume import tick
+    from agent.subagents.spawn import delegate_task
+    from gateway.session_context import clear_session_vars, set_session_vars
+    parent, model, sid = _limited_child_of_session(tmp_path, toolsets=["web"])
+    parent.enabled_toolsets = ["file"]
+    factory, start = _start(_runner(), model, [])
+    with patch("run_agent.AIAgent", side_effect=factory):
+        tokens = set_session_vars(platform="telegram", chat_id="42", chat_type="dm", session_key=KEY,
+                                  session_id=parent.session_id)
+        try:
+            out = json.loads(delegate_task(action="continue", subagent_id=sid, message="go on", background=True,
+                                           parent_agent=parent))
+            _settled(out["delegation_id"])
+        finally:
+            clear_session_vars(tokens)
+        assert tick(start, capacity=3) == []
+    assert [build["enabled_toolsets"] for build in model.builds] == [["web"], []]
+    assert _db_rows(parent)[sid][2]["toolsets"] == ["web"]
+
+
 def test_stand_in_uses_the_same_provider_routing_as_a_normal_turn(tmp_path):
     from agent.subagents.auto_resume import tick
     _, model, sid = _limited_child_of_session(tmp_path)

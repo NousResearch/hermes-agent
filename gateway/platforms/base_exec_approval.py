@@ -167,6 +167,12 @@ class ExecApprovalPrompt:
     kind: str = "command"
 
     @property
+    def preview_source(self) -> str:
+        """What a card that cannot hold all of ``command`` cuts instead: copied heredoc text shortened, so the
+        commands after it stay in view. Only a command: other kinds are prose, and an example is part of it."""
+        return elide_heredoc_bodies(self.command) if self.kind == "command" else self.command
+
+    @property
     def choices(self) -> list[str]:
         return [choice for _, choice, _ in self.actions]
 

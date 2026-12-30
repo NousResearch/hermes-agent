@@ -932,6 +932,8 @@ class TeamsAdapter(BasePlatformAdapter):
             return SendResult(success=False, error="Teams app not initialized")
         # The resolved card shows the prompt's own command preview, looked up by id on click.
         cmd = self._truncate_preview(prompt.command, self._EA_CMD_BUDGET)
+        if cmd != prompt.command:
+            cmd = self._truncate_preview(prompt.preview_source, self._EA_CMD_BUDGET)
         prompt_id = uuid.uuid4().hex
         self._approval_previews[prompt_id] = (cmd, prompt.description, prompt.kind)
         if len(self._approval_previews) > self._EA_PREVIEWS_KEPT:

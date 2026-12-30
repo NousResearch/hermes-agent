@@ -75,6 +75,7 @@ import { liveSecondaryConnectionIds, liveSecondaryGatewayScopes } from '@/store/
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import {
   type GatewayReconnectOptions,
+  reconnectGateway,
   registerGatewayReconnect,
   registerPrimaryGatewayRecovery
 } from '@/store/gateway-reconnect'
@@ -90,6 +91,7 @@ import {
 import { forgetItemHistoryOwner } from '@/store/item-history'
 import { forgetItemIndexOwner } from '@/store/item-index'
 import { watchLocalRuntimeJobs } from '@/store/local-runtime-jobs'
+import { machineSignedIn } from '@/store/machine-sign-in'
 import { noteMachineUpdating } from '@/store/machine-updating'
 import { notify, notifyError } from '@/store/notifications'
 import { startPresenceReporter } from '@/store/presence'
@@ -130,16 +132,17 @@ import {
   openTileGatewayScopes,
   reconcileBusyStatesOnReconnect,
   recordSessionEventScope,
-  resetTileRuntimeBindings,
-  runtimeSessionOwner
+  resetTileRuntimeBindings
 } from '@/store/session-states'
 import { isMainWindow, isPeerInstanceWindow, isRestartedWindow, relayedWindowOwnerRoute, windowProfileOverride } from '@/store/windows'
 
 import { sshGatewayAttachErrorKind } from '../../../../../shared/src/ssh-gateway-attach-errors'
 
 import * as cloudPrimary from './cloud-primary'
+import { followMachineSignIn } from './follow-machine-sign-in'
 import { noteOpening } from './follow-saved-gateways'
 import { stashGatewaySurvivor, survivorIsStale, takeGatewaySurvivor } from './gateway-hmr-survivor'
+import { createPrimaryEditRedial } from './primary-edit-redial'
 import { createPrimaryReauthState } from './primary-reauth-notice'
 import { fetchPrimaryRouteConnection, syncMovedPrimaryConnection } from './primary-reconnect-route'
 import { escalateLostConnection } from './reconnect-escalation'
@@ -1257,6 +1260,7 @@ export function useGatewayBoot({
         desktop.gatewayConnected?.()
         openedAt = Date.now()
         primaryReauth.clear()
+        machineSignedIn(primaryConnection?.connectionId)
         clearReconnectTimer()
         wakeRecovery.noteSocketOpen()
 
@@ -1487,33 +1491,35 @@ export function useGatewayBoot({
     }
     const offGatewayReconnect = registerGatewayReconnect(reconnectActive)
 
-    // Only a proven different connection can safely be ignored, even across shared profiles.
-    let editedPrimary: string | null = null
-    const drainPrimaryEdit = () => {
-      const connection = primaryConnection
-      if (!editedPrimary || connection?.connectionId !== editedPrimary || !bootCompleted ||
-        !isActivePrimary() || $gatewaySwitching.get()) {
-        return
-      }
-      if (Object.entries($runtimeStatus.get()).some(([id, status]) => {
-        const owner = runtimeSessionOwner(id)
-        return (status.busy || status.needsInput) && (!owner || typeof owner === 'string' || owner.connectionId === editedPrimary)
-      })) {
-        return
-      }
+    const primaryEdit = createPrimaryEditRedial({
+      canRedial: () => bootCompleted && isActivePrimary() && !$gatewaySwitching.get(),
+      connection: () => primaryConnection,
+      redial: options =>
+        void reconnectActive(options).catch(error => notifyError(error, translateNow('boot.errors.desktopBootFailed')))
+    })
 
-      editedPrimary = null
-      // A healthy old URL passes the normal probe. Only the startup route needs its cached
-      // descriptor dropped: main already retired the pool for explicit getConnectionFor routes.
-      void reconnectActive({ forceRevalidate: !connection.registryScoped }).catch(error =>
-        notifyError(error, translateNow('boot.errors.desktopBootFailed'))
-      )
+    // The machine this window's own socket serves was signed in to while that socket was down.
+    const redialSignedInPrimary = () => {
+      primaryReauth.clear()
+      void (isActivePrimary()
+        ? reconnectGateway({ forceRevalidate: true }).catch(() => undefined)
+        : attemptReconnect(undefined, 'manual', { forceRevalidate: true }))
     }
 
     // Removal stops ghost events immediately; a material edit redials the affected sockets.
     const offConnectionsChanged = desktop.connections?.onChanged?.(payload => {
       // A new row or label rename only refreshes the registry (#95393).
       if (!payload || typeof payload.connectionId !== 'string' || payload.reason === 'saved') {
+        return
+      }
+
+      if (payload.reason === 'signed-in') {
+        void followMachineSignIn(payload.connectionId, {
+          connectionId: bootCompleted ? primaryConnection?.connectionId : null,
+          isOpen: gatewayOpen,
+          redial: redialSignedInPrimary
+        })
+
         return
       }
 
@@ -1524,15 +1530,9 @@ export function useGatewayBoot({
       clearLibraryItemsUnsupported(payload.connectionId)
 
       if (payload.reason === 'updated') {
-        if (primaryConnection?.connectionId === payload.connectionId &&
-          (primaryConnection.registryScoped || primaryConnection.source === 'registry')) {
-          editedPrimary = payload.connectionId
-          drainPrimaryEdit()
-        }
+        primaryEdit.edited(payload.connectionId)
       } else {
-        if (editedPrimary === payload.connectionId) {
-          editedPrimary = null
-        }
+        primaryEdit.removed(payload.connectionId)
         // Nothing can dial the removed source again: drop the persisted exact
         // owner hints naming it so its sessions are not pinned (fail-closed)
         // to a route that no longer exists.
@@ -1581,7 +1581,7 @@ export function useGatewayBoot({
     }
 
     const recomputeKeptGateways = () => {
-      drainPrimaryEdit()
+      primaryEdit.drain()
       const keep = new Set([...liveWorkScopes(), ...foregroundSessionScopes()])
 
       for (const scope of openTileGatewayScopes()) {
@@ -1602,7 +1602,7 @@ export function useGatewayBoot({
     // its viewers); only this recompute tick remains.
     const pruneTimer = setInterval(() => recomputeKeptGateways(), 60_000)
 
-    const offRuntimeStatus = $runtimeStatus.listen(drainPrimaryEdit)
+    const offRuntimeStatus = $runtimeStatus.listen(primaryEdit.drain)
     const offWorking = $workingSessionIds.subscribe(() => recomputeKeptGateways())
     const offAttention = $attentionSessionIds.subscribe(() => recomputeKeptGateways())
     const offActiveSession = $activeSessionId.subscribe(() => recomputeKeptGateways())

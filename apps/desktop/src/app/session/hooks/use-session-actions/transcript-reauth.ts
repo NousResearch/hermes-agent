@@ -6,7 +6,7 @@ import { translateNow } from '@/i18n'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { reconnectGateway } from '@/store/gateway-reconnect'
-import { $signedOutMachines, signInToGateway } from '@/store/machine-sign-in'
+import { onMachineSignedIn, signInToGateway } from '@/store/machine-sign-in'
 import { notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $gatewayState, requestSessionResume } from '@/store/session'
@@ -74,15 +74,19 @@ export interface HistorySignIn {
 /** Only the currently selected chat owns this presentation state. */
 export const $historySignIn = atom<HistorySignIn | null>(null)
 
-// Signing in via Settings → Machines or the machine notice clears `$signedOutMachines[id]`
-// without clicking the chat banner: lift `$historySignIn` and resume the parked chat once.
-$signedOutMachines.listen((signedOut, previous) => {
-  const current = $historySignIn.get()
-  const id = current?.connectionId
+/** Take the prompt down and load its chat. Whoever gets here first does it, so a sign-in resumes once. */
+function resumeSignedInChat(prompt: HistorySignIn): void {
+  $historySignIn.set(null)
+  requestSessionResume(prompt.storedSessionId, prompt.owner)
+}
 
-  if (id && !current.pending && previous?.[id] && !signedOut[id]) {
-    $historySignIn.set(null)
-    requestSessionResume(current.storedSessionId, current.owner)
+// However the machine was signed in to (this prompt, its notice, Settings → Machines, another
+// window) or came back, the prompt does not outlive it.
+onMachineSignedIn(connectionId => {
+  const prompt = $historySignIn.get()
+
+  if (prompt?.connectionId === connectionId) {
+    resumeSignedInChat(prompt)
   }
 })
 
@@ -132,7 +136,11 @@ export function offerHistorySignIn({ error, isCurrent, owner, scope, storedSessi
         return
       }
 
-      requestSessionResume(storedSessionId, owner)
+      const prompt = $historySignIn.get()
+
+      if (prompt) {
+        resumeSignedInChat(prompt)
+      }
 
       if ($gatewayState.get() !== 'open' && $connection.get()?.baseUrl === target.url) {
         await reconnectGateway({ forceRevalidate: true })

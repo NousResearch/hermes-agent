@@ -11,6 +11,7 @@ type Handler = (event: unknown, input?: unknown, options?: unknown) => Promise<{
 const handlers = new Map<string, Handler>()
 const load = vi.fn()
 let ready = false
+const windows: { isDestroyed: () => boolean; webContents: { isDestroyed: () => boolean; send: ReturnType<typeof vi.fn> } }[] = []
 const jar = {
   cookies: { get: vi.fn(), remove: vi.fn() },
   setPermissionRequestHandler: vi.fn(),
@@ -30,7 +31,7 @@ vi.mock('./gateway-connections-store', async importOriginal => {
     })
   }
 })
-vi.mock('./native-token-store', () => ({ createNativeTokenCache: () => ({ clear: vi.fn(), load }) }))
+vi.mock('./native-token-store', () => ({ createNativeTokenCache: () => ({ clear: vi.fn(), forgetMemory: vi.fn(), load }) }))
 vi.mock('./connection-config-apply', () => ({ applyConnectionConfigAtomically: async () => {} }))
 vi.mock('electron', () => ({
   app: {
@@ -66,7 +67,7 @@ vi.mock('electron', () => ({
     loadURL = async () => {}
     on = vi.fn()
     once = vi.fn()
-    static getAllWindows = () => []
+    static getAllWindows = () => windows
   },
   globalShortcut: {},
   powerSaveBlocker: {},
@@ -150,4 +151,27 @@ it('a renewal leaves the refused session alone and is signed in only by a new on
   await expect(login).resolves.toMatchObject({ connected: true })
   expect(jar.cookies.remove).not.toHaveBeenCalled()
   expect(send).not.toHaveBeenCalledWith('hermes:remote-logout', expect.anything())
+}, 30_000)
+
+it('tells every window which saved machine a confirmed sign-in reached, and only then', async () => {
+  const changes = () => windows.map(win => win.webContents.send.mock.calls.filter(([channel]) => channel === 'hermes:connections:changed').map(call => call[1]))
+  const open = () => ({ isDestroyed: () => false, webContents: { isDestroyed: () => false, send: vi.fn() } })
+  const { connection: saved } = await handlers.get('hermes:connections:save')!({}, { authMode: 'oauth', kind: 'remote', label: 'Team box', url: 'https://team.example' }) as unknown as { connection: { id: string } }
+  const signIn = (url: string) =>
+    handlers.get('hermes:connection-config:oauth-login')!({ sender: { send: vi.fn() } }, url, { authMode: 'oauth', connectionId: saved.id, kind: 'remote' })
+  ready = true
+  load.mockReturnValue(null)
+  windows.push(open(), open())
+
+  try {
+    const cookie = { domain: 'team.example', name: 'hermes_session_at', path: '/', secure: true, value: 'fixture' }
+    jar.cookies.get.mockReset().mockResolvedValue([cookie])
+    await expect(signIn('https://unsaved.example')).resolves.toMatchObject({ connected: true })
+    expect(changes()).toEqual([[], []])
+    await expect(signIn('https://team.example')).resolves.toMatchObject({ connected: true })
+    const signedIn = [{ connectionId: saved.id, reason: 'signed-in' }]
+    expect(changes()).toEqual([signedIn, signedIn])
+  } finally {
+    windows.length = 0
+  }
 }, 30_000)

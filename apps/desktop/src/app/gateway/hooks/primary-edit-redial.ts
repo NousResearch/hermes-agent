@@ -1,0 +1,54 @@
+import type { HermesConnection } from '@/global'
+import { $runtimeStatus, runtimeSessionOwner } from '@/store/session-states'
+
+interface PrimaryEditRedialOptions {
+  /** The window shows its own socket's route and nothing else is moving it. */
+  canRedial: () => boolean
+  connection: () => HermesConnection | null
+  redial: (options: { forceRevalidate: boolean }) => void
+}
+
+/** The address of the machine this window's own socket serves was edited: redial it once its work is done. */
+export function createPrimaryEditRedial({ canRedial, connection, redial }: PrimaryEditRedialOptions) {
+  let edited: null | string = null
+
+  // Only a proven different connection can safely be ignored, even across shared profiles.
+  const working = () =>
+    Object.entries($runtimeStatus.get()).some(([id, status]) => {
+      const owner = runtimeSessionOwner(id)
+
+      return (
+        (status.busy || status.needsInput) && (!owner || typeof owner === 'string' || owner.connectionId === edited)
+      )
+    })
+
+  const drain = () => {
+    const current = connection()
+
+    if (!edited || current?.connectionId !== edited || !canRedial() || working()) {
+      return
+    }
+
+    edited = null
+    // A healthy old URL passes the normal probe. Only the startup route needs its cached
+    // descriptor dropped: main already retired the pool for explicit getConnectionFor routes.
+    redial({ forceRevalidate: !current.registryScoped })
+  }
+
+  return {
+    drain,
+    edited(connectionId: string): void {
+      const current = connection()
+
+      if (current?.connectionId === connectionId && (current.registryScoped || current.source === 'registry')) {
+        edited = connectionId
+        drain()
+      }
+    },
+    removed(connectionId: string): void {
+      if (edited === connectionId) {
+        edited = null
+      }
+    }
+  }
+}

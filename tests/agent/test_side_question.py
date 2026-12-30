@@ -219,8 +219,7 @@ class TestForkPath:
 
 
 class TestSideConversationMemory:
-    """A follow-up /btw sees the earlier side exchanges; the replayed snapshot stays a verbatim
-    prefix (cache parity) with the side turns appended after it, never spliced in."""
+    """A follow-up /btw sees the session's earlier side exchanges."""
 
     SNAPSHOT = [
         {"role": "user", "content": "fix foo.py"},
@@ -228,61 +227,51 @@ class TestSideConversationMemory:
     ]
 
     def _ask(self, question, session_id, answer):
-        replays = []
+        """Ask through the real fork path; return the ``(user_message, history)`` the fork ran on."""
+        sent = []
 
-        def fake_fork(parent, question, history, prior=None):
-            from agent.side_question import _fork_user_message, _prior_as_messages
-            replays.append((_fork_user_message(question, prior or []), list(history) + _prior_as_messages(prior or [])))
-            return answer
+        class FakeFork:
+            def run_conversation(self, user_message, conversation_history):
+                sent.append((user_message, conversation_history))
+                return {"final_response": answer}
 
-        with patch("agent.side_question._answer_via_fork", side_effect=fake_fork), \
-             patch("agent.side_question._answer_via_oneshot") as oneshot:
-            out = answer_side_question(question, self.SNAPSHOT, parent_agent=object(),
-                                       main_runtime={"session_id": session_id})
-        oneshot.assert_not_called()
-        return out, replays[0]
+        with patch("agent.background_review.build_cache_parity_fork", lambda *a, **kw: (FakeFork(), {}, False)), \
+             patch("agent.background_review.release_cache_parity_fork"), \
+             patch("agent.oneshot.run_oneshot", return_value="digest answer"):
+            answer_side_question(question, self.SNAPSHOT, parent_agent=object(),
+                                 main_runtime={"session_id": session_id})
+        return sent[0]
 
-    def test_follow_up_replays_prior_exchange_after_the_snapshot(self):
-        sid = "btw-mem-followup"
-        clear_side_exchanges(sid)
+    def test_every_follow_up_carries_the_rules_and_replays_what_was_asked_after_the_snapshot(self):
+        # q1's fork answers nothing, so the one-shot fallback does; ten more outlast the count cap.
+        questions = [f"q{n}?" for n in range(1, 12)]
         try:
-            _, (first_msg, first_replay) = self._ask("which file?", sid, "foo.py")
-            assert first_replay == self.SNAPSHOT
-            assert first_msg == f"{_FORK_PROMPT}\n\nSide question: which file?"
-
-            _, (second_msg, second_replay) = self._ask("and which line?", sid, "line 3")
-            assert second_replay[: len(self.SNAPSHOT)] == self.SNAPSHOT  # verbatim prefix
-            assert second_replay[len(self.SNAPSHOT):] == [
-                {"role": "user", "content": first_msg},  # byte-identical to what the fork was sent
-                {"role": "assistant", "content": "foo.py"},
-            ]
-            assert second_msg == "Side question (follow-up): and which line?"
-            # Another session shares nothing.
-            _, (_, other_replay) = self._ask("which file?", "btw-mem-other", "bar.py")
-            assert other_replay == self.SNAPSHOT
+            for n, question in enumerate(questions):
+                message, replay = self._ask(question, "btw-mem", f"a{n + 1}" if n else "")
+                assert message == f"{_FORK_PROMPT}\n\nSide question: {question}"
+                assert replay[:2] == self.SNAPSHOT  # the cached prefix stays verbatim
+                expected = [(f"q{i + 1}?", f"a{i + 1}" if i else "digest answer") for i in range(n)][-8:]
+                assert replay[2:] == [turn for q, a in expected for turn in (
+                    {"role": "user", "content": f"Side question: {q}"}, {"role": "assistant", "content": a})]
+            assert self._ask("q?", "btw-mem-other", "a")[1] == self.SNAPSHOT
         finally:
-            clear_side_exchanges(sid)
+            clear_side_exchanges("btw-mem")
             clear_side_exchanges("btw-mem-other")
 
-    def test_clear_forgets_the_side_conversation_and_feeds_the_oneshot_fallback(self):
-        sid = "btw-mem-clear"
-        clear_side_exchanges(sid)
-        try:
-            self._ask("which file?", sid, "foo.py")
-            captured = {}
+    def test_oneshot_fallback_sees_earlier_exchanges_until_clear(self):
+        sent = []
 
-            def fake_run_oneshot(**kwargs):
-                captured.update(kwargs)
-                return "line 3"
+        def fake_run_oneshot(**kwargs):
+            sent.append(kwargs["user_input"])
+            return "line 3"
 
-            with patch("agent.oneshot.run_oneshot", side_effect=fake_run_oneshot):
-                answer_side_question("and which line?", self.SNAPSHOT, main_runtime={"session_id": sid})
-            assert "Q: which file?" in captured["user_input"] and "A: foo.py" in captured["user_input"]
-
-            msg = answer_side_question("clear", [], main_runtime={"session_id": sid})
-            assert msg.startswith("Side conversation cleared (2 ")
-            _, (msg_after, replay_after) = self._ask("which file?", sid, "foo.py")
-            assert replay_after == self.SNAPSHOT
-            assert msg_after.startswith(_FORK_PROMPT)
-        finally:
-            clear_side_exchanges(sid)
+        runtime = {"session_id": "btw-mem-clear"}
+        self._ask("which file?", "btw-mem-clear", "foo.py")
+        with patch("agent.oneshot.run_oneshot", side_effect=fake_run_oneshot):
+            answer_side_question("which line?", self.SNAPSHOT, main_runtime=runtime)
+            answer_side_question("clear", self.SNAPSHOT, main_runtime=runtime)
+            answer_side_question("why?", [], main_runtime={"session_id": "btw-mem-clear"})
+        clear_side_exchanges("btw-mem-clear")
+        assert len(sent) == 2  # clear asks no model
+        assert "Q: which file?\nA: foo.py" in sent[0]
+        assert "foo.py" not in sent[1] and "line 3" not in sent[1]

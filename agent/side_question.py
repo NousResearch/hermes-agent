@@ -19,84 +19,19 @@ from collections import OrderedDict
 from typing import Any, Callable, Optional
 
 from agent.background_review import _msg_text
+from agent.i18n import t
 
 logger = logging.getLogger(__name__)
 
 # Free-form auxiliary task name (auxiliary.side_question.*), main-model-first.
 SIDE_QUESTION_TASK = "side_question"
 
-# Per-session side-conversation memory. Bounded like any process-lifetime cache: the main
-# conversation is the durable record, side exchanges are scratch.
+# Side exchanges as ``(question, answer)``, oldest first, by session id. In memory only: never a
+# transcript row, never state.db.
 _MAX_SIDE_SESSIONS = 64
 _MAX_SIDE_EXCHANGES = 8
-_side_exchanges: "Ordereddict[str, list[dict[str, str]]]" = OrderedDict()
+_side_exchanges: OrderedDict[str, list[tuple[str, str]]] = OrderedDict()
 _side_lock = threading.Lock()
-
-# ``/btw clear`` / ``/btw reset`` drop the remembered side exchanges instead of asking a question.
-CLEAR_KEYWORDS = frozenset({"clear", "reset"})
-
-
-def _session_key(parent_agent: Any, main_runtime: Optional[dict[str, Any]]) -> Optional[str]:
-    sid = (main_runtime or {}).get("session_id") or getattr(parent_agent, "session_id", None)
-    return str(sid) if sid else None
-
-
-def side_exchanges(session_id: Optional[str]) -> list[dict[str, str]]:
-    """Remembered ``{"prompt", "question", "answer"}`` exchanges for ``session_id``, oldest first.
-    ``prompt`` is the exact user message the fork was sent, so a replay matches byte-for-byte."""
-    if not session_id:
-        return []
-    with _side_lock:
-        found = _side_exchanges.get(session_id)
-        if found is not None:
-            _side_exchanges.move_to_end(session_id)
-        return list(found or [])
-
-
-def record_side_exchange(session_id: Optional[str], *, prompt: str, question: str, answer: str) -> None:
-    if not session_id or not answer:
-        return
-    with _side_lock:
-        entries = _side_exchanges.setdefault(session_id, [])
-        _side_exchanges.move_to_end(session_id)
-        entries.append({"prompt": prompt, "question": question, "answer": answer})
-        del entries[:-_MAX_SIDE_EXCHANGES]
-        while len(_side_exchanges) > _MAX_SIDE_SESSIONS:
-            _side_exchanges.popitem(last=False)
-
-
-def clear_side_exchanges(session_id: Optional[str]) -> int:
-    """Forget the side conversation for ``session_id``; returns how many exchanges were dropped."""
-    if not session_id:
-        return 0
-    with _side_lock:
-        return len(_side_exchanges.pop(session_id, []))
-
-
-def _fork_user_message(question: str, prior: list[dict[str, str]]) -> str:
-    """First side question carries the rules; follow-ups ride on the rules already in the fork
-    history (keeping the earlier side turns byte-identical for the provider cache)."""
-    if prior:
-        return f"Side question (follow-up): {question}"
-    return f"{_FORK_PROMPT}\n\nSide question: {question}"
-
-
-def _prior_as_messages(prior: list[dict[str, str]]) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    for ex in prior:
-        out.append({"role": "user", "content": ex["prompt"]})
-        out.append({"role": "assistant", "content": ex["answer"]})
-    return out
-
-
-def _prior_as_text(prior: list[dict[str, str]]) -> str:
-    if not prior:
-        return ""
-    lines = ["Earlier side questions in this session (already answered; the new question may follow up on them):"]
-    for ex in prior:
-        lines.append(f"Q: {ex['question'][:_PER_MESSAGE_CHAR_CAP]}")
-        lines.append(f"A: {ex['answer'][:_PER_MESSAGE_CHAR_CAP]}")
-    return "\n".join(lines) + "\n\n"
 
 
 # Fork path: the model may waste an iteration on a (denied) tool call first.
@@ -121,6 +56,48 @@ _ONESHOT_INSTRUCTIONS = (
     "is a snapshot and may not include the very latest activity.\n- If the transcript does not contain enough "
     "information to answer, say so plainly instead of guessing.\n- Be concise and direct."
 )
+
+def side_exchanges(session_id: Optional[str]) -> list[tuple[str, str]]:
+    """The remembered ``(question, answer)`` pairs of ``session_id``, oldest first."""
+    with _side_lock:
+        return list(_side_exchanges.get(session_id or "", ()))
+
+
+def record_side_exchange(session_id: Optional[str], question: str, answer: str) -> None:
+    """Remember one exchange; the oldest go once a session passes the count or character budget
+    (the newest always stays), and the least recently used session past the session cap."""
+    if not session_id or not answer:
+        return
+    with _side_lock:
+        entries = _side_exchanges.setdefault(session_id, [])
+        _side_exchanges.move_to_end(session_id)
+        entries.append((question, answer))
+        while len(entries) > _MAX_SIDE_EXCHANGES or (
+                len(entries) > 1 and sum(len(q) + len(a) for q, a in entries) > _TRANSCRIPT_CHAR_BUDGET):
+            entries.pop(0)
+        while len(_side_exchanges) > _MAX_SIDE_SESSIONS:
+            _side_exchanges.popitem(last=False)
+
+
+def clear_side_exchanges(session_id: Optional[str]) -> None:
+    with _side_lock:
+        _side_exchanges.pop(session_id or "", None)
+
+
+def _prior_as_messages(prior: list[tuple[str, str]]) -> list[dict[str, Any]]:
+    """Earlier exchanges as plain turns. The rules are not in them: they ride on every new question,
+    so no eviction or fallback answer can leave a fork without them."""
+    return [turn for question, answer in prior for turn in (
+        {"role": "user", "content": f"Side question: {question}"}, {"role": "assistant", "content": answer})]
+
+
+def _prior_as_text(prior: list[tuple[str, str]]) -> str:
+    if not prior:
+        return ""
+    lines = ["Earlier side questions in this session (already answered; the new one may follow up on them):"]
+    lines += [f"Q: {question}\nA: {answer}" for question, answer in prior]
+    return "\n".join(lines) + "\n\n"
+
 
 _ROLE_LABELS = {"user": "USER", "assistant": "ASSISTANT", "tool": "TOOL RESULT"}
 
@@ -210,7 +187,7 @@ def _question_message(fork, prompt: str, paths: list[str]) -> Any:
 def _answer_via_fork(parent_agent: Any, question: str, history: Optional[list[dict[str, Any]]],
                      on_fork: Optional[Callable[[Any], None]] = None,
                      attachments: Optional[list[str]] = None,
-                     prior: Optional[list[dict[str, str]]] = None) -> str:
+                     prior: Optional[list[tuple[str, str]]] = None) -> str:
     """Answer via a cache-parity fork of ``parent_agent`` on the calling thread.
 
     An empty thread-scoped tool whitelist denies every tool call at dispatch: ``tools[]``
@@ -234,7 +211,7 @@ def _answer_via_fork(parent_agent: Any, question: str, history: Optional[list[di
     if on_fork is not None:
         on_fork(fork)
     try:
-        prompt = _fork_user_message(question, prior or [])
+        prompt = f"{_FORK_PROMPT}\n\nSide question: {question}"
         set_thread_tool_whitelist(set(), deny_msg_fmt=(
             "Side question (/btw) denied tool call: {tool_name}. "
             "Tools are disabled here — answer directly from the conversation context."))
@@ -254,7 +231,7 @@ def _answer_via_fork(parent_agent: Any, question: str, history: Optional[list[di
 
 
 def _answer_via_oneshot(question: str, history: Optional[list[dict[str, Any]]],
-                        prior: Optional[list[dict[str, str]]] = None, **run_kwargs: Any) -> str:
+                        prior: Optional[list[tuple[str, str]]] = None, **run_kwargs: Any) -> str:
     """Fallback: answer from a rendered transcript digest in one aux call."""
     from agent.oneshot import run_oneshot
 
@@ -279,16 +256,16 @@ def answer_side_question(
     interrupt it; ``should_stop()`` true after the fork skips the one-shot fallback.
     ``attachments`` are verified local media paths the caller already admitted.
 
-    Earlier side exchanges of the same session are in view for follow-ups and the new one is
-    remembered on success; ``clear``/``reset`` as the whole question forgets them instead."""
+    Earlier side exchanges of ``main_runtime["session_id"]`` are in view for follow-ups and the new
+    one is remembered on success; ``clear`` as the whole question forgets them instead."""
     question = (question or "").strip()
     if not question:
         raise ValueError("answer_side_question requires a non-empty question")
 
-    session_id = _session_key(parent_agent, main_runtime)
-    if question.lower() in CLEAR_KEYWORDS:
-        dropped = clear_side_exchanges(session_id)
-        return f"Side conversation cleared ({dropped} earlier exchange{'s' if dropped != 1 else ''} forgotten)."
+    session_id = (main_runtime or {}).get("session_id")
+    if question.lower() == "clear" and not attachments:
+        clear_side_exchanges(session_id)
+        return t("gateway.btw.cleared")
     prior = side_exchanges(session_id)
 
     answer = ""
@@ -310,6 +287,5 @@ def answer_side_question(
             raise RuntimeError("The side question could not read the attachments. Retry with a media-capable model.")
         answer = _answer_via_oneshot(question, history, prior, main_runtime=main_runtime, max_tokens=max_tokens,
                                      temperature=temperature, timeout=timeout)
-    record_side_exchange(session_id, prompt=_fork_user_message(question, prior), question=question,
-                         answer=(answer or "").strip())
+    record_side_exchange(session_id, question, (answer or "").strip())
     return answer

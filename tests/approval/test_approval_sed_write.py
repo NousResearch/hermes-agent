@@ -3,6 +3,7 @@
 import pytest
 
 from approval.detection.patterns import _OUTPUT_OPTION_WRITE_DESCRIPTION, detect_dangerous_command
+from approval.detection.shell_tokens import words_without_redirections
 from approval.gate import check_all_command_guards
 
 
@@ -55,6 +56,74 @@ from approval.gate import check_all_command_guards
     "sed -n >& log 'w /etc/hosts' input",
     "sed -n &>/dev/null 'w /etc/hosts' input",
     "sed -n -e 2>/dev/null 'w /etc/hosts' input",
+    "sed -n {fd}>/dev/null 'w /etc/hosts' input",
+    "sed -n {fd}>>log 'w /etc/hosts' input",
+    "sed -n {fds[0]}<> log 'w /etc/hosts' input",
+    "sed -n 2> >(cat) 'w /etc/hosts' input",
+    "sed -n < <(echo x) 'w /etc/hosts'",
+    "sed -n < <(cat <(echo ')') $(echo x)) 'w /etc/hosts'",
+    "sed -n < $(echo input) 'w /etc/hosts'",
+    "sed -n < `echo input` 'w /etc/hosts'",
+    "sed -n <<< 'some text' 'w /etc/hosts'",
+    "sed -n 2>'a log' 'w /etc/hosts' input",
+    # An argument, not a redirection.
+    "sed -n -f '>' -e 'w /etc/hosts' input",
+    "sed -n -f \">\" -e 'w /etc/hosts' input",
+    "sed -n -f <(echo p) -e 'w /etc/hosts' input",
+    # `>&-` is complete without a target.
+    "sed -n 2>&-'w /etc/hosts' input",
+    # `&>` takes no descriptor: the number is the option's value.
+    "sed -n -f 2&>log -e 'w /etc/hosts' input",
+    "sed -n --line-length 5&>/dev/null 'w /etc/hosts' input",
+    # Whatever stands after GNU's separate `-l` is its value.
+    "sed -n -l 5x 'w /etc/hosts' input",
+    "sed -n -l ' 5' 'w /etc/hosts' input",
+    "sed -n --line-length 5x 'w /etc/hosts' input",
+    "sed -n --l ' +5' 'w /etc/hosts' input",
+    "sed -n -l $(tput cols) 'w /etc/hosts' input",
+    "sed -l -e > log -e 'w /etc/hosts' input",
+    # An empty argument is an argument.
+    "sed -n -e '' -e 'w /etc/hosts' input",
+    'sed -n -e "" -e \'w /etc/hosts\' input',
+    "sed -n --expression '' -e 'w /etc/hosts' input",
+    "sed -n --line-length '' 'w /etc/hosts' input",
+    "sed -n -f '' -e 'w /etc/hosts' input",
+    "sed -n -e $'' -e 'w /etc/hosts' input",
+    "s''ed -n -e '' -e 'w /etc/hosts' input",
+    r"sed -n -i '' p\;w/etc/hosts input",
+    "sed -n -e ''$IFS-e 'w /etc/hosts' input",
+    "sed -n -e '' -e 'a t\\\nw /etc/hosts' input",
+    "sed -n -e $'\\'' -e '' -e 'a t\\\nw /etc/hosts' input",
+    # An escaped character is text, not shell syntax.
+    r"sed -n -e s/a/\)/ -e 'w /etc/hosts' input",
+    r"sed -n -e /\)/p -e 'w /etc/hosts' input",
+    r"sed -n -f \> -e 'w /etc/hosts' input",
+    r"sed -n -f \< -e 'w /etc/hosts' input",
+    r"sed -n -e \# -e 'w /etc/hosts' input",
+    r"sed -n -e p\;w\ /etc/hosts input",
+    r"sed -n -f <(echo \#) -e 'w /etc/hosts' input",
+    r"sed -n < <(echo \() 'w /etc/hosts'",
+    r"sed -n 2> >(echo \)) 'w /etc/hosts' input",
+    "sed -n -f \\\r -e 'w /etc/hosts' input",
+    # The same in a command another one carries.
+    "bash -c \"sed -n -e '' -e 'w /etc/hosts' input\"",
+    r"""bash -c "sed -n -e '' -e \"w \$HOME/.ssh/config\" input" """,
+    r"""bash -c 'sed -n -e s/a/\)/ -e "w /etc/hosts" input'""",
+    "bash \\\n  -c \"sed -n -e '' -e 'w /etc/hosts' input\"",
+    "eval \"sed -n -e '' -e 'w /etc/hosts' input\"",
+    "cat > log <<'EOF'\nit's\nEOF\nsed -n -e '' -e 'w /etc/hosts' input",
+    "printf '\x1b]0;t'; sed -n -e '' -e 'w /etc/hosts' input; printf '\x07'",
+    "eval 'cd . && \\\nsed -n -e \"\" -e \"w /etc/hosts\" input'",
+    # A backslash before a newline that does not continue the line.
+    "# old \\\nsed -n -e '' -e \\\n 'w /etc/hosts' input",
+    "echo a\\\\\nsed -n -e '' -e 'w /etc/hosts' input",
+    "sed -n \\\r\n -e '' \\\r\n -e 'w /etc/hosts' input",
+    # A backslash as the delimiter of `s`.
+    r"sed -n 's\x\y\w /etc/hosts' input",
+    r'sed -n "p;s\\x\\y\\w /etc/hosts" input',
+    "echo $(sed -n -e '' -e 'w /etc/hosts' input)",
+    # A backtick body has escapes of its own.
+    r"""echo "`sed -n \"w /etc/hosts\" input`" """,
     # BSD's `-i` and `-I` take the backup suffix as a word of its own.
     "sed -n -i .bak 'w /etc/hosts' input",
     "sed -n -I .bak 'w/etc/hosts' input",
@@ -109,11 +178,30 @@ def test_sed_write_to_a_sensitive_file_is_flagged(command):
     "sed -i p /srv/w/etc/hosts",
     "sed -i.bak p /srv/w/etc/hosts",
     "sed -n p < 'show w /etc/hosts'",
+    "sed -n p {fd}< 'show w /etc/hosts'",
+    "sed -n p < <(echo 'w /etc/hosts')",
+    "sed -n p <(echo x) /srv/w/etc/hosts",
+    "sed -n -l 5x p /srv/w/etc/hosts",
+    "sed -n -l 5&>log p /srv/w/etc/hosts",
+    "sed -n p input # 'w /etc/hosts'",
+    "echo $(sed -n) 'w /etc/hosts'",
+    "echo `sed -n` 'w /etc/hosts'",
+    "sed -n p 2> >(cat); echo -e 'w /etc/hosts'",
     "echo \"sed -n 'w /etc/hosts' input\"",
     "sed p input | tail -f w /etc/hosts",
+    "sed -n -e '' -e 'w /tmp/out' input",
+    r"sed -n -e s/a/\)/ -e 'w /tmp/out' input",
+    r"sed -n p input \; 'w /tmp/out'",
+    r"sed 's/\w /etc hosts/' input",
+    "sed -n -e '' ~/.ssh/config",
 ])
 def test_sed_that_writes_no_sensitive_file_runs(command):
     assert detect_dangerous_command(command) == (False, None, None)
+
+
+def test_words_are_read_without_a_clobbering_redirection():
+    # On its own: the detector also scans a copy with `>|` spelled `>`, which hides a mistake here.
+    assert words_without_redirections("sed -n 2>| log p input; next", 0) == ["sed", "-n", "p", "input"]
 
 
 def test_cron_refuses_the_sed_write_like_the_redirect(monkeypatch):

@@ -29,8 +29,8 @@ from approval.detection.fetch_exec import (
 from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_grep_pattern_spans  # re-exported
 from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
 from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
-from approval.detection.output_options import FIND_GROUP_RE, FIND_NAMES, OUTPUT_OPTION_TOOLS, output_operands
-from approval.detection.shell_tokens import _shell_tokens_with_spans
+from approval.detection.output_options import FIND_GROUP_RE, FIND_NAMES, OUTPUT_OPTION_TOOLS, SED_NAMES, output_operands
+from approval.detection.shell_tokens import _shell_tokens_with_spans, words_without_redirections
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
 from approval.detection.powershell_options import _PS_ENCODED_COMMAND_SWITCH
@@ -39,6 +39,7 @@ from approval.detection.quoted_newlines import _mask_quoted_newlines, with_plain
 from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATION_SELECTOR_RE
 from approval.detection.wmic import WmicShadowDeleteMatcher
 from approval.detection.remote_power import SshRemotePowerMatcher
+from utils.text import strip_ansi
 
 
 # Sensitive write targets, matched via ~ / $HOME / $HERMES_HOME spellings. The resolved absolute
@@ -996,10 +997,23 @@ def _approval_key_aliases(pattern_key: str) -> set[str]:
 
 
 # ---- Detection ----------------------------------------------------------------------------
+_IFS_RE = re.compile(r'\$\{IFS\b[^}]*\}|\$IFS\b')
+
+
 def _normalize_command_for_detection(command: str) -> str:
     """Normalize a command before pattern matching so ANSI escapes, null bytes, Unicode fullwidth
     forms, and shell splicing tricks cannot bypass detection."""
-    from utils.text import strip_ansi
+    command = _fold_command_text(command)
+    # Strip backslash-escapes (r\m -> rm) and empty-string literals (r''m -> rm).
+    command = re.sub(r'\\([^\n])', r'\1', command)
+    command = re.sub(r"''|\"\"", '', command)
+    # Collapse $IFS / ${IFS...} (incl. `${IFS:0:1}`) to a space: IFS defaults to whitespace, so `rm${IFS}-rf${IFS}/`
+    # runs as `rm -rf /`, and every pattern — incl. the hardline floor — anchors on literal \s between tokens.
+    return _IFS_RE.sub(' ', command)
+
+
+def _fold_command_text(command: str) -> str:
+    """The part of the normalization that leaves the shell's quotes and escapes in place."""
     # Decode $'...' first: the escape strip below would turn $'\x72\x6d' into $'x72x6d', and the
     # home fold must see the decoded absolute path.
     command = expand_ansi_c_quotes(command)
@@ -1013,13 +1027,7 @@ def _normalize_command_for_detection(command: str) -> str:
     # later. MUST run before the backslash strip (which would dissolve C:\Users\alice to C:Usersalice). Hermes home
     # first: on Windows it nests under the user home, and folding the user home first would eat the prefix it needs.
     command = _rewrite_resolved_hermes_home(command)
-    command = _rewrite_resolved_user_home(command)
-    # Strip backslash-escapes (r\m -> rm) and empty-string literals (r''m -> rm).
-    command = re.sub(r'\\([^\n])', r'\1', command)
-    command = re.sub(r"''|\"\"", '', command)
-    # Collapse $IFS / ${IFS...} (incl. `${IFS:0:1}`) to a space: IFS defaults to whitespace, so `rm${IFS}-rf${IFS}/`
-    # runs as `rm -rf /`, and every pattern — incl. the hardline floor — anchors on literal \s between tokens.
-    return re.sub(r'\$\{IFS\b[^}]*\}|\$IFS\b', ' ', command)
+    return _rewrite_resolved_user_home(command)
 
 
 def _lower_preserving_flags(command: str) -> str:
@@ -1859,15 +1867,17 @@ def _quoted_text_is_executed(variant: str, pattern_re: "re.Pattern[str] | _PipeR
     return False
 
 
-def _output_option_write_findings(command: str):
+def _output_option_write_findings(command: str, tools: frozenset[str] = OUTPUT_OPTION_TOOLS):
     """Yield the output-option rule when a command's own output option names a sensitive target:
     `curl -o ~/.ssh/authorized_keys URL` is the same write as `curl URL > ~/.ssh/...`."""
     for start, _, word in _iter_shell_command_word_spans(command):
         name = os.path.basename(_deobfuscate_shell_word_for_detection(word)).lower()
-        if name not in OUTPUT_OPTION_TOOLS:
+        if name not in tools:
             continue
-        # Redirections stay in (output_options drops sed's): a quoted `sort -t '>'` separator looks the same here.
-        args = (_shell_segment_tokens(_shell_command_segment(command, start, find_groups=name in FIND_NAMES), 0) or [])[1:]
+        if name in SED_NAMES:  # its script is the first operand, so nothing of a redirection may stay before it
+            args = words_without_redirections(command, start)[1:]
+        else:  # redirections stay in as inert operands
+            args = (_shell_segment_tokens(_shell_command_segment(command, start, find_groups=name in FIND_NAMES), 0) or [])[1:]
         for path, is_dir in output_operands(name, args):
             # Fold again: a home glued to its option letter (`-C/root/.ssh`) had no boundary to fold at.
             path = _rewrite_resolved_user_home(_rewrite_resolved_hermes_home(path))
@@ -1875,6 +1885,25 @@ def _output_option_write_findings(command: str):
             if target_re.fullmatch(path.lower()):
                 yield _OUTPUT_OPTION_WRITE_DESCRIPTION
                 return
+
+
+def _sed_write_findings(command: str, eval_depth: int = 0):
+    """The output-option rule for sed, read from text that still has its escapes and empty quotes: without them
+    `-e '' -e SCRIPT` loses an argument and an escaped `)` or `>` becomes syntax, which hides the script."""
+    for source in heredoc_scan_sources(command, _SHELL_NAMES_RE):
+        for text in dict.fromkeys((source, escape_bytes_as_text(source))):
+            masked = _mask_quoted_newlines(expand_ansi_c_quotes(text))
+            texts = (masked,)
+            if re.search(r"\\\r?\n", text):
+                # Two readings: the fold joins lines at every backslash-newline, also after a comment or an escaped
+                # backslash, where the shell starts a new command, so mark the starts first; and a line joined inside
+                # eval's quotes must be joined before the mask blanks its newline.
+                texts = (_mark_command_starts(masked, marker=" \n"), _mask_quoted_newlines(_fold_command_text(text)))
+            for shell in texts:
+                shell = _IFS_RE.sub(" ", _fold_command_text(shell))
+                yield from _output_option_write_findings(shell, SED_NAMES)
+                for payload, payload_depth in _nested_payloads(shell, eval_depth, None):
+                    yield from _sed_write_findings(payload, payload_depth)
 
 
 def _execution_flag_findings_both_reads(command: str):
@@ -1901,8 +1930,10 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         (pattern_re, description) for pattern_re, description in DANGEROUS_PATTERNS_COMPILED if description in only
     ]
     capped: list[str] = []
+    names_sed = False
     for command_variant in _command_detection_variants(command, capped=capped):
         command_lower = _lower_preserving_flags(command_variant)
+        names_sed = names_sed or "sed" in command_lower
         masked_lower: str | None = None
         for pattern_re, description in patterns:
             if description in _QUOTE_MASKED_DANGEROUS_DESCRIPTIONS or description == _PS_PIPE_ALIAS_DESCRIPTION:
@@ -1931,6 +1962,7 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         if _INVISIBLE_UNICODE_DESCRIPTION in only and _HIDDEN_VARIATION_SELECTOR_RE.search(command):
             yield _INVISIBLE_UNICODE_DESCRIPTION
         return
+    yield from _sed_write_findings(command) if names_sed else ()
     for description, _ in _execution_flag_findings_both_reads(command):
         yield description
     if _is_shell_token_spliced_gateway_lifecycle(command):

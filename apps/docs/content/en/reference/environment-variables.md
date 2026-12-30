@@ -874,7 +874,7 @@ Advanced per-platform knobs for throttling the outbound message batcher. Most us
 
 ### HERMES_WRITE_SAFE_ROOT [#hermes_write_safe_root]
 
-When this variable is set, `write_file` and `patch` may only target paths inside the listed directory prefix(es). Any path outside those roots is **rejected immediately** — the write does not go through the dangerous-command approval system and there is no prompt to override it. The `terminal` tool, MCP server tools and plugin tools are not confined by it and can still write outside these roots.
+When this variable is set, `write_file` and `patch` may only target paths inside the listed directory prefix(es). Any path outside those roots is **rejected immediately** — the write does not go through the dangerous-command approval system and there is no prompt to override it. The `terminal` tool, the Python code of `execute_code` and `browser_exec`, MCP server tools and plugin tools are not confined by it and can still write outside these roots. A script's calls to the `write_file` and `patch` tools are checked; its own file operations and subprocesses are not.
 
 The official Docker image sets `HERMES_WRITE_SAFE_ROOT=/opt/data` alongside `HERMES_HOME=/opt/data` so the agent cannot escape the mounted data volume.
 

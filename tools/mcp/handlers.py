@@ -43,7 +43,7 @@ from tools.mcp.errors import (
 from tools.mcp.errors import liveness_for
 from tools.mcp.lost_reply import LOST_REPLY_MSG, reply_lost
 from tools.mcp.missing_scope import APPROVAL_PENDING_MSG, missing_scope_message
-from tools.mcp.unsent_calls import UNREACHABLE_MSG, never_sent, request_reconnect
+from tools.mcp.unsent_calls import KNOWN_DOWN_WAIT_SEC, UNREACHABLE_MSG, never_sent, request_reconnect, wake_while_refused
 from tools.mcp.policy import (
     RetrySafety,
     _RefusedRetry,
@@ -95,13 +95,12 @@ _SESSION_OUTCOME_UNCERTAIN_MSG = (
 
 # How long a call may wait for a server that is only between two sessions. The wait ends at the first failed attempt.
 _BETWEEN_SESSIONS_WAIT_SEC = 5.0
-_KNOWN_DOWN_WAIT_SEC = 1.0
 
 
 def _session_back_shortly(server_name: str, server: "MCPServerTask", tool_timeout: float) -> bool:
     """Whether a server without a session gets one within moments: it is being rebuilt (a refreshed sign-in, an
     expired session, a failed ping), or it is up again while its task still sleeps between two attempts. False as
-    soon as an attempt fails, and after ``_KNOWN_DOWN_WAIT_SEC`` when the last call already found the server down."""
+    soon as an attempt fails, and after ``KNOWN_DOWN_WAIT_SEC`` when the last call already found the server down."""
     failures = _loop._failure_seq(server)
     if _loop._can_proactively_wake(server):
         _loop._wake_if_disconnected(server)
@@ -109,7 +108,7 @@ def _session_back_shortly(server_name: str, server: "MCPServerTask", tool_timeou
         return False  # nothing is bringing it back
     key = _resolve_server_key(server_name)
     known_down = _store.error_counts.get(key, 0) > 0 and not _store.errors_all_application.get(key)
-    limit = _KNOWN_DOWN_WAIT_SEC if known_down else _BETWEEN_SESSIONS_WAIT_SEC
+    limit = KNOWN_DOWN_WAIT_SEC if known_down else _BETWEEN_SESSIONS_WAIT_SEC
     return _loop._wait_for_server_session_ready(
         server, timeout=min(limit, float(tool_timeout or limit)), stop_on_failure_after=failures)
 
@@ -139,10 +138,7 @@ def _acquire_call_server(server_name: str, tool_timeout: float):
     if server and (server.session or _session_back_shortly(server_name, server, tool_timeout)):
         return server, None
     _models._bump_server_error(server_name)
-    if server and (
-        getattr(server, "_in_connect_attempt", False) is True
-        or (_loop._can_proactively_wake(server) and _loop._wake_if_disconnected(server))
-    ):
+    if server and (getattr(server, "_in_connect_attempt", False) is True or _loop._can_proactively_wake(server)):
         return None, tool_error(UNREACHABLE_MSG.format(s=server_name))
     return None, not_connected
 
@@ -815,7 +811,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
         if error is None:
             server, error = _acquire_call_server(server_name, tool_timeout)
         elif (down := _lookup_reconnectable_server(server_name)) is not None:
-            _loop._wake_if_disconnected(down)  # a reconnect that succeeds closes the breaker
+            wake_while_refused(down)
         if server is None:
             for charge in booked:
                 charge.refund()

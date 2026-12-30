@@ -582,6 +582,8 @@ class CLILoopsMixin:
                 # prefix still applies (#65827).
                 old = items[local - 1]
                 edited = queued_text(new_text, new_text, literal=getattr(old, "literal", False))
+                if isinstance(old, tuple):  # (text, images): the edit is of the text
+                    edited = (edited, old[1])
                 items[local - 1] = _VoiceInputMessage(new_text) if isinstance(old, _VoiceInputMessage) else edited
             return items
 

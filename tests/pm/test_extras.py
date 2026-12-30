@@ -86,6 +86,15 @@ def test_sync_refuses_python_gated_extra_before_touching_environment(monkeypatch
         engine.sync_venv(["unavailable-engine"], explicit=True)
 
 
+# (sys_platform, platform_system, platform_machine) of every target the gates are judged on.
+_TARGETS = [
+    ("linux", "Linux", "x86_64"), ("linux", "Linux", "aarch64"),
+    ("darwin", "Darwin", "x86_64"), ("darwin", "Darwin", "arm64"),
+    ("win32", "Windows", "AMD64"), ("win32", "Windows", "ARM64"),
+    ("android", "Android", "aarch64"),
+]
+
+
 def test_declared_extra_gates_match_dependency_selection():
     import tomllib
     from pathlib import Path
@@ -95,13 +104,7 @@ def test_declared_extra_gates_match_dependency_selection():
     root = Path(__file__).resolve().parents[2]
     metadata = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
     optional = metadata["project"]["optional-dependencies"]
-    targets = [
-        ("linux", "Linux", "x86_64"), ("linux", "Linux", "aarch64"),
-        ("darwin", "Darwin", "x86_64"), ("darwin", "Darwin", "arm64"),
-        ("win32", "Windows", "AMD64"), ("win32", "Windows", "ARM64"),
-        ("android", "Android", "aarch64"),
-    ]
-    for system, platform_system, machine in targets:
+    for system, platform_system, machine in _TARGETS:
         for python in ("3.12", "3.13", "3.14"):
             environment = {**default_environment(), "sys_platform": system,
                            "platform_system": platform_system, "platform_machine": machine,
@@ -113,6 +116,24 @@ def test_declared_extra_gates_match_dependency_selection():
                                               importable=lambda _: False) == selected, (
                     extra, system, machine, python,
                 )
+
+
+@pytest.mark.parametrize(("system", "base", "e2ee"), [
+    ("linux", True, True), ("darwin", True, True), ("win32", True, True), ("android", False, False),
+])
+def test_matrix_platforms_select_complete_extras(system, base, e2ee):
+    """A fresh install needs both PM admission and every package in the extra."""
+    import tomllib
+    from pathlib import Path
+    from packaging.requirements import Requirement
+
+    root = Path(__file__).resolve().parents[2]
+    optional = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["optional-dependencies"]
+    environment = {"sys_platform": system}
+    for name, supported in (("matrix", base), ("matrix-e2ee", e2ee)):
+        assert extras.extra_supported(name, environment=environment, importable=lambda _: False) is supported
+        for req in map(Requirement, optional[name]):
+            assert (req.marker is None or req.marker.evaluate(environment)) is supported, req
 
 
 def test_faster_whisper_targets_are_gated(monkeypatch):
@@ -172,6 +193,21 @@ def test_faster_whisper_carriers_pin_av_below_pyav19():
         assert spec.operator == "==", f"{extra}: av must be exact-pinned"
         assert int(spec.version.split(".")[0]) < 19, f"{extra}: av must exclude PyAV 19"
         assert av_reqs[0].marker == fw.marker, f"{extra}: av must share faster-whisper's marker"
+
+
+def test_only_the_libolm_fallback_needs_python_olm():
+    """#62401: python-olm builds on Linux only, and it kept Matrix, then encryption, off macOS and
+    Windows. Neither extra may select it, or read as available only when olm imports."""
+    import tomllib
+    from pathlib import Path
+    from packaging.requirements import Requirement
+
+    table = tomllib.loads((Path(__file__).resolve().parents[2] / "pyproject.toml").read_text(encoding="utf-8"))[
+        "project"]["optional-dependencies"]
+    olm_bound = {extra for extra in ("matrix", "matrix-e2ee", "matrix-libolm") for req in map(Requirement, table[extra])
+                 if "encryption" in req.extras or req.name == "python-olm"}
+    assert olm_bound == {"matrix-libolm"}
+    assert not {"olm"} & {*extras._anchors("matrix"), *extras._anchors("matrix-e2ee")}
 
 
 @pytest.fixture

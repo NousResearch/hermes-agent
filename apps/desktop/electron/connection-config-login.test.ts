@@ -7,7 +7,7 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 import type * as GatewayStore from './gateway-connections-store'
 
 const home = mkdtempSync(join(tmpdir(), 'window-config-'))
-type Handler = (event: unknown, input?: unknown) => Promise<{ remoteOauthConnected: boolean }>
+type Handler = (event: unknown, input?: unknown, options?: unknown) => Promise<{ remoteOauthConnected: boolean }>
 const handlers = new Map<string, Handler>()
 const load = vi.fn()
 let ready = false
@@ -30,7 +30,7 @@ vi.mock('./gateway-connections-store', async importOriginal => {
     })
   }
 })
-vi.mock('./native-token-store', () => ({ createNativeTokenCache: () => ({ load }) }))
+vi.mock('./native-token-store', () => ({ createNativeTokenCache: () => ({ clear: vi.fn(), load }) }))
 vi.mock('./connection-config-apply', () => ({ applyConnectionConfigAtomically: async () => {} }))
 vi.mock('electron', () => ({
   app: {
@@ -58,7 +58,16 @@ vi.mock('electron', () => ({
   protocol: { registerSchemesAsPrivileged: vi.fn() },
   safeStorage: { isEncryptionAvailable: () => false },
   session: { fromPartition: () => jar },
-  BrowserWindow: {},
+  BrowserWindow: class {
+    webContents = new Proxy({}, { get: (_target, key) => (key === 'isDestroyed' ? () => true : vi.fn()) })
+    destroy = vi.fn()
+    isDestroyed = () => false
+    isVisible = () => true
+    loadURL = async () => {}
+    on = vi.fn()
+    once = vi.fn()
+    static getAllWindows = () => []
+  },
   globalShortcut: {},
   powerSaveBlocker: {},
   powerMonitor: {},
@@ -122,3 +131,23 @@ it('offers retry when the cookie jar recovers after sign-out', async () => {
   expect(jar.cookies.remove).toHaveBeenCalledOnce()
   expect((await get()).remoteOauthConnected).toBe(false)
 })
+
+it('a renewal leaves the refused session alone and is signed in only by a new one', async () => {
+  const send = vi.fn()
+  const event = { sender: { send } }
+  const session = (value: string) => [{ name: 'hermes_session_at', value, domain: 'config.example', path: '/', secure: true }]
+  ready = true
+  load.mockReturnValue(null)
+  jar.cookies.remove.mockClear()
+  jar.cookies.get.mockReset().mockResolvedValue(session('refused'))
+  let settled = false
+  const login = handlers.get('hermes:connection-config:oauth-login')!(event, remoteUrl, { renew: true })
+  void login.finally(() => { settled = true })
+  // The window has polled the jar and is still waiting on the person.
+  await vi.waitFor(() => expect(jar.cookies.get.mock.calls.length).toBeGreaterThan(3), { timeout: 20_000 })
+  expect(settled).toBe(false)
+  jar.cookies.get.mockResolvedValue(session('new'))
+  await expect(login).resolves.toMatchObject({ connected: true })
+  expect(jar.cookies.remove).not.toHaveBeenCalled()
+  expect(send).not.toHaveBeenCalledWith('hermes:remote-logout', expect.anything())
+}, 30_000)

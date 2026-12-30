@@ -217,7 +217,6 @@ export const ko: Translations = {
 
   models: {
     modelsUsed: "사용된 모델",
-    estimatedCost: "예상 비용",
     tokens: "토큰",
     sessions: "세션",
     avgPerSession: "세션당 평균",
@@ -797,6 +796,12 @@ export const ko: Translations = {
       "작업 공간 경로 (선택, 비어 있으면 담당자에서 파생됨)",
     logTruncated: "(마지막 100 KB 표시 중 — 전체 로그 위치: ",
     logAt: ")",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `${name}에 대한 이전 로그인을 계속 사용 중입니다.`,
+    keep: "유지",
+    signOut: "로그아웃",
+    signedOut: (name: string) => `${name}에서 로그아웃했습니다.`,
   },
   channelsCatalog: {
     title: "설치 가능",

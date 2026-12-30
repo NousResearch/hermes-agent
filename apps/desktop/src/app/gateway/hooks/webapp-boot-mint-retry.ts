@@ -1,4 +1,4 @@
-import { isGatewayReauthRequired, LOCAL_CONNECTION_ID, reconnectBackoffDelayMs } from '@hermes/shared'
+import { isGatewayReauthRequired, LOCAL_CONNECTION_ID, reconnectBackoffDelayMs, updatingMachine } from '@hermes/shared'
 
 import type { HermesConnection } from '@/global'
 import {
@@ -9,7 +9,7 @@ import {
 } from '@/lib/browser-transport'
 import { resolveDesktopGatewayWsUrl } from '@/lib/gateway-ws-url'
 import { hasBrowserHostBootstrap, isBrowserHostedDesktop } from '@/lib/platform'
-import { RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
+import { BACKEND_BOOT_WAIT_TIMEOUT_MS, RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 
 // Bounded self-heal for a failed REMOTE boot (#82679): main classifies every
 // fault it can see (via getBootProgress().retryable); the renderer adds the one
@@ -23,6 +23,8 @@ const BOOT_RETRY_MAX_ATTEMPTS = 5
 // Base delay for boot retries. Deliberately slower than the socket reconnect
 // loop's 300ms: each attempt may rebuild an SSH master + remote dashboard.
 const BOOT_RETRY_BASE_DELAY_MS = 2_000
+// An SSH machine's update takes minutes and only its end matters: a steady redial.
+const MACHINE_UPDATING_RETRY_MS = 5_000
 
 export const WEBAPP_BOOT_RETRY_BASE_DELAY_MS = 500
 export const WEBAPP_BOOT_RETRY_CAP_MS = 4_000
@@ -68,9 +70,12 @@ export function mintBootGatewayWsUrl(
     return resolveDesktopGatewayWsUrl(desktop, connection, { signal })
   }
 
+  // The first local mint can still be bringing the runtime up: main resolves it again for the ticket
+  // helper, with its own slow cold-start probes. That is boot work, so it gets the boot budget. A local
+  // boot failure is not auto-retried, so the short budget went straight to the recovery screen.
   return withTimeout(
     resolveDesktopGatewayWsUrl(desktop, connection),
-    RECONNECT_ATTEMPT_TIMEOUT_MS,
+    connection.mode === 'remote' ? RECONNECT_ATTEMPT_TIMEOUT_MS : BACKEND_BOOT_WAIT_TIMEOUT_MS,
     'Timed out minting the gateway WebSocket URL'
   )
 }
@@ -91,6 +96,11 @@ export interface BootRetryDecisionInput {
 export type BootRetryDecision = { delayMs: number; retry: true } | { retry: false }
 
 export async function decideBootRetry(input: BootRetryDecisionInput): Promise<BootRetryDecision> {
+  // An update ends by itself and can take many minutes: wait it out instead of spending the attempts.
+  if (!input.signal?.aborted && updatingMachine(input.error)) {
+    return { delayMs: MACHINE_UPDATING_RETRY_MS, retry: true }
+  }
+
   if (input.signal?.aborted || input.attempt >= (input.maxAttempts ?? BOOT_RETRY_MAX_ATTEMPTS)) {
     return { retry: false }
   }

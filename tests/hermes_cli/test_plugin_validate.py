@@ -128,6 +128,90 @@ def test_admission_runs_the_install_scanner(tmp_path):
     assert any(name == "security scan" and not ok for name, ok, _ in report.checks)
 
 
+def _catalog_entry(**fields):
+    from hermes_cli.plugin_catalog import entry_from_mapping
+
+    entry = entry_from_mapping({"name": "fixture-plugin", "repo": "https://example.invalid/p", "sha": "a" * 40,
+                                "description": "d", "maintainer": "t", **fields}, "test")
+    assert entry is not None
+    return entry
+
+
+_ENTRY_CAPS = {"provides_tools": ["read_it", "drop_it"], "provides_hooks": ["pre_tool_call"],
+               "provides_middleware": ["tool_request"], "requires_env": ["FIXTURE_API_KEY"]}
+
+
+@pytest.mark.parametrize(("entry_fields", "failed"), [
+    ({"version": "1.0.0", "capabilities": _ENTRY_CAPS}, None),
+    ({"version": "1.0", "capabilities": _ENTRY_CAPS}, None),  # one version, spelled shorter
+    ({"capabilities": _ENTRY_CAPS}, None),  # the label is optional
+    ({"version": "9.9.9", "capabilities": _ENTRY_CAPS}, "catalog entry version"),
+    ({"version": "main", "capabilities": _ENTRY_CAPS}, "catalog entry version"),
+    ({"capabilities": {**_ENTRY_CAPS, "provides_tools": ["read_it"]}}, "catalog entry provides_tools"),
+    ({"capabilities": {**_ENTRY_CAPS, "provides_hooks": []}}, "catalog entry provides_hooks"),
+    ({"capabilities": {**_ENTRY_CAPS, "provides_middleware": []}}, "catalog entry provides_middleware"),
+    ({"capabilities": {**_ENTRY_CAPS, "requires_env": []}}, "catalog entry requires_env"),
+])
+def test_a_catalog_entry_must_state_what_its_pinned_manifest_declares(tmp_path, entry_fields, failed):
+    """Install prompts show the entry's list, so an entry that leaves a tool out hides it from the user."""
+    manifest = dict(BASE_MANIFEST, **{**_ENTRY_CAPS, "requires_env": [{"name": "FIXTURE_API_KEY"}]})
+    # Not loadable here: what the entry says is judged without importing the plugin.
+    d = _make_plugin(tmp_path, manifest=manifest, init_py="import not_a_module_anywhere\n")
+    report = validate_plugin_dir(d, catalog_entry=_catalog_entry(**entry_fields))
+    names = [name for name, ok, _ in report.checks if not ok and name != "capability probe"]
+    assert names == ([failed] if failed else [])
+
+
+def test_a_catalog_entry_is_compared_with_the_manifest_as_the_loader_reads_it(tmp_path):
+    """An unquoted ``version: 1.10`` is 1.10, not the number 1.1, and ``hooks:`` declares hooks."""
+    d = _make_plugin(tmp_path, manifest=dict(BASE_MANIFEST))
+    (d / "plugin.yaml").write_text("name: fixture-plugin\nversion: 1.10\ndescription: d\nhooks: [pre_tool_call]\n",
+                                   encoding="utf-8")
+
+    def failed(version, hooks):
+        entry = _catalog_entry(version=version, capabilities={"provides_hooks": hooks})
+        return [name for name, ok, _ in validate_plugin_dir(d, catalog_entry=entry).checks if not ok]
+
+    assert failed("1.10", ["pre_tool_call"]) == []
+    assert failed("1.1", ["pre_tool_call"]) == ["catalog entry version"]
+    assert failed("1.10", []) == ["catalog entry provides_hooks"]
+
+
+@pytest.mark.parametrize(("manifest_fields", "entry_fields", "failed"), [
+    ({"provides_tools": {"drop_it": "desc"}}, {}, "catalog entry provides_tools"),
+    ({"provides_tools": "drop_it"}, {}, "catalog entry provides_tools"),
+    ({"hooks": "pre_tool_call"}, {}, "catalog entry provides_hooks"),
+    ({"version": ["1.0.0"]}, {"version": "9.9.9"}, "catalog entry version"),
+    ({"version": {"number": "1.0.0"}}, {"version": "1.0.0"}, "catalog entry version"),
+    ({"provides_tools": None, "provides_hooks": None}, {"version": "1.0.0"}, None),  # a blank value declares nothing
+])
+def test_a_manifest_field_of_the_wrong_type_fails_the_catalog_comparison(tmp_path, manifest_fields, entry_fields,
+                                                                         failed):
+    """The loader takes any non-empty ``provides_tools``, so reading a mapping as "no tools" would let the
+    entry leave them out."""
+    d = _make_plugin(tmp_path, manifest=dict(BASE_MANIFEST, **manifest_fields),
+                     init_py="import not_a_module_anywhere\n")
+    report = validate_plugin_dir(d, catalog_entry=_catalog_entry(**entry_fields))
+    names = [name for name, ok, _ in report.checks if not ok and name.startswith("catalog entry")]
+    assert names == ([failed] if failed else [])
+
+
+def test_a_catalog_entry_naming_more_than_the_manifest_only_warns(tmp_path):
+    d = _make_plugin(tmp_path, manifest=dict(BASE_MANIFEST))
+    report = validate_plugin_dir(d, catalog_entry=_catalog_entry(capabilities={"provides_tools": ["gone_tool"]}))
+    assert report.ok, report.failures
+    assert any("gone_tool" in warning for warning in report.warnings)
+
+
+def test_a_portable_packages_catalog_entry_must_state_its_version(tmp_path):
+    root = _portable_plugin(tmp_path / "pkg", {}, {})
+    manifest = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
+    (root / "plugin.json").write_text(json.dumps({**manifest, "version": "2.0.0"}), encoding="utf-8")
+    assert validate_plugin_dir(root, catalog_entry=_catalog_entry(version="2.0.0")).ok
+    report = validate_plugin_dir(root, catalog_entry=_catalog_entry(version="1.0.0"))
+    assert [name for name, ok, _ in report.checks if not ok] == ["catalog entry version"]
+
+
 class TestCapabilityProbe:
     def test_undeclared_tool_registration_fails_with_diff(self, tmp_path):
         init = (
@@ -792,3 +876,15 @@ def test_the_probe_manifest_names_a_plugin_whose_manifest_the_loader_refuses(tmp
         "    assert Path(ctx.manifest.path) == Path(__file__).parent\n"))
     checks = {name: ok for name, ok, _ in validate_plugin_dir(plugin).checks}
     assert (checks["model providers"], checks["capability probe"]) == (False, True)
+
+
+def test_dashboard_only_plugin_is_loadable(tmp_path):
+    """A web-dashboard plugin ships only ``dashboard/manifest.json`` (the bundled hermes-achievements
+    shape); the admission gate must not call the documented layout hollow."""
+    d = tmp_path / "dash-only"
+    (d / "dashboard").mkdir(parents=True)
+    (d / "plugin.yaml").write_text(yaml.safe_dump(dict(BASE_MANIFEST, name="dash-only")), encoding="utf-8")
+    (d / "dashboard" / "manifest.json").write_text('{"id": "dash-only", "label": "Dash"}', encoding="utf-8")
+
+    checks = {name: ok for name, ok, _detail in validate_plugin_dir(d).checks}
+    assert checks["loadable"] is True

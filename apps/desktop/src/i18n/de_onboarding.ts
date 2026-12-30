@@ -83,6 +83,7 @@ export const deOnboarding: TranslationOverrides['onboarding'] = {
   pasteAuthCode: 'Autorisierungscode oder Callback-URL einfügen',
   reopenAuthPage: 'Autorisierungsseite erneut öffnen',
   waitingAuthorize: 'Warten auf Ihre Autorisierung…',
+  runOnMachine: machine => `Führen Sie ihn auf ${machine} aus, nicht auf diesem Computer.`,
   externalPending: provider =>
     `${provider} meldet sich über seine eigene CLI an. Führen Sie diesen Befehl in einem Terminal aus, kehren Sie dann zurück und wählen Sie „Ich habe mich angemeldet“:`,
   qwenOAuthDiscontinued:

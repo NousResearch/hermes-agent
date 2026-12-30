@@ -2,6 +2,7 @@ import * as sdk from '@hermes/plugin-sdk'
 import { atom, host, useQuery, useValue } from '@hermes/plugin-sdk'
 import { useEffect, useMemo } from 'react'
 
+import { clearCanonicalGroupDraft } from './canonical-group-draft'
 import type { CanonicalGroupMessages } from './canonical-group-locales'
 import { disbandCanonicalGroup, discoverCanonicalGroups, listAllCanonicalRooms, listCanonicalRooms } from './canonical-groups'
 import type { CanonicalGroupBinding, CanonicalGroupRoute, CanonicalRoom, CanonicalRoomMember } from './canonical-groups'
@@ -11,7 +12,7 @@ import { liveGroupChatNames } from './group-membership'
 import { closeGroupChatMainTab } from './group-panes'
 import { forgetRoomsExcept, lastRooms, rememberRooms } from './last-known-rooms'
 import { rpcMethodMissing } from './rpc-errors'
-import { ID } from './shared'
+import { ID, isRelayedBrowserSecondaryWindow } from './shared'
 
 // One-shot sidebar intent, consumed only by the visible workspace for this exact route.
 export const $roomMenuAction = atom<{ key: string; action: 'rename' | 'settings' } | null>(null)
@@ -48,7 +49,9 @@ export function forgetCanonicalGroup({ connectionId, profile, roomId }: Canonica
     $groupChats.set(remaining)
   }
 
-  $disbandedGatewayRooms.set(new Set($disbandedGatewayRooms.get()).add(canonicalGroupKey({ connectionId, profile }, roomId)))
+  const roomKey = canonicalGroupKey({ connectionId, profile }, roomId)
+  clearCanonicalGroupDraft(roomKey)
+  $disbandedGatewayRooms.set(new Set($disbandedGatewayRooms.get()).add(roomKey))
   $canonicalGroupBindings.set(Object.fromEntries(Object.entries($canonicalGroupBindings.get()).filter(([, binding]) =>
     binding.connectionId !== connectionId || binding.profile !== profile || binding.roomId !== roomId)))
   refreshGatewayGroupRooms()
@@ -304,7 +307,8 @@ interface OtherGatewayRoute extends CanonicalGroupRoute {
 async function gatewayGroupRoutes(): Promise<{ routes: OtherGatewayRoute[]; saved: ReadonlyMap<string, string> }> {
   const labels = new Map<string, string>()
 
-  if (typeof host.profileRoutes !== 'function') {return { routes: [], saved: labels }}
+  // A relayed Webapp pop-out reaches only its pinned gateway: the opener tab lists the others.
+  if (isRelayedBrowserSecondaryWindow() || typeof host.profileRoutes !== 'function') {return { routes: [], saved: labels }}
   const raw: unknown = await host.profileRoutes()
 
   if (typeof host.connections === 'function') {

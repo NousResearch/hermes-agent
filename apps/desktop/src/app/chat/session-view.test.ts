@@ -1,10 +1,14 @@
+// @vitest-environment jsdom
 import { cleanup } from '@testing-library/react'
+import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { createClientSessionState } from '@/lib/chat-runtime'
-import { $activeSessionId, $busy, $messages, $selectedStoredSessionId } from '@/store/session'
+import { $activeSessionId, $busy, $cronSessions, $messages, $selectedStoredSessionId } from '@/store/session'
 import { $sessionStates, dropSessionState, publishSessionState } from '@/store/session-states'
+import type { SessionInfo } from '@/types/hermes'
 
+import { buildTileView } from './session-tile'
 import { PRIMARY_SESSION_VIEW } from './session-view'
 
 const message = (id: string, text: string) => ({
@@ -84,5 +88,24 @@ describe('primary session view reads its own session slice', () => {
 
     expect(PRIMARY_SESSION_VIEW.$messages.get()).toEqual([])
     expect(PRIMARY_SESSION_VIEW.$messagesEmpty.get()).toBe(true)
+  })
+
+  it('names the folder on the saved row of a chat that is live without one, in the pane and in a tab (#173776)', () => {
+    const tile = buildTileView('stored-runtime-a', atom<null | string>('runtime-a'))
+    publishSessionState('runtime-a', stateWith('runtime-a', 'routine run', false))
+    $activeSessionId.set('runtime-a')
+    const folders = () => [PRIMARY_SESSION_VIEW.$cwd.get(), tile.$cwd.get()]
+    const stop = [PRIMARY_SESSION_VIEW.$cwd, tile.$cwd].map($cwd => $cwd.listen(() => undefined))
+
+    expect(folders()).toEqual(['', ''])
+
+    $cronSessions.set([{ cwd: '/home/me/notes', id: 'stored-runtime-a' } as SessionInfo])
+    expect(folders()).toEqual(['/home/me/notes', '/home/me/notes'])
+
+    publishSessionState('runtime-a', { ...stateWith('runtime-a', 'moved', false), cwd: '/work/site' })
+    expect(folders()).toEqual(['/work/site', '/work/site'])
+
+    stop.forEach(off => off())
+    $cronSessions.set([])
   })
 })

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest'
 
-import { TRANSLATIONS } from '@/i18n'
+import { TEST_CATALOGS } from '@/i18n/catalogs.test-util'
 import { en } from '@/i18n/en'
 import { normalize } from '@/lib/text'
 import { $interfaceMode, setInterfaceMode } from '@/store/interface-mode'
@@ -53,7 +53,7 @@ describe('interface mode palette row', () => {
 
   it('matches each locale’s own mode names and action labels', () => {
     for (const locale of ['zh', 'ja', 'de', 'ar'] as const) {
-      const t = TRANSLATIONS[locale]
+      const t = TEST_CATALOGS[locale]
       const row = interfaceModePaletteRow('simple', t)
 
       for (const query of [

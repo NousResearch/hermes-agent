@@ -56,17 +56,18 @@ python -c "import openpyxl" 2>/dev/null && PY=python || if command -v hermes >/d
   PY="$(hermes pm environment documents --extra documents --extra documents-pdf)"
 else
   PY="$HOME/.cache/hermes-docs-venv/bin/python"
-  "$PY" -c "import docx, openpyxl, pptx, reportlab, pypdf, pdfplumber, pypdfium2" 2>/dev/null || (
+  "$PY" -c "import sys, docx, openpyxl, pptx, reportlab, pypdf, pdfplumber, pypdfium2; sys.exit(tuple(map(int, pypdf.__version__.split('.')[:2])) < (7, 2))" 2>/dev/null || (
     # Safe to run from several agents at once: each caller builds a private venv,
     # a symlink publishes the first finished one atomically, the others delete theirs;
-    # a published build is replaced and deleted only while it still fails to import.
+    # a published build is replaced and deleted only while it still fails to import
+    # or has a pypdf older than 7.2 (GHSA-vxwm-8m4v-3m2w).
     mkdir -p "$HOME/.cache" && cd "$HOME/.cache" && stage="$(mktemp -d hermes-docs-venv.XXXXXX)" || exit 1
     old="$(readlink hermes-docs-venv)"  # the published build, if any (another agent may have just published it)
     python3 -m venv "$stage" &&
-      "$stage/bin/python" -m pip install -q --disable-pip-version-check python-docx==1.2.0 openpyxl==3.1.5 python-pptx==1.0.2 reportlab==5.1.3 pypdf==6.21.4 pdfplumber==0.11.11 pypdfium2==5.15.2 &&
+      "$stage/bin/python" -m pip install -q --disable-pip-version-check python-docx==1.2.0 openpyxl==3.1.5 python-pptx==1.0.2 reportlab==5.1.3 pypdf==7.2.0 pdfplumber==0.11.11 pypdfium2==5.15.2 &&
       "$stage/bin/python" -c "import docx, openpyxl, pptx, reportlab, pypdf, pdfplumber, pypdfium2" &&
       if [ -z "$old" ]; then python3 -c 'import os, sys; os.symlink(*sys.argv[1:])' "$stage" hermes-docs-venv
-      elif [ "$(readlink hermes-docs-venv)" = "$old" ] && ! "$old/bin/python" -c "import docx, openpyxl, pptx, reportlab, pypdf, pdfplumber, pypdfium2" 2>/dev/null; then
+      elif [ "$(readlink hermes-docs-venv)" = "$old" ] && ! "$old/bin/python" -c "import sys, docx, openpyxl, pptx, reportlab, pypdf, pdfplumber, pypdfium2; sys.exit(tuple(map(int, pypdf.__version__.split('.')[:2])) < (7, 2))" 2>/dev/null; then
         ln -s "$stage" "$stage.lnk" && python3 -c 'import os, sys; os.replace(*sys.argv[1:])' "$stage.lnk" hermes-docs-venv &&
           case "$old" in hermes-docs-venv.??????) rm -rf "$old" ;; esac
       fi 2>/dev/null

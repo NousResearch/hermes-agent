@@ -26,7 +26,7 @@ _METHODS = (
     "groups.peer.invite", "groups.peer.revoke", "groups.peer.register", "groups.attachment.upload",
     "groups.attachment.download")
 #: Forwarded to an owning gateway only, so local capabilities never list them.
-LONG_HANDLERS = frozenset(_METHODS) | {"groups.discard", "groups.peer.seat", "groups.peer.reachable"}
+LONG_HANDLERS = frozenset(_METHODS) | {"groups.discard", "groups.peer.seat", "groups.peer.reachable", "groups.workspace.set"}
 
 _service_lock = threading.Lock()
 _store_lock = threading.Lock()
@@ -621,6 +621,12 @@ def _(rid, params: dict, service) -> dict:
         "execution_generation": int(task.get("execution_generation") or 0),
         "cancel_generation": int(task.get("cancel_generation") or 0)}
     return _ok(rid, {"retried": True, "task": receipt})
+
+
+@_room_method("groups.workspace.set", code=5128)
+def _(rid, params: dict) -> dict:
+    """Only the owning gateway can change the working directory for its members."""
+    return _err(rid, 4127, "Only the owning gateway can set this Group Chat's working directory.")  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
 
 @_room_method("groups.discard", code=5125)

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, createEvent, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
@@ -155,6 +155,24 @@ describe('ComposerTriggerPopover keyboard scrolling', () => {
     rerender(popover(1, onHover, [...items, slashItem('/fourth')]))
 
     expect(drawer.scrollTop).toBe(30)
+  })
+
+  it('reports a pointer the user moved, not a row that opened under a resting one', () => {
+    const onHover = vi.fn()
+    render(popover(0, onHover))
+    const row = screen.getAllByRole('button')[2]
+
+    const move = (movementX: number) => {
+      const event = createEvent.mouseMove(row)
+      Object.defineProperty(event, 'movementX', { value: movementX })
+      fireEvent(row, event)
+    }
+
+    move(0)
+    expect(onHover).not.toHaveBeenCalledWith(2, true)
+
+    move(3)
+    expect(onHover).toHaveBeenCalledWith(2, true)
   })
 
   it('portals the drawer out of a clipping ancestor and flips below when space above is tight', () => {

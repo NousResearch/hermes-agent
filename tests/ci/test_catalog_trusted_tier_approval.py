@@ -252,11 +252,9 @@ def test_every_form_of_default_needs_a_named_approval_when_set_or_changed(monkey
     ("official", {"sha": "b" * 40, "version": "1.1.0"}, False),
     ("community", {"repo": "https://github.com/someone-else/p"}, False),
     ("official", {"name": "q"}, True),
-    # Installs follow the entry by name, so moving it off the tier does not free its source.
     ("official", {"tier": "community", "repo": "https://github.com/someone-else/p"}, True),
     ("verified", {"tier": "community", "subdir": "plugins/other"}, True),
     ("verified", {"tier": None, "repo": "https://github.com/someone-else/p"}, True),
-    ("official", {"tier": "community", "sha": "b" * 40}, False),
 ])
 def test_a_trusted_entry_needs_approval_to_point_at_another_repo_or_directory(tier, change, gated):
     old = {"name": "p", "repo": "https://github.com/o/p", "sha": "a" * 40, "subdir": "plugins/p", "tier": tier}
@@ -264,6 +262,75 @@ def test_a_trusted_entry_needs_approval_to_point_at_another_repo_or_directory(ti
     # No subdir and an empty one are both the repository root.
     root = {key: value for key, value in old.items() if key != "subdir"}
     assert gate._grant(root, {**root, "subdir": ""}) is None
+
+
+P, Q = "plugin-catalog/p.yaml", "plugin-catalog/q.yaml"
+GONE = "entry deleted or renamed away"
+
+
+def _tiered(tier: str | None, name: str = "p", sha: str = "a") -> str:
+    return ENTRY.format(name=name, sha=sha * 40) + (f"tier: {tier}\n" if tier else "")
+
+
+@pytest.mark.parametrize("tier", ["official", "verified"])
+@pytest.mark.parametrize(("path", "head", "gated"), [
+    (None, None, [f"{P}: {{tier}} {GONE}"]),  # deleted
+    (P, _tiered("community"), [f"{P}: {{tier}} -> community"]),
+    (P, _tiered(None, sha="b"), [f"{P}: {{tier}} -> community"]),  # no tier reads as community
+    (P, _tiered(None) + "tier:\n", [f"{P}: {{tier}} -> community"]),
+    # A rename counts as the entry gone and a new one, also when the content (and its ``name``) is the same.
+    (Q, "same", [f"{Q}: new entry -> {{tier}}", f"{P}: {{tier}} {GONE}"]),
+    (Q, _tiered("community", "q"), [f"{P}: {{tier}} {GONE}"]),
+    # Out of the catalog: another directory or extension.
+    ("docs/p.yaml", "same", [f"{P}: {{tier}} {GONE}"]),
+    ("plugin-catalog/old/p.yaml", "same", [f"{P}: {{tier}} {GONE}"]),
+    ("plugin-catalog/p.txt", "same", [f"{P}: {{tier}} {GONE}"]),
+])
+def test_giving_up_a_trusted_entry_needs_a_named_approval(monkeypatch, tier, path, head, gated):
+    """Installs follow an entry by name, and each of these frees the name or the trust it carried."""
+    base = {P: _tiered(tier)}
+    change = ({"filename": P, "status": "removed"} if path is None else {"filename": P, "status": "modified"}
+              if path == P else {"filename": path, "previous_filename": P, "status": "renamed"})
+    tree = {} if path is None else {path: base[P] if head == "same" else head}
+    pr = _pr(7, [change], [])
+    fetch, posted = _github(base, tree, [pr])
+    assert gate.gated_entries(fetch, "o/r", pr) == [line.format(tier=tier) for line in gated]
+    assert _status(monkeypatch, fetch, posted) == "failure"
+    fetch, posted = _github(base, tree, [_pr(7, [change], [{"user": MARK, "state": "APPROVED", "commit_id": "h"}])])
+    assert _status(monkeypatch, fetch, posted) == "success"
+
+
+@pytest.mark.parametrize(("was", "now"), [("official", "verified"), ("verified", "official")])
+def test_a_move_between_the_trusted_tiers_needs_a_named_approval(monkeypatch, was, now):
+    """Each tier says something of its own: ``verified`` vouches for the company behind the plugin."""
+    pr = _pr(7, [{"filename": P, "status": "modified"}], [])
+    fetch, posted = _github({P: _tiered(was)}, {P: _tiered(now)}, [pr])
+    assert gate.gated_entries(fetch, "o/r", pr) == [f"{P}: {was} -> {now}"]
+    assert _status(monkeypatch, fetch, posted) == "failure"
+
+
+@pytest.mark.parametrize("tier", ["community", None])
+@pytest.mark.parametrize(("change", "head"), [
+    ({"filename": P, "status": "removed"}, {}),
+    ({"filename": Q, "previous_filename": P, "status": "renamed"}, {Q: "same"}),
+    ({"filename": Q, "previous_filename": P, "status": "renamed"}, {Q: _tiered("community", "q", "b")}),
+    ({"filename": "docs/p.yaml", "previous_filename": P, "status": "renamed"}, {"docs/p.yaml": "same"}),
+    ({"filename": P, "status": "modified"}, {P: _tiered("community", sha="b") + "description: reworded\n"}),
+])
+def test_a_community_entry_may_be_deleted_renamed_and_edited_freely(monkeypatch, tier, change, head):
+    base = {P: _tiered(tier)}
+    head = {path: base[P] if text == "same" else text for path, text in head.items()}
+    fetch, posted = _github(base, head, [_pr(7, [change], [])])
+    assert _status(monkeypatch, fetch, posted) == "success"
+
+
+def test_one_trusted_entry_among_deleted_ones_holds_the_pr(monkeypatch):
+    """The shape of the weekly ``catalog-dead-repos.yml`` PR."""
+    base = {P: _tiered("verified"), Q: _tiered("community", "q"), "plugin-catalog/r.yaml": _tiered(None, "r")}
+    pr = _pr(7, [{"filename": path, "status": "removed"} for path in base], [])
+    fetch, posted = _github(base, {}, [pr])
+    assert gate.gated_entries(fetch, "o/r", pr) == [f"{P}: verified {GONE}"]
+    assert _status(monkeypatch, fetch, posted) == "failure"
 
 
 @pytest.mark.parametrize("default", [True, ">=0.24.0"])
@@ -293,11 +360,10 @@ def test_a_default_entry_may_spell_out_what_hermes_reads_when_a_key_is_missing()
     assert gate._grant(old, spelled) is None and gate._grant(spelled, old) is None
 
 
-def test_an_entry_unreadable_before_the_change_needs_a_named_approval(monkeypatch):
+@pytest.mark.parametrize(("status", "head"), [("modified", {P: ENTRY.format(name="p", sha="a" * 40)}), ("removed", {})])
+def test_an_entry_unreadable_before_the_change_needs_a_named_approval(monkeypatch, status, head):
     """What it was (a trusted tier, another source) is unknown."""
-    path = "plugin-catalog/p.yaml"
-    fetch, posted = _github({path: "tier: [official\n"}, {path: ENTRY.format(name="p", sha="a" * 40)},
-                            [_pr(7, [{"filename": path, "status": "modified"}], [])])
+    fetch, posted = _github({P: "tier: [official\n"}, head, [_pr(7, [{"filename": P, "status": status}], [])])
     assert _status(monkeypatch, fetch, posted) == "failure"
 
 

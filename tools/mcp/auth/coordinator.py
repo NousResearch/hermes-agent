@@ -1496,7 +1496,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
 
         async def _confirmed_by_issuer(metadata, url):
             """The document of the MCP host that names an issuer elsewhere, or that issuer's own one."""
-            async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as reader:
+            async with httpx.AsyncClient(timeout=10.0, follow_redirects=False,
+                                         event_hooks={"request": [refuse_cloud_metadata(httpx)]}) as reader:
                 found, server, url = await _auth_flows._named_issuer_metadata(reader, server_url, metadata, url, owner=owner)
             if server:
                 self.context.auth_server_url = server

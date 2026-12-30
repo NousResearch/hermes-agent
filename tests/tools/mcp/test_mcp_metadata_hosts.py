@@ -16,7 +16,7 @@ from utils import url_safety
 
 pytest.importorskip("mcp.client.auth.oauth2")
 from mcp.client.auth.exceptions import OAuthFlowError
-from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+from mcp.shared.auth import OAuthClientInformationFull, OAuthMetadata, OAuthToken
 
 
 @pytest.fixture(autouse=True)
@@ -25,17 +25,21 @@ def _clean_mcp(hermes_home):
         yield
 
 
-def _store_sign_in(home, url: str) -> None:
+def _store_sign_in(home, url: str, *, issuer: str | None = None, expires_in: int = 3600) -> None:
     storage = HermesTokenStorage("srv", hermes_home=home.path)
-    storage.bind_issuer(url.removesuffix("/mcp"))
+    storage.bind_issuer(issuer or url.removesuffix("/mcp"))
     asyncio.run(storage.set_client_info(OAuthClientInformationFull(
         client_id="fake-client-1", redirect_uris=["http://127.0.0.1:1/callback"], token_endpoint_auth_method="none")))
-    asyncio.run(storage.set_tokens(OAuthToken(access_token="A1", refresh_token="R1", token_type="Bearer", expires_in=3600)))
+    asyncio.run(storage.set_tokens(OAuthToken(access_token="A1", refresh_token="R1", token_type="Bearer", expires_in=expires_in)))
+
+
+def _register(url: str) -> None:
+    register_mcp_servers({"srv": {"url": url, "auth": "oauth", "oauth": {"cimd": False}, "connect_timeout": 5}})
 
 
 def _connect(home, url: str) -> None:
     _store_sign_in(home, url)
-    register_mcp_servers({"srv": {"url": url, "auth": "oauth", "oauth": {"cimd": False}, "connect_timeout": 5}})
+    _register(url)
 
 
 def _device_login(home, url: str) -> None:
@@ -90,3 +94,19 @@ def test_stored_sign_in_does_not_look_up_its_server_at_a_metadata_service(hermes
         oauth.issuer = oauth.issuer.replace("127.0.0.1", "localhost")  # what the server's document names
         _connect(hermes_home, url)
         assert _hosts_asked(oauth) == ({"127.0.0.1"} if blocked else {"127.0.0.1", "localhost"})
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_issuer_of_a_stored_sign_in_is_not_asked_at_a_metadata_service(hermes_home, monkeypatch, blocked) -> None:
+    """Saved details with endpoints on another host are looked up again at the issuer that the sign-in names."""
+    if blocked:
+        monkeypatch.setattr(url_safety, "_BLOCKED_HOSTNAMES", frozenset({"localhost"}))
+    with RunningFakeHttpMcpServer() as srv, RunningFakeOAuthServer() as oauth:
+        elsewhere, oauth.issuer = oauth.issuer, oauth.issuer.replace("127.0.0.1", "localhost")
+        srv.faults.require_bearer = oauth.config.refreshed_token
+        _store_sign_in(hermes_home, srv.url, issuer=oauth.issuer, expires_in=0)
+        HermesTokenStorage("srv", hermes_home=hermes_home.path).save_oauth_metadata(OAuthMetadata.model_validate({
+            "issuer": oauth.issuer, "authorization_endpoint": f"{elsewhere}/authorize", "token_endpoint": f"{elsewhere}/token"}),
+            server=None)
+        _register(srv.url)
+        assert _hosts_asked(oauth) == (set() if blocked else {"localhost"})

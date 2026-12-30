@@ -5,9 +5,7 @@ import { qualifiedAgentLabel } from '@/lib/machine-label'
 import { $activeConnectionId, $hasMultipleConnections } from '@/store/connections'
 import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 
-import { agentOwner, useSimplifiedAgents } from '../chat/sidebar/use-simplified-agents'
-
-import { agentMachine } from './landing'
+import { agentKey, agentRowKey, useMachineLabel, useSimplifiedAgents } from '../chat/sidebar/use-simplified-agents'
 
 const NO_SESSIONS: SessionInfo[] = []
 
@@ -17,19 +15,20 @@ export function useAgentInUse() {
   const connectionId = useStore($activeConnectionId)
   const profile = useStore($activeGatewayProfile) || 'default'
   const severalMachines = useStore($hasMultipleConnections)
-  const { agents } = useSimplifiedAgents(NO_SESSIONS)
+  const { agents, owner: windowConnection } = useSimplifiedAgents(NO_SESSIONS)
+  const machineLabel = useMachineLabel(windowConnection)
+  const owner = { connectionId, profile }
 
-  const listed = agents.find(agent => {
-    const owner = agentOwner(agent)
-
-    return owner.profile === profile && agentMachine(owner.connectionId) === agentMachine(connectionId)
-  })
+  // Its own row first: an alias served by this profile has the same owner but another name.
+  const listed =
+    agents.find(agent => agentRowKey(agent) === agentRowKey(owner)) ??
+    agents.find(agent => agentKey(agent) === agentKey(owner))
 
   return {
     label: qualifiedAgentLabel(
       listed?.label ?? defaultAgentDisplayName(profile),
-      severalMachines ? listed?.gateway : null
+      severalMachines ? (listed?.gateway ?? machineLabel(connectionId)) : null
     ),
-    owner: { connectionId, profile }
+    owner
   }
 }

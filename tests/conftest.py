@@ -241,14 +241,13 @@ if not HOST_LOCK_DIR_AT_CONFTEST_IMPORT:
     # A fixed name is reused by the next process with that PID, and dead siblings are swept here.
     _LOCK_DIR_PREFIX = "hermes-test-gateway-locks-"
     _LOCK_DIR_ROOT = Path(tempfile.gettempdir())
+    import psutil
     for _stale in _LOCK_DIR_ROOT.glob(f"{_LOCK_DIR_PREFIX}*"):
         try:
             _stale_pid = int(_stale.name[len(_LOCK_DIR_PREFIX):])
         except ValueError:
             continue
-        try:
-            os.kill(_stale_pid, 0)
-        except OSError:
+        if not psutil.pid_exists(_stale_pid):
             shutil.rmtree(_stale, ignore_errors=True)
     _SESSION_LOCK_DIR = str(_LOCK_DIR_ROOT / f"{_LOCK_DIR_PREFIX}{os.getpid()}")
     shutil.rmtree(_SESSION_LOCK_DIR, ignore_errors=True)
@@ -1806,6 +1805,16 @@ def _capture_real_hermes_root() -> list[Path]:
         roots.append(default_root)
     except Exception:
         pass
+    # The Qwen CLI login dir (~/.qwen) is operator credential state outside HERMES_HOME; the
+    # sandbox keeps HOME intact, so guard it too. The autouse _isolate_qwen_subscription_login
+    # fixture redirects the resolver to a tmp file; this trips any hardcoded ~/.qwen restatement
+    # that bypasses the resolver (a read of the live login is as much a leak as a write).
+    try:
+        qwen_root = (Path.home() / ".qwen").resolve()
+        if qwen_root not in roots:
+            roots.append(qwen_root)
+    except Exception:
+        pass
     # native-Windows default: %LOCALAPPDATA%\hermes (get_hermes_home's
     # platform-native path) — guard it too
     localappdata = os.environ.get("LOCALAPPDATA", "")
@@ -1922,6 +1931,27 @@ def _forbid_real_hermes_home_io(monkeypatch, request):
     from tests.home_io_guard import HomeIOGuard
 
     HomeIOGuard(lambda: _REAL_HERMES_ROOT_CANDIDATES, lambda: _REAL_INSTALLED_GUI_APPS).install(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_qwen_subscription_login(tmp_path, monkeypatch):
+    """Redirect the Qwen CLI login path to a per-test tmp file for every test.
+
+    The credential file lives at ~/.qwen, outside HERMES_HOME, and the sandbox keeps HOME
+    intact — so the doctor row, credential-pool seed and picker catalog would otherwise read
+    the operator's live login (test behavior depending on real sign-in state). Point the
+    canonical resolver at a signed-out tmp file, exactly as the qwen tests' ``sub_env`` does;
+    a test that needs a login writes the fixture file itself. The home-IO guard above trips on
+    any hardcoded ~/.qwen restatement that bypasses this resolver.
+    """
+    creds = tmp_path / ".qwen" / "subscription_credentials.json"
+    monkeypatch.setattr("hermes_cli.auth._qwen_subscription_auth_path", lambda: creds)
+    # The legacy free-tier qwen-oauth login (~/.qwen/oauth_creds.json) is the same operator
+    # state class: get_qwen_auth_status reads it on `hermes status`, so isolate it too — else
+    # the ~/.qwen guard trips and the broad except in _render_auth_providers drops unrelated
+    # provider rows (the Nous free-tier copy).
+    legacy = tmp_path / ".qwen" / "oauth_creds.json"
+    monkeypatch.setattr("hermes_cli.auth._qwen_cli_auth_path", lambda: legacy)
 
 
 @pytest.fixture

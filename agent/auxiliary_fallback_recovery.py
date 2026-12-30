@@ -157,7 +157,7 @@ def candidate_ladder(
         if may_refresh and aux_errors.auth_refresh(failure.verdict):
             may_refresh = False
             fb_provider = aux._auth_refresh_provider_for_route(destination.provider, destination.base_url)
-            refresh_kwargs = {"failed_api_key": getattr(client, "api_key", "")} if fb_provider == "anthropic" else {}
+            refresh_kwargs = {"failed_api_key": getattr(client, "api_key", "")}
             if fb_provider not in {"auto", "", None} and aux._refresh_provider_credentials(fb_provider, **refresh_kwargs):
                 retry = _rebuilt_request(
                     fb_provider, destination, rebuild, async_mode=async_mode, base_url=destination.base_url)

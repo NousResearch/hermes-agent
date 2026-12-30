@@ -113,6 +113,7 @@ hermes setup --portal
 | **MiniMax** | 国际版 MiniMax endpoint | 设置 `MINIMAX_API_KEY` |
 | **MiniMax China** | 中国区 MiniMax endpoint | 设置 `MINIMAX_CN_API_KEY` |
 | **Alibaba Cloud** | 通过 DashScope 使用 Qwen 模型 | 设置 `DASHSCOPE_API_KEY` |
+| **Qwen Plus/Pro** | 通过当前 Qwen CLI 登录使用 Qwen Plus 或 Pro 订阅（`auth.qwen.ai`） | `hermes auth add qwen-subscription`（`qwen-plus`、`qwen-pro`） |
 | **Hugging Face** | 通过统一路由器使用 20+ 开源模型（Qwen、DeepSeek、Kimi 等） | 设置 `HF_TOKEN` |
 | **AWS Bedrock** | 通过原生 Converse API 使用 Claude、Nova、Llama、DeepSeek | IAM 角色或 `aws configure`（[指南](../guides/aws-bedrock.md)） |
 | **Kilo Code** | KiloCode 托管模型 | 设置 `KILOCODE_API_KEY` |

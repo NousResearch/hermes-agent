@@ -7,7 +7,7 @@ import { $activeConnectionId } from '@/store/connections'
 import { $focusedAgentOwner } from '@/store/focused-agent'
 import { applyModelPreset, optionOwner } from '@/store/model-presets'
 import { $activeGatewayProfile } from '@/store/profile'
-import { $activeSessionId, $defaultReasoningEffort, markComposerSelectionManual } from '@/store/session'
+import { $activeSessionId, $defaultReasoningEffort, noteComposerEdit } from '@/store/session'
 import { $focusedRuntimeId, $focusedSessionState, requestForOwnedSession } from '@/store/session-states'
 
 interface SteppedChat {
@@ -33,7 +33,7 @@ function step(direction: 1 | -1, chat: SteppedChat): void {
   }
 
   if (primary) {
-    markComposerSelectionManual()
+    noteComposerEdit()
   }
 
   void applyModelPreset(

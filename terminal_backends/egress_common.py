@@ -8,10 +8,10 @@ Only the transport differs (Docker mounts + host-gateway vs. SSH reverse forward
 
 from __future__ import annotations
 
-import logging
 from typing import Callable
 
-logger = logging.getLogger("terminal_backends.egress")
+from agent.proxy_sources import iron_proxy as ip
+from hermes_cli import config as hermes_config
 
 _NODE_OPTIONS_SENTINEL = "_HERMES_EGRESS_NODE_OPTIONS_APPEND"
 _CA_MODE_FLAGS = {"--use-openssl-ca", "--use-bundled-ca"}
@@ -27,14 +27,7 @@ _PROXY_CONTROL_ENV = frozenset({
 def ready_egress(degraded: Callable[[str], None]):
     """``(status, mappings)`` when iron-proxy is fully usable, else ``None`` after calling
     *degraded(msg)* (which may raise). Returns ``None`` silently when ``proxy.enabled`` is false."""
-    try:
-        from hermes_cli.config import load_config
-        from agent.proxy_sources import iron_proxy as ip
-    except ImportError as exc:
-        logger.debug("Egress proxy plumbing unavailable: %s", exc)
-        return None
-
-    proxy_cfg = load_config().get("proxy") or {}
+    proxy_cfg = hermes_config.load_config().get("proxy") or {}
     if not proxy_cfg.get("enabled"):
         return None
 

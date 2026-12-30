@@ -14,15 +14,14 @@ remote ``bash -c`` argv and the remote sshd needs no ``AcceptEnv`` for them.
 
 from __future__ import annotations
 
-import logging
 import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
+from agent.proxy_sources import iron_proxy as ip
+from hermes_cli import config as hermes_config
 from terminal_backends.egress_common import (
     _NODE_OPTIONS_SENTINEL, critical_egress_env_names, egress_env_overrides, ready_egress)
-
-logger = logging.getLogger("terminal_backends.ssh")
 
 REMOTE_CA_NAME = ".hermes-egress-ca.crt"
 REMOTE_ENV_NAME = ".hermes-egress.env"
@@ -64,13 +63,7 @@ class SSHEgress:
 def ssh_egress_for_env() -> SSHEgress | None:
     """The egress posture for one SSH environment, or ``None`` when ``proxy.ssh_tunnel`` is off.
     Opting in is explicit, so a half-configured proxy always fails closed (RuntimeError)."""
-    try:
-        from hermes_cli.config import load_config
-        from agent.proxy_sources import iron_proxy as ip
-    except ImportError as exc:
-        logger.debug("Egress proxy plumbing unavailable: %s", exc)
-        return None
-    proxy_cfg = load_config().get("proxy") or {}
+    proxy_cfg = hermes_config.load_config().get("proxy") or {}
     if not (proxy_cfg.get("enabled") and proxy_cfg.get("ssh_tunnel")):
         return None
 

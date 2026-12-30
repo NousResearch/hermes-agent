@@ -24,7 +24,7 @@ def _egress_proxy_args_for_docker() -> tuple[list[str], dict[str, str], list[str
     """``(volume_args, env_overrides, host_args)`` for routing through iron-proxy; all empty
     when the proxy is disabled/unconfigured/not running. Under ``proxy.enforce_on_docker``
     (default) any half-configured state raises so the sandbox refuses to start unprotected;
-    otherwise it warns and continues. Only ImportError is swallowed — a broken config must
+    otherwise it warns and continues. A broken config must
     fail visibly rather than silently disable enforcement."""
     enforce = _egress_enforce_on_docker()
 

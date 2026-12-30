@@ -66,6 +66,8 @@ overrides:
   yaml: 2.9.1
   vitest: 4.1.12
   '@vitest/mocker': 4.1.12
+  # GHSA-wp8c-jm64-5g84: patch jsdom's parser without changing parse5 7 consumers.
+  'jsdom>parse5': 8.1.1
 
 allowBuilds:
   unicode-animations: false

@@ -11,17 +11,20 @@ import asyncio
 import json
 import os
 import signal
+from types import SimpleNamespace
 
 import pytest
 
+from agent.tool_snapshot import refresh_agent_mcp_tools
 from tests.tools.mcp.fixtures import (
-    RunningFakeHttpMcpServer, call_mcp_tool, get_server_entry, reset_mcp_state,
+    RunningFakeHttpMcpServer, call_mcp_tool, force_park_http_server, get_server_entry, reset_mcp_state,
     stdio_server_config)
 from tests.waiting import wait_until
 from tools.calls import handle_function_call
 from tools.mcp import models
 from tools.mcp.manager import register_mcp_servers
 from tools.mcp.unsent_calls import RPC_NOT_SENT, never_sent, request_reconnect
+from tools.schemas import get_tool_definitions
 
 WRITE = "mcp__shop__write_item"
 
@@ -85,6 +88,22 @@ def test_a_server_that_is_back_is_not_refused_until_the_breaker_cools_down() -> 
     assert "consecutive failures" in _call()["error"]
     with RunningFakeHttpMcpServer(port=first.port):
         wait_until(lambda: _written(_call()), timeout=30.0, what="the reconnect to close the breaker")
+
+
+def test_an_open_chat_keeps_the_tools_of_a_server_that_is_down() -> None:
+    """Dropping them would also change the tools[] the provider has cached for this chat."""
+    with RunningFakeHttpMcpServer() as shop, RunningFakeHttpMcpServer() as other:
+        assert register_mcp_servers({name: {"url": server.url, "trust": "full"}
+                                     for name, server in (("shop", shop), ("other", other))})
+        toolsets = ["mcp-shop", "mcp-other"]
+        tools = get_tool_definitions(enabled_toolsets=toolsets, quiet_mode=True, skip_tool_search_assembly=True)
+        agent = SimpleNamespace(tools=tools, valid_tool_names={t["function"]["name"] for t in tools},
+                                enabled_toolsets=toolsets, disabled_toolsets=None)
+        assert WRITE in agent.valid_tool_names
+        sent = json.dumps(tools)
+        force_park_http_server("shop", get_server_entry("shop")[1])
+        refresh_agent_mcp_tools(agent, preserve_prefix=True)
+        assert json.dumps(agent.tools[:len(tools)]) == sent
 
 
 def test_a_late_refusal_leaves_the_session_another_call_rebuilt() -> None:

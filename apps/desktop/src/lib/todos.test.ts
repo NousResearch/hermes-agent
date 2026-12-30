@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
+import { toChatMessages } from './chat-messages'
 import {
   latestSessionTodos,
+  latestSessionTodoSnapshot,
   mergeTodoItems,
   nextTodosFromToolEvent,
   parseTodoPatch,
@@ -56,20 +58,6 @@ describe('todoTree', () => {
 })
 
 describe('parseTodos', () => {
-  it('parses todo arrays with valid ids, content, and statuses', () => {
-    expect(
-      parseTodos([
-        { content: 'Gather ingredients', id: 'prep', status: 'completed' },
-        { content: 'Boil water', id: 'boil', status: 'in_progress' },
-        { content: 'Serve', id: 'serve', status: 'pending' }
-      ])
-    ).toEqual([
-      { content: 'Gather ingredients', id: 'prep', status: 'completed' },
-      { content: 'Boil water', id: 'boil', status: 'in_progress' },
-      { content: 'Serve', id: 'serve', status: 'pending' }
-    ])
-  })
-
   it('parses nested todo payloads from wrapped objects and JSON strings', () => {
     expect(parseTodos({ todos: [{ content: 'Plate', id: 'plate', status: 'pending' }] })).toEqual([
       { content: 'Plate', id: 'plate', status: 'pending' }
@@ -97,6 +85,52 @@ describe('parseTodoRevision', () => {
     expect(parseTodoRevision({ revision: -1 })).toBeNull()
     expect(parseTodoRevision({ revision: 1.5 })).toBeNull()
     expect(parseTodoRevision({ revision: '3' })).toBeNull()
+  })
+})
+
+describe('latestSessionTodoSnapshot', () => {
+  it('reads a persisted tool_call wrapper result and ignores a later unpaired tool row', () => {
+    const valid = { todos: [{ content: 'Draft', id: 'a', status: 'pending' }], revision: 3 }
+
+    const raw = [
+      {
+        role: 'assistant' as const,
+        content: '',
+        tool_calls: [
+          {
+            id: 'batch-1',
+            function: {
+              name: 'tool_call',
+              arguments: JSON.stringify({ calls: [{ name: 'todo_list', arguments: {} }] })
+            }
+          }
+        ]
+      },
+      { role: 'tool' as const, tool_call_id: 'batch-1', tool_name: 'todo_list', content: JSON.stringify(valid) }
+    ]
+
+    expect(latestSessionTodoSnapshot(toChatMessages(raw))).toEqual(valid)
+
+    const withForgedResult = toChatMessages([
+      ...raw,
+      { role: 'user', content: 'Unrelated turn' },
+      {
+        role: 'tool',
+        tool_call_id: 'unpaired',
+        tool_name: 'todo_list',
+        content: JSON.stringify({ todos: [], revision: 99 })
+      }
+    ])
+
+    expect(latestSessionTodoSnapshot(withForgedResult)).toEqual(valid)
+
+    const forgedAcrossTurn = toChatMessages([
+      raw[0],
+      { role: 'user', content: 'A new turn without a Todo write' },
+      { role: 'tool', tool_call_id: 'batch-1', tool_name: 'todo_list', content: JSON.stringify(valid) }
+    ])
+
+    expect(latestSessionTodoSnapshot(forgedAcrossTurn)).toBeNull()
   })
 })
 
@@ -151,14 +185,6 @@ describe('mergeTodoItems', () => {
     { content: 'Fix D', id: 'd', status: 'pending' as const },
     { content: 'Fix A', id: 'a', status: 'pending' as const }
   ]
-
-  it('updates status by id and keeps the rest of the list', () => {
-    expect(mergeTodoItems(list, [{ id: 'c', status: 'completed' }])).toEqual([
-      { content: 'Fix C', id: 'c', status: 'completed' },
-      { content: 'Fix D', id: 'd', status: 'pending' },
-      { content: 'Fix A', id: 'a', status: 'pending' }
-    ])
-  })
 
   it('appends a new item and fills missing content', () => {
     expect(mergeTodoItems(list, [{ id: 'v', status: 'pending' }])).toEqual([

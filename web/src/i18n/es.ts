@@ -92,9 +92,18 @@ export const es: Translations = {
     webUi: "Web UI",
   },
 
+  // ── System page: Memory section ──
+  systemMemory: {
+    activeProvider: "Proveedor de memoria activo",
+    noProvider: "ninguno — solo integrada",
+    builtinLayer: "Capa integrada",
+    builtinNote: "MEMORY.md y USER.md son la memoria propia de Hermes, independiente de cualquier proveedor externo. Ambos se cargan en las sesiones por defecto; los interruptores de configuración (memory.memory_enabled / memory.user_profile_enabled) desactivan cada uno. Un proveedor se suma a ellos; nunca los reemplaza.",
+  },
+
   status: {
     actionFailed: "Acción fallida",
     actionFinished: "Finalizado",
+    actionFinishedOwed: "Actualizado, pero aún pendiente (vuelve a ejecutar `hermes update` para terminar)",
     actions: "Acciones",
     agent: "Agente",
     activeSessions: "Sesiones activas",
@@ -162,9 +171,14 @@ export const es: Translations = {
     deleteSelectedConfirmMessage:
       "Esto elimina permanentemente {count} sesiones seleccionadas y todos sus mensajes. No se puede deshacer.",
     selectedSessionsDeleted: "{count} sesiones eliminadas",
+    selectedSessionsSkippedActive: "{deleted} eliminadas; {count} conservadas porque hay un turno en curso",
     failedToDeleteSelected: "No se pudieron eliminar las sesiones seleccionadas",
     resumeInChat: "Reanudar en el chat",
     newChat: "Nuevo chat",
+    workspace: "espacio de trabajo",
+    workspaceDefault: "Predeterminado",
+    workspaceRescan: "Volver a buscar repositorios",
+    workspaceCustom: "Otra ruta…",
     previousPage: "Página anterior",
     nextPage: "Página siguiente",
     roles: {
@@ -203,7 +217,6 @@ export const es: Translations = {
 
   models: {
     modelsUsed: "Modelos utilizados",
-    estimatedCost: "Coste est.",
     tokens: "tokens",
     sessions: "sesiones",
     avgPerSession: "prom./sesión",
@@ -325,6 +338,8 @@ export const es: Translations = {
     disableRuntime: "Deshabilitar",
     enableAfterInstall: "Habilitar tras instalar",
     enableRuntime: "Habilitar",
+    toggleTakesEffectAfterRestart:
+      "Guardado: reinicia el gateway para aplicar el cambio.",
     forceReinstall: "Forzar reinstalación (eliminar carpeta existente primero)",
     headline:
       "Descubre, instala, habilita y actualiza complementos de Hermes (equivalente a `hermes plugins`).",
@@ -355,6 +370,13 @@ export const es: Translations = {
     authRequired: "Autenticación requerida",
     authRequiredHint: "Ejecuta este comando para autenticarte:",
     updateGit: "Git pull",
+    updateAll: "Actualizar todo",
+    updatingAll: "Actualizando complementos…",
+    updateAllDone: (updated: number, needsReview: number, failed: number) =>
+      `Actualizados ${updated}, requieren revisión ${needsReview}, fallidos ${failed}`,
+    autoUpdate: "Actualización automática",
+    autoUpdateDesc: (hours: number) =>
+      `Aplica las actualizaciones de complementos automáticamente cuando el gateway comprueba (cada ${hours} h). El código actualizado se carga en sesiones nuevas.`,
     versionBadge: "Versión",
     showInSidebar: "Mostrar en barra lateral",
     hideFromSidebar: "Ocultar de la barra lateral",
@@ -775,5 +797,24 @@ export const es: Translations = {
       "ruta del workspace (opcional, derivada del asignado si está vacía)",
     logTruncated: "(mostrando los últimos 100 KB — registro completo en ",
     logAt: ")",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `Tu sesión anterior en ${name} sigue en uso.`,
+    keep: "Mantener",
+    signOut: "Cerrar sesión",
+    signedOut: (name: string) => `Sesión cerrada en ${name}.`,
+  },
+  channelsCatalog: {
+    title: "Disponible para instalar",
+    hint: "Plataformas de mensajería del catálogo de plugins de Hermes. Al instalar una se añade y activa su plugin, y luego se abre su configuración.",
+    badgeOfficial: "Oficial",
+    badgeVerified: "Verificado",
+    disclosure: "Aviso:",
+    lazyInstallsOff: "Las instalaciones automáticas de plugins están desactivadas (security.allow_lazy_installs).",
+    run: "Ejecuta:",
+    install: "Instalar",
+    installing: "Instalando…",
+    installed: (title: string) => `${title} instalado. Introduce sus credenciales para conectarlo.`,
+    installFailed: (title: string) => `No se pudo instalar ${title}`,
   },
 };

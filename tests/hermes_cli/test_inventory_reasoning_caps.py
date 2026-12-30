@@ -11,15 +11,16 @@ invite a picker filter that hides working levels.
 
 import hermes_cli.inventory as inv
 import hermes_cli.models as models_mod
+from hermes_cli import models_reasoning_caps
 
 
 def _patch_catalog(monkeypatch, caps_by_model, *, provider="nous"):
     """Point the Nous/OpenRouter catalog readers at a fixed capability map."""
     monkeypatch.setattr(models_mod, "model_supports_fast_mode", lambda model: False)
-    monkeypatch.setattr(models_mod, "warm_nous_reasoning_caps_async", lambda: None)
-    monkeypatch.setattr(models_mod, "warm_openrouter_reasoning_caps_async", lambda: None)
+    monkeypatch.setattr(models_reasoning_caps, "warm_nous_reasoning_caps_async", lambda: None)
+    monkeypatch.setattr(models_reasoning_caps, "warm_openrouter_reasoning_caps_async", lambda: None)
     monkeypatch.setattr(
-        models_mod,
+        models_reasoning_caps,
         f"{provider}_model_reasoning_capabilities",
         lambda model, **kw: caps_by_model.get(model),
     )
@@ -143,15 +144,53 @@ def test_openrouter_uses_its_own_catalog(monkeypatch):
 def test_catalog_failure_never_breaks_the_picker(monkeypatch):
     """A raising catalog reader degrades to "unknown", not to a broken payload."""
     monkeypatch.setattr(models_mod, "model_supports_fast_mode", lambda model: False)
-    monkeypatch.setattr(models_mod, "warm_nous_reasoning_caps_async", lambda: None)
+    monkeypatch.setattr(models_reasoning_caps, "warm_nous_reasoning_caps_async", lambda: None)
 
     def _boom(model, **kw):
         raise RuntimeError("catalog exploded")
 
-    monkeypatch.setattr(models_mod, "nous_model_reasoning_capabilities", _boom)
+    monkeypatch.setattr(models_reasoning_caps, "nous_model_reasoning_capabilities", _boom)
     rows = [{"slug": "nous", "models": ["deepseek/deepseek-v4-pro"]}]
     inv._apply_capabilities(rows)
 
     caps = rows[0]["capabilities"]["deepseek/deepseek-v4-pro"]
     assert "supported_efforts" not in caps
     assert caps["reasoning"] is True
+
+
+def test_declared_model_levels_reach_the_picker_from_the_clamp_resolver(monkeypatch):
+    """A model's own ``reasoning_efforts`` declaration (#164122) is what the menus offer: the
+    payload carries exactly the levels the entry clamp accepts, and nothing for undeclared models."""
+    import os
+    from pathlib import Path
+
+    from agent.reasoning_effort import route_supported_efforts
+
+    monkeypatch.setattr(models_mod, "model_supports_fast_mode", lambda model: False)
+    base_url = "http://127.0.0.1:8080/v1"
+    (Path(os.environ["HERMES_HOME"]) / "config.yaml").write_text(
+        "providers:\n  qwen-local:\n"
+        f"    base_url: {base_url}\n"
+        "    models:\n"
+        "      Qwen4-35B-A3B:\n        reasoning_efforts: [low, high, xhigh]\n"
+        "      Other-Model:\n        context_length: 32768\n"
+    )
+    rows = [{"slug": "qwen-local", "api_url": base_url, "models": ["Qwen4-35B-A3B", "Other-Model"]}]
+    inv._apply_capabilities(rows)
+
+    caps = rows[0]["capabilities"]
+    assert caps["Qwen4-35B-A3B"]["reasoning_efforts"] == list(
+        route_supported_efforts("qwen-local", "Qwen4-35B-A3B", None, base_url)) == ["none", "low", "high", "xhigh"]
+    assert "reasoning_efforts" not in caps["Other-Model"]
+
+
+def test_moa_presets_offer_no_effort_or_speed_controls():
+    """MoA presets read effort from their own slots, never the session dial: the picker must not
+    put an effort badge or speed toggle on them now that they list as a normal provider group."""
+    rows = [{"slug": "moa", "models": ["default", "BeastMode"]}]
+    inv._apply_capabilities(rows)
+
+    assert rows[0]["capabilities"] == {
+        "default": {"fast": False, "reasoning": False},
+        "BeastMode": {"fast": False, "reasoning": False},
+    }

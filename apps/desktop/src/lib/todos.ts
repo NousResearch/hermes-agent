@@ -18,6 +18,10 @@ export interface TodoPatch {
 
 const STATUSES: readonly TodoStatus[] = ['pending', 'in_progress', 'completed', 'cancelled']
 
+/** The task tool is `todo_list` on the wire since the core-tool rename; `todo`
+ *  survives as the legacy alias in stored transcripts and older backends. */
+export const isTodoToolName = (name: unknown): boolean => name === 'todo_list' || name === 'todo'
+
 const isRecord = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v))
 const isStatus = (v: unknown): v is TodoStatus => (STATUSES as readonly string[]).includes(v as string)
 
@@ -240,7 +244,7 @@ export function todosFromMessageContent(content: unknown): null | TodoItem[] {
   let latest: null | TodoItem[] = null
 
   for (const part of content) {
-    if (!isRecord(part) || part.type !== 'tool-call' || part.toolName !== 'todo') {
+    if (!isRecord(part) || part.type !== 'tool-call' || !isTodoToolName(part.toolName)) {
       continue
     }
 
@@ -252,6 +256,69 @@ export function todosFromMessageContent(content: unknown): null | TodoItem[] {
   }
 
   return latest
+}
+
+/** Latest completed Todo result; arguments alone are never durable evidence. */
+function isConfirmedTodoResultPart(part: Record<string, unknown>): boolean {
+  if (part.unpairedStoredToolResult === true) {
+    return false
+  }
+
+  if (isTodoToolName(part.toolName)) {
+    return part.storedResultToolName === undefined || isTodoToolName(part.storedResultToolName)
+  }
+
+  if (part.toolName !== 'tool_call' || !isRecord(part.args)) {
+    return false
+  }
+
+  return (
+    isTodoToolName(part.storedResultToolName) &&
+    Array.isArray(part.args.calls) &&
+    part.args.calls.some(call => isRecord(call) && isTodoToolName(call.name))
+  )
+}
+
+export function latestSessionTodoSnapshot(
+  messages: readonly { parts?: unknown }[]
+): null | { todos: TodoItem[]; revision: number } {
+  let latest: null | TodoItem[] = null
+
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const parts = messages[i]?.parts
+
+    if (!Array.isArray(parts)) {
+      continue
+    }
+
+    for (let j = parts.length - 1; j >= 0; j -= 1) {
+      const part = parts[j]
+
+      if (!isRecord(part) || part.type !== 'tool-call' || !isConfirmedTodoResultPart(part)) {
+        continue
+      }
+
+      const todos = parseTodos(part.result)
+
+      if (todos === null) {
+        continue
+      }
+
+      // A legacy result can follow a revisioned one. Keep the latest list
+      // and look back only for the transcript's last known watermark.
+      const revision = parseTodoRevision(part.result)
+
+      if (revision !== null) {
+        return { todos: latest ?? todos, revision }
+      }
+
+      latest ??= todos
+    }
+  }
+
+  // Revision zero is the floor for legacy history. A paired empty result
+  // is an explicit clear, unlike an unused gateway store.
+  return latest === null ? null : { todos: latest, revision: 0 }
 }
 
 /** Current todo state for a whole transcript — the last list wins. */

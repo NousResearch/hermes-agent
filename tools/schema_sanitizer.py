@@ -437,6 +437,33 @@ def _normalize_type_array(value: list, out: dict) -> None:
 normalize_type_array = _normalize_type_array
 
 
+# Keywords that state an object schema's key shape, or combine/reference one that may. An object
+# naming none of them is a free-form bag; stamping ``additionalProperties: true`` over a shaped or
+# closed object is not neutral (``allOf`` + ``unevaluatedProperties: false`` would stop rejecting
+# extra keys), so those are left alone.
+_FREEFORM_OBJECT_SHAPE_KEYS = frozenset({
+    "properties", "additionalProperties", "patternProperties", "propertyNames",
+    "unevaluatedProperties", "allOf", "anyOf", "oneOf", "not", "if", "then", "else",
+    "$ref", "$dynamicRef", "dependentSchemas", "dependencies", "required",
+})
+
+
+def open_freeform_object(source: Any, sanitized: Any) -> None:
+    """Keep a free-form object *property* open after ``_sanitize_node`` injected ``properties: {}``.
+
+    llama.cpp's grammar converter needs the empty map, but schema-guided tool-call decoders read
+    ``{"type": "object", "properties": {}}`` as "no keys allowed" and send ``{}`` for free-form
+    parameters (``kanban_complete.metadata``, ``delegate_task`` ``output_schema``, ...). JSON Schema
+    already defaults ``additionalProperties`` to true; stating it restores the source's meaning
+    explicitly. Only objects whose source named no shape keyword are touched.
+    """
+    if (isinstance(source, dict) and isinstance(sanitized, dict)
+            and sanitized.get("type") == "object" and not sanitized.get("properties")
+            and "additionalProperties" not in sanitized
+            and not any(k in source for k in _FREEFORM_OBJECT_SHAPE_KEYS)):
+        sanitized["additionalProperties"] = True
+
+
 def _sanitize_node(node: Any, path: str) -> Any:
     """Recursively sanitize a JSON-Schema fragment: bare-string schemas → ``{"type": <value>}``
     (unknown strings → permissive object); object nodes gain ``properties: {}``; ``type`` arrays
@@ -483,6 +510,9 @@ def _sanitize_node(node: Any, path: str) -> Any:
             out[key] = {
                 renames.get(k, k): _sanitize_node(v, f"{path}.{key}.{renames.get(k, k)}")
                 for k, v in value.items()}
+            if key == "properties":
+                for k, v in value.items():
+                    open_freeform_object(v, out[key][renames.get(k, k)])
         elif key == "dependencies" and isinstance(value, dict):
             out[key] = {k: _sanitize_node(v, f"{path}.{key}.{k}") if isinstance(v, dict)
                         else copy.deepcopy(v) for k, v in value.items()}

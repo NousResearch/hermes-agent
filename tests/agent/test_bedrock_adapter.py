@@ -189,6 +189,59 @@ class TestResolveBedrocRegion:
             assert resolve_bedrock_region({}) == "us-east-1"
 
 
+class TestBedrockBaseUrlOverride:
+    """BEDROCK_BASE_URL (#179819): the documented runtime endpoint override must
+    reach the boto3 bedrock-runtime client (endpoint_url), not just the
+    resolved provider config, and must not move the control-plane client."""
+
+    def test_runtime_client_uses_override_endpoint(self, monkeypatch):
+        from agent import bedrock_adapter as ba
+
+        calls = []
+
+        class _Factory:
+            def client(self, service, **kwargs):
+                calls.append((service, kwargs))
+                return object()
+
+        monkeypatch.setattr(ba, "_require_boto3", lambda: _Factory())
+        monkeypatch.setenv("BEDROCK_BASE_URL", "http://127.0.0.1:18744/bedrock/api")
+        # botocore is an optional extra; _new_client only needs its Config.
+        config_mod = ModuleType("botocore.config")
+
+        class _Config:
+            def __init__(self, **_kwargs):
+                pass
+
+            def merge(self, _other):
+                return self
+
+        config_mod.Config = _Config
+        with patch.dict("sys.modules", {"botocore.config": config_mod}):
+            ba._cached_client({}, "bedrock-runtime", "eu-north-1")
+            ba._cached_client({}, "bedrock", "eu-north-1")
+
+        runtime_kwargs = next(kw for svc, kw in calls if svc == "bedrock-runtime")
+        control_kwargs = next(kw for svc, kw in calls if svc == "bedrock")
+        assert runtime_kwargs["endpoint_url"] == "http://127.0.0.1:18744/bedrock/api"
+        assert runtime_kwargs["region_name"] == "eu-north-1"
+        assert "endpoint_url" not in control_kwargs
+
+    def test_bind_runtime_custom_url_keeps_configured_region(self, monkeypatch):
+        """A custom endpoint host carries no region; binding must keep the
+        configured signing region instead of defaulting to us-east-1."""
+        from types import SimpleNamespace
+
+        from agent.bedrock_adapter import bind_bedrock_runtime
+
+        monkeypatch.setenv("AWS_REGION", "eu-central-1")
+        monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
+        agent = SimpleNamespace(model="amazon.nova-pro-v1:0")
+        bind_bedrock_runtime(agent, "http://127.0.0.1:18744/bedrock/api", "bedrock_converse")
+        assert agent._bedrock_region == "eu-central-1"
+        assert agent._anthropic_base_url == "http://127.0.0.1:18744/bedrock/api"
+
+
 # ---------------------------------------------------------------------------
 # Tool conversion
 # ---------------------------------------------------------------------------

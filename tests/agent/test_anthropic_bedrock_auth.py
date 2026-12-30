@@ -127,3 +127,13 @@ def test_multiplex_profiles_sign_converse_with_their_own_credential(tmp_path, mo
         assert authorization("keys").startswith("AWS4-HMAC-SHA256 Credential=AKIAPROFILEK/")
     finally:
         bedrock_adapter.reset_client_cache()
+
+
+def test_native_client_uses_bedrock_base_url_override(requests_sent, monkeypatch):
+    """BEDROCK_BASE_URL (#179819) reaches the AnthropicBedrock SDK client (and
+    its with_options clone), not just the resolved provider config."""
+    monkeypatch.setenv("BEDROCK_BASE_URL", "http://127.0.0.1:18744/bedrock/api")
+    with anthropic_adapter.build_anthropic_bedrock_client("eu-north-1") as client:
+        assert str(client.base_url).rstrip("/") == "http://127.0.0.1:18744/bedrock/api"
+        clone = client.with_options(max_retries=0)
+        assert str(clone.base_url).rstrip("/") == "http://127.0.0.1:18744/bedrock/api"

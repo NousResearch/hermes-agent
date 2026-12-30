@@ -438,7 +438,8 @@ def _record_branch_owner(repo_root: str, branch_name: str) -> None:
 
 def _setup_worktree(repo_root: str | None = None, sync_base: bool = True,
                     name: Optional[str] = None, retain_db=None) -> Optional[dict[str, str]]:
-    """Create an isolated git worktree -> ``{path, branch, repo_root, base}``, or None on failure.
+    """Create an isolated git worktree -> ``{path, branch, repo_root, base, start}``, or None on failure.
+    *start* is the checkout it was made from: a linked worktree when launched inside one, else the repo root.
 
     *sync_base* branches from the fetched remote tip (``_resolve_worktree_base``), else local
     HEAD. *name* replaces the random ``hermes-<id>``; named trees lack the ``hermes-`` prefix so
@@ -482,7 +483,7 @@ def _setup_worktree(repo_root: str | None = None, sync_base: bool = True,
     if added is None:
         return None
     base_ref, base_label = added
-    _copy_worktree_includes(repo_root, wt_path)
+    _copy_worktree_includes(start, wt_path)
     # Bind the branch to this session now: the association has to outlive the tree,
     # which is gone by the time the pruner comes to reap the branch.
     _record_branch_owner(repo_root, branch_name)
@@ -499,11 +500,11 @@ def _setup_worktree(repo_root: str | None = None, sync_base: bool = True,
     record_worktree_repo(repo_root)
     if retain_db is not None:  # a -w tree: a resume may recreate it once quit removed it (N8)
         from hermes_cli.tui_worktree_resume import record_tui_worktree
-        record_tui_worktree({"path": str(wt_path), "branch": branch_name, "repo_root": repo_root})
+        record_tui_worktree({"path": str(wt_path), "branch": branch_name, "repo_root": repo_root, "start": start})
     _cprint(f"\033[32m✓ Worktree created:\033[0m {wt_path}")
     print(f"  Branch: {branch_name}")
     print(f"  Base:   {base_label}")
-    return {"path": str(wt_path), "branch": branch_name, "repo_root": repo_root, "base": base_ref}
+    return {"path": str(wt_path), "branch": branch_name, "repo_root": repo_root, "base": base_ref, "start": start}
 
 
 _REMOTE_TRUNK_CANDIDATES = ("origin/HEAD", "origin/main", "origin/master")
@@ -569,19 +570,21 @@ def _worktree_has_unpushed_commits(worktree_path: str, timeout: int = 10) -> boo
 def _include_symlink_paths(worktree_path: str, repo_root) -> set:
     """Relative paths in *worktree_path* that are ``.worktreeinclude`` directory symlinks.
 
-    ``_copy_worktree_includes`` symlinks included directories back to the main checkout
-    (*repo_root*). A trailing-slash gitignore pattern
+    ``_copy_worktree_includes`` symlinks included directories back to the checkout the tree was
+    made from: *repo_root* or another of its worktrees. A trailing-slash gitignore pattern
     (``node_modules/``) never matches a symlink, so git reports each one as untracked. Only a
-    symlink at a listed entry that resolves to that same entry in the main repo qualifies —
+    symlink at a listed entry that resolves to that same entry in such a checkout qualifies —
     anything else is real user state.
     """
-    root = Path(repo_root)
     wt = Path(worktree_path)
+    listed = _git_out(["worktree", "list", "--porcelain"], str(repo_root)) or ""
+    linked = [Path(line[len("worktree "):]) for line in listed.splitlines() if line.startswith("worktree ")]
     paths = set()
-    for entry in _worktreeinclude_entries(root):
-        dst = wt / entry
-        if dst.is_symlink() and dst.resolve() == (root / entry).resolve():
-            paths.add(Path(entry).as_posix().rstrip("/"))  # git status paths use "/" on Windows too
+    for root in [Path(repo_root), *(p for p in linked if p.resolve() != wt.resolve())]:
+        for entry in _worktreeinclude_entries(root):
+            dst = wt / entry
+            if dst.is_symlink() and dst.resolve() == (root / entry).resolve():
+                paths.add(Path(entry).as_posix().rstrip("/"))  # git status paths use "/" on Windows too
     return paths
 
 

@@ -452,6 +452,32 @@ class TestStartedInsideLinkedTree:
         assert info and Path(info["path"]).parent.samefile(repo / ".worktrees")
         assert (Path(info["path"]) / "feature.txt").exists()
 
+    def test_local_settings_and_resume_follow_the_current_tree(self, repo, monkeypatch):
+        from hermes_cli import tui_worktree_resume, worktree_ops
+        here, _ = _add_worktree(repo, "feature-tree")
+        for tree in (repo, here):
+            (tree / ".worktreeinclude").write_text("local.cfg\nnode_modules\n")
+            (tree / "local.cfg").write_text(tree.name)
+            (tree / "node_modules").mkdir()
+        (here / ".gitignore").write_text(".worktreeinclude\nlocal.cfg\nnode_modules/\n")
+        _git(["add", ".gitignore"], here)
+        _git(["commit", "-qm", "feature"], here)
+        _git(["push", "-q", "-u", "origin", "HEAD:feature"], here)
+        monkeypatch.chdir(here)
+        info = worktree_ops._setup_worktree(retain_db=Path(os.environ["HERMES_HOME"]) / "state.db")
+        tree = Path(info["path"])
+        assert (tree / "local.cfg").read_text() == "feature-tree"
+        assert (tree / "node_modules").resolve() == (here / "node_modules").resolve()
+        assert not worktree_ops._worktree_is_dirty(str(tree), str(repo))  # its own link is not user work
+
+        _git(["worktree", "unlock", str(tree)], repo)
+        _git(["worktree", "remove", "--force", str(tree)], repo)
+        _git(["branch", "-D", info["branch"]], repo)
+        monkeypatch.chdir(repo)
+        assert tui_worktree_resume.recreate_tui_worktree(str(tree), "s1") == str(tree)
+        assert worktree_ops._git_out(["rev-parse", "HEAD"], tree) == worktree_ops._git_out(["rev-parse", "HEAD"], here)
+        assert (tree / "local.cfg").read_text() == "feature-tree"
+
     def test_classic_startup_sweep_spares_the_tree_it_runs_in(self, repo, monkeypatch):
         from hermes_cli import worktree_ops
         (Path(os.environ["HERMES_HOME"]) / "config.yaml").write_text(

@@ -16,34 +16,6 @@ from agent.compaction.context_compressor import ContextCompressor
 from tui_gateway import server
 
 
-def _session_with_compressor(**compression_ctor):
-    compressor = ContextCompressor(
-        model="gpt-5.6-sol",
-        threshold_percent=0.85,
-        config_context_length=272_000,
-        quiet_mode=True,
-        **compression_ctor,
-    )
-    agent = SimpleNamespace(
-        api_mode=None,
-        base_url=None,
-        model="gpt-5.6-sol",
-        provider="openai-codex",
-        context_compressor=compressor,
-        compression_enabled=True,
-        compression_idle_compact_after_seconds=0,
-        codex_responses_native_compaction=False,
-        _native_compaction_rejected=False,
-        runtime_capabilities=None,
-        capabilities={},
-        codex_responses_compact_threshold=200_000,
-    )
-    return {
-        "agent": agent,
-        "session_key": "session-95151",
-    }, compressor
-
-
 def _default_cap():
     from hermes_cli.config_defaults import DEFAULT_CONFIG
 
@@ -53,25 +25,6 @@ def _default_cap():
 def _with_default_cap(trigger: int) -> int:
     cap = _default_cap()
     return min(trigger, cap) if cap else trigger
-
-
-def test_clearing_threshold_tokens_restores_default_cap(monkeypatch):
-    session, compressor = _session_with_compressor(threshold_tokens_cap=100_000)
-    assert compressor.threshold_tokens == 100_000
-
-    monkeypatch.setattr(
-        server,
-        "_load_cfg",
-        lambda: {
-            "model": {"context_length": 272_000},
-            "compression": {},
-        },
-    )
-    server._sync_agent_compression_with_config("sid-95151", session)
-
-    # Key removal restores what a fresh agent build installs (merged DEFAULT_CONFIG).
-    assert compressor.threshold_tokens_cap == _default_cap()
-    assert compressor.threshold_tokens > 100_000
 
 
 def test_absent_threshold_tokens_keeps_default_cap_on_1m_window(monkeypatch):

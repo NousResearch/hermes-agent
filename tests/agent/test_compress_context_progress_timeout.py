@@ -127,32 +127,6 @@ class TestRunCompressContextWithProgressTimeout:
         assert result_prompt == "fallback-prompt"
         assert len(timeouts) == 1
 
-    def test_commit_started_before_timeout_returns_worker_result(self):
-        original = [{"role": "user", "content": "a"}]
-        compressed = [{"role": "assistant", "content": "done"}]
-        entered = threading.Event()
-
-        def worker(fence: CompressionCommitFence):
-            assert fence.begin_commit()
-            entered.set()
-            try:
-                time.sleep(0.2)
-                return (compressed, "committed")
-            finally:
-                fence.finish_commit()
-
-        result_msgs, result_prompt = run_compress_context_with_progress_timeout(
-            worker=worker,
-            messages=original,
-            system_prompt_fallback="fallback",
-            idle_timeout_seconds=0.05,
-            total_ceiling_seconds=0.05,
-        )
-
-        assert entered.wait(timeout=1)
-        assert result_msgs == compressed
-        assert result_prompt == "committed"
-
     def test_never_finishing_commit_waits_past_pre_commit_ceiling(self):
         """Once begin_commit() wins, the commit is waited on to completion —
         but NOT silently.

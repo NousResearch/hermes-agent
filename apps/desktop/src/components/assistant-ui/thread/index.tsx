@@ -249,7 +249,8 @@ export const Thread = memo(function Thread({
         data-slot="thread"
       >
         {!signedOut && (
-          <TranscriptLightboxHost sessionId={sessionId}>
+          // The stored chat, not its runtime: a reconnect rebinds the runtime under an open image.
+          <TranscriptLightboxHost sessionId={sessionKey ?? sessionId}>
             <ThreadMessageList
               clampToComposer={clampToComposer}
               components={messageComponents}

@@ -21,6 +21,7 @@ import httpx
 from agent.gemini_model_family import gemini_uses_thinking_level
 from agent.image_replay import retain_tool_image
 from agent.subagent_lifecycle import get_active_subagent_parent
+from agent.vision_message_prep import _provider_model_key
 from hermes_dir_acl import make_user_dir
 
 # ``agent.auxiliary_client`` costs ~50 ms cold; only the handlers need it. Both names stay
@@ -602,14 +603,6 @@ def _native_tool_result_images(provider: str, model: str, cfg: Optional[dict[str
     route accepts images inside tool results. One predicate, so the lane never depends on which
     tool produced the image."""
     from agent.image_routing import decide_image_input_mode
-
-    # The turn's agent may already have learned that this route rejects image
-    # parts in tool messages. Message prep would strip the pixels and leave
-    # vision_analyze's "image loaded" text, so use the text path up front.
-    agent = get_active_subagent_parent()
-    rejected = getattr(agent, "_no_list_tool_content_models", None)
-    if rejected and ((provider or "").strip().lower(), (model or "").strip()) in rejected:
-        return False
     return decide_image_input_mode(provider, model, cfg) == "native" and _accepts_tool_result_images(provider, model, cfg)
 
 
@@ -622,6 +615,20 @@ def _should_use_native_vision_fast_path() -> bool:
     except Exception as exc:
         logger.debug("Native vision fast-path check failed: %s", exc)
         return False
+
+
+def _tool_images_refused() -> bool:
+    """The agent running this call already saw its model refuse images in tool results. Message prep would strip
+    the pixels and leave "image loaded" text, so the call takes the text path up front. Keyed on the agent's
+    current route (a fallback changes it mid-turn). Only for a running call: tool availability and
+    descriptions are shared between chats and must not depend on one chat's refusal."""
+    agent = get_active_subagent_parent()
+    rejected = getattr(agent, "_no_list_tool_content_models", None)
+    return bool(rejected) and _provider_model_key(agent) in rejected
+
+
+def _native_vision_for_this_call() -> bool:
+    return not _tool_images_refused() and _should_use_native_vision_fast_path()
 
 
 def _build_native_vision_tool_result(
@@ -1088,7 +1095,7 @@ async def _handle_vision_analyze(args: dict[str, Any], **kw: Any) -> str:
     task_id = kw.get("task_id")
     # No concurrency gate around the whole analysis — the CPU burst is bounded inside the
     # encode/resize step, so multi-image fan-out keeps full request concurrency.
-    if _should_use_native_vision_fast_path():
+    if _native_vision_for_this_call():
         logger.info("vision_analyze: native fast path")
         return await _vision_analyze_native(image_url, question, task_id=task_id, region=region)
 

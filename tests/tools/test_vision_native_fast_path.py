@@ -371,17 +371,22 @@ class TestHandleVisionAnalyzeFastPath:
         from agent.subagent_lifecycle import bind_subagent_parent
         from agent.turn_context import _publish_runtime_main
         from agent.vision_message_prep import VisionMessagePrepMixin
+        from tools.vision_tools import _should_use_native_vision_fast_path
 
         image = tmp_path / "sample.png"
         image.write_bytes(_TINY_PNG)
         args = {"image_url": str(image), "question": "Describe this image"}
         loop = asyncio.get_event_loop()
 
-        def analyze(agent, model):
+        def analyze(agent, model, fallback=None):
             agent.provider = "gemini"
             agent.model = model
             with bind_subagent_parent(agent), scoped_runtime_main({}):
                 _publish_runtime_main(agent)
+                # A mid-turn fallback moves the agent; the published route stays.
+                agent.model = fallback or model
+                # Shared by every chat's tool list, so one chat's refusal must not change it.
+                assert _should_use_native_vision_fast_path() is True
                 return loop.run_until_complete(_handle_vision_analyze(args))
 
         session = VisionMessagePrepMixin()
@@ -398,6 +403,8 @@ class TestHandleVisionAnalyzeFastPath:
             assert analyze(session, "gemini-3-pro")["_multimodal"] is True
             assert analyze(VisionMessagePrepMixin(), "gemini-helium")["_multimodal"] is True
             auxiliary.assert_awaited_once()
+            assert analyze(session, "gemini-3-pro", fallback="gemini-helium") == "image description"
+            assert analyze(session, "gemini-helium", fallback="gemini-3-pro")["_multimodal"] is True
 
     def test_gemini_before_3_gets_a_description_not_dropped_pixels(self, tmp_path):
         """The catalog says Gemini 2.x sees images, but Google takes none in its tool results (#179047)."""

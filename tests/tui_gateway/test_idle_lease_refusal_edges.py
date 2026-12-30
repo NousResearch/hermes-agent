@@ -220,7 +220,7 @@ def _user_turn_after_refusal(chat, monkeypatch):
             # The user's own turn claims running in the gap (any admitted turn source does the same).
             with chat.record["history_lock"]:
                 chat.record["running"] = True
-                chat.record.pop("_notif_turn_claim", None)
+                chat.record["_turn_claim"] = server.InterruptScope()
             user_turn.append(True)
     monkeypatch.setattr(server, "_emit", emit)
     return user_turn

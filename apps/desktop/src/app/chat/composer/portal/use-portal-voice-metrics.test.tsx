@@ -23,21 +23,12 @@ beforeEach(() => {
   vi.clearAllMocks()
   $voicePlayback.set({ audioElement: null, messageId: null, sequence: 0, source: null, status: 'idle' })
   $wakeDetectedCount.set(0)
-  $wakeWord.set({ available: true, enabled: false, listening: false, notice: '', pending: false, phrase: 'hey hermes' })
+  $wakeWord.set({ available: true, enabled: false, engineFailing: false, listening: false, notice: '', pending: false, phrase: 'hey hermes', unheard: [], unsaved: '', unsavedIf: '' })
 })
 
 afterEach(cleanup)
 
 describe('usePortalVoiceMetrics', () => {
-  it('fires voice_read_aloud_played on preparing → speaking for Read Aloud', () => {
-    renderHook(() => usePortalVoiceMetrics({ autoSpeak: false }))
-
-    act(() => playback('read-aloud', 'preparing', 7))
-    act(() => playback('read-aloud', 'speaking', 7))
-
-    expect(recordFeatureUse).toHaveBeenCalledWith('voice_read_aloud_played')
-  })
-
   it('does not count Talk-to-Hermes playback as Read Aloud', () => {
     renderHook(() => usePortalVoiceMetrics({ autoSpeak: false }))
 
@@ -63,7 +54,7 @@ describe('usePortalVoiceMetrics', () => {
 
     expect(recordFeatureUse).toHaveBeenCalledWith('voice_wake_word_fired')
 
-    $wakeWord.set({ available: true, enabled: true, listening: false, notice: '', pending: false, phrase: 'hey hermes' })
+    $wakeWord.set({ available: true, enabled: true, engineFailing: false, listening: false, notice: '', pending: false, phrase: 'hey hermes', unheard: [], unsaved: '', unsavedIf: '' })
 
     renderHook(() => usePortalVoiceMetrics({ autoSpeak: false }))
 

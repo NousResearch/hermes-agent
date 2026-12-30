@@ -93,6 +93,18 @@ vi.mock('@/app/gateway/hooks/use-gateway-request', () => ({
   useGatewayRequest: () => ({ requestGateway })
 }))
 
+// An embedded owner's `useSettingsGatewayRequest` wraps `requestGatewayForAgent`;
+// route it through the same test double so an agent page loads its own list.
+vi.mock('@/store/gateway', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  requestGatewayForAgent: (
+    _connectionId: unknown,
+    _profile: unknown,
+    method: string,
+    params?: Record<string, unknown>
+  ) => requestGateway(method, params)
+}))
+
 const runGatewayRestart = vi.fn(async (..._args: unknown[]) => true)
 
 vi.mock('@/store/system-actions', async importOriginal => ({
@@ -772,26 +784,27 @@ describe('PluginsTab catalog UX', () => {
     expect(fetchCatalog).toHaveBeenCalledTimes(2)
   })
 
-  it('shows an Update chip when the catalog pin moved past the installed SHA', () => {
+  it('hides an installed default and its feed card but offers it again after removal', async () => {
+    seedCatalog([weatherEntry, { ...weatherEntry, name: 'other-plugin', repo: 'https://github.com/example/other-plugin' }])
     $agentPlugins.set([
       {
-        catalog_name: 'demo-weather',
-        catalog_sha: 'b'.repeat(40),
-        catalog_tier: 'community',
+        catalog_default: true,
+        catalog_name: weatherEntry.name,
         description: '',
-        installed_sha: 'a'.repeat(40),
-        key: 'demo-weather',
-        name: 'demo-weather',
+        key: 'local-weather',
+        name: 'local-weather',
         source: 'git',
-        status: 'enabled',
-        update_available: true,
+        status: 'disabled',
         version: '1.0.0'
       }
     ])
-
     renderPlugins({ profile: null })
+    expect(await screen.findByRole('heading', { name: 'other-plugin' })).toBeTruthy()
+    expect(screen.queryByText(weatherEntry.name)).toBeNull()
+    expect(screen.queryByText('local-weather')).toBeNull()
 
-    expect(screen.getByRole('button', { name: `Update to ${'b'.repeat(8)}` })).toBeTruthy()
+    act(() => $agentPlugins.set([]))
+    expect((await screen.findAllByRole('button', { name: weatherEntry.name })).length).toBeGreaterThan(0)
   })
 
   it('re-pins through plugins.manage update when the chip is clicked', async () => {
@@ -879,6 +892,16 @@ describe('PluginsTab catalog UX', () => {
       version: '1.0.0'
     })
 
+    /** Open a row's trailing ⋯ menu and return its destructive Uninstall item. */
+    const openRowMenu = async (name: string) => {
+      const trigger = screen.getAllByRole('button', { name: `Show more: ${name}` }).at(-1)!
+      fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+      fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+      fireEvent.click(trigger)
+
+      return screen.findByRole('menuitem', { name: TRANSLATIONS.en.skills.plugins.uninstall })
+    }
+
     beforeEach(() => {
       $shellChoice.set(true)
       $agentPluginsProfile.set('workbot')
@@ -891,7 +914,7 @@ describe('PluginsTab catalog UX', () => {
       vi.stubGlobal('fetch', fetchCatalog)
       // Another page may already hold the library: it is still not this page's to show.
       seedCatalog()
-      $agentPlugins.set([installed('git')])
+      $agentPlugins.set([{ ...installed('git'), catalog_default: true, catalog_name: weatherEntry.name }])
       requestGateway.mockImplementation(async () => ({ plugins: $agentPlugins.get() }))
 
       await act(async () => {
@@ -916,7 +939,7 @@ describe('PluginsTab catalog UX', () => {
       await act(async () => {
         agentPage()
       })
-      ;(await screen.findByRole('button', { name: 'Uninstall: demo-weather' })).click()
+      ;(await openRowMenu('demo-weather')).click()
 
       await waitFor(() => expect($confirmRequest.get()?.title).toContain('demo-weather'))
       expect(requestGateway).not.toHaveBeenCalledWith('plugins.manage', expect.objectContaining({ action: 'remove' }))
@@ -940,7 +963,7 @@ describe('PluginsTab catalog UX', () => {
       })
 
       expect(await screen.findByRole('switch', { name: 'demo-weather' })).toBeTruthy()
-      expect(screen.queryByRole('button', { name: 'Uninstall: demo-weather' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Show more: demo-weather' })).toBeNull()
     })
 
     const forOwner = (owner: { connectionId: string; profile: string }) =>
@@ -948,7 +971,7 @@ describe('PluginsTab catalog UX', () => {
         <QueryClientProvider client={queryClient}>
           <MemoryRouter>
             <SettingsOwnerContext.Provider value={owner}>
-              <PluginsHarness agentControls agentLayout installedOnly profile={owner.profile} />
+              <PluginsHarness agentControls agentLayout installedOnly profile={owner} />
             </SettingsOwnerContext.Provider>
           </MemoryRouter>
         </QueryClientProvider>
@@ -964,16 +987,6 @@ describe('PluginsTab catalog UX', () => {
       )
       // An installed list advertises nothing above itself.
       expect(screen.queryByText('Extend Hermes with plugins')).toBeNull()
-    })
-
-    it('keeps Install from Git for an agent on another machine, which the Capabilities page cannot reach', async () => {
-      const git = TRANSLATIONS.en.settings.plugins.installModal.installFromGit
-
-      await act(async () => {
-        forOwner({ connectionId: 'homelab', profile: 'workbot' })
-      })
-
-      expect(await screen.findByRole('button', { name: git })).toBeTruthy()
     })
 
     it('does not show the library\'s failure: it never asked for the library', async () => {
@@ -1030,35 +1043,138 @@ describe('PluginsTab catalog UX', () => {
       expect(document.querySelector('[data-capability-skeleton]')).toBeNull()
     })
 
-    it('a dialog that embeds the agent layout keeps the library and Install from Git', async () => {
-      seedCatalog()
-      $agentPlugins.set([])
-      requestGateway.mockImplementation(async () => ({ plugins: [] }))
-
-      await act(async () => {
-        render(
-          <QueryClientProvider client={queryClient}>
-            <MemoryRouter>
-              <PluginsHarness agentControls agentLayout profile="workbot" />
-            </MemoryRouter>
-          </QueryClientProvider>
-        )
+    it('splits the app’s desktop plugins into Runs in the app, beside the agent’s own plugins', async () => {
+      $agentPlugins.set([
+        { description: '', key: 'demo-agent', name: 'demo-agent', source: 'user', status: 'enabled', version: '1' }
+      ])
+      $pluginRecords.set({
+        'accent-picker': { id: 'accent-picker', kind: 'disk', name: 'Accent Picker', status: 'loaded' },
+        kanban: { id: 'kanban', kind: 'bundled', name: 'Kanban', status: 'disabled' },
+        radio: { id: 'radio', kind: 'bundled', name: 'Radio', status: 'disabled' }
       })
 
-      expect(await screen.findByText('weather-plugin')).toBeTruthy()
-      expect(screen.getByRole('button', { name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit })).toBeTruthy()
+      await act(async () => {
+        forOwner({ connectionId: 'homelab', profile: 'workbot' })
+      })
+
+      expect(await screen.findByText('On this agent')).toBeTruthy()
+      expect(await screen.findByText('Runs in the app')).toBeTruthy()
+      expect(await screen.findByRole('button', { name: 'demo-agent' })).toBeTruthy()
+      expect(await screen.findByRole('button', { name: 'Kanban' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Radio' })).toBeTruthy()
+      // A user-installed desktop plugin shares the app-wide section — and its switch.
+      expect(screen.getByRole('button', { name: 'Accent Picker' })).toBeTruthy()
+      expect(screen.getByRole('switch', { name: 'Accent Picker' })).toBeTruthy()
+      // No Uninstall on the bundled rows; the disk plugin keeps its own behind ⋯.
+      expect(screen.queryByRole('button', { name: 'Show more: Kanban' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Show more: Radio' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Show more: Accent Picker' })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Uninstall: Accent Picker' })).toBeNull()
     })
 
-    it('says so in a line when nothing is installed', async () => {
-      $agentPlugins.set([])
-      requestGateway.mockImplementation(async () => ({ plugins: [] }))
+    it('turns a bundled plugin on for this window and its toolset on THIS agent’s backend', async () => {
+      $pluginDecisions.set({})
+      publishPlugin(
+        { id: 'kanban', kind: 'bundled', name: 'Kanban', status: 'disabled' },
+        { activate: () => patchPlugin('kanban', { status: 'loaded' }), deactivate: () => patchPlugin('kanban', { status: 'disabled' }) }
+      )
 
-      await act(async () => {
-        agentPage()
+      try {
+        await act(async () => {
+          forOwner({ connectionId: 'homelab', profile: 'workbot' })
+        })
+        fireEvent.click(await screen.findByRole('switch', { name: 'Kanban' }))
+
+        await waitFor(() => expect($pluginDecisions.get().kanban).toBe(true))
+        // The coupled toolset is written on the agent's own machine, not the active one.
+        expect(setToolsetEnabled).toHaveBeenCalledWith('kanban', true, {
+          connectionId: 'homelab',
+          profile: 'workbot'
+        })
+        expect(getToolsets).not.toHaveBeenCalled()
+      } finally {
+        dropPlugin('kanban')
+        $pluginDecisions.set({})
+      }
+    })
+
+    it('turns a bundled plugin off again for this window and its toolset', async () => {
+      $pluginDecisions.set({ kanban: true })
+      publishPlugin(
+        { id: 'kanban', kind: 'bundled', name: 'Kanban', status: 'loaded' },
+        { activate: () => patchPlugin('kanban', { status: 'loaded' }), deactivate: () => patchPlugin('kanban', { status: 'disabled' }) }
+      )
+
+      try {
+        await act(async () => {
+          forOwner({ connectionId: 'homelab', profile: 'workbot' })
+        })
+        fireEvent.click(await screen.findByRole('switch', { name: 'Kanban' }))
+
+        await waitFor(() => expect($pluginDecisions.get().kanban).toBe(false))
+        expect(setToolsetEnabled).toHaveBeenCalledWith('kanban', false, {
+          connectionId: 'homelab',
+          profile: 'workbot'
+        })
+      } finally {
+        dropPlugin('kanban')
+        $pluginDecisions.set({})
+      }
+    })
+
+    it('turns a user-installed desktop plugin on for the app without touching a toolset', async () => {
+      $pluginDecisions.set({})
+      publishPlugin(
+        {
+          file: '/home/u/desktop-plugins/accent-picker/plugin.js',
+          id: 'accent-picker',
+          kind: 'disk',
+          name: 'Accent Picker',
+          status: 'disabled'
+        },
+        {
+          activate: () => patchPlugin('accent-picker', { status: 'loaded' }),
+          deactivate: () => patchPlugin('accent-picker', { status: 'disabled' })
+        }
+      )
+
+      try {
+        await act(async () => {
+          forOwner({ connectionId: 'homelab', profile: 'workbot' })
+        })
+        fireEvent.click(await screen.findByRole('switch', { name: 'Accent Picker' }))
+
+        await waitFor(() => expect($pluginDecisions.get()['accent-picker']).toBe(true))
+        // A standalone desktop plugin has no agent-side toolset to write.
+        expect(setToolsetEnabled).not.toHaveBeenCalled()
+      } finally {
+        dropPlugin('accent-picker')
+        $pluginDecisions.set({})
+      }
+    })
+
+    it('uninstalls a standalone desktop plugin from the agent page through its own action', async () => {
+      $pluginRecords.set({
+        'accent-picker': {
+          file: '/home/u/.hermes/desktop-plugins/accent-picker/plugin.js',
+          id: 'accent-picker',
+          kind: 'disk',
+          name: 'Accent Picker',
+          status: 'loaded'
+        }
       })
 
-      expect(await screen.findByText(TRANSLATIONS.en.skills.plugins.emptyAll)).toBeTruthy()
-      expect(screen.getByRole('link', { name: 'Browse the plugin catalog' })).toBeTruthy()
+      await act(async () => {
+        forOwner({ connectionId: 'homelab', profile: 'workbot' })
+      })
+      ;(await openRowMenu('Accent Picker')).click()
+
+      await waitFor(() => expect($confirmRequest.get()?.title).toContain('Accent Picker'))
+      expect(uninstallDiskPlugin).not.toHaveBeenCalled()
+
+      settleConfirm(true)
+
+      await waitFor(() => expect(uninstallDiskPlugin).toHaveBeenCalledWith('accent-picker'))
     })
 
     it('shows only the error when the installed list fails, never an empty state under it', async () => {
@@ -1153,14 +1269,6 @@ describe('PluginsTab catalog UX', () => {
     expect(screen.getAllByRole('button', { name: 'Update to 1.2.0' })).toHaveLength(1)
   })
 
-  it('keeps Install from Git on the Capabilities page', async () => {
-    await act(async () => {
-      renderPlugins({ profile: 'workbot' })
-    })
-
-    expect(screen.getByRole('button', { name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit })).toBeTruthy()
-  })
-
   it('uninstalls a standalone desktop plugin through Electron only after the confirm dialog is accepted', async () => {
     $pluginRecords.set({
       clock: { id: 'clock', name: 'Clock', kind: 'disk', status: 'loaded', file: '/h/desktop-plugins/clock/plugin.js' }
@@ -1248,6 +1356,78 @@ describe('PluginsTab catalog UX', () => {
     expect($pluginInstallRequest.get()).toBeNull()
     expect(requestGateway).not.toHaveBeenCalledWith('plugins.manage', expect.objectContaining({ action: 'remove' }))
   })
+
+  it('offers Check for updates in the Capabilities menu beside Update all', async () => {
+    const p = TRANSLATIONS.en.skills.plugins
+    renderPlugins({ profile: 'workbot' })
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: p.pluginOptions }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: 'mouse'
+    })
+
+    expect(await screen.findByRole('menuitem', { name: p.checkForUpdates })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: p.updateAll })).toBeTruthy()
+
+    await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: p.checkForUpdates })))
+
+    await waitFor(() =>
+      expect(requestGateway).toHaveBeenCalledWith(
+        'plugins.manage',
+        expect.objectContaining({ action: 'check', profile: 'workbot' }),
+        expect.any(Number)
+      )
+    )
+    expect($notifications.get().some(n => n.message === p.updateAllNone)).toBe(true)
+  })
+
+  it('offers Update on an installed market card when its catalog pin moved', async () => {
+    $catalogCardView.set(true)
+    $agentPlugins.set([
+      {
+        catalog_name: 'demo-weather',
+        catalog_sha: 'b'.repeat(40),
+        catalog_tier: 'community',
+        catalog_version: '1.2.0',
+        description: '',
+        installed_sha: 'a'.repeat(40),
+        key: 'demo-weather',
+        name: 'demo-weather',
+        pinned_sha: 'a'.repeat(40),
+        source: 'git',
+        status: 'enabled',
+        update_available: true,
+        version: '1.0.0'
+      }
+    ])
+    requestGateway.mockImplementation(async (_method, params) =>
+      params?.action === 'update' ? { ok: true, unchanged: false } : { plugins: $agentPlugins.get() }
+    )
+    seedCatalog([{ ...weatherEntry, name: 'demo-weather' }])
+
+    await act(async () => {
+      renderPlugins({ profile: 'workbot' })
+    })
+
+    const card = screen
+      .getAllByRole('article')
+      .find(article => within(article).queryByRole('switch', { name: 'demo-weather' }))!
+
+    const update = within(card).getByRole('button', { name: 'Update to 1.2.0' })
+    // Cards stay compact: the short label.
+    expect(update.textContent).toBe(TRANSLATIONS.en.common.update)
+
+    fireEvent.click(update)
+
+    await waitFor(() =>
+      expect(requestGateway).toHaveBeenCalledWith(
+        'plugins.manage',
+        expect.objectContaining({ action: 'update', name: 'demo-weather', profile: 'workbot' }),
+        expect.any(Number)
+      )
+    )
+  })
 })
 
 describe('PluginsTab on the redesigned page', () => {
@@ -1277,9 +1457,6 @@ describe('PluginsTab on the redesigned page', () => {
     expect(screen.queryByRole('button', { name: 'List view' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Card view' })).toBeNull()
 
-    // Row 1 carries the tabs only; its controls slot stays empty.
-    const stickyRow = document.querySelector<HTMLElement>('[data-slot="page-sticky-row"]')!
-    expect(stickyRow.querySelector('.portal-page-sticky-controls')?.textContent).toBe('')
     // The stored classic preference is untouched.
     expect($catalogCardView.get()).toBe(false)
   })

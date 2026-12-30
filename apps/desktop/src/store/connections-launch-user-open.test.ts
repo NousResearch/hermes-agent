@@ -169,4 +169,20 @@ describe('launch restore onto the last-used gateway', () => {
     expect($connection.get()?.connectionId).toBe('local')
     expect(setLastUsed).not.toHaveBeenCalled()
   })
+
+  it('never takes over a new chat the person started before the registry began initializing', async () => {
+    // Same gap, other door: an agent's "+" (or any New chat) starts a draft and
+    // the first send binds it, all before boot reaches the registry. Reading the
+    // fresh-draft count as the baseline there made that chat the baseline, and
+    // the restore replaced it with a blank draft on the launch source.
+    $freshSessionRequest.set($freshSessionRequest.get() + 1)
+    $activeSessionId.set('started-by-user')
+
+    await initializeConnectionsRegistry()
+
+    expect($activeSessionId.get()).toBe('started-by-user')
+    expect($connection.get()?.connectionId).toBe('local')
+    expect(openGatewayAgent).not.toHaveBeenCalled()
+    expect(setLastUsed).not.toHaveBeenCalled()
+  })
 })

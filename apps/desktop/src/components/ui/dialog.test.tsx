@@ -2,6 +2,8 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { installImeEscapeGuard } from '@/lib/ime'
+
 import { Dialog, DialogContent, DialogTitle } from './dialog'
 
 afterEach(cleanup)
@@ -63,4 +65,33 @@ describe('DialogContent close button', () => {
     fireEvent.click(screen.getByRole('button', { name: /close/i }))
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
+})
+
+// Japanese/Chinese/Korean input: Escape cancels the candidate conversion. That
+// keystroke must leave the dialog (and the text typed into it) open; a plain
+// Escape afterwards still closes it.
+it('keeps a dialog open when Escape cancels an IME composition', () => {
+  const uninstall = installImeEscapeGuard()
+  const onOpenChange = vi.fn()
+
+  try {
+    render(
+      <Dialog onOpenChange={onOpenChange} open>
+        <DialogContent>
+          <DialogTitle>Rename</DialogTitle>
+          <input aria-label="Name" autoFocus />
+        </DialogContent>
+      </Dialog>
+    )
+    const input = screen.getByRole('textbox')
+
+    fireEvent.keyDown(input, { isComposing: true, key: 'Escape', keyCode: 229 })
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 })
+    expect(onOpenChange).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 27 })
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  } finally {
+    uninstall()
+  }
 })

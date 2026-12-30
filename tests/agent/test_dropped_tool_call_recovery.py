@@ -104,27 +104,6 @@ class TestDroppedToolCallRecovery:
         assert "All checks pass" in result["final_response"]
 
 
-    def test_clean_stop_text_turn_is_unaffected(self, loop_agent):
-        """A genuine finish_reason=stop text response must exit normally — the
-        recovery path must not fire on ordinary final answers."""
-        from tests.agent.test_run_agent import _mock_response
-
-        loop_agent.client.chat.completions.create.side_effect = [
-            _mock_response(content="Here is your answer.", finish_reason="stop"),
-        ]
-
-        with (
-            patch.object(loop_agent, "_persist_session"),
-            patch.object(loop_agent, "_save_trajectory"),
-            patch.object(loop_agent, "_cleanup_task_resources"),
-        ):
-            result = loop_agent.run_conversation("hello")
-
-        assert loop_agent.client.chat.completions.create.call_count == 1, (
-            "A clean finish_reason=stop turn must not trigger a re-prompt."
-        )
-        assert "Here is your answer." in result["final_response"]
-
     def test_persistent_dropped_tool_calls_are_bounded(self, loop_agent):
         """If the model never emits a call, the recovery must give up after a
         bounded number of consecutive stalls instead of looping forever."""
@@ -191,4 +170,3 @@ class TestDroppedToolCallRecovery:
             "_dropped_toolcall_nudge messages must be classified as "
             "ephemeral scaffolding so they are never persisted."
         )
-

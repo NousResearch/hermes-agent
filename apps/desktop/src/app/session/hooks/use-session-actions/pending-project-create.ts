@@ -1,6 +1,10 @@
+import { randomUuid } from '@hermes/shared'
+
+import type { WorkspaceMode } from '@/contrib/types'
 import type { SessionCreateResponse } from '@/hermes'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { activeGatewayConnectionId } from '@/store/gateway'
+import { draftDetachedFor } from '@/store/portal-project-draft'
 import {
   $pendingPortalProjectForNewChat,
   $portalProjectBackendSupport,
@@ -9,7 +13,7 @@ import {
   type PendingPortalProjectNewChat,
   recordPortalBackendProjectSupport
 } from '@/store/portal-projects'
-import { patchLoadedSessionProjectId, syncPortalAgentProjects } from '@/store/portal-projects-sync'
+import { moveSessionToPortalProjectSynced, patchLoadedSessionProjectId, syncPortalAgentProjects } from '@/store/portal-projects-sync'
 import type { AgentProfileRoute } from '@/store/profile'
 
 import { createGatewaySession, desktopSessionCreateParams, type DroppableCreateField } from './session-create-request'
@@ -21,6 +25,8 @@ export interface PreparedPendingProjectCreate {
   sendOwner: AgentSidebarOwner
   requestedProjectId?: string
   droppedByOlderBackend: boolean
+  /** No project was chosen on the draft's composer. */
+  detach?: boolean
 }
 
 export function preparePendingProjectForCreate(
@@ -55,6 +61,75 @@ export function handlePendingProjectCreateFieldDropped(
   }
 }
 
+/** A tab-created New chat that answers the armed project row: build its create params (with
+ *  `project_id` when the backend supports it) and the pending association it settles after the
+ *  create, so a project's New chat still lands in that project when it opens as its own tab. */
+export async function buildNewSessionTileCreate(
+  cwd: string,
+  capturedRoute: AgentProfileRoute | null,
+  capturedProfile: string | undefined,
+  options: { claimPendingProject?: boolean; route?: AgentProfileRoute | null } | undefined,
+  defaultTarget: { route: AgentProfileRoute | null } | null,
+  workspaceMode: WorkspaceMode
+): Promise<{ params: Record<string, unknown>; pendingProject: PreparedPendingProjectCreate | null }> {
+  const pendingProject = options?.claimPendingProject
+    ? preparePendingProjectForCreate(capturedRoute, capturedProfile)
+    : null
+
+  try {
+    return {
+      params: {
+        ...(await desktopSessionCreateParams(
+          cwd,
+          capturedRoute,
+          capturedProfile,
+          options?.route === null || defaultTarget?.route === null,
+          workspaceMode !== 'bots'
+        )),
+        ...(pendingProject?.requestedProjectId ? { project_id: pendingProject.requestedProjectId } : {}),
+        request_id: randomUuid()
+      },
+      pendingProject
+    }
+  } catch (error) {
+    discardPendingProjectCreate(pendingProject)
+    throw error
+  }
+}
+
+/** Disarm a tab create's armed project when no session landed: the next unrelated chat must not
+ *  inherit a phantom "New chat" draft row. */
+export function discardPendingProjectCreate(prepared: PreparedPendingProjectCreate | null): void {
+  if (prepared?.pending) {
+    clearPendingPortalProjectNewChat(prepared.pending.id)
+  }
+}
+
+/** Create the tab's session, resending without a field the backend predates when the armed
+ *  project asked for it (`project_id`). A failed or empty create disarms that project's pending
+ *  entry instead of leaking a phantom draft row. */
+export async function createNewSessionTile(
+  capturedRoute: AgentProfileRoute | null,
+  params: Record<string, unknown>,
+  requestGateway: RequestGateway,
+  pendingProject: PreparedPendingProjectCreate | null
+): Promise<SessionCreateResponse> {
+  try {
+    const created = pendingProject
+      ? await createGatewaySessionForSend(capturedRoute, params, requestGateway, pendingProject)
+      : await createGatewaySession(capturedRoute, params, requestGateway)
+
+    if (!created.stored_session_id) {
+      discardPendingProjectCreate(pendingProject)
+    }
+
+    return created
+  } catch (error) {
+    discardPendingProjectCreate(pendingProject)
+    throw error
+  }
+}
+
 export async function buildSendSessionCreate(
   cwd: string,
   capturedRoute: AgentProfileRoute | null,
@@ -63,6 +138,7 @@ export async function buildSendSessionCreate(
   requestId: string
 ): Promise<{ params: Record<string, unknown>; pendingProject: PreparedPendingProjectCreate }> {
   const pendingProject = preparePendingProjectForCreate(capturedRoute, capturedProfile)
+  pendingProject.detach = !pendingProject.pending && draftDetachedFor(pendingProject.sendOwner)
   const base = await desktopSessionCreateParams(cwd, capturedRoute, capturedProfile, legacyProfileIntent)
 
   const params: Record<string, unknown> = {
@@ -85,10 +161,37 @@ export function createGatewaySessionForSend(
   })
 }
 
-export function settlePendingProjectAfterCreate(prepared: PreparedPendingProjectCreate, stored: string): void {
-  if (!prepared.pending) {
+// The project each New chat opened in this run was started for, by stored id.
+const newChatProjects = new Map<string, string>()
+
+/** An unsent chat was filed in another project (null: none), so a "+" goes back to it from there. */
+export function noteNewChatProject(storedSessionId: string, projectId: null | string): void {
+  if (projectId) {
+    newChatProjects.set(storedSessionId, projectId)
+  } else {
+    newChatProjects.delete(storedSessionId)
+  }
+}
+
+/** The project a chat was started for with that project's New chat, if any. */
+export function newChatProject(storedSessionId: string): string | undefined {
+  return newChatProjects.get(storedSessionId)
+}
+
+export function settlePendingProjectAfterCreate(
+  prepared: PreparedPendingProjectCreate | null,
+  stored: string
+): Promise<unknown> | undefined {
+  // The caller waits for this one before the first message: once a turn runs, the gateway refuses the write.
+  if (prepared?.detach) {
+    return moveSessionToPortalProjectSynced(prepared.sendOwner, stored, null, { detach: true })
+  }
+
+  if (!prepared?.pending) {
     return
   }
+
+  newChatProjects.set(stored, prepared.pending.projectId)
 
   if (prepared.requestedProjectId && !prepared.droppedByOlderBackend) {
     patchLoadedSessionProjectId(prepared.sendOwner, stored, prepared.requestedProjectId)

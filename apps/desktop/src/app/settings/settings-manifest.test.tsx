@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TRANSLATIONS } from '@/i18n'
 import { normalize } from '@/lib/text'
+import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 import { ThemeProvider } from '@/themes/context'
 
@@ -13,7 +14,6 @@ import { appearanceOverviewCopy } from './appearance-overview-copy'
 import { AppearanceSettings } from './appearance-settings'
 import {
   SETTING_IDS,
-  settingDefinition,
   settingElementId,
   type SettingSearchTarget,
   settingSearchTargets
@@ -35,15 +35,6 @@ const matchedIds = (query: string): string[] =>
 const target = (id: string): SettingSearchTarget =>
   settingSearchTargets(TRANSLATIONS.en).find(candidate => candidate.id === id)!
 
-const REDESIGN_QUERIES: ReadonlyArray<readonly [query: string, id: string, label: string]> = [
-  ['Welcome screen', SETTING_IDS.appearance.introSplash, 'Welcome screen'],
-  ['Interface scale', SETTING_IDS.appearance.uiScale, 'Interface scale'],
-  ['Tool calls', SETTING_IDS.appearance.toolView, 'Tool calls'],
-  ['Link previews', SETTING_IDS.appearance.embeds, 'Link previews'],
-  ['reading width', SETTING_IDS.appearance.readingWidth, 'Reading width'],
-  ['artwork', SETTING_IDS.appearance.artwork, 'Background artwork']
-]
-
 beforeEach(() => {
   $shellChoice.set(true)
 })
@@ -55,10 +46,18 @@ afterEach(() => {
 })
 
 describe('the redesign’s settings in search', () => {
-  it('finds every row by the name the redesigned pages print', () => {
-    for (const [query, id, label] of REDESIGN_QUERIES) {
-      expect(matchedIds(query), query).toContain(id)
-      expect(target(id).label, query).toBe(label)
+  it('finds Interface mode by a locale’s own mode names', () => {
+    const t = TRANSLATIONS.zh
+    const row = settingSearchTargets(t, true, 'zh').find(target => target.id === SETTING_IDS.appearance.interfaceMode)!
+
+    for (const query of [
+      t.interfaceMode.title,
+      t.interfaceMode.simple.label,
+      t.interfaceMode.advanced.label,
+      t.interfaceMode.actions.switchToSimple,
+      t.interfaceMode.actions.switchToAdvanced
+    ]) {
+      expect(paletteMatches(row, query), query).toBe(true)
     }
   })
 
@@ -124,12 +123,6 @@ describe('the redesign’s settings in search', () => {
     )
     expect(settingSearchTargets(TRANSLATIONS.en).map(row => row.id)).not.toContain(SETTING_IDS.appearance.artwork)
   })
-
-  it('gives the redesign-only rows ids that route to their pages', () => {
-    expect(SETTING_IDS.appearance.readingWidth).toBe('appearance.reading-width')
-    expect(SETTING_IDS.appearance.artwork).toBe('appearance.artwork')
-    expect(settingElementId(SETTING_IDS.appearance.readingWidth)).toBe('setting-field-appearance.reading-width')
-  })
 })
 
 function renderPage(subpage?: string, route = '/settings?tab=config:appearance') {
@@ -169,42 +162,40 @@ describe('the redesign’s deep-link anchors', () => {
     expect(row?.textContent).toContain(appearanceOverviewCopy('en').artwork)
   })
 
-  it('lands a deep link on the reading-width row', async () => {
-    renderPage('window-layout', '/settings?tab=config:appearance&page=window-layout&setting=appearance.reading-width')
+  it('anchors composer autopredict on classic’s chat-display page', () => {
+    $shellChoice.set(false)
+    renderPage('chat-display')
 
-    await waitFor(() => expect(byId(SETTING_IDS.appearance.readingWidth)).not.toBeNull())
+    const row = byId(SETTING_IDS.appearance.composerAutopredict)
+
+    expect(row).not.toBeNull()
+    expect(row?.textContent).toContain(TRANSLATIONS.en.settings.appearance.composerAutopredictTitle)
   })
 
-  it('opens Advanced for a row the disclosure holds', async () => {
+  it('highlights an advanced row directly on the flattened overview', async () => {
     const { container } = renderPage(
       'general',
       '/settings?tab=config:appearance&page=general&setting=appearance.reading-width'
     )
+    const row = byId(SETTING_IDS.appearance.readingWidth)
 
-    expect(container.querySelector('details')!.open).toBe(true)
-    await waitFor(() => expect(byId(SETTING_IDS.appearance.readingWidth)).not.toBeNull())
+    expect(container.querySelector('details')).toBeNull()
+    await waitFor(() => expect(row?.classList.contains('setting-field-highlight')).toBe(true))
   })
 
-  it('leaves Advanced closed when the target is on the overview itself', () => {
+  it('highlights a row on the overview itself without a disclosure', async () => {
     const { container } = renderPage(
       'general',
       '/settings?tab=config:appearance&page=general&setting=appearance.artwork'
     )
+    const row = byId(SETTING_IDS.appearance.artwork)
 
-    expect(container.querySelector('details')!.open).toBe(false)
+    expect(container.querySelector('details')).toBeNull()
+    await waitFor(() => expect(row?.classList.contains('setting-field-highlight')).toBe(true))
   })
 })
 
 describe('classic compatibility and live shell switching', () => {
-  it('routes the classic redesign toggle to the top of Appearance', () => {
-    $shellChoice.set(false)
-
-    expect(settingDefinition('config:appearance', SETTING_IDS.appearance.simplifiedAgents)?.subpage).toBe('general')
-    expect(settingSearchTargets(TRANSLATIONS.en, false, 'en').map(row => row.id)).toContain(
-      SETTING_IDS.appearance.simplifiedAgents
-    )
-  })
-
   it('keeps "User Message Bubble" and localized classic labels searchable under portal', () => {
     const enTargets = settingSearchTargets(TRANSLATIONS.en, true, 'en')
     const bubble = enTargets.find(target => target.id === SETTING_IDS.appearance.userBubble)
@@ -218,27 +209,47 @@ describe('classic compatibility and live shell switching', () => {
     expect(deSplash && paletteMatches(deSplash, TRANSLATIONS.de.settings.appearance.introSplashTitle)).toBe(true)
   })
 
-  it('switches labels and redesign-only availability via explicit portal flag without module reload', () => {
-    const portalTargets = settingSearchTargets(TRANSLATIONS.en, true, 'en')
-    const classicTargets = settingSearchTargets(TRANSLATIONS.en, false, 'en')
-
-    expect(portalTargets.some(target => target.id === SETTING_IDS.appearance.readingWidth)).toBe(true)
-    expect(classicTargets.some(target => target.id === SETTING_IDS.appearance.readingWidth)).toBe(false)
-    expect(portalTargets.find(target => target.id === SETTING_IDS.appearance.introSplash)?.label).toBe('Welcome screen')
-    expect(classicTargets.find(target => target.id === SETTING_IDS.appearance.introSplash)?.label).toBe(
-      TRANSLATIONS.en.settings.appearance.introSplashTitle
-    )
-  })
-
   it('drops the rows the Portal no longer draws from its search', () => {
     const portalIds = settingSearchTargets(TRANSLATIONS.en, true, 'en').map(target => target.id)
     const classicIds = settingSearchTargets(TRANSLATIONS.en, false, 'en').map(target => target.id)
 
     expect(portalIds).not.toContain(SETTING_IDS.appearance.appActions)
+    expect(portalIds).not.toContain(SETTING_IDS.appearance.tabStrip)
     expect(portalIds).not.toContain(SETTING_IDS.appearance.vibeHearts)
 
-    // Classic still renders both rows, so they stay searchable there.
+    // Classic still renders those rows, so they stay searchable there.
     expect(classicIds).toContain(SETTING_IDS.appearance.appActions)
+    expect(classicIds).toContain(SETTING_IDS.appearance.tabStrip)
     expect(classicIds).toContain(SETTING_IDS.appearance.vibeHearts)
+  })
+})
+
+describe('gateway autostart search availability', () => {
+  const originalDesktop = window.hermesDesktop
+  const searchIds = (portal: boolean) => settingSearchTargets(TRANSLATIONS.en, portal, 'en').map(target => target.id)
+
+  afterEach(() => {
+    window.hermesDesktop = originalDesktop
+    $connection.set(null)
+  })
+
+  it('offers the startup hit only to a native window on the local gateway', () => {
+    window.hermesDesktop = {
+      ...originalDesktop,
+      gatewayService: { get: vi.fn(), set: vi.fn(), onChanged: vi.fn(() => () => undefined) }
+    }
+
+    $connection.set({ connectionId: 'local', mode: 'local' } as never)
+    expect(searchIds(false)).toContain(SETTING_IDS.gateway.gatewayAutostart)
+    expect(searchIds(true)).toContain(SETTING_IDS.system.gatewayAutostart)
+
+    for (const mode of ['remote', 'ssh', 'cloud']) {
+      $connection.set({ connectionId: mode, mode } as never)
+      expect(searchIds(false)).not.toContain(SETTING_IDS.gateway.gatewayAutostart)
+      expect(searchIds(true)).not.toContain(SETTING_IDS.system.gatewayAutostart)
+    }
+
+    $connection.set(null)
+    expect(searchIds(false)).not.toContain(SETTING_IDS.gateway.gatewayAutostart)
   })
 })

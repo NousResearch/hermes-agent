@@ -46,7 +46,7 @@ import {
   writeProviderHome,
   type WsRecorder
 } from './harness'
-import { assertTranscriptOracle, installDuplicateSampler, type OracleTarget } from './oracle'
+import { assertTranscriptOracle, installDuplicateSampler, openWorkFolds, type OracleTarget } from './oracle'
 import { type ScriptedProvider, startScriptedProvider, type Step } from './provider'
 
 const nonce = Math.random()
@@ -131,6 +131,10 @@ async function settled(page: Page, ws: WsRecorder, marker: string, provider?: Sc
 
 /** Assistant bubbles that contain `marker`, with how often each holds it. */
 async function bubblesHolding(page: Page, marker: string): Promise<{ count: number; text: string }[]> {
+  // Narration before a turn's last call folds into "Worked for" (532a8133ae01); it is still the
+  // reply, so open the folds first. A doubled marker still counts twice once open.
+  await openWorkFolds(page)
+
   return page.evaluate(m => {
     const re = new RegExp(`\\b${m}\\b`, 'g')
 

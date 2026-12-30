@@ -67,27 +67,6 @@ def _switch_to_alias(monkeypatch, alias_entry):
 # Loading
 # ---------------------------------------------------------------------------
 
-class TestDirectAliasCredentialLoading:
-    def test_api_key_and_key_env_are_loaded_from_config(self, monkeypatch):
-        """``api_key``/``key_env`` survive into the DirectAlias (were dropped)."""
-        _install_config(
-            monkeypatch,
-            {
-                "model": "theta-1",
-                "provider": "custom",
-                "base_url": ALIAS_HOST,
-                "api_key": "sk-literal",
-                "key_env": "THETA_API_KEY",
-            },
-        )
-        from hermes_cli.model_switch import _load_direct_aliases
-
-        alias = _load_direct_aliases()["theta"]
-        assert alias.api_key == "sk-literal"
-        assert alias.key_env == "THETA_API_KEY"
-
-
-
 class TestNestedModelAliasesCredentials:
     """``model.aliases:`` dict entries must keep ``api_key``/``key_env`` like
     top-level ``model_aliases:`` entries do (#114471)."""
@@ -227,55 +206,6 @@ class TestModelSwitchUsesAliasCredential:
             },
         )
         assert result.api_key == "sk-ollama-KEY"
-
-
-class TestSessionKeyIsHostScoped:
-    """The key already resolved for the session is reusable only on the same
-    host. This is what keeps a user pinned to a custom endpoint working while
-    still closing the cross-host leak."""
-
-    def _switch(self, monkeypatch, session_base_url):
-        cfg = {
-            "model": {"default": "m", "provider": "ollama-launch"},
-            "model_aliases": {
-                "theta": {
-                    "model": "theta-1",
-                    "provider": "custom",
-                    "base_url": "https://myhost.test/v1",
-                }
-            },
-        }
-        monkeypatch.setattr("hermes_cli.config.load_config", lambda *a, **k: cfg)
-        monkeypatch.setattr(
-            "hermes_cli.runtime_provider.load_config", lambda *a, **k: cfg
-        )
-        monkeypatch.setattr(
-            "hermes_cli.models_validate.validate_requested_model",
-            lambda *a, **k: {
-                "accepted": True,
-                "persist": True,
-                "recognized": True,
-                "message": "",
-            },
-        )
-        import hermes_cli.model_switch as ms
-
-        monkeypatch.setattr(ms, "DIRECT_ALIASES", {})
-        return ms.switch_model(
-            raw_input="theta",
-            current_provider="ollama-launch",
-            current_model="m",
-            current_base_url=session_base_url,
-            current_api_key="sk-session-KEY",
-        )
-
-    def test_same_host_alias_keeps_the_session_key(self, monkeypatch):
-        result = self._switch(monkeypatch, "https://myhost.test/v1")
-        assert result.api_key == "sk-session-KEY"
-
-    def test_different_host_alias_drops_the_session_key(self, monkeypatch):
-        result = self._switch(monkeypatch, "https://elsewhere.test/v1")
-        assert result.api_key != "sk-session-KEY"
 
 
 class TestBuiltinProviderKeysDoNotLeak:

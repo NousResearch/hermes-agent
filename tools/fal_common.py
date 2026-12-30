@@ -71,7 +71,7 @@ def import_fal_client() -> Any:
             pass  # same authority rule: let the plain import decide
         except Exception as exc:
             raise ImportError(str(exc))
-    import fal_client  # type: ignore  # noqa: WPS433 — intentionally lazy
+    import fal_client  # type: ignore  # intentionally lazy
     return fal_client
 
 

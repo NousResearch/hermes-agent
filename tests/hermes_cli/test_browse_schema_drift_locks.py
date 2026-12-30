@@ -7,7 +7,6 @@ from fastapi import HTTPException
 from hermes_cli.web_server_sessions import _open_session_db_at_path
 from persistence_assembly import open_store_admin
 from tests.fixtures.storage_holder import (
-    browse_budgets,
     browse_integrity_scan,
     forget_slow_scans,
 )
@@ -221,13 +220,11 @@ def test_boot_refuses_at_once_when_another_home_has_a_real_owner(tmp_path):
 
 
 def test_budget_refusal_on_unowned_store_names_repair_not_a_gateway(tmp_path, monkeypatch):
-    """When the 3 s browse budget runs out on a store no gateway owns, the 503 names
+    """When the browse budget runs out on a store no gateway owns, the 503 names
     `hermes -p NAME sessions repair` (no time limit), says history is untouched, and never
     tells a user with no gateway to restart one."""
     import hermes_cli.sqlite_safe_read as ssr
 
-    integrity_budget, reconcile_budget = browse_budgets()
-    assert integrity_budget == reconcile_budget == 3.0
     path = _lagging_store_with_history(_profile_home(tmp_path), rows=400)
     before = _file_state(path)
     original = ssr.connect_tracked

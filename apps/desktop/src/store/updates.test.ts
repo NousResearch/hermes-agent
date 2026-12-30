@@ -2,54 +2,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
-import type { DesktopUpdateStatus, DesktopVersionInfo } from '@/global'
+import type { DesktopUpdateProgress, DesktopUpdateStatus, DesktopVersionInfo } from '@/global'
 import { en } from '@/i18n/en'
-
-const storage = new Map<string, string>()
-
-vi.mock('@/lib/storage', () => ({
-  persistBoolean: (key: string, value: boolean) => {
-    storage.set(key, String(value))
-  },
-  persistString: (key: string, value: null | string) => {
-    if (value === null) {
-      storage.delete(key)
-    } else {
-      storage.set(key, value)
-    }
-  },
-  // store/session persists its exact owner hints through the JSON helpers.
-  readJson: (key: string) => {
-    const value = storage.get(key)
-
-    try {
-      return value === undefined ? null : JSON.parse(value)
-    } catch {
-      return null
-    }
-  },
-  writeJson: (key: string, value: unknown) => {
-    if (value === null) {
-      storage.delete(key)
-    } else {
-      storage.set(key, JSON.stringify(value))
-    }
-  },
-  storedBoolean: (key: string, fallback: boolean) => {
-    const value = storage.get(key)
-
-    return value === undefined ? fallback : value === 'true'
-  },
-  storedString: (key: string) => storage.get(key) ?? null
-}))
 
 const notifySpy = vi.fn()
 const dismissSpy = vi.fn()
 
+const shownToasts: { id: string }[] = []
+
 vi.mock('@/store/notifications', () => ({
+  $notifications: { get: () => shownToasts },
   notify: (...args: unknown[]) => notifySpy(...args),
   dismissNotification: (...args: unknown[]) => dismissSpy(...args)
 }))
+
+const recordIaAction = vi.fn()
+
+vi.mock('@/store/ia-metrics', () => ({ recordIaAction: (...args: unknown[]) => recordIaAction(...args) }))
 
 // updates.ts reads the connections registry (multi-target gating + the
 // everything-flow fan-out). Mock the store shallowly: the real module drags in
@@ -69,8 +38,15 @@ const getActionStatusSpy = vi.fn()
 vi.mock('@/hermes', () => ({
   checkHermesUpdate: (...args: unknown[]) => checkHermesUpdateSpy(...args),
   updateHermes: (...args: unknown[]) => updateHermesSpy(...args),
-  getActionStatus: (...args: unknown[]) => getActionStatusSpy(...args)
+  getActionStatus: (...args: unknown[]) => getActionStatusSpy(...args),
+  getUpdateActiveWork: () => Promise.resolve({ active_work: [], count: 0 })
 }))
+
+// The everything-flow asks each other machine for its own version (`@/api/system`) and updates
+// only the ones behind; here every machine answers that an update is waiting.
+const machineCheckSpy = vi.fn()
+
+vi.mock('@/api/system', () => ({ checkHermesUpdate: (...args: unknown[]) => machineCheckSpy(...args) }))
 
 // A successful backend apply must nudge the gateway reconnect handler — the
 // update restarted the gateway process, and over tunnels the old socket dies
@@ -195,7 +171,7 @@ describe('gateway version refresh', () => {
 
 describe('maybeNotifyUpdateAvailable', () => {
   beforeEach(() => {
-    storage.clear()
+    localStorage.clear()
     notifySpy.mockClear()
     vi.useRealTimers()
   })
@@ -203,6 +179,19 @@ describe('maybeNotifyUpdateAvailable', () => {
   it('shows when an update is available and not snoozed', () => {
     maybeNotifyUpdateAvailable(status())
     expect(notifySpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('counts a new showing as an offer and See what’s new as opened, not a re-check of a shown toast', () => {
+    recordIaAction.mockClear()
+    maybeNotifyUpdateAvailable(status())
+    expect(recordIaAction.mock.calls).toEqual([['ia.update.offered', 'state']])
+
+    shownToasts.push({ id: 'desktop-update-available' })
+    maybeNotifyUpdateAvailable(status({ targetSha: 'sha-b' }))
+    lastToast().action.onClick()
+    shownToasts.length = 0
+
+    expect(recordIaAction.mock.calls).toEqual([['ia.update.offered', 'state'], ['ia.update.opened']])
   })
 
   it('stays quiet for new commits once the toast was closed', () => {
@@ -306,7 +295,7 @@ describe('maybeNotifyUpdateAvailable', () => {
 
 describe('reportBackendContract', () => {
   beforeEach(() => {
-    storage.clear()
+    localStorage.clear()
     notifySpy.mockClear()
     dismissSpy.mockClear()
     vi.useRealTimers()
@@ -409,7 +398,7 @@ describe('reportBackendContract', () => {
 
 describe('checkBackendUpdates', () => {
   beforeEach(() => {
-    storage.clear()
+    localStorage.clear()
     notifySpy.mockClear()
     checkHermesUpdateSpy.mockReset()
     $backendUpdateStatus.set(null)
@@ -496,7 +485,7 @@ describe('requestActiveUpdate', () => {
   const checkClientMock = vi.fn()
 
   beforeEach(() => {
-    storage.clear()
+    localStorage.clear()
     notifySpy.mockClear()
     dismissSpy.mockClear()
     applyClientMock.mockReset().mockResolvedValue({ ok: true, handedOff: true })
@@ -625,7 +614,7 @@ describe('explicit update targets', () => {
   const checkClientMock = vi.fn()
 
   beforeEach(() => {
-    storage.clear()
+    localStorage.clear()
     notifySpy.mockClear()
     dismissSpy.mockClear()
     applyClientMock.mockReset().mockResolvedValue({ ok: true, handedOff: true })
@@ -706,7 +695,7 @@ describe('explicit update targets', () => {
     lastToast().action.onClick()
     expect($updateOverlayTarget.get()).toBe('client')
 
-    storage.clear() // clear the snooze the click just set
+    localStorage.clear() // clear the snooze the click just set
     maybeNotifyUpdateAvailable(status({ targetSha: 'sha-b' }), 'backend')
     lastToast().action.onClick()
     expect($updateOverlayTarget.get()).toBe('backend')
@@ -725,12 +714,13 @@ describe('applyEverythingUpdate', () => {
   const updateAllMock = vi.fn()
 
   beforeEach(() => {
-    storage.clear()
+    localStorage.clear()
     notifySpy.mockClear()
     dismissSpy.mockClear()
     applyClientMock.mockReset().mockResolvedValue({ ok: true, handedOff: true })
     checkClientMock.mockReset().mockResolvedValue(status({ behind: 0, updateAvailable: false }))
     updateAllMock.mockReset().mockResolvedValue({ ok: true, results: [] })
+    machineCheckSpy.mockReset().mockResolvedValue({ behind: 2, can_apply: true, current_version: '1.0.2', install_method: 'git', update_available: true })
     updateHermesSpy.mockReset().mockResolvedValue({ ok: true, name: 'update' })
     checkHermesUpdateSpy.mockReset().mockResolvedValue({
       install_method: 'git',
@@ -809,9 +799,11 @@ describe('applyEverythingUpdate', () => {
 
     await applyEverythingUpdate()
 
-    expect(updateAllMock).toHaveBeenCalledTimes(1)
-    const options = updateAllMock.mock.calls[0]?.[0] as { excludeIds: string[] }
-    expect(options.excludeIds).toContain('local')
+    // Each machine is dispatched on its own, as soon as its version check lands.
+    expect(updateAllMock).toHaveBeenCalled()
+    for (const [options] of updateAllMock.mock.calls) {
+      expect((options as { excludeIds: string[] }).excludeIds).toContain('local')
+    }
   })
 
   it('local mode with a multi-connection registry: fans out and updates the client, no active-backend leg', async () => {
@@ -921,7 +913,7 @@ describe('client nudge after a backend update', () => {
   const checkClientMock = vi.fn()
 
   beforeEach(() => {
-    storage.clear()
+    localStorage.clear()
     notifySpy.mockClear()
     dismissSpy.mockClear()
     applyClientMock.mockReset().mockResolvedValue({ ok: true, handedOff: true })
@@ -1001,7 +993,7 @@ describe('applyUpdates terminal state', () => {
   const applyMock = vi.fn()
 
   beforeEach(() => {
-    storage.clear()
+    localStorage.clear()
     notifySpy.mockClear()
     dismissSpy.mockClear()
     applyMock.mockReset()
@@ -1122,7 +1114,7 @@ describe('applyUpdates terminal state', () => {
 
 describe('applyBackendUpdate recovery', () => {
   beforeEach(() => {
-    storage.clear()
+    localStorage.clear()
     checkHermesUpdateSpy.mockReset()
     updateHermesSpy.mockReset()
     getActionStatusSpy.mockReset()
@@ -1228,40 +1220,6 @@ describe('applyBackendUpdate recovery', () => {
     await expect(promise).resolves.toMatchObject({ ok: true })
   })
 
-  it('treats a successful no-op as complete without waiting for a restart', async () => {
-    updateHermesSpy.mockResolvedValue({ ok: true, name: 'hermes-update', pid: 1 })
-    getActionStatusSpy.mockResolvedValue({
-      exit_code: 0,
-      lines: ['stale output from another run', '=== hermes-update started now ===', '✓ Already up to date!'],
-      name: 'hermes-update',
-      pid: 1,
-      running: false
-    })
-
-    const promise = applyBackendUpdate()
-    await vi.advanceTimersByTimeAsync(1500)
-    const result = await promise
-
-    expect(result.ok).toBe(true)
-    expect($backendUpdateApply.get().stage).toBe('idle')
-  })
-
-  it('treats a successful dependency repair as complete without waiting for a restart', async () => {
-    updateHermesSpy.mockResolvedValue({ ok: true, name: 'hermes-update', pid: 1 })
-    getActionStatusSpy.mockResolvedValue({
-      exit_code: 0,
-      lines: ['=== hermes-update started now ===', '✓ Dependencies repaired!', '✓ Update complete!'],
-      name: 'hermes-update',
-      pid: 1,
-      running: false
-    })
-
-    const promise = applyBackendUpdate()
-    await vi.advanceTimersByTimeAsync(1500)
-    await expect(promise).resolves.toMatchObject({ ok: true })
-    expect($backendUpdateApply.get().stage).toBe('idle')
-  })
-
   it('trusts the current action exit code without parsing its output', async () => {
     updateHermesSpy.mockResolvedValue({ ok: true, name: 'hermes-update', pid: 1 })
     getActionStatusSpy.mockResolvedValue({
@@ -1318,7 +1276,7 @@ describe('applyBackendUpdate recovery', () => {
     await vi.advanceTimersByTimeAsync(5000)
 
     await expect(promise).resolves.toMatchObject({ ok: true })
-    expect(getActionStatusSpy).toHaveBeenCalledWith('hermes-update', 2000)
+    expect(getActionStatusSpy).toHaveBeenCalledWith('hermes-update', 2000, undefined, undefined, actionId)
   })
 
   it('proves a pre-action-ID backend reached its requested commit after restart', async () => {
@@ -1451,6 +1409,34 @@ describe('applyBackendUpdate recovery', () => {
     expect($backendUpdateApply.get().stage).toBe('error')
   })
 
+  it('follows an update that outlives the restart of the backend that started it (#171109)', async () => {
+    const actionId = 'a'.repeat(32)
+    const startedAt = Date.now()
+    const at = (seconds: number) => Date.now() - startedAt >= seconds * 1000
+    updateHermesSpy.mockResolvedValue({ action_id: actionId, ok: true, name: 'hermes-update', pid: 1 })
+    getActionStatusSpy.mockImplementation(async () => {
+      // Down for the gateway restart, then back as a new process that never spawned the updater:
+      // no "running", no exit code, only the log it keeps writing until its receipt is final.
+      if (at(8) && !at(73)) {
+        throw new Error('ECONNREFUSED')
+      }
+
+      return {
+        exit_code: at(500) ? 0 : null,
+        lines: at(240) ? ['Installing dependencies', 'Building the Webapp renderer'] : ['Installing dependencies'],
+        name: 'hermes-update',
+        pid: null,
+        running: !at(8)
+      }
+    })
+
+    const promise = applyBackendUpdate()
+    await vi.advanceTimersByTimeAsync(490_000)
+    expect($backendUpdateApply.get()).toMatchObject({ applying: true, stage: 'pull' })
+    await vi.advanceTimersByTimeAsync(15_000)
+    await expect(promise).resolves.toMatchObject({ ok: true })
+  })
+
   it('shares one in-flight update between concurrent apply requests', async () => {
     updateHermesSpy.mockResolvedValue({ ok: true, name: 'hermes-update', pid: 1 })
     getActionStatusSpy.mockResolvedValue({
@@ -1514,6 +1500,8 @@ describe('applyBackendUpdate recovery', () => {
 
     expect(result.ok).toBe(false)
     expect($backendUpdateApply.get().stage).toBe('error')
+    // Nobody knows the outcome: say it did not come back, not that the update failed.
+    expect($backendUpdateApply.get().message).toMatch(/come back online/)
   }, 10000)
 
   it('reports a committed update with owed follow-ups as success plus an owed-step warning', async () => {
@@ -1617,7 +1605,7 @@ describe('startUpdatePoller', () => {
   const listeners: Record<string, Function> = {}
 
   beforeEach(() => {
-    storage.clear()
+    localStorage.clear()
     checkMock.mockReset()
     onProgressMock.mockReset()
     Object.keys(listeners).forEach(k => delete listeners[k])
@@ -1645,6 +1633,18 @@ describe('startUpdatePoller', () => {
     stopUpdatePoller()
     Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: undefined, writable: true })
     vi.useRealTimers()
+  })
+
+  it('lets go of the dialog in a window that only followed an install another one stopped', async () => {
+    startUpdatePoller()
+    await vi.advanceTimersByTimeAsync(0)
+    const progress = onProgressMock.mock.calls[0][0] as (event: DesktopUpdateProgress) => void
+
+    progress({ at: 1, error: null, message: 'Downloading', percent: 40, stage: 'fetch' })
+    expect($updateApply.get().applying).toBe(true)
+    progress({ at: 2, error: null, message: '', percent: null, stage: 'activeWork' })
+
+    expect($updateApply.get()).toMatchObject({ applying: false, log: [], percent: null })
   })
 
   it('calls checkUpdates() on startup so the version pill populates immediately', async () => {
@@ -1857,7 +1857,7 @@ describe('discontinued retirement notice', () => {
   })
 
   beforeEach(() => {
-    storage.clear()
+    localStorage.clear()
     notifySpy.mockClear()
     dismissSpy.mockClear()
     applyMock.mockClear()

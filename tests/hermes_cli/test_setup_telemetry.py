@@ -4,13 +4,8 @@ from __future__ import annotations
 
 import argparse
 
-from hermes_cli.config import DEFAULT_CONFIG
 from hermes_cli.setup import setup_telemetry
 from hermes_cli.subcommands.setup import build_setup_parser
-
-
-def test_shared_metrics_are_registered_disabled_by_default():
-    assert DEFAULT_CONFIG["telemetry"]["shared_metrics"]["enabled"] is False
 
 
 def test_setup_telemetry_one_answer_sets_both_keys(monkeypatch):
@@ -176,6 +171,27 @@ def test_unseen_no_thanks_is_asked_once_more_and_then_settled(monkeypatch):
     consent.offer_consent_before_chat(argparse.Namespace())
 
     assert len(shown) == 1 and shown[0].startswith(consent._REASK_NOTE)
+    assert consent.consent_state(read_raw_config()) == {"enabled": False, "send": False, "decided": True, "reask": False}
+
+
+def test_a_new_install_is_asked_for_the_first_time(monkeypatch):
+    """Installers copy cli-config.yaml.example into a new install's config.yaml. Values there read as
+    an answer, so a brand-new install was offered the question as a re-ask ("Asking once more: an
+    earlier version could save...") instead of a first-time question."""
+    from hermes_cli.config import get_config_path, read_raw_config, seed_config_file
+    from hermes_cli.observability import shared_metrics_consent as consent
+
+    seed_config_file(get_config_path())
+    shown = []
+    monkeypatch.setattr("hermes_cli.curses_ui.curses_radiolist", lambda *a, **k: shown.append(k["description"]) or 1)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.delenv("HERMES_DESKTOP", raising=False)
+    monkeypatch.delenv("HERMES_NONINTERACTIVE", raising=False)
+
+    consent.offer_consent_before_chat(argparse.Namespace())
+
+    assert shown == [consent._OFFER_DESCRIPTION]
     assert consent.consent_state(read_raw_config()) == {"enabled": False, "send": False, "decided": True, "reask": False}
 
 

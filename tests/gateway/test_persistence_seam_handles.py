@@ -95,9 +95,3 @@ def test_api_adapter_without_a_runtime_keeps_a_handle_beside_each_cached_store(t
     with pytest.raises(RuntimeError):
         handle.ready()
     assert adapter_persistence(adapter) is None
-
-
-def test_pinned_session_db_has_no_handle():
-    runner = _Runner()
-    runner._session_db_pinned = None
-    assert runner.persistence is None

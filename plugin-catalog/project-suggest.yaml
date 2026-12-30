@@ -1,0 +1,30 @@
+name: project-suggest
+repo: https://github.com/tony-simons-aiowa/hermes-project-suggest
+sha: 0014f6aac8d1a851538de458a59ddeafe6feb75c
+title: Project Suggest
+description: "Offers to save a repeatedly used local chat folder as a Hermes Project: when a later chat reuses a folder you already chatted in, a banner above the Desktop composer offers Save as Project or Not now. Desktop-only, opt-in; user-home folders on macOS, Linux/WSL and Windows; desktop/plugin.js inside the plugin SDK surface; no agent tools, hooks, middleware or env vars. Disclosure — reads recent chat records for the current local profile (up to 50) to compare chat IDs and folder paths; titles and previews arrive with them but are not used, stored or sent. Clicking Save as Project creates one Hermes Project for that folder. Clicking Not now stores a flag on your computer containing the profile, chat ID and folder path. No network or model calls. Off until you enable it in Desktop's plugin settings."
+maintainer: tony-simons-aiowa
+tier: community
+category: desktop
+version: "0.3.0"
+requires_hermes: ">=1.1.1"
+docs_url: https://github.com/tony-simons-aiowa/hermes-project-suggest#readme
+image: https://raw.githubusercontent.com/tony-simons-aiowa/hermes-project-suggest/0014f6aac8d1a851538de458a59ddeafe6feb75c/docs/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/tony-simons-aiowa/hermes-project-suggest/0014f6aac8d1a851538de458a59ddeafe6feb75c/docs/live-offer.png
+  - https://raw.githubusercontent.com/tony-simons-aiowa/hermes-project-suggest/0014f6aac8d1a851538de458a59ddeafe6feb75c/docs/live-saved.png
+  - https://raw.githubusercontent.com/tony-simons-aiowa/hermes-project-suggest/0014f6aac8d1a851538de458a59ddeafe6feb75c/docs/live-offer-linux.png
+  - https://raw.githubusercontent.com/tony-simons-aiowa/hermes-project-suggest/0014f6aac8d1a851538de458a59ddeafe6feb75c/docs/live-saved-linux.png
+platforms: [macos, windows, linux]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+known_issues:
+  - "Only an earlier chat that is live in the running Desktop (opened or restored since it started) counts; older chats that exist only in storage are not counted until opened once."
+  - "Not now is remembered per chat, not per folder, so a new chat in the same folder asks again."
+  - "Archived Projects are not returned by the SDK lookup, so a folder whose Project was archived can be offered again."
+  - "A folder whose own name is a generic container (work, code, projects, library, OneDrive - <Org>, ...) is never offered."
+  - "Windows-native Hermes Desktop has not been live-tested; Windows user-home paths are covered by the unit tests only. macOS and Linux/WSL2 were run live."
+  - "Windows folders qualify only under a drive's Users tree; network/UNC paths and Windows folders seen from WSL as /mnt/c/... are not offered."

@@ -3,6 +3,8 @@ import path from 'node:path'
 
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, Tray } from 'electron'
 
+import { sendToEveryWindow } from './presence'
+
 export interface MinimizeToTrayStatus {
   enabled: boolean
   available: boolean
@@ -31,11 +33,7 @@ export function createMinimizeToTray(options: Options) {
   const status = (): MinimizeToTrayStatus => ({ enabled, available: !!tray && !tray.isDestroyed() })
 
   const broadcast = () => {
-    for (const win of BrowserWindow.getAllWindows()) {
-      if (!win.isDestroyed()) {
-        win.webContents.send('hermes:minimize-to-tray:changed', status())
-      }
-    }
+    sendToEveryWindow(BrowserWindow.getAllWindows(), 'hermes:minimize-to-tray:changed', status())
   }
 
   const showDock = () => {
@@ -214,6 +212,9 @@ export function createMinimizeToTray(options: Options) {
   function registerWindow(win: BrowserWindow, { closeToTray = false } = {}) {
     windows.add(win)
 
+    // Set until `leave-full-screen`: isFullScreen() may already read false mid-exit.
+    let leavingFullScreen = false
+
     const hide = () => {
       if (win.isDestroyed()) {
         return false
@@ -232,6 +233,30 @@ export function createMinimizeToTray(options: Options) {
         // page, trapping keyboard navigation and screen readers in it. Release
         // focus before hiding -- once hidden it no longer takes (#126570).
         win.blur()
+      }
+
+      // macOS keeps a hidden window's fullscreen Space on screen, so the user
+      // is left on an empty black Space. Leave fullscreen first and hide once
+      // the (asynchronous, animated) exit has finished. A restore meanwhile
+      // releases the window, which cancels the pending hide.
+      if (process.platform === 'darwin' && (leavingFullScreen || win.isFullScreen())) {
+        if (!leavingFullScreen) {
+          leavingFullScreen = true
+          win.once('leave-full-screen', () => {
+            leavingFullScreen = false
+
+            if (!win.isDestroyed() && hidden.has(win)) {
+              win.hide()
+              syncDock()
+            }
+          })
+        }
+
+        if (win.isFullScreen()) {
+          win.setFullScreen(false)
+        }
+
+        return true
       }
 
       win.hide()

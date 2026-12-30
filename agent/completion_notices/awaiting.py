@@ -44,19 +44,34 @@ def _adjust(owners, delta: int) -> None:
                 del _in_flight[owner]
 
 
-def take_ready(queue, timeout: float) -> list:
+def take_ready(queue, timeout: float, *, skip=None, select=None) -> list:
     """Dequeue everything queued (waiting up to ``timeout`` for the first event) and hold each event's owner in the
     same critical section, so no reaper check can observe an event as neither queued nor held. Delegation result
     copies are marked held there too (``agent.subagents.background.mark_copy_held``), so another session's orphan sweep never
     re-offers a copy this poller is still routing. The caller MUST pass the result to ``release`` once routing
-    returns."""
+    returns.
+
+    A consumer that shares the queue passes both filters, and what they reject keeps its place in the queue:
+    ``skip`` (cheap, runs under the mutex) names events that do not end the wait on their own; ``select`` returns
+    the events to take from a snapshot, and runs outside the mutex because it may read a store."""
     from agent.subagents.background import completion_copy_id, mark_copy_held
+
+    def ready():
+        return any(skip is None or not skip(evt) for evt in queue.queue)
+
     with queue.not_empty:
-        if not queue._qsize() and timeout > 0:
-            queue.not_empty.wait(timeout)
-        events = list(queue.queue)
-        queue.queue.clear()
+        if not (queue.not_empty.wait_for(ready, timeout) if timeout > 0 else ready()):
+            return []
+        seen = list(queue.queue)
+    wanted = {id(evt) for evt in (seen if select is None else select(seen))}
+    with queue.not_empty:
+        if len(wanted) < len(seen):
+            queue.not_empty.notify()  # ``put`` woke only this consumer: pass the wake on towards the owner
+        events = [evt for evt in queue.queue if id(evt) in wanted]  # another consumer may have taken some meanwhile
         if events:
+            rest = [evt for evt in queue.queue if id(evt) not in wanted]
+            queue.queue.clear()
+            queue.queue.extend(rest)
             queue.not_full.notify_all()
             _adjust((_owner(e) for e in events), +1)
             for evt in events:

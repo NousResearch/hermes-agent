@@ -60,12 +60,12 @@
 /* Only allocate the masked conic-gradient border layer on hovered/focused cards: keeping an
    always-present mask-composite pseudo-element on every card forces dozens of masked layers and
    jank while scrolling the Hermes Market discovery page. */
-[data-catalog-card]:is(:hover, :focus-within)::after {
+:root:not([data-shell='portal']) [data-catalog-card]:is(:hover, :focus-within)::after {
   background: conic-gradient(from var(--catalog-arc), transparent 0deg, var(--color-primary) 60deg, transparent 130deg);
   border-radius: inherit;
   content: '';
   inset: 0;
-  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask: linear-gradient(var(--color-black) 0 0) content-box, linear-gradient(var(--color-black) 0 0);
   mask-composite: exclude;
   opacity: 1;
   padding: 1.5px;
@@ -85,6 +85,12 @@
   gap: calc(var(--spacing) * 3);
 }
 
+/* Every card fills its row, so a short description never leaves a card (or its footer) floating
+   above its neighbours' baseline. */
+.catalog-grid > [data-catalog-card] {
+  height: 100%;
+}
+
 @media (prefers-reduced-motion: reduce) {
   [data-catalog-card] {
     transition: none;
@@ -102,12 +108,34 @@
 :root[data-shell='portal'] [data-catalog-card][data-catalog-editorial-art] {
   background: color-mix(in srgb, var(--color-primary) 28%, var(--ui-bg-card));
 }
-:root[data-shell='portal'] [data-catalog-card]:is(:hover, :focus-within) {
-  background:
-    linear-gradient(var(--portal-surface-row-hover), var(--portal-surface-row-hover)),
-    var(--ui-bg-card);
-  box-shadow: none;
+/* Only the title opens the card. The install button and metadata keep their own focus rings. */
+[data-catalog-card]:has(.catalog-card-trigger:focus-visible) {
+  outline: var(--portal-focus-ring-width, 2px) solid var(--portal-focus-ring-color, var(--color-primary));
+  outline-offset: var(--portal-focus-ring-inset, -2px);
 }
+
+/* Keep the hover tint behind the content. Only its exit fades. */
 :root[data-shell='portal'] [data-catalog-card]::after {
-  content: none;
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--portal-surface-row-hover);
+  opacity: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-shell='portal'] [data-catalog-card]:not(:hover, :focus-within)::after {
+    transition: opacity var(--portal-motion-fast) var(--portal-ease);
+  }
+}
+:root[data-shell='portal'] [data-catalog-card]:is(:hover, :focus-within)::after {
+  opacity: 1;
+}
+
+/* portal-controls' page-scale button radius (3px) out-specifies the disc's rounded-full; the
+   catalog's artwork close is a true circle in the redesign too. */
+:root[data-shell='portal']
+  [data-catalog-detail-close][data-size][data-variant]:not([data-variant='grip']) {
+  border-radius: var(--portal-radius-round);
 }

@@ -22,7 +22,7 @@ from tools.mcp.policy import (
     _trust_gate_check,
     classify_retry_safety,
 )
-from tools.mcp.schema import config_fingerprint, get_cached_entry, write_cache_entry
+from tools.mcp.schema import _build_utility_schemas, config_fingerprint, get_cached_entry, write_cache_entry
 from tools.registry import registry
 
 
@@ -115,6 +115,31 @@ def test_tool_include_exclude_and_glob_filters_on_real_server(hermes_home) -> No
     assert registry.get_entry("mcp__exc__echo") is not None
     assert registry.get_entry("mcp__exc__crash_now") is None
     assert registry.get_entry("mcp__exc__mutate") is None
+
+
+@pytest.mark.parametrize("tool, args, served", [
+    ("read_resource", {"uri": "memo://welcome"}, "hello from fake resource"),
+    ("get_prompt", {"name": "greet"}, "Hello, world!"),
+])
+def test_lazy_server_starts_for_a_utility_call_only_when_its_required_argument_is_present(
+        hermes_home, tmp_path: Path, tool, args, served) -> None:
+    boot_marker = tmp_path / "utility_boot.pid"
+    cfg = stdio_server_config(env={"FAKE_MCP_BOOT_MARKER": str(boot_marker)}, extra={"trust": "full", "lazy": True})
+    write_cache_entry(
+        "lazy_utility",
+        config_fingerprint(cfg),
+        tools=[{"name": "echo", "description": "Echo cached", "inputSchema": {"type": "object", "properties": {}}}],
+        utility_tools=_build_utility_schemas("lazy_utility"),
+    )
+    hermes_home.write_config({"mcp_servers": {"lazy_utility": cfg}})
+    discover_mcp_tools()
+
+    missing = _call(f"mcp__lazy_utility__{tool}")
+    assert missing["error"] == f"Missing required parameter '{next(iter(args))}'"
+    assert not boot_marker.exists()
+
+    assert served in json.dumps(_call(f"mcp__lazy_utility__{tool}", args))
+    assert boot_marker.exists()
 
 
 def test_lazy_schema_cache_cold_registers_and_connects_on_first_call(hermes_home, tmp_path: Path) -> None:

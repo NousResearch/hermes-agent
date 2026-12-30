@@ -1,0 +1,22 @@
+name: pii-masker
+repo: https://github.com/microweb10/pii-masker
+sha: 86c8e2fbf82c8e5e867ef98ea86167547c6c9426
+subdir: ""
+description: "Local PII masking for Hermes Agent using Ollama"
+maintainer: microweb10
+tier: community
+category: general
+requires_hermes: ">=1.0.0"
+version: "0.1.0"
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - transform_llm_output
+  provides_middleware:
+    - llm_request
+  requires_env:
+    - PII_MASKER_OLLAMA_MODEL
+    - PII_MASKER_OLLAMA_URL
+    - PII_MASKER_MAPPING_DIR
+    - PII_MASKER_FAIL_CLOSED

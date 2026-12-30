@@ -86,12 +86,14 @@ const SITE = 'https://meet.test'
 let nextGuestId = 500
 
 function openTab({ jar = fakeSession(), page = `${SITE}/room`, shown = true, system = vi.fn(async () => true) } = {}) {
+  let read!: (event: unknown, name: string) => string
   const owner = { isDestroyed: () => false, send: vi.fn() }
   const sender = owner as unknown as WebContents
   const guest = Object.assign(new EventEmitter(), {
     getType: () => 'webview',
     hostWebContents: owner,
     id: ++nextGuestId,
+    ipc: { handle: (_channel: string, handler: typeof read) => (read = handler) },
     isDestroyed: () => false,
     mainFrame: { url: page },
     reload: vi.fn(),
@@ -129,7 +131,14 @@ function openTab({ jar = fakeSession(), page = `${SITE}/room`, shown = true, sys
     guest.emit('did-navigate')
   }
 
-  return { answer, ask, check, guest, last, navigate, sender }
+  /** A frame's own page, as its preload talks to main. */
+  const frame = (origin = new URL(page).origin) => {
+    const senderFrame = { detached: false, isDestroyed: () => false, origin, send: vi.fn() }
+
+    return { reads: (name = 'camera') => read({ senderFrame }, name), told: senderFrame.send }
+  }
+
+  return { answer, ask, check, frame, guest, last, navigate, sender }
 }
 
 describe('camera and microphone', () => {
@@ -283,5 +292,48 @@ describe('camera and microphone', () => {
     tab.navigate()
     expect(tab.last()).toMatchObject({ inUse: [] })
     expect(tab.ask(['video'])).not.toHaveBeenCalled()
+  })
+
+  it('tells a page it could still ask, what the user answered, and when that changed', async () => {
+    const jar = fakeSession()
+    const tab = openTab({ jar })
+    const secondTab = openTab({ jar, shown: false }).frame()
+    const page = tab.frame()
+    expect(page.reads()).toBe('prompt')
+    expect(secondTab.reads()).toBe('prompt')
+    expect(page.reads('geolocation')).toBe('denied')
+    expect(tab.frame('https://ads.test').reads()).toBe('denied')
+    expect(tab.frame('null').reads()).toBe('denied')
+    expect(openTab({ page: 'http://meet.test/' }).frame().reads()).toBe('denied')
+
+    tab.ask(['video'])
+    await tab.answer(true)
+    expect(page.told).toHaveBeenCalled()
+    expect(secondTab.told).toHaveBeenCalled()
+    expect([page.reads(), secondTab.reads(), page.reads('microphone')]).toEqual(['granted', 'granted', 'prompt'])
+
+    tab.ask(['audio'])
+    await tab.answer(false)
+    expect(page.reads('microphone')).toBe('denied')
+    tab.navigate()
+    expect(page.reads('microphone')).toBe('prompt')
+
+    tab.ask(['video'])
+    await vi.waitFor(() => expect(tab.last()?.inUse).toEqual(['camera']))
+    stopPreviewCapture(tab.sender, tab.guest)
+    expect(page.reads()).toBe('prompt')
+  })
+
+  it('keeps a no on this page when another tab of the site gets a yes', async () => {
+    const jar = fakeSession()
+    const [tab, other] = [openTab({ jar }), openTab({ jar })]
+    tab.ask(['video'])
+    await tab.answer(false)
+    other.ask(['video'])
+    await other.answer(true)
+
+    expect(tab.ask(['video'])).toHaveBeenCalledExactlyOnceWith(false)
+    expect(tab.check('video')).toBe(false)
+    expect(tab.frame().reads()).toBe('denied')
   })
 })

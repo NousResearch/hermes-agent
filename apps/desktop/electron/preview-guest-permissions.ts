@@ -15,8 +15,9 @@
  * "position unavailable" even after a yes.
  */
 
-import type { MediaAccessPermissionRequest, Session, WebContents } from 'electron'
+import type { MediaAccessPermissionRequest, Session, WebContents, WebFrameMain } from 'electron'
 
+import { CAPTURE_CHANGED_CHANNEL, CAPTURE_STATE_CHANNEL, type CaptureState } from './preview-guest-capture-status'
 import { isPreviewGuestShown } from './preview-guest-offscreen'
 import { parseHttp, shownOrigin, watchGuestPage } from './preview-guest-page'
 
@@ -66,12 +67,14 @@ interface GuestPage {
   owner: WebContents
   /** The first one not `granting` is on screen; the rest wait their turn. */
   requests: CaptureRequest[]
+  /** Frames whose page read its permission, and may be waiting to hear of a change. */
+  watching: Set<WebFrameMain>
   webContentsId: number
 }
 
 const MEDIA_KINDS: Record<string, PreviewCapture> = { audio: 'microphone', video: 'camera' }
 
-const pages = new WeakMap<WebContents, GuestPage>()
+const pages = new Map<WebContents, GuestPage>()
 /** Per profile jar and site, in memory only: gone when the app quits. */
 const allowed = new WeakMap<Session, Map<string, Set<PreviewCapture>>>()
 let nextId = 0
@@ -83,13 +86,36 @@ function isTrustworthy({ hostname, protocol }: URL): boolean {
   return protocol === 'https:' || /^(localhost|.+\.localhost|127(\.\d+){3}|\[::1\])$/.test(hostname)
 }
 
-/** The site, when it is the page on screen that asks: not a frame of another site, not an unseen tab. */
+/** The site, when it is the tab's own page that asks and not a frame of another site. */
 function askingOrigin(guest: WebContents, requester: string | undefined): string | undefined {
   const site = parseHttp(requester ?? '')
 
-  return site && isTrustworthy(site) && site.origin === shownOrigin(guest) && isPreviewGuestShown(guest)
-    ? site.origin
-    : undefined
+  return site && isTrustworthy(site) && site.origin === shownOrigin(guest) ? site.origin : undefined
+}
+
+/** What a page may read. An unseen tab reads the same as when it is seen, though it is refused until then. */
+function captureState(guest: WebContents, requester: string | undefined, kind: PreviewCapture): CaptureState {
+  const page = pages.get(guest)
+  const origin = page && askingOrigin(guest, requester)
+
+  if (!page || !origin || page.blocked.has(kind)) {
+    return 'denied'
+  }
+
+  return allowedFor(guest.session, origin)?.has(kind) ? 'granted' : 'prompt'
+}
+
+/** One answer counts for every tab of the site, so every page that read its state looks again. */
+function tellWatching(): void {
+  for (const { watching } of pages.values()) {
+    for (const frame of watching) {
+      if (frame.isDestroyed() || frame.detached) {
+        watching.delete(frame)
+      } else {
+        frame.send(CAPTURE_CHANGED_CHANNEL)
+      }
+    }
+  }
 }
 
 /** Empty means refuse: a page asking for the SCREEN arrives as `media` with no types listed. */
@@ -100,6 +126,8 @@ function requestedKinds(details: MediaAccessPermissionRequest): PreviewCapture[]
 }
 
 function announce(page: GuestPage, systemRefused?: boolean): void {
+  tellWatching()
+
   if (page.owner.isDestroyed()) {
     return
   }
@@ -166,7 +194,7 @@ function requestCapture(
   const kinds = requestedKinds(details)
   const origin = page && askingOrigin(guest, details.securityOrigin)
 
-  if (!page || !origin || !kinds.length || kinds.some(kind => page.blocked.has(kind))) {
+  if (!page || !origin || !isPreviewGuestShown(guest) || !kinds.length || kinds.some(kind => page.blocked.has(kind))) {
     callback(false)
 
     return
@@ -192,11 +220,12 @@ function requestCapture(
 }
 
 function mayCapture(guest: null | WebContents, requester: string, kind: PreviewCapture | undefined): boolean {
-  const origin = guest && pages.has(guest) ? askingOrigin(guest, requester) : undefined
-  const kinds = origin && allowedFor(guest!.session, origin)
-
   // Chromium also checks without naming a device, right after the request was granted.
-  return Boolean(kinds && (kind ? kinds.has(kind) : kinds.size))
+  const kinds = kind ? [kind] : Object.values(MEDIA_KINDS)
+
+  return Boolean(
+    guest && isPreviewGuestShown(guest) && kinds.some(each => captureState(guest, requester, each) === 'granted')
+  )
 }
 
 /** Install the preview permission policy on one preview-family session. */
@@ -222,8 +251,29 @@ export function watchPreviewGuestPermissions(guest: WebContents, askSystem: Syst
     return
   }
 
-  const page: GuestPage = { askSystem, blocked: new Set(), inUse: new Set(), owner, requests: [], webContentsId }
+  const page: GuestPage = {
+    askSystem,
+    blocked: new Set(),
+    inUse: new Set(),
+    owner,
+    requests: [],
+    watching: new Set(),
+    webContentsId
+  }
+
   pages.set(guest, page)
+  guest.once('destroyed', () => pages.delete(guest))
+  guest.ipc.handle(CAPTURE_STATE_CHANNEL, ({ senderFrame }, name: unknown): CaptureState => {
+    const kind = Object.values(MEDIA_KINDS).find(each => each === name)
+
+    if (!senderFrame || !kind) {
+      return 'denied'
+    }
+
+    page.watching.add(senderFrame)
+
+    return captureState(guest, senderFrame.origin, kind)
+  })
 
   const refuseAll = () => [...page.requests].forEach(request => settle(page, request, false))
 
@@ -286,6 +336,7 @@ export function stopPreviewCapture(sender: WebContents, guest: undefined | WebCo
   }
 
   page.inUse.forEach(kind => allowedFor(guest.session, origin)?.delete(kind))
+  tellWatching()
 
   // A page must not be able to hold on to the camera by refusing to be left.
   const leave = (event: Electron.Event) => event.preventDefault()

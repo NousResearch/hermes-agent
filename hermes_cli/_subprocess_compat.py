@@ -1127,7 +1127,8 @@ def pid_exists_stdlib(pid: int) -> bool:
     """
     pid = int(pid)
     if IS_WINDOWS:
-        return win32_pid_exists(pid)
+        # A PID is a DWORD; ctypes raises ArgumentError on a wider int.
+        return 0 <= pid <= 0xFFFFFFFF and win32_pid_exists(pid)
     try:
         os.kill(pid, 0)  # windows-footgun: ok — POSIX-only branch (Windows returned above)
     except PermissionError:

@@ -12,7 +12,7 @@ from hermes_cli import auth
 def test_posix_is_zombie_parses_stat_as_bytes_after_last_paren(monkeypatch):
     def _fake_read_bytes(payload: bytes):
         def _reader(self: Path) -> bytes:
-            assert str(self).startswith("/proc/")
+            assert self.as_posix().startswith("/proc/")
             return payload
 
         return _reader

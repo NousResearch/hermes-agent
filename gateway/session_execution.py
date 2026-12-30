@@ -20,6 +20,7 @@ from agent.compaction.modes.native import apply_live_compaction_settings
 from agent.compaction.assembly import strip_stale_dangerous_confirmations
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
+from gateway.owner_privacy import withholds_saved_memory
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.session_api_turn import api_execution, api_runtime_locked, observed_status_callback
 from gateway.session_policy import active_policy
@@ -214,7 +215,7 @@ class GatewaySessionAgentMixin:
         )
 
     def _build_fresh_agent(self, turn_route, platform_key, combined_ephemeral, max_iterations,
-                           reasoning_config, pr, skip_context_files):
+                           reasoning_config, pr, skip_context_files, withhold_saved_memory=False):
         from gateway.run import _checkpoint_agent_kwargs
         ctx = self._ctx
         runner = self._runner
@@ -245,7 +246,7 @@ class GatewaySessionAgentMixin:
             skip_context_files=skip_context_files,
             # Keep the persona even with minimal context: soul identity is one small file.
             load_soul_identity=not bool(policy and policy.ignore_rules),
-            skip_memory=bool(policy and policy.ignore_rules),
+            skip_memory=bool(policy and policy.ignore_rules), withhold_saved_memory=withhold_saved_memory,
             pass_session_id=bool(policy and policy.pass_session_id),
             # A local session's frozen budget (`--run-budget` / its profile's agent.run_budget_seconds);
             # None leaves the agent reading the owner's config, as before.
@@ -270,6 +271,10 @@ class GatewaySessionAgentMixin:
         cache_keys = runner._extract_cache_busting_config(ctx.user_config)
         if device:
             cache_keys = {**cache_keys, "user_device.fingerprint": device_fingerprint(device)}
+        # Whose chat this is decides what the prompt may hold: a changed setting or admin list rebuilds.
+        withhold_saved_memory = withholds_saved_memory(runner, ctx.source)
+        if withhold_saved_memory:
+            cache_keys = {**cache_keys, "privacy.private_memory": True}
         sig = runner._agent_config_signature(
             turn_route["model"], turn_route["runtime"], ctx.enabled_toolsets, combined_ephemeral,
             cache_keys=cache_keys,
@@ -312,7 +317,7 @@ class GatewaySessionAgentMixin:
             with gateway_delegation_inline_scope(inline), user_device_build_scope(device):
                 agent = self._build_fresh_agent(
                     turn_route, platform_key, combined_ephemeral, max_iterations, reasoning_config, pr,
-                    skip_context_files,
+                    skip_context_files, withhold_saved_memory,
                 )
             with cache_lock or nullcontext():
                 abandoned = turn_abandoned(ctx)

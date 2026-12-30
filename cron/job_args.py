@@ -110,6 +110,25 @@ def _origin_from_env(
     }
 
 
+def withholds_saved_memory(job: dict[str, Any]) -> bool:
+    """Whether the job's run must not carry MEMORY.md / USER.md (``privacy.private_memory``). A job follows the
+    chat it was made in, so nobody gets by schedule what their own chat withholds. One made or changed by a run
+    without the memory says so itself: ``/bg``, a room turn or another job leaves no origin. Any other without
+    a messaging origin (CLI, app, API) is the owner's own."""
+    from cron.scheduler_delivery import _resolve_origin
+    from gateway.owner_privacy import known_owner_chat, privacy_setting_on
+    from gateway.session_cron import current_execution
+
+    if job.get("withhold_saved_memory") is True:
+        return privacy_setting_on("private_memory")
+    origin = _resolve_origin(job)
+    if origin is None or str(origin["platform"]).lower() == "local" or not privacy_setting_on("private_memory"):
+        return False
+    execution = current_execution()
+    return execution is None or not known_owner_chat(
+        execution[0].runner, str(origin["platform"]), origin["chat_id"], origin.get("user_id"))
+
+
 def _local_delivery_notice(job: dict[str, Any], user_deliver: Optional[str]) -> Optional[str]:
     """Notice when a created job won't deliver anywhere: CLI/TUI sessions have no capturable
     origin, so deliver='origin' (or omitted) saves output but never delivers it. None when the

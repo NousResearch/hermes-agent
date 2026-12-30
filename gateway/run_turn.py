@@ -26,6 +26,7 @@ from contextvars import Context, copy_context
 from agent.async_utils import consume_detached_task_result
 from gateway.bot_peer_notices import automatic_notices_allowed, present_reply, reply_for_author
 from gateway.config import Platform
+from gateway.owner_privacy import withhold_memory_headers
 from gateway.platform_registry import registered_trait
 from gateway.platforms.base import BasePlatformAdapter, ProcessingOutcome, describe_proxy_error, safe_proxy_url_for_log
 from gateway.platforms.event import MessageEvent, abandon_processing, closing_turn
@@ -614,11 +615,10 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         ]
         api_messages.append({"role": "user", "content": message})
 
-        headers: dict[str, str] = {"Content-Type": "application/json"}
-        if proxy_key:
-            headers["Authorization"] = f"Bearer {proxy_key}"
+        headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {proxy_key}"} if proxy_key else {})}
         if session_id:
             headers["X-Hermes-Session-Id"] = session_id
+        headers.update(await asyncio.to_thread(withhold_memory_headers, self, source))
         body = {"model": "hermes-agent", "messages": api_messages, "stream": True}
 
         _thread_metadata: Optional[dict[str, Any]] = self._thread_metadata_for_source(source, event_message_id)

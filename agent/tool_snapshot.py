@@ -359,8 +359,7 @@ def _write_tool_pin(agent) -> None:
             except AttributeError:
                 mem_claimed = None
             mem_pin = sorted(mem_claimed) if isinstance(mem_claimed, (set, frozenset)) else None
-            built_against = (getattr(agent, "_tool_snapshot_generation", None),
-                             getattr(agent, "_tool_snapshot_selection", None))
+            built_against = getattr(agent, "_tool_snapshot_generation", None), _pinned_selection(agent)
         if isinstance(backend, str) and backend:
             pin["delegation_backend"] = backend  # what its delegate_task was built from: the session routes on it
         if mem_pin is not None:
@@ -380,6 +379,14 @@ def _pinned_snapshot_key(session_id) -> tuple:
     return hermes_home_key(), str(session_id)
 
 
+def _pinned_selection(agent) -> Optional[tuple]:
+    """The toolset selection, and whether the saved memory is withheld from this chat: when that ends, the
+    ``memory`` tool comes back like one a changed selection adds."""
+    selection = getattr(agent, "_tool_snapshot_selection", None)
+    withheld = getattr(agent, "withhold_saved_memory", False) is True
+    return (*selection, withheld) if isinstance(selection, tuple) else None
+
+
 def _record_pinned_snapshot(session_id, generation, selection) -> None:
     """Remember what the pin just written was built against (see ``_PINNED_SNAPSHOTS``)."""
     key = _pinned_snapshot_key(session_id)
@@ -392,11 +399,11 @@ def _record_pinned_snapshot(session_id, generation, selection) -> None:
 
 
 def _without_surface(against: Optional[tuple]) -> Optional[tuple]:
-    """A (generation, ``tool_selection_key``) pair with the Desktop's own toolsets left out."""
+    """A (generation, ``_pinned_selection``) pair with the Desktop's own toolsets left out."""
     if against is None or against[1] is None or against[1][0] is None:
         return against
-    generation, (enabled, disabled) = against
-    return generation, (enabled - CLIENT_SURFACE_TOOLSETS, disabled)
+    generation, (enabled, *rest) = against
+    return generation, (enabled - CLIENT_SURFACE_TOOLSETS, *rest)
 
 
 def _pin_restore_held(agent, registered: set) -> tuple[bool, frozenset]:
@@ -409,7 +416,7 @@ def _pin_restore_held(agent, registered: set) -> tuple[bool, frozenset]:
         return False, frozenset()
     with _agent_tools_lock:
         pinned_against = _PINNED_SNAPSHOTS.get(_pinned_snapshot_key(session_id))
-    built_against = (registry._generation, getattr(agent, "_tool_snapshot_selection", None))
+    built_against = (registry._generation, _pinned_selection(agent))
     if _desktop_joined(agent):  # joining is not a new selection: a tool whose check_fn flips meanwhile stays out too
         pinned_against, built_against = _without_surface(pinned_against), _without_surface(built_against)
     if pinned_against != built_against:

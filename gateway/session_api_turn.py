@@ -50,6 +50,19 @@ def api_settings(authority, ref):
     return json.loads(saved) if saved else {}
 
 
+def session_withholds_memory(adapter, session_id) -> bool:
+    """Whether this session's last turn was withheld the owner's saved memory at the request of the gateway in
+    front (``WITHHOLD_MEMORY_HEADER``). A wake Hermes posts to the session itself repeats that request: it is a
+    turn of its own, so its settings would otherwise replace the stored ones."""
+    from gateway.session_authorities import active_authority
+    from gateway.session_contract import SessionRef
+    authority = active_authority(getattr(adapter, 'gateway_runner', None))
+    if authority is None:
+        return False
+    ref = SessionRef(authority.profile_id, authority.logical_owner(session_id))
+    return api_settings(authority, ref).get('withhold_saved_memory') is True
+
+
 def check_api_turn(authority, ref, payload):
     live = authority.sessions[ref.session_id]
     if live.source.platform == Platform.API_SERVER:
@@ -71,7 +84,7 @@ def check_api_turn(authority, ref, payload):
                 or (data['history'] is not None and not isinstance(data['history'], list))
                 or ('run_owner_scope' in data and not _valid_owner_scope(data['run_owner_scope']))):
             raise AuthorityRefusal('invalid_params')
-        if set(data['settings']) - set(_SETTING_KEYS):
+        if set(data['settings']) - {*_SETTING_KEYS, 'withhold_saved_memory'}:
             raise AuthorityRefusal('invalid_params')
     settings = payload.get('api_turn_v1', {}).get('settings') or api_settings(authority, ref)
     check_api_settings(adapter, settings)
@@ -167,6 +180,8 @@ def admit_api_steps(adapter, **kwargs):
     sid = authority.logical_owner(sid)
     authority._require_admission_open()
     settings = {key: kwargs.get(key) for key in _SETTING_KEYS}
+    if kwargs.get('withhold_saved_memory') is True:  # stored only when set: every other payload keeps its bytes
+        settings['withhold_saved_memory'] = True
     # Route credentials remain in the server's configuration, never admission JSON.
     route = settings.get('route')
     if route and route.get('api_key'):

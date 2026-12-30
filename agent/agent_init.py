@@ -1124,13 +1124,12 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
                 MemoryStore, get_builtin_memory_config, get_builtin_memory_store_flags,
             )
             mem_config = get_builtin_memory_config(_agent_cfg)
-            agent._memory_enabled, agent._user_profile_enabled = get_builtin_memory_store_flags(
-                _agent_cfg
-            )
+            agent._memory_enabled, agent._user_profile_enabled = get_builtin_memory_store_flags(_agent_cfg)
             # A fork that holds the provider only for the checkpoint gate (memory_agent_context="subagent",
             # skip_memory=False) keeps MEMORY.md/USER.md out of its prompt, as skip_memory=True did; a
             # requested memory toolset still gets the store, exactly as with the gate off.
-            if getattr(agent, "memory_agent_context", None) == "subagent" and not _memory_toolset_requested:
+            if getattr(agent, "withhold_saved_memory", False) is True or (
+                    getattr(agent, "memory_agent_context", None) == "subagent" and not _memory_toolset_requested):
                 agent._memory_enabled = agent._user_profile_enabled = False
             agent._memory_nudge_interval = int(mem_config.get("nudge_interval", 10))
             if agent._memory_enabled or agent._user_profile_enabled:
@@ -1974,6 +1973,7 @@ def init_agent(
     checkpoint_max_file_size_mb: int = 10, pass_session_id: bool = False,
     requested_provider: str | None = None, capabilities: Optional[dict[str, bool]] = None, cwd: Optional[str] = None,
     side_agent: bool = False, memory_manager=None, memory_agent_context: str | None = None,
+    withhold_saved_memory=False,
     tool_result_metadata_callback: Optional[Callable[..., dict]] = None, child_identity: Optional[ChildIdentity] = None,
 ):
     from agent.safe_worker_policy import safe_worker_enabled

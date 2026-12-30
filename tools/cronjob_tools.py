@@ -45,7 +45,7 @@ from cron.jobs import (
     trigger_job,
     update_job)
 from cron import jobs as cron_jobs
-from tools import cronjob_consent as consent
+from tools import cronjob_consent as consent, cronjob_turn_proposals as turn_proposals
 from cron.constants import NOT_RUNNABLE_ERROR
 from cron.extra_fire import release_unstarted_manual_claim
 from cron.prompt_scan import _scan_cron_prompt
@@ -802,6 +802,7 @@ def _action_create(a: dict[str, Any]) -> str:
             # A model-initiated create asks inside create_job, once the record is final and valid.
             approve=(job_consent := consent.NewJobConsent(a["raw_args"] or {})) if a["approve"] else None,
             **({"owner_plugin": a["_owner_plugin"]} if a.get("_owner_plugin") else {}),
+            **({"withhold_saved_memory": True} if turn_proposals.memory_withheld() else {}),
             **({"paused": a["paused"], "paused_reason": a["paused_reason"]}
                if a["paused"] is not False or a["paused_reason"] is not None else {}))
     except CronSchedulerRegistrationError as exc:
@@ -1094,6 +1095,19 @@ def _update_run_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[str
 _UPDATE_STEPS = (_update_core_fields, _update_script_fields, _update_context_from, _update_run_fields)
 
 
+# What a job does and who reads it: a change of these, not of when it runs, decides whose job it is.
+_WORK_AND_DELIVERY_FIELDS = (
+    "prompt", "skills", "script", "no_agent", "monitor_script", "monitor_url", "context_from", "workdir",
+    "enabled_toolsets", "deliver", "failure_deliver", "attach_to_session")
+
+
+def _changes_work_or_delivery(job: dict[str, Any], updates: dict[str, Any]) -> bool:
+    """Compared by value: a model re-sends fields it does not change, blank ones included, and toolsets in any order."""
+    def value(record: dict[str, Any], key: str) -> Any:
+        return sorted(_clean_str_list(record.get(key))) if key == "enabled_toolsets" else record.get(key) or None
+    return any(value(updates, key) != value(job, key) for key in _WORK_AND_DELIVERY_FIELDS if key in updates)
+
+
 def _action_update(job: dict[str, Any], a: dict[str, Any]) -> str:
     updates: dict[str, Any] = {}
     for step in _UPDATE_STEPS:
@@ -1121,6 +1135,8 @@ def _action_update(job: dict[str, Any], a: dict[str, Any]) -> str:
             shown_next_run, shown_inputs = consent.approve_job_edit(job, after, updates)
         except consent.ScheduleDeclined as declined:
             return declined.args[0]
+    if turn_proposals.memory_withheld() and _changes_work_or_delivery(job, updates):
+        updates["withhold_saved_memory"] = True  # it now does what a chat without the owner's memory asked for
     with cron_jobs._jobs_lock():  # the job checked is the job saved: no pause or delete slips in between
         updated, refused = consent.save_edit(job, updates, asked=a["approve"], shown_next_run=shown_next_run,
                                              shown_inputs=shown_inputs)

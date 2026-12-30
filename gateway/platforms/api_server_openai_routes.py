@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional
 
 from agent.i18n import t
 from agent.turn_failure_copy import TurnOutcome, classify_turn_outcome
+from gateway.owner_privacy import WITHHOLD_MEMORY_HEADER
 from persistence.conversation.messages import ConversationRequest
 from session_rules.api_payloads import history_without_audio
 
@@ -1048,7 +1049,7 @@ class OpenAICompatRoutesMixin:
             user_message=user_message, conversation_history=history,
             ephemeral_system_prompt=system_prompt, session_id=session_id,
             gateway_session_key=gateway_session_key, **agent_overrides, route=route,
-            relay_metadata=relay_metadata,
+            relay_metadata=relay_metadata, withhold_saved_memory=bool(request.headers.get(WITHHOLD_MEMORY_HEADER)),
             # #98619: only an explicitly provided X-Hermes-Session-Id is wake-capable (the
             # header is 403-gated on API_SERVER_KEY, so the wake self-post can authenticate
             # and the client can resume the session by sending it again). A fingerprint-derived

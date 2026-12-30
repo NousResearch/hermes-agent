@@ -752,6 +752,7 @@ async def run_internal_session_turn(self, *, session_id: str, text: str, profile
     (the HTTP self-post's 503) while a saturated concurrent-run cap is retried with the same
     backoff the HTTP self-post uses for a 429.
     """
+    from gateway.session_api_turn import session_withholds_memory
     from gateway.wake import _RETRY_DELAYS_SECONDS
     profile = (profile or "").strip()
     if not profile:
@@ -793,6 +794,7 @@ async def run_internal_session_turn(self, *, session_id: str, text: str, profile
                 gateway_session_key=None, **overrides, route=route, requested_runtime={},
                 route_source="global", session_history_delivery="1",
                 notification_category=notification_category, wake=True,
+                withhold_saved_memory=await asyncio.to_thread(session_withholds_memory, self, resolved),
             )
             return
         raise RuntimeError(

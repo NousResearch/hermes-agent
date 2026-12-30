@@ -207,6 +207,19 @@ When the agent needs to run a potentially dangerous command, it sends an Adaptiv
 
 Clicking a button resolves the approval inline and replaces the card with the decision.
 
+### Sending a local document in a 1:1 chat
+
+With the gateway running and `supportsFiles: true` in your Teams app manifest, a generated local
+document of up to 10 MiB can be offered in a 1:1 chat. Select **Accept** to let the bot upload it
+and post a download card. **Decline** uploads nothing. Expired offers must be requested again.
+The person who accepts must be on the bot's Teams allowlist. Group chats, channels, and standalone
+CLI sends do not use this flow.
+
+This implementation uses Microsoft's temporary signed `tempauth` upload URLs. Microsoft plans to
+remove that fallback on March 1, 2027; the certificate-, federated identity-, or managed identity-based
+file-token flow and its new manifest permission are not implemented here. See
+[Microsoft's bot file authentication guidance](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/bots-filesv4#authenticate-bot-file-requests).
+
 ### Meeting Summary Delivery (Teams Meeting Pipeline)
 
 When the [`teams-pipeline`](https://github.com/NousResearch/hermes-official-plugins/tree/main/teams-pipeline) catalog plugin is installed (`hermes plugins install teams-pipeline --enable`; see [Teams Meetings](./teams-meetings.md)), this adapter also handles outbound delivery of meeting summaries — one Teams integration surface, not two. After a meeting's transcript is summarized, the writer posts the summary into your chosen Teams target.

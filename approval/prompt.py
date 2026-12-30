@@ -57,13 +57,13 @@ def prompt_dangerous_approval(command: str, description: str, timeout_seconds: i
     # Everything below is a human prompt (callback panel or input() fallback, both bounded by the approval deadline):
     # record it as human-wait time so the concurrent batch deadline excludes it.
     # See #79719.
-    from agent.redact import redact_approval_display  # health: allow PLC0415 -- agent.redact reads security.redact_secrets when first imported
-    if not is_command:  # *command* is another kind of action, described in text
-        command = redact_approval_display(command)
+    from agent.redact import ShellCommand  # health: allow PLC0415 -- agent.redact reads security.redact_secrets when first imported
+    if is_command and not isinstance(command, ShellCommand):
+        command = ShellCommand(command)  # else it is another kind of action, described in text
     with human_input_request("approval", prompt=command) as human, human_wait_window():
         human.outcome = choice = _ask_human(command, description, timeout_seconds, allow_permanent,
                                             approval_callback, allow_session, smart_denied, title=title, why=why,
-                                            kind=kind, jobs=jobs, is_command=is_command,
+                                            kind=kind, jobs=jobs,
                                             optional=is_optional_card({"kind": kind, "pattern_key": pattern_key}))
         return choice
 
@@ -127,11 +127,11 @@ def callback_accepts(callback, keyword: str) -> bool:
 def _ask_human(command: str, description: str, timeout_seconds: int, allow_permanent: bool,
                approval_callback, allow_session: bool, smart_denied: bool, title: str | None = None,
                why: str | None = None, kind: str = "command", jobs: list | None = None,
-               optional: bool = False, is_command: bool = True) -> str:
+               optional: bool = False) -> str:
     # Redact before any user-visible rendering; the original `command` still executes after approval. Same redactor as
     # memory/log sanitization so tokens mask consistently across surfaces.
     from agent.redact import redact_approval_display
-    display_command = redact_approval_display(command, is_command=is_command)
+    display_command = redact_approval_display(command)
     display_description = redact_approval_display(description)
     # Smart DENY and a session-less gate both reduce the menu to once/deny.
     once_only = smart_denied or not allow_session
@@ -227,7 +227,7 @@ def _attempt(name: str, choice, failure, fallback) -> dict:
 
 def _present_with_selected_transport(*, command: str, description: str, pattern_key: str,
                                      pattern_keys: list[str], session_key: str, surface: str,
-                                     allow_session: bool, allow_permanent: bool) -> dict:
+                                     allow_session: bool, allow_permanent: bool, is_command: bool = True) -> dict:
     """Present through an explicitly selected plugin transport, if any. A selected
     transport replaces every built-in prompt surface; detection, allowed scopes,
     persistence, timeout, and final authorization stay host-owned. A failed
@@ -253,7 +253,7 @@ def _present_with_selected_transport(*, command: str, description: str, pattern_
 
         timeout_seconds = _ctx._get_approval_timeout()
         request = ApprovalRequest.create(
-            command=redact_approval_display(command, force=True, is_command=True),
+            command=redact_approval_display(command, force=True, is_command=is_command),
             description=redact_approval_display(description, force=True), pattern_key=pattern_key,
             pattern_keys=tuple(pattern_keys), session_key=session_key, surface=surface, allow_session=allow_session,
             allow_permanent=allow_permanent, timeout_seconds=timeout_seconds,

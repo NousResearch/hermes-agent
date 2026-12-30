@@ -16,8 +16,8 @@ from urllib.parse import unquote_plus
 # Shared with agent/file_safety's read-block list so the two defenses can't
 # drift: a blocked file_tools read that falls back to ``cat`` is still caught.
 from agent.file_safety import is_project_env_basename
-from agent.redact_approval_display import (  # sanitize_* re-exported: callers import it from agent.redact
-    SUBSTITUTION_MARK, is_glued_substitution, literal_part, mask_around_substitutions, redact_shell_text,
+from agent.redact_approval_display import (  # the display names are re-exported: callers import them from agent.redact
+    SUBSTITUTION_MARK, ShellCommand, is_glued_substitution, literal_part, mask_around_substitutions, redact_approval_display,
     sanitize_command_for_display)
 from agent.redact_command_segments import _command_segments
 from agent.redact_connstr import _CONNSTR_SECRET_KEY_RE, _KV_CONNSTR_GATE_RE, _redact_kv_connection_strings
@@ -888,12 +888,6 @@ def mask_secret(value: str, *, head: int = 4, tail: int = 4, floor: int = 12,
     if not value:
         return empty
     return placeholder if len(value) < floor else f"{value[:head]}...{value[-tail:]}"
-
-
-def redact_approval_display(text: str | None, *, force: bool = False, prose: bool = False, is_command: bool = False) -> str:
-    """Secret redaction plus :func:`sanitize_command_for_display`, for every approval surface."""
-    redact = redact_shell_text if is_command else (lambda part, mask: mask(part))
-    return sanitize_command_for_display(redact(str(text or ""), lambda t: redact_sensitive_text(t, force=force)), prose=prose)
 
 
 def _mask_token(token: str) -> str:

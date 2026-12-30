@@ -84,6 +84,18 @@ _WORD_RE = re.compile(r"[^\s\"'=]+")
 _GUARD = "x "  # keeps a piece that does not start a command from matching the start-of-line rules
 
 
+class ShellCommand(str):
+    """Display text of a shell command, tagged by whoever knows the action type; other text is never read as
+    shell. ``masked``: already masked, and masking it again would take the next command for part of a value.
+    Any copy that loses the tag (JSON, formatting) is masked again as plain text."""
+    __slots__ = ("masked",)
+
+    def __new__(cls, text: str, masked: bool = False):
+        self = super().__new__(cls, text)
+        self.masked = masked
+        return self
+
+
 def mask_around_substitutions(value: str) -> str:
     """``***`` for each literal part of a masked value; the substitutions in it stay."""
     parts = _MARK_RE.split(value)
@@ -317,3 +329,15 @@ def _redact_piece(text: str, start: int, end: int, substitutions: list[tuple[int
         # A rule that masks the whole value drops the reference: still say what it runs.
         shown = shown.replace(mark, run) if mark in shown else f"{shown} ⟨masked value runs {run}⟩"
     return shown
+
+
+def redact_approval_display(text: str | None, *, force: bool = False, prose: bool = False, is_command: bool = False) -> str:
+    """Secret redaction plus :func:`sanitize_command_for_display`, for every approval surface. Only a shell
+    command (*is_command*, or tagged :class:`ShellCommand`) is read as shell, and it is masked once."""
+    from agent.redact import _redact_enabled, _redact_exact_values, redact_sensitive_text
+    if isinstance(text, ShellCommand) and text.masked:
+        return ShellCommand(_redact_exact_values(text), masked=True)
+    if not (is_command or isinstance(text, ShellCommand)):
+        return sanitize_command_for_display(redact_sensitive_text(str(text or ""), force=force), prose=prose)
+    shown = redact_shell_text(str(text or ""), lambda t: redact_sensitive_text(t, force=force))
+    return ShellCommand(sanitize_command_for_display(shown, prose=prose), masked=force or _redact_enabled())

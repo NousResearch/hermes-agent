@@ -76,7 +76,7 @@ def human_input_request(kind: str, *, prompt: str = "", session_key: str | None 
                         questions: tuple[ClarifyQuestion, ...] = (), **extra):
     """Fire the request hook, run the block (the human wait), then fire the resolved hook.
     An exception escaping the block, or a block that never sets ``outcome``, resolves as ``error``."""
-    payload = {"kind": kind, "request_id": uuid.uuid4().hex, **_identity(), "prompt": _redacted(prompt, is_command=kind in ("approval", "sudo")), **extra}
+    payload = {"kind": kind, "request_id": uuid.uuid4().hex, **_identity(), "prompt": _redacted(prompt, is_command=kind == "sudo"), **extra}
     if questions:
         payload["questions"] = [question.view() for question in questions]
     if session_key is not None:

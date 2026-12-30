@@ -248,7 +248,7 @@ def test_socket_rpc_refusal_reaches_tool_call_observers(ran, desktop, monkeypatc
     ids = (TASK, "session-1", "turn-1")
 
     def cell(post_suppressed):
-        with suppress_post_tool_call_hook(post_suppressed):  # an outer executor may own the post event
+        with suppress_post_tool_call_hook(post_suppressed):  # the agent loop owns execute_code's own post event, never this one
             return CellAuthority(TASK, session_id="session-1", turn_id="turn-1")
 
     for post_suppressed in (False, True):
@@ -256,6 +256,6 @@ def test_socket_rpc_refusal_reaches_tool_call_observers(ran, desktop, monkeypatc
         with _socket_rpc(counter, log, dispatch=contextvars.copy_context().run(cell, post_suppressed).dispatch) as call:
             assert "'device' is not available" in call("terminal", sent)["error"]
         assert counter == [1] and [bool(entry.get("error")) for entry in log] == [True]
-    assert heard == [("pre_tool_call", "terminal", sent, *ids, None), ("post_tool_call", "terminal", sent, *ids, "error"),
-                     ("pre_tool_call", "terminal", sent, *ids, None)]
+    assert heard == 2 * [("pre_tool_call", "terminal", sent, *ids, None),
+                         ("post_tool_call", "terminal", sent, *ids, "error")]
     assert ran == [] and asked == [] and desktop.requests == []

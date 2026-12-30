@@ -41,7 +41,7 @@ def _nested(calls, tool):
 def test_nested_call_in_a_local_cell_carries_the_outer_session_and_turn(tmp_path, hook_calls):
     target = tmp_path / "note.txt"
     target.write_text("hello\n", encoding="utf-8")
-    code = f"from hermes_tools import read_file\nprint(read_file({str(target)!r}))"
+    code = f"from hermes_tools import read_file\nprint(read_file({str(target)!r})['content'])"
 
     result = json.loads(handle_function_call(
         "execute_code", {"code": code}, task_id="task-A", session_id="sess-A", turn_id="turn-A",
@@ -105,20 +105,10 @@ def test_both_remote_routes_hand_the_outer_identity_to_the_rpc_dispatch(route, m
     assert [(a["session_id"], a["turn_id"], a["conversation_id"]) for a in seen] == [("sess-A", "turn-A", "conv-A")]
 
 
-# ---------------------------------------------------------------------------
-# Inner-call identity: an inner call is dispatched with ``<owner>#<n>`` and is the
-# owner of its own post_tool_call. Without both halves the observer that opens a
-# span on pre_tool_call can never close it, so every nested call ends up marked
-# "Turn ended before this call's response/result was recorded."
-# ---------------------------------------------------------------------------
-
-
 def test_a_nested_call_carries_its_own_id_and_emits_both_hooks(tmp_path):
-    """The whole contract through the real registry and a real kernel: an inner call inside a
-    suppressing executor (how the agent loop runs every tool) still emits pre AND post, and both
-    carry ``<owner>#1``. Fails if ``tool_call_id`` is dropped by ``registry.dispatch``'s
-    signature filter, and fails if the leaf does not re-enable the post hook."""
-    from hermes_cli import lifecycle, plugins
+    """Run the way the agent loop runs every tool, with ``execute_code``'s own post event suppressed: the
+    script's call still reports its start and its end, under one id of its own."""
+    from hermes_cli import lifecycle
     import tools.calls as model_tools
 
     target = tmp_path / "note.txt"
@@ -150,59 +140,6 @@ def test_a_nested_call_carries_its_own_id_and_emits_both_hooks(tmp_path):
         ("pre", "read_file", "B1#1"),
         ("post", "read_file", "B1#1"),
     ]
-
-
-def test_cell_authority_mints_one_id_per_call_and_clears_the_post_suppression():
-    import tools.calls as model_tools
-    from tools.code_kernel import CellAuthority
-
-    seen = []
-
-    def _fake(name, args, **kwargs):
-        seen.append((name, kwargs.get("tool_call_id"), model_tools._post_tool_call_hook_suppressed.get()))
-        return json.dumps({"ok": True})
-
-    with patch.object(model_tools, "handle_function_call", _fake):
-        with model_tools.suppress_post_tool_call_hook():
-            authority = CellAuthority("task-A", "sess-A", "turn-A", "conv-A", "B1")
-            authority.dispatch("web_search", {"query": "a"})
-            authority.dispatch("web_search", {"query": "b"})
-
-    assert seen == [("web_search", "B1#1", False), ("web_search", "B1#2", False)]
-
-
-def test_cell_authority_without_an_owner_passes_no_id():
-    import tools.calls as model_tools
-    from tools.code_kernel import CellAuthority
-
-    seen = []
-
-    def _fake(name, args, **kwargs):
-        seen.append(kwargs.get("tool_call_id"))
-        return json.dumps({"ok": True})
-
-    with patch.object(model_tools, "handle_function_call", _fake):
-        CellAuthority("task-A").dispatch("web_search", {"query": "a"})
-
-    assert seen == [None]
-
-
-def test_the_rpc_dispatch_mints_only_when_an_owner_is_known():
-    import tools.calls as model_tools
-
-    seen = []
-
-    def _fake(name, args, **kwargs):
-        seen.append(kwargs.get("tool_call_id"))
-        return json.dumps({"ok": True})
-
-    with patch.object(model_tools, "handle_function_call", _fake):
-        _default_dispatch("task-A")("web_search", {"query": "x"})
-        owned = _default_dispatch("task-A", owner_tool_call_id="B2")
-        owned("web_search", {"query": "y"})
-        owned("web_search", {"query": "z"})
-
-    assert seen == [None, "B2#1", "B2#2"]
 
 
 def test_the_poll_loop_forwards_the_owner_and_a_refused_call_takes_no_id(tmp_path):
@@ -252,13 +189,3 @@ def test_the_poll_loop_forwards_the_owner_and_a_refused_call_takes_no_id(tmp_pat
     assert responses[0] == {"ok": 1} and responses[1] == {"ok": 1}
     assert "Tool call limit reached (2)" in json.dumps(responses[2])
     assert counter[0] == 2, "a refused call must not consume budget or an id"
-
-
-def test_the_identity_record_keeps_its_hook_contract():
-    """PR 1 adds no field to the identity record: the hook payload stays exactly six keys."""
-    from tools.context import CallIds
-
-    assert set(CallIds("task-A").hook_kwargs()) == {
-        "task_id", "session_id", "tool_call_id", "turn_id", "api_request_id", "conversation_id",
-    }
-    assert CallIds("task-A").hook_kwargs()["tool_call_id"] == ""

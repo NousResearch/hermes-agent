@@ -4885,6 +4885,7 @@ export const zhOverrides = {
       processingPrompt: '正在处理提示词',
       waitingForModel: model => `正在等待 ${model}`,
       waitingForResponse: '正在等待回复',
+      waitingForNetwork: host => `正在等待网络：无法连接 ${host}。恢复后 Hermes 会自动继续。按“停止”可结束。`,
       waitingSlowModel: model => `正在等待 ${model} · 耗时较平时更长`,
       waitingSlowResponse: '耗时较平时更长',
       stillThinking: '仍在思考',

@@ -5955,6 +5955,7 @@ export interface CanonicalSnapshot {
   message_count: number
   running: boolean
   turn_started_at?: number | null
+  wait_notice?: string | null
   authority_epoch: number
   replay_epoch: string
   last_sequence: number

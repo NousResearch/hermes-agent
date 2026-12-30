@@ -5471,6 +5471,8 @@ export const esOverrides = {
       processingPrompt: 'Procesando el prompt',
       waitingForModel: model => `Esperando a ${model}`,
       waitingForResponse: 'Esperando respuesta',
+      waitingForNetwork: host =>
+        `Esperando la red: no se puede conectar con ${host}. Hermes sigue solo cuando vuelva. Pulsa Detener para terminar.`,
       waitingSlowModel: model => `Esperando a ${model} · tarda más de lo habitual`,
       waitingSlowResponse: 'Tarda más de lo habitual',
       stillThinking: 'Sigue pensando',

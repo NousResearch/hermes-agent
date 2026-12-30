@@ -4979,6 +4979,8 @@ export const en: Translations = {
       processingPrompt: 'Processing prompt',
       waitingForModel: model => `Waiting for ${model}`,
       waitingForResponse: 'Waiting for response',
+      waitingForNetwork: host =>
+        `Waiting for network: can't reach ${host}. Hermes goes on by itself when it's back. Press Stop to end.`,
       waitingSlowModel: model => `Waiting for ${model} · taking longer than usual`,
       waitingSlowResponse: 'Taking longer than usual',
       stillThinking: 'Still thinking',

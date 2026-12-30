@@ -520,6 +520,7 @@
     "assistant.thread.turnDuration",
     "assistant.thread.unpinPrompts",
     "assistant.thread.waitingForModel",
+    "assistant.thread.waitingForNetwork",
     "assistant.thread.waitingForResponse",
     "assistant.thread.waitingSlowModel",
     "assistant.thread.waitingSlowResponse",

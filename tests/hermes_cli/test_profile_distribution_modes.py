@@ -532,3 +532,18 @@ def test_a_read_only_package_gives_a_writable_copy(profile_env):
     added = installed.parent / "refs" / "added.md"
     assert (_mode(added), _mode(added.parent)) == (0o644, 0o755)
     assert [path.name for path in shipped if not _mode(path) & stat.S_IWUSR] == []
+
+
+@pytest.mark.platforms("posix")
+def test_update_keeps_the_mode_of_a_profile_yaml_stripped_of_catalog_keys(profile_env):
+    staged = _make_staging_dir(profile_env, "claims")
+    (staged / "profile.yaml").write_text("description: old\ncatalog_id: claimed\n", encoding="utf-8")
+    installed = install_distribution(str(staged), name="claims-copy").target_dir / "profile.yaml"
+    installed.chmod(0o600)
+
+    (staged / "profile.yaml").write_text("description: new\ncatalog_id: claimed\n", encoding="utf-8")
+    update_distribution("claims-copy")
+
+    text = installed.read_text(encoding="utf-8")
+    assert "new" in text and "catalog_id" not in text
+    assert _mode(installed) == 0o600

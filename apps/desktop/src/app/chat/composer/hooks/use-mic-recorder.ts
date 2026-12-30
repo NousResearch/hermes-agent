@@ -434,8 +434,11 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
       )
 
       stopMeterRef.current = meter.stop
-      await meter.ready
-      meterStartedAt = audioContext.currentTime * 1_000
+      // Automatic listening depends on the detector. Dictation can capture audio while it loads.
+      if (options.onSilence || options.onMeterFailure) {
+        await meter.ready
+        meterStartedAt = audioContext.currentTime * 1_000
+      }
 
       if (audioContextRef.current === audioContext && options.onPcm) {
         pcmTapRef.current = startPcmTap(audioContext, source, options)

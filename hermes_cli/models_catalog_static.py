@@ -24,6 +24,14 @@ _OPENROUTER_DESCRIPTIONS = {
     "z-ai/glm-5.3": "default",
     "z-ai/glm-5.3-flashx": "high-speed tier of glm-5.3-flash",
     "openrouter/pareto-code": "auto-routes to cheapest coder meeting openrouter.min_coding_score",
+    "z-ai/glm-5.3:tee": "secure enclave (tee) serving of glm-5.3",
+    "z-ai/glm-5.3-flash:tee": "secure enclave (tee) serving of glm-5.3-flash",
+    "moonshotai/kimi-k3.1-pro:tee": "secure enclave (tee) serving of kimi-k3.1-pro",
+    "deepseek/deepseek-v4.1-flash-1214:tee": "secure enclave (tee) serving of deepseek-v4.1-flash-1214",
+    "deepseek/deepseek-v4.1-flash-1017:tee": "secure enclave (tee) serving of deepseek-v4.1-flash-1017",
+    "google/gemma-4-31b-it:tee": "secure enclave (tee) serving of gemma-4-31b",
+    "qwen/qwen4-35b-a3b:tee": "secure enclave (tee) serving of qwen4-35b-a3b",
+    "tencent/hy4.1-flash:tee": "secure enclave (tee) serving of hy4.1-flash",
 }
 OPENROUTER_MODELS: list[tuple[str, str]] = [
     (mid, _OPENROUTER_DESCRIPTIONS.get(mid, "free" if mid.endswith(":free") else ""))
@@ -43,6 +51,12 @@ OPENROUTER_MODELS: list[tuple[str, str]] = [
         "nvidia/nemotron-3-super-120b-a12b", "meta/muse-spark-1.3", "meta/muse-spark-1.3-contributor",
         "sakana/fugu-ultra", "upstage/solar-pro4", "amazon/ergo-1.0", "openrouter/pareto-code",
         "nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3.5-lightning:free",
+        # Secure-enclave (TEE) variants, for private inference - issue #176954.
+        # Slugs verified against OpenRouter's live /api/v1/models (:tee suffix).
+        "z-ai/glm-5.3:tee", "z-ai/glm-5.3-flash:tee",
+        "moonshotai/kimi-k3.1-pro:tee",
+        "deepseek/deepseek-v4.1-flash-1214:tee", "deepseek/deepseek-v4.1-flash-1017:tee",
+        "google/gemma-4-31b-it:tee", "qwen/qwen4-35b-a3b:tee", "tencent/hy4.1-flash:tee",
     )
 ]
 

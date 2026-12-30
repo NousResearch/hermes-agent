@@ -42,6 +42,7 @@ from gateway.run_turn_setup_guard import (
     pending_setup_busy_notice, run_bounded_durable_cleanup,
 )
 from gateway.session import SessionSource, build_session_context, label_shared_sender
+from gateway.session_ingress import ack_idle_effect, busy_lane_reply, fenced_drop, mute_receipt
 from gateway.slash_access import is_peer_bot, policy_for_runner_source
 from gateway.turn_lease import TurnLeaseTimeoutError
 from hermes_cli.observability.shared_metrics_busy import (
@@ -844,12 +845,7 @@ class GatewayInboundMixin(
             # an internal synthetic event never interrupts or steers the running turn.
             self._queue_or_replace_pending_event(_quick_key, event)
             return None
-        _handled, _result = await self._hm_busy_slash_or_photo(event, source, _quick_key)
-        if _handled:
-            from gateway.session_ingress import ack_idle_effect
-            ack_idle_effect(event)  # busy lane answered inline: consumed effect (an idle wait settles)
-            return _result
-        _handled, _result = await self._busy_skill_turn(event, source, _quick_key)
+        _handled, _result = await busy_lane_reply(self, event, source, _quick_key)
         if _handled:
             return _result
 
@@ -1256,8 +1252,7 @@ class GatewayInboundMixin(
         if not self._mute_drops(event):
             return False, None
         accepted = self._is_session_running(_quick_key) and await self._route_plaintext_approval_while_busy(event, _quick_key)
-        event._gateway_accept_or_drop(accepted, "muted")
-        return True, None
+        return mute_receipt(event, accepted)
 
     async def _hm_dispatch_idle_commands(
         self, event: MessageEvent, source: SessionSource, _quick_key: str
@@ -1281,10 +1276,7 @@ class GatewayInboundMixin(
             _handled = _result is not None
         if not _handled and command:  # rewritten into a turn: the authority's FIFO, like text
             return await self._admit_command_turn(event, source, _quick_key, stop_epoch)
-        if _handled:
-            from gateway.session_ingress import ack_idle_effect
-            ack_idle_effect(event)  # the reply/effect is this input's answer
-        return _handled, _result
+        return _handled, ack_idle_effect(event, _result) if _handled else _result
 
     def _hm_rescue_orphaned_fifo(
         self, event: MessageEvent, source: SessionSource, is_internal: bool, _quick_key: str
@@ -1367,8 +1359,7 @@ class GatewayInboundMixin(
         if _consumed:
             return event._gateway_accept((True, _consumer_reply))
         if getattr(event, "_fifo_only", False) and event._stop_epoch != self._route_stop_epoch(_quick_key):
-            event._gateway_drop("stale_generation")  # a /stop or /new came after its command, as it clears the slot
-            return True, None
+            return fenced_drop(event)  # a /stop or /new came after its command, as it clears the slot
         # A failed admit stays the authority's answer (refusal notice or turn error), never a
         # pending legacy turn: that would run unadmitted, outside the FIFO's order.
         if busy and getattr(event, "_gateway_pending_stt_clips", None):
@@ -1377,8 +1368,7 @@ class GatewayInboundMixin(
             await asyncio.to_thread(hand_prepared_voice_to_turn, event)
         burst_epoch = getattr(event, "_burst_stop_epoch", None)
         if burst_epoch is not None and burst_epoch != self._route_stop_epoch(_quick_key):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-            event._gateway_drop("stale_generation")  # fenced by an accepted /stop or /new
-            return True, None  # held at /new, flushed during confirmation, fenced before admission
+            return fenced_drop(event)  # fenced by an accepted /stop or /new; held at /new, fenced before admission
         note_busy_admitting(event)
         notice = pending_setup_busy_notice(self, _quick_key, source) if busy else None
         if notice is None:
@@ -1459,7 +1449,6 @@ class GatewayInboundMixin(
         if _limit_message is not None:
             logger.info("Rejecting new active session %s: max_concurrent_sessions reached", _quick_key)
             return _limit_message
-        from gateway.session_ingress import ack_idle_effect
         ack_idle_effect(event)  # in-process turn (no FIFO row): the new-turn gates passed, owned from here
 
         event, source, is_internal = self._hm_rescue_orphaned_fifo(event, source, is_internal, _quick_key)

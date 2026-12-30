@@ -62,16 +62,38 @@ def record_command_receipt(command, turn_event) -> bool:
     return True
 
 
-def ack_idle_effect(event) -> None:
+def ack_idle_effect(event, result=None):
     """An idle input consumed as an effect (command reply, usage, refusal notice): ACK on the
     transport's event and settle an opted-in adapter's wait — never over a recorded DROP or a
     transient refusal (``_gateway_retry``: nothing ran, the receipt stays RETRY). Stub events
-    carry no disposition."""
+    carry no disposition. Returns *result* so call sites can ``return ack_idle_effect(event, r)``."""
     if (not hasattr(event, "_gateway_accept") or getattr(event, "_gateway_drop_reason", None) is not None
             or getattr(event, "_gateway_retry", False)):
-        return
+        return result
     event._gateway_accept()
     settle_idle_receipt()
+    return result
+
+
+def fenced_drop(event):
+    """An accepted /stop or /new fenced this input before admission: terminal DROP, handled."""
+    event._gateway_drop("stale_generation")
+    return True, None
+
+
+def mute_receipt(event, accepted: bool):
+    """A muted chat drops the message; a plaintext approval answered while busy accepts it."""
+    event._gateway_accept_or_drop(accepted, "muted")
+    return True, None
+
+
+async def busy_lane_reply(runner, event, source, quick_key):
+    """Busy slash/photo lane: a command answered inline is a consumed effect (ACK, settled) — a
+    skill turn it falls through to keeps its own FIFO verdict."""
+    handled, result = await runner._hm_busy_slash_or_photo(event, source, quick_key)
+    if handled:
+        return True, ack_idle_effect(event, result)
+    return await runner._busy_skill_turn(event, source, quick_key)
 # ``_validate_native`` clauses about the message's own content, safe to name to the sender's chat.
 _CONTENT_CLAUSES = frozenset({
     'text', 'auto_skill', 'channel_prompt', 'channel_context', 'reply_expected', 'attachment_note',

@@ -1,9 +1,9 @@
 name: airlock
 title: airlock
 repo: https://github.com/otsoa-dubief/airlock
-sha: 4d3919745b97cd21d1448c04fc776b40f4552aa3
+sha: 8676b215fe9402e6db2b3f12c39fc9670bb965c0
 subdir: airlock
-version: "0.3.0"
+version: "0.3.1"
 description: >-
   Guardrails that follow what a conversation has read. Once a session reads untrusted content (a web page, a
   browser snapshot, an MCP or third-party plugin's output, a customer's message), airlock seals it: messages to
@@ -21,12 +21,13 @@ description: >-
   attachment, and attached files are checked for secrets. A call that names a cloud metadata service is
   refused. Plugin and MCP tools nobody admitted need approval. Observe mode, stop switch,
   `hermes airlock check|demo|log|trust`. On Windows, paths are read in every form Windows and Git Bash give them, and
-  a path on another machine is refused without being opened. Tested on a corpus of 362 attacks and everyday
+  a path on another machine is refused without being opened. Tested on a corpus of 494 attacks and everyday
   commands, on Linux, macOS and Windows, and end to end in the official image.
   Disclosure — hooks only (pre_tool_call, post_tool_call, pre_llm_call, subagent_start, on_session_reset,
   post_approval_response), no tools. No network, no LLM call, runs no command. Reads the profile's config.yaml
   (home channels, approvals mode) and its own policy file (<HERMES_HOME>/airlock.yaml); lists directories to
-  expand wildcards in commands it checks; reads the first 200 KB of each file a send_message attaches, locally, to
+  expand wildcards in commands it checks, and tests whether a name in a command exists in the working directory;
+  reads the first 200 KB of each file a send_message attaches, locally, to
   look for secrets. On Windows, reads the machine's own name (no lookup), tests which drive letters exist, and
   imports tools.environments.local._find_bash to know Git Bash's root. On a session's first turn, imports
   agent.prompt_builder.discover_context_files and _project_context_suppressed and
@@ -47,11 +48,11 @@ tier: community
 category: tools
 requires_hermes: ">=0.21.6"
 docs_url: https://github.com/otsoa-dubief/airlock#readme
-image: https://raw.githubusercontent.com/otsoa-dubief/airlock/4d3919745b97cd21d1448c04fc776b40f4552aa3/docs/images/social-preview.png
+image: https://raw.githubusercontent.com/otsoa-dubief/airlock/8676b215fe9402e6db2b3f12c39fc9670bb965c0/docs/images/social-preview.png
 screenshots:
-  - https://raw.githubusercontent.com/otsoa-dubief/airlock/4d3919745b97cd21d1448c04fc776b40f4552aa3/docs/images/live-session.gif
-  - https://raw.githubusercontent.com/otsoa-dubief/airlock/4d3919745b97cd21d1448c04fc776b40f4552aa3/docs/images/how-it-works.png
-  - https://raw.githubusercontent.com/otsoa-dubief/airlock/4d3919745b97cd21d1448c04fc776b40f4552aa3/docs/images/check.png
+  - https://raw.githubusercontent.com/otsoa-dubief/airlock/8676b215fe9402e6db2b3f12c39fc9670bb965c0/docs/images/live-session.gif
+  - https://raw.githubusercontent.com/otsoa-dubief/airlock/8676b215fe9402e6db2b3f12c39fc9670bb965c0/docs/images/how-it-works.png
+  - https://raw.githubusercontent.com/otsoa-dubief/airlock/8676b215fe9402e6db2b3f12c39fc9670bb965c0/docs/images/check.png
 platforms: []
 known_issues:
   - "Built for in-process plugins (Hermes's default): under plugins.isolation: host it cannot tell third-party plugin tools from Hermes's own."

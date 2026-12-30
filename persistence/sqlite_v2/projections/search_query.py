@@ -567,7 +567,10 @@ def _match(conn: Any, kind: str, query: str, order: str, filters: Filters) -> Op
             rows = conn.execute(_TOPK[session], {**params, "k": k}).fetchall()
         else:
             rows = conn.execute(_MATCH[(table, order, session)], params).fetchall()
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as exc:
+        code = getattr(exc, "sqlite_errorcode", None)
+        if code is not None and code & 0xFF != sqlite3.SQLITE_ERROR:
+            raise
         return None
     return [(int(r[0]), r[1]) for r in rows]
 

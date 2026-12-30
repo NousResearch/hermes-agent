@@ -37,13 +37,13 @@ from .._holder import TRANSCRIPT_WRITE_PATIENCE_S, WRITE_PATIENCE_S
 from ..housekeeping.projections_maint import bump_session_projection_revision
 from ._parts import summary_stamps
 from ._session_handoff import _epochs, copy_tail, encode, spill, tail_rows, write_handoff
-from ._lineage_graph import component_graph, descent_graph
+from ._lineage_graph import across_overflow_resets, component_graph, descent_graph
 from ._session_graph import (
     _EPOCH_MAX, _MSG, _SEQ_END, RESET_REASONS, Graph, Node, chain_step, chat_worker_edge, children_of,
     delegate_children, is_subagent_row, is_worker_segment, newest_prefix, nodes,
 )
 from ._session_rows import Row, read_rows
-from ._session_writes import LOCAL_PRINCIPAL, append_prefix, known_bodies, set_views
+from ._session_writes import LOCAL_PRINCIPAL, append_prefix, branch_config, known_bodies, set_views
 
 __all__ = [
     "SQLiteV2LineageRepository", "chain_in", "compression_ancestor", "compression_component", "compression_tip_in",
@@ -59,8 +59,13 @@ _ORPHAN_AGE_S = 7 * 86400.0
 _UNSET_CREATED = (None, "", "unknown", "local")
 _UNSET_SQL = "('', 'unknown', 'local')"
 _FORK_KEYS = ("_branched_from", "_delegate_from", "_reset_from")
-# model_config keys that belong to the whole conversation: a rotation carries them onto the child.
-_CONVERSATION_KEYS = ("onboarding_run", "prompt_refresh_epoch")
+# model_config keys that belong to the whole conversation, the legacy store's ``_CONVERSATION_MODEL_CONFIG_KEYS``: a
+# rotation carries them onto the child. Without ``_chat_adopted`` the route guard rejects the new tip of a delegate row
+# the user resumed a chat onto (main e1fb9405d2); without the Inbox's item marker and continued flag a continued item
+# leaves the Inbox or reads unread again (main d6a81078aa); without ``_worktrees`` the chat's branch list empties (main
+# ea71a68abb).
+_CONVERSATION_KEYS = ("onboarding_run", "prompt_refresh_epoch", "_chat_adopted", "cron_inbox", "cron_inbox_continued",
+                      "_worktrees")
 
 # The addressed session's end reason, and whether the id is its session's tip (always, a session being its own
 # conversation): one primary-key seek.
@@ -85,7 +90,7 @@ _ROOT_CLIMB = sql_registry.declare(
 _RUNTIME_READ = sql_registry.declare(
     "lineage.counters.read", "hot read",
     """SELECT compaction_fallback_streak, compaction_ineffective_count, compaction_overload_streak,
-              compaction_recovery_deadline
+              compaction_recovery_deadline, compaction_count
     FROM session_runtime WHERE session_id = ?1""",
 )
 
@@ -101,7 +106,7 @@ def _counter_upsert(column: str) -> str:
 
 _SET_COUNTER = {column: _counter_upsert(column) for column in (
     "compaction_fallback_streak", "compaction_ineffective_count", "compaction_overload_streak",
-    "compaction_recovery_deadline")}
+    "compaction_count", "compaction_recovery_deadline")}
 _INCREMENT_OVERLOAD = sql_registry.declare(
     "lineage.counters.overload_increment", "hot write",
     """INSERT INTO session_runtime(session_id, compaction_overload_streak, updated_at)
@@ -387,14 +392,15 @@ def restore_turn_clock(conn: Any, sid: str) -> None:
         conn.execute(_SET_TURN_CLOCK, (sid, claimed, time.time()))
 
 
-def resume_lineage_in(conn: Any, sid: str) -> list[str]:
-    """The ids a display resume reads, root first: the session and its verified compression ancestors, or the
-    session alone for a fork child."""
+def resume_lineage_in(conn: Any, sid: str, *, display: bool = False) -> list[str]:
+    """The ids a resume reads, root first: the session and its verified compression ancestors, or the session alone for
+    a fork child. ``display``: a read that only shows messages also crosses an overflow reset."""
     graph = component_graph(conn, [sid])
     node = graph.get(sid)
     if node is None or node.is_fork_of_parent():
         return [sid]
-    return list(reversed([sid, *_verified_ancestors(graph, node)[1:]]))
+    chain = list(reversed([sid, *_verified_ancestors(graph, node)[1:]]))
+    return across_overflow_resets(conn, chain, lambda parent: resume_lineage_in(conn, parent)) if display else chain
 
 
 def current_segments_in(conn: Any, wanted: Sequence[str]) -> dict[str, str]:
@@ -587,7 +593,7 @@ class SQLiteV2LineageRepository:
 
     def resume_lineage_ids(self, session_id: SessionId) -> tuple[SessionId, ...]:
         with self._read() as conn:
-            return tuple(SessionId(s) for s in resume_lineage_in(conn, str(session_id)))
+            return tuple(SessionId(s) for s in resume_lineage_in(conn, str(session_id), display=True))
 
     def delegated_child_lineage_ids(self, session_id: SessionId) -> tuple[SessionId, ...]:
         with self._read() as conn:
@@ -632,7 +638,7 @@ class SQLiteV2LineageRepository:
 
     def ancestor_display_prefix(self, session_id: SessionId) -> tuple[ConversationMessage, ...]:
         with self._read() as conn:
-            ids = resume_lineage_in(conn, str(session_id))
+            ids = resume_lineage_in(conn, str(session_id), display=True)
             found = read_rows(conn, [str(session_id)])
         if len(ids) <= 1 or not found:
             return ()
@@ -817,6 +823,13 @@ class SQLiteV2LineageRepository:
     def set_compression_overload_streak(self, session_id: SessionId, value: int) -> None:
         self._set(session_id, "compaction_overload_streak", max(0, int(value)))
 
+    def compression_count(self, session_id: SessionId) -> int:
+        row = self._counters(session_id)
+        return 0 if row is None else self._clamped(row[4])
+
+    def set_compression_count(self, session_id: SessionId, value: int) -> None:
+        self._set(session_id, "compaction_count", max(0, int(value)))
+
     def increment_compression_overload_streak(self, session_id: SessionId) -> Optional[int]:
         if not session_id:
             return None
@@ -904,12 +917,15 @@ def _resume_descent(parent: Node, child: Node) -> bool:
 
 def _insert_child(conn: Any, parent: Row, child: CompressionChild, own: Optional[str], now: float) -> bool:
     """The continuation's session copied from the parent: routing, user, git, display name, origin and the tools pin;
-    the conversation-wide config keys, pin and archive state too unless the child is a branch or reset copy. Returns
-    whether the child continues the parent (no branch or reset copy)."""
+    the conversation-wide config keys, pin and archive state too unless the child is a branch or reset copy; a branch
+    copy starts with the parent's rejected-thinking set. Returns whether the child continues the parent (no branch or
+    reset copy)."""
     config_in = dict(child.model_config or {})
     continuation = not any(key in config_in for key in ("_branched_from", "_reset_from"))
     carried = {k: v for k, v in parent.config.items() if continuation and k in _CONVERSATION_KEYS}
     config = {**carried, **config_in}
+    if "_branched_from" in config:
+        config = branch_config(parent, config)
     created = next((label for label in (parent["created_source"], child.source) if label not in _UNSET_CREATED), None)
     sid = str(child.session_id)
     conn.execute(_CHILD_PRINCIPAL, (LOCAL_PRINCIPAL, now))

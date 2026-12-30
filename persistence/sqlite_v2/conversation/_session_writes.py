@@ -26,6 +26,7 @@ from persistence.conversation.sessions import (
     END_REASON_COMPRESSION, RECOVERABLE_END_REASONS, NewSession, SessionLineageKind, parse_model_config,
 )
 from persistence.core.canonical import canonical_json
+from persistence.workers.vocabulary import ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY
 
 from .. import sql_registry
 from ..housekeeping.projections_maint import bump_session_projection_revision
@@ -36,8 +37,9 @@ from ._session_rows import (
 
 __all__ = [
     "FACETS", "LOCAL_PRINCIPAL", "PREFIX_COLUMNS", "RESET_END_REASONS", "advance_peer_generation", "append_prefix",
-    "config_text", "create_in_txn", "is_retired", "known_bodies", "prefix_cells", "put_prefix_bodies", "put_sidecars",
-    "released_bot_chat", "set_facets", "set_origin", "set_title_cells", "set_views", "source_cell", "title_holder",
+    "branch_config", "config_text", "create_in_txn", "is_retired", "known_bodies", "prefix_cells", "put_prefix_bodies",
+    "put_sidecars", "released_bot_chat", "set_facets", "set_origin", "set_title_cells", "set_views", "source_cell",
+    "title_holder",
 ]
 
 #: The principal owning every session this provider creates (one owner per store).
@@ -402,6 +404,13 @@ def _inherit(parent: Row, config: Mapping[str, Any], facets: dict[str, Any], ori
             origin[key] = parent[key]
 
 
+def branch_config(parent: Row, config: Mapping[str, Any]) -> dict[str, Any]:
+    """A new branch child's config: its own keys over the parent's rejected-thinking set. The child replays the
+    parent's copied transcript, so the signed thinking the parent retired stays retired (main 1b8559415c)."""
+    key, stored = ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY, parent.config
+    return {**({key: stored[key]} if key in stored else {}), **config}
+
+
 def _inherited_project(parent: Row, config: Mapping[str, Any]) -> Optional[str]:
     """A non-reset, non-delegate child's project membership: its parent's."""
     if parent["id"] in (config.get("_delegate_from"), config.get("_reset_from")):
@@ -438,6 +447,8 @@ def create_in_txn(conn: Any, spec: NewSession, *, own_profile: Optional[str], no
         if not found:
             raise PermanentStoreError("FOREIGN KEY constraint failed")
         parent = found[0]
+        if config.get("_branched_from") == spec.parent_session_id:
+            config = branch_config(parent, config)
     facets = {"system_prompt": spec.system_prompt, "tools_json": None, "model": spec.model,
               "model_config_json": config_text(config) if stored_config else None, "cwd": spec.cwd,
               "git_repo_root": spec.git_repo_root, "git_branch": None}

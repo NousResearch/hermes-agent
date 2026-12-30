@@ -9,7 +9,8 @@ migrated row and a written row read the same:
     6 codex_message_items  7 display_metadata  8 display_kind  9 role (outside the four base roles)
     10 platform_message_id  12 tool_call_uids  13 tool_call_uid  14 absorbed_message_uids
     15 tool fields not carried by a tool_result part  16 compressed-summary flag  17 to 19 a ``display`` edit's
-    shown row's uid, archived mark and absorbed uids  99 tool_calls text that is no array
+    shown row's uid, archived mark and absorbed uids  20 the uid of the join an archived reply is shown in place of
+    99 tool_calls text that is no array
     100+i one tool_call part per call (its JSON)
 
 A tool row's content is a ``tool_result`` part carrying its call id, tool name and effect. ``content`` is format
@@ -28,7 +29,7 @@ from datetime import datetime
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
 from persistence.conversation.messages import NewMessage
-from session_rules.turns import coalesce_tool_call_id
+from session_rules.turns import MODEL_ONLY_DISPLAY_METADATA_KEY, coalesce_tool_call_id
 
 __all__ = [
     "BASE_ROLES", "CELL_KEYS", "CONTENT_SLOT", "OWNED_SLOTS", "PREVIEW_CHARS", "RAW_TOOL_CALLS_SLOT", "SPILL_BYTES",
@@ -61,6 +62,9 @@ SHOWN_ARCHIVED_SLOT = 18
 #: A ``display`` edit's absorbed uids of the row it shows in its target's slot: the live-carry marker holds the
 #: absorbed uids' own slot (14) on that edit, and main shows the shown row's own (c428737fbc8, 89fb4849ebd).
 SHOWN_ABSORBED_SLOT = 19
+#: An archived reply's mark that displays show it in place of the model's join of it and its neighbours: the join's uid
+#: (``_messages_joins``).
+JOINED_SLOT = 20
 #: The slots that hold what a row replays (reasoning, content, api_content, provider items); tool calls are 99 and up.
 OWNED_SLOTS = (0, 1, 2, 3, CONTENT_SLOT, API_CONTENT_SLOT, 6)
 RAW_TOOL_CALLS_SLOT = 99
@@ -310,6 +314,8 @@ def parts_from_cells(message: NewMessage, *, display_metadata: Any = None, tool_
         parts.append(Part(ordinal, kind, fmt, audience=audience, body=text))
     if message.api_content is not None and _cell_text(message.api_content) != content.body:
         parts[0] = replace(content, audience="display")
+    if isinstance(cells["display_metadata"], Mapping) and cells["display_metadata"].get(MODEL_ONLY_DISPLAY_METADATA_KEY):
+        parts[0] = replace(content, audience="model")    # displays leave the row out (legacy ``DISPLAY_VISIBLE_SQL``)
     if message.role not in BASE_ROLES:
         parts.append(Part(ROLE_SLOT, "annotation", "hermes.role", audience="display", body=message.role))
     tool_fields = {key: value for key, value in (("tool_call_id", message.tool_call_id),

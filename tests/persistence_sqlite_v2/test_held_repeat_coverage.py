@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from agent.compaction.conversation_compression_archive import commit_compaction, coverage_for_commit
+from agent.compaction.persistence.store import commit_compaction, coverage_for_commit
 from gateway.run import _build_gateway_agent_history
 from persistence import RowVisibility
 from persistence.conversation.messages import ConversationRequest, NewMessage, TranscriptRead, TranscriptView

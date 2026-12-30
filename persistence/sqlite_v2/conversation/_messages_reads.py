@@ -17,6 +17,7 @@ from persistence.conversation.messages import (
 )
 
 from .. import _lineage, sql_registry
+from ._lineage_graph import across_overflow_resets
 from ._messages_display import has_copies
 from ._messages_rows import _HEAD, _MSG, _TAKEN_BACK, LATER_TEXT_COPY, LIVE_CARRY_SLOT, NOT_TAKEN_BACK, SEQ_MAX, Row, display_index, load_ids, load_page
 
@@ -25,6 +26,7 @@ __all__ = [
     "anchor_seq",
     "blocked_tool_results",
     "carried_original",
+    "continuation_chain",
     "conversation_revision",
     "cooldown",
     "cooldown_snapshot",
@@ -33,6 +35,7 @@ __all__ = [
     "count_around",
     "count_view",
     "cursor_counts",
+    "display_chain",
     "display_count",
     "gateway_owner_row",
     "has_any_message",
@@ -323,14 +326,24 @@ def message_session(conn: Any, message_id: int) -> Optional[str]:
     return row[0] if row else None
 
 
-def resume_chain(conn: Any, session_id: str) -> list[str]:
+def resume_chain(conn: Any, session_id: str, *, display: bool = False) -> list[str]:
     """The session's resume lineage: its continuation ancestors and itself, oldest first (the resolved id; the raw id
-    when it names no session)."""
+    when it names no session). ``display``: a read that only shows messages also crosses an overflow reset."""
     resolved = _lineage.resolve_session_id(conn, session_id)
     if resolved is None:
         return [session_id]
-    chain = list(_lineage.lineage_session_ids(conn, resolved))
-    return chain[:chain.index(resolved) + 1] if resolved in chain else [resolved]
+    return display_chain(conn, resolved) if display else continuation_chain(conn, resolved)
+
+
+def continuation_chain(conn: Any, session_id: str) -> list[str]:
+    """The stored session ``session_id`` and its continuation ancestors, oldest first."""
+    chain = list(_lineage.lineage_session_ids(conn, session_id))
+    return chain[:chain.index(session_id) + 1] if session_id in chain else [session_id]
+
+
+def display_chain(conn: Any, session_id: str) -> list[str]:
+    """:func:`continuation_chain` as a read that only shows messages walks it: across each overflow reset too."""
+    return across_overflow_resets(conn, continuation_chain(conn, session_id), lambda sid: continuation_chain(conn, sid))
 
 
 def conversation_revision(conn: Any, session_id: str, *, include_lineage: bool) -> ConversationRevision:
@@ -348,7 +361,7 @@ def resume_count(conn: Any, session_id: str, *, cap: int, tip_only: bool) -> int
     if tip_only:
         return count_view(conn, session_id, view="active", cap=cap)
     total = 0
-    for sid in resume_chain(conn, session_id):
+    for sid in resume_chain(conn, session_id, display=True):
         total += count_view(conn, sid, view="resume", cap=cap - total)
         if total >= cap:
             break

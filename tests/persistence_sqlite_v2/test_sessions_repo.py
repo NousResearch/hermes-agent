@@ -21,17 +21,20 @@ from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import ConversationMessage, NewMessage, TranscriptView
 from persistence.conversation.sessions import (
     CANONICAL_BOT_CHAT_TITLE, SKILL_SCAFFOLD_PREFIX, SESSION_ROW_COLUMNS, CanonicalTitleLocked, NewSession, ReplaceSessionConfig,
-    RecentBrowseQuery, SessionExists, SessionLineageKind, SessionOrder, SessionQuery, SessionRecord, SessionWindow,
+    RecentBrowseQuery, SessionCountQuery, SessionExists, SessionLineageKind, SessionOrder, SessionQuery, SessionRecord, SessionWindow,
     TitleConflict, TitleSource,
 )
+from persistence.sqlite.conversation._store.compression import _CONVERSATION_MODEL_CONFIG_KEYS
 from persistence.sqlite_v2 import sql_registry
 from persistence.sqlite_v2.conversation import _session_handoff, _session_rows
+from persistence.sqlite_v2.conversation.lineage import _CONVERSATION_KEYS
 from persistence.sqlite_v2.housekeeping import delete_engine
 # The store fixture and the statement trace come with the budget helpers.
 from tests.persistence_sqlite_v2.test_stmt_budgets import (
     _traced_connections, assert_independent_of_n, assert_within, measuring, store,
 )
 from persistence.sqlite_v2.ddl.state import RECEIPT_TYPED, receipt_typed, receipt_typed_text
+from persistence.workers.vocabulary import ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY as REJECTED
 
 # The typed receipt columns a raw-SQL seed fills from its body (P2 A2).
 TYPED = ", ".join(RECEIPT_TYPED)
@@ -224,6 +227,27 @@ def test_config_writes_append_prefix_entries_and_keep_the_fork_point(store: Any)
     assert "_fork_after_row_id" not in s.get(sid("cfg")).model_config
     entries = raw(store, "SELECT COUNT(*) FROM messages WHERE session_id = 'cfg' AND kind = 'prefix'")[0][0]
     assert entries >= 3
+
+
+def test_a_branch_child_starts_with_the_parents_rejected_thinking(store: Any):
+    """A branch replays the parent's copied transcript, so the signed thinking the parent retired stays retired; reset,
+    delegate and plain children copy no transcript and start with none (main 1b8559415c)."""
+    s = store.sessions
+    s.create(new("par"))
+    s.patch_model_config(sid("par"), {REJECTED: ["fp-a", "fp-b"], "other": 1})
+    s.create(new("br", parent_session_id=sid("par"), lineage_kind=SessionLineageKind.BRANCH))
+    s.create(new("mk", parent_session_id=sid("par"), model_config={"max_iterations": 3, "_branched_from": "par"}))
+    assert s.get(sid("br")).model_config == {REJECTED: ["fp-a", "fp-b"], "_branched_from": "par"}
+    assert s.get(sid("mk")).model_config == {REJECTED: ["fp-a", "fp-b"], "max_iterations": 3, "_branched_from": "par"}
+    for kind in (SessionLineageKind.RESET, SessionLineageKind.DELEGATE, SessionLineageKind.NONE):
+        s.create(new(f"kid-{kind.value}", parent_session_id=sid("par"), lineage_kind=kind))
+        assert REJECTED not in s.get(sid(f"kid-{kind.value}")).model_config
+    # A copy taken once: neither side's later write reaches the other, nor does creating the child again.
+    s.patch_model_config(sid("br"), {REJECTED: ["fp-a", "fp-b", "fp-c"]})
+    assert s.get_model_config_value(sid("par"), REJECTED) == ["fp-a", "fp-b"]
+    s.patch_model_config(sid("par"), {REJECTED: ["fp-d"]})
+    s.create(new("br", parent_session_id=sid("par"), lineage_kind=SessionLineageKind.BRANCH))
+    assert s.get_model_config_value(sid("br"), REJECTED) == ["fp-a", "fp-b", "fp-c"]
 
 
 def test_patch_at_tip_writes_the_live_continuation(store: Any):
@@ -721,6 +745,32 @@ def test_publish_lands_child_handoff_and_tail_in_one_write(store: Any, monkeypat
     assert s.get(sid("cp")).end_reason == "compression" and store.lineage.tip(sid("cp")) == "cp-c"
 
 
+def test_a_compression_child_carries_the_conversation_config_keys(store: Any):
+    """A rotation carries the legacy store's conversation keys, the publisher's own value winning (main e1fb9405d2,
+    d6a81078aa, ea71a68abb); a branch or reset copy published the same way and every child ``create`` makes start
+    without them."""
+    s = store.sessions
+    keys = {"onboarding_run": {"step": "name"}, "prompt_refresh_epoch": 3, "_chat_adopted": True,
+            "cron_inbox": {"job_id": "j1"}, "cron_inbox_continued": True, "_worktrees": [{"path": "/w/lane"}]}
+    assert set(_CONVERSATION_KEYS) == set(_CONVERSATION_MODEL_CONFIG_KEYS) == set(keys)
+
+    def published(parent: str, **config: Any) -> dict[str, Any]:
+        s.create(new(parent, model_config={**keys, "other": 1}))
+        store.lineage.publish_compression_child(
+            sid(parent), CompressionChild(session_id=sid(f"{parent}-c"), source="cli", model_config=config),
+            [NewMessage(role="user", content="summary")], require_compression_lease=False)
+        return dict(s.get(sid(f"{parent}-c")).model_config or {})
+    assert published("ck") == keys
+    assert published("own", prompt_refresh_epoch=4, mine=1) == {**keys, "prompt_refresh_epoch": 4, "mine": 1}
+    assert published("worker", _delegate_from="chat") == {**keys, "_delegate_from": "chat"}  # a worker's own rotation
+    for marker in ("_branched_from", "_reset_from"):
+        assert published(f"par{marker}", **{marker: f"par{marker}"}) == {marker: f"par{marker}"}
+    s.create(new("live", model_config=keys))
+    for kind in SessionLineageKind:
+        s.create(new(f"made-{kind.value}", parent_session_id=sid("live"), lineage_kind=kind))
+        assert not set(keys) & set(s.get(sid(f"made-{kind.value}")).model_config or {})
+
+
 def test_a_publish_that_fails_midway_leaves_nothing(store: Any, monkeypatch: pytest.MonkeyPatch):
     store.sessions.create(new("cf"))
     mark, _ = _canonical_row(store, "cf", "old")
@@ -779,6 +829,27 @@ def _fold_rollup(store: Any) -> None:
         conn.execute("INSERT OR REPLACE INTO rollup_state(singleton, msg_through, runtime_through, folded_at, "
                      "session_count) VALUES (1, ?, ?, ?, ?)", (head, time.time() + 60, time.time() + 60, len(rows)))
     store.holder().write(write, file="projections")
+
+
+@pytest.mark.parametrize("folded", [False, True], ids=["tail", "rollup"])
+def test_a_chat_whose_only_message_is_kept_from_the_model_stays_listed(store: Any, folded: bool):
+    """A new chat whose one message was refused, or stopped before its turn began, clears a floor of one message; a chat
+    whose message was undone does not (main e83155cc7d8)."""
+    for name in ("kept", "undone", "empty"):
+        store.sessions.create(new(name))
+    for name in ("kept", "undone"):
+        store.messages.append(sid(name), NewMessage("user", "my question"))
+    assert store.messages.retain_refused_turn_for_display(sid("kept"), notice="not processed")
+    store.messages.rewind_user_turn(sid("undone"), 0)
+    if folded:
+        _fold_rollup(store)
+        store.holder().write(lambda conn: conn.execute("UPDATE session_rollup SET live_count = 0"), file="projections")
+    for order in (SessionOrder.STARTED_AT, SessionOrder.LAST_ACTIVE):
+        for limit in (5, None):
+            listed = {floor: [str(e.session.session_id) for e in store.sessions.list_sessions(
+                SessionQuery(min_message_count=floor, order=order), SessionWindow(limit=limit))] for floor in (1, 2)}
+            assert listed == {1: ["kept"], 2: []}
+    assert [store.sessions.count_sessions(SessionCountQuery(min_message_count=floor)) for floor in (1, 2)] == [1, 0]
 
 
 def test_an_unarchived_page_behind_archived_sessions_reads_one_window(store: Any):

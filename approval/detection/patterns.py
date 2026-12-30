@@ -780,7 +780,7 @@ DANGEROUS_PATTERNS = [
     # Gateway protection: never start gateway outside systemd management
     (r'gateway\s+run\b.*(&\s*$|&\s*;|\bdisown\b|\bsetsid\b)', "start gateway outside systemd (use 'systemctl --user restart hermes-gateway')"),
     (r'\bnohup\b.*gateway\s+run\b', "start gateway outside systemd (use 'systemctl --user restart hermes-gateway')"),
-    (_COMMAND_START + r'(?:sudo\s++(?:-\S++\s++)*+)?(?:env\s++(?:\w+=\S*+\s++)*+)?setsid\s[^;&|\n]*?gateway\s+run\b', "start gateway outside systemd (use 'systemctl --user restart hermes-gateway')"),
+    (r'\bsetsid\s(?:(?!\bsetsid\s)[^;&|\n])*?gateway\s+run\b', _GATEWAY_BACKGROUND_DESCRIPTION),
     # A `&` before another command (`... 2>&1 & echo $!`). `&&`, `2>&1`, `&>` and `|&` are not backgrounding; a marked
     # command start splits `&>` into `&` and a line starting with `>`. The scan stops at the next `gateway run`.
     (r'gateway\s+run\b(?:(?!gateway\s+run\b)[^;&|\n]|(?<=[<>])&|&(?=(?: ?\n)?>))*+&(?!&)', _GATEWAY_BACKGROUND_DESCRIPTION),

@@ -29,7 +29,7 @@ def test_background_start_before_another_command_is_flagged(command):
     "env A=1 setsid hermes gateway run",
 ])
 def test_detached_start_is_flagged(command):
-    assert "outside systemd" in (detect_dangerous_command(command)[1] or ""), command
+    assert detect_dangerous_command(command)[1] == _BACKGROUND, command
 
 
 @pytest.mark.parametrize("command", [
@@ -44,15 +44,17 @@ def test_detached_start_is_flagged(command):
     'git commit -m "docs: hermes gateway run & friends"',
     "grep -rn 'gateway run' docs & wait",
     'git commit -m "docs: setsid hermes gateway run"',
+    "git commit -m 'docs: explain `setsid hermes gateway run`'",
     "setsid npm start; grep -rn 'gateway run' docs",
+    "setsid npm start; man hermes gateway run",
 ])
 def test_foreground_start_and_quoted_text_are_not_flagged(command):
     assert detect_dangerous_command(command) == (False, None, None), command
 
 
-@pytest.mark.parametrize("unit", ["gateway run ", "2>&1 ", "&>x ", "x ", ">&", "setsid ", "; setsid x "])
+@pytest.mark.parametrize("unit", ["gateway run ", "2>&1 ", "&>x ", "x ", ">&", "setsid ", "; setsid x ", "`setsid x ", "$(setsid x "])
 def test_a_long_command_is_scanned_linearly(unit):
-    rules = [re.compile(p, re.IGNORECASE | re.DOTALL) for p, d in DANGEROUS_PATTERNS if d == _BACKGROUND or "setsid\\s[" in p]
+    rules = [re.compile(p, re.IGNORECASE | re.DOTALL) for p, d in DANGEROUS_PATTERNS if d == _BACKGROUND]
     assert len(rules) == 2
     start = time.monotonic()
     assert not rules[0].search("setsid " + unit.replace("gateway run", "gateway") * 20000 + ";")

@@ -32,7 +32,7 @@ or to write to a journal not designated append-only.
 
 ## Prerequisites
 
-- Python 3.13 or newer, standard library only. Backups, the backup identity
+- Python 3.11 or newer, standard library only. Backups, the backup identity
   check, and the prefix check are pure Python, so no GNU coreutils are needed
   on Linux, macOS, or Windows.
 - The bundled secret-scan rule set in `references/` and the bundled scanner
@@ -40,9 +40,11 @@ or to write to a journal not designated append-only.
 
 Read-only default for earlier text: backups and forensic copies are created
 only as brand-new files with an exclusive create (`O_CREAT | O_EXCL`) and are
-never overwritten or deleted by the skill. The entry is scanned for secrets
-with the shared scanner rule set before it is written. A log listed in a
-`SHA256SUMS` in its folder is refused with exit 6.
+never overwritten or deleted by the skill. Both the log and the entry file are
+checked against the denylist before opening; the entry is read once into an
+immutable snapshot that is scanned, appended, and hashed. A log listed in a
+`SHA256SUMS` in its folder (text or binary mode, with or without `./`) is
+refused with exit 6.
 
 ## How to Run
 
@@ -51,7 +53,7 @@ Invoke each script through the `terminal` tool. The skill is installed as
 `${HERMES_SKILL_DIR}` expands to that directory:
 
 ```bash
-PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 python3 -B "${HERMES_SKILL_DIR}/scripts/journal_append.py" --log <path> --entry-file <path> [--backup-dir <dir>] [--profile internal-backup|public-publish] [--skip-scan --scan-receipt <path>] [--receipt-dir <dir>] [--dry-run]
+PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 python3 -B "${HERMES_SKILL_DIR}/scripts/journal_append.py" --log <path> --entry-file <path> [--backup-dir <dir>] [--profile internal-backup|public-publish] [--receipt-dir <dir>] [--dry-run]
 PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 python3 -B "${HERMES_SKILL_DIR}/scripts/journal_check.py" --log <path> --backup <path> [--receipt-dir <dir>]
 PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 python3 -B "${HERMES_SKILL_DIR}/scripts/preflight_scan.py" <entry-file> --profile internal-backup|public-publish
 ```
@@ -68,10 +70,12 @@ with the shell's own syntax.
 | `preflight_scan.py` | Secret and public-safety scan of files |
 
 - Exit 0 appended and prefix check passed; 1 internal; 2 usage, undated entry,
-  unusable denylist, or scan skipped without a matching receipt; 3 prefix
-  mismatch (forensic copy created, backups preserved, escalation required);
-  4 backup exists; 5 log did not grow; 6 refused. Scanner exit codes 2/3 pass
-  through with `stage: "entry_scan"` noted so the caller can tell them apart.
+  or unusable denylist; 3 prefix mismatch (forensic copy created, backups
+  preserved, escalation required); 4 backup or receipt exists (checked before
+  mutation); 5 log did not grow; 6 refused (missing/denylisted log, denylisted
+  entry, or sealed log). Scanner exit codes 2/3 pass through with
+  `stage: "append"` and `stage_note: "entry_scan"` so the caller can tell
+  them apart.
 - The entry's first line must start with an ISO-8601 calendar date
   (`YYYY-MM-DD`), optionally followed by a time and any time zone, for example
   `2026-12-22`, `2026-12-22T16:20:00Z`, or `2026-12-22 11:20 AM ET (UTC-5)`.
@@ -96,8 +100,11 @@ with the shell's own syntax.
 - The backup is created with an exclusive create, so an existing backup is
   never overwritten; the script also checks the backup is byte-identical to
   the log before appending.
-- A log without a trailing newline receives one newline before the entry;
-  this only adds bytes.
+- When `--receipt-dir` is supplied, the destination is validated and reserved
+  before the journal is mutated so a collision or bad directory never leaves
+  a committed append without a receipt.
+- A non-empty log without a trailing newline receives one newline before the
+  entry; an empty (0-byte) log receives the entry bytes directly.
 - `--dry-run` never creates the backup directory or the receipt directory.
 - Never retry blindly after a prefix mismatch.
 
@@ -105,7 +112,8 @@ with the shell's own syntax.
 
 - First append creates `.pre-append1` and exits 0; second creates
   `.pre-append2`, proving monotonic numbering.
-- An existing next-numbered backup gives exit 4.
+- An existing next-numbered backup or receipt collision gives exit 4 without
+  modifying the log.
 - An undated entry is refused with exit 2; a fake `hf_` token in the entry is
   refused by the scan and the log is unchanged.
 - `--dry-run` leaves the folder listing unchanged.

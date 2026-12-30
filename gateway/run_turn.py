@@ -24,7 +24,7 @@ from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, FAILED_TURN_NOTICE
 from contextlib import nullcontext, suppress
 from contextvars import Context, copy_context
 from agent.async_utils import consume_detached_task_result
-from gateway.bot_peer_notices import automatic_notices_allowed, present_reply, public_error_reply, reply_for_author, turn_replies_on_github
+from gateway.bot_peer_notices import ProxyStreamEnding, automatic_notices_allowed, present_reply, public_error_reply, reply_for_author, turn_replies_on_github
 from gateway.config import Platform
 from gateway.platform_registry import registered_trait
 from gateway.platforms.base import BasePlatformAdapter, ProcessingOutcome, describe_proxy_error, safe_proxy_url_for_log
@@ -634,7 +634,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 await _adapter.send_typing(source.chat_id, metadata=typing_metadata_for_turn(
                     _adapter, source.chat_id, event_message_id, _thread_metadata))
 
-        full_response, upstream_failed = "", False
+        full_response, ending = "", ProxyStreamEnding()
         _start = time.time()
         saw_done, cut_off = False, ""  # cut_off: notice when the stream ends before [DONE] after text; a close error after [DONE] (the completion receipt) cuts nothing off
 
@@ -643,7 +643,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
             Malformed frames (bad JSON, ``choices: [null]``, non-dict deltas) are skipped —
             one bad chunk must not abort the whole stream."""
-            nonlocal full_response, upstream_failed
+            nonlocal full_response
             line = line.strip()
             if not line.startswith("data: "):
                 return False
@@ -651,9 +651,9 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             if data.strip() == "[DONE]":
                 return True
             try:
-                choices = json.loads(data).get("choices") or []
+                choices = (frame := json.loads(data)).get("choices") or []
                 content = choices[0].get("delta", {}).get("content", "") if choices else ""
-                upstream_failed |= bool(choices) and choices[0].get("finish_reason") == "error"
+                ending.note(frame)
             except (json.JSONDecodeError, TypeError, AttributeError, IndexError):
                 return False
             if content:
@@ -729,7 +729,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 {"role": "user", "content": message},
                 {"role": "assistant", "content": full_response},
             ],
-            "api_calls": 1, "tools": [], "proxy_error": upstream_failed or not full_response,
+            "api_calls": 1, "tools": [], **ending.settle(full_response, safe_proxy_url_for_log(proxy_url)),
             "history_offset": len(history),
             "session_id": session_id,
             "response_previewed": _stream_consumer is not None and bool(full_response),

@@ -66,6 +66,12 @@ def test_a_follow_on_turn_over_the_session_limit_posts_no_limit_notice(posted):
 
 
 @pytest.mark.platforms('posix')
+@pytest.mark.parametrize('scenario', ['streamed-error', 'bare-error', 'error-as-content', 'hermes-failure-copy'])
+def test_a_proxy_stream_that_ends_in_an_error_logs_the_cause(posted, scenario):
+    assert LEAK in posted('proxy')[scenario]['log']
+
+
+@pytest.mark.platforms('posix')
 @pytest.mark.parametrize('mode, scenario', [('agent', 'closed-401'), ('proxy', 'error-as-content')])
 def test_a_route_that_is_not_a_public_comment_still_gets_the_error(posted, mode, scenario):
     """The operator's own ``log`` route: the review and the provider's words, no neutral line."""

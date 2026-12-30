@@ -1008,6 +1008,7 @@ ClawRouter 需要在 Base 或 Solana 上有 USDC 充值的钱包用于支付。�
 | [DeepSeek](https://deepseek.com) | `https://api.deepseek.com/v1` | DeepSeek 模型 |
 | [Fireworks AI](https://fireworks.ai) | `https://api.fireworks.ai/inference/v1` | 快速开源模型托管 |
 | [GMI Cloud](https://www.gmicloud.ai/) | `https://api.gmi-serving.com/v1` | 托管 OpenAI 兼容推理 |
+| [AMD Token Lab](https://notebooks.amd.com/tokenlab) | `https://api.tokenlab.amd.com/v1` | 在 AMD Instinct GPU 上运行的开源模型，面向 AMD AI 开发者计划成员；也可安装目录插件 `amd-tokenlab-provider` |
 | [Cerebras](https://cerebras.ai) | `https://api.cerebras.ai/v1` | 晶圆级芯片推理 |
 | [Mistral AI](https://mistral.ai) | `https://api.mistral.ai/v1` | Mistral 模型 |
 | [OpenAI](https://openai.com) | `https://api.openai.com/v1` | 直连 OpenAI |

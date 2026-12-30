@@ -474,6 +474,17 @@ plugins:
             "openai/gpt-4o-mini", "anthropic/claude-3-5-haiku",
         })
 
+    @pytest.mark.parametrize("flag", ["provider", "model", "agent_id", "profile", "task"])
+    def test_a_quoted_override_flag_means_what_it_says(self, tmp_path, monkeypatch, flag):
+        from agent.plugin_llm import _resolve_trust_policy
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        for value, allowed in (("false", False), ("off", False), ("0", False), ("true", True), ("yes", True)):
+            (tmp_path / "config.yaml").write_text(
+                f'plugins:\n  entries:\n    my-plugin:\n      llm:\n        allow_{flag}_override: "{value}"\n',
+                encoding="utf-8")
+            assert getattr(_resolve_trust_policy("my-plugin"), f"allow_{flag}_override") is allowed, value
+
     def test_missing_plugin_entry_yields_default_deny(self, tmp_path, monkeypatch):
         from agent.plugin_llm import _resolve_trust_policy
 

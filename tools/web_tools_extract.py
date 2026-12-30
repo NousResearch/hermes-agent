@@ -27,31 +27,43 @@ _EXTRACT_BACKENDS_HINT = "firecrawl, tavily, keenable, exa, or parallel."
 _INVALID_ITEM_ERROR = (
     "Invalid URL item at index {}: expected a URL string or an object with a string 'url' or 'href' field"
 )
-_CLOUDFLARE_INTERSTITIAL_ERROR = "Cloudflare challenge page prevented content extraction"
+_CHALLENGE_PAGE_ERROR = (
+    "Blocked by anti-bot verification: the site answered with a challenge page instead of its content, "
+    "so nothing was read. Extracting this URL again will likely meet the same page; use another source."
+)
+# A challenge page is a few lines of text; a longer body is a real page that mentions one.
+_CHALLENGE_PAGE_MAX_CHARS = 2000
+# Whole titles only a challenge page has: Cloudflare (en, zh-CN) and its block page, PerimeterX/HUMAN, Imperva.
+# "Access Denied" and "Are you a robot?" are not here: ordinary short pages carry them too.
+_CHALLENGE_TITLES = frozenset({
+    "just a moment...", "just a moment…", "请稍候…", "attention required! | cloudflare",
+    "access to this page has been denied", "access to this page has been denied.", "pardon our interruption",
+    "pardon our interruption...",
+})
+# Challenge text for backends that drop or rewrite the title. Two must match, outside quotation marks, in a very short
+# body: a help page quotes them and explains them.
+_CHALLENGE_PHRASES_MAX_CHARS = 600
+_QUOTED_RE = re.compile(r"""(?<!\w)["“'‘«`][^"”'’»`\n]{0,200}["”'’»`]""")
+_CHALLENGE_PHRASES = (
+    "performing security verification", "verifying you are human", "verify you are human",
+    "checking your browser before accessing", "checking if the site connection is secure",
+    "enable javascript and cookies to continue", "needs to review the security of your connection",
+    "sorry, you have been blocked", "made us think you were a bot", "unusual traffic from your computer network",
+    "unusual activity from your computer network", "let us know you're not a robot",
+)
 
 
-def _is_cloudflare_interstitial(result: dict) -> bool:
-    """Recognize Cloudflare's empty ``Just a moment...`` markdown response.
-
-    Some extract backends parse the challenge title but reduce its body to a
-    Markdown heading marker. Requiring both signals avoids rejecting a real page
-    which merely happens to use the same phrase in its title.
-    """
-    title = result.get("title")
-    content = result.get("raw_content") or result.get("content")
-    if not isinstance(title, str) or not isinstance(content, str):
-        return False
-    normalized_title = re.sub(r"\s+", " ", title).strip().casefold().rstrip(".")
-    return normalized_title == "just a moment" and not content.strip(" \t\r\n#")
-
-
-def _mark_cloudflare_interstitials(results: List[dict]) -> None:
-    """Turn successful-looking Cloudflare challenge pages into per-URL failures."""
+def _mark_challenge_pages(results: list[dict]) -> None:
+    """Turn anti-bot challenge pages, which backends report as a normal success, into per-URL errors, so the
+    model learns the page was not read and the challenge is never cached as its content."""
     for result in results:
-        if isinstance(result, dict) and not result.get("error") and _is_cloudflare_interstitial(result):
-            result["content"] = ""
-            result["raw_content"] = ""
-            result["error"] = _CLOUDFLARE_INTERSTITIAL_ERROR
+        content = result.get("raw_content") or result.get("content") or ""
+        if result.get("error") or not isinstance(content, str) or len(content) > _CHALLENGE_PAGE_MAX_CHARS:
+            continue
+        title = " ".join(str(result.get("title") or "").split()).casefold()
+        body = _QUOTED_RE.sub("", content.casefold()) if len(content) <= _CHALLENGE_PHRASES_MAX_CHARS else ""
+        if title in _CHALLENGE_TITLES or sum(phrase in body for phrase in _CHALLENGE_PHRASES) >= 2:
+            result.update(content="", raw_content="", error=_CHALLENGE_PAGE_ERROR)
 
 
 def _web_extract_url(value: Any) -> Optional[str]:
@@ -232,7 +244,6 @@ async def _fetch_with_rescue(provider, fetch_urls: list[str], format: Optional[s
             raise
         failed = [_result_entry(u, str(exc)) for u in fetch_urls]
         return await asyncio.to_thread(_rescue_extract, provider.name, fetch_urls, failed), True
-    _mark_cloudflare_interstitials(results)
     if _backend_failed_whole_batch(results) and _rescue_eligible(provider):
         return await asyncio.to_thread(_rescue_extract, provider.name, fetch_urls, results), True
     return results, False
@@ -280,6 +291,7 @@ async def _dispatch_extract(provider, fetch_urls: list[str], format: Optional[st
     Rescued batches are never cached."""
     from tools.web_result_cache import extract_cache_put, extract_cache_record_final_url
     results, rescued = await _fetch_with_rescue(provider, fetch_urls, format)
+    _mark_challenge_pages(results)  # after the rescue decision: the site refused, so no other service gets the URL
     requested = set(fetch_urls)
     results = await _gate_final_urls(results, requested)
     if rescued:

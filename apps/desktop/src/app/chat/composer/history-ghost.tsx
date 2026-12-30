@@ -5,6 +5,7 @@ import { hasCredentialShape } from '@/lib/browser-client-log-redaction'
 import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
 import { deriveUserHistory } from '@/store/composer-input-history'
 import { $gatewaySocketStates } from '@/store/gateway-socket-states'
+import { isReactionWrite } from '@/store/reaction-update'
 
 import { completionOwner } from './hooks/completion-route'
 import {
@@ -156,7 +157,8 @@ function onlyRepliesChanged(next: readonly ChatMessage[], prev?: readonly ChatMe
     if (next[i] === prev[i]) {
       continue
     }
-    if (next[i]?.role === 'user' || prev[i]?.role === 'user') {
+    // A deferred reaction may share a batch with an in-place prompt edit.
+    if (next[i]?.role === 'user' || prev[i]?.role === 'user' || next[i]?.reactions !== prev[i]?.reactions) {
       return false
     }
     changed = true
@@ -233,7 +235,7 @@ export function HistoryGhost({
     const offForget = onPromptHistoryForget(schedule)
     // A rewind can invalidate the hint without moving the caret.
     const offMessages = $messages.listen((next, prev) => {
-      if (hasMatch && frame === undefined && !onlyRepliesChanged(next, prev)) {
+      if (hasMatch && frame === undefined && !isReactionWrite(next, prev) && !onlyRepliesChanged(next, prev)) {
         schedule()
       }
     })

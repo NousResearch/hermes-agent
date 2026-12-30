@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { ChatMessage } from '@/lib/chat-messages'
+import { isReactionWrite } from '@/store/reaction-update'
 import { recordAgentReaction } from '@/store/reactions-local'
 import { setMessages } from '@/store/session'
 
@@ -45,6 +47,17 @@ const reactionEvent = (overrides: Partial<GatewayEventContext> = {}): GatewayEve
     ...overrides
   }) as unknown as GatewayEventContext
 
+function reactTo(messages: ChatMessage[]) {
+  let next = messages
+  vi.mocked(setMessages).mockImplementationOnce(update => {
+    next = typeof update === 'function' ? update(messages) : update
+  })
+  expect(handleDesktopBridgeEvent(reactionEvent())).toBe(true)
+  expect(setMessages).toHaveBeenCalledTimes(1)
+  expect(isReactionWrite(next, messages)).toBe(false)
+  return next
+}
+
 describe('message.reaction bridge session scope', () => {
   beforeEach(() => {
     vi.mocked(setMessages).mockClear()
@@ -68,34 +81,17 @@ describe('message.reaction bridge session scope', () => {
   })
 
   it('an active event stamps row id and reactions onto the optimistic bubble', () => {
-    expect(handleDesktopBridgeEvent(reactionEvent())).toBe(true)
-    expect(setMessages).toHaveBeenCalledTimes(1)
-
-    const updater = vi.mocked(setMessages).mock.calls[0][0]
-
-    if (typeof updater !== 'function') {
-      throw new Error('expected an updater function')
-    }
-
-    const optimistic = { id: 'm1', role: 'assistant', rowId: undefined }
-    const next = updater([optimistic] as never)
+    const optimistic: ChatMessage = { id: 'm1', role: 'assistant', parts: [] }
+    const next = reactTo([optimistic])
 
     expect(next).toEqual([{ ...optimistic, rowId: 4242, reactions: AGENT_THUMBS_UP }])
     expect(recordAgentReaction).toHaveBeenCalledWith(4242, AGENT_THUMBS_UP, 'conn:conn-a::default')
   })
 
   it('an active event matches the byRowId leg without touching optimistic rows', () => {
-    expect(handleDesktopBridgeEvent(reactionEvent())).toBe(true)
-
-    const updater = vi.mocked(setMessages).mock.calls[0][0]
-
-    if (typeof updater !== 'function') {
-      throw new Error('expected an updater function')
-    }
-
-    const durable = { id: 'm1', role: 'assistant', rowId: 4242 }
-    const optimistic = { id: 'm2', role: 'assistant', rowId: undefined }
-    const next = updater([durable, optimistic] as never)
+    const durable: ChatMessage = { id: 'm1', role: 'assistant', parts: [], rowId: 4242 }
+    const optimistic: ChatMessage = { id: 'm2', role: 'assistant', parts: [] }
+    const next = reactTo([durable, optimistic])
 
     expect(next[0]).toEqual({ ...durable, reactions: AGENT_THUMBS_UP })
     expect(next[1]).toBe(optimistic)

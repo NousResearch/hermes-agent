@@ -1,12 +1,15 @@
 import { useStore } from '@nanostores/react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { batch } from 'nanostores'
 import { useRef } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { HermesGateway } from '@/hermes'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { $composerAutopredict, setComposerAutopredict } from '@/store/composer-autopredict'
+import { $gateway } from '@/store/gateway'
 import { noteGatewaySocketState } from '@/store/gateway-socket-states'
+import { toggleMessageReaction } from '@/store/reactions'
 import { $messages } from '@/store/session'
 
 import { HistoryGhost, useHistorySuggestion } from './history-ghost'
@@ -226,6 +229,83 @@ it('keeps the hint without looking up history again on assistant deltas', async 
     await nextFrame()
   }
   expect(read).not.toHaveBeenCalled()
+  expect(screen.queryByText('er bend')).not.toBeNull()
+})
+
+it('keeps the hint without scanning history on a tapback or its confirmation', async () => {
+  const { source } = await paintRiverHint()
+  const extract = vi.spyOn(await import('@/lib/chat-messages'), 'chatMessageText')
+  const { promise, resolve } = Promise.withResolvers<{ reactions: []; row_id: number }>()
+  const request = vi.fn(() => promise)
+  vi.spyOn($gateway, 'get').mockReturnValue({ request } as unknown as HermesGateway)
+
+  let pending!: Promise<void>
+  act(() => {
+    pending = toggleMessageReaction(source, '👍', 'user', 'test-session')
+  })
+  await nextFrame()
+  expect($messages.get()[0]?.reactions).toHaveLength(1)
+  expect(extract).not.toHaveBeenCalled()
+
+  await act(async () => {
+    resolve({ reactions: [], row_id: 7 })
+    await pending
+  })
+  await nextFrame()
+  expect($messages.get()[0]?.rowId).toBe(7)
+  expect(extract).not.toHaveBeenCalled()
+  expect(screen.queryByText('er bend')).not.toBeNull()
+})
+
+it('rechecks an edit published with reactions even when the parts array is reused', async () => {
+  const { editor, source } = await paintRiverHint()
+  source.parts[0]!.text = 'another prompt'
+  act(() => $messages.set([{ ...source, reactions: [] }]))
+  await nextFrame()
+  expect(screen.queryByText('er bend')).toBeNull()
+  expect(fireEvent.keyDown(editor, { key: 'Tab' })).toBe(true)
+})
+
+it('rechecks a prompt edit batched with a reaction on an assistant row', async () => {
+  const { editor, source } = await paintRiverHint()
+  const reply = { id: 'a', role: 'assistant', parts: [] } satisfies ChatMessage
+  $messages.set([source, reply])
+  await nextFrame()
+  const { updateMessageReactions } = await import('@/store/reaction-update')
+  act(() => {
+    batch(() => {
+      source.parts[0]!.text = 'another prompt'
+      $messages.set([source, reply])
+      updateMessageReactions(rows => rows.map(row => (row === reply ? { ...row, reactions: [] } : row)))
+    })
+  })
+  await nextFrame()
+  expect(screen.queryByText('er bend')).toBeNull()
+  expect(fireEvent.keyDown(editor, { key: 'Tab' })).toBe(true)
+})
+
+it('keeps the hint on agent reactions to a live or persisted user message', async () => {
+  const { handleDesktopBridgeEvent } =
+    await import('@/app/session/hooks/use-message-stream/gateway-event/desktop-bridge')
+  await paintRiverHint()
+  const extract = vi.spyOn(await import('@/lib/chat-messages'), 'chatMessageText')
+  const event = {
+    event: { type: 'message.reaction', connectionId: 'local', profile: 'default' },
+    isActiveEvent: true,
+    fromActiveSource: () => true,
+    payload: { row_id: 42, role: 'user', reactions: [] }
+  } as unknown as Parameters<typeof handleDesktopBridgeEvent>[0]
+
+  for (let i = 0; i < 2; i++) {
+    const before = $messages.get()[0]
+    act(() => {
+      handleDesktopBridgeEvent(event)
+    })
+    await nextFrame()
+    expect($messages.get()[0]).not.toBe(before)
+    expect($messages.get()[0]?.rowId).toBe(42)
+    expect(extract).not.toHaveBeenCalled()
+  }
   expect(screen.queryByText('er bend')).not.toBeNull()
 })
 

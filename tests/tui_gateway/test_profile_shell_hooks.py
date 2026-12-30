@@ -178,3 +178,27 @@ def test_a_later_session_build_frees_the_tools_of_a_guard_that_left_the_config(b
             build(f'freed-{n}')
             assert blocked(home) is None
     assert not (home / 'ran-launch').exists()
+
+
+def test_a_session_build_that_read_an_older_config_keeps_a_new_guards_block(build_agent, monkeypatch):
+    """The guard is saved, and another session built, between this build's config read and its hook sync."""
+    from agent import shell_hooks
+    monkeypatch.delenv('HERMES_ACCEPT_HOOKS')
+    add_profile, build = build_agent
+    home = add_profile('launch')
+    config = home / 'config.yaml'
+    with_guard = config.read_text(encoding='utf-8')
+    config.write_text(yaml.safe_dump({**yaml.safe_load(with_guard), 'hooks': {}}), encoding='utf-8')
+    register = shell_hooks.register_from_config
+
+    def overtaken(cfg, **kwargs):
+        monkeypatch.setattr(shell_hooks, 'register_from_config', register)
+        config.write_text(with_guard, encoding='utf-8')
+        build('newer')
+        assert 'not approved for this profile' in blocked(home)
+        return register(cfg, **kwargs)
+
+    monkeypatch.setattr(shell_hooks, 'register_from_config', overtaken)
+    with serving(home):
+        build('older')
+        assert 'not approved for this profile' in blocked(home)

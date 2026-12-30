@@ -1285,6 +1285,7 @@ def multiplexer_liveness_for_profile(profile_dir: Path) -> Optional[tuple[int, d
     from gateway.host_topology import host_gateway_topology
     from hermes_cli.gateway import named_profile_served_by_running_multiplexer
     from hermes_cli.gateway_multiplex_served import live_default_gateway_pid
+    from hermes_cli.profiles import profile_is_standalone
     from hermes_constants import get_default_hermes_root
     # The roster is matched by NAME, and the multiplexer only serves ``<default root>/profiles/<name>``:
     # a profile directory copied to another root (sandbox, restore-from-backup) keeps the name but is
@@ -1298,8 +1299,7 @@ def multiplexer_liveness_for_profile(profile_dir: Path) -> Optional[tuple[int, d
     if topology is not None and topology.serves(name):
         pid: Optional[int] = topology.pid
         launch_home = topology.home or launch_home
-    elif name != "default" and named_profile_served_by_running_multiplexer(name):
-        # Config-derived fallback for a record that predates ``served_profiles``.
+    elif name != "default" and not profile_is_standalone(profile_dir) and named_profile_served_by_running_multiplexer(name):
         pid = live_default_gateway_pid()
     else:
         return None

@@ -35,7 +35,7 @@ import { parseModelLoadWait, sessionFinishing, sessionModelThinking, sessionProv
 import { $showReasoning } from '@/store/reasoning-disclosure'
 import { $currentModel, $currentProvider } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
-import { type DraftingTool, sessionDraftingTool } from '@/store/tool-drafting'
+import { DRAFT_START_GRACE_MS, type DraftingTool, sessionDraftingTool } from '@/store/tool-drafting'
 import type { LocalModelLoadProgress } from '@/types/hermes'
 
 // A status line is scaffolding like any other — "Preparing edit…" while the model
@@ -237,20 +237,35 @@ const DRAFTING_REVEAL_MS = 200
  * it's rarer, slower, and explains a transcript that looks like it reset.
  */
 function useStatusHint(compacting: boolean, drafting: DraftingTool | null, providerWait: string): string {
-  const [revealed, setRevealed] = useState(false)
-  const name = drafting?.name ?? ''
+  // The draft each timer fired for, not a flag: another draft, or another chat's, starts from neither.
+  const [revealed, setRevealed] = useState<DraftingTool['since']>()
+  const [abandoned, setAbandoned] = useState<DraftingTool['closedAt']>()
+  const { closedAt, name = '', since } = drafting ?? {}
 
   useEffect(() => {
-    setRevealed(false)
-
     if (!name) {
       return
     }
 
-    const id = window.setTimeout(() => setRevealed(true), DRAFTING_REVEAL_MS)
+    const id = window.setTimeout(() => setRevealed(since), DRAFTING_REVEAL_MS)
+
+    return () => {
+      window.clearTimeout(id)
+      setRevealed(undefined)
+    }
+  }, [name, since])
+
+  // Its reply ended and the tool did not start: the call was dropped, so stop saying it is being written.
+  useEffect(() => {
+    if (closedAt === undefined) {
+      return
+    }
+
+    const left = closedAt + DRAFT_START_GRACE_MS - Date.now()
+    const id = window.setTimeout(() => setAbandoned(closedAt), Math.max(0, left))
 
     return () => window.clearTimeout(id)
-  }, [name])
+  }, [closedAt])
 
   if (compacting) {
     return COMPACTION_LABEL
@@ -260,7 +275,9 @@ function useStatusHint(compacting: boolean, drafting: DraftingTool | null, provi
     return providerWait
   }
 
-  return revealed && name ? toolDraftingLabel(name) : ''
+  const live = revealed === since && (closedAt === undefined || abandoned !== closedAt)
+
+  return live && name ? toolDraftingLabel(name) : ''
 }
 
 // A prompt and its answer, twice: the shape of the tail about to land.

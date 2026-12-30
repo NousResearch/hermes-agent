@@ -23,8 +23,9 @@ from agent.redact import (
 )
 
 
-NVAPI_KEY = "nvapi-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcdEFGH"
-NVAPI_PATTERN = r"nvapi-[A-Za-z0-9_-]{20,}"
+# A made-up vendor: these tests need a format that is not a built-in prefix.
+VENDOR_KEY = "acmek-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcdEFGH"
+VENDOR_PATTERN = r"acmek-[A-Za-z0-9_-]{20,}"
 
 
 @pytest.fixture(autouse=True)
@@ -38,13 +39,13 @@ def _clean_registry():
 
 
 def test_registered_pattern_masks_token():
-    assert not redact_mod.contains_secret_prefix(NVAPI_KEY)
-    assert register_redaction_patterns([NVAPI_PATTERN], source="test") == 1
-    assert redact_mod.contains_secret_prefix(f"key={NVAPI_KEY}")
-    out = redact_sensitive_text(f"connect failed: {NVAPI_KEY}", force=True)
-    assert NVAPI_KEY not in out
+    assert not redact_mod.contains_secret_prefix(VENDOR_KEY)
+    assert register_redaction_patterns([VENDOR_PATTERN], source="test") == 1
+    assert redact_mod.contains_secret_prefix(f"key={VENDOR_KEY}")
+    out = redact_sensitive_text(f"connect failed: {VENDOR_KEY}", force=True)
+    assert VENDOR_KEY not in out
     # Head/tail mask preserved for debuggability (same rule as built-ins).
-    assert "nvapi-" in out and "..." in out
+    assert "acmek-" in out and "..." in out
 
 
 
@@ -52,16 +53,16 @@ def test_registered_pattern_masks_token():
 
 
 def test_builtins_unaffected_by_registration():
-    register_redaction_patterns([NVAPI_PATTERN], source="test")
+    register_redaction_patterns([VENDOR_PATTERN], source="test")
     sk = "sk-proj-AbCdEf1234567890GhIjKl"
     out = redact_sensitive_text(f"key={sk}", force=True)
     assert sk not in out
 
 
 def test_invalid_regex_rejected():
-    assert register_redaction_patterns([r"nvapi-[unclosed"], source="test") == 0
-    out = redact_sensitive_text(f"x {NVAPI_KEY}", force=True)
-    assert NVAPI_KEY in out  # nothing registered
+    assert register_redaction_patterns([r"acmek-[unclosed"], source="test") == 0
+    out = redact_sensitive_text(f"x {VENDOR_KEY}", force=True)
+    assert VENDOR_KEY in out  # nothing registered
 
 
 def test_pattern_without_literal_prefix_rejected():
@@ -74,14 +75,14 @@ def test_pattern_without_literal_prefix_rejected():
 
 
 def test_duplicate_and_builtin_patterns_deduped():
-    assert register_redaction_patterns([NVAPI_PATTERN], source="test") == 1
-    assert register_redaction_patterns([NVAPI_PATTERN], source="test") == 0
+    assert register_redaction_patterns([VENDOR_PATTERN], source="test") == 1
+    assert register_redaction_patterns([VENDOR_PATTERN], source="test") == 0
     # A pattern already shipped in core is skipped too.
     builtin = redact_mod._PREFIX_PATTERNS[0]
     assert register_redaction_patterns([builtin], source="test") == 0
     # Same pattern twice in one call counts once.
     _reset_plugin_redaction_patterns()
-    assert register_redaction_patterns([NVAPI_PATTERN, NVAPI_PATTERN], source="test") == 1
+    assert register_redaction_patterns([VENDOR_PATTERN, VENDOR_PATTERN], source="test") == 1
 
 
 def test_non_string_and_empty_entries_skipped():
@@ -90,13 +91,13 @@ def test_non_string_and_empty_entries_skipped():
 
 
 def test_file_read_sentinel_uses_plugin_prefix_label():
-    register_redaction_patterns([NVAPI_PATTERN], source="test")
+    register_redaction_patterns([VENDOR_PATTERN], source="test")
     out = redact_sensitive_text(
-        f"api_base_key: {NVAPI_KEY}", force=True, file_read=True,
+        f"api_base_key: {VENDOR_KEY}", force=True, file_read=True,
     )
-    assert NVAPI_KEY not in out
+    assert VENDOR_KEY not in out
     # Non-reusable sentinel carries the vendor label, no secret bytes.
-    assert "«redacted:nvapi-…»" in out
+    assert "«redacted:acmek-…»" in out
 
 
 # ── PluginContext wiring ────────────────────────────────────────────────
@@ -113,7 +114,7 @@ def test_plugin_context_method_never_raises(monkeypatch):
     manager = plugins_mod.PluginManager()
     manifest = plugins_mod.PluginManifest(name="test-redactor")
     ctx = plugins_mod.PluginContext(manifest, manager)
-    assert ctx.register_redaction_patterns([NVAPI_PATTERN]) == 0
+    assert ctx.register_redaction_patterns([VENDOR_PATTERN]) == 0
 
 
 # ── Top-level alternation guard ─────────────────────────────────────────
@@ -164,11 +165,11 @@ def test_bounded_and_sibling_quantifiers_accepted():
 
 
 _SYNTHETIC_PLUGIN = f'''
-NVAPI_PATTERN = r"{NVAPI_PATTERN}"
+VENDOR_PATTERN = r"{VENDOR_PATTERN}"
 
 
 def register(ctx):
-    ctx.register_redaction_patterns([NVAPI_PATTERN])
+    ctx.register_redaction_patterns([VENDOR_PATTERN])
 '''
 
 
@@ -190,16 +191,16 @@ def test_plugin_register_end_to_end(tmp_path):
     demo.register(plugins_mod.PluginContext(manifest, manager))
 
     out = redact_sensitive_text(
-        f"NIM request failed: 401 for key {NVAPI_KEY}", force=True,
+        f"vendor request failed: 401 for key {VENDOR_KEY}", force=True,
     )
-    assert NVAPI_KEY not in out
-    assert "nvapi-" in out  # label survives for debuggability
+    assert VENDOR_KEY not in out
+    assert "acmek-" in out  # label survives for debuggability
 
 
 def test_registered_pattern_no_prose_false_positive(tmp_path):
     demo = _load_synthetic_plugin(tmp_path)
-    register_redaction_patterns([demo.NVAPI_PATTERN], source="test")
-    prose = "the nvapi-endpoint docs describe rate limits"
+    register_redaction_patterns([demo.VENDOR_PATTERN], source="test")
+    prose = "the acmek-endpoint docs describe rate limits"
     assert redact_sensitive_text(prose, force=True) == prose
 
 

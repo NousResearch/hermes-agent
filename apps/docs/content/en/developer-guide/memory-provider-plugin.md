@@ -568,6 +568,10 @@ hooks:
 
 ## Threading Contract
 
+**Reads and writes can overlap for the same session.** Hermes can call `prefetch()` on a `memory-prefetch-*` thread while `sync_turn()` is still running on a `mem-sync` worker. Protect shared state even within one instance.
+
+The gateway releases an evicted agent in the background. Its replacement can start reading the same store while the old agent drains pending writes. For example, two providers initialized on the same worker thread might get the same cached database connection. A separate lock on each provider cannot protect that connection. Use a connection per operation or a thread-safe pool, and ensure that shutting down one instance cannot close a connection the other is using.
+
 **`sync_turn()` MUST be non-blocking.** If your backend has latency (API calls, LLM processing), run the work in a daemon thread — spawned with `agent.memory_provider.spawn_context_thread`, never a bare `threading.Thread`. Agent isolation (the active `HERMES_HOME`, the per-turn secret scope) lives in `contextvars`, and a plain thread starts with an empty context: under multiplexed agents it would silently write into the *default* agent's store, and `get_secret()` fails closed there.
 
 ```python

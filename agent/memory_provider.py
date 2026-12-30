@@ -148,6 +148,12 @@ class CommittedScopeVersions:
 class MemoryProvider(ABC):
     """Abstract base class for memory providers.
 
+    Calls can overlap even for one session. A ``memory-prefetch-*`` thread can call
+    ``prefetch()`` while a ``mem-sync`` worker is still running ``sync_turn()``. During gateway
+    cache eviction, a replacement instance can start reading before the old instance
+    has finished writing. Protect mutable state within each instance and coordinate
+    access to any resources shared across instances.
+
     Multiplexing contract (#140058). One gateway process can serve several profiles, and each agent's
     ``MemoryManager`` owns its own provider instance, initialized for one profile. A provider must:
 

@@ -41,38 +41,48 @@ function PreviewRow({ item, children }: { item: AppPackDependency; children: Rea
   )
 }
 
-/** What the agent cannot work without, beside the button that adds it or starts its chat. */
+/** What the agent cannot work without, beside the button that adds it. */
 export function RequiredItems({ setup }: { setup: Setup }) {
   const copy = useMarketCopy()
-  const { managed, pack } = setup
-  const items = pack.items.filter(item => item.required)
+  const items = setup.items.filter(item => item.required)
   if (!items.length) {
     return null
   }
   return (
     <section className="market-required">
       <h3>
-        {copy.required} <span className="market-quiet">{pack.progress(items) ?? items.length}</span>
+        {copy.required} <span className="market-quiet">{items.length}</span>
       </h3>
-      <ul className={managed ? 'app-pack' : 'market-rows'}>
-        {items.map(item => {
-          const name = item.kind === 'env' ? <code dir="ltr">{item.name}</code> : <strong>{itemTitle(item)}</strong>
-          const lead = (
-            <>
-              {name}
-              <span className="market-quiet">{copy[item.kind]}</span>
-            </>
-          )
-          return managed ? (
-            pack.row(item, lead)
-          ) : (
-            <PreviewRow item={item} key={`${item.kind}:${item.name}`}>
-              {lead}
-            </PreviewRow>
-          )
-        })}
+      <ul className="market-rows">
+        {items.map(item => (
+          <PreviewRow item={item} key={`${item.kind}:${item.name}`}>
+            {item.kind === 'env' ? <code dir="ltr">{item.name}</code> : <strong>{itemTitle(item)}</strong>}
+            <span className="market-quiet">{copy[item.kind]}</span>
+          </PreviewRow>
+        ))}
       </ul>
     </section>
+  )
+}
+
+/** The setup of an added copy: a card for each item, what it requires first. */
+export function SetupTasks({ setup, items }: { setup: Setup; items: Setup['items'] }) {
+  const labels = useAppPackCopy()
+  const { pack } = setup
+  const groups = [
+    { title: labels.requiredSetup, rows: items.filter(item => item.required) },
+    { title: labels.optionalSetup, rows: items.filter(item => !item.required) }
+  ]
+  return groups.map(
+    ({ title, rows }) =>
+      rows.length > 0 && (
+        <section className="market-text app-pack" key={title}>
+          <h3>
+            {title} <span className="market-quiet">{pack.progress(rows)}</span>
+          </h3>
+          <ul className="market-setup-list">{rows.map(pack.card)}</ul>
+        </section>
+      )
   )
 }
 
@@ -82,11 +92,10 @@ const byName = (item: AppPackDependency) => ({
   hint: item.description || undefined
 })
 
-/** The optional plugins, connectors, servers and keys. An added copy sets them up here. */
+/** The optional plugins, connectors, servers and keys, before the agent is added. */
 export function OptionalSetup({ setup }: { setup: Setup }) {
   const copy = useMarketCopy()
   const labels = useAppPackCopy()
-  const { managed, pack } = setup
   const cards = [
     { kind: 'plugin', title: copy.optionalPlugins, info: copy.about.plugins },
     { kind: 'connector', title: copy.connectors, info: undefined },
@@ -124,25 +133,11 @@ export function OptionalSetup({ setup }: { setup: Setup }) {
   }
 
   return cards.map(({ kind, title, info }) => {
-    const items = pack.items.filter(item => item.kind === kind && !item.required)
+    const items = setup.items.filter(item => item.kind === kind && !item.required)
     return (
       items.length > 0 && (
-        <SectionCard
-          defaultOpen={managed}
-          info={info}
-          key={kind}
-          title={title}
-          value={pack.progress(items) ?? items.length}
-        >
-          {managed ? (
-            <ul className="app-pack">
-              {items.map(item =>
-                pack.row(item, kind === 'plugin' ? <PluginIdentity item={item} /> : <strong>{itemTitle(item)}</strong>)
-              )}
-            </ul>
-          ) : (
-            preview(kind, items)
-          )}
+        <SectionCard info={info} key={kind} title={title} value={items.length}>
+          {preview(kind, items)}
         </SectionCard>
       )
     )
@@ -157,7 +152,7 @@ interface RoutinesProps {
   setBusy: (busy: boolean) => void
 }
 
-export function RoutinesCard({ recipe, installed, setup, busy, setBusy }: RoutinesProps) {
+export function Routines({ recipe, installed, setup, busy, setBusy }: RoutinesProps) {
   const copy = useMarketCopy()
   const words = useScheduleWords()
   const { routines } = recipe
@@ -165,9 +160,10 @@ export function RoutinesCard({ recipe, installed, setup, busy, setBusy }: Routin
     return null
   }
   const owner = installed && setup.owner
-  return (
-    <SectionCard defaultOpen={Boolean(owner)} title={copy.scheduled} value={routines.length}>
-      {owner ? (
+  if (owner) {
+    return (
+      <section className="market-text app-pack">
+        <h3>{copy.scheduled}</h3>
         <MarketRoutines
           busy={busy}
           key={JSON.stringify([owner.connectionId, owner.profile])}
@@ -175,18 +171,21 @@ export function RoutinesCard({ recipe, installed, setup, busy, setBusy }: Routin
           owner={owner}
           routines={routines}
         />
-      ) : (
-        <ul className="market-rows">
-          {routines.map(job => (
-            <li key={job.id}>
-              <strong>{job.name}</strong>
-              <span className="market-type">{copy.paused}</span>
-              <p>{scheduleLabel(job.schedule, words)}</p>
-              {job.description && <p>{job.description}</p>}
-            </li>
-          ))}
-        </ul>
-      )}
+      </section>
+    )
+  }
+  return (
+    <SectionCard title={copy.scheduled} value={routines.length}>
+      <ul className="market-rows">
+        {routines.map(job => (
+          <li key={job.id}>
+            <strong>{job.name}</strong>
+            <span className="market-type">{copy.paused}</span>
+            <p>{scheduleLabel(job.schedule, words)}</p>
+            {job.description && <p>{job.description}</p>}
+          </li>
+        ))}
+      </ul>
     </SectionCard>
   )
 }

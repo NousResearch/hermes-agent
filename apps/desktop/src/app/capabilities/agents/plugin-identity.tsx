@@ -44,6 +44,8 @@ const PLUGINS = new Map<string, PluginProfile>([
 export const itemTitle = (item: AppPackDependency) =>
   item.title || (item.kind === 'plugin' ? catalogLabel(item.name) : item.name)
 
+export const pluginLogo = (name: string) => PLUGINS.get(name)?.mark
+
 /** A plugin's logo, name and type. `hint` is what its author says about it. */
 export function PluginIdentity({ item, hint }: { item: AppPackDependency; hint?: string }) {
   const copy = useMarketCopy()

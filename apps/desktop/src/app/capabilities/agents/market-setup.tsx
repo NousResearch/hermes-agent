@@ -172,7 +172,7 @@ export function useMarketSetup(
   const data = enabled && !query.isError ? query.data : undefined
   const { legacy, pinned, waiting, failed } = setupAvailability()
   const current = setupItems(recipe, data, owner)
-  const { update, candidates, additions, pending, preview } = reviewUpdate()
+  const { update, candidates, additions, preview } = reviewUpdate()
   const items = [...current, ...additions]
   const { remember, present, retry } = useDecisions(owner, id, items)
   const approveUnsupported = unsupportedApprove === hashKey(key)
@@ -225,7 +225,7 @@ export function useMarketSetup(
       )
     })
     const preview = update && updatePreview(update, !pending, recipe.routines)
-    return { update, candidates, additions, pending, preview }
+    return { update, candidates, additions, preview }
   }
 
   function setupAvailability() {
@@ -471,7 +471,7 @@ export function useMarketSetup(
     guides:
       managed &&
       guidance.map(item => (
-        <section key={decisionKey(item)}>
+        <section className="market-card market-guide" key={decisionKey(item)}>
           <h4>
             {labels.needsConsent} · {item.title || item.name}
           </h4>
@@ -483,7 +483,11 @@ export function useMarketSetup(
           </code>
         </section>
       )),
-    pendingUpdate: pending,
+    /** What this copy needs, and apart from it what only its update needs. */
+    items: pack.items.slice(0, current.length),
+    updateItems: pack.items.slice(current.length),
+    /** The release this copy runs. */
+    installedVersion: owner ? data?.version : undefined,
     warnings: notice?.route === hashKey(key) ? notice.warnings : [],
     waiting,
     failed,

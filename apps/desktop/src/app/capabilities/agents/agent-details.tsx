@@ -8,7 +8,7 @@ import { SHEET_INSET, SheetDescription, SheetTitle } from '@/components/ui/sheet
 import { useI18n } from '@/i18n'
 import { errorPageText } from '@/lib/error-page-text'
 import { ExternalLink } from '@/lib/external-link'
-import { CheckCircle2 } from '@/lib/icons'
+import { AlertTriangle, CheckCircle2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { $agentStarters, agentStartersKey, setAgentStarters } from '@/store/agent-starters'
 
@@ -20,21 +20,31 @@ import { AddFooter, CopyFooter } from './agent-footer'
 import { useAppPackCopy } from './app-pack-copy'
 import { AgentNameTaken, type AgentRecipe, profileIdFor, suggestedName } from './catalog'
 import { useMarketCopy } from './market-copy'
+import { RemovedRoutines } from './market-routines'
 import { useMarketSetup } from './market-setup'
 import { ModelKeyOption } from './model-key-option'
 import { type AgentName, NameDialog } from './name-dialog'
+import { itemTitle } from './plugin-identity'
 import { ChipList, SectionCard } from './section-card'
-import { OptionalSetup, RequiredItems, RoutinesCard } from './setup-cards'
+import { OptionalSetup, RequiredItems, Routines, SetupTasks } from './setup-cards'
 import { StarterChips } from './starter-chips'
 import { ToolAccess } from './tool-access'
+import { useUpdateReview } from './update-review'
 import type { useMarketAgents } from './use-market-agents'
 
 const TIER_TONE = { official: 'default', verified: 'success', community: 'muted' } as const
 
-function Header({ recipe }: { recipe: AgentRecipe }) {
+interface HeaderProps {
+  recipe: AgentRecipe
+  version?: string
+  installed: boolean
+}
+
+function Header({ recipe, version, installed }: HeaderProps) {
   const copy = useMarketCopy()
+  const pack = useAppPackCopy()
   const { t } = useI18n()
-  const { author, imageUrl, name, tier, version } = recipe
+  const { author, imageUrl, name, tier } = recipe
   return (
     <header className={cn('market-head', SHEET_INSET.x)}>
       <div aria-hidden className="market-avatar">
@@ -50,6 +60,7 @@ function Header({ recipe }: { recipe: AgentRecipe }) {
             {t.catalog.tierLabels[tier]}
           </Badge>
           {version && <bdi>v{version}</bdi>}
+          {installed && <Badge variant="muted">{pack.installed}</Badge>}
         </div>
       </div>
     </header>
@@ -130,7 +141,7 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
   const [naming, setNaming] = useState({ open: false, taken: true })
   const [refused, setRefused] = useState<string[]>([])
   const [error, setError] = useState<string>()
-  const [warnings, setWarnings] = useState<string[]>([])
+  const [warnings, setWarnings] = useState<Record<string, string[]>>({})
   const [useKey, setUseKey] = useState(false)
   const scroll = useRef<HTMLDivElement>(null)
   const primary = useRef<HTMLButtonElement>(null)
@@ -150,6 +161,16 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
   const installed = copies.find(row => row.name === selected) ?? copies[0]
   const starters = useStarters(recipe, installed, market.connectionId)
   const setup = useMarketSetup(recipe, installed?.name, market, busy, setBusy)
+  const { recalled } = installed ?? {}
+  const setupItems = recalled ? [] : setup.items
+  const review = useUpdateReview(
+    recalled ? { ...setup.pack, update: undefined } : setup.pack,
+    setup.updateItems.map(itemTitle),
+    <>
+      <SetupTasks items={setup.updateItems} setup={setup} />
+      {setup.guides}
+    </>
+  )
   const names = [
     ...market.names,
     ...refused,
@@ -168,14 +189,15 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
     // The button is disabled while it works, which drops the focus it had.
     requestAnimationFrame(() => {
       if (document.activeElement === document.body) {
-        primary.current?.focus({ preventScroll: true })
+        // Something still to set up can have taken the button away.
+        const target = primary.current ?? scroll.current?.closest<HTMLElement>('[role=dialog]')
+        target?.focus({ preventScroll: true })
       }
     })
   }
 
   function show(name: string) {
     setSelected(name)
-    setWarnings([])
     setError(undefined)
     if (scroll.current) {
       scroll.current.scrollTop = 0
@@ -196,7 +218,7 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
       setAgentStarters(market.connectionId, result.name, recipe.starters)
       setCreated(rows => [...rows, { id: recipe.id, name: result.name, display_name: title }])
       show(result.name)
-      setWarnings(result.warnings)
+      setWarnings(all => ({ ...all, [result.name]: result.warnings }))
       setUseKey(false)
       setNaming(old => ({ ...old, open: false }))
     } catch (reason) {
@@ -272,17 +294,21 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
         />
       )
     }
+    if (review?.open) {
+      return review.footer
+    }
     return (
       <CopyFooter
         another={another}
         busy={busy}
+        canChat={!recalled && !setupItems.some(item => item.required && setup.pack.isUnset(item))}
         copies={copies}
         copyName={copyName}
         installed={installed}
         market={market}
         notes={
           <>
-            {warnings.map(warning => (
+            {warnings[installed.name]?.map(warning => (
               <p key={warning} role="status">
                 {warning}
               </p>
@@ -294,7 +320,7 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
                   {copy.offNote(item.title || item.name, connections.page.title)}
                 </p>
               ))}
-            <RequiredItems setup={setup} />
+            {!setup.managed && <RequiredItems setup={setup} />}
           </>
         }
         onAnother={() => askName(suggestion.title !== recipe.name)}
@@ -313,7 +339,6 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
                 )}
               </p>
             )}
-            {setup.failed && !setup.outdated && <div className="app-pack">{setup.pack.status}</div>}
             {failure}
           </>
         }
@@ -321,29 +346,68 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
     )
   }
 
+  /** What an added copy still needs, or why the catalog removed it. It leads the sheet. */
+  function renderCopy() {
+    if (!installed) {
+      return null
+    }
+    if (recalled) {
+      return (
+        <>
+          <div className="market-recall" role="alert">
+            <AlertTriangle aria-hidden />
+            <div>
+              <strong>{pack.recalled}</strong>
+              <p>{recalled}</p>
+              <p>{installed.recalled_paused ? copy.recalledRoutines : copy.recalledSkills}</p>
+            </div>
+          </div>
+          {setup.owner && <RemovedRoutines owner={setup.owner} />}
+        </>
+      )
+    }
+    return (
+      <>
+        {review?.trigger}
+        {setup.warnings.length > 0 && (
+          <div className="market-card market-update">
+            {setup.warnings.map(warning => (
+              <p key={warning} role="status">
+                {warning}
+              </p>
+            ))}
+          </div>
+        )}
+        {setup.managed && (
+          <>
+            <SetupTasks items={setupItems} setup={setup} />
+            {!review?.open && setup.guides}
+            {(setup.failed || setupItems.length > 0 || setup.pack.failure) && !setup.outdated && (
+              <div className="app-pack">{setup.pack.status}</div>
+            )}
+          </>
+        )}
+        <Routines busy={busy} installed={installed} recipe={recipe} setBusy={setBusy} setup={setup} />
+      </>
+    )
+  }
+
   return (
     <>
       <div className="market-scroll" data-sheet-scroll="" ref={scroll}>
-        <Header recipe={recipe} />
-        <div className={cn('market-body', SHEET_INSET.x)}>
-          {installed?.recalled && (
-            <div className="market-card market-recall" role="alert">
-              <strong>{copy.recalled(copyName(installed))}</strong>
-              <p>{installed.recalled}</p>
-              <p>{installed.recalled_paused ? copy.recalledPaused : copy.recalledChat}</p>
-            </div>
-          )}
-          {(setup.pack.update || setup.pendingUpdate || setup.warnings.length > 0) && (
-            <div className="market-card market-update app-pack">
-              {setup.pendingUpdate && <p>{copy.requiredUpdate}</p>}
-              {setup.pack.update}
-              {setup.warnings.map(warning => (
-                <p key={warning} role="status">
-                  {warning}
-                </p>
-              ))}
-            </div>
-          )}
+        <Header
+          installed={Boolean(installed)}
+          recipe={recipe}
+          version={
+            installed && !created.some(row => row.name === installed.name)
+              ? (installed.version ?? setup.installedVersion)
+              : recipe.version
+          }
+        />
+        {review?.open && <div className={cn('market-body', SHEET_INSET.x)}>{review.body}</div>}
+        {/* Hidden, not removed: a half-typed key and the open cards are still there afterwards. */}
+        <div className={cn('market-body', SHEET_INSET.x)} hidden={review?.open}>
+          {renderCopy()}
           <TextCard title={t.catalog.about}>
             <SheetDescription>{recipe.description}</SheetDescription>
             <SourceLinks recipe={recipe} />
@@ -379,15 +443,10 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
               <p className="market-instructions">{recipe.instructions}</p>
             </SectionCard>
           )}
-          <OptionalSetup key={`setup:${installed?.name}`} setup={setup} />
-          <RoutinesCard busy={busy} installed={installed} recipe={recipe} setBusy={setBusy} setup={setup} />
+          {/* An older machine cannot set up an added copy. Its items then only say what the agent declares. */}
+          {(!installed || !setup.managed) && !recalled && <OptionalSetup setup={setup} />}
+          {!installed && <Routines busy={busy} recipe={recipe} setBusy={setBusy} setup={setup} />}
           <ToolAccess granted={setup.toolsets} installed={Boolean(installed)} loading={setup.waiting} recipe={recipe} />
-          {setup.managed && (
-            <div className="app-pack">
-              {setup.guides}
-              {!setup.failed && setup.pack.items.length > 0 && setup.pack.status}
-            </div>
-          )}
         </div>
       </div>
       {renderFooter()}

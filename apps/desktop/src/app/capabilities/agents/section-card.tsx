@@ -39,17 +39,14 @@ interface SectionCardProps {
   value?: ReactNode
   /** Explains the title, from an icon beside it. */
   info?: string
-  /** Followed until the user opens or closes the card. */
-  defaultOpen?: boolean
   children: ReactNode
 }
 
 /** One collapsible card of the agent sheet. Its content stays mounted, so a half-typed key survives closing it. */
-export function SectionCard({ title, value, info, defaultOpen = false, children }: SectionCardProps) {
-  const [choice, setChoice] = useState<boolean>()
+export function SectionCard({ title, value, info, children }: SectionCardProps) {
+  const [open, setOpen] = useState(false)
   const id = useId()
   const routines = useRoutinesCopy()
-  const open = choice ?? defaultOpen
   return (
     <section className="market-card" data-open={open || undefined}>
       <div className="market-card-head">
@@ -59,7 +56,7 @@ export function SectionCard({ title, value, info, defaultOpen = false, children 
             aria-controls={`${id}-body`}
             aria-describedby={value === undefined ? undefined : `${id}-value`}
             aria-expanded={open}
-            onClick={() => setChoice(!open)}
+            onClick={() => setOpen(!open)}
             type="button"
           >
             {title}

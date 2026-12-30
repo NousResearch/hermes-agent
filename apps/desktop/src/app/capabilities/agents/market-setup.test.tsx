@@ -1,10 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
-import type { CatalogPluginReport, CatalogSetup } from '@/api/profiles'
+import type { CatalogPluginReport, CatalogRequirement, CatalogSetup } from '@/api/profiles'
 import * as hermes from '@/hermes'
 import { queryClient } from '@/lib/query-client'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -239,7 +239,7 @@ it.each(['Cancel', 'Escape'])('returns from another copy to the existing one wit
   }
   await waitFor(() => expect(nameBox()).toBeNull())
   expect(await button('Start chat')).toBeTruthy()
-  expect(screen.getByText('Added · copy-a')).toBeTruthy()
+  expect(screen.getByText('Installed')).toBeTruthy()
   await click('Add another copy')
   expect(nameBox()?.value).toBe(paper.title)
 })
@@ -559,6 +559,11 @@ it.each([true, false])(
       update: { ...release([row]), can_apply: false }
     }))
     check.mockRejectedValueOnce(new Error('422: Unprocessable Entity'))
+    if (!shared) {
+      // Only the update needs this pin, so its review is where it is set up.
+      expect((await button('Start chat')).disabled).toBe(false)
+      await click('Review update')
+    }
     await click('Configure')
     await screen.findByText('Applies only to copy-old.')
     expect(screen.queryByText(/^hermes /)).toBeNull()
@@ -619,14 +624,14 @@ it('requires a candidate-specific review and readback, then sends the reviewed u
   })
   await click('Review update')
   await screen.findByText('Routine · Weekly')
-  expect(screen.queryByText('Apply update')).toBeNull()
+  expect(screen.queryByText('Update this copy')).toBeNull()
   expect(screen.queryByText('Skip for now')).toBeNull()
   await click('Review plugin')
   await screen.findByText('Post cards')
   expect(apply).not.toHaveBeenCalled()
   await click('Install')
   await screen.findByText('1 of 1 set up')
-  await click('Apply update')
+  await click('Update this copy')
   await screen.findByText('Routine preserved')
   await waitFor(() => expect(screen.queryByText('Review update')).toBeNull())
   const target = { id, name: profile, expected_token: update.token }
@@ -661,12 +666,12 @@ it('refreshes a stale update without replaying apply or keeping the old confirma
     throw new Error('409: stale')
   })
   await click('Review update')
-  await click('Apply update')
+  await click('Update this copy')
   await screen.findByText('Couldn’t apply the update.')
-  expect(screen.queryByText('Apply update')).toBeNull()
+  expect(screen.queryByText('Update this copy')).toBeNull()
   expect(apply).toHaveBeenCalledExactlyOnceWith({ id, name: 'alpha', expected_token: 'before' })
   await click('Review update')
-  expect(await button('Apply update')).toBeTruthy()
+  expect(await button('Update this copy')).toBeTruthy()
 })
 
 it('uses the legacy Add shape only for plain agents on an older machine', async () => {
@@ -757,11 +762,11 @@ it('rejects another receipt, then retries without dropping unknown MCP disclosur
   await click('Try again')
   await screen.findByText('Notes server')
   const server = screen.getByText('Notes server').closest('li')!
-  // What the agent cannot work without is beside its chat button.
-  expect(server.closest('[data-sheet-footer]')).toBeTruthy()
+  expect(server.closest('section')?.querySelector('h3')?.textContent).toMatch(/^Required setup/)
   expect(within(server).getByText('Not checked')).toBeTruthy()
-  expect(screen.getByText('Credentials needed')).toBeTruthy()
-  expect(screen.getAllByText('0 of 1 set up')).toHaveLength(3)
+  expect(within(screen.getByText('Notes account').closest('li')!).getByText('Not set up')).toBeTruthy()
+  expect(screen.getByText('0 of 1 set up')).toBeTruthy()
+  expect(screen.getByText('0 of 2 set up')).toBeTruthy()
   expect(posts()).toEqual([])
 })
 
@@ -788,6 +793,7 @@ it('says what an installed MCP server runs or contacts next to its setup, and wh
   expect((await row('files'))?.textContent).toContain('Runs on this computer: npx -y notes@1.2.3')
   expect((await row('files'))?.textContent).not.toContain('Sends:')
   expect((await row('wire'))?.textContent).toContain('Connects to: https://notes.example.com/mcpSends: WIRE_KEY')
+  fireEvent.click(within((await row('wire'))!).getByRole('button', { name: 'Show setup details' }))
   expect(within((await row('wire'))!).getByRole('button', { name: 'Configure' })).toBeTruthy()
 
   expect(screen.queryByText('Can access this device or its browser.')).toBeNull()
@@ -829,7 +835,7 @@ it.each([
 })
 
 it.each([
-  [false, 'Off'],
+  [false, 'Not connected'],
   [true, 'On'],
   [null, 'Not checked']
 ])('shows the state of an added copy’s server (enabled: %s)', async (enabled, state) => {
@@ -849,6 +855,7 @@ it('says after Add which servers start off without duplicating disclosure from t
   expect(note.closest('[role=status]')?.textContent).not.toContain('Connects to: https://notes.example.com/v2/mcp')
   const row = screen.getByText('wire').closest('li')!
   expect(row.textContent).toContain('Connects to: https://notes.example.com/v2/mcp')
+  fireEvent.click(within(row).getByRole('button', { name: 'Show setup details' }))
   expect(within(row).getByRole('button', { name: 'Turn on' })).toBeTruthy()
 })
 
@@ -874,7 +881,7 @@ it('names an active routine once, by its own name', async () => {
     }
   }))
   await click('Review update')
-  expect(screen.getByText('Routine · Weekly open items · Instructions')).toBeTruthy()
+  expect(screen.getAllByText('Weekly open items').length).toBeGreaterThan(0)
   const list = screen.getByText('Active routines').parentElement!
   expect(within(list).getAllByRole('listitem')).toHaveLength(1)
   expect(list.textContent).toContain('Week End')
@@ -905,6 +912,7 @@ it('turns on a switched-off MCP server inline without probing and clears the off
   await screen.findByText('wire starts off. Review it above to turn it on, or open Connections.')
   const row = (await screen.findByText('wire')).closest('li')!
   expect(row.textContent).toContain('Connects to: https://notes.example.com/v2/mcp')
+  fireEvent.click(within(row).getByRole('button', { name: 'Show setup details' }))
   expect(within(row).getByRole('button', { name: 'Configure' })).toBeTruthy()
   expect(api.mock.calls.some(([c]) => c.method === 'PUT' || String(c.path).includes('/test'))).toBe(false)
   fireEvent.click(within(row).getByRole('button', { name: 'Turn on' }))
@@ -933,11 +941,12 @@ it('shows an error without leaking exception text when turning on an MCP server 
       throw new Error(`unexpected: ${req.method} ${req.path}`)
     }
   )
+  await click('Show setup details')
   await click('Turn on')
   const alert = await screen.findByRole('alert')
   expect(alert.textContent).not.toContain('internal-secret-detail')
   const row = screen.getByText('wire').closest('li')!
-  expect(within(row).getByText('Off')).toBeTruthy()
+  expect(within(row).getByText('Not connected')).toBeTruthy()
 })
 
 it('shows a missing-key note and inline key entry on an MCP server with an unset env_requires key', async () => {
@@ -965,6 +974,7 @@ it('shows a missing-key note and inline key entry on an MCP server with an unset
   }))
   const row = (await screen.findByText('wire')).closest('li')!
   expect(within(row).getByText(/Set WIRE_KEY first/)).toBeTruthy()
+  fireEvent.click(within(row).getByRole('button', { name: 'Show setup details' }))
   const setKeyButton = within(row).getByRole<HTMLButtonElement>('button', { name: 'Set key' })
   const turnOnButton = within(row).getByRole<HTMLButtonElement>('button', { name: 'Turn on' })
   expect(setKeyButton.compareDocumentPosition(turnOnButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
@@ -1146,4 +1156,73 @@ it('refetches and isolates routine toggle state when switching copies', async ()
   await waitFor(() =>
     expect(screen.getByRole('switch', { name: 'Morning brief' }).getAttribute('aria-checked')).toBe('false')
   )
+})
+
+const need = (extra: Partial<CatalogRequirement>): CatalogRequirement => ({
+  kind: 'env',
+  name: 'TEAM_KEY',
+  title: 'TEAM_KEY',
+  description: '',
+  required: true,
+  status: 'needs_setup',
+  missing_env: ['TEAM_KEY'],
+  ...extra
+})
+
+it.each([
+  ['a required key is missing', need({}), false],
+  ['a required server is off', need({ kind: 'mcp', status: 'unknown', missing_env: [], enabled: false }), false],
+  ['a required connection cannot be checked', need({ kind: 'connector', status: 'unknown', missing_env: [] }), true],
+  ['only an optional key is missing', need({ required: false }), true],
+  ['a required key is set', need({ status: 'ready', missing_env: [] }), true]
+])('offers a chat unless setup is known to be missing: %s', async (_what, row, chat) => {
+  mount(['copy-a'], name => ({ ...setup(name), plugins: [], requirements: [row] }))
+  await screen.findByRole('heading', { name: row.required ? /^Required setup/ : /^Optional setup/ })
+  expect(Boolean(screen.queryByRole('button', { name: 'Start chat' }))).toBe(chat)
+  expect(screen.getByRole('link', { name: 'Agent settings' })).toBeTruthy()
+})
+
+it('offers a chat when the setup cannot be read', async () => {
+  mount(['copy-a'], () => {
+    throw new Error('500: Internal Server Error')
+  })
+  await screen.findByText('Couldn’t check the latest status.')
+  expect((await button('Start chat')).disabled).toBe(false)
+  expect(await button('Try again')).toBeTruthy()
+})
+
+it.each([
+  ['Hermes paused', 'This agent was removed from Agents Marketplace: Bad release', true],
+  ['the user had paused', 'manual', false]
+])('says which routine of a removed agent %s', async (_what, reason, held) => {
+  mount(['copy-a'], setup, queryClient, connectionId, () => [
+    {
+      id: 'morning',
+      name: 'Morning brief',
+      profile: 'copy-a',
+      enabled: false,
+      state: 'paused',
+      paused_reason: reason,
+      deliver: 'local',
+      schedule: { kind: 'cron', expr: '0 7 * * 1-5' }
+    }
+  ])
+  await button('Start chat')
+  act(() => {
+    queryClient.setQueryData(['market-agents', connectionId, `${connectionId}::work`], {
+      entries: [entry],
+      installed: [{ id, name: 'copy-a', version: '1.0', recalled: 'Bad release', recalled_paused: held }]
+    })
+  })
+  const card = (await screen.findByText('Morning brief')).closest('li')!
+  expect(screen.getByRole('heading', { name: 'Your installed copy' })).toBeTruthy()
+  expect(card.textContent).toBe(
+    held
+      ? 'Morning brief · Paused by HermesThis routine will not run.'
+      : 'Morning brief · PausedMonday to Friday at 7:00 AM · Delivery: Kept in Runs only'
+  )
+  expect(within(card).queryByRole('switch')).toBeNull()
+  for (const name of ['Start chat', 'Add another copy', 'Review plugin', 'Review update']) {
+    expect(screen.queryByRole('button', { name })).toBeNull()
+  }
 })

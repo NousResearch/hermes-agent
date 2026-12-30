@@ -8,7 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { SHEET_INSET } from '@/components/ui/sheet'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { Check, Copy, Info, MessageSquareText, Plus, Settings } from '@/lib/icons'
+import { Copy, Info, Plus } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
 import { useMarketCopy } from './market-copy'
@@ -16,13 +16,13 @@ import type { useMarketAgents } from './use-market-agents'
 
 interface FooterProps {
   /** Can be long. It scrolls, and the footer never takes more than its share of the sheet. */
-  notes: ReactNode
+  notes?: ReactNode
   /** Always in view above the actions. */
   pinned?: ReactNode
   children: ReactNode
 }
 
-function Footer({ notes, pinned, children }: FooterProps) {
+export function Footer({ notes, pinned, children }: FooterProps) {
   return (
     <div className={cn('market-footer', SHEET_INSET.x, SHEET_INSET.bottom)} data-sheet-footer="">
       <div className="market-notes scroll-fade-y">{notes}</div>
@@ -98,6 +98,8 @@ interface CopyFooterProps {
   notes: ReactNode
   problem?: ReactNode
   busy: boolean
+  /** False while something the agent requires is known not to be set up. */
+  canChat: boolean
   primary: RefObject<HTMLButtonElement | null>
   another: RefObject<HTMLButtonElement | null>
   onChat: () => void
@@ -105,7 +107,7 @@ interface CopyFooterProps {
   onSelect: (name: string) => void
 }
 
-/** For an added copy. Its design is still to come: everything it shows is in this component. */
+/** For an added copy. */
 export function CopyFooter({
   market,
   installed,
@@ -114,6 +116,7 @@ export function CopyFooter({
   notes,
   problem,
   busy,
+  canChat,
   primary,
   another,
   onChat,
@@ -128,32 +131,31 @@ export function CopyFooter({
       pinned={
         <>
           {problem}
-          <div className="market-copy">
-            {copies.length > 1 ? (
-              <Select disabled={busy} onValueChange={onSelect} value={installed.name}>
-                <SelectTrigger aria-label={copy.yourCopy} className="min-w-0 max-w-full truncate">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {copies.map(row => (
-                    <SelectItem key={row.name} value={row.name}>
-                      {copyName(row)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            ) : (
-              <div className="market-receipt" role="status">
-                <Check aria-hidden />
-                {t.catalog.added} · {copyName(installed)}
-              </div>
-            )}
-            <span className="market-quiet">{market.machine}</span>
-          </div>
+          {copies.length > 1 && (
+            <Select disabled={busy} onValueChange={onSelect} value={installed.name}>
+              <SelectTrigger aria-label={copy.yourCopy} className="min-w-0 max-w-full truncate">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {copies.map(row => (
+                  <SelectItem key={row.name} value={row.name}>
+                    {copyName(row)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
         </>
       }
     >
-      <Button asChild size="sm" variant="ghost">
+      {!installed.recalled && (
+        <Button className="market-another" disabled={busy} onClick={onAnother} ref={another} variant="ghost">
+          <Copy aria-hidden />
+          {copy.another}
+        </Button>
+      )}
+      {market.remoteName && <bdi className="market-quiet">{market.remoteName}</bdi>}
+      <Button asChild variant="secondary">
         <Link
           aria-disabled={busy}
           onClick={event => {
@@ -163,20 +165,19 @@ export function CopyFooter({
           }}
           to={agentPageHref({ connectionId: market.connectionId, profile: installed.name })}
         >
-          <Settings aria-hidden />
           {t.settings.pluginPages.agentSettings}
         </Link>
       </Button>
-      {!installed.recalled && (
-        <Button disabled={busy} onClick={onAnother} ref={another} size="sm" variant="ghost">
-          <Copy aria-hidden />
-          {copy.another}
+      {canChat && (
+        <Button
+          disabled={busy || market.loading || Boolean(market.error)}
+          loading={busy}
+          onClick={onChat}
+          ref={primary}
+        >
+          {copy.chat}
         </Button>
       )}
-      <Button disabled={busy || market.loading || Boolean(market.error)} loading={busy} onClick={onChat} ref={primary}>
-        <MessageSquareText aria-hidden />
-        {copy.chat}
-      </Button>
     </Footer>
   )
 }

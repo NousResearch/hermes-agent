@@ -19,6 +19,7 @@ import { useRoutinesCopy } from '../../routines/routines-copy'
 import { useAppPackCopy } from './app-pack-copy'
 import { type AppPackOwner, isAppPackOwner } from './app-pack-install'
 import { scheduleLabel, useScheduleWords } from './schedule-label'
+import { SetupCard } from './setup-card'
 
 interface MarketRoutinesProps {
   owner: AppPackOwner
@@ -27,9 +28,9 @@ interface MarketRoutinesProps {
   onBusyChange: (busy: boolean) => void
 }
 
-function formatSchedule(live: CronJob | undefined, decl: AgentRoutineDecl, words: ScheduleWords) {
+function formatSchedule(live: CronJob | undefined, decl: AgentRoutineDecl | undefined, words: ScheduleWords) {
   if (!live?.schedule) {
-    return scheduleLabel(decl.schedule, words)
+    return decl ? scheduleLabel(decl.schedule, words) : ''
   }
   return live.schedule.kind === 'cron' && live.schedule.expr
     ? scheduleLabel(live.schedule.expr, words)
@@ -115,34 +116,47 @@ export function MarketRoutines({ owner, routines, busy, onBusyChange }: MarketRo
           {error}
         </p>
       )}
-      <ul className="market-rows">
+      <ul className="market-setup-list">
         {rows.map(({ decl, live }) => {
           const name = live ? routineTitle(live) : decl.name
-          const paused = live ? routinePaused(live) : true
           const status = live ? routineCopy.status[routineStatus(live, false)] : null
           const target = deliveryLabel(
             live ??
               ({ id: decl.id, enabled: false, deliver: decl.deliver ?? 'local', profile: owner.profile } as CronJob)
           )
           return (
-            <li key={decl.id}>
-              <strong>{name}</strong>
-              {status && <span className="market-pill">{status}</span>}
-              {live && !routineSpent(live) && (
-                <Switch
-                  aria-label={name}
-                  checked={!paused}
-                  className="market-routine-toggle"
-                  disabled={busy || toggling !== null}
-                  onCheckedChange={() => void toggle(live)}
-                  size="xs"
-                />
-              )}
-              <span>
+            <SetupCard
+              end={
+                live &&
+                !routineSpent(live) && (
+                  <Switch
+                    aria-label={name}
+                    checked={!routinePaused(live)}
+                    disabled={busy || toggling !== null}
+                    onCheckedChange={() => void toggle(live)}
+                    size="xs"
+                  />
+                )
+              }
+              key={decl.id}
+              title={
+                <>
+                  <bdi>{name}</bdi>
+                  {status && (
+                    <>
+                      {' · '}
+                      <span>{status}</span>
+                    </>
+                  )}
+                </>
+              }
+              type="routine"
+            >
+              <p>
                 {formatSchedule(live, decl, words)} · {pack.delivery}: {target}
-              </span>
+              </p>
               {decl.description && <p>{decl.description}</p>}
-            </li>
+            </SetupCard>
           )
         })}
       </ul>
@@ -164,5 +178,56 @@ export function MarketRoutines({ owner, routines, busy, onBusyChange }: MarketRo
         </div>
       )}
     </>
+  )
+}
+
+/** How Hermes marks a routine it paused for a removed agent. */
+const PAUSED_BY_HERMES = 'This agent was removed from Agents Marketplace: '
+
+/** The routines of a removed agent's copy. To read only: Agent settings changes them. */
+export function RemovedRoutines({ owner }: { owner: AppPackOwner }) {
+  const pack = useAppPackCopy()
+  const routineCopy = useRoutinesCopy()
+  const words = useScheduleWords()
+  const deliveryLabel = useDeliveryLabel()
+  const query = useQuery({
+    ...agentOverviewQueries.routines({ connectionId: owner.connectionId, profile: owner.profile }),
+    networkMode: 'always',
+    retry: false,
+    gcTime: 0,
+    staleTime: 0
+  })
+  const jobs: (CronJob & { paused_reason?: string | null })[] = query.data ?? []
+  if (!jobs.length) {
+    return null
+  }
+  return (
+    <section className="market-text">
+      <h3>{pack.installedCopy}</h3>
+      <ul className="market-setup-list">
+        {jobs.map(job => {
+          const held = routinePaused(job) && Boolean(job.paused_reason?.startsWith(PAUSED_BY_HERMES))
+          return (
+            <SetupCard
+              key={job.id}
+              title={
+                <>
+                  <bdi>{routineTitle(job)}</bdi>
+                  {' · '}
+                  {held ? pack.pausedByHermes : routineCopy.status[routineStatus(job, false)]}
+                </>
+              }
+              type="routine"
+            >
+              <p>
+                {held
+                  ? pack.willNotRun
+                  : `${formatSchedule(job, undefined, words)} · ${pack.delivery}: ${deliveryLabel(job)}`}
+              </p>
+            </SetupCard>
+          )
+        })}
+      </ul>
+    </section>
   )
 }

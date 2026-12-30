@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { $pluginRecords } from '@/contrib/plugins-store'
@@ -15,6 +15,7 @@ import {
   useAppPack
 } from './app-pack'
 import { appPackCopy } from './app-pack-copy'
+import { useUpdateReview } from './update-review'
 
 const originalRecords = $pluginRecords.get()
 const owner = { connectionId: 'studio', profile: 'game-2', remote: true }
@@ -45,10 +46,17 @@ const props: AppPackProps = { owner, actions, dependencies: [plugin] }
 /** The pieces the sheet spreads over its cards and footer. */
 function AppPack(props: AppPackProps) {
   const pack = useAppPack(props)
+  const review = useUpdateReview(pack, [], null)
   return (
     <>
-      {pack.update}
-      <ul>{pack.items.map(item => pack.row(item, <strong>{item.title || item.name}</strong>))}</ul>
+      {review?.trigger}
+      {review?.open && (
+        <>
+          {review.body}
+          {review.footer}
+        </>
+      )}
+      <ul>{pack.items.map(pack.card)}</ul>
       <output>{pack.progress(pack.items)}</output>
       {pack.status}
     </>
@@ -526,15 +534,10 @@ it('shows preserved edits and conflicts before allowing a reviewed, non-destruct
   }
   const view = render(<AppPack {...props} update={update} />)
   click(c.reviewUpdate)
-  for (const [path, label] of [
-    ['skills/daily-newspaper/SKILL.md', 'Skill · Daily Newspaper'],
-    ['routine:morning-edition:delivery', 'Routine · Morning Edition · Delivery'],
-    ['SOUL.md', 'Instructions']
-  ]) {
-    const details = screen.getByText(path).closest('details')!
-    expect(details.open).toBe(false)
-    expect(details.querySelector('summary')?.textContent).toBe(label)
-  }
+  expect(screen.getByText(c.changedFiles(1)).closest('section')!.textContent).toContain(update.changes[0])
+  const kept = screen.getByText(c.preserved).closest('section')!
+  expect(kept.textContent).toContain('Routine · Morning Edition · Delivery')
+  expect(kept.textContent).toContain('Instructions · SOUL.md')
   expect(screen.getByText('cron/jobs.json')).toBeTruthy()
   expect(screen.queryByRole('button', { name: c.apply })).toBeNull()
   const next = { ...update, reviewId: 'review-2', conflicts: [], canApply: true }
@@ -587,14 +590,10 @@ it('shows where results go now and after a delivery-only update, and can keep th
   const moved = { ...weekly, before: { delivery: 'local' }, after: { delivery: 'inbox' } }
   render(<AppPack {...props} update={{ ...plain, changes: ['routine:weekly:delivery'], routines: [moved] }} />)
   click(c.reviewUpdate)
-  const row = screen.getByText('Weekly report').closest('section')!
-  expect([...row.querySelectorAll('dt, dd')].map(item => item.textContent)).toEqual([
-    `${c.delivery} · ${c.now}`,
-    'Kept in Runs only',
-    `${c.delivery} · ${c.afterUpdate}`,
-    'inbox'
-  ])
-  expect(row.textContent).toContain(c.pauses)
+  expect(screen.getByRole('heading', { name: `Weekly report · ${c.delivery}` }).nextElementSibling?.textContent).toBe(
+    'Kept in Runs only → inbox'
+  )
+  expect(screen.getByText(c.pauses)).toBeTruthy()
   fireEvent.click(screen.getByRole('checkbox', { name: c.keepRunning }))
   click(c.apply)
   await waitFor(() => expect(actions.applyUpdate).toHaveBeenCalledOnce())
@@ -606,7 +605,7 @@ it('says which files changed when a running routine pauses for them alone', asyn
   render(<AppPack {...props} update={{ ...plain, routines: [{ ...weekly, before: {}, after: {}, files }] }} />)
   click(c.reviewUpdate)
   const row = screen.getByText('Weekly report').closest('section')!
-  expect([...row.querySelectorAll('dd')].map(item => item.textContent)).toEqual(files)
+  expect([...row.querySelectorAll('li')].map(item => item.textContent)).toEqual(files)
   expect(row.textContent).toContain(c.usedFiles)
   expect(row.textContent).toContain(c.pauses)
   fireEvent.click(screen.getByRole('checkbox', { name: c.keepRunning }))
@@ -726,7 +725,7 @@ it('reports a removed plugin before Add and shows its status and reason after it
   expect(installed.action).toBeUndefined()
 
   render(<AppPack {...props} dependencies={[installed]} owner={owner} />)
-  const installedStatus = screen.getByText('Removed from catalog')
+  const installedStatus = screen.getByText('Removed from the catalog')
   const installedReason = screen.getByText('Steals API keys')
   expect(installedStatus.className).toContain('text-destructive')
   expect(installedReason.className).toContain('text-destructive')
@@ -755,10 +754,98 @@ it('renders Set key before an enabled Turn on button when a switched-off MCP ser
     missingEnv: ['WIRE_KEY']
   }
   render(<AppPack {...props} actions={{ ...actions, enableMcp }} dependencies={[env, server]} />)
+  expect(screen.queryByRole('button', { name: c.turnOn })).toBeNull()
+  click(c.showDetails)
   const setKey = button(c.setKey) as HTMLButtonElement
   const turnOn = button(c.turnOn) as HTMLButtonElement
   expect(setKey.compareDocumentPosition(turnOn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   expect(turnOn.disabled).toBe(false)
   fireEvent.click(turnOn)
   await waitFor(() => expect(enableMcp).toHaveBeenCalledWith(owner, server))
+})
+
+const states: [string, Partial<AppPackDependency>, string, boolean][] = [
+  [
+    'a missing key',
+    { kind: 'env', status: 'needsCredentials', action: 'configure', missingEnv: ['A'] },
+    'missing',
+    true
+  ],
+  ['a plugin that is not installed', { status: 'missing' }, 'missing', true],
+  ['a plugin without its key', { status: 'needsCredentials', action: 'configure' }, 'needsCredentials', true],
+  ['a plugin that is off', { status: 'disabled', action: 'configure' }, 'disabled', true],
+  ['a failed install', { status: 'failed' }, 'failed', true],
+  [
+    'a server that is off',
+    { kind: 'mcp', status: 'unknown', server: { name: 'x', enabled: false } },
+    'notConnected',
+    true
+  ],
+  ['a connection nobody can check', { kind: 'connector', status: 'unknown', action: 'configure' }, 'unknown', false],
+  ['a pending restart', { status: 'restart', action: undefined }, 'restart', false],
+  ['a blocked plugin', { status: 'blocked', action: undefined }, 'blocked', false],
+  ['a removed plugin', { status: 'recalled', action: undefined }, 'recalled', false],
+  ['a finished item', { status: 'ready', action: undefined }, 'complete', false]
+]
+
+it.each(states)('shows the state of %s, and whether it is known to be missing', (_what, item, word, unset) => {
+  const row = { ...plugin, required: true, ...item } as AppPackDependency
+  const { result } = renderHook(() => useAppPack({ ...props, dependencies: [row] }))
+  expect(result.current.isUnset(row)).toBe(unset)
+  const { container } = render(<AppPack {...props} dependencies={[row]} />)
+  expect(container.querySelector('.market-setup-status')?.textContent).toBe(c[word as 'missing'])
+})
+
+it('never calls an item missing when the check failed', () => {
+  const row = { ...plugin, required: true, status: 'missing' } as AppPackDependency
+  const { result } = renderHook(() => useAppPack({ ...props, dependencies: [row], failed: true }))
+  expect(result.current.isUnset(row)).toBe(false)
+})
+
+it('offers to edit a finished key without showing it', async () => {
+  const row: AppPackDependency = { kind: 'env', name: 'ART_KEY', status: 'ready', required: true }
+  render(<AppPack {...props} dependencies={[row]} />)
+  click('Edit: ART_KEY')
+  await waitFor(() => expect(actions.configure).toHaveBeenCalledWith(owner, row))
+})
+
+it('lists everything an update can say, with the changed files last', () => {
+  const update = {
+    ...plain,
+    canApply: false,
+    changes: ['config.yaml', 'routine:nightly:name', 'skills/a/SKILL.md'],
+    preserved: ['skills/mine/SKILL.md'],
+    retired: ['skills/old/SKILL.md'],
+    removedDependencies: ['art'],
+    activeRoutines: ['nightly'],
+    routines: [{ ...weekly, active: false, can_keep: false, before: {}, after: { schedule: '0 9 * * *' } }],
+    sourceChange: { old: 'one', new: 'two' }
+  }
+  render(<AppPack {...props} update={update} />)
+  click(c.reviewUpdate)
+  expect(screen.getByText('Installed 1.0 → Available 1.1', { selector: '.market-versions' })).toBeTruthy()
+  const titles = screen.getAllByRole('heading', { level: 4 }).map(node => node.textContent)
+  expect(titles).toEqual([
+    c.blocked,
+    `Weekly report · ${c.schedule}`,
+    c.changes,
+    c.activeRoutines,
+    c.preserved,
+    c.retired,
+    c.removedDependencies,
+    c.changedFiles(2)
+  ])
+  // The copy has no old schedule on record, so none is made up.
+  const schedule = screen.getByRole('heading', { name: titles[1]! }).nextElementSibling!
+  expect(schedule.textContent).not.toContain('→')
+  expect(screen.queryByRole('button', { name: c.apply })).toBeNull()
+})
+
+it('goes back to the button that opened the update review', async () => {
+  render(<AppPack {...props} update={plain} />)
+  click(c.reviewUpdate)
+  expect(screen.getByRole('heading', { name: c.reviewUpdate }).matches(':focus')).toBe(true)
+  click('Not now')
+  await waitFor(() => expect(button(c.reviewUpdate).matches(':focus')).toBe(true))
+  expect(actions.applyUpdate).not.toHaveBeenCalled()
 })

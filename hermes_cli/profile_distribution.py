@@ -1087,7 +1087,8 @@ def stage_distribution(
         raise PluginReviewRequired("Review the exact plugin requirements in Agents Marketplace before staging.")
     manifest.catalog_id, manifest.revision, manifest.subdir = catalog_id, revision, subdir
     _bootstrap_user_dirs(plan.target_dir)
-    _copy_dist_payload(plan.staged_dir, plan.target_dir, manifest, preserve_config=False, revision=plan.revision)
+    plan.left_out = _copy_dist_payload(plan.staged_dir, plan.target_dir, manifest, preserve_config=False,
+                                       revision=plan.revision)
     return plan
 
 

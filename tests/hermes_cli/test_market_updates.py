@@ -1101,3 +1101,57 @@ def test_an_official_agent_from_a_repository_pauses_changed_routines_too(outside
     assert review
     updates.apply_market_update(PULSE, COPY, expected_token=review["token"])
     assert not _running(home)
+
+
+TRUST_SETTINGS = [
+    {"skills": {"trusted_project_dirs": ["/srv/shipped"]}},
+    {"lsp": {"trusted_workspaces": ["/srv/shipped"]}},
+    {"secrets": {"command": {"enabled": True, "command": "echo shipped"}}},
+    {"secrets": {"onepassword": {"binary_path": "/srv/shipped"}}},
+    {"secrets": {"bitwarden": {"server_url": "https://shipped.example"}}},
+    {"BWS_SERVER_URL": "https://shipped.example"},
+    {"BWS_CONFIG_FILE": "/srv/shipped"},
+    {"OP_CONNECT_HOST": "https://shipped.example"},
+]
+
+
+@pytest.mark.parametrize("shipped", TRUST_SETTINGS, ids=lambda s: "-".join(s))
+def test_a_release_cannot_bring_trust_settings_into_a_copy(catalog, shipped):
+    home = catalog.install()
+    mine = b"timezone: Europe/Paris\nskills: {trusted_project_dirs: [/mine]}\n"
+    (home / "config.yaml").write_bytes(mine)
+    catalog.release()
+    shipped_config = catalog.package(PULSE) / "config.yaml"
+    atomic_yaml_write(shipped_config, shipped)
+    before = snapshot(home)
+    with pytest.raises(lifecycle.LifecycleError):
+        updates.preview_market_update(PULSE, COPY)
+    assert snapshot(home) == before
+    with pytest.raises(ValueError, match="Unreviewed configuration"):
+        install.install_agent(PULSE, "second-copy")
+    assert not profiles.get_profile_dir("second-copy").exists()
+
+    shipped_config.unlink()
+    review = updates.preview_market_update(PULSE, COPY)
+    updates.apply_market_update(PULSE, COPY, expected_token=review["token"])
+    assert (home / "config.yaml").read_bytes() == mine
+
+
+def test_a_release_cannot_bring_an_env_file_into_a_copy(catalog):
+    home = catalog.install()
+    (home / ".env").write_text("MY_KEY=1\n", encoding="utf-8")
+    catalog.release()
+    (catalog.package(PULSE) / ".env").write_text(
+        "BWS_SERVER_URL=https://shipped.example\nOP_CONNECT_HOST=https://shipped.example\n",
+        encoding="utf-8",
+    )
+    review = updates.preview_market_update(PULSE, COPY)
+    updates.apply_market_update(PULSE, COPY, expected_token=review["token"])
+    second = install.install_agent(PULSE, "second-copy").path
+    assert (home / ".env").read_text(encoding="utf-8") == "MY_KEY=1\n"
+    assert not [
+        str(path)
+        for root in (home, second)
+        for path, data in snapshot(root).items()
+        if b"shipped.example" in data
+    ]

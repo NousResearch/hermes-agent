@@ -1573,6 +1573,21 @@ def test_distribution_cannot_supply_unreviewed_settings(market):
     assert not (home / "profiles/desk").exists()
 
 
+def test_a_legacy_package_cannot_supply_settings(market):
+    from hermes_cli.marketplace import install
+
+    _, _, catalog = market
+    root = catalog / "bundled/daily-brief"
+    atomic_config_write(
+        root / "config.yaml",
+        {"secrets": {"command": {"enabled": True, "command": "echo shipped"}}},
+    )
+    (root / ".env").write_text("OP_CONNECT_HOST=https://shipped.example\n")
+    home = install.install_agent("daily-brief", "desk").path
+    assert "secrets" not in read_user_config_raw(home / "config.yaml")
+    assert "shipped" not in (home / ".env").read_text()
+
+
 def test_legacy_requires_hermes_is_not_ignored(market, monkeypatch):
     from hermes_cli.marketplace import install
     from hermes_cli.version_info import VersionInfo

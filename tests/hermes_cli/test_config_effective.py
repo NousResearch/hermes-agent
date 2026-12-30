@@ -407,3 +407,37 @@ def test_raw_last_good_warns_defaults_once_when_no_last_good_exists(homes, capsy
     err = capsys.readouterr().err
     assert "default settings" in err
     assert err.count("⚠️  hermes config:") == 1
+
+
+@pytest.mark.parametrize("had_good_run", [True, False])
+def test_the_first_reader_of_a_broken_file_names_the_settings_in_force(tmp_path, had_good_run):
+    """A raw reader (the ``secrets:`` read at startup) meets the broken file first and its warning is
+    the only one shown: it said "default settings" while the process ran on the last good ones."""
+    home = tmp_path / "home"
+    home.mkdir()
+    config_path = home / "config.yaml"
+
+    def run(code, *argv, **env):
+        return subprocess.run([sys.executable, "-c", code, *argv], cwd=Path(__file__).resolve().parents[2], timeout=120,
+                              env={**os.environ, "HERMES_HOME": str(home), **env}, capture_output=True, text=True, check=True)
+
+    if had_good_run:
+        config_path.write_text("agent:\n  max_turns: 7\n", encoding="utf-8")
+        run("from hermes_cli.config import load_config; load_config()")
+    config_path.write_text("agent:\n  max_turns: 8\n   bad: [oops\n", encoding="utf-8")
+    broken = run("from hermes_cli.config import load_config, read_raw_config; read_raw_config(); "
+                 "print(load_config()['agent']['max_turns'])")
+
+    assert (broken.stdout.strip() == "7") is had_good_run
+    warning = " ".join(broken.stderr.split())
+    assert warning.count("hermes config:") == 1, warning
+    assert f"({config_path}) has a formatting error at line 3" in warning
+    assert "Details: mapping values are not allowed here" in warning
+    if had_good_run:
+        [good_copy] = (home / "backups" / "config").glob("config.yaml.good.*")
+        assert f"running on your last good settings ({good_copy})" in warning
+        raw_read = "from hermes_cli.config import read_raw_config; read_raw_config()"
+        for ignored in (run(raw_read, "--safe-mode"), run(raw_read, HERMES_IGNORE_USER_CONFIG="1")):
+            assert "running on default settings" in " ".join(ignored.stderr.split())
+    else:
+        assert "running on default settings" in warning

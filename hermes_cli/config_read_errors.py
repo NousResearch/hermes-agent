@@ -32,7 +32,7 @@ _SECTION_WARNED: set = set()
 
 _PARSE_FAILURE_FALLBACK_MSG = {
     "last-known-good": "Hermes is running on the settings it loaded before the edit until it is fixed, so recent changes are not applied.",
-    "last-known-good-backup": "Hermes is running on your last good settings until it is fixed, so recent changes are not applied.",
+    "last-known-good-backup": "Hermes is running on your last good settings ({good_copy}) until it is fixed, so recent changes are not applied.",
     "refuse-write": "Nothing was written, so the existing file is preserved."}
 _PARSE_FAILURE_DEFAULTS_MSG = (
     "Hermes is running on default settings until it is fixed, so none of your saved settings are applied.")
@@ -63,20 +63,41 @@ def format_config_parse_failure(config_path: Path, exc: Exception, *, fallback: 
     where = _yaml_error_location(exc)
     at = f" at {where}" if where else ""
     fallback_msg = _PARSE_FAILURE_FALLBACK_MSG.get(fallback, _PARSE_FAILURE_DEFAULTS_MSG)
+    if fallback == "last-known-good-backup":
+        from hermes_cli.config_backups import backups_dir, list_config_backups
+        good = list_config_backups(config_path, "good")
+        fallback_msg = fallback_msg.format(good_copy=good[0] if good else backups_dir(config_path))
     if isinstance(exc, OSError):  # the file is intact; EMFILE/EIO/sharing violation, not a YAML problem
         return f"Your settings file ({config_path}) could not be read. {fallback_msg} {_read_error_fix(exc)}"
     repair = _PARSE_FAILURE_REPAIR_MSG.format(where=where or "the problem")
     return f"Your settings file ({config_path}) has a formatting error{at}. {fallback_msg} {repair}"
 
 
+def _fallback_in_force(config_path: Path) -> str:
+    """The settings ``load_config`` serves while *config_path* does not parse: the choice
+    ``hermes_cli.config._last_known_good_fallback`` makes, for a reader that makes none itself."""
+    from hermes_cli import config
+    from hermes_cli.boot_bootstrap import _argv_ignores_config
+    from hermes_cli.config_backend import user_config_ignored
+    from hermes_cli.config_backups import load_newest_good_backup
+    if user_config_ignored() or _argv_ignores_config(sys.argv[1:]):  # the flags act after the startup read
+        return "defaults"
+    if str(config_path) in config._LAST_EXPANDED_CONFIG_BY_PATH:
+        served = config._LAST_EXPANDED_CONFIG_BY_PATH.get(str(config_path))
+        return "last-known-good" if served is not None else "defaults"
+    return "last-known-good-backup" if load_newest_good_backup(config_path) else "defaults"
+
+
 def _warn_config_parse_failure(
-    config_path: Path, exc: Exception, *, fallback: str = "defaults") -> None:
+    config_path: Path, exc: Exception, *, fallback: str | None = None) -> None:
     """Surface a config.yaml parse failure to log and stderr (once per file signature).
     Silent fallback to ``DEFAULT_CONFIG`` drops every user override, so this must be loud.
 
     ``fallback`` selects the message wording: ``"defaults"`` (fresh process, nothing else to serve) or
     ``"last-known-good"`` (in-process retention of the previously loaded config — see the codex#31188 port
-    in ``hermes_cli.config._load_config_impl``).
+    in ``hermes_cli.config._load_config_impl``). A raw reader serves nothing itself and passes none: it is
+    often the first to hit the broken file, and its warning is the only one shown, so it names the settings
+    the rest of the process gets.
     """
     try:
         from hermes_cli.config_backend import config_version
@@ -91,7 +112,7 @@ def _warn_config_parse_failure(
     from hermes_cli.config_backups import backup_config
     # A read error leaves an intact file behind: no "corrupt" copy of a good file.
     backup_path = None if isinstance(exc, OSError) else backup_config(config_path, "corrupt")
-    msg = format_config_parse_failure(config_path, exc, fallback=fallback)
+    msg = format_config_parse_failure(config_path, exc, fallback=fallback or _fallback_in_force(config_path))
     if backup_path is not None:
         msg += f" A copy of the broken file was saved to {backup_path}."
     logger.warning("%s Details: %s", msg, _yaml_error_details(exc))

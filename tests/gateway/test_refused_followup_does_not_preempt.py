@@ -16,7 +16,7 @@ from gateway.config import Platform
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
-from gateway.session_authority import native_principal_id, native_request_id
+from gateway.session_envelope import native_principal_id, native_request_id
 from gateway.session_ingress import ALREADY_ADMITTED_REPLY
 
 ROOT_TS = "1797287756.129739"
@@ -102,7 +102,7 @@ async def test_new_follow_up_still_interrupts_running_turn(owner):
 async def test_failed_lookup_keeps_the_busy_action(owner):
     _admit_root(owner)
     runner = _busy_runner()
-    with patch.object(type(owner), "holds_native_admission", side_effect=RuntimeError("db gone")):
+    with patch("gateway.session_ingress._find_native_admission", side_effect=RuntimeError("db gone")):
         await _follow_up(owner, runner, _event(ROOT_TS), ALREADY_ADMITTED_REPLY)
 
     runner._busy_interrupt_and_ack.assert_awaited_once()  # fails open: the follow-up keeps its busy action

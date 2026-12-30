@@ -61,23 +61,6 @@ messaging_admission: ContextVar[bool | asyncio.Future | None] = ContextVar('mess
 route_order = count(1)
 
 
-def native_principal_id(source):
-    """The admission principal of a native messaging input from *source* (``_admit_native``)."""
-    import json
-    return 'messaging:' + json.dumps([source.profile, source.platform.value, source.chat_id,
-                                      source.thread_id, source.user_id], separators=(',', ':'))
-
-
-def native_request_id(message_id, edit_revision=None):
-    """The admission request id of a native input with provider id *message_id* (None without one)."""
-    if not message_id:
-        return None
-    request_id = str(message_id)
-    if edit_revision:
-        request_id += ':edit:' + edit_revision  # an edit is its own input, not a changed replay of the send
-    return request_id
-
-
 def admission_row(record):
     """The admission row dict of *record* (None stays None) that the drain, the settlement and the
     producers read; a claim's row keeps its ``transcript_mark``."""
@@ -888,7 +871,8 @@ class SessionAuthority:
         self._route_epochs[route] = (epoch + 1, max(cutoff, stop))
 
     async def _admit_native(self, event, fence=None, after_prepare=None):
-        from gateway.session_envelope import prepare_native, restore_native_source
+        from gateway.session_envelope import (
+            native_principal_id, native_request_id, prepare_native, restore_native_source)
         self._require_admission_open()
         payload = await prepare_native(self.runner, event)
         if after_prepare is not None:
@@ -930,22 +914,6 @@ class SessionAuthority:
             raw=raw, owner_raw=raw if opted else None, relay_arrival=getattr(event, '_relay_arrival', None)),
             then=admitted, ordered=True, after=lambda _receipt: self._schedule_admitted(committed[0]),
             refused=refused)
-
-    def holds_native_admission(self, event):
-        """Whether *event*'s message id already has an admission row in its route's session: a read
-        only (no route is reserved), keyed as ``_admit_native`` keys the row it would write. False when
-        the route has no session yet or the event carries no provider id."""
-        request_id = native_request_id(event.message_id, getattr(event, 'edit_revision', None))
-        if request_id is None:
-            return False
-        source = event.source
-        store = self.runner.session_store
-        entry = store.lookup_by_session_key(store._generate_session_key(source))
-        if entry is None:
-            return False
-        session_id = self._current_owner(self.logical_owner(entry.session_id))
-        return authority_persistence(self).admissions.find(
-            principal_id=native_principal_id(source), session_id=session_id, request_id=request_id) is not None
 
     def _admit_native_write(self, *, principal_id, session_id, request_id, payload, fence=None, rewrite=None,
                             raw=None, owner_raw=None, relay_arrival=None):

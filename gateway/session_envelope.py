@@ -43,6 +43,22 @@ _MEDIA_FIELDS = ('media_urls', 'media_types', 'media_text_inlined', 'media_filen
 _VOICE_FIELDS = ('voice_consult', 'voice_text_mirror')
 
 
+def native_principal_id(source):
+    """The admission principal of a native messaging input from *source* (``SessionAuthority._admit_native``)."""
+    return 'messaging:' + json.dumps([source.profile, source.platform.value, source.chat_id,
+                                      source.thread_id, source.user_id], separators=(',', ':'))
+
+
+def native_request_id(message_id, edit_revision=None):
+    """The admission request id of a native input with provider id *message_id* (None without one)."""
+    if not message_id:
+        return None
+    request_id = str(message_id)
+    if edit_revision:
+        request_id += ':edit:' + edit_revision  # an edit is its own input, not a changed replay of the send
+    return request_id
+
+
 def _native_metadata(event):
     """JSON projection of the adapter metadata a native replay keeps; ``None`` refuses the event.
     An oversized ``whatsapp_native`` (vCards with photos) is dropped, never refused."""

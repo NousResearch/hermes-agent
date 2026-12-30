@@ -607,3 +607,35 @@ def test_replayed_unflagged_list_text_stays_visible_and_superseded_thoughts_are_
         assert deltas == [] and thoughts == [] and "first_kind" not in timing, (deltas, thoughts, timing)
     finally:
         agent.close()
+
+
+
+class _StubSessionDB:
+    def __init__(self):
+        self.queued = []
+
+    def queue_token_counts(self, session_id, **kwargs):
+        self.queued.append((session_id, kwargs))
+
+
+def test_provider_reported_cost_joins_the_sessions_one_running_total(tmp_path, monkeypatch):
+    """A reported cost and the estimated side calls add up in the same stored column: every total reads that one,
+    and a second column would hide whichever part it does not hold."""
+    a = _agent(tmp_path, monkeypatch)
+    try:
+        stub = _StubSessionDB()
+        a._session_db = stub
+        a._session_db_created = True
+        usage = SimpleNamespace(prompt_tokens=100, completion_tokens=7, total_tokens=107,
+                                prompt_tokens_details=SimpleNamespace(cached_tokens=0, cache_write_tokens=0),
+                                completion_tokens_details=None, cost=0.00002510375)
+        from agent import turn_usage
+        turn_usage.record_response_usage(
+            a, SimpleNamespace(usage=usage), messages=[{"role": "user", "content": "hi"}],
+            api_call_count=1, api_duration=0.2, compression_attempts=0, max_compression_attempts=3)
+        (_sid, kw), = stub.queued
+        assert (kw["cost_status"], kw["cost_source"]) == ("actual", "provider_cost_api")
+        assert abs(kw["estimated_cost_usd"] - 0.00002510375) < 1e-15
+        assert kw.get("actual_cost_usd") is None
+    finally:
+        a.close()

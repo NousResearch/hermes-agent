@@ -908,36 +908,14 @@ def _usage_charges(usage: CanonicalUsage, entry: PricingEntry) -> tuple[dict[str
     return charges, None
 
 
-_PROVIDER_REPORTED_COST_KEYS: tuple[tuple[str, ...], ...] = (
-    ("cost_details", "upstream_inference_cost"),
-    ("cost",),
-)
-
-
 def _provider_reported_cost(usage: CanonicalUsage) -> Optional[Decimal]:
-    """A finite, non-negative cost the provider reported inline in raw usage.
-    ``cost_details.upstream_inference_cost`` (Nous portal) wins over
-    ``usage.cost``: on that route ``usage.cost`` is a flat stub unrelated to
-    the billed amount, while the nested field carries the true per-call cost.
-    OpenRouter's ``usage.cost`` (passed through unchanged by OpenAI-compatible
-    proxies such as LiteLLM) remains the fallback. None when the payload
-    carries no usable field."""
-    raw = usage.raw_usage if isinstance(usage.raw_usage, dict) else None
-    if raw is None:
+    """``usage.cost`` when the provider reported one (OpenRouter, Nous Portal, LiteLLM and other
+    OpenAI-compatible proxies): finite, non-negative and a real number, else None. OpenRouter's nested
+    ``cost_details.upstream_inference_cost`` is the upstream's price, not the customer's charge."""
+    cost = usage.raw_usage.get("cost") if isinstance(usage.raw_usage, dict) else None
+    if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost) or cost < 0:
         return None
-    for path in _PROVIDER_REPORTED_COST_KEYS:
-        value: Any = raw
-        for key in path:
-            value = value.get(key) if isinstance(value, dict) else None
-            if value is None:
-                break
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            continue
-        cost = float(value)
-        if not math.isfinite(cost) or cost < 0:
-            continue
-        return Decimal(str(cost))
-    return None
+    return Decimal(str(cost))
 
 
 def estimate_usage_cost(

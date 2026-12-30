@@ -34,11 +34,15 @@ def apply_answer(operation: DisplayOperation, raw: str) -> None:
         answer = {}
     if not isinstance(answer, dict):
         answer = {}
-    said = str(answer.get("said") or "").strip()
-    if said:
-        operation.said = said
+    raw_said = answer.get("said")
+    said = raw_said.strip() if isinstance(raw_said, str) else ""
     if said or answer.get("settled_by") == SettleReason.continue_.value:
-        operation.settle(SettleReason.continue_)
+        won_said = said or None
+
+        def _freeze_said() -> None:
+            operation.said = won_said
+
+        operation.settle(SettleReason.continue_, on_win=_freeze_said)
 
 
 def connected_slugs(client: Any) -> set[str]:

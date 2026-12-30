@@ -201,7 +201,7 @@ def test_rotated_usage_failure_belongs_only_to_the_final_request(monkeypatch, st
     def request(token):
         calls.append(token[-1])
         if len(calls) == 1:
-            return {"five_hour": {"utilization": 0.23}}
+            return {"five_hour": {"utilization": 23.0}}
         current[0] = b
         return _429Client("600", 401 if token == a else status).get("https://usage.invalid")
 

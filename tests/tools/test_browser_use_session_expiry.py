@@ -1,10 +1,6 @@
 """Regression coverage for provider-authoritative cloud browser expiry."""
 
-import io
-import json
 from unittest.mock import Mock
-
-import requests
 
 from plugins.browser.browser_use import provider as browser_use_provider
 from browser import session as bs
@@ -21,13 +17,15 @@ def _isolate_browser_state(monkeypatch):
 
 def test_browser_use_preserves_provider_timeout(monkeypatch):
     provider = browser_use_provider.BrowserUseBrowserProvider()
-    response = requests.Response()
-    response.status_code = 200
-    response.raw = io.BytesIO(json.dumps({
+    response = Mock(
+        ok=True,
+        headers={},
+    )
+    response.json.return_value = {
         "id": "browser-session-1",
         "cdpUrl": "ws://browser-use.example/devtools/browser/1",
         "timeoutAt": "2030-01-01T00:05:00Z",
-    }).encode())
+    }
 
     monkeypatch.setattr(
         provider,

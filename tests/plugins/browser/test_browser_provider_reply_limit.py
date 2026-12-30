@@ -17,14 +17,22 @@ _PADDING_CHUNKS = 64
 
 @pytest.fixture
 def vendor():
-    """A loopback vendor API. With ``padded`` set, a valid reply is followed by 64 MiB of blanks."""
+    """A loopback vendor API. ``padding`` MiB of blanks follow a valid reply. With ``redirects`` set,
+    that many redirects carry the padding instead, and the reply they lead to has none."""
 
     class Handler(BaseHTTPRequestHandler):
         def _reply(self):
             self.rfile.read(int(self.headers.get("Content-Length") or 0))
             body = json.dumps(_SESSION).encode()
-            padding = _PADDING_CHUNKS if self.server.padded else 0
-            self.send_response(self.server.status)
+            padding = self.server.padding
+            if self.server.redirects:
+                self.server.redirects -= 1
+                self.server.padding = padding if self.server.redirects else 0
+                body = b"moved"
+                self.send_response(302)
+                self.send_header("Location", "/moved")
+            else:
+                self.send_response(self.server.status)
             self.send_header("Content-Length", str(len(body) + padding * len(_CHUNK)))
             self.end_headers()
             try:
@@ -35,13 +43,13 @@ def vendor():
             except OSError:
                 pass  # the client hung up, which is what the limit is for
 
-        do_POST = do_PATCH = do_DELETE = _reply
+        do_GET = do_POST = do_PATCH = do_DELETE = _reply
 
         def log_message(self, *_args):
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    server.padded, server.status, server.padding_sent = True, 200, 0
+    server.padding, server.redirects, server.status, server.padding_sent = _PADDING_CHUNKS, 0, 200, 0
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     yield server
@@ -64,7 +72,7 @@ def _provider(name, server, monkeypatch, *, managed=False):
 
 @pytest.mark.parametrize("name", ["browser-use", "browserbase", "firecrawl"])
 def test_an_ordinary_reply_creates_and_releases_a_session(name, vendor, monkeypatch):
-    vendor.padded = False
+    vendor.padding = 0
     provider = _provider(name, vendor, monkeypatch)
     assert provider.create_session("t")["bb_session_id"] == "s-1"
     assert provider.close_session("s-1") is True
@@ -78,6 +86,22 @@ def test_an_oversized_create_reply_is_refused_before_it_is_read_whole(name, stat
     with pytest.raises(RuntimeError, match="reply is larger than"):
         provider.create_session("t")
     assert vendor.padding_sent < _PADDING_CHUNKS
+
+
+# One redirect past the limit alone, and several that only pass it together.
+@pytest.mark.parametrize(("redirects", "padding"), [(1, _PADDING_CHUNKS), (4, 6)])
+def test_redirect_replies_count_towards_the_limit(redirects, padding, vendor, monkeypatch):
+    vendor.redirects, vendor.padding = redirects, padding
+    provider = _provider("browserbase", vendor, monkeypatch)
+    with pytest.raises(RuntimeError, match="reply is larger than"):
+        provider.create_session("t")
+    assert vendor.padding_sent < redirects * padding
+
+
+def test_an_ordinary_redirect_is_still_followed(vendor, monkeypatch):
+    vendor.redirects, vendor.padding = 1, 0
+    provider = _provider("browserbase", vendor, monkeypatch)
+    assert provider.create_session("t")["bb_session_id"] == "s-1"
 
 
 def test_an_oversized_release_reply_is_not_read_whole(vendor, monkeypatch):

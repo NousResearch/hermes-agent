@@ -20,18 +20,25 @@ _MAX_REPLY_BYTES = 16 * 1024 * 1024
 
 
 def _send(method: str, url: str, **kwargs: Any) -> requests.Response:
-    """One vendor API call with the reply body already read, and refused past ``_MAX_REPLY_BYTES``:
-    ``timeout`` bounds each wait, not how much a server may send. The refusal is a
-    ``RequestException``, so callers treat it like a connection that broke off."""
-    response = getattr(requests, method)(url, stream=True, **kwargs)
-    body = bytearray()
-    for chunk in response.iter_content(chunk_size=64 * 1024):
-        body += chunk
-        if len(body) > _MAX_REPLY_BYTES:
-            response.close()
-            raise requests.RequestException(f"reply is larger than {_MAX_REPLY_BYTES} bytes")
-    response._content = bytes(body)  # what ``stream=False`` does, so ``.json()`` and ``.text`` work
-    return response
+    """One vendor API call, refused once its replies pass ``_MAX_REPLY_BYTES``: ``timeout`` bounds
+    each wait, not how much a server may send. The refusal is a ``RequestException``, so callers
+    treat it like a connection that broke off."""
+    received = 0
+
+    # A hook, because ``requests`` reads a redirect's body whole before it follows it, and only the
+    # hook sees each reply before that.
+    def read_body(response: requests.Response, **_kwargs: Any) -> None:
+        nonlocal received
+        body = bytearray()
+        for chunk in response.iter_content(chunk_size=64 * 1024):
+            body += chunk
+            received += len(chunk)
+            if received > _MAX_REPLY_BYTES:
+                response.close()
+                raise requests.RequestException(f"reply is larger than {_MAX_REPLY_BYTES} bytes")
+        response._content = bytes(body)  # where ``requests`` keeps a body it has read
+
+    return getattr(requests, method)(url, hooks={"response": read_body}, **kwargs)
 
 
 class CloudBrowserProvider(BrowserProvider):

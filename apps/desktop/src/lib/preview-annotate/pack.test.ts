@@ -40,6 +40,17 @@ describe('packageAnnotatePin', () => {
     expect(packed.prompt).toContain('font-size: 14px')
   })
 
+  it('names the page each comment was left on, not the one open when they are added', async () => {
+    const ports = { attachImage: vi.fn(), insertText: vi.fn() }
+    const elsewhere = pin({ number: 2, pageUrl: 'http://127.0.0.1:4173/about' })
+
+    await flushAnnotateStack([pin()], ports, 'http://127.0.0.1:4173/help')
+    expect(ports.insertText.mock.lastCall![0]).toContain('comment on http://127.0.0.1:4173/ in')
+
+    await flushAnnotateStack([pin(), elsewhere], ports, 'http://127.0.0.1:4173/')
+    expect(ports.insertText.mock.lastCall![0]).toContain('Comment 2\nPage: http://127.0.0.1:4173/about')
+  })
+
   it('keeps the target line prose while the DOM detail rides its own labelled lines', () => {
     const text = 'גם בקיבוץ חולית הקטן יש ילד שעושה את הצעד הראשון במערכת החינוך'
 

@@ -7,6 +7,7 @@ import {
   ANNOTATE_CROP_PAD,
   annotateInPageSource,
   type AnnotatePageEvent,
+  type AnnotatePin,
   type AnnotatePinChrome
 } from '@/lib/preview-annotate'
 
@@ -139,19 +140,42 @@ async function teardownAnnotateOverlay(guest: PreviewAnnotateGuest, session: num
   `)
 }
 
+const isPlace = (rect: unknown): boolean =>
+  ['height', 'width', 'x', 'y'].every(side => Number.isFinite((rect as null | Record<string, unknown>)?.[side]))
+
+/** The next event, checked: the page's own script runs where it is made, so its
+ *  shape is a claim. A pick without a place is `lost`; anything that is no event
+ *  ends the session, since asking again would get the same answer at once. */
 export async function waitAnnotateEvent(guest: PreviewAnnotateGuest): Promise<AnnotatePageEvent> {
-  const event = await guest.executeJavaScript(`
-    window.__hermesAnnotate ? window.__hermesAnnotate.wait() : Promise.resolve({ type: 'end' })
-  `)
+  const event = (await guest.executeJavaScript(`
+    window.__hermesAnnotate ? window.__hermesAnnotate.wait() : ({ type: 'end' })
+  `)) as (AnnotatePageEvent & { rect?: unknown }) | null
 
-  return event as AnnotatePageEvent
+  if (event?.type === 'pick-element' || event?.type === 'pick-area' || event?.type === 'reposition') {
+    return isPlace(event.rect) ? event : { type: 'lost' }
+  }
+
+  return event?.type === 'end' || event?.type === 'lost' ? event : { failed: true, type: 'end' }
 }
 
-export async function syncAnnotatePins(guest: PreviewAnnotateGuest, pins: AnnotatePinChrome[]): Promise<void> {
+/** Draw the marks of the comments left on the page at `url`. Those of another
+ *  page stay in the batch; here they could only point at the wrong thing. */
+export async function syncAnnotatePins(
+  guest: PreviewAnnotateGuest,
+  pins: readonly AnnotatePin[],
+  url: string
+): Promise<void> {
+  const chrome: AnnotatePinChrome[] = pins
+    .filter(pin => samePage(pin.pageUrl, url))
+    .map(({ identity, kind, number, page, rect }) => ({ kind, number, page, rect, selector: identity?.selector }))
+
   await guest.executeJavaScript(`
-    window.__hermesAnnotate && window.__hermesAnnotate.showPins(${JSON.stringify(pins)})
+    window.__hermesAnnotate && window.__hermesAnnotate.showPins(${JSON.stringify(chrome)})
   `)
 }
+
+/** The same page, wherever in it the address points. */
+const samePage = (one: string, other: string): boolean => one.replace(/#(?![!/]).*$/, '') === other.replace(/#(?![!/]).*$/, '')
 
 export async function showAnnotateDraft(
   guest: PreviewAnnotateGuest,

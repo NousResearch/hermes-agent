@@ -25,6 +25,8 @@ export interface AnnotatePin {
   kind: AnnotatePinKind
   note: string
   number: number
+  /** `rect` from the start of the page, for an area, which has no selector. */
+  page?: AnnotateRect
   pageTitle: string
   pageUrl: string
   rect: AnnotateRect

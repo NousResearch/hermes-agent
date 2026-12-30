@@ -35,6 +35,7 @@ export const jaPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   openDevTools: 'プレビュー DevTools を開く',
   zoom: 'ズーム',
   zoomIn: '拡大',
+  annotateLost: 'ページから位置を取得できなかったため、コメントは作成されませんでした。隣の要素で試してください。',
   zoomOut: '縮小',
   resetZoom: (percent: number) => `ズームをリセット (${percent}%)`,
   goBack: '戻る',

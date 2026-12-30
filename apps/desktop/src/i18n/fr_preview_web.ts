@@ -73,6 +73,8 @@ export const frPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   annotateOn: "Arrêter l'annotation",
   annotateNeedPage: "Ouvrez d'abord une page dans le navigateur intégré.",
   annotateFailed: "Impossible de démarrer le mode d'annotation",
+  annotateLost:
+    'La page n’a pas indiqué où cela se trouve, aucun commentaire n’a donc été créé. Essayez un élément voisin.',
   commenting: 'Ajout de commentaires',
   addComments: count => (count === 1 ? 'Ajouter 1 commentaire' : `Ajouter ${count} commentaires`),
   commentPlaceholder: 'Ajouter un commentaire...',

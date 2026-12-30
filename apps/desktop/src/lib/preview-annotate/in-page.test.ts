@@ -459,6 +459,139 @@ describe('annotateInPage overlay', () => {
   })
 })
 
+describe('annotate on every kind of page', () => {
+  /** What the pointer is over, per document or component, as the browser answers. */
+  const over = (root: Document | ShadowRoot, el: Element) => {
+    root.elementFromPoint = () => el
+  }
+
+  const boxed = (el: Element, x: number, y: number, width = 80, height = 20) => {
+    const at = { x, y }
+    el.getBoundingClientRect = () =>
+      ({ bottom: at.y + height, height, left: at.x, right: at.x + width, top: at.y, width, x: at.x, y: at.y }) as DOMRect
+
+    return at
+  }
+
+  const start = () => {
+    const api = new Function('return ' + annotateInPageSource())() as AnnotateInPage
+    api.install()
+
+    return api
+  }
+
+  const press = async (api: AnnotateInPage, from = [20, 20], to = from) => {
+    const pending = api.wait()
+    const host = document.querySelector('hermes-annotate') as HTMLElement
+    host.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: from[0], clientY: from[1] }))
+    host.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: to[0], clientY: to[1] }))
+
+    return pending
+  }
+
+  const mark = (number: number) => {
+    const pin = document
+      .querySelector('hermes-annotate')!
+      .shadowRoot!.querySelector(`[data-annotate-pin="${number}"]`) as HTMLElement
+
+    return pin.style.display === 'none' ? 'hidden' : pin.style.top
+  }
+
+  // Electron awaits only the browser's own promises. zone.js replaces the global
+  // one, and Annotate then took the promise's innards for a pick (#137992).
+  it('answers with a real promise on a page that replaced Promise', () => {
+    const real = globalThis.Promise
+    const api = start()
+    class ZoneAwarePromise {
+      then() {}
+    }
+
+    try {
+      globalThis.Promise = ZoneAwarePromise as unknown as PromiseConstructor
+      expect(api.wait()).toBeInstanceOf(real)
+    } finally {
+      globalThis.Promise = real
+      api.teardown()
+    }
+  })
+
+  it('picks the element inside a component and a same-site frame, where it is on the page', async () => {
+    document.body.innerHTML = '<x-card></x-card><iframe></iframe>'
+    const [card, frame] = Array.from(document.body.children) as [HTMLElement, HTMLIFrameElement]
+    const shadow = card.attachShadow({ mode: 'open' })
+    shadow.innerHTML = '<b class="buy">Buy</b>'
+    frame.contentDocument!.body.innerHTML = '<i class="sell">Sell</i>'
+    boxed(frame, 100, 200, 300, 300)
+    boxed(shadow.firstElementChild!, 10, 30)
+    boxed(frame.contentDocument!.body.firstElementChild!, 5, 7)
+    over(shadow, shadow.firstElementChild!)
+    over(frame.contentDocument!, frame.contentDocument!.body.firstElementChild!)
+    const api = start()
+
+    over(document, card)
+    const inCard = await press(api)
+    over(document, frame)
+    const inFrame = await press(api, [110, 210])
+    api.teardown()
+
+    expect(inCard).toMatchObject({ identity: { inside: 'body>x-card', selector: 'b.buy', text: 'Buy' }, rect: { x: 10, y: 30 } })
+    expect(inFrame).toMatchObject({ identity: { inside: 'body>iframe', text: 'Sell' }, rect: { x: 105, y: 207 } })
+  })
+
+  it('finds the same row again after a stop and a start, and tells the agent that row', async () => {
+    const row = '<section><div><div><div><div><div><span class="t">Row</span></div></div></div></div></div></section>'
+    document.body.innerHTML = row.repeat(3)
+    const rows = Array.from(document.querySelectorAll('.t'))
+    rows.forEach((el, i) => boxed(el, 0, i * 100))
+    over(document, rows[2])
+    const first = start()
+    const picked = await press(first)
+    const identity = picked.type === 'pick-element' ? picked.identity : undefined
+    const pin = { kind: 'element' as const, number: 1, rect: { height: 20, width: 80, x: 0, y: 200 }, selector: identity?.selector }
+
+    first.showPins([pin])
+    first.teardown()
+    const second = start()
+    second.showPins([pin])
+
+    expect(mark(1)).toBe('200px')
+    expect(document.querySelectorAll(identity!.selector)).toHaveLength(1)
+    second.showPins([])
+    second.teardown()
+  })
+
+  it('moves a dragged area with the box it is in, and hides it once scrolled out', async () => {
+    document.body.innerHTML = '<div style="overflow:auto"><p>Text</p></div>'
+    const text = document.querySelector('p')!
+    boxed(document.querySelector('div')!, 0, 0, 300, 200)
+    const at = boxed(text, 0, 100, 200, 60)
+    over(document, text)
+    const api = start()
+    const picked = await press(api, [10, 110], [60, 140])
+
+    api.showPins([{ kind: 'area', number: 1, rect: picked.type === 'pick-area' ? picked.rect : ({} as DOMRect) }])
+    expect(mark(1)).toBe('110px')
+    at.y = 40
+    api.relocate()
+    expect(mark(1)).toBe('50px')
+    at.y = -90
+    api.relocate()
+    expect(mark(1)).toBe('hidden')
+    api.showPins([])
+    api.teardown()
+  })
+
+  it('says so when the page will not tell where the element is', async () => {
+    document.body.innerHTML = '<b>Here</b>'
+    document.body.firstElementChild!.getBoundingClientRect = () => ({}) as DOMRect
+    over(document, document.body.firstElementChild!)
+    const api = start()
+
+    expect(await press(api)).toEqual({ type: 'lost' })
+    api.teardown()
+  })
+})
+
 describe('annotate secret fields', () => {
   /** Pick `target` through the overlay as the guest page gets it: injected as
    *  source, with the shared secret rule shipped alongside. */
@@ -493,6 +626,16 @@ describe('annotate secret fields', () => {
     const wrap = wrapped('<input data-secret value="Made-Up-Secret-1" /><textarea data-secret>Made-Up-Secret-2</textarea>')
 
     expect(await pick(wrap)).not.toMatch(/Made-Up-Secret/)
+  })
+
+  it('redacts what is picked inside something marked secret', async () => {
+    const wrap = wrapped('<div data-secret><b title="Made-Up-Secret-1">Made-Up-Secret-2</b></div><x-key data-secret></x-key>')
+    const shadow = wrap.lastElementChild!.attachShadow({ mode: 'open' })
+    shadow.innerHTML = '<i>Made-Up-Secret-3</i>'
+
+    for (const part of [wrap.querySelector('b')!, shadow.firstElementChild!]) {
+      expect(await pick(part)).not.toMatch(/Made-Up-Secret/)
+    }
   })
 
   it('drops the options of a secret select', async () => {

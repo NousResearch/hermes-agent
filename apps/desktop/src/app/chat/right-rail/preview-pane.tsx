@@ -614,15 +614,7 @@ export function PreviewPane({
     setDraftNote('')
 
     if (guest) {
-      await syncAnnotatePins(
-        guest,
-        stack.pins.map(pin => ({
-          kind: pin.kind,
-          number: pin.number,
-          rect: pin.rect,
-          selector: pin.identity?.selector
-        }))
-      ).catch(() => undefined)
+      await syncAnnotatePins(guest, stack.pins, draft.pageUrl).catch(() => undefined)
       await hideAnnotateDraft(guest).catch(() => undefined)
     }
   }, [annotateGuest, draftNote])
@@ -682,7 +674,7 @@ export function PreviewPane({
 
     if (guest) {
       await hideAnnotateDraft(guest).catch(() => undefined)
-      await syncAnnotatePins(guest, []).catch(() => undefined)
+      await syncAnnotatePins(guest, [], currentUrl).catch(() => undefined)
     }
   }, [annotateGuest, copy.annotate, currentUrl, tabId])
 
@@ -702,15 +694,8 @@ export function PreviewPane({
 
     try {
       await installAnnotateOverlay(guest, lifetime.signal)
-      await syncAnnotatePins(
-        guest,
-        annotateRef.current.stack.pins.map(pin => ({
-          kind: pin.kind,
-          number: pin.number,
-          rect: pin.rect,
-          selector: pin.identity?.selector
-        }))
-      )
+      const { url } = guestPage(webviewRef.current, liveUrlRef.current)
+      await syncAnnotatePins(guest, annotateRef.current.stack.pins, url)
     } catch (error) {
       if (lifetime.signal.aborted) {
         return
@@ -739,23 +724,24 @@ export function PreviewPane({
       if (event.type === 'end') {
         await stopAnnotate()
 
+        if (event.failed) {
+          notify({ kind: 'warning', title: copy.annotate, message: copy.annotateFailed })
+        }
+
         break
       }
 
-      if (event.type === 'reposition') {
-        setAnnotate(session =>
-          session.draft ? { ...session, draft: { ...session.draft, rect: event.rect } } : session
-        )
+      if (event.type === 'lost') {
+        notify({ kind: 'warning', title: copy.annotate, message: copy.annotateLost })
 
         continue
       }
 
-      // The event crossed a process boundary (executeJavaScript), so its
-      // TypeScript shape is a claim the host never checks: a guest page can
-      // hand back a pick without a rect (#137992). That draft would crash
-      // placeAnnotateCard and take the whole pane down with it — skip the
-      // pick instead.
-      if (!event.rect) {
+      if (event.type === 'reposition') {
+        setAnnotate(session =>
+          session.draft ? { ...session, draft: { ...session.draft, page: event.page, rect: event.rect } } : session
+        )
+
         continue
       }
 
@@ -780,6 +766,7 @@ export function PreviewPane({
         identity: event.type === 'pick-element' ? compactIdentity(event.identity) : undefined,
         kind: event.type === 'pick-element' ? ('element' as const) : ('area' as const),
         note: '',
+        page: event.type === 'pick-area' ? event.page : undefined,
         pageTitle: page.title,
         pageUrl: page.url,
         rect: event.rect
@@ -788,7 +775,7 @@ export function PreviewPane({
       setDraftNote('')
       setAnnotate(session => ({ ...session, draft }))
     }
-  }, [annotateGuest, copy.annotate, copy.annotateFailed, copy.annotateNeedPage, stopAnnotate])
+  }, [annotateGuest, copy.annotate, copy.annotateFailed, copy.annotateLost, copy.annotateNeedPage, stopAnnotate])
 
   const toggleAnnotate = useCallback(() => {
     if (annotateRef.current.mode) {
@@ -1680,7 +1667,7 @@ function PreviewAnnotateAndConsoleOverlays({
 }) {
   return (
     <>
-      {isWebPreview && annotate.draft?.rect ? (
+      {isWebPreview && annotate.draft ? (
         <PreviewAnnotateCard
           {...placeAnnotateCard({
             paneHeight: previewContentRef.current?.clientHeight || 360,

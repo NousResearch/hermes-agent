@@ -8,6 +8,7 @@ import {
   bindPreviewExecuteJavaScript,
   captureAnnotateCrop,
   type PreviewAnnotateGuest,
+  syncAnnotatePins,
   waitAnnotateEvent
 } from './preview-annotate-host'
 import { withPreviewGuestActivity } from './preview-drive-channels'
@@ -32,6 +33,34 @@ describe('preview annotate host', () => {
     }
 
     await expect(bindPreviewExecuteJavaScript(webview)('1+1')).resolves.toBe(2)
+  })
+
+  it('never hands on a pick without a place, or something that is no event', async () => {
+    const answers: unknown[] = [{ type: 'pick-area' }, { rect: { height: 1, width: 1, x: 1 }, type: 'reposition' }, { __zone_symbol__state: null }, null]
+    const guest = { executeJavaScript: async () => answers.shift(), withActivity: withoutScheduling }
+
+    expect(await waitAnnotateEvent(guest)).toEqual({ type: 'lost' })
+    expect(await waitAnnotateEvent(guest)).toEqual({ type: 'lost' })
+    expect(await waitAnnotateEvent(guest)).toEqual({ failed: true, type: 'end' })
+    expect(await waitAnnotateEvent(guest)).toEqual({ failed: true, type: 'end' })
+  })
+
+  it('marks on a page only the comments that were left there', async () => {
+    const executeJavaScript = vi.fn(async (_code: string) => undefined)
+    const rect = { height: 1, width: 1, x: 1, y: 1 }
+    const pin = { imageDataUrl: '', kind: 'area' as const, note: '', pageTitle: '', rect }
+
+    await syncAnnotatePins(
+      { executeJavaScript, withActivity: withoutScheduling },
+      [
+        { ...pin, id: 'a', number: 1, pageUrl: 'http://site.test/one#part' },
+        { ...pin, id: 'b', number: 2, pageUrl: 'http://site.test/two' }
+      ],
+      'http://site.test/one'
+    )
+
+    expect(executeJavaScript.mock.calls[0][0]).toContain('"number":1')
+    expect(executeJavaScript.mock.calls[0][0]).not.toContain('"number":2')
   })
 
   it('pads the element crop before capture', async () => {

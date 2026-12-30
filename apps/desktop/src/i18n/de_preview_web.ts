@@ -74,6 +74,8 @@ export const dePreviewWeb: TranslationOverride<Translations['preview']['web']> =
   annotateOn: 'Annotation beenden',
   annotateNeedPage: 'Öffnen Sie zuerst eine Seite im In-App-Browser.',
   annotateFailed: 'Annotationsmodus konnte nicht gestartet werden',
+  annotateLost:
+    'Die Seite hat nicht verraten, wo das liegt, daher wurde kein Kommentar erstellt. Versuchen Sie es mit etwas daneben.',
   commenting: 'Kommentieren',
   addComments: count => (count === 1 ? '1 Kommentar hinzufügen' : `${count} Kommentare hinzufügen`),
   commentPlaceholder: 'Kommentar hinzufügen …',

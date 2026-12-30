@@ -2,14 +2,17 @@
  * Guest-page comment overlay. Injected as source into the preview webview —
  * no imports, no module constants, every value the body needs lives inside
  * `annotateInPageCore` or arrives as its argument: the secret-control rule is
- * `secretKit`, shared with the act engine and injected next to it. Same
- * contract as `watchInPage`.
+ * `secretKit`, and where an element is on the page is `visibilityKit`, both
+ * shared with the act engine and injected next to it. Same contract as
+ * `watchInPage`.
  *
  * pointer-events on the host capture clicks while mode is on; hit-testing
  * briefly disables them so elementFromPoint sees the real page. Teardown
  * removes the host entirely so nothing can stick over the page.
  */
 
+import { visibilityKit } from '../preview-act/visibility'
+import type { VisibilityKit } from '../preview-act/visibility'
 import { secretKit } from '../preview-secret'
 import type { SecretKit } from '../preview-secret'
 
@@ -25,6 +28,8 @@ export interface AnnotatePageRect {
 export interface AnnotatePageIdentity {
   css: Record<string, string>
   html: string
+  /** The frame or component the element is in, outermost first. */
+  inside?: string
   selector: string
   tag: string
   text: string
@@ -32,16 +37,36 @@ export interface AnnotatePageIdentity {
 
 export type AnnotatePageEvent =
   | { identity: AnnotatePageIdentity; rect: AnnotatePageRect; type: 'pick-element' }
-  | { rect: AnnotatePageRect; type: 'pick-area' }
-  | { rect: AnnotatePageRect; type: 'reposition' }
-  | { type: 'end' }
+  | { page: AnnotatePageRect; rect: AnnotatePageRect; type: 'pick-area' }
+  | { page: AnnotatePageRect; rect: AnnotatePageRect; type: 'reposition' }
+  /** `failed`: the page answered with something that is no event at all. */
+  | { failed?: boolean; type: 'end' }
+  /** The page would not say where the picked element is. */
+  | { type: 'lost' }
 
 export interface AnnotatePinChrome {
   kind: 'area' | 'element'
   number: number
+  /** `rect` from the start of the page, however far it was scrolled then. */
   page?: AnnotatePageRect
   rect: AnnotatePageRect
   selector?: string
+}
+
+/** What a mark on the page follows. */
+interface Track {
+  el: Element | null
+  /** Where in `el` a dragged area starts. Absent: the mark is `el`'s own box. */
+  off?: { x: number; y: number }
+  page: AnnotatePageRect
+}
+
+interface LivePin extends Track {
+  number: number
+  /** As the host named it, to know the same pin again in a later session. */
+  rect: AnnotatePageRect
+  selector?: string
+  wrap: HTMLElement
 }
 
 export interface AnnotateInPage {
@@ -61,11 +86,17 @@ export interface AnnotateInPage {
 
 /** In-process entry point (tests, the host). Not stringified, free to import. */
 export function annotateInPage(doc: Document): AnnotateInPage {
-  return annotateInPageCore(doc, secretKit())
+  const secrets = secretKit()
+
+  return annotateInPageCore(doc, secrets, visibilityKit(doc, doc.defaultView, secrets))
 }
 
-function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
+function annotateInPageCore(doc: Document, secrets: SecretKit, visibility: VisibilityKit): AnnotateInPage {
   const win = doc.defaultView
+  // The browser's own Promise. A page can replace the global one (zone.js, in
+  // every Angular app, does), and Electron awaits only real ones: anything else
+  // reaches the host as its unresolved innards instead of the pick.
+  const Later = (async () => undefined)().constructor as PromiseConstructor
   // Literals, not imports: this function is stringified into the guest page.
   const blue = '#2F80ED'
   const fill = 'rgba(47, 128, 237, 0.14)'
@@ -114,8 +145,11 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
   const queued: AnnotatePageEvent[] = []
   let drag: { x: number; y: number } | null = null
   let areaForced = false
-  let liveDraft: { el: Element | null; page: AnnotatePageRect } | null = null
-  let livePins: { el: Element | null; number: number; page: AnnotatePageRect; wrap: HTMLElement }[] = []
+  let liveDraft: Track | null = null
+  // Marks outlive the session that made them, so that starting again finds the
+  // very elements and not whatever their selectors match by then.
+  const shelf = win as unknown as { __hermesAnnotatePins?: LivePin[] } | null
+  let livePins: LivePin[] = (shelf && shelf.__hermesAnnotatePins) || []
   let raf = 0
   let lastDraftKey = ''
 
@@ -138,9 +172,9 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
   }
 
   const box = (el: Element): AnnotatePageRect => {
-    const rect = el.getBoundingClientRect()
+    const at = visibility.place(el)
 
-    return { height: rect.height, width: rect.width, x: rect.left, y: rect.top }
+    return { height: at.height, width: at.width, x: at.left, y: at.top }
   }
 
   const pageOffset = () => {
@@ -190,28 +224,52 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
     return { height: pageRect.height, width: pageRect.width, x: pageRect.x - offset.x, y: pageRect.y - offset.y }
   }
 
-  const viewOf = (track: { el: Element | null; page: AnnotatePageRect }): AnnotatePageRect => {
-    if (track.el && track.el.isConnected) {
-      return box(track.el)
+  const viewOf = (track: Track): AnnotatePageRect => {
+    if (!track.el || !visibility.live(track.el)) {
+      return toView(track.page)
     }
 
-    return toView(track.page)
+    const at = box(track.el)
+
+    return track.off
+      ? { height: track.page.height, width: track.page.width, x: at.x + track.off.x, y: at.y + track.off.y }
+      : at
   }
 
+  /** The one element `selector` means on this page, frames and components
+   *  included, or null when it means none or several. */
+  const only = (selector: string): Element | null => {
+    try {
+      const found = secrets.deepQuery(doc, selector)
+
+      return found.length === 1 ? found[0] : null
+    } catch {
+      return null
+    }
+  }
+
+  /** Five steps are enough to recognise most elements. More are added, as bare
+   *  tags, only until the path means this element and no other. */
   const cssPath = (el: Element): string => {
     const parts: string[] = []
     let node: Element | null = el
 
-    while (node && node.nodeType === 1 && parts.length < 5) {
+    while (node && node.nodeType === 1 && (parts.length < 5 || only(parts.join('>')) !== el)) {
       const tag = node.tagName.toLowerCase()
 
       if (node.id) {
         parts.unshift(`#${cssEscape(node.id)}`)
 
-        break
+        if (only(parts.join('>')) === el) {
+          break
+        }
+
+        node = node.parentElement
+
+        continue
       }
 
-      const cls = (node.getAttribute('class') || '')
+      const cls = (parts.length < 5 ? node.getAttribute('class') || '' : '')
         .trim()
         .split(/\s+/)
         .filter(Boolean)
@@ -220,25 +278,49 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
         .join('')
 
       let sel = tag + cls
-      const parent: Element | null = node.parentElement
+      const siblings = node.parentNode ? node.parentNode.children : []
+      let nth = 0
+      let same = 0
 
-      if (parent) {
-        const same = Array.from(parent.children).filter(child => child.tagName === node!.tagName)
+      for (let i = 0; i < siblings.length; i++) {
+        same += siblings[i].tagName === node.tagName ? 1 : 0
+        nth = siblings[i] === node ? same : nth
+      }
 
-        if (same.length > 1) {
-          sel += `:nth-of-type(${same.indexOf(node) + 1})`
-        }
+      if (same > 1) {
+        sel += `:nth-of-type(${nth})`
       }
 
       parts.unshift(sel)
-      node = parent
+      node = node.parentElement
 
-      if (node && (node === doc.documentElement || tag === 'body')) {
+      if (tag === 'body' || (node && node === node.ownerDocument.documentElement)) {
         break
       }
     }
 
     return parts.join('>')
+  }
+
+  /** What holds the tree `el` is in: a component, or a frame of this site. */
+  const holderOf = (el: Element): Element | null => {
+    const root = el.getRootNode()
+
+    if (root.nodeType === 11) {
+      return (root as ShadowRoot).host || null
+    }
+
+    return root === doc || root.nodeType !== 9 ? null : ((root as Document).defaultView?.frameElement ?? null)
+  }
+
+  const insideOf = (el: Element): string | undefined => {
+    const path: string[] = []
+
+    for (let at = holderOf(el); at; at = holderOf(at)) {
+      path.unshift(cssPath(at))
+    }
+
+    return path.join(', then ') || undefined
   }
 
   const readCss = (el: Element): Record<string, string> => {
@@ -373,34 +455,101 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
   }
 
   const identityOf = (el: Element): AnnotatePageIdentity => {
-    const clone = redactClone(el)
-    const html = clone ? budgetHtml(clone.outerHTML || '') : ''
-    const text = ((clone ?? el).textContent || '').replace(/\s+/g, ' ').trim()
+    const around = secrets.above(el)
+    const tag = el.tagName.toLowerCase()
+    // A part of something marked secret carries no mark of its own.
+    const secret = !!around && secrets.sheltered(around)
+    const clone = secret ? null : redactClone(el)
+    const html = clone ? budgetHtml(clone.outerHTML || '') : `<${tag}>[redacted]</${tag}>`
+    const text = (clone ? clone.textContent || '' : '[redacted]').replace(/\s+/g, ' ').trim()
 
     return {
       css: readCss(el),
       html,
+      inside: insideOf(el),
       selector: cssPath(el),
-      tag: el.tagName.toLowerCase(),
+      tag,
       text: text.length > 80 ? `${text.slice(0, 79)}…` : text
     }
   }
 
+  /** The page's element at a point, also inside components and same-site
+   *  frames. The empty background of a frame's page counts as the frame. */
   const underPoint = (x: number, y: number): Element | null => {
-    if (!host) {
-      return doc.elementFromPoint(x, y)
+    const previous = host ? host.style.getPropertyValue('pointer-events') : ''
+    host?.style.setProperty('pointer-events', 'none')
+    let found: Element | null = null
+    let root: Document | null | ShadowRoot = doc
+
+    while (root) {
+      const hit: Element | null = root.elementFromPoint(x, y)
+
+      if (!hit || hit === found || hit === hit.ownerDocument.documentElement || hit === hit.ownerDocument.body) {
+        break
+      }
+
+      found = hit
+
+      // A form answers both properties with its control of that name.
+      const { contentDocument, shadowRoot } = hit as HTMLIFrameElement
+
+      if (shadowRoot && shadowRoot.nodeType === 11) {
+        root = shadowRoot
+      } else if (/^i?frame$/.test(hit.localName) && contentDocument && contentDocument.documentElement) {
+        const from = visibility.outward(contentDocument.documentElement, 0, 0)
+        const to = visibility.outward(contentDocument.documentElement, 1, 1)
+
+        root = from && to ? contentDocument : null
+        x = from && to ? (x - from.x) / (to.x - from.x) : x
+        y = from && to ? (y - from.y) / (to.y - from.y) : y
+      } else {
+        root = null
+      }
     }
 
-    const previous = host.style.getPropertyValue('pointer-events')
-    host.style.setProperty('pointer-events', 'none')
-    const hit = doc.elementFromPoint(x, y)
-    host.style.setProperty('pointer-events', previous || 'auto')
+    host?.style.setProperty('pointer-events', previous || 'auto')
 
-    if (!hit || hit === host || hit === doc.documentElement || hit === doc.body) {
-      return null
+    return found
+  }
+
+  /** Scrolled out of a box or frame it is in, where a mark would sit on top of
+   *  something else. */
+  const cutOff = (el: Element, rect: AnnotatePageRect): boolean => {
+    const styleOf = (at: Element) => (at.ownerDocument.defaultView || win!).getComputedStyle(at)
+    let { position } = styleOf(el)
+
+    for (let up = secrets.above(el); up; up = secrets.above(up)) {
+      const style = styleOf(up)
+      const frame = /^i?frame$/.test(up.localName)
+
+      if (!frame) {
+        const page = up === up.ownerDocument.body || up === up.ownerDocument.documentElement
+
+        // Neither clips what is fixed, nor what is placed against something further out.
+        if (page || position === 'fixed' || (position === 'absolute' && style.position === 'static')) {
+          continue
+        }
+      }
+
+      position = style.position
+
+      if (!frame && (!style.overflow || style.overflow === 'visible' || style.display === 'contents')) {
+        continue
+      }
+
+      const edge = box(up)
+
+      if (
+        rect.x >= edge.x + edge.width ||
+        rect.y >= edge.y + edge.height ||
+        rect.x + rect.width <= edge.x ||
+        rect.y + rect.height <= edge.y
+      ) {
+        return true
+      }
     }
 
-    return hit
+    return false
   }
 
   const place = (el: HTMLElement, rect: AnnotatePageRect) => {
@@ -412,29 +561,33 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
     })
   }
 
-  const relocate = () => {
-    for (let i = 0; i < livePins.length; i++) {
-      const pin = livePins[i]
-
-      if (pin.el && pin.el.isConnected) {
-        pin.page = toPage(box(pin.el))
-      }
-
-      place(pin.wrap, viewOf(pin))
+  const settle = (pin: LivePin) => {
+    // A framework can swap the element for a new copy. Its mark moves over, and
+    // stays away while there is none rather than pointing at something else.
+    if (pin.el && !visibility.live(pin.el)) {
+      pin.el = (pin.selector && only(pin.selector)) || pin.el
     }
 
-    if (liveDraft && draftBox && draftBox.style.getPropertyValue('display') !== 'none') {
-      if (liveDraft.el && liveDraft.el.isConnected) {
-        liveDraft.page = toPage(box(liveDraft.el))
-      }
+    const rect = viewOf(pin)
+    const gone = !!pin.el && (!visibility.live(pin.el) || cutOff(pin.el, rect))
 
+    pin.page = toPage(rect)
+    place(pin.wrap, rect)
+    style(pin.wrap, { display: gone ? 'none' : 'block' })
+  }
+
+  const relocate = () => {
+    livePins.forEach(settle)
+
+    if (liveDraft && draftBox && draftBox.style.getPropertyValue('display') !== 'none') {
       const rect = viewOf(liveDraft)
+      liveDraft.page = toPage(rect)
       place(draftBox, rect)
       const key = [rect.x, rect.y, rect.width, rect.height].join(',')
 
       if (key !== lastDraftKey) {
         lastDraftKey = key
-        emit({ rect, type: 'reposition' })
+        emit({ page: liveDraft.page, rect, type: 'reposition' })
       }
     }
   }
@@ -632,9 +785,13 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
         y: Math.min(start.y, event.clientY)
       }
 
-      liveDraft = { el: null, page: toPage(rect) }
+      // The area belongs to what is in its middle, and scrolls along with it.
+      const el = underPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+      const at = el && box(el)
+
+      liveDraft = { el, off: at ? { x: rect.x - at.x, y: rect.y - at.y } : undefined, page: toPage(rect) }
       lastDraftKey = ''
-      emit({ rect, type: 'pick-area' })
+      emit({ page: liveDraft.page, rect, type: 'pick-area' })
 
       return
     }
@@ -646,6 +803,13 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
     }
 
     const rect = box(hit)
+
+    if (![rect.height, rect.width, rect.x, rect.y].every(Number.isFinite)) {
+      emit({ type: 'lost' })
+
+      return
+    }
+
     liveDraft = { el: hit, page: toPage(rect) }
     lastDraftKey = ''
     emit({ identity: identityOf(hit), rect, type: 'pick-element' })
@@ -653,21 +817,24 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
 
   const onWheel = (event: WheelEvent) => {
     event.preventDefault()
-    host?.style.setProperty('pointer-events', 'none')
-    const under = doc.elementFromPoint(event.clientX, event.clientY)
-    host?.style.setProperty('pointer-events', 'auto')
-    let scroller: Element | null = under
+    let scroller = underPoint(event.clientX, event.clientY)
 
     while (scroller) {
-      if (canScroll(scroller, 'y') || canScroll(scroller, 'x')) {
-        scroller.scrollTop += event.deltaY
-        scroller.scrollLeft += event.deltaX
+      // The page inside a frame scrolls without saying so in its style.
+      const inner = /^i?frame$/.test(scroller.localName) && (scroller as HTMLIFrameElement).contentDocument
+      const page = inner ? inner.scrollingElement : null
+      const pageScrolls = !!page && (page.scrollHeight > page.clientHeight || page.scrollWidth > page.clientWidth)
+
+      if (pageScrolls || canScroll(scroller, 'y') || canScroll(scroller, 'x')) {
+        const target = pageScrolls ? page! : scroller
+        target.scrollTop += event.deltaY
+        target.scrollLeft += event.deltaX
         relocate()
 
         return
       }
 
-      scroller = scroller.parentElement
+      scroller = secrets.above(scroller)
     }
 
     if (win) {
@@ -735,31 +902,34 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
     livePins = []
 
     for (const pin of pins) {
-      let el: Element | null = null
-      const old = previous.find(item => item.number === pin.number)
-
-      if (old && old.el && old.el.isConnected) {
-        el = old.el
-      } else if (liveDraft && liveDraft.el && liveDraft.el.isConnected) {
-        el = liveDraft.el
-      }
-
-      if (!el && pin.selector) {
-        try {
-          el = doc.querySelector(pin.selector)
-        } catch {
-          el = null
-        }
-      }
-
-      const page = el ? toPage(box(el)) : pin.page || old?.page || toPage(pin.rect)
+      // Numbers start over with a new chat, so the number alone is not the pin.
+      const old = previous.find(
+        item => item.number === pin.number && item.rect.x === pin.rect.x && item.rect.y === pin.rect.y
+      )
+      const known: null | Track = liveDraft && !(old?.el && visibility.live(old.el)) ? liveDraft : (old ?? null)
+      const el = (known && known.el) || (pin.selector ? only(pin.selector) : null)
       const wrap = doc.createElement('div')
+
+      const live: LivePin = {
+        el,
+        number: pin.number,
+        off: known?.off,
+        page: known?.page || pin.page || toPage(pin.rect),
+        rect: pin.rect,
+        selector: pin.selector,
+        wrap
+      }
+
       wrap.setAttribute('data-annotate-pin', String(pin.number))
       paintOutline(wrap, true)
-      place(wrap, el ? box(el) : toView(page))
       wrap.appendChild(makeMarker(pin.number))
       pinsLayer.appendChild(wrap)
-      livePins.push({ el, number: pin.number, page, wrap })
+      settle(live)
+      livePins.push(live)
+    }
+
+    if (shelf) {
+      shelf.__hermesAnnotatePins = livePins
     }
 
     liveDraft = null
@@ -807,7 +977,7 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
    * the second lands after it.
    */
   const afterPaint = (): Promise<void> =>
-    new Promise(resolve => {
+    new Later(resolve => {
       if (!win) {
         resolve()
 
@@ -897,10 +1067,10 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
     teardown,
     wait: () => {
       if (queued.length) {
-        return Promise.resolve(queued.shift() as AnnotatePageEvent)
+        return Later.resolve(queued.shift() as AnnotatePageEvent)
       }
 
-      return new Promise(resolve => {
+      return new Later(resolve => {
         waiting = resolve
       })
     }
@@ -909,5 +1079,7 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
 
 /** Source for `executeJavaScript` — the guest page has no module graph. */
 export function annotateInPageSource(): string {
-  return `(${annotateInPageCore.toString()})(document, (${secretKit.toString()})())`
+  return `(function (secrets) {
+  return (${annotateInPageCore.toString()})(document, secrets, (${visibilityKit.toString()})(document, window, secrets));
+})((${secretKit.toString()})())`
 }

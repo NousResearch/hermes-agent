@@ -3132,6 +3132,7 @@
     "preview.web.addressPlaceholder",
     "preview.web.annotate",
     "preview.web.annotateFailed",
+    "preview.web.annotateLost",
     "preview.web.annotateNeedPage",
     "preview.web.annotateOn",
     "preview.web.appFailedToBoot",

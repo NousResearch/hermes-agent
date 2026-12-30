@@ -37,15 +37,17 @@ function cssBlock(identity: CompactIdentity): string {
  * it lives; an agent given only the picture greps for the wrong div. Area pins
  * have no element, so they get the crop and the note and nothing invented.
  */
-export function packageAnnotatePin(pin: AnnotatePin): ComposerReadyAnnotation {
+export function packageAnnotatePin(pin: AnnotatePin, pageUrl?: string): ComposerReadyAnnotation {
   const target = identityBlock(pin)
   const note = pin.note.trim()
   const identity = pin.identity
 
   const prompt = [
     `Comment ${pin.number}`,
+    pageUrl && pin.pageUrl && pin.pageUrl !== pageUrl ? `Page: ${pin.pageUrl}` : '',
     `Target: ${target}`,
     identity?.selector ? `Selector: ${identity.selector}` : '',
+    identity?.inside ? `Inside: ${identity.inside}` : '',
     identity?.html ? `HTML: ${identity.html}` : '',
     identity ? cssBlock(identity) : '',
     note ? `Note: ${note}` : '',
@@ -63,8 +65,16 @@ export function packageAnnotatePin(pin: AnnotatePin): ComposerReadyAnnotation {
   }
 }
 
-export function packageAnnotateStack(pins: readonly AnnotatePin[]): ComposerReadyAnnotation[] {
-  return pins.map(packageAnnotatePin)
+export function packageAnnotateStack(pins: readonly AnnotatePin[], pageUrl?: string): ComposerReadyAnnotation[] {
+  return pins.map(pin => packageAnnotatePin(pin, pageUrl))
+}
+
+/** The page a batch is about: the one it was left on, which can be another than
+ *  the one open by the time it is sent. */
+export function annotatedPage(pins: readonly AnnotatePin[], current?: string): string | undefined {
+  const [first] = pins
+
+  return first?.pageUrl && pins.every(pin => pin.pageUrl === first.pageUrl) ? first.pageUrl : current
 }
 
 /** Below this a flat list is easier to read than a set of headed sections. */

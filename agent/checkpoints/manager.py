@@ -53,6 +53,7 @@ import hashlib
 import json
 import logging
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -191,10 +192,7 @@ def _validate_commit_hash(commit_hash: str) -> Optional[str]:
 
 
 def _validate_file_path(file_path: str, working_dir: str) -> Optional[str]:
-    """Validate a file path to prevent path traversal outside the working directory.
-
-    Returns an error string if invalid, None if valid.
-    """
+    """Return an error for empty, absolute or out-of-directory selections."""
     if not file_path or not file_path.strip():
         return "Empty file path"
     if os.path.isabs(file_path):
@@ -213,34 +211,35 @@ def _validate_file_path(file_path: str, working_dir: str) -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 def _tree_has(candidate: str, tree_paths: set[str]) -> bool:
-    name = candidate.rstrip("/")  # a file, or a folder's files
-    return bool(name) and name != "." and (
-        name in tree_paths or any(p.startswith(name + "/") for p in tree_paths))
+    name = candidate.rstrip("/")
+    return bool(name) and name != "." and (name in tree_paths or any(p.startswith(name + "/") for p in tree_paths))
 
 
-def _selection_from_cwd(file_path: str, cwd_dir: str, abs_dir: str, ls_tree_out: str) -> str:
-    """A selection from a subfolder chat, as the checkpoint's root-relative name: one that exists
-    there as printed by ``/rollback diff`` wins, else the cwd-relative reading (POSIX separators)."""
-    if file_path.startswith(":"):
-        return file_path  # git pathspec magic: verbatim, never separator-rewritten
-    raw = file_path.replace("\\", "/")  # git lists and takes POSIX names on every platform
-    if cwd_dir == abs_dir:
-        return raw  # the project root itself: git's own reading
+def _escape_git_glob(path: str) -> str:
+    return re.sub(r"([\\*?\[\]])", r"\\\1", path)
+
+
+def _selection_from_cwd(file_path: str, cwd_dir: str, abs_dir: str, ls_tree_out: str) -> tuple[str, str]:
+    """Return ``(fs_path, git_pathspec)`` at ``abs_dir`` for a subfolder selection."""
+    if cwd_dir == abs_dir or file_path.startswith(":"):
+        return file_path, file_path
+    raw = file_path.replace("\\", "/")
     rel = Path(os.path.relpath(cwd_dir, abs_dir)).as_posix()
-    if file_path == "." or file_path.startswith("./"):
-        return (PurePosixPath(rel) / raw).as_posix()  # explicitly cwd-relative
+    esc_rel = _escape_git_glob(rel)
+    if raw == "." or raw.startswith("./") or ".." in PurePosixPath(raw).parts:
+        local = posixpath.normpath(raw)
+        if local == ".." or local.startswith(("../", "/")):
+            return "", ""
+        return (PurePosixPath(rel) / local).as_posix(), (esc_rel if local == "." else f"{esc_rel}/{local}")
     tree_paths = {record.split("\t", 1)[1] for record in ls_tree_out.split("\x00") if "\t" in record}
     text = PurePosixPath(raw).as_posix()
     if _tree_has(text, tree_paths):
-        return text
+        return text, text
     from_cwd = (PurePosixPath(rel) / text).as_posix()
-    if _tree_has(from_cwd, tree_paths):
-        return from_cwd
-    return from_cwd if {"*", "?", "["} & set(text) else text
+    return (from_cwd, f"{esc_rel}/{text}") if _tree_has(from_cwd, tree_paths) or {"*", "?", "["} & set(text) else (text, text)
 
 
 def _normalize_path(path_value: str) -> Path:
-    """Return a canonical absolute path for checkpoint operations."""
     return Path(path_value).expanduser().resolve()
 
 
@@ -1395,11 +1394,13 @@ class CheckpointManager:
         )
         if not ok:
             return {"success": False, "error": f"Could not inspect checkpoint: {err}"}
+        git_spec = file_path
         if file_path:
-            path_err = _validate_file_path(file_path, cwd_dir)
+            selected, git_spec = _selection_from_cwd(file_path, cwd_dir, abs_dir, tree_out)
+            path_err = _validate_file_path(file_path, cwd_dir) or _validate_file_path(selected, abs_dir)
             if path_err:
                 return {"success": False, "error": path_err}
-            file_path = _selection_from_cwd(file_path, cwd_dir, abs_dir, tree_out)
+            file_path = selected
         nested_repos = _gitlink_paths(tree_out)
         selected_paths: Optional[list[str]] = None
         if nested_repos:
@@ -1444,7 +1445,7 @@ class CheckpointManager:
                         )
                         if ok:
                             ok, selected, err = _run_git(
-                                ["ls-files", "--stage", "--error-unmatch", "-z", "--", file_path],
+                                ["ls-files", "--stage", "--error-unmatch", "-z", "--", git_spec],
                                 store, abs_dir, index_file=inspect_index,
                             )
                         if not ok:
@@ -1489,9 +1490,8 @@ class CheckpointManager:
             if not plan.get("success"):
                 return {"success": False, "error": plan.get("error", "Safe-restore plan failed")}
             if plan.get("ledger_empty"):
-                # No agent-write history to compare against — fall back to
-                # the classic full restore rather than restoring nothing.
                 restore_paths = None
+                git_spec = _escape_git_glob(Path(os.path.relpath(cwd_dir, abs_dir)).as_posix()) if cwd_dir != abs_dir else git_spec
             else:
                 restore_paths = plan["restore"]
                 skipped_user_edits = plan["skipped"]
@@ -1580,9 +1580,8 @@ class CheckpointManager:
             # that out over the live store (it would rewind refs to the captured ones).
             store_excludes = _exclude_store_args(store.parent, abs_dir)[1:]
             ok, _stdout, err = _run_git(
-                ["checkout", commit_hash, "--", file_path if file_path else ".", *store_excludes],
-                store, abs_dir, timeout=_GIT_TIMEOUT * 2,
-                index_file=index_file,
+                ["checkout", commit_hash, "--", git_spec or ".", *store_excludes],
+                store, abs_dir, timeout=_GIT_TIMEOUT * 2, index_file=index_file,
             )
 
         if not ok:

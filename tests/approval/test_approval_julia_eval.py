@@ -25,6 +25,12 @@ class TestJuliaInlineScriptExecution:
             # Options that take a separate value must not end the scan before the eval flag.
             ("julia -t 4 -e 'println(1)'", "script execution via -e/-c flag"),
             ("julia --threads 4 --eval 'println(1)'", "script execution via -e/-c flag"),
+            # `--experimental` is newer than 1.11, where `--e` still means `--eval`.
+            ("julia --e 'println(1)'", "script execution via -e/-c flag"),
+            ("julia --heap 4G -e 'println(1)'", "script execution via -e/-c flag"),
+            # A value that looks like an option is still the value.
+            ("julia --trace-compile -qt -e 'println(1)'", "script execution via -e/-c flag"),
+            ("julia-1.10 -e 'println(1)'", "script execution via -e/-c flag"),
             ("julia --thr 4 -e 'println(1)'", "script execution via -e/-c flag"),
             ("julia -L helper.jl -e 'main()'", "script execution via -e/-c flag"),
             ("julia -O 2 -e 'println(1)'", "script execution via -e/-c flag"),
@@ -64,6 +70,12 @@ class TestJuliaInlineScriptExecution:
             # `-m` ends option parsing; the remaining arguments go to the package's entry point.
             "julia -m Example run",
             "julia -qt 4 script.jl -e foo",
+            "julia -m Example --eval x",
+            "julia -mExample run",
+            "julia --module=Example -e x",
+            # A value attached inside a bundle is not searched for option letters.
+            "julia -qLhelper.jl script.jl",
+            "julia -qCnative script.jl",
             "echo 'use julia -e for that'",
         ],
     )

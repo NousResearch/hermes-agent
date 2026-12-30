@@ -24,22 +24,53 @@ _SHORT_OPTIONS_WITH_ARG = "HLJCtpOgP"
 OPTIONS_WITH_ARG = frozenset({f"-{char}" for char in _SHORT_OPTIONS_WITH_ARG} | {f"--{name}" for name in _LONG_OPTIONS_WITH_ARG})
 
 
-def plain_options(args: list[str]) -> list[str]:
-    """*args* with each option spelled the way the interpreter tables list it.
+# Newer than Julia 1.11. A shortened name that only these make ambiguous (`--e`: eval, experimental) still runs on
+# 1.10 and 1.11; a version that knows them rejects it.
+_ADDED_AFTER_1_11 = frozenset({
+    "code-coverage-mode", "compress-sysimage", "experimental", "gc-sweep-always-full", "hard-heap-limit",
+    "heap-target-increment", "module", "target-sanitize", "task-metrics", "timeout-for-safepoint-straggler",
+    "trace-compile-timing", "trace-dispatch", "trace-eval", "trim",
+})
 
-    Drops juliaup's leading ``+<channel>``, which its launcher consumes, completes shortened long options,
-    and splits the value-taking option off the end of a bundle (``-qt 4`` -> ``-q -t 4``).
+
+def _full_name(name: str) -> str:
+    """The long option a shortened *name* stands for, or *name* itself."""
+    if not name or name in _LONG_OPTIONS:
+        return name
+    matches = [option for option in _LONG_OPTIONS if option.startswith(name)]
+    for known in ([option for option in matches if option not in _ADDED_AFTER_1_11], matches):
+        if len(known) == 1:
+            return known[0]
+    return name
+
+
+def plain_options(args: list[str]) -> list[str]:
+    """The options Julia itself reads from *args*, each spelled the way the interpreter tables list it.
+
+    Drops juliaup's leading ``+<channel>``, which its launcher consumes, completes shortened long options and
+    cuts a bundle at its first value-taking letter (``-qt 4`` -> ``-t 4``, ``-qLa.jl`` -> ``-La.jl``). Ends at
+    the program file or at ``-m``/``--module``: what follows belongs to the program.
     """
     plain: list[str] = []
+    is_value = False  # the token is the value of the option before it, whatever it looks like
     for token in args[1:] if args and args[0].startswith("+") else args:
-        if token.startswith("--"):
+        if is_value:
+            is_value = False
+        elif token == "--" or not token.startswith("-"):
+            break
+        elif token.startswith("--"):
             name, equals, value = token[2:].partition("=")
-            matches = [option for option in _LONG_OPTIONS if name and option.startswith(name)]
-            if name not in _LONG_OPTIONS and len(matches) == 1:
-                token = f"--{matches[0]}{equals}{value}"
-        elif token.startswith("-") and len(token) > 2 and token[-1] in _SHORT_OPTIONS_WITH_ARG and token[1:-1].isalpha() \
-                and not set(token[1:-1]) & set(_SHORT_OPTIONS_WITH_ARG + "eEm"):
-            plain.append(token[:-1])
-            token = f"-{token[-1]}"
+            name = _full_name(name)
+            if name == "module":
+                break
+            token = f"--{name}{equals}{value}"
+            is_value = not equals and token in OPTIONS_WITH_ARG
+        else:
+            cut = next((i for i, char in enumerate(token) if i and char in _SHORT_OPTIONS_WITH_ARG + "eEm"), None)
+            if cut is not None:
+                if token[cut] == "m":
+                    break
+                token = f"-{token[cut:]}"
+                is_value = token in OPTIONS_WITH_ARG
         plain.append(token)
     return plain

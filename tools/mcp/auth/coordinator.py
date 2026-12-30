@@ -26,6 +26,7 @@ import anyio
 from agent.redaction.cut import hidden_head
 from hermes_cli.version_info import hermes_user_agent
 from hermes_constants import get_hermes_home, mkdir_under_hermes_home, profile_cli_selector, secure_parent_dir
+from tools.mcp.auth import early_renewal as _early_renewal
 from tools.mcp.auth import flows as _auth_flows
 from tools.mcp.auth import storage as _auth_storage
 from tools.mcp.auth.entra import entra_refresh_retry
@@ -639,6 +640,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         # A refresh token set aside because no metadata could say where it would go; reloaded from disk,
         # and discovery retried, once a token request is due (``async_auth_flow``).
         self._hermes_grant_set_aside = False
+        self._hermes_early = _early_renewal.EarlyRenewal()
         # The live metadata document and the server it was fetched for, recorded when the document is
         # installed (``_hermes_metadata_label``): (document, recorded at all, server or None without PRM).
         self._hermes_metadata_labelled: tuple[Any, bool, str | None] = (None, False, None)
@@ -1222,22 +1224,18 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         be POSTed. A stale fence from an aborted attempt is replaced rather
         than stacked, so a crashed generator cannot leak ownership.
         """
-        from tools.mcp.auth.storage import acquire_refresh_fence
-
         await self._hermes_release_refresh_fence()
         storage = self.context.storage
         tokens_path = getattr(storage, "_tokens_path", None)
         if tokens_path is None:  # pragma: no cover - non-Hermes storage
             return
-        self._hermes_fence = await acquire_refresh_fence(tokens_path())
+        self._hermes_fence = await _auth_storage.acquire_refresh_fence(tokens_path())
 
     async def _hermes_release_refresh_fence(self) -> None:
         """Release the fence if held. Idempotent and never raises."""
-        from tools.mcp.auth.flows import release_refresh_fence
-
         fd, self._hermes_fence = self._hermes_fence, None
         if fd is not None:
-            release_refresh_fence(fd)
+            _auth_storage.release_refresh_fence(fd)
 
     async def _hermes_rotated_candidate(self):
         """The on-disk pair, if a peer rotated it past the one we hold.
@@ -1756,6 +1754,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                 if outgoing is request:
                     tokens = self.context.current_tokens
                     sent_access_token = tokens.access_token if tokens is not None else None
+                    self._hermes_early.on_request(self)
                     self.context.lock.release()
                     resource_lock_released = True
                 else:

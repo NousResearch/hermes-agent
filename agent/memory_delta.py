@@ -28,9 +28,10 @@ _ARROW = " -> "
 
 def _swap(entries: list[str], old: Optional[str], new: Optional[str]) -> None:
     """Replace ``old`` with ``new`` in place; without ``old`` append, without ``new`` remove."""
+    from tools.memory_tool_store import _masks
     at = entries.index(old) if old in entries else len(entries)
     # Two credentials can share a masked form: each keeps its place, so removing one leaves the other.
-    entries[at:at + 1] = [new] if new and (new not in entries or "***" in new or "«redacted" in new) else []
+    entries[at:at + 1] = [new] if new and (new not in entries or _masks(new)) else []
 
 
 def _notes(message: dict[str, Any]) -> Iterator[str]:

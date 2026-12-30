@@ -288,6 +288,19 @@ def test_prose_and_settings_around_an_equals_sign_stay_readable(note):
     assert mask_credentials(note) == note
 
 
+def test_removing_one_of_two_saved_private_keys_leaves_no_change_note(store):
+    keys = [f"-----BEGIN PRIVATE KEY-----\n{SECRET}{n}\n-----END PRIVATE KEY-----" for n in "12"]
+    messages = []
+    for op in [*({"action": "add", "content": key} for key in keys), {"action": "remove", "old_text": keys[0]}]:
+        arguments = json.dumps({"target": "memory", "operations": [op]})
+        messages.append({"tool_calls": [{"id": "1", "function": {"name": "memory", "arguments": arguments}}]})
+        messages.append({"role": "tool", "tool_call_id": "1", "content": json.dumps(_ask(store, op))})
+    assert store._entries_for("memory") == keys[1:] and _shown(store) == "[REDACTED PRIVATE KEY]"
+    agent = SimpleNamespace(_memory_store=store)
+    stage_memory_note(agent, "none", messages)
+    assert not agent._memory_note
+
+
 def _look_alikes(store, tmp_path, count, *others):
     """*count* saved credentials with the same wording, and the one text the model sees for all of them."""
     entries = [f"Deploy key ghp_{SECRET}{n}" for n in range(count)]

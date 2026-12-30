@@ -277,3 +277,21 @@ it('canonical gateway, busy: resuming the session already shown keeps it and sen
     f.cleanup()
   }
 })
+
+it.each([
+  { busy: true, status: 'running…' },
+  { busy: false, status: 'ready' }
+])('a refused resume while busy=$busy leaves the status at $status', async ({ busy, status }) => {
+  const f = fixture(true)
+
+  try {
+    await f.resume('x')
+    patchUiState({ busy })
+    f.request.mockImplementationOnce(() => Promise.reject(new Error('not_found')))
+    await f.lifecycle().resumeById('typo')
+
+    expect(getUiState()).toMatchObject({ busy, sid: 'x', status })
+  } finally {
+    f.cleanup()
+  }
+})

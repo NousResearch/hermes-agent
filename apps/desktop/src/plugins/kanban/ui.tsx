@@ -15,11 +15,11 @@ import {
   relativeTime,
   useQuery
 } from '@hermes/plugin-sdk'
-import { type ReactNode, useEffect, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useState } from 'react'
 
-import { fetchOrchestration, orchestrationKey, useKanbanScope } from './api'
+import { fetchOrchestration, fetchProfiles, orchestrationKey, profilesKey, useKanbanScope } from './api'
 import { columnLabel, useKanban } from './i18n'
-import { columnMeta, type KanbanTask } from './types'
+import { columnMeta, type KanbanProfile, type KanbanTask } from './types'
 
 // Plugin-scoped i18n lives in ./i18n; re-exported so components import strings
 // and chrome from one place (./ui).
@@ -43,6 +43,38 @@ export function useOrchestration() {
  *  (`kanban.default_assignee`) — '' when unset, i.e. unassigned never runs. */
 export function useDefaultAssignee(): string {
   return useOrchestration()?.default_assignee.trim() ?? ''
+}
+
+/** The profiles roster (cached app-wide under the same key the pickers use). */
+export function useProfileRoster(): KanbanProfile[] {
+  const scope = useKanbanScope()
+
+  return useQuery({ queryKey: profilesKey(scope), queryFn: fetchProfiles, staleTime: 60_000 }).data?.profiles ?? []
+}
+
+/**
+ * Human label for a canonical profile id: the profile's `display_name` when
+ * set, else the id — the same fallback the Agents page / profile rail use.
+ * Non-profile actors (human logins, emails) miss the roster and pass
+ * through unchanged. The id is never rewritten — it stays the value/key;
+ * only the render uses this.
+ */
+export function profileLabel(roster: readonly KanbanProfile[], id?: null | string): string {
+  if (!id) {
+    return ''
+  }
+
+  const found = roster.find(profile => profile.name === id)
+  const dn = found?.display_name?.trim()
+
+  return dn ? dn : id
+}
+
+/** `profileLabel` bound to the live roster query. */
+export function useProfileLabel(): (id?: null | string) => string {
+  const roster = useProfileRoster()
+
+  return useCallback((id?: null | string) => profileLabel(roster, id), [roster])
 }
 
 // System-owned drop targets — you can drag a card OUT of these, never INTO
@@ -167,10 +199,13 @@ function initials(name: string): string {
   return `${parts[0]?.[0] ?? '?'}${parts[1]?.[0] ?? ''}`.toUpperCase()
 }
 
-export function Avatar({ name, size = '1.25rem' }: { name: string; size?: string }) {
+export function Avatar({ label, name, size = '1.25rem' }: { label?: string; name: string; size?: string }) {
   // Same identity hue the rest of the app uses (profileColor); default/empty
   // profiles are neutral. Soft tag fill + colored glyph, per the app's tags.
+  // The hue keys on the canonical id (`name`); initials + tooltip follow the
+  // human label when the caller resolved one.
   const color = profileColor(name)
+  const shown = label?.trim() ? label : name
 
   return (
     <span
@@ -182,9 +217,9 @@ export function Avatar({ name, size = '1.25rem' }: { name: string; size?: string
         height: size,
         width: size
       }}
-      title={name}
+      title={shown}
     >
-      {initials(name)}
+      {initials(shown)}
     </span>
   )
 }

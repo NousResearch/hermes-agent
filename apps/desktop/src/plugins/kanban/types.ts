@@ -239,6 +239,8 @@ export interface KanbanProfile {
   is_default: boolean
   description: string
   description_auto: boolean
+  /** Human rename (`hermes profile rename`); older backends omit it. */
+  display_name?: string
 }
 
 /** Column presentation — codicon + tone only. Labels + help live in i18n

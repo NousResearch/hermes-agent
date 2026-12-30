@@ -1686,6 +1686,7 @@ def list_profile_roster():
     return {"profiles": [
         {"name": p.name, "is_default": bool(p.is_default), "model": p.model or "", "provider": p.provider or "",
          "description": p.description or "", "description_auto": bool(p.description_auto),
+         "display_name": (p.display_name or "").strip(),
          "skill_count": int(p.skill_count or 0)}
         for p in profiles]}
 

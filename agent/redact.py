@@ -27,6 +27,7 @@ from agent.redact_discord import _redact_discord_tokens
 from agent.redaction.array_params import mask_array_params
 from agent.redaction.as_read import as_read
 from agent.redaction.field_dumps import _YAML_CFG_NAMES, redact_labelled_fields
+from agent.redaction.file_reads import file_read_operands, prints_a_file
 from agent.redaction.gates import (
     BASIC_PAIR_NAME_LITERALS, CLI_FLAG_LITERALS, CONNSTR_LITERALS, CONTAINER_CLI_LITERALS, COOKIE_LITERALS,
     DB_SCHEME_LITERALS, DISCORD_GATE_RE, FIELD_KEY_LITERALS, KV_PASSWORD_LITERALS, NETWORK_PATH_GATE_RE,
@@ -34,6 +35,7 @@ from agent.redaction.gates import (
     ZHIPU_GATE_RE, FoldedText, compile_literal_gates,
 )
 from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher
+from agent.redaction.process_env import looks_up_environ_through_a_pipe, prints_process_environment
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
     may_have_assignment_key, redact_credential_store_lines,
@@ -1645,25 +1647,10 @@ def redact_derived_text(text: object) -> str:
 # ``postgresql://{user}`` f-string templates). See issue #43025.
 _ENV_DUMP_COMMANDS = frozenset({"env", "printenv", "set", "export", "declare"})
 
-# Commands that read file contents to stdout, plus the filter readers (``grep``/``awk``/``sed``)
-# the model reaches for on config files. A secret-bearing target (``.env`` per AGENTS.md,
-# a shell rc/profile, Hermes' own ``config.yaml`` where ``hermes mcp add --env`` writes
-# tokens) is a credential dump, so the ENV/YAML assignment pass must run. Arbitrary
-# ``config.yaml`` / source files stay on the code_file path (``MAX_TOKENS: 100``).
-_FILE_READ_COMMANDS = frozenset({
-    "cat", "head", "tail", "type", "bat", "less", "more", "nl",
-    "zcat", "tac", "view", "batcat", "grep", "awk", "sed", "get-content", "gc",
-})
-# PowerShell binds a parameter value with a colon: ``Get-Content -Path:~\_netrc`` (also via the
-# ``cat``/``type``/``gc`` aliases). Not applied to the pattern-first filters, whose positional count matters.
-_PS_COLON_PARAM_RE = re.compile(r"-[A-Za-z]+:(.+)")
 _SHELL_RC_BASENAMES = frozenset({
     ".bashrc", ".bash_profile", ".bash_login", ".profile",
     ".zshrc", ".zprofile", ".zlogin", ".zshenv",
 })
-# Filter readers take a PATTERN/program as their first positional; only the operands after
-# it are files, so ``grep .bashrc app.py`` must not gate on the pattern.
-_PATTERN_FIRST_COMMANDS = frozenset({"grep", "awk", "sed"})
 _HERMES_HOME_PREFIXES = ("$HERMES_HOME/", "${HERMES_HOME}/")
 # ``$HOME/.hermes/config.yaml`` keeps the ``.hermes`` segment, so stripping the prefix is
 # enough to gate it; ``~/`` already survives the ``$``-bearing-path bail-out.
@@ -1707,26 +1694,19 @@ def _command_reads_secret_file(command: str | None) -> bool:
     """True if ``command`` reads a secret-bearing file (see ``_is_secret_file_arg``) to
     stdout. Defense-in-depth, not a boundary: indirect reads (``sudo cat .env``, ``$(cat
     .env)``, unresolved variable paths) are not detected, matching ``is_env_dump_command``."""
-    if not command or not isinstance(command, str):
-        return False
-    for seg in _command_segments(command):
-        tokens = seg.split()  # not shlex: it mangles Windows paths (``C:\Users\...\.env``)
-        if not tokens:
-            continue
-        reader = tokens[0].rsplit("/", 1)[-1].lower()
-        if reader not in _FILE_READ_COMMANDS:
-            continue
-        positional = [
-            arg if not arg.startswith("-") else m.group(1)
-            for arg in tokens[1:]
-            if not arg.startswith("-")
-            or (reader not in _PATTERN_FIRST_COMMANDS and (m := _PS_COLON_PARAM_RE.fullmatch(arg)))
-        ]
-        if reader in _PATTERN_FIRST_COMMANDS:
-            positional = positional[1:]
-        if any(_is_secret_file_arg(arg) for arg in positional):
-            return True
-    return False
+    return any(_is_secret_file_arg(arg) for operands in file_read_operands(command) for arg in operands)
+
+
+def _segment_tokens(command: str, *, lines: bool) -> list[tuple[str, list[str]]]:
+    found = []
+    for seg in _command_segments(command, lines=lines):
+        try:
+            tokens = shlex.split(seg)
+        except ValueError:
+            tokens = seg.split()
+        if tokens:
+            found.append((seg, tokens))
+    return found
 
 
 def is_env_dump_command(command: str | None) -> bool:
@@ -1734,14 +1714,12 @@ def is_env_dump_command(command: str | None) -> bool:
     token. Conservative: unrecognized → False (callers fall back to code_file=True)."""
     if not command or not isinstance(command, str):
         return False
-    for seg in _command_segments(command):
-        try:
-            tokens = shlex.split(seg)
-        except ValueError:
-            tokens = seg.split()
-        if tokens and tokens[0] in _ENV_DUMP_COMMANDS:
-            return True
-    return False
+    if looks_up_environ_through_a_pipe(command):
+        return True
+    # Those commands are looked for per ``| ; &`` segment only: a later line of a script that starts with
+    # ``set -e`` or ``export NAME=value`` prints nothing. A process's environment is looked for in every line.
+    return any(tokens[0] in _ENV_DUMP_COMMANDS for _, tokens in _segment_tokens(command, lines=False)) or any(
+        prints_process_environment(seg, tokens) for seg, tokens in _segment_tokens(command, lines=True))
 
 
 REDACTION_UNAVAILABLE = "[redaction-unavailable]"
@@ -1786,19 +1764,34 @@ def redact_terminal_output(output: str, command: str | None = None, *, force: bo
     """Single redaction policy for ALL terminal-output surfaces: the ENV/YAML-assignment
     pass runs only when ``command`` is an env dump or reads a secret-bearing file (``.env``,
     shell rc, a credential store like ``.netrc``, Hermes ``config.yaml``); otherwise
-    code_file=True avoids false positives on source/config dumps."""
+    code_file=True avoids false positives on source/config dumps, except whole-line secret-named
+    ``NAME=value`` lines, which mask unless ``command`` prints a file (#163227)."""
     if not output:
         return output
     secret_file = _command_reads_secret_file(command)
     code_file = not (secret_file or is_env_dump_command(command))
+    file_text = code_file and prints_a_file(command)
+    # ``/proc/<pid>/environ`` and ``printenv -0`` end each record with NUL, not a newline: a masked value ends there
+    # too. (UTF-16 text has a NUL after every character and is read as a whole.)
+    records = output.split("\0") if _NUL_RECORD_RE.search(output) else [output]
+    return "\0".join(_redact_terminal_text(record, force, code_file, secret_file, file_text) for record in records)
+
+
+_NUL_RECORD_RE = re.compile(r"(?:^|\0)[A-Za-z_]\w+=[^\0]*\0(?:[A-Za-z_]\w*=|\0|$)")
+
+
+def _redact_terminal_text(output: str, force: bool, code_file: bool, secret_file: bool, file_text: bool) -> str:
     redacted = redact_sensitive_text(output, force=force, code_file=code_file, secret_file=secret_file)
     # Source-preserving output still gets the Python-repr pass on high-confidence
     # diagnostic lines (pytest ``E   `` introspection, final exception lines): that is
     # where {'BRAVE_API_KEY': '…'} leaks, not in source dumps.
     if code_file and (force or _redact_enabled()) and ":" in redacted and ("'" in redacted or '"' in redacted):
         redacted = _redact_python_diagnostic_repr_fields(redacted)
+    # Whole-line NAME=value is the env-dump shape whatever program printed it (#163227). A file a reader
+    # prints is judged by its name above, so ``cat .env.example`` and source reads stay readable.
+    if code_file and "=" in redacted and (force or _redact_enabled()) and not file_text:
+        redacted = _redact_env_dump_lines(redacted)
     return redacted
-
 
 
 # execute_code output is script stdout, not a command line, so redact_terminal_output's command

@@ -122,17 +122,24 @@ MAX_PENDING_BYTES = 4 * 1024 * 1024
 
 class StdioTransport:
     """Writes JSON frames to a stream (usually ``sys.stdout``) resolved via a callable, so runtime
-    monkey-patches of the stream keep working."""
+    monkey-patches of the stream keep working. ``has_client`` says whether a client reads the stream.
+    In ``hermes serve`` and the dashboard nobody does: stdout is the service log. Events and server requests
+    hold the chat or the whole system prompt, so they are dropped there."""
 
-    __slots__ = ("_lock", "_stream_getter")
+    __slots__ = ("_has_client", "_lock", "_stream_getter")
 
-    def __init__(self, stream_getter: Callable[[], Any], lock: threading.Lock) -> None:
+    def __init__(self, stream_getter: Callable[[], Any], lock: threading.Lock,
+                 has_client: Callable[[], bool] = lambda: True) -> None:
         self._stream_getter = stream_getter
         self._lock = lock
+        self._has_client = has_client
 
     @accepts_encoded
     def write(self, obj: dict, *, encoded: str | None = None) -> bool:
-        """Return ``True`` on success, ``False`` ONLY when the peer is gone (see :func:`_raise_unless_peer_gone`)."""
+        """Return ``True`` on success, ``False`` ONLY when the peer is gone (see :func:`_raise_unless_peer_gone`)
+        or was never there (an event or server request without a client)."""
+        if "method" in obj and not self._has_client():
+            return False
         # Serialization is OUTSIDE the lock so a large payload can't block other threads' frames.
         line = (encoded or serialize_frame(obj, "stdio", logger)) + "\n"
         with self._lock:

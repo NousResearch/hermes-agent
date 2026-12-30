@@ -19,12 +19,15 @@ import {
   resolvePluginArchiveUrl
 } from './desktop-plugin-archive'
 import {
+  type DesktopHalfMarker,
   desktopHalfSource,
   type InstallOrigin,
   isAdoptableStandalone,
+  isLink,
   PACKAGE_MARKER,
   packageVersion,
   publishDesktopTree,
+  readMarker,
   rootLayoutFilter,
   withDesktopPluginsRoot,
   writeDesktopHalfMarker,
@@ -714,13 +717,16 @@ export interface DesktopPluginInstallOptions {
   /** The catalog entry the dialog installs (its card): a standalone plugin records it so the card
    *  shows it installed. */
   catalogName?: string
+  /** A repair of a named unified package; stale copies may only replace the exact observed local commit. */
+  repairPackage?: string
+  repairPreviousSha?: string
 }
 
 export async function installDesktopPluginFromGit(
   gitBin: string | null,
   identifier: string,
   desktopPluginsRoot: string,
-  { force = false, sha, catalogName }: DesktopPluginInstallOptions = {}
+  { force = false, sha, catalogName, repairPackage, repairPreviousSha }: DesktopPluginInstallOptions = {}
 ): Promise<DesktopPluginInstallResult> {
   try {
     const { gitUrl, subdir } = resolvePluginGitUrl(identifier)
@@ -744,6 +750,20 @@ export async function installDesktopPluginFromGit(
       // the git-derived folder name and stays a standalone plugin.
       const packageName = detected.agent ? (detected.agentName ?? desktopPluginFolderName(gitUrl, subdir)) : null
       const pluginName = checkedDesktopFolderName(packageName ?? desktopPluginFolderName(gitUrl, subdir))
+
+      // A bulk repair names a specific unified package in the consent sheet. Do not let a
+      // different manifest name from the recorded source select another app-wide folder.
+      if (
+        repairPackage !== undefined &&
+        (packageName !== repairPackage ||
+          !sha ||
+          !COMMIT_SHA.test(sha) ||
+          force !== Boolean(repairPreviousSha) ||
+          (repairPreviousSha !== undefined && !COMMIT_SHA.test(repairPreviousSha)))
+      ) {
+        return { ok: false, error: 'The recorded source does not match the reviewed Desktop half.' }
+      }
+
       const targetDir = path.join(desktopPluginsRoot, pluginName)
       const targetPlugin = path.join(targetDir, 'plugin.js')
 
@@ -758,6 +778,35 @@ export async function installDesktopPluginFromGit(
       // Under the root's writer lock: the exists check and the publish must not
       // interleave with a reconcile pass copying the same package folder.
       return await withDesktopPluginsRoot<DesktopPluginInstallResult>(desktopPluginsRoot, async () => {
+        let previous: DesktopHalfMarker | null = null
+
+        if (repairPackage !== undefined && repairPreviousSha !== undefined) {
+          previous = (await isLink(targetDir)) ? null : await readMarker(targetDir)
+          // The copy may have been replaced, relinked, switched to another repo, or removed
+          // since consent. The usual Force install must not clobber that different copy.
+          const repoKey = (url: string) => {
+            const bare = url
+              .trim()
+              .replace(/\/+$/, '')
+              .replace(/\.git$/, '')
+            return bare.toLowerCase().startsWith('https://github.com/') ? bare.toLowerCase() : bare
+          }
+
+          if (
+            !previous?.repo ||
+            previous.linked ||
+            previous.package !== repairPackage ||
+            path.resolve(previous.source) !== path.resolve(targetDir) ||
+            repoKey(previous.repo) !== repoKey(gitUrl) ||
+            previous.sha?.toLowerCase() !== repairPreviousSha.toLowerCase()
+          ) {
+            return {
+              ok: false,
+              error: 'The installed Desktop half changed since it was reviewed. Refresh the list before reinstalling.'
+            }
+          }
+        }
+
         // A standalone plugin already installed from this very tree (a card that never showed it
         // installed sent the user back to Install) is adopted: its origin is recorded and nothing
         // is replaced. Any other folder is the user's, and still needs Force.
@@ -804,7 +853,8 @@ export async function installDesktopPluginFromGit(
               package: pluginName,
               repo: gitUrl,
               sha: head ?? (gitBin ? await headSha(gitBin, cloneRoot) : undefined),
-              ...(catalogName ? { catalogName } : {}),
+              ...(catalogName || previous?.catalogName ? { catalogName: catalogName || previous?.catalogName } : {}),
+              ...(previous?.follows ? { follows: previous.follows } : {}),
               ...(await packageVersion(pluginRoot)),
               // The published folder, not the temp clone. The clone is deleted
               // below; a source that disappears is ghost-pruned on the next

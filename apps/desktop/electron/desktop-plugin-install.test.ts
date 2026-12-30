@@ -46,6 +46,19 @@ describe('resolvePluginGitUrl', () => {
       subdir: 'nested/plugin'
     })
   })
+
+  // The Plugins page builds a repair identifier from an installed row's recorded source and package
+  // root; these are the exact forms it emits (``desktopHalfIdentifier``), so the two stay joined.
+  it('reads the repair identifier for a GitHub package root', () => {
+    expect(resolvePluginGitUrl('https://github.com/Adolanium/hermes-office/tree/HEAD/catalog')).toEqual({
+      gitUrl: 'https://github.com/Adolanium/hermes-office.git',
+      subdir: 'catalog'
+    })
+    expect(resolvePluginGitUrl('https://github.com/butshouldwe/hermes-plugin-tick.git')).toEqual({
+      gitUrl: 'https://github.com/butshouldwe/hermes-plugin-tick.git',
+      subdir: null
+    })
+  })
 })
 
 describe('desktopPluginFolderName', () => {
@@ -347,6 +360,66 @@ describe('installDesktopPluginFromGit', () => {
     expect(refused).toMatchObject({ ok: false, sourceMoved: true })
     expect(refused.error).toContain('the source may have changed since you reviewed it')
     expect(fs.readFileSync(path.join(appRoot, result.pluginName!, 'panel.js'), 'utf8')).toBe('reviewed\n')
+  })
+
+  it('records the reviewed commit in a unified package marker', async () => {
+    // The Plugins page compares this marker's sha with the backend row's installed revision to
+    // offer a reinstall when the two machines drift; without it every copy would read as current.
+    const repo = pluginRepo('unified')
+    const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, stdio: 'pipe' }).toString().trim()
+    const appRoot = mkdtemp('hermes-plugin-root-')
+    roots.push(appRoot)
+
+    const result = await installDesktopPluginFromGit('git', pathToFileURL(repo).href, appRoot, { sha: head })
+
+    expect(result).toMatchObject({ ok: true })
+    const marker = JSON.parse(fs.readFileSync(path.join(appRoot, result.pluginName!, '.hermes-package.json'), 'utf8'))
+    expect(marker).toMatchObject({ package: 'unified', sha: head })
+  })
+
+  it('refuses to repair a different package or a copy whose reviewed commit changed', async () => {
+    const repo = pluginRepo('unified', { 'panel.js': 'original\n' })
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' }).toString().trim()
+    const original = git('rev-parse', 'HEAD')
+    const appRoot = mkdtemp('hermes-plugin-root-')
+    roots.push(appRoot)
+    const source = pathToFileURL(repo).href
+
+    expect(
+      await installDesktopPluginFromGit('git', source, appRoot, {
+        repairPackage: 'another',
+        sha: original
+      })
+    ).toMatchObject({ ok: false })
+    expect(fs.readdirSync(appRoot)).toEqual([])
+    expect(
+      await installDesktopPluginFromGit('git', source, appRoot, {
+        repairPackage: 'unified',
+        sha: original
+      })
+    ).toMatchObject({ ok: true })
+    fs.writeFileSync(path.join(repo, 'desktop', 'panel.js'), 'new\n')
+    git('-c', 'user.email=fixture@example.com', '-c', 'user.name=Fixture', 'commit', '-qam', 'new')
+    const newSha = git('rev-parse', 'HEAD')
+    const target = path.join(appRoot, 'unified', 'panel.js')
+    expect(
+      await installDesktopPluginFromGit('git', source, appRoot, {
+        force: true,
+        repairPackage: 'unified',
+        repairPreviousSha: 'f'.repeat(40),
+        sha: newSha
+      })
+    ).toMatchObject({ ok: false })
+    expect(fs.readFileSync(target, 'utf8')).toBe('original\n')
+    expect(
+      await installDesktopPluginFromGit('git', source, appRoot, {
+        force: true,
+        repairPackage: 'unified',
+        repairPreviousSha: original,
+        sha: newSha
+      })
+    ).toMatchObject({ ok: true })
+    expect(fs.readFileSync(target, 'utf8')).toBe('new\n')
   })
 
   it('installs a reviewed catalog pin that names an annotated tag at the commit it points at', async () => {

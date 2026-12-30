@@ -627,6 +627,22 @@ Plugins → Install from Git**. Legacy `hermes://plugin-agent/…` and
 `hermes://plugin-desktop/…` URLs route into the same dialog. In dev builds
 (`pnpm run dev`) the scheme is `hermes-dev://`.
 
+### Desktop halves on a second machine
+
+A Desktop half is app-level: it lives on each native client, not on a remote
+backend. When a native client connects to a backend whose installed packages
+ship Desktop halves this machine lacks, **Capabilities → Plugins** shows the
+count in the header (**Install N Desktop halves**). One confirmation sheet
+names each package, the repository recorded at install time, and the exact
+commit the backend has installed. Confirming clones those repositories at
+those commits and loads the halves here.
+
+The same affordance offers **Reinstall** when this machine's copy records a
+different commit from the backend's. Reinstall requires the same repository
+and unchanged, installer-owned copy; a linked or hand-copied folder is never
+replaced. Existing remote-follow ownership is preserved. Browser-hosted tabs
+and clients without the native installer keep the `unavailable (remote backend)` state.
+
 Websites need no SDK — a normal anchor works:
 
 ```html

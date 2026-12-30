@@ -21,7 +21,17 @@ import { pluginSettingsRouteHref, SETTINGS_PLUGINS_AREA } from '@/contrib/settin
 import type { ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
-import { AlertTriangle, CheckCircle2, FolderOpen, Loader2, Monitor, MoreHorizontal, Package, RefreshCw, Trash2 } from '@/lib/icons'
+import {
+  AlertTriangle,
+  CheckCircle2,
+  FolderOpen,
+  Loader2,
+  Monitor,
+  MoreHorizontal,
+  Package,
+  RefreshCw,
+  Trash2
+} from '@/lib/icons'
 import { queryClient } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
 import {
@@ -44,6 +54,7 @@ import {
   loadAgentPlugins,
   toggleAgentPlugin
 } from '@/store/agent-plugins'
+import { confirm } from '@/store/confirm'
 import { notify, notifyError } from '@/store/notifications'
 import { openCatalogPluginInstall } from '@/store/plugin-catalog-install'
 import { openPluginInstallRequest } from '@/store/plugin-install-request'
@@ -70,15 +81,17 @@ import { CatalogSwitch } from '../catalog/catalog-switch'
 
 import { DesktopHalfMismatchNotice, DesktopHalfRefusalNotice } from './desktop-half-mismatch'
 import { useDesktopPluginToggle } from './desktop-toggle'
+import { installDesktopHalves } from './plugin-desktop-halves'
 import { PluginFolderAccess } from './plugin-folder-access'
-import { mergePluginPackages, type PackageKind, type PluginPackage } from './plugin-packages'
-import { PluginPageAccess } from './plugin-page-access'
 import {
-  removableAgentPlugin,
-  rescanAll,
-  runAgentPluginUninstall,
-  runDesktopPluginUninstall
-} from './plugin-uninstall'
+  desktopHalfPlan,
+  type DesktopHalfPlan,
+  mergePluginPackages,
+  type PackageKind,
+  type PluginPackage
+} from './plugin-packages'
+import { PluginPageAccess } from './plugin-page-access'
+import { removableAgentPlugin, rescanAll, runAgentPluginUninstall, runDesktopPluginUninstall } from './plugin-uninstall'
 import { runPluginUpdate, updateTargetLabel } from './plugin-update'
 import { checkPluginUpdates, PluginUpdateAllActions, updateAllPlugins } from './plugin-update-all'
 
@@ -360,6 +373,90 @@ function PluginRestartBadge() {
   )
 }
 
+type PluginCopy = ReturnType<typeof useI18n>['t']['skills']['plugins']
+
+/** The app-level Desktop half of one package: its switch, a repair affordance, or the honest
+ *  state when this machine cannot have it. Split out of PackageRow so each stays readable. */
+function DesktopHalfCell({
+  desktop,
+  desktopOn,
+  desktopBusy,
+  missing,
+  name,
+  plan,
+  p,
+  remoteBackend,
+  scopeLabel,
+  onInstall,
+  onToggleDesktop
+}: {
+  desktop: null | PluginRecord
+  desktopOn: boolean
+  desktopBusy: boolean
+  missing: boolean
+  name: string
+  plan: DesktopHalfPlan | null
+  p: PluginCopy
+  remoteBackend: boolean
+  scopeLabel: string
+  onInstall: (plan: DesktopHalfPlan) => void
+  onToggleDesktop: (id: string, on: boolean) => void
+}) {
+  if (desktop) {
+    return (
+      <>
+        <Switch
+          aria-label={`${p.halfDesktop}: ${name}`}
+          checked={desktopOn}
+          disabled={desktopBusy}
+          onCheckedChange={on => onToggleDesktop(desktop.id, on)}
+        />
+        {plan?.state === 'stale' && (
+          <Tip label={p.desktopHalfStaleTip(name)}>
+            <Button
+              className="h-5 px-1.5 text-[0.65rem]"
+              disabled={desktopBusy}
+              onClick={() => onInstall(plan)}
+              size="xs"
+              variant="outline"
+            >
+              {p.reinstallDesktopHere}
+            </Button>
+          </Tip>
+        )}
+      </>
+    )
+  }
+
+  if (!missing) {
+    return <Dash />
+  }
+
+  if (!plan) {
+    return (
+      <Tip label={remoteBackend ? p.desktopHalfRemoteTip : p.desktopHalfPendingTip}>
+        <span className="text-[0.65rem] text-(--ui-text-tertiary)">
+          {remoteBackend ? p.desktopHalfRemote : p.desktopHalfPending}
+        </span>
+      </Tip>
+    )
+  }
+
+  return (
+    <Tip label={p.installMissingDesktopsConsent(scopeLabel)}>
+      <Button
+        className="h-5 px-1.5 text-[0.65rem]"
+        disabled={desktopBusy}
+        onClick={() => onInstall(plan)}
+        size="xs"
+        variant="outline"
+      >
+        {p.installDesktopHere}
+      </Button>
+    </Tip>
+  )
+}
+
 function PluginRestartBanner({
   agentLayout,
   names,
@@ -428,6 +525,8 @@ function PackageRow({
   onAgentUpdate,
   onAgentRemove,
   onDesktopRemove,
+  desktopPlan,
+  onDesktopInstall,
   agentControls,
   restartNotice
 }: {
@@ -441,6 +540,9 @@ function PackageRow({
   onAgentUpdate: (row: AgentPluginRow) => void
   onAgentRemove: (row: AgentPluginRow, desktop: null | PluginRecord) => void
   onDesktopRemove: (record: PluginRecord) => void
+  /** What this machine's Desktop half needs, when the row can prove it (repo + revision). */
+  desktopPlan: DesktopHalfPlan | null
+  onDesktopInstall: (plan: DesktopHalfPlan) => void
   agentControls: boolean
   restartNotice?: ReactNode
 }) {
@@ -482,6 +584,7 @@ function PackageRow({
               <KindBadge kind={pkg.kind} />
               <ProvenancePill pkg={pkg} />
               {agent?.portable && <Pill>{p.portableBadge}</Pill>}
+              {desktopPlan?.state === 'stale' && <Pill tone="primary">{p.desktopHalfStale}</Pill>}
               {agent?.servers?.map(server => (
                 <Pill data-testid={`server-pill-${server.name}`} key={server.name} tone={SERVER_TONE[server.state]}>
                   {server.name}: {p.serverStates[server.state]}
@@ -535,26 +638,25 @@ function PackageRow({
           Uninstall). */}
         {!owner && (
           <HalfCell label={p.halfDesktop}>
-            {desktop ? (
-              <Switch
-                aria-label={`${p.halfDesktop}: ${pkg.name}`}
-                checked={desktopOn}
-                disabled={desktopBusy}
-                onCheckedChange={on => {
-                  triggerHaptic('selection')
+            <DesktopHalfCell
+              desktop={desktop}
+              desktopBusy={desktopBusy}
+              desktopOn={desktopOn}
+              missing={pkg.desktopMissing}
+              name={pkg.name}
+              onInstall={onDesktopInstall}
+              onToggleDesktop={(_id, on) => {
+                triggerHaptic('selection')
+                if (desktop) {
                   setDesktopBusy(true)
                   void toggleDesktop(desktop, on, profile, scopeLabel).finally(() => setDesktopBusy(false))
-                }}
-              />
-            ) : pkg.desktopMissing ? (
-              <Tip label={remoteBackend ? p.desktopHalfRemoteTip : p.desktopHalfPendingTip}>
-                <span className="text-[0.65rem] text-(--ui-text-tertiary)">
-                  {remoteBackend ? p.desktopHalfRemote : p.desktopHalfPending}
-                </span>
-              </Tip>
-            ) : (
-              <Dash />
-            )}
+                }
+              }}
+              p={p}
+              plan={desktopPlan}
+              remoteBackend={remoteBackend}
+              scopeLabel={scopeLabel}
+            />
           </HalfCell>
         )}
 
@@ -613,6 +715,7 @@ function PackageRow({
           agentLabel={scopeLabel}
           desktop={desktop}
           profile={scope}
+          remoteRepairAvailable={desktopPlan?.state === 'stale'}
         />
 
         <DesktopHalfRefusalNotice agent={agent} desktop={desktop} />
@@ -649,7 +752,9 @@ export function PluginActions({
   profile,
   install = true,
   checkForUpdates = false,
-  pendingUpdates = 0
+  pendingUpdates = 0,
+  desktopPlans = [],
+  onInstallDesktops
 }: {
   profile: ProfileScope
   install?: boolean
@@ -657,6 +762,9 @@ export function PluginActions({
   checkForUpdates?: boolean
   /** Installed plugins with an upstream update; the `···` menu badges Update all when > 0. */
   pendingUpdates?: number
+  /** Repairs this machine can do for packages the selected profile has installed. */
+  desktopPlans?: DesktopHalfPlan[]
+  onInstallDesktops?: (plans: DesktopHalfPlan[]) => void
 }) {
   const { t } = useI18n()
   const portal = usePortalShell()
@@ -708,6 +816,19 @@ export function PluginActions({
 
     return (
       <>
+        {desktopPlans.length > 0 && onInstallDesktops && (
+          <Tip label={p.installMissingDesktopsTip}>
+            <Button
+              className="h-9 shrink-0 whitespace-nowrap"
+              onClick={() => onInstallDesktops(desktopPlans)}
+              size="sm"
+              type="button"
+              variant="secondary"
+            >
+              {p.installMissingDesktops(desktopPlans.length)}
+            </Button>
+          </Tip>
+        )}
         {install && (
           <Tip label={d.installModal.installFromGit}>
             <Button
@@ -813,6 +934,13 @@ export function PluginActions({
   return (
     <>
       <PluginUpdateAllActions checkForUpdates={checkForUpdates} scope={scope} />
+      {desktopPlans.length > 0 && onInstallDesktops && (
+        <Tip label={p.installMissingDesktopsTip}>
+          <Button onClick={() => onInstallDesktops(desktopPlans)} size="xs" variant="outline">
+            {p.installMissingDesktops(desktopPlans.length)}
+          </Button>
+        </Tip>
+      )}
       {install && (
         <Button
           onClick={() =>
@@ -955,6 +1083,19 @@ export const PluginsTab = memo(function PluginsTab({
     () => mergePluginPackages(Object.values(desktopRecords), agentRows.filter(isDesktopRelevantPlugin)),
     [agentRows, desktopRecords]
   )
+
+  // Repairs this machine can do with what the backend and the app each recorded. Empty in a
+  // browser-hosted tab (no Electron installer), on an agent's own page (its list drops the app's
+  // Desktop records, so every half would look missing), and for rows with no provable source.
+  const desktopPlans = useMemo(
+    () =>
+      !owner && window.hermesDesktop?.installDesktopPlugin
+        ? packages.map(desktopHalfPlan).filter((plan): plan is DesktopHalfPlan => plan !== null)
+        : [],
+    [owner, packages]
+  )
+
+  const plansByKey = useMemo(() => new Map(desktopPlans.map(plan => [plan.key, plan])), [desktopPlans])
 
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null)
 
@@ -1250,6 +1391,44 @@ export const PluginsTab = memo(function PluginsTab({
     [busyKey, desktopBusyId, handleAgentRemove, handleDesktopRemove, installedOnly, p.uninstall, t.catalog.more]
   )
 
+  // One consent covers every planned repair: the sheet names each package, its recorded source and
+  // the exact commit. Installs run one at a time, then the folders are rescanned so the rows flip
+  // to their new state.
+  const handleDesktopInstall = useCallback(
+    (plans: DesktopHalfPlan[]) => {
+      const install = window.hermesDesktop?.installDesktopPlugin
+
+      if (!install || !plans.length) {
+        return
+      }
+
+      void confirm({
+        confirmLabel: p.installMissingDesktops(plans.length),
+        description: p.installMissingDesktopsConsent(label),
+        details: plans.map(plan => ({
+          label: plan.name,
+          value: `${plan.identifier} @ ${plan.sha.slice(0, 12)}`
+        })),
+        onConfirm: async () => {
+          const summary = await installDesktopHalves(plans, payload => install(payload))
+
+          await rescanAll(requestGateway, scope, owner)
+          notify({
+            detail:
+              summary.rows
+                .filter(row => row.status === 'failed')
+                .map(row => `${row.name}: ${row.error || 'failed'}`)
+                .join('\n') || undefined,
+            kind: summary.failed ? 'warning' : 'success',
+            message: p.installDesktopsDone(summary.installed, summary.failed)
+          })
+        },
+        title: p.installMissingDesktops(plans.length)
+      })
+    },
+    [label, owner, p, requestGateway, scope]
+  )
+
   const renderInstalledAction = useCallback(
     (entry: CatalogEntry, surface: 'detail' | 'item' = 'item') => {
       const pkg = packageById.get(entry.id)
@@ -1261,9 +1440,7 @@ export const PluginsTab = memo(function PluginsTab({
       // The detail's own panel spells out update and uninstall; a row keeps them in its controls,
       // with removal after the switch in its ⋯ menu.
       const controls =
-        surface === 'item'
-          ? [installedRowUpdate(pkg), packageSwitch(pkg), installedRowMenu(pkg)]
-          : [packageSwitch(pkg)]
+        surface === 'item' ? [installedRowUpdate(pkg), packageSwitch(pkg), installedRowMenu(pkg)] : [packageSwitch(pkg)]
 
       return pluginControlGroup(controls)
     },
@@ -1281,14 +1458,15 @@ export const PluginsTab = memo(function PluginsTab({
       const busy = pkg.agent ? busyKey === (pkg.agent.key ?? pkg.agent.name) || busyKey === pkg.agent.name : false
       const needsRestart = Boolean(
         pkg.agent?.status === 'enabled' &&
-          pkg.agent.key &&
-          isAgentPluginRestartRequired(pendingRestart, pkg.agent.key, scope, requestGateway.ownerKey)
+        pkg.agent.key &&
+        isAgentPluginRestartRequired(pendingRestart, pkg.agent.key, scope, requestGateway.ownerKey)
       )
 
       return (
         <PackageRow
           agentControls={agentControls}
           busy={busy}
+          desktopPlan={plansByKey.get(pkg.key) ?? null}
           key={pkg.key}
           onAgentRemove={handleAgentRemove}
           onAgentToggle={(row, enable) => {
@@ -1308,6 +1486,7 @@ export const PluginsTab = memo(function PluginsTab({
             })
           }}
           onAgentUpdate={handleAgentUpdate}
+          onDesktopInstall={plan => handleDesktopInstall([plan])}
           onDesktopRemove={handleDesktopRemove}
           pkg={pkg}
           profile={profile}
@@ -1325,6 +1504,7 @@ export const PluginsTab = memo(function PluginsTab({
       busyKey,
       handleAgentRemove,
       handleAgentUpdate,
+      handleDesktopInstall,
       handleDesktopRemove,
       label,
       notifyIfRestartRequired,
@@ -1332,6 +1512,7 @@ export const PluginsTab = memo(function PluginsTab({
       packageById,
       pendingRestart,
       perAgent,
+      plansByKey,
       profile,
       requestGateway,
       restarting,
@@ -1355,12 +1536,14 @@ export const PluginsTab = memo(function PluginsTab({
     () => (
       <PluginActions
         checkForUpdates={installedOnly}
+        desktopPlans={desktopPlans}
         install={!installedOnly || settingsOwnerElsewhere(owner)}
+        onInstallDesktops={handleDesktopInstall}
         pendingUpdates={pendingUpdateCount}
         profile={profile}
       />
     ),
-    [installedOnly, owner, pendingUpdateCount, profile]
+    [desktopPlans, handleDesktopInstall, installedOnly, owner, pendingUpdateCount, profile]
   )
 
   const pendingRestartNames = useMemo(() => {
@@ -1409,7 +1592,18 @@ export const PluginsTab = memo(function PluginsTab({
         {restartAlert}
       </>
     )
-  }, [agentLayout, error, p.loadFailed, pendingRestartNames, requestGateway, restarting, scope, status, t.catalog.retry, triggerRestart])
+  }, [
+    agentLayout,
+    error,
+    p.loadFailed,
+    pendingRestartNames,
+    requestGateway,
+    restarting,
+    scope,
+    status,
+    t.catalog.retry,
+    triggerRestart
+  ])
 
   return (
     <CatalogBrowser

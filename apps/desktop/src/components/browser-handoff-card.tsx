@@ -41,13 +41,15 @@ export function BrowserHandoffDialog({ sessionId }: { sessionId: string | null }
   const [completedChip, setCompletedChip] = useState<CompletedHandoffChip | null>(null)
   const [viewingDone, setViewingDone] = useState(false)
 
+  const activeRequestId = request?.requestId ?? null
+
   useEffect(() => {
     setTakingOver(false)
     setSubmitting(false)
-    if (request) {
+    if (activeRequestId) {
       setViewingDone(false)
     }
-  }, [request?.requestId])
+  }, [activeRequestId])
 
   const settle = useCallback(
     async (req: BrowserHandoffRequest, outcome: 'done' | 'cancel') => {

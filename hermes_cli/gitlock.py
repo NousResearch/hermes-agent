@@ -695,16 +695,25 @@ def prune_stale_shallow_grafts(repo_root: Path) -> int:
             # ones to expire; reflogs users read (HEAD, local branches) keep their
             # entries, and the fail-safe still rolls the prune back for those.
             dropped = set(lines) - keep
-            for ref in _git_stdout_lines(
-                repo_root, ["for-each-ref", "--format=%(refname)", "refs/remotes/"]
+            # One `reflog show --all` instead of one process per remote ref: a long-lived
+            # checkout carries thousands of refs/remotes/* (4384 measured; 94 ms each ≈ 7 min
+            # inside `hermes update`). --all prints one `%H%x00%gD` line per entry and %gD
+            # names the ref as refs/remotes/<remote>/<branch>.
+            pinned_refs: set[str] = set()
+            for entry in _git_stdout_lines(
+                repo_root, ["reflog", "show", "--all", "--format=%H%x00%gD"]
             ):
-                entries = _git_stdout_lines(repo_root, ["reflog", "show", "--format=%H", ref])
-                if set(entries) & dropped:
-                    run_git(
-                        ["git"], ["reflog", "expire", "--expire=now", ref],
-                        cwd=str(repo_root), capture_output=True, timeout=10,
-                        creationflags=windows_hide_flags(),
-                    )
+                sha, _sep, selector = entry.partition("\x00")
+                # %gD is ``refs/remotes/origin/main@{0}``: split off the entry selector.
+                ref = selector.rsplit("@{", 1)[0]
+                if sha in dropped and ref.startswith("refs/remotes/"):
+                    pinned_refs.add(ref)
+            for ref in sorted(pinned_refs):
+                run_git(
+                    ["git"], ["reflog", "expire", "--expire=now", ref],
+                    cwd=str(repo_root), capture_output=True, timeout=10,
+                    creationflags=windows_hide_flags(),
+                )
             _write_shallow(shallow_path, "\n".join(sorted(keep)) + "\n", suffix=".hermes-prune")
             # Fail-safe: if any reachable walk now crosses a boundary we wrongly
             # removed, put the grafts back — a growing file beats a broken repo.

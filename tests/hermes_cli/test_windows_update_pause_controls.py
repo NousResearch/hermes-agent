@@ -1,6 +1,7 @@
 """Windows pause protocol on the host's real control transport, without stopping any processes."""
 
 import asyncio
+import json
 import os
 from types import SimpleNamespace
 
@@ -425,3 +426,33 @@ def test_infinite_ack_does_not_extend_unanswered_socket_exit_wait(tmp_path, acti
             assert relaunches == []
             assert owed["profiles"] == {"acked": 31, "late": pid}
         assert str(pid) in owed["stop_prepared"] and str(pid) not in owed["stop_sent"]
+
+
+def test_the_wait_names_its_work_in_the_log_and_the_update_panel(tmp_path, monkeypatch, capsys, action):
+    """The panel said "Downloading updates" for the whole wait and the log named PIDs only (#176640).
+    A restart-safe external cron run survives the stop, so neither lists it."""
+    chat = {"kind": "chat", "session": "agent:main:telegram:dm:1", "pid": 11, "elapsed_s": 95.0}
+    replies = {
+        11: [chat, {"kind": "cron", "job_id": "job-safe", "external": True, "restart_safe": True}],
+        12: [{"kind": "delegation", "delegation_id": "del-1", "pid": 12, "elapsed_s": 300.0}],
+        13: [],  # busy without naming its work
+    }
+    status, seen, polls = tmp_path / "status", [], []
+    monkeypatch.setenv("HERMES_UPDATE_STATUS_FILE", str(status))
+
+    def exchange(home, verb, **kwargs):
+        pid = int(home.name)
+        polls.append(pid)
+        if status.exists():
+            seen.append(json.loads(status.read_text(encoding="utf-8"))["message"])
+        done = len(polls) > 9
+        work = [] if done else replies[pid]
+        return {"pid": pid, "active_agents": 0 if done else max(len(work), 1), "active_work": work}, True
+
+    monkeypatch.setattr("gateway.control_socket.query_gateway_control_checked", exchange)
+    assert windows._wait_before_windows_stop({pid: tmp_path / str(pid) for pid in replies})
+    out = capsys.readouterr().out
+    assert "chat turn agent:main:telegram:dm:1" in out and "background delegation del-1" in out
+    assert "job-safe" not in out
+    assert seen and seen[0] == "Waiting for 1 telegram chat, 1 background agent to finish"
+    assert json.loads(status.read_text(encoding="utf-8"))["message"] == "Downloading updates"

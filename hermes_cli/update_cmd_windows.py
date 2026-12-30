@@ -918,8 +918,11 @@ def _windows_listeners(homes: dict[int, Path]) -> dict[int, Path]:
     return listeners
 
 
-def _windows_gateway_busy(pid: int, home: Path) -> bool:
+def _windows_gateway_work(pid: int, home: Path) -> list | None:
+    """The work units that hold the wait on this gateway, None when nothing does. Empty: it is busy
+    but reports no unit."""
     from gateway.control_socket import query_gateway_control_checked
+    from hermes_cli.update_cmd_drain_report import waited_for
 
     reply, _ = query_gateway_control_checked(home, "active-work")
     units = reply.get("active_work") if reply else None
@@ -928,31 +931,35 @@ def _windows_gateway_busy(pid: int, home: Path) -> bool:
             or not isinstance(units, list) or not all(isinstance(u, dict) for u in units)):
         raise _PauseRefused(f"Could not verify active work on gateway {pid}; nothing was stopped")
     # Delegations can be absent from the count; external restart-safe cron runs survive the stop.
-    safe = sum(1 for u in units if u.get("kind") == "cron" and u.get("restart_safe") is True)
-    return max(count, len(units)) > safe
+    holding = waited_for(units)
+    return holding if max(count, len(units)) > len(units) - len(holding) else None
 
 
 def _wait_before_windows_stop(listeners: dict[int, Path]) -> bool:
     """Read-only across the whole fleet. A marker is itself a stop, not a reversible reservation."""
     from hermes_cli import update_cancel_gate as gate
-    from hermes_cli.update_cmd_drain_report import DRAIN_REPORT_INTERVAL_S
+    from hermes_cli.update_cmd_drain_report import DRAIN_REPORT_INTERVAL_S, wait_stage, work_lines
     from hermes_cli.update_cmd_fleet import _gateway_drain_budget
+    from hermes_cli.update_stage import publish_stage
 
     budget = _gateway_drain_budget()
     deadline = _time.monotonic() + budget
-    next_report = None
+    next_report = stage = None
 
     def ready() -> bool:
-        nonlocal next_report
-        busy = []
+        nonlocal next_report, stage
+        busy = {}
         for pid, home in listeners.items():
             if gate.read_gate_state() in ("cancel", "forced"):
                 return True
-            if _windows_gateway_busy(pid, home):
-                busy.append(str(pid))
+            if (work := _windows_gateway_work(pid, home)) is not None:
+                busy[pid] = work
         if not busy:
             return True
         now = _time.monotonic()
+        if (label := wait_stage([u for work in busy.values() for u in work])) != stage:
+            publish_stage(stage := label)
+        report = next_report is None or now >= next_report
         if next_report is None:
             targets = [{"home": str(home), "pid": pid, "wait_only": True} for pid, home in listeners.items()]
             gate.record_pause_targets(targets)
@@ -960,17 +967,22 @@ def _wait_before_windows_stop(listeners: dict[int, Path]) -> bool:
             if gate.targets_path() is not None and gate.read_pause_targets() != targets:
                 raise _PauseRefused("Could not publish update wait controls; nothing was stopped")
             duration = f"up to {budget:.0f}s" if math.isfinite(budget) else "without a time limit"
-            print(f"  ⏳ Waiting {duration} for in-flight turns on gateway(s) {', '.join(busy)} "
+            print(f"  ⏳ Waiting {duration} for in-flight turns on gateway(s) {', '.join(map(str, busy))} "
                   "to finish before the update...", flush=True)
         elif now >= next_report:
             remaining = f"{max(0, deadline - now):.0f}s left" if math.isfinite(budget) else "no time limit"
-            print(f"  ⏳ still waiting for idle — {remaining} (gateway PID(s): {', '.join(busy)})", flush=True)
+            print(f"  ⏳ still waiting for idle — {remaining} (gateway PID(s): {', '.join(map(str, busy))})", flush=True)
             next_report = now + DRAIN_REPORT_INTERVAL_S
+        for pid, work in busy.items() if report else ():
+            if work:
+                print("\n".join(work_lines(work, listeners[pid])), flush=True)
         return False
 
     try:
         return poll_until(ready, budget, 0.5)
     finally:
+        if stage:
+            publish_stage("Downloading updates")
         if next_report is not None:
             gate.record_pause_targets([])
 

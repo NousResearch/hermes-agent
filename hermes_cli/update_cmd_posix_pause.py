@@ -612,7 +612,8 @@ def _stop_gateways(token: dict, entries: list[dict]) -> None:
     doing live work is left running with its restart pending (``_leave_running``) and the pause rolls
     back: the budget bounds this wait, never the gateway's work."""
     from hermes_cli import update_pause_record as pause_record
-    from hermes_cli.update_cmd_drain_report import drain_progress_reporter
+    from hermes_cli.update_cmd_drain_report import drain_progress_reporter, read_active_work, wait_stage
+    from hermes_cli.update_stage import publish_stage
     if token.get("force"):
         from hermes_cli.update_cmd_force_stop import force_stop_gateways
         return force_stop_gateways(token, entries)
@@ -653,7 +654,9 @@ def _stop_gateways(token: dict, entries: list[dict]) -> None:
     )
     print(f"  ⏳ Waiting up to {budget:.0f}s for in-flight turns on {_names(waiting)} to finish before the update...")
     ticks = [drain_progress_reporter(Path(e["home"]) if e.get("home") else None, budget_s=budget) for e in waiting]
-    deadline = time.monotonic() + budget
+    started = time.monotonic()
+    deadline = started + budget
+    stage, next_stage = None, started + 2.0  # an idle gateway is gone before this
     while waiting and time.monotonic() < deadline:
         if is_cancel_requested():
             _cancel_waiting_gateways(token, waiting, owned_pauses, adopted_restarts, pre_stopping)
@@ -663,7 +666,14 @@ def _stop_gateways(token: dict, entries: list[dict]) -> None:
             _disarm(entry)
         for tick in ticks if waiting else ():
             tick()
+        if waiting and time.monotonic() >= next_stage:
+            next_stage = time.monotonic() + 2.0
+            now = wait_stage([u for e in waiting if e.get("home") for u in read_active_work(Path(e["home"])) or ()])
+            if now != stage:
+                publish_stage(stage := now)
         time.sleep(0.2)
+    if stage:
+        publish_stage("Applying the update")
     killed = [e for e in waiting if e["pid"] not in drained]  # SIGTERMed (no drain verb): already stopping
     for entry in killed:
         with suppress(ProcessLookupError, PermissionError):

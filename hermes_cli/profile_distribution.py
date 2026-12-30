@@ -729,8 +729,10 @@ def _copy_profile_yaml(src: Path, dest: Path) -> None:
     if len(kept) == len(data):
         _replace_entry(src, dest)
         return
-    _remove_existing(dest)  # never write through a link
-    atomic_yaml_write(dest, kept, sort_keys=False, default_flow_style=False, create_mode=0o644)
+    with tempfile.TemporaryDirectory(prefix="hermes_dist_profile_") as tmp:
+        stripped = Path(tmp) / dest.name
+        atomic_yaml_write(stripped, kept, sort_keys=False, default_flow_style=False, create_mode=0o644)
+        _replace_entry(stripped, dest)
 
 
 def _shipped_cron_store(entries: list[tuple[Path, tuple[str, ...]]]) -> Optional[Path]:

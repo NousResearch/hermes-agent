@@ -1,0 +1,24 @@
+name: together
+title: Together AI
+repo: https://github.com/Nutlope/hermes-together-provider
+sha: 9e5396afc4ccdb071c9db9fa1aee6564bb4d713e
+description: >-
+  Chat with Together AI models using your API key, with live model discovery filtered
+  to chat models.
+  Disclosure — derived from Pepijn Devos's together provider (pepijndevos/hermes-together-provider);
+  Hermes sends your Together API key, model-list requests, prompts, and tool calls and
+  results to https://api.together.ai/v1 or the endpoint set in TOGETHER_BASE_URL, billed
+  to your Together account.
+maintainer: Nutlope
+tier: verified
+category: models
+docs_url: https://github.com/Nutlope/hermes-together-provider#readme
+version: "1.1.0"
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - TOGETHER_API_KEY
+requires_hermes: ">=0.21.4"

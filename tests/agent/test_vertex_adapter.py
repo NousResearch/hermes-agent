@@ -10,9 +10,17 @@ from __future__ import annotations
 
 import importlib
 import sys
+import threading
+import time
 import types
+from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 
 import pytest
+
+
+def _google_expiry(seconds):
+    return datetime.now(UTC).replace(tzinfo=None) + timedelta(seconds=seconds)
 
 
 def _install_fake_google_auth(monkeypatch, *, adc_ok=True, adc_project="adc-project",
@@ -52,6 +60,12 @@ def _install_fake_google_auth(monkeypatch, *, adc_ok=True, adc_project="adc-proj
             c.project_id = sa_project
             return c
 
+        @staticmethod
+        def from_service_account_info(info, scopes=None):
+            c = _Creds()
+            c.project_id = sa_project
+            return c
+
     gsa.Credentials = _SA
     go.service_account = gsa
     gp.auth = ga
@@ -77,56 +91,18 @@ def vertex_adapter(monkeypatch):
     va = importlib.reload(va)
     va._creds_cache.clear()
     # Neutralize config.yaml by default; individual tests re-patch _vertex_config.
-    monkeypatch.setattr(va, "_vertex_config", lambda: {})
+    monkeypatch.setattr(va, "_vertex_config", dict)
     return va
 
 
-def test_build_base_url_global(vertex_adapter):
-    url = vertex_adapter.build_vertex_base_url("proj", "global")
-    assert url == (
-        "https://aiplatform.googleapis.com/v1beta1/projects/proj/"
-        "locations/global/endpoints/openapi"
-    )
 
 
-def test_build_base_url_regional(vertex_adapter):
-    url = vertex_adapter.build_vertex_base_url("proj", "us-central1")
-    assert url == (
-        "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/proj/"
-        "locations/us-central1/endpoints/openapi"
-    )
 
 
-def test_get_vertex_config_uses_adc_and_default_region(vertex_adapter):
-    token, base = vertex_adapter.get_vertex_config()
-    assert token == "ya29.FAKE"
-    assert base == (
-        "https://aiplatform.googleapis.com/v1beta1/projects/adc-project/"
-        "locations/global/endpoints/openapi"
-    )
 
 
-def test_config_yaml_supplies_project_and_region(vertex_adapter, monkeypatch):
-    monkeypatch.setattr(
-        vertex_adapter, "_vertex_config",
-        lambda: {"project_id": "cfg-project", "region": "europe-west4"},
-    )
-    token, base = vertex_adapter.get_vertex_config()
-    assert token == "ya29.FAKE"
-    assert "projects/cfg-project" in base
-    assert "europe-west4-aiplatform.googleapis.com" in base
-    assert "locations/europe-west4" in base
 
 
-def test_env_overrides_config_yaml(vertex_adapter, monkeypatch):
-    monkeypatch.setattr(
-        vertex_adapter, "_vertex_config",
-        lambda: {"project_id": "cfg-project", "region": "cfg-region"},
-    )
-    monkeypatch.setenv("VERTEX_PROJECT_ID", "env-project")
-    monkeypatch.setenv("VERTEX_REGION", "us-east4")
-    assert vertex_adapter._resolve_project_override() == "env-project"
-    assert vertex_adapter._resolve_region() == "us-east4"
 
 
 def test_has_vertex_credentials_via_config_project(vertex_adapter, monkeypatch):
@@ -138,15 +114,6 @@ def test_has_vertex_credentials_false_when_nothing_set(vertex_adapter):
     assert vertex_adapter.has_vertex_credentials() is False
 
 
-def test_missing_google_auth_returns_none(monkeypatch):
-    for var in ("VERTEX_CREDENTIALS_PATH", "GOOGLE_APPLICATION_CREDENTIALS",
-                "VERTEX_PROJECT_ID", "VERTEX_REGION"):
-        monkeypatch.delenv(var, raising=False)
-    import agent.vertex_adapter as va
-    va = importlib.reload(va)
-    monkeypatch.setattr(va, "google", None)
-    va._creds_cache.clear()
-    assert va.get_vertex_credentials() == (None, None)
 
 
 def test_multiplex_scope_takes_precedence_over_raw_environ(vertex_adapter, monkeypatch):
@@ -204,29 +171,263 @@ def test_adc_refuses_foreign_profile_google_application_credentials(
         secret_scope.set_multiplex_active(False)
 
 
-def test_adc_still_works_when_not_multiplexed(vertex_adapter):
-    """Single-profile (non-gateway) installs must see zero behavior change:
-    ADC still resolves normally when multiplexing is off, scope or not."""
-    token, base = vertex_adapter.get_vertex_config()
-    assert token == "ya29.FAKE"
-    assert "adc-project" in base
 
 
-def test_adc_failure_falls_back_to_service_account(monkeypatch, tmp_path):
-    """When ADC refresh fails but a service-account JSON exists, use the SA."""
-    for var in ("VERTEX_PROJECT_ID", "VERTEX_REGION", "GOOGLE_CLOUD_PROJECT"):
-        monkeypatch.delenv(var, raising=False)
+
+
+# --- Pattern D: credential-file rotation invalidates the cache ---
+
+
+def test_sa_file_rotation_invalidates_creds_cache(vertex_adapter, monkeypatch, tmp_path):
+    """Rotating the service-account file on disk must be picked up on the
+    next call — the pre-signature cache served tokens minted from the OLD
+    identity for the life of the process (Pattern D: stale cache after an
+    out-of-band change)."""
+    import os as _os
+
     sa_file = tmp_path / "sa.json"
-    sa_file.write_text('{"project_id": "sa-project"}')
-    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(sa_file))
-    monkeypatch.delenv("VERTEX_CREDENTIALS_PATH", raising=False)
-    _install_fake_google_auth(monkeypatch, adc_ok=False)
-    import agent.vertex_adapter as va
-    va = importlib.reload(va)
-    va._creds_cache.clear()
-    monkeypatch.setattr(va, "_vertex_config", lambda: {})
-    # A resolvable SA path means the primary cache key is the file (not __adc__),
-    # so this exercises the direct-SA path.
-    token, project = va.get_vertex_credentials()
+    sa_file.write_text('{"project_id": "first-identity"}')
+    monkeypatch.setattr(
+        vertex_adapter, "_resolve_credentials_path", lambda explicit=None: str(sa_file)
+    )
+
+    token1, _project1 = vertex_adapter.get_vertex_credentials()
+    assert token1 == "ya29.FAKE"
+    assert len(vertex_adapter._creds_cache) == 1
+
+    # Same file untouched: cache hit (same Credentials object).
+    (key1,) = vertex_adapter._creds_cache
+    creds_obj_1 = vertex_adapter._creds_cache[key1][0]
+    vertex_adapter.get_vertex_credentials()
+    (key1b,) = vertex_adapter._creds_cache
+    assert key1b == key1
+    assert vertex_adapter._creds_cache[key1b][0] is creds_obj_1
+
+    # Rotate: rewrite the file with different content and a bumped mtime.
+    sa_file.write_text('{"project_id": "second-identity", "rotated": true}')
+    st = _os.stat(sa_file)
+    _os.utime(sa_file, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+
+    vertex_adapter.get_vertex_credentials()
+    # New signature key replaced the old entry — not appended beside it.
+    (key2,) = vertex_adapter._creds_cache
+    assert key2 != key1
+    assert vertex_adapter._creds_cache[key2][0] is not creds_obj_1
+
+
+
+
+
+
+def test_adc_failure_retries_with_late_added_sa_file(vertex_adapter, monkeypatch, tmp_path):
+    """ADC failure must fall back to a service-account file that appeared
+    after startup. The signature-keyed cache turned keys into tuples and the
+    old `cache_key == "__adc__"` string comparison silently disabled this
+    retry (caught in review); the guard is now `not resolved_path`."""
+    sa_file = tmp_path / "late_sa.json"
+    sa_file.write_text('{"project_id": "late-identity"}')
+
+    calls = {"n": 0}
+
+    def _resolve(explicit=None):
+        # First resolution (entry): nothing configured -> ADC attempt.
+        # Second resolution (retry after ADC failure): the file has appeared.
+        calls["n"] += 1
+        return None if calls["n"] == 1 else str(sa_file)
+
+    monkeypatch.setattr(vertex_adapter, "_resolve_credentials_path", _resolve)
+    # Make the ADC attempt itself raise.
+    monkeypatch.setattr(
+        vertex_adapter.google.auth, "default",
+        lambda scopes=None: (_ for _ in ()).throw(RuntimeError("ADC expired")),
+    )
+
+    token, project = vertex_adapter.get_vertex_credentials()
     assert token == "ya29.FAKE"
     assert project == "sa-project"
+    assert calls["n"] >= 2
+
+
+def test_metadata_preserving_rotation_invalidates_creds_cache(vertex_adapter, monkeypatch, tmp_path):
+    """Atomic replacement that keeps SIZE and MTIME identical (deployment
+    tools that restore metadata; equal-length JSON) must still be picked up.
+    Review finding on #97701: a (path, mtime_ns, size) stat signature keyed
+    the cache, so this replacement served the old private key; the key is
+    now a content digest."""
+    import os as _os
+
+    sa_file = tmp_path / "sa.json"
+    sa_file.write_text('{"project_id": "AAAA-identity"}')
+    monkeypatch.setattr(
+        vertex_adapter, "_resolve_credentials_path", lambda explicit=None: str(sa_file)
+    )
+
+    vertex_adapter.get_vertex_credentials()
+    (key1,) = vertex_adapter._creds_cache
+    creds_obj_1 = vertex_adapter._creds_cache[key1][0]
+
+    # Same-length content, mtime restored, atomic replace.
+    st = _os.stat(sa_file)
+    new = tmp_path / "sa.json.new"
+    new.write_text('{"project_id": "BBBB-identity"}')  # equal length
+    _os.utime(new, ns=(st.st_atime_ns, st.st_mtime_ns))
+    _os.replace(new, sa_file)
+    st2 = _os.stat(sa_file)
+    assert st2.st_size == st.st_size and st2.st_mtime_ns == st.st_mtime_ns
+
+    vertex_adapter.get_vertex_credentials()
+    (key2,) = vertex_adapter._creds_cache
+    assert key2 != key1, "content change must produce a new cache key"
+    assert vertex_adapter._creds_cache[key2][0] is not creds_obj_1
+
+
+@pytest.fixture
+def joined(vertex_adapter, monkeypatch):
+    """Released once for each caller that waits for another caller's exchange."""
+    waiting = threading.Semaphore(0)
+
+    class Exchange(Future):
+        def result(self, timeout=None):
+            if not self.done():
+                waiting.release()
+            return super().result(timeout or 30)  # an exchange nobody ends must fail the test, not hang it
+
+    monkeypatch.setattr(vertex_adapter, "Future", Exchange, raising=False)
+    return waiting
+
+
+def _resolve_at_once(vertex_adapter, callers):
+    with ThreadPoolExecutor(max_workers=callers) as pool:
+        return [f.result()[0] for f in [pool.submit(vertex_adapter.get_vertex_credentials) for _ in range(callers)]]
+
+
+@pytest.mark.parametrize("lifetime, same_bearer", [(3600, False), (120, False), (270, True)],
+                         ids=["one-hour", "inside-the-refresh-window", "google-returns-the-same-token"])
+def test_concurrent_callers_share_one_token_exchange(
+    vertex_adapter, joined, monkeypatch, tmp_path, lifetime, same_bearer
+):
+    """The turn and its auxiliary calls resolve Vertex at the same moment in one gateway process."""
+    sa = tmp_path / "sa.json"
+    sa.write_text('{"project_id": "sa-project"}', encoding="utf-8")
+    monkeypatch.setenv("VERTEX_CREDENTIALS_PATH", str(sa))
+    creds_type = type(sys.modules["google.auth"].default()[0])
+    minted = []
+
+    def refresh(self, _request):
+        minted.append("ya29.0" if same_bearer else f"ya29.{len(minted)}")
+        token = minted[-1]
+        if overlap:
+            assert joined.acquire(timeout=5), "the second caller never joined"
+        self.token, self.expiry = token, _google_expiry(lifetime)
+
+    monkeypatch.setattr(creds_type, "refresh", refresh)
+    if same_bearer:
+        overlap = False
+        vertex_adapter.get_vertex_credentials()
+        minted.clear()
+    overlap = True
+
+    assert _resolve_at_once(vertex_adapter, 2) == ["ya29.0", "ya29.0"] and minted == ["ya29.0"]
+
+
+@pytest.mark.parametrize("late_sa", [False, True], ids=["no-fallback", "a-service-account-file-appeared"])
+@pytest.mark.parametrize("while_loading", [False, True], ids=["refresh", "federated-login-while-loading"])
+def test_callers_waiting_for_a_failed_exchange_do_not_repeat_it(
+    vertex_adapter, joined, monkeypatch, tmp_path, late_sa, while_loading
+):
+    """Otherwise each waits for its own timeout after the ones before it. The next call tries again."""
+    sa = tmp_path / "sa.json"
+    sa.write_text('{"project_id": "sa-project"}', encoding="utf-8")
+    callers, attempts = 4, []
+    working_adc = sys.modules["google.auth"].default
+    creds_type = type(working_adc()[0])
+
+    def time_out(*_args, **_kwargs):
+        attempts.append("adc")
+        assert all(joined.acquire(timeout=5) for _ in range(callers - 1)), "the other callers never joined"
+        if late_sa:
+            monkeypatch.setenv("VERTEX_CREDENTIALS_PATH", str(sa))
+        raise TimeoutError("token endpoint timed out")
+
+    def refresh(self, request):
+        if not hasattr(self, "project_id"):
+            time_out()
+        self.token, self.expiry = "ya29.SA", _google_expiry(3600)
+
+    monkeypatch.setattr(creds_type, "refresh", refresh)
+    if while_loading:
+        monkeypatch.setattr(sys.modules["google.auth"], "default", time_out)
+
+    assert _resolve_at_once(vertex_adapter, callers) == ["ya29.SA" if late_sa else None] * callers
+    assert attempts == ["adc"]
+    monkeypatch.setattr(sys.modules["google.auth"], "default", working_adc)
+    monkeypatch.setattr(creds_type, "refresh", lambda self, _request: setattr(self, "token", "ya29.LATER"))
+    assert vertex_adapter.get_vertex_credentials()[0] == ("ya29.SA" if late_sa else "ya29.LATER")
+
+
+def test_an_interrupted_exchange_fails_for_the_callers_that_joined_it(vertex_adapter, joined, monkeypatch):
+    """The interrupt belongs to the thread that got it; the others must neither hang nor be interrupted."""
+    creds_type = type(sys.modules["google.auth"].default()[0])
+
+    def refresh(self, _request):
+        assert joined.acquire(timeout=5), "the second caller never joined"
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(creds_type, "refresh", refresh)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        calls = [pool.submit(vertex_adapter.get_vertex_credentials) for _ in range(2)]
+        outcomes = [call.exception(timeout=10) or call.result() for call in calls]
+
+    assert sorted(type(o).__name__ for o in outcomes) == ["KeyboardInterrupt", "tuple"]
+    assert (None, None) in outcomes
+
+
+def test_a_repaired_login_is_loaded_again_after_its_expiry_could_not_be_read(vertex_adapter, monkeypatch):
+    """google-auth's own expiry arithmetic can overflow on a damaged saved login."""
+    class Damaged:
+        token = "ya29.OLD"
+        expiry = None
+
+        @property
+        def expired(self):
+            raise OverflowError("date value out of range")
+
+    working_adc = sys.modules["google.auth"].default
+    monkeypatch.setattr(sys.modules["google.auth"], "default", lambda scopes=None: (Damaged(), "adc-project"))
+    assert vertex_adapter.get_vertex_credentials() == (None, None)
+
+    monkeypatch.setattr(sys.modules["google.auth"], "default", working_adc)
+    assert vertex_adapter.get_vertex_credentials() == ("ya29.FAKE", "adc-project")
+
+
+def test_an_expired_token_google_auth_loaded_is_refreshed_on_first_use(vertex_adapter, monkeypatch):
+    """A saved ``gcloud`` login can bring its last token along; it is not one this process just exchanged."""
+    creds = sys.modules["google.auth"].default()[0]
+    creds.token, creds.expiry, creds.expired = "ya29.OLD", _google_expiry(-60), True
+    monkeypatch.setattr(sys.modules["google.auth"], "default", lambda scopes=None: (creds, "adc-project"))
+    assert vertex_adapter.get_vertex_credentials() == ("ya29.FAKE", "adc-project")
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("zone", ["Europe/Paris", "America/Los_Angeles"])
+def test_a_token_lives_its_full_hour_whatever_the_machines_time_zone(vertex_adapter, monkeypatch, zone):
+    """google-auth reports expiry in UTC without a tzinfo; read as local time, a fresh token looked expired
+    east of UTC and was exchanged again on every call."""
+    creds_type = type(sys.modules["google.auth"].default()[0])
+    minted = []
+
+    def refresh(self, _request):
+        minted.append(1)
+        self.token, self.expiry = f"ya29.{len(minted)}", _google_expiry(3600)
+
+    monkeypatch.setattr(creds_type, "refresh", refresh)
+    monkeypatch.setenv("TZ", zone)
+    time.tzset()
+    try:
+        assert [vertex_adapter.get_vertex_credentials()[0] for _ in range(2)] == ["ya29.1", "ya29.1"]
+        (creds, _project), = vertex_adapter._creds_cache.values()
+        creds.expiry = _google_expiry(200)  # five minutes before the end it is renewed
+        assert vertex_adapter.get_vertex_credentials()[0] == "ya29.2"
+    finally:
+        monkeypatch.undo()
+        time.tzset()

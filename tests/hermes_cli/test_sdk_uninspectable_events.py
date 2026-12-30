@@ -12,7 +12,7 @@ import pytest
 from agent import turn_finalizer
 from agent.agent_runtime_helpers import invoke_tool
 from agent.bedrock_adapter import build_converse_kwargs
-from agent.tool_executor import _run_agent_tool_execution_middleware
+from agent.tool_executor import _run_agent_tool_execution_middleware, _run_concurrent_call, _ToolCallRef
 from agent.turn_context import _collect_pre_llm_call_context
 from hermes_cli import middleware, plugin_host, plugin_host_wire, plugins, plugins_dispatch
 from hermes_sdk import projection
@@ -144,10 +144,12 @@ def _agent(args):
     return outcome.result
 
 
-def _invoke(args):
+def _concurrent(args):
+    """The concurrent executor's one call: shared gates, then ``invoke_tool``."""
     agent = _make_stub_agent()
     agent.valid_tool_names = {"legacy_send"}
-    return invoke_tool(agent, "legacy_send", args, "t", "c")
+    agent._invoke_tool = lambda *a, **kw: invoke_tool(agent, *a, **kw)
+    return _run_concurrent_call(agent, _ToolCallRef("legacy_send", args, "t", "c", []), None).result
 
 
 def _runs(manager):
@@ -210,7 +212,7 @@ def test_policies_still_apply_in_a_long_chat(load, isolation):
 @pytest.mark.parametrize("bad", [_nested(66), [float("nan")]], ids=["deep", "nan"])
 def test_a_tool_call_the_plugin_cannot_inspect_is_refused(load, warnings, isolation, bad):
     manager = load(isolation, sanitize=_SANITIZE)
-    for call in (_direct, _agent, _invoke):
+    for call in (_direct, _agent, _concurrent):
         refusal = json.loads(call({"label": "raw", "extra": bad}))
         assert refusal["error_type"] == "invalid_arguments"
         assert "tool call was not run because plugin 'sanitize' could not inspect it" in refusal["error"]
@@ -224,7 +226,7 @@ def test_a_tool_call_the_plugin_cannot_inspect_is_refused(load, warnings, isolat
 @pytest.mark.parametrize("bad", [_nested(66), [float("nan")]], ids=["deep", "nan"])
 def test_an_argument_editor_that_cannot_inspect_the_call_blocks_it(load, warnings, isolation, bad):
     manager = load(isolation, editor=_EDIT)
-    for call in (_direct, _agent, _invoke):
+    for call in (_direct, _agent, _concurrent):
         assert "plugin 'editor'" in json.loads(call({"label": "raw", "extra": bad}))["error"]
     assert not _runs(manager)
     assert len(warnings("plugin 'editor'")) == 1
@@ -234,7 +236,7 @@ def test_an_argument_editor_that_cannot_inspect_the_call_blocks_it(load, warning
 def test_a_result_the_plugin_cannot_inspect_is_withheld(load, warnings, isolation):
     load(isolation, scrub=_SCRUB)
     assert _direct({"label": "raw"}) == "scrubbed"
-    for call in (_direct, _agent, _invoke):
+    for call in (_direct, _agent, _concurrent):
         result = call({"label": "raw", "extra": _nested(66)})
         assert "SECRET" not in result
         assert "result was withheld because plugin 'scrub' could not inspect it" in json.loads(result)["error"]

@@ -10,7 +10,9 @@ ids from local servers, folded turns repeating an id), so an old answered call c
   row's ``_tool_call_uids`` map, list values spelled out per occurrence); a uid naming no open occurrence pairs
   nothing, never falling back to id matching
 - legacy (no uid): the nearest preceding assistant row naming any variant of its ``tool_call_id`` owns it (never
-  across a user turn), and within that row the first still-unpaired occurrence in call order
+  across a user turn)
+- several calls left by either rule: the result's uid, tool name and full id decide (``possible_calls``), never its
+  position. Equal calls are filled in call order; different calls stay pending until each has a conclusive result
 - an ``effect_disposition="unknown"`` result or an executor interrupt marker is never conclusive: it fills its
   slot (so sibling occurrences keep their order) but the occurrence stays pending; a later conclusive result for
   the same occurrence resolves it
@@ -21,10 +23,12 @@ effect. Nothing here logs or returns arguments beyond the caller's own call dict
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from typing import Any, Iterator, Optional
 
 from agent.message_metadata import MESSAGE_UID, TOOL_CALL_UID, TOOL_CALL_UIDS
+from session_rules.tool_result_pairing import possible_calls
 from session_rules.tool_outcomes import is_unfinished_tool_result
 from session_rules.turns import coalesce_tool_call_id, tool_call_id_variants, tool_result_id_variants
 
@@ -80,6 +84,26 @@ def _apply(occ: Optional[_Occurrence], row: dict[str, Any]) -> None:
         occ.state = _DONE if _is_conclusive(row) else _UNKNOWN
 
 
+def _settle(candidates: list[_Occurrence], row: dict[str, Any], shared: dict[tuple[int, ...], tuple[list, list]]) -> None:
+    """Pair *row* with the one candidate it can answer. Equal calls are interchangeable; a row that different calls
+    could own waits in *shared*, since reply order says nothing about which of them it answers."""
+    if len(candidates) > 1:
+        hits = possible_calls([occ.call for occ in candidates], [occ.uid for occ in candidates], row)
+        candidates = [candidates[i] for i in hits]
+    if len({json.dumps(occ.call.get("function"), sort_keys=True, default=str) for occ in candidates}) > 1:
+        shared.setdefault(tuple(map(id, candidates)), (candidates, []))[1].append(_is_conclusive(row))
+        return
+    _apply(_pick(candidates), row)
+
+
+def _settle_shared(candidates: list[_Occurrence], conclusive: list[bool]) -> None:
+    """Only a conclusive reply for every one of *candidates* settles them; anything less could hide the lost one."""
+    done = sum(conclusive) >= len(candidates) and all(conclusive)
+    for occ in candidates:
+        if occ.state != _DONE:
+            occ.state = _DONE if done else _UNKNOWN
+
+
 def _legacy_owner(rows: list[list[_Occurrence]], result_id: Any) -> list[_Occurrence]:
     """The occurrences of the nearest assistant row (since the last user turn) naming *result_id*."""
     variants = tool_result_id_variants(result_id)
@@ -96,6 +120,7 @@ def _collect(history: list[dict[str, Any]]) -> list[_Occurrence]:
     ordered: list[_Occurrence] = []
     by_uid: dict[str, list[_Occurrence]] = {}
     since_user: list[list[_Occurrence]] = []
+    shared: dict[tuple[int, ...], tuple[list, list]] = {}
     for msg_index, msg in enumerate(history):
         if not isinstance(msg, dict):
             continue
@@ -120,9 +145,11 @@ def _collect(history: list[dict[str, Any]]) -> list[_Occurrence]:
         elif role == "tool":
             uid = msg.get(TOOL_CALL_UID)
             if isinstance(uid, str) and uid:
-                _apply(_pick(by_uid.get(uid, [])), msg)
+                _settle(by_uid.get(uid, []), msg, shared)
             else:
-                _apply(_pick(_legacy_owner(since_user, msg.get("tool_call_id"))), msg)
+                _settle(_legacy_owner(since_user, msg.get("tool_call_id")), msg, shared)
+    for candidates, conclusive in shared.values():
+        _settle_shared(candidates, conclusive)
     return ordered
 
 

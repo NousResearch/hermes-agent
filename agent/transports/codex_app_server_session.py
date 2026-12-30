@@ -10,14 +10,17 @@ reader threads feed queues that this adapter polls, like the chat_completions lo
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import os
 import threading
 import time
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Callable, Optional
 
 from agent.codex_responses_adapter import _format_responses_error
+from agent.error_classifier import FailoverReason, classify_api_error
 from agent.redact import redact_sensitive_text
 from agent.transports.codex_app_server import (
     CodexAppServerClient, CodexAppServerError, CodexAppServerTransportError,
@@ -56,8 +59,14 @@ class TurnResult:
     token_usage_last: Optional[dict[str, Any]] = None
     model_context_window: Optional[int] = None
     compacted: bool = False
+    # The turn hit a context-window overflow (see _names_context_overflow): the thread itself is over the
+    # window. Sticky: an untyped turn/completed after a typed `error` notification does not reset it.
+    context_window_exceeded: bool = False
     # Codex likely wedged (turn timeout, dead subprocess, token refresh failure): caller respawns next turn.
     should_retire: bool = False
+    # The reply was accepted at the deadline without turn/completed: codex reports a turn's usage before
+    # turn/completed, so a missing reading is unknown, not absent (never the #2153 usage-less signal).
+    completion_unconfirmed: bool = False
 
 
 # Some codex versions stream ``<turn_aborted>`` as raw agentMessage text when an
@@ -239,7 +248,7 @@ class CodexAppServerSession:
         self._developer_instructions = developer_instructions
         # Hermes' prior transcript, appended to developerInstructions ONLY when a thread is started from
         # scratch: a resumed thread already holds the conversation (agent/codex_runtime_history_seed.py).
-        self._history_seed = history_seed
+        self.history_seed = history_seed
         self._permission_profile = permission_profile or _HERMES_TO_CODEX_PERMISSION_PROFILE.get(
             os.environ.get("HERMES_TERMINAL_SECURITY_MODE", "auto"), "workspace-write"
         )
@@ -262,10 +271,16 @@ class CodexAppServerSession:
         """Spawn, handshake, and ``thread/start`` (or ``thread/resume`` for a stored id); idempotent, returns
         the codex thread id. A failed resume raises :class:`CodexThreadResumeError` once; the next call
         starts a fresh thread on the same handshaken client."""
+        if self._client is not None and not self._client.is_alive():
+            self._drop_exited_client()
         if self._thread_id is not None:
             return self._thread_id
         if self._client is None:
-            self._client = self._client_factory(codex_bin=self._codex_bin, codex_home=self._codex_home)
+            # codex 0.166+ checks turn/start against the provider the app-server was LAUNCHED with, so
+            # thread/start.modelProvider alone fails every turn with "This chat uses <id>, but your
+            # current provider is openai" (paradigmxyz/centaur#2236). The launch override carries it too.
+            extra = ["-c", f"model_provider={json.dumps(self._model_provider)}"] if self._model_provider else None
+            self._client = self._client_factory(codex_bin=self._codex_bin, codex_home=self._codex_home, extra_args=extra)
             self._client.initialize(client_name="hermes", client_title="Hermes Agent", client_version=_get_hermes_version())
         # Permissions are NOT sent on thread/start: codex gates ``thread/start.permissions``
         # behind experimentalApi + a matching ``[permissions]`` table in ~/.codex/config.toml.
@@ -286,9 +301,9 @@ class CodexAppServerSession:
             self._service_tier_sent = _TIER_UNKNOWN
             logger.info("codex app-server thread resumed: id=%s cwd=%s", thread_id[:8], self._cwd)
         else:
-            if self._history_seed:
+            if self.history_seed:
                 params["developerInstructions"] = "\n\n".join(
-                    part for part in (params.get("developerInstructions"), self._history_seed) if part)
+                    part for part in (params.get("developerInstructions"), self.history_seed) if part)
             result = self._client.request("thread/start", params, timeout=15)
             thread_id = _extract_thread_id(result)
             if not thread_id:
@@ -299,6 +314,20 @@ class CodexAppServerSession:
             logger.info("codex app-server thread started: id=%s profile=%s cwd=%s", thread_id[:8], self._permission_profile, self._cwd)
         self._thread_id = thread_id
         return thread_id
+
+    def _drop_exited_client(self) -> None:
+        """Codex exited between turns (idle exit, OOM, killed): its stdin is a broken pipe, so the next
+        ``turn/start`` would fail the user's turn. Drop it so ``ensure_started`` respawns and resumes the
+        same thread. Its stderr does not decide: old MCP auth errors and token refresh notes look like a
+        broken codex login, and a login that is broken fails the new process with the re-auth hint."""
+        logger.warning("codex app-server exited between turns; respawning and resuming thread %s: %s",
+                       (self._thread_id or "")[:8], redact_sensitive_text(self._stderr_blob(40)[-500:], force=True))
+        client, self._client = self._client, None
+        if client is not None:
+            with contextlib.suppress(Exception):
+                client.close()
+        self._resume_thread_id = self._thread_id or self._resume_thread_id
+        self._thread_id = None
 
     def _resume_thread(self, wanted: str, params: dict[str, Any]) -> str:
         """``thread/resume`` for the stored id; the same thread/start params ride along so the resumed thread
@@ -359,9 +388,11 @@ class CodexAppServerSession:
         return accepted_turn_id in {None, turn_id}
 
     def _format_error_with_stderr(self, prefix: str, exc: Any = "", *, tail_lines: int = _STDERR_TAIL_LINES) -> str:
-        """User-facing error string plus the force-redacted stderr tail (keeps secrets out of chat output)."""
+        """User-facing error string plus the stderr tail, all of it force-redacted: provider errors echo auth headers
+        and keyed URLs in the JSON-RPC message as well as on stderr (keeps secrets out of chat output)."""
+        redact = partial(redact_sensitive_text, force=True, redact_url_credentials=True)
         exc_str = "" if exc is None else str(exc)
-        base = f"{prefix}: {exc_str}" if exc_str else prefix
+        base = redact(f"{prefix}: {exc_str}" if exc_str else prefix)
         try:
             tail = self._client.stderr_tail(tail_lines) if self._client is not None else []
         except Exception:  # pragma: no cover - diagnostic best-effort
@@ -369,7 +400,7 @@ class CodexAppServerSession:
         joined = "\n".join(line.rstrip() for line in tail if line)
         if not joined.strip():
             return base
-        return f"{base}\ncodex stderr (last {len(tail)} lines):\n{redact_sensitive_text(joined, force=True)}"
+        return f"{base}\ncodex stderr (last {len(tail)} lines):\n{redact(joined)}"
 
     def _stderr_blob(self, n: int) -> str:
         client = self._client
@@ -394,7 +425,8 @@ class CodexAppServerSession:
         try:
             self.ensure_started()
         except (CodexAppServerError, TimeoutError) as exc:
-            self._retire(result, self._format_error_with_stderr("codex app-server startup failed", exc))
+            hint = _classify_oauth_failure(stderr=self._stderr_blob(40))
+            self._retire(result, hint or self._format_error_with_stderr("codex app-server startup failed", exc))
             return False
         assert self._client is not None and self._thread_id is not None
         result.thread_id = self._thread_id
@@ -408,6 +440,8 @@ class CodexAppServerSession:
             self._retire(result, self._format_error_with_stderr(f"{label} failed", exc))
         except CodexAppServerError as exc:
             self._set_classified_error(result, f"{label} failed", exc.message, exc)
+            result.context_window_exceeded = (result.context_window_exceeded or _names_context_overflow(exc.message)
+                                              or (isinstance(exc.data, dict) and _names_context_overflow(exc.data)))
         except TimeoutError as exc:
             hint = _classify_oauth_failure(stderr=self._stderr_blob(40))
             self._retire(result, hint or self._format_error_with_stderr(f"{label} timed out", exc))
@@ -443,6 +477,9 @@ class CodexAppServerSession:
             except Exception:  # pragma: no cover - display callback
                 logger.debug("on_event callback raised", exc_info=True)
         _apply_accounting_notification(result, note)
+        if note.get("method") == "error" and _names_context_overflow((note.get("params") or {}).get("error")):
+            # Typed overflow in an `error` notification (also when drained before an approval request).
+            result.context_window_exceeded = True
         self._track_pending_file_change(note)
         projection = projector.project(note)
         if projection.messages:
@@ -556,9 +593,13 @@ class CodexAppServerSession:
                 return aborted
             turn_obj = (note.get("params") or {}).get("turn") or {}
             turn_status = turn_obj.get("status")
-            if turn_status and turn_status not in {"completed", "interrupted"} and turn_obj.get("error"):
+            if turn_status == "interrupted":
+                # Server-ended turn (as compact_thread reads it): not a completed reply that omitted usage.
+                result.interrupted = True
+            elif turn_status and turn_status != "completed" and turn_obj.get("error"):
                 err_msg = _format_responses_error(turn_obj["error"], str(turn_status))
                 self._set_classified_error(result, f"turn ended status={turn_status}", err_msg, err_msg)
+                result.context_window_exceeded = result.context_window_exceeded or _names_context_overflow(turn_obj["error"])
             return True
 
         self._drive_turn(
@@ -620,7 +661,7 @@ class CodexAppServerSession:
                 "codex app-server turn reached deadline after a completed assistant message but before "
                 "turn/completed; accepting the assistant text as the terminal response"
             )
-            turn_complete = True
+            turn_complete = result.completion_unconfirmed = True
 
         if not turn_complete and not result.interrupted:
             self._issue_interrupt(result.turn_id)
@@ -806,6 +847,20 @@ def _summarize_file_changes(raw_changes: list) -> str:
     if len(paths) > 3:
         preview += f", +{len(paths) - 3} more"
     return f"{counts}: {preview}" if preview else counts
+
+
+def _names_context_overflow(error: Any) -> bool:
+    """codex-rs ``codexErrorInfo == "contextWindowExceeded"`` is the typed overflow verdict. An overflow codex
+    does not map to it (a custom provider's error: missing or other code) is recognised by the shared overflow
+    classifier on its message, so every overflow ends the post-compaction wait; transient failures do not."""
+    message = error
+    if isinstance(error, dict):
+        if error.get("codexErrorInfo") == "contextWindowExceeded":
+            return True
+        message = error.get("message")
+    if not isinstance(message, str) or not message.strip():
+        return False
+    return classify_api_error(RuntimeError(message)).reason is FailoverReason.context_overflow
 
 
 def _apply_accounting_notification(result: TurnResult, note: dict) -> None:

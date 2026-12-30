@@ -45,6 +45,7 @@ import type {
 } from './types_plugin_update'
 import type { SidebarProjectsTranslations } from './types_projects'
 import type { PromptCacheCopy } from './types_prompt_cache'
+import type { ReviewContextCopy } from './types_review_context'
 import type { RightSidebarTranslations } from './types_right_sidebar'
 import type { SandboxCopy } from './types_sandbox'
 import type { SharedMetricsTranslations } from './types_shared_metrics'
@@ -52,6 +53,7 @@ import type { ThemePickerCopy } from './types_theme_picker'
 import type { UninstallSectionTranslations } from './types_uninstall_section'
 import type { UpdateChannelCopy } from './types_update_channel'
 import type { UpdateWaitCopy } from './types_update_wait'
+import type { VersionHistoryTranslations } from './types_version_history'
 
 /** The locales compiled into the app (`TRANSLATIONS`). */
 export type BundledLocale = 'en' | 'zh' | 'zh-hant' | 'ja' | 'ar' | 'ru' | 'fr' | 'de' | 'es'
@@ -594,6 +596,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       scheduleTitleNamed: (session: string) => string
       scheduleEditTitle: string
       scheduleEditTitleNamed: (session: string) => string
+      spendTitle: string
+      spendTitleNamed: (session: string) => string
       allowAction: string
       denyAction: string
       inputTitle: string
@@ -1235,6 +1239,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       updateAllConfirmTitle: string
       updateAllConfirmDesc: string
       updateSkippedCloud: string
+      updateSkippedRunningWork: string
       updateSkippedTargetChanged: string
       updateUpToDate: string
       updateAvailableShort: string
@@ -1445,6 +1450,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       authenticatedTitle: string
       authenticatedMessage: (server: string, count: number) => string
       authenticate: string
+      signInKept: (server: string) => string
+      keepSignIn: string
+      signedOut: (server: string) => string
       noOutput: string
       deepLinkTitle: string
       deepLinkDescription: string
@@ -1820,6 +1828,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     }
     providers: {
       connectAccount: string
+      signInCheckFailed: string
       haveApiKey: string
       intro: string
       connected: string
@@ -2271,6 +2280,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     steerQueued: string
     stopRequested: string
     requestRejected: string
+    requestUnconfirmed: string
+    steerUnavailable: string
+    stopUnavailable: string
     delegation: (index: number) => string
     workers: (count: number) => string
     workersActive: (count: number) => string
@@ -2414,8 +2426,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     statSessions: string
     statApiCalls: string
     statTokens: string
-    statCost: string
-    actualCost: (cost: string) => string
     loadingUsage: string
     noUsage: (period: number) => string
     retry: string
@@ -3040,7 +3050,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       updated: string
       created: string
       tokens: string
-      cost: string
       manual: string
       preview: string
       pr: string
@@ -3113,6 +3122,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     row: {
       pin: string
       unpin: string
+      /** Toast title when a pin the user made never reached the gateway. Classic says "session";
+       *  the redesign overlay replaces it with "chat". */
+      pinFailed: string
+      unpinFailed: string
       markUnread: string
       markRead: string
       unreadFailed: string
@@ -3196,6 +3209,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     switchProfileFailed: (profile: string) => string
     willSendTo: (profile: string) => string
     placeholderStarting: string
+    placeholderPreparingPlugins: string
     placeholderReconnecting: string
     placeholderFollowUp: string
     /** The key hint after a next-prompt suggestion: accepting fills the draft, never sends. */
@@ -3348,8 +3362,11 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     queueResumeTip: string
     queueStuckTitle: string
     queueStuckBody: string
+    queueUnsavedTitle: string
+    queueUnsavedBody: string
     queueDroppedTitle: string
     queueDroppedBody: string
+    imageAttachmentLimit: (limit: number) => string
     terminalSelectionMissingTitle: string
     terminalSelectionMissingBody: string
     queuedTerminalSelectionExpiredBody: string
@@ -3382,6 +3399,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   } & PortalComposerCopy
 
   statusStack: {
+    rosterDelayed: (seconds: number) => string
     hideStack: string
     showStack: string
     agents: string
@@ -3520,7 +3538,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       revert: string
       revertAll: string
       revertConfirm: string
+      revertFolderConfirm: string
       revertAllConfirm: string
+      revertAllCount: (count: number, newFolders: number) => string
+      listTruncated: (shown: number, total: number) => string
       staged: string
       noChanges: string
       notRepo: string
@@ -3552,7 +3573,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       sessionBranchesTitle: string
       mainLane: string
       worktrees: string
-    }
+    } & ReviewContextCopy
   }
 
   updates: {
@@ -4159,6 +4180,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     largeBody: (label: string, size: string) => string
     previewAnyway: string
     truncated: string
+    notUtf8: string
     noInlineTitle: string
     noInlineBody: (mimeType: string) => string
     edit: string
@@ -4281,6 +4303,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       showInFolder: string
       failedTitle: string
     }
+    versionHistory: VersionHistoryTranslations
   }
 
   interfaceMode: {
@@ -4384,7 +4407,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       processingPrompt: string
       waitingForModel: (model: string) => string
       waitingForResponse: string
-      waitingFirstToken: (model: string) => string
       waitingSlowModel: (model: string) => string
       waitingSlowResponse: string
       stillThinking: string
@@ -4532,6 +4554,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       errorSignInAgain: (provider: string) => string
       /** Free-tier refusals: opens the free sign-in dialog (signing in is free and lifts the refusal). */
       errorSignInFreeTier: string
+      /** A message sent before any provider was set up; `action` opens provider setup. */
+      errorProviderMissing: { action: string; body: string; title: string }
       errorConnectProvider: string
       /** Explains WHY the turn failed for an OAuth 401 — the raw body
        *  ("HTTP 401: User not found.") doesn't say "sign in again". */
@@ -4641,7 +4665,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       /** Delegate card summary: settled children of the call, out of all of them. */
       delegateDone: (done: number, total: number) => string
       delegateRunning: (count: number) => string
-      /** Children not started yet (queued behind the call's running window) or not being watched. */
+      /** Children not started yet or not being watched. */
       delegateWaiting: (count: number) => string
       delegateCancelled: (count: number) => string
       statusError: string
@@ -4663,6 +4687,40 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       loadingFullOutput: string
       loadFullOutputFailed: string
       retryLoadFullOutput: string
+      inputLabel: string
+      outputLabel: string
+      noOutput: string
+      copyInput: string
+      inputTruncated: (shown: number, total: number) => string
+      usingIntegration: (service: string) => string
+      usedIntegration: (service: string) => string
+      usedIntegrationsTwo: (first: string, second: string) => string
+      usedIntegrationsMore: (first: string, second: string, extra: number) => string
+      nativeTitles: Record<
+        | 'delegate_task'
+        | 'desktop_project'
+        | 'kanban_attach'
+        | 'kanban_attach_url'
+        | 'kanban_attachments'
+        | 'kanban_block'
+        | 'kanban_comment'
+        | 'kanban_complete'
+        | 'kanban_create'
+        | 'kanban_heartbeat'
+        | 'kanban_link'
+        | 'kanban_list'
+        | 'kanban_request_changes'
+        | 'kanban_request_review'
+        | 'kanban_schedule'
+        | 'kanban_show'
+        | 'kanban_unblock'
+        | 'manage_connections'
+        | 'session_search'
+        | 'skill_manage'
+        | 'skill_view'
+        | 'skills_list',
+        { done: string; pending: string }
+      >
       actions: {
         read: string
         reading: string
@@ -4675,6 +4733,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         running: string
         ranCode: string
         runningCode: string
+        blocked: string
       }
       prefixes: {
         browser: string

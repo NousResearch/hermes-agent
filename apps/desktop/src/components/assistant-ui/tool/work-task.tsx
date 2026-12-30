@@ -37,7 +37,7 @@ export function workTaskStatus(status: string): WorkTaskStatus {
   }
 
   if (status === 'dispatched' || status === 'queued') {
-    // A queued child waits for a slot in its call's running window: not started, so not "checking".
+    // A queued child has not started, so it is not "checking".
     return status
   }
 

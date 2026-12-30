@@ -10,6 +10,9 @@ def build_hooks_parser(subparsers, *, cmd_hooks: Callable) -> None:
     from hermes_constants import display_hermes_home, get_process_hermes_home
 
     home = display_hermes_home(get_process_hermes_home())
+    # argparse only %-formats a parser description when it contains "%(prog)".
+    if "%(prog)" in home:
+        home = home.replace("%", "%%")
     hooks_parser = subparsers.add_parser(
         "hooks", help="Inspect and manage shell-script hooks",
         description=f"Inspect shell-script hooks declared in {home}/config.yaml, "
@@ -42,7 +45,7 @@ def build_hooks_parser(subparsers, *, cmd_hooks: Callable) -> None:
 
     hooks_subparsers.add_parser(
         "doctor",
-        help="Check each configured hook: exec bit, allowlist, mtime drift, "
+        help="Check each configured hook: exec bit, allowlist, script changed since approval, "
             "JSON validity, and synthetic run timing")
 
     hooks_parser.set_defaults(func=cmd_hooks)

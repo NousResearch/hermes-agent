@@ -80,7 +80,7 @@ AUTO_PRUNE_STALE_OPEN_SOURCES: tuple[str, ...] = ("cli", "cron", "kanban", "acp"
 PRUNE_FILTER_NAMES = frozenset({
     "last_active_before", "last_active_after", "started_before", "started_after", "source", "title_like", "end_reason", "cwd_prefix",
     "min_messages", "max_messages", "model_like", "provider", "user_id", "chat_id", "chat_type", "branch_like", "min_tokens", "max_tokens",
-    "min_cost", "max_cost", "min_tool_calls", "max_tool_calls", "archived", "include_pinned", "lineage_tips_only",
+    "min_tool_calls", "max_tool_calls", "archived", "include_pinned", "lineage_tips_only",
 })
 
 #: Import payload limits.
@@ -206,8 +206,6 @@ class PruneCriteria:
     branch_like: Optional[str] = None
     min_tokens: Optional[int] = None
     max_tokens: Optional[int] = None
-    min_cost: Optional[float] = None
-    max_cost: Optional[float] = None
     min_tool_calls: Optional[int] = None
     max_tool_calls: Optional[int] = None
     archived: Optional[bool] = None
@@ -256,7 +254,7 @@ class PruneReclaimEstimate:
 
 @dataclass(frozen=True, slots=True)
 class SessionExportRow:
-    """One exported ``sessions`` row: the 66 columns as stored, in table order (``model_config`` and ``origin_json`` are the stored text, flags the stored 0/1). ``system_prompt`` is resolved through the prompt store; ``tool_names`` is resolved by ``export_session`` and the stored hash in ``export_all``. ``last_active`` is set by ``export_all`` only; ``reset_from`` and ``branched_from`` are the ``_reset_from`` / ``_branched_from`` markers lifted out of ``model_config``. ``as_dict()`` is the row dict: an unset extra has no key."""
+    """One exported ``sessions`` row: the 67 columns as stored, in table order (``model_config`` and ``origin_json`` are the stored text, flags the stored 0/1). ``system_prompt`` is resolved through the prompt store; ``tool_names`` is resolved by ``export_session`` and the stored hash in ``export_all``. ``last_active`` is set by ``export_all`` only; ``reset_from`` and ``branched_from`` are the ``_reset_from`` / ``_branched_from`` markers lifted out of ``model_config``. ``as_dict()`` is the row dict: an unset extra has no key."""
 
     id: SessionId
     runtime_revision: int
@@ -303,6 +301,7 @@ class SessionExportRow:
     last_activity_at: Optional[float]
     last_activity_description: Optional[str]
     last_activity_provenance: Optional[str]
+    turn_started_at: Optional[float]
     api_call_count: int
     handoff_state: Optional[str]
     handoff_platform: Optional[str]
@@ -313,6 +312,7 @@ class SessionExportRow:
     compression_ineffective_count: int
     compression_recovery_deadline: Optional[float]
     compression_overload_streak: int
+    compression_count: int
     profile_name: Optional[str]
     transport_profile: Optional[str]
     rewind_count: int

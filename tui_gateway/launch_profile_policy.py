@@ -153,6 +153,23 @@ def _revoke_launch_env_write(home: str, name: str) -> None:
             _snapshot[name] = rec[2]
 
 
+def publish_launch_env_edit(name: str, value: Optional[str]) -> None:
+    """The launch profile saved (*value*) or removed (None) *name* in its own ``.env`` outside any scope.
+    ``_publish_env_value`` leaves the process env alone once multiplexing is active, so the old value would
+    stay there and in the frozen launch env, which supplies every name the ``.env`` lacks. Never call it
+    for another profile's value."""
+    from hermes_cli.env_loader import disown_launch_value
+    disown_launch_value(name)  # .env owns it now, as after a single-profile save
+    with _lock:
+        for env in (os.environ, _snapshot):
+            if env is None:
+                continue
+            if value is None:
+                env.pop(name, None)
+            else:
+                env[name] = value
+
+
 def activate_multi_profile_hosting() -> None:
     """This process now hosts a profile home other than its launch home: freeze the launch env
     and make unscoped credential reads fail closed (``get_secret`` raises instead of borrowing)."""

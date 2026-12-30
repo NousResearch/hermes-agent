@@ -8,7 +8,7 @@ from persistence.sqlite.conversation._store.compaction_display import legacy_cop
 from persistence.sqlite.conversation._store.messages_sql import _DISPLAY_ACTIVE_CLAUSE
 from persistence.sqlite.conversation._store.sql_common import _id_chunks, _placeholders
 from persistence.sqlite.conversation._store.uid_projection import is_occurrence, resolve_uid_rows, uid_admit_sql
-from persistence.sqlite.conversation._store.tool_preview import build_tool_preview_select
+from persistence.sqlite.conversation._store.tool_preview import build_tool_preview_select, is_plain_tool_output
 
 
 def legacy_display_page_with_cursor(
@@ -22,6 +22,7 @@ def legacy_display_page_with_cursor(
     before_cursor: Optional[tuple[int, int]] = None,
     tool_preview_chars: Optional[int] = None,
     extra_whole_tool_names: frozenset[str] = frozenset(),
+    omit_tool_outputs: bool = False,
 ) -> tuple[list[Any], bool, Optional[tuple[int, int]]]:
     """Project a legacy read-only display page plus ``(has_more, (position, durable_id))``."""
     from persistence.sqlite.conversation._store.messages import (
@@ -54,7 +55,7 @@ def legacy_display_page_with_cursor(
                 f"WHERE session_id = ?{active_clause}{copies} ORDER BY id ASC",
                 (session_id,))
             for row in rows:
-                if _is_model_only_row(holder, row):
+                if _is_model_only_row(holder, row) or (omit_tool_outputs and is_plain_tool_output(row)):
                     continue
                 identity = _display_identity(("slot", row["id"]) if extra and (not row["message_uid"] or is_occurrence(row))
                                              else _display_dedupe_key(holder, row))

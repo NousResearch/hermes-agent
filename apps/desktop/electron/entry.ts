@@ -77,9 +77,12 @@ if (args) {
   })
   child.once('exit', code => app.exit(code ?? 1))
 
-  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-    process.once(signal, () => child.kill(signal))
-  }
+  // Only once ready: until then Electron still installs its own handlers, which quit this process and leave the app open.
+  void app.whenReady().then(() => {
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+      process.on(signal, () => child.kill(signal))
+    }
+  })
 } else {
   await import('./main')
 }

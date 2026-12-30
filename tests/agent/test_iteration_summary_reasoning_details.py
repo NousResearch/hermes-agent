@@ -141,8 +141,8 @@ class TestSummaryPrefixParity:
         assert next(m for m in out if m["role"] == "user")["content"] == "clip \ufffd paste"
         assistant = next(m for m in out if m["role"] == "assistant")
         assert assistant["content"] == "ok \ufffd"
-        # Canonicalization runs first, so argument surrogates are already ASCII \udXXX escapes.
-        assert assistant["tool_calls"][0]["function"]["arguments"] == '{"k":"v\\ud800"}'
+        # Canonicalization runs first and leaves the lone half literal, so the same pass repairs it.
+        assert assistant["tool_calls"][0]["function"]["arguments"] == '{"k":"v\ufffd"}'
         assert out[-1]["content"][0]["text"] == "part \ufffd"
         json.dumps(out, ensure_ascii=False).encode("utf-8")
         # The sanitizer is in-place and list-content parts are shared nested dicts:
@@ -235,7 +235,7 @@ class TestAnthropicSummaryThinkingBinding:
         from agent.turn_api_request import build_request_payload
 
         kw, history = self._summary_request(anthropic_agent, monkeypatch)
-        from agent.context_compressor import MAX_ITERATIONS_SUMMARY_REQUEST
+        from agent.compaction.context_compressor import MAX_ITERATIONS_SUMMARY_REQUEST
         history.append({"role": "user", "content": MAX_ITERATIONS_SUMMARY_REQUEST})
         anthropic_agent._empty_content_retries = 0
         loop = build_request_payload(
@@ -272,7 +272,7 @@ class TestAnthropicSummaryThinkingBinding:
         assert {"tool_use", "tool_result"} <= {b["type"] for b in blocks}
 
     def test_summary_retry_keeps_ephemeral_max_tokens_and_applies_cached_image_shrinks(self, anthropic_agent, monkeypatch):
-        from agent import conversation_compression_image_shrink as img_shrink
+        from agent.compaction import media as img_shrink
 
         shrink_calls = []
         monkeypatch.setattr(img_shrink, "apply_cached_image_shrinks", lambda ag, msgs: shrink_calls.append(len(msgs)) or 0)

@@ -269,7 +269,7 @@ vision:
 
 The session database stores user messages as text, with one `[screenshot]` line per attached image. A turn whose history is rebuilt from the database (every request to the [API server](api-server.md) that continues a session with `X-Hermes-Session-Id`, `hermes chat --resume`, a gateway restart) used to show the model that placeholder, so a follow-up question about a photo sent one message earlier got a guess.
 
-When the model takes images natively (see [Image Routing](#image-routing-vision-capable-vs-text-only-models)), Hermes now sends the most recent images again, in their original message:
+When the model takes images natively (see [Image Routing](#image-routing-vision-capable-vs-text-only-models)), Hermes now sends the most recent of your images again, in their original message:
 
 ```yaml
 vision:
@@ -277,6 +277,7 @@ vision:
 ```
 
 - The bytes come from the copy Hermes already keeps for every attached image under `cache/documents/native-inputs/` in the agent's Hermes home. The database and session messages API stay text only. On filesystems with hard links, new attachments also get a short absolute path such as `/home/alex/.hermes/cache/documents/files/blue-river-fox.png`. This is another name for the same file, not a second copy. The model can pass it directly to tools and scripts. Name collisions add another word. The short path expires with the attachment; a small name reservation prevents reuse for a different file. Older attachments and filesystems without hard links keep their original paths. Remote backends that sync files individually rather than mounting the cache can transfer the attachment twice, once per name.
+- Images the agent opened itself (a native `vision_analyze` result or browser screenshot) are kept in the same folder and re-sent too. The window does not apply to them: all of them go back, up to the same request limits as within a turn, so the prompt cache survives into your next message. The 24-hour cleanup below removes them like an image attached in chat.
 - A re-sent message is byte-identical to the request that first carried the image, so the provider's prompt cache stays valid. Older images leave the window in batches: with the default 3, the newest 3 to 5 images are re-sent, and every third new image drops the oldest batch at once. An earlier message is rewritten at most once per batch, not on every new photo, and an image that left the window does not come back.
 - Replay reaches only images whose kept copy still exists. On the gateway, the kept copy of an image attached in chat is removed once it is older than the media-cache age (24 hours), so a follow-up more than a day later sees `[screenshot]` again. The removal can also happen in the middle of a session, which changes the request once. Images sent to the API server stay with the API request record that carried them and are not removed by that 24-hour cleanup.
 - Images outside the window, images sent as remote URLs (they can expire, which would fail every later turn), and retained files that are missing or changed keep the `[screenshot]` text.
@@ -286,4 +287,4 @@ vision:
 
 An audio file or video you attached is re-sent the same way, from the same kept copy, when the model takes that kind of input. Only the newest message that holds one gets it back, and `replay_recent_images` does not affect it. Hermes opens only files the chat itself recorded as attached; a path or label typed into a message opens nothing. For an older clip, or one whose kept copy is gone (after about 24 hours), the model is told the clip is not visible and where its file was, so attach it again to ask more about it.
 
-A large video is re-encoded once to fit the request. That copy is kept beside the original and removed with it, so later requests repeat the same bytes and the prompt cache stays valid.
+A large video is re-encoded once to fit the request. That copy is kept as long as the video is, so later requests repeat the same bytes and the prompt cache stays valid.

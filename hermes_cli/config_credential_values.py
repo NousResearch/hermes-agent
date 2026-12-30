@@ -25,6 +25,10 @@ _BARE_MASKS = frozenset({"[redacted]", "<redacted>", "(redacted)", "redacted"})
 # that merely contains the word (``MyRedactedPassword123!``) is not a mask.
 _FENCED_REDACTED_RE = re.compile(r"(?i)([*#=_-])\1+\s*redacted\s*\1+")
 _ENV_REF_RE = re.compile(r"\$\{[^}]+\}")
+# The ``${NAME}`` / ``${NAME:-default}`` templates a shell and Hermes' own loader expand alike. In a
+# default the shell takes ``;``, ``&``, ``|`` and parentheses as text, but bash still runs ``<(...)``.
+_ENV_TEMPLATE_RE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}$`'\"\\~<>]*)?\}")
+_SHELL_ACTIVE_CHARS = frozenset("$`;&|<>()")
 # The redactor keeps context around the masked part: ``Bearer ***`` (auth header), ``123456789:***``
 # (Telegram bot id in file_read mode), ``xoxb-***`` (vendor prefix). Strip it before matching.
 _AUTH_SCHEME_RE = re.compile(r"(?i)(?:bearer|basic|token|digest)\s+")
@@ -255,6 +259,22 @@ def normalize_env_value_for_write(key: str, value: str) -> str:
                     and ch not in _UNWRITABLE_CHARS)
     refuse_redacted_env_value(key, value)
     return _check_non_ascii_credential(key, value) if credential else value
+
+
+def takes_literal_env_quotes(value: str) -> bool:
+    """True when a shell sourcing ``.env`` would expand, split or run part of *value*, and single
+    quotes keep it byte-exact for the shell and for python-dotenv alike.
+
+    A ``${NAME}`` template is kept out of them: Hermes expands it whatever the quotes, a shell not
+    inside single ones. python-dotenv unescapes ``\\\\`` and ``\\'`` inside single quotes and a shell does not, so
+    a value where the two would differ keeps the caller's other form."""
+    if "'" in value or "\\\\" in value or value.endswith("\\"):
+        return False
+    if any(ch in '#"' or ch.isspace() for ch in value):  # else double-quoted, where only $ and ` act
+        return not {"$", "`"}.isdisjoint(_ENV_TEMPLATE_RE.sub("", value))
+    if "\\${" in value:  # unquoted, the shell reads a plain dollar here, not a template
+        return True
+    return not _SHELL_ACTIVE_CHARS.isdisjoint(_ENV_TEMPLATE_RE.sub("", value))
 
 
 def _check_non_ascii_credential(key: str, value: str) -> str:

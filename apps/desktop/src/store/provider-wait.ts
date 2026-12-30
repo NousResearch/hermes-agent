@@ -32,12 +32,31 @@ export function setSessionProviderWait(sessionId: string | null | undefined, tex
   $providerWaitSessions.set({ ...sessions, [key]: nextText })
 }
 
+/** Sessions whose model has opened a thinking block and put nothing on screen since. Providers often send the block's
+ * text only once the thinking is over, so without this a model at work reads as one that has not answered yet. */
+export const $thinkingSessions = atom<Record<string, true>>({})
+
+export function sessionModelThinking(sessionId: null | string) {
+  return computed($thinkingSessions, sessions => sessions[keyFor(sessionId)] ?? false)
+}
+
+export function setSessionModelThinking(sessionId: string | null | undefined, thinking: boolean): void {
+  const key = keyFor(sessionId)
+  const { [key]: current, ...rest } = $thinkingSessions.get()
+
+  if (Boolean(current) !== thinking) {
+    $thinkingSessions.set(thinking ? { ...rest, [key]: true } : rest)
+  }
+}
+
 export function clearSessionProviderWait(sessionId: string | null | undefined): void {
   setSessionProviderWait(sessionId, '')
+  setSessionModelThinking(sessionId, false)
 }
 
 export function clearAllProviderWaits(): void {
   $providerWaitSessions.set({})
+  $thinkingSessions.set({})
 }
 
 /** Only the core's explained wait/reconnect frames belong in Desktop's status

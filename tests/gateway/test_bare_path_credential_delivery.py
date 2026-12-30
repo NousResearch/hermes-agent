@@ -413,7 +413,7 @@ class _MountedSandbox:
     _container_id, _inspected_mounts = "own", ("", None)
 
     def __init__(self, files, mounts, link="", answers=True, home=None):
-        self._init_env_values = {"HOME": home} if home else {}
+        self._init_env_values, self._run_env_values, self._inspected_homes = {}, {"HOME": home} if home else {}, ("", [])
         self.files, self.link, self.answers, self.asked = {*files, link}, link, answers, 0
         self._all_run_args = [arg for spec in mounts for arg in ("-v", spec)]
 

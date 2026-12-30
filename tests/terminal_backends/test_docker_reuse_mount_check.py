@@ -29,6 +29,7 @@ class FakeDocker:
         self.calls = []
         self.containers: list[tuple] = []
         self.same_fingerprint = False
+        self.created_with = "null"  # ``.Config.Env`` of each of them
 
     def _mounts(self, cmd):
         binds = {cid: b for cid, _, b in self.containers}.get(cmd[-1])
@@ -54,6 +55,8 @@ class FakeDocker:
             return self._mounts(cmd)
         elif sub == "inspect" and "{{.Config.Image}}" in cmd:
             out = "python:3.11\n"
+        elif sub == "inspect" and "{{json .Config.Env}}" in cmd:
+            out = self.created_with
         return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
 
     def ran(self, sub):
@@ -387,6 +390,7 @@ def test_real_paths_script_follows_links(docker, make_env, tmp_path, monkeypatch
 @pytest.mark.parametrize("started_with, homes", [
     ({"env": {"HOME": "/workspace"}}, ["/workspace"]),
     ({"forward_env": ["HOME"]}, ["/home/forwarded"]),
+    ({"env": {"HOME": "/workspace"}, "forward_env": ["HOME"]}, ["/workspace", "/home/forwarded"]),
     ({"extra_args": ["-e", "HOME=/a", "--env", "HOME=/b", "--env=HOME=/c", "-e", "HOMEPAGE=/d"]}, ["/a", "/b", "/c"]),
     ({}, []),
 ])
@@ -395,3 +399,22 @@ def test_container_homes_are_those_it_was_started_with(docker, make_env, monkeyp
     env = make_env(**started_with)
     monkeypatch.setenv("HOME", "/home/later")
     assert env.container_homes() == homes
+
+
+@PATHS
+@pytest.mark.parametrize("created_with, homes", [
+    ('["PATH=/bin", "HOME=/workspace", "HOMEPAGE=/d"]', ["/workspace"]), ("null", []), ("[1]", []), ("7", []), ("", []),
+])
+def test_container_homes_of_an_attached_container_are_its_own(docker, make_env, layout, path, created_with, homes):
+    """``docker_env`` was edited and Hermes restarted: the container taken over keeps the home it was created with."""
+    docker.containers, docker.created_with = [("owner", "running", [(layout["project"], "/workspace")])], created_with
+    env = make_env() if path == "attach" else None
+    if env is None:
+        listed, docker.containers = docker.containers, []
+        env = make_env()
+        assert env.container_homes() == []
+        docker.containers = listed
+        assert env._recreate_container()
+    assert env._container_id == "owner" and env.container_homes() == homes
+    env._container_id = "fresh-container"  # it was replaced
+    assert env.container_homes() == []

@@ -682,6 +682,8 @@ Sensitive paths inside the safe root are still blocked — pointing `HERMES_WRIT
 
 The `~` in the OS-credential rows means *every* home a write can land in, not just the process `HOME`: the OS user's real home, the agent home (`{HERMES_HOME}/home` under `TERMINAL_HOME_MODE=profile`, containers and spawned workers, where the process `HOME` is pinned), and named accounts (`~root/.ssh/authorized_keys`). An absolute path to the real home's `~/.aws/credentials` is denied even when the agent process runs with `HOME` pointed elsewhere.
 
+Reads are different: `read_file`, `search_files` and recognized terminal reads apply extra masking to the credential store files in the home credential folders (for example `~/.docker/config.json`, `~/.kube/config`, `~/.codex/auth.json`, `~/.config/gh/hosts.yml`). Kubeconfigs can have any name, so every file directly in `~/.kube` (and in its `configs/` and `config.d/`) is read this way: a setting there such as `password_prompt` is masked too. This hides recognized credentials, not every possible secret.
+
 Safe-root violations return `Write denied: '…' is outside HERMES_WRITE_SAFE_ROOT (…)`. Credential-path blocks use `Write denied: '…' is a protected system/credential file.`
 
 **Exception — `~/.ssh/config` is approval-gated, not hard-blocked.** The SSH

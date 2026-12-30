@@ -17,7 +17,7 @@ from urllib.parse import unquote_plus
 # drift: a blocked file_tools read that falls back to ``cat`` is still caught.
 from agent.file_safety import is_project_env_basename
 from agent.redact_approval_display import sanitize_command_for_display  # re-exported: callers import it from agent.redact
-from agent.redact_command_segments import _command_segments
+from agent.redact_command_segments import _command_segments, path_words
 from agent.redact_connstr import _CONNSTR_SECRET_KEY_RE, _KV_CONNSTR_GATE_RE, _redact_kv_connection_strings
 from agent.redact_control_split import mask_control_split_tokens, mask_prefix_matches
 from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder, redact_db_url_query_passwords
@@ -34,7 +34,7 @@ from agent.redaction.gates import (
 from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
-    may_have_assignment_key, redact_credential_store_lines,
+    assignment_runs, in_credential_folder, is_plain_setting, may_have_assignment_key, redact_credential_store_lines,
 )
 from agent.redact_headers import (
     _COOKIE_HEADER_JSON_RE, _COOKIE_HEADER_JSON_UNTERMINATED_RE, _SECRET_HEADER_JSON_RE,
@@ -493,7 +493,7 @@ def _should_redact_assignment(key: str, value: str, *, check_keyword: bool) -> b
         return False
     # ``redact_secrets: true`` is configuration state, not a credential: masking a boolean/null
     # literal under a secret-named key corrupts the config view the agent copies back (#142574).
-    if value.lower() in _CONFIG_LITERAL_VALUES:
+    if value.lower() in _CONFIG_LITERAL_VALUES or is_plain_setting(key, value):
         return False
     if check_keyword and not _key_has_secret_keyword(key):
         return False
@@ -1545,7 +1545,10 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
         text = _redact_credential_store_lines(text, mask_nonreusable=file_read)
         aws_command_lines = aws_credential_process_keys(text)
     if not code_file:
-        text = outside_spans(text, aws_command_lines, lambda t: _redact_assignments(t, folded, mask_nonreusable=file_read))
+        def assignments(t):
+            return _redact_assignments(t, folded, mask_nonreusable=file_read)
+
+        text = outside_spans(text, aws_command_lines, lambda t: assignment_runs(t, secret_file, assignments))
 
     # Flags and connection-string keys carry a credential in command text, so they are not
     # gated on code_file: the shape (``--password=`` / ``;AccountKey=``) is unambiguous, and
@@ -1678,13 +1681,10 @@ def _is_secret_file_arg(arg: str) -> bool:
     Hermes home (never arbitrary YAML). The resolved-home arm is what covers native Windows,
     where the home directory is ``%LOCALAPPDATA%\\hermes`` and carries no ``.hermes`` segment."""
     path = arg.strip("\"'").replace("\\", "/")
-    hermes_home = False
-    for prefix in _HERMES_HOME_PREFIXES:
-        if path.startswith(prefix):
-            path = path[len(prefix):]
-            hermes_home = True
-            break
-    for prefix in _HOME_PREFIXES:
+    if in_credential_folder(path):
+        return True
+    hermes_home = path.startswith(_HERMES_HOME_PREFIXES)
+    for prefix in _HERMES_HOME_PREFIXES + _HOME_PREFIXES:
         if path.startswith(prefix):
             path = path[len(prefix):]
             break
@@ -1710,8 +1710,8 @@ def _command_reads_secret_file(command: str | None) -> bool:
     .env)``, unresolved variable paths) are not detected, matching ``is_env_dump_command``."""
     if not command or not isinstance(command, str):
         return False
-    for seg in _command_segments(command):
-        tokens = seg.split()  # not shlex: it mangles Windows paths (``C:\Users\...\.env``)
+    segments = _command_segments(command)
+    for tokens in [words for seg in segments for words in (seg.split(), path_words(seg))]:
         if not tokens:
             continue
         reader = tokens[0].rsplit("/", 1)[-1].lower()

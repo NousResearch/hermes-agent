@@ -6,9 +6,103 @@ classified as secret-bearing (``_is_secret_file_arg``). Also home to the rendere
 (``_SECRET_CFG_NAMES``, ``_LINE_NUMBER_GUTTER``) that agent/redact.py's anchored passes share.
 """
 
+import os
 import re
+from itertools import groupby
 
+from agent.file_safety import _guard_homes
 from agent.redaction.gates import fold
+
+_GCLOUD = ("application_default_credentials.json", "credentials.db", "access_tokens.db", "legacy_credentials/**")
+_STORES = (
+    (".docker", ("config.json",)),
+    (".kube", ("*", "cache/oidc-login/*", "configs/*", "config.d/*")),
+    (".aws", ("sso/cache/*", "cli/cache/*", "login/cache/*", "boto/cache/*")),
+    (".azure", ("msal_token_cache.json", "accesstokens.json", "service_principal_entries.json")),
+    (".codex", ("auth.json", ".credentials.json")),
+    (".config/gh", ("hosts.yml",)),
+    ("appdata/roaming/github cli", ("hosts.yml",)),
+    (".config/gcloud", _GCLOUD),
+    ("appdata/roaming/gcloud", _GCLOUD),
+    (".gnupg", ("private-keys-v1.d/*",)),
+    ("appdata/roaming/gnupg", ("private-keys-v1.d/*",)),
+)
+
+
+def in_credential_folder(path: str) -> bool:
+    """Only a home-level store, not e.g. a project's .docker directory."""
+    if not (path.startswith(("/", "~/", "$HOME/", "${HOME}/")) or path[1:3] == ":/"):
+        return False
+    lower = path.lower()
+    for folder, patterns in _STORES:
+        marker = f"/{folder}/"
+        home, _, child = lower.partition(marker)
+        if not home or not child or child.endswith("/") or not any(
+            child == p or (p.endswith("*") and child.startswith(p.rstrip("*"))
+                           and (p.endswith("**") or child.count("/") == p.count("/"))) for p in patterns
+        ):
+            continue
+        # health: allow PLC0415 -- keep terminal backends off the CLI import path
+        from terminal_backends.hosted_scope import sandbox_lexical_path
+
+        hosted = sandbox_lexical_path(path) if path.startswith("/") else None
+        if hosted is not None and hosted.lower() != lower:
+            return in_credential_folder(hosted)
+        if home in ("~", "$home", "${home}", "/root") or re.fullmatch(
+            # C:/Users, and the same folder in Git Bash (/c), WSL (/mnt/c) and Cygwin (/cygdrive/c)
+            r"(?:/home|(?:[a-z]:|/(?:(?:mnt|cygdrive)/)?[a-z])?/users)/[^/]+", home
+        ):
+            return True
+        # A hosted path is lexical: never follow it through host symlinks.
+        if os.path.isabs(path) and hosted is None:
+            if any(home == h.replace("\\", "/").lower() for h in _guard_homes()):
+                return True
+    return False
+
+
+# agent.redact._mask_token's head/tail mask.
+_HEAD_TAIL_MASK_RE = re.compile(r"\S{6}\.\.\.\S{4}")
+
+
+def assignment_runs(text, secret_file, redact):
+    """Keep URL query parameters intact without exempting unrelated lines."""
+    masked = redact(text)
+    if not secret_file or "://" not in text or "\n" not in text:
+        return masked
+    # Whole-text JSON matches can collapse lines. A line masked by the assignment pass keeps its
+    # terminal head/tail masks unless the retry finds another secret on it. Earlier store masks are
+    # already in text, so retrying those lines yields *** in terminal mode, as on main without a URL.
+    untouched = set(text.splitlines(keepends=True))
+
+    def retry_masked(line):
+        # The gate skips ``***``, so any change to ``bare`` is a value the first pass left in clear.
+        bare = _HEAD_TAIL_MASK_RE.sub(lambda m: m[0] if m[0] in text else "***", line)
+        again = redact(bare)
+        return line if again == bare else again
+
+    out = []
+    for (has_url, whole), run in groupby(
+            masked.splitlines(keepends=True), lambda line: ("://" in line, line in untouched)):
+        lines = list(run)
+        if not has_url:
+            lines = [redact("".join(lines))] if whole else map(retry_masked, lines)
+        out += lines
+    return "".join(out)
+
+
+# Hermes settings named after a credential that hold a variable name, a number or a backend choice.
+# Each key is exempt only with a value of its own type, so a secret put there by mistake stays masked.
+_PLAIN_SETTING_RE = re.compile(
+    r"(?:[^=]*_env=[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+"
+    r"|(?:[^=]*[^\w\-=])?(?:min_secret_chars=[0-9]{1,4}|credential_source=(?:env|bitwarden)"
+    r"|password_store=(?:auto|basic|gnome-libsecret|kwallet[56]?)"
+    # The YAML pass reads an inline mapping up to its first space.
+    r"|credential_pool_strategies=\{(?:\}|[\w.\-]+:)))", re.ASCII)
+
+
+def is_plain_setting(key: str, value: str) -> bool:
+    return _PLAIN_SETTING_RE.fullmatch(f"{key}={value}") is not None
+
 
 _SECRET_CFG_NAMES = r"(?:api[ _.\-]?key|token|secret|passwd|password|credential|auth)"
 # Rendered line-number prefix: ``5|line`` (read_file), ``6:line`` (grep -n), ``7-line`` (grep -A/-B/-C
@@ -16,6 +110,23 @@ _SECRET_CFG_NAMES = r"(?:api[ _.\-]?key|token|secret|passwd|password|credential|
 # leading ``[ \t]*`` in front of it — stacking a second whitespace run around an optional gutter made
 # the anchored passes quadratic on long indented lines (2s per 5k spaces).
 _LINE_NUMBER_GUTTER = r"(?:[0-9]+(?:[|:\-]|\t)[ \t]*)?"
+
+
+# Match a field at a rendered line start or within a compact store, not a quoted example.
+_STORE_START = rf"^[ \t]*+{_LINE_NUMBER_GUTTER}"
+_DOCKER_FIELD = re.compile(
+    rf'((?:{_STORE_START}|[{{,][ \t]*+)"'
+    r'(?:auth(?="[ \t]*+:[ \t]*+"[A-Za-z0-9+/]{16,}+={0,2}")|identitytoken|registrytoken)"[ \t]*+:[ \t]*+")'
+    r'([A-Za-z0-9+/=._-]{16,}+)(?=")', re.IGNORECASE | re.MULTILINE | re.ASCII)
+_GPG_PARAM = re.compile(
+    rf"((?:{_STORE_START}|\)[ \t]*+|\((?:rsa|ecc|dsa|elg)[ \t]++)\([a-z][ \t]*+"
+    rf"(?:\r?\n[ \t]*+{_LINE_NUMBER_GUTTER})?#)([a-fA-F0-9]++)(?=#\)|\r?$)", re.MULTILINE)
+# Search hits may contain just one wrapped line, without the parameter name.
+_GPG_CONT = re.compile(
+    r"(^[ \t]*+[0-9]++[|:\-\t][ \t]++#?|^[ \t]++#?)([a-fA-F0-9]{32,}+(?=\r?$)|[a-fA-F0-9]++(?=#\)))", re.MULTILINE)
+# The general keyword scan consumes auth_token inside oauth_token, then rejects
+# that match at the left word boundary and never sees the overlapping token.
+_GH_TOKEN = re.compile(rf"^([ \t]*+{_LINE_NUMBER_GUTTER}oauth_token:[ \t]*+['\"]?)([\w./+=-]++)", re.MULTILINE)
 
 
 def may_have_assignment_key(text: str) -> bool:
@@ -128,6 +239,15 @@ def redact_credential_store_lines(text: str, mask, should_redact) -> str:
         if not _CFG_SECRET_WORD_RE.search(m.group(2)) or not should_redact(key, value):
             return m.group(0)
         return f"{key}{mask(value)}"
+
+    if '"' in text and ":" in text:
+        text = _DOCKER_FIELD.sub(_sub, text)
+    if "#" in text and "(" in text:
+        text = _GPG_PARAM.sub(_sub, text)
+    if "#)" in text or re.search(r"[a-fA-F0-9]{32}", text):
+        text = _GPG_CONT.sub(_sub, text)
+    if "oauth_token:" in text:
+        text = _GH_TOKEN.sub(lambda m: _sub(m) if should_redact("token", m[2]) else m[0], text)
 
     # INI first: the netrc scan would mask only the first word of ``password =a b``.
     ini_re = _INI_COLON_ASSIGN_RE if _INI_SECTION_RE.search(text) else _INI_SPACED_ASSIGN_RE

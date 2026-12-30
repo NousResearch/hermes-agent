@@ -343,12 +343,17 @@ function ownedFsScope(via: OwnerScope | undefined, sessionId?: string): DesktopF
   return { owner: { connectionId: via?.connectionId ?? undefined, profile: via?.profile ?? undefined }, sessionId }
 }
 
+function mediaSessionOwner(sessionId?: string, indexedOwner?: OwnerScope): null | OwnerScope {
+  const indexed = indexedOwner?.profile ? indexedOwner : null
+
+  return sessionId ? (sessionFileOwnerScope(sessionId) ?? indexed) : null
+}
+
 // sessionFileOwnerScope omits connectionId when the session lives on the
 // ambient connection, so restore LOCAL_CONNECTION_ID on local Electron
 // sessions to keep them on the native reader (honoring Settings size limits).
 function sessionReadOwner(sessionId?: string, indexedOwner?: OwnerScope): null | OwnerScope {
-  const indexed = indexedOwner?.profile ? indexedOwner : null
-  const session = sessionId ? (sessionFileOwnerScope(sessionId) ?? indexed) : null
+  const session = mediaSessionOwner(sessionId, indexedOwner)
 
   return session && !session.connectionId && !isRemoteGateway()
     ? { ...session, connectionId: LOCAL_CONNECTION_ID }
@@ -505,8 +510,7 @@ export async function resolveMediaPlaybackSrc(
   if (window.hermesDesktop && ['audio', 'video'].includes(mediaKind(path))) {
     // A Docker agent's /workspace is its session's own sandbox. The session id goes only with
     // the profile that owns it; with no known owner the clip names no session.
-    const indexed = ownsSession && owner?.profile ? owner : null
-    const session = sessionId ? (sessionFileOwnerScope(sessionId) ?? indexed) : null
+    const session = mediaSessionOwner(sessionId, ownsSession ? owner : undefined)
     const inheritOwnerConnection = Boolean(
       session &&
         !session.connectionId &&

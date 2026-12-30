@@ -213,6 +213,12 @@ function LibraryState({ body, error, loading, noMatches, onRetry, shown }: Libra
   )
 }
 
+function previewContainer(beside: boolean, label: string) {
+  return beside
+    ? { 'aria-label': label, className: 'library-pane', role: 'complementary' }
+    : { className: 'library-stage page-stage', 'data-scrolls': '' }
+}
+
 /** The redesign's Library (Figma 1163:17584): the page panel with the kinds and their counts, the
  *  stage with the current kind, an image's preview on the stage and its full-window view. It paints
  *  from the shared item index (store/item-index.ts), so a revisit shows the last list at once. */
@@ -481,16 +487,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
       )}
 
       {/* One element in both places: moving the preview would reload its document and restart its clip. */}
-      {previewView && (
-        <div
-          aria-label={beside ? previewCopy.pane : undefined}
-          className={beside ? 'library-pane' : 'library-stage page-stage'}
-          data-scrolls={beside ? undefined : ''}
-          role={beside ? 'complementary' : undefined}
-        >
-          {previewView}
-        </div>
-      )}
+      {previewView && <div {...previewContainer(beside, previewCopy.pane)}>{previewView}</div>}
     </section>
   )
 }

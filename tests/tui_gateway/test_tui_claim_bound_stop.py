@@ -240,3 +240,44 @@ def test_turn_worker_setup_failure_releases_the_claim(stop_window, monkeypatch):
     _assert_released(session)
     assert agent.runs == []
 
+
+@pytest.mark.parametrize("stop_during_rebuild", [False, True])
+def test_stop_interrupts_replacement_agent_rebuilt_during_turn_setup(stop_window, monkeypatch, stop_during_rebuild):
+    """When _prepare_turn_input replaces session['agent'] (Execution toggle / bot capabilities), Stop must
+    interrupt the replacement whether Stop lands during the rebuild or while the replacement is running."""
+    old_agent, session, _emitted, pause = stop_window
+    pause.release.set()
+
+    entered = threading.Event()
+    release_run = threading.Event()
+
+    class _ReplacementAgent(type(old_agent)):
+        def run_conversation(self, user_message, **_kwargs):
+            entered.set()
+            if not stop_during_rebuild:
+                release_run.wait(_WAIT_S)
+            return super().run_conversation(user_message, **_kwargs)
+
+    replacement = _ReplacementAgent()
+    real_prepare = server._prepare_turn_input
+
+    def _prepare_and_swap(sid, sess, st, *args, **kwargs):
+        prepared = real_prepare(sid, sess, st, *args, **kwargs)
+        sess["agent"] = replacement
+        st.agent = replacement
+        if stop_during_rebuild:
+            assert _stop()["result"]["status"] == "interrupted"
+        return prepared
+
+    monkeypatch.setattr(server, "_prepare_turn_input", _prepare_and_swap)
+    res = server.handle_request({"id": "1", "method": "prompt.submit", "params": {"session_id": "sid", "text": "swap"}})
+    assert res["result"]["status"] == "streaming"
+    _wait_for(lambda: entered.is_set(), "replacement agent to start running")
+    if not stop_during_rebuild:
+        assert _stop()["result"]["status"] == "interrupted"
+        release_run.set()
+    _wait_for(lambda: _idle(session), "rebuilt turn to settle")
+    assert old_agent.runs == []
+    assert replacement.runs == [("swap", True)]
+
+

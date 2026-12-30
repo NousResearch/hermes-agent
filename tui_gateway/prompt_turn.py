@@ -1426,10 +1426,14 @@ def _run_prompt_submit(
                     st.receipt_committed = True
                 return
             prompt, run_message, persist_run_message, cols, streamer = prepared
-            _invoke_agent(
-                sid, session, st, prompt, run_message, streamer, images, display_kind,
-                display_metadata, turn_author, text, persist_run_message=persist_run_message,
-                wire_turn_id=segments.turn_id)
+            from contextlib import nullcontext
+            # _prepare_turn_input may rebuild session["agent"] (Execution / bot capabilities): track the replacement too.
+            rebound = claim.track(st.agent) if claim is not None and st.agent is not agent else nullcontext()
+            with rebound:
+                _invoke_agent(
+                    sid, session, st, prompt, run_message, streamer, images, display_kind,
+                    display_metadata, turn_author, text, persist_run_message=persist_run_message,
+                    wire_turn_id=segments.turn_id)
             status_note = _absorb_turn_result(
                 sid, session, st, text, display_kind, display_metadata)
             payload, raw, status = _complete_turn_payload(session, st, status_note, cols)

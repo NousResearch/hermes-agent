@@ -9,7 +9,7 @@ and inherit their global shortcuts (``global: true`` is broadcast per OS user, s
 instance steals the keystroke from the visible browser).
 
 These tests exercise the real strip function and the real snapshot flow against a synthetic
-profile tree — no mocks beyond the filesystem.
+profile tree.
 """
 import json
 import os
@@ -166,6 +166,27 @@ class TestSnapshotCarriesNoExtensionRegistry:
         prefs = _read_json(copy / "Default" / "Preferences")
         assert "settings" not in secure["extensions"]
         assert "commands" not in prefs["extensions"]
+
+    @pytest.mark.parametrize("locked", [False, True])
+    def test_a_copy_that_still_names_extensions_is_not_served(self, tmp_path, monkeypatch, locked):
+        """When the rewrite fails (disk full, a file held open on Windows), no browser starts on that copy."""
+        import hermes_cli.browser_connect as bc
+        live = _profile_with_extensions(tmp_path / "live")
+        home = tmp_path / "hermes-home"
+        monkeypatch.setattr(bc, "get_hermes_home", lambda: home)
+        copy = home / "browser-profile" / "chrome"
+        _profile_with_extensions(copy)
+        (copy / bc._SNAPSHOT_DONE_MARKER).write_text("Default", encoding="utf-8")
+        monkeypatch.setattr(bc, "_profile_is_locked", lambda _src, _profile: locked)
+
+        def full_disk(*_args, **_kwargs):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(bc, "atomic_json_write", full_disk)
+        dst, err = bc.snapshot_real_profile("chrome", src=str(live))
+
+        assert dst is None
+        assert "No space left on device" in err
 
     def test_login_state_still_reaches_the_snapshot(self, tmp_path, monkeypatch):
         """The strip must not cost the consented login state: Cookies/Login Data still arrive."""

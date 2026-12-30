@@ -32,6 +32,7 @@ from typing import Literal
 from agent.deadline import poll_until
 from agent.proxy_bypass import is_loopback_host
 from hermes_constants import get_hermes_home
+from utils.files import atomic_json_write
 
 logger = logging.getLogger(__name__)
 
@@ -1015,11 +1016,11 @@ def _strip_extension_registry(dst: str) -> None:
 
     Both keys go from both files: Chromium keeps ``extensions.settings`` (the registry) in
     ``Secure Preferences`` on macOS and Windows but in ``Preferences`` on Linux, and
-    ``extensions.commands`` (the bindings) in ``Preferences``. That file is re-synced from the live
-    profile on EVERY launch, so the strip runs on every launch too.
+    ``extensions.commands`` (the bindings) in ``Preferences``. Each re-sync brings that file back from
+    the live profile, so the strip runs before every launch, not once.
 
-    Best-effort: a missing/unreadable file is not an error, the snapshot simply keeps whatever
-    Chrome wrote for itself.
+    A missing or malformed file is not an error: Chromium starts without it. Raises OSError when a
+    file that names extensions can't be rewritten, so the browser never starts on that copy.
     """
     for rel in ("Secure Preferences", "Preferences"):
         path = os.path.join(dst, "Default", rel)
@@ -1031,15 +1032,10 @@ def _strip_extension_registry(dst: str) -> None:
         ext = prefs.get("extensions") if isinstance(prefs, dict) else None
         if not isinstance(ext, dict):
             continue
-        removed = [key for key in ("settings", "commands") if ext.pop(key, None)]
+        removed = [key for key in ("settings", "commands") if ext.pop(key, None) is not None]
         if not removed:
             continue
-        try:
-            with open(path, "w", encoding="utf-8") as fh:
-                json.dump(prefs, fh)
-        except OSError as e:
-            logger.debug("real-profile snapshot: could not strip %s: %s", rel, e)
-            continue
+        atomic_json_write(path, prefs, indent=None)
         logger.debug("real-profile snapshot: removed extensions.%s from the copy's %s",
                      " and extensions.".join(removed), rel)
 
@@ -1147,12 +1143,15 @@ def _holds_sign_ins(src: str, dst: str, source_profile: str) -> bool:
                for live, copied in needed if os.path.isfile(os.path.join(src, live)))
 
 
-def _reuse_snapshot(browser: str, dst: str) -> tuple[str, None]:
+def _reuse_snapshot(browser: str, dst: str) -> tuple[str | None, str | None]:
     """Serve the last completed snapshot as-is when the live profile is locked. Its logins are as
     fresh as that copy; the next launch with the browser closed re-syncs them. Refusing instead
     would drop the session to a signed-out browser although a usable copy is on disk."""
     # Completed snapshots from earlier Hermes versions can still carry user extensions.
-    _strip_extension_registry(dst)
+    try:
+        _strip_extension_registry(dst)
+    except OSError as e:
+        return None, f"could not remove your extensions from the '{browser}' profile copy in {dst}: {e}"
     _drop_singleton_leftovers(dst)
     logger.info("real-profile: %s holds its profile lock; reusing the last snapshot in %s "
                 "(logins as of that copy)", browser, dst)

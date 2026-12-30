@@ -214,7 +214,7 @@ export const esOverrides = {
       menuRefreshTools: 'Actualizar herramientas',
       moreActions: 'Más acciones',
       removeServerTitle: (name: string) => `¿Quitar ${name}?`,
-      removeServerBody: 'La entrada se quita de mcp.json en este equipo. No se elimina nada más.',
+      removeServerBody: 'La entrada se quita de mcp.json en este equipo. Si habías iniciado sesión en este servidor, esa sesión también se elimina.',
       appSwitch: (name: string) => `Hermes puede usar ${name}`,
       providedByPlugin: (plugin: string) => `Proporcionado por el plugin ${plugin}`,
       openPlugins: 'Abrir la pestaña Plugins',

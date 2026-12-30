@@ -214,7 +214,7 @@ export const frOverrides = {
       menuRefreshTools: 'Actualiser les outils',
       moreActions: "Plus d'actions",
       removeServerTitle: (name: string) => `Supprimer ${name} ?`,
-      removeServerBody: "L'entrée est retirée de mcp.json sur cet ordinateur. Rien d'autre n'est supprimé.",
+      removeServerBody: "L'entrée est retirée de mcp.json sur cet ordinateur. Si vous étiez connecté à ce serveur, cette connexion est supprimée aussi.",
       appSwitch: (name: string) => `Hermes peut utiliser ${name}`,
       providedByPlugin: (plugin: string) => `Fourni par le plugin ${plugin}`,
       openPlugins: "Ouvrir l'onglet Plugins",

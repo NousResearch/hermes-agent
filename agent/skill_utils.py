@@ -449,12 +449,19 @@ def _is_openclaw_owned(path: Path) -> bool:
 
 def skill_root_allowed(root: Path) -> bool:
     """Check the resolved target so a symlinked profile follows the same discovery policy."""
-    if not _is_openclaw_owned(_resolve_for_skill_ownership(root)):
-        return True
-    return _skills_cfg_get("allow_openclaw_external_dirs") is True
+    return _resolved_skill_root_allowed(_resolve_for_skill_ownership(root))
+
+
+def _resolved_skill_root_allowed(path: Path) -> bool:
+    return not _is_openclaw_owned(path) or _skills_cfg_get("allow_openclaw_external_dirs") is True
 
 
 def get_external_skills_dirs() -> list[Path]:
+    """Configured external directories eligible for discovery in this profile."""
+    return [d for d in _configured_external_skills_dirs() if _resolved_skill_root_allowed(d)]
+
+
+def _configured_external_skills_dirs() -> list[Path]:
     """Validated, deduplicated ``skills.external_dirs`` (existing dirs only). Entries
     are ``~``/``${VAR}`` expanded, relative to HERMES_HOME; the local skills dir is skipped."""
     from hermes_cli.config_backend import config_exists
@@ -479,8 +486,7 @@ def get_external_skills_dirs() -> list[Path]:
         if not p.is_dir():
             logger.debug("External skills dir does not exist, skipping: %s", p)
             continue
-        if skill_root_allowed(p):
-            result.append(p)
+        result.append(p)
     return result
 
 
@@ -536,7 +542,7 @@ def get_skill_search_roots(local: Optional[Path] = None, *, include_project: boo
     if skill_root_allowed(local):
         roots.append((TIER_LOCAL, local))
     create_dir = get_skill_create_dir()
-    if create_dir is not None and create_dir.is_dir():
+    if create_dir is not None and create_dir.is_dir() and skill_root_allowed(create_dir):
         roots.append((TIER_CREATE_DIR, create_dir))
     roots += [(TIER_EXTERNAL, d) for d in get_external_skills_dirs()]
     seen: set[Path] = set()
@@ -725,6 +731,10 @@ def _current_project_root(trusted: bool) -> Optional[Path]:
 
 def get_project_skills_dirs() -> list[Path]:
     """Trusted project-local skill dirs for the current cwd (may be empty)."""
+    return [d for d in _trusted_project_skills_dirs() if _resolved_skill_root_allowed(d)]
+
+
+def _trusted_project_skills_dirs() -> list[Path]:
     root = _current_project_root(trusted=True)
     return _candidate_project_skills_dirs(root) if root is not None else []
 
@@ -859,7 +869,8 @@ def normalize_skill_lookup_name(identifier: str) -> str:
         primary_root = _skills_tool._skills_dir()
     except Exception:
         primary_root = get_skills_dir()
-    trusted_roots = [primary_root]
+    local_allowed = skill_root_allowed(primary_root)
+    trusted_roots = [primary_root] if local_allowed else []
     for getter in (get_project_skills_dirs, get_external_skills_dirs):
         try:
             trusted_roots.extend(getter())
@@ -871,6 +882,8 @@ def normalize_skill_lookup_name(identifier: str) -> str:
     for root in trusted_roots:
         if identifier_path.is_relative_to(root):
             return str(identifier_path.relative_to(root))
+    if not local_allowed:
+        return raw_identifier
     try:
         return str(identifier_path.resolve().relative_to(primary_root.resolve()))
     except Exception:
@@ -890,9 +903,10 @@ def _resolve_for_skill_ownership(path) -> Path:
 def external_skill_roots() -> list[Path]:
     """Resolved external and trusted project skills dirs. Reads config and probes the project root,
     so a scan over many skills takes this once and passes it to :func:`is_external_skill_path`."""
-    roots: list[Path] = list(get_external_skills_dirs())
+    # Hiding a root must never transfer its files to the local curator.
+    roots = _configured_external_skills_dirs()
     try:
-        roots.extend(get_project_skills_dirs())
+        roots.extend(_trusted_project_skills_dirs())
     except Exception:
         logger.debug("Could not resolve project skill directories", exc_info=True)
     return [_resolve_for_skill_ownership(root) for root in roots]
@@ -1105,6 +1119,14 @@ def _is_redirect(entry: os.DirEntry) -> bool:
         return True
 
 
+def skill_link_allowed(entry: os.DirEntry) -> bool:
+    """Apply the same discovery rule to linked directories and linked skill files."""
+    if not _is_redirect(entry):
+        return True
+    target = _resolve_for_skill_ownership(entry.path)
+    return _resolved_skill_root_allowed(target.parent if entry.name in {"SKILL.md", "DESCRIPTION.md"} else target)
+
+
 def _is_dir_entry(entry: os.DirEntry, follow_links: bool) -> bool:
     try:
         return entry.is_dir(follow_symlinks=follow_links)
@@ -1190,6 +1212,8 @@ def iter_skill_index_files(skills_dir: Path, *filenames: str, limit: int | None 
                 check = chain if real_root in chain else (*chain, real_root)
                 if any(_is_ancestor_or_same(real_child, anc) for anc in check):
                     continue
+                if not _resolved_skill_root_allowed(Path(real_child)):
+                    continue
                 ancestors[child] = (*check, real_child)
             else:
                 tree.plain.add(child)
@@ -1199,6 +1223,8 @@ def iter_skill_index_files(skills_dir: Path, *filenames: str, limit: int | None 
         dirs[:] = kept
         for name in filenames:
             if name in files and (st := _regular_stat(path := os.path.join(root, name))) is not None:
+                if not skill_link_allowed(files[name]):
+                    continue
                 matches.append(path)
                 tree.stats[path] = st
                 if not _is_redirect(files[name]):

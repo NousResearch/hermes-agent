@@ -436,7 +436,9 @@ skills:
     - ~/.openclaw/skills
 ```
 
-The switch defaults to `false`. It also applies when the profile's own skills directory resolves into OpenClaw. Hermes checks the resolved path for a `.openclaw` component and looks for `openclaw.json`, `clawdbot.json` or `moltbot.json` in the skill root or its immediate parent. Markers in the user's home or filesystem root are ignored. Other configured directories remain available.
+The switch defaults to `false`. It also applies to the profile's own skills directory, `skills.create_dir`, trusted project skill roots and links to OpenClaw skills. If the destination for new skills is an OpenClaw directory, `skill_manage` rejects creation until you enable sharing or choose another destination.
+
+Hermes checks the resolved path for a `.openclaw` component and looks for `openclaw.json`, `clawdbot.json` or `moltbot.json` in the skill root or its immediate parent. Markers in the user's home or filesystem root are ignored. Other configured directories remain available.
 
 ### How it works
 

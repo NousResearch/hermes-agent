@@ -560,6 +560,10 @@ def _create_skill(name: str, content: str, category: str | None = None) -> dict[
     if existing := _find_skill(name):
         return _err(f"A skill named '{name}' already exists at {existing['path']}.")
     skill_dir = _resolve_skill_dir(name, category)
+    from agent.skill_utils import skill_root_allowed
+    root = skill_dir.parent.parent if category else skill_dir.parent
+    if not skill_root_allowed(root):
+        return _err("OpenClaw skill directory disabled for this profile. Check skills.allow_openclaw_external_dirs.")
     from hermes_constants import mkdir_under_hermes_home
     mkdir_under_hermes_home(skill_dir.parent)
     try:

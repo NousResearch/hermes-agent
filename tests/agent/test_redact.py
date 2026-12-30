@@ -1718,6 +1718,41 @@ class TestRedactForEgress:
         assert R.redact_for_egress("sk-live-0123456789abcdef") == R.REDACTION_UNAVAILABLE
 
 
+class TestEmptySecretEnvAssignment:
+    """#179755: `KEY= command args` is a shell empty assignment, not a masked value."""
+
+    @pytest.mark.parametrize("command", [
+        "API_KEY= rm -rf build",
+        "API_KEY= ./deploy.sh --prod",
+        "API_KEY=\nrm -rf build",
+        "MODE= rm -rf build",
+    ])
+    def test_approval_display_and_egress_keep_the_program_name(self, command):
+        from agent.redact import redact_approval_display, redact_for_egress
+
+        assert redact_approval_display(command, force=True) == command
+        assert redact_for_egress(command) == command
+
+    def test_quoted_empty_value_keeps_the_program_name(self):
+        from agent.redact import redact_approval_display, redact_for_egress
+
+        command = "API_KEY='' rm -rf build"
+        for out in (redact_approval_display(command, force=True), redact_for_egress(command)):
+            assert out.endswith(" rm -rf build")
+            assert "***" in out
+
+    @pytest.mark.parametrize("text, expected", [
+        ("API_KEY=sk-secret123", "API_KEY=***"),
+        ("API_KEY = sk-secret123", "API_KEY = ***"),
+        ("API_KEY= sk-secret123", "API_KEY= ***"),
+        ("API_KEY= secret # comment", "API_KEY=*** # comment"),
+    ])
+    def test_real_secret_values_are_still_masked(self, text, expected):
+        from agent.redact import redact_sensitive_text
+
+        assert redact_sensitive_text(text, force=True) == expected
+
+
 class TestWebappLaunchLinks:
     """``hermes webapp`` prints a link that signs a browser in as the user: one with the gateway's
     browser credential after ``#hermes-session=`` (what older gateways printed on macOS), or a one-use

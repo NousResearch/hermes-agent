@@ -92,6 +92,11 @@ def _cli_exec(_homes, _monkeypatch):
     server._methods["cli.exec"](1, {"argv": ["update"]})
 
 
+def _compute_host(homes, _monkeypatch):
+    from tui_gateway.host_supervisor import HostSupervisor
+    HostSupervisor(registry_path=homes.root / "host.json", expected_build_sha="unknown", autostart=False).start()
+
+
 def _kanban_worker(assignee):
     def start(homes, monkeypatch):
         from hermes_cli import kanban_db, kanban_db_dispatch
@@ -129,7 +134,7 @@ def started(request, homes, monkeypatch):
 @pytest.mark.parametrize("start", [
     pytest.param(_relaunch, marks=pytest.mark.platforms("posix")),  # Windows has no exec
     _update_completion, _abort_recovery, _owning_install, _update_command, _dashboard_after_update,
-    _named_profile_dashboard, _backend_migration, _tui, _cli_exec,
+    _named_profile_dashboard, _backend_migration, _tui, _cli_exec, _compute_host,
     _kanban_worker("default"), _kanban_worker("served"),
 ])
 def test_a_spawn_hands_on_the_start_value(start, started, homes, spawned, monkeypatch):

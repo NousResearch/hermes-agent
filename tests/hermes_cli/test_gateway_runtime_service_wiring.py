@@ -77,9 +77,12 @@ def test_stopped_recorded_unit_is_started_and_a_failed_one_refused_through_the_l
 
 def test_home_without_a_recorded_unit_still_starts_an_unmanaged_gateway(managed, monkeypatch):
     from hermes_cli import gateway_runtime as runtime, gateway_runtime_start as start
+    from hermes_cli import gateway_runtime_multiplex
 
     (managed.home / "gateway_state.json").unlink()
     monkeypatch.setattr(runtime, "discover_gateway_endpoint", lambda *a, **k: runtime.GatewayDiscovery("absent"))
+    monkeypatch.setattr(gateway_runtime_multiplex, "multiplexer_serves_home", lambda home: None)
+    monkeypatch.setattr(gateway_runtime_multiplex, "implied_host_root", lambda home: None)
     spawned = []
     monkeypatch.setattr(start, "spawn_unmanaged_gateway", lambda target, **k: spawned.append(Path(target)))
 

@@ -211,7 +211,7 @@ class NativeStreams:
             text = text[len(s.text):]
         elif idle <= _EXPIRY_S:
             text = ""  # only our own commit can have closed it: the answer to it was lost
-        return (None, text) if text.strip() else (SendResult(success=True), "")
+        return (None, text) if text.strip() else (SendResult(success=True, message_id=s.name), "")  # the message's own id is unknown
 
     # -- operations --------------------------------------------------------------
     async def begin(self, key: str, anchor: str) -> bool:

@@ -27,7 +27,7 @@ class Chat:
 
     def shows(self, text):
         letters = "".join(filter(str.isalnum, "".join([*self.messages.values(), *(shown for shown, _token in self.open.values())])))
-        return "".join(filter(str.isalnum, text))[-12:] in letters
+        return "".join(filter(str.isalnum, text))[-24:] in letters
 
     def _next(self, prefix):
         self.n += 1
@@ -125,6 +125,15 @@ async def test_a_refused_or_lost_call_still_delivers_the_reply_once(adapter, cha
     assert list(chat.messages.values()) == ["one two three"]
     # Only a stream whose name never arrived stays open; it shows no text and expires.
     assert [text for text, _token in chat.open.values()] == ([""] if (op, fault) == ("create", "answer lost") else [])
+
+
+@pytest.mark.asyncio
+async def test_a_part_whose_commit_answer_is_lost_is_not_posted_again(adapter, chat):
+    chat.fail["commit"] = "answer lost"
+    lines = [f"Line {i:04d} of the answer.\n" for i in range(250)]
+    await _reply(adapter, chat, *("".join(lines[i:i + 50]) for i in range(0, 250, 50)), final="".join(lines))
+    assert len(chat.messages) == 2
+    assert "".join("".join(chat.messages.values()).split()) == "".join("".join(lines).split())
 
 
 @pytest.mark.asyncio

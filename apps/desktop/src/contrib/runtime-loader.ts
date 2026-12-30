@@ -918,8 +918,8 @@ const takenByOther = (id: string, file: string) =>
   freeRowId(id, file) !== id ||
   Object.entries(diskPluginFolders()).some(([other, folder]) => other !== file && folder.id === id)
 
-/** Whether another folder is, or looks like, the plugin with *id*. A folder that cannot be read counts. */
-async function claimedByOther(id: string, entry: DiskPlugin): Promise<boolean> {
+/** Whether another folder is, or looks like, the plugin with *id*. An incomplete scan returns null for a retry. */
+async function claimedByOther(id: string, entry: DiskPlugin): Promise<boolean | null> {
   if (takenByOther(id, entry.file)) {
     return true
   }
@@ -931,7 +931,7 @@ async function claimedByOther(id: string, entry: DiskPlugin): Promise<boolean> {
     const { entries, error } = await desktop.readDir(entry.root.dir)
 
     if (error) {
-      return true
+      return null
     }
 
     for (const dir of entries.filter(other => other.isDirectory && other.path !== entry.dir)) {
@@ -950,7 +950,7 @@ async function claimedByOther(id: string, entry: DiskPlugin): Promise<boolean> {
 
     return false
   } catch {
-    return true
+    return null
   }
 }
 
@@ -958,7 +958,7 @@ async function claimedByOther(id: string, entry: DiskPlugin): Promise<boolean> {
  *  A package's half loads only for a saved "on" that is its own. A standalone plugin loads unless a saved
  *  "off" is its own: only its module knows whether it ships off by default. The id read from the text can
  *  keep a plugin off, and is never a reason to load it. */
-async function offReason(entry: DiskPlugin): Promise<'choice' | 'default' | null> {
+async function offReason(entry: DiskPlugin): Promise<'choice' | 'default' | 'unsettled' | null> {
   const known = diskPluginFolders()[entry.file]?.id
   const half = entry.defaultEnabled === false
 
@@ -983,11 +983,17 @@ async function offReason(entry: DiskPlugin): Promise<'choice' | 'default' | null
   }
 
   for (const name of new Set(names)) {
-    if (
-      savedPluginChoice(name) === true &&
-      (!entry.declaredId || entry.declaredId === name) &&
-      !(await claimedByOther(name, entry))
-    ) {
+    if (savedPluginChoice(name) !== true || (entry.declaredId && entry.declaredId !== name)) {
+      continue
+    }
+
+    const claimed = await claimedByOther(name, entry)
+
+    if (claimed === null) {
+      return 'unsettled'
+    }
+
+    if (!claimed) {
       return null
     }
   }
@@ -1198,7 +1204,6 @@ async function loadDiskPlugin(entry: DiskPlugin, turnOn = Boolean(entry.wanted))
   }
 
   Object.assign(entry, identity)
-  entry.unsettled = 0
   entry.declaredId = source instanceof Error ? null : staticPluginId(source, codeRanges(source))
 
   const off = turnOn ? null : await offReason(entry)
@@ -1206,6 +1211,14 @@ async function loadDiskPlugin(entry: DiskPlugin, turnOn = Boolean(entry.wanted))
   if (!current()) {
     return true
   }
+
+  if (off === 'unsettled') {
+    leaveUnsettled(entry)
+
+    return true
+  }
+
+  entry.unsettled = 0
 
   if (off) {
     entry.switchedOff = off === 'choice'

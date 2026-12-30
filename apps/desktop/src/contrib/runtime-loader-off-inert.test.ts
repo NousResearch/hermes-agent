@@ -568,6 +568,21 @@ describe('a folder that cannot be told apart is not imported on that pass', () =
     expect(g.__register).toEqual(['alpha'])
   })
 
+  it('retries a saved-on half after a transient read error in a neighboring folder', async () => {
+    saveChoices({ alpha: true })
+    folders = { alpha: packageHalf('alpha'), beta: packageHalf('beta') }
+    onRead = file => {
+      if (file === fileOf('beta')) {
+        onRead = () => undefined
+        throw new Error('temporary read failure')
+      }
+    }
+
+    await launch()
+    await vi.waitFor(() => expect(rows().alpha?.status).toBe('loaded'), { timeout: 3_000 })
+    expect(g.__register).toEqual(['alpha'])
+  })
+
   it('an unreadable marker keeps even a half that is on from loading until it can be read', async () => {
     saveChoices({ alpha: true })
     folders = { alpha: packageHalf('alpha') }

@@ -21,7 +21,7 @@ from persistence.conversation.messages import NewMessage, TranscriptRead, Transc
 from persistence.conversation.sessions import NewSession
 from session_rules.turns import MODEL_ONLY_DISPLAY_METADATA_KEY, SUMMARY_PREFIX
 
-from .test_carried_original_display import legacy, v2  # noqa: F401  (fixtures)
+from .test_carried_original_display import legacy, v2
 
 META = {"origin": "desktop"}
 VIEWS = (TranscriptView.DISPLAY, TranscriptView.ACTIVE, TranscriptView.ALL)
@@ -104,7 +104,7 @@ def test_every_other_copied_row_keeps_its_parts(v2: Any, tmp_path: Path) -> None
         kids = [r[0] for r in conn.execute("SELECT id FROM messages WHERE session_id = ? AND kind = 'message'"
                                            " ORDER BY seq", (str(child),))][1:]          # after the handoff row
         uids = [r[0] for r in conn.execute(
-            "SELECT legacy_uid FROM messages WHERE id IN (%s) ORDER BY seq" % ",".join(map(str, kids)))]
+            f"SELECT legacy_uid FROM messages WHERE id IN ({','.join(map(str, kids))}) ORDER BY seq")]
         live = [conn.execute("SELECT MAX(id) FROM messages WHERE session_id = 'same' AND kind = 'message'"
                              " AND legacy_uid = ?", (uid,)).fetchone()[0] for uid in uids]
         copy_uid = conn.execute("SELECT legacy_uid FROM messages m JOIN parts p ON p.message_id = m.id"

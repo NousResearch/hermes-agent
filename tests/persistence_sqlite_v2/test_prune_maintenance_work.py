@@ -30,7 +30,7 @@ from tests.persistence_sqlite_v2.test_delete_v2 import (
 )
 from tests.persistence_sqlite_v2.test_maintenance_reads_without_graph import _CATALOGS, _names, _seed_sg, _sg_criteria
 from tests.persistence_sqlite_v2.test_search_housekeeping_work import _Writes
-from tests.persistence_sqlite_v2.test_stmt_budgets import measuring, store  # noqa: F401  (the store fixture)
+from tests.persistence_sqlite_v2.test_stmt_budgets import measuring, store
 
 
 def _graph_builds(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
@@ -459,7 +459,7 @@ def test_the_orphan_sweep_reads_a_pinned_chain_in_a_fixed_number_of_statements(s
 def test_a_nan_mark_reads_as_possible_work(store: Any):
     create(store, "s")
     tid = turn(store, "s", "terminal", result="body", settled=100.0)
-    _marks(store, '{"through": 200, "edge": [], "marks": {"a": NaN, "%s": 1}}' % tid)
+    _marks(store, '{"through": 200, "edge": [], "marks": {"a": NaN, "' + str(tid) + '": 1}}')
     with store.holder().read() as conn:
         assert maintenance._compaction_owed(conn, time.time())
 

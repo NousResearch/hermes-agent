@@ -793,3 +793,31 @@ def test_a_stray_whose_owner_uses_the_other_store_is_reported_never_copied(homes
         root.close()
         acme.close()
     assert [f["subject"] for f in _report()["findings"]] == ["stray"]
+
+
+@pytest.mark.parametrize("migrated", ["default", "acme"])
+def test_legacy_main_move_keeps_unscoped_route_when_providers_differ(homes, monkeypatch, migrated):
+    """When ``--legacy-main move`` leaves a chat in place because the two profiles use different
+    storage providers, its unscoped local route must stay beside that chat instead of moving alone."""
+    monkeypatch.setattr("hermes_cli.sessions_cmd_repair_profiles.default_snapshot", lambda store: "snap")
+    (homes[migrated] / "config.yaml").write_text("persistence:\n  provider: sqlite-v2\n", encoding="utf-8")
+    legacy_key = "agent:main:local:dm:900"
+    root, acme = _store(homes["default"]), _store(homes["acme"])
+    try:
+        _session(acme, "legacy-local", legacy_key, profile="default", source="local")
+        acme.routing.upsert_routing_entry(
+            legacy_key, json.dumps({"session_key": legacy_key, "session_id": "legacy-local"}), routing_scope="")
+    finally:
+        root.close()
+        acme.close()
+
+    assert _run(apply=True, legacy_main="move") == 0
+
+    root, acme = _store(homes["default"]), _store(homes["acme"])
+    try:
+        assert session_row(acme, "legacy-local") is not None and session_row(root, "legacy-local") is None
+        assert set(acme.routing.load_routing_entries(routing_scope="")) == {legacy_key}
+        assert root.routing.load_routing_entries(routing_scope="") == {}
+    finally:
+        root.close()
+        acme.close()

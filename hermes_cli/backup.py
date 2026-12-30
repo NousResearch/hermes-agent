@@ -892,11 +892,52 @@ def _import_members_exclusive(
     live_here = set(unchecked_records) | _records_of_live_profiles(members, prefix, hermes_root)  # pre-flight's stay skipped
 
     results = ResultRestore(hermes_root)
-    # A store is written by the provider its config.yaml names, and a sqlite-v2 state.db needs its payloads.db: the config
-    # goes first and state.db last, whatever order the backup listed them in.
-    order = {"config.yaml": 0, "state.db": 2}
-    for member in sorted(members, key=lambda name: (result_home(archive_parts_or_empty(name.removeprefix(prefix))) is not None,
-                                                    order.get(name.rpartition("/")[2], 1))):
+    # Count live state.db rows before the loop writes config.yaml, which can switch the
+    # configured provider and make the live pre-import file unreadable under the new provider.
+    pre_counts: dict[Path, tuple[int, int]] = {}
+    for member in members:
+        if member.startswith(_EXTERNAL_PREFIX):
+            continue
+        rel = member[len(prefix):] if prefix and member.startswith(prefix) else member
+        if not rel or rel.rpartition("/")[2] != "state.db":
+            continue
+        try:
+            parts = tuple(normalize_archive_parts(rel))
+        except ValueError:
+            continue
+        if _import_skipped(rel, hermes_root) or (keep_host is not None and keep_host.skips(parts)) or (
+                archived_tombstone_name(parts) in live_here or results.keep_existing(parts)):
+            continue
+        target = hermes_root.joinpath(*parts)
+        try:
+            target.resolve().relative_to(hermes_root.resolve())
+        except ValueError:
+            continue
+        if target not in pre_counts:
+            counts = _count_session_rows(target)
+            if counts is not None:
+                pre_counts[target] = counts
+    # A store is written by the provider its config.yaml names, a sqlite-v2 state.db needs a payloads.db to
+    # exist, and restoring state.db drops projections.db: config goes first; a missing payloads.db lands
+    # before state.db so restore accepts it, while an existing payloads.db waits until after state.db so a
+    # refused state.db never truncates live >64 KB messages; projections.db goes after state.db too.
+    order = {"config.yaml": 0, "state.db": 2, "projections.db": 3}
+
+    def _member_order(name: str) -> tuple[bool, int]:
+        rel = name[len(prefix):] if prefix and name.startswith(prefix) else name
+        base = name.rpartition("/")[2]
+        rank = order.get(base, 1)
+        if base == "payloads.db" and not name.startswith(_EXTERNAL_PREFIX) and rel:
+            try:
+                parts = tuple(normalize_archive_parts(rel))
+            except ValueError:
+                parts = ()
+            if parts and hermes_root.joinpath(*parts).exists():
+                rank = 3
+        return (result_home(archive_parts_or_empty(rel)) is not None, rank)
+
+    refused_state_dirs: set[Path] = set()
+    for member in sorted(members, key=_member_order):
         # ``_external/`` provider state restores home-relative (e.g. ~/.honcho/config.json), NOT under HERMES_HOME.
         if member.startswith(_EXTERNAL_PREFIX):
             if not member[len(_EXTERNAL_PREFIX):]:
@@ -930,6 +971,10 @@ def _import_members_exclusive(
             errors.append(f"  {rel}: {refusal}")
             continue
 
+        if target.name in {"payloads.db", "projections.db"} and target.parent in refused_state_dirs:
+            errors.append(f"  {rel}: skipped because state.db was refused; existing database left untouched.")
+            continue
+
         try:
             if sandbox := sandbox_location(target, parts):
                 restore_sandbox_member(zf, member, sandbox, new_file_mode, private=target.name in _SECRET_FILE_NAMES)
@@ -940,7 +985,7 @@ def _import_members_exclusive(
             if target.suffix == ".db":
                 # Count before the write: afterwards the rows this import
                 # drops are gone and there is nothing left to compare.
-                before = _count_session_rows(target)
+                before = pre_counts.get(target) if target.name == "state.db" else _count_session_rows(target)
                 kanban_before = None if before else _count_kanban_rows(target)
                 # Count the staged bytes, not the live file a writer may refill after the restore.
                 count = _count_session_rows if before else _count_kanban_rows if kanban_before else None
@@ -960,6 +1005,8 @@ def _import_members_exclusive(
                 _secure_restored_file(target)
             restored += 1
         except (OSError, *_ZIP_MEMBER_READ_ERRORS) as exc:
+            if target.name == "state.db":
+                refused_state_dirs.add(target.parent)
             if keep_host is not None and keep_host.messaging_off and target.name == "config.yaml":
                 keep_host.failed_configs.add(target.parent)
             errors.append(f"  {rel}: {exc}")

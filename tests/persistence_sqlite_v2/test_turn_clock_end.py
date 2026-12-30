@@ -12,7 +12,7 @@ import pytest
 from persistence import SessionId
 from persistence.authority import runtime as rt
 from tests.persistence_sqlite_v2.test_runtime_v2 import begin, local, mutate, raw
-from tests.persistence_sqlite_v2.test_stmt_budgets import store  # noqa: F401  (the fixture)
+from tests.persistence_sqlite_v2.test_stmt_budgets import store
 
 T0 = 1_790_000_000.0
 

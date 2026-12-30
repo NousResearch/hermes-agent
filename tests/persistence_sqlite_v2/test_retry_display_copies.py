@@ -28,7 +28,7 @@ from persistence.conversation.sessions import NewSession
 from persistence.sqlite_v2 import _registry
 from persistence.sqlite_v2._backend import SQLiteV2Backend
 from persistence.sqlite_v2.conversation import _messages_display
-from tests.persistence_sqlite_v2.test_stmt_budgets import store  # noqa: F401 -- the sqlite-v2 store fixture
+from tests.persistence_sqlite_v2.test_stmt_budgets import store
 
 CALL = [{"id": "c1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}]
 OLD = [("user", "continue"), ("assistant", "first"), ("user", "look"), ("assistant", "looking"), ("tool", "output"),

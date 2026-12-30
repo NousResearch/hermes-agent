@@ -230,6 +230,8 @@ def run(home: Path, case: dict[str, Any], *, stdin: Optional[str] = None, timeou
     done = subprocess.run([sys.executable, str(Path(__file__)), json.dumps(case)], env=env, cwd=str(REPO),
                           input=stdin, stdin=None if stdin is not None else subprocess.DEVNULL,
                           capture_output=True, text=True, timeout=timeout, check=False)
+    if os.name == "nt" and done.returncode == 9:
+        done.returncode = -9  # Windows: a TerminateProcess kill exits 9; the tests name a killed process -9
     done.seconds = round(time.monotonic() - started, 2)  # type: ignore[attr-defined]
     return done
 
@@ -250,6 +252,9 @@ class _Case:
         marker = self.case.get("marker")
         if marker:
             Path(marker).write_text(json.dumps({"where": where, "step": self.current_step}))
+        if os.name == "nt":  # Windows has no SIGKILL: TerminateProcess (exit 9) for a kill, the Ctrl-C handler for an interrupt
+            signal.raise_signal(signal.SIGINT) if self.case.get("signal") == "INT" else os.kill(os.getpid(), 9)
+            return
         os.kill(os.getpid(), signal.SIGINT if self.case.get("signal") == "INT" else signal.SIGKILL)
 
     def after_vm_steps(self, conn: sqlite3.Connection, n: int, where: str) -> None:

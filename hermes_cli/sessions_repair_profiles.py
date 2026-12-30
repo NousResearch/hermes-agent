@@ -328,6 +328,7 @@ class RepairPlan:
 
     def _scan_routing(self, session: _Session, store: Store) -> None:
         from persistence.core.keys import session_key_profile
+        from persistence_assembly import _provider_for_home
         if self.standalone_profiles.get(store.profile, False):
             return  # an opted-out profile owns its routing index; never move or delete its rows
         rows = session.db(store).list_gateway_routing_rows()
@@ -345,10 +346,16 @@ class RepairPlan:
                         _fix=lambda s, st=store, r=row: {
                             "routing_deleted": s.db(st).delete_gateway_routing_rows([(r["scope"], r["session_key"])])}))
                 continue
-            if not row["scope"] and not (key_profile == "default" and self.legacy_main == "move"):
-                # Un-scoped local/API routes live in the owning profile's store: a rekey keeps a
-                # legacy route here, but a legacy-main move hands its session (and route) to default.
-                continue
+            if not row["scope"]:
+                if not (key_profile == "default" and self.legacy_main == "move"):
+                    # Un-scoped local/API routes live in the owning profile's store: a rekey keeps a
+                    # legacy route here, but a legacy-main move hands its session (and route) to default.
+                    continue
+                if (self.routing_store is None
+                        or _provider_for_home(store.home) != _provider_for_home(self.routing_store.home)):
+                    # The chat stays put when the two profiles use different storage providers, so
+                    # its unscoped local route must stay beside it.
+                    continue
             if key_profile == store.profile and not self.multiplexes:
                 continue  # a standalone gateway's own index lives in its own store
             routing_store = self.routing_store

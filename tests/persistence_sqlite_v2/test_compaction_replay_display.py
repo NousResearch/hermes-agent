@@ -13,7 +13,7 @@ import pytest
 
 from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptView, Watermark
 from persistence.conversation.sessions import NewSession
-from tests.persistence_sqlite_v2.test_carried_original_display import legacy, v2  # noqa: F401
+from tests.persistence_sqlite_v2.test_carried_original_display import legacy, v2
 
 DISPLAY, ALL = TranscriptRead(view=TranscriptView.DISPLAY), TranscriptRead(view=TranscriptView.ALL)
 UID = "a" * 32
@@ -33,7 +33,7 @@ def _segments(store: Any, ids: list[int], *, tail: int) -> dict:
                     NewMessage("assistant", "a2", timestamp=1003.0)],
               watermark=Watermark(last_active=ids[-1]), carried_tail_count=tail)
     # A durable id as the original row it names (an index into ``ids``), else the row's own (ids differ by backend).
-    shape = lambda page: [(p.message.content, ids.index(p.durable_id) if p.durable_id in ids else  # noqa: E731
+    shape = lambda page: [(p.message.content, ids.index(p.durable_id) if p.durable_id in ids else
                            "own" if p.durable_id == p.message.row_id else p.durable_id) for p in page.messages]
     return {"whole": shape(m.transcript_segment_page("s", latest=False, after=None, count=20)),
             "after": shape(m.transcript_segment_page("s", latest=False, after=first.edge, count=5)),
@@ -113,7 +113,7 @@ def _split_segments(store: Any, size: int) -> tuple:
              m.append("s", NewMessage("assistant", "working", timestamp=2)): "working"}
     m.compact("s", [], watermark=m.active_watermark("s"))
     m.append("s", NewMessage("user", text, timestamp=1, message_uid=UID))   # a pre-fix build's stripped copy
-    shape = lambda page: [(len(p.message.content), names.get(int(p.durable_id))) for p in page.messages]  # noqa: E731
+    shape = lambda page: [(len(p.message.content), names.get(int(p.durable_id))) for p in page.messages]
     first = m.transcript_segment_page("s", latest=False, after=None, count=1)
     return (shape(m.transcript_segment_page("s", latest=False, after=None, count=10)),
             shape(m.transcript_segment_page("s", latest=True, after=None, count=10)),

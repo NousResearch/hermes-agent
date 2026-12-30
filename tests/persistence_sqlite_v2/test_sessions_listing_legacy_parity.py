@@ -14,7 +14,7 @@ from persistence.conversation.usage import TokenCounts, UsageDelta
 from persistence.core import answering
 
 # The store fixture comes with the budget helpers.
-from tests.persistence_sqlite_v2.test_stmt_budgets import _traced_connections, store  # noqa: F401
+from tests.persistence_sqlite_v2.test_stmt_budgets import _traced_connections, store
 
 
 def _queued(store: Any, sid: str) -> SessionId:
@@ -50,15 +50,15 @@ def test_a_read_answering_a_waiting_client_takes_the_committed_totals(store: Any
 
 # ------------------------------------------------------------------ item 21: recall scope (main ea9c2ef4d3f, a542a1031ed)
 
-import pytest  # noqa: E402
+import pytest
 
-from persistence_assembly import open_persistence, profile_scope  # noqa: E402
-from tests.tools import test_session_search_sender_scope as _sender_scope  # noqa: E402
+from persistence_assembly import open_persistence, profile_scope
+from tests.tools import test_session_search_sender_scope as _sender_scope
 
 # The legacy tests of ``tests/tools/test_session_search_sender_scope.py``, run on a sqlite-v2 store: the fixture
 # below stands in for that module's ``db`` (the same seeded sessions), so each test reads through the v2 search and
 # recent browse.
-from tests.tools.test_session_search_sender_scope import (  # noqa: E402,F401
+from tests.tools.test_session_search_sender_scope import (
     _no_ambient_turn, test_browse_hides_an_out_of_scope_compression_root_title,
     test_caller_row_without_chat_type_keeps_the_live_group_scope, test_group_caller_cannot_select_another_profile,
     test_group_member_recall_is_limited_to_their_own_sessions, test_operator_listed_sender_also_recalls_their_own_dms_only,
@@ -87,8 +87,8 @@ def db(tmp_path):
 # ------------------------------------------------------------------ item 33: voice chats, listing side (main 4881d8cfe1f,
 # ac029582040, dc5882876c0)
 
-from persistence.conversation.sessions import SessionQuery, SessionWindow  # noqa: E402
-from persistence.sqlite_v2.projections import rollup  # noqa: E402
+from persistence.conversation.sessions import SessionQuery, SessionWindow
+from persistence.sqlite_v2.projections import rollup
 
 
 def _listed(store: Any, floor: int = 1) -> set[str]:
@@ -129,11 +129,11 @@ def test_an_ended_voice_chat_is_never_counted_as_an_empty_chat(store: Any):
 # ------------------------------------------------------------------ item 23: a chat's subagent rows (main 8d45b280fdd,
 # 8699aff6c44, e31109918bc)
 
-import time  # noqa: E402
+import time
 
-from persistence.conversation.lineage import CompressionChild  # noqa: E402
-from persistence.conversation.messages import NewMessage  # noqa: E402
-from persistence.conversation.sessions import SessionOrder  # noqa: E402
+from persistence.conversation.lineage import CompressionChild
+from persistence.conversation.messages import NewMessage
+from persistence.conversation.sessions import SessionOrder
 
 ROUTE = dict(user_id="u1", session_key="agent:main:telegram:dm:42", chat_id="42", chat_type="dm")
 

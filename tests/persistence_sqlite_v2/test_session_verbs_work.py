@@ -9,6 +9,7 @@ the group's head.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import time
 from pathlib import Path
@@ -27,7 +28,7 @@ from persistence.conversation.usage import TokenCounts, UsageDelta
 from persistence.sqlite_v2 import sql_registry
 from persistence.sqlite_v2.conversation import _session_graph, _session_listing, _session_rows, _session_writes
 from persistence.sqlite_v2.projections import rollup
-from tests.persistence_sqlite_v2.test_stmt_budgets import _traced_connections, measuring, store  # noqa: F401
+from tests.persistence_sqlite_v2.test_stmt_budgets import _traced_connections, measuring, store
 
 
 def _names(window: Any) -> list[str]:
@@ -293,7 +294,7 @@ def test_a_later_batch_continues_below_the_first(store: Any, monkeypatch: pytest
     entries = s.list_sessions(SessionQuery(order=SessionOrder.LAST_ACTIVE, search_text="needle"), SessionWindow(limit=8))
     assert sorted(e.session.session_id for e in entries) == ["s00", "s01", "s02"]
     assert len(batches) >= 2
-    for earlier, later in zip(batches, batches[1:]):                    # base: the later batch starts from the top
+    for earlier, later in itertools.pairwise(batches):                    # base: the later batch starts from the top
         assert not set(earlier) & set(later), (earlier, later)
     by_start = s.list_sessions(SessionQuery(search_text=None), SessionWindow(limit=50))
     assert [e.session.session_id for e in by_start] == [f"s{n:02d}" for n in range(59, 9, -1)]
@@ -435,7 +436,7 @@ def test_a_continuation_after_a_fold_still_reaches_the_oldest_match(store: Any, 
     batches = _recorded_batches(monkeypatch)
     entries = s.list_sessions(SessionQuery(order=SessionOrder.LAST_ACTIVE, search_text="needle"), SessionWindow(limit=8))
     assert [e.session.session_id for e in entries] == ["f00"]
-    for earlier, later in zip(batches, batches[1:]):
+    for earlier, later in itertools.pairwise(batches):
         assert not set(earlier) & set(later), (earlier, later)
 
 

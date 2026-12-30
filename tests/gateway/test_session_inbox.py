@@ -180,6 +180,41 @@ async def test_a_continued_failure_notice_yields_to_the_reply_the_thread_now_hol
 
 
 @pytest.mark.asyncio
+async def test_a_continued_failure_shows_how_its_newest_request_ended(owner, tmp_path, monkeypatch):
+    """Answered, then failed, then answered again: a failure newer than a reply must not read as that reply,
+    and shows the thread's own notice, never the error kept beside it."""
+    from agent.turn_failure_copy import FAILED_TURN_NOTICE
+    from cron.inbox import INBOX_MARKER
+    from cron.scheduler_failure_copy import generic_failure_notice
+    from gateway.session_contract import SessionRef
+    from gateway.session_inbox import continue_if_inbox, list_items
+    import gateway.session_policy_refresh as refresh
+    from persistence.conversation.messages import CONTENT_REFUSED_NOTICE, NewMessage
+    monkeypatch.setattr(refresh, '_publish', lambda authority, ref, moved=False: None)
+    sid = _filed_run(owner, tmp_path)
+    owner.persistence.sessions.patch_model_config(sid, {INBOX_MARKER: {
+        'job_id': 'job-1', 'job_name': 'standup', 'delivered_at': 1.0,
+        'preview': generic_failure_notice('standup', 'job-1', 'Operation interrupted')}})
+    await continue_if_inbox(_connection(owner), SessionRef(owner.profile_id, sid))
+
+    async def after(role, content, **fields):
+        owner.persistence.messages.append(sid, NewMessage(role='user', content='please send it', timestamp=4e9))
+        if role:
+            owner.persistence.messages.append(sid, NewMessage(role=role, content=content, timestamp=4e9, **fields))
+        else:
+            assert owner.persistence.messages.retain_refused_turn_for_display(sid, notice=content)
+        return (await list_items(_connection(owner), None, {}))['items'][0]['preview']
+
+    assert await after('assistant', 'Report sent.') == 'Report sent.'
+    failed = await after('assistant', FAILED_TURN_NOTICE, display_kind='failed_turn',
+                         display_metadata={'error': 'HTTP 500: upstream exploded'})
+    assert failed.startswith('Your request was not processed.')
+    assert await after('assistant', "Tuesday's report sent.") == "Tuesday's report sent."
+    refused = await after(None, CONTENT_REFUSED_NOTICE)
+    assert refused.startswith("This message was refused by the model's safety")
+
+
+@pytest.mark.asyncio
 async def test_a_conversion_stopped_before_its_policy_commit_finishes_on_the_next_reply(
         owner, tmp_path, monkeypatch):
     """A stop between the policy commit and the prompt/tool clear must not strand a half-converted chat

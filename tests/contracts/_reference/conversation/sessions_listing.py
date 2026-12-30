@@ -811,8 +811,27 @@ class SessionListingMixin:
         return PickerFacts(roots=roots, segments=segments,
                            last_replies={SessionId(sid): self._last_reply(scope, sid) for sid in dict.fromkeys(reply_ids)})
 
+    def latest_outcomes(self, session_ids: Sequence[SessionId]) -> dict[SessionId, str]:
+        from session_rules.turns import flatten_message_text, refused_turn_notice
+
+        found: dict[SessionId, str] = {}
+        for sid in dict.fromkeys(session_ids):
+            transcript = self._transcripts(self._backend.scope).get(sid)
+            shown = [row for row in (transcript.rows if transcript is not None else ())
+                     if row.visibility is not RowVisibility.REWOUND and row.message.content not in (None, "")]
+            notices = [(row.id, _shape_preview(refused_turn_notice(row.message.display_metadata) if row.message.role == "user"
+                                               else flatten_message_text(row.message.content)))
+                       for row in shown if (row.message.role, row.message.display_kind) in
+                       (("assistant", "failed_turn"), ("user", "content_refused"))]
+            if ended := max(notices + self._shown_replies(self._backend.scope, sid)[:1], default=None):
+                found[SessionId(sid)] = ended[1]
+        return found
+
     def _last_reply(self, scope: ProfileScope, session_id: str) -> Optional[str]:
-        """The newest of the segment's eight newest shown assistant replies with text whose display projection shows text, shaped as a preview."""
+        return next((text for _, text in self._shown_replies(scope, session_id)), None)
+
+    def _shown_replies(self, scope: ProfileScope, session_id: str) -> list[tuple[int, str]]:
+        """``(row id, text)``, newest first, of the segment's eight newest shown assistant replies with text whose display projection shows text, shaped as a preview."""
         from session_rules.turns import flatten_message_text, project_compaction_message_for_display
 
         transcript = self._transcripts(scope).get(session_id)
@@ -820,14 +839,15 @@ class SessionListingMixin:
                    if row.message.role == "assistant" and row.visibility is not RowVisibility.REWOUND
                    and row.message.content not in (None, "") and row.message.display_kind not in ("hidden", "failed_turn")
                    and not (row.message.display_metadata or {}).get("model_only")]
+        found = []
         for row in sorted(replies, key=lambda row: row.id, reverse=True)[:8]:
             shown = project_compaction_message_for_display(
                 {"role": "assistant", "content": row.message.content, "_compressed_summary": row.message.compressed_summary,
                  "tool_calls": row.message.tool_calls})
             text = _shape_preview(flatten_message_text(shown["content"])) if shown is not None else ""
             if text:
-                return text
-        return None
+                found.append((row.id, text))
+        return found
 
     def subagent_session_ids(self, subagent_id: str, marker_key: str) -> tuple[SessionId, ...]:
         rows = [row for row in self._table(self._backend.scope).values()

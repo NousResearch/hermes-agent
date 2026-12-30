@@ -390,6 +390,41 @@ def named_custom_provider_config_path(requested_provider: str, config: dict[str,
     return found[1] if found else None
 
 
+def startup_pin_keeps_prefix(
+    pinned_provider: str,
+    qualified_provider: str,
+    raw_model: str,
+    *,
+    user_providers: Any = None,
+    custom_providers: Any = None,
+    has_custom_endpoint: bool = False,
+) -> bool:
+    """Whether a config-pinned ``model.provider`` keeps a ``<provider>:`` prefix in ``raw_model``
+    instead of rerouting startup or profile delegation to ``qualified_provider`` (#125578, #179812).
+
+    Resolves both sides through ``named_custom_provider_config_path`` (no credential reads) so a
+    legacy ``custom_providers:`` entry named ``custom`` satisfies a bare ``custom`` pin and a
+    ``providers:`` entry named after a built-in alias (e.g. ``providers.glm``) compares as its
+    config entry rather than the built-in."""
+    from hermes_cli.providers import provider_identity
+    pin_raw = _clean(pinned_provider)
+    if not qualified_provider or not pin_raw:
+        return False
+    if raw_model.split(":", 1)[0].strip().lower() in ("custom", "moa"):
+        return False
+    pin_id = provider_identity(pin_raw)
+    if pin_id == "auto":
+        return False
+    config = {"providers": user_providers or {}, "custom_providers": custom_providers or []}
+    pin_path = named_custom_provider_config_path(pin_raw, config)
+    if pin_raw.lower() == "custom" and not (has_custom_endpoint or pin_path):
+        return False
+    qual_path = named_custom_provider_config_path(qualified_provider, config)
+    pin_route = ("entry", pin_path) if pin_path else ("builtin", pin_id)
+    qual_route = ("entry", qual_path) if qual_path else ("builtin", provider_identity(qualified_provider))
+    return pin_route != qual_route
+
+
 def custom_provider_config_path_for_url(base_url: Any, config: dict[str, Any]) -> Optional[tuple]:
     """The config path of the entry a bare ``custom`` route at *base_url* takes its key from: the
     first compatible ``custom_providers`` / ``providers`` entry with that URL (trailing slash

@@ -321,3 +321,34 @@ def test_bare_custom_pin_with_a_providers_custom_endpoint_holds(monkeypatch):
         "hf:zai-org/GLM-5.3-Flash", pinned_provider="custom",
         user_providers={"custom": {"base_url": "http://127.0.0.1:9/v1"}})
     assert (route.model, route.provider) == ("hf:zai-org/GLM-5.3-Flash", "")
+
+
+def test_bare_custom_pin_with_legacy_custom_providers_entry_holds(monkeypatch):
+    """A legacy ``custom_providers:`` entry named ``custom`` supplies the endpoint for a bare
+    ``custom`` pin just like ``providers.custom`` does (#179812)."""
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
+    monkeypatch.delenv("CUSTOM_BASE_URL", raising=False)
+    route = model_switch.resolve_startup_model_route(
+        "hf:zai-org/GLM-5.3-Flash", pinned_provider="custom",
+        custom_providers=[{"name": "custom", "base_url": "http://127.0.0.1:9/v1"}])
+    assert (route.model, route.provider) == ("hf:zai-org/GLM-5.3-Flash", "")
+
+
+def test_builtin_alias_named_user_provider_pin_keeps_builtin_prefix(monkeypatch):
+    """A ``providers:`` entry named after a built-in alias (``providers.glm``) resolves to that
+    user entry, not built-in ``zai``: a ``zai:`` default stays on the user's entry (#179812)."""
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
+    route = model_switch.resolve_startup_model_route(
+        "zai:glm-4.5", pinned_provider="glm",
+        user_providers={"glm": {"base_url": "http://127.0.0.1:9/v1"}})
+    assert (route.model, route.provider) == ("zai:glm-4.5", "")
+
+
+def test_disabled_or_url_less_alias_named_entry_still_matches_builtin(monkeypatch):
+    """A disabled or tuning-only (no ``base_url``) ``providers.glm`` entry does not claim the
+    route at runtime, so the ``zai:`` prefix still splits for the built-in."""
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
+    for entry in ({"base_url": "http://127.0.0.1:9/v1", "enabled": False}, {"extra_body": {"x": 1}}):
+        route = model_switch.resolve_startup_model_route(
+            "zai:glm-4.5", pinned_provider="glm", user_providers={"glm": entry})
+        assert (route.model, route.provider) == ("glm-4.5", "zai")

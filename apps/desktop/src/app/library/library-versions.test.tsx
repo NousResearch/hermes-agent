@@ -14,7 +14,7 @@ import type { IndexedChat } from '@/app/artifacts/item-index-snapshot'
 import { FileHistoryDialog } from '@/components/file-history-dialog'
 import { $fileHistoryTarget } from '@/store/file-history'
 import { $gateway, setPrimaryGateway } from '@/store/gateway'
-import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
+import { $activeSessionId, $connection, $selectedStoredSessionId } from '@/store/session'
 
 import { type FixtureFrame, type FixtureServer, type FixtureSocket, listen, publicUrl, readyFrame, reply, shut } from '../../test/ws-gateway-fixture'
 
@@ -97,6 +97,7 @@ afterEach(async () => {
   $fileHistoryTarget.set(null)
   $activeSessionId.set(null)
   $selectedStoredSessionId.set(null)
+  $connection.set(null)
   $gateway.set(null)
   setPrimaryGateway(null)
   await shut(client, server)
@@ -138,7 +139,7 @@ it("never asks the window's gateway about a file on another machine, and offers 
   fireEvent.click(screen.getByRole('button', { name: 'Version history' }))
   expect($fileHistoryTarget.get()?.owner).toEqual({ connectionId: 'studio', profile: 'default' })
   await waitFor(() =>
-    expect(document.querySelector<HTMLElement>('[data-file-history-state]')?.dataset.fileHistoryState).toMatch(/error|no-session/)
+    expect(window.document.querySelector<HTMLElement>('[data-file-history-state]')?.dataset.fileHistoryState).toMatch(/error|no-session/)
   )
   expect(calls).toEqual([])
   cleanup()
@@ -146,4 +147,16 @@ it("never asks the window's gateway about a file on another machine, and offers 
 
   render(<Row owner={chat()} record={item({ kind: 'link', value: 'https://example.com/note.md' })} />)
   expect(screen.queryByRole('button')).toBeNull()
+})
+
+it('saves a file of a chat on this computer from here while the window is on another machine', async () => {
+  const saveGatewayFile = vi.fn().mockResolvedValue({ canceled: true, saved: false })
+  vi.stubGlobal('hermesDesktop', { saveGatewayFile })
+  $connection.set({ connectionId: 'studio', mode: 'remote', profile: 'default' } as NonNullable<ReturnType<typeof $connection.get>>)
+  render(<Row owner={chat()} record={item()} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Save a copy' }))
+  await waitFor(() => expect(saveGatewayFile).toHaveBeenCalledTimes(1))
+  expect(saveGatewayFile.mock.calls[0]![0]).toMatchObject({ connectionId: 'local', path: file, profile: 'default' })
+  fireEvent.click(screen.getByRole('button', { name: 'Version history' }))
+  expect($fileHistoryTarget.get()?.owner).toEqual({ connectionId: 'local', profile: 'default' })
 })

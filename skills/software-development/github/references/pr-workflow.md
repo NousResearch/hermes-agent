@@ -4,7 +4,7 @@ Complete guide for managing the PR lifecycle. Each section shows the `gh` way fi
 
 ## Prerequisites
 
-- Authenticated with GitHub (see `references/auth.md`)
+- Authenticated with GitHub (see `references/auth.md` in this skill)
 - Inside a git repository with a GitHub remote
 
 ### Quick Auth Detection
@@ -200,6 +200,54 @@ Some repos' hooks refuse to run outside their dev environment and say so
 ("run 'source ./activate' at the checkout root, then retry"). Source the
 repo's activation script in the SAME shell that runs the git command, or
 run the hook command through that activated shell.
+
+### Splitting One PR Into Two (carve a subset into its own branch)
+
+When a PR carries two separable bodies of work and the user wants them
+apart, the SUBSET becomes a second branch off the same base, and the
+original branch is rewritten to carry only what stayed:
+
+```bash
+# 1. A second worktree off the base — never a second checkout of one tree
+git worktree add ../<name> -b <type>/<subset> origin/main
+
+# 2. Apply ONLY the subset there (copy the files in, git rm what it removes)
+# 3. Gate and push it, then open the second PR
+git -C ../<name> push -u fork <type>/<subset>
+gh pr create --repo <owner>/<repo> --head <you>:<type>/<subset> --base main \
+  --body-file "${TMPDIR:-/tmp}/body.md"
+```
+
+Then, in the ORIGINAL worktree, drop the subset from the branch's last
+commit:
+
+```bash
+git reset --soft HEAD~1          # the commit's changes stay in the index
+git restore --staged -- <subset paths>
+git checkout -- <subset paths>   # those paths revert to the parent commit
+rm <files the subset ADDED>     # see below
+git commit -m "<the work that stayed>"
+```
+
+`git reset --soft` keeps the commit's changes in the INDEX, so the
+subset's paths can be unstaged and reverted without re-deriving them. New
+files the subset ADDED are not tracked by the parent commit, so `checkout
+--` leaves them on disk — delete them explicitly or they come back in the
+next commit.
+
+**A fresh worktree has no project environment, because `.venv` is
+git-ignored.** Its test suite then fails at COLLECTION on a missing
+module: the error names the module, not the absent environment, so it
+reads as a broken test rather than a missing venv. Create the environment
+before gating — `cd ../<name> && uv sync --frozen` — and re-run.
+
+**Rewriting a pushed branch is a destructive action and needs the user's
+explicit consent.** Prepare the WHOLE rewrite locally first — the reset,
+the commit, the gates, the push command ready to run — then ask. When the
+approval does not arrive, hand back the prepared branch and name the one
+command that remains; do not push a rewritten branch and report it
+afterwards. Use `--force-with-lease` so a concurrent push to the same
+branch is not silently overwritten.
 
 ### Create the PR
 

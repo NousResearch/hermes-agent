@@ -283,6 +283,47 @@ describe('item index', () => {
     expect(values()).toEqual(['/work/a.md'])
   })
 
+  it('discards a v3 snapshot, which may hold JSON-escaped Windows paths, and rebuilds them decoded (#175973)', async () => {
+    window.localStorage.setItem(
+      'hermes:item-index:v1:local',
+      JSON.stringify({
+        v: 3,
+        checkedAt: 1,
+        removed: {},
+        chats: [
+          {
+            s: 'a',
+            p: 'default',
+            c: 'local',
+            ti: 'Chat a',
+            a: 1,
+            u: 1,
+            m: '1:2',
+            i: [{ k: 'file', v: 'C:\\\\work\\\\report.md', h: 'file:///C:/work/report.md', l: 'report.md', t: 1 }]
+          }
+        ]
+      })
+    )
+    getSessionMessages.mockImplementation(async (id: string) => ({
+      session_id: id,
+      messages: [
+        {
+          content: JSON.stringify({ bytes_written: 7, files_modified: ['C:\\work\\report.md'] }),
+          role: 'tool',
+          timestamp: 500,
+          tool_name: 'write_file'
+        }
+      ]
+    }))
+
+    serveList([row('a', 1)])
+
+    await refreshItemIndex()
+
+    expect(getSessionMessages.mock.calls.map(call => call[0])).toEqual(['a'])
+    expect(values()).toEqual(['C:\\work\\report.md'])
+  })
+
   it('keeps a chat in the window when newer cron runs fill it (#176078)', async () => {
     const cron = Array.from({ length: 30 }, (_, index) => row(`cron-${index}`, 1_000 + index, { source: 'cron' }))
 

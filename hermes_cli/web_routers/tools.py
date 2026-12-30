@@ -235,17 +235,6 @@ def _no_models(name: str) -> dict:
     return {"name": name, "has_models": False, "models": [], "current": None, "default": None}
 
 
-def _scoped_model_key(ts_key: str, plugin: str) -> Optional[str]:
-    """The ``<section>.<plugin>`` subsection a backend reads its model from first, or ``None`` when
-    its model lives in the shared ``<section>.model``: the in-tree FAL / managed image rows and
-    every video backend resolve the shared key."""
-    if ts_key != "image_gen":
-        return None
-    from hermes_cli.tools_config import IMAGEGEN_BACKENDS
-
-    return None if plugin in IMAGEGEN_BACKENDS else plugin
-
-
 @router.get("/api/tools/toolsets")
 async def get_toolsets(profile: Optional[str] = None):
     from hermes_cli.tools_config import (
@@ -488,6 +477,7 @@ async def get_toolset_models(
 
     def _read():
         from hermes_cli.tools_config import _is_provider_active
+        from hermes_cli.tools_config_providers import toolset_model_candidates
 
         with _profile_scope(profile):
             config = load_config()
@@ -501,17 +491,8 @@ async def get_toolset_models(
             catalog, default_model = _toolset_model_catalog(name, plugin, config)
             current = None
             if _is_provider_active(row, config, force_fresh=True):
-                section_cfg = config.get(section)
-                section_cfg = section_cfg if isinstance(section_cfg, dict) else {}
-                scoped_key = _scoped_model_key(name, plugin)
-                scoped = section_cfg.get(scoped_key) if scoped_key else None
-                for raw in (scoped.get("model") if isinstance(scoped, dict) else None,
-                            section_cfg.get("model")):
-                    if not (isinstance(raw, str) and raw.strip()):
-                        continue
-                    candidate = raw.strip()
-                    if section == "image_gen":
-                        candidate = picker_model_id(candidate, plugin, catalog)
+                for raw in toolset_model_candidates(config.get(section), section, plugin):
+                    candidate = picker_model_id(raw, plugin, catalog) if section == "image_gen" else raw
                     if candidate in catalog:
                         current = candidate
                         break
@@ -534,7 +515,8 @@ async def get_toolset_models(
 async def select_toolset_model(
     name: str, body: ToolsetModelSelect, profile: Optional[str] = None):
     """Persist a backend model selection (``image_gen.model`` /
-    ``video_gen.model``), validated against the resolved backend's catalog."""
+    ``video_gen.model``), keeping any scoped override in sync (creating it for
+    providers that ignore top-level ``model``)."""
     section = _MODEL_CATALOG_TOOLSETS.get(name)
     if section is None:
         raise _bad_request(f"Toolset has no model catalog: {name}")
@@ -543,6 +525,8 @@ async def select_toolset_model(
         raise _bad_request("model is required")
 
     def _run():
+        from hermes_cli.tools_config_providers import write_toolset_model
+
         with config_write_scope(body.profile or profile):
             config_write_allowed_or_409(f"save the {name} model selection")
             config = load_config()
@@ -555,13 +539,7 @@ async def select_toolset_model(
             if model_id not in catalog:
                 raise _bad_request(f"Unknown model {model_id!r} for backend {plugin!r}")
 
-            section_cfg = _dict_section(config, section)
-            section_cfg["model"] = model_id
-            # A plugin backend reads its provider-scoped pin first, so a stale one there would keep
-            # serving the old model. Update it in place; never create one that was not opted into.
-            scoped = section_cfg.get(plugin)
-            if isinstance(scoped, dict) and "model" in scoped:
-                scoped["model"] = model_id
+            write_toolset_model(_dict_section(config, section), section, plugin, model_id)
             save_config(config)
         return plugin
 

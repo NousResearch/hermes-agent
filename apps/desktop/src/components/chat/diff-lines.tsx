@@ -583,9 +583,15 @@ export function FileDiffPanel({
     [lines, showLineNumbers]
   )
 
+  const rowOfLine = React.useCallback(
+    (line: number) => lines.findLastIndex(({ newNo }) => newNo !== undefined && newNo <= line),
+    [lines]
+  )
+
   const { afterRows, beforeRows, endChunk, onScroll, scrollerRef, startChunk } = useFixedRowWindow({
     findRows,
     overscanRows: PREVIEW_OVERSCAN_LINES,
+    rowOfLine,
     rowPx: PREVIEW_LINE_PX,
     rowsPerChunk: PREVIEW_CHUNK_LINES,
     totalRows: lines.length

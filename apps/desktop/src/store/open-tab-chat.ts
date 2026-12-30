@@ -40,6 +40,8 @@ export interface OpenTabChat {
   certain: boolean
   /** The exact machine and agent; undefined for a chat of the window's own primary. */
   ownerRoute?: SessionOwnerRoute
+  /** The agent, when only its name is known: one of the window's own primary. */
+  profile?: string
   /** The loaded row of THAT chat, naming its owner. Never another copy's. */
   row?: SessionInfo
 }
@@ -76,16 +78,38 @@ function copyOf(owner: SessionOwnerScope): SessionCopy | undefined {
     : { connection_id: owner.connectionId, profile: owner.targetProfile || owner.profile || 'default' }
 }
 
-/** What the tab itself says about its owner, before any list is read. `conflict` while main is being
- *  switched from one copy to the other. */
-function tabOwner(storedSessionId: string, paneId: string): { conflict: boolean; owner: SessionOwnerScope } {
-  if (paneId !== MAIN_TAB_PANE) {
-    const tile = $sessionTiles.get().find(candidate => candidate.storedSessionId === storedSessionId)
+/** The owner a second tab carries itself. Loading the tab uses it too, so its menu and its transcript
+ *  are one chat's. */
+export function ownTileOwner(storedSessionId: string): SessionOwnerScope {
+  const tile = $sessionTiles.get().find(candidate => candidate.storedSessionId === storedSessionId)
 
-    return {
-      conflict: false,
-      owner: tile?.ownerRoute ?? boundOwner(tile?.runtimeId, storedSessionId) ?? getSessionOwnerHint(storedSessionId)
-    }
+  return tile?.ownerRoute ?? boundOwner(tile?.runtimeId, storedSessionId) ?? tile?.ownerProfile
+}
+
+/** The owner remembered from an earlier open. It can be another copy's: with a loaded row of any
+ *  other chat it decides nothing. */
+function rememberedOwner(storedSessionId: string, copies: SessionInfo[]) {
+  const hint = getSessionOwnerHint(storedSessionId)
+
+  const names = (row: SessionInfo) =>
+    [hint?.targetProfile, hint?.profile].some(
+      profile => profile && !isOtherCopy(row, { connection_id: hint?.connectionId, profile })
+    )
+
+  return { conflict: Boolean(hint) && !copies.every(names), owner: hint }
+}
+
+/** Whose chat the tab shows. `conflict` when what is known disagrees, as while main is being switched
+ *  from one copy to the other. */
+function tabOwner(
+  storedSessionId: string,
+  paneId: string,
+  copies: SessionInfo[]
+): { conflict: boolean; owner: SessionOwnerScope } {
+  if (paneId !== MAIN_TAB_PANE) {
+    const own = ownTileOwner(storedSessionId)
+
+    return own ? { conflict: false, owner: own } : rememberedOwner(storedSessionId, copies)
   }
 
   const opened = $selectedStoredSessionId.get() === storedSessionId ? openedRoute(storedSessionId) : undefined
@@ -93,9 +117,13 @@ function tabOwner(storedSessionId: string, paneId: string): { conflict: boolean;
   const openedCopy = copyOf(opened)
   const boundCopy = copyOf(bound)
 
+  if (!opened && !bound) {
+    return rememberedOwner(storedSessionId, copies)
+  }
+
   return {
     conflict: Boolean(openedCopy && boundCopy && isOtherCopy(openedCopy, boundCopy)),
-    owner: opened ?? bound ?? getSessionOwnerHint(storedSessionId)
+    owner: opened ?? bound
   }
 }
 
@@ -140,24 +168,10 @@ export function ownTabRow(storedSessionId: string, route: SessionOwnerRoute | un
   return row && ownedRow(row, route)
 }
 
-export function openTabChat(storedSessionId: string, paneId: string): OpenTabChat {
-  const { conflict, owner } = tabOwner(storedSessionId, paneId)
-  const copies = distinctCopies(loadedRows(storedSessionId))
-
-  if (conflict || (!owner && copies.length > 1)) {
-    return { certain: false }
-  }
-
-  if (isSessionOwnerRoute(owner) && owner.connectionId) {
-    const { connectionId, profile, targetProfile } = owner
-    const ownerRoute = { connectionId, profile, ...(targetProfile ? { targetProfile } : {}) }
-
-    return { certain: true, ownerRoute, row: ownTabRow(storedSessionId, ownerRoute) }
-  }
-
-  // Known by profile alone: a chat of the window's own primary. It keeps the ambient path unless that
-  // path can reach another machine's copy; then the primary is named.
-  const primary = copyOf(typeof owner === 'string' ? owner : undefined)
+/** A tab known by its agent's name alone, or not at all: a chat of the window's own primary. It keeps
+ *  the ambient path unless that path can reach another machine's copy; then the primary is named. */
+function unroutedTabChat(storedSessionId: string, agent: string | undefined, copies: SessionInfo[]): OpenTabChat {
+  const primary = copyOf(agent)
   const row = primary ? copies.find(copy => !isOtherCopy(copy, primary)) : copies[0]
   const tagged = sessionOwnerRouteFromRow(row)
 
@@ -166,10 +180,16 @@ export function openTabChat(storedSessionId: string, paneId: string): OpenTabCha
   }
 
   const connectionId = primaryConnectionId()
-  const elsewhere = copies.length > (row ? 1 : 0) || (ambientOwnerConnectionId() ?? connectionId) !== connectionId
+  const remembered = copyOf(getSessionOwnerHint(storedSessionId))
+
+  const elsewhere =
+    copies.length > (row ? 1 : 0) ||
+    (ambientOwnerConnectionId() ?? connectionId) !== connectionId ||
+    // An unnamed request for this id follows the remembered owner.
+    Boolean(primary && remembered && isOtherCopy(primary, remembered))
 
   if (!elsewhere) {
-    return { certain: true, row }
+    return { certain: true, profile: primary?.profile, row }
   }
 
   const profile = row?.profile?.trim() || primary?.profile
@@ -183,13 +203,48 @@ export function openTabChat(storedSessionId: string, paneId: string): OpenTabCha
   return { certain: true, ownerRoute, row: row && ownedRow(row, ownerRoute) }
 }
 
-/** Whether an open tab with this id shows a different machine's copy than `row`: acting on `row`
+export function openTabChat(storedSessionId: string, paneId: string): OpenTabChat {
+  const copies = distinctCopies(loadedRows(storedSessionId))
+  const { conflict, owner } = tabOwner(storedSessionId, paneId, copies)
+
+  if (conflict || (!owner && copies.length > 1)) {
+    return { certain: false }
+  }
+
+  if (isSessionOwnerRoute(owner) && owner.connectionId) {
+    const { connectionId, profile, targetProfile } = owner
+    const ownerRoute = { connectionId, profile, ...(targetProfile ? { targetProfile } : {}) }
+
+    return { certain: true, ownerRoute, row: ownTabRow(storedSessionId, ownerRoute) }
+  }
+
+  return unroutedTabChat(storedSessionId, typeof owner === 'string' ? owner : undefined, copies)
+}
+
+/** Whether this chat id is really open in the pane. */
+const isOpenIn = (storedSessionId: string, paneId: string) =>
+  paneId === MAIN_TAB_PANE
+    ? $selectedStoredSessionId.get() === storedSessionId
+    : $sessionTiles.get().some(tile => tile.storedSessionId === storedSessionId)
+
+/** Whether the pane has this id open and shows a different machine's copy than `row`: acting on `row`
  *  leaves that tab alone. */
 export function tabShowsOtherCopy(storedSessionId: string, paneId: string, row: SessionCopy | undefined): boolean {
-  const shown = copyOf(openTabChat(storedSessionId, paneId).ownerRoute)
+  if (!isOpenIn(storedSessionId, paneId)) {
+    return false
+  }
+
+  const chat = openTabChat(storedSessionId, paneId)
+  const shown = copyOf(chat.ownerRoute ?? chat.profile) ?? chat.row
 
   return Boolean(row && shown && isOtherCopy(row, shown))
 }
+
+/** Whether some open tab shows, or may show, the chat `row` is. */
+export const openTabShows = (row: SessionInfo): boolean =>
+  [MAIN_TAB_PANE, `${TILE_PANE_PREFIX}${row.id}`].some(
+    pane => isOpenIn(row.id, pane) && !tabShowsOtherCopy(row.id, pane, row)
+  )
 
 /** The pane that shows a focused chat. */
 export const openTabPane = (storedSessionId: string): string =>

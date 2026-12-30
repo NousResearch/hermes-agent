@@ -6,9 +6,9 @@
 
 import type { SessionInfo } from '@/types/hermes'
 
-import { $selectedStoredSessionId, sessionMatchesStoredId, setUnlistedSessionOwnerRows } from './session'
+import { openTabShows } from './open-tab-chat'
+import { sessionMatchesStoredId, setUnlistedSessionOwnerRows } from './session'
 import { isOtherCopy, type SessionCopy } from './session-copy'
-import { hasSessionTile } from './session-states'
 
 type RowOwner = SessionCopy | undefined
 
@@ -27,7 +27,7 @@ export function retireArchivedOwnerRow(storedSessionId: string, owner: RowOwner)
 /** A backend change notice re-read `row`: keep an open tab's copy of it in step with its archive
  *  state, whichever device archived or restored it. */
 export function syncArchivedOwnerRow(row: SessionInfo): void {
-  const open = $selectedStoredSessionId.get() === row.id || hasSessionTile(row.id)
+  const open = openTabShows(row)
 
   retireArchivedOwnerRow(row.id, row)
 

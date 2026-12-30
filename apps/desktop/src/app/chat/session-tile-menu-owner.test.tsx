@@ -2,20 +2,29 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { ClientSessionState } from '@/app/types'
+import type * as HermesModule from '@/hermes'
+import { getSession } from '@/hermes'
 import { syncArchivedOwnerRow } from '@/store/archived-owner-rows'
+import { tabShowsOtherCopy } from '@/store/open-tab-chat'
+import { $profiles } from '@/store/profile'
 import { $projectTree } from '@/store/projects'
 import {
+  $activeSessionId,
   $messagingSessions,
   $selectedStoredSessionId,
   $sessions,
+  $unlistedSessionOwnerRows,
   _resetSessionOwnerHintsForTests,
   setSessionOwnerHint,
   setUnlistedSessionOwnerRows
 } from '@/store/session'
-import { $sessionTiles, type SessionTile, type SessionTileDelegate, setSessionTileDelegate } from '@/store/session-states'
+import { $sessionStates, $sessionTiles, type SessionTile, type SessionTileDelegate, setSessionTileDelegate } from '@/store/session-states'
 import type { SessionInfo } from '@/types/hermes'
 
 import { useSessionTabActions } from './session-tile'
+
+vi.mock('@/hermes', async importActual => ({ ...(await importActual<typeof HermesModule>()), getSession: vi.fn() }))
 
 const row = (over: Partial<SessionInfo>): SessionInfo => over as SessionInfo
 
@@ -127,6 +136,9 @@ describe('tab actions after the chat changed elsewhere or on a copied profile', 
       $sessions.set([])
       $sessionTiles.set([])
       $selectedStoredSessionId.set(null)
+      $activeSessionId.set(null)
+      $sessionStates.set({})
+      $profiles.set([])
       setUnlistedSessionOwnerRows(() => [])
     })
   })
@@ -162,7 +174,8 @@ describe('tab actions after the chat changed elsewhere or on a copied profile', 
 
     if (surface === 'main') {
       $selectedStoredSessionId.set('s1')
-      setSessionOwnerHint('s1', studio)
+      $activeSessionId.set('rt-1')
+      $sessionStates.set({ 'rt-1': { owner: studio, storedSessionId: 's1' } as ClientSessionState })
     } else {
       $sessionTiles.set([{ ownerRoute: studio, storedSessionId: 's1' } as SessionTile])
     }
@@ -195,5 +208,83 @@ describe('tab actions after the chat changed elsewhere or on a copied profile', 
     const { result } = renderHook(() => useSessionTabActions({ storedSessionId: 's1', tabPaneId: 'workspace' }))
 
     expect(result.current).toMatchObject({ onArchive: undefined, onDelete: undefined, ownerUnknown: true })
+  })
+
+  const laptopRow = row({ archived: false, id: 's1', profile: 'default', title: 'Laptop copy' })
+  const studioRow = row({ archived: false, connection_id: 'studio', id: 's1', profile: 'default', title: 'Studio copy' })
+
+  it.each([
+    ['both copies', [laptopRow, studioRow]],
+    ["only the other machine's copy", [laptopRow]]
+  ])('an owner remembered from an earlier open does not decide with %s listed', (_, listed) => {
+    setSessionOwnerHint('s1', studio)
+    $sessionTiles.set([{ storedSessionId: 's1' }])
+    $sessions.set(listed)
+    const { result } = renderHook(() => useSessionTabActions(tab('s1')))
+
+    expect(result.current).toMatchObject({ onArchive: undefined, onBranch: undefined, onDelete: undefined, ownerUnknown: true })
+
+    // The tab says whose chat it is: that beats the remembered owner, and the action names the machine.
+    act(() => $sessionTiles.set([{ ownerProfile: 'default', storedSessionId: 's1' }]))
+    result.current.onArchive?.()
+    expect(archiveSession).toHaveBeenLastCalledWith('s1', { ...laptopRow, connection_id: 'local' })
+  })
+
+  it('a tab counts as the other copy only while it is open, and only its own copy is parked', () => {
+    setSessionOwnerHint('s1', studio)
+    $sessions.set([laptopRow])
+    expect(tabShowsOtherCopy('s1', 'workspace', laptopRow)).toBe(false)
+    expect(tabShowsOtherCopy('s1', 'session-tile:s1', laptopRow)).toBe(false)
+
+    _resetSessionOwnerHintsForTests()
+    $sessionTiles.set([{ storedSessionId: 's1' }])
+    syncArchivedOwnerRow({ ...studioRow, archived: true })
+    expect($unlistedSessionOwnerRows.get()).toEqual([])
+    expect(tabShowsOtherCopy('s1', 'session-tile:s1', studioRow)).toBe(true)
+  })
+
+  describe('a restored tab no list has a row for', () => {
+    const agents = (holders: Record<string, 'down' | SessionInfo>) => {
+      $profiles.set(['default', 'work', 'research'].map(name => ({ name }) as never))
+      vi.mocked(getSession).mockReset()
+      vi.mocked(getSession).mockImplementation(async (_id, scope) => {
+        const holder = holders[typeof scope === 'string' ? scope : (scope?.profile ?? '')]
+
+        if (!holder || holder === 'down') {
+          throw new Error(holder ? '503: unavailable' : '404: Session not found')
+        }
+
+        return { ...holder }
+      })
+    }
+
+    const run = async (tile: Partial<SessionTile> = {}) => {
+      $sessionTiles.set([{ storedSessionId: 's1', ...tile }])
+      const { result } = renderHook(() => useSessionTabActions(tab('s1')))
+      await act(async () => void (await result.current.onDelete?.()))
+    }
+
+    it('acts on the one agent that has the chat', async () => {
+      agents({ work: row({ id: 's1' }) })
+      await run()
+      expect(deleteSession).toHaveBeenLastCalledWith('s1', { id: 's1', profile: 'work' })
+    })
+
+    it('asks only the agent its running chat is bound to', async () => {
+      agents({ default: row({ id: 's1' }), work: row({ id: 's1' }) })
+      $sessionStates.set({ 'rt-1': { owner: 'work', storedSessionId: 's1' } as ClientSessionState })
+      await run({ runtimeId: 'rt-1' })
+      expect(deleteSession).toHaveBeenLastCalledWith('s1', { id: 's1', profile: 'work' })
+    })
+
+    it.each([
+      ['two agents have the id', { default: row({ id: 's1' }), work: row({ id: 's1' }) }, {}],
+      ['an agent did not answer', { research: 'down' as const, work: row({ id: 's1' }) }, {}],
+      ['the tab was opened on another machine', { work: row({ id: 's1' }) }, { openedIn: 'conn:studio::default' }]
+    ])('refuses when %s', async (_, holders, tile) => {
+      agents(holders)
+      await run(tile)
+      expect(deleteSession).not.toHaveBeenCalled()
+    })
   })
 })

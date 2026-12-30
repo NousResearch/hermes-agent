@@ -1817,15 +1817,18 @@ export async function probeStoredSession(
   const cached = cachedSessionRow(storedSessionId)
 
   if (ownerRoute) {
+    // The name its backend serves, which is the name the backend's own list rows carry.
     const scope = {
       connectionId: ownerRoute.connectionId,
       profile: ownerRoute.targetProfile || ownerRoute.profile
     }
 
+    const servedAs = normalizeProfileKey(scope.profile)
+
     const cachedOwnerMatches =
       cached &&
       cached.connection_id === ownerRoute.connectionId &&
-      (!cached.profile || normalizeProfileKey(cached.profile) === normalizeProfileKey(ownerRoute.profile))
+      (!cached.profile || normalizeProfileKey(cached.profile) === servedAs)
 
     if (cached && cachedOwnerMatches) {
       return { status: 'found', session: cached }
@@ -1833,7 +1836,7 @@ export async function probeStoredSession(
 
     try {
       const session = await getSession(storedSessionId, scope)
-      session.profile = normalizeProfileKey(ownerRoute.profile)
+      session.profile = servedAs
       session.connection_id = ownerRoute.connectionId
       upsertResolvedSession(session, storedSessionId, tombstoneGenerationsAtRequestStart)
 

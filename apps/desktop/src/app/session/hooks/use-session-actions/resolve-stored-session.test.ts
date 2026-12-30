@@ -229,6 +229,15 @@ describe('resolveStoredSession profile ownership', () => {
     expect($sessions.get().map(row => row.title)).toEqual(['Studio copy', 'Laptop copy'])
   })
 
+  it('names a chat on a mapped profile as the lists do, so a second read finds the same row', async () => {
+    const route = { connectionId: 'studio', profile: 'work', targetProfile: 'ceo' }
+    mockGetSession.mockResolvedValueOnce(session({ id: 's1', title: 'Mapped' }))
+
+    expect(await resolveStoredSession('s1', route)).toMatchObject({ connection_id: 'studio', profile: 'ceo' })
+    expect(await resolveStoredSession('s1', route)).toMatchObject({ profile: 'ceo' })
+    expect(mockGetSession).toHaveBeenCalledTimes(1)
+  })
+
   it('does not recache a stale by-id row when its tombstone clears before the response', async () => {
     // A failed archive rolls the row back (untombstone) while the by-id
     // request is still in flight: the response raced the doomed row even

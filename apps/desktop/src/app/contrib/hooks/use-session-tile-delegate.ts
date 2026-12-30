@@ -22,6 +22,7 @@ import { type GuardedModelSwitchResult, surfaceModelSwitchConfirm } from '@/lib/
 import { noteSentMessage } from '@/store/ia-first-result'
 import { noteDesktopChatSession } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
+import { ownTileOwner } from '@/store/open-tab-chat'
 import {
   isReadOnlyRuntimeId,
   isStoredTranscriptReadOnly,
@@ -523,12 +524,12 @@ export function useSessionTileDelegate({
       }
     }
 
-    // Same ladder as the window's session-RPC dispatcher: tile route → the
+    // Same ladder as the window's session-RPC dispatcher: the tab's own owner → the
     // row's owner (exact when connection-tagged, else the hint / profile) →
     // the async cross-profile probe (exact when the resolved row is tagged).
     const ownerForStoredSession = async (storedSessionId: string): Promise<SessionOwnerScope> => {
       const owner =
-        sessionTileOwnerRoute(storedSessionId) ??
+        ownTileOwner(storedSessionId) ??
         knownSessionOwner(ownerLookupSessionRows(), storedSessionId) ??
         (await resolveSessionOwner(storedSessionId))
 

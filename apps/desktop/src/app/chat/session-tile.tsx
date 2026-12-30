@@ -1291,10 +1291,10 @@ function useTileMenuRow(
 
   return useSyncExternalStore(subscribe, () => {
     // Owner and row are read together: the verb the menu shows and the chat it acts on are one chat's.
-    const { certain, ownerRoute, row: stored } = openTabChat(storedSessionId, tabPaneId)
+    const { certain, ownerRoute, profile: agent, row: stored } = openTabChat(storedSessionId, tabPaneId)
     const pinId = stored ? sessionPinId(stored) : storedSessionId
     const title = tileTitle(storedSessionId, stored)
-    const profile = stored?.profile ?? (ownerRoute?.targetProfile || ownerRoute?.profile)
+    const profile = stored?.profile ?? (ownerRoute?.targetProfile || ownerRoute?.profile || agent)
     const archived = stored?.archived === true
     const renameable = workspaceSessionRenameable(tileWorkspaceScope(storedSessionId))
     // The menu's Pin/Unpin label follows the row's backend flag too (a server-flag-only pin the
@@ -1345,7 +1345,7 @@ export function useSessionTabActions({ onClose, onHideTabBar, storedSessionId, t
   )
 
   const pinnedSessionIds = useStore($pinnedSessionIds)
-  const chat = { certain, ownerRoute }
+  const chat = { certain, ownerRoute, profile }
   // A backend pin the local set has not adopted yet is still a pin: unpin it instead of re-pinning.
   const pinned = pinnedSessionIds.includes(pinId) || rowPinned
 

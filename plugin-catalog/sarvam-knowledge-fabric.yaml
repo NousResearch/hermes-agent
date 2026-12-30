@@ -1,0 +1,34 @@
+name: sarvam-knowledge-fabric
+repo: https://github.com/sarvamai/knowledge-fabric-memory-integrations
+sha: 64e337900f96f4c2392cfea529f8c16c353f1e44
+subdir: hermes/src
+version: "0.1.0"
+title: Sarvam Knowledge Fabric
+description: >-
+  Sarvam Knowledge Fabric memory provider — recalls memories before each turn, sends each turn to
+  Knowledge Fabric for extraction, adds its context block (who you are, rules, recent memories) to the
+  system prompt, and offers memory tools. Maintained by Sarvam AI. On messaging platforms only the
+  owner's direct chats get memory; subagents and cron runs read memory and store nothing.
+  Disclosure — in a chat that has memory, the user's message and the agent's reply go to
+  api.sarvam.ai/knowledge-fabric (or the base_url you set) after each turn, with the session id and
+  platform name, and are stored there; each user message is also sent as a recall query; memory tools
+  send what the model passes them; tool calls and tool output are not sent; turns not yet sent are kept
+  in $HERMES_HOME/sarvam-knowledge-fabric/unsent.jsonl (owner-only, deleted after 7 days, capped at
+  8 MiB); the API key is read through Hermes secrets and usage is billed to its organisation; no
+  telemetry and no background processes.
+maintainer: sarvamai
+tier: community
+category: memory
+requires_hermes: ">=1.0.6"
+docs_url: https://github.com/sarvamai/knowledge-fabric-memory-integrations/tree/main/hermes/src#readme
+capabilities:
+  provides_tools:
+    - memory_delete
+    - memory_find
+    - memory_modify
+    - memory_read
+    - memory_write
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - SARVAM_KNOWLEDGE_FABRIC_API_KEY

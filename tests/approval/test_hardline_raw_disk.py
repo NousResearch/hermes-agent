@@ -28,6 +28,9 @@ from approval.gate import detect_dangerous_command, detect_hardline_command
     "cat x >| /tmp/../dev/dm-0",
     "bash -c 'cat x > /dev/disk/by-id/ata-Samsung'",
     "ls; if true; then wipefs -a /dev/sda; fi",
+    "ssh host uptime; bash <<'EOF'\nwipefs -a /dev/sda\nEOF",
+    "ssh host <<'A' && bash <<'B'\nuptime\nA\nwipefs -a /dev/sda\nB",
+    "bash -c \"$(cat <<'EOF'\nwipefs -a /dev/sda\nEOF\n)\"",
 ])
 def test_raw_disk_writes_are_refused(command):
     assert detect_hardline_command(command)[0] is True
@@ -59,6 +62,10 @@ def test_raw_disk_writes_are_refused(command):
     "git commit -m 'refuse wipefs -a /dev/sda\nwipefs -a /dev/sda'",
     "cat > docs/ssh/notes.md <<'EOF' # bash\nwipefs -a /dev/sda\ncat x > /dev/disk0\nEOF",
     "git commit -F - <<'EOF' && ssh host deploy\nrefuse this:\nwipefs -a /dev/sda\nEOF",
+    "ssh host 'git commit -F -' <<'EOF'\nwipefs -a /dev/sda\nEOF",
+    "ssh host 'cd app; cat > d.sh && bash d.sh' <<'EOF'\nwipefs -a /dev/sda\ncat x > /dev/disk0\nEOF",
+    "cat <<'EOF' | ssh host 'cd app && bash -s'\nwipefs -a /dev/sda\nEOF",
+    "ssh host <<'EOF'\nwipefs -a /dev/sda\nEOF",
 ])
 def test_reads_rehearsals_images_and_text_still_run(command):
     assert detect_hardline_command(command)[0] is False

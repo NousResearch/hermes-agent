@@ -124,9 +124,20 @@ def _copy(key: str, name: str):
         yield home, version
 
 
-def _requirements(data: dict, *, installed: bool) -> list[dict]:
+def _has_access(name: str) -> bool:
+    """Whether the bound profile has the declared key, or a sign-in to the service it is for."""
     from agent.secret_scope import get_secret
 
+    if (get_secret(name) or "").strip():
+        return True
+    if name != "XAI_API_KEY":  # the only key whose service also takes a sign-in
+        return False
+    from hermes_cli.auth_xai import resolve_xai_http_credentials
+
+    return bool(str(resolve_xai_http_credentials().get("api_key") or "").strip())
+
+
+def _requirements(data: dict, *, installed: bool) -> list[dict]:
     result = []
     for kind, group in (
         ("env", "env_requires"),
@@ -138,7 +149,7 @@ def _requirements(data: dict, *, installed: bool) -> list[dict]:
             status, missing = "unknown", []
             # A declaration or configured transport isn't evidence of a working account.
             if installed and kind == "env":
-                if (get_secret(name) or "").strip():
+                if _has_access(name):
                     status = "ready"
                 else:
                     status, missing = "needs_setup", [name]

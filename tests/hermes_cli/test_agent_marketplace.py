@@ -851,6 +851,35 @@ def test_x_pulse_setup_names_the_optional_xai_key(shipped, monkeypatch):
     assert "sign-in" in rows[0]["description"]
 
 
+@pytest.mark.parametrize("access", ["sign_in", "agent_key", "neither", "launch_key"])
+def test_an_xai_sign_in_counts_as_the_optional_key(shipped, monkeypatch, access):
+    from agent.runtime_scope import bind_profile_scope
+    from plugins.web.xai.x_search import check_x_search_requirements
+
+    client, home = shipped
+    monkeypatch.delenv("XAI_API_KEY", raising=False)
+    secret = "xai-fixture-secret-1234"
+    if access == "sign_in":  # saved in the main profile, which every agent signs in with
+        tokens = {"access_token": secret, "refresh_token": f"{secret}-refresh"}
+        store = {"version": 1, "providers": {"xai-oauth": {"tokens": tokens}}}
+        (home / "auth.json").write_text(json.dumps(store))
+    if access == "launch_key":
+        (home / ".env").write_text(f"XAI_API_KEY={secret}\n")
+    assert client.post(URL, json={"id": "x-pulse", "name": "pulse"}).status_code == 200
+    dest = home / "profiles/pulse"
+    if access == "agent_key":
+        (dest / ".env").write_text(f"XAI_API_KEY={secret}\n")
+    setup = client.get(f"{URL}/setup", params={"id": "x-pulse", "name": "pulse"})
+    [row] = setup.json()["requirements"]
+    works = access in ("sign_in", "agent_key")
+    assert (row["status"], row["missing_env"]) == (
+        ("ready", []) if works else ("needs_setup", ["XAI_API_KEY"])
+    )
+    assert secret not in setup.text and "oauth" not in json.dumps({**row, "description": ""})
+    with bind_profile_scope(dest, hydrate_secrets=False):
+        assert check_x_search_requirements() is works
+
+
 @pytest.mark.parametrize("links", ["missing", errno.EOPNOTSUPP, errno.EPERM, "normal"])
 def test_add_and_update_need_no_hard_links(shipped, monkeypatch, tmp_path, links):
     from hermes_cli.marketplace import ownership

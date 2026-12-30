@@ -172,6 +172,24 @@ describe('buildGroups', () => {
 
     expect(groups).toEqual([{ id: 'a', index: 0, kind: 'standalone', weight: 1 }])
   })
+
+  it('keeps ids containing colons intact (#179668)', () => {
+    // The synthetic row a parked clarify gets when the tail is not an
+    // assistant message is `live-tool:clarify-message:<n>`. Truncating it at
+    // the first colon named a message that does not exist, so the question
+    // card never rendered after slash-command output.
+    const groups = buildGroups('0:u1:user\n1:a1:assistant\n2:s1:system\n3:live-tool:clarify-message:1:assistant')
+
+    expect(groups).toEqual([
+      {
+        id: 'u1',
+        ids: ['u1', 'a1', 's1', 'live-tool:clarify-message:1'],
+        indices: [0, 1, 2, 3],
+        kind: 'turn',
+        weight: 4
+      }
+    ])
+  })
 })
 
 describe('resolveThreadScrollTarget', () => {

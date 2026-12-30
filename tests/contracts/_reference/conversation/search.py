@@ -82,7 +82,7 @@ def sanitize_query(query: str) -> str:
     if "%" in text and not any(_is_cjk(char) for char in text):
         text = text.replace("%", " ")
     text = re.sub(r"\*+", "*", text)
-    text = re.sub(r"(^|\s)\*", r"\1", text).rstrip(". ")
+    text = re.sub(r"[\s.]+$", "", re.sub(r"(^|\s)\*", r"\1", text))
     text = re.sub(r"(?i)^(AND|OR|NOT)\b\s*", "", text.strip())
     text = re.sub(r"(?i)\s+(AND|OR|NOT)\s*$", "", text.strip())
     text = re.sub(r"\b(\w+(?:[._-]\w+)+)\b", r'"\1"', text)

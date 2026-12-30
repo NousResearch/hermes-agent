@@ -617,10 +617,10 @@ async def search_sessions(
                     snippet, None, row.source, row.model, row.started_at, entry.last_active))
 
             # Prefix wildcards so partial words match ("nimb" -> "nimb*");
-            # quoted phrases and existing wildcards are kept as-is.
+            # quoted phrases and existing wildcards are kept as-is. The star would hide a closing full stop from the store.
             prefix_query = " ".join(
                 tok if tok.startswith('"') or tok.endswith("*") else tok + "*"
-                for tok in re.findall(r'"[^"]*"|\S+', q.strip()))
+                for tok in re.findall(r'"[^"]*"|\S+', q.strip().rstrip(". ")))
             # Over-fetch so lineage dedup can still surface `limit` distinct
             # conversations when several hits collapse onto one root.
             matches = store.search.search_messages(

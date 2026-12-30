@@ -460,7 +460,7 @@ def _sanitize_fts5_query(query: str) -> str:
     # 3. Collapse repeated * and drop leading * (prefix needs a char).
     sanitized = re.sub(r"\*+", "*", sanitized)
     sanitized = re.sub(r"(^|\s)\*", r"\1", sanitized)
-    sanitized = sanitized.rstrip(". ")  # the full stop ending a sentence is an FTS5 syntax error
+    sanitized = re.sub(r"[\s.]+$", "", sanitized)  # the full stop ending a sentence is an FTS5 syntax error
     # 4. Drop dangling boolean operators at start/end (syntax errors).
     sanitized = re.sub(r"(?i)^(AND|OR|NOT)\b\s*", "", sanitized.strip())
     sanitized = re.sub(r"(?i)\s+(AND|OR|NOT)\s*$", "", sanitized.strip())

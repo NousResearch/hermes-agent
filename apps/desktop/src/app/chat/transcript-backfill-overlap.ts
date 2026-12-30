@@ -12,6 +12,33 @@ export function durableRowIds(messages: ChatMessage[]): Set<number> {
   return new Set(messages.flatMap(message => (message.rowId === undefined ? [] : [message.rowId])))
 }
 
+/** Distinct overlap identity separating gateway compaction rows from message rows sharing a physical row_id. */
+export function durableMessageKey(message: Pick<ChatMessage, 'compactionBoundary' | 'rowId'>): string | undefined {
+  if (message.rowId === undefined) {
+    return undefined
+  }
+
+  return message.compactionBoundary ? `compaction:${message.rowId}` : `row:${message.rowId}`
+}
+
+export function isDurableSyntheticId(id: string): boolean {
+  return id.startsWith('history-synthetic-')
+}
+
+function durableMessageKeys(messages: readonly ChatMessage[]): Set<string> {
+  return new Set(
+    messages.flatMap(message => {
+      const key = durableMessageKey(message)
+
+      return key === undefined ? [] : [key]
+    })
+  )
+}
+
+function durableSyntheticIds(messages: readonly ChatMessage[]): Set<string> {
+  return new Set(messages.flatMap(message => (isDurableSyntheticId(message.id) ? [message.id] : [])))
+}
+
 type ToolCallPart = Extract<ChatMessage['parts'][number], { type: 'tool-call' }>
 
 /** The held turn's tool calls still waiting for a result, by call id. */
@@ -46,6 +73,7 @@ export function joinBoundaryToolResults(existing: ChatMessage[], newerPage: Chat
   const firstPrompt = newerPage.findIndex(message => message.role === 'user')
   const joined = [...existing]
   const page = [...newerPage]
+  const emptiedIndices = new Set<number>()
   let changed = false
 
   for (let index = 0; open.size && index < (firstPrompt < 0 ? page.length : firstPrompt); index++) {
@@ -79,21 +107,34 @@ export function joinBoundaryToolResults(existing: ChatMessage[], newerPage: Chat
 
       joined[messageIndex] = {
         ...message,
-        parts: message.parts.map((each, at) => (at === partIndex ? answered : each))
+        parts: message.parts.map((each, at) => (at === partIndex ? answered : each)),
+        serverRowSpan: (message.serverRowSpan ?? 1) + 1
       }
       open.delete(id)
 
       return false
     })
 
-    if (parts.length !== page[index].parts.length) {
-      page[index] = { ...page[index], parts }
+    const consumed = page[index].parts.length - parts.length
+
+    if (consumed > 0) {
       changed = true
+
+      if (parts.length === 0) {
+        // Drop only rows emptied by this join so unrelated empty rows (e.g. compaction boundaries) stay.
+        emptiedIndices.add(index)
+      } else {
+        page[index] = {
+          ...page[index],
+          parts,
+          serverRowSpan: Math.max(1, (page[index].serverRowSpan ?? 1) - consumed)
+        }
+      }
     }
   }
 
   return changed
-    ? { existing: joined, newerPage: page.filter(message => message.parts.length > 0) }
+    ? { existing: joined, newerPage: page.filter((_, idx) => !emptiedIndices.has(idx)) }
     : { existing, newerPage }
 }
 
@@ -157,8 +198,40 @@ function collectOlderPages(state: OverlapWalkState, refreshedTail: ChatMessage[]
     // past held's end after concurrent inserts. Only rows strictly before the first
     // shared durable row belong ahead of `held`, preserving supplied transcript order
     // (including compaction re-saved prompts) without prepending newer suffix rows.
-    const heldRowIds = durableRowIds(held)
-    const firstShared = olderPage.findIndex(message => message.rowId !== undefined && heldRowIds.has(message.rowId))
+    const heldDurableKeys = durableMessageKeys(held)
+    const heldSyntheticIds = durableSyntheticIds(held)
+    const matchesHeld = (message: ChatMessage) => {
+      const key = durableMessageKey(message)
+
+      return (key !== undefined && heldDurableKeys.has(key)) || (isDurableSyntheticId(message.id) && heldSyntheticIds.has(message.id))
+    }
+
+    let firstShared = olderPage.findIndex(matchesHeld)
+
+    if (firstShared > 0) {
+      const shared = olderPage[firstShared]
+      const sharedKey = durableMessageKey(shared)
+      const heldMatchIndex = held.findIndex(message =>
+        sharedKey !== undefined
+          ? durableMessageKey(message) === sharedKey
+          : isDurableSyntheticId(shared.id) && message.id === shared.id
+      )
+
+      if (
+        heldMatchIndex > 0 &&
+        held[heldMatchIndex - 1]?.compactionBoundary &&
+        held[heldMatchIndex - 1]?.serverRowSpan === 0
+      ) {
+        while (
+          firstShared > 0 &&
+          olderPage[firstShared - 1]?.compactionBoundary &&
+          olderPage[firstShared - 1]?.serverRowSpan === 0
+        ) {
+          firstShared -= 1
+        }
+      }
+    }
+
     const prefix = firstShared >= 0 ? olderPage.slice(0, firstShared) : olderPage
     const joined = joinBoundaryToolResults(prefix, held)
 
@@ -182,16 +255,30 @@ function oldestDurableRowId(messages: ChatMessage[]): number | undefined {
   return oldest
 }
 
-function pageHasOnlySeenRows(older: ChatMessage[], seenRowIds: Set<number>): boolean {
+function pageHasOnlySeenRows(
+  older: ChatMessage[],
+  seenRowIds: Set<number>,
+  seenSyntheticIds: Set<string>
+): boolean {
   const rowIds = older.flatMap((message) => (message.rowId === undefined ? [] : [message.rowId]))
 
-  return rowIds.length > 0 && !rowIds.some((rowId) => !seenRowIds.has(rowId))
+  if (rowIds.length > 0) {
+    return !rowIds.some((rowId) => !seenRowIds.has(rowId))
+  }
+
+  const syntheticIds = older.flatMap((message) => (isDurableSyntheticId(message.id) ? [message.id] : []))
+
+  return syntheticIds.length > 0 && !syntheticIds.some((id) => !seenSyntheticIds.has(id))
 }
 
-function notePageRows(older: ChatMessage[], seenRowIds: Set<number>): void {
+function notePageRows(older: ChatMessage[], seenRowIds: Set<number>, seenSyntheticIds: Set<string>): void {
   for (const message of older) {
     if (message.rowId !== undefined) {
       seenRowIds.add(message.rowId)
+    }
+
+    if (isDurableSyntheticId(message.id)) {
+      seenSyntheticIds.add(message.id)
     }
   }
 }
@@ -200,8 +287,12 @@ function placesSend(page: ChatMessage[], send: string | undefined): boolean {
   return send === undefined || holdsStoredSend(page, send)
 }
 
-function passedOlderWindow(state: OverlapWalkState, pageOldest: number | undefined, oldestPrevious: number): boolean {
-  return !state.shared && pageOldest !== undefined && pageOldest < oldestPrevious
+function passedOlderWindow(
+  state: OverlapWalkState,
+  pageOldest: number | undefined,
+  oldestPrevious: number | undefined
+): boolean {
+  return !state.shared && oldestPrevious !== undefined && pageOldest !== undefined && pageOldest < oldestPrevious
 }
 
 /** Fold one older page into the walk; resolves the window when its overlap is whole. */
@@ -254,14 +345,23 @@ export async function extendRefreshPageToOverlap(
   }
 
   const previousRowIds = durableRowIds(previous)
+  const previousDurableKeys = durableMessageKeys(previous)
+  const previousSyntheticIds = durableSyntheticIds(previous)
 
   // Streamed or optimistic rows carry no stored id: nothing can overlap.
-  if (previousRowIds.size === 0) {
+  if (previousRowIds.size === 0 && previousSyntheticIds.size === 0) {
     return refreshedTail
   }
 
   const sharesPrevious = (messages: ChatMessage[]) =>
-    messages.some((message) => message.rowId !== undefined && previousRowIds.has(message.rowId))
+    messages.some((message) => {
+      const key = durableMessageKey(message)
+
+      return (
+        (key !== undefined && previousDurableKeys.has(key)) ||
+        (isDurableSyntheticId(message.id) && previousSyntheticIds.has(message.id))
+      )
+    })
 
   // A page that starts inside an unsaved send's own turn draws its answer without its prompt, so the
   // window's prompt would land below it: read back to the stored copy.
@@ -278,9 +378,10 @@ export async function extendRefreshPageToOverlap(
     return state.overlap
   }
 
-  const oldestPrevious = Math.min(...previousRowIds)
+  const oldestPrevious = previousRowIds.size > 0 ? Math.min(...previousRowIds) : undefined
   const maxPages = options?.maxPages ?? REFRESH_OVERLAP_PAGE_LIMIT
   const seenRowIds = new Set(durableRowIds(refreshedTail))
+  const seenSyntheticIds = durableSyntheticIds(refreshedTail)
 
   for (let page = 0; page < maxPages; page += 1) {
     if (options?.shouldContinue && !options.shouldContinue()) {
@@ -314,11 +415,11 @@ export async function extendRefreshPageToOverlap(
     // cannot reach painted history. Offset paging can repeat a page's minimum row
     // id while concurrent inserts shift the window, so only unseen rows prove
     // progress; the walk stays bounded by maxPages either way.
-    if (pageHasOnlySeenRows(older, seenRowIds)) {
+    if (pageHasOnlySeenRows(older, seenRowIds, seenSyntheticIds)) {
       break
     }
 
-    notePageRows(older, seenRowIds)
+    notePageRows(older, seenRowIds, seenSyntheticIds)
     const pageOldest = oldestDurableRowId(older)
     const settled = foldOlderPage(state, older, { previous, refreshedTail, send, sharesPrevious })
 

@@ -479,6 +479,12 @@ function contentRefusedMeta(
   return message.contentRefused ? { contentRefused: message.contentRefused } : {}
 }
 
+function compactionBoundaryMeta(
+  message: ChatMessage
+): { compactionBoundary: true } | Record<string, never> {
+  return message.compactionBoundary ? { compactionBoundary: true } : {}
+}
+
 // The failure notice's original-prompt payload rides metadata.custom on the
 // system row (the inline retry owns the resend; the row stays the notice).
 function failedTurnRetryMeta(
@@ -569,10 +575,12 @@ function systemRuntimeMessage(
     metadata: {
       custom: {
         ...timelineMeta,
+        ...(message.rowId !== undefined ? { rowId: message.rowId } : {}),
         ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
         ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
         ...(message.scheduledReport ? { scheduledReport: message.scheduledReport } : {}),
         ...pluginCardMeta(message),
+        ...compactionBoundaryMeta(message),
         ...contentRefusedMeta(message),
         ...failedTurnRetryMeta(message)
       }

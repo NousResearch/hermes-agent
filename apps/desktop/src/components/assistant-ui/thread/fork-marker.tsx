@@ -366,11 +366,18 @@ export function useThreadBranchFork(
   const anchorsSig = useAuiState(s =>
     fork
       ? s.thread.messages
-          .map(message => {
+          .map((message, index, all) => {
             const custom = message.metadata?.custom as
-              | { afterHiddenPrompt?: boolean; rowId?: number; timelineTimestamp?: number }
+              | { afterHiddenPrompt?: boolean; compactionBoundary?: boolean; rowId?: number; timelineTimestamp?: number }
               | undefined
-            const rowId = typeof custom?.rowId === 'number' && Number.isFinite(custom.rowId) ? String(custom.rowId) : ''
+            const ownRowId = typeof custom?.rowId === 'number' && Number.isFinite(custom.rowId) ? custom.rowId : undefined
+            const carrierRowId =
+              ownRowId === undefined && custom?.compactionBoundary === true
+                ? (all[index + 1]?.metadata?.custom as { rowId?: number } | undefined)?.rowId
+                : undefined
+            const resolvedRowId =
+              ownRowId ?? (typeof carrierRowId === 'number' && Number.isFinite(carrierRowId) ? carrierRowId : undefined)
+            const rowId = resolvedRowId !== undefined ? String(resolvedRowId) : ''
             const ts =
               typeof custom?.timelineTimestamp === 'number' && Number.isFinite(custom.timelineTimestamp)
                 ? String(custom.timelineTimestamp)

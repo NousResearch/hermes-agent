@@ -2666,7 +2666,9 @@ def _coerce_config_set_value(key: str, value: str) -> Any:
     literal there is parsed for the section guard to gate instead of riding into model.default
     as a bogus id (#131435). ``${VAR}`` references share the parsing (:func:`parse_setting_text`)."""
     default = _default_value_for_key(key)
-    if isinstance(default, str) and _legacy_boolean_word(key, value) is None and not (
+    if key == "updates.repository_url" and _looks_structured_value(value):
+        default = []
+    elif isinstance(default, str) and _legacy_boolean_word(key, value) is None and not (
             key == "model" and _looks_structured_value(value)):
         return value
     try:
@@ -2679,7 +2681,6 @@ def _coerce_config_set_value(key: str, value: str) -> Any:
             f"✗ Value for '{key}' looks like a list/mapping but is not valid YAML/JSON "
             f"({detail}) — nothing was written.\n"
             "  Fix the literal, or quote it (e.g. \"'[text'\") to store a plain string.")
-
 
 # Container roots absent from DEFAULT_CONFIG whose shape is nonetheless fixed by their readers,
 # so the guardrail holds before anything is on disk (#114471: `model.aliases notamap`).
@@ -2906,7 +2907,6 @@ def set_config_value(key: str, value: str, force: bool = False):
     if not is_known and not force and _is_wrong_prefix_suggestion(key, suggestion):
         from hermes_cli.config_key_notices import unknown_subkey_refusal
         _exit_invalid(unknown_subkey_refusal(key, suggestion))
-
     if key in ("display.language", "updates.repository_url", "updates.repository_type"):
         from hermes_cli.update_repository import config_set_refusal
         if refusal := config_set_refusal(key, value):

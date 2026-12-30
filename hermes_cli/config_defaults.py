@@ -2282,7 +2282,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Refresh an installed cua-driver during `hermes update` (best-effort, macOS only). Turn off
         # e.g. on non-admin accounts where /Applications isn't writable.
         "refresh_cua_driver": True,
-        "repository_url": "",
+        "repository_url": "",  # string, or a list of sources tried in order
         "repository_type": "",
     },
     # LSP diagnostics (pyright, gopls, rust-analyzer...) in the post-write lint check of

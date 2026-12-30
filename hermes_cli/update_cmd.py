@@ -605,7 +605,7 @@ def _source_update_channel(args=None, *, channel=None, branch_explicit=False) ->
     return resolve_update_channel(read_channel_config(), _m().PROJECT_ROOT)
 
 
-def _cmd_update_check(branch: str = "main", *, branch_explicit: bool = False, channel=None):
+def _cmd_update_check(branch: str = "main", *, branch_explicit: bool = False, channel=None, assume_yes: bool = False):
     """Implement ``hermes update --check``: fetch and report without installing.
 
     ``branch`` selects which branch the check compares against. Default is
@@ -635,6 +635,9 @@ def _cmd_update_check(branch: str = "main", *, branch_explicit: bool = False, ch
         print("✗ Not a git repository — cannot check for updates.")
         sys.exit(1)
 
+    from hermes_cli.update_repository import bind_repository_run
+
+    bind_repository_run(assume_yes=assume_yes, checkout_root=_m().PROJECT_ROOT)
     git_cmd = _base_git_cmd()
     # The check fetches over HTTPS too; give git the same CA bundle Python
     # uses, or --check fails where the apply path succeeds (see
@@ -1848,6 +1851,9 @@ def _cmd_update_impl(args, gateway_mode: bool):
 
     opts = _resolve_update_options(args, gateway_mode)
     gw_input_fn, assume_yes = opts.gw_input_fn, opts.assume_yes
+    from hermes_cli.update_repository import bind_repository_run
+
+    bind_repository_run(assume_yes=assume_yes, input_fn=gw_input_fn, checkout_root=_m().PROJECT_ROOT)
 
     print("☤ Updating Hermes Agent...")
     print()

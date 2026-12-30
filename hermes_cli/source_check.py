@@ -318,9 +318,9 @@ def _read_checkout(root: Path, git: str, embedded: Optional[str]) -> _Checkout:
     current_branch = None if embedded else _git_stdout(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root, git=git)
     origin = "" if embedded else (_git_stdout(["remote", "get-url", "origin"], cwd=root, git=git) or "")
     if not embedded:
-        from hermes_cli.update_repository import RepositoryUrlError, configured_repository_url, stored_remote_url
+        from hermes_cli.update_repository import RepositoryUrlError, configured_repository_urls, stored_remote_url
         try:
-            if configured_repository_url() is not None:
+            if configured_repository_urls() is not None:
                 origin = stored_remote_url([git], root, "origin") or origin
         except RepositoryUrlError:
             pass
@@ -668,6 +668,14 @@ def _check_branch(result: dict, co: _Checkout, selected_branch: str, *,
     result.update(targetSha=target, behind=behind, updateAvailable=behind != 0)
 
 
+def _configured_list_is_string() -> bool:
+    from hermes_cli.config_effective import load_user_config_effective
+
+    updates = (load_user_config_effective() or {}).get("updates")
+    raw = updates.get("repository_url") if isinstance(updates, dict) else None
+    return isinstance(raw, str)
+
+
 def check_for_updates(*, install_root: Path | None = None, home: Path | None = None,
                       branch: str | None = None, channel: str | None = None,
                       cache_path: Path | None = None, branch_config_path: Path | None = None,
@@ -723,13 +731,22 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
     identity = {"root": str(root), "home": str(home), "head": co.head, "origin": co.origin, "branch": selected_branch,
                 "channel": channel, "embedded": embedded, "branchOverride": branch is not None, "channelProtocol": 4,
                 "forwardOnly": forward_only}
-    from hermes_cli.update_repository import RepositoryUrlError, configured_repository_url
+    from hermes_cli.update_repository import (
+        RepositoryUrlError, bind_repository_run, configured_repository_url, configured_repository_urls,
+    )
+    bind_repository_run(passive=passive, structured=not passive, checkout_root=root)
+    listed = None
     try:
-        mirror = configured_repository_url()
+        listed = configured_repository_urls()
     except RepositoryUrlError as exc:
-        mirror = f"invalid:{exc}"
-    if mirror is not None:
-        identity["repositoryUrl"] = mirror
+        if passive:
+            return {**result, "reason": "repository-unavailable"}
+        result.update(error="repository-unavailable", message=str(exc), behind=None)
+        return result
+    if listed is not None:
+        # A list is keyed by the validated entries so a cache hit does not probe.
+        # A single string keeps the previous cache identity.
+        identity["repositoryUrl"] = listed if not _configured_list_is_string() else listed[0]
     cache_file = Path(cache_path) if cache_path is not None else home / "source-checks" / f"{install_id(root)}.json"
     now = time.time()
     cached = None if force else _cached_status(cache_file, identity, now)
@@ -738,6 +755,21 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
         if cached.get("channel"):
             _hold_refused_release(cached, co, home)
         return cached
+    if listed is not None:
+        try:
+            configured_repository_url()
+        except RepositoryUrlError as exc:
+            if passive:
+                return {**result, "reason": "repository-unavailable"}
+            result.update(error="repository-unavailable", message=str(exc), behind=None)
+            return result
+        except SystemExit:
+            result.update(
+                error="repository-unconfirmed",
+                message="The reachable update source has not been confirmed. Run hermes update interactively, or pass --yes.",
+                behind=None,
+            )
+            return result
     result["fetchedAt"] = int(now * 1000)
     source_target = None
     if not _is_full_sha(co.head):

@@ -60,15 +60,17 @@ def workspace_terminal(policy, cwd, profile_home, *, elsewhere=False):
     return terminal
 
 
-def _pick_refusal(authority, policy):
-    """Why the session's own terminal cannot work in a folder of this host, or None. A room member's
-    isolated terminal is never handed the group folder, so there is nothing to refuse."""
+def host_folder_refusal(authority, terminal):
+    """Why *terminal* (a policy's terminal settings) cannot work in a folder of this host, or None. Off-loop:
+    it may be the first to load the profile's plugins, so it waits for the external secrets a plugin's
+    ``register()`` can need. A load that failed without them is not retried."""
     from gateway.session_authorities import owner_scope
+    from terminal_backends.config import _BUILTIN_BACKENDS
     from terminal_backends.plugin_host import folder_pick_refusal
-    if policy.source == 'bot_room':
+    backend = str(terminal.get('TERMINAL_ENV') or 'local').strip().lower()
+    if backend in _BUILTIN_BACKENDS:
         return None
-    backend = str(json.loads(policy.terminal_json).get('TERMINAL_ENV') or 'local').strip().lower()
-    with owner_scope(authority):
+    with owner_scope(authority, hydrate_secrets=True):
         return folder_pick_refusal(backend)
 
 
@@ -85,9 +87,11 @@ async def prepare_workspace(authority, live, payload, prepared):
 
     def probe():
         # Off-loop: a stat and up to three `git` spawns.
-        refusal = _pick_refusal(authority, old)
+        # A room member's isolated terminal is never handed the group folder: nothing to refuse.
+        refusal = None if old.source == 'bot_room' else host_folder_refusal(authority, json.loads(old.terminal_json))
         if refusal and workspace_ready(old):
-            raise AuthorityRefusal('invalid_params', field='payload.cwd', detail=refusal)
+            # The field tells this refusal from a bad folder: an ACP editor keeps the chat where it is.
+            raise AuthorityRefusal('invalid_params', field='terminal.backend', detail=refusal)
         cwd = os.path.abspath(os.path.expanduser(translate_cwd_for_wsl_backend(payload['cwd'])))
         if not os.path.isdir(cwd):
             raise AuthorityRefusal('invalid_params')

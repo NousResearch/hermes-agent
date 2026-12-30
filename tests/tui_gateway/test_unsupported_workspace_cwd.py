@@ -128,3 +128,25 @@ def test_plugins_load_before_a_backend_is_refused(launch_backend, registry, tmp_
         answer = server._methods[method]("r1", {"session_key": "stored", "cwd": str(tmp_path)})
         assert answer == {"accepted": True}
     assert registry.snapshot_registration("hostrunner", scope=str(home)) is not None
+
+
+@pytest.mark.platforms("posix")
+def test_the_first_plugin_load_has_the_profiles_external_secrets(launch_backend, registry, tmp_path, monkeypatch):
+    """A plugin that misses its secret on the first load stays unloaded, so a folder pick that loads the
+    profile's plugins first waits for the profile's secret sources."""
+    from agent.secret_scope import get_secret
+    from hermes_cli import plugins
+
+    launch_backend("local")
+    profile = tmp_path / "profiles" / "runner"
+    profile.mkdir(parents=True)
+    (profile / "config.yaml").write_text(
+        "terminal: {backend: hostrunner}\n"
+        "secrets: {command: {enabled: true, command: 'echo CMDTEST_API_KEY=sk-test'}}\n", encoding="utf-8")
+
+    def load_plugins(force=False):
+        if get_secret("CMDTEST_API_KEY") == "sk-test":
+            registry.register_provider(_provider("hostrunner", remote=False, container=False), scope=str(profile))
+    monkeypatch.setattr(plugins, "discover_plugins", load_plugins)
+
+    assert server._workspace_cwd(str(profile), str(tmp_path)) == str(tmp_path)

@@ -176,8 +176,9 @@ def _workspace_cwd(profile_home, raw: str) -> str:
     from terminal_backends.plugin_host import folder_pick_refusal
     backend = _bound_terminal_backend(profile_home)
     if backend not in _BUILTIN_BACKENDS:
-        # The profile's plugins load first (right after a restart none has), in that profile's own scope.
-        with _session_profile_runtime_scope({"profile_home": profile_home}, hydrate_secrets=False):  # ty: ignore[unresolved-reference]  # rebound from server.py
+        # The profile's plugins load first (right after a restart none has), in that profile's own scope with
+        # its external secrets: a plugin whose ``register()`` misses one stays unloaded.
+        with _session_profile_runtime_scope({"profile_home": profile_home}, hydrate_secrets=True):  # ty: ignore[unresolved-reference]  # rebound from server.py
             refusal = folder_pick_refusal(backend)
         if refusal:
             raise ValueError(refusal)

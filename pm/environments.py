@@ -56,6 +56,21 @@ def install_state_dir(project_root: Path) -> Path:
     return named_install_state_dir() or installs_root() / install_key(project_root)
 
 
+def user_choices_dir(project_root: Path) -> Path:
+    """Where the user's opt-outs of an install live: its state folder, except for a Store (MSIX) app.
+
+    A Store payload's path carries the version, so every update starts a new install key. The
+    environments must not carry over (``hermes_cli.plugin_deps_rebuild``), but what the user refused
+    belongs to the app: one folder per package family, which updates and state cleanup leave alone.
+    """
+    if os.name == "nt" and named_install_state_dir() is None:
+        from hermes_platform.resolver.windows_package import package_family_name, package_full_name
+
+        if full_name := package_full_name(str(project_root), os.environ):
+            return installs_root() / package_family_name(full_name).casefold()
+    return install_state_dir(project_root)
+
+
 # Present while a dependency generation is being built. A build a kill interrupts (SIGKILL, a
 # container stop) keeps it, and the collector reclaims that generation on its next run instead
 # of after the one-day grace a finished one gets (hermes_cli.runtime_state.collect_generations).

@@ -14,6 +14,7 @@ import {
 import { getHermesConfigRecord, type HermesConfigRecord, retainConfigReadOrigin, saveHermesConfig } from '@/hermes'
 import { usePortalPresentation } from '@/store/shell-presentation'
 
+import { takeBootConfig } from './boot-language'
 import { EN_CATALOG } from './catalog'
 import {
   DEFAULT_LOCALE,
@@ -47,7 +48,10 @@ const defaultConfigClient: I18nConfigClient = {
 
     // Merged defaults make an unset language indistinguishable from saved English.
     // Older backends ignore the option and keep returning English as before.
-    return getHermesConfigRecord(undefined, { includeDefaults: false })
+    const read = () => getHermesConfigRecord(undefined, { includeDefaults: false })
+
+    // The Webapp already made the first of these reads while the app was downloading.
+    return takeBootConfig()?.then(early => early ?? read()) ?? read()
   },
   saveConfig: config => {
     if (typeof window === 'undefined' || !window.hermesDesktop?.api) {

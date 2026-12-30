@@ -96,6 +96,19 @@ def _route(route: dict[str, str] | None) -> dict[str, str]:
     return dict(route) if route else model_route(None, None)
 
 
+def cache_owner_identity(provider: Any, base_url: Any, model: Any) -> str:
+    """Opaque identity of the cache owner behind one request: the clock's (provider, normalized
+    base URL, model) route key, hashed. The exported route collapses every local or custom
+    endpoint to one label, so two endpoints sharing it are still two caches: a switch between
+    them is a route change, not a shortfall on one cache. Compared in-process only, never exported."""
+    from hashlib import sha256
+
+    from hermes_cli.route_identity import normalize_route_base_url
+
+    key = "\x00".join((str(provider or ""), normalize_route_base_url(str(base_url or "")), str(model or "")))
+    return sha256(key.encode("utf-8", "replace")).hexdigest()[:32]
+
+
 # ---- per-turn cost and waste (runtime state; caller holds session.lock) ------------------------
 
 @dataclass
@@ -184,6 +197,9 @@ class SessionEfficiency:
     # prompt (an unmarked volatile tail was never cached and is not lost cache).
     cache_covered: int = 0
     cache_route: dict[str, str] | None = None
+    # The actual cache owner the last sample came from (see cache_owner_identity): the exported
+    # route label collapses local/custom endpoints, so their switches must not compare baselines.
+    cache_owner: str = ""
     cache_ended_ns: int = 0
     # Piece digests of the last answered primary request, and of the one in flight.
     prefix_answered: tuple | None = None
@@ -230,14 +246,17 @@ class SessionEfficiency:
 
     def observe_cache(
         self, route: dict[str, str], usage: Any, started_ns: int, ended_ns: int, *, expected: bool,
+        owner: str | None = None,
     ) -> str | None:
         """A primary read short of the cache coverage the previous response proved on the same
         route is a break Hermes did not announce (``expected``: Hermes already counted the cause).
         The baseline is that coverage (previous read plus write tokens), not the whole prompt: a
         deliberately unmarked tail was never cached and cannot be newly lost. A read of zero is a
         miss; a non-zero read short by more than max(5k, 10% of the coverage) is a partial
-        rewrite; a gap past the cache TTL is plain expiry. Unreported counters, a known constant
-        floor, or contradictory provider totals never update the baseline."""
+        rewrite; a gap past the cache TTL is plain expiry. ``owner`` is the actual cache owner
+        behind the exported route label (see cache_owner_identity): a different owner is a route
+        change, never a shortfall on one cache. Unreported counters, a known constant floor, or
+        contradictory provider totals never update the baseline."""
         if not isinstance(usage, dict):
             return None
         if usage.get("cache_reported") is False or usage.get("prompt_reported") is False:
@@ -249,10 +268,12 @@ class SessionEfficiency:
             return None
         write = 0 if usage.get("cache_write_reported") is False else (_int(usage.get("cache_write_tokens")) or 0)
         covered = read + write
-        prev_covered, prev_route, prev_ended = self.cache_covered, self.cache_route, self.cache_ended_ns
+        owner_key = owner or ""
+        prev_covered, prev_route, prev_owner, prev_ended = (
+            self.cache_covered, self.cache_route, self.cache_owner, self.cache_ended_ns)
         self.cache_read, self.cache_covered = read, covered
-        self.cache_route, self.cache_ended_ns = route, ended_ns
-        if expected or not prev_covered or prev_route != route:
+        self.cache_route, self.cache_owner, self.cache_ended_ns = route, owner_key, ended_ns
+        if expected or not prev_covered or prev_route != route or prev_owner != owner_key:
             return None
         idle_s = (started_ns - prev_ended) / 1e9
         if read == 0:

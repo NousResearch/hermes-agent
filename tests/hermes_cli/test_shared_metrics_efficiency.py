@@ -315,6 +315,52 @@ def test_partial_shortfall_respects_threshold_ttl_route_expected_and_coverage_ga
                               expected=False) is None
 
 
+@pytest.mark.usefixtures("direct_runtime")
+def test_partial_shortfall_compares_the_cache_owner_not_just_the_route_label(tmp_path):
+    """Two local endpoints share the exported label (custom/custom) and are still two caches:
+    switching from one to the other is a route change, not a shortfall on one cache."""
+    base = {"session_id": "s1", "task_id": "t1", "provider": "custom"}
+    first = {**base, "api_request_id": "r0", "model": "alpha", "base_url": "http://127.0.0.1:11111/v1"}
+    second = {**base, "api_request_id": "r1", "model": "beta", "base_url": "http://127.0.0.1:22222/v1"}
+    assert contract.model_call_fields(first) == contract.model_call_fields(second) == {"model": "custom",
+                                                                                        "provider": "custom"}
+    lifecycle.invoke_hook("pre_llm_call", **base, model="alpha", platform="cli")
+    lifecycle.invoke_hook("pre_api_request", **first)
+    lifecycle.invoke_hook("post_api_request", **first, usage=_prompt_usage(200_000, 180_000))
+    lifecycle.invoke_hook("pre_api_request", **second)
+    lifecycle.invoke_hook("post_api_request", **second, usage=_prompt_usage(50_000, 17_101))
+    relay_shared_metrics.finish_task_run(session_id="s1", task_id="t1", platform="cli", result={"completed": True})
+
+    assert _rows(tmp_path, "hermes.cache_break.count") == []
+
+
+@pytest.mark.usefixtures("direct_runtime")
+def test_partial_shortfall_on_one_owner_survives_a_switch_and_a_return(tmp_path):
+    """An unchanged owner still reports its true partial, a switch to another owner reports
+    nothing, and once back on the first owner its fresh coverage is the new baseline."""
+    base = {"session_id": "s1", "task_id": "t1", "provider": "custom"}
+    alpha = {**base, "model": "alpha", "base_url": "http://127.0.0.1:11111/v1"}
+    beta = {**base, "model": "beta", "base_url": "http://127.0.0.1:22222/v1"}
+    requests = [
+        (alpha, _prompt_usage(200_000, 180_000)),  # warm read: alpha coverage 180,000
+        (alpha, _prompt_usage(250_000, 17_101)),  # same owner: true partial -> one row
+        (beta, _prompt_usage(50_000, 2_000)),  # other owner: a shortfall vs alpha is not one
+        (alpha, _prompt_usage(50_000, 100_000)),  # back on alpha: beta's baseline is not alpha's
+        (alpha, _prompt_usage(150_000, 17_101)),  # same owner again: alpha's 100,000 coverage lost
+    ]
+    lifecycle.invoke_hook("pre_llm_call", **base, model="alpha", platform="cli")
+    for i, (request, usage) in enumerate(requests):
+        request = {**request, "api_request_id": f"r{i}"}
+        lifecycle.invoke_hook("pre_api_request", **request)
+        lifecycle.invoke_hook("post_api_request", **request, usage=usage)
+    relay_shared_metrics.finish_task_run(session_id="s1", task_id="t1", platform="cli", result={"completed": True})
+
+    assert _rows(tmp_path, "hermes.cache_break.count") == sorted([
+        (_dims(model="custom", provider="custom", cause="provider_reported_shortfall",
+               prefix_diverged_at="unknown"), 2),
+    ])
+
+
 @pytest.mark.parametrize(("provider", "api_mode", "first_raw", "second_raw"), [
     ("anthropic", "anthropic_messages",
      {"input_tokens": 20_000, "output_tokens": 500, "cache_read_input_tokens": 180_000,

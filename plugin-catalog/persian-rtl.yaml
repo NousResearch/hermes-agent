@@ -1,0 +1,16 @@
+name: persian-rtl
+repo: https://github.com/hghorbani77/hermes-persian-rtl
+sha: 77b919038ea097e74a6eb88cc1c69cc0b037b06c
+subdir: ""
+title: Persian RTL
+description: 'Complete Persian (Farsi) localization for Hermes Desktop: full UI language pack, bundled Vazirmatn/Shabnam/Sahel/Arad fonts with an in-settings switcher, page-aware RTL layout (chat stays LTR with the menu pinned left and status bar pinned right; other pages use native RTL), runtime translation of hardcoded strings, Persian system notifications, and the Persian-keyboard @ fix. Desktop-only (desktop/plugin.js); no agent tools, hooks, middleware or env vars.'
+maintainer: hghorbani77
+tier: community
+category: desktop
+version: "2.0.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

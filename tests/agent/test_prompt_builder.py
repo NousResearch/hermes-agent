@@ -615,6 +615,21 @@ class TestBuildContextFilesPrompt:
         assert "From uppercase" in result
         assert "From lowercase" not in result
 
+    def test_claude_md_loads_from_the_repo_root_when_started_in_a_subfolder(self, tmp_path):
+        """A repo with only CLAUDE.md gets the AGENTS.md chain rule; any AGENTS.md on the path still wins."""
+        package = tmp_path / "repo" / "packages" / "api"
+        package.mkdir(parents=True)
+        (tmp_path / "CLAUDE.md").write_text("ABOVE-REPO")
+        (tmp_path / "repo" / ".git").mkdir()
+        (tmp_path / "repo" / "CLAUDE.md").write_text("ROOT-RULES")
+        (package / "CLAUDE.md").write_text("API-RULES")
+        result = build_context_files_prompt(cwd=str(package), skip_soul=True)
+        assert 0 < result.index("ROOT-RULES") < result.index("API-RULES")
+        assert "ABOVE-REPO" not in result
+        (tmp_path / "repo" / "AGENTS.md").write_text("AGENTS-RULES")
+        result = build_context_files_prompt(cwd=str(package), skip_soul=True)
+        assert "AGENTS-RULES" in result and "ROOT-RULES" not in result
+
     @pytest.mark.require_symlinks
     @pytest.mark.parametrize("rel", [".hermes.md", "AGENTS.md", "CLAUDE.md", ".cursorrules", ".cursor/rules/team.mdc"])
     def test_context_file_loads_only_when_it_resolves_inside_the_project(self, tmp_path, rel):

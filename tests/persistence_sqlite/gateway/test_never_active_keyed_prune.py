@@ -74,6 +74,23 @@ class TestSelector:
         found = store.routing.never_active_keyed_sessions(older_than_days=30)
         assert [r.session_id for r in found] == ["junk-old"]
 
+    def test_source_narrows_the_selection(self, db, store):
+        _insert(db, "tg-old", age_days=45)
+        _insert(db, "dc-old", age_days=45, source="discord")
+        found = store.routing.never_active_keyed_sessions(older_than_days=30, source="discord")
+        assert [r.session_id for r in found] == ["dc-old"]
+        assert store.routing.never_active_keyed_sessions(older_than_days=30, source="slack") == ()
+
+    def test_cli_dry_run_lists_only_the_named_source(self, db, store, capsys):
+        from argparse import Namespace
+        from hermes_cli import sessions_cmd
+        _insert(db, "tg-old", age_days=45)
+        _insert(db, "dc-old", age_days=45, source="discord")
+        args = Namespace(older_than=None, dry_run=True, yes=False, source="discord")
+        sessions_cmd._prune_never_active_keyed(type("Persistence", (), {"routing": store.routing})(), args)
+        out = capsys.readouterr().out
+        assert "dc-old" in out and "tg-old" not in out and "from source 'discord'" in out
+
     def test_ignores_row_inside_the_age_floor(self, db, store):
         _insert(db, "junk-young", age_days=3)
         assert store.routing.never_active_keyed_sessions(older_than_days=30) == ()

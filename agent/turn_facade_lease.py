@@ -29,6 +29,8 @@ _REASON_LEASE_LOST = "session turn lease lost"
 LEASE_TTL_SECONDS = 300.0
 LEASE_WAIT_SECONDS = 1800.0
 STOPPED_BEFORE_START = "Stopped before this turn started. Your message was not processed."
+# ``turn_exit_reason`` of such a turn: no agent wrote its user row, so its host does.
+STOPPED_BEFORE_START_EXIT = "stopped_before_start"
 # SessionDB's default write patience: a renewal waits this long for the write lock, never past the authority.
 _REFRESH_WRITE_PATIENCE_S = 20.0
 # Headroom before expiry for one BEGIN IMMEDIATE blocked in the writer's 1s busy handler, plus jitter.
@@ -636,6 +638,8 @@ def _lease_not_acquired_result(agent, session_id: str, conversation_history, *, 
         }
         if hard_interrupted:
             result["_hard_interrupted"] = True
+            if not waited:  # another process's running turn owns the transcript tail: nothing goes in it
+                result.update(turn_exit_reason=STOPPED_BEFORE_START_EXIT, agent_persisted=False)
         if getattr(agent, "_interrupt_message", None):
             result["interrupt_message"] = agent._interrupt_message
         # The finalizer never runs on this early return; clear so a cached agent doesn't

@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useMemo } from 'react'
 
 import { $apiRequestScope } from '@/api/client'
-import type { DesktopConnectionKind } from '@/global'
+import type { DesktopConnectionKind, DesktopConnectionsRegistry } from '@/global'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { useListKeeper, useObjectKeeper } from '@/lib/keep-identical'
@@ -166,6 +166,22 @@ function useMachineLabel(owner: string | null) {
   )
 }
 
+/** Whether a machine is still saved. A roster refresh can lag a removal or fail; only the registry
+ *  tells a removed machine from an unreachable one. Before the registry loads, every machine counts. */
+export function savedConnectionFilter(registry: DesktopConnectionsRegistry | null) {
+  const saved = registry && new Set(registry.connections.map(connection => connection.id))
+
+  return (id: null | string | undefined) => !saved || !id || id === 'local' || saved.has(id)
+}
+
+/** The machines the sidebar gives a section: the saved ones, or in a second window its own machine
+ *  alone (that window's Pinned chats still span machines, so rows use `savedConnectionFilter`). */
+export function sidebarConnectionFilter(registry: DesktopConnectionsRegistry | null) {
+  const pinned = secondaryWindowOwnerRoute()?.connectionId
+
+  return pinned ? (id: null | string | undefined) => id === pinned : savedConnectionFilter(registry)
+}
+
 export function useSimplifiedAgents(sessions: SessionInfo[]) {
   const profiles = useStore($profiles)
   const roster = useStore($fleetRoster)
@@ -180,9 +196,8 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
 
   // Rebuilt only when an input that can change the roster, its chats or its order moves: typing in
   // search re-renders the sidebar without re-bucketing every session into every agent.
-  const pinnedConnectionId = secondaryWindowOwnerRoute()?.connectionId ?? null
-
   const { agentsById, sessionsByAgent } = useMemo(() => {
+    const allowed = sidebarConnectionFilter(registry)
     const agents = new Map<string, SimplifiedAgent>()
     // The machine's own name only, without the localized generic title the label fallback shows:
     // an untitled default agent must read as Hermes on a machine with no real name yet.
@@ -197,7 +212,7 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
       })
 
     for (const agent of roster?.agents ?? []) {
-      if (pinnedConnectionId && agent.connectionId !== pinnedConnectionId) {
+      if (!allowed(agent.connectionId)) {
         continue
       }
 
@@ -266,7 +281,7 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
     for (const session of sessions) {
       const sessionConnectionId = session.connection_id || profileOwner
 
-      if (pinnedConnectionId && sessionConnectionId !== pinnedConnectionId) {
+      if (!allowed(sessionConnectionId)) {
         continue
       }
 
@@ -316,7 +331,6 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
     machineOrder,
     metaAll,
     owner,
-    pinnedConnectionId,
     profiles,
     registry,
     roster,

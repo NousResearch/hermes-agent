@@ -9,7 +9,7 @@ description: "The native Hermes desktop app and browser Webapp — chat with str
 
 The Hermes desktop app is a native app built around the **same** agent you get from the CLI and the gateway: same config, same API keys, same sessions, same skills, same memory. It drives the same Hermes Agent core through a graphical workspace. Everything you configure in the terminal carries over, and everything you do in the app shows up back in the CLI.
 
-It runs on **macOS (Apple Silicon), Windows, and Linux**. Packaged bundles cover macOS (DMG/ZIP) and Windows (Microsoft Store and `.appinstaller` MSIX). Linux AppImages are built on canary and opt-in `--with linux` stable releases, but no download page lists them yet. [Platform Support](../getting-started/platform-support.md) lists the OS versions each bundle requires and the installers to use on other systems.
+It runs on **macOS (Apple Silicon), Windows, and Linux**. Packaged bundles cover macOS (DMG/ZIP) and Windows (Microsoft Store and `.appinstaller` MSIX). Linux AppImages come with [Canary](../getting-started/updating.md#canary-nightly-builds) and with Stable releases that include Linux. [Platform Support](../getting-started/platform-support.md) lists the OS versions each bundle requires and the installers to use on other systems.
 
 :::tip[Which interface is which?]
 Hermes ships several front ends that all talk to the same agent and share state:
@@ -62,7 +62,10 @@ stays visible when sessions are hidden. Sessions appear only in Chats; other glo
 use that space, and returning to Chats preserves your sidebar visibility preference.
 
 Enabled plugins that contribute pages appear beneath Routines in the rail.
-Select a page to open it; use the Plugins tab in Capabilities to manage plugin settings. Pinned chats
+Select a page to open it; when you return to Chats you land back in the conversation you left,
+on the same machine and agent. If you were working in a split or a stacked tab, Chats brings that
+conversation back to the front for as long as its tab is open; a tab you closed stays closed, and
+choosing a different chat replaces it. Use the Plugins tab in Capabilities to manage plugin settings. Pinned chats
 live in Pinned and are not duplicated under their agents; pinned rows show the agent name, while
 rows under an agent show age.
 Drag the line under Pinned (or focus it and use the arrow keys, Home and End) to give Pinned more or
@@ -112,7 +115,7 @@ For a named agent, run `hermes -p work webapp`. Agents served by the default gat
 ### How local sign-in and sessions work
 
 - **One-use launch links:** On loopback (`127.0.0.1`), `hermes webapp` mints a link valid for 60 seconds and a single use. The browser exchanges it for a tab-scoped sign-in that survives reloads and gateway restarts. Opening a bare URL or a fresh tab shows sign-in instructions until you run `hermes webapp` again. **New Window**, profile windows, and session pop-outs pass their own one-use links automatically.
-- **OS-level link protection:** On Linux, the gateway verifies that the browser connection belongs to your OS user. On Windows, the link travels only in the browser launcher's command line, which other standard users cannot read. On macOS, BSDs, and illumos, `hermes webapp` writes the link to an owner-only HTML file in the gateway home's `webapp` folder so the launcher only sees a file path.
+- **OS-level link protection:** On Linux, the gateway verifies that the browser connection belongs to your OS user, or to the login you ran `hermes webapp` from: if you SSH in as yourself with a tunnel and switch to the user that runs Hermes with `su` or `sudo`, the link opens through your tunnel (when Linux recorded your login, as SSH logins on most distributions do). Any other user's connection is refused, and the page says so. On Windows, the link travels only in the browser launcher's command line, which other standard users cannot read. On macOS, BSDs, and illumos, `hermes webapp` writes the link to an owner-only HTML file in the gateway home's `webapp` folder so the launcher only sees a file path.
 - **Headless / SSH / WSL:** When `hermes webapp` cannot open a browser (`--no-open`, SSH on BSDs/illumos, or WSL where the Windows browser connects through WSL's relay), it prints the one-use link instead. On macOS over SSH, a browser may open on the Mac's local display; run `hermes webapp --no-open` to print the link in your terminal. Keep printed links private until used.
 - **Signing out (`hermes webapp --sign-out`):** Closes all active Webapp sockets (including Agent Screen viewers), invalidates one-use links, and signs out every browser authenticated through the sign-in gate. Account tokens stored in browser cookies work on the Webapp only as that browser login (the gateway refuses them as standalone bearer tokens, query tokens, or refresh tokens), so signing out ends them completely. Native Hermes apps that signed in on their own stay signed in.
 - **Deployment session tokens:** When `HERMES_DASHBOARD_SESSION_TOKEN` is provisioned and the `session-token` provider is enabled, that token is also accepted on its own as a bearer token, in the `X-Hermes-Session-Token` header (used by Desktop on REST), or on a WebSocket URL. See [Deployment session token](./features/webapp-auth.md#deployment-session-token).
@@ -341,6 +344,8 @@ Changing any of these values invalidates only that agent's disk-discovery cache 
 
 With **Group by → Projects**, each project row previews its three most recent sessions. A project with more ends in a **Show all N sessions** row that expands the rest in place; the sidebar menu's **Show all sessions** toggle removes the preview cap for every project at once.
 
+In Advanced mode, a new chat's composer carries a **project tab** on its top-left edge. It shows the project and folder the chat will start in. Open it to search your projects, create one (name and folder), open a folder (which joins the project that already holds it, or makes a new one named after it), or choose **No project**. The list, and the folders you browse, are those of the machine and agent the chat is for. Choosing keeps the message you were writing. The tab leaves with the first message: it never moves a chat that has started. It sets where the agent starts working, not what it may reach. Use approvals or a sandboxed terminal backend for that.
+
 To reorder projects, drag a project row onto another, or use **Move up** / **Move down** in the project's menu. The order is saved per agent.
 
 #### Choosing a model
@@ -356,6 +361,8 @@ The **microphone** is dictation; hover it and the other voice toggles fan out ab
 - **Mid-chat switches reset the prompt cache.** Switching the model inside a live chat means the next message re-reads the whole conversation at full input price (provider prompt caches are keyed to the model). Fine occasionally; on a long chat, a fresh chat on the new model is often cheaper than bouncing back and forth.
 
 #### Subagent models and limits
+
+If Desktop can’t refresh a running subagent’s status, **Subagent updates delayed** shows how long updates have been delayed. Desktop retries automatically while the pane is visible, backing off to once a minute. Select **Refresh** to try immediately. A delay doesn’t mean the subagent has stopped.
 
 Open **Settings → Model → Subagents** to choose a delegated agent's provider and model and adjust its turn limit, concurrency, timeout, and reasoning effort. Provider and model dropdowns have separate labeled rows, with controls aligned to the right on wide windows and stacked below their labels on narrow windows. The catalog and saved changes belong to the agent selected under **Applies to**.
 
@@ -514,7 +521,7 @@ desktop:
     - "--js-flags=--expose-gc"
 ```
 
-The pre-window reader is a small YAML subset, not the full parser the rest of Hermes uses, because it has to run before the app loads anything. Other indentations are valid YAML but are ignored here; when that happens the app logs `desktop.electron_flags / desktop.renderer_max_old_space_mb were ignored` at startup and launches with Chromium's defaults.
+The pre-window reader is a small YAML subset, not the full parser the rest of Hermes uses, because it has to run before the app loads anything. Comments and blank lines are fine, but other indentations are valid YAML that this reader ignores. When that happens the app logs `desktop.electron_flags / desktop.renderer_max_old_space_mb were ignored` at startup and launches without them, so the window still gets `--heap-growing-percent=50`.
 
 ### Settings & onboarding
 
@@ -651,7 +658,7 @@ chats decide who replies: [Agents](./bot-mode.md).
 - **Session-list overhaul** — a reworked session list with archiving and general session hygiene to keep the list manageable as it grows.
 - **Search sessions by id** — find a specific session directly by its id.
 - **Concurrent multi-agent sessions** — run sessions across multiple [agents](./profiles.md) at the same time, and reference a session in another agent with cross-agent `@session` links.
-- **Export / import an agent** — share a whole setup as a single file. **⌘K → Export agent…** (or right-click an agent square in the rail) writes a `.tar.gz` with skills, memory, persona, crons, plugins, and settings; API keys are stripped. Exporting from the desktop also bundles your appearance and interface — skin, light/dark mode, custom themes, the agent's rail color, and your window layout — so an imported agent arrives looking the way the sender had it. Import via **⌘K → Import agent…** or the button beside the rail's **+**; it applies the overlay and drops you into the new agent. The same archive works with `/backup export` / `/backup import` in chat and `hermes profile export` / `import` from a shell. See [Export and import an agent file](./profile-distributions.md#export-and-import-a-profile-file).
+- **Export / import an agent** — share a whole setup as a single file. **⌘K → Export agent…** (or right-click an agent square in the rail) writes a `.tar.gz` with skills, memory, persona, crons, plugins, and settings; API keys are stripped. Exporting from the desktop also bundles your appearance and interface — skin, light/dark mode, custom themes, the agent's rail color, and your window layout — so an imported agent arrives looking the way the sender had it. Import via **⌘K → Import agent…** or the button beside the rail's **+**; it applies the overlay and drops you into the new agent. An export is saved on the computer you are using, whichever machine the agent runs on; a large agent can take minutes to pack. An import creates the agent on this device: to add one to another machine, run `hermes profile import` there. The same archive works with `/backup export` / `/backup import` in chat and `hermes profile export` / `import` from a shell. See [Export and import an agent file](./profile-distributions.md#export-and-import-a-profile-file).
 
 ## Updating
 
@@ -1118,7 +1125,7 @@ clearing the entry — the latch resets and the next boot dials fresh.
 
 The build downloads the Electron runtime (~114&nbsp;MB) from `github.com/electron/electron/releases`. If the installer hangs on the **Build desktop app** step with the live output repeating `retrying attempt=…`, GitHub is being blocked or throttled on your network (firewall, proxy, or region).
 
-The build does not fall back to a mirror on its own and does not retry a failed download: a build that fails for any reason leaves the previous app untouched (stage-and-swap, see [Updating](../getting-started/updating.md#what-happens-during-an-update)), the update itself fails, and `hermes desktop --build-only --force-build` (or the next `hermes update`) runs the build again. If the failure was a corrupt cached Electron zip, delete it from `@electron/get`'s cache (`~/.cache/electron/` on Linux, `~/Library/Caches/electron/` on macOS, `%LOCALAPPDATA%\electron\Cache` on Windows) before rebuilding. `@electron/get` SHASUM-checks every download, but the checksums come from the same host, so a mirror you point it at is trusted for both.
+The build does not fall back to a mirror on its own and does not retry a failed download: a build that fails for any reason leaves the previous app untouched (stage-and-swap, see [Updating](../getting-started/updating.md#what-happens-during-an-update)), the update itself fails, and `hermes desktop --build-only --force-build` (or the next `hermes update`) runs the build again. If the failure was a corrupt cached Electron zip, delete it from `@electron/get`'s cache (`~/.cache/electron/` on Linux, `~/Library/Caches/electron/` on macOS, `%LOCALAPPDATA%\electron\Cache` on Windows) before rebuilding. The Electron zip is checked against the SHA-256 list inside the lock-pinned `electron` npm package, so a mirror has to serve the original release files. If yours serves its own Electron build on purpose, set `electron_use_remote_checksums=1` (lower case) as well: the checksums then come from the mirror, which is trusted for both.
 
 To **use a mirror** (e.g. a corporate one, or `npmmirror.com`, the de-facto Electron community mirror), set `ELECTRON_MIRROR` before installing or rebuild manually — the build honors it and never overrides one you've set:
 

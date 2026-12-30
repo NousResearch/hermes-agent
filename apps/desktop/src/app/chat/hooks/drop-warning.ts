@@ -1,3 +1,5 @@
+import { clipEndUnits, clipUnits } from '@hermes/shared/text-clip'
+
 /** A drop item the composer could not attach: what was dropped, and why when it is known. */
 export interface DropFailure {
   name: string
@@ -20,7 +22,7 @@ function middleEllipsis(text: string, max: number): string {
 
   const head = Math.ceil((max - 1) / 2)
 
-  return `${text.slice(0, head)}…${text.slice(text.length - (max - 1 - head))}`
+  return `${clipUnits(text, head)}…${clipEndUnits(text, max - 1 - head)}`
 }
 
 function failureText({ name, reason }: DropFailure, maxName = Infinity, joined = false): string {

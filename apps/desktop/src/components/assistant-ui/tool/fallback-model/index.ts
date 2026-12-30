@@ -2,6 +2,7 @@ import { stripAnsi } from '@hermes/shared/ansi'
 
 import { type ToolTitleKey, translateNow } from '@/i18n'
 import { connectorOutcomeUnknown } from '@/lib/connector-tools'
+import { diffFileHeaderRows } from '@/lib/diff-file-headers'
 import { normalizeExternalUrl } from '@/lib/external-link'
 import { isLocalFilesystemImageTarget, mediaKind } from '@/lib/media'
 import { shellCopy } from '@/lib/shell-copy'
@@ -10,6 +11,7 @@ import { capitalize, firstStringField, normalize } from '@/lib/text'
 import { CONNECTION_CARD_KEY, isCardTool, isFileEditTool, isSilentTool } from '@/lib/tool-render-class'
 import { envelopeErrorText, toolResultRecord } from '@/lib/tool-result-metadata'
 import { extractToolErrorMessage, formatToolResultSummary } from '@/lib/tool-result-summary'
+import { formatServiceToolLabels, hermesNativeToolLabels } from '@/lib/tool-service-logo'
 
 import { skillActivityTitle } from '../skill-activity'
 
@@ -23,7 +25,9 @@ import {
   isRecord,
   numberValue,
   parseMaybeObject,
-  unwrapToolPayload
+  toolCallBlocked,
+  unwrapToolPayload,
+  withRefusalFields
 } from './format'
 import { findFirstUrl, hostnameOf, looksLikePath, looksLikeUrl } from './targets'
 import type {
@@ -54,13 +58,19 @@ export interface DiffLineStats {
 }
 
 export function countDiffLineStats(diff: string): DiffLineStats {
+  const lines = diff.split('\n')
+  const headers = diffFileHeaderRows(lines)
   let added = 0
   let removed = 0
 
-  for (const line of diff.split('\n')) {
-    if (line.startsWith('+') && !line.startsWith('+++')) {
+  for (const [index, line] of lines.entries()) {
+    if (headers.has(index)) {
+      continue
+    }
+
+    if (line.startsWith('+')) {
       added += 1
-    } else if (line.startsWith('-') && !line.startsWith('---')) {
+    } else if (line.startsWith('-')) {
       removed += 1
     }
   }
@@ -272,6 +282,32 @@ function toolMeta(name: string): ToolMeta {
       pendingAction: translateNow(`assistant.tool.titles.${name}.pendingAction`),
       icon: meta.icon,
       tone: meta.tone
+    }
+  }
+
+  const hermesLabels = hermesNativeToolLabels(name)
+
+  if (hermesLabels) {
+    return {
+      done: hermesLabels.done,
+      failed: titleForTool(name),
+      icon: 'tools',
+      pending: hermesLabels.pending,
+      pendingAction: translateNow('assistant.tool.actions.running'),
+      tone: 'agent'
+    }
+  }
+
+  const serviceLabels = formatServiceToolLabels(name)
+
+  if (serviceLabels) {
+    return {
+      done: serviceLabels.done,
+      failed: serviceLabels.failed,
+      icon: 'tools',
+      pending: serviceLabels.pending,
+      pendingAction: translateNow('assistant.tool.actions.running'),
+      tone: 'default'
     }
   }
 
@@ -680,6 +716,15 @@ function extractSearchResults(result: unknown, limit = 6): SearchResultRow[] {
 }
 
 function toolErrorText(part: ToolPart, result: Record<string, unknown>): string {
+  // A refused approval carries one sentence for the person ("You denied this
+  // command — it did not run."); the model-facing "BLOCKED: … Do NOT retry"
+  // text stays in the raw payload, as in the CLI (agent/display.py).
+  const userSummary = typeof result.user_summary === 'string' ? result.user_summary.trim() : ''
+
+  if (userSummary) {
+    return userSummary
+  }
+
   const extractedError = extractToolErrorMessage(part.result)
 
   if (part.isError) {
@@ -922,19 +967,21 @@ function fallbackDetailText(args: unknown, result: unknown): string {
   const argContext = contextValue(args)
   const resultContext = contextValue(result)
 
-  if (resultContext && resultContext !== argContext) {
-    return resultContext
-  }
-
-  if (argContext) {
-    return argContext
-  }
-
   if (result !== undefined) {
-    return formatToolResultSummary(result) || minimalValueSummary(result)
+    if (resultContext && resultContext !== argContext) {
+      return resultContext
+    }
+
+    const fromResult = formatToolResultSummary(result) || minimalValueSummary(result)
+
+    if (fromResult) {
+      return fromResult
+    }
+
+    return resultContext || ''
   }
 
-  return formatToolResultSummary(args) || minimalValueSummary(args)
+  return argContext || formatToolResultSummary(args) || minimalValueSummary(args)
 }
 
 function cronScalar(value: unknown): string {
@@ -1478,6 +1525,23 @@ function cronRowTitle(part: ToolPart, args: Record<string, unknown>): ToolTitleP
   }
 }
 
+// The verb a terminal/execute_code row leads with. A call an approval or guard
+// refused never ran, so it never reads "Ran".
+function shellAction(part: ToolPart): string {
+  if (toolCallBlocked(part)) {
+    return translateNow('assistant.tool.actions.blocked')
+  }
+
+  const code = part.toolName === 'execute_code'
+  const pending = part.result === undefined
+
+  if (pending) {
+    return translateNow(code ? 'assistant.tool.actions.runningCode' : 'assistant.tool.actions.running')
+  }
+
+  return translateNow(code ? 'assistant.tool.actions.ranCode' : 'assistant.tool.actions.ran')
+}
+
 function dynamicTitle(
   part: ToolPart,
   args: Record<string, unknown>,
@@ -1557,10 +1621,7 @@ function dynamicTitle(
     const command = shellCommand(args)
 
     if (command) {
-      const action =
-        part.toolName === 'execute_code'
-          ? verb(translateNow('assistant.tool.actions.runningCode'), translateNow('assistant.tool.actions.ranCode'))
-          : verb(translateNow('assistant.tool.actions.running'), translateNow('assistant.tool.actions.ran'))
+      const action = shellAction(part)
 
       return titledAction(
         action,
@@ -1608,7 +1669,21 @@ export function toolPreviewOutcome(part: ToolPart): { previewTarget: string; sta
   }
 }
 
-export function buildToolView(part: ToolPart, inlineDiff: string): ToolView {
+function resolveBaseToolTitle(part: ToolPart, meta: ToolMeta, status: ToolStatus): string {
+  if (part.result === undefined) {
+    return meta.pending
+  }
+
+  // Over-budget memory refusals stay amber — don't claim "Saved".
+  if (part.toolName === 'memory' && status !== 'success') {
+    return translateNow('assistant.tool.memoryWriteNoted')
+  }
+
+  return status === 'error' && meta.failed ? meta.failed : meta.done
+}
+
+export function buildToolView(call: ToolPart, inlineDiff: string): ToolView {
+  const part = withRefusalFields(call)
   const argsRecord = parseMaybeObject(part.args)
   const resultRecord = toolResultRecord(part)
   const meta = toolMeta(canonicalTool(part.toolName))
@@ -1616,16 +1691,7 @@ export function buildToolView(part: ToolPart, inlineDiff: string): ToolView {
   // Skip residual error-heuristic text once status is success (stale isError
   // envelope over a landed memory write would otherwise foul the subtitle).
   const error = status === 'success' ? '' : toolErrorText(part, resultRecord)
-  // Over-budget memory refusals stay amber — don't claim "Saved".
-  const memoryMissed = part.toolName === 'memory' && part.result !== undefined && status !== 'success'
-
-  const baseTitle =
-    part.result === undefined
-      ? meta.pending
-      : memoryMissed
-        ? translateNow('assistant.tool.memoryWriteNoted')
-        : meta.done
-
+  const baseTitle = resolveBaseToolTitle(part, meta, status)
   const titleParts = dynamicTitle(
     part,
     argsRecord,

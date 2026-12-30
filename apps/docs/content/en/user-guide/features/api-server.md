@@ -153,7 +153,10 @@ identity there, such as a fresh request or a retry whose identity was pruned, is
 with `not_found`.
 
 A Chat Completions request without `X-Hermes-Session-Id` derives its session from the
-system prompt and first user message. A deleted session's id is never reused, so a new
+system prompt and first user message, plus `X-Hermes-Session-Key` when it is sent: two
+users with different keys get separate sessions even when their chats open the same way.
+Without either header, chats that open the same way share one session.
+A deleted session's id is never reused, so a new
 conversation that opens like a deleted one gets a new session, and its later turns land
 on that same session, including after a restart. An exact keyed retry of a turn from the
 deleted conversation is not moved; it replays as described above.
@@ -783,10 +786,10 @@ External UIs can manage Hermes sessions over REST without standing up the dashbo
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/sessions` | List sessions (paginated — `limit`, `offset`, `source`, `include_children`) |
+| `GET` | `/api/sessions` | List sessions (paginated — `limit`, `offset`, `source`, `include_children`). Each row carries the shared read state: `unread` and the `last_read_at` watermark (`null` = never tracked, read; `0` = marked unread), the watermark the Dashboard and Desktop read |
 | `POST` | `/api/sessions` | Create an empty session |
 | `GET` | `/api/sessions/{id}` | Read session metadata |
-| `PATCH` | `/api/sessions/{id}` | Update title or `end_reason` |
+| `PATCH` | `/api/sessions/{id}` | Update title, `end_reason`, `pinned`, `archived`, `hidden`, or `unread` (`false` stamps `last_read_at` now, `true` marks it unread) |
 | `DELETE` | `/api/sessions/{id}` | Delete a session |
 | `GET` | `/api/sessions/{id}/messages` | Message history for a session. `include_compacted=true` also returns the turns a context compaction archived (default: live transcript only). `inline_images=false` renders image attachments as `[image]` placeholders instead of inline data URIs — the transcript travels in kilobytes, for clients reading over a network |
 | `POST` | `/api/sessions/{id}/fork` | Branch the session via the session store's lineage (matches CLI `/branch` semantics) |
@@ -1016,4 +1019,4 @@ In Open WebUI, add each as a separate connection. The model dropdown shows `alic
 
 The API server also serves as the backend for **gateway proxy mode**. When another Hermes gateway instance is configured with `GATEWAY_PROXY_URL` pointing at this API server, it forwards all messages here instead of running its own agent. This enables split deployments — for example, a Docker container handling Matrix E2EE that relays to a host-side agent.
 
-See [Matrix Proxy Mode](../messaging/matrix.md#proxy-mode-e2ee-on-macos) for the full setup guide.
+See [Matrix Proxy Mode](../messaging/matrix.md#proxy-mode-matrix-adapter-in-a-separate-environment) for the full setup guide.

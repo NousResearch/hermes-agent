@@ -45,6 +45,10 @@ export interface ApprovalCopy {
     title: string
     partial: string
   }
+  spend: {
+    title: string
+    timedOutSystemLine: string
+  }
   schedule: {
     title: string
     allowSession: string

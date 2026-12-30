@@ -609,7 +609,7 @@ class TestAnthropicAdapterMultimodal:
 
 class TestCompressorScreenshotPruning:
     def _make_compressor(self):
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
         # Minimal constructor — _prune_old_tool_results doesn't need a real client.
         c = ContextCompressor.__new__(ContextCompressor)
         return c

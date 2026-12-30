@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from agent.context_references import inert_references
 from agent.i18n import t
 from gateway.platforms.base import SendResult
 
@@ -32,6 +33,12 @@ def files_not_the_senders(message: Any, replied_to: Any, snapshot_files: list, r
     forwarded one (a snapshot names no author). They are cached with a path note, never inlined."""
     replied_author_id = getattr(getattr(replied_to, "author", None), "id", None)
     return snapshot_files + ([] if replied_author_id == message.author.id else replied_files)
+
+
+def snapshot_text(parts: list[str]) -> str:
+    """A forward's text, which stands in for the sender's empty message. The original's author wrote it
+    (a snapshot names none), so its ``@`` references stay literal."""
+    return inert_references("\n".join(parts))
 
 
 def replied_files_for_turn(client: Any, replied_to: Any) -> tuple[list, bool]:
@@ -291,7 +298,7 @@ class DiscordMediaMixin:
                             continue
                         files.append(_discord_mod.File(local_path, filename=os.path.basename(local_path)))
                     else:
-                        if not is_safe_url(image_url):
+                        if not await asyncio.to_thread(is_safe_url, image_url):
                             logger.warning("[%s] Blocked unsafe image URL in batch", self.name)
                             continue
                         # Download to BytesIO so it renders inline
@@ -505,9 +512,10 @@ class DiscordMediaMixin:
         ``fallback(metadata)`` is the base-adapter URL send (``error_metadata`` after download failure)."""
         from plugins.platforms.discord.adapter import _prompt_target_id, _read_url_image_with_redirect_guard, discord, is_safe_url
 
-        if not self._client:
+        safe = self._client and await asyncio.to_thread(is_safe_url, url)  # ty: ignore[missing-attribute]  # set by DiscordAdapter
+        if not self._client:  # also when a disconnect landed during the check
             return SendResult(success=False, error="Not connected")
-        if not is_safe_url(url):
+        if not safe:
             logger.warning("[%s] Blocked unsafe %s URL during Discord send_%s", self.name, kind, kind)
             return await fallback(metadata)
         try:

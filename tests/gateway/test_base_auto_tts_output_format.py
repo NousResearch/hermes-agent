@@ -12,6 +12,7 @@ voice bubble). The fix passes an explicit output path from
 
 import asyncio
 import json
+import os
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -146,3 +147,22 @@ async def test_failed_voice_reply_is_explained_once_per_failure_streak():
     notices = [sent["content"] for sent in adapter.sent if sent["content"] != "reply text"]
     assert notices == ["Voice reply failed: ElevenLabs TTS error (HTTP 401): Invalid API key"] * 2
     assert adapter.play_tts.await_count == 1
+
+
+# #80386: Docker sets HERMES_WRITE_SAFE_ROOT to the home; auto-TTS output must land inside it.
+@pytest.mark.parametrize("home_inside_root", [True, False])
+def test_auto_tts_path_is_writable_under_write_safe_root(tmp_path, monkeypatch, home_inside_root):
+    from agent.file_safety import is_write_denied
+    from gateway.platforms.base import build_auto_tts_output_path
+
+    root = tmp_path / "opt" / "data"
+    home = root if home_inside_root else tmp_path / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_WRITE_SAFE_ROOT", str(root))
+
+    path = build_auto_tts_output_path("telegram")
+
+    assert os.path.realpath(path).startswith(os.path.realpath(root) + os.sep)
+    assert not is_write_denied(path)

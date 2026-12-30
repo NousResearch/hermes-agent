@@ -88,6 +88,7 @@ import { makeSessionInfo } from '@/test/session-info'
 import { AGENT_CHAT_CAP } from './portal/agent-chat-cap'
 import { PortalSidebar } from './portal/portal-sidebar'
 import { $sessionListPinDragging } from './reorderable-list'
+import { useAgentSidebar } from './use-agent-sidebar'
 import { $simplifiedPinnedRows } from './use-simplified-pin-writes'
 
 vi.mock('@/plugins/hermes-bots/roster-actions', () => ({ openRosterBot: vi.fn(async () => true) }))
@@ -500,8 +501,18 @@ describe('Portal sidebar', () => {
       const menu = await screen.findByRole('menu')
       expect([/Rename/, /Archive/, /Delete/].some(name => within(menu).queryByRole('menuitem', { name }))).toBe(false)
       fireEvent.click(within(menu).getByRole('menuitem', { name: 'Unpin' }))
-      await waitFor(() => expect(update).toHaveBeenCalledWith('twin', 'PATCH', { pinned: false },
-        { connectionId: 'local', profile: 'default' }))
+      await waitFor(() =>
+        expect(update).toHaveBeenCalledWith(
+          'twin',
+          'PATCH',
+          { pinned: false },
+          { connectionId: 'local', profile: 'default' },
+          undefined,
+          undefined,
+          undefined,
+          expect.objectContaining({ shouldRetry: expect.any(Function) })
+        )
+      )
     } finally {
       update.mockRestore()
     }
@@ -1019,7 +1030,11 @@ describe('Portal sidebar', () => {
         'cached',
         'PATCH',
         { pinned: true },
-        { connectionId: 'local', profile: 'default' }
+        { connectionId: 'local', profile: 'default' },
+        undefined,
+        undefined,
+        undefined,
+        expect.objectContaining({ shouldRetry: expect.any(Function) })
       )
     )
     await act(async () => {
@@ -1053,6 +1068,43 @@ describe('Portal sidebar', () => {
     expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
   })
 
+  it('pages every messaging chat in when two connections reach the same machine', async () => {
+    const page = (limit: number) =>
+      ['local', 'office'].flatMap(connection_id =>
+        Array.from({ length: Math.min(limit, 350) }, (_, i) =>
+          makeSessionInfo({ connection_id, id: `tg-${i}`, last_active: 1_000 - i, source: 'telegram' })
+        )
+      )
+
+    $messagingSessions.set(page(100))
+    $messagingTruncated.set(true)
+    vi.spyOn(apiClient, 'hermesApi').mockImplementation(async ({ path }) => {
+      const limit = Number(new URL(path, 'https://example.test').searchParams.get('limit'))
+
+      return { profile_totals: { default: 350 }, sessions: page(limit), total: 350 } as never
+    })
+    const actions = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
+    mount({ onLoadMoreMessaging: actions.result.current.loadMoreMessagingForPlatform })
+    const { result } = renderHook(
+      () => {
+        const { loadMoreMessagingForPlatform } = useSessionListActions({ profileScope: ALL_PROFILES })
+        const props = { onLoadMoreMessaging: loadMoreMessagingForPlatform, onLoadMoreSessions: noop }
+
+        return useAgentSidebar(props as unknown as ComponentProps<typeof PortalSidebar>)
+      },
+      { wrapper: ({ children }) => <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider> }
+    )
+    const hasMore = () => result.current.agents.agents.some(agent => result.current.agentHasMore(agent))
+
+    // Bounded: a page that adds nothing must fail the count below, not spin.
+    for (let clicks = 0; hasMore() && clicks < 10; clicks++) {
+      await act(async () => result.current.loadMore())
+    }
+
+    expect(new Set($messagingSessions.get().map(row => row.id)).size).toBe(350)
+    expect(hasMore()).toBe(false)
+  })
+
   it('starts a separate chat from an agent row without opening its canonical chat or settings', () => {
     mount()
     fireEvent.click(
@@ -1084,7 +1136,11 @@ describe('Portal sidebar', () => {
           'pinned',
           'PATCH',
           { pinned: false },
-          expect.objectContaining({ profile: 'research' })
+          expect.objectContaining({ profile: 'research' }),
+          undefined,
+          undefined,
+          undefined,
+          expect.objectContaining({ shouldRetry: expect.any(Function) })
         )
       )
     } finally {
@@ -1151,7 +1207,8 @@ describe('Portal sidebar', () => {
           url: 'https://user:secret@alpha.example:9137/private?token=hidden',
           tokenSet: false,
           tokenPreview: null
-        }
+        },
+        { id: 'b', kind: 'remote', label: 'Beta', tokenSet: false, tokenPreview: null }
       ]
     })
     $fleetRoster.set({

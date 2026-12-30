@@ -294,12 +294,16 @@ from tests._fixtures.pooled_hooks import (
 from tests._fixtures.pooled_state_reset import (
     capture_initial_singletons_before_test,
     install_importorskip_stub_guard,
+    install_logger_table_snapshots,
+    loaded_module,
     register_seeded_version_info,
     reset_test_state_after_teardown,
 )
+from tests._fixtures.quarantine_hooks import apply_quarantine_filter
 
 register_seeded_version_info(_SEEDED_VERSION_INFO)
 install_importorskip_stub_guard()
+install_logger_table_snapshots()
 
 
 @pytest.hookimpl(hookwrapper=True, trylast=True)
@@ -911,7 +915,7 @@ def _reset_hosted_room_task_progress():
     generation-1 writes dropped as stale (``task_progress(...) == {}``).
     """
     yield
-    mod = sys.modules.get("tui_gateway.hosted_room_member_activity")
+    mod = loaded_module("tui_gateway.hosted_room_member_activity")
     if mod is not None:
         with mod._progress_lock:
             mod._progress.clear()
@@ -1522,6 +1526,7 @@ def pytest_runtest_setup(item):
             )
 
 
+@pytest.hookimpl(trylast=True)  # Quarantine must see only the items selected by -k/-m.
 def pytest_collection_modifyitems(config, items):
     """Apply host-OS gating, then skip ``requires_wal`` where WAL is unusable.
 
@@ -1534,6 +1539,7 @@ def pytest_collection_modifyitems(config, items):
     skip is diagnosable rather than mysterious.
     """
     _reject_contradictory_platform_marks(items)
+    apply_quarantine_filter(config, items)
 
     # platforms() gating: skip items whose specs exclude this host. The skip
     # markers (not -m expressions) are the authoritative host filter on

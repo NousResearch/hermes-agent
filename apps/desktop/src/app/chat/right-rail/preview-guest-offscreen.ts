@@ -19,6 +19,7 @@ import { type RefObject, useCallback, useEffect, useState } from 'react'
 
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { $parkedTreePanes } from '@/components/pane-shell/tree/parked-panes'
+import { previewTabMachine } from '@/store/preview-captures'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 
 export interface OffscreenGuest {
@@ -80,9 +81,10 @@ export function usePreviewGuestOffscreen(webviewRef: RefObject<null | OffscreenG
     const id = guestId(webviewRef.current)
 
     if (id !== null) {
+      window.hermesDesktop?.setPreviewGuestMachine?.(id, previewTabMachine(tabId ?? ''))
       window.hermesDesktop?.setPreviewGuestHidden?.(id, hidden)
     }
-  }, [attachedId, hidden, webviewRef])
+  }, [attachedId, hidden, tabId, webviewRef])
 
   useEffect(() => {
     const webview = webviewRef.current

@@ -65,6 +65,8 @@ interface GuestPage {
   /** Refused by the user; the page does not ask for it again. */
   blocked: Set<PreviewCapture>
   inUse: Set<PreviewCapture>
+  /** The machine of the agent whose tab this is, told once, before the page can ask for anything. */
+  machine?: string
   /** The window that shows the page. Kept, because a destroyed guest throws when asked for it. */
   owner: WebContents
   /** The first one not `granting` is on screen; the rest wait their turn. */
@@ -78,11 +80,13 @@ interface GuestPage {
 const MEDIA_KINDS: Record<string, PreviewCapture> = { audio: 'microphone', video: 'camera' }
 
 const pages = new Map<WebContents, GuestPage>()
-/** Per profile jar and site, in memory only: gone when the app quits. */
+/** Per profile jar, then machine and site, in memory only: gone when the app quits. */
 const allowed = new WeakMap<Session, Map<string, Set<PreviewCapture>>>()
 let nextId = 0
 
-const allowedFor = (session: Session, origin: string) => allowed.get(session)?.get(origin)
+/** The same agent name on two machines is two agents, although they share one jar. */
+const siteKey = (guest: WebContents, origin: string) => `${pages.get(guest)?.machine ?? ''} ${origin}`
+const allowedFor = (guest: WebContents, origin: string) => allowed.get(guest.session)?.get(siteKey(guest, origin))
 
 /** Chromium's own idea of a page nobody on the way could have changed. */
 function isTrustworthy({ hostname, protocol }: URL): boolean {
@@ -105,7 +109,7 @@ function captureState(guest: WebContents, requester: string | undefined, kind: P
     return 'denied'
   }
 
-  return allowedFor(guest.session, origin)?.has(kind) ? 'granted' : 'prompt'
+  return allowedFor(guest, origin)?.has(kind) ? 'granted' : 'prompt'
 }
 
 /** One answer counts for every tab of the site, so every page that read its state looks again. */
@@ -167,7 +171,8 @@ async function grant(guest: WebContents, page: GuestPage, request: CaptureReques
 
   if (granted) {
     const sites = allowed.get(guest.session) ?? new Map<string, Set<PreviewCapture>>()
-    allowed.set(guest.session, sites.set(request.origin, new Set([...(sites.get(request.origin) ?? []), ...request.kinds])))
+    const site = siteKey(guest, request.origin)
+    allowed.set(guest.session, sites.set(site, new Set([...(sites.get(site) ?? []), ...request.kinds])))
   }
 
   page.site = request.origin
@@ -180,7 +185,7 @@ async function grant(guest: WebContents, page: GuestPage, request: CaptureReques
 /** One answer may cover what else the page is waiting for. */
 function settleWaiting(guest: WebContents, page: GuestPage): void {
   for (const waiting of page.requests.filter(request => !request.granting)) {
-    waiting.wants = waiting.kinds.filter(kind => !allowedFor(guest.session, waiting.origin)?.has(kind))
+    waiting.wants = waiting.kinds.filter(kind => !allowedFor(guest, waiting.origin)?.has(kind))
 
     if (waiting.kinds.some(kind => page.blocked.has(kind))) {
       settle(page, waiting, false)
@@ -213,7 +218,7 @@ function requestCapture(
     return
   }
 
-  const wants = kinds.filter(kind => !allowedFor(guest.session, origin)?.has(kind))
+  const wants = kinds.filter(kind => !allowedFor(guest, origin)?.has(kind))
   const request = { answers: [callback], granting: false, id: ++nextId, kinds, origin, wants }
   page.requests.push(request)
 
@@ -304,6 +309,14 @@ export function watchPreviewGuestPermissions(guest: WebContents, askSystem: Syst
 const pageOf = (sender: WebContents, guest: undefined | WebContents) =>
   guest && guest.hostWebContents === sender ? pages.get(guest) : undefined
 
+export function notePreviewGuestMachine(sender: WebContents, guest: undefined | WebContents, machine: unknown): void {
+  const page = pageOf(sender, guest)
+
+  if (page && typeof machine === 'string') {
+    page.machine ??= machine
+  }
+}
+
 /** The user's answer from the window that shows `guest`; null means the prompt was never seen. */
 export function answerPreviewPermission(
   sender: WebContents,
@@ -341,7 +354,7 @@ export function stopPreviewCapture(sender: WebContents, guest: undefined | WebCo
     return
   }
 
-  page.inUse.forEach(kind => allowedFor(guest.session, origin)?.delete(kind))
+  page.inUse.forEach(kind => allowedFor(guest, origin)?.delete(kind))
   tellWatching()
 
   // A page must not be able to hold on to the camera by refusing to be left.

@@ -8,6 +8,7 @@ import {
   answerPreviewPermission,
   installPreviewGuestPermissionPolicy,
   isPreviewGuestPermissionAllowed,
+  notePreviewGuestMachine,
   type PreviewPermissionEvent,
   stopPreviewCapture,
   watchPreviewGuestPermissions
@@ -335,5 +336,20 @@ describe('camera and microphone', () => {
     expect(tab.ask(['video'])).toHaveBeenCalledExactlyOnceWith(false)
     expect(tab.check('video')).toBe(false)
     expect(tab.frame().reads()).toBe('denied')
+  })
+
+  it('asks again for the same agent name on another machine, which shares the jar', async () => {
+    const jar = fakeSession()
+    const [here, there, alsoHere] = [openTab({ jar }), openTab({ jar }), openTab({ jar })]
+    notePreviewGuestMachine(here.sender, here.guest, 'local')
+    notePreviewGuestMachine(there.sender, there.guest, 'server')
+    notePreviewGuestMachine(alsoHere.sender, alsoHere.guest, 'local')
+    here.ask(['video'])
+    await here.answer(true)
+
+    expect(alsoHere.check('video')).toBe(true)
+    expect(there.check('video')).toBe(false)
+    expect(there.ask(['video'])).not.toHaveBeenCalled()
+    expect(there.last()?.request).toMatchObject({ origin: SITE, wants: ['camera'] })
   })
 })

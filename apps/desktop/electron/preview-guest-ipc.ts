@@ -7,6 +7,7 @@ import { readPreviewGuestFrame } from './preview-guest-frames'
 import { notePreviewGuestHidden } from './preview-guest-offscreen'
 import {
   answerPreviewPermission,
+  notePreviewGuestMachine,
   type PreviewCapture,
   stopPreviewCapture,
   watchPreviewGuestPermissions
@@ -85,6 +86,10 @@ export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => ()
       id,
       credentials ? { password: String(credentials.password), username: String(credentials.username) } : null
     )
+  )
+
+  ipcMain.on('hermes:preview-guest-machine', (event, webContentsId: unknown, machine: unknown) =>
+    notePreviewGuestMachine(event.sender, webContents.fromId(Number(webContentsId)) ?? undefined, machine)
   )
 
   ipcMain.handle('hermes:preview-permission:answer', (event, webContentsId: unknown, id: unknown, allow: unknown) =>

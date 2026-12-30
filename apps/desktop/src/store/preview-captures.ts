@@ -2,6 +2,9 @@ import { atom } from 'nanostores'
 
 import type { PreviewCapture } from '../../electron/preview-guest-permissions'
 
+import { previewTabInAnyProfile } from './preview'
+import { chatMachine } from './preview-ownership'
+
 export type CaptureUse = 'both' | PreviewCapture
 
 export interface PageCapture {
@@ -33,6 +36,13 @@ export function setPageCaptureSeen(capture: PageCapture, seen: boolean): void {
   const others = without($unseenCaptures.get(), capture.tabId)
 
   $unseenCaptures.set(seen ? others : [...others, capture])
+}
+
+/** The machine of the agent that owns `tabId`; its chat decides once there is one (`onOtherMachine`). */
+export function previewTabMachine(tabId: string): string {
+  const tab = previewTabInAnyProfile(tabId)
+
+  return (tab?.sessionId && chatMachine(tab.sessionId)) || tab?.connectionId?.trim() || 'local'
 }
 
 /** The page is in a call: letting it go to save memory would hang up. */

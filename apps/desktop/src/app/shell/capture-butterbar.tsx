@@ -17,7 +17,7 @@ function CaptureNotice({ capture: { site, stop, tabId, use } }: { capture: PageC
   const navigate = useNavigate()
 
   return (
-    <li className="flex min-w-0 items-center gap-1">
+    <li className="flex min-w-0 items-center gap-1" title={copy.captureAway[use](site)}>
       <Codicon className="shrink-0" name={captureIcon(use)} size="0.8125rem" />
       <span className="truncate">{copy.captureAway[use](site)}</span>
       <Button

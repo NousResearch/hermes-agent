@@ -359,31 +359,20 @@ class TestCommandOutputTruncation:
             "params": {**COMMAND_EXEC_COMPLETED["params"], "item": item},
         }
 
-    def test_large_output_is_truncated(self) -> None:
-        from tools.results import get_max_bytes
+    @pytest.fixture(autouse=True)
+    def pin_output_budget(self, monkeypatch):
+        monkeypatch.setattr("tools.results.get_max_bytes", lambda: 20)
 
-        max_chars = get_max_bytes()
-        huge = "x" * (max_chars * 3)
-        p = CodexEventProjector()
-        tool = p.project(self._make_notif(huge)).messages[1]
-        assert tool["role"] == "tool"
-        # Truncated well below the original, near the configured cap.
-        assert len(tool["content"]) < len(huge)
-        assert len(tool["content"]) <= max_chars + 200  # + notice overhead
-        assert "OUTPUT TRUNCATED" in tool["content"]
+    @pytest.mark.parametrize("output", ["hello\nworld\n", "界" * 20])
+    def test_output_within_character_budget_is_unchanged(self, output) -> None:
+        tool = CodexEventProjector().project(self._make_notif(output)).messages[1]
+        assert json.loads(tool["content"]) == {"exit_code": 0, "output": output}
 
-    def test_small_output_not_truncated(self) -> None:
-        p = CodexEventProjector()
-        tool = p.project(self._make_notif("hello\nworld\n")).messages[1]
-        assert json.loads(tool["content"]) == {"exit_code": 0, "output": "hello\nworld\n"}
-
-    def test_truncation_preserves_nonzero_exit_status(self) -> None:
-        from tools.results import get_max_bytes
-
-        huge = "e" * (get_max_bytes() * 3)
-        p = CodexEventProjector()
-        tool = p.project(self._make_notif(huge, exit_code=2)).messages[1]
-        # Exit status is attached after truncation, so it is never cut off.
-        payload = json.loads(tool["content"])
-        assert payload["exit_code"] == 2
-        assert "OUTPUT TRUNCATED" in payload["output"]
+    @pytest.mark.parametrize("head, tail", [
+        ("abcdefgh", "lmnopqrstuvw"),
+        ("一二三四五六七八", "가나다라마바사아자차카타"),
+    ])
+    def test_truncation_preserves_head_tail_and_exit_status(self, head, tail) -> None:
+        tool = CodexEventProjector().project(self._make_notif(head + "XYZ" + tail, exit_code=2)).messages[1]
+        notice = "\n\n... [OUTPUT TRUNCATED - 3 chars omitted out of 23 total] ...\n\n"
+        assert json.loads(tool["content"]) == {"exit_code": 2, "output": head + notice + tail}

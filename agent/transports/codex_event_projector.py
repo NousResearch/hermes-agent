@@ -16,7 +16,10 @@ from typing import Any, Callable, Optional
 
 
 def _truncate_command_output(output: str) -> str:
-    """Cap projected command output to the configured tool-output limit.
+    """Keep the configured number of output characters across the head and tail.
+
+    The truncation notice and the JSON exit-status envelope are added outside
+    this character budget.
 
     Codex app-server runs shell commands through its own runtime, so command
     output is projected here rather than passing through

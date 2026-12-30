@@ -33,6 +33,7 @@ from tools.mcp.auth.storage import HermesTokenStorage, _get_token_dir, _model_js
 from tools.mcp.call_failures import _TOOL_CALL_REJECTIONS
 from tools.mcp.missing_scope import insufficient_scope
 from tools.mcp.models import _sanitize_error
+from utils.urls import base_url_origin
 
 logger = logging.getLogger(__name__)
 
@@ -192,6 +193,16 @@ def _metadata_issuer(context: Any) -> str | None:
     meta = getattr(context, "oauth_metadata", None)
     issuer = getattr(meta, "issuer", None) if meta is not None else None
     return (str(issuer).rstrip("/") or None) if issuer else None
+
+
+def _served_by_advertised_server(auth_server_url: str | None, response_url: str) -> bool:
+    """Whether *response_url* is on the advertised server's origin, or is its https upgrade: http to https
+    on the same host, both on their default ports. The MCP SDK follows discovery redirects by the same rule
+    (``mcp.shared._httpx_utils._within_origin``, private there)."""
+    advertised, served = base_url_origin(str(auth_server_url or "")), base_url_origin(response_url)
+    scheme, host, port = advertised
+    return bool(host) and (served == advertised
+                           or ((scheme, port) == ("http", 80) and served == ("https", host, 443)))
 
 
 def metadata_issued_by_origin(metadata: Any, auth_server_url: str | None, response: Any) -> bool:
@@ -864,6 +875,10 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         one server but applies only on the legacy no-PRM path, or the ``{tenantid}`` template of a known
         Entra multi-tenant endpoint (see ``entra_issuer_template_matches``, Sentinel #132730).
 
+        These spellings count only in a document the advertised server itself served: from its origin, or
+        from the https upgrade of an http origin (see ``_served_by_advertised_server``). The exact discovery
+        URL is not required, because the SDK follows redirects within those limits.
+
         The SDK validates inside its Step 2 loop right after reading the response, so the document is
         installed on the context here and the SDK is handed an empty 204: ``handle_auth_metadata_response``
         reads that as "stop trying", leaving the installed document in place. ``auth_server_url`` is left
@@ -882,6 +897,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         oidc_appended = f"{str(advertised_server or '').rstrip('/')}/.well-known/openid-configuration"
         if not (any(request_path == base or request_path.startswith(f"{base}/") for base in _ASM_DISCOVERY_PATHS)
                 or (req is not None and str(req.url) == oidc_appended)):
+            return response
+        if not _served_by_advertised_server(advertised_server, str(response.url)):
             return response
 
         from mcp.shared.auth import OAuthMetadata

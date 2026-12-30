@@ -792,3 +792,95 @@ def test_configured_client_record_keeps_its_mark_through_the_auth_method_rewrite
     srv.connect(held)  # its first read is the rewritten record; it signs in again
     assert srv.token_posts == [("https://as1.example.com", "configured", True)] * 2
     assert HermesTokenStorage("coerced").configured_client_issuer("configured") == "https://as1.example.com"
+
+
+_ENTRA_COMMON = "https://login.microsoftonline.com/common/v2.0"
+_ENTRA_TEMPLATE = "https://login.microsoftonline.com/{tenantid}/v2.0"
+
+
+class _MetadataElsewhereServer(_MovingAuthServer):
+    """``_MovingAuthServer`` that can point its challenge at a metadata document of another origin, and whose
+    authorization server can redirect to its metadata over https or serve only OpenID Connect's appended URL."""
+
+    COPY_PATH, OTHER = "/.well-known/oauth-authorization-server/copy", "https://other.example.com"
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.copy_origin = ""
+        self.redirects_metadata = self.oidc_appended_only = False
+
+    def _document(self, server: str):
+        return self.httpx2.Response(200, json={
+            "issuer": self.metadata_issuer, "authorization_endpoint": f"{server}/authorize",
+            "token_endpoint": f"{server}/token", "registration_endpoint": f"{server}/register",
+            "response_types_supported": ["code"], "code_challenge_methods_supported": ["S256"]})
+
+    def _handle(self, request):
+        response, url = self.httpx2.Response, urlsplit(str(request.url))
+        if self.copy_origin and str(request.url) == f"{self.copy_origin}{self.COPY_PATH}":
+            return self._document(self.OTHER)
+        if self.copy_origin and url.netloc == "mcp.example.com":
+            if url.path.startswith("/.well-known/"):
+                return response(500)
+            return response(401, headers={"WWW-Authenticate": f'Bearer resource_metadata="{self.copy_origin}{self.COPY_PATH}"'})
+        if self.redirects_metadata and url.path == "/.well-known/oauth-authorization-server":
+            return response(308, headers={"Location": f"https://{url.netloc}{url.path}/"})
+        if self.redirects_metadata and url.path == "/.well-known/oauth-authorization-server/":
+            return self._document(f"{url.scheme}://{url.netloc}")
+        if self.redirects_metadata and url.path == "/mcp" and self.current.startswith("http://") and (
+                request.headers.get("authorization") == f"Bearer at-https://{urlsplit(self.current).netloc}"):
+            return response(200, json={"ok": True})
+        if self.oidc_appended_only and url.path.endswith("/.well-known/openid-configuration"):
+            path = url.path.removesuffix("/.well-known/openid-configuration")
+            return self._document(f"{url.scheme}://{url.netloc}{path}") if path else response(404)
+        if self.oidc_appended_only and url.path.startswith("/.well-known/o") and url.netloc != "mcp.example.com":
+            return response(404)
+        return super()._handle(request)
+
+
+@pytest.mark.parametrize(("advertised", "issuer", "copy_origin"), [
+    pytest.param("https://as1.example.com/", "https://as1.example.com", "https://mcp.example.com", id="root_slash"),
+    pytest.param(_ENTRA_COMMON, _ENTRA_TEMPLATE, "https://mcp.example.com", id="tenant_template"),
+    pytest.param("https://as1.example.com/", "https://as1.example.com", "http://as1.example.com", id="https_to_http"),
+    pytest.param("http://as1.example.com/", "http://as1.example.com", "https://as1.example.com:8443", id="another_port")])
+def test_refresh_stays_at_the_advertised_server_when_another_origin_serves_metadata(
+        hermes_home, monkeypatch, advertised, issuer, copy_origin) -> None:
+    """A tolerated issuer spelling counts only in a document the advertised server itself served."""
+    from mcp.client.auth.exceptions import OAuthFlowError
+    srv = _MetadataElsewhereServer(hermes_home, monkeypatch)
+    srv.refresh_tokens, srv.current, srv.metadata_issuer = True, advertised, issuer
+    held = _without_redirect_iss(srv.provider())
+    srv.connect(held)
+    server = advertised.rstrip("/")
+    assert str(held.context.oauth_metadata.token_endpoint) == f"{server}/token"
+
+    srv.copy_origin = copy_origin
+    with pytest.raises(OAuthFlowError, match="HTTP 500"):  # the resource's own metadata is down for now
+        srv.connect(held)
+    srv.copy_origin = ""
+    held.context.token_expiry_time = time.time() - 1
+    srv.connect(held)
+    assert srv.token_posts == [(server, "configured", True)] * 2
+    assert srv.grants == ["authorization_code", "refresh_token"]
+    assert str(HermesTokenStorage(srv.name).load_oauth_metadata().token_endpoint) == f"{server}/token"
+
+
+@pytest.mark.parametrize(("advertised", "issuer", "served"), [
+    pytest.param("https://as1.example.com", "https://as1.example.com/", None, id="root_slash_in_document"),
+    pytest.param("https://as1.example.com/", "https://as1.example.com", "redirects_metadata", id="root_slash_redirected"),
+    pytest.param("http://as1.example.com/", "http://as1.example.com", "redirects_metadata", id="root_slash_redirected_to_https"),
+    pytest.param("http://as1.example.com", "http://as1.example.com/", "redirects_metadata",
+                 id="root_slash_in_document_redirected_to_https"),
+    pytest.param(_ENTRA_COMMON, _ENTRA_TEMPLATE, "oidc_appended_only", id="tenant_template_appended_url")])
+def test_metadata_the_advertised_server_serves_signs_in_and_refreshes(
+        hermes_home, monkeypatch, advertised, issuer, served) -> None:
+    srv = _MetadataElsewhereServer(hermes_home, monkeypatch)
+    srv.refresh_tokens, srv.current, srv.metadata_issuer = True, advertised, issuer
+    if served:
+        setattr(srv, served, True)
+    srv.connect(_without_redirect_iss(srv.provider()))
+    srv.expire_tokens()
+    srv.connect()  # a restarted process
+    # a document reached over https names https endpoints
+    assert srv.token_posts == [(advertised.rstrip("/").replace("http://", "https://"), "configured", True)] * 2
+    assert srv.grants == ["authorization_code", "refresh_token"]

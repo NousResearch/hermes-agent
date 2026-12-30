@@ -1,8 +1,8 @@
 """Who may write a gateway service definition (systemd unit, launchd plist).
 
 A service definition pins the ``HERMES_HOME`` its gateway runs with. Service names are derived from the
-home (bare / profile name / path hash), and two homes can still resolve to the same name: a custom root's
-``<root>/profiles/<name>`` takes the same ``hermes-gateway-<name>`` unit as ``~/.hermes/profiles/<name>``.
+home (bare / profile name / path hash). Before custom roots were disambiguated, a custom root's
+``<root>/profiles/<name>`` used the same unit as a native profile of the same name.
 Every gateway boot refreshes "its" unit, so a scratch or E2E gateway started from such a home rewrote the
 real install's unit to point at the scratch directory, and the real gateway failed on its next restart.
 
@@ -13,6 +13,7 @@ refuse the same way. ``hermes gateway install --force-unit-path`` is the explici
 
 from __future__ import annotations
 
+import hashlib
 import os
 import plistlib
 import sys
@@ -26,6 +27,15 @@ from xml.parsers.expat import ExpatError
 from hermes_cli.gateway_launcher_viability import refuse_unbootable_launcher_write
 from hermes_cli.gateway_service_writes import UNKNOWN_ACCOUNT, refuse_unknown_unit_account
 from hermes_cli.gateway_systemd_unit_text import account_ids, installed_unit_account
+
+
+def profile_service_suffix(name: str, root: Path, native_homes: set[Path]) -> str:
+    """Return the service suffix for a named profile or the root itself (empty name)."""
+    root = root.resolve()
+    if root in native_homes:
+        return name
+    digest = hashlib.sha256(str(root).encode()).hexdigest()[:8]
+    return f"{name}-{digest}" if name else digest
 
 
 def pinned_home(definition_path: Path) -> str | None:

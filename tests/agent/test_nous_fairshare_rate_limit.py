@@ -34,7 +34,7 @@ def turn(tmp_path, monkeypatch):
             return httpx.Response(200, headers={"content-type": "text/event-stream"},
                                   text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
         return httpx.Response(429, headers={"Retry-After": str(run.retry_after)}, json={
-            "status": 429, "message": "This model is at its fair-share limit.", "reason": "rate_limited",
+            **run.reset, "status": 429, "message": "This model is at its fair-share limit.", "reason": "rate_limited",
             "retry_after": run.retry_after, "alternates": ["a/one:free", "b/two:free"],
             "upgrade_url": "https://portal.example/upgrade"})
 
@@ -47,8 +47,9 @@ def turn(tmp_path, monkeypatch):
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", serve)
     monkeypatch.setattr(turn_api_error, "compute_error_backoff", no_sleep)
 
-    def run(platform="desktop", retry_after=835, provider="nous", **kwargs):
+    def run(platform="desktop", retry_after=835, provider="nous", resets_in_seconds=None, **kwargs):
         run.retry_after = retry_after
+        run.reset = {} if resets_in_seconds is None else {"resets_in_seconds": resets_in_seconds}
         agent = AIAgent(provider=provider, model=LIMITED, base_url=NAMED, api_key=key, session_id="s", quiet_mode=True,
                         platform=platform, skip_context_files=True, skip_memory=True, enabled_toolsets=[],
                         save_trajectories=False, **kwargs)
@@ -76,6 +77,14 @@ def test_an_unattended_run_or_a_short_limit_waits(turn, platform, retry_after):
 def test_an_opted_in_wait_is_kept(turn, tmp_path):
     (tmp_path / "config.yaml").write_text("fallback:\n  min_switch_reset_seconds: 900\n", encoding="utf-8")
     assert len(turn()[2]) == 2
+
+
+def test_explicit_reset_keeps_the_configured_wait_despite_a_long_retry_after(turn, tmp_path):
+    (tmp_path / "config.yaml").write_text("fallback:\n  min_switch_reset_seconds: 600\n", encoding="utf-8")
+    fallback = {"provider": "nous", "model": "c/three", "base_url": NAMED, "api_key": "k"}
+    _, asked, waits = turn(retry_after=835, resets_in_seconds=120, fallback_model=[fallback])
+    assert asked == [LIMITED] * 3
+    assert len(waits) == 2
 
 
 def test_a_configured_fallback_still_answers(turn):

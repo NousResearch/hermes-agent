@@ -1537,7 +1537,10 @@ def compute_error_backoff(
     return wait_time
 
 
-def long_cooldown_ends_turn(agent: Any, api_error: Exception, base_url: Any) -> bool:
+def long_cooldown_ends_turn(
+    agent: Any, api_error: Exception, base_url: Any, *,
+    reason: Optional[FailoverReason] = None, reset_at: Optional[float] = None,
+) -> bool:
     """True when an attended session on the free model, or on a Nous model at its fair-share limit, meets
     a cooldown longer than a person sits through: a 600 s retry met a second 429 while its 1069 s window
     ran, so the caller ends the attempt cycle now (fallback, or the reset time and the ways forward).
@@ -1553,7 +1556,7 @@ def long_cooldown_ends_turn(agent: Any, api_error: Exception, base_url: Any) -> 
         return False
     return on_free_model(agent, base_url) or (
         _fair_share_refusal(agent.provider, api_error) is not None
-        and not switch_deferred_by_reset(agent, FailoverReason.rate_limit, time.time() + cooldown))
+        and not switch_deferred_by_reset(agent, reason, reset_at))
 
 
 def _fair_share_refusal(provider: Any, api_error: Exception) -> Optional[dict[str, Any]]:

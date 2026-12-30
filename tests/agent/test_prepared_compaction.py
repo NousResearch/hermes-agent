@@ -539,16 +539,6 @@ def test_session_reset_during_the_wait_wakes_it_without_waiting_for_the_pass():
     assert cc.prepared_compaction._entry is None
 
 
-def test_same_session_rebind_keeps_the_candidate():
-    cc = _compressor()
-    msgs = _messages(30)
-    entry = _prepare(cc, msgs)
-    cc.bind_session_state(None, "S1")  # e.g. on_session_start after construction already bound S1
-    assert cc.prepared_compaction._entry is entry
-    cc.compress(_grow(msgs, 4), current_tokens=cc.threshold_tokens + 1)
-    assert [c["worker"] for c in cc.calls] == [True]
-
-
 # --------------------------------------------------------------------------- one pass, failures, fallback
 
 

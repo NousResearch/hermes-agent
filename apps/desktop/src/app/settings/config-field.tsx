@@ -271,6 +271,12 @@ function ListField({
   const normalizedValue = Array.isArray(value) ? value.join(', ') : String(value ?? '')
   const [draft, setDraft] = useState(normalizedValue)
   const focusedRef = useRef(false)
+  // The saved value can change while a confirmation is open.
+  const savedRef = useRef(normalizedValue)
+
+  useLayoutEffect(() => {
+    savedRef.current = normalizedValue
+  }, [normalizedValue])
 
   useEffect(() => {
     if (!focusedRef.current) {
@@ -286,7 +292,7 @@ function ListField({
     // nothing re-syncs the draft: put it back here instead of showing a value that was never kept.
     void onChange(parsed)?.then(accepted => {
       if (!accepted) {
-        setDraft(normalizedValue)
+        setDraft(savedRef.current)
       }
     })
   }

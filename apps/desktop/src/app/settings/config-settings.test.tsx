@@ -19,6 +19,7 @@ import { $autoSpeakReplies, setAutoSpeakReplies } from '@/store/voice-prefs'
 import { hermesConfigKey } from '../hooks/use-config-record'
 
 import { type ConfigSettingsDraft, ConfigSettingsDraftContext } from './config-draft'
+import { ConfigField } from './config-field'
 import type { ConfigSettings as ConfigSettingsType } from './config-settings'
 import { SettingsOwnerContext } from './profile-scope'
 
@@ -1136,6 +1137,26 @@ describe('Enabled Toolsets wipe confirmation', () => {
     await settleAutosave()
     expect(confirm).toHaveBeenCalledTimes(1)
     expect(saveHermesConfig).not.toHaveBeenCalled()
+  })
+
+  it('shows the list as it is now when it changed while the question was open', async () => {
+    let answer = (_ok: boolean) => {}
+    const field = (value: string[]) => (
+      <ConfigField
+        onChange={() => new Promise<boolean>(resolve => (answer = resolve))}
+        schema={{ type: 'list' }}
+        schemaKey="toolsets"
+        value={value}
+      />
+    )
+    const { rerender } = render(field(['terminal', 'web']))
+    const input = screen.getByDisplayValue(TOOLSETS) as HTMLInputElement
+    fireEvent.change(input, { target: { value: '' } })
+    fireEvent.blur(input)
+    rerender(field(['web']))
+    await act(async () => answer(false))
+
+    expect(input.value).toBe('web')
   })
 
   it('does not ask again when focus comes back to the field and leaves it again', async () => {

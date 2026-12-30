@@ -510,3 +510,37 @@ class TestCompoundFallback:
             r = ops.read_file(p)
         assert r.error is None and r.content == "1|one\n2|two"
         assert r.total_lines == 2
+
+
+@pytest.mark.parametrize("mode", ["write", "patch"])
+def test_local_posix_rejects_windows_unc_before_writing(tmp_path, monkeypatch, mode):
+    import json
+    from tools.builtin.files.tool import patch_tool, write_file_tool
+
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
+    task = f"posix-unc-{tmp_path.name}"
+    unc = r"\\wsl.localhost\SyntheticDistro\fixture\sentinel.txt"
+    single = r"\ordinary.txt"
+    for name in ("ordinary.txt", single):
+        result = json.loads(write_file_tool(name, "old", task_id=task))
+        assert result.get("verified") is True, result
+        assert (tmp_path / name).read_text() == "old"
+    if mode == "write":
+        result = json.loads(write_file_tool(unc, "synthetic", task_id=task))
+    else:
+        patch = f"*** Begin Patch\n*** Add File: {unc}\n+synthetic\n*** End Patch"
+        result = json.loads(patch_tool(patch=patch, task_id=task))
+    assert not (tmp_path / unc).exists(), result
+    assert "Windows" in result["error"]
+    assert "/home/" in result["error"] and "/mnt/" in result["error"]
+    assert "local POSIX path" in result["error"]
+    assert "WSL" in result["error"] and "/mnt/c/" in result["error"]
+
+
+def test_unc_write_guard_skips_non_local_backend(monkeypatch):
+    from tools.builtin.files import guards
+
+    monkeypatch.setattr(guards, "_terminal_env_type_for_task", lambda task_id: "docker")
+    unc = r"\\server\share\example.txt"
+    assert guards._check_sensitive_path(unc, task_id="non-local-unc") is None

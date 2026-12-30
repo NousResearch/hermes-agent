@@ -1587,15 +1587,18 @@ def _iter_shell_command_word_spans(command: str):
             positionals = _COMMAND_WRAPPER_POSITIONAL_ARGS.get(name, 0)
 
 
-def _shell_command_segment(command: str, start: int) -> str:
+def _shell_command_segment(command: str, start: int, *, find_groups: bool = False) -> str:
     """Bound a candidate to its command, preserving quoted argument bytes. The ``&``/``|`` of a ``2>&1``,
-    ``<&3``, ``>|`` or ``&>`` redirection is part of the command, not a separator."""
+    ``<&3``, ``>|`` or ``&>`` redirection is part of the command, not a separator. *find_groups*: neither is a
+    parenthesis that is a word of its own (find's grouping)."""
     end = len(command)
     redirect_end = -1  # end of an unquoted, unescaped `<`/`>` (a quoted or escaped one is a literal)
     for kind, i, j, quote in _scan_shell(command, start, subst="uq", brace=True, comments=True):
         if kind == "char" and quote is None and ((command[i] == "&" and (redirect_end == i or command.startswith(">", j))) or (command[i] == "|" and redirect_end == i and command[i - 1] == ">")):
             continue
         redirect_end = j if kind == "char" and quote is None and command[i] in "<>" else -1
+        if find_groups and kind == "char" and FIND_GROUP_RE.match(command, i):
+            continue
         if kind == "comment" or (kind == "char" and quote is None and command[i] in ";&|\n)`"):
             end = i
             break
@@ -1857,13 +1860,12 @@ def _quoted_text_is_executed(variant: str, pattern_re: "re.Pattern[str] | _PipeR
 def _output_option_write_findings(command: str):
     """Yield the output-option rule when a command's own output option names a sensitive target:
     `curl -o ~/.ssh/authorized_keys URL` is the same write as `curl URL > ~/.ssh/...`."""
-    find_text = FIND_GROUP_RE.sub("_", command)  # same length, so the starts below fit both
     for start, _, word in _iter_shell_command_word_spans(command):
         name = os.path.basename(_deobfuscate_shell_word_for_detection(word)).lower()
         if name not in OUTPUT_OPTION_TOOLS:
             continue
         # Redirections stay in (output_options drops sed's): a quoted `sort -t '>'` separator looks the same here.
-        args = (_shell_segment_tokens(_shell_command_segment(find_text if name in FIND_NAMES else command, start), 0) or [])[1:]
+        args = (_shell_segment_tokens(_shell_command_segment(command, start, find_groups=name in FIND_NAMES), 0) or [])[1:]
         for path, is_dir in output_operands(name, args):
             # Fold again: a home glued to its option letter (`-C/root/.ssh`) had no boundary to fold at.
             path = _rewrite_resolved_user_home(_rewrite_resolved_hermes_home(path))

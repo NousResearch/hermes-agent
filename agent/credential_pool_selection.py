@@ -117,11 +117,14 @@ def pick_pool_entry(available: list[PooledCredential], strategy: str) -> PooledC
     return available[0]
 
 
-def borrowed_pool_root(provider: str) -> Optional[Path]:
-    """Root auth.json that owns *provider*'s rows when this profile borrows a single-use pool, else None (active store)."""
+def borrowed_pool_root(provider: str, rows: Optional[list[dict[str, Any]]] = None) -> Optional[Path]:
+    """Root auth.json that owns *provider*'s rows when this profile borrows a single-use pool, else None (active store).
+    *rows* is a runtime write: stored API keys are root's too, unless a row names a source of this profile (``env:VAR``)."""
+    from agent.credential_persistence import is_borrowed_credential_source
     from agent.credential_pool import _borrowed_single_use_pool_root, _profile_owns_pool_provider
     from hermes_cli.auth_oauth_grants import uses_single_use_refresh_grants
-    if uses_single_use_refresh_grants(provider) and not _profile_owns_pool_provider(provider):
+    stored_keys = bool(rows) and not any(is_borrowed_credential_source(row.get("source"), provider) for row in rows or ())
+    if (stored_keys or uses_single_use_refresh_grants(provider)) and not _profile_owns_pool_provider(provider):
         return _borrowed_single_use_pool_root()
     return None
 

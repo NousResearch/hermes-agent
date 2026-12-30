@@ -261,6 +261,7 @@ def persist_pool_entries(
     removed_ids: Optional[Iterable[str]] = None,
     status_cleared_ids: Optional[Iterable[str]] = None,
     token_bases: Optional[dict[str, tuple[Any, Any]]] = None, preserve_disk_order: bool = False,
+    own_list: bool = False,
 ) -> Optional[list[dict[str, Any]]]:
     """Persist a provider's pool rows to the store that OWNS them.
 
@@ -270,9 +271,12 @@ def persist_pool_entries(
     the single-use refresh token, the first profile to rotate commits the new
     pair only to its own file, and root plus every sibling die with
     ``invalid_grant`` (#100339). Such rows are written back to the root store
-    (under the root lock); everything else goes to the active store.
+    (under the root lock). A cooldown or a pick on root's stored API keys is
+    root's as well: a copy would keep serving a key the owner has since replaced.
+    Everything else goes to the active store, including *own_list*: an explicit
+    ``auth remove`` / ``auth priority`` / ``auth add`` that gives this profile its own keys.
     """
-    global_path = borrowed_pool_root(provider)
+    global_path = borrowed_pool_root(provider, None if own_list else payloads)
     if global_path is not None:
         try:
             return _update_root_pool_rows(
@@ -554,6 +558,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         *,
         removed_ids: Optional[list[str]] = None,
         status_cleared_ids: Optional[list[str]] = None, preserve_disk_order: bool = True,
+        own_list: bool = False,
     ) -> None:
         # Self-locking: snapshotting self._entries must not race a rotation; the store's own changes since this pool's
         # last look (removals, benches) are taken first, and its order unless this write is a deliberate reorder.
@@ -564,7 +569,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             written = persist_pool_entries(
                 self.provider, [entry.to_dict() for entry in rows], removed_ids=removed_ids,
                 status_cleared_ids=status_cleared_ids, token_bases=self._persisted_token_pairs,
-                preserve_disk_order=preserve_disk_order)
+                preserve_disk_order=preserve_disk_order, own_list=own_list)
             if written is not None:
                 self._adopt_written_rows(written)
 

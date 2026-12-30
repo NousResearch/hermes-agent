@@ -202,42 +202,54 @@ class TestMemoryManager:
         """Provider-ranked recall stays intact unless both spill switches permit it (#130974)."""
         from agent.turn_context import _collect_pre_llm_call_context
         from hermes_cli.config import atomic_config_write
-        from agent.hook_output_spill import DEFAULT_MAX_CHARS
 
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         atomic_config_write(tmp_path / "config.yaml", {
             "memory": memory,
             "hooks": {"output_spill": {} if hooks_enabled else {"enabled": False}},
         })
-        text = "start\n" + "ranked middle\n" * (DEFAULT_MAX_CHARS // 2) + "end\n"  # over max_chars, under the ceiling
+        text = "start\n" + "ranked middle\n" * 5_000 + "end\n"  # over the opt-in threshold, under the ceiling
+        hook_text = text * 2
+        spill = tmp_path / "cache" / "spillover"
         provider = FakeMemoryProvider("external")
         provider._prefetch_result = text
         mgr = MemoryManager()
         mgr.add_provider(provider)
 
         assert mgr.prefetch_all("recall", session_id="memory") == text
-        assert not (tmp_path / "hook_outputs").exists()
+        assert not spill.exists()
 
         # Exercise the independent plugin-hook consumer, not just the spill helper.
-        monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", lambda *a, **kw: [{"context": text}])
+        monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", lambda *a, **kw: [{"context": hook_text}])
         result = _collect_pre_llm_call_context(
             SimpleNamespace(session_id="hook", model="test"), effective_task_id="task",
             turn_id="turn", original_user_message="recall", messages=[], conversation_history=[],
         )
         if hooks_enabled:
-            (saved,) = (tmp_path / "hook_outputs" / "hook").glob("*.txt")
-            assert saved.read_text(encoding="utf-8") == text
+            (saved,) = spill.glob("*.txt")
+            assert saved.read_text(encoding="utf-8") == hook_text
             assert str(saved) in result and "plugin hook output truncated" in result
         else:
-            assert result == text
-            assert not (tmp_path / "hook_outputs").exists()
+            assert result == hook_text
+            assert not spill.exists()
 
         atomic_config_write(tmp_path / "config.yaml", {
             "memory": {"prefetch_spill_enabled": True},
             "hooks": {"output_spill": {"enabled": True}},
         })
         assert mgr.prefetch_all("recall again", session_id="memory") == text
-        assert not (tmp_path / "hook_outputs" / "memory").exists()
+        assert len(list(spill.glob("*.txt"))) == hooks_enabled
+
+    def test_opted_in_recall_keeps_its_own_threshold(self, tmp_path, monkeypatch):
+        from hermes_cli.config import atomic_config_write
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        atomic_config_write(tmp_path / "config.yaml", {"memory": {"prefetch_spill_enabled": True}})
+        provider = FakeMemoryProvider("external")
+        provider._prefetch_result = "x" * 10_001
+        mgr = MemoryManager()
+        mgr.add_provider(provider)
+        assert "memory prefetch output truncated" in mgr.prefetch_all("recall", session_id="s")
 
     def test_runaway_recall_still_spills_without_opt_in(self, tmp_path, monkeypatch):
         """Opt-out keeps normal recall whole but still caps a runaway provider at the ceiling."""
@@ -252,7 +264,7 @@ class TestMemoryManager:
 
         result = mgr.prefetch_all("recall", session_id="runaway")
         assert len(result) < 100_000
-        (saved,) = (tmp_path / "hook_outputs" / "runaway").glob("*.txt")
+        (saved,) = (tmp_path / "cache" / "spillover").glob("*.txt")
         assert saved.read_text(encoding="utf-8").rstrip("\n") == provider._prefetch_result
 
     def test_prefetch_spill_profile_snapshot_preserves_opt_in(self, tmp_path, monkeypatch):
@@ -293,7 +305,7 @@ class TestMemoryManager:
                     mgr = managers[home]
                     if home == b:
                         assert mgr.prefetch_all("recall", session_id="s") == text
-                        assert not (b / "hook_outputs").exists()
+                        assert not (b / "cache" / "spillover").exists()
                         continue
                     result = mgr.prefetch_all("recall", session_id="s")
                     saved = list((a / "recall" / "s").glob("*.txt"))
@@ -424,7 +436,7 @@ class TestMemoryManager:
 
 
     def test_external_prefetch_timeout_skips_stuck_provider(self, monkeypatch):
-        import agent.memory_manager as mm
+        import agent.memory_manager.manager as mm
 
         monkeypatch.setattr(mm, "_MAX_STUCK_CALLS", 1)  # the gate closes on the first stuck call
         monkeypatch.setattr(mm, "_PROBE_INTERVAL_S", 1e9)
@@ -471,7 +483,7 @@ class TestMemoryManager:
         most ``_MAX_STUCK_CALLS`` live ``memory-prefetch-*`` threads, not one per manager. It
         is keyed per Hermes home: another profile's same-named provider still recalls.
         """
-        import agent.memory_manager as mm
+        import agent.memory_manager.manager as mm
         from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
         monkeypatch.setattr(mm, "_PROBE_INTERVAL_S", 1e9)
@@ -535,7 +547,7 @@ class TestMemoryManager:
     def test_prefetch_orphans_from_past_outages_do_not_blank_recall(self, monkeypatch):
         """Four separate blips, each leaving one prefetch that never returns and each followed by a
         successful recall, must not turn recall off: orphans older than the last success don't count."""
-        import agent.memory_manager as mm
+        import agent.memory_manager.manager as mm
 
         monkeypatch.setattr(mm, "_PROBE_INTERVAL_S", 1e9)
         healthy = FakeMemoryProvider("past-outages")
@@ -562,7 +574,7 @@ class TestMemoryManager:
     def test_registry_is_keyed_by_the_home_providers_were_bound_to(self, tmp_path, monkeypatch):
         """Two managers built in one ambient home but initialized for profiles A and B: A's stuck
         prefetch must not gate B, whose providers belong to another profile."""
-        import agent.memory_manager as mm
+        import agent.memory_manager.manager as mm
 
         monkeypatch.setattr(mm, "_MAX_STUCK_CALLS", 1)
         monkeypatch.setattr(mm, "_PROBE_INTERVAL_S", 1e9)
@@ -804,9 +816,12 @@ class TestEntryPointMemoryProviderDiscovery:
             ]),
         )
 
-        providers = discover_memory_providers()
+        assert ("entrymem", "", False) in discover_memory_providers()  # listed, not loaded
 
-        assert ("entrymem", "", True) in providers
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+        (tmp_path / "home").mkdir()
+        (tmp_path / "home" / "config.yaml").write_text("plugins:\n  enabled: [entrymem]\n")
+        assert ("entrymem", "", True) in discover_memory_providers()
 
     @pytest.mark.parametrize("exposure", ["register", "Provider", "make_provider"])
     def test_load_entry_point_provider(self, tmp_path, monkeypatch, exposure):

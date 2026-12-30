@@ -84,6 +84,10 @@ class LineageRepository(Protocol):
         """Store the sustained-overload abort streak, clamped at 0."""
         ...
 
+    def set_compression_count(self, session_id: SessionId, value: int) -> None:
+        """Store the count of committed compactions, clamped at 0 (#146153)."""
+        ...
+
     def increment_compression_overload_streak(self, session_id: SessionId) -> Optional[int]:
         """Add one to the overload streak in one statement and return the new value; ``None`` when the session has no row."""
         ...
@@ -112,6 +116,10 @@ class LineageRepository(Protocol):
         """The root of a ``tool``-sourced run's compression chain: climb from the session while it and its parent are both ``tool``-sourced and it would be the parent's compression continuation were it not ``tool``-sourced (no branch, delegate or reset marker naming the parent, parent ended by compression). The input for any other session and for an unknown id."""
         ...
 
+    def rotation_lineage(self, session_id: SessionId) -> tuple[SessionId, ...]:
+        """``lineage``, except that a ``tool``-sourced run's rotations are one chain: from its ``tool_rotation_root`` forward through each oldest ``tool`` continuation ``tool_rotation_root`` would climb from. ``(session_id,)`` when the session is off that chain; ``()`` for an unknown id."""
+        ...
+
     def is_fork_child(self, session_id: SessionId) -> bool:
         """Whether the session is a branch or delegate child of its parent (its config marker names the parent) or ``tool``-sourced; False for a missing row."""
         ...
@@ -125,7 +133,7 @@ class LineageRepository(Protocol):
         ...
 
     def resume_lineage_ids(self, session_id: SessionId) -> tuple[SessionId, ...]:
-        """The segments a display resume of the session reads, root first: its verified compression lineage (each hop a compression continuation of a parent ended by compression), or the session alone for a fork, reset or tool child, a plain session and an unknown id."""
+        """The segments a display resume of the session reads, root first: its verified compression lineage (each hop a compression continuation of a parent ended by compression, or the empty session Hermes itself moved an overflowing local chat to), or the session alone for a fork, reset or tool child, a plain session and an unknown id."""
         ...
 
     def delegated_child_lineage_ids(self, session_id: SessionId) -> tuple[SessionId, ...]:
@@ -154,6 +162,10 @@ class LineageRepository(Protocol):
 
     def compression_overload_streak(self, session_id: SessionId) -> int:
         """The stored sustained-overload abort streak; 0 for a missing row or unreadable value."""
+        ...
+
+    def compression_count(self, session_id: SessionId) -> int:
+        """The stored count of committed compactions; 0 for a missing row or unreadable value (#146153)."""
         ...
 
     def compression_recovery_deadline(self, session_id: SessionId) -> float:

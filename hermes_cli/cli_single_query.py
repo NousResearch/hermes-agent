@@ -75,6 +75,7 @@ def _run_kanban_goal_loop_q(
     from hermes_cli import kanban_db_connect as _kbc
     from hermes_cli.goals import (
         DEFAULT_MAX_TURNS as _DEF_TURNS,
+        judge_on_agent_route,
         run_kanban_goal_loop as _run_loop,
     )
 
@@ -139,6 +140,7 @@ def _run_kanban_goal_loop_q(
         max_turns=task.goal_max_turns or _DEF_TURNS,
         first_response=first_response or "",
         log=log or (lambda m: logger.info("%s", m)),
+        judge_scope=lambda: judge_on_agent_route(cli.agent),  # the worker's route, re-read per verdict
     )
 
 

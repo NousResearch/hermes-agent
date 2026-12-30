@@ -17,8 +17,9 @@ import re
 import threading
 import time
 import types
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Union
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Set, Union
 
 from hermes_cli.middleware import OBSERVER_SCHEMA_VERSION
 from hermes_cli.plugin_sdk.delivery import Delivery, SdkCallback, UninspectableEvent, on_event_delivered
@@ -126,12 +127,11 @@ def _policy_error_block_directive(
         ),
     }
 
-# System-prompt sections are tightly bounded: they become high-trust prompt bytes charged every turn.
 SYSTEM_PROMPT_SECTION_POSITIONS = frozenset({"after_memory"})
-DEFAULT_SYSTEM_PROMPT_SECTION_MAX_CHARS = 4_000
-MAX_SYSTEM_PROMPT_SECTION_CHARS = 4_000
-MAX_SYSTEM_PROMPT_SECTIONS = 32
-MAX_SYSTEM_PROMPT_SECTIONS_TOTAL_CHARS = 8_000
+# What all sections share when the context-file limit is pinned lower (``context_file_max_chars``):
+# that key is about the user's own files, so it must not shrink plugins below what they always had.
+_MIN_SYSTEM_PROMPT_SECTIONS_CHARS = 8_000
+_SECTION_STUB_CHARS = 500  # about one stub: a shorter section would only grow by being replaced
 _SYSTEM_PROMPT_SECTION_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
 _SYSTEM_PROMPT_SECTION_HEADING_PREFIX = "## Plugin Context: "
 PLUGIN_SECTIONS_START = "<!-- hermes-plugin-sections:start -->"
@@ -158,6 +158,27 @@ def format_system_prompt_sections(sections: list) -> str:
     return f"{PLUGIN_SECTIONS_START}\n" + "\n\n".join(blocks) + f"\n{PLUGIN_SECTIONS_END}"
 
 
+def system_prompt_sections_limit(context_length: Optional[int]) -> int:
+    """Characters all plugin sections share in one prompt: ``plugins.system_prompt_sections_max_chars``,
+    else what a context file such as AGENTS.md gets for the session's window."""
+    from agent.prompt_builder import _get_context_file_max_chars
+    from hermes_cli.config import load_config_readonly
+
+    pinned = (load_config_readonly().get("plugins") or {}).get("system_prompt_sections_max_chars")
+    if isinstance(pinned, int) and not isinstance(pinned, bool) and pinned > 0:
+        return pinned
+    return max(_MIN_SYSTEM_PROMPT_SECTIONS_CHARS, _get_context_file_max_chars(context_length))
+
+
+def _section_stub(section: PluginSystemPromptSection, text: str, limit: int) -> str:
+    """What stands in a section's slot when it does not fit. The same text gives the same bytes on every
+    render (the file is named by content), so the cached prompt prefix survives a rebuild."""
+    from agent.hook_output_spill import save_full_text
+
+    return (f"[This section of plugin {section.plugin} is not shown: {len(text):,} characters, over its limit of "
+            f"{limit:,}; {save_full_text(text, by_content=True)}. Read that file before work this plugin covers.]")
+
+
 # Reserved event namespace prefix — only core may publish ``hermes:<event>``.
 HERMES_EVENT_NAMESPACE = "hermes"
 # Event recursion depth cap (subscribers may emit); over-deep emits are dropped with a warning.
@@ -174,7 +195,7 @@ class PluginSystemPromptSection:
     id: str
     content: str | Callable[[Mapping[str, Any]], str]
     position: str
-    max_chars: int
+    max_chars: Optional[int]  # the plugin's own limit; None: only the limit all sections share
     plugin: str
 
 
@@ -300,11 +321,81 @@ def resolve_plugin_command_result(result: Any) -> Any:
 
 
 class PluginDispatchMixin:
+    _system_prompt_sections: dict[str, PluginSystemPromptSection]
     _hooks: dict[str, list[Callable]]
+    _middleware: dict[str, list[Callable]]
     _hook_owners: dict[tuple[str, int], str]
+    _sweep_finished: bool
     _hook_running_callbacks: dict[tuple, threading.Event]
     _hook_abandoned: dict[tuple, set]
     _hook_slow_delivery: set[threading.Event]
+    _event_idle: threading.Condition
+    _event_generation: int
+    _unload_generation: int
+    _subscriptions: dict
+    # ``(generation, kept tables)``, always replaced as one value. The tables (by attribute name) are None except
+    # while a forced sweep rebuilds the live ones (:meth:`_callbacks_kept_during_sweep`).
+    _sweep_view: tuple[int, Optional[dict[str, dict[str, tuple[Callable, ...]]]]] = (0, None)
+    # ``(sweeping thread, generation of its own unload, teardowns)`` while a forced sweep keeps callbacks: what
+    # they still need (an SDK activation's services, the plugin host's references) is torn down once it ends.
+    _kept_teardown: Optional[tuple[int, int, list[Callable[[], Any]]]] = None
+
+    @contextmanager
+    def _callbacks_kept_during_sweep(self, force: bool) -> Iterator[None]:
+        """Entered under the discovery lock. A forced sweep empties ``_hooks`` and ``_middleware`` before the
+        plugins register again, and delivery does not take that lock, so a call on another thread would find no
+        ``pre_tool_call`` guard and run unchecked. Delivery reads a copy of the last complete tables until the
+        sweep ends, so a callback can still run after its plugin's ``on_unload``. A first sweep has nothing to
+        keep (``_delivery_manager`` waits for it), and a nested sweep leaves the outer one's copy."""
+        generation, kept = self._sweep_view
+        if not force or not self._sweep_finished or kept is not None:
+            yield
+            return
+        # dict() first: one atomic copy even while a shell-hook sync adds an event without the lock.
+        self._sweep_view = (generation + 1, {
+            table: {name: tuple(callbacks) for name, callbacks in dict(getattr(self, table)).items()}
+            for table in ("_hooks", "_middleware")})
+        self._kept_teardown = teardowns = (threading.get_ident(), self._unload_generation + 1, [])
+        try:
+            yield
+        finally:
+            self._sweep_view = (generation + 2, None)
+            self._kept_teardown = None
+            for teardown in teardowns[2]:
+                try:
+                    teardown()
+                except Exception:
+                    logger.warning("Plugin teardown after the reload failed", exc_info=True)
+
+    def _after_kept_callbacks(self, teardown: Callable[[], Any]) -> bool:
+        """Queue *teardown* of something a kept callback uses for the end of the sweep that keeps it. False when
+        the caller has to tear down now, as any unload outside a forced sweep does. Only that sweep's own unload
+        queues: it runs on the sweep's thread, is the next unload of everything, and ``_sweep_finished`` is still
+        set while it runs. A load that fails later in the sweep, also after a nested one, has no kept callback,
+        and the late unload of a timed-out load can outlast the sweep."""
+        thread, unload, teardowns = self._kept_teardown or (None, 0, [])
+        if thread != threading.get_ident() or unload != self._unload_generation or not self._sweep_finished:
+            return False
+        teardowns.append(teardown)
+        return True
+
+    def _registered_callbacks(self, table: str, name: str) -> tuple[Callable, ...]:
+        while True:
+            generation, kept = self._sweep_view
+            if kept is not None:
+                return kept[table].get(name, ())
+            callbacks = tuple(getattr(self, table).get(name, ()))
+            # A sweep that started since may already have emptied the live table: look again.
+            if self._sweep_view[0] == generation:
+                return callbacks
+
+    def hook_callbacks(self, hook_name: str) -> tuple[Callable, ...]:
+        """What a delivery of *hook_name* runs, also while a forced sweep rebuilds the table."""
+        return self._registered_callbacks("_hooks", hook_name)
+
+    def middleware_callbacks(self, kind: str) -> tuple[Callable, ...]:
+        """:meth:`hook_callbacks` for middleware *kind*."""
+        return self._registered_callbacks("_middleware", kind)
 
     @staticmethod
     def _hook_callback_kwargs(callback: Callable, payload: dict[str, Any], *,
@@ -352,7 +443,7 @@ class PluginDispatchMixin:
         # unrelated adapter payloads into one monolithic compatibility contract.
         if hook_name != "gateway_platform_event":
             kwargs.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
-        return self._run_hook_callbacks(Delivery(hook_name, self._hooks.get(hook_name, []), kwargs))
+        return self._run_hook_callbacks(Delivery(hook_name, self.hook_callbacks(hook_name), kwargs))
 
     def _tracked_hook_owner(self, hook_name: str, cb: Callable) -> Optional[str]:
         """Return the owning plugin id recorded by :meth:`track_hook`, or ``None`` if untracked."""
@@ -600,6 +691,25 @@ class PluginDispatchMixin:
         self._event_worker = worker
         worker.start()
 
+    def _stop_event_worker(self) -> None:
+        """End the event worker and drop what still waits in its queue; a later event starts a new one."""
+        with self._event_idle:
+            worker, dispatch_queue = self._event_worker, self._event_queue
+            self._event_worker, self._event_queue = None, queue.Queue(maxsize=_EVENT_PENDING_CAP)
+            self._subscriptions.clear()
+            self._event_generation += 1
+            self._event_pending_by_generation = {self._event_generation: 0}
+            self._event_idle.notify_all()
+        if worker is None:
+            return
+        while True:
+            try:
+                dispatch_queue.put_nowait(_EVENT_WORKER_STOP)
+                return
+            except queue.Full:
+                with suppress(queue.Empty):
+                    dispatch_queue.get_nowait()
+
     def _event_worker_loop(self, dispatch_queue: queue.Queue[Any]) -> None:
         while True:
             item = dispatch_queue.get()
@@ -690,7 +800,7 @@ class PluginDispatchMixin:
 
         if safe_worker_enabled():
             return False
-        return bool(self._hooks.get(hook_name))
+        return bool(self.hook_callbacks(hook_name))
 
     def track_hook(self, context: Any, hook_name: str, callback: Callable, *, hold_stream: bool = False):
         """Register ``callback`` for ``hook_name`` on behalf of ``context`` (unknown names warn but are
@@ -764,7 +874,7 @@ class PluginDispatchMixin:
         from hermes_cli.plugins import _resolve_hook_callback_timeout
         if hook_name != "gateway_platform_event":
             kwargs.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
-        delivery = Delivery(hook_name, self._hooks.get(hook_name, []), kwargs)
+        delivery = Delivery(hook_name, self.hook_callbacks(hook_name), kwargs)
         results = delivery.results
         timeout = _resolve_hook_callback_timeout()
         use_timeout = _hook_uses_callback_timeout(hook_name, timeout)
@@ -801,45 +911,54 @@ class PluginDispatchMixin:
 
         if safe_worker_enabled():
             return ()
-        return tuple(self._hooks.get(hook_name, ()))
+        return self.hook_callbacks(hook_name)
 
     def render_system_prompt_sections(
-        self, session_info: Mapping[str, Any]
+        self, session_info: Mapping[str, Any], context_length: Optional[int] = None
     ) -> list[RenderedPluginSystemPromptSection]:
-        """Render all registered sections deterministically and fail open."""
+        """Render all registered sections in ID order and fail open. One that does not fit leaves a stub
+        naming its saved file; the largest give way first, so a big section never displaces small ones."""
         from agent.safe_worker_policy import safe_worker_enabled
 
         if safe_worker_enabled():
             return []
+        sections: list[PluginSystemPromptSection] = [
+            section for _id, section in sorted(self._system_prompt_sections.items())]
+        if not sections:
+            return []
         frozen_info = types.MappingProxyType(dict(session_info))
-        rendered: list[RenderedPluginSystemPromptSection] = []
-        total_chars = len(PLUGIN_SECTIONS_START) + len(PLUGIN_SECTIONS_END) + 2
-        for _section_id, section in sorted(self._system_prompt_sections.items()):
-            if len(rendered) >= MAX_SYSTEM_PROMPT_SECTIONS:
-                logger.warning(
-                    "Plugin system prompt section %s exceeded the section-count "
-                    "budget (%d) and was skipped", section.id, MAX_SYSTEM_PROMPT_SECTIONS)
-                continue
+        rendered: dict[str, RenderedPluginSystemPromptSection] = {}
+        whole: list[PluginSystemPromptSection] = []  # still shown in full
+
+        def _place(section: PluginSystemPromptSection, content: str) -> None:
+            rendered[section.id] = RenderedPluginSystemPromptSection(
+                id=section.id, content=content, position=section.position, plugin=section.plugin)
+
+        def _stub(section: PluginSystemPromptSection, text: str, limit: int) -> None:
+            stub = _section_stub(section, text, limit)
+            logger.warning("Plugin system prompt section %s (%s) does not fit (%d > %d characters); the prompt "
+                           "names its saved file instead", section.id, section.plugin, len(text), limit)
+            _place(section, stub)
+
+        for section in sections:
             text = self._render_prompt_section_text(section, frozen_info)
             if text is None:
                 continue
-            rendered_chars = len(format_system_prompt_section(section.id, text))
-            if rendered:
-                rendered_chars += 2  # canonical ``\n\n`` separator
-            if total_chars + rendered_chars > MAX_SYSTEM_PROMPT_SECTIONS_TOTAL_CHARS:
-                logger.warning(
-                    "Plugin system prompt section %s (%s) exceeded the aggregate "
-                    "session budget (%d chars) and was skipped", section.id, section.plugin,
-                    MAX_SYSTEM_PROMPT_SECTIONS_TOTAL_CHARS)
-                continue
-            rendered.append(
-                RenderedPluginSystemPromptSection(
-                    id=section.id, content=text, position=section.position, plugin=section.plugin))
-            total_chars += rendered_chars
-            logger.info(
-                "Session plugin prompt section: id=%s plugin=%s position=%s chars=%d", section.id,
-                section.plugin, section.position, len(text))
-        return rendered
+            if section.max_chars is not None and len(text) > section.max_chars:
+                _stub(section, text, section.max_chars)
+            else:
+                _place(section, text)
+                whole.append(section)
+        limit = system_prompt_sections_limit(context_length)
+        for section in sorted(whole, key=lambda item: (-len(rendered[item.id].content), item.id)):
+            if (len(rendered[section.id].content) < _SECTION_STUB_CHARS
+                    or len(format_system_prompt_sections(list(rendered.values()))) <= limit):
+                break
+            _stub(section, rendered[section.id].content, limit)
+        for item in rendered.values():
+            logger.info("Session plugin prompt section: id=%s plugin=%s position=%s chars=%d", item.id,
+                        item.plugin, item.position, len(item.content))
+        return list(rendered.values())
 
     @staticmethod
     def _render_prompt_section_text(
@@ -864,9 +983,6 @@ class PluginDispatchMixin:
         if PLUGIN_SECTIONS_START in text or PLUGIN_SECTIONS_END in text:
             _skip("contained a reserved persistence marker and was skipped")
             return None
-        if len(text) > section.max_chars:
-            _skip("exceeded max_chars (%d > %d) and was skipped", len(text), section.max_chars)
-            return None
         return text
 
     def has_middleware(self, kind: str) -> bool:
@@ -875,7 +991,7 @@ class PluginDispatchMixin:
 
         if safe_worker_enabled():
             return False
-        return bool(self._middleware.get(kind))
+        return bool(self.middleware_callbacks(kind))
 
     def invoke_middleware(
         self, kind: str, *, _payload_key: Optional[str] = None, **kwargs: Any
@@ -892,7 +1008,7 @@ class PluginDispatchMixin:
         if safe_worker_enabled():
             return []
         results: list[Any] = []
-        for cb in self._middleware.get(kind, []):
+        for cb in self.middleware_callbacks(kind):
             call_kwargs = kwargs
             if _payload_key:
                 original_key = "original_" + _payload_key

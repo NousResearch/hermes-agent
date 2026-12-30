@@ -10,6 +10,7 @@ transcript, so the re-run is not a duplicate); once dispatched it is never hande
 
 from __future__ import annotations
 
+from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -264,7 +265,7 @@ def test_non_interrupt_exit_and_redirect_drain_restore_undispatched_corrections(
 def test_compaction_detaches_staged_steer_and_copied_rows_still_take_back(tmp_path):
     """Post-tool compaction must not persist an undispatched staged steer, and even a dict copy of
     a staged row still matches by stage ID when taken back before dispatch."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     from agent.interrupt_control import (
         detach_undispatched_steer_rows,
         reattach_undispatched_steer_rows,
@@ -395,7 +396,7 @@ def test_inplace_compaction_persists_reattached_steer_after_dispatch(tmp_path):
     from unittest.mock import patch
 
     from agent.interrupt_control import note_model_dispatch, note_model_response
-    from agent.turn_preflight import PreflightGateVerdict, run_preflight_compression
+    from agent.compaction.turn.preflight_flow import PreflightGateVerdict, run_preflight_compression
     from agent.voice_turn_route import spoken_steer_row
 
     db = SessionDB(tmp_path / "state.db")
@@ -417,7 +418,7 @@ def test_inplace_compaction_persists_reattached_steer_after_dispatch(tmp_path):
             "", None, messages, "system", [], 2, 0, None, False, None, False, False, False, None,
         )
         with (
-            patch("agent.turn_preflight.ensure_compression_feasibility_checked"),
+            patch("agent.compaction._feasibility.ensure_compression_feasibility_checked"),
             patch("agent.conversation_loop._maybe_grow_local_window", return_value=False),
         ):
             verdict = run_preflight_compression(
@@ -426,6 +427,7 @@ def test_inplace_compaction_persists_reattached_steer_after_dispatch(tmp_path):
                 defer_preflight=lambda _n: False, moa_prepared_request=None,
                 system_message="system", user_message="start",
                 max_compression_attempts=3, effective_task_id=None,
+                turn_compaction_guard=TurnCompactionGuard(),
             )
         note_model_dispatch(agent)
         note_model_response(agent)

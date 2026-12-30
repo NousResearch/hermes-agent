@@ -453,13 +453,13 @@ describe('Show earlier paging walks', () => {
 
       const first = await readOlder()
       expect(vi.mocked(getOlderSessionMessages)).toHaveBeenNthCalledWith(1, SID, 'default', 120, undefined, 'before:181')
-      expect(first.map(m => m.rowId)).toEqual(pagingRange(61, 180))
+      expect(first?.map(m => m.rowId)).toEqual(pagingRange(61, 180))
 
       const second = await readOlder()
       expect(vi.mocked(getOlderSessionMessages)).toHaveBeenNthCalledWith(2, SID, 'default', 240, undefined, 'before:61')
-      expect(second.map(m => m.rowId)).toEqual(pagingRange(1, 60))
+      expect(second?.map(m => m.rowId)).toEqual(pagingRange(1, 60))
 
-      expect(await readOlder()).toEqual([])
+      expect(await readOlder()).toBeNull()
     })
   })
 })

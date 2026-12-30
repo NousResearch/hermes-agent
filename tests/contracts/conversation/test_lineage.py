@@ -272,6 +272,32 @@ def test_tool_rotation_root_climbs_tool_continuations_only(backend, scope_a):
     assert store_a.lineage.tool_rotation_root(SessionId("lin-tr-missing")) == "lin-tr-missing"
 
 
+# ── rotation_lineage ──────────────────────────────────────────────────────────
+
+
+def test_rotation_lineage_joins_tool_rotations_and_matches_lineage_elsewhere(backend, scope_a):
+    store_a = backend.open(scope_a)
+    store_a.sessions.create(_new("lin-rl-a", source="tool"))
+    _continue(backend, scope_a, "lin-rl-a", "lin-rl-b", source="tool")
+    _continue(backend, scope_a, "lin-rl-b", "lin-rl-c", source="tool")
+    run = ("lin-rl-a", "lin-rl-b", "lin-rl-c")
+    # CONTRACT: a tool run's rotations are one chain, root first, whichever segment is asked.
+    for sid in run:
+        assert store_a.lineage.rotation_lineage(SessionId(sid)) == run
+    # CONTRACT: a marked child, a tool child of an open parent and a tool fork of another source stay alone.
+    store_a.sessions.create(_new(
+        "lin-rl-delegate", source="tool", parent_session_id=SessionId("lin-rl-b"), lineage_kind=SessionLineageKind.DELEGATE))
+    store_a.sessions.create(_new("lin-rl-kid", source="tool", parent_session_id=SessionId("lin-rl-c")))
+    _chain(backend, scope_a, "lin-rl-cli", "lin-rl-cli-2")
+    store_a.sessions.create(_new("lin-rl-fork", source="tool", parent_session_id=SessionId("lin-rl-cli")))
+    for sid in ("lin-rl-delegate", "lin-rl-kid", "lin-rl-fork"):
+        assert store_a.lineage.rotation_lineage(SessionId(sid)) == (sid,)
+    assert store_a.lineage.rotation_lineage(SessionId("lin-rl-c")) == run
+    # CONTRACT: any other session answers as lineage does; an unknown id has none.
+    assert store_a.lineage.rotation_lineage(SessionId("lin-rl-cli-2")) == ("lin-rl-cli", "lin-rl-cli-2")
+    assert store_a.lineage.rotation_lineage(SessionId("lin-rl-missing")) == ()
+
+
 # ── is_fork_child ─────────────────────────────────────────────────────────────
 
 
@@ -1200,6 +1226,34 @@ def test_overload_streak_defaults_clamps_and_increments_atomically(backend, scop
     # CONTRACT: an empty id reads 0 and increments to None.
     assert store_a.lineage.compression_overload_streak(SessionId("")) == 0
     assert store_a.lineage.increment_compression_overload_streak(SessionId("")) is None
+
+
+def test_compression_count_defaults_persists_clamps_and_isolates(backend, scope_a, scope_b):
+    """The committed-compaction count a compressor bound to a resumed session restores (#146153)."""
+    store_a = backend.open(scope_a)
+    store_b = backend.open(scope_b)
+    store_a.sessions.create(_new("cp-cnt"))
+    store_b.sessions.create(_new("cp-cnt"))
+    sid, ghost = SessionId("cp-cnt"), SessionId("cp-cnt-ghost")
+    assert store_a.lineage.compression_count(sid) == 0
+    store_a.lineage.set_compression_count(sid, 7)
+    # CONTRACT: durable across a fresh open; last write wins; negatives clamp to 0.
+    assert backend.open(scope_a).lineage.compression_count(sid) == 7
+    assert store_a.sessions.get(sid).compression_count == 7
+    store_a.lineage.set_compression_count(sid, 8)
+    assert store_a.lineage.compression_count(sid) == 8
+    store_a.lineage.set_compression_count(sid, -3)
+    assert store_a.lineage.compression_count(sid) == 0
+    # CONTRACT: independent of the anti-thrash counters.
+    store_a.lineage.set_compression_count(sid, 2)
+    store_a.lineage.set_compression_ineffective_count(sid, 1)
+    assert (store_a.lineage.compression_count(sid), store_a.lineage.compression_ineffective_count(sid)) == (2, 1)
+    # CONTRACT: profile isolation; an unknown or empty id reads 0 and a write to it creates nothing.
+    assert store_b.lineage.compression_count(sid) == 0
+    store_a.lineage.set_compression_count(ghost, 3)
+    assert store_a.lineage.compression_count(ghost) == 0 and store_a.sessions.get(ghost) is None
+    store_a.lineage.set_compression_count(SessionId(""), 3)
+    assert store_a.lineage.compression_count(SessionId("")) == 0
 
 
 def test_counters_unknown_session_reads_default_and_writes_nothing(backend, scope_a, scope_b):

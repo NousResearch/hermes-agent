@@ -30,6 +30,7 @@ from hermes_cli.bundle_migration.launchers import (
 )
 from hermes_cli.bundle_migration.models import MigrationResult
 from hermes_cli.bundle_migration.pending_state import bundle_migration_lock
+from hermes_cli.bundle_migration.state_compat import state_compat_migration_refusal
 
 # (platform, stale launcher path) -> None when the replacement CLI is available, else the reason it is not.
 CliAvailabilityFn = Callable[[str, Path], "str | None"]
@@ -221,6 +222,10 @@ def repair_dangling_source_shims(
             stale = _stale_source_shims(home, plat)
             if not stale:
                 return MigrationResult(ok=True, status="nothing_to_migrate", source_root=None, deleted_checkout=False)
+            if (
+                compat_refusal := state_compat_migration_refusal(home, source_root=None, target_label="this bundle")
+            ) is not None:
+                return compat_refusal
             # These paths already passed the stricter dangling-shim ownership check under the lock.
             check = cli_available_fn or partial(bundled_cli_unavailable_reason, also_removing=tuple(map(str, stale)))
             unproven = {shim: reason for shim in stale if (reason := check(plat, shim)) is not None}

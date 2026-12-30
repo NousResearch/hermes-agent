@@ -4,10 +4,12 @@ import type { RefObject } from 'react'
 import type { StickToBottomState } from 'use-stick-to-bottom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { performScopedFind, releaseFindScope } from '@/lib/find-in-page-scope'
+import { jumpToReplyTarget } from '@/lib/reply-jump'
 import type { ThreadScrollState } from '@/store/thread-scroll'
 
 import type { ReaderHold } from './use-reader-hold'
-import { useThreadResizePin } from './use-thread-resize-pin'
+import { hasInlineEditor, registerInlineEditor, useThreadResizePin } from './use-thread-resize-pin'
 
 class TestResizeObserver {
   static all: TestResizeObserver[] = []
@@ -126,6 +128,9 @@ function mountResizePin(isRunning: boolean) {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.useRealTimers()
+  releaseFindScope()
+  globalThis.document.body.innerHTML = ''
 })
 
 describe('useThreadResizePin layout reads', () => {
@@ -281,6 +286,26 @@ describe('useThreadResizePin layout reads', () => {
     expect(viewport.reads.clientHeight).toBe(1)
     expect(viewport.reads.scrollHeight).toBe(1)
   })
+
+  it('skips scheduling a redundant reconcile rAF on steady-state streaming growth while pinned', () => {
+    TestResizeObserver.all = []
+    vi.stubGlobal('ResizeObserver', TestResizeObserver)
+
+    const viewport = mountResizePin(true)
+    const observer = TestResizeObserver.all.find(entry => entry.targets.has(viewport.content))
+    expect(observer).toBeTruthy()
+
+    const raf = vi.spyOn(window, 'requestAnimationFrame')
+    raf.mockClear()
+
+    viewport.setScrollHeight(BOTTOM_SCROLL_HEIGHT + 240)
+    act(() => observer!.fire())
+
+    expect(viewport.getScrollTop()).toBe(BOTTOM_SCROLL_HEIGHT + 240 - CLIENT_HEIGHT)
+    expect(raf).not.toHaveBeenCalled()
+
+    raf.mockRestore()
+  })
 })
 
 describe('work fold reader ownership', () => {
@@ -301,5 +326,95 @@ describe('work fold reader ownership', () => {
     delete el.dataset.editing
     el.dispatchEvent(new WheelEvent('wheel', { deltaY: 30 }))
     expect(reader()).toBeNull()
+  })
+
+  it('tracks mounted inline editors without calling querySelector when none are open', () => {
+    const scroller = window.document.createElement('div')
+    const sibling = window.document.createElement('div')
+    const editor = window.document.createElement('div')
+    scroller.appendChild(editor)
+    window.document.body.append(scroller, sibling)
+
+    const querySpy = vi.spyOn(scroller, 'querySelector')
+    expect(hasInlineEditor(scroller)).toBe(false)
+    expect(querySpy).not.toHaveBeenCalled()
+
+    const unregister = registerInlineEditor(editor)
+    expect(hasInlineEditor(scroller)).toBe(true)
+    expect(hasInlineEditor(sibling)).toBe(false)
+    expect(querySpy).not.toHaveBeenCalled()
+
+    unregister()
+    expect(hasInlineEditor(scroller)).toBe(false)
+    expect(querySpy).not.toHaveBeenCalled()
+
+    scroller.remove()
+    sibling.remove()
+  })
+})
+
+describe('jumps by code from a chat parked at the end (#175897)', () => {
+  const JUMP_TOP = 1000
+
+  afterEach(() => {
+    Reflect.deleteProperty(globalThis.HTMLElement.prototype, 'scrollIntoView')
+  })
+
+  /** A followed transcript whose `target` scrolls the viewport up when asked, as the browser would. */
+  function mountParkedTranscript() {
+    vi.stubGlobal('ResizeObserver', TestResizeObserver)
+    vi.useFakeTimers()
+    const pin = mountResizePin(true)
+    const content = globalThis.document.createElement('div')
+    const target = globalThis.document.createElement('p')
+    const bottom = pin.getScrollTop()
+
+    pin.el.dataset.slot = 'aui_thread-viewport'
+    content.dataset.slot = 'aui_thread-content'
+    target.dataset.messageId = 'message-1'
+    target.textContent = 'needle'
+    content.append(target)
+    pin.el.append(content)
+    globalThis.document.body.append(pin.el)
+    // jsdom has no layout or scrollIntoView: move the scroller and tell the pin.
+    // On the prototype because Find scrolls the <mark> it wraps, not `target`.
+    const scrollIntoView = vi.fn(() => {
+      pin.el.scrollTop = JUMP_TOP
+      window.setTimeout(() => pin.el.dispatchEvent(new Event('scroll'))) // the browser sends it later
+    })
+
+    globalThis.HTMLElement.prototype.scrollIntoView = scrollIntoView
+
+    return { ...pin, bottom, content, scrollIntoView, target }
+  }
+
+  it('keeps the view where a reply-quote click scrolled it', () => {
+    const { bottom, el, hold, target } = mountParkedTranscript()
+
+    expect(jumpToReplyTarget({ messageId: 'message-1' }, target)).toBe(true)
+    vi.advanceTimersByTime(100)
+    expect(el.scrollTop).toBe(JUMP_TOP)
+    expect(hold.active).toBe(true)
+    expect(el.scrollTop).not.toBe(bottom)
+  })
+
+  it('keeps the view where Find in page scrolled it', () => {
+    const { content, el, hold, scrollIntoView } = mountParkedTranscript()
+
+    performScopedFind(content, 'needle', { forward: true, findNext: false })
+    vi.advanceTimersByTime(100)
+    expect(el.scrollTop).toBe(JUMP_TOP)
+    expect(hold.active).toBe(true)
+    // The pinned prompt and the composer cover the edges 'nearest' would stop at.
+    expect(scrollIntoView).toHaveBeenCalledWith(expect.objectContaining({ block: 'center' }))
+  })
+
+  it('still pulls back an upward move nobody asked for', () => {
+    const { bottom, el, hold, target } = mountParkedTranscript()
+
+    target.scrollIntoView()
+    vi.advanceTimersByTime(100)
+    expect(hold.active).toBe(false)
+    expect(el.scrollTop).toBe(bottom)
   })
 })

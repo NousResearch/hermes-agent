@@ -365,6 +365,17 @@ def test_directory_with_stray_yml_entry_fails_admission(tmp_path):
     assert any(".yaml" in error for error in rows["ignored.yml"]["errors"])
 
 
+@pytest.mark.parametrize("filename", ["other.YAML", "other.Yml", ".yaml", ".yml", ".YAML"])
+def test_directory_mode_rejects_a_misnamed_entry_file(tmp_path, filename):
+    """Hermes loads ``.yaml`` everywhere and the other letter cases on Windows, so the gate must not
+    pass over them."""
+    write_entry(tmp_path, VALID_ENTRY)
+    write_entry(tmp_path, {**VALID_ENTRY, "name": "other"}, filename)
+    result = run_validator("--json", str(tmp_path))
+    rows = {Path(row["path"]).name: row for row in json.loads(result.stdout)["files"]}
+    assert result.returncode == 1 and any(".yaml" in error for error in rows[filename]["errors"])
+
+
 def test_explicit_yml_entry_is_rejected(tmp_path):
     """An explicit path must not bypass the runtime's .yaml-only contract."""
     path = write_entry(tmp_path, VALID_ENTRY, "entry.yml")

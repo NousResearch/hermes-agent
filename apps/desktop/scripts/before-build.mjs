@@ -12,6 +12,7 @@
  * time — not in electron-builder.config.cjs at require time, or every
  * typecheck/test import of the config would write files.
  */
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
@@ -37,8 +38,10 @@ const {
   artifactNamePascal
 } = require('../product-identity.cjs')
 
-export default async function beforeBuild() {
+/** @param {{ platform?: { nodeName: string }, arch?: string }} [context] */
+export default async function beforeBuild(context) {
   const desktop = path.join(import.meta.dirname, '..')
+  if (light && context?.platform?.nodeName === 'win32') assertLightGit(desktop, `win32-${context.arch}`)
   stageMsixAssets()
   writeMsixExtensions()
   if (store) stageStoreManifest(desktop, process.env.HERMES_PAYLOAD_TAG)
@@ -49,6 +52,18 @@ export default async function beforeBuild() {
   }
 
   return false
+}
+
+/**
+ * electron-builder only warns about a missing resource, which would ship a Light that cannot run commands.
+ * @param {string} desktop @param {string} target
+ */
+export function assertLightGit(desktop, target) {
+  const file = path.join(desktop, 'build', 'portable-git.sfx')
+  const { sha256 } = JSON.parse(fs.readFileSync(path.join(desktop, '../../pm/lock.json'), 'utf8')).packages.git.artifacts[target]
+  if (!fs.existsSync(file) || createHash('sha256').update(fs.readFileSync(file)).digest('hex') !== sha256) {
+    throw new Error(`${file} is not the pinned Git for ${target}. Build Light with scripts/bundles/desktop.py --variant light`)
+  }
 }
 
 function stageMsixAssets() {
@@ -110,7 +125,8 @@ export function stageReleaseManifest(desktop, tag, env = process.env) {
       identity: identity.msixAppIdWithOrg,
       publisher: OUT_OF_STORE_PUBLISHER,
       version,
-      publicBase: feed.publicBase
+      publicBase: feed.publicBase,
+      light: identity.light
     }, env)
   } else {
     fs.rmSync(embeddedAi, { force: true })

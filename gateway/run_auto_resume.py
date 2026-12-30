@@ -16,6 +16,8 @@ import logging
 from pathlib import Path
 from typing import Any, Optional
 
+from utils.unchanged_empty import UnchangedEmpty
+
 logger = logging.getLogger(__name__)
 
 TICK_SECONDS = 15
@@ -74,6 +76,8 @@ def _stand_in_parent(runner: Any, db: Any, record: dict[str, Any], source: Any, 
                      gateway_session_key=route["session_key"] or None, skip_memory=True, skip_context_files=True,
                      session_db=db, enabled_toolsets=record.get("toolsets") or None)
     parent._end_session_on_close = False
+    # The resumed child's hooks name who asked for it; a record from before that was saved has only the route's user.
+    parent._inherited_sender_id = record.get("sender_id", route["user_id"]) or ""
     parent._oneshot_session = False  # a background continue, never the joined one-shot variant
     return parent
 
@@ -109,11 +113,13 @@ def _start_continue(runner: Any, record: dict[str, Any], unit: dict[str, Any], m
     """Continue one claimed child; None once it is dispatched, else the refusal text. Runs on a worker thread in the
     profile's scope, inside a fresh context so the parent's routing binding never leaks into another task."""
     from gateway.session_context import reset_session_vars, set_session_vars
+    from gateway.session_private_reply import resumed_private_turn
     from persistence_assembly import open_persistence, profile_scope
     reset_session_vars()
     route = _session_route(unit)
     # An api_server parent has no push channel: its result is persisted for its next request, as at dispatch.
-    set_session_vars(**route, async_delivery=not unit.get("origin_session_id"), cron_session="")
+    set_session_vars(**route, async_delivery=not unit.get("origin_session_id"), cron_session="",
+                     turn_event=resumed_private_turn(route, (unit.get("task") or {}).get("private_to")))
     with open_persistence(profile_scope()) as db:  # the bound profile's store, never the launch profile's
         out = _continue_as_parent(runner, db, record, unit, route, message)
     if out.get("status") == "dispatched":
@@ -140,20 +146,43 @@ def _capacity() -> int:
     return _get_max_concurrent_children() - active_count(home=get_hermes_home())
 
 
-def tick_profiles(runner: Any) -> list[str]:
-    """One scheduler pass over every served profile, each under its own scope (blocking: run off the loop)."""
+# Profiles whose last pass had nothing to do: auto-resume off and no report owed. Entering a profile's scope reads
+# its config and .env and the pass opens its store twice, so an untouched profile is left alone.
+_idle_profiles = UnchangedEmpty()
+
+
+def _profile_pass(runner: Any, home: Path, resumed: list[str]) -> bool:
+    """One profile's pass; False when the next one can be skipped until the profile's files change."""
     from gateway.run import _profile_runtime_scope
     from persistence_assembly import profile_scope, store_exists
-    from agent.subagents.auto_resume import tick
+    from agent.subagents.auto_resume import nothing_to_do, tick
+    if not store_exists(profile_scope(home=home)):
+        return False
+    with _profile_runtime_scope(home, None):
+        if nothing_to_do():
+            return False
+        start = (lambda record, unit, message:
+                 contextvars.copy_context().run(_start_continue, runner, record, unit, message))
+        resumed += tick(start, capacity=_capacity())
+    return True
+
+
+def tick_profiles(runner: Any) -> list[str]:
+    """One scheduler pass over every served profile, each under its own scope (blocking: run off the loop)."""
+    from agent.subagents.auto_resume import hand_backs_pending
+    from gateway.run_idle_gates import store_files
+    from hermes_cli.config_backend import supports_file_tooling
     resumed: list[str] = []
+    # A hand-back is retried from any profile, and a remote config changes without moving a local file.
+    always = hand_backs_pending() or not supports_file_tooling()
     for name, home in _profile_homes(runner):
-        if not store_exists(profile_scope(home=home)):
-            continue
+        def run_pass(home: Path = home) -> bool:
+            return _profile_pass(runner, home, resumed)
         try:
-            with _profile_runtime_scope(home, None):
-                start = (lambda record, unit, message:
-                         contextvars.copy_context().run(_start_continue, runner, record, unit, message))
-                resumed += tick(start, capacity=_capacity())
+            if always:
+                run_pass()
+            else:
+                _idle_profiles.has_work(str(home), (*store_files(home), home / "config.yaml", home / ".env"), run_pass)
         except Exception:  # health: allow BLE001 -- one profile's failure must not stop the others
             logger.warning("delegation auto-resume pass failed for profile %r", name, exc_info=True)
     return resumed

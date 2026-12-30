@@ -200,7 +200,19 @@ function notifyAgentFollowUps(
       // Deep-link straight to the credential card instead of leaving the user to hunt through Settings.
       action: {
         label: deps.copy.missingEnvAction,
-        onClick: async () => deps.navigate(await missingKeyPage(firstVar, profile))
+        onClick: async () => {
+          if (!deps.onMachine()) {
+            return
+          }
+
+          const destination = await missingKeyPage(firstVar, profile)
+
+          if (!deps.onMachine()) {
+            return
+          }
+
+          deps.navigate(destination)
+        }
       }
     })
   }

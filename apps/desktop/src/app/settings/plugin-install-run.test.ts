@@ -96,4 +96,44 @@ describe('a notice for a plugin that still needs a key', () => {
 
     expect(navigate).toHaveBeenCalledWith('/settings?tab=keys&key=HASS_TOKEN')
   })
+
+  it('does not navigate when the user switched machines before clicking or while the lookup was in flight', async () => {
+    let onMachineNow = true
+    const deferred = Promise.withResolvers<ReturnType<typeof catalog>>()
+    getMessagingPlatforms.mockImplementation(() => deferred.promise)
+    requestGateway.mockImplementation(async (_method: string, params?: Record<string, unknown>) =>
+      params?.action === 'install'
+        ? { missing_env: ['HASS_TOKEN'], ok: true, plugin_name: 'homeassistant' }
+        : { plugins: [] }
+    )
+
+    expect(
+      await runPluginInstall(plan('https://github.com/NousResearch/hermes-official-plugins#homeassistant'), {
+        copy: en.settings.plugins.installModal,
+        navigate,
+        onMachine: () => onMachineNow,
+        requestGateway: requestGateway as unknown as GatewayRequest
+      })
+    ).toEqual({ status: 'done' })
+
+    const notice = $notifications.get().find(note => note.action?.label === 'Set it up')
+    expect(notice).toBeTruthy()
+
+    // Case 1: switched away before clicking -> skips lookup and navigation entirely.
+    onMachineNow = false
+    notice!.action!.onClick()
+    await Promise.resolve()
+    expect(getMessagingPlatforms).not.toHaveBeenCalled()
+    expect(navigate).not.toHaveBeenCalled()
+
+    // Case 2: switched away while the catalog lookup is in flight -> cancels navigation.
+    onMachineNow = true
+    notice!.action!.onClick()
+    await vi.waitFor(() => expect(getMessagingPlatforms).toHaveBeenCalledTimes(1))
+    onMachineNow = false
+    deferred.resolve(catalog(['homeassistant', 'HASS_TOKEN']))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(navigate).not.toHaveBeenCalled()
+  })
 })

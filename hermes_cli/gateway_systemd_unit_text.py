@@ -13,6 +13,8 @@ import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
+from hermes_cli.gateway_bundled_env import systemd_env_line, systemd_literal
+
 
 @dataclass(frozen=True)
 class SystemIdentity:
@@ -26,7 +28,7 @@ class SystemIdentity:
 
 @dataclass(frozen=True)
 class UnitText:
-    """Resolved values of one unit (paths absolute, commands already systemd-quoted)."""
+    """Resolved values of one unit: paths absolute and unquoted, commands and ``*_env`` lines systemd-quoted."""
 
     description: str
     identity: SystemIdentity | None  # None: a user-scope unit
@@ -52,9 +54,9 @@ def render_systemd_unit(u: UnitText) -> str:
         # without the ordering the gateway and user@<uid>.service race at boot and the one-shot bus
         # adoption in run_gateway() can miss (#104893).
         ordering_lines = f"After=user@{u.identity.uid}.service\nWants=user@{u.identity.uid}.service\n"
-        env_lines = (f'Environment="HOME={u.identity.home}"\n'
-                     f'Environment="USER={u.identity.username}"\n'
-                     f'Environment="LOGNAME={u.identity.username}"\n')
+        env_lines = (systemd_env_line("HOME", u.identity.home)
+                     + systemd_env_line("USER", u.identity.username)
+                     + systemd_env_line("LOGNAME", u.identity.username))
     systemd_type, watchdog_lines = "simple", ""
     if u.watchdog_seconds > 0:
         systemd_type, watchdog_lines = "notify", f"NotifyAccess=main\nWatchdogSec={u.watchdog_seconds}s\n"
@@ -67,11 +69,9 @@ Wants=network-online.target
 [Service]
 Type={systemd_type}
 {watchdog_lines}{identity_lines}ExecStart={u.exec_start}
-WorkingDirectory={u.working_dir}
-{env_lines}{u.extra_env}Environment="PATH={u.path}"
-
-Environment="HERMES_HOME={u.hermes_home}"
-Environment="HERMES_SUPERVISED_CHILD=1"
+WorkingDirectory={systemd_literal(u.working_dir)}
+{env_lines}{u.extra_env}{systemd_env_line("PATH", u.path)}
+{systemd_env_line("HERMES_HOME", u.hermes_home)}Environment="HERMES_SUPERVISED_CHILD=1"
 {u.bundled_env}Restart=always
 RestartSec=5
 RestartForceExitStatus={u.restart_code}
@@ -116,7 +116,6 @@ def generated_service_keys() -> frozenset[str]:
     watchdog and the optional environment blocks, plus the directives older Hermes releases wrote
     (``_SYSTEMD_OPTIONAL_DIRECTIVES``)."""
     from hermes_cli.gateway import _SYSTEMD_OPTIONAL_DIRECTIVES
-    from hermes_cli.gateway_bundled_env import systemd_env_line
 
     env = systemd_env_line("REFERENCE", "1")
     text = render_systemd_unit(UnitText("", SystemIdentity("u", "g", "/h", 1), 1, "/x", "/w", env, "/p", "/h", env,

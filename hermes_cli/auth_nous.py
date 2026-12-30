@@ -722,11 +722,24 @@ def _read_shared_nous_state() -> Optional[dict[str, Any]]:
     return payload if has_tokens else None
 
 
-def _clear_shared_nous_state(reason: str) -> None:
-    """Remove the shared Nous OAuth store after a terminal token failure."""
+def _clear_shared_nous_state(reason: str, *, rejected: Optional[str] = None) -> None:
+    """Clear the store, or limit refresh failure cleanup to the rejected token."""
+    from hermes_cli.auth import _save_private_json
     try:
         with _nous_shared_store_lock():
-            _nous_shared_store_path().unlink(missing_ok=True)
+            path = _nous_shared_store_path()
+            shared = _read_shared_nous_state() if rejected is not None else None
+            if rejected is None or (shared and shared.get("refresh_token") == rejected):
+                # A renewal is profile-specific; never promote it to the default login.
+                path.unlink(missing_ok=True)
+            elif shared:
+                renewal = shared.get(_SHARED_RENEWAL_KEY)
+                if not isinstance(renewal, dict) or renewal.get("refresh_token") != rejected:
+                    return
+                del shared[_SHARED_RENEWAL_KEY]
+                _save_private_json(path, shared, sort_keys=True)
+            else:
+                return
         _oauth_trace("nous_shared_store_cleared", reason=reason)
     except Exception as exc:
         logger.debug("Failed to clear shared Nous auth store: %s", exc)
@@ -785,10 +798,12 @@ def _quarantine_nous_oauth_state(state: dict[str, Any], error: AuthError, *, rea
     logger.warning(
         "Nous OAuth state quarantined (terminal auth death): %s",
         json.dumps(_quarantine_forensics(state, error, reason), sort_keys=True, ensure_ascii=False))
+    rejected = state.get("refresh_token")
     for key in (*_FLAT_OAUTH_TOKEN_KEYS, *_NOUS_EMPTY_AGENT_KEY_FIELDS):
         state.pop(key, None)
     state["last_auth_error"] = _last_auth_error_marker("nous", error, reason=reason)
-    _clear_shared_nous_state(reason)
+    if rejected:
+        _clear_shared_nous_state(reason, rejected=rejected)
     invalidate_nous_auth_status_cache()
 
 

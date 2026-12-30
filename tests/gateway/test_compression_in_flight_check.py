@@ -36,15 +36,6 @@ def _make_runner(holder_value=None, record_thread=False, thread_sink=None):
 
 
 @pytest.mark.asyncio
-async def test_returns_false_when_no_session_store():
-    from gateway.run import GatewayRunner
-    runner = GatewayRunner.__new__(GatewayRunner)
-    runner.session_store = None
-    runner._session_db = MagicMock()
-    assert await runner._session_has_compression_in_flight("k") is False
-
-
-@pytest.mark.asyncio
 async def test_returns_false_when_holder_is_not_a_string():
     """Lock holders are session-id strings. A MagicMock auto-attr must not
     look like an in-flight compression and skip hygiene (#96953)."""

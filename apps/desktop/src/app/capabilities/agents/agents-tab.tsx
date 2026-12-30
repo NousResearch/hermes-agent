@@ -1,8 +1,8 @@
 import '../catalog/catalog-discovery.css'
 import './agents.css'
 
-import { useRef, useState } from 'react'
-import { useSearchParams } from 'react-router'
+import { useLayoutEffect, useRef, useState } from 'react'
+import { useLocation, useSearchParams } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import { ErrorState } from '@/components/ui/error-state'
@@ -54,6 +54,14 @@ function AgentBrowser({ scope }: { scope: CapabilityScope }) {
   const root = useRef<HTMLDivElement>(null)
   const opener = useRef<{ id?: string; element?: HTMLElement }>(undefined)
   const [params, setParams] = useSearchParams()
+  const { pathname } = useLocation()
+  const page = useRef<string>(undefined)
+  useLayoutEffect(() => {
+    page.current = pathname
+    return () => {
+      page.current = undefined
+    }
+  }, [pathname])
   const slug = params.get('agent')
   const linked = slug === null ? undefined : entriesById.get(slug)
   // The machine's own release can replace the hosted row while its sheet is open. Follow the listing,
@@ -72,7 +80,10 @@ function AgentBrowser({ scope }: { scope: CapabilityScope }) {
   }
   function dismiss() {
     setView(null)
-    clearLink()
+    // Starting a chat has already left this page. Its address is not ours to change.
+    if (page.current === pathname) {
+      clearLink()
+    }
   }
   function resetPosition() {
     const scroller = root.current?.closest('.page-scroll') ?? root.current

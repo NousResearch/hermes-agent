@@ -257,6 +257,17 @@ class TestBlueBubblesAttachmentDownload:
 
 class TestBlueBubblesAcknowledgements:
     @pytest.mark.asyncio
+    async def test_bare_rate_limit_leaves_backoff_to_the_ledger(self, monkeypatch):
+        from gateway.dead_targets import refused_for_good
+
+        adapter = _make_adapter(monkeypatch)
+        post = AsyncMock(return_value={"status": 429})
+        monkeypatch.setattr(adapter, "_api_post", post)
+        result = await adapter._send_with_retry("iMessage;-;chat", "hello")
+        assert not result.success and not refused_for_good(result)
+        post.assert_awaited_once()
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("body", [
         {"status": 400, "message": "failed"},
         {"status": 200, "data": {"guid": "row", "error": 22}},

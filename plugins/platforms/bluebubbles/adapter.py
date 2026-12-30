@@ -98,8 +98,11 @@ def _send_rejection(response: dict[str, Any]) -> Optional[SendResult]:
         reason = f"message error {error}"
     else:
         return None
-    # Reformatting cannot repair a server refusal and may submit a second message.
-    return SendResult(success=False, error=f"BlueBubbles rejected send ({reason})", raw_response={"no_resend": True})
+    # Only a bare rate limit proves there was no submitted message. A row with an
+    # error (including 22) needs reconciliation, not a blind ledger replay.
+    limited = status == "429" and not data
+    return SendResult(success=False, error=f"BlueBubbles rejected send ({reason})",
+                      raw_response={"no_resend": True, "permanent": not limited})
 
 
 def check_bluebubbles_requirements() -> bool:

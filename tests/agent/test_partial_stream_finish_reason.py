@@ -1089,6 +1089,37 @@ class TestMergedFinishChunkSurvivesSSEGuard:
         assert response.choices[0].finish_reason == "stop"
         assert response.choices[0].message.content == "Hello."
 
+    @pytest.mark.parametrize("held_text", ["\n\n", ":", "data", "Connect"])
+    @patch("run_agent.AIAgent._create_request_openai_client")
+    @patch("run_agent.AIAgent._close_request_openai_client")
+    def test_tool_call_opening_in_a_held_text_chunk_keeps_its_name(
+        self, _mock_close, mock_create, monkeypatch, held_text,
+    ):
+        """GLM 5.3 can put text and the start of a tool call in one chunk. Holding that text
+        back must not drop the call's id and name, which arrive only once."""
+        chunks = [
+            _make_stream_chunk(content=held_text, tool_calls=[
+                _make_tool_call_delta(tc_id="call_1", name="terminal", arguments='{"command"')]),
+            _make_stream_chunk(tool_calls=[_make_tool_call_delta(arguments=': "ls"}')]),
+            _make_stream_chunk(finish_reason="tool_calls"),
+        ]
+        mock_client = MagicMock()
+        mock_client.chat.completions.create.side_effect = lambda *a, **kw: iter(chunks)
+        mock_create.return_value = mock_client
+
+        agent = _make_agent()
+        shown = []
+        agent.stream_delta_callback = shown.append
+        monkeypatch.setenv("HERMES_STREAM_RETRIES", "0")
+        response = agent._interruptible_streaming_api_call({})
+
+        message = response.choices[0].message
+        assert [(tc.id, tc.function.name, tc.function.arguments) for tc in message.tool_calls] == [
+            ("call_1", "terminal", '{"command": "ls"}')]
+        assert response.choices[0].finish_reason == "tool_calls"
+        assert message.content == held_text
+        assert "".join(shown) == held_text.lstrip("\n")  # the display drops leading blank lines
+
 
 class TestRouterRewriteTruncationMessageIsHonest:
     """Regression for #91717: the invalid-JSON truncation detector (the

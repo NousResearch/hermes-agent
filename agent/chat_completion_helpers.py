@@ -2995,8 +2995,7 @@ class _StreamingCall(StreamingWaitMonitor):
 
             choice = chunk.choices[0]
             delta = choice.delta
-            # Read finish_reason/usage BEFORE any content-shape `continue`: the SSE-echo
-            # guard can swallow a merged finish chunk (vLLM standalone ':' tokens).
+            # Read finish_reason/usage first: providers merge them into a content chunk (vLLM).
             finish_reason = _normalize_finish_reason(getattr(choice, "finish_reason", None)) or finish_reason
             self._mark_finish_seen(_diag, finish_reason)
             if getattr(chunk, "usage", None) and (usage_obj is None or has_chat_usage_counts(chunk.usage)):
@@ -3052,7 +3051,8 @@ class _StreamingCall(StreamingWaitMonitor):
                 refusal_parts.append(delta_refusal)
                 note_first_output(self.agent, "refusal")
 
-            # Possible echoed SSE is buffered until it can be judged.
+            # Possible echoed SSE is buffered until it can be judged. Never skip the rest of the
+            # chunk: a tool call can open in it, and its id and name are sent only once.
             if delta_content:
                 content_parts.append(delta_content)
                 if content_watch.feed(delta_content):
@@ -3068,7 +3068,6 @@ class _StreamingCall(StreamingWaitMonitor):
                     pending = "".join(pending_text_parts)
                     if not (_provider_stream_text_may_be_sse(pending) or router_timeout_shim_may_follow(pending)):
                         _flush_pending_stream_text()
-                    continue
                 else:
                     self._emit_text(delta_content)
 

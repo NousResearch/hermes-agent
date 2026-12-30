@@ -61,9 +61,11 @@ USER_OWNED_EXCLUDE: frozenset = DEFAULT_EXPORT_EXCLUDE_ROOT | frozenset({
 _CRON_STORE_REL = ("cron", "jobs.json")
 
 
-# What Agents Marketplace keeps in a profile it installed. A folder holding the receipt is taken for one,
-# so a package from outside the catalog never writes these, at any depth.
-_MARKET_FILES = frozenset({".market-ownership.json", ".market-update.json", ".market-update.lock"})
+# What Agents Marketplace keeps in a profile it installed, or in a clone of one. A folder holding the receipt
+# is taken for an installed agent, and the origin record decides which recalls reach a clone's skills, so a
+# package from outside the catalog never writes these, at any depth.
+_MARKET_FILES = frozenset({
+    ".market-ownership.json", ".market-origin.json", ".market-update.json", ".market-update.lock"})
 
 
 def _opened_name(part: str) -> str:

@@ -21,6 +21,7 @@ import {
 import { defaultRemarkPlugins, useIsCodeFenceIncomplete } from 'streamdown'
 
 import { ExpandableBlock } from '@/components/chat/expandable-block'
+import { InlineFileLink } from '@/components/chat/inline-file-link'
 import {
   MediaPlaybackAttachment,
   OpenMediaAttachmentLink,
@@ -59,7 +60,7 @@ import {
   validImageDimensions
 } from '@/lib/media'
 import { isWebKitEngine } from '@/lib/platform'
-import { previewMarkdownHref, previewTargetFromMarkdownHref } from '@/lib/preview-targets'
+import { fileLinkPathFromMarkdownHref, previewMarkdownHref, previewTargetFromMarkdownHref } from '@/lib/preview-targets'
 import { remarkSoftBreaks } from '@/lib/remark-soft-breaks'
 import { remarkWrittenListNumbers } from '@/lib/remark-written-list-numbers'
 import { sessionRefFromMarkdownHref } from '@/lib/session-refs'
@@ -304,7 +305,11 @@ function trackedLinkPreview({ children, className, props, target, text }: Tracke
   return null
 }
 
-function renderInternalMarkdownLink(href: string | undefined, children: ReactNode): ReactNode | null {
+function renderInternalMarkdownLink(
+  href: string | undefined,
+  children: ReactNode,
+  className?: string
+): ReactNode | null {
   const mediaImagePath = mediaImagePathFromMarkdownHref(href)
 
   if (mediaImagePath) {
@@ -336,6 +341,20 @@ function renderInternalMarkdownLink(href: string | undefined, children: ReactNod
     return <ToolMediaSlot path={mediaPath}>{builtIn}</ToolMediaSlot>
   }
 
+  // A document the agent named mid-sentence: inline link text, not a card.
+  // The plugin that owns the tool which produced the file may still draw it.
+  const inlineFilePath = fileLinkPathFromMarkdownHref(href)
+
+  if (inlineFilePath) {
+    return (
+      <ToolMediaSlot path={inlineFilePath}>
+        <InlineFileLink className={className} path={inlineFilePath}>
+          {children}
+        </InlineFileLink>
+      </ToolMediaSlot>
+    )
+  }
+
   const previewTarget = previewTargetFromMarkdownHref(href)
 
   if (previewTarget) {
@@ -356,7 +375,7 @@ function RootedMarkdownLink(props: ComponentProps<'a'>) {
 }
 
 function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a'>) {
-  const internalLink = renderInternalMarkdownLink(href, children)
+  const internalLink = renderInternalMarkdownLink(href, children, className)
 
   if (internalLink) {
     return internalLink
@@ -380,7 +399,9 @@ function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a
       return (
         <ToolMediaSlot path={fileHref}>
           {mediaKind(fileHref) === 'file' ? (
-            <PreviewAttachment target={fileHref} />
+            <InlineFileLink className={className} path={fileHref}>
+              {children}
+            </InlineFileLink>
           ) : (
             <MediaAttachment path={fileHref} />
           )}
@@ -749,7 +770,10 @@ function holdsMediaLink(children: ReactNode): boolean {
     const href = typeof child.props.href === 'string' ? child.props.href : ''
 
     return (
-      (href !== '' && (mediaPathFromMarkdownHref(href) !== null || (!href.startsWith('#') && isFileMediaPath(href)))) ||
+      (href !== '' &&
+        (mediaPathFromMarkdownHref(href) !== null ||
+          fileLinkPathFromMarkdownHref(href) !== null ||
+          (!href.startsWith('#') && isFileMediaPath(href)))) ||
       holdsMediaLink(child.props.children)
     )
   })

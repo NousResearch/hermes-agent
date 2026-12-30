@@ -12,9 +12,11 @@ from agent.redact_vault_values import redact_registered_vault_values
 
 _MASK = "***"
 _SENTINEL = "[redaction-unverified]"
+_CREDENTIAL_NAMES = frozenset({"jwt", "agent_key"})  # beside the names agent.redact and agent.redact_headers know
+_SCHEMA_NAME_LISTS = frozenset({"dependentRequired", "dependencies"})  # JSON Schema: lists of field names, no values
 _BASE64_RUN_RE = re.compile(r"[A-Za-z0-9+/]{1024,}={0,2}")
 
-__all__ = ["omit_base64", "redact_structured"]
+__all__ = ["mask_credential_fields", "omit_base64", "redact_structured"]
 
 
 def _redact(text: str) -> str:
@@ -33,6 +35,39 @@ def omit_base64(payload: Any) -> Any:
     if isinstance(payload, str):
         return _BASE64_RUN_RE.sub(lambda m: f"[{len(m[0])} base64 characters omitted]", payload)
     return payload
+
+
+def _names_a_credential(key: Any) -> bool:
+    if not isinstance(key, str):
+        return False
+    from agent.redact import is_secret_field_name
+    from agent.redact_headers import SECRET_HEADER_NAME_LIST
+
+    name = key.casefold()
+    if name.endswith("s") and not name.endswith("tokens"):  # ``api_keys``; ``stop_tokens`` holds no credential
+        key, name = key[:-1], name[:-1]
+    return (name.endswith(("authorization", "cookie")) or (name.startswith("x-") and name.endswith("-key"))
+            or name in _CREDENTIAL_NAMES or name in SECRET_HEADER_NAME_LIST or is_secret_field_name(key))
+
+
+def mask_credential_fields(payload: Any) -> Any:
+    """*payload* with every string under a credential name masked, also in a list. The text rules of
+    :func:`redact_structured` see one string at a time, and a key without a known format looks like any other there.
+    A dict under such a name keeps its shape: in a tool's schema ``password`` names a parameter."""
+    if isinstance(payload, dict):
+        return {k: v if k in _SCHEMA_NAME_LISTS else _mask_strings(v) if _names_a_credential(k) else mask_credential_fields(v)
+                for k, v in payload.items()}
+    if isinstance(payload, (list, tuple)):
+        return [mask_credential_fields(v) for v in payload]
+    return payload
+
+
+def _mask_strings(value: Any) -> Any:
+    if isinstance(value, str):
+        return _MASK if value else value
+    if isinstance(value, (list, tuple)):
+        return [_mask_strings(v) for v in value]
+    return mask_credential_fields(value)
 
 
 def redact_structured(payload: Any) -> Any:

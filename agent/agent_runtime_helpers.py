@@ -1069,6 +1069,7 @@ def dump_api_request_debug(
     agent, api_kwargs: dict[str, Any], *, reason: str, error: Optional[Exception] = None
 ) -> Optional[Path]:
     """Dump the request body from api_kwargs (minus transport keys) for debugging provider 4xx failures."""
+    from agent.redact_structured import mask_credential_fields, omit_base64, redact_structured
     try:
         body = {k: v for k, v in api_kwargs.items() if v is not None and k != "timeout"}  # omit_base64 below copies
         api_key = None
@@ -1091,18 +1092,17 @@ def dump_api_request_debug(
                     "Authorization": f"Bearer {agent._mask_api_key_for_logs(api_key)}",
                     "Content-Type": "application/json",
                 },
-                "body": body,
+                "body": mask_credential_fields(body),
             },
         }
         if error is not None:
-            dump_payload["error"] = _api_error_debug_info(error)
+            dump_payload["error"] = mask_credential_fields(_api_error_debug_info(error))
         # Sanitize the session ID (may come from an untrusted X-Hermes-Session-Id header) so a
         # "../"-shaped ID cannot write outside logs_dir.
         safe_sid = safe_session_filename_component(agent.session_id)
         dump_file = agent.logs_dir / f"request_dump_{safe_sid}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.json"
         # Redact secrets first (this fires on every API error with the full request body), leaf-wise:
         # a whole-JSON pass can eat a string's closing quote and the dump would be dropped.
-        from agent.redact_structured import omit_base64, redact_structured
         _redacted_payload = redact_structured(omit_base64(dump_payload))
         atomic_json_write(dump_file, _redacted_payload, default=str)
         agent._vprint(f"{agent.log_prefix}🧾 Request debug dump written to: {dump_file}")

@@ -670,12 +670,16 @@ async def test_gateway_prepare_compress_passes_aux_context_window():
         patch("agent.compaction.ui.display.engine_outcome", return_value={}),
     ):
         await prepare_compress(authority, live, {}, prepared)
+        # Resident without a context_compressor attribute must fall back to resolve_aux_context_window_for_runtime.
+        authority.runner._cached_agent_for = lambda _r: SimpleNamespace()
+        with patch("agent.compaction._feasibility.resolve_aux_context_window_for_runtime", return_value=192_000):
+            await prepare_compress(authority, live, {}, prepared)
         # Cold case (no resident) calls resolve_aux_context_window_for_runtime.
         authority.runner._cached_agent_for = lambda _r: None
         with patch("agent.compaction._feasibility.resolve_aux_context_window_for_runtime", return_value=256_000):
             await prepare_compress(authority, live, {}, prepared)
 
-    assert seen_windows == [128_000, 256_000]
+    assert seen_windows == [128_000, 192_000, 256_000]
 
 
 def test_foreign_pinned_summary_route_uses_baseline_without_consuming_pin():

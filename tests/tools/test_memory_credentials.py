@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent import redact
+from agent.inline_tool_executors import _memory
 from agent.memory_delta import stage_memory_note
 from tools.memory_tool import memory_tool
 from tools.memory_tool_store import MemoryStore, mask_credentials, mask_memory_reply
@@ -94,3 +95,54 @@ def test_an_ssh_user_name_stays_readable_and_a_token_in_its_place_does_not(user)
     shown = mask_credentials(note)
     assert f"ssh://{user}@build.example.com" in shown and SECRET not in shown
     assert SECRET not in mask_credentials(f"ssh://{user}:{SECRET}@build.example.com")
+
+
+HIDDEN = (f"Staging DB_PASSWORD={SECRET}, port 5432", f"Service https://user:{SECRET}@host.example.com/x",
+          f"Header Authorization: Bearer {SECRET} for staging")
+
+
+def _ask(store, *operations):
+    """One ``memory`` call as the model makes it, and the reply it reads."""
+    agent = SimpleNamespace(_memory_store=store, _memory_manager=None)
+    reply = _memory(agent, {"target": "memory", "operations": list(operations)}, None)
+    assert SECRET not in reply
+    return json.loads(reply)
+
+
+def _shown(store):
+    store.load_from_disk()
+    return store.format_for_system_prompt("memory").splitlines()[3]
+
+
+@pytest.mark.parametrize("entry", HIDDEN)
+@pytest.mark.parametrize("route", ["add", "one batch", "remove then add"])
+def test_text_copied_from_the_prompt_is_not_saved_with_its_mask(store, tmp_path, entry, route):
+    assert _ask(store, {"action": "add", "content": entry})["success"]
+    masked = _shown(store)
+    assert _ask(store, {"action": "add", "content": "Likes tea"})["success"]
+    remove, add = {"action": "remove", "old_text": masked}, {"action": "add", "content": f"{masked} (moved)"}
+    if route == "remove then add":
+        assert _ask(store, remove)["success"]
+    reply = _ask(store, *([remove, add] if route == "one batch" else [add]))
+    assert not reply["success"] and "real value" in reply["error"]
+    saved = (tmp_path / "MEMORY.md").read_text(encoding="utf-8")
+    assert saved == ("Likes tea" if route == "remove then add" else f"{entry}\n§\nLikes tea")
+
+
+def test_a_patch_never_writes_a_mask_and_a_hidden_span_is_not_advised_to_be_added_again(store, tmp_path):
+    entry = HIDDEN[0]
+    assert _ask(store, {"action": "add", "content": entry})["success"]
+    reply = _ask(store, {"action": "patch", "old_text": "port 5432", "content": "DB_PASSWORD=«redacted-secret»"})
+    assert not reply["success"]
+    reply = _ask(store, {"action": "patch", "old_text": "=«redacted-secret», port 5432", "content": ", port 5433"})
+    assert not reply["success"] and "add it again" not in reply["error"]
+    assert (tmp_path / "MEMORY.md").read_text(encoding="utf-8") == entry
+    assert _ask(store, {"action": "patch", "old_text": "port 5432", "content": "port 5433"})["success"]
+    assert (tmp_path / "MEMORY.md").read_text(encoding="utf-8") == entry.replace("5432", "5433")
+
+
+def test_a_mask_the_user_wrote_is_an_ordinary_fact_beside_a_real_credential(store):
+    assert _ask(store, {"action": "add", "content": HIDDEN[1]})["success"]
+    assert _ask(store, {"action": "add", "content": FACTS[0]})["success"]
+    assert _ask(store, {"action": "patch", "old_text": "Build host", "content": "CI host"})["success"]
+    assert store._entries_for("memory") == [HIDDEN[1], FACTS[0].replace("Build", "CI")]

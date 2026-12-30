@@ -2,7 +2,7 @@
 import type { KeyboardEvent } from 'react'
 import { describe, expect, it } from 'vitest'
 
-import { chipTypedPathOnSpace, pathifyRefs } from './path-refs'
+import { chipPastedRefs, chipTypedPathOnSpace, pathifyRefs } from './path-refs'
 import { composerPlainText, RICH_INPUT_SLOT } from './rich-editor'
 
 /**
@@ -69,6 +69,18 @@ describe('pathifyRefs', () => {
   it('still promotes a bare path next to a code span', () => {
     expect(pathifyRefs('`@scope/name` then @src/main.ts')).toBe('`@scope/name` then @file:`src/main.ts`')
   })
+})
+
+it('attaches the picked path in a sent message holding a stray backtick', () => {
+  expect(pathifyRefs('don`t skip @src/main.ts')).toBe('don`t skip @file:`src/main.ts`')
+  expect(pathifyRefs('don`t skip @src/a.ts or @file:`b c.ts`')).toBe('don`t skip @file:`src/a.ts` or @file:`b c.ts`')
+})
+
+it('leaves a paste literal behind a code span the draft has already opened', () => {
+  const { editor } = spaceOn('install `')
+
+  expect(chipPastedRefs('@types/node', editor)).toBe('@types/node')
+  expect(chipPastedRefs('@types/node` and @src/main.ts', editor)).toBe('@types/node` and @file:`src/main.ts`')
 })
 
 describe('chipTypedPathOnSpace', () => {

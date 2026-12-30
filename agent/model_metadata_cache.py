@@ -82,6 +82,23 @@ def parse_context_limit_from_error(error_msg: str) -> Optional[int]:
     return stated_window(error_msg)
 
 
+# "max_tokens exceeds the limit of 4096", "'max_tokens': 65536 is greater than the maximum of 4096", vLLM's "max_tokens=N
+# cannot be greater than max_model_len=[max_total_tokens=]M".
+_OUTPUT_FIELD_OVER_CAP_RE = re.compile(
+    r"(?<!\+ )(?<!\+)(?<![\w`])[\"'`]?max_(?:completion_|output_)?tokens[\"'`]?\s*(?:[:=(]\s*)?(?:\d+\)?\s*)?"
+    r"(?:exceeds the limit of|is greater than the maximum of|cannot be greater than)\s*(?:max_\w+\s*=\s*)*(\d+)"
+)
+
+
+def output_field_cap(error_lower: str) -> Optional[int]:
+    """The reply cap an error states by comparing the output field itself with it, or None. "Input token count
+    exceeds the limit of N" and "prompt + max_tokens exceeds the limit of N" are about the input: compress those."""
+    match = _OUTPUT_FIELD_OVER_CAP_RE.search(error_lower)
+    if not match or re.search(r"input|prompt|messages", error_lower):
+        return None
+    return int(match.group(1)) or None
+
+
 def validate_cached_context_length(model: str, base_url: str, cached: int, *, api_key: str = "") -> Optional[int]:
     """Step 1: reject invalid or stale cached windows before provider-specific handling;
     return a validated persisted value, or None to re-resolve."""

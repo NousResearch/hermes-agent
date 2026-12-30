@@ -2,6 +2,7 @@ import pytest
 from agent.model_metadata import (
     is_output_cap_error,
     parse_available_output_tokens_from_error,
+    parse_context_limit_from_error,
 )
 
 
@@ -233,3 +234,19 @@ class TestParseOpenAiCompletionSplit:
                "(5000 in the messages, 1000 in the completion). Please reduce the length of the messages or completion.")
         assert parse_available_output_tokens_from_error(msg) is None
         assert not is_output_cap_error(msg)
+
+
+@pytest.mark.parametrize("msg, cap, window", [
+    ("max_tokens exceeds the limit of 65536 (request id: abc)", 65536, None),  # read as the window: saved for good
+    ("'max_tokens': 65536 is greater than the maximum of 4096 - 'max_tokens'", 4096, None),
+    ("max_tokens=200000 cannot be greater than max_model_len=max_total_tokens=131072.", 131072, None),
+    ("max_tokens cannot be greater than max_model_len=131072", 131072, 131072),  # vLLM names its window
+    # The input is what is too long: compress, and keep learning the window.
+    ("Input token count exceeds the limit of 131072 tokens.", None, 131072),
+    ("prompt + max_tokens exceeds the limit of 131072", None, 131072),
+    ("This model's maximum context length is 131072 tokens; lower max_tokens or the prompt.", None, 131072),
+])
+def test_a_limit_on_the_reply_length_is_never_the_context_window(msg, cap, window):
+    assert parse_available_output_tokens_from_error(msg) == cap
+    assert is_output_cap_error(msg) is (cap is not None)
+    assert parse_context_limit_from_error(msg) == window

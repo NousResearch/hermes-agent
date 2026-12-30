@@ -19,7 +19,7 @@ import hermes_yaml as yaml
 
 from agent import model_metadata_http
 from agent.model_metadata_cache import (
-    _write_context_cache, locked_context_cache, parse_context_limit_from_error, validate_cached_context_length,
+    _write_context_cache, locked_context_cache, output_field_cap, parse_context_limit_from_error, validate_cached_context_length,
 )
 from agent.context_default_record import mark_context_defaulted, mark_context_unconfirmed, records_context_defaults
 from agent.model_metadata_llamacpp import _apply_llamacpp_props, llamacpp_context
@@ -1224,8 +1224,8 @@ def parse_available_output_tokens_from_error(error_msg: str) -> Optional[int]:
     too long" (-> compress): here input + requested_output > window, so the fix is a smaller
     max_tokens for this call and context_length must NOT be touched."""
     error_lower = error_msg.lower()
-    if not _any_phrase_group(error_lower, _PARSEABLE_OUTPUT_CAP_SIGNALS):
-        return None
+    if (cap := output_field_cap(error_lower)) is not None or not _any_phrase_group(error_lower, _PARSEABLE_OUTPUT_CAP_SIGNALS):
+        return cap
     # Direct cap figures, most specific first: "exceeds model's maximum output tokens (65536)", "Range of
     # max_tokens should be [1, 65536]" (upper bound is the cap), Anthropic "max_tokens: 100000 > 64000, which
     # is the maximum allowed number of output tokens" (the ceiling is the right-hand side), Anthropic
@@ -1337,7 +1337,7 @@ def is_output_cap_error(error_msg: str) -> bool:
     error_lower = error_msg.lower()
     # The OpenAI-style split names neither max_tokens nor "output tokens" and ends with "reduce the
     # length", so it fails both gates below; the measured prompt decides instead (#90607).
-    if _completion_split_budget(error_lower) is not None:
+    if _completion_split_budget(error_lower) is not None or output_field_cap(error_lower) is not None:
         return True
     # An error that ALSO describes an oversized INPUT is a genuine overflow — compression can fix it.
     # SGLang states both figures: input >= window is that same genuine overflow.

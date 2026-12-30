@@ -194,6 +194,11 @@ _STATED = tuple(re.compile(p) for p in (*_MODEL_LEN, *(
     r"`inputs`\s+must\s+have\s+less\s+than\s+(\d{4,})\s+tokens",  # HF TGI
 )))
 
+# "max_tokens exceeds the limit of 65536" states the longest REPLY, not the window (#150519). A message that also names
+# the window or the input keeps its reading: vLLM's "max_tokens=N cannot be greater than max_model_len=M" is the window.
+_REPLY_CAP_FIELD = re.compile(r"\bmax_(?:completion_|output_)?tokens\b")
+_WINDOW_OR_INPUT = re.compile(r"context|input|prompt|messages|max_model_len|model length|n_ctx|max_seq_len")
+
 # A cap on how MANY messages one request may carry, whatever their size. OpenAI (16,384) and Azure OpenAI
 # (2,048): "Invalid 'messages': array too long. Expected an array with maximum length 16384, but got ...";
 # the Responses API names 'input'. The quotes keep 'tools' and 'messages[3].tool_calls' out: compacting
@@ -209,6 +214,8 @@ def stated_window(message: str) -> int | None:
     lowered = message.lower()
     if MESSAGE_COUNT_LIMIT.search(lowered):
         return None  # "maximum length 2048" counts messages; read as tokens it would shrink a 1M window to 2K
+    if _REPLY_CAP_FIELD.search(lowered) and not _WINDOW_OR_INPUT.search(lowered):
+        return None
     patterns = _STATED_WITH_QUOTA if _QUOTA_WORDS.search(lowered) else _STATED
     for match in filter(None, (pattern.search(lowered) for pattern in patterns)):
         # A bare prompt maximum can echo the TPM/output cap: trust it only when its value is

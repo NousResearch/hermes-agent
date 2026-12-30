@@ -159,11 +159,7 @@ const InlineSegmentView: FC<{ text: string }> = ({ text }) => {
     // `unicode-bidi: plaintext`); an explicit RTL/LTR reading choice stamps its
     // own `dir` and every line follows it. Never undefined: `dir="auto"` is the
     // attribute-level contract browsers use for the bubble's own box direction.
-    <span
-      className="wrap-anywhere block whitespace-pre-line"
-      data-slot="aui_user-inline-text"
-      dir={textDirection}
-    >
+    <span className="wrap-anywhere block whitespace-pre-line" data-slot="aui_user-inline-text" dir={textDirection}>
       {nodes.map((node, nodeIndex) =>
         node.kind === 'inline-code' ? (
           <code

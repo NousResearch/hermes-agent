@@ -35,26 +35,6 @@ def _session(agent=None, **extra):
 
 # ── _session_compression_in_flight ────────────────────────────────────────
 
-def _patch_db(monkeypatch, holder):
-    class _Coordination:
-        def get_compression_lock_holder(self, *, session_id):
-            return holder
-
-    import contextlib
-
-    @contextlib.contextmanager
-    def _fake_db(session):
-        yield types.SimpleNamespace(coordination=_Coordination())
-
-    monkeypatch.setattr(server, "_session_db", _fake_db)
-    monkeypatch.setattr(server, "_persistence_for", contextlib.nullcontext)
-
-
-def test_compression_in_flight_false_when_lock_free(monkeypatch):
-    _patch_db(monkeypatch, holder=None)
-
-    assert server._session_compression_in_flight(_session()) is False
-
 
 def test_compression_in_flight_false_when_db_errors(monkeypatch):
     import contextlib

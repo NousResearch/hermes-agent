@@ -969,7 +969,7 @@ terminal:
 - database URLs with a password in them
 - every variable an [external secret source](secrets/index.md) supplies, whatever its name (a Kanban task runs in its own process, which goes by names and database URLs only)
 
-The rule looks at names, so it also withholds some variables your tools may rely on, for example `SSH_AUTH_SOCK` (SSH agent), `GIT_AUTHOR_NAME`, `XAUTHORITY`, `AWS_SECRET_ACCESS_KEY` and `CLAUDE_CODE_OAUTH_TOKEN`. List the ones you need in `env_passthrough`. Any other value than `default` or `strict` counts as `strict`.
+The rule looks at names, so it also withholds some variables your tools may rely on, for example `SSH_AUTH_SOCK` (SSH agent), `GIT_AUTHOR_NAME`, `XAUTHORITY`, `AWS_SECRET_ACCESS_KEY` and `CLAUDE_CODE_OAUTH_TOKEN`. List the ones you need in `env_passthrough`. An empty value or `false` counts as `default`; any other value, such as a misspelling, counts as `strict`. Hermes' process-wide settings (`PATH`, `LANG`, `HERMES_REDACT_SECRETS`) and `HERMES_SESSION_KEY` are never withheld.
 
 It filters the variables Hermes hands to a command. A secret that your shell's startup files export, or that a command reads from a file, is not covered: this is not containment (see [SECURITY.md](https://github.com/NousResearch/hermes-agent/blob/main/SECURITY.md) §2.3). The [managed scope](./managed-scope.md) can set it for every agent on a machine.
 

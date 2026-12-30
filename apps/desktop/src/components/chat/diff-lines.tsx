@@ -649,7 +649,8 @@ export function FileDiffPanel({
         ref={scrollerRef}
       >
         {showLineNumbers ? (
-          <div className="grid min-w-max grid-cols-[auto_minmax(0,1fr)]">
+          // The space below lets the last line scroll clear of a scrollbar drawn over it.
+          <div className="grid min-w-max grid-cols-[auto_minmax(0,1fr)] pb-3">
             <div
               // No vertical padding: the code column has none, so any here moves every number off its row.
               className="sticky left-0 z-1 select-none bg-(--ui-editor-surface-background) text-muted-foreground/55"

@@ -363,7 +363,10 @@ def cancel_queued_delivery(
 def read_delivery_result(profile_home: Path | str, delivery_id: str) -> dict[str, Any] | None:
     """Read admission/claim/terminal state without waiting or deleting its receipt."""
     key = _delivery_id(delivery_id)
-    if not _root(profile_home).is_dir():
+    try:
+        # Path.is_dir() also hides permission errors on Python 3.14.
+        _root(profile_home).stat()
+    except FileNotFoundError:
         return None
     # atomic_replace can fall back to an in-place rewrite on Windows. Use the writer's
     # short lock so local pollers never open a partially rewritten or sharing-locked file.
@@ -381,12 +384,10 @@ _POLL_SECONDS = 0.5
 
 
 def _poll_receipt(profile_home: Path | str, delivery_id: str) -> dict[str, Any] | None:
-    """A waiter's read: the receipt file the owner republishes when the admission settles (and on
-    restart recovery). Never an authority RPC: a wait outlives owner restarts, and replaying the
-    envelope (``read_delivery_result``) is for producers re-confirming their admission."""
-    record = _read(_root(profile_home) / f"{_delivery_id(delivery_id)}.json")
+    """Read under the publisher's lock without contacting the owner, even across restarts."""
+    record = read_delivery_result(profile_home, delivery_id)
     if record is not None and record.get("status") == "canonical":
-        # Admitted with its outcome not yet published (an older owner's last write): pending.
+        # Waiters also treat legacy receipts without an admission_id as pending.
         return {**record, "status": "queued"}
     return record
 

@@ -1,14 +1,20 @@
 """Receipt polling joins the writer's short lock even when replacement rewrites in place."""
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from functools import partial
 import json
+import os
 import threading
 
 import pytest
 
-from bots.live_delivery import _locked, _write, read_delivery_result
+from bots.live_delivery import _locked, _write, await_delivery, read_delivery_result
 
 
-def test_reader_never_observes_a_contended_partial_rewrite(tmp_path):
+@pytest.mark.parametrize('read', [
+    pytest.param(read_delivery_result, id='inspect'),
+    pytest.param(partial(await_delivery, timeout=5), id='wait'),
+])
+def test_reader_never_observes_a_contended_partial_rewrite(tmp_path, read):
     key = 'a' * 32
     record = dict(delivery_id=key, admission_id='owned', status='queued', reply='')
     with _locked(tmp_path) as root:
@@ -27,7 +33,7 @@ def test_reader_never_observes_a_contended_partial_rewrite(tmp_path):
     with ThreadPoolExecutor(2) as pool:
         writer = pool.submit(rewrite)
         assert writing.wait(5)
-        reader = pool.submit(read_delivery_result, tmp_path, key)
+        reader = pool.submit(read, tmp_path, key)
         try:
             with pytest.raises(TimeoutError):
                 reader.result(timeout=2)
@@ -35,3 +41,16 @@ def test_reader_never_observes_a_contended_partial_rewrite(tmp_path):
             finish.set()
             writer.result(timeout=5)
         assert reader.result(timeout=5) == completed
+
+
+@pytest.mark.platforms('posix')
+def test_wait_does_not_treat_an_inaccessible_mailbox_as_missing(tmp_path):
+    runtime = tmp_path / 'runtime'
+    runtime.mkdir(mode=0)
+    try:
+        if os.access(runtime, os.X_OK):
+            pytest.skip('process can traverse mode 000 directories')
+        with pytest.raises(PermissionError):
+            await_delivery(tmp_path, 'a' * 32, timeout=0)
+    finally:
+        runtime.chmod(0o700)

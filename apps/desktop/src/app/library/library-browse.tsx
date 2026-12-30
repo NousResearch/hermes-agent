@@ -24,6 +24,10 @@ export const initialBrowse = {
 }
 type Browse = typeof initialBrowse
 
+export function activeFilters(filters: Browse) {
+  return [filters.profile, filters.chat, filters.connection, filters.days].filter(Boolean).length
+}
+
 export function browseItems(items: ArtifactRecord[], chats: Record<string, IndexedChat>, filters: Browse) {
   if (filters === initialBrowse) {
     return items
@@ -117,7 +121,7 @@ export function LibraryBrowse({
     }
     return { profiles, machines, sources }
   }, [b, chats, registry])
-  const active = [filters.profile, filters.chat, filters.connection, filters.days].filter(Boolean).length
+  const active = activeFilters(filters)
   const update = (patch: Partial<Browse>) => onChange({ ...filters, ...patch })
   return (
     <div className="flex shrink-0 flex-col gap-2" data-slot="library-browse">

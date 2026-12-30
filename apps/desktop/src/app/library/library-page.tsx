@@ -30,7 +30,7 @@ import { PageHeader, PageHeaderSentinel, PageStickyBar, PageTabs, usePageStickyT
 import { PageCard, PageSection, PageSectionHeader } from '../redesign/page-section'
 
 import { chatOfItem, downloadItem, openFileItem, openItemChat } from './library-actions'
-import { browseItems, initialBrowse, LibraryBrowse, type LibraryView } from './library-browse'
+import { activeFilters, browseItems, initialBrowse, LibraryBrowse, type LibraryView } from './library-browse'
 import { ImageGrid, ItemGrid, ItemTable, Pager } from './library-collections'
 import { useLibraryCopy } from './library-copy'
 import { filePreviewKind } from './library-file-kind'
@@ -99,6 +99,10 @@ function SectionHead({ count, label, onViewAll }: { count: number; label: string
   )
 }
 
+function pageSize(view: LibraryView, tab: ArtifactFilter) {
+  return view === 'grid' || (view === 'grouped' && tab === 'image') ? IMAGE_PAGE : TABLE_PAGE
+}
+
 interface LibraryBodyProps {
   view: LibraryView
   results: ArtifactRecord[]
@@ -136,7 +140,7 @@ function LibraryBody({
   )
 
   if (view !== 'grouped') {
-    const size = view === 'grid' ? IMAGE_PAGE : TABLE_PAGE
+    const size = pageSize(view, tab)
     const shown = results.slice((page - 1) * size, page * size)
     const open = (item: ArtifactRecord) => (item.kind === 'image' ? onOpenImage(item) : onOpenItem(item))
     return (
@@ -177,7 +181,7 @@ function LibraryBody({
   }
 
   const list = tab === 'image' ? images : rows
-  const size = tab === 'image' ? IMAGE_PAGE : TABLE_PAGE
+  const size = pageSize(view, tab)
   const shown = list.slice((page - 1) * size, page * size)
 
   return (
@@ -300,8 +304,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     return { images, rows, counts, results }
   }, [chats, ordered, query, tab])
 
-  const grid = browse.view === 'grid' || (browse.view === 'grouped' && tab === 'image')
-  const pageCount = Math.max(1, Math.ceil(results.length / (grid ? IMAGE_PAGE : TABLE_PAGE)))
+  const pageCount = Math.max(1, Math.ceil(results.length / pageSize(browse.view, tab)))
 
   const page = Math.min(pages[tab], pageCount)
   const previewed = usePreviewedItem(preview, images, rows)
@@ -517,7 +520,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
           <LibraryState
             body={body}
             error={index.error}
-            filtered={Boolean(browse.days || browse.profile || browse.connection || browse.chat)}
+            filtered={activeFilters(browse) > 0}
             loading={loading}
             noMatches={query ? searchText : ''}
             onRetry={() => void refreshItems()}

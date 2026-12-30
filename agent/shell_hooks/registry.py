@@ -124,11 +124,7 @@ def sync_from_config(load_cfg: Callable[[], dict[str, Any]], *, remove: bool = T
             # they register from the allowlist, so a hook added after the launch is saved as the launch
             # saved the others. Without it the worker would not run the guard.
             for pair in sorted({(spec.event, spec.command) for spec in specs} - allowed):
-                try:
-                    consent.record_approval(*pair)
-                except OSError as exc:  # its lock file; the opt-in still registers the hook in this process
-                    logger.warning("shell hook approval for %s (%s) could not be saved in %s: %s. Worker processes "
-                                   "do not run the hook until it is.", *pair, allowlist_path(), exc)
+                consent.save_opt_in_approval(*pair)
         home_key = _home_key()
         # A launch approval the allowlist now holds is the allowlist's to keep (or revoke).
         _launch_consent.difference_update({(home_key, *pair) for pair in allowed})

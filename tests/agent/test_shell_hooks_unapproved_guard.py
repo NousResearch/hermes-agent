@@ -3,13 +3,14 @@ for the profile cannot run, so its tool calls are blocked until it is approved, 
 
 from __future__ import annotations
 
+import argparse
 import json
 import stat
 
 import pytest
 
 from agent import shell_hooks
-from agent.shell_hooks import registry
+from agent.shell_hooks import consent, registry
 from hermes_cli import plugins
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
@@ -263,6 +264,46 @@ def test_an_approval_that_cannot_be_saved_does_not_stop_the_gateways_sync(home, 
     registry.sync_from_config(lambda: _cfg(new))
     assert _blocks() == ["guard ran"]
     assert _blocks("web_search") == []
+    assert "could not be saved" in caplog.text
+
+
+def test_a_command_with_a_nul_byte_does_not_stop_the_gateways_sync(home, caplog):
+    """Its approval cannot be saved (its script has no path); the other guard and the removal still apply."""
+    old, new = _guard(home, "old.sh"), _guard(home, "new.sh")
+    _approve(home, old)
+    registry.sync_from_config(lambda: _cfg(old, matcher="web_search"))
+    cfg = _cfg(new)
+    cfg["hooks"]["pre_tool_call"].insert(0, {"matcher": "read_file", "command": f"sh {home}/a\0b.sh"})
+    shell_hooks.accept_for_process()
+    registry.sync_from_config(lambda: cfg)
+    assert _blocks() == ["guard ran"]
+    assert _blocks("web_search") == []
+    assert "could not be saved" in caplog.text
+
+
+@pytest.mark.parametrize("fault", ["lock file", "lock file, script changed", "nul byte", "time stamp"])
+def test_a_gateway_launch_keeps_its_accept_hooks_when_an_approval_cannot_be_saved(home, fault, caplog, monkeypatch):
+    """The flag holds for the gateway's life: the guard runs after the launch, a re-sync and a plugin reload."""
+    from hermes_cli.main import _prepare_agent_startup
+    cfg = {**_cfg(_guard(home)), "model": "kept"}
+    if fault.startswith("lock file"):
+        (home / "shell-hooks-allowlist.json.lock").mkdir()
+        if "changed" in fault:
+            entry = {"event": "pre_tool_call", "command": str(home / "guard.sh"), "script_hash_at_approval": "older"}
+            (home / "shell-hooks-allowlist.json").write_text(json.dumps({"approvals": [entry]}), encoding="utf-8")
+    elif fault == "time stamp":  # one Python cannot represent; few file systems can store it
+        def out_of_range(_command):
+            raise OverflowError("timestamp out of range for platform time_t")
+        monkeypatch.setattr(consent, "script_mtime_iso", out_of_range)
+    else:
+        cfg["hooks"]["pre_tool_call"].insert(0, {"matcher": "read_file", "command": f"sh {home}/a\0b.sh"})
+    (home / "config.yaml").write_text(json.dumps(cfg), encoding="utf-8")
+    _prepare_agent_startup(argparse.Namespace(command="gateway", gateway_command="run", accept_hooks=True))
+    assert _blocks() == ["guard ran"]
+    registry.sync_from_config(lambda: cfg)
+    assert _blocks() == ["guard ran"]
+    plugins.get_plugin_manager().discover_and_load(force=True)
+    assert _blocks() == ["guard ran"]
     assert "could not be saved" in caplog.text
 
 

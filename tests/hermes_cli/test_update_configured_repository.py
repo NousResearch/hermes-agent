@@ -59,6 +59,15 @@ class _GitHttp(BaseHTTPRequestHandler):
         env["REQUEST_METHOD"] = self.command
         env["QUERY_STRING"] = query
         env["CONTENT_TYPE"] = self.headers.get("Content-Type", "")
+        # Pass upload-pack options through the environment: some git
+        # wrappers strip uploadpack.* from a served repo's config file,
+        # which silently turns a blob:none clone into a full clone and
+        # breaks the lazy-fetch assertions below.
+        env["GIT_CONFIG_COUNT"] = "2"
+        env["GIT_CONFIG_KEY_0"] = "uploadpack.allowFilter"
+        env["GIT_CONFIG_VALUE_0"] = "true"
+        env["GIT_CONFIG_KEY_1"] = "uploadpack.allowAnySHA1InWant"
+        env["GIT_CONFIG_VALUE_1"] = "true"
         length = int(self.headers.get("Content-Length", "0") or 0)
         body = self.rfile.read(length) if length else b""
         proc = subprocess.run(

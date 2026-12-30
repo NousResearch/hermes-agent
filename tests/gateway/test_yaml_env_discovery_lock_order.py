@@ -511,6 +511,24 @@ def test_a_broken_config_read_inside_register_does_not_wait_for_another_load(hom
     assert os.environ["TELEGRAM_ALLOWED_USERS"] == "111"  # a broken file retracts nothing
 
 
+def test_writer_drops_the_committed_grant_while_revoking_it(home):
+    """A restart inside a reload must not reclassify a YAML grant as operator-set."""
+    from gateway import config_loader
+    from gateway.bridged_env import committed_process_env
+    from gateway.platforms._shared import yaml_env_transaction
+
+    key = "GATEWAY_ALLOW_ALL_USERS"
+    with yaml_env_transaction():
+        config_loader.bridge_core_env_settings({"allow_all_users": True}, {})
+    with yaml_env_transaction():
+        config_loader.bridge_core_env_settings({"allow_all_users": False}, {})
+        assert os.getenv(key) is None
+        child = {key: committed_process_env()[key]}
+        assert child[key] == "true"
+        assert key not in config_loader.drop_bridged_env(child)
+    assert committed_process_env().get(key) is None
+
+
 def test_a_child_env_never_carries_an_allow_all_grant_from_a_load_in_progress(home, threads, monkeypatch):
     from gateway import config
     from gateway.config_loader import drop_bridged_env

@@ -105,9 +105,10 @@ def prepare_launch_env() -> tuple[int, dict[str, str]]:
 
 def _committed_allow_all_grant(candidate: dict[str, str]) -> Optional[str]:
     """Committed ``GATEWAY_ALLOW_ALL_USERS`` grant paired with *candidate* (call under ``BRIDGE_PUBLICATION``)."""
-    before = pre_load_env()
-    if before is not None:
-        return before[1]
+    # prepare_launch_env restores pending writes even for the writer itself.
+    # Match its snapshot rather than the writer's in-progress ownership flag.
+    if _pre_load_env is not None:
+        return _pre_load_env[1]
     loader = sys.modules.get("gateway.config_loader")
     if loader is not None and getattr(loader, "_BRIDGED_ALLOW_ALL_USERS", False):
         return candidate.get(canonical_env_key("GATEWAY_ALLOW_ALL_USERS"))

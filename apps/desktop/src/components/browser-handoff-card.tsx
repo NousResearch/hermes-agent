@@ -28,10 +28,11 @@ interface CompletedHandoffChip {
 }
 
 /**
- * 3-state "Computer" browser human-handoff surface for Hermes Desktop & Mobile Webapp:
- *  1. Action needed card — explains what the agent needs, displays security notice, offers "Take over" + "I'm done".
- *  2. Live interactive sheet — embeds `/api/browser-handoff/{token}` (live CDP browser + native phone keyboard + blind secret fill).
- *  3. Done — collapses to a compact "Computer · Done · Open computer" chip so the user can reopen read-only state.
+ * 3-state "Computer" browser human-handoff surface for Hermes Desktop & Webapp,
+ * built on the Portal Design System (flat over boxed, token hairlines, sharp 2px/3px/8px radii):
+ *  1. Action needed dialog — states what the agent needs, plain security footnote, "I'm done" + "Take over".
+ *  2. Live takeover dialog — embeds `/api/browser-handoff/{token}?embed=1` (live CDP tab + phone keyboard + blind secret fill).
+ *  3. Done receipt bar — collapses to "Computer · DONE · Open computer" reopening a strictly sandboxed read-only snapshot.
  */
 export function BrowserHandoffDialog({ sessionId }: { sessionId: string | null }) {
   const $request = useMemo(() => sessionBrowserHandoffRequest(sessionId), [sessionId])
@@ -75,7 +76,7 @@ export function BrowserHandoffDialog({ sessionId }: { sessionId: string | null }
     []
   )
 
-  // State 3: Compact "Computer · Done · Open computer" receipt pill after control returns.
+  // State 3: Compact Portal-styled "Computer · DONE · Open computer" receipt bar.
   if (!request) {
     if (!completedChip) {
       return null
@@ -83,13 +84,17 @@ export function BrowserHandoffDialog({ sessionId }: { sessionId: string | null }
     return (
       <>
         <div
-          className="fixed bottom-20 right-4 z-40 flex items-center gap-2.5 rounded-xl border border-border/80 bg-card/95 px-3.5 py-2 text-xs shadow-lg backdrop-blur"
+          className="fixed bottom-20 right-4 z-40 flex items-center gap-2.5 rounded-[8px] border border-border bg-card px-3 py-2 text-xs shadow-lg"
           data-slot="browser-handoff-done-card"
         >
-          <Monitor className="size-3.5 text-emerald-500" />
-          <span className="font-semibold">Computer</span>
-          <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 font-medium text-emerald-400">Done</span>
-          <span className="max-w-[140px] truncate text-muted-foreground">{completedChip.site}</span>
+          <Monitor className="size-3.5 shrink-0 text-foreground" />
+          <span className="font-medium text-foreground">Computer</span>
+          <span className="rounded-[2px] bg-primary/15 px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-[0.04em] text-primary">
+            Done
+          </span>
+          <span className="max-w-[150px] truncate font-mono text-[11px] text-muted-foreground">
+            {completedChip.site}
+          </span>
           <Button onClick={() => setViewingDone(true)} size="sm" type="button" variant="outline">
             Open computer
           </Button>
@@ -106,12 +111,22 @@ export function BrowserHandoffDialog({ sessionId }: { sessionId: string | null }
 
         {viewingDone && (
           <Dialog onOpenChange={open => !open && setViewingDone(false)} open>
-            <DialogContent className="max-w-3xl p-0 overflow-hidden" showCloseButton>
-              <DialogHeader className="px-4 pt-4 pb-2">
-                <DialogTitle icon={Monitor}>Computer · Done ({completedChip.site})</DialogTitle>
+            <DialogContent className="flex max-h-[86vh] max-w-3xl flex-col overflow-hidden p-0" showCloseButton>
+              <DialogHeader className="shrink-0 border-b border-border px-4 py-3">
+                <DialogTitle icon={Monitor}>
+                  <span className="inline-flex items-center gap-2">
+                    <span>Computer</span>
+                    <span className="rounded-[2px] bg-muted px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-[0.04em] text-muted-foreground">
+                      Done · Read-only
+                    </span>
+                  </span>
+                </DialogTitle>
+                <DialogDescription>
+                  <span className="font-mono text-xs">{completedChip.site}</span>
+                </DialogDescription>
               </DialogHeader>
               <iframe
-                className="h-[70vh] w-full border-0 bg-background"
+                className="h-[68vh] min-h-[420px] w-full flex-1 border-0 bg-background"
                 sandbox=""
                 src={completedChip.takeoverUrl}
                 title={`Completed browser handoff for ${completedChip.site}`}
@@ -128,22 +143,23 @@ export function BrowserHandoffDialog({ sessionId }: { sessionId: string | null }
     return (
       <Dialog onOpenChange={open => !open && setTakingOver(false)} open>
         <DialogContent className="flex max-h-[88vh] max-w-5xl flex-col overflow-hidden p-0" showCloseButton={false}>
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-2.5">
-            <div className="flex min-w-0 items-center gap-2">
-              <Monitor className="size-4 shrink-0 text-emerald-500" />
-              <span className="font-semibold text-sm">Computer</span>
-              <span className="truncate rounded-md bg-muted px-2 py-0.5 font-mono text-xs text-muted-foreground">
-                {request.site}
+          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-4 py-2.5">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <Monitor className="size-4 shrink-0 text-foreground" />
+              <span className="text-sm font-medium text-foreground">Computer</span>
+              <span className="rounded-[2px] bg-primary/15 px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-[0.04em] text-primary">
+                Live
               </span>
+              <span className="truncate font-mono text-xs text-muted-foreground">{request.site}</span>
             </div>
             <div className="flex shrink-0 items-center gap-2">
               <Button
                 onClick={() => window.open(request.takeoverUrl, '_blank', 'noopener,noreferrer')}
                 size="sm"
                 type="button"
-                variant="outline"
+                variant="ghost"
               >
-                <ExternalLink className="mr-1 size-3.5" />
+                <ExternalLink className="mr-1.5 size-3.5" />
                 Pop out
               </Button>
               <Button
@@ -167,7 +183,7 @@ export function BrowserHandoffDialog({ sessionId }: { sessionId: string | null }
     )
   }
 
-  // State 1: "Computer — Action needed" card (mirrors Grok Bot reference screenshot 1).
+  // State 1: Flat Portal-styled "Computer — Action needed" dialog (matches VaultCodeDialog).
   return (
     <Dialog onOpenChange={open => !open && !submitting && void settle(request, 'cancel')} open>
       <DialogContent data-slot="browser-handoff-card" showCloseButton={false}>
@@ -175,7 +191,7 @@ export function BrowserHandoffDialog({ sessionId }: { sessionId: string | null }
           <DialogTitle icon={ShieldLock}>
             <span className="inline-flex items-center gap-2">
               <span>Computer</span>
-              <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-400">
+              <span className="rounded-[2px] bg-primary/15 px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-[0.04em] text-primary">
                 Action needed
               </span>
             </span>
@@ -187,18 +203,18 @@ export function BrowserHandoffDialog({ sessionId }: { sessionId: string | null }
 
         <div className="grid gap-3 text-sm">
           <p className="leading-relaxed text-foreground">{request.reason}</p>
-          <div className="rounded-lg border border-border/70 bg-muted/40 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+          <p className="border-t border-border/70 pt-2.5 text-xs leading-relaxed text-muted-foreground">
             {request.securityNote ||
               "You will sign in or act inside the agent's browser session. Some sites may show a new-device alert. Passwords, codes, and cards typed here never enter chat history or model context."}
-          </div>
+          </p>
         </div>
 
-        <DialogFooter className="gap-2 sm:justify-between">
+        <DialogFooter>
           <Button
             disabled={submitting}
             onClick={() => void settle(request, 'done')}
             type="button"
-            variant="outline"
+            variant="ghost"
           >
             {submitting ? <Loader2 className="size-3.5 animate-spin" /> : "I'm done"}
           </Button>

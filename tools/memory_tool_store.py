@@ -274,8 +274,7 @@ def _find_unique_match(entries: list[str], old_text: str) -> tuple[Optional[int]
     entry stays addressable even when its full text is contained inside a
     longer sibling entry (remove('test') vs '...tests pass...'). Exact-duplicate
     matches are safe (first wins); distinct matches → ``(None, True)``."""
-    exact = ([i for i, e in enumerate(entries) if e == old_text]
-             or [i for i, e in enumerate(entries) if mask_credentials(e) == old_text])
+    exact = [i for i, e in enumerate(entries) if e == old_text or mask_credentials(e) == old_text]
     matches = exact or _substring_matches(entries, old_text)
     if len({entries[i] for i in matches}) > 1:
         return None, True
@@ -356,6 +355,11 @@ def _span_occurrences(text: str, span: str) -> int:
     return sum(text.startswith(span, i) for i in range(len(text) - len(span) + 1))
 
 
+def _quotes_masked_entry(entry: str, old_text: str) -> bool:
+    """*old_text* is all of *entry* as the model reads it, credentials masked: the patch replaces the whole entry."""
+    return bool(entry) and old_text.strip() == mask_credentials(entry)
+
+
 def _patch_entry(entry: str, old_text: str, new_text: str, *, singleton: bool,
                  hidden: set[str]) -> tuple[Optional[str], str, str]:
     """``(patched entry, "", "none")``, or ``(None, error, failure class)`` when the span occurs more
@@ -363,13 +367,15 @@ def _patch_entry(entry: str, old_text: str, new_text: str, *, singleton: bool,
     Single and batch patches both go through here, so they share one rule."""
     if (count := _span_occurrences(entry, old_text)) > 1:
         return None, _repeated_span_message(old_text, count), "ambiguous"
-    if not count and old_text in mask_credentials(entry):
+    whole = not count and _quotes_masked_entry(entry, old_text)
+    if not count and not whole and old_text in mask_credentials(entry):
         return None, ("old_text covers a credential that is hidden here, so nothing was changed. "
-                      "Patch a smaller span that leaves it out."), "no_match"
-    if not count:
+                      "Patch a smaller span that leaves it out, or set old_text to the whole entry as shown to "
+                      "replace all of it with text that has no hidden value."), "no_match"
+    if not count and not whole:
         return None, ("No exact match for old_text in the selected entry. Copy the exact span from the "
                       "current entry, including spaces, line breaks and punctuation, then retry."), "no_match"
-    patched = entry.replace(old_text, new_text, 1)
+    patched = new_text if whole else entry.replace(old_text, new_text, 1)
     if singleton:
         # Match _parse_entries at the entry boundary, never trim a literal
         # span or an intermediate value another operation may select.
@@ -441,10 +447,11 @@ def _preview_pending_operation(op: dict[str, Any], target: str, working_entries:
     if action == "patch":  # preview the same single-span fold the applier performs
         span = old_text
         unique_span = bool(matched and span and _span_occurrences(matched, span) == 1)
-        after = matched.replace(span, raw_content, 1) if unique_span else (raw_content if not matched else matched)
-        if singleton and unique_span:
+        whole = bool(matched and span not in matched and _quotes_masked_entry(matched, span))
+        after = matched.replace(span, raw_content, 1) if unique_span else (raw_content if whole or not matched else matched)
+        if singleton and (unique_span or whole):
             after = _disk_text(after.strip())
-        if idx is not None and unique_span:
+        if idx is not None and (unique_span or whole):
             working_entries[idx] = after
         return _pending_preview_entry(action, target, before=matched or span, after=after,
                                       old_text=span, new_text=raw_content, pinned=pinned, stale=stale)

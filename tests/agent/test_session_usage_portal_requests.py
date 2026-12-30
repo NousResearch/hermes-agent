@@ -9,11 +9,13 @@ result for the next poll.
 
 from __future__ import annotations
 
+import base64
 import concurrent.futures
 import contextvars
 import json
 import threading
 import time
+from datetime import UTC, datetime
 
 import pytest
 
@@ -43,8 +45,10 @@ def _sign_in(access: str) -> None:
 
 
 def _account(source: str = "account_api", total: float = 30.34, logged_in: bool = True) -> NousPortalAccountInfo:
+    """What the reader returns for the current login. Like the real one, only an answered read says whose it is."""
     return NousPortalAccountInfo(
         logged_in=logged_in, source=source, fresh=True, paid_service_access=True,
+        read_identity=nous_account._current_account_identity() if source == "account_api" else None,
         paid_service_access_info=NousPaidServiceAccessInfo(
             subscription_credits_remaining=18.0, purchased_credits_remaining=total - 18.0, total_usable_credits=total),
         subscription=NousPortalSubscriptionInfo(plan="Pro", current_period_end="2026-07-01"))
@@ -287,8 +291,10 @@ def test_a_failed_or_empty_read_is_not_remembered(portal, outcome, stored):
     assert portal.reads == [mode, mode, mode]
 
 
-def test_callers_that_arrive_while_a_read_is_in_flight_share_it(portal, monkeypatch):
+@pytest.mark.parametrize("outcome", ["account", "error"])  # an outage must not turn one request into eight
+def test_callers_that_arrive_while_a_read_is_in_flight_share_it(portal, monkeypatch, outcome):
     callers = 8
+    portal.outcome = outcome
     portal.gate = threading.Event()
     waiting = _record_waiters(monkeypatch)
     results: list = []
@@ -544,3 +550,159 @@ def test_a_fresh_read_never_joins_a_polling_read_in_flight(portal):
     assert portal.reads == ["account", "account"]
     portal.hang_first.set()
     poller.join(10)
+
+
+# ── a real login and the real readers; only the portal HTTP call is stood in for ─────────────────
+
+PORTAL_1, PORTAL_2 = "https://portal-1.example.invalid", "https://portal-2.example.invalid"
+
+
+def _synthetic_token(user: str) -> str:
+    def part(value: dict) -> str:
+        return base64.urlsafe_b64encode(json.dumps(value).encode()).rstrip(b"=").decode()
+    return f"{part({'alg': 'none'})}.{part({'sub': user, 'org_id': f'org-{user}', 'exp': time.time() + 3600})}.unsigned"
+
+
+def _persist_login(home, user: str, portal_url: str = PORTAL_1) -> str:
+    token = _synthetic_token(user)
+    expires_at = datetime.fromtimestamp(time.time() + 3600, tz=UTC).isoformat()
+    (home / "auth.json").write_text(json.dumps({"version": 1, "providers": {"nous": {
+        "access_token": token, "refresh_token": "", "expires_at": expires_at, "portal_base_url": portal_url,
+    }}}), encoding="utf-8")
+    return token
+
+
+class _Wire:
+    """The portal's answers: ``balances`` by user. ``hold`` keeps the next request from ending, and its answer
+    is the balance from when it was sent."""
+
+    def __init__(self) -> None:
+        self.balances = {"a": 30.34, "b": 77.77}
+        self.requests: list[tuple[str, str | None]] = []  # (user of the token, portal)
+        self.hold: threading.Event | None = None
+
+    def __call__(self, access_token, portal_base_url=None):
+        from hermes_cli.auth_constants import _decode_jwt_claims
+        user = _decode_jwt_claims(access_token)["sub"]
+        total = self.balances.get(user, 1.0)
+        hold, self.hold = self.hold, None
+        self.requests.append((user, portal_base_url))
+        if hold is not None:
+            hold.wait(10)
+        return {"user": {"email": "probe@example.invalid"},
+                "paid_service_access": {"allowed": True, "subscription_credits_remaining": 0.0,
+                                        "purchased_credits_remaining": total, "total_usable_credits": total},
+                "subscription": {"plan": "Pro", "current_period_end": "2026-07-01"}}
+
+
+@pytest.fixture
+def wire(monkeypatch, tmp_path):
+    from hermes_cli import auth
+    monkeypatch.setenv("HERMES_SHARED_AUTH_DIR", str(tmp_path / "shared-auth"))
+    monkeypatch.delenv("HERMES_PORTAL_BASE_URL", raising=False)
+    monkeypatch.delenv("NOUS_PORTAL_BASE_URL", raising=False)
+    stand_in = _Wire()
+    monkeypatch.setattr(nous_account, "_fetch_nous_account_info", stand_in)
+    monkeypatch.setattr(auth, "_RESOLVE_TOKEN_CACHE", {})
+    monkeypatch.setattr(auth, "_RESOLVE_TOKEN_CACHE_TTL_S", 3600.0)  # a slow runner cannot outlast it
+    monkeypatch.setattr(account_usage_nous, "_portal_account_memo", {})
+    monkeypatch.setattr(account_usage_nous, "_portal_account_inflight", {})
+    nous_account.reset_nous_portal_account_info_cache()
+    return stand_in
+
+
+def _total(account) -> float:
+    return account.paid_service_access_info.total_usable_credits
+
+
+def _start_held_poll(wire) -> tuple[threading.Thread, threading.Event]:
+    """A polling read of the current login that has been sent and not answered."""
+    release = wire.hold = threading.Event()
+    poller = threading.Thread(target=lambda: _fetch(10, max_age=60))
+    poller.start()
+    wait_until(lambda: wire.requests, what="the polling request is on the wire")
+    return poller, release
+
+
+def test_a_slow_poll_does_not_replace_a_fresh_read_that_started_after_it(wire):
+    _persist_login(get_hermes_home(), "a")
+    poller, release = _start_held_poll(wire)
+    wire.balances["a"] = 77.0  # a top-up lands, and the user runs /usage
+    assert _total(_fetch(10)) == 77.0
+    release.set()  # the poll that was sent before the top-up is answered last
+    poller.join(10)
+    assert _total(_fetch(10, max_age=60)) == 77.0
+    assert len(wire.requests) == 2
+
+
+def test_a_slow_poll_does_not_bring_back_an_account_dropped_for_room(wire, monkeypatch):
+    monkeypatch.setattr(account_usage_nous, "_PORTAL_ACCOUNT_MEMO_MAX", 1)
+    home = get_hermes_home()
+    _persist_login(home, "a")
+    poller, release = _start_held_poll(wire)
+    wire.balances["a"] = 77.0
+    assert _total(_fetch(10)) == 77.0
+    _persist_login(home, "b")
+    assert _total(_fetch(10, stored_token_only=True)) == 77.77  # takes the only place from account A
+    release.set()
+    poller.join(10)
+    _persist_login(home, "a")
+    assert _total(_fetch(10, max_age=60)) == 77.0
+    assert len(account_usage_nous._portal_account_memo) == 1
+
+
+def test_a_read_is_remembered_before_its_caller_has_the_answer(wire, monkeypatch):
+    remembered: list[bool] = []
+    real_set_result = concurrent.futures.Future.set_result
+
+    def noting_set_result(self, result):
+        remembered.append(bool(account_usage_nous._portal_account_memo))
+        real_set_result(self, result)
+
+    monkeypatch.setattr(concurrent.futures.Future, "set_result", noting_set_result)
+    _persist_login(get_hermes_home(), "a")
+    _fetch(10)
+    assert remembered == [True]
+
+
+def test_a_switched_login_is_not_served_the_read_its_cached_old_token_made(wire, monkeypatch):
+    """The token resolver answers from a short cache, so right after a switch from account A to B the store says
+    B while the request still carries A's token."""
+    from hermes_cli import auth
+    home = get_hermes_home()
+    token_a = _persist_login(home, "a")
+    _fetch(10)  # the resolver now holds account A's token
+    _persist_login(home, "b", PORTAL_2)
+    mixed = _fetch(10, max_age=60)
+    assert wire.requests == [("a", PORTAL_1), ("a", PORTAL_2)]  # the switch, with the resolver still on A
+    monkeypatch.setattr(auth, "_RESOLVE_TOKEN_CACHE", {})  # the resolver's cache lapses, inside the 30 s window
+    assert _total(_fetch(10, max_age=60)) == 77.77
+    assert _total(_fetch(10, max_age=60)) == 77.77  # and B's own read is shared
+    assert wire.requests[2:] == [("b", PORTAL_2)]
+    _persist_login(home, "a")  # A on its own portal is not served what the other portal said about A
+    wire.balances["a"] = 12.0
+    assert _total(_fetch(10, max_age=60)) == 30.34  # A's first read, from PORTAL_1
+    # The read is named after the token and portal it used, and the name does not carry the token.
+    assert mixed.read_identity == nous_account._account_identity(token_a, PORTAL_2)
+    assert token_a not in mixed.read_identity
+
+
+def test_a_caller_that_joined_a_read_made_with_a_cached_old_token_reads_for_itself(wire, monkeypatch):
+    from hermes_cli import auth
+    home = get_hermes_home()
+    _persist_login(home, "a")
+    _fetch(10)
+    _persist_login(home, "b")
+    wire.requests.clear()
+    waiting = _record_waiters(monkeypatch)
+    poller, release = _start_held_poll(wire)
+    joined: list[float] = []
+    joiner = threading.Thread(name="joiner", target=lambda: joined.append(_total(_fetch(10, max_age=60))))
+    joiner.start()
+    wait_until(lambda: "joiner" in waiting, what="the joiner waits on the poll in flight")
+    monkeypatch.setattr(auth, "_RESOLVE_TOKEN_CACHE", {})
+    release.set()
+    poller.join(10)
+    joiner.join(10)
+    assert joined == [77.77]
+    assert wire.requests == [("a", PORTAL_1), ("b", PORTAL_1)]

@@ -8,7 +8,7 @@ import logging
 import threading
 import time
 import urllib.request
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone, UTC
 from typing import Any, Literal, Optional
 
@@ -144,6 +144,10 @@ class NousPortalAccountInfo:
     # Portal ``managed_tools`` (JWT claim and account API): the portal has enabled connectors for
     # this account. ``None`` = the portal did not say (a token minted before the claim shipped).
     managed_tools: Optional[bool] = None
+    # Whose account a portal read returned: ``_account_identity`` of the token and portal the request was
+    # sent with (never the token itself). The stored login can already name another account by then. None
+    # when no request was answered. For a cache that shares the read, not for display.
+    read_identity: Optional[str] = field(default=None, repr=False, compare=False)
 
     @property
     def is_paid(self) -> bool:
@@ -627,7 +631,8 @@ def _info_from_fetched_account(
             error=payload["error"] or "account_response_error", logged_in=True, failure=BillingLookupFailure.RETRYABLE,
             portal_base_url=portal_base_url, raw_account=payload, account_tier=tier,
         )
-    return _info_from_account_payload(payload, state=state, portal_base_url=portal_base_url)
+    info = _info_from_account_payload(payload, state=state, portal_base_url=portal_base_url)
+    return replace(info, read_identity=_account_identity(access_token, portal_base_url))
 
 
 def _pool_entry_inference_url(entry: Any) -> Optional[str]:

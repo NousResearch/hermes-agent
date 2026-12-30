@@ -192,16 +192,21 @@ def _nous_logged_in() -> bool:
 SESSION_USAGE_ACCOUNT_MAX_AGE = 30.0
 _PORTAL_ACCOUNT_MEMO_MAX = 16  # (read mode, account) pairs
 
-# Account reads, shared per (read mode, signed-in account). Reentrant: a read that is already done runs its
-# done-callback inside the caller that registers it.
-_PORTAL_ACCOUNT_LOCK = threading.RLock()
-_portal_account_memo: dict[tuple[bool, str], tuple[float, Any]] = {}  # -> (time.monotonic() when the read ended, account)
-_portal_account_inflight: dict[tuple[bool, str], tuple[float, Any]] = {}  # -> (time.monotonic() when it began, its Future)
+# Account reads, shared per (read mode, account). Every read takes a generation when it starts; a remembered
+# read gives way only to one that started later, so a slow poll cannot undo a newer ``/usage`` read.
+_PORTAL_ACCOUNT_LOCK = threading.Lock()
+_portal_account_generation = 0
+_portal_account_evicted = 0  # newest generation dropped for room: an older read must not bring its account back
+# -> (generation, time.monotonic() when the read ended, account)
+_portal_account_memo: dict[tuple[bool, str], tuple[int, float, Any]] = {}
+# -> (generation, time.monotonic() when the read began, its Future)
+_portal_account_inflight: dict[tuple[bool, str], tuple[int, float, Any]] = {}
 
 
 def _account_identity() -> Optional[str]:
     """Who is signed in to Nous in the current profile scope (portal and token owner, as
-    ``hermes_cli.nous_account`` names the account), or None when the login does not say."""
+    ``hermes_cli.nous_account`` names the account), or None when the login does not say. This is the account a
+    caller asks for; the one a read returned is its ``read_identity``."""
     try:
         from hermes_cli.nous_account import _current_account_identity
         return _current_account_identity() or None
@@ -210,35 +215,40 @@ def _account_identity() -> Optional[str]:
         return None
 
 
-def _read_with_identity(read: Any) -> tuple[Optional[str], Any]:
-    """Run *read* and say whose account it returned: the login's identity when it was the same before and
-    after the read. A login that changed meanwhile (a token refresh can wait many seconds on the auth lock)
-    leaves the answer unattributable: None, and the answer is neither remembered nor handed to a joiner."""
-    before = _account_identity()
-    account = read()
-    after = _account_identity()
-    return (after if before == after else None), account
+def _run_portal_read(read: Any, stored_token_only: bool, generation: int, inflight_key: Optional[tuple[bool, str]]) -> Any:
+    """Run *read* in the worker and settle it before its caller wakes up, so a poll that follows a fresh read
+    already finds the result. It settles also after every caller has given up on it."""
+    account = None
+    try:
+        account = read()
+        return account
+    finally:
+        _remember_portal_account(stored_token_only, inflight_key, generation, account)
 
 
-def _remember_portal_account(stored_token_only: bool, inflight_key: Optional[tuple[bool, str]], future: Any) -> None:
-    """Done-callback of every read: it is no longer in flight, and a good result is kept under the account it
-    belongs to, so a fresher read (``/usage``, ``/billing``) also updates what pollers are served. A failure, a
-    ``None`` (signed out), an ``error`` snapshot, a signed-out account and an unattributable read are not kept.
-    It runs when the read ends, also after every caller has given up on it."""
+def _remember_portal_account(stored_token_only: bool, inflight_key: Optional[tuple[bool, str]], generation: int,
+                             account: Any) -> None:
+    """A read ended: it is no longer in flight, and its result is kept under the account whose token and portal
+    it used, so a fresher read (``/usage``, ``/billing``) also updates what pollers are served. A result that
+    does not name that account (a failure, an ``error`` snapshot, signed out) is not kept, and neither is one
+    that started before the read already kept."""
+    global _portal_account_evicted
     with _PORTAL_ACCOUNT_LOCK:
         if inflight_key is not None:
             running = _portal_account_inflight.get(inflight_key)
-            if running is not None and running[1] is future:
+            if running is not None and running[0] == generation:
                 del _portal_account_inflight[inflight_key]
-        if future.cancelled() or future.exception() is not None:
+        identity = getattr(account, "read_identity", None)
+        if identity is None:
             return
-        identity, account = future.result()
-        if identity is None or account is None or getattr(account, "source", None) == "error" \
-                or not getattr(account, "logged_in", True):
+        key = (stored_token_only, identity)
+        kept = _portal_account_memo.get(key)
+        if generation < (_portal_account_evicted if kept is None else kept[0]):
             return
-        _portal_account_memo[(stored_token_only, identity)] = (time.monotonic(), account)
+        _portal_account_memo[key] = (generation, time.monotonic(), account)
         while len(_portal_account_memo) > _PORTAL_ACCOUNT_MEMO_MAX:
-            del _portal_account_memo[min(_portal_account_memo, key=lambda k: _portal_account_memo[k][0])]
+            oldest = min(_portal_account_memo, key=lambda k: _portal_account_memo[k][1])
+            _portal_account_evicted = max(_portal_account_evicted, _portal_account_memo.pop(oldest)[0])
 
 
 def _fetch_portal_account(timeout: float, *, stored_token_only: bool = False, max_age: float = 0.0):
@@ -256,7 +266,7 @@ def _fetch_portal_account(timeout: float, *, stored_token_only: bool = False, ma
     that many seconds ago, and joins a read already in flight (one that began within its own ``timeout``,
     since an older one may be stuck) instead of starting another, so, while reads succeed, any number of
     callers cost one portal request per ``max_age`` for each account and read mode. A joiner whose read turns
-    out to belong to another account reads for itself.
+    out to belong to another account reads for itself; a failure is no account's data and is shared.
     0 (the default, for ``/usage`` and ``/billing``) always reads fresh and joins nothing, but its result is
     left for the callers that poll."""
     import contextvars
@@ -264,6 +274,7 @@ def _fetch_portal_account(timeout: float, *, stored_token_only: bool = False, ma
     from hermes_cli.nous_account import get_nous_portal_account_info, stored_token_account_info
     from agent.daemon_pool import DaemonThreadPoolExecutor
 
+    global _portal_account_generation
     began = time.monotonic()
     identity = _account_identity()
     shared = (stored_token_only, identity) if identity else None
@@ -272,30 +283,34 @@ def _fetch_portal_account(timeout: float, *, stored_token_only: bool = False, ma
     with _PORTAL_ACCOUNT_LOCK:
         if max_age > 0 and shared is not None:
             remembered = _portal_account_memo.get(shared)
-            if remembered is not None and time.monotonic() - remembered[0] < max_age:
-                return remembered[1]
+            if remembered is not None and time.monotonic() - remembered[1] < max_age:
+                return remembered[2]
             running = _portal_account_inflight.get(shared)
-            if running is not None and time.monotonic() - running[0] <= timeout:
-                joined = running[1]
+            if running is not None and time.monotonic() - running[1] <= timeout:
+                joined = running[2]
         future = joined
         if future is None:
             read = stored_token_account_info if stored_token_only else partial(get_nous_portal_account_info, force_fresh=True)
-            pool = DaemonThreadPoolExecutor(max_workers=1)
-            future = pool.submit(contextvars.copy_context().run, _read_with_identity, read)
             registered = shared if max_age > 0 else None
+            _portal_account_generation += 1
+            generation = _portal_account_generation
+            pool = DaemonThreadPoolExecutor(max_workers=1)
+            # The worker settles the read under this lock, so it cannot do that before the read is registered.
+            future = pool.submit(contextvars.copy_context().run, _run_portal_read, read, stored_token_only,
+                                 generation, registered)
             if registered is not None:
-                _portal_account_inflight[registered] = (time.monotonic(), future)
-            future.add_done_callback(partial(_remember_portal_account, stored_token_only, registered))
+                _portal_account_inflight[registered] = (generation, time.monotonic(), future)
     try:
-        answered_for, account = future.result(timeout=timeout)
+        account = future.result(timeout=timeout)
     except BaseException:
         future.add_done_callback(lambda f: f.exception())
         raise
     finally:
         if pool is not None:
             pool.shutdown(wait=False)
-    if joined is not None and answered_for != identity:
-        # The read this caller joined ended on another account (or could not say which): read for this caller alone.
+    if joined is not None and getattr(account, "source", None) != "error" \
+            and getattr(account, "read_identity", None) != identity:
+        # The read this caller joined used another account's token (or does not say whose): read for this caller alone.
         return _fetch_portal_account(max(0.0, timeout - (time.monotonic() - began)), stored_token_only=stored_token_only)
     return account
 

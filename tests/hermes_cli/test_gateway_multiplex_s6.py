@@ -74,6 +74,25 @@ def test_parked_named_slots_do_not_veto_the_unset_default(s6_host):
     assert blocked.source == "guard" and "alpha" in blocked.reason
 
 
+def test_boot_skips_invalid_profile_before_folding_run_intent(s6_host, tmp_path, monkeypatch, caplog):
+    """A stray backup must neither start the root gateway nor block later profiles (#179696)."""
+    root, _ = s6_host
+    backup = root / "profiles/alpha-Backup"
+    backup.mkdir()
+    (backup / "SOUL.md").write_text("x", encoding="utf-8")
+    (backup / "gateway_state.json").write_text('{"desired_state": "running"}', encoding="utf-8")
+    monkeypatch.setattr("hermes_cli.service_manager._seed_supervise_skeleton", lambda path: None)
+    scan = tmp_path / "boot-svc"
+
+    actions = reconcile_profile_gateways(hermes_home=root, scandir=scan, container_argv=())
+
+    assert [a.profile for a in actions] == ["default", "alpha", "beta"]
+    assert (scan / "gateway-default/down").exists()
+    assert (scan / "gateway-beta/run").exists()
+    assert "alpha-Backup" in caplog.text
+    assert "profile=beta " in (root / "logs/container-boot.log").read_text(encoding="utf-8")
+
+
 def test_migrate_folds_an_up_named_slot_in_process_and_boot_shares_the_rule(s6_host, tmp_path):
     """In-container convergence: an UP alpha slot is stopped + parked (down file), the root slot
     (re)started, no container restart. The fold rule is the ONE ``fold_named_slot_intent``."""

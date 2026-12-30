@@ -8,6 +8,8 @@ import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { openGatewayForAgent, requestGatewayForAgent } from '@/store/gateway'
 import { $showAllProfiles, ensureGatewayAgent } from '@/store/profile'
 import {
+  $activeSessionId,
+  $messages,
   $resumeExhaustedSessionId,
   $resumeFailedSessionId,
   _resetSessionOwnerHintsForTests,
@@ -141,10 +143,11 @@ describe('remote OAuth session resume reauth latching (#178429)', () => {
     $showAllProfiles.set(false)
   })
 
-  it('latches $historySignIn in one pass when GET /api/sessions/<id> rejects with OAuth reauth', async () => {
+  it('latches $historySignIn in one pass when the chat reads and the dial are refused', async () => {
     const requestGateway = vi.fn(async () => ({}) as never)
     vi.mocked(getSession).mockRejectedValueOnce(reauthError)
     vi.mocked(getLatestSessionMessages).mockRejectedValue(reauthError)
+    vi.mocked(ensureGatewayAgent).mockRejectedValue(reauthError)
 
     let resume: Resume | null = null
     render(<Harness onReady={fn => (resume = fn)} requestGateway={requestGateway} />)
@@ -155,7 +158,8 @@ describe('remote OAuth session resume reauth latching (#178429)', () => {
     })
 
     expect(getSession).toHaveBeenCalledTimes(1)
-    expect(ensureGatewayAgent).not.toHaveBeenCalled()
+    expect(getLatestSessionMessages).toHaveBeenCalledTimes(1)
+    expect(ensureGatewayAgent).toHaveBeenCalledTimes(1)
     expect(openGatewayForAgent).not.toHaveBeenCalled()
     expect(requestGatewayForAgent).not.toHaveBeenCalled()
     expect(requestGateway).not.toHaveBeenCalled()
@@ -165,6 +169,39 @@ describe('remote OAuth session resume reauth latching (#178429)', () => {
       connectionId,
       storedSessionId: 'stored-remote-1'
     })
+  })
+
+  it('loads the chat without a prompt when the dial renews the sign-in its reads were refused for', async () => {
+    let renewed = false
+    vi.mocked(getSession).mockRejectedValue(reauthError)
+    vi.mocked(getLatestSessionMessages).mockImplementation(async () => {
+      if (!renewed) {
+        throw reauthError
+      }
+
+      return { messages: [{ content: 'remember me', role: 'user', timestamp: 1 }], session_id: 'stored-remote-3' } as never
+    })
+    vi.mocked(ensureGatewayAgent).mockImplementation(async () => void (renewed = true))
+    vi.mocked(requestGatewayForAgent).mockResolvedValue({
+      info: {},
+      message_count: 1,
+      messages: [],
+      resumed: 'stored-remote-3',
+      session_id: 'runtime-3'
+    } as never)
+
+    let resume: Resume | null = null
+    render(<Harness onReady={fn => (resume = fn)} requestGateway={vi.fn(async () => ({}) as never)} />)
+    await waitFor(() => expect(resume).not.toBeNull())
+
+    await act(async () => {
+      await resume!('stored-remote-3', true, { connectionId, profile: 'default' })
+    })
+
+    expect($historySignIn.get()).toBeNull()
+    expect($activeSessionId.get()).toBe('runtime-3')
+    expect(JSON.stringify($messages.get())).toContain('remember me')
+    expect(getLatestSessionMessages).toHaveBeenCalledTimes(2)
   })
 
   it('catches and latches $historySignIn when openResumeGateway throws OAuth reauth in All Profiles mode', async () => {

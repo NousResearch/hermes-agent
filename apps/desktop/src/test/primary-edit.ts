@@ -52,4 +52,24 @@ export function primaryEditCases(
       dropSessionState('turn')
     }
   })
+
+  it('leaves an edited SSH primary to its own recovery: windows share its tunnel', async () => {
+    const { connectionId } = primary
+    let changed!: (event: { connectionId: string; reason: 'updated' }) => void
+    const revalidateConnection = vi.fn(async () => ({ ok: true, rebuilt: true }))
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = {
+      ...fakeDesktop(),
+      connections: { onChanged: (cb: typeof changed) => void (changed = cb) },
+      getConnection: async () => ({ ...primary, mode: 'remote', remoteKind: 'ssh', source: 'registry' }),
+      revalidateConnection
+    }
+    await boot()
+    const original = FakeWebSocket.instances[0]!
+    act(() => changed({ connectionId, reason: 'updated' }))
+    await vi.advanceTimersByTimeAsync(50)
+
+    expect(revalidateConnection).not.toHaveBeenCalled()
+    expect(original.readyState).toBe(1)
+    expect(FakeWebSocket.instances).toHaveLength(1)
+  })
 }

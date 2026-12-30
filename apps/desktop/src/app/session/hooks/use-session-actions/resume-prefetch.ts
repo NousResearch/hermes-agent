@@ -1,12 +1,9 @@
-import { isGatewayReauthRequired } from '@hermes/shared'
-
 import { getLatestSessionMessages, type ProfileScope } from '@/hermes'
 import { sameTranscriptScope, type TranscriptTailScope } from '@/store/transcript-tail-cache'
 import type { SessionMessagesResponse } from '@/types/hermes'
 
 export interface HoistedTranscriptPrefetch {
   promise: Promise<SessionMessagesResponse | null>
-  reauthError?: () => unknown
   scope: TranscriptTailScope | undefined
 }
 
@@ -34,17 +31,8 @@ export function startHoistedTranscriptPrefetch(
     return null
   }
 
-  let reauthError: unknown = null
-
   return {
-    promise: (async () => getLatestSessionMessages(storedSessionId, scope, { handoff: 'consume' }))().catch(error => {
-      if (isGatewayReauthRequired(error)) {
-        reauthError = error
-      }
-
-      return null
-    }),
-    reauthError: () => reauthError,
+    promise: (async () => getLatestSessionMessages(storedSessionId, scope, { handoff: 'consume' }))().catch(() => null),
     scope
   }
 }
@@ -56,21 +44,12 @@ export function reuseHoistedTranscriptPrefetch(
   resolvedScope: ProfileScope
 ): Promise<SessionMessagesResponse | null> {
   if (hoisted && sameTranscriptScope(hoisted.scope, resolvedScope)) {
-    return hoisted.promise.then(page => {
-      if (page) {
-        return page
-      }
-
-      const reauth = hoisted.reauthError?.()
-
-      if (reauth) {
-        throw reauth
-      }
-
-      // A pre-dial failure (no owner yet) must not leave the chat blank: retry
-      // once on the RESOLVED owner with a fresh read.
-      return getLatestSessionMessages(storedSessionId, resolvedScope)
-    })
+    return hoisted.promise.then(
+      page =>
+        // A pre-dial failure (no owner yet, or a sign-in the dial renewed) must not leave
+        // the chat blank: retry once on the RESOLVED owner with a fresh read.
+        page ?? getLatestSessionMessages(storedSessionId, resolvedScope)
+    )
   }
 
   return (async () => getLatestSessionMessages(storedSessionId, resolvedScope, { handoff: 'consume' }))()

@@ -2,7 +2,7 @@ import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 
 import type { ConnectionRegistry } from './connection-registry'
 import type { ConnectionsChange } from './gateway-connections-store'
-import { connectionsSignedIn } from './oauth-partition'
+import { connectionsSignedIn, signsInAtItsAddress } from './oauth-partition'
 import type { RemoteLogins } from './remote-logins'
 
 interface LoginIdentity {
@@ -31,7 +31,7 @@ export function registerSignInAnnouncements(ipcMain: Pick<IpcMain, 'handle'>, de
   ipcMain.handle('hermes:connections:adopt-sign-in', async (event, id) => {
     const row = deps.registry().connections.find(saved => saved.id === id)
 
-    if (row?.kind === 'remote' && row.authMode === 'oauth' && row.url) {
+    if (row?.url && signsInAtItsAddress(row)) {
       deps.loginsFor(event.sender).adopt(row.url)
     }
   })

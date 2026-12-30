@@ -29,7 +29,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # than this threshold (0 = off), letting retry backoff ride out the window.
     # on_usage_window: opt in to fallback until a usage-window plan limit resets.
     "fallback": FallbackSection.defaults(),
-    "credential_pool_strategies": {},
+    "credential_pool_strategies": {}, "credential_pool_usage_caps": {},
     "toolsets": ["hermes-cli"],
     # journal_mode: SQLite journal mode for every Hermes DB. "wal" default; use "delete" on
     # weak-fsync/shared filesystems where WAL is not crash-safe (macOS virtiofs, NFS, SMB).

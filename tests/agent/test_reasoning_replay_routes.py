@@ -40,6 +40,9 @@ def _wire(provider, base_url, model="m", rejected=()):
     # (native Mistral reads the reasoning as a ThinkChunk in content, not as a key)
     ("mistral", "https://api.mistral.ai/v1", "deepseek-r1", set()),
     ("custom", "https://api.mistral.ai/openai/v1", "mistral-large-4", {"reasoning_content"}),
+    ("mistral", "https://llm-proxy.example.com/v1", "mistral-large-4", set()),
+    ("mistral", "http://localhost:4000/openai/v1", "mistral-large-4", {"reasoning_content"}),
+    ("custom", "api.mistral.ai/openai/v1", "mistral-large-4", {"reasoning_content"}),
     ("custom", "https://api.groq.com/openai/v1", "m", set()),
     ("custom", "https://api.cerebras.ai/v1", "m", set()),
     ("fireworks", "https://api.fireworks.ai/inference/v1", "m", {"reasoning_content"}),
@@ -80,6 +83,8 @@ def test_native_mistral_replays_reasoning_as_a_leading_think_chunk():
     [wired] = ChatCompletionsTransport().convert_messages([answer], model="m", base_url="https://api.mistral.ai/v1")
     assert wired == {"role": "assistant", "content": [_THINK_CHUNK, {"type": "text", "text": "ORBIT-8237"}]}
     assert answer["reasoning_content"] == "thought"  # history untouched
+    proxied, _ = _wire("mistral", "https://llm-proxy.example.com/v1", "mistral-large-4")
+    assert proxied["content"] == [_THINK_CHUNK]  # the mistral provider row, whatever the host
 
 
 def test_must_echo_pads_and_aliased_gemini_keeps_its_signature():

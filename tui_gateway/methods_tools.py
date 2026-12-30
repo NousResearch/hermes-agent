@@ -1729,8 +1729,9 @@ def _ensure_plugin_activation_listener() -> None:
 
 def _with_activation(result: dict, name: str) -> dict:
     """Fill ``activation`` from this process's listener when the core returned none (the core's own
-    copy carries ``live_now``, which the listener's load-time summary cannot)."""
-    if result.get("activation"):
+    copy carries ``live_now``, which the listener's load-time summary cannot). Skip the stale cache
+    when ``backend_error`` is set so a failed activation is never masked by a prior load summary."""
+    if result.get("activation") or result.get("backend_error"):
         return result
     for key in (name, result.get("plugin_name"), result.get("name")):
         if key and key in _plugin_activations:
@@ -1762,7 +1763,8 @@ def _plugins_toggle(rid, params):
         "ok": True, "unchanged": bool(result.get("unchanged")),
         "restart_required": bool(result.get("restart_required")),
         "gateway_reloaded": bool(result.get("gateway_reloaded")), "activation": result.get("activation"),
-        "name": key, "plugin": row}, key))
+        "name": key, "plugin": row,
+        **{k: result[k] for k in ("backend_error", "gateway_error") if k in result}}, key))
 
 
 def _refusal_data(result: dict) -> dict | None:
@@ -1849,8 +1851,10 @@ def _plugins_update(rid, params):
         return _err(rid, 4021, result.get("error") or "update failed")
     payload = {"ok": True, "unchanged": bool(result.get("unchanged")), "name": result.get("name") or name,
                "warnings": list(result.get("warnings") or []),
-               **{k: result[k] for k in ("sha", "gateway_reloaded", "platforms_restarted", "activation", "restart_required")
-                  if k in result}}
+               **{k: result[k] for k in (
+                   "sha", "gateway_reloaded", "platforms_restarted", "activation",
+                   "restart_required", "backend_error", "gateway_error",
+               ) if k in result}}
     if result.get("unchanged"):
         return _ok(rid, payload)
     return _ok(rid, _with_activation(payload, payload["name"]))

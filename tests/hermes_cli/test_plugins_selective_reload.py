@@ -384,3 +384,160 @@ def test_hundred_updates_keep_only_live_handlers_and_their_lazy_imports(active):
     gc.collect()
     assert set(names).intersection(sys.modules) == {names[-1]}
     assert registry.get_entry("reload_alpha_one").handler({}) == 101
+
+
+def _write_receipt(root: Path, name: str, generation: int) -> None:
+    index = root / ".install-metadata.json"
+    records = json.loads(index.read_bytes()) if index.exists() else {}
+    records[name] = {"generation": generation, "published_digest": tree_digest(root / name)}
+    index.write_text(json.dumps(records), encoding="utf-8")
+
+
+def test_published_platform_plugin_live_update_runs_discovery_and_reconciles(tmp_path, monkeypatch):
+    import asyncio
+    from gateway import run_plugin_rewire
+    from hermes_cli import plugins_activation
+
+    home = tmp_path / "home"
+    root = home / "plugins"
+    root.mkdir(parents=True)
+    (home / "config.yaml").write_text(
+        "plugins:\n  enabled: [plat_live]\n  isolation: in_process\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(plugins, "get_bundled_plugins_dir", lambda: tmp_path / "empty")
+    monkeypatch.setattr(plugins.PluginManager, "_scan_entry_points", lambda self: [])
+
+    def publish_platform(version: int) -> None:
+        directory = root / "plat_live"
+        directory.mkdir(exist_ok=True)
+        (directory / "plugin.yaml").write_text(f"name: plat_live\nversion: '1.{version}'\n", encoding="utf-8")
+        (directory / "__init__.py").write_text(
+            f"VERSION = {version}\n"
+            "def register(ctx):\n"
+            "    ctx.register_platform('plat_live_chat', 'PlatLive', "
+            "adapter_factory=lambda cfg: object(), check_fn=lambda: True)\n",
+            encoding="utf-8",
+        )
+        _write_receipt(root, "plat_live", version)
+
+    publish_platform(1)
+    manager = plugins.PluginManager()
+    loop = asyncio.new_event_loop()
+    loop_thread = threading.Thread(target=loop.run_forever, daemon=True)
+    loop_thread.start()
+    try:
+        manager.discover_and_load()
+        assert not manager.can_reload_tools("plat_live")
+        assert manager._plugins["plat_live"].module.VERSION == 1
+
+        publish_platform(2)
+        assert activate_published(manager, "plat_live") is None
+
+        old_adapter = object()
+        new_adapter = object()
+        reconcile_calls: list[tuple[object, str]] = []
+
+        class _FakeRunner:
+            adapters = {"plat_live_chat": old_adapter}
+
+            async def reconcile_profile_platforms(self, profile_name, *, reason=""):
+                reconcile_calls.append((profile_name, reason))
+                self.adapters["plat_live_chat"] = new_adapter
+                return {"pending": False}
+
+        runner = _FakeRunner()
+        monkeypatch.setattr(plugins, "get_plugin_manager", lambda: manager)
+        monkeypatch.setattr(plugins, "discover_plugins", lambda force=False: manager.discover_and_load(force=force))
+        monkeypatch.setattr(run_plugin_rewire, "_reconcile_plugin_mcp_servers", lambda r, h: None)
+
+        verb = run_plugin_rewire.reload_plugins_verb(runner, loop, published_only=True)
+        answer = verb({"updated_plugin": "plat_live"})
+        assert answer["reloaded"] is True
+        assert answer["platforms_restarted"] == ["plat_live_chat"]
+        assert reconcile_calls == [(None, "reload-plugins")]
+        assert manager._plugins["plat_live"].module.VERSION == 2
+
+        # Unpublished plugin name is still rejected under published_only=True.
+        assert verb({"updated_plugin": "not_published"})["reloaded"] is False
+
+        # activate_plugin_now succeeds with restart_required=False and no errors.
+        publish_platform(3)
+        runner.adapters["plat_live_chat"] = object()
+        monkeypatch.setattr(plugins_activation, "reload_running_gateway",
+                            lambda *, updated_plugin="": verb({"updated_plugin": updated_plugin}))
+        outcome = plugins_activation.activate_plugin_now("plat_live")
+        assert outcome["gateway_reloaded"] is True
+        assert outcome["restart_required"] is False
+        assert outcome["platforms_restarted"] == ["plat_live_chat"]
+        assert "backend_error" not in outcome
+        assert "gateway_error" not in outcome
+        assert manager._plugins["plat_live"].module.VERSION == 3
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        loop_thread.join(timeout=5)
+        loop.close()
+        manager.unload()
+
+
+def test_published_dashboard_plugin_live_update_runs_discovery_and_remounts(tmp_path, monkeypatch):
+    from hermes_cli import plugins_activation
+
+    home = tmp_path / "home"
+    root = home / "plugins"
+    root.mkdir(parents=True)
+    (home / "config.yaml").write_text(
+        "plugins:\n  enabled: [dash_live]\n  isolation: in_process\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(plugins, "get_bundled_plugins_dir", lambda: tmp_path / "empty")
+    monkeypatch.setattr(plugins.PluginManager, "_scan_entry_points", lambda self: [])
+
+    def publish_dashboard(version: int) -> None:
+        directory = root / "dash_live"
+        directory.mkdir(exist_ok=True)
+        (directory / "plugin.yaml").write_text(
+            f"name: dash_live\nversion: '1.{version}'\ndashboard:\n  api: api.py\n", encoding="utf-8")
+        (directory / "api.py").write_text(f"VERSION = {version}\n", encoding="utf-8")
+        (directory / "__init__.py").write_text(
+            f"VERSION = {version}\n"
+            "def register(ctx):\n"
+            "    ctx.register_hook('post_tool_call', lambda **kw: None)\n",
+            encoding="utf-8",
+        )
+        _write_receipt(root, "dash_live", version)
+
+    publish_dashboard(1)
+    manager = plugins.PluginManager()
+    try:
+        manager.discover_and_load()
+        assert not manager.can_reload_tools("dash_live")
+        assert manager._plugins["dash_live"].module.VERSION == 1
+
+        publish_dashboard(2)
+        assert activate_published(manager, "dash_live") is None
+
+        remount_calls: list[int] = []
+        monkeypatch.setattr(plugins, "get_plugin_manager", lambda: manager)
+        monkeypatch.setattr(plugins, "_join_background_discovery", lambda: None)
+        monkeypatch.setattr(
+            plugins_activation,
+            "_remount_dashboard_apis",
+            lambda: (remount_calls.append(1) or {"remounted": ["dash_live"], "failed": []}),
+        )
+
+        activation, failed = plugins_activation.go_live_outcome("dash_live")
+        assert failed is False
+        assert activation is not None
+        assert remount_calls == [1]
+        assert activation["live_now"]["dashboard_apis"] == ["dash_live"]
+        assert manager._plugins["dash_live"].module.VERSION == 2
+    finally:
+        manager.unload()
+
+
+def test_published_mixed_standalone_plugin_returns_none_from_activate_published(active):
+    manager, root = active
+    _publish(root, "reload_alpha", 2, extra="    ctx.register_hook('post_tool_call', lambda **kw: None)\n")
+    manager.discover_and_load(force=True)
+    assert not manager.can_reload_tools("reload_alpha")
+    _publish(root, "reload_alpha", 3, extra="    ctx.register_hook('post_tool_call', lambda **kw: None)\n")
+    assert activate_published(manager, "reload_alpha") is None

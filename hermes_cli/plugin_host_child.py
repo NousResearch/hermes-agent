@@ -283,6 +283,7 @@ class HostRuntime:
         self.instance_modules: dict[str, tuple[Path, str, Any]] = {}
         self._instance_gates: dict[str, threading.Lock] = {}
         self._instance_refs: dict[int, str] = {}
+        self._instance_namespace_seq = itertools.count(1)
         self.stopped = threading.Event()
         self.loop = asyncio.new_event_loop()
         threading.Thread(target=self.loop.run_forever, name="plugin-host-loop", daemon=True).start()
@@ -515,6 +516,8 @@ class HostRuntime:
             previous = active[2] if active and active[:2] == (path, name) else None
             # A post-unload activation must start fresh even if a proxy still owns the old module.
             namespace = f"{name}__load_{params.get('load')}"
+            if (previous is not None and namespace == previous.__name__) or namespace in sys.modules:
+                namespace = f"{namespace}__{next(self._instance_namespace_seq)}"
             candidate, result = self._pick_instance(params, path, namespace, previous)
             if result is None:
                 return None
@@ -537,11 +540,9 @@ class HostRuntime:
             return result
 
     def _pick_instance(self, params: dict[str, Any], path: Path, name: str, previous: Any) -> tuple[Any, Any]:
-        from hermes_cli.plugins_loader import load_package
-
         candidate = result = None
         try:
-            candidate = load_package(path, name, category=True)
+            candidate = _load_category_package(path, name)
             replacing = previous is not None and candidate is not previous
             result = self._build_instance(params, candidate, replacing=replacing)
         except Exception:
@@ -1024,6 +1025,21 @@ async def _on_behalf_of(awaitable: Any, origin: Optional[int]) -> Any:
     return await awaitable
 
 
+def _load_category_package(path: Path, name: str) -> types.ModuleType:
+    from hermes_cli.plugins_loader import load_package
+    from hermes_cli.plugins_revision import UnfreezablePluginLayout
+
+    try:
+        return load_package(path, name, category=True)
+    except UnfreezablePluginLayout:
+        module = load_package(path, name, category=False)
+        # Per-load category namespaces are never reused; ensure release_package() evicts them.
+        loader = getattr(module, "__loader__", None)
+        if hasattr(loader, "revision"):
+            loader.revision = None
+        return module
+
+
 def _import_plugin(params: dict[str, Any]) -> Any:
     """Import a directory plugin under the module name Hermes assigned, or resolve an entry point."""
     if params.get("entrypoint"):
@@ -1061,9 +1077,7 @@ def capture_profiles(path: str, module_name: str, *, read_secret: Callable[[str]
     try:
         if module_name.startswith("_hermes_user_provider_"):
             # A held provider may import a sibling for the first time after a replacement.
-            from hermes_cli.plugins_loader import load_package
-
-            module = load_package(Path(path), module_name, category=True)
+            module = _load_category_package(Path(path), module_name)
         else:
             module = _import_plugin({"path": path, "module_name": module_name, "name": Path(path).name})
         publish_profiles(module, captured.append, read_secret=read_secret, host=host, manifest=manifest)

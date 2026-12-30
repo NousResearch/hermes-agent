@@ -1,6 +1,7 @@
 """The first activation has the same isolation guarantees as every later generation."""
 
 import base64
+import gc
 import hashlib
 import json
 import sys
@@ -47,10 +48,11 @@ def _publish(root: Path, name: str, version: int, extra: str = "", *, requires: 
     (directory / "plugin.yaml").write_text(f"name: {name}\nversion: '1.{version}'\n", encoding="utf-8")
     (directory / "helper.py").write_text(f"VERSION = {version}\n")
     (directory / "__init__.py").write_text(
+        "handles = []\n"
         "def handler(args):\n    from .helper import VERSION\n    return VERSION\n"
         "def register(ctx):\n"
         f"    for name in ('{name}_one', '{name}_two'):\n"
-        f"        ctx.register_tool(name, '{name}', {{'name': name}}, handler{requires})\n"
+        f"        handles.append(ctx.register_tool(name, '{name}', {{'name': name}}, handler{requires}))\n"
         + extra, encoding="utf-8",
     )
     index = root / ".install-metadata.json"
@@ -272,3 +274,135 @@ def test_explicit_activation_retries_a_failed_load_of_the_same_generation(active
     _, failed = go_live_outcome("reload_alpha")
     assert not failed
     assert registry.get_entry("reload_alpha_one").handler({}) == 2
+
+
+def test_retained_first_generation_handler_across_forced_discovery(active):
+    manager, root = active
+    old_entry = registry.get_entry("reload_alpha_one")
+    assert old_entry is not None
+    old_mod = manager._plugins["reload_alpha"].module.__name__
+    assert old_mod in sys.modules
+    assert any(old_mod in key for key in sys.path_importer_cache)
+
+    _publish(root, "reload_alpha", 2)
+    manager.discover_and_load(force=True)
+    new_mod = manager._plugins["reload_alpha"].module.__name__
+    assert old_mod != new_mod
+    assert old_entry.handler({}) == 1
+    assert registry.get_entry("reload_alpha_one").handler({}) == 2
+
+    del old_entry
+    gc.collect()
+    assert old_mod not in sys.modules
+    assert not any(old_mod in key for key in sys.path_importer_cache)
+
+
+def test_forced_discovery_same_generation_isolates_retained_handler(active):
+    manager, _root = active
+    old_entry = registry.get_entry("reload_alpha_one")
+    assert old_entry is not None
+    old_mod = manager._plugins["reload_alpha"].module.__name__
+    sys.modules[old_mod].DIRTY = True
+
+    manager.discover_and_load(force=True)
+    new_mod = manager._plugins["reload_alpha"].module.__name__
+    assert old_mod != new_mod
+    assert not hasattr(sys.modules[new_mod], "DIRTY")
+    assert old_entry.handler({}) == 1
+    assert registry.get_entry("reload_alpha_one").handler({}) == 1
+
+    del old_entry
+    gc.collect()
+    assert old_mod not in sys.modules
+    assert not any(old_mod in key for key in sys.path_importer_cache)
+
+
+def test_forced_discovery_preserves_override_policy_and_hot_reload(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    root = home / "plugins"
+    root.mkdir(parents=True)
+    (home / "config.yaml").write_text(
+        "plugins:\n"
+        "  enabled: [reload_alpha, reload_override]\n"
+        "  isolation: in_process\n"
+        "  entries:\n"
+        "    reload_override:\n"
+        "      allow_tool_override: true\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(plugins, "get_bundled_plugins_dir", lambda: tmp_path / "empty")
+    monkeypatch.setattr(plugins.PluginManager, "_scan_entry_points", lambda self: [])
+
+    builtin_name = "test_builtin_override_target"
+    registry.register(
+        name=builtin_name,
+        toolset="core",
+        schema={"name": builtin_name},
+        handler=lambda args: 0,
+    )
+    _publish(root, "reload_alpha", 1)
+    _publish(
+        root,
+        "reload_override",
+        1,
+        extra=f"    handles.append(ctx.register_tool({builtin_name!r}, 'reload_override', {{'name': {builtin_name!r}}}, handler, override=True))\n",
+    )
+    manager = plugins.PluginManager()
+    try:
+        manager.discover_and_load()
+        assert registry.get_entry(builtin_name).handler({}) == 1
+
+        _publish(root, "reload_alpha", 2)
+        _publish(
+            root,
+            "reload_override",
+            2,
+            extra=f"    handles.append(ctx.register_tool({builtin_name!r}, 'reload_override', {{'name': {builtin_name!r}}}, handler, override=True))\n",
+        )
+        manager.discover_and_load(force=True)
+        assert registry.get_entry(builtin_name).handler({}) == 2
+        assert registry.get_entry("reload_alpha_one").handler({}) == 2
+
+        _publish(root, "reload_alpha", 3)
+        assert manager.reload_changed_plugins({"reload_alpha"}) == {"reload_alpha"}
+        assert registry.get_entry("reload_alpha_one").handler({}) == 3
+        gen3_mod = manager._plugins["reload_alpha"].module.__name__
+        assert gen3_mod.count("__attempt_") == 1
+        assert gen3_mod.count("__rev_") == 1
+    finally:
+        manager.unload()
+        registry.deregister(builtin_name)
+
+
+def test_evict_home_modules_clears_versioned_bare_packages(active):
+    manager, _root = active
+    mod_name = manager._plugins["reload_alpha"].module.__name__
+    assert "__attempt_" in mod_name and "__rev_" in mod_name
+    assert mod_name in sys.modules
+    assert any(mod_name in key for key in sys.path_importer_cache)
+
+    plugins_loader.evict_home_modules(manager.scope_key)
+    assert mod_name not in sys.modules
+    assert not any(mod_name in key for key in sys.path_importer_cache)
+
+
+def test_failed_forced_discovery_evicts_failed_attempt_module(active):
+    manager, root = active
+    old_entry = registry.get_entry("reload_alpha_one")
+    assert old_entry is not None
+    old_mod = manager._plugins["reload_alpha"].module.__name__
+
+    _publish(root, "reload_alpha", 2, extra="    raise RuntimeError('gen2 failed')\n")
+    manager.discover_and_load(force=True)
+    assert [p.manifest.name for p in manager.failed_loads()] == ["reload_alpha"]
+    failed_mod = manager._plugins["reload_alpha"].module.__name__
+    assert failed_mod != old_mod
+    assert failed_mod not in sys.modules
+    assert not any(failed_mod in key for key in sys.path_importer_cache)
+    assert old_entry.handler({}) == 1
+
+    del old_entry
+    gc.collect()
+    assert old_mod not in sys.modules
+    assert not any(old_mod in key for key in sys.path_importer_cache)

@@ -51,8 +51,8 @@ from hermes_cli.plugins_discovery import (
     resolve_manifest_winners, scan_directory,
 )
 from hermes_cli.plugins_loader import (
-    PluginHomeMoved, PluginLoaderMixin, _BARE_MODULE_SCOPE, _MODULE_NAMESPACE_LOCK, _NS_PARENT, _evict_modules,
-    _plugin_home_scope, _serialized_replacement, evict_home_modules, in_plugin_load_worker,
+    PluginHomeMoved, PluginLoaderMixin, _BARE_MODULE_SCOPE, _FrozenPackage, _MODULE_NAMESPACE_LOCK, _NS_PARENT,
+    _evict_modules, _plugin_home_scope, _serialized_replacement, evict_home_modules, in_plugin_load_worker,
 )
 from hermes_cli.plugins_revision import ReloadFailure, ReloadResult, scan_publication
 from hermes_cli.plugins_dispatch import (
@@ -742,6 +742,42 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
                 ctx.entries.clear()
                 ctx.pending.clear()
         return True
+
+    def _unload_scoped(self, plugin: str | PluginManifest | LoadedPlugin | None = None) -> bool:
+        from tools.registry import registry
+
+        target_keys = (
+            set(self._ownership_ledger) | set(self._plugins)
+            if plugin is None
+            else self._unload_target_keys(self._resolve_plugin_key(plugin))
+        )
+        frozen_tool_retirements: list[tuple[types.ModuleType, dict[str, Any], list[PluginRegistration]]] = []
+        for key in target_keys:
+            loaded = self._plugins.get(key)
+            if loaded is None or loaded.module is None:
+                continue
+            if not isinstance(vars(loaded.module).get("__plugin_archive__"), _FrozenPackage):
+                continue
+            prior = list(self._ownership_ledger.get(key, ()))
+            if not all(r.kind in {"tool", "tool_override_policy"} for r in prior):
+                continue
+            module_name = loaded.module.__name__
+            entries = {}
+            for name in loaded.tools_registered:
+                entry = registry.snapshot_registration(name, scope=self.scope_key)
+                if entry is not None and registry._plugin_owner_of(entry.handler) == module_name:
+                    entries[name] = entry
+            frozen_tool_retirements.append((loaded.module, entries, prior))
+
+        found = super()._unload_scoped(plugin)
+        for module, entries, prior in frozen_tool_retirements:
+            for registration in prior:
+                registration.release = lambda: None
+            if entries:
+                _retire_tool_module(module, entries)
+            else:
+                _evict_modules(module.__name__)
+        return found
 
     def tree_changed(self) -> bool:
         """Whether the plugin tree differs from the one the last sweep ran against. Read under this

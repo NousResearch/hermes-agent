@@ -161,6 +161,10 @@ def published_sources(root: Path, record: dict, version: tuple[int, str]) -> dic
     return sources
 
 
+class UnfreezablePluginLayout(OSError):
+    """Plugin directory cannot be frozen into an in-memory revision (links, native extensions, non-regular files)."""
+
+
 def reload_revision(plugin_dir: Path, *, sources: dict[str, bytes] | None = None,
                     skip_dirs: frozenset[str] = frozenset()) -> str:
     """Read a complete candidate once. Bind lazy Python imports to exactly the bytes hashed.
@@ -181,20 +185,20 @@ def reload_revision(plugin_dir: Path, *, sources: dict[str, bytes] | None = None
                 continue
             relative = prefix + name
             if entry.is_symlink():
-                raise OSError(f"Cannot freeze linked plugin source: {entry.path}")
+                raise UnfreezablePluginLayout(f"Cannot freeze linked plugin source: {entry.path}")
             if entry.is_dir(follow_symlinks=False):
                 if name in skip_dirs:
                     continue
                 if os.name == "nt" and getattr(entry.stat(follow_symlinks=False), "st_reparse_tag", 0):
-                    raise OSError(f"Cannot freeze plugin junction: {entry.path}")
+                    raise UnfreezablePluginLayout(f"Cannot freeze plugin junction: {entry.path}")
                 subdirs.append((entry.path, relative + "/"))
                 continue
             if sources is not None and name.endswith((".so", ".pyd")):
-                raise OSError(f"Native plugin code requires a fresh activation: {entry.path}")
+                raise UnfreezablePluginLayout(f"Native plugin code requires a fresh activation: {entry.path}")
             if not name.endswith(".py") and name not in _MANIFESTS:
                 continue
             if not entry.is_file(follow_symlinks=False):
-                raise OSError(f"Not a regular plugin source: {entry.path}")
+                raise UnfreezablePluginLayout(f"Not a regular plugin source: {entry.path}")
             with open(entry.path, "rb") as stream:
                 body = stream.read()
             if sources is not None and name.endswith(".py"):
@@ -222,7 +226,9 @@ def activate_published(manager: Any, key: str) -> bool | None:
             if current.publication == version:
                 return True
             if not can_reload(key):
-                return False
+                # Platform, dashboard, provider, portable, hosted, and mixed plugins use
+                # full discovery so platform reconciliation and dashboard API remount run.
+                return None
         if key in manager.reload_changed_plugins({key}):
             return True
         with manager._discovery_lock:

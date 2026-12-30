@@ -191,7 +191,8 @@ def evict_home_modules(scope_key: str) -> None:
         bare = {name for name, scope in _BARE_MODULE_SCOPE.items() if scope == scope_key}
         for name in list(sys.modules):  # snapshot, as in _evict_modules
             package = ".".join(name.split(".", 2)[:2])
-            if package in bare or (package.startswith(f"{_NS_PARENT}.") and package.partition("__rev_")[0].partition("__attempt_")[0].endswith(suffix)):
+            base = package.partition("__rev_")[0].partition("__attempt_")[0]
+            if base in bare or (package.startswith(f"{_NS_PARENT}.") and base.endswith(suffix)):
                 module = sys.modules.pop(name, None)
                 archive = vars(module).get("__plugin_archive__") if isinstance(module, types.ModuleType) else None
                 if isinstance(archive, _FrozenPackage):
@@ -959,49 +960,67 @@ class PluginLoaderMixin:
             self._plugins[plugin_key] = loaded
             return
         registration_start = len(self._registration_order)
-        module_name = self._policy_module_name(manifest)
+        base_module_name = self._policy_module_name(manifest)
+        in_host = self._runs_in_plugin_host(manifest)
+        managed_package = (
+            self._managed_package(manifest, (self._publication_index or {}).get(plugin_key))
+            if (not in_host and plugin_key not in self._predeclared_modules
+                and manifest.source in {"user", "project", "bundled"}
+                and not self._is_manifest_only_language_pack(manifest))
+            else None
+        )
+        if managed_package is not None:
+            from uuid import uuid4
+
+            version = managed_package[2]
+            module_name = f"{base_module_name}__attempt_{uuid4().hex}__rev_{version[0]}_{version[1][:16]}"
+        else:
+            module_name = base_module_name
         self._track_tool_override_policy(manifest, module_name)
         ctx = PluginContext(manifest, self)
-        in_host = self._runs_in_plugin_host(manifest)
 
         def _import_and_register() -> bool:
             """Import + register() — the part a plugin controls, so the part the deadline covers."""
-            # Declared language packs register before any plugin code runs, inside the same ledger slice
-            # so a failing register() unwinds them too.
-            self._register_declared_locales(manifest, ctx)
-            if in_host and not self._is_manifest_only_language_pack(manifest):
-                self._plugin_host().load(manifest, ctx, module_name=module_name,
-                                         entrypoint=manifest.source not in {"user", "project"})
-                return True
-            # Reuse a deferred platform's already-imported package so its body doesn't run twice.
-            # See #78050.
-            module = self._predeclared_modules.pop(plugin_key, None)
-            if module is None and manifest.source in {"user", "project", "bundled"}:
-                if self._is_manifest_only_language_pack(manifest):
-                    return True  # pure pack: locales/ is the whole plugin, no register() to run
-                module = self._initial_package(manifest, module_name, loaded)
-            elif module is None:
-                module = self._load_entrypoint_module(manifest)
-            register_fn = None
-            if module is not None and not isinstance(module, types.ModuleType) and callable(module):
-                # An entry point declared as ``module:function`` resolves to the function object itself via
-                # ``ep.load()``, not its module (#72052).
-                register_fn = module
-                module = sys.modules.get(getattr(register_fn, "__module__", ""))
-            loaded.module = module
-            if register_fn is None:
-                register_fn = registration(module)
-            if register_fn is None:
-                loaded.error = "no register() function"
-                logger.warning("Plugin '%s' has no register() function", manifest.name)
-                from hermes_cli.plugins_overrides import warn_if_override
+            try:
+                # Declared language packs register before any plugin code runs, inside the same ledger slice
+                # so a failing register() unwinds them too.
+                self._register_declared_locales(manifest, ctx)
+                if in_host and not self._is_manifest_only_language_pack(manifest):
+                    self._plugin_host().load(manifest, ctx, module_name=module_name,
+                                             entrypoint=manifest.source not in {"user", "project"})
+                    return True
+                # Reuse a deferred platform's already-imported package so its body doesn't run twice.
+                # See #78050.
+                module = self._predeclared_modules.pop(plugin_key, None)
+                if module is None and manifest.source in {"user", "project", "bundled"}:
+                    if self._is_manifest_only_language_pack(manifest):
+                        return True  # pure pack: locales/ is the whole plugin, no register() to run
+                    module = self._initial_package(manifest, module_name, loaded)
+                elif module is None:
+                    module = self._load_entrypoint_module(manifest)
+                register_fn = None
+                if module is not None and not isinstance(module, types.ModuleType) and callable(module):
+                    # An entry point declared as ``module:function`` resolves to the function object itself via
+                    # ``ep.load()``, not its module (#72052).
+                    register_fn = module
+                    module = sys.modules.get(getattr(register_fn, "__module__", ""))
+                loaded.module = module
+                if register_fn is None:
+                    register_fn = registration(module)
+                if register_fn is None:
+                    loaded.error = "no register() function"
+                    logger.warning("Plugin '%s' has no register() function", manifest.name)
+                    from hermes_cli.plugins_overrides import warn_if_override
 
-                warn_if_override(manifest)  # skipped, not failed: the remedy line still names the copy
-                return False
-            register_fn(ctx)
-            if legacy_entry(module):
-                self.legacy_notices.report(plugin_key, manifest.source)
-            return True
+                    warn_if_override(manifest)  # skipped, not failed: the remedy line still names the copy
+                    return False
+                register_fn(ctx)
+                if legacy_entry(module):
+                    self.legacy_notices.report(plugin_key, manifest.source)
+                return True
+            finally:
+                if managed_package is not None and ctx._load_abandoned:
+                    _evict_modules(module_name)
 
         try:
             if run_with_load_deadline(plugin_key, ctx, _import_and_register):
@@ -1035,6 +1054,8 @@ class PluginLoaderMixin:
         # outlive the load attempt (#78050).
         if not loaded.enabled:
             self._predeclared_tools.pop(plugin_key, None)
+            if managed_package is not None:
+                _evict_modules(module_name)
         self._plugins[plugin_key] = loaded
 
     @staticmethod
@@ -1235,7 +1256,6 @@ class PluginLoaderMixin:
             raise ImportError(sources)
         if sources is None:
             sources = published_sources(directory, record, version)
-        _evict_modules(name)
         loaded.publication = version
         return _import_frozen(directory, name, sources)
 

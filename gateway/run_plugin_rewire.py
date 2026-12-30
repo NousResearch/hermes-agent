@@ -160,7 +160,9 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop, *,
             from hermes_cli.plugins_revision import activate_published, publication_versions
             applied = activate_published(get_plugin_manager(), updated) if updated else None
             if updated and applied is None:
-                # Only a first install or re-enable can require a discovery pass.
+                # Non-selective-tool published plugins (platform, dashboard, provider, portable,
+                # hosted, and mixed) as well as first installs or re-enables use full discovery
+                # so MCP reconciliation and platform settlement run.
                 try:
                     if updated not in publication_versions(requested):
                         applied = False

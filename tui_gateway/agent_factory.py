@@ -666,7 +666,7 @@ def _make_agent(
     cfg = _load_cfg()
     # Load hooks alongside the same profile config used to construct this agent.
     from agent.shell_hooks import register_from_config
-    register_from_config(cfg)
+    register_from_config(cfg, serves_home=False)
     system_prompt = _startup_system_prompt(cfg, session_id or key)
     model, runtime = _resolve_agent_model_runtime(model_override, provider_override)
     fallback_notice = runtime.pop("_fallback_notice", None)

@@ -949,10 +949,23 @@ export function TreeSplit({
   // the content side (left rail → stroke right, right rail → stroke left).
   const visibleOrder = tracks.map((t, j) => (t.collapsed ? -1 : j)).filter(j => j >= 0)
 
+  // A column with nothing open in it is a 28px strip of its row (fixedTrackSize): its zones collapse
+  // to the vertical rail that fits there, where a horizontal header ran out of the window with its
+  // Restore button.
+  const railColumn = !horizontal && visibleOrder.length > 0 && visibleOrder.every(i => tracks[i].minimized)
+
   const railSideFor = (i: number): 'left' | 'right' => {
     const pos = visibleOrder.indexOf(i)
 
     return pos >= 0 && (pos + 0.5) / visibleOrder.length > 0.5 ? 'right' : 'left'
+  }
+
+  const railPropsFor = (i: number) => {
+    if (railColumn) {
+      return { parentAxis: 'row', railSide: rightEdge ? 'right' : 'left' } as const
+    }
+
+    return { parentAxis: axis, railSide: horizontal && tracks[i].minimized ? railSideFor(i) : undefined }
   }
 
   return (
@@ -991,8 +1004,7 @@ export function TreeSplit({
                   bottomEdge={trackBottom}
                   leftEdge={leftEdge && (!horizontal || i === visibleOrder[0])}
                   node={child}
-                  parentAxis={axis}
-                  railSide={horizontal && minimized ? railSideFor(i) : undefined}
+                  {...railPropsFor(i)}
                   rightEdge={rightEdge && (!horizontal || i === visibleOrder[visibleOrder.length - 1])}
                   rootRow={rootRow || childRootRow(child)}
                   topEdge={trackTop}

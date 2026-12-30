@@ -4,26 +4,85 @@ from types import SimpleNamespace
 import pytest
 
 from agent import conversation_loop
+from tests.agent.test_turn_finalizer_iteration_limit_exit import _LimitAgent
 
 
-@pytest.mark.parametrize("final_response, interrupted, expected", [
-    ("All done.", False, ["finishing", "finalize"]),
-    # No answer yet: the finalizer may still ask the model for a summary.
-    (None, False, ["finalize"]),
-    ("Stopped.", True, ["finalize"]),
+class _Agent(_LimitAgent):
+    """Records the turn's last model request, the announcement and the end-of-turn work in order."""
+
+    def __init__(self, *, streamed="", summary="the summary", **kwargs):
+        super().__init__(**kwargs)
+        self.order = []
+        self._current_streamed_assistant_text = streamed
+        self._summary = summary
+
+    def _fire_turn_finishing(self):
+        self.order.append("finishing")
+
+    def _emit_diagnostic_status(self, *_args, **_kwargs):
+        pass
+
+    def _handle_max_iterations(self, messages, api_call_count):
+        self.order.append("summary request")
+        if isinstance(self._summary, BaseException):
+            raise self._summary
+        return self._summary
+
+    def _save_trajectory(self, *_args, **_kwargs):
+        self.order.append("cleanup")
+
+
+def _finish(agent, **overrides):
+    turn = {
+        "final_response": None, "api_call_count": 60, "interrupted": False, "failed": False,
+        "messages": [{"role": "user", "content": "task"}], "conversation_history": [], "effective_task_id": "task",
+        "turn_id": "turn", "user_message": "task", "original_user_message": "task", "_should_review_memory": False,
+        "_turn_exit_reason": "unknown", "_pending_verification_response": None,
+        "_pending_verification_response_previewed": False, **overrides,
+    }
+    conversation_loop._finalize_from_state(agent, SimpleNamespace(**turn))
+    return agent.order
+
+
+@pytest.fixture(autouse=True)
+def _no_plugins(monkeypatch):
+    monkeypatch.setattr("hermes_cli.plugins.invoke_hook", lambda *_a, **_kw: [])
+
+
+def test_an_answer_is_announced_before_the_end_of_turn_work():
+    order = _finish(_Agent(), final_response="All done.", _turn_exit_reason="text_response(stop)")
+    assert order == ["finishing", "cleanup"]
+
+
+def test_a_budget_summary_is_announced_once_its_request_is_over():
+    assert _finish(_Agent()) == ["summary request", "finishing", "cleanup"]
+
+
+def test_a_saved_answer_reused_at_the_budget_is_announced():
+    assert _finish(_Agent(), _pending_verification_response="the report") == ["finishing", "cleanup"]
+
+
+def test_an_answer_recovered_from_the_stream_is_announced():
+    order = _finish(_Agent(streamed="Half of it."), final_response="", _turn_exit_reason="text_response(stop)")
+    assert order == ["finishing", "cleanup"]
+
+
+@pytest.mark.parametrize("agent, turn, before", [
+    ({}, {"final_response": "Stopped.", "interrupted": True}, []),
+    ({"streamed": "Half of it."}, {"interrupted": True}, []),
+    # The user stopped the turn during its last model request.
+    ({"summary": InterruptedError()}, {}, ["summary request"]),
+    ({}, {"failed": True, "_turn_exit_reason": "provider_failure"}, []),
 ])
-def test_finishing_is_announced_before_end_of_turn_work(monkeypatch, final_response, interrupted, expected):
-    order = []
+def test_an_interrupted_or_unanswered_turn_announces_nothing(agent, turn, before):
+    assert _finish(_Agent(**agent), **turn) == [*before, "cleanup"]
 
-    def finalize_turn(agent, *, final_response, interrupted):
-        order.append("finalize")
-        return {"final_response": final_response}
 
-    monkeypatch.setattr(conversation_loop, "finalize_turn", finalize_turn)
-    agent = SimpleNamespace(_fire_turn_finishing=lambda: order.append("finishing"))
-    state = SimpleNamespace(final_response=final_response, interrupted=interrupted)
-    assert conversation_loop._finalize_from_state(agent, state) == {"final_response": final_response}
-    assert order == expected
+def test_each_turn_is_announced_once():
+    agent = _Agent()
+    _finish(agent, final_response="First.", _turn_exit_reason="text_response(stop)")
+    assert _finish(agent, final_response="Second.", _turn_exit_reason="text_response(stop)") == [
+        "finishing", "cleanup", "finishing", "cleanup"]
 
 
 def test_local_viewer_gets_the_event_for_its_own_turn_only():

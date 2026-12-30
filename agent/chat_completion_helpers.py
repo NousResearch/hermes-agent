@@ -51,7 +51,7 @@ from session_rules.turns import _IMAGE_PART_TYPES, flatten_message_text
 from session_rules.tool_call_entries import is_no_arguments
 from agent.message_metadata import append_message, drop_request_reasoning_tokens, data_use_requirement, stamp_message_timestamp
 from agent.message_sanitization import (
-    _sanitize_surrogates, _repair_tool_call_arguments,
+    _sanitize_surrogates, _repair_tool_call_arguments, repair_would_run_a_cut_call,
     PROVIDER_ERROR_FINISH_REASONS, normalize_finish_reason as _normalize_finish_reason, strip_images_for_rejecting_model,
 )
 from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_reasoning_fields,
@@ -3167,7 +3167,7 @@ class _StreamingCall(StreamingWaitMonitor):
                     else:
                         # Repair before flagging (GLM via Ollama); unrepairable = cutoff only if cut-shaped (router-rewritten "length"), else per-id validation judges it.
                         repaired = _repair_tool_call_arguments(arguments, tc["function"]["name"] or "?")
-                        if repaired != "{}":
+                        if repaired != "{}" and not repair_would_run_a_cut_call(arguments, tc["function"]["name"]):
                             arguments = repaired
                         elif not arguments.rstrip().endswith(("}", "]")):
                             has_truncated_tool_args = True

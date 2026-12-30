@@ -3,6 +3,7 @@
 import pytest
 
 from approval.detection.patterns import detect_dangerous_command
+from approval.detection.shell_commands import read_shell
 
 
 @pytest.mark.parametrize("command", [
@@ -16,9 +17,28 @@ from approval.detection.patterns import detect_dangerous_command
     r"ssh host 'find . -exec chmod +w {} \; -execdir doas /bin/rm {} +'",
     "ssh host <<'EOF'\nfind . -exec sudo rm {} +\nEOF",
     "cat <<'EOF' | ssh host 'cd app && bash -s'\nfind . -exec sudo rm {} +\nEOF",
+    "bash -s <<'EOF'\nfind . -exec sudo rm {} +\nEOF",
+    "bash -x <<'EOF'\nfind . -exec sudo rm {} +\nEOF",
+    "bash +n <<'EOF'\nfind . -exec sudo rm {} +\nEOF",
+    "bash -in <<'EOF'\nfind . -exec sudo rm {} +\nEOF",
+    "ssh host \"sudo -i <<'EOF'\nfind . -exec sudo rm {} +\nEOF\"",
+    "ssh host \"cat <<'EOF' | docker exec -i app sh\nfind . -exec sudo rm {} +\nEOF\"",
+    "ssh host \"cat > d <<'EOF'\nfind . -exec sudo rm {} +\nEOF\nmv d e.sh; bash e.sh\"",
+    "ssh host \"cat > n <<'EOF'\nit's\nEOF\nfind . -exec sudo rm {} +\"",
 ])
 def test_a_wrapped_rm_in_any_action_asks_under_the_bare_spellings_key(command):
     assert detect_dangerous_command(command)[1] == detect_dangerous_command(r"find . -exec rm {} \;")[1]
+
+
+@pytest.mark.parametrize("command", [
+    "ssh host \"bash <<'EOF'\nfind . -exec sudo rm {} +\nEOF\"",
+    "bash -c \"$(cat <<'EOF'\nfind . -exec sudo rm {} +\nEOF\n)\"",
+])
+def test_a_heredoc_a_carried_shell_runs_still_asks(command):
+    """Under the older rule for a shell that reads a heredoc, which matches first."""
+    assert detect_dangerous_command(command)[0] is True
+    assert any(launched.from_find and launched.name == "rm"
+               for _, commands in read_shell(command, remote=True) for launched in commands)
 
 
 @pytest.mark.parametrize("command", [
@@ -33,6 +53,12 @@ def test_a_wrapped_rm_in_any_action_asks_under_the_bare_spellings_key(command):
     "ssh host 'git commit -F -' <<'EOF'\nfind . -exec sudo rm {} +\nEOF",
     "ssh host 'cd app; cat > notes.md' <<'EOF'\nfind . -exec sudo rm {} +\nEOF",
     "cat <<'EOF' | ssh host 'cat > notes.md'\nfind . -exec sudo rm {} +\nEOF",
+    "bash -n <<'EOF'\nfind . -exec sudo rm {} +\nEOF",
+    "sh -nv script <<'EOF'\nfind . -exec sudo rm {} +\nEOF",
+    "ssh host 'bash -n' <<'EOF'\nfind . -exec sudo rm {} +\nEOF",
+    "ssh host \"cat > notes.md <<'EOF'\nfind . -exec sudo rm {} +\nEOF\"",
+    "ssh host \"cd app && git commit -F - <<'EOF'\nfind . -exec sudo rm {} +\nEOF\"",
+    "su -c \"cat > notes.md <<'EOF'\nfind . -exec sudo rm {} +\nEOF\" app",
 ])
 def test_searches_that_delete_nothing_do_not_ask(command):
     assert detect_dangerous_command(command)[0] is False

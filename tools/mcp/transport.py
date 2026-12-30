@@ -47,7 +47,7 @@ from tools.mcp.runtime import (
     _leader_start_time,
 )
 from hermes_cli.process_identity import own_process_groups, register_child, release_process_groups
-from tools.mcp.models import _resolve_tool_timeout, get_runtime_store
+from tools.mcp.models import _resolve_tool_timeout, configured_stdio_cwd, get_runtime_store
 
 logger = logging.getLogger("tools.mcp.client")
 _store = get_runtime_store()
@@ -211,10 +211,10 @@ def _http_endpoint(server_name: str, config: dict) -> tuple[str, dict]:
 def _stdio_launch(config: dict) -> tuple:
     """(command, env, cwd) a stdio child is spawned with, resolved in the current profile's scope."""
     command, env = _resolve_stdio_command(config["command"], _build_safe_env(config.get("env")))
-    cwd = config.get("cwd")
+    cwd = configured_stdio_cwd(config)
     if cwd is None:
         cwd = _runtime_cwd.resolve_context_cwd() or None
-    elif isinstance(cwd, str):
+    else:
         cwd = os.path.expanduser(cwd)  # like `command:`; the spawn never runs a shell to expand `~`
     return command, env, cwd
 

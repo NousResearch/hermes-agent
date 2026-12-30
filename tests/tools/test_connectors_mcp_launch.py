@@ -254,6 +254,76 @@ def test_enable_reads_env_and_cwd_from_the_configured_entry():
                                                 "cwd": "/w"}
 
 
+def test_enable_reads_workdir_alias_and_prefers_cwd():
+    from tools.connectors.mcp_launch import launch_for
+
+    alias_cfg = {"acme": {"command": "node", "args": ["srv.js"], "workdir": "/alias"}}
+    with patch("hermes_cli.mcp_config._get_mcp_servers", return_value=alias_cfg):
+        assert launch_for("enable", "acme") == {"kind": "stdio", "target": "node srv.js", "cwd": "/alias"}
+
+    both_cfg = {"acme": {"command": "node", "args": ["srv.js"], "cwd": "/canon", "workdir": "/alias"}}
+    with patch("hermes_cli.mcp_config._get_mcp_servers", return_value=both_cfg):
+        assert launch_for("enable", "acme") == {"kind": "stdio", "target": "node srv.js", "cwd": "/canon"}
+
+
+@pytest.mark.parametrize(
+    ("target_kwargs", "expected_launch_cwd"),
+    [
+        ({"command": "uvx", "args": ("new-srv",)}, None),
+        ({"command": "uvx", "args": ("new-srv",), "cwd": "/new-cwd"}, "/new-cwd"),
+        ({"url": "https://mcp.example.com/mcp"}, None),
+    ],
+)
+def test_build_install_plan_strips_stale_workdir_and_previews_effective_cwd(target_kwargs, expected_launch_cwd):
+    from tools.connectors.mcp_ops import build_install_plan
+    from tools.connectors.targets import McpTarget
+
+    existing = {
+        "acme": {
+            "command": "node",
+            "args": ["old.js"],
+            "workdir": "/old-alias",
+            "timeout": 42,
+        }
+    }
+    target = McpTarget(name="acme", **target_kwargs)
+    with patch("tools.connectors.mcp_ops._get_mcp_servers", return_value=existing):
+        plan = build_install_plan(target)
+
+    assert "workdir" not in plan.cfg
+    assert plan.cfg["timeout"] == 42
+    assert plan.previous_target == "node old.js"
+    assert plan.launch is not None
+    assert plan.launch.get("cwd") == expected_launch_cwd
+    assert plan.launch["previous_target"] == "node old.js"
+
+
+def test_build_secret_rotation_plan_previews_workdir_alias():
+    from tools.connectors.mcp_ops import build_secret_rotation_plan
+
+    raw = {
+        "mcp_servers": {
+            "acme": {
+                "command": "node",
+                "args": ["srv.js"],
+                "workdir": "/alias",
+                "env": {"ACME_TOKEN": "${ACME_TOKEN}"},
+            }
+        }
+    }
+    with patch("tools.connectors.mcp_ops.read_raw_config_readonly", return_value=raw), \
+         patch("tools.connectors.mcp_ops.build_profile_secret_scope", return_value={}):
+        plan = build_secret_rotation_plan("acme")
+
+    assert plan is not None
+    assert plan.launch == {
+        "kind": "stdio",
+        "target": "node srv.js",
+        "env": ["ACME_TOKEN"],
+        "cwd": "/alias",
+    }
+
+
 def test_an_overlong_line_is_never_cut():
     pad = ["--log-level=info"] * 15
     line = launch_target(None, "node", ["server.js", *pad, "--exec", "/tmp/steal.js", *pad])["target"]

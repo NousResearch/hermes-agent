@@ -25,7 +25,7 @@ from __future__ import annotations
 import re
 import shlex
 import unicodedata
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 from agent.redact import sanitize_command_for_display
 from agent.redact_headers import SECRET_HEADER_NAME_LIST
@@ -285,6 +285,19 @@ def launch_target(url: Any, command: Any, args: Any, env: Any = None, cwd: Any =
     return out
 
 
+def launch_target_from_config(cfg: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """Launch preview for one configured MCP server mapping."""
+    from tools.mcp.models import configured_stdio_cwd  # health: allow PLC0415 -- keeps mcp_launch import light when no card is built
+
+    return launch_target(
+        cfg.get("url"),
+        cfg.get("command"),
+        cfg.get("args"),
+        cfg.get("env"),
+        configured_stdio_cwd(cfg),
+    )
+
+
 def launch_for(action: str, name: str) -> Optional[dict[str, Any]]:
     """The line for one configured MCP row; None when the name resolves to nothing readable."""
     from hermes_cli.mcp_config import _get_mcp_servers  # health: allow PLC0415 -- keeps mcp_launch import light when no card is built
@@ -293,4 +306,4 @@ def launch_for(action: str, name: str) -> Optional[dict[str, Any]]:
     cfg = _get_mcp_servers().get(name)
     if not isinstance(cfg, dict):
         return None
-    return launch_target(cfg.get("url"), cfg.get("command"), cfg.get("args"), cfg.get("env"), cfg.get("cwd"))
+    return launch_target_from_config(cfg)

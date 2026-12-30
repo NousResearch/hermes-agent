@@ -15,6 +15,8 @@ vi.mock('@/components/chat/shiki-highlighter', () => ({
 const path = '/workspace/note.txt'
 const url = `file://${path}`
 const TAB = `file:${url}`
+const target = { kind: 'file' as const, label: 'note.txt', path, previewKind: 'text' as const, source: path, url }
+let fileChanged = () => undefined as void
 let disk = ''
 let write: () => Promise<void> = async () => undefined
 
@@ -43,13 +45,9 @@ afterEach(() => {
 })
 
 async function editing(text: string) {
-  const { container } = render(
-    <LocalFilePreview
-      reloadKey={0}
-      tabId={TAB}
-      target={{ kind: 'file', label: 'note.txt', path, previewKind: 'text', source: path, url }}
-    />
-  )
+  const { container, rerender } = render(<LocalFilePreview reloadKey={0} tabId={TAB} target={target} />)
+  // The pane bumps this when its file watcher fires.
+  fileChanged = () => rerender(<LocalFilePreview autoReloadKey={1} reloadKey={0} tabId={TAB} target={target} />)
 
   fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
   const view = EditorView.findFromDOM(container.querySelector<HTMLElement>('.cm-content')!)!
@@ -97,6 +95,16 @@ it.each([true, false])('opens the question on Cancel, where Enter never discards
   expect(fireEvent.keyDown(cancel, { key: 'Enter' })).toBe(true)
   expect(view.dom.isConnected).toBe(true)
   expect(view.state.doc.toString()).toBe('typed on disk')
+})
+
+it('shows the new text after Discard when the file changed behind the question', async () => {
+  const view = await editing('typed ')
+  escape(view.contentDOM)
+  const discard = within(await question()).getByRole('button', { name: en.previewDraft.discardConfirm })
+  disk = 'agent wrote'
+  await act(async () => fileChanged())
+  fireEvent.click(discard)
+  expect(await screen.findByText('agent wrote')).toBeTruthy()
 })
 
 it.each(['saved', 'failed'])('waits for a running save before Escape leaves (write %s)', async result => {

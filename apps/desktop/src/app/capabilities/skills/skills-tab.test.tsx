@@ -310,7 +310,19 @@ describe('HADESK-420: Hermes Market skill detail lock toggle and Edit visibility
     await answer(TRANSLATIONS.en.common.cancel)
     expect((await editor()).value).toBe('typed')
 
-    fireEvent.click(within(dialog).getByRole('button', { name: TRANSLATIONS.en.ui.pagination.next }))
+    // Arrow keys in the question stay there: behind it they would step to another skill.
+    fireEvent.click(dialog.querySelector('[data-catalog-detail-close]')!)
+    const cancel = within(await screen.findByRole('dialog', { name: discardTitle })).getByRole('button', {
+      name: TRANSLATIONS.en.common.cancel
+    })
+    fireEvent.keyDown(cancel, { key: 'ArrowRight' })
+    await answer(discardConfirm)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    fireEvent.click(await screen.findByRole('button', { name: 'path-simulation' }))
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'path-simulation' })).getByRole('button', { name: TRANSLATIONS.en.skills.edit }))
+    fireEvent.change(await screen.findByRole('textbox', { name: 'SKILL.md editor' }), { target: { value: 'typed' } })
+
+    fireEvent.click(screen.getByRole('button', { name: TRANSLATIONS.en.ui.pagination.next }))
     await answer(discardConfirm)
     expect(await screen.findByRole('dialog', { name: 'arxiv' })).toBeTruthy()
     expect(screen.queryByRole('textbox', { name: 'SKILL.md editor' })).toBeNull()

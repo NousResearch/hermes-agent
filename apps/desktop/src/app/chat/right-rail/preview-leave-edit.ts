@@ -17,13 +17,16 @@ interface LeaveEditOptions {
 export function useLeaveEdit({ editing, label, savingRef, tabId }: LeaveEditOptions, leave: () => void) {
   const editorApi = useRef<CodeEditorApi | null>(null)
   const waitingRef = useRef(false)
+  // The file can change on disk while the question is open; Discard then has to load the new text.
+  const leaveRef = useRef(leave)
+  leaveRef.current = leave
 
   const { question, requestClose } = useDiscardQuestion({
     active: editing,
     editorApi,
     isDirty: () => Boolean(previewDraft(tabId)),
     label,
-    onDiscard: leave
+    onDiscard: () => leaveRef.current()
   })
 
   return {

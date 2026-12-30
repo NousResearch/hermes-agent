@@ -1,0 +1,15 @@
+name: humanizer-pro
+repo: https://github.com/khadinakbarlabs/humanizer-pro-mcp
+sha: 0699c296571b11e10d52e78fc94965ce362c9925
+description: Rewrite drafts for clearer, more natural reading in Everyday, Formal, or SEO mode. Powered by Rephrasy.
+maintainer: Khadin Akbar Ventures LLC
+tier: community
+category: tools
+docs_url: https://texthumanizer.pro/gpt
+version: "1.1.1"
+title: Humanizer PRO
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -765,7 +765,7 @@ it('rejects another receipt, then retries without dropping unknown MCP disclosur
   expect(server.closest('section')?.querySelector('h3')?.textContent).toMatch(/^Required setup/)
   expect(within(server).getByText('Not checked')).toBeTruthy()
   expect(within(screen.getByText('Notes account').closest('li')!).getByText('Not set up')).toBeTruthy()
-  expect(screen.getByText('0 of 1 set up')).toBeTruthy()
+  expect(server.closest('section')?.querySelector('h3')?.textContent?.trim()).toBe('Required setup')
   expect(screen.getByText('0 of 2 set up')).toBeTruthy()
   expect(posts()).toEqual([])
 })

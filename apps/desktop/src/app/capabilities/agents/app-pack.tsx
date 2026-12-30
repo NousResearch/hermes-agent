@@ -347,6 +347,8 @@ interface PackState {
   copy: string
   panel?: RowPanel
   working?: string
+  /** The item being worked on. Its status, and so its key, can change meanwhile. */
+  workingOn?: string
   error?: { message: string; key: string }
   /** A timed-out write may still land. Until the next successful status check, do not
    *  offer another install or apply against the stale preview (chat remains available). */
@@ -373,7 +375,7 @@ export function useAppPack({
   const { t } = useI18n()
   const copy = JSON.stringify([owner?.connectionId, owner?.profile, owner?.remote])
   const [saved, setSaved] = useState<PackState>({ copy })
-  const { panel, working, error, needsRefresh }: PackState = saved.copy === copy ? saved : { copy }
+  const { panel, working, workingOn, error, needsRefresh }: PackState = saved.copy === copy ? saved : { copy }
   const failed = Boolean(loadFailed || needsRefresh)
   const shown = useRef<string>(undefined)
   const reminders = useRef(new Map<string, NotificationInput>())
@@ -383,8 +385,12 @@ export function useAppPack({
   const disabled = Boolean(working || busy || loading)
   const isReady = (item: AppPackDependency) =>
     item.status === 'ready' && (!item.desktopStatus || item.desktopStatus === 'ready')
-  const ready = dependencies.filter(isReady).length
-  const optionalOnly = dependencies.every(item => isReady(item) || item.required === false)
+  /** A server that is on is all this app can see of it. */
+  const isDone = (item: AppPackDependency) =>
+    isReady(item) || (item.status === 'unknown' && item.server?.enabled === true)
+  const isChecked = (item: AppPackDependency) =>
+    isDone(item) || item.status !== 'unknown' || item.server?.enabled === false
+  const optionalOnly = dependencies.every(item => isDone(item) || item.required === false)
   const unsetEnv = unsetEnvNames(dependencies)
   const active = panelActive(panel, dependencies, unsetEnv)
   /** False once the sheet closed or moved to another copy: late results then change nothing here. */
@@ -439,12 +445,13 @@ export function useAppPack({
     setSaved(old => ({ ...old, panel: undefined }))
   }
 
-  async function run(key: string, task: () => Result, message = c.failed) {
+  async function run(on: string | AppPackDependency, task: () => Result, message = c.failed) {
+    const key = typeof on === 'string' ? on : keyOf(on)
     if (loading || working || busy || lock.current === copy || !isCurrent()) {
       return
     }
     lock.current = copy
-    patch({ working: key, error: undefined })
+    patch({ working: key, workingOn: typeof on === 'string' ? undefined : credentialKey(on), error: undefined })
     onBusyChange?.(true)
     try {
       await task()
@@ -454,7 +461,7 @@ export function useAppPack({
       if (lock.current === copy) {
         lock.current = undefined
       }
-      patch({ working: undefined })
+      patch({ working: undefined, workingOn: undefined })
       onBusyChange?.(false)
     }
   }
@@ -486,7 +493,7 @@ export function useAppPack({
       setPanel({ kind: 'credentials', id, names })
     }
     const enableServer = () =>
-      void run(key, async () => {
+      void run(item, async () => {
         await actions.enableMcp?.(target, item)
         if (isCurrent()) {
           await refresh(target)
@@ -494,7 +501,7 @@ export function useAppPack({
       })
     const reviewPlugin = () =>
       run(
-        key,
+        item,
         async () => {
           setPanel(undefined)
           await actions.prepareInstall?.(target, item)
@@ -514,7 +521,7 @@ export function useAppPack({
         c.reviewError
       )
     const install = (checked: AppPackReview) =>
-      run(key, async () => {
+      run(item, async () => {
         const result = await installAppPackPlugin(checked, {
           copy: t.settings.plugins.installModal,
           isCurrent,
@@ -561,7 +568,7 @@ export function useAppPack({
         openCredentials(keys)
         return
       }
-      void run(key, async () => {
+      void run(item, async () => {
         await actions.configure(target, item)
         if (isCurrent()) {
           await refresh(target)
@@ -576,7 +583,7 @@ export function useAppPack({
           descriptions={item.pendingCapabilityDescriptions}
           onApprove={() => {
             setPanel(undefined)
-            void run(key, async () => {
+            void run(item, async () => {
               await actions.approvePlugin?.(target, item)
               if (isCurrent()) {
                 await refresh(target)
@@ -595,7 +602,7 @@ export function useAppPack({
           onCancel={() => {
             setPanel(undefined)
             if (actions.verifyInstall) {
-              void run(key, async () => {
+              void run(item, async () => {
                 await actions.verifyInstall?.(target, item, 'declined')
                 await refresh(target)
               })
@@ -656,7 +663,7 @@ export function useAppPack({
         onReview={reviewPlugin}
         onSetKeys={() => openCredentials(serverKeys)}
         onSkip={() =>
-          void run(key, async () => {
+          void run(item, async () => {
             await actions.skip(target, item)
             await refresh(target)
           })
@@ -683,10 +690,8 @@ export function useAppPack({
         {failed || (error && !dependencies.some(item => keyOf(item) === error.key)) ? (
           <p role="alert">{(loadFailed && loadFailure) || (error?.message ?? c.refreshError)}</p>
         ) : null}
-        {!failed && !loading && optionalOnly && ready < dependencies.length && <p>{c.fallback}</p>}
-        {(loading || (working && !dependencies.some(item => keyOf(item) === working))) && (
-          <span role="status">{t.common.loading}</span>
-        )}
+        {!failed && !loading && optionalOnly && !dependencies.every(isDone) && <p>{c.fallback}</p>}
+        {(loading || (working && !workingOn)) && <span role="status">{t.common.loading}</span>}
         <Button
           disabled={disabled}
           onClick={() =>
@@ -729,10 +734,17 @@ export function useAppPack({
       status === 'ready' ? c.complete : status === 'needsCredentials' && item.kind === 'env' ? c.missing : c[status]
     // "Not checked" says nothing about a server whose switch is known.
     const on = item.status === 'unknown' ? item.server?.enabled : undefined
+    // What an earlier try ended in says nothing about this one.
+    if (workingOn === credentialKey(item)) {
+      return (
+        <span className="market-setup-status" role="status">
+          {t.common.loading}
+        </span>
+      )
+    }
     const label = typeof on === 'boolean' ? (on ? t.common.on : c.notConnected) : word
     return (
       <span className="market-setup-status">
-        {working === keyOf(item) && <span role="status">{t.common.loading}</span>}
         <StatusChip tone={item.status === 'ready' ? 'success' : item.status === 'recalled' ? 'destructive' : 'muted'}>
           {item.desktopStatus && `${t.settings.plugins.installModal.agentLabel} · `}
           {label}
@@ -752,7 +764,7 @@ export function useAppPack({
       setPanel({ kind: 'credentials', id: credentialKey(item), names: [item.name], replace: true })
       return
     }
-    void run(keyOf(item), () => actions.configure(target, item))
+    void run(item, () => actions.configure(target, item))
   }
 
   /** One item's setup on this copy. */
@@ -810,9 +822,13 @@ export function useAppPack({
     failed,
     failure,
     status: renderStatus(),
-    /** "1 of 2 set up", once the copy has answered. */
-    progress: (items: readonly AppPackDependency[]) =>
-      valid && !failed && !loading ? c.progress(items.filter(isReady).length, items.length) : undefined,
+    /** "1 of 2 set up", once the copy has answered. What nobody can check is not counted. */
+    progress(items: readonly AppPackDependency[]) {
+      const checked = items.filter(isChecked)
+      return valid && !failed && !loading && checked.length
+        ? c.progress(checked.filter(isDone).length, checked.length)
+        : undefined
+    },
     update:
       valid && update && actions.applyUpdate && !failed
         ? {

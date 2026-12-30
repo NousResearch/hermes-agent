@@ -877,3 +877,42 @@ it('goes back to the button that opened the update review', async () => {
   await waitFor(() => expect(button(c.reviewUpdate).matches(':focus')).toBe(true))
   expect(actions.applyUpdate).not.toHaveBeenCalled()
 })
+
+it.each([
+  [
+    'a server that is on is done',
+    [{ kind: 'mcp', status: 'unknown', server: { name: 'x', enabled: true } }],
+    '1 of 1 set up'
+  ],
+  [
+    'a server that is off is not',
+    [{ kind: 'mcp', status: 'unknown', server: { name: 'x', enabled: false } }],
+    '0 of 1 set up'
+  ],
+  [
+    'a connection nobody can check is left out',
+    [
+      { kind: 'connector', status: 'unknown' },
+      { kind: 'env', status: 'ready' }
+    ],
+    '1 of 1 set up'
+  ],
+  ['with nothing to check there is no count', [{ kind: 'connector', status: 'unknown' }], '']
+])('counts setup: %s', (_what, items, text) => {
+  const rows = items.map((item, index) => ({ name: `ITEM_${index}`, required: true, ...item })) as AppPackDependency[]
+  const { container } = render(<AppPack {...props} dependencies={rows} />)
+  expect(container.querySelector('output')?.textContent).toBe(text)
+})
+
+it('does not say Declined while the plugin is being installed after all', async () => {
+  const row: AppPackDependency = { ...plugin, status: 'declined' }
+  const pending = Promise.withResolvers<void>()
+  actions.prepareInstall.mockReturnValueOnce(pending.promise)
+  const { container } = render(<AppPack {...props} dependencies={[row]} />)
+  const status = () => container.querySelector('.market-setup-status')?.textContent
+  expect(status()).toBe(c.declined)
+  click(c.review)
+  await waitFor(() => expect(status()).toBe('Loading…'))
+  pending.reject(new Error('gone'))
+  await waitFor(() => expect(status()).toBe(c.declined))
+})

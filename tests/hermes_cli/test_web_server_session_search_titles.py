@@ -20,6 +20,8 @@ import pytest
 
 import hermes_cli.web_server_sessions as _web_server_sessions
 import hermes_cli.web_routers.sessions as _rt_sessions
+from persistence.conversation.lineage import CompressionChild
+from persistence.conversation.messages import NewMessage
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_messages, seed_session
 
@@ -73,3 +75,13 @@ def test_search_title_lane_respects_limit(db_path_for_profile):
     """The merged result stays capped at limit across all lanes."""
     response = asyncio.run(_rt_sessions.search_sessions(q="modpack", limit=1))
     assert len(response["results"]) == 1
+
+
+def test_search_lists_a_rotated_chat_once(real_db, db_path_for_profile):
+    """Rotation writes the continuation before it ends the parent, so start and end times cannot link the two."""
+    seed_session(real_db, "chat", "cli")
+    seed_messages(real_db, "chat", {"role": "user", "content": "quokka plan"})
+    real_db.lineage.publish_compression_child("chat", CompressionChild("chat-2", "cli"),
+                                              [NewMessage("user", "quokka summary")], require_compression_lease=False)
+    results = asyncio.run(_rt_sessions.search_sessions(q="quokka", limit=10))["results"]
+    assert [(row["session_id"], row["lineage_root"]) for row in results] == [("chat-2", "chat")]

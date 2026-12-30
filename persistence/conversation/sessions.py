@@ -93,6 +93,7 @@ __all__ = [
     "TitleConflict",
     "TitleSource",
     "bound_activity_description",
+    "continues_by_compression",
     "is_automatic_end_reason",
     "is_corrupt_model_config",
     "is_explicit_close_reason",
@@ -520,6 +521,13 @@ class SessionRecord:
         if isinstance(self.model_config, Mapping) and self.model_config.get("_voice_chat") is True:
             markers["_voice_chat"] = True
         return markers
+
+
+def continues_by_compression(child: SessionRecord, parent: SessionRecord) -> bool:
+    """Whether ``child`` is the next segment of ``parent``'s conversation, as ``LineageRepository.lineage`` walks it: the parent ended by compression and the child is no tool session and no branch, subagent or /new child of it (a marker copied from an earlier segment names another parent). Start and end times say nothing: rotation writes the child before it ends the parent."""
+    config = child.model_config or {}
+    return (parent.end_reason == END_REASON_COMPRESSION and child.source != "tool"
+            and all(config.get(marker) != parent.session_id for marker in ("_branched_from", "_delegate_from", "_reset_from")))
 
 
 @dataclass(frozen=True, slots=True)

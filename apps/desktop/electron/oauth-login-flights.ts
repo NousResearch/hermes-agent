@@ -182,18 +182,15 @@ export class OauthLoginFlights {
   private recordFailure(key: string, error?: unknown): void {
     const previous = this.failures.get(key)
     const consecutive = (previous?.consecutive ?? 0) + 1
+    const verdict = error as { interactiveSignInRequired?: unknown; waitedOnProvider?: unknown } | undefined
     // When auto-SSO landed on an interactive chooser with no IdP session, hold
     // background silent windows for `interactiveHoldMs` (15m) instead of 60s.
-    const interactiveRequired =
-      Boolean(previous?.interactiveRequired) ||
-      Boolean(
-        error &&
-        typeof error === 'object' &&
-        (error as { interactiveSignInRequired?: unknown }).interactiveSignInRequired === true
-      )
-    const delay = interactiveRequired
-      ? Math.max(this.maxDelayMs, this.interactiveHoldMs)
-      : Math.min(this.baseDelayMs * 2 ** (consecutive - 1), this.maxDelayMs)
+    const interactiveRequired = Boolean(previous?.interactiveRequired) || verdict?.interactiveSignInRequired === true
+    const hold = Math.max(this.maxDelayMs, this.interactiveHoldMs)
+    // A provider's page may only have been slow, so the first retries stay close; a login form is
+    // still there minutes later, so they spread out to the same hold instead of one window a minute.
+    const ceiling = verdict?.waitedOnProvider === true ? hold : this.maxDelayMs
+    const delay = interactiveRequired ? hold : Math.min(this.baseDelayMs * 2 ** (consecutive - 1), ceiling)
 
     this.failures.set(key, { consecutive, blockedUntil: this.now() + delay, interactiveRequired })
   }

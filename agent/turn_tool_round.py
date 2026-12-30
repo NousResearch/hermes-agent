@@ -13,6 +13,7 @@ import logging
 from typing import Any, Dict, Optional, Tuple
 
 from agent import turn_tool_tally
+from agent.kanban_stop import kanban_run_end_notice
 from agent.message_metadata import append_message
 from session_rules.turns import coalesce_tool_call_id
 from agent.compaction.turn.preflight_flow import compress_after_tool_results
@@ -73,10 +74,10 @@ def _skip_batch_of_ended_kanban_run(
     completed, archived or reclaimed the card) no longer owns the card: run none of this batch
     and end the turn. Only the board's word stops it; any other caller, or an unreadable board,
     gets None and runs as before."""
-    from agent.kanban_stop import kanban_run_end_notice
     run_end = kanban_run_end_notice()
     if not run_end:
         return None
+    # Not at module top: the executor is loaded by agent.turn_preload, before the first API call.
     from agent.tool_executor import _append_skipped_tool_results
     _append_skipped_tool_results(
         agent, messages, assistant_message.tool_calls, effective_task_id,
@@ -231,8 +232,6 @@ def run_tool_round(
     _first_result = len(messages)
     with record_tool_attempts(agent, assistant_msg):
         agent._execute_tool_calls(assistant_message, messages, effective_task_id, api_call_count)
-    from agent.kanban_stop import note_own_handoff
-    note_own_handoff(messages[_first_result:])
     # The in-turn compaction guard's progress test reads what this round returned (#163542).
     turn_compaction_guard.observe_tool_rows(messages[_first_result:])
     from hermes_cli.observability.shared_metrics_harness import finish_tool_round

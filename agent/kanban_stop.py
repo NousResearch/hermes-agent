@@ -80,14 +80,10 @@ def _pinned_run() -> tuple[str, str]:
     return (os.environ.get("HERMES_KANBAN_DB") or "").strip(), (os.environ.get("HERMES_KANBAN_RUN_ID") or "").strip()
 
 
-def note_own_handoff(tool_rows: Iterable[dict]) -> None:
-    """Remember that one of this round's terminal board calls succeeded (``kanban_tools._ok``)."""
-    if owned_kanban_task() and any(
-        isinstance(row, dict) and row.get("role") == "tool"
-        and row.get("name") in _TERMINAL_KANBAN_TOOLS
-        and str(row.get("content") or "").lstrip().startswith('{"ok": true')
-        for row in tool_rows
-    ):
+def note_own_handoff(task_id: str) -> None:
+    """Remember that this worker handed *task_id* off. The terminal board tools call it as soon as
+    their write succeeds: the result text may be shortened or rewritten by a plugin afterwards."""
+    if task_id and owned_kanban_task() == task_id:
         _own_handoffs.add(_pinned_run())
 
 

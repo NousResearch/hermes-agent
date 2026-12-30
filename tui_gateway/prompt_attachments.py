@@ -8,8 +8,15 @@ from __future__ import annotations
 
 import os
 import re as _re
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from .method_ctx import HandlerRegistry, bind_module
+
+if TYPE_CHECKING:
+    _metadata_mirror: Any
+    logger: Any
 
 _registry = HandlerRegistry()
 
@@ -316,9 +323,20 @@ def _decode_inline_attachment_data_url(data_url: str, *, max_bytes: int | None) 
         raise ValueError("invalid data_url payload") from exc
 
 
+def _inline_attachment_payload(
+    raw_bytes: bytes | None, data_url: str, max_bytes: int | None,
+) -> bytes:
+    """Validate direct raw bytes or decode an inline data URL under ``max_bytes``."""
+    if raw_bytes is None:
+        return _decode_inline_attachment_data_url(data_url, max_bytes=max_bytes)
+    if max_bytes is not None and len(raw_bytes) > max_bytes:
+        raise ValueError(_too_large("attachment", len(raw_bytes), max_bytes))
+    return raw_bytes
+
+
 def _stage_session_file_attachment(
     session: dict, *, raw_path: str, data_url: str, name: str, max_bytes: int | None = None,
-    staged: bool = False,
+    staged: bool = False, raw_bytes: bytes | None = None,
 ) -> tuple[Path, bool]:
     """Make a desktop file attachment available to the gateway agent: ``(stored_path, uploaded)``.
     Inside the workspace -> as-is; gateway-visible but outside -> copied into ``attachments/``
@@ -349,8 +367,8 @@ def _stage_session_file_attachment(
                 resolved = Path(found).resolve() if found is not None else None
     source_handle = None
     payload: bytes | None = None
-    if data_url:
-        payload = _decode_inline_attachment_data_url(data_url, max_bytes=max_bytes)
+    if raw_bytes is not None or data_url:
+        payload = _inline_attachment_payload(raw_bytes, data_url, max_bytes)
         if (resolved is not None and _referenced_in_place(session, resolved, workspace, staged=staged)
                 and _file_has_bytes(resolved, payload)):
             return resolved, False
@@ -408,6 +426,106 @@ def _stage_session_file_attachment(
         if source_handle is not None:
             source_handle.close()
     return target.resolve(), True
+
+
+def _session_supports_native_pdf(session: dict) -> bool:
+    """True when the session's active agent/model+route accepts native PDF document parts.
+
+    Handles both built agents and lazy/compute-host sessions (``agent is None``) by reading
+    pending switch, metadata mirror, session ``model_override``, or profile-scoped ``config.yaml``.
+    """
+    try:
+        from agent.native_media_routing import decide_pdf_input_mode, supports_pdf_in_user_turns
+        from hermes_cli.config import load_config as _tui_load_config
+        cfg = _tui_load_config()
+        agent = session.get("agent")
+        raw_pending = session.get("pending_model_switch")
+        pending: dict[str, Any] = raw_pending if isinstance(raw_pending, dict) else {}
+        pending_model = str(pending.get("display_model") or pending.get("model") or "").strip()
+        pending_provider = str(pending.get("display_provider") or pending.get("provider") or "").strip()
+        if agent is not None and not pending_model and not pending_provider:
+            provider = str(getattr(agent, "provider", "") or "").strip()
+            model = str(getattr(agent, "model", "") or "").strip()
+            base_url = str(getattr(agent, "base_url", "") or "").strip()
+            requested_provider = str(getattr(agent, "requested_provider", "") or "").strip()
+            api_mode = str(getattr(agent, "api_mode", "") or "").strip()
+        else:
+            mirror = _metadata_mirror(session)
+            raw_override = session.get("model_override")
+            override: dict[str, Any] = raw_override if isinstance(raw_override, dict) else {}
+            raw_model_cfg = cfg.get("model") if isinstance(cfg, dict) else None
+            model_cfg: dict[str, Any] = raw_model_cfg if isinstance(raw_model_cfg, dict) else {}
+            agent_provider = str(getattr(agent, "provider", "") or "").strip() if agent is not None else ""
+            agent_model = str(getattr(agent, "model", "") or "").strip() if agent is not None else ""
+            provider_changed = bool(pending_provider and agent_provider and pending_provider != agent_provider)
+            model = str(
+                pending_model
+                or agent_model
+                or mirror.get("model")
+                or override.get("model")
+                or model_cfg.get("default") or model_cfg.get("model")
+                or ""
+            ).strip()
+            provider = str(
+                pending_provider
+                or agent_provider
+                or mirror.get("provider")
+                or override.get("provider")
+                or model_cfg.get("provider")
+                or ""
+            ).strip()
+            if pending_model or pending_provider:
+                base_url = str(
+                    pending.get("base_url")
+                    or ("" if provider_changed else (getattr(agent, "base_url", "") if agent is not None else ""))
+                    or ""
+                ).strip()
+                requested_provider = str(
+                    pending.get("requested_provider")
+                    or pending_provider
+                    or ("" if provider_changed else (getattr(agent, "requested_provider", "") if agent is not None else ""))
+                    or provider
+                ).strip()
+                api_mode = str(
+                    pending.get("api_mode")
+                    or ("" if provider_changed else (getattr(agent, "api_mode", "") if agent is not None else ""))
+                    or ""
+                ).strip()
+            else:
+                base_url = str(
+                    pending.get("base_url") or mirror.get("base_url")
+                    or override.get("base_url") or model_cfg.get("base_url") or ""
+                ).strip()
+                requested_provider = str(
+                    pending.get("requested_provider")
+                    or override.get("provider") or provider
+                ).strip()
+                api_mode = str(
+                    pending.get("api_mode") or mirror.get("api_mode") or override.get("api_mode") or ""
+                ).strip()
+        if not provider and not model:
+            return False
+        return (
+            supports_pdf_in_user_turns(provider, model, cfg, base_url=base_url, api_mode=api_mode)
+            and decide_pdf_input_mode(
+                provider, model, cfg, requested_provider=requested_provider, allow_network=False, base_url=base_url, api_mode=api_mode,
+            ) == "native"
+        )
+    except (AttributeError, ImportError, KeyError, OSError, RuntimeError, TypeError, ValueError, ConfigBackendUnavailable) as exc:
+        logger.debug("pdf.attach: native PDF capability check failed; falling back to images: %s", exc)
+        return False
+
+
+def _consume_sent_documents(session: dict, sent_docs: list[dict]) -> None:
+    """Remove only documents carried by a dispatched compute-host frame; newer pastes stay staged."""
+    if not sent_docs:
+        return
+    with session["history_lock"]:
+        rem_docs: list[Any] = list(session.get("attached_documents") or ())
+        for sent_doc in sent_docs:
+            if sent_doc in rem_docs:
+                rem_docs.remove(sent_doc)
+        session["attached_documents"] = rem_docs
 
 
 def register(server) -> None:

@@ -38,13 +38,18 @@ from tools.builtin.files.models import (
     tail_request, tail_start)
 from tools.builtin.files.remote_listing import remote_directory_listing
 from tools.builtin.files import guards as _write_guards, state as file_state
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_platform.host import facts
+from agent import image_routing as _image_routing
 from agent.redact import _is_secret_file_arg, redact_sensitive_text
 from agent.redaction.cut import CUT_LINE_MARK, seal
 from terminal_backends.backends import task_env_type
+from terminal_backends import hosted_scope as _hosted_scope
 from terminal_backends.workspace_paths import (
     _expand_tilde, _hosted_tilde, _path_resolution_warning, _resolve_base_dir, _resolve_entry_for_task,
     _resolve_path_for_task)
+from tools import media_io as _media_io
+from tools import vision_tools_history_budget as _vision_history_budget
 from tools.builtin.files.guards import (
     _READ_DEDUP_STATUS_MESSAGE, _approval_required_write_refusal, _check_binary_document_write,
     _check_cross_profile_path, _check_protected_instruction_write, _check_sensitive_path,
@@ -476,14 +481,170 @@ def _special_file_kind(path) -> str | None:
                 "a special (non-regular) file")
 
 
+def _native_pdf_symlink_action(is_symlink: bool, is_nonregular: bool, *, os_family: str) -> str:
+    """Decide native PDF action for a symlink/non-regular path: ``'allow'``, ``'fallback'``, or ``'refuse'``."""
+    if is_symlink:
+        return "fallback" if os_family == "win32" else "refuse"
+    if is_nonregular:
+        return "refuse"
+    return "allow"
+
+
+def _check_native_pdf_path_kind(entry_path, _resolved) -> str:
+    """Check pre-resolve *entry_path* (if provided) and post-resolve *_resolved* via ``os.lstat``."""
+    os_family = facts.os_family()
+    for candidate in (entry_path, _resolved):
+        if candidate is None:
+            continue
+        try:
+            lst = os.lstat(os.fspath(candidate))
+        except OSError:
+            continue
+        action = _native_pdf_symlink_action(
+            stat.S_ISLNK(lst.st_mode), not stat.S_ISREG(lst.st_mode), os_family=os_family,
+        )
+        if action != "allow":
+            return action
+    return "allow"
+
+
+def _native_pdf_route_enabled(path: str, _resolved, offset: int, task_id: str, tail: int | None) -> bool:
+    """Return True when the active model/route supports native PDF tool results for this read."""
+    if (
+        offset != 1
+        or tail is not None
+        or _resolved.suffix.lower() != ".pdf"
+        or _is_secret_file_arg(str(_resolved))
+        or is_programmatic_read()
+        or _hosted_scope.hosted_scope() is not None
+        or not _file_ops_uses_host_paths(_get_file_ops(task_id))
+    ):
+        return False
+    try:
+        from agent import native_media_routing as _native_routing  # health: allow PLC0415 -- lazy import during tool load
+        from hermes_cli.config import load_config  # health: allow PLC0415 -- avoid circular import with hermes_cli.config during tool-stack load
+        provider = _image_routing._runtime_main("provider")
+        model = _image_routing._runtime_main("model")
+        base_url = _image_routing._runtime_main("base_url")
+        requested_provider = _image_routing._runtime_main("requested_provider")
+        api_mode = _image_routing._runtime_main("api_mode")
+        cfg = load_config()
+        return (
+            _native_routing.supports_pdf_in_tool_results(
+                provider, model, cfg, base_url=base_url, api_mode=api_mode,
+            )
+            and _native_routing.decide_pdf_input_mode(
+                provider,
+                model,
+                cfg,
+                requested_provider=requested_provider,
+                allow_network=False,
+                base_url=base_url,
+                api_mode=api_mode,
+            ) == "native"
+        )
+    except (AttributeError, ImportError, KeyError, OSError, RuntimeError, TypeError, ValueError, ConfigBackendUnavailable) as exc:
+        logger.debug("Native PDF route check failed: %s", exc)
+        return False
+
+
+def _try_read_native_pdf(
+    path: str, _resolved, offset: int, task_id: str, tail: int | None = None, *, entry_path=None,
+):
+    """Return a ``_multimodal`` PDF envelope when safe and supported by the active model/route; else None.
+
+    Safety invariants:
+    - Never runs for programmatic ``execute_code`` callers (``is_programmatic_read()`` must stay JSON/str).
+    - Only runs for unpaginated reads (``offset == 1`` and ``tail is None``); explicit pagination stays on text extraction.
+    - Checks pre-resolve *entry_path* and post-resolve *_resolved* for symlinks/non-regular files, then reads
+      via single-fd ``O_RDONLY | O_NOFOLLOW`` + ``fstat`` bounded read + ``%PDF-`` magic verification.
+    - Enforces ``vision_tools_history_budget.reserve_embed`` subagent repeat cap.
+    """
+    if not _native_pdf_route_enabled(path, _resolved, offset, task_id, tail):
+        return None
+
+    kind_action = _check_native_pdf_path_kind(entry_path, _resolved)
+    if kind_action == "fallback":
+        return None
+    if kind_action == "refuse":
+        return tool_error("Refused to read non-regular or symlink PDF file.", path=path)
+    peeked = _media_io.peek_file_header_and_size_nofollow(
+        str(_resolved), max_file_bytes=_media_io.MAX_NATIVE_MEDIA_RAW_BYTES, header_bytes=32,
+    )
+    if peeked is None or not _media_io.is_valid_pdf_bytes(peeked[0]):
+        return None
+
+    refusal, reserved_key = _vision_history_budget.reserve_embed(
+        str(_resolved), tool_name="read_file", media_label="PDF",
+    )
+    if refusal is not None:
+        return refusal
+
+    embedded = False
+    try:
+        raw = _media_io.read_file_bounded_nofollow(str(_resolved), max_bytes=_media_io.MAX_NATIVE_MEDIA_RAW_BYTES)
+        if raw is None or not _media_io.is_valid_pdf_bytes(raw):
+            post_action = _check_native_pdf_path_kind(entry_path, _resolved)
+            if post_action == "refuse":
+                return tool_error("Refused to read non-regular or symlink PDF file.", path=path)
+            return None
+        if _media_io.pdf_has_redacted_text(
+            raw,
+            lambda text: redact_sensitive_text(text, file_read=True, secret_file=False),
+        ):
+            logger.debug("read_file: skipping native PDF attachment due to redaction hit or undecodable stream")
+            return None
+        if reserved_key is None:
+            try:
+                _pdf_st = os.lstat(str(_resolved))
+                _pdf_sig = (_pdf_st.st_size, _pdf_st.st_mtime_ns)
+            except OSError:
+                _pdf_sig = (len(raw), 0)
+            with _read_tracker_lock:
+                task_data = _task_data(task_id)
+                consecutive = _bump_consecutive(task_data, ("read_pdf", str(_resolved), offset, _pdf_sig))
+                _cap_read_tracker_data(task_data)
+            if consecutive >= 4:
+                return tool_error(
+                    f"BLOCKED: You have read this exact PDF {consecutive} times in a row. "
+                    "The full PDF is already in your conversation context. "
+                    "STOP re-reading and proceed with your task.",
+                    path=path,
+                    already_read=consecutive,
+                    **{GUARDRAIL_REFUSAL_KEY: True},
+                )
+        encoded = base64.b64encode(raw).decode("ascii")
+        note = (
+            f"Attached PDF natively ({_resolved.name}, {len(raw)} bytes, native_document: true). "
+            "The full PDF is attached directly for inspection in this turn (no offset pagination needed); "
+            f"raw PDF bytes are not retained in saved history on disk resume — re-read '{path}' if needed later."
+        )
+        embedded = True
+        return {
+            "_multimodal": True,
+            "meta": {"native_document": True, "filename": _resolved.name, "size_bytes": len(raw)},
+            "content": [
+                {"type": "text", "text": note},
+                {"type": "document", "mime_type": "application/pdf", "data": encoded, "filename": _resolved.name},
+            ],
+            "text_summary": note,
+        }
+    finally:
+        if not embedded:
+            _vision_history_budget.release_embed_key(reserved_key)
+
+
 def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task_id: str,
-                             tail: int | None = None) -> str | None:
-    """Render an extractable document (.docx/.xlsx/.pdf/...) as paginated text.
+                             tail: int | None = None, *, entry_path=None) -> str | dict | None:
+    """Render an extractable document (.docx/.xlsx/.pdf/...) as native PDF or paginated text.
 
     Returns the JSON result, a tool_error for an actionable extraction failure
     (size cap, encrypted, malformed), or ``None`` to fall through to the normal
     read path. Runs BEFORE the binary-extension guard.
     """
+    native_pdf = _try_read_native_pdf(path, _resolved, offset, task_id, tail=tail, entry_path=entry_path)
+    if native_pdf is not None:
+        return native_pdf
     from terminal_backends.hosted_scope import hosted_scope
     from tools.builtin.files.extract import (
         ANYDOC_EXTENSIONS, EXTRACTABLE_EXTENSIONS, MAX_DOCUMENT_BYTES, ExtractionError,
@@ -757,7 +918,7 @@ def _read_page(file_ops, resolved, path, task_id, offset, limit, tail):
     return offset, result, before, data, key
 
 
-def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, task_id: str = "default") -> str:
+def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, task_id: str = "default") -> str | dict[str, Any]:
     """Read a file with pagination and line numbers.
 
     Guard order: NT/device-namespace prefix (raw string, no resolution) →
@@ -785,6 +946,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
                 f"Cannot read '{path}': this is a device file that would "
                 "block or produce infinite output.")
 
+        _entry = None if unanchored else _resolve_entry_for_task(path, task_id)
         _resolved = PurePosixPath(path) if unanchored else _resolve_path_for_task(path, task_id)
 
         # A read on a FIFO/socket blocks until the exec timeout: a self-shipped DoS.
@@ -808,7 +970,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         if refused_or_listed is not None:
             return refused_or_listed
 
-        extracted = _read_extracted_document(path, _resolved, offset, limit, task_id, tail=tail)
+        extracted = _read_extracted_document(path, _resolved, offset, limit, task_id, tail=tail, entry_path=_entry)
         if extracted is not None:
             return extracted
 
@@ -1517,7 +1679,7 @@ READ_FILE_SCHEMA = {
     # Firecrawl key is set, and the response-time NEEDS-OCR warning
     # (read_extract.py) names the missing pages when it is not, so the
     # schema has nothing to pre-teach.
-    "description": "Read a text file with line numbers and pagination, or list a directory. Use this instead of cat/head/tail/ls in terminal. Output format: 'LINE_NUM|CONTENT'. Reads exceeding ~100K characters are truncated on a line boundary and return a next_offset; continue with offset to read the rest. Documents auto-extract to readable text: .ipynb, Office (.docx/.xlsx/.pptx and legacy .doc/.ppt/.xls), PDF (text layer), OpenDocument, RTF, EPUB, SQLite (.db/.sqlite: schema, row counts, first rows). Cannot read images/binary — use vision_analyze for images.",
+    "description": "Read a text file with line numbers and pagination, or list a directory. Use this instead of cat/head/tail/ls in terminal. Output format: 'LINE_NUM|CONTENT'. Reads exceeding ~100K characters are truncated on a line boundary and return a next_offset; continue with offset to read the rest. Documents auto-extract to readable text: .ipynb, Office (.docx/.xlsx/.pptx and legacy .doc/.ppt/.xls), PDF (text layer; unpaginated PDFs attach natively on supported multimodal models), OpenDocument, RTF, EPUB, SQLite (.db/.sqlite: schema, row counts, first rows). Cannot read images/binary — use vision_analyze for images.",
     "parameters": {
         "type": "object",
         "properties": {

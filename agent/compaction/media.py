@@ -38,7 +38,12 @@ from agent.image_eviction_policy import (
     latched_retire_count,
     outbound_image_retire_count,
 )
-from session_rules.turns import _IMAGE_PART_TYPES, drop_stale_api_content
+from agent.vision_message_prep import (
+    extract_media_payloads as _extract_media_payloads,
+    media_placeholder as _media_placeholder,
+    multimodal_envelope_tag as _multimodal_envelope_tag,
+)
+from session_rules.turns import _ALL_MEDIA_PART_TYPES, _IMAGE_PART_TYPES, drop_stale_api_content
 
 logger = logging.getLogger(__name__)
 
@@ -83,8 +88,8 @@ _PartRewrite = Callable[[dict[str, Any], str], Optional[dict[str, Any]]]
 
 
 def _is_image_part(part: Any) -> bool:
-    """True if ``part`` is an image block (``image_url``, ``input_image``, or ``image``)."""
-    return isinstance(part, dict) and part.get("type") in _IMAGE_PART_TYPES
+    """True if ``part`` is a native media block (image, video, audio, or document)."""
+    return isinstance(part, dict) and part.get("type") in _ALL_MEDIA_PART_TYPES
 
 
 def _image_url_field(part: dict[str, Any]) -> Any:
@@ -99,10 +104,10 @@ def _content_has_images(content: Any) -> bool:
 
 
 def _replace_image_parts(parts: Any, placeholder: str) -> Optional[list[Any]]:
-    """New parts list with every image part replaced by a text placeholder; None if no images."""
+    """New parts list with every media part replaced by a text placeholder; None if none."""
     if not isinstance(parts, list) or not any(_is_image_part(p) for p in parts):
         return None
-    return [{"type": "text", "text": placeholder} if _is_image_part(p) else p for p in parts]
+    return [({"type": "text", "text": _media_placeholder(p, placeholder)} if _is_image_part(p) else p) for p in parts]
 
 
 def _tool_result_parts(content: Any) -> Any:
@@ -137,17 +142,38 @@ def _rewritten(msg: dict[str, Any], content: Any) -> dict[str, Any]:
 
 
 def _strip_images_from_tool_msg(msg: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """Copy of a tool message with image payloads replaced (stale ``api_content`` dropped); ``None`` if nothing to strip."""
+    """Copy of a tool message with media payloads replaced (stale ``api_content`` dropped); ``None`` if nothing to strip."""
     content = msg.get("content")
     if isinstance(content, dict) and content.get("_multimodal"):
-        summary = content.get("text_summary") or "[screenshot removed to save context]"
-        return _rewritten(msg, f"[screenshot removed] {str(summary)[:200]}")
+        tag = _multimodal_envelope_tag(content)
+        summary = content.get("text_summary") or f"[{tag} removed to save context]"
+        return _rewritten(msg, f"[{tag} removed] {str(summary)[:200]}")
     if (rebuilt := _rebuilt_row_parts(content)) is not None:
         # Without its marker line the saved path no longer pairs, so later turns leave the row as text.
         return _rewritten(msg, "\n".join(
             value if kind == "text" else "[screenshot removed to save context]" for kind, value in rebuilt))
+    if not isinstance(content, list):
+        return None
+    removed_non_image = any(
+        isinstance(p, dict) and p.get("type") in _ALL_MEDIA_PART_TYPES and p.get("type") not in _IMAGE_PART_TYPES
+        for p in content
+    )
     stripped = _replace_image_parts(content, "[screenshot removed to save context]")
-    return None if stripped is None else _rewritten(msg, stripped)
+    if stripped is None:
+        return None
+    if (
+        removed_non_image
+        and not any(isinstance(p, dict) and "cache_control" in p for p in stripped)
+        and not any(isinstance(p, dict) and p.get("type") in _ALL_MEDIA_PART_TYPES for p in stripped)
+    ):
+        texts = [
+            p.strip() if isinstance(p, str) else str(p.get("text") or "").strip()
+            for p in stripped
+            if isinstance(p, str) or (isinstance(p, dict) and p.get("type") in ("text", "input_text"))
+        ]
+        joined = "\n\n".join(t for t in texts if t)
+        return _rewritten(msg, joined or "[media removed to save context]")
+    return _rewritten(msg, stripped)
 
 
 def _retire_stale_tool_result_images(
@@ -174,19 +200,57 @@ def _retire_stale_tool_result_images(
     return pruned
 
 
-def _image_payload(msg: dict[str, Any]) -> list[str]:
-    """Data URL / base64 string of each image block in a message (``""`` when unmeasurable)."""
+def _image_payload(msg: dict[str, Any], *, images_only: bool = True, exclude_remote_urls: bool = False) -> list[str]:
+    """Data URL / base64 string of each image block in a message (``""`` when unmeasurable).
+
+    Defaults to ``images_only=True`` so callers like ``vision_tools_history_budget`` never mix
+    PDF/audio/video payloads into image deduplication.
+    """
+    return _extract_media_payloads(
+        _tool_result_parts(msg.get("content")),
+        images_only=images_only,
+        exclude_remote_urls=exclude_remote_urls,
+    )
+
+
+def _collect_message_media(msg: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """Collect ``(inline_media_payloads, image_payloads)`` for one message in a single pass."""
     parts = _tool_result_parts(msg.get("content"))
     if not isinstance(parts, list):
-        return []
-    sources: list[str] = []
-    for p in parts:
-        if not _is_image_part(p):
+        return [], []
+    inline_media: list[str] = []
+    images: list[str] = []
+    for part in parts:
+        if not isinstance(part, dict):
             continue
-        source = p.get("source")
-        data = _image_url_field(p) or (source.get("data") if isinstance(source, dict) else None)
-        sources.append(data if isinstance(data, str) else "")
-    return sources
+        part_type = part.get("type")
+        if part_type not in _ALL_MEDIA_PART_TYPES:
+            continue
+        url_obj = (
+            part.get("image_url")
+            or part.get("video_url")
+            or part.get("input_video")
+            or part.get("video")
+            or part.get("audio_url")
+            or part.get("document_url")
+        )
+        source_obj = part.get("source")
+        input_audio_obj = part.get("input_audio")
+        file_obj = part.get("file")
+        data = (
+            (url_obj.get("url") if isinstance(url_obj, dict) else url_obj)
+            or (source_obj.get("data") if isinstance(source_obj, dict) else None)
+            or (input_audio_obj.get("data") if isinstance(input_audio_obj, dict) else None)
+            or (file_obj.get("file_data") if isinstance(file_obj, dict) else None)
+            or part.get("file_data")
+            or part.get("data")
+        )
+        val = data if isinstance(data, str) else ""
+        if not val.startswith(("http://", "https://")):
+            inline_media.append(val)
+        if part_type in _IMAGE_PART_TYPES:
+            images.append(val)
+    return inline_media, images
 
 
 def evict_stale_outbound_tool_images(
@@ -195,27 +259,36 @@ def evict_stale_outbound_tool_images(
     """Drop stale screenshot/vision payloads from the per-call API copy.
 
     Call this on the cloned ``api_messages`` list after sanitization — never pass persisted
-    history. User uploads are reserved against the ceiling but never rewritten.
+    history. User uploads are reserved against the ceiling but never rewritten; non-image user
+    media does not starve tool-image ``reserved_bytes``.
     """
-    carriers: list[tuple[int, list[str]]] = []  # (index, image sources), newest first
-    reserved: list[str] = []
+    carriers: list[tuple[int, list[str], int]] = []  # (index, inline media payloads, image block count), newest first
+    reserved_bytes = 0
+    reserved_img_blocks = 0
+    all_images: list[str] = []
     for i in range(len(api_messages) - 1, -1, -1):
         msg = api_messages[i]
-        sources = _image_payload(msg) if isinstance(msg, dict) else []
-        if sources and msg.get("role") == "tool":
-            carriers.append((i, sources))
+        if not isinstance(msg, dict):
+            continue
+        inline_media, images = _collect_message_media(msg)
+        all_images.extend(images)
+        img_blocks = len(images)
+        if (inline_media or img_blocks) and msg.get("role") == "tool":
+            carriers.append((i, inline_media, img_blocks))
         else:
-            reserved.extend(sources)
+            # Exclude non-image user media (PDF/video/audio) from starving tool-image budgets.
+            reserved_bytes += sum(len(s) for s in images if not s.startswith(("http://", "https://")))
+            reserved_img_blocks += img_blocks
     retire = outbound_image_retire_count(
-        [len(sources) for _, sources in carriers],
-        len(reserved),
-        carrier_bytes_newest_first=[sum(map(len, sources)) for _, sources in carriers],
-        reserved_bytes=sum(map(len, reserved)),
-        many_image_safe=images_all_within_many_image_limit([*reserved, *(x for _, ss in carriers for x in ss)]),
+        [img_blocks for _, _, img_blocks in carriers],
+        reserved_img_blocks,
+        carrier_bytes_newest_first=[sum(map(len, sources)) for _, sources, _ in carriers],
+        reserved_bytes=reserved_bytes,
+        many_image_safe=images_all_within_many_image_limit(all_images),
     )
-    retire = latched_retire_count(retire, [api_messages[i].get("tool_call_id") for i, _ in carriers], retired_ids)
+    retire = latched_retire_count(retire, [api_messages[i].get("tool_call_id") for i, _, _ in carriers], retired_ids)
     pruned = 0
-    for i, _ in carriers[len(carriers) - retire:]:
+    for i, _, _ in carriers[len(carriers) - retire:]:
         new_msg = _strip_images_from_tool_msg(api_messages[i])
         if new_msg is not None:
             api_messages[i] = new_msg

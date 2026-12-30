@@ -14,14 +14,16 @@ from agent.image_eviction_policy import images_all_within_many_image_limit, outb
 from agent.anthropic_endpoints import _is_nous_portal_endpoint
 from agent.anthropic_thinking_policy import anthropic_thinking_route, route_replays_prior_thinking
 from session_rules.replay_blocks import without_closed_summary_reasoning
+from session_rules.turns import _ALL_MEDIA_PART_TYPES
 
 _SIGNED_ROUTES = ("native", "minimax")  # routes that verify thinking signatures (anthropic_thinking_route)
 
 logger = logging.getLogger(__name__)
 
 _THINKING_TYPES = frozenset(("thinking", "redacted_thinking"))
-_CACHEABLE_TYPES = frozenset(("text", "tool_use"))
+_CACHEABLE_TYPES = frozenset(("text", "tool_use", "document"))
 _EMPTY_TEXT_PLACEHOLDER = "(empty)"
+_STRICT_BASE64_RE = re.compile(r"^[A-Za-z0-9+/]+={0,2}$")
 _EMPTY_SCHEMA = {"type": "object", "properties": {}}
 _BEDROCK_REGION_PREFIXES = ("global.", "us.", "eu.", "apac.", "ap.", "au.", "jp.", "ca.", "sa.", "me.", "af.")
 
@@ -204,6 +206,38 @@ def _image_block_from_openai_url(url: str) -> dict[str, Any]:
     return {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": data}}
 
 
+_UNSUPPORTED_ANTHROPIC_MEDIA_NOTES = {
+    "audio": "[audio omitted — unsupported by Anthropic]",
+    "audio_url": "[audio omitted — unsupported by Anthropic]",
+    "input_audio": "[audio omitted — unsupported by Anthropic]",
+    "video": "[video omitted — unsupported by Anthropic]",
+    "video_url": "[video omitted — unsupported by Anthropic]",
+    "input_video": "[video omitted — unsupported by Anthropic]",
+    "document_url": "[document omitted — unsupported by Anthropic]",
+    "file": "[document omitted — unsupported by Anthropic]",
+    "input_file": "[document omitted — unsupported by Anthropic]",
+}
+
+
+def _document_block_from_part(part: dict[str, Any]) -> dict[str, Any]:
+    """Validate raw or pre-shaped Anthropic ``document`` blocks strictly from whitelisted fields."""
+    src = part.get("source")
+    if isinstance(src, dict):
+        raw_mime = src.get("media_type") or src.get("mime_type") or ""
+        raw_data = src.get("data") if src.get("type") == "base64" else None
+    else:
+        raw_mime = part.get("mime_type") or part.get("media_type") or ""
+        raw_data = part.get("data")
+    mime = str(raw_mime).split(";", 1)[0].strip().lower()
+    if isinstance(raw_data, str):
+        cleaned = "".join(raw_data.split()) if any(c in raw_data for c in " \n\r\t") else raw_data
+    else:
+        cleaned = ""
+    if mime == "application/pdf" and cleaned and len(cleaned) % 4 == 0 and _STRICT_BASE64_RE.fullmatch(cleaned):
+        return {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": cleaned}}
+    return _text_block("[document omitted — unsupported by Anthropic]")
+
+
 def _convert_content_part_to_anthropic(part: Any) -> Optional[dict[str, Any]]:
     """Convert one OpenAI-style content part to an Anthropic block (None -> dropped)."""
     if part is None:
@@ -211,6 +245,7 @@ def _convert_content_part_to_anthropic(part: Any) -> Optional[dict[str, Any]]:
     if not isinstance(part, dict):
         return _text_block(part if isinstance(part, str) else str(part))
     ptype = part.get("type")
+    block: dict[str, Any]
     if ptype in ("input_text", "text"):
         # Rebuild from whitelisted fields only: stored SDK text blocks carry output-only siblings
         # (parsed_output, citations=None) that the INPUT schema rejects with 400.
@@ -219,10 +254,14 @@ def _convert_content_part_to_anthropic(part: Any) -> Optional[dict[str, Any]]:
         image_value = part.get("image_url", {})
         url = image_value.get("url", "") if isinstance(image_value, dict) else str(image_value or "")
         block = _image_block_from_openai_url(url)
+    elif ptype in _UNSUPPORTED_ANTHROPIC_MEDIA_NOTES:
+        block = _text_block(_UNSUPPORTED_ANTHROPIC_MEDIA_NOTES[ptype])
+    elif ptype == "document":
+        block = _document_block_from_part(part)
     else:
         block = dict(part)
-    if (cache_control := _cache_control_of(part)) is not None:
-        block.setdefault("cache_control", dict(cache_control))
+    if (cache_control := _cache_control_of(part)) is not None and "cache_control" not in block:
+        block = {**block, "cache_control": dict(cache_control)}
     return block
 
 
@@ -296,6 +335,8 @@ def _content_parts_to_anthropic_blocks(parts: Any) -> list[dict[str, Any]]:
             out.append(_text_block(text_val))
         elif btype == "image" and isinstance(src, dict) and src:
             out.append({"type": "image", "source": src})
+        elif btype == "document":
+            out.append(_text_block("[document omitted — unsupported in Anthropic tool results]"))
     return out
 
 
@@ -473,6 +514,10 @@ def _tool_result_content(m: dict[str, Any]) -> Any:
         # A rejected image leaves a placeholder; dumping the source parts instead resends its payload as text.
         if _has_block_type(converted, {"image"}) or _has_block_type(content, {"image_url", "input_image"}):
             multimodal_blocks = converted
+        elif any(isinstance(p, dict) and p.get("type") in _ALL_MEDIA_PART_TYPES for p in content):
+            # Never fall through to json.dumps(content) on media-bearing lists (leaks raw base64).
+            texts = [b["text"] for b in converted if b.get("type") == "text" and b.get("text")]
+            return "\n\n".join(texts) or "[media omitted — unsupported in Anthropic tool results]"
     if multimodal_blocks is None:  # back-compat: blocks stashed under a private key
         stashed = m.get("_anthropic_content_blocks")
         if isinstance(stashed, list) and stashed:

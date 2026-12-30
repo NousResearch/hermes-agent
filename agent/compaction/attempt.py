@@ -157,26 +157,17 @@ def _bullets(items: list[str], limit: int = 8) -> str:
 
 
 def _content_length_for_budget(raw_content: Any) -> int:
-    """Budget char-length: text by length, the learned per-image price per image, audio by duration."""
+    """Budget char-length: text by length; image/audio/video/document parts use modality budgets."""
     if isinstance(raw_content, str):
         return len(raw_content)
     if not isinstance(raw_content, list):
         return len(str(raw_content or ""))
-    from agent.audio_eviction_policy import AUDIO_PART_TYPES, audio_part_context_tokens
-    from agent.compaction.media import _is_image_part
     from agent.compaction.context_accounting import current_image_token_cost
+    from agent.vision_message_prep import media_part_budget_chars
 
     image_chars = current_image_token_cost() * _CHARS_PER_TOKEN
     return sum(
-        (
-            image_chars
-            if _is_image_part(p)
-            else audio_part_context_tokens(p) * _CHARS_PER_TOKEN
-            if p.get("type") in AUDIO_PART_TYPES
-            else len(p.get("text", "") or "")
-        )
-        if isinstance(p, dict)
-        else len(str(p))
+        media_part_budget_chars(p, image_chars, _CHARS_PER_TOKEN) if isinstance(p, dict) else len(str(p))
         for p in raw_content
     )
 

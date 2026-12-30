@@ -158,8 +158,12 @@ def build_request_payload(
             tools_for_api=tools_for_api,
         )
     )
-    # A model that rejected image content gets text only; history keeps the images.
-    strip_images_for_rejecting_model(agent, api_messages)
+    # A model that rejected image content gets text only; history and _LoopState.api_messages keep the media.
+    from agent.message_sanitization import model_has_media_rejection
+
+    if isinstance(api_messages, list) and model_has_media_rejection(agent):
+        api_messages = [dict(m) if isinstance(m, dict) else m for m in api_messages]
+        strip_images_for_rejecting_model(agent, api_messages)
     observe_request_tools(agent, tools_for_api)
     one_shot_cap = agent._ephemeral_max_output_tokens is not None  # the build consumes it
     api_kwargs = build_planned_kwargs(agent, api_messages, tools_for_api)

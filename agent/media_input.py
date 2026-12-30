@@ -49,6 +49,7 @@ VIDEO_EXTENSIONS = frozenset({".mp4", ".mov", ".m4v", ".mkv", ".avi", ".mpeg", "
 _AMBIGUOUS_EXTENSIONS = frozenset({".webm", ".mp4", ".ogg", ".3gp", ".mkv"})
 
 _VALID_MODES = frozenset({"auto", "native", "text"})
+_MODE_ALIASES = {"auxiliary": "text"}
 # Wires whose converters carry ``input_audio``; Anthropic/Bedrock/app-server have no audio part.
 _AUDIO_API_MODES = frozenset({"", "chat_completions", "codex_responses"})
 
@@ -92,6 +93,7 @@ class _Probe:
 
 def _coerce_mode(raw: Any) -> str:
     mode = raw.strip().lower() if isinstance(raw, str) else ""
+    mode = _MODE_ALIASES.get(mode, mode)
     return mode if mode in _VALID_MODES else "auto"
 
 
@@ -154,7 +156,13 @@ def _lookup_supports(kind: str, provider: str, model: str, cfg: Optional[dict[st
     from agent.models_dev import get_model_info
 
     info = get_model_info(canonical, strip_codex_context_variant_suffix(model) if canonical == "openai-codex" else model)
-    return None if info is None else info.supports_audio_input() if kind == "audio" else info.supports_video_input()
+    if info is None:
+        from agent import native_media_routing as nmr
+
+        if nmr._is_native_gemini_user_media_route(provider, model, cfg):
+            return True
+        return None
+    return info.supports_audio_input() if kind == "audio" else info.supports_video_input()
 
 
 def decide_media_input_mode(
@@ -564,16 +572,43 @@ def audio_parts_seconds(parts: list, digest_of: Optional[Callable[[Any], str]] =
     return out
 
 
+_AUDIO_MIME_TO_FORMAT = {
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/wave": "wav",
+    "audio/vnd.wave": "wav",
+    "audio/mpeg": "mp3",
+    "audio/mp3": "mp3",
+    "audio/ogg": "ogg",
+    "audio/flac": "flac",
+    "audio/aac": "aac",
+    "audio/mp4": "mp4",
+    "audio/m4a": "mp4",
+    "audio/x-m4a": "mp4",
+    "audio/aiff": "aiff",
+    "audio/webm": "webm",
+}
+
+
 def _audio_payload(part: Any) -> tuple[str, str]:
-    """``(base64 data, format)`` of an audio part in either wire shape; ``("", "")`` otherwise."""
+    """``(base64 data, format)`` of an audio part in any supported wire shape; ``("", "")`` otherwise."""
     if not isinstance(part, dict):
         return "", ""
     payload = part.get("input_audio")
     if isinstance(payload, dict):
         return str(payload.get("data") or ""), str(payload.get("format") or "")
-    url = part.get("audio_url")
+    if part.get("type") == "audio" and isinstance(part.get("data"), str):
+        mime = str(part.get("mime_type") or part.get("media_type") or "").split(";", 1)[0].strip().lower()
+        return part["data"], _AUDIO_MIME_TO_FORMAT.get(mime, "mp3")
+    raw_url = part.get("audio_url")
+    url = raw_url.get("url") if isinstance(raw_url, dict) else raw_url
     if isinstance(url, str):
-        return url.split(",", 1)[-1], "wav" if url.startswith("data:audio/wav") else "mp3"
+        header, sep, data = url.partition(",")
+        if sep and header.lower().startswith("data:"):
+            mime = header[5:].split(";", 1)[0].strip().lower()
+            fmt = _AUDIO_MIME_TO_FORMAT.get(mime, "wav" if mime == "audio/wav" else "mp3")
+            return data, fmt
+        return data if sep else url, "wav" if url.startswith("data:audio/wav") else "mp3"
     return "", ""
 
 

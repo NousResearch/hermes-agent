@@ -1264,6 +1264,18 @@ agent:
   # inactivity guards instead of a fixed cap.
   # max_turns: 500
 
+  # Native multimodal attachment modes (also exposed in Desktop Settings -> Chats & History / Chat -> Attachments).
+  # Inbound chat & catalog-routed AV follow the request budget (10 MB / 5 MB Nous Portal video or up to 32 frames; audio <= 20 min).
+  # Turn-1 PDFs, YouTube @url:, unlisted-Gemini @file: AV, and Gemini 3+ tool fast-paths cap at 15 MB raw (~20 MB b64) per file, 20 MB raw / 8 attachments per turn.
+  # video_input_mode: "auto" (inbound/catalog-routed AV ignores auxiliary.*; YouTube/direct/video_analyze native_media_routing
+  # defers to explicit auxiliary.video / auxiliary.vision / AUXILIARY_VIDEO_MODEL), "native", or "text" (legacy alias "auxiliary").
+  # audio_input_mode: "auto" | "native" | "text" (legacy alias "auxiliary") for inbound/@file:/video_analyze audio.
+  # pdf_input_mode: "auto" | "native" | "text" (legacy alias "auxiliary") for inbound/@file:/pdf.attach/read_file PDFs.
+  # image_input_mode: auto
+  # video_input_mode: auto
+  # audio_input_mode: auto
+  # pdf_input_mode: auto
+
   # Inactivity timeout for gateway agent runs (seconds, 0 = unlimited).
   # The agent can run indefinitely when actively calling tools or receiving
   # API responses.  Only fires after the agent has been idle for this duration.

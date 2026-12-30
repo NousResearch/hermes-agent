@@ -106,3 +106,55 @@ def gemini_accepts_parameters_json_schema(base_url: str) -> bool:
     generativelanguage (absent from ``v1`` / ``v1alpha`` content.proto); other versions and
     unknown proxies get the legacy ``parameters`` subset."""
     return str(base_url or "").strip().rstrip("/").lower().endswith("/v1beta")
+
+
+_YOUTUBE_ID_RE = re.compile(r"\A[A-Za-z0-9_-]{11}\Z")
+_YOUTUBE_WATCH_HOSTS = frozenset({"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"})
+_YOUTUBE_SHORT_HOSTS = frozenset({"youtu.be", "www.youtu.be", "m.youtu.be", "music.youtu.be"})
+_YOUTUBE_NOCOOKIE_HOSTS = frozenset({"youtube-nocookie.com", "www.youtube-nocookie.com"})
+
+
+def _is_valid_youtube_id(video_id: str) -> bool:
+    return bool(video_id) and not any(ch.isspace() for ch in video_id) and bool(_YOUTUBE_ID_RE.fullmatch(video_id))
+
+
+def normalize_youtube_url(url: str) -> Optional[str]:
+    """Canonical ``https://www.youtube.com/watch?v=<id>`` for a YouTube video URL; None otherwise.
+
+    Rejects ambiguous ``watch`` URLs carrying multiple distinct or invalid ``v=`` parameters.
+    """
+    if not isinstance(url, str) or len(url) > 4096:
+        return None
+    raw = url.strip()
+    if not raw or not raw[:8].lower().startswith(("http://", "https://")) or any(ch.isspace() for ch in raw):
+        return None
+    from urllib.parse import parse_qs, urlsplit
+    try:
+        parsed = urlsplit(raw)
+        port = parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in ("http", "https") or parsed.username or parsed.password or port is not None:
+        return None
+    host = (parsed.hostname or "").lower()
+    path = parsed.path or ""
+    video_id = ""
+    if host in _YOUTUBE_WATCH_HOSTS:
+        if path == "/watch":
+            vs = parse_qs(parsed.query, keep_blank_values=True).get("v") or []
+            if not vs or not all(_is_valid_youtube_id(v) for v in vs) or len(set(vs)) != 1:
+                return None
+            video_id = vs[0]
+        else:
+            parts = [p for p in path.split("/") if p]
+            if len(parts) == 2 and parts[0].lower() in ("shorts", "live", "embed") and _is_valid_youtube_id(parts[1]):
+                video_id = parts[1]
+    elif host in _YOUTUBE_NOCOOKIE_HOSTS:
+        parts = [p for p in path.split("/") if p]
+        if len(parts) == 2 and parts[0].lower() == "embed" and _is_valid_youtube_id(parts[1]):
+            video_id = parts[1]
+    elif host in _YOUTUBE_SHORT_HOSTS:
+        parts = [p for p in path.split("/") if p]
+        if len(parts) == 1 and _is_valid_youtube_id(parts[0]):
+            video_id = parts[0]
+    return f"https://www.youtube.com/watch?v={video_id}" if _is_valid_youtube_id(video_id) else None

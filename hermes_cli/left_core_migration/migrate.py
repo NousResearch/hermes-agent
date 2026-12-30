@@ -18,7 +18,7 @@ from hermes_cli.memory_provider_migration import (
 from hermes_cli.left_core_migration import rows as table
 from hermes_cli.left_core_migration.homes import (
     _auth_store, _installed_for_good, _installing, _placed, _placed_copy_removed, _plugin_lists, _read_config,
-    _tree_lists, plugin_present,
+    _tree_lists, gateway_ran_platform, plugin_present,
 )
 from hermes_cli.left_core_migration.rows import LeftCoreFeature, feature_in_use
 from hermes_cli.left_core_migration.hints import _platform_feature, _provider_feature
@@ -131,10 +131,15 @@ _USED_KEY = "_left_core_used"
 def record_core_use(home: Path, config: dict, version: int, *, first_stamp: bool = False) -> bool:
     """Config step *version* hook, before it writes *config* (*home*'s raw config.yaml, still showing the
     core-era setup): mark every row that left core at *version* and that *home* uses. Returns whether
-    *config* changed. The launch home's process env counts, as at agent start. *first_stamp*: *config* is
+    *config* changed. The launch home's process env counts, as at agent start; so does a platform the home's
+    gateway ran (:func:`gateway_ran_platform`), whose credentials a `hermes update` shell may not see. Only this
+    step can read that record as core use: until it ran, core shipped the platform and its plugin stood down;
+    later the plugin writes the same entry. *first_stamp*: *config* is
     the first stamp of a missing or unstamped file, which proves no core-era use for a :attr:`labs` row."""
     used = [feature for feature in table.LEFT_CORE if feature.left_at == version and not (first_stamp and feature.labs)
-            and not _marked(config, _USED_KEY, feature) and feature_in_use(feature, home, process_env=True)]
+            and not _marked(config, _USED_KEY, feature)
+            and (feature_in_use(feature, home, process_env=True)
+                 or bool(feature.platform) and gateway_ran_platform(home, feature.platform))]
     for feature in used:
         _mark(config, _USED_KEY, feature)
     return bool(used)

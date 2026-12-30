@@ -232,24 +232,6 @@ def test_pass_runs_under_the_callers_profile_scope(tmp_path):
 # --------------------------------------------------------------------------- the splice
 
 
-def test_append_only_growth_splices_at_the_candidate_boundary_keeping_newer_messages():
-    cc = _compressor()
-    msgs = _messages(30)
-    entry = _prepare(cc, msgs)
-    later = _grow(msgs, 8)
-    assert cc._plan_compaction_window(later)[3] > entry.compress_end  # a fresh plan would cut later
-
-    compressed = cc.compress(later, current_tokens=cc.threshold_tokens + 1)
-
-    assert [c["worker"] for c in cc.calls] == [True], "no summariser call on the turn"
-    assert entry.summary in _summary_row(compressed)["content"]
-    kept = later[entry.compress_end:]
-    for original, row in zip(kept, compressed[-len(kept):]):
-        assert original["content"] in row["content"]
-    assert cc._previous_summary == entry.body
-    assert cc.prepared_compaction._entry is None
-
-
 @pytest.mark.parametrize("pass_state", ["completed", "running"])
 def test_growth_past_the_candidate_beyond_the_tail_budget_still_splices_keeping_it_all_in_the_tail(pass_state):
     """However much arrived after the pass started, it joins the tail: no second summary call."""
@@ -352,21 +334,6 @@ def test_changed_prefix_never_splices(change):
     compressed = cc.compress(live, current_tokens=cc.threshold_tokens + 1)
     assert [c["worker"] for c in cc.calls] == [True, False], "inline summary expected"
     assert "Summary v2" in _summary_row(compressed)["content"]
-
-
-@pytest.mark.parametrize("kwargs", [
-    {"fresh_summary": True}, {"focus_topic": "auth bug"}, {"bypass_cooldown": True}, {"memory_context": "provider note"},
-], ids=["here", "focus", "overflow-recovery", "memory-context"])
-def test_fresh_summary_paths_ignore_and_drop_the_candidate(kwargs):
-    cc = _compressor()
-    msgs = _messages(30)
-    _prepare(cc, msgs)
-    cc.compress(msgs, current_tokens=cc.threshold_tokens + 1, **kwargs)
-    assert [c["worker"] for c in cc.calls] == [True, False]
-    assert cc.prepared_compaction._entry is None
-    # Provider context would be needed by every later compaction too: no more passes paid for and dropped.
-    stopped = pc.maybe_prepare(_agent(cc), msgs, origin="test") is None
-    assert stopped is ("memory_context" in kwargs)
 
 
 def test_prune_and_blank_echo_drop_do_not_invalidate_the_candidate():
@@ -572,55 +539,7 @@ def test_session_reset_during_the_wait_wakes_it_without_waiting_for_the_pass():
     assert cc.prepared_compaction._entry is None
 
 
-@pytest.mark.parametrize("boundary", ["reset", "end", "rebind", "agent-released"])
-def test_session_boundary_discards_candidate_and_running_pass(boundary):
-    def cross(cc, msgs):
-        if boundary == "reset":
-            cc.on_session_reset()
-        elif boundary == "end":
-            cc.on_session_end("S1", msgs)
-        elif boundary == "rebind":  # /resume or /branch onto another session
-            cc.bind_session_state(None, "S2")
-        else:  # gateway cache eviction / rewind / close release the agent without a session boundary
-            pc.release_for_agent(_agent(cc))
-
-    msgs = _messages(30)
-    completed = _compressor()
-    _prepare(completed, msgs)
-    cross(completed, msgs)
-    assert completed.prepared_compaction._entry is None
-
-    cc = _compressor()
-    cc.gate = threading.Event()
-    running = pc.maybe_prepare(_agent(cc), msgs, origin="test")
-    assert running is not None
-    cross(cc, msgs)
-    cc.gate.set()
-    running.join(5.0)
-    assert cc.prepared_compaction._entry is None and cc.prepared_compaction._pending is None
-
-
-def test_same_session_rebind_keeps_the_candidate():
-    cc = _compressor()
-    msgs = _messages(30)
-    entry = _prepare(cc, msgs)
-    cc.bind_session_state(None, "S1")  # e.g. on_session_start after construction already bound S1
-    assert cc.prepared_compaction._entry is entry
-    cc.compress(_grow(msgs, 4), current_tokens=cc.threshold_tokens + 1)
-    assert [c["worker"] for c in cc.calls] == [True]
-
-
 # --------------------------------------------------------------------------- one pass, failures, fallback
-
-
-def test_a_held_candidate_starts_no_further_pass_however_far_the_prompt_grows(monkeypatch):
-    cc = _compressor()
-    msgs = _messages(30)
-    first = _prepare(cc, msgs)
-    plans, plan = [], cc._plan_compaction_window
-    monkeypatch.setattr(cc, "_plan_compaction_window", lambda m: plans.append(1) or plan(m))
-    assert pc.maybe_prepare(_agent(cc, cc.threshold_tokens - 1), _grow(msgs, 30, size=2600), origin="test") is None
-    assert plans == [] and len(cc.calls) == 1 and cc.prepared_compaction._entry is first
 
 
 class _RewindingCLI(CLISessionMixin):

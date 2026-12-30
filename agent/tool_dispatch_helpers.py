@@ -615,12 +615,17 @@ def _redact_secret_source_content(content: Any, *, key_shapes: bool = False) -> 
     return content
 
 
-def _redacts_own_output(name: str) -> bool:
-    """A registered tool Hermes ships: terminal, file and code tools mask what they return themselves. An MCP
-    server's tool, a plugin's and a name the registry does not know (a ``tool_call`` batch, a memory
-    provider's tool) return text no redactor has seen."""
+# Tools Hermes ships that hand back text from outside (chat messages, a terminal pane, what an image shows) without
+# running the redactor. Its other tools mask their output themselves, or return the agent's own words and skills,
+# which it edits by quoting them and so has to see unchanged.
+_UNMASKED_SHIPPED_TOOLS = frozenset({"discord", "discord_admin", "read_terminal", "video_analyze", "vision_analyze"})
+
+
+def _needs_key_masking(name: str) -> bool:
+    """Whether a result of *name* is text no redactor has seen: from an MCP server's tool, a plugin's, a name the
+    registry does not know (a ``tool_call`` batch, a memory provider's tool) or ``_UNMASKED_SHIPPED_TOOLS``."""
     entry = registry.get_entry(name) if name else None
-    return entry is not None and registry.is_builtin(entry)
+    return entry is None or name in _UNMASKED_SHIPPED_TOOLS or not registry.is_builtin(entry)
 
 
 def _normalize_tool_call_id(tool_call_id: Any) -> Any:
@@ -650,7 +655,7 @@ def make_tool_result_message(
     untrusted = untrusted_source is not None or _is_untrusted_tool(name)
     # Elision notice is appended to the RAW content first, THEN wrapped, so it sits inside
     # the untrusted block next to the data it describes — once, at construction (cache-safe).
-    content = _redact_secret_source_content(content, key_shapes=untrusted or not _redacts_own_output(name))
+    content = _redact_secret_source_content(content, key_shapes=untrusted or _needs_key_masking(name))
     wrapped = _maybe_wrap_untrusted(source, _maybe_append_elision_notice(content)) if untrusted else content
     message = stamp_message_timestamp({
         "role": "tool",

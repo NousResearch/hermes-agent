@@ -8,10 +8,17 @@ provider and the stored conversation unchanged while ``security.redact_secrets``
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
-import tools.todo_tool  # registers ``todo_list``, a tool Hermes ships
+# Each registers the tools Hermes ships under its name.
+import tools.discord_tool
+import tools.read_terminal_tool
+import tools.terminal_tool
+import tools.todo_tool
+import tools.vision_tools
+from agent.redaction.tool_results import mask_key_shapes
 from agent.tool_dispatch_helpers import make_tool_result_message
 from tools.registry import registry
 
@@ -21,6 +28,8 @@ OPENAI_KEY = "sk-proj-" + "Zx9Yw8Vu" * 6
 PEM = "-----BEGIN RSA PRIVATE KEY-----\n" + "MIIEowIBAAKCAQEA7k2v\n" * 3 + "-----END RSA PRIVATE KEY-----"
 PHONE = "+14155552671"
 
+OPAQUE = "hunter2" + "XY9"
+CURSOR = "eyJ" + "vZmZzZXQiOjUwLCJsaW1pdCI6NTB9"  # base64 of {"offset":50,"limit":50}
 
 @pytest.fixture(autouse=True)
 def _redaction_on(monkeypatch):
@@ -131,10 +140,129 @@ def test_a_result_that_holds_the_stand_in_is_masked_whole(served_tools):
     assert cursor not in row and GITHUB_KEY not in row
 
 
-def test_a_tool_that_masks_its_own_output_is_not_masked_again():
-    assert registry.is_builtin(registry.get_entry("todo_list"))
+@pytest.mark.parametrize("name", ["discord", "discord_admin", "read_terminal", "vision_analyze", "video_analyze"])
+def test_a_shipped_tool_that_returns_outside_text_unmasked_is_masked(name):
+    assert registry.is_builtin(registry.get_entry(name))
 
-    assert GITHUB_KEY in _row("todo_list", f"- [ ] rotate {GITHUB_KEY}")
+    assert GITHUB_KEY not in _row(name, json.dumps({"text": f"$ cat notes\n{GITHUB_KEY}\n$"}))
+
+
+def test_other_shipped_tools_are_not_masked_here():
+    """The terminal tool runs the redactor itself; the to-do list is the agent's own text."""
+    for name in ("terminal", "todo_list"):
+        assert registry.is_builtin(registry.get_entry(name))
+        assert GITHUB_KEY in _row(name, f"- [ ] rotate {GITHUB_KEY}")
+
+
+def _mcp_result(value) -> str:
+    """A result as ``tools/mcp/handlers.py`` hands it over."""
+    return json.dumps({"result": value}, ensure_ascii=False)
+
+
+def _masked(content: str) -> str:
+    """The content of an MCP tool's row, without the untrusted-data wrapper around it."""
+    row = make_tool_result_message("notes_lookup", content, "call_1")["content"]
+    parts = make_tool_result_message("mcp_demo_read", [{"type": "text", "text": content}], "call_1")["content"]
+    assert row in parts[0]["text"]  # a string and a list text part are masked alike
+    return row
+
+
+@pytest.mark.parametrize("before", ["Export:\n", "a\t", "a\r\n", ""], ids=["newline", "tab", "crlf", "start"])
+def test_a_key_at_the_start_of_a_line_in_a_json_result_is_masked(served_tools, before):
+    text = f"{before}{GITHUB_KEY}\nnext line"
+
+    plain, nested = _masked(_mcp_result(text)), _masked(_mcp_result(json.dumps({"file": text, "page": 7})))
+
+    assert GITHUB_KEY not in plain and GITHUB_KEY not in nested
+    assert json.loads(plain)["result"].startswith(before) and json.loads(plain)["result"].endswith("\nnext line")
+    assert json.loads(json.loads(nested)["result"])["page"] == 7
+
+
+def test_a_key_on_its_own_line_is_masked_when_the_json_is_cut_or_followed_by_a_note(served_tools):
+    content = _mcp_result(f"Export:\n{GITHUB_KEY}\nNext page:\n{CURSOR} and more")
+
+    cut, noted = _masked(content[:-8]), _masked(content + f"\n\n[note] {OPENAI_KEY}")
+
+    assert GITHUB_KEY not in cut and CURSOR in cut
+    assert GITHUB_KEY not in noted and OPENAI_KEY not in noted and CURSOR in noted
+
+
+@pytest.mark.parametrize("doc, rest", [
+    ("run --password=" + OPAQUE, ""),
+    ("Authorization: Bearer " + OPAQUE + "\n\nNext paragraph", "\n\nNext paragraph"),
+    ("curl -H X-Api-Key:" + OPAQUE, ""),
+    ("curl -H Cookie:sid=" + OPAQUE, ""),
+    ('Server=db;Password="' + OPAQUE + '"', ""),
+], ids=["flag", "auth-header", "curl-key", "curl-cookie", "connection-string"])
+def test_masking_one_string_leaves_the_rest_of_the_document_alone(served_tools, doc, rest):
+    record = json.dumps({"doc": doc, "page": 7, "tail": "kept"})
+
+    for content in (record, record + "\n" + record, _mcp_result(record)):
+        content = _masked(content)
+        assert OPAQUE not in content
+        first = json.loads(json.loads(content)["result"] if content.startswith('{"result"') else content.split("\n")[-1])
+        assert first["doc"].endswith(rest) and {**first, "doc": ""} == {"doc": "", "page": 7, "tail": "kept"}
+
+
+def test_two_fields_or_records_are_not_read_as_one_credential(served_tools):
+    compact = json.dumps({"db": "postgres://db.example.test:5432/app", "email": "ops@example.test"}, separators=(",", ":"))
+    hits = json.dumps([{"line": "-----BEGIN PRIVATE" + " KEY-----", "n": 1}, {"line": "-----END PRIVATE" + " KEY-----", "n": 2}])
+
+    assert _masked(compact) == compact
+    assert _masked(hits) == hits
+
+
+def test_a_document_keeps_its_own_spelling_around_a_masked_value(served_tools):
+    before, after = '{ "n" : 1.50e3,\n  "s":"\\u00e9\\/x", "form": "a=1&token=x", "k":"', '", "n": 2 }'
+
+    masked = _masked(before + GITHUB_KEY + after)
+
+    assert masked.startswith(before) and masked.endswith(after) and GITHUB_KEY not in masked
+
+
+@pytest.mark.parametrize("args", [["app", "--password", OPAQUE], ["docker", "login", "-p", OPAQUE],
+                                  ["app", "--token", "\u00e9" + OPAQUE + "\u00e9"]], ids=["flag", "login", "escaped"])
+def test_a_flag_and_its_value_in_an_argument_list_are_still_masked(served_tools, args):
+    masked = _masked(json.dumps({"cmd": args, "page": 7}))
+
+    assert json.loads(masked) == {"cmd": [*args[:-1], "***"], "page": 7}
+
+
+def test_a_private_key_given_as_a_list_of_lines_is_masked(served_tools):
+    body = ["MIIEowIBAAKCAQEA" + "7k2vAb1/" * 6, "q7Rt" * 16, "QFBgc="]
+    lines = ["-----BEGIN PRIVATE" + " KEY-----", *body, "-----END PRIVATE" + " KEY-----", "q7Rt" * 16]
+
+    masked = json.loads(_masked(json.dumps({"lines": lines, "backup": lines})))
+
+    expected = [lines[0], *["[REDACTED PRIVATE" + " KEY]"] * 3, *lines[4:]]
+    assert masked == {"lines": expected, "backup": expected}
+
+
+def test_a_private_key_marker_does_not_reach_into_other_fields(served_tools):
+    record = {"line": "-----BEGIN PRIVATE" + " KEY-----", "lastModifiedDateTime": "2026-12-01", "next": CURSOR}
+    content = json.dumps({"hits": [record, {**record, "line": "-----END PRIVATE" + " KEY-----"}], "ids": ["q7Rt" * 8]})
+
+    assert _masked(content) == content
+    assert _masked(json.dumps([record["line"], "prose", CURSOR])) == json.dumps([record["line"], "prose", CURSOR])
+
+
+@pytest.mark.parametrize("text", ["Next page:\n" + CURSOR, "a\t" + CURSOR, "https://api.example.test/?q=x%3D" + CURSOR],
+                         ids=["newline", "tab", "percent-encoded"])
+def test_a_page_cursor_behind_an_escape_is_kept(served_tools, text):
+    assert _masked(_mcp_result(text)) == _mcp_result(text)
+    assert CURSOR in _masked(_mcp_result(text + " and more")[:-4])
+
+
+def test_a_long_run_and_many_records_take_linear_time():
+    """Backing off through the run, or copying the rest of the text for each record, takes minutes here."""
+    run, records = "eyJ" + "a" * 400_000 + ".abcd", "{}\n" * 200_000 + "\U0001f600"
+    markers = json.dumps(["-----BEGIN PRIVATE" + " KEY-----"] * 20_000)
+    start = time.process_time()
+
+    assert run not in mask_key_shapes(run)
+    assert mask_key_shapes(records) == records
+    assert mask_key_shapes(markers) == markers
+    assert time.process_time() - start < 5
 
 
 def test_the_redact_secrets_setting_turns_it_off(served_tools, monkeypatch):

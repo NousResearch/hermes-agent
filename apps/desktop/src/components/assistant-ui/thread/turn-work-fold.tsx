@@ -701,7 +701,8 @@ type FoldParts = Pick<TurnWorkFold, 'cutoffs' | 'lateAfter'>
 
 interface FoldState extends FoldParts {
   folded: boolean
-  notes?: TurnWorkNotes
+  /** Per message id: the indexes of the in-between notes a line holds, open or closed. */
+  notes?: Readonly<Record<string, readonly number[]>>
   /** Per message id: parts in view although they are work, of a run the reader opened or one of thoughts alone. */
   shown?: Readonly<Record<string, readonly TurnWorkSpan[]>>
   /** Per message id and part index: the line of a run that begins between that message's parts. */
@@ -711,12 +712,6 @@ interface FoldState extends FoldParts {
 }
 
 export const TurnWorkFoldContext = createContext<FoldState | null>(null)
-
-/** Per message id: the indexes of the notes the turn's lines hold. */
-export type TurnWorkNotes = Readonly<Record<string, readonly number[]>>
-
-/** The same notes whether or not they are on screen: opening a line or hiding tool activity never changes them. */
-export const TurnWorkNotesContext = createContext<TurnWorkNotes>({})
 
 function cutoffFor(fold: FoldState | null, messageId: string): number {
   return fold?.folded ? (fold.cutoffs[messageId] ?? -1) : -1

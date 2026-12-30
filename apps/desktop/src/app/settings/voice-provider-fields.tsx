@@ -122,7 +122,7 @@ export function VoiceProviderFields({
 
     let cancelled = false
 
-    getElevenLabsVoices()
+    getElevenLabsVoices(profile)
       .then(result => {
         if (cancelled || !result.available) {
           return
@@ -139,7 +139,9 @@ export function VoiceProviderFields({
       })
 
     return () => void (cancelled = true)
-  }, [wantsElevenLabs])
+    // The panel remounts on a scope change. A fresh object can still describe the same profile.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- scopeKey is the identity of profile
+  }, [wantsElevenLabs, scopeKey])
 
   if (keys.length === 0 || !config) {
     return null

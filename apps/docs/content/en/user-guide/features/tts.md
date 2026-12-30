@@ -56,6 +56,7 @@ tts:
   elevenlabs:
     voice_id: "pNInz6obpgDQGcFmaJgB"  # Adam
     model_id: "eleven_multilingual_v2"
+    collection_id: ""           # Optional: restrict the ElevenLabs voice dropdown to a collection
   openai:
     model: "gpt-4o-mini-tts"    # retires 2027-01-06; Hermes then uses gpt-realtime-2.1-mini (see below)
     voice: ""                   # unset: marin for gpt-*-tts on OpenAI or Nous, alloy for tts-1/tts-1-hd and a custom base_url. gpt-4o-mini-tts: marin, cedar, alloy, ash, ballad, coral, echo, fable, nova, onyx, sage, shimmer, verse (tts-1 has no marin/cedar)
@@ -125,6 +126,31 @@ MiniMax TTS selects its region, endpoint, and credential together:
 - An explicitly selected region must have its matching credential. Hermes never borrows the other region's key. A `base_url` override does not change the selected credential, and an override pointing at the other region's official endpoint is rejected.
 
 **Speed control**: The global `tts.speed` value applies to all providers by default. Each provider can override it with its own `speed` setting (e.g., `tts.openai.speed: 1.5`). Provider-specific speed takes precedence over the global value. Default is `1.0` (normal speed).
+
+### ElevenLabs Voice Dropdown Collections
+
+Optionally set `tts.elevenlabs.collection_id` to an ElevenLabs collection ID in the
+profile whose voice dropdown you want to filter. For example:
+
+```bash
+hermes config set tts.elevenlabs.collection_id YOUR_COLLECTION_ID
+# For a named profile:
+hermes -p YOUR_PROFILE config set tts.elevenlabs.collection_id YOUR_COLLECTION_ID
+```
+
+With a non-empty ID, the voice picker fetches that profile's collection
+through ElevenLabs' paginated `/v2/voices` API. Voices are deduplicated by ID and
+retain their existing alphabetical labels, including category names. An empty
+collection returns no suggestions from ElevenLabs. The picker can still show the
+currently configured voice ID, including a custom voice outside the collection.
+If pagination fails, Hermes does not fetch the full account list. A 401 or 403
+response marks the integration as unavailable. Hermes rejects missing or repeated
+page tokens and stops after 100 pages.
+
+The default is `""` (unset), which preserves the existing `/v1/voices` dropdown.
+This setting only filters suggestions. The selected `tts.elevenlabs.voice_id`,
+`tts.provider`, and speech synthesis stay unchanged. `ELEVENLABS_API_KEY` remains
+a secret in the profile's `.env`.
 
 ### Gemini Persona Prompts
 

@@ -76,7 +76,7 @@ vi.mock('@/hermes', () => ({
   getHermesConfigSchema: () => getHermesConfigSchema(),
   saveHermesConfig: (config: unknown) => saveHermesConfig(config),
   saveHermesConfigRecord: (config: unknown, profile?: unknown) => saveHermesConfigRecord(config, profile),
-  getElevenLabsVoices: () => getElevenLabsVoices(),
+  getElevenLabsVoices: (profile?: unknown) => getElevenLabsVoices(profile),
   // use-config-record keys its query cache by scope via profileScopeKey; a
   // scoped panel reaches it, so the full-replacement mock must provide it.
   profileScopeKey: (scope?: { profile?: string; connectionId?: string } | string) =>
@@ -228,6 +228,31 @@ describe('ToolsetConfigPanel', () => {
     // Unscoped panel (no Capabilities override) → profile rides as undefined,
     // preserving the active-profile default. A scoped panel forwards its scope.
     expect(saveHermesConfigRecord.mock.calls.at(-1)?.[1]).toBeUndefined()
+  })
+
+  it('requests the ElevenLabs voice collection from the profile being configured', async () => {
+    getToolsetConfig.mockResolvedValue(
+      config({
+        active_provider: 'ElevenLabs',
+        providers: [
+          {
+            name: 'ElevenLabs',
+            badge: 'paid',
+            tag: 'Voice',
+            env_vars: [],
+            post_setup: null,
+            requires_nous_auth: false,
+            is_active: true,
+            tts_provider: 'elevenlabs'
+          }
+        ]
+      })
+    )
+    const scope = { profile: 'scout', connectionId: 'gw-2' }
+    render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} profile={scope} toolset="tts" />)
+
+    await waitFor(() => expect(getElevenLabsVoices).toHaveBeenCalledWith(scope))
+    expect(getElevenLabsVoices).not.toHaveBeenCalledWith(undefined)
   })
 
   it('autosaves the inline voice fields into the profile the panel is scoped to', async () => {

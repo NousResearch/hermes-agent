@@ -80,16 +80,12 @@ def _claim_active_session_slot(
 ) -> tuple[Any, str | None]:
     try:
         from hermes_cli.active_sessions import try_acquire_active_session
-        from tui_gateway.launch_profile_policy import launch_profile_runtime_scope
-
-        # Admission runs before the turn binds its profile. Policy and writer registry
-        # must share the session's owner, including launch sessions in a foreign RPC scope.
-        home = Path(profile_home) if profile_home else _launch_home()
-        scope = (_session_profile_runtime_scope({"profile_home": home}, hydrate_secrets=False)
-                 if profile_home else launch_profile_runtime_scope(home))
-        with scope:
+        # Admission runs before the turn binds its profile: the cap and the registry are the session
+        # owner's, also when a launch session is claimed inside another profile's request.
+        with _session_profile_runtime_scope(  # ty: ignore[unresolved-reference]  # rebound from server.py
+                {"profile_home": profile_home}, hydrate_secrets=False):
             return try_acquire_active_session(
-                session_id=session_key, surface=surface, config=_load_cfg(), registry_home=home,
+                session_id=session_key, surface=surface, config=_load_cfg(), registry_home=profile_home,
                 metadata=_lease_metadata(live_session_id),
                 track_liveness=str(surface or "").strip().lower() == "desktop")
     except Exception as exc:

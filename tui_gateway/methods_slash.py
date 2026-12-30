@@ -119,7 +119,7 @@ def _format_live_refine_output(sid: str, session: Optional[dict], arg: str) -> s
         # slash.exec runs off-turn (RPC pool): bind the session's profile scope like /review
         # and the mirrors do, or under multiplex the review fork's secrets resolve against the
         # launch home and its ledger/skill writes land in the wrong profile (#155857).
-        with _session_profile_runtime_scope(session):
+        with _session_profile_runtime_scope(session):  # ty: ignore[unresolved-reference]  # rebound from server.py
             agent._spawn_background_review(
                 messages_snapshot=list(snapshot),
                 review_memory=True,

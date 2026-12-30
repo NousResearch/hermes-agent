@@ -4,9 +4,10 @@ from pathlib import Path
 
 import pytest
 
+from agent.secret_scope import set_multiplex_active
 from hermes_constants import get_hermes_home_override, reset_hermes_home_override, set_hermes_home_override
 from hermes_cli.active_sessions import active_session_registry_snapshot, try_acquire_active_session
-from tui_gateway import server
+from tui_gateway import launch_profile_policy, server
 
 
 @pytest.mark.parametrize("named_launch", [False, True])
@@ -23,6 +24,8 @@ def test_owning_profile_controls_admission(tmp_path, monkeypatch, named_launch, 
     monkeypatch.setenv("HERMES_HOME", str(launch))
     monkeypatch.setattr(server, "_hermes_home", launch)
     owning_home = secondary if owner == "secondary" else launch
+    monkeypatch.setattr(launch_profile_policy, "_snapshot", None)
+    set_multiplex_active(True)  # as in any process that hosts more than one profile
     leases = []
     token = set_hermes_home_override(str(foreign) if foreign_context else None)
     ambient = get_hermes_home_override()
@@ -53,6 +56,7 @@ def test_owning_profile_controls_admission(tmp_path, monkeypatch, named_launch, 
             if lease is not None:
                 lease.release()
         reset_hermes_home_override(token)
+        set_multiplex_active(False)
 
 
 def test_profile_admission_keeps_writer_exclusivity_and_reentry(tmp_path, monkeypatch):

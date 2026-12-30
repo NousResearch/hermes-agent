@@ -1257,11 +1257,54 @@ def cmd_mcp_test(args):
     _success(f"Tools discovered: {len(tools)}")
     for dropped_name, reason in sorted(dropped.items()):
         _warning(f"Skipped tool '{dropped_name}': its definition is invalid ({reason})")
-    if tools:
-        print()
-        _print_tools(tools, 36, 55)
+    _print_filtered_tools(name, _resolve_mcp_server_config(cfg), tools)
     print()
     return 0
+
+
+def _print_filtered_tools(name: str, cfg: dict, tools: list[tuple[str, str]]) -> None:
+    """The tools a server offers, split the way registration splits them. *cfg* has its ``${VAR}`` rendered."""
+    from tools.mcp.handlers import _make_tool_filter  # health: allow PLC0415 -- the call layer is needed only once a probe connected
+
+    tools_filter = cfg.get("tools") or {}
+    kept, hidden = tools, []
+    if isinstance(tools_filter, Mapping):
+        keep = _make_tool_filter(name, cfg)
+        kept, hidden = [tool for tool in tools if keep(tool[0])], [tool[0] for tool in tools if not keep(tool[0])]
+    if hidden:
+        _info(f"{len(kept)} kept by this server's tools.include/tools.exclude, {len(hidden)} filtered out")
+    if kept:
+        print()
+        _print_tools(kept, 36, 55)
+    if hidden:
+        print()
+        _info("Filtered out by config (the agent won't get these):")
+        for tool_name in hidden:
+            print(color(f"    {tool_name}", Colors.DIM))
+    for problem in _tools_filter_problems(tools_filter, [tool[0] for tool in tools]):
+        print()
+        _warning(problem)
+
+
+def _tools_filter_problems(tools_filter: Any, offered: list[str]) -> list[str]:
+    """What is wrong with a server's ``tools`` setting: a shape registration cannot use, or a name no tool has."""
+    from tools.mcp.schema import _normalize_name_filter, matches_name_filter  # health: allow PLC0415 -- loads the MCP client
+
+    if not isinstance(tools_filter, Mapping):
+        return ["tools must hold an include or exclude list (tools: {include: [name]}). As written, the agent "
+                "cannot load this server's tools"]
+    lists = (str, list, tuple, set)
+    problems = [f"tools.{key} must be a list of tool names, so it is ignored" for key in ("include", "exclude")
+                if tools_filter.get(key) is not None and not isinstance(tools_filter[key], lists)]
+    # With an include list the exclude list is not read, so only the one in force is checked.
+    key = "include" if isinstance(tools_filter.get("include"), lists) else "exclude"
+    if offered and isinstance(tools_filter.get(key), lists):
+        unknown = sorted(entry for entry in _normalize_name_filter(tools_filter[key], f"tools.{key}")
+                         if not any(matches_name_filter(tool, {entry}) for tool in offered))
+        if unknown:
+            effect = "adds" if key == "include" else "hides"
+            problems.append(f"tools.{key} names a tool this server does not offer, so it {effect} nothing: {', '.join(unknown)}")
+    return problems
 
 
 def _app_published_token(name: str) -> bool:

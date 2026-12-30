@@ -728,6 +728,19 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
 
     return () => ipcRenderer.removeListener('hermes:close-preview-requested', listener)
   },
+  onPreviewGuestOpenTab: callback => {
+    const listener = (_event, request) => callback(request)
+    ipcRenderer.on('hermes:preview-guest-open-tab', listener)
+
+    return () => ipcRenderer.removeListener('hermes:preview-guest-open-tab', listener)
+  },
+  // `inFront` says whether the page behind the popup is; only then may it take the focus.
+  onPreviewGuestPopup: inFront => {
+    const listener = (_event, guestId) => inFront(guestId) && ipcRenderer.send('hermes:preview-guest-popup', guestId)
+    ipcRenderer.on('hermes:preview-guest-popup', listener)
+
+    return () => ipcRenderer.removeListener('hermes:preview-guest-popup', listener)
+  },
   onPreviewNav: callback => {
     const listener = (_event, command, requestId?: unknown) => {
       const claimed = callback(command) === true

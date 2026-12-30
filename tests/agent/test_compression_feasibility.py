@@ -603,7 +603,7 @@ def test_a_route_edited_during_the_probe_is_probed_again(monkeypatch, tmp_path):
     agent._compression_feasibility_checked = False
     task = {"compression": {"provider": "custom", "model": "small", "base_url": "http://localhost/v1"}}
     probes = []
-    real_probe = feas._probe
+    real_probe = feas.check_compression_model_feasibility
 
     def probe_then_edit(a):
         probes.append(task["compression"]["model"])
@@ -612,7 +612,7 @@ def test_a_route_edited_during_the_probe_is_probed_again(monkeypatch, tmp_path):
     client = MagicMock(base_url="http://localhost/v1", api_key="test-key")
     with patch("agent.auxiliary_client.get_text_auxiliary_client", return_value=(client, "aux")), \
          patch("agent.model_metadata.get_model_context_length", side_effect=[80_000, 900_000]), \
-         patch.object(feas, "_probe", side_effect=probe_then_edit), session_auxiliary_scope(task):
+         patch.object(feas, "check_compression_model_feasibility", side_effect=probe_then_edit), session_auxiliary_scope(task):
         ensure_compression_feasibility_checked(agent, 200_000)
         ensure_compression_feasibility_checked(agent, 200_000)
     assert probes == ["small", "large"]

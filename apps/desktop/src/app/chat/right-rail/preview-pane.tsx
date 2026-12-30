@@ -3,19 +3,16 @@
 import './preview-mind'
 
 import { useStore } from '@nanostores/react'
-import type { ComponentProps, PointerEvent as ReactPointerEvent } from 'react'
+import type { ComponentProps } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { requestComposerAttachImages, requestComposerFocus, requestComposerInsert } from '@/app/chat/composer/focus'
 import { openGuestContextMenu } from '@/app/context-menu/store'
-import { PanelEmpty } from '@/app/overlays/panel'
 import { useRestoredFileRefresh } from '@/components/chat/file-history-button'
 import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { Tip } from '@/components/ui/tooltip'
 import { type Translations, useI18n } from '@/i18n'
-import { browserUiScale } from '@/lib/browser-zoom'
 import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-open'
-import { guardGuestPointers } from '@/lib/guest-pointer-guard'
 import { hostHas } from '@/lib/host-capabilities'
 import { isLoopbackPreviewUrl, openPreviewTargetInBrowser } from '@/lib/local-preview'
 import { isRemoteGateway } from '@/lib/media'
@@ -34,16 +31,16 @@ import {
 } from '@/lib/preview-annotate'
 import { handoffPreviewAnnotateStack } from '@/lib/preview-annotate/handoff'
 import { admitPreviewExternalUrl, PREVIEW_EXTERNAL_CHANNEL } from '@/lib/preview-external'
-import { reachablePreviewUrl } from '@/lib/preview-reach'
-import { rafCoalesce } from '@/lib/raf-coalesce'
+import { needsForward, reachablePreviewUrl, startGuestAt } from '@/lib/preview-reach'
+import { noteTabOpened, noteUserTouch } from '@/lib/preview-touch'
 import { cn } from '@/lib/utils'
-import { $browserPages, noteBrowserPage } from '@/store/browser-pages'
+import { noteBrowserPage } from '@/store/browser-pages'
+import { recentPagesOwnerOfTab } from '@/store/browser-recents'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { notify, notifyError } from '@/store/notifications'
 import {
   $previewServerRestart,
   $previewTabs,
-  commitBrowserTabLocation,
   failPreviewServerRestart,
   popOutBrowserTab,
   type PreviewRenderMode,
@@ -73,22 +70,27 @@ import { externalOpenerFor, PreviewBrowserToolbar } from './preview-browser-bar'
 import { mountBrowserPreviewFrame, type PreviewNavigationSurface } from './preview-browser-frame'
 import { PreviewBrowserFrameHint } from './preview-browser-frame-hint'
 import {
-  clampConsoleHeight,
   compactUrl,
   formatLogLine,
   isNearConsoleBottom,
   PreviewConsolePanel
 } from './preview-console'
+import { usePreviewConsoleResize } from './preview-console-resize'
 import { type ConsoleEntry, type PreviewConsoleState } from './preview-console-state'
 import { previewConsoleState } from './preview-console-store'
 import { runPreviewGuestScript, usePreviewDriveChannels, withPreviewDeadline } from './preview-drive-channels'
 import { LocalFilePreview, PreviewEmptyState, PreviewFileActions, PreviewModeSwitcher } from './preview-file'
 import { usePreviewFileWatch, usePreviewReloads, useRemoteHtmlPreviewData } from './preview-file-watch'
 import { usePreviewGuestOffscreen } from './preview-guest-offscreen'
+import { usePreviewGuestTabs } from './preview-guest-tabs'
 import { type PreviewInputEvent } from './preview-input'
 import { PREVIEW_BROWSER_ATTR, registerPreviewNav } from './preview-nav'
+import { watchPreviewPageUse } from './preview-page-hold'
 import { registerPreviewPageReader } from './preview-reader'
 import { watchPreviewDocumentLifecycle } from './preview-script-runner'
+import { PreviewStartPage } from './preview-start-page'
+import { useKeptTabLocation } from './preview-tab-location'
+import { visitRecorder, watchVisitedPages } from './preview-visits'
 import { RealProfileConsentDialog } from './real-profile-consent-dialog'
 
 type PreviewWebview = HTMLElement &
@@ -112,6 +114,7 @@ type PreviewWebview = HTMLElement &
     replaceMisspelling?: (word: string) => void
     selectAll?: () => void
     sendInputEvent?: (event: PreviewInputEvent) => void
+    stop?: () => void
     getZoomFactor?: () => number
   }
 
@@ -449,6 +452,7 @@ export function PreviewPane({
   const previewContentRef = useRef<HTMLDivElement | null>(null)
   const webviewRef = useRef<PreviewWebview | null>(null)
   const noteGuestReady = usePreviewGuestOffscreen(webviewRef, tabId)
+  usePreviewGuestTabs(webviewRef, tabId)
   const previewServerRestart = useStore($previewServerRestart)
   const consoleOpen = useStore(consoleState.$open)
   const selectedStoredSessionId = useStore($selectedStoredSessionId)
@@ -498,26 +502,7 @@ export function PreviewPane({
     }
   }
 
-  // Hand the live address to storage when this guest is about to go away
-  // (pop-out, dock-back, tab close). The other renderer builds from
-  // `target.url`; without this it would reopen the tab's original page.
-  useEffect(() => {
-    if (target.kind !== 'url' || !tabId) {
-      return
-    }
-
-    const persist = () => {
-      const page = $browserPages.get()[tabId]
-      commitBrowserTabLocation(tabId, page?.url || liveUrlRef.current, page?.title)
-    }
-
-    window.addEventListener('pagehide', persist)
-
-    return () => {
-      window.removeEventListener('pagehide', persist)
-      persist()
-    }
-  }, [tabId, target.kind])
+  useKeptTabLocation(target, tabId, liveUrlRef)
 
   const isRemoteHtml = isRemoteHtmlTarget && renderMode !== 'source'
 
@@ -543,64 +528,7 @@ export function PreviewPane({
     previewServerRestart?.status === 'running' &&
     (previewServerRestart.url === target.url || previewServerRestart.url === currentUrl)
 
-  const startConsoleResize = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      event.preventDefault()
-
-      const handle = event.currentTarget
-      const pointerId = event.pointerId
-      const scale = browserUiScale(handle)
-      const startY = event.clientY
-      const startHeight = consoleState.$height.get()
-      const previousCursor = document.body.style.cursor
-      const previousUserSelect = document.body.style.userSelect
-      let active = true
-
-      handle.setPointerCapture?.(pointerId)
-
-      document.body.style.cursor = 'row-resize'
-      document.body.style.userSelect = 'none'
-      // The webview above the console must not swallow the gesture.
-      const releaseGuests = guardGuestPointers()
-
-      // pointermove outpaces 60fps and each setHeight reflows the webview +
-      // console split, so coalesce to one apply per frame (commits on cleanup).
-      const resize = rafCoalesce((height: number) => consoleState.setHeight(height))
-
-      const handleMove = (moveEvent: PointerEvent) => {
-        if (!active) {
-          return
-        }
-
-        resize.push(clampConsoleHeight(startHeight + (startY - moveEvent.clientY) / scale))
-      }
-
-      const cleanup = () => {
-        if (!active) {
-          return
-        }
-
-        active = false
-        resize.finish()
-        releaseGuests()
-        document.body.style.cursor = previousCursor
-        document.body.style.userSelect = previousUserSelect
-        handle.releasePointerCapture?.(pointerId)
-        window.removeEventListener('pointermove', handleMove, true)
-        window.removeEventListener('pointerup', cleanup, true)
-        window.removeEventListener('pointercancel', cleanup, true)
-        window.removeEventListener('blur', cleanup)
-        handle.removeEventListener('lostpointercapture', cleanup)
-      }
-
-      window.addEventListener('pointermove', handleMove, true)
-      window.addEventListener('pointerup', cleanup, true)
-      window.addEventListener('pointercancel', cleanup, true)
-      window.addEventListener('blur', cleanup)
-      handle.addEventListener('lostpointercapture', cleanup)
-    },
-    [consoleState]
-  )
+  const startConsoleResize = usePreviewConsoleResize(consoleState)
 
   const annotateGuest = useCallback(() => createPreviewAnnotateGuest(webviewRef.current), [])
 
@@ -887,6 +815,11 @@ export function PreviewPane({
       // Show progress during the reach probe, before `did-start-loading` can fire.
       setLoading(true)
       const onError = (error: unknown) => {
+        // Superseded, or stopped by the user: the load that replaced it, or Stop, owns the state now.
+        if (steer.signal.aborted) {
+          return
+        }
+
         setLoadError({ description: error instanceof Error ? error.message : copyRef.current.unreachableDescription, url })
         setLoading(false)
       }
@@ -897,15 +830,33 @@ export function PreviewPane({
         }
       }
 
-      // Only typed addresses still need the remote loopback check.
-      if (source === 'address') {
+      if (source === 'address' && tabId) {
+        noteUserTouch(tabId)
+      }
+
+      // A target is loadable as it is, unless it was saved: then it needs its forward again.
+      if (source === 'address' || needsForward(url)) {
         void reachablePreviewUrl(url).then(load, onError)
       } else {
         load(url)
       }
     },
-    []
+    [tabId]
   )
+
+  /** Leaves what has loaded so far on screen, and the address of the page really there. */
+  const stopLoading = useCallback(() => {
+    steerRef.current?.abort()
+
+    try {
+      webviewRef.current?.stop?.()
+    } catch {
+      // Not attached yet: its first load has not begun.
+    }
+
+    setLoading(false)
+    setCurrentUrl(guestPage(webviewRef.current).url || 'about:blank')
+  }, [])
 
   const goBack = useCallback(() => stepHistory(webviewRef.current, 'back'), [])
   const goForward = useCallback(() => stepHistory(webviewRef.current, 'forward'), [])
@@ -1113,6 +1064,12 @@ export function PreviewPane({
       return
     }
 
+    const pagesOwner = () => recentPagesOwnerOfTab(ownerSessionIdRef.current, tabId)
+
+    if (tabId) {
+      noteTabOpened(tabId, initialUrl)
+    }
+
     // A browser host has no `<webview>` tag: past the guard above, this is
     // exactly `usesBrowserIframe`, so the iframe mounts instead.
     if (!hostHas('webviewPreview')) {
@@ -1120,6 +1077,7 @@ export function PreviewPane({
         host,
         navigationRef,
         onError: url => setLoadError({ description: copyRef.current.unreachableDescription, url }),
+        onLoaded: tabId ? visitRecorder(tabId, pagesOwner).land : undefined,
         setCurrentUrl,
         setLoading,
         url: initialUrl
@@ -1131,11 +1089,14 @@ export function PreviewPane({
     webview.className = 'flex h-full w-full flex-1 bg-white'
     // Per-profile cookie jar so one profile's in-app sign-ins never land in another's jar (#150283 P1-3).
     webview.setAttribute('partition', previewPartitionForTab(ownerSessionIdRef.current, tabId))
-    webview.setAttribute('src', initialUrl)
+    startGuestAt(webview, initialUrl, $previewTabs.get().find(tab => tab.id === tabId)?.connectionId)
     webview.setAttribute('webpreferences', 'contextIsolation=yes,nodeIntegration=no,sandbox=yes')
+    // Without it `window.open` is null before anyone is asked. What actually opens is decided in the
+    // main process, per real click (electron/preview-guest-popups.ts).
+    webview.setAttribute('allowpopups', '')
 
     // The guest preload (main.ts installs it on this partition) forwards a
-    // clicked `_blank` anchor here. Admission is our side of the contract —
+    // Ctrl/Cmd+Shift-clicked link here. Admission is our side of the contract —
     // http/https only, so a guest page can never reach the local-file
     // opener — and the open itself goes through the audited
     // `hermes:openExternal` channel, never a popup side effect.
@@ -1362,6 +1323,8 @@ export function PreviewPane({
     webview.addEventListener('devtools-opened', onDevToolsOpened)
     webview.addEventListener('did-fail-load', onFail)
     const stopWatchingDocument = watchPreviewDocumentLifecycle(webview, tabId)
+    const stopWatchingUse = watchPreviewPageUse(webview, tabId)
+    const stopWatchingVisits = watchVisitedPages(webview, tabId, pagesOwner)
     webview.addEventListener('did-navigate', onNavigate)
     webview.addEventListener('did-navigate-in-page', onNavigate)
     webview.addEventListener('did-start-loading', onStart)
@@ -1395,6 +1358,8 @@ export function PreviewPane({
       webview.removeEventListener('devtools-opened', onDevToolsOpened)
       webview.removeEventListener('did-fail-load', onFail)
       stopWatchingDocument()
+      stopWatchingUse()
+      stopWatchingVisits()
       webview.removeEventListener('did-navigate', onNavigate)
       webview.removeEventListener('did-navigate-in-page', onNavigate)
       webview.removeEventListener('did-start-loading', onStart)
@@ -1431,8 +1396,13 @@ export function PreviewPane({
     consoleState.reset()
     setHistory({ back: false, forward: false })
     setCurrentUrl(nextUrl)
+
+    if (tabId) {
+      noteTabOpened(tabId, nextUrl)
+    }
+
     navigateTo(nextUrl, 'target')
-  }, [consoleState, isRemoteHtml, isWebPreview, navigateTo, target.url])
+  }, [consoleState, isRemoteHtml, isWebPreview, navigateTo, tabId, target.url])
 
   return (
     <aside
@@ -1509,6 +1479,7 @@ export function PreviewPane({
             commentCount={annotate.stack.pins.length}
             consoleOpen={consoleOpen}
             devToolsOpen={devtoolsOpen}
+            failed={Boolean(loadError)}
             loading={loading}
             onBack={goBack}
             onClose={onClose}
@@ -1523,9 +1494,11 @@ export function PreviewPane({
                 : () => popOutBrowserTab(tabId)
             }
             onReload={reloadPreview}
+            onStop={stopLoading}
             onToggleAnnotate={toggleAnnotate}
             onToggleConsole={() => consoleState.setOpen(open => !open)}
             onToggleDevTools={toggleDevTools}
+            pagesOwner={recentPagesOwnerOfTab(sessionId, tabId)}
             tabId={tabId}
             url={currentUrl}
           />
@@ -1559,11 +1532,7 @@ export function PreviewPane({
               target={target}
             />
           )}
-          {isBlankPage && (
-            <div className="absolute inset-0 grid bg-background">
-              <PanelEmpty description={copy.blankPageBody} icon="globe" />
-            </div>
-          )}
+          {isBlankPage && <PreviewStartPage onOpen={navigateTo} owner={recentPagesOwnerOfTab(sessionId, tabId)} />}
           {isWebPreview && loadError && (
             <PreviewLoadError
               consoleOpen={consoleOpen}

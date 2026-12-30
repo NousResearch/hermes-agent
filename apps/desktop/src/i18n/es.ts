@@ -670,7 +670,8 @@ export const esOverrides = {
       profiles: 'Perfiles',
       session: 'Sesión',
       navigation: 'Navegación',
-      view: 'Vista'
+      view: 'Vista',
+      editor: 'Editor de archivos (teclas fijas)'
     },
     actions: {
       'keybinds.openPanel': 'Abrir atajos de teclado',
@@ -780,7 +781,16 @@ export const esOverrides = {
       'composer.slash': 'Paleta de comandos slash',
       'composer.help': 'Ayuda rápida',
       'composer.history': 'Recorrer popover / historial',
-      'composer.cancel': 'Cerrar popover · cancelar ejecución'
+      'composer.cancel': 'Cerrar popover · cancelar ejecución',
+      'editor.save': 'Guardar archivo',
+      'editor.comment': 'Comentar o descomentar líneas',
+      'editor.indent': 'Aumentar sangría',
+      'editor.outdent': 'Reducir sangría',
+      'editor.moveLine': 'Mover línea arriba / abajo',
+      'editor.deleteLine': 'Eliminar línea',
+      'editor.undo': 'Deshacer',
+      'editor.redo': 'Rehacer',
+      'editor.cancel': 'Cancelar edición'
     }
   },
   findInPage: {
@@ -5310,6 +5320,9 @@ export const esOverrides = {
     diskChangedTitle: 'Archivo cambiado en el disco',
     diskChangedBody:
       'Este archivo cambió desde que lo abriste. ¿Quieres sobrescribirlo con tu versión o descartar tus cambios y recargar?',
+    diskChangedKeepBoth:
+      'Hermes u otro programa cambió este archivo mientras lo editabas. Los cambios están en lugares distintos, así que puedes conservar ambos.',
+    keepBoth: 'Conservar ambos',
     overwrite: 'Sobrescribir',
     discardReload: 'Descartar y recargar',
     console: {

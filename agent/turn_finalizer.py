@@ -861,6 +861,7 @@ def finalize_turn(
     if isinstance(final_response, str):
         final_response = _sanitize_surrogates(final_response)
 
+    _compressor_prompt_tokens = getattr(agent.context_compressor, "last_prompt_tokens", 0)
     result = {
         "final_response": final_response,
         "last_reasoning": _last_turn_reasoning(messages),
@@ -885,9 +886,8 @@ def finalize_turn(
         **{key: getattr(agent, f"session_{key}") for key in _SESSION_TOKEN_KEYS},
         # Gateway SessionEntry persists an API reading, never the preflight display seed.
         "last_prompt_tokens": (
-            getattr(agent.context_compressor, "last_real_prompt_tokens", agent.context_compressor.last_prompt_tokens)
-            if getattr(agent.context_compressor, "last_prompt_tokens", 0) > 0
-            else getattr(agent.context_compressor, "last_prompt_tokens", 0)
+            getattr(agent.context_compressor, "last_real_prompt_tokens", _compressor_prompt_tokens)
+            if _compressor_prompt_tokens > 0 else _compressor_prompt_tokens
         ) or 0,
         **{key: getattr(agent, f"session_{key}") for key in _SESSION_COST_KEYS},
         # Requested service tier, for billing audits (`hermes -z --usage-file`).

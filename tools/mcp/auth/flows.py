@@ -243,11 +243,14 @@ _reserved_sockets: dict[int, socket.socket] = {}
 _MAX_RESERVED_SOCKETS = 8
 
 
-def _bind_reserved(port: int) -> int | None:
+def _bind_reserved(port: int, *, reuse: bool = False) -> int | None:
     """Bind ``127.0.0.1:port`` (0 = ephemeral) and park it until the waiter adopts it; None if taken.
     The cap evicts ephemeral parks only: losing a pinned CIMD port (the only ones the published
-    document declares) mid-flow would reopen the race."""
+    document declares) mid-flow would reopen the race. *reuse* is for a port that listens at once: a parked
+    one must refuse a sibling, but a repeat sign-in must get past the last one's TIME_WAIT."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if reuse:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         sock.bind(("127.0.0.1", port))
     except OSError:
@@ -272,6 +275,14 @@ def _reserve_callback_port() -> int:
     if port is None:
         raise OSError("failed to bind an ephemeral OAuth callback port")
     return port
+
+def _listen_before_redirect(port: int) -> None:
+    """Accept connections on the callback port before the user sees the authorization URL. A provider that
+    needs no click redirects at once, and the waiter only starts listening after the browser call returned.
+    Early callbacks queue on the socket the waiter adopts. A port already taken is reported by the waiter."""
+    if port and (port in _reserved_sockets or _bind_reserved(port, reuse=True) is not None):
+        _reserved_sockets[port].listen()
+
 
 def _stdin_is_console() -> bool:
     """A human can type on stdin. ``isatty()`` alone is wrong on Windows: the CRT reports True for
@@ -593,11 +604,13 @@ def _make_redirect_handler(port: int, redirect_uri: str | None = None, redirect_
             state_sink["expected"] = _parse_redirect_query(urlparse(authorization_url).query)["state"]
         dashboard_flow = get_dashboard_oauth_flow()
         if dashboard_flow is not None:
+            _listen_before_redirect(port)
             await dashboard_flow.publish_authorization_url(authorization_url)
             return
         _raise_if_non_interactive(
             "MCP OAuth requires browser authorization but no interactive session is available (non-interactive/background context)."
         )
+        _listen_before_redirect(port)
         _announce_authorization_url(authorization_url, port, redirect_uri, redirect_host)
 
     return _redirect_handler
@@ -1088,6 +1101,16 @@ def _device_oauth_metadata_cls():
         _DEVICE_OAUTH_METADATA_CLS = DeviceOAuthMetadata
     return _DEVICE_OAUTH_METADATA_CLS
 
+
+def device_only_metadata(response) -> Any:
+    """The document of a server that offers device login and no ``authorization_endpoint``, which the SDK's
+    model refuses; None for anything else."""
+    try:
+        return _device_oauth_metadata_cls().model_validate_json(response.content)
+    except ValueError:
+        return None
+
+
 async def _discover(client, provider):
     from mcp.client.auth.exceptions import OAuthFlowError  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from mcp.client.auth.utils import (  # health: allow PLC0415 -- keep mcp SDK lazy on startup
@@ -1131,11 +1154,11 @@ async def _discover(client, provider):
     failures = []
     for auth_server_url in servers:
         try:
-            metadata = await _device_metadata(client, context.server_url, auth_server_url)
+            metadata, server = await _device_metadata(client, context.server_url, auth_server_url)
         except (RuntimeError, OAuthFlowError, ValueError) as exc:
             failures.append((auth_server_url, exc))
             continue
-        context.auth_server_url = auth_server_url
+        context.auth_server_url = server
         context.oauth_metadata = metadata
         provider._hermes_metadata_label()
         return
@@ -1147,30 +1170,96 @@ async def _discover(client, provider):
     )
 
 
-async def _device_metadata(client, server_url, auth_server_url):
+def _origin(url) -> tuple[str, str | None, int | None]:
+    """Scheme, host and port of *url*, with the scheme's default port filled in and any userinfo left out."""
+    parts = urlparse(str(url))
+    port = parts.port if parts.port is not None else {"http": 80, "https": 443}.get(parts.scheme)
+    return parts.scheme, parts.hostname, port
+
+
+def _endpoints_on_issuer_origin(metadata) -> bool:
+    """Whether every endpoint a device login or a later refresh uses is on the origin of the document's own issuer."""
+    endpoints = (getattr(metadata, f"{name}_endpoint") for name in ("token", "registration", "device_authorization"))
+    return all(_origin(url) == _origin(metadata.issuer) for url in endpoints if url)
+
+
+async def _named_issuer_metadata(client, server_url, metadata, document_url):
+    """``(metadata, server)`` to use when no protected-resource metadata exists and the MCP host served
+    *metadata*. An issuer on another origin is the server the client gets bound to, so the endpoints must be
+    that issuer's: they are on its origin, or its own document lists them (Google's token host differs from its
+    issuer). *server* is the named issuer once its own document was read and accepted, else None: that document
+    may name only the origin of a path-scoped server (``metadata_issued_by_origin``)."""
     from mcp.client.auth.exceptions import OAuthFlowError  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from mcp.client.auth.utils import build_oauth_authorization_server_metadata_discovery_urls  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    from tools.mcp.connection import sdk_httpx  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    named, issuer, served_from = str(metadata.issuer), _origin(metadata.issuer), _origin(document_url)
+    if issuer == served_from:
+        return metadata, None
+    mismatch = f"Authorization server metadata issuer mismatch: {document_url.copy_with(userinfo=b'')} names {named}"
+    if served_from[0] == "https" != issuer[0]:
+        raise OAuthFlowError(f"{mismatch}, which does not use https")
+    if _endpoints_on_issuer_origin(metadata):
+        if metadata.authorization_endpoint and _origin(metadata.authorization_endpoint) != issuer:
+            # Device login never opens it, but it would be saved, and a browser sign-in can start from saved metadata.
+            metadata = metadata.model_copy(update={"authorization_endpoint": None})
+        return metadata, None
+    httpx, reason = sdk_httpx(), "No OAuth authorization server metadata found"
+    for url in build_oauth_authorization_server_metadata_discovery_urls(named, server_url):
+        try:
+            response = await client.get(url)
+        except httpx.HTTPError:
+            reason = "OAuth metadata network request failed; check the connection and try again"
+            continue
+        if response.status_code == 404:
+            continue
+        try:
+            own = _device_metadata_from(response, named)
+            _require_device_grant(own)
+            return own, named
+        except (RuntimeError, OAuthFlowError) as exc:
+            reason = str(exc)
+        except ValueError:  # a validation error quotes the whole document
+            reason = "OAuth metadata has invalid fields"
+    raise OAuthFlowError(f"{mismatch} with endpoints on another host, and that issuer's own metadata "
+                         f"could not be used: {reason}")
+
+
+def _device_metadata_from(response, auth_server_url):
+    """The device-login metadata in *response*, which must name *auth_server_url* as its issuer when given."""
+    from mcp.client.auth.exceptions import OAuthFlowError  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from tools.mcp.auth.coordinator import entra_issuer_template_matches, metadata_issued_by_origin  # health: allow PLC0415 -- keep mcp SDK lazy on startup
-    DeviceOAuthMetadata = _device_oauth_metadata_cls()
+    data = _payload(response, "OAuth metadata")
+    if not data.get("device_authorization_endpoint"):
+        raise RuntimeError("Server does not advertise device authorization; use --flow browser if supported")
+    metadata = _device_oauth_metadata_cls().model_validate(data)
+    expected = auth_server_url.rstrip("/") if auth_server_url else auth_server_url
+    if expected and not metadata_issued_by_origin(metadata, expected, response):
+        if (
+            str(metadata.issuer).rstrip("/") != expected
+            and not entra_issuer_template_matches(metadata, expected)
+        ):
+            raise OAuthFlowError(f"Authorization server metadata issuer mismatch: {metadata.issuer} != {expected}")
+    return metadata
+
+
+def _require_device_grant(metadata) -> None:
+    grants = metadata.grant_types_supported
+    if grants is not None and DEVICE_GRANT not in grants:
+        raise RuntimeError("Server does not advertise the device_code grant")
+
+
+async def _device_metadata(client, server_url, auth_server_url):
+    """``(metadata, server)``: *server* is the advertised server, or the named issuer whose own document was read."""
+    from mcp.client.auth.utils import build_oauth_authorization_server_metadata_discovery_urls  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     for url in build_oauth_authorization_server_metadata_discovery_urls(auth_server_url, server_url):
         response = await client.get(url)
         if response.status_code == 404:
             continue
-        data = _payload(response, "OAuth metadata")
-        if not data.get("device_authorization_endpoint"):
-            raise RuntimeError("Server does not advertise device authorization; use --flow browser if supported")
-        metadata = DeviceOAuthMetadata.model_validate(data)
-        expected = auth_server_url.rstrip("/") if auth_server_url else auth_server_url
-        if expected and not metadata_issued_by_origin(metadata, expected, response):
-            if (
-                str(metadata.issuer).rstrip("/") != expected
-                and not entra_issuer_template_matches(metadata, expected)
-            ):
-                raise OAuthFlowError(f"Authorization server metadata issuer mismatch: {metadata.issuer} != {expected}")
-        grants = metadata.grant_types_supported
-        if grants is not None and DEVICE_GRANT not in grants:
-            raise RuntimeError("Server does not advertise the device_code grant")
-        return metadata
+        metadata, server = _device_metadata_from(response, auth_server_url), auth_server_url
+        if not auth_server_url:
+            metadata, server = await _named_issuer_metadata(client, server_url, metadata, response.url)
+        _require_device_grant(metadata)
+        return metadata, server
     raise RuntimeError("No OAuth authorization server metadata found")
 
 
@@ -1311,30 +1400,39 @@ async def login_device(name, server_url, oauth_config):
         token_user_agent=cfg.get("user_agent"),
     )
     httpx = sdk_httpx()
+    read_from: list[str] = []
+
+    async def _remember_url(response) -> None:
+        read_from.append(str(response.url))
+
     try:
-        async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+        async with httpx.AsyncClient(timeout=10, follow_redirects=False,
+                                     event_hooks={"response": [_remember_url]}) as client:
             await _discover(client, provider)
+            provider._hermes_metadata_served_from = read_from[-1]  # it stops at the document it accepts
             await _register(client, provider, cfg)
             tokens = await _authorize(client, provider, cfg)
     except (ValueError, TypeError, KeyError):
         raise RuntimeError("Device OAuth response has invalid fields") from None
     except httpx.HTTPError:
         raise RuntimeError("Device OAuth network request failed") from None
-    previous = storage.snapshot()
-    try:
-        if provider.context.client_info is not None:
-            await storage.set_client_info(provider.context.client_info)
-        if provider.context.oauth_metadata is not None:
-            known, server = provider._hermes_metadata_label()
-            storage.save_oauth_metadata(provider.context.oauth_metadata, server=server, known=known)
-        bind_issuer_from_context(provider.context)  # as the browser flow does: a refresh checks the issuer first
-        await storage.set_tokens(tokens)
-        if not provider._hermes_configured_client_refused:
-            bind_configured_client(provider.context, cfg.get("client_id"), provider._hermes_discovered_issuer(),
-                                   secret=cfg.get("client_secret"))
-    except OSError:
-        storage.restore(previous)
-        raise
+    with storage._binding_lock():  # a provider that is discovering metadata sees all of the new sign-in or none
+        previous = storage.snapshot()
+        try:
+            if provider.context.client_info is not None:
+                await storage.set_client_info(provider.context.client_info)
+            if provider.context.oauth_metadata is not None:
+                known, server = provider._hermes_metadata_label()
+                storage.save_oauth_metadata(provider.context.oauth_metadata, server=server, known=known,
+                                            served_from=provider._hermes_metadata_served_from)
+            bind_issuer_from_context(provider.context)  # as the browser flow does: a refresh checks the issuer first
+            await storage.set_tokens(tokens)
+            if not provider._hermes_configured_client_refused:
+                bind_configured_client(provider.context, cfg.get("client_id"), provider._hermes_discovered_issuer(),
+                                       secret=cfg.get("client_secret"))
+        except OSError:
+            storage.restore(previous)
+            raise
     get_manager().evict(name)
 
 

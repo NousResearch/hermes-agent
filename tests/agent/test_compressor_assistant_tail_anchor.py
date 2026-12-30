@@ -4,21 +4,21 @@ handoff block in the slot where the user had just been reading the
 assistant's actual reply, because the previously-visible reply got
 rolled into the compaction summary by the token-budget tail walk.
 
-The fix adds ``_ensure_last_assistant_message_in_tail`` — a mirror of
-the existing ``_ensure_last_user_message_in_tail`` (#10896 anchor) —
+The fix adds the planner's assistant anchor (``_cut_planner._assistant_anchored_cut``)
+— a mirror of the user anchor (``_user_anchored_cut``, #10896) —
 that pulls ``cut_idx`` back to include the most recent assistant
 message with non-empty text content, with the standard tool-group
 realignment so we don't orphan a ``tool_call`` / ``tool_result`` pair.
 
 Pinned here:
 
-* ``TestFindLastAssistantMessageIdx`` — pure helper contract:
+* ``TestFindLastAssistantMessageIdx`` — ``cut_plan.find_last_assistant_idx`` contract:
   finds the most recent **content-bearing** assistant message,
   skips tool-call-only stubs, falls back to "any assistant" only
   when no content-bearing reply exists in the compressible region,
   honours ``head_end``, returns -1 when there's no assistant at all.
 
-* ``TestEnsureLastAssistantMessageInTail`` — direct: walks
+* ``TestEnsureLastAssistantMessageInTail`` — ``_assistant_anchored_cut`` direct: walks
   ``cut_idx`` back when the last reply is in the compressed middle,
   is a no-op when it's already in the tail, never crosses
   ``head_end``, re-aligns through tool groups.
@@ -47,6 +47,22 @@ from unittest.mock import patch
 
 import pytest
 
+from agent.compaction._cut_planner import _assistant_anchored_cut
+from agent.compaction.context_compressor import ContextCompressor
+from agent.compaction.cut_plan import find_last_assistant_idx
+
+
+def _last_assistant(messages, head_end):
+    return find_last_assistant_idx(messages, head_end, is_summary=ContextCompressor._is_context_summary_message)
+
+
+def _assistant_anchor(messages, cut_idx, head_end):
+    return _assistant_anchored_cut(
+        messages, cut_idx, head_end, lambda i: 0, allow_split_turn=False, soft_ceiling=0,
+        is_summary=ContextCompressor._is_context_summary_message,
+    )
+
+
 @pytest.fixture()
 def compressor():
     """ContextCompressor with mocked deps and a tight tail budget so
@@ -67,7 +83,7 @@ def compressor():
         return c
 
 # ---------------------------------------------------------------------------
-# Helper: _find_last_assistant_message_idx
+# Helper: find_last_assistant_idx
 # ---------------------------------------------------------------------------
 
 class TestFindLastAssistantMessageIdx:
@@ -85,9 +101,7 @@ class TestFindLastAssistantMessageIdx:
                                           "arguments": "{}"}}]},
             {"role": "tool", "content": "result", "tool_call_id": "c1"},
         ]
-        assert compressor._find_last_assistant_message_idx(
-            messages, head_end=0
-        ) == 2
+        assert _last_assistant(messages, 0) == 2
 
     def test_multimodal_text_block_counts(self, compressor):
         """An assistant with multimodal list-content carrying a text
@@ -98,7 +112,7 @@ class TestFindLastAssistantMessageIdx:
             {"role": "assistant",
              "content": [{"type": "text", "text": "hello"}]},
         ]
-        idx = compressor._find_last_assistant_message_idx(messages, head_end=0)
+        idx = _last_assistant(messages, 0)
         assert idx == 1
 
     def test_respects_head_end_lower_bound(self, compressor):
@@ -111,11 +125,11 @@ class TestFindLastAssistantMessageIdx:
         ]
         # head_end=2 means the compressible region starts at index 2;
         # the assistant at index 1 is in the head and must be skipped.
-        idx = compressor._find_last_assistant_message_idx(messages, head_end=2)
+        idx = _last_assistant(messages, 2)
         assert idx == -1
 
 # ---------------------------------------------------------------------------
-# Helper: _ensure_last_assistant_message_in_tail
+# Helper: _assistant_anchored_cut
 # ---------------------------------------------------------------------------
 
 class TestEnsureLastAssistantMessageInTail:
@@ -126,16 +140,14 @@ class TestEnsureLastAssistantMessageInTail:
             {"role": "user", "content": "q2"},
         ]
         # cut_idx=1 means tail starts at index 1 — the reply is already in tail.
-        new_cut = compressor._ensure_last_assistant_message_in_tail(
-            messages, cut_idx=1, head_end=0
-        )
+        new_cut = _assistant_anchor(messages, 1, 0)
         assert new_cut == 1
 
     def test_re_aligns_through_preceding_tool_group(self, compressor):
         """When the anchored assistant is preceded by a
         tool_call/result group, ``_align_boundary_backward`` must pull
         ``cut_idx`` even further back so the group isn't split — same
-        guarantee as ``_ensure_last_user_message_in_tail``."""
+        guarantee as the user anchor."""
         messages = [
             {"role": "user", "content": "q1"},
             {"role": "assistant", "content": None,
@@ -150,9 +162,7 @@ class TestEnsureLastAssistantMessageInTail:
         # back to 3, then _align_boundary_backward sees the preceding
         # tool group and pulls further back to 1 (before the assistant
         # with tool_calls).
-        new_cut = compressor._ensure_last_assistant_message_in_tail(
-            messages, cut_idx=4, head_end=0
-        )
+        new_cut = _assistant_anchor(messages, 4, 0)
         assert new_cut <= 3
         # The tool_call assistant (1) and its tool_result (2) must NOT
         # be split: either both in compressed region or both in tail.
@@ -437,7 +447,7 @@ class TestFindLastUserMessageIdxSkipsSummaryMarker:
     when the head ends in an assistant/tool message (see the summary-role
     selection in ``compress``). ``_find_last_user_message_idx`` must NOT treat
     that banner as the latest user turn — otherwise, on a resumed or
-    multi-compaction session, ``_ensure_last_user_message_in_tail`` anchors the
+    multi-compaction session, the planner's user anchor anchors the
     tail to the summary and rolls the genuine last user message into the next
     compaction, re-triggering the active-task loss the anchor exists to prevent.
     (Salvaged from #36626 / issue #36624.)

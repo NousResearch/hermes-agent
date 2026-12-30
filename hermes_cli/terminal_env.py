@@ -218,13 +218,17 @@ def apply_legacy_sudo_password(
 _SESSION_CWD_CLAIM: Optional[str] = None
 
 
+def local_backend_active() -> bool:
+    return (os.environ.get("TERMINAL_ENV") or "local") == "local"
+
+
 def claim_session_cwd(path: str) -> None:
     """Publish *path* as ``TERMINAL_CWD``; claim it while the backend is local and no gateway runner lives here.
     Any other backend keeps main's plain write, so the next bridge restores its configured folder."""
     global _SESSION_CWD_CLAIM
     import sys
     os.environ["TERMINAL_CWD"] = path
-    if ((os.environ.get("TERMINAL_ENV") or "local") == "local"
+    if (local_backend_active()
             and getattr(sys.modules.get("gateway.run"), "_gateway_runner_ref", lambda: None)() is None):
         _SESSION_CWD_CLAIM = path
 

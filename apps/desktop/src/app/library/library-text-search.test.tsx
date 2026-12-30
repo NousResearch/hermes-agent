@@ -97,6 +97,7 @@ it('reads listed text files only when asked, from their own machine, and opens w
   expect(reads).toEqual([])
 
   fireEvent.click(start)
+  expect(window.document.activeElement?.textContent).toBe('Stop')
   expect(await screen.findByText('Searched 4 text files.')).toBeTruthy()
   expect(window.document.activeElement?.textContent).toBe('Search again')
   expect(reads.map(fileOf).sort()).toEqual(['/out/brief.md', '/out/gone.md', '/out/huge.log.txt'])

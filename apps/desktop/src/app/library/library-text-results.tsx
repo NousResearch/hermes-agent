@@ -1,4 +1,5 @@
 import { useRef } from 'react'
+import { flushSync } from 'react-dom'
 
 import { Button } from '@/components/ui/button'
 import { PathText } from '@/components/ui/path-text'
@@ -30,9 +31,10 @@ export function LibraryTextResults({ chats, onOpen, search, tab }: LibraryTextRe
   const actionRef = useRef<HTMLButtonElement>(null)
 
   const begin = () => {
-    search.start()
-    // The pressed button is replaced by the results' own; keep a keyboard user's place on it.
-    requestAnimationFrame(() => actionRef.current?.focus({ preventScroll: true }))
+    // The pressed button is replaced by the results' own; keep a keyboard user's place on it. Render
+    // first so focus moves within the press, never a frame later when it could land on the page.
+    flushSync(() => search.start())
+    actionRef.current?.focus({ preventScroll: true })
   }
 
   if (!phrase || (tab !== 'all' && tab !== 'file') || (!available && !scan)) {

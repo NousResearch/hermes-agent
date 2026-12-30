@@ -49,6 +49,50 @@ function renderPage(subpage: string) {
   )
 }
 
+describe.each([true, false])('right sidebar window setting (portal: %s)', portal => {
+  const label = 'Expand window for right sidebar'
+  const key = 'hermes.desktop.expandWindowForRightSidebar.v1'
+  const search = () => appearanceSearchEntries(en, 'en', portal).find(entry => entry.label === label)
+
+  beforeEach(() => {
+    $shellChoice.set(portal)
+    vi.stubGlobal('hermesDesktop', { windowControls: { setRightPaneWidth: vi.fn() } })
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    delete window.document.documentElement.dataset.hermesDesktopHost
+    window.localStorage.removeItem(key)
+  })
+
+  it('offers a searchable, device-local opt-in and persists both choices', () => {
+    renderPage(portal ? 'general' : 'window-layout')
+    const toggle = screen.getByRole('switch', { name: label })
+    expect(search()?.target.subpage).toBe('window-layout')
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    expect(window.localStorage.getItem(key)).toBeNull()
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    expect(window.localStorage.getItem(key)).toBe('true')
+    fireEvent.click(toggle)
+    expect(window.localStorage.getItem(key)).toBe('false')
+  })
+
+  it('omits the switch and search result from the Webapp', () => {
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    renderPage(portal ? 'general' : 'window-layout')
+    expect(screen.queryByText(label)).toBeNull()
+    expect(search()).toBeUndefined()
+  })
+
+  it('does not offer a setting without the native resize method', () => {
+    vi.stubGlobal('hermesDesktop', { windowControls: {} })
+    renderPage(portal ? 'general' : 'window-layout')
+    expect(screen.queryByText(label)).toBeNull()
+    expect(search()).toBeUndefined()
+  })
+})
+
 describe('Appearance page search', () => {
   it('searches every subpage and labels a hit with the page it lives on', () => {
     renderPage('typography')

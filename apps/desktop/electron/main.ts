@@ -757,7 +757,7 @@ import { bindWindowChromeEvents } from './window-chrome-events'
 import { appliedPrimaryWindowRoute, WindowConnectionRouteRegistry } from './window-connection-route'
 import { registerWindowControlIpc, windowControlState } from './window-controls'
 import { revealAction, shouldFocusToTakeKeyboard } from './window-focus-policy'
-import { isAppSized, registerWindowSizing } from './window-growth'
+import { isAppSized, isUserMaximized, placedBounds, registerWindowSizing } from './window-growth'
 import { windowMenuTemplate } from './window-menu'
 import { createWindowOpenHandler } from './window-open-policy'
 import { installWindowRendererLifecycle } from './window-renderer-lifecycle'
@@ -3182,7 +3182,7 @@ function persistWindowState() {
   }
 
   try {
-    const { x, y, width, height } = mainWindow.getNormalBounds()
+    const { x, y, width, height } = placedBounds(mainWindow)
     fs.mkdirSync(path.dirname(DESKTOP_WINDOW_STATE_PATH), { recursive: true })
     writeFileAtomic(
       DESKTOP_WINDOW_STATE_PATH,
@@ -3192,7 +3192,7 @@ function persistWindowState() {
           y,
           width,
           height,
-          isMaximized: mainWindow.isMaximized(),
+          isMaximized: isUserMaximized(mainWindow),
           boundsCapturedFullScreen: mainWindow.isFullScreen()
         },
         null,
@@ -11170,7 +11170,7 @@ function nextInstanceBounds(source: BrowserWindow | null = focusedAppWindow() ||
     displays
   )
 
-  const base = source && !source.isDestroyed() ? source.getBounds() : null
+  const base = source && !source.isDestroyed() ? placedBounds(source, source.getBounds()) : null
 
   return instanceWindowBounds(base, fallback, displays)
 }
@@ -11270,7 +11270,7 @@ const wakeIndicatorController = createWakeIndicatorWindowController({
   wireWindow: window => wireCommonWindowHandlers(window, zoomWiringForWindowKind('wakeIndicator'))
 })
 
-registerWindowSizing({ mainWindow: (): BrowserWindow | null => mainWindow })
+registerWindowSizing({ instanceWindows, mainWindow: (): BrowserWindow | null => mainWindow })
 registerMachineProfile()
 
 // The pet overlay: a single transparent, frameless, always-on-top window that

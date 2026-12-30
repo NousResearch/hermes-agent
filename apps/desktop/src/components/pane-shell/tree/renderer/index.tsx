@@ -22,7 +22,7 @@
 
 import { useStore } from '@nanostores/react'
 import type { ReadableAtom } from 'nanostores'
-import { type ReactNode, useEffect } from 'react'
+import { type ReactNode, useEffect, useRef } from 'react'
 
 import { useLayoutEditHotkey } from '../../edit-mode'
 import { publishWorkspaceGeometry } from '../../geometry'
@@ -35,6 +35,7 @@ import { TreeEditBar } from './edit-bar'
 import { FloatingPanes } from './floating-panes'
 import { KeepAlivePanes } from './keep-alive-panes'
 import { NarrowOverlays } from './narrow-overlays'
+import { RightPaneChanged, useRightPaneGrowth } from './right-pane-growth'
 import { TreeNode } from './tree-node'
 
 interface LayoutTreeRootProps {
@@ -56,9 +57,11 @@ export function LayoutTreeRoot({ children, titlebar = false, view = $layoutTree 
   // Publish --workspace-left/right so chrome (titlebar title) aligns to the
   // main pane's geometry in plain CSS.
   useEffect(publishWorkspaceGeometry, [])
+  const root = useRef<HTMLDivElement>(null)
+  const notify = useRightPaneGrowth(root)
 
   return (
-    <div className="portal-layout-tree relative flex min-h-0 min-w-0 flex-1" data-slot="layout-tree">
+    <div className="portal-layout-tree relative flex min-h-0 min-w-0 flex-1" data-slot="layout-tree" ref={root}>
       {/* THE SEAM INVARIANT: boundaries are drawn by the tree (one sash
           hairline per seam) — content mounted in a zone must not paint its
           own edge chrome. App components (asides, the shadcn sidebar) carry
@@ -79,20 +82,22 @@ export function LayoutTreeRoot({ children, titlebar = false, view = $layoutTree 
           display: none;
         }
       `}</style>
-      <KeepAlivePanes>
-        {tree && (
-          <TreeNode
-            bottomEdge={titlebar}
-            leftEdge={titlebar}
-            node={tree}
-            rightEdge={titlebar}
-            root
-            rootRow={tree.type === 'split' && tree.orientation === 'row'}
-            topEdge={titlebar}
-          />
-        )}
-        {tree && <NarrowOverlays />}
-      </KeepAlivePanes>
+      <RightPaneChanged value={notify}>
+        <KeepAlivePanes>
+          {tree && (
+            <TreeNode
+              bottomEdge={titlebar}
+              leftEdge={titlebar}
+              node={tree}
+              rightEdge={titlebar}
+              root
+              rootRow={tree.type === 'split' && tree.orientation === 'row'}
+              topEdge={titlebar}
+            />
+          )}
+          {tree && <NarrowOverlays />}
+        </KeepAlivePanes>
+      </RightPaneChanged>
       {tree && (
         <>
           {/* Non-tiling panes: fixed cards above the tree, outside every zone. */}

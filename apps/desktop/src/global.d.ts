@@ -161,6 +161,7 @@ declare global {
         minimize: () => void
         toggleMaximize: () => void
         close: () => void
+        setRightPaneWidth?: (widthCssPx: null | number) => Promise<boolean>
       }
       wakeIndicator?: {
         getState: () => Promise<WakeIndicatorState>

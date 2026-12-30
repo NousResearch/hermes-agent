@@ -4,6 +4,7 @@ import { isLocalGatewayTarget } from '@/lib/gateway-autostart'
 import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import { hostHas } from '@/lib/host-capabilities'
 import { isBrowserHostedDesktop } from '@/lib/platform'
+import { rightPaneWindowControl } from '@/store/expand-window-for-right-sidebar'
 import { NATIVE_NOTIFICATION_KINDS } from '@/store/native-notifications'
 import { canUseQuickEntry } from '@/store/quick-entry'
 import { $connection } from '@/store/session'
@@ -45,7 +46,8 @@ export const NATIVE_CONTROL_OFFERED = {
   /** The power-save blocker lives in the main process, likewise. */
   keepAwake: nativeControl(() => Boolean(window.hermesDesktop?.setKeepAwake)),
   /** The Marketplace is searched by the main process; the Webapp's bridge answers every query with nothing. */
-  themeMarketplace: nativeControl(() => !isBrowserHostedDesktop())
+  themeMarketplace: nativeControl(() => !isBrowserHostedDesktop()),
+  expandWindowForRightSidebar: () => Boolean(rightPaneWindowControl())
 }
 
 // Same gate as the row itself (`useGatewayAutostartShown`): a remote window never gets a hit for it.
@@ -255,6 +257,14 @@ export const SETTINGS_MANIFEST = {
       ['file browser', 'files', 'file tree', 'explorer', 'right sidebar', 'panel', 'startup'],
       'fileBrowser'
     ),
+    expandWindowForRightSidebar: {
+      ...appearanceSetting(
+        'window-layout',
+        ['resize', 'expand', 'right sidebar', 'window', 'chat width', 'right panel'],
+        'expandWindowForRightSidebar'
+      ),
+      available: NATIVE_CONTROL_OFFERED.expandWindowForRightSidebar
+    },
     edgeHoverReveal: {
       subpage: 'window-layout',
       keywords: [

@@ -76,9 +76,9 @@ _GIT_PUSH_ARGS = (r'''(?:(?>'[^']*'|"(?:[^"\\]|\\[\s\S])*")|'(?![^']*')|"(?![^"]
 
 def _join_escaped_word_chars(command: str) -> str:
     """Turn each escaped `;`/`&`/`|`, space, tab or quote into `_`, so it stays literal text inside its
-    word after normalization strips the backslash. Inside single quotes a backslash is literal, so only
-    the separators are joined there, as before."""
+    word after normalization strips the backslash. Inside single quotes a backslash is literal and quotes
+    stay; the rest is joined there too, for a script another shell reads (`ssh h 'cp x /c/Program\\ Files/'`)."""
     def join(span: re.Match) -> str:
-        chars = ';&|' if span.group(0)[0] == "'" else ';&| \t"\'`'
+        chars = ';&| \t' if span.group(0)[0] == "'" else ';&| \t"\'`'
         return re.sub(r'\\(.)', lambda m: '_' if m.group(1) in chars else m.group(0), span.group(0))
     return re.sub(r''''[^']*'|"(?:[^"\\]|\\[\s\S])*"|\\[\s\S]''', join, command)

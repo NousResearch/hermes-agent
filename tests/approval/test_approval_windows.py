@@ -546,6 +546,8 @@ class TestWindowsSystemFolderWrites:
         ("cp x C:/ProgramData/app/ -S .bak", _WIN_COPY),
         ("cp x C:/ProgramData/y -ErrorAction Stop", _WIN_COPY),
         ("cp a >log C:/Windows/", _WIN_COPY),
+        (r"ssh host 'cp x C:/Program\ Files/app/' && echo ok", _WIN_COPY),
+        (r"ssh host 'cp x C:/ProgramData/My\ App/y'", _WIN_COPY),
         ("cp backup-`date +%F`.zip C:/ProgramData/backups/", _WIN_COPY),
         ("for f in a/*; do cp dist/${f##*/} C:/ProgramData/app/; done", _WIN_COPY),
         (r"cp smile\).txt C:/ProgramData/app/", _WIN_COPY),

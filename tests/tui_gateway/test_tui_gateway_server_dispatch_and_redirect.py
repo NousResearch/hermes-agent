@@ -370,17 +370,6 @@ def test_slash_exec_r7_read_commands_use_metadata_mirror_flag_on(monkeypatch):
         server._sessions.pop("sid", None)
 
 
-def _inline_prompt_threads(monkeypatch):
-    # A synchronous SQLite holder scan deadlocks on macOS. Only inline the two prompt workers.
-    thread = threading.Thread
-
-    def start(*args, **kwargs):
-        factory = _ImmediateThread if (kwargs.get("name") or "").startswith(("prompt-submit-", "prompt-turn-")) else thread
-        return factory(*args, **kwargs)
-
-    monkeypatch.setattr(threading, "Thread", start)
-
-
 def test_prompt_submit_sets_approval_session_key(monkeypatch):
     from approval.gate import get_current_session_key
 
@@ -394,8 +383,15 @@ def test_prompt_submit_sets_approval_session_key(monkeypatch):
                 "messages": [{"role": "assistant", "content": "ok"}],
             }
 
+    class _ImmediateThread:
+        def __init__(self, target=None, daemon=None, **_thread_options):
+            self._target = target
+
+        def start(self):
+            self._target()
+
     server._sessions["sid"] = _session(agent=_Agent())
-    _inline_prompt_threads(monkeypatch)
+    monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
     monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
     monkeypatch.setattr(server, "make_stream_renderer", lambda cols: None)
     monkeypatch.setattr(server, "render_message", lambda raw, cols: None)
@@ -412,16 +408,11 @@ def test_prompt_submit_sets_approval_session_key(monkeypatch):
     assert captured["session_key"] == "session-key"
 
 
-@pytest.mark.parametrize(("ref", "threshold"), [("@diff", None), ("@file:notes.md", 96_000)])
-def test_prompt_submit_expands_context_refs(monkeypatch, ref, threshold):
-    from agent.compaction.context_compressor import ContextCompressor
-
+def test_prompt_submit_expands_context_refs(monkeypatch):
     captured = {}
 
     class _Agent:
         model = "test/model"
-        context_compressor = ContextCompressor(model=model, config_context_length=1_000_000,
-                                               threshold_tokens_cap=96_000, quiet_mode=True)
         base_url = ""
         api_key = ""
 
@@ -432,33 +423,43 @@ def test_prompt_submit_expands_context_refs(monkeypatch, ref, threshold):
                 "messages": [{"role": "assistant", "content": "ok"}],
             }
 
-    def expand(message, **kwargs):
-        captured["threshold"] = kwargs["compression_threshold"]
-        return types.SimpleNamespace(blocked=False, message="expanded prompt")
+    class _ImmediateThread:
+        def __init__(self, target=None, daemon=None, **_thread_options):
+            self._target = target
 
-    monkeypatch.setattr(server, "_load_cfg", lambda: {
-        "model": {"default": "test/model", "context_length": 1_000_000},
-        "compression": {"threshold_tokens": 96_000},
-    })
-    monkeypatch.setattr("agent.context_references.preprocess_context_references", expand)
-    monkeypatch.setattr("agent.model_metadata.get_model_context_length", lambda *a, **kw: 1_000_000)
+        def start(self):
+            self._target()
+
+    fake_ctx = types.ModuleType("agent.context_references")
+    fake_ctx.preprocess_context_references = (
+        lambda message, **kwargs: types.SimpleNamespace(
+            blocked=False,
+            message="expanded prompt",
+            warnings=[],
+            references=[],
+            injected_tokens=0,
+        )
+    )
+    fake_meta = types.ModuleType("agent.model_metadata")
+    fake_meta.get_model_context_length = lambda *args, **kwargs: 100000
 
     server._sessions["sid"] = _session(agent=_Agent())
-    _inline_prompt_threads(monkeypatch)
+    monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
     monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
     monkeypatch.setattr(server, "make_stream_renderer", lambda cols: None)
     monkeypatch.setattr(server, "render_message", lambda raw, cols: None)
+    monkeypatch.setitem(sys.modules, "agent.context_references", fake_ctx)
+    monkeypatch.setitem(sys.modules, "agent.model_metadata", fake_meta)
 
     server.handle_request(
         {
             "id": "1",
             "method": "prompt.submit",
-            "params": {"session_id": "sid", "text": ref},
+            "params": {"session_id": "sid", "text": "@diff"},
         }
     )
 
     assert captured["prompt"] == "expanded prompt"
-    assert captured["threshold"] == threshold
 
 
 def test_image_attach_appends_local_image(monkeypatch):

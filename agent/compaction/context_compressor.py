@@ -1760,9 +1760,8 @@ class ContextCompressor(
         if summary is None:
             return canonical_messages
         # The summarizer saw the originals. Preserve a recovery path for previews it replaces.
-        if budget is not None and not archive_summary_files(plan, compress_start, compress_end, self._session_id, telemetry):
-            self._last_compress_aborted = True
-            return canonical_messages
+        if budget is not None:
+            archive_summary_files(plan, compress_start, compress_end, self._session_id, telemetry)
         messages, pruned_count = self._commit_window(canonical_messages, plan, pruned_count, compress_start, compress_end)
         compressed = self._assemble_with_archive_list(messages, compress_start, compress_end, scan, summary)
         return self._finalize_compressed(compressed, canonical_messages, n_messages, spare_pending_images, pruned_count, budget)

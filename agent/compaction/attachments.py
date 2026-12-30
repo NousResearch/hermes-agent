@@ -118,7 +118,7 @@ def _matches_other_block(ref: ContextReference, block: str) -> bool:
 
 
 def _previews(index: int, row: dict[str, Any]) -> list[_Preview] | None:
-    """An empty list means no inline file. None means a preview cannot be safely replaced by a summary."""
+    """The row's inline file previews; None when the row cannot be split into the blocks it was built from."""
     if row.get("role") != "user" or not (original := _footer_parts(row.get("content"))):
         return []
     # A handoff can sit before or after the request, even in a separate text part.
@@ -235,27 +235,17 @@ def offload_file_previews(
 
 
 def archive_summary_files(rows: list[dict[str, Any]], start: int, end: int, session_id: str,
-                          telemetry: dict[str, Any]) -> bool:
-    """After summarization, give the existing archive list a pointer for each replaced preview."""
-    from tools.results import discard_archives
+                          telemetry: dict[str, Any]) -> None:
+    """After summarization, give the existing archive list a pointer for each replaced preview.
 
+    A preview that cannot be read back or saved is summarized like any other text: refusing the compaction
+    would refuse it on every later pass too, and block the chat for good."""
     changes: _Changes = {}
-    written = []
     frozen = signed_replay_span(rows)
     for i in range(start, end):
-        previews = _previews(i, rows[i])
-        if previews is None or (previews and i in frozen):
-            discard_archives(written)
-            return False
-        for file in previews:
-            saved = file.snapshot(session_id)
-            if saved is None:
-                discard_archives(written)
-                return False
-            path, pointer = saved
-            written.append(path)
-            changes.setdefault((i, file.part), []).append((file.start, file.end, pointer))
+        for file in (_previews(i, rows[i]) or []) if i not in frozen else []:
+            if saved := file.snapshot(session_id):
+                changes.setdefault((i, file.part), []).append((file.start, file.end, saved[1]))
     if changes:
         _rewrite(rows, changes)
         telemetry["file_previews_archived"] = True
-    return True

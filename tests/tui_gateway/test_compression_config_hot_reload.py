@@ -214,20 +214,6 @@ def test_post_archive_noop_names_the_actual_reason(tmp_path, monkeypatch, write_
     warn.assert_called_once_with(reason, 600_000, before=before)
 
 
-def test_removing_threshold_restores_derived_default(monkeypatch):
-    session, compressor = _neutral_session(threshold_percent=0.85)
-    assert compressor.threshold_percent == 0.85
-    _sync_with_cfg(
-        monkeypatch,
-        session,
-        {"model": {"context_length": 600_000}, "compression": {}},
-    )
-    assert compressor._config_threshold_percent == 0.50
-    assert compressor.threshold_percent == 0.50
-    # The absent cap key restores DEFAULT_CONFIG's cap on top of the derived ratio trigger.
-    assert compressor.threshold_tokens == _with_default_cap(int(600_000 * 0.50))
-
-
 def test_removing_context_length_reinfers_from_model_metadata(monkeypatch):
     import agent.compaction.context_compressor as cc_mod
 

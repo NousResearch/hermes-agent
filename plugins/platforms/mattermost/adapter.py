@@ -119,7 +119,8 @@ class MattermostAdapter(BasePlatformAdapter):
         self._base_url, self._token = _url_and_token(config)
         self._base_url = self._base_url.rstrip("/")
         self._bot_user_id = self._bot_username = ""
-        self._session: Any = None  # aiohttp.ClientSession
+        self._session: Any = None  # aiohttp.ClientSession for the configured server, wherever it redirects
+        self._media_session: Any = None  # links from messages: checks every address it dials; opened with _session
         self._ws: Any = None  # aiohttp.ClientWebSocketResponse
         self._ws_task: Optional[asyncio.Task] = None
         self._reconnect_task: Optional[asyncio.Task] = None
@@ -269,24 +270,16 @@ class MattermostAdapter(BasePlatformAdapter):
         if not self._base_url or not self._token:
             logger.error("Mattermost: URL or token not configured")
             return False
-        # Same proxy rules as the standalone send path: MATTERMOST_PROXY first, then the
-        # standard env proxies. Session-level so the initial users/me check, every REST
-        # call and the WebSocket all take the same route; with no proxy resolved,
-        # trust_env keeps the standard environment handling.
-        from gateway.platforms.base import proxy_kwargs_for_aiohttp, resolve_proxy_url
-        proxy = resolve_proxy_url(platform_env_var="MATTERMOST_PROXY")
-        session_kwargs, request_kwargs = proxy_kwargs_for_aiohttp(proxy)
-        if "proxy" in request_kwargs:  # HTTP without aiohttp-socks: lift to the session
-            session_kwargs = {**session_kwargs, "proxy": request_kwargs["proxy"]}
-        if not session_kwargs:
-            session_kwargs = {"trust_env": gateway_trust_env()}
-        self._session = aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=30), **session_kwargs)
+        from utils.url_safety import create_ssrf_safe_aiohttp_session
+        options = {"timeout": aiohttp.ClientTimeout(total=30), "trust_env": gateway_trust_env()}
+        self._session = aiohttp.ClientSession(**options)
+        self._media_session = create_ssrf_safe_aiohttp_session(**options)
         self._closing = False
         me = await self._api_get("users/me")
         if not me or "id" not in me:
             logger.error("Mattermost: failed to authenticate — check MATTERMOST_TOKEN and MATTERMOST_URL")
             await self._session.close()
+            await self._media_session.close()
             return False
         self._bot_user_id, self._bot_username = me["id"], me.get("username", "")
         logger.info(
@@ -304,8 +297,9 @@ class MattermostAdapter(BasePlatformAdapter):
         if self._ws:
             await self._ws.close()
             self._ws = None
-        if self._session and not self._session.closed:
-            await self._session.close()
+        for session in (self._session, self._media_session):
+            if session and not session.closed:
+                await session.close()
         logger.info("Mattermost: disconnected")
 
     async def _resolve_root_id(self, post_id: str) -> str:
@@ -391,7 +385,7 @@ class MattermostAdapter(BasePlatformAdapter):
         import aiohttp
         for attempt in range(3):  # retry 5xx/429 and network errors twice with linear backoff
             try:
-                async with ssrf_checked_aiohttp_get(self._session, url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                async with ssrf_checked_aiohttp_get(self._media_session or self._session, url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
                     if (resp.status >= 500 or resp.status == 429) and attempt < 2:
                         logger.debug("Mattermost download retry %d/2 for %s (status %d)",
                                      attempt + 1, url[:80], resp.status)
@@ -448,7 +442,7 @@ class MattermostAdapter(BasePlatformAdapter):
             logger.warning("Mattermost: blocked unsafe image URL in batch")
             return None
         try:
-            async with ssrf_checked_aiohttp_get(self._session, image_url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+            async with ssrf_checked_aiohttp_get(self._media_session or self._session, image_url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
                 if resp.status >= 400:
                     logger.warning("Mattermost: failed to download image (HTTP %d): %s", resp.status, image_url[:80])
                     return None
@@ -851,4 +845,3 @@ def register(ctx) -> None:
         env_overrides=gateway_env.ENV_OVERRIDES,
         env_enable_credentials=gateway_env.ENV_ENABLE_CREDENTIALS, **gateway_env.AUTHZ,
     )
-

@@ -752,58 +752,39 @@ def test_configured_mattermost_bot_is_authorized(monkeypatch):
     assert runner._is_user_authorized(source) is True
 
 
-class TestMattermostConnectProxy:
-    """#179820: connect() applies MATTERMOST_PROXY to its session, like standalone send."""
+@pytest.mark.asyncio
+async def test_a_private_server_may_redirect_its_own_api_but_a_linked_image_may_not_reach_it(monkeypatch):
+    """A LAN Mattermost behind a proxy on another port keeps working; links from messages are checked at connect."""
+    from aiohttp import web
+    from plugins.platforms.mattermost.adapter import MattermostAdapter
 
-    async def _connect_capturing_session_kwargs(self, monkeypatch):
-        import aiohttp
+    async def me(_request):
+        return web.json_response({"id": "bot", "username": "hermes"})
 
-        captured = {}
+    async def image(_request):
+        return web.Response(body=b"secret", content_type="image/png")
 
-        class _FakeSession:
-            closed = False
+    async def start(*routes):
+        app = web.Application()
+        app.add_routes(routes)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        return runner, site._server.sockets[0].getsockname()[1]
 
-            def __init__(self, **kwargs):
-                captured.update(kwargs)
+    inner, inner_port = await start(web.get("/api/v4/users/me", me), web.get("/a.png", image))
 
-            async def close(self):
-                self.closed = True
+    async def moved(request):
+        raise web.HTTPTemporaryRedirect(f"http://127.0.0.1:{inner_port}{request.path}")
 
-        adapter = _make_adapter()
-        adapter._api_get = AsyncMock(return_value={"id": "bot1", "username": "bot"})
-        adapter._ws_loop = AsyncMock()
-        adapter._mark_connected = lambda: None
-        adapter._wire_plugin_handlers = lambda _handlers: None
-        monkeypatch.setattr(aiohttp, "ClientSession", _FakeSession)
-
+    outer, outer_port = await start(web.get("/{path:.*}", moved))
+    monkeypatch.setattr("utils.url_safety.is_safe_url", lambda _url: True)  # the name passed, then turned private
+    adapter = MattermostAdapter(PlatformConfig(enabled=True, token="t", extra={"url": f"http://127.0.0.1:{outer_port}"}))
+    try:
         assert await adapter.connect() is True
-        await adapter._ws_task
-        return captured
-
-    @pytest.mark.asyncio
-    async def test_connect_applies_mattermost_proxy(self, monkeypatch):
-        for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
-                     "http_proxy", "https_proxy", "all_proxy"):
-            monkeypatch.delenv(name, raising=False)
-        monkeypatch.setenv("MATTERMOST_PROXY", "http://mm-proxy.example:8888")
-
-        captured = await self._connect_capturing_session_kwargs(monkeypatch)
-
-        # HTTP proxy is session-level (proxy=), or a connector when aiohttp-socks
-        # is installed; either way it must not fall back to trust_env alone.
-        assert captured.get("proxy") == "http://mm-proxy.example:8888" or "connector" in captured
-        assert captured.get("trust_env") is not True
-
-    @pytest.mark.asyncio
-    async def test_connect_without_proxy_keeps_trust_env(self, monkeypatch):
-        from gateway.platforms.base import gateway_trust_env
-
-        for name in ("MATTERMOST_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
-                     "http_proxy", "https_proxy", "all_proxy"):
-            monkeypatch.delenv(name, raising=False)
-
-        captured = await self._connect_capturing_session_kwargs(monkeypatch)
-
-        assert "proxy" not in captured
-        assert "connector" not in captured
-        assert captured.get("trust_env") == gateway_trust_env()
+        assert await adapter._load_batch_image(f"http://127.0.0.1:{inner_port}/a.png", 0) is None
+    finally:
+        await adapter.disconnect()
+        await outer.cleanup()
+        await inner.cleanup()

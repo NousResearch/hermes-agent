@@ -380,7 +380,7 @@ export function ShowImageInFolder({ className, path }: { className?: string; pat
   return (
     <ShowInFolder
       className={cn(
-        'absolute right-12 top-2 size-8 rounded-full border border-border/70 bg-background/80 opacity-0 shadow-sm backdrop-blur transition-opacity hover:bg-accent focus-visible:opacity-100',
+        'pointer-events-auto absolute right-12 top-2 size-8 rounded-full border border-border/70 bg-background/80 opacity-0 shadow-sm backdrop-blur transition-opacity hover:bg-accent focus-visible:opacity-100',
         className
       )}
       path={path}

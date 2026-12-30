@@ -532,11 +532,9 @@ function MarkdownImageContent({
   const framed = Boolean(image.frameStyle)
 
   return (
-    // The reserved frame is taller than a wide picture leaves it, so the empty
-    // band under the image is inside the click target that wraps it — a click on
-    // blank space opened the lightbox (#170030). The frame itself stays inert and
-    // the picture takes pointer events back, which also keeps the hover-revealed
-    // Save button working: hovering the image still marks the frame's subtree.
+    // A wide picture leaves the bottom of its frame empty. The frame takes no
+    // clicks, so that part opens nothing (#170030); the picture and the buttons
+    // on it take theirs back.
     <span
       className={cn('relative my-2 block max-w-full', framed && 'pointer-events-none')}
       data-slot="aui_markdown-image"

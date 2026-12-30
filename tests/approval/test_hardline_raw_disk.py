@@ -85,6 +85,23 @@ def test_erasing_a_disk_asks_even_under_yolo(command, person, monkeypatch):
     ("ssh host \"cat > notes.md <<'EOF'\nwipefs -a /dev/sda\nEOF\n\"", False),
     ("bash -c \"cat > notes.md <<'EOF'\nwipefs -a /dev/sda\nEOF\n\"", False),
     ("bash <<EOF\nwipefs -a /dev/sda\nEOF", True),
+    # The shell runs `$(...)` and backticks of a body with an unquoted marker before any program reads it.
+    ("cat <<EOF\n$(wipefs -a /dev/sda)\nEOF", True),
+    ("cat <<-EOF\n\tdon't `wipefs -a /dev/sda` or `date -n`\n\tEOF", True),
+    ("cat <<EOF\n$((1 + $(wipefs -a /dev/sda)))\nEOF", True),
+    ("cat <<EOF\n$( (cd app; ls)\nwipefs -a /dev/sda\n)\nEOF", True),
+    ("cat <<EOF\n$(echo \"$(wipefs -a /dev/sda)\")\nEOF", True),
+    ("cat <<'A' <<B\nplain\nA\n$(wipefs -a /dev/sda)\nB", True),
+    ("ssh host 'cat > notes.md' <<EOF\n$(wipefs -a /dev/sda)\nEOF", True),
+    ("ssh host \"cat > notes.md <<'EOF'\n$(wipefs -a /dev/sda)\nEOF\"", True),  # double quotes: expanded here, before the marker is read
+    ("git commit -m \"$(cat <<EOF\n$(wipefs -a /dev/sda)\nEOF\n)\"", True),
+    ("cat <<EOF\n$(echo it's)\nEOF\nwipefs -a /dev/sda", True),
+    ("cat <<'EOF'\n$(wipefs -a /dev/sda)\nEOF", False),
+    ("cat <<\\EOF\n`wipefs -a /dev/sda`\nEOF", False),
+    ("cat <<EOF\n\\$(wipefs -a /dev/sda) \\`wipefs -a /dev/sda\\` $((1+2))\nEOF", False),
+    ("git commit -F - <<EOF\ndon't run\nwipefs -a /dev/sda\nbuilt $(git rev-parse HEAD) on `date`\nEOF", False),
+    ("cat <<EOF\n$(cat <<'X'\n$(wipefs -a /dev/sda)\nX\n)\nEOF", False),
+    ("ssh host 'cat <<EOF\n$(wipefs -a /dev/sda)\nEOF'", False),  # single quotes: the host runs it
 ])
 def test_heredoc_text_asks_only_when_a_shell_runs_it(command, asks, person, monkeypatch):
     monkeypatch.setattr(gate, "_YOLO_MODE_FROZEN", True)  # leaves only the disk question; `bash -c` has its own prompt

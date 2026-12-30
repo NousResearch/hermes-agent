@@ -72,7 +72,9 @@ def test_clarify_freetext_expands_answer_and_revisit_prefill(tmp_path, multi):
                  {"qid": "q1", "question": "second", "choices": ["b"], "multi_select": False}]
     state = {"questions": questions, "active": 0, "answers": {}, "response_queue": Queue()}
     cli._clarify_state = state
-    text = 'first\n"quoted"\\path'
+    inner = tmp_path / "inner.txt"
+    inner.write_text('inner "quoted"\nline', encoding="utf-8")
+    text = f'first\n"quoted"\\path [Pasted text #9: 2 lines → {inner}]'  # a pasted transcript can hold a chip
     buffer = MagicMock(text=paste(tmp_path, text))
     event = SimpleNamespace(app=SimpleNamespace(current_buffer=buffer, invalidate=MagicMock()))
     cli._tui_enter_clarify_freetext(event)
@@ -82,7 +84,7 @@ def test_clarify_freetext_expands_answer_and_revisit_prefill(tmp_path, multi):
     cli._clarify_batch_set_active(state, 0)
     cli._tui_enter_clarify_choice(event)
     assert buffer.text == text
-    cli._clarify_batch_lock(state, text, meta={"kind": "other", "other_text": paste(tmp_path, text)})
+    cli._clarify_batch_lock(state, text, meta={"kind": "other", "other_text": text})
     assert state["answer_meta"]["q0"]["other_text"] == text
     cli._clarify_batch_lock(state, "b")
     assert state["response_queue"].get_nowait()["q0"] == text

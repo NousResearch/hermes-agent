@@ -57,3 +57,14 @@ def test_alias_load_skips_seeding_when_provider_is_disabled(tmp_path, monkeypatc
 
     assert load_pool("acme-alias").entries() == []
     assert _Seeding.calls == []
+
+
+def test_alias_load_still_seeds_when_neither_name_has_a_block(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch, "providers:\n  other:\n    enabled: false\n")
+    monkeypatch.setattr(providers, "get_provider_profile", _real_get_provider_profile)
+    monkeypatch.setitem(providers._REGISTRY, "acme", _Seeding(name="acme", base_url="https://api.acme.example/v1"))
+    monkeypatch.setitem(providers._ALIASES, "acme-alias", "acme")
+    from agent.credential_pool import load_pool
+
+    assert [e.access_token for e in load_pool("acme-alias").entries()] == ["minted"]
+    assert _Seeding.calls == [1]

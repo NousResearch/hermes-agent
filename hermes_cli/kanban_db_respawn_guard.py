@@ -681,9 +681,9 @@ def has_sticky_block(conn: sqlite3.Connection, task_id: str) -> bool:
         "  (SELECT MAX(id) FROM task_events WHERE task_id = ? AND kind = 'unblocked'), 0) "
         "ORDER BY id DESC LIMIT 1", (task_id, task_id),
     ).fetchone()
-    from hermes_cli.kanban_run_budget import pending_budget_exhaustion
+    from hermes_cli.kanban_run_budget import pending_budget_hold
     return ((bool(trip) and bool(_kb._json_dict(trip["payload"]).get("sticky")))
-            or pending_budget_exhaustion(conn, task_id) is not None)
+            or pending_budget_hold(conn, task_id) is not None)
 
 
 from hermes_cli import kanban_db as _kb

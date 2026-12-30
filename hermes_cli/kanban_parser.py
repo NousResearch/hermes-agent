@@ -195,8 +195,8 @@ _SPECS = [
                   f"the dispatcher's kanban.failure_limit config (default "
                   f"{kc.DEFAULT_FAILURE_LIMIT})."),
         _arg("--max-worker-runs", type=int, metavar="N",
-             help="Absolute cap on total run IDs, including rate-limit/neutral exits and launch attempts; "
-                  "0 forbids claims, omitted = unlimited. Separate from --max-retries."),
+             help="Cap on this card's total worker runs, whatever their outcome; "
+                  "0 forbids runs, omitted = unlimited. Separate from --max-retries."),
         _arg("--model", dest="model_override",
              help="Pin the worker to this model (passed as -m <model>) without "
                   "changing the profile's configured model. Combine with --provider "
@@ -308,9 +308,9 @@ _SPECS = [
     _cmd("edit", [
         _TASK_ID,
         _arg("--max-worker-runs", type=int, metavar="N",
-             help="Owner: set absolute total-run cap (>=0). History is not reset; unblock separately."),
+             help="Set the cap on total worker runs (a total, not extra runs); unblock separately."),
         _arg("--clear-max-worker-runs", action="store_true",
-             help="Owner: reset cap to unlimited, preserving history and parked status."),
+             help="Remove the cap; a parked card still needs an unblock."),
         _arg("--title", help="Replace the task title"),
         _arg("--body", help="Replace the task body"),
         _arg("--priority", type=int, help="Replace the task priority"),

@@ -111,7 +111,7 @@ def test_owner_increase_and_clear_preserves_history_and_parked_status(board):
                                   release_claim=True, end_run=True, infrastructure=True)
     assert kb.edit_task(board, tid, max_worker_runs=2)
     assert kb.get_task(board, tid).status == "blocked"
-    assert kb.unblock_task(board, tid)
+    assert kb.unblock_task(board, tid, allow_loop_parked=True)
     assert kb.claim_task(board, tid)
     dispatch._record_task_failure(board, tid, "neutral", outcome="spawn_failed",
                                   release_claim=True, end_run=True, infrastructure=True)
@@ -119,7 +119,7 @@ def test_owner_increase_and_clear_preserves_history_and_parked_status(board):
     assert kb.edit_task(board, tid, clear_max_worker_runs=True)
     assert kb.get_task(board, tid).status == "blocked"
     assert kb.get_task(board, tid).worker_runs_used == 2
-    assert kb.unblock_task(board, tid)
+    assert kb.unblock_task(board, tid, allow_loop_parked=True)
     assert kb.claim_task(board, tid)
     assert kb.get_task(board, tid).worker_runs_used == 3
 
@@ -146,7 +146,7 @@ def test_review_claim_uses_same_budget(board):
     assert kb.get_task(board, tid).status == "blocked"
     assert kb.claim_review_task(board, tid) is None
     assert kb.edit_task(board, tid, max_worker_runs=2)
-    assert kb.unblock_task(board, tid)
+    assert kb.unblock_task(board, tid, allow_loop_parked=True)
     assert kb.get_task(board, tid).status == "review"
     assert kb.claim_review_task(board, tid)
 
@@ -160,7 +160,7 @@ def test_review_crash_breaker_retains_review_resume_after_budget_parks(board, mo
     dispatch.detect_crashed_workers(board)
     assert kb.get_task(board, tid).status == "blocked"
     assert kb.edit_task(board, tid, max_worker_runs=2)
-    assert kb.unblock_task(board, tid)
+    assert kb.unblock_task(board, tid, allow_loop_parked=True)
     assert kb.get_task(board, tid).status == "review"
 
 
@@ -190,7 +190,7 @@ def test_cli_create_edit_clear_and_show(board):
     assert kb.claim_task(board, tid)
     output = json.loads(cli.run_slash(f"show {tid} --json"))["task"]
     assert (output["max_worker_runs"], output["worker_runs_used"]) == (1, 1)
-    assert "1/1 run IDs used" in cli.run_slash(f"show {tid}")
+    assert "1/1 worker runs used" in cli.run_slash(f"show {tid}")
     assert "Edited" in cli.run_slash(f"edit {tid} --max-worker-runs 2")
     assert kb.get_task(board, tid).max_worker_runs == 2
     assert "Edited" in cli.run_slash(f"edit {tid} --clear-max-worker-runs")
@@ -225,9 +225,9 @@ def test_recovery_paths_park_instead_of_requeue(board, recovery):
 def test_worker_cannot_raise_its_cap(board, monkeypatch):
     tid = kb.create_task(board, title="owned", max_worker_runs=1)
     monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
-    with pytest.raises(ValueError, match="owner-managed"):
+    with pytest.raises(ValueError, match="set by a person"):
         kb.edit_task(board, tid, max_worker_runs=2)
-    with pytest.raises(ValueError, match="owner-managed"):
+    with pytest.raises(ValueError, match="set by a person"):
         kb.edit_task(board, tid, clear_max_worker_runs=True)
     assert kb.get_task(board, tid).max_worker_runs == 1
 
@@ -288,7 +288,7 @@ def test_failure_threshold_keeps_accounting_and_resume_lane(board, monkeypatch, 
     if cap == 1:
         assert kb.edit_task(board, tid, max_worker_runs=2)
     assert kb.recompute_ready(board) == 0
-    assert kb.unblock_task(board, tid)
+    assert kb.unblock_task(board, tid, allow_loop_parked=True)
     assert kb.get_task(board, tid).status == lane
 
 
@@ -341,7 +341,7 @@ def test_dispatch_failure_exhausts_both_budgets_and_requires_owner_admission(
     assert kb.assign_task(board, tid, "worker")  # resets consecutive_failures only
     assert kb.get_task(board, tid).status == "blocked"
     assert kb.recompute_ready(board) == 0
-    assert kb.unblock_task(board, tid)
+    assert kb.unblock_task(board, tid, allow_loop_parked=True)
     assert kb.get_task(board, tid).status == lane
     spawned = []
     tick(board, spawned)
@@ -394,6 +394,104 @@ def test_review_resume_survives_cap_clear_between_reclaim_and_accounting(board, 
     sweep = dispatch._reclaim_dead_workers(board)
     assert kb.edit_task(board, tid, clear_max_worker_runs=True)
     dispatch._account_crashes(board, sweep.crash_details)
-    assert kb.unblock_task(board, tid)
+    assert kb.unblock_task(board, tid, allow_loop_parked=True)
     task = kb.get_task(board, tid)
     assert task is not None and task.status == "review"
+
+
+def _spend(conn, tid, claim=kb.claim_task):
+    assert claim(conn, tid)
+    dispatch._record_task_failure(conn, tid, "neutral", outcome="spawn_failed",
+                                  release_claim=True, end_run=True, infrastructure=True)
+    assert kb.get_task(conn, tid).status == "blocked"
+
+
+@pytest.mark.parametrize("lane", ["ready", "review"])
+@pytest.mark.parametrize("edit", [{"max_worker_runs": 5}, {"clear_max_worker_runs": True}])
+def test_scheduled_wake_is_not_a_release(board, lane, edit):
+    tid = kb.create_task(board, title="wake", assignee="worker", max_worker_runs=1)
+    if lane == "review":
+        assert kb.request_review(board, tid, reviewer="worker", force=True)
+    _spend(board, tid, kb.claim_review_task if lane == "review" else kb.claim_task)
+    assert kb.schedule_task(board, tid, until="2099-01-01T00:00:00Z")
+    assert kb.edit_task(board, tid, **edit)
+    with kb.write_txn(board):
+        board.execute("UPDATE tasks SET scheduled_until = 1 WHERE id = ?", (tid,))
+    spawned = []
+    for _ in range(3):
+        tick(board, spawned)
+    assert spawned == []
+    assert kb.get_task(board, tid).status == "blocked"
+    wakes = [e for e in kb.list_events(board, tid) if e.kind == "unblocked"]
+    assert len(wakes) == 1 and wakes[0].payload["automatic"] is True
+    assert kb.unblock_task(board, tid, allow_loop_parked=True)
+    assert kb.get_task(board, tid).status == lane
+    tick(board, spawned)
+    assert len(spawned) == 1
+
+
+def test_person_releases_a_scheduled_hold_into_its_lane(board):
+    tid = kb.create_task(board, title="scheduled review", assignee="worker", max_worker_runs=1)
+    assert kb.request_review(board, tid, reviewer="worker", force=True)
+    _spend(board, tid, kb.claim_review_task)
+    assert kb.schedule_task(board, tid)
+    assert kb.edit_task(board, tid, max_worker_runs=2)
+    assert kb.unblock_task(board, tid, allow_loop_parked=True)
+    assert kb.get_task(board, tid).status == "review"
+
+
+def test_automation_cannot_release_or_raise(board, monkeypatch):
+    tid = kb.create_task(board, title="automation", max_worker_runs=1)
+    _spend(board, tid)
+    monkeypatch.setenv("HERMES_CRON_SESSION", "1")
+    out = cli.run_slash(f"edit {tid} --max-worker-runs 9")
+    assert "set by a person" in out and kb.get_task(board, tid).max_worker_runs == 1
+    monkeypatch.delenv("HERMES_CRON_SESSION")
+    assert "Edited" in cli.run_slash(f"edit {tid} --max-worker-runs 9")
+    assert not kb.unblock_task(board, tid)
+    monkeypatch.setenv("HERMES_CRON_SESSION", "1")
+    assert "held for a person" in cli.run_slash(f"unblock {tid}")
+    assert "held for a person" in kb.bulk_move_refusal(board, tid, "ready")
+    assert kb.get_task(board, tid).status == "blocked"
+    monkeypatch.delenv("HERMES_CRON_SESSION")
+    assert "Unblocked" in cli.run_slash(f"unblock {tid}")
+    assert kb.get_task(board, tid).status == "ready"
+
+
+def test_promote_and_unblock_say_what_to_do(board):
+    tid = kb.create_task(board, title="messages", max_worker_runs=1)
+    _spend(board, tid)
+    for command in ("promote", "unblock"):
+        out = cli.run_slash(f"{command} {tid}")
+        assert "run budget used up: 1 of 1" in out and "--max-worker-runs" in out
+    assert "Would promote" not in cli.run_slash(f"promote {tid} --dry-run")
+    assert kb.edit_task(board, tid, max_worker_runs=2)
+    out = cli.run_slash(f"promote {tid}")
+    assert "Promoted" not in out and f"hermes kanban unblock {tid}" in out
+    assert kb.get_task(board, tid).status == "blocked"
+
+
+def test_only_claimed_runs_count(board):
+    tid = kb.create_task(board, title="blocked by a person", max_worker_runs=1)
+    assert kb.block_task(board, tid, reason="waiting for a decision", kind="needs_input")
+    assert len(kb.list_runs(board, tid)) == 1
+    assert kb.get_task(board, tid).worker_runs_used == 0
+    assert kb.unblock_task(board, tid)
+    assert kb.claim_task(board, tid)
+    assert kb.get_task(board, tid).worker_runs_used == 1
+
+
+def test_review_requested_on_the_last_run_says_it_waits(board):
+    tid = kb.create_task(board, title="last run", assignee="worker", max_worker_runs=1)
+    assert kb.claim_task(board, tid)
+    out = cli.run_slash(f"request-review {tid} --reviewer reviewer --force")
+    assert "Requested review" in out and "cannot start yet" in out and "--max-worker-runs" in out
+
+
+def test_rejected_edit_leaves_the_cap(board):
+    tid = kb.create_task(board, title="compound", max_worker_runs=1)
+    assert not kb.edit_task(board, tid, clear_max_worker_runs=True, result="not done yet")
+    with pytest.raises(ValueError, match="not both"):
+        kb.edit_task(board, tid, max_worker_runs=3, clear_max_worker_runs=True, title="renamed")
+    task = kb.get_task(board, tid)
+    assert (task.max_worker_runs, task.title) == (1, "compound")

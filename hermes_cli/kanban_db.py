@@ -38,6 +38,8 @@ from hermes_cli.kanban_constants import (
     task_path_segment,
 )
 from hermes_cli.kanban_db_project_link import board_project_link, lookup_project, project_from_source_task
+from hermes_cli.kanban_run_budget import (
+    WORKER_RUNS_USED_SQL, budget_edit_value, enforce_run_budget, pending_budget_hold, release_refusal, validate_max_worker_runs)
 from hermes_cli.kanban_triage.hold import HELD_REASON, is_loop_parked, restore_loop_triage
 from tools.toolsets import get_toolset_names
 from utils import unlink_files_older_than
@@ -631,7 +633,7 @@ class Task:
     reasoning_effort: Optional[str] = None   # VALID_REASONING_EFFORTS | "none"; NULL = profile's
     # Breaker trip count; None -> ``kanban.failure_limit`` -> DEFAULT_FAILURE_LIMIT.
     max_retries: Optional[int] = None
-    max_worker_runs: Optional[int] = None  # absolute run-ledger cap; NULL = unlimited
+    max_worker_runs: Optional[int] = None  # total claimed runs allowed; NULL = unlimited
     worker_runs_used: int = 0
     # ``/goal``-style loop: a judge re-checks each turn IN THE SAME SESSION until
     # done / budget exhausted (-> kanban_block); ``goal_max_turns`` None -> goals default.
@@ -1154,7 +1156,6 @@ def create_task(
     from hermes_cli.kanban_pr_acceptance import validate_contract
 
     completion_contract = validate_contract(completion_contract)
-    from hermes_cli.kanban_run_budget import validate_max_worker_runs
     max_worker_runs = validate_max_worker_runs(max_worker_runs)
     model_override, provider_override = _validate_model_override(model_override, provider_override)
     reasoning_effort = normalize_reasoning_effort(reasoning_effort)
@@ -1366,8 +1367,7 @@ def _inherit_notify_subs(
     )
 
 
-_TASK_WITH_RUNS = ("SELECT tasks.*, (SELECT COUNT(*) FROM task_runs WHERE task_id = tasks.id) "
-                   "AS worker_runs_used FROM tasks")
+_TASK_WITH_RUNS = f"SELECT tasks.*, {WORKER_RUNS_USED_SQL} FROM tasks"
 
 
 def get_task(conn: sqlite3.Connection, task_id: str) -> Optional[Task]:
@@ -1813,7 +1813,6 @@ def _append_event(
         "INSERT INTO task_events (task_id, run_id, kind, payload, created_at) "
         "VALUES (?, ?, ?, ?, ?)", (task_id, run_id, kind, _json_or_null(payload), int(time.time())),
     )
-    from hermes_cli.kanban_run_budget import enforce_run_budget
     enforce_run_budget(conn, task_id)
 
 
@@ -2068,7 +2067,6 @@ def _claim_and_open_run(
 ) -> Optional[int]:
     """CAS ``source_status -> running`` (and still ``expect_assignee``'s, when given), open a run row, emit
     ``claimed``; None when the CAS lost or a running card works in this directory. Caller holds the txn."""
-    from hermes_cli.kanban_run_budget import enforce_run_budget
     if refuse_busy_workspace_claim(conn, task_id) or enforce_run_budget(conn, task_id):
         return None
     cur = conn.execute(
@@ -2992,7 +2990,6 @@ def edit_task(
     max_worker_runs: Any = _UNSET, clear_max_worker_runs: bool = False,
 ) -> bool:
     """Edit task fields, optionally backfilling a completed task's result."""
-    from hermes_cli.kanban_run_budget import budget_edit_value
     budget_edit, max_worker_runs = budget_edit_value(max_worker_runs, clear_max_worker_runs, _UNSET)
     changed_fields = [
         field for field, value in (("title", title), ("body", body), ("priority", priority))
@@ -3454,6 +3451,8 @@ def promote_task(
             f"`hermes kanban unlink <parent_id> {task_id}`)"
         )
 
+    if refusal := release_refusal(conn, task_id, for_person=False):
+        return False, refusal
     if dry_run:
         return True, None
 
@@ -3503,21 +3502,24 @@ def bulk_move_refusal(conn: sqlite3.Connection, task_id: str, status: str) -> Op
     """Why a move of many cards may not put this one in ``status``: a held card needs a decision of its own."""
     if status not in ("triage", "todo", "ready") or _task_status(conn, task_id) in ("running", "done", "archived"):
         return None
-    return HELD_REASON if is_loop_parked(conn, task_id) else None
+    return HELD_REASON if is_loop_parked(conn, task_id) else release_refusal(conn, task_id, for_person=False)
 
 
 def unblock_task(conn: sqlite3.Connection, task_id: str, *, allow_loop_parked: bool = False) -> bool:
     """``blocked``/``scheduled`` -> its resumable phase (parent re-gated; ``review``
     when that is where it left off), closing any leaked run first. A card the loop
-    breaker parked (in ``triage``, or moved on by an older version) needs
-    ``allow_loop_parked``: pass it for a person."""
+    breaker parked (in ``triage``, or moved on by an older version), or one that used
+    up its run budget, needs ``allow_loop_parked``: pass it for a person."""
     now = int(time.time())
     with write_txn(conn):
         status = _task_status(conn, task_id)
         held = status in ("triage", "blocked", "scheduled") and is_loop_parked(conn, task_id)
         if (held and not allow_loop_parked) or (status not in ("blocked", "scheduled") and not held):
             return False
+        if release_refusal(conn, task_id, for_person=allow_loop_parked):
+            return False
         resume_status = "ready" if status == "scheduled" else _resume_status_from_events(conn, task_id)
+        resume_status = (pending_budget_hold(conn, task_id) or {}).get("resume_status", resume_status)
         _reclaim_dangling_run(
             conn, task_id, statuses=(status,), now=now,
             note="invariant recovery on unblock",

@@ -34,8 +34,8 @@ from hermes_cli.kanban_ops import (
     _cmd_daemon, _kanban_config, _cmd_dispatch, _cmd_gc, _cmd_repair, _cmd_tail, _cmd_watch,
 )
 from hermes_cli.kanban_parser import build_parser
-from hermes_cli.kanban_triage.hold import HELD_REASON, is_loop_parked
-from utils import is_truthy_value
+from hermes_cli.kanban_run_budget import release_refusal
+from hermes_cli.kanban_triage.hold import HELD_REASON, acts_for_a_person as _acts_for_a_person, is_loop_parked
 
 
 # --- Flag parsing helpers ---
@@ -549,7 +549,7 @@ def _cmd_show(args: argparse.Namespace) -> int:
     field("status", task.status)
     field("assignee", task.assignee or "-")
     cap = task.max_worker_runs if task.max_worker_runs is not None else "unlimited"
-    field("worker-runs", f"{task.worker_runs_used}/{cap} run IDs used (absolute cap)")
+    field("worker-runs", f"{task.worker_runs_used}/{cap} worker runs used")
     if task.tenant:
         field("tenant", task.tenant)
     field("workspace", f"{task.workspace_kind}" + (f" @ {task.workspace_path}" if task.workspace_path else ""))
@@ -1083,15 +1083,6 @@ def _cmd_schedule(args: argparse.Namespace) -> int:
         return _bulk_apply(ids, op, lambda tid: f"Scheduled {tid}{suffix}", lambda tid: f"cannot schedule {tid}")
 
 
-def _acts_for_a_person() -> bool:
-    """False in a scheduled job, its script, anything they start, or a board worker: nobody is there to
-    decide about a held card."""
-    from agent.session_client_env import CRON_SCRIPT_ENV, session_env
-    from gateway.session_context import get_session_env
-    return not (os.environ.get("HERMES_KANBAN_TASK") or session_env(CRON_SCRIPT_ENV)
-                or is_truthy_value(get_session_env("HERMES_CRON_SESSION", "")))
-
-
 def _cmd_unblock(args: argparse.Namespace) -> int:
     if os.environ.get("HERMES_KANBAN_TASK"):
         return _err("kanban unblock is orchestrator-only; workers must hand off their assigned task")
@@ -1107,7 +1098,8 @@ def _cmd_unblock(args: argparse.Namespace) -> int:
                         lambda tid: kb.unblock_task(conn, tid, allow_loop_parked=allow_loop_parked))
         return _bulk_apply(ids, op, lambda tid: f"Unblocked {tid}{suffix}",
                            lambda tid: f"cannot unblock {tid} ({HELD_REASON})" if is_loop_parked(conn, tid)
-                           else f"cannot unblock {tid} (not blocked/scheduled?)")
+                           else f"cannot unblock {tid} "
+                                f"({release_refusal(conn, tid, for_person=allow_loop_parked) or 'not blocked/scheduled?'})")
 
 
 def _cmd_request_review(args: argparse.Namespace) -> int:
@@ -1135,6 +1127,8 @@ def _cmd_request_review(args: argparse.Namespace) -> int:
         persisted_run = kb.latest_run(conn, tid)
         display_summary = persisted_run.summary if persisted_run else None
         print(f"Requested review for {tid}" + (f": {display_summary}" if display_summary else ""))
+        if refusal := release_refusal(conn, tid, for_person=True):
+            print(f"The review cannot start yet ({refusal})")
     return 0
 
 

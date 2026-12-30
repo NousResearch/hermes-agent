@@ -6,8 +6,11 @@ the worker that keeps blocking, so only an action that names the card may move i
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from typing import Optional
+
+from utils import is_truthy_value
 
 HELD_REASON = "held for a person after repeated blocks; a person can specify, decompose or unblock it on its own"
 
@@ -46,6 +49,15 @@ _LOOP_PARKED_SQL = """COALESCE((
     END ELSE 1 END
     ORDER BY id DESC LIMIT 1
 ) = 'block_loop_detected', 0)"""
+
+
+def acts_for_a_person() -> bool:
+    """False in a scheduled job, its script, anything they start, or a board worker: nobody is there to
+    decide about a held card."""
+    from agent.session_client_env import CRON_SCRIPT_ENV, session_env
+    from gateway.session_context import get_session_env
+    return not (os.environ.get("HERMES_KANBAN_TASK") or session_env(CRON_SCRIPT_ENV)
+                or is_truthy_value(get_session_env("HERMES_CRON_SESSION", "")))
 
 
 def is_loop_parked(conn: sqlite3.Connection, task_id: str) -> bool:

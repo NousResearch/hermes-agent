@@ -339,7 +339,7 @@ def test_decline_and_skip_are_independent(tmp_path, monkeypatch, capsys):
     )
 
 
-def test_shipped_agent_after_rename_real_lookup_offline(tmp_path, monkeypatch, capsys):
+def test_shipped_agent_under_another_name_real_lookup_offline(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(agent_catalog, "fetch_live_catalog", lambda **kwargs: None)
     monkeypatch.setattr(plugin_catalog, "fetch_live_catalog", lambda **kwargs: None)
@@ -359,7 +359,7 @@ def test_shipped_agent_after_rename_real_lookup_offline(tmp_path, monkeypatch, c
         reviewed_plugins=mf.plugins,
     )
     (stage_dir / "profile.yaml").write_text(
-        f"catalog_id: {name}\nprevious_names: [first]\n", encoding="utf-8"
+        f"catalog_id: {name}\n", encoding="utf-8"
     )
     lifecycle.record_install(stage_dir, stage_dir)
     home = stage_dir.rename(stage_dir.parent / "second")

@@ -271,15 +271,14 @@ def _legacy(home: Path) -> dict:
 
 def _installed(home: Path, key: str, version: str):
     import hermes_yaml
-    from hermes_cli import profiles
     from hermes_cli.marketplace import ownership
     from hermes_cli.profile_distribution import DistributionManifest, MANIFEST_FILENAME
 
     baseline = ownership.read_baseline(home)
     if baseline is None:
         return version, _legacy(home), False
-    # Parse the very bytes compared to the receipt. A renamed copy may still
-    # have its original manifest name; identity is the stable catalog id.
+    # Parse the very bytes compared to the receipt. They include the manifest's name, which a renamed,
+    # cloned or imported copy keeps; identity is the stable catalog id.
     raw = ownership.read_bytes(home, MANIFEST_FILENAME)
     if not raw or ownership.file_print(MANIFEST_FILENAME, raw) != baseline.files.get(
         MANIFEST_FILENAME
@@ -296,10 +295,6 @@ def _installed(home: Path, key: str, version: str):
         or manifest.catalog_id != key
         or baseline.catalog_id != key
         or manifest.version != baseline.version
-        or (
-            manifest.name != home.name
-            and manifest.name not in profiles.read_profile_meta(home)["previous_names"]
-        )
         or tuple(sorted(p.name for p in manifest.plugins)) != baseline.plugins
     ):
         raise ownership.LifecycleError("Receipt mismatch")

@@ -60,7 +60,7 @@ def _check_home(profile: str, home: Path) -> None:
         )
 
 
-def _reviewed_manifest(profile: str, home: Path) -> distribution.DistributionManifest:
+def _reviewed_manifest(home: Path) -> distribution.DistributionManifest:
     # read_baseline checks profile.yaml's catalog_id. Its release, not legacy
     # display metadata, is authoritative after an update with preserved edits.
     baseline = ownership.read_baseline(home)
@@ -82,12 +82,7 @@ def _reviewed_manifest(profile: str, home: Path) -> distribution.DistributionMan
         or baseline.plugins != tuple(sorted(item.name for item in mf.plugins))
     ):
         raise SetupError(_MISMATCH)
-    # A rename moves the directory, not the original distribution manifest.
-    if (
-        mf.name != profile
-        and mf.name not in profiles.read_profile_meta(home)["previous_names"]
-    ):
-        raise SetupError(_MISMATCH)
+    # A renamed, cloned or imported copy keeps the manifest's original name, which the receipt covers.
     if agent_catalog.is_removed(mf.catalog_id, mf.source):
         raise SetupError("This agent was removed from Agents Marketplace.")
     # The receipt vouches for this release, as in the web setup. A newer listing is an update to
@@ -107,7 +102,7 @@ class _Target:
         _check_home(profile, home)
         stat = home.stat()
         return cls(
-            profile, home, (stat.st_dev, stat.st_ino), _reviewed_manifest(profile, home)
+            profile, home, (stat.st_dev, stat.st_ino), _reviewed_manifest(home)
         )
 
     def check(self, row: Dependency) -> None:

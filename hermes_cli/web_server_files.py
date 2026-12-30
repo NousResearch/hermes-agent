@@ -410,7 +410,12 @@ def _refuse_symlink_publish_outside(candidate: Path, policy: ManagedFilesPolicy)
 
 
 def _path_text(raw_path: str | None) -> str:
-    text = str(raw_path or "").strip()
+    """*raw_path* as the managed routes read it. An absolute path keeps its trailing blanks: they are part of
+    a name the listing handed out, and without them it can name the file next to it. Windows names cannot
+    end in a blank."""
+    text = str(raw_path or "")
+    if os.name == "nt" or not os.path.isabs(text):
+        text = text.strip()
     if "\x00" in text:
         raise HTTPException(status_code=400, detail="Invalid path")
     return text
@@ -456,6 +461,13 @@ def _dashboard_local_update_managed_externally() -> bool:
     return True
 
 
+def _named_folder(part: str) -> str:
+    """*part* of a list without the blanks around it, unless they end a name that exists."""
+    folder = part.lstrip()
+    keep = os.name != "nt" and os.path.lexists(os.path.expanduser(folder))
+    return folder if keep else folder.rstrip()
+
+
 def _forced_folders(value: str) -> list[str]:
     """The folders a HERMES_DASHBOARD_FILES_ROOT value names, separated like PATH entries (``;`` on
     Windows, so drive letters stay whole).
@@ -464,7 +476,7 @@ def _forced_folders(value: str) -> list[str]:
     value that exists as one path, or has a part that is not absolute, is one folder. So is a value of
     separators only, rather than no lock at all.
     """
-    parts = [part.strip() for part in value.split(os.pathsep) if part.strip()]
+    parts = [_named_folder(part) for part in value.split(os.pathsep) if part.strip()]
     if os.path.lexists(os.path.expanduser(value)):
         return [value]
     if not parts or not all(part.startswith("~") or Path(part).is_absolute() for part in parts):

@@ -5,6 +5,7 @@ diffs. Naming its folder next to the first one makes every file and review route
 anything outside all of the named folders stays refused.
 """
 
+import base64
 import os
 import subprocess
 from pathlib import Path
@@ -327,6 +328,69 @@ def test_a_link_to_a_named_folder_is_kept_under_its_other_spelling_too(client, m
     assert _delete(client, link) == 400
     assert client.post("/api/fs/rename", json={"path": str(link), "name": "moved"}).status_code == 400
     assert link.is_symlink()
+
+
+@pytest.mark.platforms("posix")  # Windows drops the blank at the end of a name
+def test_a_link_whose_name_ends_in_a_blank_is_not_taken_for_its_neighbour(client, roots):
+    first, second, _outside = roots
+    (second / "clip.mp4").write_bytes(b"video")
+    (first / "latest").write_bytes(b"other")
+    (first / "latest ").symlink_to(second / "clip.mp4")
+
+    listed = {entry["name"]: entry["path"] for entry in client.get("/api/files").json()["entries"]}
+    path = listed["latest "]
+    read = client.get("/api/files/read", params={"path": path}).json()["data_url"]
+    assert base64.b64decode(read.split(",", 1)[1]) == b"video"
+    for route in ("download", "stream"):
+        assert client.get(f"/api/files/{route}", params={"path": path}).content == b"video"
+    upload = {"path": path, "data_url": "data:video/mp4;base64,bmV3"}
+    assert client.post("/api/files/upload", json=upload).status_code == 200
+    assert ((second / "clip.mp4").read_bytes(), (first / "latest").read_bytes()) == (b"new", b"other")
+
+    assert [_delete(client, path) for _twice in range(2)] == [200, 404]
+    assert sorted(os.listdir(first)) == ["latest"] and (second / "clip.mp4").is_file()
+
+
+@pytest.mark.platforms("posix")
+def test_the_hidden_file_check_reads_a_blank_at_the_end_as_the_route_does(client, roots):
+    first, _second, _outside = roots
+    (first / "backing.txt").write_text("kept", encoding="utf-8")
+    (first / "config.yaml").symlink_to(first / "backing.txt")
+    (first / "chain ").symlink_to(first / "config.yaml")
+    (first / "good").symlink_to(first / "config.yaml")
+    (first / "good ").write_text("plain", encoding="utf-8")
+    (first / "file:").mkdir()
+    (first / "file:" / "chain").symlink_to(first / "config.yaml")
+
+    upload = {"path": str(first / "chain "), "data_url": "data:text/plain;base64,eA=="}
+    assert client.post("/api/files/upload", json=upload).status_code == 403
+    assert client.post("/api/files/mkdir", json={"path": str(first / "chain ")}).status_code == 403
+    assert _delete(client, first / "chain ") == 403
+    # The spot editor's paths are stripped, so this one names config.yaml itself.
+    edited = client.post("/api/fs/write-text", json={"path": str(first / "config.yaml "), "content": "x"})
+    assert edited.status_code == 403
+    # A managed route reads no URL: this is the link in the folder "file:".
+    assert client.post("/api/files/upload", json={**upload, "path": "file:/chain"}).status_code == 403
+    # Sent to a managed route, "config.yaml " is a file of its own.
+    assert client.post("/api/files/upload", json={**upload, "path": str(first / "config.yaml ")}).status_code == 200
+    assert (first / "config.yaml ").read_text(encoding="utf-8") == "x"
+    assert (first / "chain ").is_symlink() and (first / "backing.txt").read_text(encoding="utf-8") == "kept"
+    assert _delete(client, first / "good ") == 200
+    assert (first / "good").is_symlink()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("exists", [True, False])
+def test_a_named_folder_ending_in_a_blank_does_not_open_its_neighbour(client, monkeypatch, tmp_path, exists):
+    neighbour, spaced, extra = (tmp_path / name for name in ("reports", "reports ", "extra"))
+    for folder in (neighbour, extra, *([spaced] if exists else [])):
+        folder.mkdir()
+    monkeypatch.setenv("HERMES_DASHBOARD_FILES_ROOT", f"{spaced}{os.pathsep} {extra}")
+
+    # Without such a folder the blank is only spacing around the separator.
+    assert client.get("/api/files").json()["locked_root"] == str(spaced if exists else neighbour)
+    assert client.get("/api/files", params={"path": str(neighbour)}).status_code == (403 if exists else 200)
+    assert client.get("/api/files", params={"path": str(extra)}).status_code == 200
 
 
 @pytest.mark.platforms("posix")  # expanduser() of an unknown user does not fail on Windows

@@ -28,6 +28,7 @@ import {
   $selectedStoredSessionId,
   composerScopeForOwner,
   getComposerModelSelection,
+  getNewChatModelSelection,
   saveComposerSelection,
   setConnection,
   setSessions
@@ -157,6 +158,25 @@ describe('a saved pick that can no longer run is let go (#171299)', () => {
     await act(() => refreshCurrentModel())
 
     expect(getComposerModelSelection()).toEqual({ model: 'configured', provider: 'kept', source: 'default' })
+  })
+
+  it('leaves an open new chat its own pick when another window saved the one that is gone', async () => {
+    saveComposerSelection(pick('shown'), null)
+
+    for (let index = 0; index < window.localStorage.length; index += 1) {
+      const key = window.localStorage.key(index)!
+      const other = { kept: 'removed', shown: 'dead' }[window.localStorage.getItem(key) ?? '']
+
+      if (other) {
+        window.localStorage.setItem(key, other)
+      }
+    }
+
+    expect(getComposerModelSelection()).toEqual(pick('dead', 'removed'))
+    const { refreshCurrentModel } = controls(vi.fn())
+    await act(() => refreshCurrentModel())
+
+    expect(getNewChatModelSelection()).toEqual(pick('shown'))
   })
 
   it('follows a main model applied in Settings for an agent the window is not on', async () => {

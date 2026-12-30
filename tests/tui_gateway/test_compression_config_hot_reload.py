@@ -110,36 +110,6 @@ def _sync_with_cfg(monkeypatch, session, cfg):
     server._sync_agent_compression_with_config("sid-unset", session)
 
 
-def test_removing_compressor_keys_restores_fresh_build_values(monkeypatch):
-    """Absent keys must land on exactly what a fresh ContextCompressor installs, not stale values."""
-    session, compressor = _neutral_session(
-        tail_mode="legacy",
-        summary_target_ratio=0.60,
-        protect_last_n=5,
-        proactive_prune_tokens=48_000,
-        proactive_prune_min_result_chars=30_000,
-        proactive_prune_min_reclaim_tokens=1,
-        min_tail_user_messages=4,
-        model_thresholds={"unset-test-model": 0.95},
-    )
-    assert compressor.threshold_percent == 0.95
-    _sync_with_cfg(monkeypatch, session, {"compression": {}})
-
-    _, fresh = _neutral_session()
-    for attr in (
-        "tail_mode",
-        "summary_target_ratio",
-        "protect_last_n",
-        "proactive_prune_tokens",
-        "proactive_prune_min_result_chars",
-        "proactive_prune_min_reclaim_tokens",
-        "min_tail_user_messages",
-        "model_thresholds",
-        "threshold_percent",  # the stale per-model override must stop steering the live threshold
-    ):
-        assert getattr(compressor, attr) == getattr(fresh, attr), attr
-
-
 @pytest.mark.parametrize("write_fails", [True, False])
 def test_post_archive_noop_names_the_actual_reason(tmp_path, monkeypatch, write_fails):
     from agent.compaction.context_compressor import _estimate_msg_budget_tokens

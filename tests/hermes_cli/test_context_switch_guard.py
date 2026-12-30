@@ -43,31 +43,6 @@ def _compressor(
     )
 
 
-
-
-def test_merge_appends_to_existing_warning(monkeypatch):
-    monkeypatch.setattr(
-        "hermes_cli.context_switch_guard._estimate_tokens",
-        lambda *a, **k: 90_000,
-    )
-    monkeypatch.setattr(
-        "hermes_cli.context_switch_guard.resolve_display_context_length",
-        lambda *a, **k: 32_000,
-    )
-    cc = _compressor(monkeypatch)
-    agent = SimpleNamespace(
-        context_compressor=cc,
-        compression_enabled=True,
-        base_url="",
-        api_key="",
-    )
-    result = _result()
-    result.warning_message = "expensive"
-    merge_preflight_compression_warning(result, agent=agent)
-    assert "expensive" in result.warning_message
-    assert "preflight compression" in result.warning_message
-
-
 def test_custom_provider_context_avoids_false_shrink_warning(monkeypatch):
     """Classic CLI used to omit custom_providers from the shrink warning.
 

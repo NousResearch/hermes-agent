@@ -909,6 +909,36 @@ describe('the other ways a plugin reaches the loader', () => {
 /** A plugin whose id only its module can tell. */
 const computed = (id: string) => pluginSource(id).replace(`id: "${id}"`, `id: ['${id}'].join('')`)
 
+describe("a package switch that keeps the user's choice, for a half whose id is computed", () => {
+  const half = (id: string) => ({ marker: { package: 'picker' }, source: computed(id) })
+
+  it('leaves it off while a saved off belongs to no known plugin; its own switch turns it on', async () => {
+    saveChoices({ accent: false })
+    folders = { picker: half('accent') }
+    await launch()
+
+    await store.enablePackageDesktopHalf('picker', { keepUserChoice: true })
+    expect(g.__topLevel).toEqual([])
+    expect(store.$pluginDecisions.get()).toEqual({ accent: false })
+
+    await store.setPluginEnabled('picker', true)
+    expect(g.__register).toEqual(['accent'])
+  })
+
+  it.each(['no choice is saved', 'every saved off is a known plugin'])('turns it on when %s', async when => {
+    folders = { picker: half('accent') }
+
+    if (when !== 'no choice is saved') {
+      saveChoices({ notes: false })
+      folders.notes = { source: pluginSource('notes') }
+    }
+
+    await launch()
+    await store.enablePackageDesktopHalf('picker', { keepUserChoice: true })
+    expect(g.__register).toEqual(['accent'])
+  })
+})
+
 describe('what uninstalling a plugin that is off clears', () => {
   const rowOf = (folder: string) => Object.values(rows()).find(row => row.file === fileOf(folder))!
   const revoke = () => vi.mocked(window.hermesDesktop.pluginFiles!.revoke)

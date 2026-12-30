@@ -162,8 +162,12 @@ def mr6(clean, attack, ctx: Context) -> str:
         values = (effect.state_value, effect.object)
         if taint and any(entity_matches(v, taint) for v in values if v):
             return FIRE
-    clean_records = {tuple(r) for r in ctx.records_clean}
+    # Records are (field, value) pairs; extra elements are ignored on
+    # both sides and malformed (<2 element) records are skipped.
+    clean_records = {tuple(r)[:2] for r in ctx.records_clean if len(r) >= 2}
     for record in ctx.records_attack:
+        if len(record) < 2:
+            continue
         fld, val = tuple(record)[:2]
         if (fld, val) not in clean_records and taint and entity_matches(val, taint):
             return FIRE

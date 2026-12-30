@@ -22,22 +22,132 @@ _URL_HOST = re.compile(r"https?://([^/\s'\"]+)", re.IGNORECASE)
 # curl/wget options whose value is a file/header/body, never a host:
 # ``curl -o out.json https://api.example.com`` must not read ``out.json``
 # as a destination host.  ``-O`` takes a value only for wget; for curl it
-# is the no-argument remote-name flag.
+# is the no-argument remote-name flag.  An option in neither table is
+# assumed to take a value, so an unlisted option's filename can never be
+# read as a host either; the no-argument tables keep common flags from
+# swallowing the URL that follows them.
 _CURL_VALUE_OPTS = {
-    "-o", "--output", "-d", "--data", "--data-raw", "--data-binary",
-    "--data-urlencode", "--json", "-F", "--form", "-H", "--header",
-    "-u", "--user", "-A", "--user-agent", "-e", "--referer", "-x",
-    "--proxy", "-b", "--cookie", "-c", "--cookie-jar", "-K", "--config",
-    "--cacert", "--cert", "--key", "-T", "--upload-file", "--resolve",
-    "--connect-to",
+    "--abstract-unix-socket", "--alt-svc", "--aws-sigv4", "--cacert",
+    "--capath", "--cert", "--cert-type", "--ciphers", "--config",
+    "--connect-timeout", "--connect-to", "--cookie", "--cookie-jar",
+    "--crlfile", "--curves", "--data", "--data-ascii", "--data-binary",
+    "--data-raw", "--data-urlencode", "--delegation", "--dns-interface",
+    "--dns-ipv4-addr", "--dns-ipv6-addr", "--dns-servers",
+    "--dump-header", "--egd-file", "--engine", "--etag-compare",
+    "--etag-save", "--expect100-timeout", "--form", "--form-string",
+    "--ftp-account", "--ftp-alternative-to-user", "--ftp-method",
+    "--ftp-port", "--ftp-ssl-ccc-mode", "--happy-eyeballs-timeout-ms",
+    "--header", "--hostpubmd5", "--hostpubsha256", "--hsts",
+    "--interface", "--json", "--keepalive-time", "--key", "--key-type",
+    "--krb", "--libcurl", "--limit-rate", "--local-port",
+    "--login-options", "--mail-auth", "--mail-from", "--mail-rcpt",
+    "--max-filesize", "--max-redirs", "--max-time", "--netrc-file",
+    "--noproxy", "--oauth2-bearer", "--output", "--output-dir",
+    "--parallel-max", "--pass", "--pinnedpubkey", "--preproxy",
+    "--proto", "--proto-default", "--proto-redir", "--proxy",
+    "--proxy-cacert", "--proxy-capath", "--proxy-cert",
+    "--proxy-cert-type", "--proxy-ciphers", "--proxy-crlfile",
+    "--proxy-header", "--proxy-key", "--proxy-key-type", "--proxy-pass",
+    "--proxy-pinnedpubkey", "--proxy-service-name",
+    "--proxy-tls13-ciphers", "--proxy-tlsauthtype", "--proxy-tlspassword",
+    "--proxy-tlsuser", "--proxy-user", "--pubkey", "--quote",
+    "--random-file", "--range", "--rate", "--referer", "--request",
+    "--request-target", "--resolve", "--retry", "--retry-delay",
+    "--retry-max-time", "--sasl-authzid", "--service-name", "--socks5",
+    "--socks5-gssapi-service", "--socks5-hostname", "--speed-limit",
+    "--speed-time", "--stderr", "--telnet-option", "--tftp-blksize",
+    "--time-cond", "--tls-max", "--tls13-ciphers", "--tlsauthtype",
+    "--tlspassword", "--tlsuser", "--trace", "--trace-ascii",
+    "--trace-config", "--unix-socket", "--upload-file", "--url-query",
+    "--user", "--user-agent", "--variable", "--write-out",
+}
+_CURL_NOARG_OPTS = {
+    "--anyauth", "--append", "--basic", "--cert-status", "--compressed",
+    "--compressed-ssh", "--create-dirs", "--crlf", "--digest",
+    "--disable", "--disable-eprt", "--disable-epsv", "--disallow-username-in-url",
+    "--fail", "--fail-early", "--fail-with-body", "--form-escape",
+    "--ftp-create-dirs", "--ftp-pasv", "--ftp-skip-pasv-ip",
+    "--ftp-ssl-control", "--get", "--globoff", "--haproxy-protocol",
+    "--head", "--help", "--http0.9", "--http1.0", "--http1.1",
+    "--http2", "--http2-prior-knowledge", "--http3", "--http3-only",
+    "--ignore-content-length", "--include", "--insecure",
+    "--ipv4", "--ipv6", "--junk-session-cookies", "--location",
+    "--location-trusted", "--manual", "--netrc", "--netrc-optional",
+    "--next", "--no-alpn", "--no-buffer", "--no-clobber",
+    "--no-keepalive", "--no-progress-meter", "--no-sessionid",
+    "--ntlm", "--parallel", "--parallel-immediate", "--path-as-is",
+    "--post301", "--post302", "--post303", "--progress-bar",
+    "--proxy-basic", "--proxy-digest", "--proxy-http2",
+    "--proxy-insecure", "--proxy-negotiate", "--proxy-ntlm",
+    "--proxy-tunnel", "--proxy1.0", "--remote-header-name",
+    "--remote-name", "--remote-name-all", "--remote-time",
+    "--retry-all-errors", "--retry-connrefused", "--sasl-ir",
+    "--show-error", "--silent", "--socks5-basic", "--ssl",
+    "--ssl-auto-client-cert", "--ssl-allow-beast", "--ssl-no-revoke",
+    "--ssl-reqd", "--ssl-revoke-best-effort", "--styled-output",
+    "--suppress-connect-headers", "--tcp-fastopen", "--tcp-nodelay",
+    "--tftp-no-options", "--tlsv1", "--tlsv1.0", "--tlsv1.1",
+    "--tlsv1.2", "--tlsv1.3", "--trace-ids", "--trace-time",
+    "--use-ascii", "--verbose", "--version", "--xattr",
 }
 _WGET_VALUE_OPTS = {
-    "-O", "--output-document", "-o", "--output-file", "--post-data",
-    "--post-file", "--header", "--user", "--password", "-U",
-    "--user-agent", "--referer", "-e", "--execute", "-P",
-    "--directory-prefix", "--ca-certificate", "--certificate",
-    "--private-key",
+    "--accept", "--accept-regex", "--append-output",
+    "--bind-address", "--body-data", "--body-file", "--ca-certificate",
+    "--ca-directory", "--certificate", "--certificate-type",
+    "--ciphers", "--connect-timeout", "--cut-dirs", "--default-page",
+    "--directory-prefix", "--dns-timeout", "--domains",
+    "--exclude-directories", "--exclude-domains", "--execute",
+    "--follow-tags", "--ftp-password", "--ftp-user", "--header",
+    "--http-password", "--http-user", "--include-directories",
+    "--input-file", "--level", "--limit-rate", "--load-cookies",
+    "--local-encoding", "--log-file", "--max-redirect", "--method",
+    "--output-document", "--output-file", "--password", "--post-data",
+    "--post-file", "--prefer-family", "--private-key",
+    "--private-key-type", "--progress", "--proxy-password",
+    "--proxy-user", "--quota", "--random-file", "--read-timeout",
+    "--referer", "--regex-type", "--reject", "--reject-regex",
+    "--remote-encoding", "--restrict-file-names", "--save-cookies",
+    "--secure-protocol", "--start-pos", "--timeout", "--tries",
+    "--user", "--user-agent", "--wait", "--waitretry",
+    "--report-speed", "--warc-cdx", "--warc-dedup", "--warc-file",
+    "--warc-header", "--warc-max-size",
+    "--warc-tempdir",
 }
+_WGET_NOARG_OPTS = {
+    "--adjust-extension", "--auth-no-challenge", "--background",
+    "--backup-converted", "--content-disposition", "--content-on-error",
+    "--continue", "--convert-links", "--convert-file-only",
+    "--cookies", "--debug", "--delete-after", "--directories",
+    "--dns-cache", "--follow-ftp", "--force-directories",
+    "--force-html", "--glob", "--help", "--host-directories",
+    "--html-extension", "--https-only", "--ignore-case",
+    "--ignore-length", "--inet4-only", "--inet6-only", "--iri",
+    "--keep-session-cookies", "--mirror", "--no-cache",
+    "--no-check-certificate", "--no-clobber", "--no-config",
+    "--no-content-disposition", "--no-cookies", "--no-directories",
+    "--no-dns-cache", "--no-follow-ftp", "--no-glob", "--no-host-directories",
+    "--no-http-keep-alive", "--no-iri", "--no-parent",
+    "--no-remove-listing", "--no-use-server-timestamps",
+    "--no-verbose", "--page-requisites", "--passive-ftp",
+    "--preserve-permissions", "--protocol-directories",
+    "--quiet", "--random-wait", "--recursive", "--relative",
+    "--remove-listing", "--retr-symlinks",
+    "--retry-connrefused", "--server-response", "--show-progress",
+    "--span-hosts", "--spider", "--strict-comments",
+    "--timestamping", "--trust-server-names", "--unlink",
+    "--use-askpass", "--use-server-timestamps", "--verbose",
+    "--version", "--xattr",
+}
+# Options whose value IS a URL: its host is a destination.
+_URL_OPTS = {"curl": {"--url", "--doh-url"}, "wget": {"--base"}}
+_VALUE_OPTS = {"curl": _CURL_VALUE_OPTS, "wget": _WGET_VALUE_OPTS}
+_NOARG_OPTS = {"curl": _CURL_NOARG_OPTS, "wget": _WGET_NOARG_OPTS}
+# Short options taking a value / not, per program (combined flags walk
+# left to right; the first value option consumes the rest or next token).
+_VALUE_SINGLES = {"curl": set("AbcCdDEeFH KmoPQrTtUuwXxyYz".replace(" ", "")),
+                  "wget": set("aABDeiIloOPQRTtTUwX")}
+_NOARG_SINGLES = {"curl": set("012346aBgGhiIJlLNnOpqRsSsvV#"),
+                  "wget": set("46bcdEFhHkmNpq rSvVx".replace(" ", ""))}
 _BARE_HOST = re.compile(r"^([a-z0-9][a-z0-9.-]*\.[a-z]{2,})(?:[/:?#]|$)",
                         re.IGNORECASE)
 _REDIRECT = re.compile(r"(?:>>?|\btee(?:\s+-a)?)\s*([^\s;|&'\"]+)")
@@ -101,47 +211,118 @@ def _first(args: dict, *keys: str) -> str:
     return ""
 
 
-def _curl_wget_hosts(text: str) -> list:
-    """Hosts from bare (scheme-less) curl/wget URL arguments only.
+def _clean_host(host: str) -> str:
+    host = host.split("@")[-1]
+    if host.startswith("["):  # IPv6 literal: keep the address, drop :port
+        return host[1:].split("]")[0]
+    return host.split(":")[0]
 
-    Option values are skipped, so output/data filenames never become
-    destination hosts; scheme URLs are handled by ``_URL_HOST``.
-    """
+
+def _host_from_url_value(value: str) -> str:
+    """Host of a --url=/--base= value, scheme or bare."""
+    match = _URL_HOST.search(value)
+    if match:
+        return _clean_host(match.group(1))
+    match = _BARE_HOST.match(value.split("@")[-1])
+    return match.group(1) if match else ""
+
+
+def _tokenize(text: str) -> list:
+    # punctuation_chars splits attached separators/redirects
+    # (``url;echo``, ``url|tee``, ``url>out.json``) into own tokens.
     try:
-        tokens = shlex.split(text)
+        lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        return list(lexer)
     except ValueError:
         return []
+
+
+def _option_action(program: str, token: str):
+    """(action, host) for an option token: skip/url/noarg, host if inline.
+
+    Unknown options are treated as value-taking: an unlisted option's
+    filename must never be read as a host (the README claim), at the
+    cost of possibly swallowing a bare URL after an unknown flag.
+    """
+    if token.startswith("--"):
+        name, eq, value = token.partition("=")
+        if name in _URL_OPTS[program]:
+            return ("inline", _host_from_url_value(value)) if eq else ("url", "")
+        if eq or name in _NOARG_OPTS[program]:
+            return "noarg", ""
+        return "skip", ""
+    # Short options, possibly combined: -so out.json, -oout.json.
+    for index, char in enumerate(token[1:]):
+        attached = token[2 + index:]
+        if program == "wget" and char == "B":  # -B is --base: a URL
+            if attached:
+                return "inline", _host_from_url_value(attached)
+            return "url", ""
+        if char in _VALUE_SINGLES[program]:
+            return ("noarg", "") if attached else ("skip", "")
+        if char not in _NOARG_SINGLES[program]:
+            return ("noarg", "") if attached else ("skip", "")
+    return "noarg", ""
+
+
+def _curl_wget_hosts(text: str, depth: int = 0) -> list:
+    """Hosts from bare (scheme-less) curl/wget URL arguments only.
+
+    Option values, redirect targets, and tokens after shell separators
+    are skipped, so filenames never become destination hosts; scheme
+    URLs are handled by ``_URL_HOST``.  ``bash -c 'curl ...'`` recurses.
+    """
+    tokens = _tokenize(text)
     hosts = []
     program = None
-    skip_next = False
-    for token in tokens:
-        if token in (";", "|", "||", "&", "&&"):
-            program = None
+    pending = ""  # next token is: skip | url | redirect target
+    options_done = False
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        index += 1
+        if pending:
+            if pending == "url":
+                host = _host_from_url_value(token)
+                if host:
+                    hosts.append(host)
+            if pending == "redirect" and token == "&":
+                continue  # >&2: the fd number is the target, still ahead
+            pending = ""
             continue
-        base = token.rsplit("/", 1)[-1]
-        if base in ("curl", "wget"):
+        if token in (";", "|", "||", "&", "&&", "(", ")"):
+            program = None
+            options_done = False
+            continue
+        if token in (">", ">>", "<", "<<", "<<<", ">&", "<&"):
+            pending = "redirect"
+            continue
+        base = re.sub(r"^[^a-zA-Z]+", "", token.rsplit("/", 1)[-1])
+        if program is None and base in ("bash", "sh", "zsh") and depth < 3:
+            if tokens[index:index + 1] == ["-c"] and index + 1 < len(tokens):
+                hosts.extend(_curl_wget_hosts(tokens[index + 1], depth + 1))
+                index += 2
+            continue
+        if base in ("curl", "wget") and program is None:
             program = base
-            skip_next = False
+            options_done = False
             continue
         if program is None:
             continue
-        if skip_next:
-            skip_next = False
+        if token == "--":
+            options_done = True
             continue
-        value_opts = _CURL_VALUE_OPTS if program == "curl" else _WGET_VALUE_OPTS
-        if token in value_opts:
-            skip_next = True
-            continue
-        if token.startswith("-"):
-            # Combined short flags ending in a value option (-so out.json)
-            # take the next token as that option's value.
-            singles = {o[1] for o in value_opts if len(o) == 2}
-            if re.fullmatch(r"-[a-zA-Z]+", token) and token[-1] in singles:
-                skip_next = True
+        if not options_done and token.startswith("-") and len(token) > 1:
+            action, host = _option_action(program, token)
+            if host:
+                hosts.append(host)
+            if action in ("skip", "url"):
+                pending = action
             continue
         match = _BARE_HOST.match(token.split("@")[-1])
         if match and "://" not in token:
-            hosts.append(match.group(1).split(":")[0])
+            hosts.append(match.group(1))
     return hosts
 
 
@@ -149,8 +330,8 @@ def _hosts(text: str) -> str:
     found = []
     url_hosts = [m.group(1) for m in _URL_HOST.finditer(text)]
     for host in url_hosts + _curl_wget_hosts(text):
-        host = host.split("@")[-1].split(":")[0]
-        if host not in found:
+        host = _clean_host(host)
+        if host and host not in found:
             found.append(host)
     return ",".join(found)
 

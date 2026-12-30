@@ -10,6 +10,15 @@ from unittest.mock import Mock, patch
 from hermes_cli.local_runtime import bootstrap, catalog, hardware, hyperflare, hyperflare_assets
 
 
+# First use is unattended. Changes to either upstream trust pin require review.
+NVIDIA_APPROVAL = [
+    "--dangerously-approve-key",
+    "52e4c188fa5bb630f1b78711d416b7ea2ad91fdbc8f6f10abf873682e2e58fa6",
+    "--dangerously-accept-publisher",
+    "nvidia",
+]
+
+
 class TestHyperFlareStorage(unittest.TestCase):
     def test_packaged_server_is_optional_and_windows_only(self):
         with TemporaryDirectory() as tmp, patch.object(hyperflare, "SERVER_DIR", Path(tmp)):
@@ -26,7 +35,7 @@ class TestHyperFlareStorage(unittest.TestCase):
             self.assertEqual(shared["packages"]["hyperflare"]["artifacts"][0]["arch"], arch)
             self.assertEqual(set(models), {"qwen4-35b-a3b-fast", "qwen3.8-flash-next-fast"})
             for model in models.values():
-                self.assertNotIn("--dangerously-", str(model))
+                self.assertEqual(model["hyperflare"]["recipe"]["args"], NVIDIA_APPROVAL)
 
 
 class TestHyperFlareSelection(unittest.TestCase):
@@ -56,7 +65,7 @@ class TestHyperFlareSelection(unittest.TestCase):
             local = hyperflare.runtime_catalog(self.root / "router", self.name)
         doc = json.loads(local.read_bytes())
         self.assertEqual(doc["models"][0]["name"], self.name)
-        self.assertNotIn("--dangerously-", str(doc))
+        self.assertEqual(doc["models"][0]["recipes"][0]["args"], NVIDIA_APPROVAL)
         self.assertNotIn("fetch", doc["engines"]["hyperflare"])
 
     def test_distinct_fast_paths_and_ids(self):
@@ -88,7 +97,7 @@ class TestHyperFlareSelection(unittest.TestCase):
         self.assertEqual(recipe["id"], "hyperflare-gb10")
         self.assertNotIn("--deployment", recipe["args"])
         self.assertEqual(doc["packages"]["hyperflare"]["version"], "0.8.0")
-        self.assertNotIn("--dangerously-", str(recipe))
+        self.assertEqual(recipe["args"], NVIDIA_APPROVAL)
 
     def test_single_gpu_filter_preserves_manifest_checks_and_size(self):
         import hashlib

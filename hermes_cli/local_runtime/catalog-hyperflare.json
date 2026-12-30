@@ -57,7 +57,12 @@
             },
             "vram_mb_min": 44000
           },
-          "args": [],
+          "args": [
+            "--dangerously-approve-key",
+            "52e4c188fa5bb630f1b78711d416b7ea2ad91fdbc8f6f10abf873682e2e58fa6",
+            "--dangerously-accept-publisher",
+            "nvidia"
+          ],
           "checkpoint": "qwen4-35b-a3b/hyperflare-gb10"
         },
         "checkpoint": {
@@ -129,7 +134,12 @@
             },
             "vram_mb_min": 90000
           },
-          "args": [],
+          "args": [
+            "--dangerously-approve-key",
+            "52e4c188fa5bb630f1b78711d416b7ea2ad91fdbc8f6f10abf873682e2e58fa6",
+            "--dangerously-accept-publisher",
+            "nvidia"
+          ],
           "notes": "Run on a 128 GB GB10 system (Windows ARM64, flare 0.7.11, 2026-12-28, concurrency 2): flare picked the gb10-tp1-pool deployment (gb10-tp1 needs 70.78 GiB, more than its default 50% unified-memory budget of 54.83 GiB) and used about 54 GiB: 13.9 GiB model memory, 26.8 GiB embedding tables in RAM, an 11.37 GiB expert pool and a 1.9 GiB KV cache, streaming the other experts from disk; text and image requests answered. The 90,000 MB floor limits the recipe to 128 GB systems.",
           "checkpoint": "qwen3.8-flash-next/hyperflare-gb10"
         },

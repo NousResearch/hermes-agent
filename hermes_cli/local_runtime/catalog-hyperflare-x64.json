@@ -58,7 +58,12 @@
               "max": 8
             }
           },
-          "args": [],
+          "args": [
+            "--dangerously-approve-key",
+            "52e4c188fa5bb630f1b78711d416b7ea2ad91fdbc8f6f10abf873682e2e58fa6",
+            "--dangerously-accept-publisher",
+            "nvidia"
+          ],
           "checkpoint": "qwen4-35b-a3b/hyperflare-gb202-tp1"
         },
         "checkpoint": {
@@ -126,7 +131,12 @@
             },
             "vram_mb_min": 90000
           },
-          "args": [],
+          "args": [
+            "--dangerously-approve-key",
+            "52e4c188fa5bb630f1b78711d416b7ea2ad91fdbc8f6f10abf873682e2e58fa6",
+            "--dangerously-accept-publisher",
+            "nvidia"
+          ],
           "notes": "Not run. The 90,000 MB floor limits the recipe to 96 GB GPUs (RTX PRO 6000); the gb202 core also has a pool deployment, which was not measured on smaller GPUs.",
           "checkpoint": "qwen3.8-flash-next/hyperflare-gb202-tp1"
         },

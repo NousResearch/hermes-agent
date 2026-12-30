@@ -8,7 +8,7 @@ both fields are empty (#11978).
 """
 
 from agent.auxiliary_client import extract_content_or_reasoning
-from agent.context_compressor import SUMMARY_PREFIX, ContextCompressor
+from agent.compaction.context_compressor import SUMMARY_PREFIX, ContextCompressor
 from tests.fakes.fake_llm_provider import MODEL_ID, Text
 
 

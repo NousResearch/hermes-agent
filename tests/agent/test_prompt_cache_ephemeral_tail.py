@@ -64,15 +64,6 @@ def test_strip_keeps_a_three_part_system_message_the_planner_did_not_split():
     assert strip_anthropic_cache_control([{"role": "system", "content": list(own)}])[0]["content"] == own
 
 
-def test_three_part_failover_rewrite_keeps_the_unchanged_parts():
-    from agent.conversation_loop import _rewrite_system_content_blocks
-
-    parts = [{"type": "text", "text": x, "cache_control": {"type": "ephemeral"}} for x in ["core", "skills", "old tail"]]
-    assert _rewrite_system_content_blocks({"role": "system", "content": parts}, "coreskillsnew tail")
-    assert [p["text"] for p in parts] == ["core", "skills", "new tail"]
-    assert all("cache_control" in p for p in parts)
-
-
 def test_real_agent_keeps_one_split_and_marks_the_session_prompt_on_the_first_call_only(tmp_path):
     """Through a real AIAgent with an ephemeral prompt: every request sends the same three system
     parts with the end of the whole prompt marked, so nothing is re-written, and only the first

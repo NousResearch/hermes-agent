@@ -89,6 +89,7 @@ _SCHEMA_DDL = (
             transport_security TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'ready',
             updated_at REAL NOT NULL,
+            connection_id TEXT NOT NULL DEFAULT '',
             PRIMARY KEY (room_id, member_id)
         )""", f"CREATE TABLE IF NOT EXISTS hosted_room_remote_runs ({_REMOTE_RUNS_BODY})",
     """CREATE TABLE IF NOT EXISTS hosted_room_revoked_grants (
@@ -186,7 +187,8 @@ _LEGACY_COLUMNS = (
     ("hosted_rooms", "authority_epoch", "INTEGER NOT NULL", "1"),
     ("hosted_rooms", "event_bytes", "INTEGER NOT NULL", "0"),
     ("hosted_room_events", "actor_json", "TEXT NOT NULL", f"'{_LEGACY_ACTOR_JSON}'"),
-    ("hosted_room_events", "authority_epoch", "INTEGER", None))
+    ("hosted_room_events", "authority_epoch", "INTEGER", None),
+    ("hosted_room_links", "connection_id", "TEXT NOT NULL", "''"))
 _EVENT_BYTES_BACKFILL = """UPDATE hosted_rooms
                   SET event_bytes=COALESCE((
                       SELECT SUM(

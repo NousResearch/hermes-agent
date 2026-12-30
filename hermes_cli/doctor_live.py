@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from typing import Callable, List, Optional
+from urllib.parse import urlsplit
 
 from hermes_cli.browser_runtime import chromium_executable
 from hermes_cli.doctor import _section, check_info
@@ -29,6 +30,14 @@ _AUDIO_PROBES = {
     "groq": ("https://api.groq.com/openai/v1/models", "GROQ_API_KEY", "Bearer"),
     "elevenlabs": ("https://api.elevenlabs.io/v1/voices", "ELEVENLABS_API_KEY", "xi"),
 }
+# Where a backend's own endpoint override lives besides ``<tts|stt>.<provider>.base_url``.
+_KEYED_URL_ENV = {"Firecrawl": "FIRECRAWL_API_URL"}
+# (OPENAI_BASE_URL: streamed speech only, but OPENAI_API_KEY belongs to that server.)
+_AUDIO_URL_ENV = {("tts", "openai"): "OPENAI_BASE_URL",
+                  ("stt", "openai"): "STT_OPENAI_BASE_URL", ("stt", "groq"): "GROQ_BASE_URL",
+                  ("stt", "elevenlabs"): "ELEVENLABS_STT_BASE_URL"}
+_STREAMED_ONLY = ("(OPENAI_BASE_URL is for streamed speech only; other speech calls api.openai.com "
+                  "unless tts.openai.base_url is set; the key was not checked)")
 
 
 @dataclass
@@ -87,11 +96,24 @@ def _classify_http(name: str, resp, key_hint: str) -> ProbeResult:
     return ProbeResult(name, "fail", f"(HTTP {code} — check {key_hint})" if code in (401, 403) else f"(HTTP {code})")
 
 
+def _self_hosted(configured: object, probe_url: str) -> str:
+    """The skip detail when *configured* names another host than the vendor's: the key belongs to that
+    server, so it must not be sent to the vendor. "" when the probe applies."""
+    url = str(configured or "").strip()
+    try:
+        same = not url or urlsplit(url).hostname == urlsplit(probe_url).hostname
+    except ValueError:
+        same = False
+    return "" if same else "(self-hosted endpoint configured; the vendor probe does not apply)"
+
+
 def _keyed_probe(name: str, url: str, env_var: str, scheme: str, timeout: float) -> ProbeResult:
     """Metadata GET authenticated by one env var (never a generation call)."""
     key = os.getenv(env_var, "").strip()
     if not key:
         return ProbeResult(name, "skip", "(not configured)")
+    if name in _KEYED_URL_ENV and (detail := _self_hosted(os.getenv(_KEYED_URL_ENV[name]), url)):
+        return ProbeResult(name, "skip", detail)
     resp = _http_get(url, headers={"Authorization": f"{scheme} {key}"}, timeout=timeout)
     return _classify_http(name, resp, env_var)
 
@@ -103,6 +125,19 @@ def _probe_browser(timeout: float) -> ProbeResult:
     return ProbeResult("Browser", "pass" if ok else "fail", f"({detail})")
 
 
+def _speech_has_key(kind: str, provider: str, env_var: str) -> bool:
+    """Whether speech itself finds a key: config, env and credential pool count, and a local
+    OpenAI-compatible transcription server needs none."""
+    if provider != "openai":
+        from tools.tool_backend_helpers import resolve_provider_secret
+        return bool(resolve_provider_secret(env_var, provider))
+    if kind == "tts":
+        from speech.synthesis.openai_compatible import _has_openai_audio_backend
+        return _has_openai_audio_backend()
+    from speech.transcription.transcriber import _openai_audio_unavailable_reason
+    return _openai_audio_unavailable_reason() is None
+
+
 def _probe_audio(kind: str, config: dict, timeout: float) -> ProbeResult:
     """Shared TTS/STT metadata probe (voices/models list GET only)."""
     name = kind.upper()
@@ -112,9 +147,18 @@ def _probe_audio(kind: str, config: dict, timeout: float) -> ProbeResult:
     if provider not in _AUDIO_PROBES:
         return ProbeResult(name, "skip", f"(provider '{provider}' — no live probe implemented)")
     url, env_var, scheme = _AUDIO_PROBES[provider]
+    section = (config.get(kind) or {}).get(provider)
+    # Groq transcription reads GROQ_BASE_URL only; a ``stt.groq.base_url`` changes nothing there.
+    base_url = section.get("base_url") if isinstance(section, dict) and provider != "groq" else None
+    base_url = str(base_url or "").strip()
+    skip = _self_hosted(base_url or os.getenv(_AUDIO_URL_ENV.get((kind, provider), ""), ""), url)
+    if skip and not base_url and (kind, provider) == ("tts", "openai"):
+        skip = _STREAMED_ONLY
     key = os.getenv(env_var, "").strip()
-    if not key:
+    if not (_speech_has_key(kind, provider, env_var) if skip else key):
         return ProbeResult(name, "warn", f"(provider '{provider}' configured but {env_var} is not set)")
+    if skip:
+        return ProbeResult(name, "skip", f"({provider}) {skip}")
     headers = {"xi-api-key": key} if scheme == "xi" else {"Authorization": f"Bearer {key}"}
     result = _classify_http(name, _http_get(url, headers=headers, timeout=timeout), env_var)
     result.detail = f"({provider}) {result.detail}"

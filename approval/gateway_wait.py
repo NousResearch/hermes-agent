@@ -4,8 +4,9 @@ Mirrors the CLI's synchronous ``input()`` flow: the agent thread enqueues a
 pending approval, the gateway notifies the user, and the thread blocks until
 ``/approve`` / ``/deny`` resolves it or the approval timeout elapses. Multiple
 threads (parallel subagents, execute_code RPC handlers) can block concurrently
-— each gets its own ``threading.Event``; ``/approve`` resolves the oldest,
-``/approve all`` every pending entry. Queue state (``_gateway_queues``,
+— each gets its own ``threading.Event``; ``/approve`` resolves
+the one waiting (several: the ones it names, ``typed_answer_targets``), ``/approve all``
+every pending entry. Queue state (``_gateway_queues``,
 ``_lock``) is owned by ``approval.gate`` and reached through that module at
 call time.
 """
@@ -15,6 +16,7 @@ import logging
 import threading
 import time
 import uuid
+from collections.abc import Callable
 
 from tools.context import get_interrupt_reason, is_interrupted
 from approval import context as _ctx
@@ -25,15 +27,22 @@ logger = logging.getLogger("approval.gate")
 
 class _ApprovalEntry:
     """One pending dangerous-command approval inside a gateway session."""
-    __slots__ = ("authority", "cancelled", "card_deny_only", "data", "event", "expired", "identity", "include",
-                 "observers", "owner", "reason", "result", "settle", "text_deny_only")
+    __slots__ = ("authority", "cancelled", "card_deny_only", "data", "ended", "event", "expired", "identity", "include",
+                 "name_required", "observers", "owner", "reason", "result", "settle", "text_deny_only", "typed_number")
 
     def __init__(self, data: dict):
         self.owner = None
+        # A stop withdrew a required approval beside this suggestion: an unnamed approve must not answer it.
+        self.name_required = False
+        # What ``/approve <number>`` calls this entry, once a reply listed it
+        # (``approval.schedule_card.number_required_approvals``).
+        self.typed_number: int | None = None
         # Coalescing key: a digest of what will EXECUTE (set by the waiter), not just the possibly
         # redacted text in ``data``. Kept off ``data`` like ``authority``.
         self.identity = _identity_digest(data.get("command", ""))
         self.event = threading.Event()
+        # True once whoever asked stopped waiting: the entry takes no answer from then on (``live_entries``).
+        self.ended: Callable[[], bool] | None = None
         self.data = dict(data)
         self.data.setdefault("request_id", uuid.uuid4().hex)
         # Born Deny-only: a card tap may only deny until a renderer proves its card shows the whole
@@ -61,6 +70,13 @@ class _ApprovalEntry:
         self.expired = False
 
 
+def live_entries(queue: list) -> list:
+    """The entries of *queue* an answer can still reach, oldest first. One whose asker stopped waiting stays
+    queued until its waiter next polls (about a second), only so that its card is marked expired: an answer
+    in that window belongs to a live request. Caller holds ``approval.gate._lock``."""
+    return [e for e in queue if e.ended is None or not e.ended()]
+
+
 def _identity_digest(text) -> str:
     return hashlib.sha256(str(text).encode("utf-8", "surrogatepass")).hexdigest()
 
@@ -77,9 +93,10 @@ def _same_answerers(leader: dict, follower: dict) -> bool:
 
 
 def _poll_event(event: threading.Event, session_key: str, *, interrupt_log: str,
-                timeout_s: int | None = None) -> str:
+                timeout_s: int | None = None, ended: Callable[[], bool] | None = None) -> str:
     """Wait on *event* until it fires, the turn is interrupted, or approvals.timeout
-    elapses; returns ``"set"`` | ``"interrupted"`` | ``"timeout"``. Polls in ~1s
+    elapses (or *ended* says nobody waits for the answer any more, which expires it early);
+    returns ``"set"`` | ``"interrupted"`` | ``"timeout"``. Polls in ~1s
     slices so activity heartbeats reach the agent's inactivity tracker every ~10s —
     otherwise the gateway watchdog kills the agent while the user is still
     responding (mirrors ``_wait_for_process()`` cadence). The loop is recorded as
@@ -101,7 +118,7 @@ def _poll_event(event: threading.Event, session_key: str, *, interrupt_log: str,
                 logger.info(interrupt_log, session_key)
                 return "interrupted"
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            if remaining <= 0 or (ended is not None and ended()):
                 return "timeout"
             if event.wait(timeout=min(1.0, remaining)):
                 return "set"
@@ -169,7 +186,8 @@ def _await_coalesced_leader(session_key: str, leader, payload: dict):
 
 
 def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *, surface: str = "gateway",
-                            identity: str | None = None, coalesce: bool = True) -> dict:
+                            identity: str | None = None, coalesce: bool = True,
+                            ended: Callable[[], bool] | None = None) -> dict:
     """Enqueue *approval_data*, notify the user, and block until resolved or timed
     out. Shared by the terminal command guard, the execute_code guard, the plugin
     escalation gate, and MCP elicitation. Returns ``{"resolved", "choice",
@@ -185,10 +203,16 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
 
     ``coalesce=False`` keeps this request its own prompt: a once-only action (a connector send the
     card could not fully name) is consent for this one call, so neither a parallel call nor any
-    answer to another prompt may decide it."""
+    answer to another prompt may decide it.
+
+    *ended* turns true when whoever asked stopped waiting: the prompt then takes no answer and expires, so
+    a later bare ``/approve`` answers a live request; already true, nothing is asked. Pass it only with ``coalesce=False``: a follower's own
+    request may outlive the leader's."""
     from approval import gate as _approval
     from agent.terminal_approval_batch import approval_published, preparing_terminal_approval, register_prepared_approval
 
+    if ended is not None and ended():
+        return {"resolved": False, "choice": None, "reason": None}
     primary_key = approval_data.get("pattern_key", "")
     if surface == "gateway":
         surface = _ctx.gateway_approval_surface()
@@ -209,7 +233,7 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
     if not coalesce:
         # Unique per request: no follower can join it, and it joins no leader.
         entry.identity = _identity_digest(f"uncoalesced:{entry.data['request_id']}")
-    entry.owner = owner
+    entry.owner, entry.ended = owner, ended
     # Captured before the entry is published: a coalesced follower can find it while the pre-request
     # hooks still run, and must wait this same timeout rather than re-read a since-edited config.
     timeout_s = entry.data["timeout_s"] = _ctx._get_approval_timeout()
@@ -300,7 +324,7 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
             human.outcome = "notify_failed"
             return {"resolved": False, "choice": None, "notify_failed": True}
 
-        state = _poll_event(entry.event, session_key, timeout_s=timeout_s,
+        state = _poll_event(entry.event, session_key, timeout_s=timeout_s, ended=ended,
                             interrupt_log="Approval wait interrupted — returning deny for session %s")
         cancelled = _cancel_cause(state, entry)
         if state == "interrupted":

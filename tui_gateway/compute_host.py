@@ -251,8 +251,13 @@ class ComputeHost:
                 if session.get("running"):
                     self._reply("turn.error", sid, request_id, message="session busy")
                     return
-                session.update(running=True, _turn_cancel_requested=False, last_active=time.time())
-                session.pop("_notif_turn_claim", None)
+                from agent.interrupt_scope import InterruptScope
+                session.update(
+                    running=True,
+                    _turn_cancel_requested=False,
+                    _turn_claim=InterruptScope(),
+                    last_active=time.time(),
+                )
                 server._start_inflight_turn(session, inflight)
                 turn_started_at = time.time()
             self._reply("turn.started", sid, request_id, started_ns=now_ns())
@@ -471,7 +476,7 @@ class ComputeHost:
                 # (finalize is exactly-once, so a no-op if the mirror already emitted it).
                 with contextlib.suppress(Exception):
                     from tui_gateway import server as _server
-                    from agent.conversation_compression import (
+                    from agent.compaction.conversation_compression import (
                         finalize_context_engine_compression_notification as _finalize)
                     _agent = (_server._sessions.get(sid) or {}).get("agent")
                     if _agent is not None:

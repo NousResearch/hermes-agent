@@ -6,6 +6,8 @@ id, file path, and content without touching the network).
 """
 
 import json
+import sys
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -172,6 +174,18 @@ def test_load_session_messages_reads_the_conversation_and_model(tmp_path):
 
 
 
+
+
+def test_upload_of_a_path_shaped_id_is_one_file_in_the_sessions_folder(monkeypatch):
+    fake_api = MagicMock()
+    fake_api.whoami.return_value = {"name": "alice"}
+    monkeypatch.setitem(sys.modules, "huggingface_hub", SimpleNamespace(HfApi=lambda token: fake_api))
+    monkeypatch.setitem(sys.modules, "pm", SimpleNamespace(ensure_import=lambda _name: None))
+    message = _do_upload("{}", token="tok-TEST", session_id="../x")
+    path = fake_api.upload_file.call_args.kwargs["path_in_repo"]
+    folder, name = path.split("/")
+    assert folder == "sessions" and name.endswith(".jsonl") and ".." not in path
+    assert f"/blob/main/{path}\n" in message
 
 
 def test_upload_happy_path_mocked(monkeypatch):

@@ -1,11 +1,12 @@
 import type { Unstable_TriggerAdapter, Unstable_TriggerItem } from '@assistant-ui/core'
-import { type MutableRefObject, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
+import { type MouseEvent, type MutableRefObject, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 
 import { hermesDirectiveFormatter } from '@/components/assistant-ui/directive-text'
 import { desktopSlashCommandArgumentMode, desktopSlashCommandPicksArgument } from '@/lib/desktop-slash-commands'
 
 import {
   COMPLETION_ACTIONS,
+  followTriggerPick,
   isEmptySlashArgumentStage,
   isSkillItem,
   slashArgStage,
@@ -17,6 +18,7 @@ import {
   appendComposerContents,
   caretOffsetInEditor,
   composerPlainText,
+  moveSelectionOutOfChip,
   placeCaretAtOffset,
   refChipElement,
   renderComposerContents,
@@ -55,6 +57,15 @@ export function triggerKeyUpHandler(consumedRef: MutableRefObject<boolean>, refr
     }
 
     window.setTimeout(refreshTrigger, 0)
+  }
+}
+
+/** The mouseup half, shared by both composers: a click on a chip leaves the caret
+ *  where typing works before the trigger is read from it. */
+export function triggerMouseUpHandler(refreshTrigger: () => void) {
+  return (event: MouseEvent<HTMLElement>) => {
+    moveSelectionOutOfChip(event.currentTarget)
+    refreshTrigger()
   }
 }
 
@@ -134,7 +145,13 @@ export function sameTriggerState(previous: TriggerState | null, detected: Trigge
 function caretInPlainProseWord(editor: HTMLDivElement): boolean {
   const sel = window.getSelection()
 
-  if (!sel || !sel.isCollapsed || !sel.anchorNode || sel.anchorNode.nodeType !== Node.TEXT_NODE) {
+  if (
+    !sel ||
+    !sel.anchorNode ||
+    sel.anchorNode.nodeType !== Node.TEXT_NODE ||
+    sel.anchorNode !== sel.focusNode ||
+    sel.anchorOffset !== sel.focusOffset
+  ) {
     return false
   }
 
@@ -185,7 +202,7 @@ export function useComposerTrigger({
   // The list highlights its first row on open, which is a suggestion rather
   // than a choice. This records that the user moved the highlight themselves,
   // which is what lets Enter accept a completion in a free-text argument stage
-  // without stealing prose from everyone who never touched the arrows.
+  // without stealing prose from everyone who never chose a row.
   const [triggerActiveExplicit, setTriggerActiveExplicit] = useState(false)
   const [triggerItems, setTriggerItems] = useState<readonly Unstable_TriggerItem[]>([])
   // Set synchronously in keydown when the open trigger popover consumes a
@@ -311,9 +328,27 @@ export function useComposerTrigger({
     setTriggerActive(idx => (idx + delta + triggerItems.length) % triggerItems.length)
   }
 
-  useEffect(() => {
-    setTriggerActive(idx => Math.min(idx, Math.max(0, triggerItems.length - 1)))
-  }, [triggerItems.length])
+  /** A row under the pointer. Only a pointer the user moved there picks it, as an arrow key would: a list that
+   *  opens or scrolls under a resting pointer lights a row nobody chose. */
+  const hoverTriggerActive = (index: number, moved = false) => {
+    setTriggerActive(index)
+
+    if (moved) {
+      setTriggerActiveExplicit(true)
+    }
+  }
+
+  // A replaced list (more commands finished loading) must not move Enter/Tab
+  // onto a row the user never chose: see followTriggerPick.
+  const [seenItems, setSeenItems] = useState(triggerItems)
+
+  if (seenItems !== triggerItems) {
+    const next = followTriggerPick(seenItems, triggerItems, triggerActive, triggerActiveExplicit)
+
+    setSeenItems(triggerItems)
+    setTriggerActive(next.activeIndex)
+    setTriggerActiveExplicit(next.activeExplicit)
+  }
 
   // Commit the literally-typed `/command arg` as a directive chip — used when
   // the completion list is empty because the arg is already fully typed (the
@@ -522,10 +557,10 @@ export function useComposerTrigger({
     ascendTriggerPath,
     closeTrigger,
     commitTypedSlashDirective,
+    hoverTriggerActive,
     moveTriggerActive,
     refreshTrigger,
     replaceTriggerWithChip,
-    setTriggerActive,
     slashFreeTextArgStage,
     trigger,
     triggerActive,

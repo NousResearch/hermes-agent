@@ -3,6 +3,7 @@ import https from 'node:https'
 
 import { downloadAgentFor } from './api-transport'
 import type {
+  GatewayDownloadRequest,
   GatewayDownloadResponse,
   GatewayFileSaveContext,
   GatewayFileSaveDeps,
@@ -11,11 +12,10 @@ import type {
 import { destroyStalledBody, finalizeGatewayDownload, type StallWatchableBody } from './gateway-file-download'
 import { DEFAULT_FETCH_TIMEOUT_MS, resolveTimeoutMs } from './hardening'
 
-export interface GatewayDownloadOptions {
+export interface GatewayDownloadOptions extends GatewayDownloadRequest {
   bearer?: string
   /** The remote connection's own headers (an access-proxy service token, say); the credential wins a clash. */
   remoteHeaders?: Record<string, string>
-  timeoutMs?: number
   /** Idle deadline for a body being read (reset per chunk); defaults to the fetch timeout. */
   bodyIdleTimeoutMs?: number
 }
@@ -56,9 +56,10 @@ export function downloadViaTokenToFile(
       parsed,
       {
         agent: downloadAgentFor(parsed.protocol),
-        method: 'GET',
+        method: options.method ?? 'GET',
         headers: {
           ...options.remoteHeaders,
+          ...(options.body === undefined ? {} : { 'Content-Type': 'application/json' }),
           ...(options.bearer
             ? { Authorization: `Bearer ${options.bearer}` }
             : { 'X-Hermes-Session-Token': token ?? '' })
@@ -93,7 +94,7 @@ export function downloadViaTokenToFile(
     request.setTimeout(timeoutMs, (): void => {
       request.destroy(new Error(`Timed out connecting to Hermes backend after ${timeoutMs}ms`))
     })
-    request.end()
+    request.end(options.body)
   })
 }
 
@@ -102,11 +103,12 @@ export interface GatewayOauthDownloadRequest {
   on(event: 'error', listener: (error: Error) => void): void
   on(event: 'redirect', listener: (statusCode: number, method: string, redirectUrl: string) => void): void
   abort(): void
-  end(): void
+  end(body?: string): void
+  setHeader?(name: string, value: string): void
 }
 
 export interface GatewayOauthRequestOptions<S> {
-  method: 'GET'
+  method: 'GET' | 'POST'
   url: string
   session: S
   useSessionCookies: true
@@ -135,7 +137,7 @@ export function downloadViaOauthSessionToFile<S>(
     const timeoutMs: number = resolveTimeoutMs(options.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS)
 
     const request: GatewayOauthDownloadRequest = deps.request({
-      method: 'GET',
+      method: options.method ?? 'GET',
       url,
       session,
       useSessionCookies: true,
@@ -197,6 +199,11 @@ export function downloadViaOauthSessionToFile<S>(
       clearTimeout(timer)
       reject(error)
     })
-    request.end()
+
+    if (options.body !== undefined) {
+      request.setHeader?.('Content-Type', 'application/json')
+    }
+
+    request.end(options.body)
   })
 }

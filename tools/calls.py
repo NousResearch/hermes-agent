@@ -15,9 +15,10 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
+from functools import partial
 from typing import Any, Optional
 
-from agent.compaction.compression_marker import elide
+from agent.compaction.stubs import elide
 from agent.subagents.effect_fence import refusal as fenced_refusal
 from approval.tool_policy import tool_policy_block
 from hermes_cli import middleware
@@ -28,7 +29,7 @@ from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforc
 from tools.context import CallIds
 from tools.registry import registry, tool_error
 from tools.results import DEFAULT_RESULT_SIZE_CHARS, _sanitize_tool_error
-from tools.toolsets import _select_tool_names
+from tools.toolsets import CLIENT_SURFACE_TOOLSETS, _select_tool_names
 from tools.user_device.dispatch import device_dispatch
 
 
@@ -142,6 +143,21 @@ def _emit_post_tool_call_hook(
         logger.debug("post_tool_call hook error: %s", _hook_err)
 
 
+def notify_refused_call(function_name: str, function_args: Any, result: str, ids: CallIds) -> None:
+    """Tell ``pre_tool_call`` and ``post_tool_call`` observers of a call its caller refused before
+    dispatch. Notification only: what a hook answers (block, approve, modify) is not acted on, and
+    each hook gets its own copy of the arguments."""
+    args = function_args if isinstance(function_args, dict) else {}
+    try:
+        from hermes_cli.lifecycle import invoke_hook  # health: allow PLC0415 -- keep hermes_cli.lifecycle lazy, matching _emit_post_tool_call_hook
+        invoke_hook("pre_tool_call", tool_name=function_name, args=copy.deepcopy(args), **ids.hook_kwargs(),
+                    middleware_trace=[])
+    except Exception as _hook_err:  # health: allow BLE001 -- fail-open observer must never replace the refusal
+        logger.debug("pre_tool_call hook error: %s", _hook_err)
+    _emit_post_tool_call_hook(function_name=function_name, function_args=copy.deepcopy(args), result=result,
+                              **asdict(ids))
+
+
 def _execute_code_tool_names(enabled_tools: list[str], enabled_toolsets: Optional[list[str]],
                              disabled_toolsets: Optional[list[str]]) -> list[str]:
     """Tools an execute_code script may import: the session's direct tools plus, when its
@@ -185,9 +201,21 @@ def _resolve_parked_bridge_call(
     return None, (name, entries[0]["arguments"], True)
 
 
+def _down_mcp_servers(enabled_toolsets: Optional[list[str]],
+                      disabled_toolsets: Optional[list[str]]) -> list[dict[str, str]]:
+    """The down MCP servers this session's toolsets include (a restricted session learns no other names)."""
+    try:
+        from tools.mcp.manager import mcp_servers_down  # health: allow PLC0415 -- keep MCP runtime lazy on non-MCP calls
+        return mcp_servers_down(lambda name: is_parked_mcp_tool_selected(
+            f"mcp__{name}__*", name, enabled_toolsets, disabled_toolsets))
+    except Exception:
+        logger.debug("MCP status unavailable for the tool lookup", exc_info=True)
+        return []
+
+
 def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
                           enabled_toolsets: Optional[list[str]], disabled_toolsets: Optional[list[str]],
-                          ids: Optional[CallIds] = None):
+                          ids: Optional[CallIds] = None, direct: Optional[list[str]] = None):
     """Handle a Tool Search bridge call (tool_search / tool_describe / tool_call).
 
     None when *function_name* is not a bridge tool; ``(result, None)`` for a
@@ -207,13 +235,20 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
                                             quiet_mode=True, skip_tool_search_assembly=True) or []
     except Exception:
         current_defs = []
+    if direct is not None:
+        # A Desktop tool waiting for compaction (agent.tool_snapshot.joined_surface_names) is not loaded.
+        waiting = _select_tool_names([*CLIENT_SURFACE_TOOLSETS], None, True) - {*direct, *ts.scoped_deferrable_names(current_defs)}
+        current_defs = [td for td in current_defs if td["function"]["name"] not in waiting]
     args = function_args or {}
     from tools.managed_gateway_identity import CallRef
     call = CallRef(turn_id=ids.turn_id, tool_call_id=ids.tool_call_id, task_id=ids.task_id) if ids else None
+    down_servers = partial(_down_mcp_servers, enabled_toolsets, disabled_toolsets)
     if function_name == ts.TOOL_SEARCH_NAME:
-        return ts.dispatch_tool_search(args, current_tool_defs=current_defs, call=call), None
+        return ts.dispatch_tool_search(args, current_tool_defs=current_defs, call=call,
+                                       down_servers=down_servers), None
     if function_name == ts.TOOL_DESCRIBE_NAME:
-        return ts.dispatch_tool_describe(args, current_tool_defs=current_defs, call=call), None
+        return ts.dispatch_tool_describe(args, current_tool_defs=current_defs, call=call,
+                                         down_servers=down_servers), None
     # Session-scoped names for the error path below: a core tool stripped from this
     # session (clarify in a subagent) must not be told to "call it directly".
     underlying_name, underlying_args, err = ts.resolve_underlying_call(args, ts.session_tool_names(current_defs))
@@ -557,7 +592,8 @@ def handle_function_call(
     if function_name in {"tool_search", "tool_describe"}:
         _emit_on_tool_start_hook(function_name=function_name, function_args=function_args, ids=ids,
                                  middleware_trace=trace)
-    bridged = _dispatch_bridge_tool(function_name, function_args, enabled_toolsets, disabled_toolsets, ids)
+    bridged = _dispatch_bridge_tool(function_name, function_args, enabled_toolsets, disabled_toolsets, ids,
+                                    enabled_tools)
     if bridged is not None:
         result, underlying = bridged
         if underlying is None:

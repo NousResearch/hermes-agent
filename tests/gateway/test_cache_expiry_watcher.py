@@ -275,7 +275,7 @@ async def test_claimed_job_rechecks_running_state_and_minimum_history(make_runne
 
 @pytest.mark.asyncio
 async def test_cold_claim_offloads_instead_of_requesting_a_summary(make_runner, monkeypatch):
-    import agent.turn_proactive_prune as prune
+    import agent.compaction.stubs as prune
 
     entry = _entry("k1", "s1", _source())
     runner = make_runner({"k1": entry}, ["k1"])
@@ -329,9 +329,8 @@ def test_an_off_turn_compaction_moves_the_viewers_context_meter():
     """The cache edge compacts with no viewer turn running: the frame it publishes must move the
     attached CLI's bar to the compacted size (and cold), priced with the session's own tools, or the
     bar keeps showing the old 481K."""
-    from agent.context_breakdown import context_display_source
-    from agent.compaction.conversation_compression_manual import estimate_request_tokens
-    from agent.usage_anchor import anchored_context_tokens
+    from agent.compaction.modes.manual import estimate_request_tokens
+    from agent.compaction.context_accounting import anchored_context_tokens
     from gateway.session_usage import publish_compacted_context
     from hermes_cli.gateway_agent import GatewayAgent
     from hermes_cli.gateway_connection import GatewayConnection
@@ -341,7 +340,9 @@ def test_an_off_turn_compaction_moves_the_viewers_context_meter():
     live = LiveSession(_source(), "k1")
     live.event_stream = SimpleNamespace(publish=lambda sid, payload, *, event_type: published.append(
         (sid, payload, event_type)))
-    window = SimpleNamespace(context_length=1_000_000)
+    from agent.compaction.context_compressor import ContextCompressor
+    # Real engines: the frame reads the window through the route plan, not a raw field.
+    window = ContextCompressor(model="gpt-4o", config_context_length=1_000_000, quiet_mode=True)
     own = SimpleNamespace(_cached_system_prompt="s" * 8000, tools=None, context_compressor=window)
     throwaway = SimpleNamespace(_cached_system_prompt="", tools=[{"name": "t" * 40_000}], context_compressor=window)
     other = LiveSession(_source(), "k1")  # the conversation a /resume mid-summary routed the key to
@@ -366,7 +367,10 @@ def test_an_off_turn_compaction_moves_the_viewers_context_meter():
     assert (sid, kind) == ("root", "session.usage")
     SessionUsagePayload.model_validate(payload)
     viewer = GatewayAgent(connection=GatewayConnection(connect=None), session_id="local-viewer")
-    viewer.context_compressor.last_prompt_tokens, viewer.prompt_cache_warm_until = 481_213, 9e9
+    # The viewer's meter is a ``SnapshotSource`` fed by usage frames: it last showed the pre-compaction 481K.
+    viewer.context_compressor.observe({"last_prompt_tokens": 481_213, "context_source": "provider_usage"})
+    viewer.prompt_cache_warm_until = 9e9
+    meter = viewer.context_compressor.context_snapshot
     # The viewer still holds the pre-compaction transcript: an ask, a large tool result, a reply.
     viewer._session_messages = [
         {"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"},
@@ -376,13 +380,13 @@ def test_an_off_turn_compaction_moves_the_viewers_context_meter():
         {"role": "tool", "tool_call_id": "c1", "content": "x" * 120_000},
         {"role": "assistant", "content": "done"}]
     repaints = []
-    viewer.usage_update_callback = lambda: repaints.append(viewer.context_compressor.last_prompt_tokens)
+    viewer.usage_update_callback = lambda: repaints.append(meter().prompt_tokens)
     viewer.apply_session_usage(payload)
-    assert viewer.context_compressor.last_prompt_tokens == estimate_request_tokens(own, compacted)
+    assert meter().prompt_tokens == estimate_request_tokens(own, compacted)
     assert repaints == [estimate_request_tokens(own, compacted)]  # the idle bar redraws with it
     # What the status bar shows: the frame's figure, marked estimated, never re-derived over the old rows.
     assert anchored_context_tokens(viewer._session_messages, viewer._turn_base_usage_anchor) is None
-    assert context_display_source(viewer.context_compressor) == "local_estimate"
+    assert meter().source == "local_estimate"
     viewer.apply_session_usage(dict(payload))  # an identical session.stats refresh, no message sent
     assert anchored_context_tokens(viewer._session_messages, viewer._turn_base_usage_anchor) is None
     # A viewer attaching later (a resume) paints the snapshot's compacted reading before any frame.
@@ -390,15 +394,17 @@ def test_an_off_turn_compaction_moves_the_viewers_context_meter():
     connection.state("late-viewer").info = {"usage": {"context_used": 5_000, "context_max": 1_000_000,
                                                       "context_source": "local_estimate", "compressions": 3}}
     late = GatewayAgent(connection=connection, session_id="late-viewer")
-    assert (late.context_compressor.last_prompt_tokens, late.context_compressor.compression_count) == (5_000, 3)
-    assert context_display_source(late.context_compressor) == "local_estimate"
-    assert viewer.context_compressor.context_length == 1_000_000
+    late_meter = late.context_compressor.context_snapshot()
+    assert (late_meter.prompt_tokens, late_meter.compression_count, late_meter.source) == (5_000, 3, "local_estimate")
+    assert meter().context_window == 1_000_000
     assert viewer.prompt_cache_warm_until == 0.0
     assert (payload["compression_count"], second["compression_count"]) == (1, 2)
     # An eviction-triggered compaction: the cache already released the session's agent, the job holds it.
     from gateway.session_usage import compacted_context
     released = SimpleNamespace(_cached_system_prompt="s" * 8000, tools=None, session_api_calls=12,
-                               context_compressor=SimpleNamespace(context_length=1_000_000, compression_count=5))
+                               context_compressor=ContextCompressor(model="gpt-4o", config_context_length=1_000_000,
+                                                                    quiet_mode=True))
+    released.context_compressor.compression_count = 5
     authority.agent = lambda ref: None
     send = publish_compacted_context(runner, "k1", "s-old", throwaway, compacted, released)
     ref = SimpleNamespace(session_id="root")

@@ -10,9 +10,13 @@ makes it a ``NetworkError`` subclass, so it is excluded explicitly.
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
 import re
 import shutil
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import unquote, urlsplit
@@ -51,6 +55,16 @@ class MediaOverCapError(ValueError):
     def note(self, label: str) -> str:
         """What the agent is told instead of the file."""
         return size_refusal(label, self.size, self.max_bytes) or str(self)
+
+
+@dataclass(frozen=True)
+class HostFile:
+    """An attachment a ``--local`` Bot API server stored on this machine, not read yet. ``refetch()`` asks
+    the server for it again: the file can have moved, or be reachable only over HTTP by then. ``delays``:
+    the retries the lookup left, which the copy and ``refetch`` go on using up."""
+    path: Path
+    delays: list[float]
+    refetch: Callable[[], Awaitable[tuple[Any, bytes | HostFile]]]
 
 
 def replied_voice_typed_text(event: Any) -> str | None:
@@ -142,13 +156,14 @@ def size_refusal(label: str, size: int, max_bytes: int) -> str | None:
     return None
 
 
-async def _fetch(source: Any, what: str, local_root: str | None, *, as_path: bool) -> tuple[Any, bytes | Path]:
-    """``get_file()`` and the download retry as one unit: a half-read download is not resumable."""
+async def _fetch(
+        source: Any, what: str, local_root: str | None, *, as_path: bool,
+        delays: list[float] | None = None) -> tuple[Any, bytes | HostFile]:
+    """``get_file()`` and the download retry as one unit: a half-read download is not resumable.
+    ``delays``: the retries left, used up in place (default ``FETCH_RETRY_DELAYS``)."""
     from plugins.platforms.telegram.adapter import _redact_telegram_error_text
-    delays = list(FETCH_RETRY_DELAYS)
-    attempt = 0
+    delays = list(FETCH_RETRY_DELAYS) if delays is None else delays
     while True:
-        attempt += 1
         reading_mount = False
         try:
             file_obj = await source.get_file()
@@ -156,7 +171,8 @@ async def _fetch(source: Any, what: str, local_root: str | None, *, as_path: boo
             reading_mount = True
             if as_path:
                 if host_path := await asyncio.to_thread(local_host_file, file_path, local_root):
-                    return file_obj, host_path
+                    return file_obj, HostFile(host_path, delays, partial(
+                        _fetch, source, what, local_root, as_path=True, delays=delays))
             elif local_root and (host_path := await asyncio.to_thread(local_bot_api_path, file_path, local_root)):
                 return file_obj, await asyncio.to_thread(host_path.read_bytes)
             reading_mount = False
@@ -164,6 +180,7 @@ async def _fetch(source: Any, what: str, local_root: str | None, *, as_path: boo
         except Exception as exc:
             if not delays or not is_retryable_fetch_error(exc):
                 raise
+            attempt = len(FETCH_RETRY_DELAYS) + 1 - len(delays)
             delay = delays.pop(0)
             # Filesystem errors can include the full mounted path, including the bot-token directory.
             detail = type(exc).__name__ if reading_mount else _redact_telegram_error_text(exc)
@@ -176,12 +193,12 @@ async def fetch_telegram_file(source: Any, what: str, local_root: str | None = N
     """``(file_obj, bytes)`` for one attachment. ``local_root`` (``extra.local_bot_api_root``): where a
     ``--local`` server's storage is mounted on this host (``local_bot_api_path``)."""
     file_obj, data = await _fetch(source, what, local_root, as_path=False)
-    return file_obj, cast(bytes, data)  # as_path=False never returns a Path
+    return file_obj, cast(bytes, data)  # as_path=False never returns a HostFile
 
 
-async def fetch_telegram_attachment(source: Any, what: str, local_root: str | None = None) -> tuple[Any, bytes | Path]:
+async def fetch_telegram_attachment(source: Any, what: str, local_root: str | None = None) -> tuple[Any, bytes | HostFile]:
     """``fetch_telegram_file``, except that a host copy of a ``--local`` Bot API file (``local_host_file``)
-    comes back as its unread ``Path``, for ``cache_fetched`` to copy: a file of up to 2 GiB is never
+    comes back as an unread ``HostFile``, for ``cache_fetched`` to copy: a file of up to 2 GiB is never
     held in memory."""
     return await _fetch(source, what, local_root, as_path=True)
 
@@ -210,32 +227,34 @@ def cache_host_file(path: Path, *, filename: str = "", mime_type: str = "", defa
     return cached
 
 
-async def cache_fetched(data: bytes | Path, *, filename: str = "", mime_type: str = "", default_kind: str | None = None):
-    """``cache_media_bytes_async`` for what ``fetch_telegram_attachment`` gave: a host file is copied."""
-    delays = list(FETCH_RETRY_DELAYS)
-    while isinstance(data, Path):
+async def cache_fetched(data: bytes | HostFile, *, filename: str = "", mime_type: str = "", default_kind: str | None = None):
+    """``cache_media_bytes_async`` for what ``fetch_telegram_attachment`` gave: a host file is copied. A copy
+    that fails is retried as a failed download is, from ``get_file()`` on; a full disk is not."""
+    while isinstance(data, HostFile):
         try:
             return await asyncio.to_thread(
-                cache_host_file, data, filename=filename, mime_type=mime_type, default_kind=default_kind)
-        except OSError as exc:  # a mount that fails for a moment, retried as a failed download is
-            if not delays:
-                raise
-            delay = delays.pop(0)
-            # The type only: the message can hold the full path, with the bot-token directory.
+                cache_host_file, data.path, filename=filename, mime_type=mime_type, default_kind=default_kind)
+        except OSError as exc:
+            # Never the error itself: it can hold the full path, with the bot-token directory, and callers log it.
+            if not data.delays or exc.errno in (errno.ENOSPC, errno.EDQUOT):
+                raise OSError(exc.errno, exc.strerror) from None  # the errno picks the same subclass
+            delay = data.delays.pop(0)
             logger.warning("[Telegram] copy from the local Bot API disk failed (%s), retrying in %ss", type(exc).__name__, delay)
-            await asyncio.sleep(delay)
+        # Outside the handler, so that a failure here does not carry the copy error (and its path) into the log.
+        await asyncio.sleep(delay)
+        _, data = await data.refetch()
     return await media_cache.cache_media_bytes_async(data, filename=filename, mime_type=mime_type, default_kind=default_kind)
 
 
-async def cache_fetched_av(data: bytes | Path, kind: str, ext: str, mime: str, cache_bytes) -> tuple[str, str]:
+async def cache_fetched_av(data: bytes | HostFile, kind: str, ext: str, mime: str, cache_bytes) -> tuple[str, str]:
     """``(cached path, mime)`` of a video or audio from ``fetch_telegram_attachment``. Bytes go through
     ``cache_bytes`` (the adapter's ``cache_video_from_bytes_async`` or ``cache_audio_from_bytes_async``)."""
-    if not isinstance(data, Path):
+    if not isinstance(data, HostFile):
         return await cache_bytes(data, ext=ext), mime
     cached = await cache_fetched(data, filename=f"{kind}{ext}", mime_type=mime,
                                  default_kind="video" if kind == "video" else "audio")
     if cached is None:
-        raise ValueError(f"Refusing to cache {kind} {data.name}: it is not a {kind} file")
+        raise ValueError(f"Refusing to cache {kind} {data.path.name}: it is not a {kind} file")
     return cached.path, cached.media_type
 
 

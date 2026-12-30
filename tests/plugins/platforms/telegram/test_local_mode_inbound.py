@@ -5,6 +5,7 @@ With ``telegram-bot-api --local`` getFile answers with an absolute path on this 
 such a file in memory twice before writing it to the cache.
 """
 
+import errno
 import os
 import re
 import shutil
@@ -387,3 +388,65 @@ async def test_a_copy_that_fails_halfway_is_retried_and_leaves_one_file(local_ad
     assert not failures and Path(event.media_urls[0]).read_bytes() == PAYLOAD
     assert len(os.listdir(tmp_path / "video_cache")) == 1
     assert "/srv/" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("over_http", [False, True])
+async def test_a_copy_retry_asks_the_server_for_the_file_again(local_adapter, tmp_path, monkeypatch, over_http):
+    monkeypatch.setattr("plugins.platforms.telegram.telegram_media_fetch.FETCH_RETRY_DELAYS", (0, 0))
+    stale, moved = tmp_path / "file_9.mp4", tmp_path / "moved.mp4"
+    stale.write_bytes(PAYLOAD)
+    moved.write_bytes(PAYLOAD)
+    first, second = _local_file_obj(stale), _local_file_obj(moved)
+    if over_http:
+        second.file_path = "videos/file_9.mp4"
+    msg, copyfile = _message(), shutil.copyfile
+    _attach(msg, "native-video", first, len(PAYLOAD))
+    msg.video.get_file = AsyncMock(side_effect=[first, second])
+
+    def copy_after_move(src, dst):
+        stale.unlink(missing_ok=True)  # the server moved it after the lookup
+        return copyfile(src, dst)
+    monkeypatch.setattr("plugins.platforms.telegram.telegram_media_fetch.shutil.copyfile", copy_after_move)
+
+    await local_adapter._handle_media_message(MagicMock(message=msg, effective_message=msg), MagicMock())
+
+    event = local_adapter.handle_message.call_args[0][0]
+    assert Path(event.media_urls[0]).read_bytes() == PAYLOAD
+    assert second.download_as_bytearray.await_count == over_http
+    assert len(os.listdir(tmp_path / "video_cache")) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("copy_fails_on", [1, 2])
+async def test_copy_and_lookup_retries_share_one_limit(local_adapter, tmp_path, monkeypatch, caplog, copy_fails_on):
+    monkeypatch.setattr("plugins.platforms.telegram.telegram_media_fetch.FETCH_RETRY_DELAYS", (0, 0))
+    monkeypatch.setattr("plugins.platforms.telegram.telegram_media_fetch.shutil.copyfile",
+                        MagicMock(side_effect=OSError(5, "Input/output error", "/srv/123:abc/file_11.mp4")))
+    stored, msg = tmp_path / "file_11.mp4", _message()
+    stored.write_bytes(PAYLOAD)
+    _attach(msg, "native-video", None, len(PAYLOAD))
+    down = type("ConnectError", (Exception,), {})
+    lookups = [down(), down(), down(), down()]
+    lookups[copy_fails_on - 1] = _local_file_obj(stored)
+    msg.video.get_file = AsyncMock(side_effect=lookups)
+
+    await local_adapter._handle_media_message(MagicMock(message=msg, effective_message=msg), MagicMock())
+
+    assert msg.video.get_file.await_count == 3
+    assert "could not be downloaded" in local_adapter.handle_message.call_args[0][0].text
+    assert "/srv/" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", [errno.ENOSPC, errno.EDQUOT])
+async def test_a_full_disk_stops_after_one_copy(local_adapter, tmp_path, monkeypatch, caplog, code):
+    monkeypatch.setattr("plugins.platforms.telegram.telegram_media_fetch.FETCH_RETRY_DELAYS", (0, 0))
+    copyfile = MagicMock(side_effect=OSError(code, os.strerror(code), "/srv/123:abc/file_10.mp4", None, "cached.mp4"))
+    monkeypatch.setattr("plugins.platforms.telegram.telegram_media_fetch.shutil.copyfile", copyfile)
+
+    _stored, _file_obj, event = await _receive(local_adapter, tmp_path, "native-video", PAYLOAD, "file_10.mp4")
+
+    copyfile.assert_called_once()
+    assert not event.media_urls and "could not be downloaded" in event.text
+    assert "Traceback" in caplog.text and "/srv/" not in caplog.text

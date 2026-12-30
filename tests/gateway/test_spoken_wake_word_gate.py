@@ -98,6 +98,7 @@ async def test_telegram_spoken_gate_omits_mount_from_retry_logs(tmp_path, monkey
     with patch("pathlib.Path.open", denied):
         await adapter._handle_media_message(SimpleNamespace(message=msg, update_id=1), SimpleNamespace())
 
+    assert msg.voice.get_file.await_count == 3
     assert caplog.text.count("copy from the local Bot API disk failed") == 2
     assert mount.name not in caplog.text
     assert path.name not in caplog.text

@@ -359,3 +359,131 @@ it('skips the history fetch while off and paints again once switched back on', a
 
   expect(screen.queryByText('ate suffix')).not.toBeNull()
 })
+
+function historyUser(id: string, text: string) {
+  return { id, role: 'user', parts: [{ type: 'text', text }] } satisfies ChatMessage
+}
+
+async function moveCaret(editor: HTMLElement) {
+  editor.ownerDocument.dispatchEvent(new Event('selectionchange'))
+  await nextFrame()
+}
+
+it('checks a possible match once and never screens unrelated pastes', async () => {
+  const checks = vi.spyOn(await import('@/lib/browser-client-log-redaction'), 'hasCredentialShape')
+  const text = 'first\nriver crossing\nriver bank'
+  const paste = 'different request '.repeat(50000)
+  $messages.set([historyUser('a', text), historyUser('b', paste)])
+  render(<Composer gateway={autopredictGateway([])} />)
+  const editor = await typeDraft('rive')
+  await moveCaret(editor)
+  expect(screen.queryByText('r bank')).not.toBeNull()
+  expect(checks).not.toHaveBeenCalledWith(paste.trim())
+  expect(checks.mock.calls.filter(([input]) => input === text)).toHaveLength(1)
+})
+
+it('skips exact lines and stops at the newest safe completion', async () => {
+  const checks = vi.spyOn(await import('@/lib/browser-client-log-redaction'), 'hasCredentialShape')
+  const equal = 'earlier\nriver\nother'
+  const winner = 'river near\nriver delta'
+  const blocked = 'river denied\nprivate part'
+  checks.mockImplementation(text => text === blocked)
+  $messages.set(['river old', winner, blocked, equal].map((text, i) => historyUser(String(i), text)))
+  render(<Composer gateway={autopredictGateway(['river shared'])} />)
+  await typeDraft('river')
+  expect(screen.queryByText('delta')).not.toBeNull()
+  expect(checks).toHaveBeenCalledWith(blocked)
+  expect(checks).toHaveBeenCalledWith(winner)
+  expect(checks).not.toHaveBeenCalledWith('river old')
+  expect(checks).not.toHaveBeenCalledWith(equal)
+})
+
+it('rechecks a reused part on edit, including changes to a different line', async () => {
+  const blocked = 'river deny\nprivate part'
+  const checks = vi.spyOn(await import('@/lib/browser-client-log-redaction'), 'hasCredentialShape')
+  checks.mockImplementation(text => text === blocked)
+  const message = historyUser('a', 'river safe')
+  $messages.set([message])
+  render(<Composer gateway={autopredictGateway([])} />)
+  const editor = await typeDraft('rive')
+  expect(screen.queryByText('r safe')).not.toBeNull()
+  message.parts[0]!.text = blocked
+  await moveCaret(editor)
+  expect(checks).toHaveBeenCalledWith(blocked)
+  expect(screen.queryByText('r deny')).toBeNull()
+  expect(screen.queryByText('r safe')).toBeNull()
+  message.parts[0]!.text = 'river deny\npublic part'
+  await moveCaret(editor)
+  expect(screen.queryByText('r deny')).not.toBeNull()
+  expect(editor.textContent).toBe('rive')
+})
+
+it('drops an approval on a nonmatch and does not transfer it to a replacement', async () => {
+  const checks = vi.spyOn(await import('@/lib/browser-client-log-redaction'), 'hasCredentialShape')
+  const original = 'river crossing'
+  const message = historyUser('changing', original)
+  $messages.set([message])
+  render(<Composer gateway={autopredictGateway([])} />)
+  const editor = await typeDraft('rive')
+  for (const text of ['lake crossing', original]) {
+    message.parts[0]!.text = text
+    await moveCaret(editor)
+  }
+  message.parts = historyUser('replacement', original).parts
+  await moveCaret(editor)
+  expect(screen.queryByText('r crossing')).not.toBeNull()
+  expect(checks.mock.calls.filter(([text]) => text === original)).toHaveLength(3)
+})
+
+it('refreshes shared history on empty focus before the first letter, without reading the transcript', async () => {
+  const walk = vi.spyOn($messages, 'get')
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(120_000)
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce({ entries: [] })
+    .mockResolvedValue({ entries: ['Zebra crossing'] })
+  const gateway = { connectionState: 'open', socketIdentity: {}, request } as unknown as HermesGateway
+  vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([new DOMRect()] as unknown as DOMRectList)
+  render(<Composer gateway={gateway} />)
+  await nextFrame()
+  expect(request).toHaveBeenCalledTimes(1)
+  clock.mockReturnValue(181_000)
+  const editor = screen.getByRole('textbox')
+  editor.focus()
+  await nextFrame()
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(request).toHaveBeenLastCalledWith('prompt.history.list', { profile: 'default' })
+  editor.blur()
+  editor.focus()
+  await nextFrame()
+  expect(walk).not.toHaveBeenCalled()
+  expect(screen.queryByText('Zebra crossing')).toBeNull()
+  await typeDraft('Z')
+  expect(screen.queryByText('ebra crossing')).not.toBeNull()
+  expect(fireEvent.keyDown(editor, { key: 'Tab' })).toBe(false)
+  expect(editor.textContent).toBe('Zebra crossing')
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('does not read history on blank lines, selections, chips, mid-line carets or blur', async () => {
+  const walk = vi.spyOn($messages, 'get')
+  render(<Composer gateway={autopredictGateway([])} />)
+  const editor = await typeDraft('   ')
+  const selection = window.getSelection()!
+  editor.textContent = 'river'
+  selection.collapse(editor.firstChild, 2)
+  await moveCaret(editor)
+  selection.selectAllChildren(editor)
+  await moveCaret(editor)
+  const chip = editor.ownerDocument.createElement('span')
+  chip.setAttribute('data-ref-text', 'example')
+  editor.append(chip)
+  selection.collapse(editor, 2)
+  await moveCaret(editor)
+  editor.blur()
+  editor.textContent = 'river'
+  await moveCaret(editor)
+  expect(walk).not.toHaveBeenCalled()
+  await typeDraft('riv')
+  expect(walk).toHaveBeenCalled()
+})

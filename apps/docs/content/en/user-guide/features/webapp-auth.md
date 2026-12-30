@@ -337,7 +337,7 @@ The plugin verifies the OIDC **ID token** (`RS256` / `ES256`) against the discov
 | `display_name` | `name` → `preferred_username` → `nickname` → `email` |
 | `org_id` | `org_id` / `organization`, else joined `groups` |
 
-The access token is treated as opaque. Endpoint URLs must be HTTPS (loopback `http://` is permitted for local development IdPs), and the discovery document's `issuer` must match your configured issuer (a trailing-slash difference is tolerated). Refresh tokens, when issued by the IdP, drive silent re-auth via `refresh_token`, and logout calls RFC 7009 `revocation_endpoint` when advertised.
+The access token is treated as opaque. Endpoint URLs must be HTTPS (loopback `http://` is permitted for local development IdPs), and the discovery document's `issuer` must match your configured issuer (a trailing-slash difference is tolerated). Refresh tokens, when issued by the IdP, drive silent re-auth via `refresh_token`, and logout calls RFC 7009 `revocation_endpoint` when advertised (except at Google, see [Logout](#logout)).
 
 ### Worked example: Keycloak
 

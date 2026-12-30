@@ -31,7 +31,7 @@ from hermes_cli.dashboard_auth.cookies import (
     set_session_provider_cookie, set_sso_attempt_cookie)
 from hermes_cli.dashboard_auth.prefix import prefix_from_request
 from hermes_cli.dashboard_auth.public_paths import PUBLIC_API_PATHS
-from hermes_cli.dashboard_auth.refresh_singleflight import refresh_session_coalesced
+from hermes_cli.dashboard_auth.refresh_singleflight import refresh_session_coalesced, signed_out
 from hermes_cli.dashboard_auth.registry import list_interactive_entries
 from hermes_cli.dashboard_auth.request_utils import (
     access_token_max_age as _expires_in_seconds, client_ip as _client_ip,
@@ -260,13 +260,16 @@ def peek_session(request: Request):
         return None
 
 
-async def _serve_refreshed(request: Request, call_next, new_session, provider: str) -> Response:
+async def _serve_refreshed(request: Request, call_next, new_session, provider: str, *,
+                           presented_rt: str | None) -> Response:
     """Serve the request under a just-rotated session and write the rotated cookies back. Writing
     the ROTATED RT is mandatory: Portal runs reuse detection, so replaying the stale RT would
-    revoke the session."""
+    revoke the session. Unless the browser logged out while the request ran: its cookies stay cleared."""
     request.state.session = new_session
 
     def write_rotated_cookies(response: Response) -> None:
+        if signed_out(presented_rt, new_session.refresh_token):
+            return
         set_session_cookies(
             response, access_token=new_session.access_token, refresh_token=new_session.refresh_token,
             access_token_expires_in=_expires_in_seconds(new_session), use_https=detect_https(request),
@@ -399,7 +402,7 @@ async def gated_auth_middleware(
             return unreachable_response(str(e))
         if refreshed is None:
             return _session_expired_response(request)
-        return await _serve_refreshed(request, call_next, *refreshed)
+        return await _serve_refreshed(request, call_next, *refreshed, presented_rt=_rt)
 
     request.state.session = session
     if provider_hint or not session.provider:

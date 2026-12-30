@@ -79,6 +79,34 @@ def test_launchd_reader_yields_a_budget_only_for_hermes_jobs(platform, environ, 
     assert resolve_launchd_capped_drain(180.0, budget) == expected
 
 
+@pytest.mark.parametrize(
+    "uid, loaded_domain, expected_domains",
+    [
+        (502, "gui/502", ["gui/502"]),
+        (502, "user/502", ["gui/502", "user/502"]),
+        (502, "system", ["gui/502", "user/502", "system"]),
+        (502, None, ["gui/502", "user/502", "system"]),
+        (0, "system", ["system"]),
+    ],
+    ids=["gui", "user", "system-as-user", "not-loaded", "root"],
+)
+def test_launchd_reader_probes_domains_in_order(uid, loaded_domain, expected_domains):
+    label = "ai.hermes.gateway-default"
+    calls = []
+
+    def fake_run(args, *, timeout, **kwargs):
+        calls.append((args, timeout))
+        if args[-1] == f"{loaded_domain}/{label}":
+            return SimpleNamespace(returncode=0, stdout="exit timeout = 60\n")
+        if loaded_domain == "user/502" and args[-1] == f"gui/502/{label}":
+            return SimpleNamespace(returncode=0, stdout="")
+        return SimpleNamespace(returncode=113, stdout="")
+
+    budget = read_launchd_exit_timeout_s(label, uid=uid, run=fake_run, platform="darwin")
+    assert budget == (60.0 if loaded_domain else None)
+    assert calls == [(["launchctl", "print", f"{domain}/{label}"], 5) for domain in expected_domains]
+
+
 def test_forwarded_label_marks_grandchild_supervised_for_every_reader():
     """One seam: the restart route and the control-socket declaration see the same launchd identity
     the drain cap does, so a grandchild is not 'manual' to one reader and 'launchd' to another."""

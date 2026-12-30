@@ -1379,21 +1379,21 @@ def _plan_execution(
         logger.warning("Rejected terminal call: %s", malformed)
         raise _Rejected(_error_json(malformed, status="error"))
 
+    # Fail closed under a refusal scope: the routed profile's terminal
+    # policy could not be resolved, so running with the launch process's
+    # ambient policy is forbidden.
+    # See #68559. Before the config read: the check applies a config.yaml repaired since the last call.
+    if not _host_local:
+        from terminal_backends.terminal_scope import enforce_no_refusal
+
+        enforce_no_refusal()
+
     config = _get_env_config()
     # Per-task overrides (RL/benchmark envs, ACP workspace cwd, a device task's bound backend) win
     # over the global env-var config; ``resolve_task_overrides`` reads the raw task id first, then
     # the collapsed container id.
     overrides = resolve_task_overrides(task_id)
     env_type = "local" if _host_local else task_env_type(config, overrides)
-
-    # Fail closed under a refusal scope: the routed profile's terminal
-    # policy could not be resolved, so running with the launch process's
-    # ambient policy is forbidden.
-    # See #68559.
-    if not _host_local:
-        from terminal_backends.terminal_scope import enforce_no_refusal
-
-        enforce_no_refusal()
 
     effective_task_id = _resolve_container_task_id(task_id)
     if _host_local:

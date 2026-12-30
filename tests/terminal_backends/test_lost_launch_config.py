@@ -38,7 +38,11 @@ def _launch_cli():
     load_cli_config()
 
 
-@pytest.mark.parametrize("launch", [lambda: None, apply_terminal_config_to_env, _launch_cli], ids=["none", "bridge", "cli"])
+LAUNCHES = [lambda: None, apply_terminal_config_to_env, _launch_cli]
+LAUNCH_IDS = ["none", "bridge", "cli"]
+
+
+@pytest.mark.parametrize("launch", LAUNCHES, ids=LAUNCH_IDS)
 def test_every_host_reaching_tool_refuses(tmp_path, launch):
     _write_config(BROKEN)
     launch()
@@ -61,39 +65,87 @@ def test_every_host_reaching_tool_refuses(tmp_path, launch):
     assert "TERMINAL_ENV" not in os.environ
 
 
-def test_the_repaired_file_counts_without_a_restart():
+def _first_env_after_repair(monkeypatch, call, repaired: str) -> tuple[str, dict]:
+    """``(backend, config)`` the first *call* after the repair builds; nothing is started."""
+    created = []
+
+    def create(config, env_type, **kwargs):
+        created.append((env_type, config))
+        raise RuntimeError("not started in this test")
+
+    monkeypatch.setattr(terminal_tool, "_create_configured_env", create)
+    assert "terminal policy unavailable" in terminal_tool.terminal_tool(command="true")
+    assert not created
+    _write_config(repaired)
+    call()
+    return created[0]
+
+
+@pytest.mark.parametrize("launch", LAUNCHES, ids=LAUNCH_IDS)
+@pytest.mark.parametrize("call", [
+    lambda: terminal_tool.terminal_tool(command="true"), lambda: read_file_tool("note.txt"),
+], ids=["terminal", "read_file"])
+def test_the_first_call_after_a_repair_uses_the_named_backend(launch, call, monkeypatch):
     _write_config(BROKEN)
-    apply_terminal_config_to_env()
+    launch()
+
+    backend, config = _first_env_after_repair(
+        monkeypatch, call, "terminal:\n  backend: docker\n  docker_image: fixed/image:1\n")
+
+    assert (backend, config["docker_image"]) == ("docker", "fixed/image:1")
+
+
+def test_a_repair_to_ssh_does_not_keep_the_launch_folder(monkeypatch):
+    _write_config(BROKEN)
+    _launch_cli()
+
+    backend, config = _first_env_after_repair(
+        monkeypatch, lambda: terminal_tool.terminal_tool(command="true"),
+        "terminal:\n  backend: ssh\n  ssh_host: example.test\n  ssh_user: me\n")
+
+    assert (backend, config["cwd"]) == ("ssh", "~")
+
+
+def test_another_profiles_backend_never_enters_the_process_environment(tmp_path):
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    _write_config(BROKEN)
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other" / "config.yaml").write_text("terminal:\n  backend: docker\n", encoding="utf-8")
+    token = set_hermes_home_override(str(tmp_path / "other"))
+    try:
+        enforce_no_refusal()
+    finally:
+        reset_hermes_home_override(token)
+
+    assert "TERMINAL_ENV" not in os.environ
     with pytest.raises(TerminalPolicyUnavailable):
         enforce_no_refusal()
 
-    _write_config("terminal:\n  backend: docker\n  docker_image: fixed/image:1\n")
-    enforce_no_refusal()
 
-    config = terminal_tool._get_env_config()
-    assert (config["env_type"], config["docker_image"]) == ("docker", "fixed/image:1")
-
-
-@pytest.mark.parametrize("case, backend", [
-    ("environment", "local"), ("managed", "docker"), ("good copy", "docker"),
-    ("no file", "local"), ("empty file", "local"), ("no terminal section", "local"),
-])
-def test_a_known_backend_is_used(case, backend, tmp_path, monkeypatch):
+def _good_copy(tmp_path, monkeypatch):
+    _write_config("terminal:\n  backend: docker\n")
+    load_config()
     _write_config(BROKEN)
-    if case == "environment":
-        monkeypatch.setenv("TERMINAL_ENV", "local")
-    elif case == "managed":
-        (tmp_path / "managed").mkdir()
-        (tmp_path / "managed" / "config.yaml").write_text("terminal:\n  backend: docker\n", encoding="utf-8")
-        monkeypatch.setenv("HERMES_MANAGED_DIR", str(tmp_path / "managed"))
-    elif case == "good copy":
-        _write_config("terminal:\n  backend: docker\n")
-        load_config()
-        _write_config(BROKEN)
-    elif case == "no file":
-        (get_hermes_home() / "config.yaml").unlink()
-    else:
-        _write_config("" if case == "empty file" else "agent:\n  max_turns: 9\n")
+
+
+def _managed_backend(tmp_path, monkeypatch):
+    (tmp_path / "managed").mkdir()
+    (tmp_path / "managed" / "config.yaml").write_text("terminal:\n  backend: docker\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(tmp_path / "managed"))
+
+
+@pytest.mark.parametrize("arrange, backend", [
+    pytest.param(lambda tmp, mp: mp.setenv("TERMINAL_ENV", "local"), "local", id="environment"),
+    pytest.param(_managed_backend, "docker", id="managed"),
+    pytest.param(_good_copy, "docker", id="good-copy"),
+    pytest.param(lambda tmp, mp: (get_hermes_home() / "config.yaml").unlink(), "local", id="no-file"),
+    pytest.param(lambda tmp, mp: _write_config(""), "local", id="empty-file"),
+    pytest.param(lambda tmp, mp: _write_config("agent:\n  max_turns: 9\n"), "local", id="no-terminal-section"),
+])
+def test_a_known_backend_is_used(arrange, backend, tmp_path, monkeypatch):
+    _write_config(BROKEN)
+    arrange(tmp_path, monkeypatch)
 
     enforce_no_refusal()
 

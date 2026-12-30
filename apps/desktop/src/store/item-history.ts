@@ -454,6 +454,12 @@ export async function refreshAllItems(): Promise<void> {
 
   await refreshItemIndex()
 
+  // A recent-list failure leaves the window unknown: sweeping the older pages now could drop a chat that the
+  // failed list moved into but the successful older page no longer shows.
+  if (ownerIndex(owner).error) {
+    return
+  }
+
   const shifted = shiftedChats(before, ownerIndex(owner).listed)
   const { pages } = historyOf(owner)
 

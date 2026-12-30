@@ -25,7 +25,7 @@ function gateway(count: number, { keepsItems = true } = {}) {
   const broken = new Set<string>()
   const holds = new Map<string, { promise: Promise<void>; release: () => void; started: boolean }>()
   const pageHolds = new Map<number, { promise: Promise<void>; release: () => void; started: boolean }>()
-  const state = { asked: 0, listFails: false, lists: 0 }
+  const state = { asked: 0, listFails: false, lists: 0, recentFails: false }
 
   const items = (id: string, request: { body?: unknown; method?: string }) => {
     state.asked += 1
@@ -62,7 +62,7 @@ function gateway(count: number, { keepsItems = true } = {}) {
         await gate.promise
       }
 
-      if (state.listFails && offset > 0) {
+      if ((state.listFails && offset > 0) || (state.recentFails && offset === 0)) {
         throw new Error('offline')
       }
 
@@ -407,4 +407,21 @@ it('settles when the connection moves while a page is in flight', async () => {
   await loading
 
   expect($itemHistory.get().local).toBeUndefined()
+})
+
+it('does not sweep older pages when the recent list failed', async () => {
+  const served = gateway(40)
+
+  await refreshAllItems()
+  await loadOlderItems()
+  const saved = files(Object.values(history()!.chats))
+  const lists = served.state.lists
+
+  // The recent window is unknown: a resumed chat may have moved into it, so the older pages must not be swept.
+  served.state.recentFails = true
+  await refreshAllItems()
+
+  expect(served.state.lists).toBe(lists + 1)
+  expect($itemIndex.get().local?.error).toBeTruthy()
+  expect(files(Object.values(history()!.chats))).toEqual(saved)
 })

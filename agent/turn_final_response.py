@@ -18,6 +18,7 @@ from agent.repetition_guard import STOP_PATH_MIN_CHARS, is_runaway_repetition
 from agent.stream_delivery import publish_held_final_row, settle_handoff_hold
 from agent.turn_failure_copy import stamp_failure
 from agent.turn_empty_response import (
+    _MACHINERY_DISPLAY_KINDS, MACHINERY_NO_REPLY_ROW, _latest_user_display_kind,
     housekeeping_reply_line, recover_empty_response, take_housekeeping_reply_line,
 )
 from agent.turn_stop_gates import apply_stop_gates
@@ -78,6 +79,41 @@ def _bare_marker_after_reply(agent: Any, final_response: Any, *, truncated_parts
     reply = housekeeping_reply_line(agent)
     return (bool(reply) and not is_intentional_silence_response(reply)
             and is_intentional_silence_response(agent._strip_think_blocks(final_response or "").strip()))
+
+
+def _silence_sentinel_verdict(
+    messages: Any, final_response: Any, *, promoted: Any, needs_reply: bool,
+) -> tuple[Any, dict[str, str]]:
+    """``(final_response, stored-row override)`` for a reply that opens with the silence marker.
+
+    On a machinery turn (background process or delegation completion, internal notification) it
+    is the model choosing silence, as on the cron and webhook lanes: the bare marker is returned,
+    so nothing is delivered, and the stored row keeps the model's note for later turns. On a turn
+    the host says is owed a reply (``needs_reply``), the note after the marker is the reply: it
+    is delivered and stored without the marker, so the transcript holds what the user read. A
+    degenerate run of the marker (``[SILENT]buffer\\n[SILENT]buffer``) is stored as the bare
+    marker on both, because kept as is it is replayed to later turns as an example and grows; the
+    host then handles the bare marker as before. Other replies and other turns are unchanged."""
+    from gateway.response_filters import (
+        is_degenerate_silence_response, opens_with_silence_sentinel, strip_opening_silence_sentinel,
+    )
+
+    machinery = _latest_user_display_kind(messages) in _MACHINERY_DISPLAY_KINDS
+    if (promoted or not isinstance(final_response, str) or final_response == MACHINERY_NO_REPLY_ROW
+            or not (machinery or needs_reply) or not opens_with_silence_sentinel(final_response)):
+        return final_response, {}
+    if is_degenerate_silence_response(final_response):
+        logger.info("Reply is a degenerate silence-marker run (%d chars): storing the bare marker",
+                    len(final_response))
+        return MACHINERY_NO_REPLY_ROW, {"content": MACHINERY_NO_REPLY_ROW}
+    if machinery:
+        logger.info("Machinery turn reply opens with the silence marker (%d chars): not delivered, kept in the "
+                    "transcript", len(final_response))
+        return MACHINERY_NO_REPLY_ROW, {}
+    note = strip_opening_silence_sentinel(final_response)
+    logger.info("Reply owed to the user opens with the silence marker (%d chars): delivering the note after it",
+                len(final_response))
+    return note, {"content": note}
 
 
 def _recover_marker_reply(
@@ -347,6 +383,12 @@ def finish_text_response(
 
     final_response = agent._strip_think_blocks(final_response).strip()
 
+    # A reply opening with the marker: silence on a machinery turn, the note after it on a turn owed
+    # a reply; a degenerate marker run is stored as the bare marker so later turns do not copy it.
+    final_response, _verdict_row = _silence_sentinel_verdict(
+        messages, final_response, promoted=_promoted,
+        needs_reply=getattr(agent, "_silence_marker_needs_reply", False) is True)
+
     # A provider may end a degenerate loop normally with finish_reason="stop" instead of
     # exhausting its output cap (#100716). Check every completed visible text response before
     # any verify/kanban interim emission or durable transcript write.
@@ -366,6 +408,7 @@ def finish_text_response(
         ))
 
     final_msg = agent._build_assistant_message(assistant_message, finish_reason)
+    final_msg.update(_verdict_row)
     if _promoted:
         # Replay sidecar only: ``content`` stays empty so the row is never mistaken for a
         # real reply; ``build_api_messages`` substitutes ``api_content`` on the wire.

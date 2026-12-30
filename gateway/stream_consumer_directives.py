@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import re
 
-from gateway.platforms.base import (
-    HTML_IMAGE_TAG_PATTERN, MD_IMAGE_TAG_PATTERN, BasePlatformAdapter, _terminal_sentinel_start, media_tags)
+from gateway.platforms.base import BasePlatformAdapter, _terminal_sentinel_start, media_tags
+from gateway.reply_images import HTML_IMAGE_TAG_PATTERN, MD_IMAGE_TAG_PATTERN
 
 # A delivery directive still being typed on the open (last) line: "MEDIA:" the cleaner has not
 # stripped yet whose remainder can still become a path (MEDIA_TAG_CLEANUP_RE's openers: a quote,

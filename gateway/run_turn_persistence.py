@@ -979,6 +979,11 @@ class GatewayTurnPersistenceMixin:
         # Streamed responses still need MEDIA: files delivered (chunks carry the tags verbatim). Never
         # skip when the agent failed: the error text is new content streaming didn't show.
         if agent_result.get("already_sent") and not agent_result.get("failed"):
+            # An uncertain streamed final is ledgered for marked resend (non-reasoning turns only:
+            # when show_reasoning is on, the answer is not streamed, so this turn is not already_sent).
+            # Before the attachments: a picture address sent with them is ledgered too, which releases the turn marker.
+            if response and adapter and agent_result.get("delivery_uncertain"):
+                await self._ledger_uncertain_streamed_final(event, session_key, response, adapter)
             # The queued-follow-up lane uploads this response's attachments itself; re-scanning here
             # would upload every file a second time.
             _footer_captioned = False  # the footer rode the last photo's caption (#74547)
@@ -986,12 +991,8 @@ class GatewayTurnPersistenceMixin:
                 # This media completes the user-visible reply: mark it notify-worthy like the
                 # non-streamed attachments (#144897) — in `important` mode it must still ring.
                 _footer_captioned = await self._deliver_media_from_response(
-                    response, event, adapter, footer_line="" if _intentional_silence else _footer_line,
+                    response, event, adapter, footer_line="" if _intentional_silence else _footer_line, session_key=session_key,
                     thread_metadata=_mark_notify_metadata(self._event_thread_metadata(event, source)))
-            # An uncertain streamed final is ledgered for marked resend (non-reasoning turns only:
-            # when show_reasoning is on, the answer is not streamed, so this turn is not already_sent).
-            if response and adapter and agent_result.get("delivery_uncertain"):
-                await self._ledger_uncertain_streamed_final(event, session_key, response, adapter)
             # Streaming delivered the body, but the footer was held back (`not already_sent` gate).
             if _footer_line and adapter and not _intentional_silence and not _footer_captioned:
                 try:

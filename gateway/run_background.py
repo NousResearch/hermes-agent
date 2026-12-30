@@ -11,6 +11,7 @@ from agent.i18n import t
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter, cache_image_from_url
 from gateway.relay.egress import declined_send
+from gateway.reply_images import every_stored_row, seen_addresses, sort_pictures, tag_addresses
 from gateway.session import SessionSource
 from gateway.session_ingress_media import _IMAGE_EXT, sniff_image_mime
 
@@ -60,6 +61,24 @@ async def _send_linked_image(adapter, source: SessionSource, url: str, caption: 
         logger.warning("Background image not sent as a file on %s (%s); sending its link", source.platform, type(e).__name__)
     text = shown_url if raw.get("caption_sent") or not caption else f"{caption}\n{shown_url}"
     await adapter.send(chat_id=source.chat_id, content=text, metadata=metadata)
+
+
+async def _seen_in_run(persistence, task_id: str, response: str, messages: Optional[list]) -> frozenset[str]:
+    """The picture addresses of ``response`` that this run has seen. A fresh conversation: its own messages are
+    all there is. Its stored rows come first, because a run that compacted itself no longer holds what its
+    model wrote before; ``messages`` alone decide when nothing is stored. None when the rows cannot be read."""
+    urls = tag_addresses(response)
+    if not urls:
+        return frozenset()
+
+    def read() -> frozenset[str]:
+        stored = every_stored_row(persistence, persistence.lineage.tip(task_id) or task_id) if persistence else []
+        return seen_addresses(urls, [*stored, *(messages or [])])
+    try:
+        return await asyncio.to_thread(read)
+    except Exception:  # health: allow BLE001 -- the result still goes out, its pictures as their addresses
+        logger.warning("Could not read what background task %s has seen", task_id, exc_info=True)
+        return frozenset()
 
 
 class GatewayBackgroundMixin:
@@ -177,21 +196,23 @@ class GatewayBackgroundMixin:
 
             preview = quoted_prompt[:60] + ("..." if len(quoted_prompt) > 60 else "")
             header = t("gateway.background.complete_header", preview=preview)
-            images, media_files, text_content = [], [], ""
+            images, media_files, text_content, addresses = [], [], "", ""
             if response:
                 media_files, response = adapter.extract_media(response)
                 media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files)
                 from gateway.platforms.docker_media_paths import stage_docker_media
                 media_files, _ = await stage_docker_media(media_files, [], cleanup)
-                images, text_content = adapter.extract_images(response)
+                images, text_content, addresses = sort_pictures(adapter, response, await _seen_in_run(
+                    getattr(self, "persistence", None), task_id, response, result.get("messages")))
                 # The scrub a chat turn's reply gets: this one does not pass through the turn's delivery
                 # path. After the extraction, so a replaced text cannot take its attachments with it. Only a
                 # failed run's text can be a provider error: "HTTP 404 on /about" is an answer.
                 text_content = _sanitize_gateway_final_response(
                     source.platform, text_content, replace_errors=bool(result.get("failed") or result.get("error")))
+                addresses = _sanitize_gateway_final_response(source.platform, addresses, replace_errors=False)
             if text_content:
                 await adapter.send(chat_id=source.chat_id, content=header + text_content, metadata=_thread_metadata)
-            elif not images and not media_files:
+            elif not images and not media_files and not addresses:
                 await adapter.send(
                     chat_id=source.chat_id, content=header + t("gateway.background.no_response"), metadata=_thread_metadata,
                 )
@@ -217,6 +238,8 @@ class GatewayBackgroundMixin:
                             else (adapter.send_document, "file_path")
                         )
                         await sender(chat_id=source.chat_id, metadata=_thread_metadata, **{key: media_path})
+            if addresses:  # a message of their own, see ``sort_pictures``
+                await adapter.send(chat_id=source.chat_id, content=addresses, metadata=_thread_metadata)
 
         except Exception:
             logger.exception("Background task %s failed", task_id)

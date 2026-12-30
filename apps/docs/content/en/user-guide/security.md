@@ -1158,6 +1158,14 @@ or `::/0`) is ignored with a warning rather than widening the guard. On a host w
 browser provider, the declared sentinel also stops counting as private for
 `browser.auto_local_for_private_urls`, so those pages keep going to the cloud browser.
 
+### Pictures in chat replies [#reply-pictures]
+
+On messaging platforms a reply can show a picture by its address (`![alt](https://...)` or an `<img>` tag): the gateway, or the chat platform, fetches that address when the reply is delivered, with no tool call and no approval. Text the agent read on a web page or in a mail could otherwise make a reply carry words from your chat to another host inside such an address.
+
+A picture is therefore fetched only when its address has already appeared, word for word, in the session: in a message you sent or in a tool result (an image the agent generated or found in a search, for example), and before the model wrote that address itself. A tool result or a notice that only repeats what the model wrote does not count, and neither does the message you quote when you reply to it: paste the address if you want that picture. History that was compacted, undone or retried still counts, for you and for the model, and so does the chat a `/branch` was made from, up to that moment. Any other picture arrives as its address in code formatting, in a message of its own after the attachments, which Telegram, Discord, Slack and similar platforms do not open for a preview; open it yourself if you want to see it. This covers normal replies, streamed replies and `/bg` results.
+
+The check compares text, so it has limits. A tool that builds new text from what the model gives it, such as a shell command or a subagent, can print a new address, and so can text from an earlier session that comes back through memory, a file or channel history. Restrict those tools if the agent reads untrusted content. In proxy mode (`GATEWAY_PROXY_URL`) the tools run on the remote server and this gateway never sees their results, so a picture from a remote tool arrives as its address too; one whose address you sent still counts. Plain links in a reply are not affected, and a channel without code formatting shows the address as ordinary text.
+
 ### Content-Level Command Checks
 
 The dangerous-command detector also flags two content-level shapes that a

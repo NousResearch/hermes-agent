@@ -697,7 +697,7 @@ async def deliver_response(adapter, event, session_key, response):
             await adapter._send_final_text(event, session_key, extracted.text_content,
                                            metadata, ttl > 0, ttl, results.append)
         await adapter._deliver_attachments(event, extracted, metadata, anything_sent=bool(results) or voice_only,
-                                           record_delivery=results.append)
+                                           record_delivery=results.append, session_key=session_key)
     if voice_only and not results:
         return True  # the voice delivered it
     return any(getattr(result, 'success', False) for result in results if result is not None)

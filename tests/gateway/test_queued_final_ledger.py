@@ -197,6 +197,26 @@ async def test_the_queued_final_is_sent_like_the_normal_final():
     assert metadata == {"thread_id": "topic-7"}  # the caller's dict is cloned, not mutated
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("result, state", [(None, "delivered"), (SendResult(success=False, error="flood_control:185.0"), "failed")],
+                         ids=["accepted", "refused"])
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_a_queued_final_that_is_only_a_picture_address_is_ledgered(result, state, streamed):
+    """A picture the session has not seen arrives as its address: final text, so a refused one stays owed."""
+    from gateway.run import GatewayRunner
+
+    adapter = _telegram_adapter(result)
+
+    await GatewayRunner._deliver_queued_first_response(
+        _runner(), "![diagram](https://pictures.example/d.png)", source=_source(), adapter=adapter, metadata={},
+        event_message_id="the-reply-anchor", text_already_delivered=streamed, session_key=SESSION_KEY,
+        inbound_message_id=INBOUND_ID)
+
+    text = "diagram: `https://pictures.example/d.png`"
+    assert [(row["state"], row["content"], row["obligation_id"]) for row in _rows()] == [
+        (state, text, dl.compute_obligation_id(SESSION_KEY, INBOUND_ID, text))]
+
+
 # ---------------------------------------------------------------------------
 # What is unchanged: reconcile-by-edit, plain adapters, no session key.
 # ---------------------------------------------------------------------------

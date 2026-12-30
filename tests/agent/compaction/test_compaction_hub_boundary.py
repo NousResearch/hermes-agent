@@ -27,6 +27,16 @@ _WAIT_POLICY_HOPS = frozenset({
 # A process started before the package move holds its own orchestrator under the hub's name; ``/compress``
 # finalizes on that held copy (``test_conversation_compression_move_rolling_update``). Retires with the shims.
 _PRE_PACKAGE_SEAMS = frozenset({"finalize_context_engine_compression_notification"})
+# Names the previous release's modules import from the hub at call time (``runtime_bridge``, ``preflight_flow``,
+# ``turn_recovery``, ``summary``, ``store``...). A process updated in place may hold those modules beside this hub,
+# so it keeps them as rolling-update shims; no current module may import them from here.
+_ROLLING_UPDATE_SHIMS = {
+    "_stamp_scoped_twins": "agent.compaction.transcript_anchors",
+    "conversation_history_after_compression": "agent.compaction.transcript_anchors",
+    "_PRUNED_SKILL_RELOAD_NOTICE_HEADER": "agent.compaction.transcript_anchors",
+    "_caller_attempt_is_current": "agent.compaction.attempt",
+    "_COMPRESSOR_COOLDOWN_STATE_FIELDS": "agent.compaction.attempt",
+}
 
 
 def _hub_owned_names() -> set[str]:
@@ -85,3 +95,31 @@ def test_planning_runs_in_a_process_that_cannot_load_the_hub() -> None:
     result = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=180, check=False)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "ok"
+
+
+def test_hub_keeps_the_previous_release_call_time_imports_as_owner_aliases() -> None:
+    import importlib
+
+    hub = importlib.import_module(_HUB)
+    for name, owner in _ROLLING_UPDATE_SHIMS.items():
+        assert getattr(hub, name) is getattr(importlib.import_module(owner), name), name
+
+
+def _pre_update_sync_persisted_markers(target_messages: list, source_messages: list) -> None:
+    """The previous release's ``runtime_bridge._sync_persisted_markers``, verbatim but for this docstring."""
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.conversation_compression import _stamp_scoped_twins
+    if not isinstance(target_messages, list) or not isinstance(source_messages, list):
+        return
+    for source_message in source_messages:
+        if isinstance(source_message, dict) and source_message.get(_DB_PERSISTED_MARKER):
+            _stamp_scoped_twins(target_messages, source_message)
+
+
+def test_a_pre_update_runtime_bridge_still_mirrors_persisted_markers() -> None:
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
+
+    source = [{"role": "user", "content": "hi", "timestamp": 1.0, _DB_PERSISTED_MARKER: True}]
+    target = [{"role": "user", "content": "hi", "timestamp": 1.0}, {"role": "assistant", "content": "yo"}]
+    _pre_update_sync_persisted_markers(target, source)
+    assert target[0].get(_DB_PERSISTED_MARKER) is True and _DB_PERSISTED_MARKER not in target[1]

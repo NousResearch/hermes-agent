@@ -149,6 +149,91 @@ assert not s.is_user_role_scaffolding({{"role": "user", "content": "plain words"
 """)
 
 
+# Every runtime nudge a pre-provenance ``turns`` may not recognize, and the same nudge with a person's question.
+_NUDGE_TEXTS = (
+    "[System: Your previous response was truncated by the output length limit. Continue.]",
+    "[System: The previous response was cut off by a network error mid-stream. Continue.]",
+    "[System: Your previous tool call (write_file) was too large and the stream timed out.]",
+    "[IMPORTANT: Background process proc_1 finished.]",
+    "[IMPORTANT: Shell hook wake. Output 1.]",
+)
+
+
+def test_scaffolding_fallbacks_equal_the_live_markers() -> None:
+    from agent.compaction import _scaffolding
+    from session_rules import turns
+
+    assert _scaffolding._PRE_PROVENANCE_RUNTIME_PREFIXES == (
+        turns._LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX, turns._BACKGROUND_PROCESS_NOTIFICATION_PREFIX,
+        turns.HOOK_WAKE_PREFIX,
+    )
+    assert _scaffolding.LENGTH_CONTINUATION_NUDGE is turns.LENGTH_CONTINUATION_NUDGE
+
+
+def test_scaffolding_beside_a_cached_pre_provenance_turns_still_rejects_every_nudge() -> None:
+    _run(f"""
+import re
+import session_rules.turns
+live = session_rules.turns.LENGTH_CONTINUATION_NUDGE.pattern
+nudge = session_rules.turns.LENGTH_CONTINUATION_NUDGE
+del session_rules.turns.user_row_provenance, session_rules.turns.LENGTH_CONTINUATION_NUDGE
+from agent.compaction import _scaffolding as s
+session_rules.turns.LENGTH_CONTINUATION_NUDGE = nudge  # the cached module's own runtime test is unaffected
+assert s.user_row_provenance is None and s.LENGTH_CONTINUATION_NUDGE.pattern == live
+for text in {_NUDGE_TEXTS!r}:
+    assert s.is_user_role_scaffolding({{"role": "user", "content": "[2026-12-05T01:26:54+0100] " + text}}), text
+assert not s.is_user_role_scaffolding({{"role": "user", "content": {_NUDGE_TEXTS[0]!r} + " why do I see this?"}})
+""")
+
+
+def test_scaffolding_beside_a_cached_exact_match_turns_rejects_older_nudge_tails() -> None:
+    # The release just before: ``user_row_provenance`` exists, but its runtime test knows only today's wordings.
+    _run(f"""
+import session_rules.turns as t
+from session_rules.timestamps import strip_leading_timestamp_prefixes
+nudge, live_test = t.LENGTH_CONTINUATION_NUDGE, t.is_runtime_user_text
+exact = {{t._LENGTH_CONTINUATION_NETWORK_STUB, t._LEGACY_LENGTH_CONTINUATION_NETWORK_STUB, t._LENGTH_CONTINUATION_OUTPUT_LIMIT}}
+def exact_only(content):
+    text = strip_leading_timestamp_prefixes(t._content_text_for_contains(content).lstrip()).strip()
+    return text in exact or (live_test(content) and not nudge.fullmatch(text))
+t.is_runtime_user_text = exact_only
+del t.LENGTH_CONTINUATION_NUDGE
+from agent.compaction import _scaffolding as s, cut_plan
+t.LENGTH_CONTINUATION_NUDGE = nudge  # only the name import fails; ``exact_only`` stands in for the old test
+for text in {_NUDGE_TEXTS[:2]!r}:
+    row = {{"role": "user", "content": text}}
+    assert not exact_only(text) and s.is_user_role_scaffolding(row) and not cut_plan.is_real_user_turn(row), text
+assert not s.is_user_role_scaffolding({{"role": "user", "content": {_NUDGE_TEXTS[0]!r} + " why?"}})
+""")
+
+
+def test_summary_and_assembly_reject_scaffolding_beside_a_cached_older_cut_plan_predicate() -> None:
+    # An older cached ``cut_plan.is_real_user_turn`` asked only ``session_rules.turns``; flagged nudges passed it.
+    from unittest import mock
+
+    from agent.compaction import assembly
+    from agent.compaction.context_compressor import (
+        _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER, COMPRESSED_SUMMARY_METADATA_KEY, SUMMARY_PREFIX,
+        ContextCompressor,
+    )
+    from session_rules import turns
+
+    nudge = {"role": "user", "content": "Verify the change before finishing.", "_verification_stop_synthetic": True}
+    compressor = ContextCompressor.__new__(ContextCompressor)
+    compressor.quiet_mode = True
+    carrier = {"role": "assistant", "content": SUMMARY_PREFIX + "\nran.\n\n" + _SUMMARY_END_MARKER,
+               COMPRESSED_SUMMARY_METADATA_KEY: True}
+    with mock.patch.object(assembly, "_cut_is_real_user_turn", turns._is_real_user_turn):
+        assert ContextCompressor._is_real_user_turn(nudge)
+        sample = compressor._user_language_reference([{"role": "user", "content": "Arregla el cargador"}, nudge])
+        out = compressor._reappend_inflight_user_task(
+            [{"role": "system", "content": "s"}, carrier, nudge, {"role": "assistant", "content": "ok"}],
+            {"role": "user", "content": "Rename the config loader"},
+        )
+    assert sample == "Arregla el cargador"
+    assert any(_INFLIGHT_TASK_REPLAY_HEADER in str(m.get("content")) for m in out), out
+
+
 def test_new_helper_modules_stay_light_and_the_owners_reexport_them() -> None:
     _run("""
 import sys

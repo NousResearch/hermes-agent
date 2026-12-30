@@ -1378,11 +1378,11 @@ SessionOrigin(
 
 ## SessionReader [#session-reader]
 
-The serving profile's stored conversations.
+The serving profile's stored conversations and targeted chat input.
 
 Listings and search skip background sources (`tool`, `oneshot`, `kanban`) unless asked for them.
 A session that is unknown or belongs to another profile reads as empty; reads never raise for it.
-Every call raises `SessionStoreError` when the store itself fails.
+Store operations raise `SessionStoreError` when the store itself fails.
 
 `from hermes_sdk import SessionReader` or `from hermes_sdk.services import SessionReader`
 
@@ -1484,6 +1484,24 @@ runs the usual cleanup and `hooks.session.deleted` subscribers after the delete.
 
 ```python
 SessionReader.delete(session_id: str) -> tuple[str, ...]
+```
+
+### SessionReader.inject [#session-reader-inject]
+
+Queue *text* for an existing chat of this plugin's profile and start a turn there.
+
+Use a key saved from `ctx.session.key`. This works outside a call, for example from a timer, and
+requires `allow_gateway_injection: true` in the plugin's entry. A busy session queues the text.
+Slash commands and approval replies are plain text. A blank key raises `ValueError`; a non-string
+key raises `TypeError`.
+
+`True` means a host accepted the text, not that the turn ran: the gateway rechecks the route and
+user at dispatch and drops the text if the session is gone. `False` means nothing was queued: no
+permission, no live gateway, another profile's session, or a local chat (Desktop, CLI) that isn't
+open any more. It never creates a session or picks another chat.
+
+```python
+SessionReader.inject(session_key: str, text: str) -> bool
 ```
 
 ## SessionService [#session-service]

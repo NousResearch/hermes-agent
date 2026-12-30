@@ -21,25 +21,30 @@ _TUI_INJECT_OWNER = object()
 _atexit_registered = False
 
 
-def inject_tui_session_message(*, session_key: str, content: str, plugin_id: str = "") -> bool:
+def inject_tui_session_message(*, session_key: str, content: str, plugin_id: str = "", plugin_home=None) -> bool:
     """Queue *content* on the live session whose ``session_key`` matches.
 
     Returns False when this process has no such session, so the caller can fall
     through to the messaging-gateway slot. Never reroutes to a different session.
     A busy session only queues (a notice must not cancel in-flight work). An idle
-    session drains so the queued prompt starts a turn.
+    session drains so the queued prompt starts a turn. With *plugin_home*, a session of another
+    profile does not match.
     """
     del plugin_id  # accepted so the host matches the gateway injector kwargs
     if not isinstance(session_key, str) or not session_key:
         return False
     if not isinstance(content, str) or not content.strip():
         return False
+    from hermes_constants import get_routing_process_hermes_home, hermes_home_key
+    owner = None if plugin_home is None else hermes_home_key(plugin_home)
     with _sessions_lock:
         match = next(
             (
                 (sid, session)
                 for sid, session in list(_sessions.items())
                 if isinstance(session, dict) and session.get("session_key") == session_key
+                and (owner is None
+                     or hermes_home_key(session.get("profile_home") or get_routing_process_hermes_home()) == owner)
             ),
             None,
         )

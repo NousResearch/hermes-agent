@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { agentCapabilityCopy } from '../ui/agent-capability-copy'
 
-import { agentCatalogSections, agentCatalogTags } from './agent-catalog-sections'
+import { agentCatalogSections, agentCatalogTags, INSTALLED_PREVIEW } from './agent-catalog-sections'
 import type { CatalogEntry } from './catalog-data'
 
 const copy = agentCapabilityCopy('en')
@@ -41,6 +41,8 @@ describe('agentCatalogSections', () => {
       ['On this agent', ['langfuse']],
       ['Runs in the app', ['accent-picker']]
     ])
+    expect(INSTALLED_PREVIEW).toBe(7)
+    expect(sections.map(section => section.preview)).toEqual([INSTALLED_PREVIEW, INSTALLED_PREVIEW])
   })
 
   it('tags skills with their category and plugins with their provenance', () => {

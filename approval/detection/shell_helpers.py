@@ -3,16 +3,18 @@
 ``f(){ rm "$@"; }; f -rf X`` keeps the verb in the definition and its arguments at the call, so no rule
 sees both (#150329). :func:`inline_shell_helpers` puts them together (``{ rm -rf X; }``) and the detector
 scans that text in addition to the command. Only what the call would run is added, so a harmless helper
-stays quiet. Not followed: ``shift``, ``set --``, arrays, parameters edited in the body (``${1%/}`` counts as
-``$1``), ``<(...)`` arguments, the splitting of an unquoted ``$1``, quoted text that the body hands to
-another shell, and helpers from an earlier command or a sourced file.
+stays quiet. ``${1:+word}``, ``${1+word}`` and ``${1/text/new}`` with a literal text are filled in; any other
+edit counts as the argument itself (``${1%/}`` and ``${1/[a-z]/new}`` as ``$1``). Not followed: ``shift``,
+``set --``, arrays, ``<(...)`` arguments, the splitting of an unquoted ``$1``, a ``$1`` inside longer quoted
+text that the body hands to another shell, a redefinition that only some runs reach, and helpers from an
+earlier command or a sourced file.
 """
 
 import bisect
 import re
 
 from approval.detection.fetch_exec import heredoc_scan_sources
-from approval.detection.parser_budget import ParserBudgetExceeded, _scan_shell, parser_budget
+from approval.detection.parser_budget import ParserBudgetExceeded, _scan_shell, memo, parser_budget
 from approval.detection.patterns import (
     _CONTENT_RULE_DESCRIPTIONS, _MALFORMED_EXEC_DESCRIPTION, _PARSER_LIMIT_DESCRIPTION, _SHELL_CARRIER_NAMES,
     _SHELL_NAMES_RE, _SHELL_REDIRECTION_RE, _deobfuscate_shell_word_for_detection, _detect_hardline_command,
@@ -25,9 +27,15 @@ _HELPER_HINT_RE = re.compile(r"\balias\s|\bfunction\s|\(\s*+\)\s*+[{(]")
 _FUNCTION_HEAD_RE = re.compile(rf"(?:function\s++({_NAME})(?:\s*+\(\s*+\))?|({_NAME})\s*+\(\s*+\))\s*+([{{(])")
 _ALIAS_RE = re.compile(r"alias(?=\s)")
 _ALIAS_VALUE_RE = re.compile(rf"({_NAME})=(.*)", re.DOTALL)
-_PARAMETER_RE = re.compile(r"\$(?:([@*1-9])|\{([@*]|[1-9]\d*+)(?::([1-9]\d*+)\}|[^}]{0,200}+\}))")
-# Forwarded words that make a quoted argument code: `run bash -c "..."`, `run su - root -c "..."`.
-_CODE_CARRIERS = _SHELL_CARRIER_NAMES - {"."} | {"su", "runuser", "env", "osascript", "powershell", "pwsh", "cmd"}
+_PARAMETER_RE = re.compile(r"\$(?:([@*1-9])|\{([@*]|[1-9]\d{0,3}+(?!\d))"
+                           r"(?::([1-9]\d{0,3}+)\}|((?:\$\{[^{}]{0,200}+\}|[^}]){0,200}+)\}))")
+_ALTERNATE_RE = re.compile(r"(:?)\+(.*)", re.DOTALL)
+# `/text/new` and `//text/new` with a text that is no pattern and holds no quote.
+_LITERAL_EDIT_RE = re.compile(r"""/(/?)((?![#%])(?:[^\\/*?\[$`'"]|\\[^'"])++)(?:/(.*))?""", re.DOTALL)
+# Programs that read a quoted argument as code, at the call (`run bash -c "..."`, `run su - root -c "..."`)
+# or in the body (`db(){ sqlite3 app.db "$1"; }`).
+_CODE_CARRIERS = _SHELL_CARRIER_NAMES - {"."} | {
+    "su", "runuser", "env", "osascript", "powershell", "pwsh", "cmd", "sqlite3"}
 _MAX_NESTED_HELPERS = 3
 # Enough for real helpers, and read to the end within the detector's scan budget.
 _MAX_WRITTEN_CHARS = 8_192
@@ -44,21 +52,42 @@ def _group_end(command: str, start: int) -> int | None:
     return None
 
 
-def _definitions(command: str, starts: list[int]) -> dict[str, tuple[str, bool]]:
-    """``name -> (text, is_function)`` of each function and alias."""
-    found = {}
-    for start in starts:
-        if head := _FUNCTION_HEAD_RE.match(command, start):
-            end = _group_end(command, head.end())
-            if end is not None:
-                found[head[1] or head[2]] = (command[head.end() - 1:end + 1], True)
-        elif alias := _ALIAS_RE.match(command, start):
-            pos = alias.end()
-            while (word := _read_shell_word(command, pos))[2] and "\n" not in command[pos:word[0]]:
-                pos = word[1]
-                if value := _ALIAS_VALUE_RE.fullmatch(word[2]):
-                    found[value[1]] = (_strip_shell_word_syntax(value[2]), False)
-    return found
+class _Helpers:
+    """The functions and aliases *command* defines, and which of them a call at a given place runs."""
+
+    def __init__(self, command: str) -> None:
+        self.found: dict[str, list[tuple[int, str, bool]]] = {}  # name -> (position, text, is_function), in order
+        self.bodies: list[tuple[int, int]] = []
+        for start in sorted(_iter_shell_command_starts(command)):
+            if head := _FUNCTION_HEAD_RE.match(command, start):
+                end = _group_end(command, head.end())
+                if end is not None:
+                    self.bodies.append((start, end))
+                    self._add(head[1] or head[2], start, command[head.end() - 1:end + 1], True)
+            elif alias := _ALIAS_RE.match(command, start):
+                pos = alias.end()
+                while (word := _read_shell_word(command, pos))[2] and "\n" not in command[pos:word[0]]:
+                    pos = word[1]
+                    if value := _ALIAS_VALUE_RE.fullmatch(word[2]):
+                        self._add(value[1], start, _strip_shell_word_syntax(value[2]), False)
+        # Only a name defined more than once makes the place of a call matter.
+        self.redefined = sorted({entry[0] for entries in self.found.values() if len(entries) > 1 for entry in entries})
+
+    def _add(self, name: str, start: int, text: str, is_function: bool) -> None:
+        self.found.setdefault(name, []).append((start, text, is_function))
+
+    def moment(self, pos: int) -> tuple[int, bool]:
+        """When a call at *pos* runs: the last definition before it, and whether later ones can count too
+        because the call stands in a function body."""
+        before = bisect.bisect_right(self.redefined, pos)
+        return (self.redefined[before - 1] if before else -1,
+                bool(self.redefined) and any(start < pos < end for start, end in self.bodies))
+
+    def called(self, name: str, moment: tuple[int, bool]) -> list[tuple[int, str, bool]]:
+        """The definitions of *name* that a call at *moment* may run."""
+        entries = self.found[name]
+        earlier = [entry for entry in entries if entry[0] <= moment[0]]
+        return earlier[-1:] + (entries[len(earlier):] if moment[1] or not earlier else [])
 
 
 def _arguments(call: str, pos: int) -> list[str]:
@@ -83,26 +112,53 @@ def _as_argument(word: str) -> str:
     return re.sub(r"[\s;&|()<>]", ",", word)
 
 
-def _with_arguments(body: str, words: list[str]) -> str:
-    """*body* with ``$1``, ``$@`` ... replaced by *words*. A parameter that fills its quotes (``"$@"``) becomes
-    the words as written; one inside a longer quoted text stays quoted text. A text past the size limit is
-    dropped."""
+def _is_code_carrier(word: str) -> bool:
+    return _deobfuscate_shell_word_for_detection(word).rsplit("/", 1)[-1].lower() in _CODE_CARRIERS
+
+
+def _code_spans(body: str) -> list[tuple[int, int]]:
+    """Where *body* names a program that reads its arguments as code, with those arguments."""
+    return [(start, start + len(_shell_command_segment(body, start)))
+            for start, _, word in _iter_shell_command_word_spans(body) if _is_code_carrier(word)]
+
+
+def _expanded(match: re.Match[str], words: list[str]) -> str | None:
+    """The text a parameter stands for in a call with *words*; None for a missing argument."""
+    name, operand = match[1] or match[2], match[4] or ""
+    first = int(name if name.isdigit() else match[3] or 1) - 1
+    chosen = words[first:first + 1] if name.isdigit() else words[first:]
+    if alternate := _ALTERNATE_RE.fullmatch(operand):
+        is_set = any(map(_strip_shell_word_syntax, chosen)) if alternate[1] else chosen
+        return _with_arguments(alternate[2], words, words) if is_set else ""
+    if not chosen and name.isdigit():
+        return None
+    if edit := _LITERAL_EDIT_RE.fullmatch(operand):
+        old, new = re.sub(r"\\(.)", r"\1", edit[2]), _with_arguments(edit[3] or "", words, words)
+        if sum(word.count(old) for word in chosen) * len(new) <= _MAX_WRITTEN_CHARS:
+            chosen = [word.replace(old, new, -1 if edit[1] else 1) for word in chosen]
+    return " ".join(chosen)
+
+
+def _with_arguments(body: str, words: list[str], code_words: list[str]) -> str:
+    """*body* with ``$1``, ``$@`` ... replaced by *words*, or by *code_words* where a program in
+    the body reads them as code. A parameter that fills its quotes (``"$@"``) becomes the words as written; one
+    inside a longer quoted text stays quoted text. A text past the size limit is dropped."""
     parts, size, resume = [], 0, 0
+    code = memo(_code_spans, body) if words != code_words else []
     for kind, i, j, quote in _scan_shell(body, subst="uq", comments=True):
         if i < resume:
             continue
         match = _PARAMETER_RE.match(body, i) if kind == "char" and body[i] == "$" and quote != "'" else None
-        name = (match[1] or match[2] or "") if match else ""
+        chosen = match and _expanded(match, code_words if any(a <= i < b for a, b in code) else words)
         if kind == "subst":  # quotes start afresh inside `$(...)`
             inner = i + (1 if body[i] == "`" else 2)
-            parts.append(body[i:inner] + _with_arguments(body[inner:j - 1], words) + body[j - 1:j])
-        elif match is None or (name.isdigit() and int(name) > len(words)):
+            parts.append(body[i:inner] + _with_arguments(body[inner:j - 1], words, code_words) + body[j - 1:j])
+        elif match is None or chosen is None:
             parts.append(body[i:j])
         else:
-            chosen = [words[int(name) - 1]] if name.isdigit() else words[int(match[3] or 1) - 1:]
-            chosen = " ".join(chosen)
             resume = match.end()
-            if quote and parts[-1] == '"' and body.startswith('"', resume):
+            alternate = _ALTERNATE_RE.match(match[4] or "")  # its word is text of the body, not the call's words
+            if quote and not alternate and parts[-1] == '"' and body.startswith('"', resume):
                 parts.pop()
                 resume += 1
             elif quote:
@@ -126,26 +182,28 @@ def _pipeline_starts(command: str, starts: list[int]) -> list[int]:
     return begins
 
 
-def _written_out(source: str, helpers: dict[str, tuple[str, bool]]):
-    """Yield one line per call of a helper in *source*."""
+def _written_out(source: str, helpers: _Helpers, moment: tuple[int, bool] | None):
+    """Yield ``(line, moment)`` per call of a helper in *source*, which runs at *moment* (None: the command
+    itself, where each call has its own)."""
     starts = sorted(_iter_shell_command_starts(source))
     begins = _pipeline_starts(source, starts)
     for start, end, word in _iter_shell_command_word_spans(source):
-        helper = helpers.get(_deobfuscate_shell_word_for_detection(word))
-        if helper is None:
+        name = _deobfuscate_shell_word_for_detection(word)
+        if name not in helpers.found:
             continue
-        text, is_function = helper
         call = _shell_command_segment(source, start)
         pipeline = source[begins[bisect.bisect_right(starts, start) - 1]:start]
-        if not is_function:
-            text += call[end - start:]
-        elif words := _arguments(call, end - start):
-            if not any(word.rsplit("/", 1)[-1].lower() in _CODE_CARRIERS for word in words):
-                words = [_as_argument(word) for word in words]
-            text = _with_arguments(text, words)
-        elif "|" not in pipeline:
-            continue  # nothing to fill in: the body is read where it stands
-        yield pipeline + text
+        code_words = _arguments(call, end - start)
+        words = code_words if any(map(_is_code_carrier, code_words)) else [_as_argument(word) for word in code_words]
+        at = moment or helpers.moment(start)
+        for _, text, is_function in helpers.called(name, at):
+            if not is_function:
+                text += call[end - start:]
+            elif words:
+                text = _with_arguments(text, words, code_words)
+            elif "|" not in pipeline:
+                continue  # nothing to fill in: the body is read where it stands
+            yield pipeline + text, at
 
 
 def inline_shell_helpers(command: str) -> str:
@@ -153,21 +211,22 @@ def inline_shell_helpers(command: str) -> str:
     empty when there is none. Past the limits the remaining calls stay as the command spells them."""
     if not _HELPER_HINT_RE.search(command):
         return ""
-    helpers = _definitions(command, sorted(_iter_shell_command_starts(command)))
-    lines: dict[str, None] = {}
-    room, source = _MAX_WRITTEN_CHARS, command
-    for _ in range(_MAX_NESTED_HELPERS if helpers else 0):
-        written = []
-        for line in _written_out(source, helpers):
-            if line in lines:
-                continue
-            room -= len(line)
-            if room < 0:
-                return "\n".join(lines)
-            lines[line] = None
-            written.append(line)
-        source = "\n".join(written)
-    return "\n".join(lines)
+    helpers = _Helpers(command)
+    seen: dict[tuple[str, tuple[int, bool]], None] = {}
+    room, sources = _MAX_WRITTEN_CHARS, {None: [command]}
+    for _ in range(_MAX_NESTED_HELPERS if helpers.found else 0):
+        written: dict[tuple[int, bool] | None, list[str]] = {}
+        for moment, lines in sources.items():
+            for line, at in _written_out("\n".join(lines), helpers, moment):
+                if (line, at) in seen:
+                    continue
+                room -= len(line)
+                if room < 0:
+                    return "\n".join(dict.fromkeys(line for line, _ in seen))
+                seen[line, at] = None
+                written.setdefault(at, []).append(line)
+        sources = written
+    return "\n".join(dict.fromkeys(line for line, _ in seen))
 
 
 def _read(command: str, scan, unread):

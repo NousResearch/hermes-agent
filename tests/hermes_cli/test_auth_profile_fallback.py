@@ -543,3 +543,19 @@ def test_auth_cli_marks_the_login_when_the_profiles_own_state_is_empty(profile_e
     out = _auth_output(capsys, "openai-codex")
 
     assert "inherited from the default profile" in out["status"] and "inherited from the default profile" in out["list"]
+
+
+def test_auth_status_does_not_look_up_the_zai_endpoint(profile_env, capsys, monkeypatch):
+    """Asking whose login it is must not send requests with the key, or save what they found."""
+    from hermes_cli.auth_commands import auth_status_command
+
+    probes: list[str] = []
+    monkeypatch.setattr("hermes_cli.auth.detect_zai_endpoint", lambda key, *_a, **_kw: probes.append(key))
+    monkeypatch.setenv("GLM_API_KEY", "glm-own-TEST")
+    _write(profile_env["global"] / "auth.json", _make_auth_store())
+
+    auth_status_command(type("Args", (), {"provider": "zai"})())
+
+    out = capsys.readouterr().out
+    assert "zai: logged in" in out and "inherited" not in out
+    assert probes == [] and not (profile_env["profile"] / "auth.json").exists()

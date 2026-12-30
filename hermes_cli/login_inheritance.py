@@ -203,7 +203,8 @@ def lent_row_ids(provider_id: str, entries: list[PooledCredential], read: Mappin
 
 def reads_default_profile_login(provider_id: str) -> bool:
     """Whether the login this profile would use now for *provider_id* is the default profile's, read through the
-    root fallback. Looks only: ``load_pool`` could save a copy of the default profile's key here."""
+    root fallback. Looks only: ``load_pool`` could save a copy of the default profile's key here, and Z.AI's
+    endpoint is taken from the cache instead of being probed with the key."""
     from agent.credential_pool import PooledCredential, _profile_owns_pool_provider, hydrate_pool_rows
     from agent.credential_pool_selection import eligible_pool_entries
     from hermes_cli.auth import _global_auth_file_path, read_credential_pool
@@ -213,7 +214,7 @@ def reads_default_profile_login(provider_id: str) -> bool:
     entries = [PooledCredential.from_dict(provider_id, row)
                for row in read_credential_pool(provider_id) if isinstance(row, dict)]
     read = {entry.id: entry.access_token for entry in entries}
-    hydrate_pool_rows(provider_id, entries, set(read))
+    hydrate_pool_rows(provider_id, entries, set(read), offline=True)
     if not entries:
         return login_inherited_from_root(provider_id)
     entries.sort(key=lambda entry: entry.priority)

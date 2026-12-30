@@ -14,6 +14,8 @@ from approval.detection.patterns import detect_dangerous_command
     r"find . 2>&1 -exec nice rm {} \;",
     r"find . \( -name a -o -name b \) -exec grep x {} \; -exec timeout 5 rm {} \;",
     r"ssh host 'find . -exec chmod +w {} \; -execdir doas /bin/rm {} +'",
+    "ssh host <<'EOF'\nfind . -exec sudo rm {} +\nEOF",
+    "cat <<'EOF' | ssh host 'cd app && bash -s'\nfind . -exec sudo rm {} +\nEOF",
 ])
 def test_a_wrapped_rm_in_any_action_asks_under_the_bare_spellings_key(command):
     assert detect_dangerous_command(command)[1] == detect_dangerous_command(r"find . -exec rm {} \;")[1]
@@ -28,6 +30,9 @@ def test_a_wrapped_rm_in_any_action_asks_under_the_bare_spellings_key(command):
     r"""find . -exec sh -c 'printf "%s\n" "$1"' sh {} \;""",
     r"find dir > '-exec' nice rm",
     r"git commit -m 'find . -exec sudo rm {} \;'",
+    "ssh host 'git commit -F -' <<'EOF'\nfind . -exec sudo rm {} +\nEOF",
+    "ssh host 'cd app; cat > notes.md' <<'EOF'\nfind . -exec sudo rm {} +\nEOF",
+    "cat <<'EOF' | ssh host 'cat > notes.md'\nfind . -exec sudo rm {} +\nEOF",
 ])
 def test_searches_that_delete_nothing_do_not_ask(command):
     assert detect_dangerous_command(command)[0] is False

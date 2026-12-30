@@ -1130,7 +1130,7 @@ def _config_declares_model(
     if user_providers:
         from hermes_cli.config import is_provider_enabled
         cfg = user_providers.get(target_provider)
-        if cfg is not None and is_provider_enabled(cfg) and new_model in _declared_model_ids(cfg.get("models", {})):
+        if isinstance(cfg, dict) and is_provider_enabled(cfg) and new_model in _declared_model_ids(cfg.get("models", {})):
             return True
     for entry in _custom_entries(custom_providers):
         if (target_provider.lower() in _entry_aliases(entry) or entry.get("base_url", "") == base_url) and (
@@ -1684,17 +1684,17 @@ def _validate_switch(st: _Switch) -> Optional[ModelSwitchResult]:
         # validation branch (#120020; mirrors ``_lap_lmstudio_row``'s endpoint test).
         if pdef is not None and pdef.source == "user-config" and (pdef.base_url or ""):
             validate_as = f"custom:{validate_as}"
+    declared = _config_declares_model(st.new_model, st.target_provider, st.base_url, st.user_providers, st.custom_providers)
     try:
         validation = validate_requested_model(
             st.new_model, validate_as, api_key=st.api_key, base_url=st.base_url,
-            api_mode=st.api_mode or None, headers=headers)
+            api_mode=st.api_mode or None, headers=headers, declared=declared)
     except Exception as e:
         validation = {"accepted": False, "persist": False, "recognized": False,
                       "message": f"Could not validate `{st.new_model}`: {e}"}
 
     if not validation.get("accepted"):
-        if not _config_declares_model(
-                st.new_model, st.target_provider, st.base_url, st.user_providers, st.custom_providers):
+        if not declared:
             return st.fail(
                 validation.get("message", "Invalid model"),
                 new_model=st.new_model, target_provider=st.target_provider, provider_label=st.provider_label)

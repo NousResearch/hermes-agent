@@ -836,12 +836,12 @@ hermes skills <subcommand>
 ```bash
 hermes skills browse
 hermes skills browse --source official
-hermes skills search airbnb --source browse-sh
+hermes skills search react
 hermes skills search https://mintlify.com/docs --source well-known
 hermes skills inspect official/security/1password
-hermes skills inspect skills-sh/vercel-labs/json-render/json-render-react
+hermes skills inspect anthropics/skills/pdf
 hermes skills install official/mcp/fastmcp
-hermes skills install skills-sh/anthropics/skills/pdf --force
+hermes skills install anthropics/skills/pdf --force
 hermes skills install https://sharethis.chat/SKILL.md                     # 直接 URL（含引用的支持文件）
 hermes skills install https://example.com/SKILL.md --name my-skill        # frontmatter 无名称时覆盖名称
 hermes skills check
@@ -854,7 +854,7 @@ hermes skills reset himalaya --restore --yes
 注意：
 - `--force` 可以覆盖第三方/社区 skill 的非危险性策略阻止。
 - `--force` 不覆盖 `dangerous` 扫描结论。
-- Hermes 不搜索 `skills.sh` 或 ClawHub。`--source skills-sh` 和 `--source clawhub` 仍可使用，但只会显示提示、不返回结果（使用 `--json` 时输出 `[]`，提示写入 stderr），并以退出码 0 结束。请使用完整标识符安装：`skills-sh/<owner>/<repo>/<skill>` 或 `clawhub/<slug>`。
+- `--source skills-sh` 和 `--source clawhub` 会被拒绝：Hermes 不再从 `skills.sh` 目录或 ClawHub 获取 skills（搜索、浏览、安装、查看和更新检查均拒绝并给出提示）。请改用普通的 GitHub `owner/repo/skill` 标识符。
 - `--source well-known` 允许你将 Hermes 指向暴露 `/.well-known/skills/index.json` 的站点。
 - `--source browse-sh` 搜索 [browse.sh](https://browse.sh) 包含 200+ 站点特定浏览器自动化 skill 的目录。标识符形如 `browse-sh/airbnb.com/search-listings-ddgioa`。
 - 传入 `http(s)://…/*.md` URL 可安装 `SKILL.md`，以及其中明确引用且位于 `references/`、`templates/`、`scripts/`、`assets/` 和 `examples/` 下的文件。当 frontmatter 没有 `name:` 且 URL slug 不是有效标识符时，交互式终端会提示输入名称；非交互式界面（TUI 内的 `/skills install`、gateway 平台）需要改用 `--name <x>`。

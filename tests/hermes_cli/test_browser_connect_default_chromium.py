@@ -266,3 +266,10 @@ class TestRealProfileBlocker:
             assert bc.real_profile_blocker() == "no_profile"
             profile.mkdir()
             assert bc.real_profile_blocker() is None
+
+    def test_a_chosen_browser_makes_a_non_chromium_default_usable(self, tmp_path):
+        with (patch.object(bc, "detect_default_chromium", return_value=None),
+              patch.object(bc, "real_profile_choice", return_value=("chrome", None)),
+              patch.object(bc, "chromium_executable", return_value="/usr/bin/google-chrome"),
+              patch.object(bc, "real_profile_data_dir", return_value=str(tmp_path))):
+            assert bc.real_profile_blocker() is None

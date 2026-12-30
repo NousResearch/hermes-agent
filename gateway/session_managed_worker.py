@@ -16,11 +16,13 @@ import sys
 import time
 
 from agent.managed_worker import (
-    ACTIVITY_FRAME, APPROVAL_FRAME_FIELDS, UNWATCHED_WITHDRAW, accept_result, activity_interval, encode_frame, read_frame,
+    ACTIVITY_FRAME, APPROVAL_FRAME_FIELDS, CACHE_MISS_FIELD, UNWATCHED_WITHDRAW, accept_result, activity_interval,
+    encode_frame, read_frame,
 )
 from approval import preapproved
 from gateway.session_worker_reservation import owner_worker_subject, reserve_admission_worker
 from persistence.core.errors import AuthorityRefusal
+from persistence.workers.vocabulary import admission_id_from_worker_execution_id, admission_worker_execution_id
 
 # The interpreter only imports psutil before it introduces itself; a child silent this long
 # is wedged (loader/stdio stall), not slow.
@@ -117,6 +119,9 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
     request['tool_dispatch_v1'] = {'before_handler': True}
     # This owner shows the chat what a turn-end job card saved (``_schedule_outcome_frame``).
     request['schedule_outcome_v1'] = True
+    # This owner holds the chat's prompt-cache miss ledger between workers (``_hold_cache_miss``).
+    from agent.prompt_cache_lifecycle.miss import held_state
+    request[CACHE_MISS_FIELD] = held_state(authority.profile_id, scope['session_id'])
     # One read of a following session's profile: its model, endpoint, key and fallbacks never come from two configs.
     with profile_read_scope(policy, authority, for_turn=True):
         request['construct_v1'] = construct_inputs(authority, policy, live.source.chat_id, live.source)
@@ -199,7 +204,7 @@ def worker_turn_scope(frame):
             surface_turn_scope(surface), \
             display_turn_scope(frame['scope']['execution_id'], display):
         from agent.reply_delivery import reply_admission
-        token = reply_admission.set(frame['scope']['execution_id'].removeprefix('admission-worker:'))
+        token = reply_admission.set(admission_id_from_worker_execution_id(frame['scope']['execution_id']))
         try:
             yield
         finally:
@@ -480,13 +485,13 @@ def interrupt_managed(authority, actor, ref, generation):
 
 
 def _unwatched_job_card(live, row, data) -> bool:
-    """A worker's job card (``kind`` schedule/schedule_edit) for a LOCAL turn its viewer did not submit (a
+    """A worker's job card (``kind`` schedule/schedule_edit) or paid-job card (``spend``) for a LOCAL turn its viewer did not submit (a
     teammate bot's message, a relayed or background delivery), with no attached subscriber holding
     ``session:approve``: the owner-side form of ``approval.context.is_unwatched_local_turn``."""
     from gateway.config import Platform  # health: allow PLC0415 -- config loads with the gateway, after this module
-    from gateway.platforms.base_exec_approval import SCHEDULE_KINDS  # health: allow PLC0415 -- platform base loads late
+    from gateway.platforms.base_exec_approval import PROSE_KINDS  # health: allow PLC0415 -- platform base loads late
     from gateway.session_operator import is_viewer_input  # health: allow PLC0415 -- operator imports this module
-    if data.get('kind') not in SCHEDULE_KINDS or getattr(getattr(live, 'source', None), 'platform', None) != Platform.LOCAL:
+    if data.get('kind') not in PROSE_KINDS or getattr(getattr(live, 'source', None), 'platform', None) != Platform.LOCAL:
         return False
     if is_viewer_input(row):
         return False
@@ -657,6 +662,22 @@ def _settled_session_usage(authority, session_id, accepted, execution_id=None):
                               'model': str(accepted.get('model') or getattr(rows[-1], 'model', None) or '')}}
 
 
+
+
+def _hold_cache_miss(authority, scope, carried):
+    """Keep the finished worker's prompt-cache miss ledger as this chat's, under the reservation's session and the
+    compression tip the turn ended on (the next worker runs there); the ``prompt_cache_miss`` payload, or None.
+    Display-only: a malformed state or an unreadable tip never touches settlement."""
+    from agent.prompt_cache_lifecycle.miss import held_payload, hold_state
+    from gateway.session_persistence import authority_persistence
+    from persistence.core.errors import STORE_FAILURES
+    if not isinstance(carried, dict):
+        return None
+    tip = None
+    with suppress(*STORE_FAILURES):
+        tip = authority_persistence(authority).worker_executions.execution_session(execution_id=scope['execution_id'])
+    hold_state(authority.profile_id, (scope['session_id'], tip), carried)
+    return held_payload(authority.profile_id, tip or scope['session_id'])
 
 
 def _continuation_path(store, start, tip):
@@ -989,7 +1010,7 @@ async def execute_managed(authority, ref, row, policy):
             # Stopped before the child could receive controls: hello raced the latch; never bootstrap.
             raise AuthorityRefusal('managed_worker_stopped')
         from gateway.session_detached_workers import socket_path
-        detach = (await asyncio.to_thread(socket_path, authority.profile_id, 'admission-worker:' + row['admission_id'])
+        detach = (await asyncio.to_thread(socket_path, authority.profile_id, admission_worker_execution_id(row['admission_id']))
                   if detachable else None)
         # psutil + BEGIN IMMEDIATE: off-loop and retirement-tracked, like admission and claim.
         from gateway.session_runtime_workers import tracked_write
@@ -1071,7 +1092,7 @@ async def resume_managed(authority, ref, row, record):
 async def _pump(authority, ref, row, worker, process, scope):
     """Consume frames; expose the pending result only after execution.finish returns."""
     from gateway.run_turn_progress import publish_worker_tool_event
-    accepted = usage = None
+    accepted = usage = carried_miss = None
     while True:
         frame = await worker.next_frame(None, ack=STOP_ACK_SECONDS)
         # The claim's execution stamp, not a ledger read per frame (publish_execution fences the same way).
@@ -1100,6 +1121,7 @@ async def _pump(authority, ref, row, worker, process, scope):
             live = authority.sessions[ref.session_id]
             # What the child skipped joins this chat's report, which /approvals reads here.
             skipped_report = accepted.pop('preapproved_skipped', None)
+            carried_miss = accepted.pop(CACHE_MISS_FIELD, None)  # this owner holds it (``_hold_cache_miss``)
             if route := getattr(live, 'route', None):
                 preapproved.absorb(route, skipped_report)
             live.controls.snapshot(ref.session_id, None)
@@ -1116,9 +1138,12 @@ async def _pump(authority, ref, row, worker, process, scope):
             response = await asyncio.to_thread(settle_managed_reply, authority.persistence, accepted, _automation_kind(row),
                                                session_id=authority.physical_target(ref))
             # Like in-process execution, settlement belongs to the drain's stream lock.
+            settled = await asyncio.to_thread(_settled_session_usage, authority, scope['session_id'], accepted, scope['execution_id'])
+            miss = await asyncio.to_thread(_hold_cache_miss, authority, scope, carried_miss)
+            if miss is not None and isinstance(settled.get('session_usage'), dict):
+                settled['session_usage']['prompt_cache_miss'] = miss
             authority.pending_results[row['admission_id']] = {
-                'result': {**accepted, 'local_viewer': True}, 'usage': usage,
-                **await asyncio.to_thread(_settled_session_usage, authority, scope['session_id'], accepted, scope['execution_id'])}
+                'result': {**accepted, 'local_viewer': True}, 'usage': usage, **settled}
             return response
         raise AuthorityRefusal('invalid_worker_frame')
 

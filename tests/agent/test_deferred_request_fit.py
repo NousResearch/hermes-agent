@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.compression_lock_attestation import DeferredSession, deferred_session
+from agent.compaction.persistence.locks import DeferredSession, deferred_session
 from agent.turn_api_request import deferred_request_fits
 from run_agent import AIAgent
 from tests.agent.test_413_compression import _mock_response, _new_test_agent
@@ -16,6 +16,7 @@ def _fit_agent(window, stale_reserve=None):
     return SimpleNamespace(
         context_compressor=SimpleNamespace(context_length=window, max_tokens=stale_reserve),
         _requested_output_cap_from_api_kwargs=AIAgent._requested_output_cap_from_api_kwargs,
+        _request_pressure_anchored=False,  # agent_init default
     )
 
 
@@ -130,3 +131,28 @@ def test_route_override_cap_is_checked_on_the_sent_body():
     agent.max_tokens = 200
     agent.request_overrides = {"extra_body": {"max_tokens": 100_000}}
     _assert_deferred_before_send(_run_marked(agent, _marker()))
+
+
+@pytest.mark.parametrize("pressure_from", ["anchor", "last_prompt_count", "rough_count", "displayed_rough_count"])
+def test_the_check_before_sending_adds_persistent_updates_the_pressure_leaves_out(pressure_from):
+    """One update is in the provider's last reading, one was added since. A rough count holds neither, also when it is
+    shown as the prompt count at turn start."""
+    from agent import codex_persistent_turn as cpt
+    from agent.chat_completion_helpers import estimate_request_context_tokens
+
+    old, new = cpt._developer("o" * 4000), cpt._developer("n" * 4000)
+    each = estimate_request_context_tokens([new])
+    state = cpt.PersistentTurnState(ledger=[cpt._Ledger(0, "h", [old], 1), cpt._Ledger(1, "h", [new], 2)], measured=1)
+    pressure = 50_000
+    agent = _fit_agent(100_000)
+    agent.context_compressor.last_real_prompt_tokens = pressure if pressure_from == "last_prompt_count" else 1
+    agent.context_compressor.last_prompt_tokens = pressure if pressure_from == "displayed_rough_count" else 0
+    agent._request_pressure_anchored = pressure_from == "anchor"
+    setattr(agent, cpt.STATE_ATTR, state)
+    payload = {"input": [old, {"role": "user", "content": "hi"}, new]}
+    held_back = each * (2 if "rough" in pressure_from else 1)
+    agent.context_compressor.context_length = pressure + held_back
+    assert deferred_request_fits(agent, payload, pressure)
+    agent.context_compressor.context_length -= 1
+    assert not deferred_request_fits(agent, payload, pressure)
+    assert deferred_request_fits(agent, {"input": payload["input"][1:2]}, pressure), "a side request carries none"

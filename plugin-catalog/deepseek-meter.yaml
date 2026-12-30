@@ -1,10 +1,11 @@
 name: deepseek-meter
 repo: https://github.com/samieshmil-blip/hermes-deepseek-meter
-sha: 8af855727fbced651b929bb726442c6fb222a2c2
+sha: 1d7e5fb5ddb91c17017f9e60b2c6167e30f57adf
 description: >-
   DeepSeek account meter for the Hermes status bar: the live account balance
-  from the DeepSeek API, the focused chat's context-window load with a bar, and
-  token/cost totals for today, the last 7 days, the last 30 days and all time,
+  from the DeepSeek API, the focused chat's context-window load with a bar
+  (rebuilt from the stored transcript while the chat is not loaded in the
+  gateway), and token/cost totals for today, the last 7 days, the last 30 days and all time,
   plus per-chat and per-model splits in a click-through panel with currency
   settings (main CNY/USD/RUB and an optional reference currency). Days and
   windows come from the "API call" lines Hermes writes to $HERMES_HOME/logs/
@@ -27,7 +28,7 @@ maintainer: samieshmil-blip
 tier: community
 category: desktop
 docs_url: https://github.com/samieshmil-blip/hermes-deepseek-meter#readme
-version: "1.3.1"
+version: "1.3.2"
 platforms: []
 capabilities:
   provides_tools: []

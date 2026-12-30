@@ -133,7 +133,13 @@ def _target(scope, gateway_id: str, *, drop_query: frozenset[str] = frozenset())
     if index < 0:
         return None
     rest = raw[index + len(lead):] or "/"
-    if not rest.startswith("/") or rest.startswith("//") or rest.startswith(_PREFIX):
+    # Judge the path the way it may be read after this check: the HTTP client resolves dot segments and
+    # drops a fragment before it sends, and a proxy in front of the gateway may decode the path before it
+    # routes. "/x/../api/relay/..." would name another relay, "/..%2Fy" a path above the connection's
+    # base URL. The path itself goes on as it came: an ID may carry an encoded slash.
+    seen = urllib.parse.unquote(rest).replace("\\", "/")
+    if (not rest.startswith("/") or "#" in rest or seen.startswith(("//", _PREFIX))
+            or not {".", ".."}.isdisjoint(seen.split("/"))):
         return None
     query = (scope.get("query_string") or b"").decode("latin-1")
     if drop_query and query:
@@ -462,7 +468,7 @@ async def relay_ws(ws: WebSocket, connection_id: str, path: str) -> None:
             if await serve_ssh_terminal(ws, connection_id, admitted):
                 return
         actor = str((getattr(ws, "_hermes_auth_identity", None) or {}).get("portal_token") or "")
-        row = await _resolve(ws.app.state, connection_id, actor_token=actor) if admitted is not None else None
+        row = await _resolve(ws.app.state, connection_id, actor_token=actor) if admitted is not None and raw_target else None
         target = raw_target if row else None
         if not target or row is None:
             credential = None

@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { PRIMARY_SESSION_VIEW, SessionViewProvider } from '@/app/chat/session-view'
 import { PreviewAttachment } from '@/components/chat/preview-attachment'
 import type * as PreviewStore from '@/store/preview'
 
@@ -122,6 +123,32 @@ describe('PreviewAttachment local target classification (#101683)', () => {
     // The remote path is not on this machine: no native folder action fires.
     expect(openDir).not.toHaveBeenCalled()
     expect(revealPath).not.toHaveBeenCalled()
+  })
+
+  it('shows a remote agent\'s file that it wrote on this computer, and opens it from here', async () => {
+    isDesktopFsRemoteMode.mockReturnValue(true)
+    const { revealPath } = mountDesktopStub(() => fileTarget('/home/me/report.md'))
+    const openExternal = vi.fn()
+    window.hermesDesktop!.openExternal = openExternal
+
+    const parts = [
+      { args: { device: 'user', path: '/home/me/report.md' }, result: {}, toolName: 'write_file', type: 'tool-call' }
+    ]
+
+    render(
+      <SessionViewProvider value={{ ...PRIMARY_SESSION_VIEW, $messages: atom([{ parts }]) } as never}>
+        <PreviewAttachment target="/home/me/report.md" />
+      </SessionViewProvider>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Open containing folder' }))
+    // Its gateway has no such file: neither Download nor the gateway-backed preview is offered.
+    expect(await buttons()).toEqual(['Open containing folder', 'Open'])
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open' })))
+
+    expect(revealPath).toHaveBeenCalledWith('/home/me/report.md')
+    expect(openExternal).toHaveBeenCalledWith('/home/me/report.md')
+    expect(openPreview).not.toHaveBeenCalled()
   })
 
   it('retries an unclassified relative path on a deliberate click', async () => {

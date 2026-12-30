@@ -470,7 +470,7 @@ class HostPolicy:
                 "path": str(row["path"]),
             }
             for row in rows
-            if row["load_name"]
+            if row["load_name"] and not row.get("revoked")
         ]
 
     def check_navigation(self, url: str) -> "NavigationDecision":

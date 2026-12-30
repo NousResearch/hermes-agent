@@ -1,3 +1,4 @@
+import { gatewayFailureKind } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { gatewayRefusalDetail } from '@/lib/gateway-rpc'
@@ -739,6 +740,12 @@ function isMethodNotFound(error: unknown): boolean {
   return message.toLowerCase().includes('method not found') || message.toLowerCase().includes('method-not-found')
 }
 
+/** The failure worth showing. A control read queues behind slower requests on the same connection, so during a
+ *  turn a missed deadline says nothing about the turn, whose end reads again. */
+export function visibleControlError(entry: SessionControlEntry | undefined, busy: boolean): string | null {
+  return entry?.error && !(busy && gatewayFailureKind(entry.error) === 'no_reply') ? entry.error : null
+}
+
 /** Hydrates one session's structured controls; background refreshes never flash a loading state. */
 export async function refreshSessionControl(
   sessionId: string,
@@ -758,13 +765,19 @@ export async function refreshSessionControl(
 
   const token = beginRead(sessionId, Boolean(options.background))
 
+  const read = () =>
+    requestForOwnedSession<unknown>(sessionId, ambientRequestFor($gateway.get() ?? gateway), 'session.control.read', {
+      session_id: sessionId
+    })
+
   try {
-    const response = await requestForOwnedSession<unknown>(
-      sessionId,
-      ambientRequestFor(gateway),
-      'session.control.read',
-      { session_id: sessionId }
-    )
+    const response = await read().catch(error => {
+      if (gatewayFailureKind(error) === 'no_reply' && isCurrent(sessionId, token) && !isSessionGone(sessionId)) {
+        return read()
+      }
+
+      throw error
+    })
 
     if (!isCurrent(sessionId, token)) {
       return $sessionControlBySession.get()[sessionId]
@@ -904,9 +917,11 @@ export async function runSessionControlAction(
   }
 }
 
-/** Refreshes only sessions already proven to support the structured-control RPC. */
+/** Refreshes only sessions proven to support the structured-control RPC, or whose first read never got a reply. */
 export async function refreshSupportedSessionControlAfterTurn(sessionId: string): Promise<void> {
-  if (!sessionId || $sessionControlBySession.get()[sessionId]?.capability !== 'supported') {
+  const entry = $sessionControlBySession.get()[sessionId]
+
+  if (!sessionId || (entry?.capability !== 'supported' && gatewayFailureKind(entry?.error) !== 'no_reply')) {
     return
   }
 

@@ -739,6 +739,8 @@ export interface AppOverlaysProps {
   completions: CompletionItem[]
   onApprovalChoice: (choice: string, include?: number[]) => void
   onApprovalTell: (text: string) => void
+  /** Text typed while a job suggestion has the keys: it goes to the composer. */
+  onApprovalType: (text: string) => void
   onClarifyCancel: () => void
   onClarifyQuestionAnswer: (qid: string, value: string) => void
   onActiveSessionSelect: (sessionId: string) => void

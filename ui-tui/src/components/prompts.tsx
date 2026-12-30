@@ -1,6 +1,8 @@
 import { Box, Text, useInput, useStdout, wrapAnsi } from '@hermes/ink'
-import { useEffect, useState } from 'react'
+import { useStore } from '@nanostores/react'
+import { useEffect, useRef, useState } from 'react'
 
+import { $clarifyPages, $writingPastCard } from '../app/overlayStore.js'
 import { messages } from '../i18n/runtime.js'
 import { useT } from '../i18n/useT.js'
 import { approvalInclude } from '../lib/approvalJobs.js'
@@ -54,7 +56,9 @@ const APPROVAL_CARDS: Record<string, (req: ApprovalReq) => ApprovalCard> = {
       labels: { always: s.always, deny: p.deny, once: s.once, session: s.session, tell: p.tell },
       title: s.editTitle
     }
-  }
+  },
+  // One paid job: the description is what it costs; only allow / deny are offered.
+  spend: req => ({ ...APPROVAL_CARDS.schedule_edit!(req), title: messages().prompt.approval.spendTitle })
 }
 
 export const approvalCard = (req: ApprovalReq): ApprovalCard =>
@@ -106,7 +110,17 @@ type ApprovalKey = {
 }
 
 type ApprovalAction =
-  { kind: 'choose'; choice: ApprovalChoice } | { kind: 'move'; delta: -1 | 1 } | { kind: 'noop' } | { kind: 'page' }
+  | { kind: 'choose'; choice: ApprovalChoice }
+  | { kind: 'move'; delta: -1 | 1 }
+  | { kind: 'noop' }
+  | { kind: 'page' }
+
+/** How long a prompt must have been on screen before a key may approve it. */
+export const APPROVAL_KEY_GRACE_MS = 500
+
+/** `deny` and `tell` (which answers with a deny) never approve, so they are live from the first frame. */
+const tooEarly = (choice: ApprovalChoice, ageMs: number) =>
+  choice !== 'deny' && choice !== 'tell' && ageMs < APPROVAL_KEY_GRACE_MS
 
 /**
  * Pure key-dispatch for the approval prompt — exported so the regression
@@ -119,12 +133,18 @@ type ApprovalAction =
  * for approvals).  Numbers 1..opts.length pick the labelled choice.  Enter
  * confirms the current selection.  ↑/↓ moves the selection within bounds.
  * `v` pages a long command (a no-op when it fits on one page).
+ *
+ * `ageMs` is how long the prompt has been on screen: for the first
+ * APPROVAL_KEY_GRACE_MS an Enter or digit that would APPROVE is dropped (a
+ * keystroke meant for the composer landed on a prompt that just appeared);
+ * deny stays live.
  */
 export function approvalAction(
   ch: string,
   key: ApprovalKey,
   sel: number,
-  opts: readonly ApprovalChoice[] = APPROVAL_OPTS
+  opts: readonly ApprovalChoice[] = APPROVAL_OPTS,
+  ageMs = Infinity
 ): ApprovalAction {
   if (key.escape) {
     return { kind: 'choose', choice: 'deny' }
@@ -133,11 +153,11 @@ export function approvalAction(
   const n = parseInt(ch, 10)
 
   if (n >= 1 && n <= opts.length) {
-    return { kind: 'choose', choice: opts[n - 1]! }
+    return tooEarly(opts[n - 1]!, ageMs) ? { kind: 'noop' } : { kind: 'choose', choice: opts[n - 1]! }
   }
 
   if (key.return) {
-    return { kind: 'choose', choice: opts[sel]! }
+    return tooEarly(opts[sel]!, ageMs) ? { kind: 'noop' } : { kind: 'choose', choice: opts[sel]! }
   }
 
   if (ch === 'v' || ch === 'V') {
@@ -160,14 +180,16 @@ type BatchApprovalAction = ApprovalAction | { kind: 'toggle'; job: number }
 /**
  * Key dispatch for a batched schedule card: the cursor runs over the job rows (`0..jobCount-1`)
  * then the choice rows. Number keys and Space (or Enter on a job row) toggle a job, so choices are
- * picked with ↑/↓ + Enter; Esc still denies and `v` still pages.
+ * picked with ↑/↓ + Enter; Esc still denies and `v` still pages. The cursor starts on the first
+ * choice, so an approving Enter waits out the same `ageMs` window as `approvalAction`.
  */
 export function batchApprovalAction(
   ch: string,
   key: ApprovalKey,
   cursor: number,
   jobCount: number,
-  opts: readonly ApprovalChoice[]
+  opts: readonly ApprovalChoice[],
+  ageMs = Infinity
 ): BatchApprovalAction {
   if (key.escape) {
     return { kind: 'choose', choice: 'deny' }
@@ -184,7 +206,9 @@ export function batchApprovalAction(
   }
 
   if (key.return) {
-    return { kind: 'choose', choice: opts[cursor - jobCount]! }
+    const choice = opts[cursor - jobCount]!
+
+    return tooEarly(choice, ageMs) ? { kind: 'noop' } : { kind: 'choose', choice }
   }
 
   if (ch === 'v' || ch === 'V') {
@@ -270,7 +294,14 @@ function approvalHint(T: ReturnType<typeof useT>, telling: boolean, jobCount: nu
     : `↑/↓ select · Enter confirm · 1-${optCount} quick pick · Esc/Ctrl+C deny`
 }
 
-export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: ApprovalPromptProps) {
+/** Keys that start a message over a job suggestion: any text but a lone digit or `v`, which answer and page it. */
+export const startsMessage = (ch: string, paged: boolean): boolean =>
+  /[^\s\p{Cc}]/u.test(ch) && (ch.length > 1 || !(/\d/.test(ch) || (paged && /v/i.test(ch))))
+
+// An Enter this soon after a message was sent past the card is a second press of the one that sent it.
+const REPEAT_ENTER_MS = 1000
+
+export function ApprovalPrompt({ cols = 80, onChoice, onTell, onType, req, t }: ApprovalPromptProps) {
   const T = useT()
   const jobs = req.jobs ?? []
   // The cursor starts on the first choice; on a batched card the job rows sit above it.
@@ -280,13 +311,26 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: Approval
   const [instruction, setInstruction] = useState('')
   const [kept, setKept] = useState<ReadonlySet<number>>(() => new Set(jobs.map(j => j.index)))
   const opts = approvalRows(req)
+  const writing = useStore($writingPastCard)
+  const wroteAt = useRef(-REPEAT_ENTER_MS)
+  // Keys that share a read with the first typed one arrive here before the composer takes the keyboard.
+  const passing = useRef(false)
   const termRows = useStdout().stdout?.rows ?? 24
+  // Mounted once per request (keyed by requestId in appOverlays), so a queued approval replacing
+  // this one starts its own grace window and its own first-choice selection.
+  const [shownAt] = useState(() => Date.now())
 
   useEffect(() => {
     setPage(0)
     setSel(req.jobs?.length ?? 0)
     setKept(new Set(req.jobs?.map(j => j.index)))
   }, [req])
+
+  useEffect(() => {
+    passing.current = false
+
+    return writing ? () => void (wroteAt.current = performance.now()) : undefined
+  }, [writing])
 
   const toggle = (index: number) =>
     setKept(prev => {
@@ -319,9 +363,23 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: Approval
       return
     }
 
+    if (req.optional) {
+      if (key.return && (passing.current || performance.now() - wroteAt.current < REPEAT_ENTER_MS)) {
+        return
+      }
+
+      if (!key.ctrl && !key.meta && !key.escape && (passing.current || startsMessage(ch, pages > 1))) {
+        passing.current = true
+
+        return onType?.(ch)
+      }
+    }
+
+    const ageMs = Date.now() - shownAt
+
     const action = jobs.length
-      ? batchApprovalAction(ch, key, sel, jobs.length, opts)
-      : approvalAction(ch, key, sel, opts)
+      ? batchApprovalAction(ch, key, sel, jobs.length, opts, ageMs)
+      : approvalAction(ch, key, sel, opts, ageMs)
 
     if (action.kind === 'toggle') {
       toggle(jobs[action.job]!.index)
@@ -336,7 +394,7 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: Approval
     } else if (action.kind === 'page') {
       setPage(p => p + 1)
     }
-  })
+  }, { isActive: !writing })
 
   // Wrap long single-line commands to the panel width instead of clipping the
   // tail (mirrors the CLI approval panel fix — the full command must be
@@ -413,13 +471,28 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: Approval
         </Box>
       ) : null}
 
-      <Text color={t.color.muted}>{hint}</Text>
+      {writing ? null : <Text color={t.color.muted}>{hint}</Text>}
     </Box>
   )
 }
 
+/** Rows outside the clarify panel's own lines: the prompt cell's padding and the status/composer rows. */
+const CLARIFY_OUTER_ROWS = 7
+
+/** Terminal rows `text` takes once wrapped to `width` columns, the way Ink lays it out. */
+const wrappedRows = (text: string, width: number) =>
+  text
+    .split('\n')
+    .reduce((n, line) => n + wrapAnsi(line, Math.max(1, width), { hard: true, trim: false }).split('\n').length, 0)
+
+/** Alt+PgDn is 1, Alt+PgUp is -1, any other key 0. */
+const questionPageStep = (key: { meta: boolean; pageDown: boolean; pageUp: boolean }) =>
+  key.meta ? Number(key.pageDown) - Number(key.pageUp) : 0
+
 export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }: ClarifyPromptProps) {
   const T = useT()
+  const termRows = useStdout().stdout?.rows ?? 24
+  const [qPage, setQPage] = useState(0)
   const [sel, setSel] = useState(0)
   const [custom, setCustom] = useState('')
   const [typing, setTyping] = useState(false)
@@ -447,6 +520,7 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
     )
 
     setActive(next)
+    setQPage(0)
     setSel(restored.sel)
     setCustom(restored.custom)
     setTyping(false)
@@ -466,6 +540,7 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
 
     if (next >= 0) {
       setActive(next)
+      setQPage(0)
       setSel(0)
       setCustom('')
       setTyping(false)
@@ -479,6 +554,60 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
   const multi = activeQuestion?.multiSelect ?? false
   const answeredCount = questions.filter(q => answers[q.qid] !== undefined).length
   const remainingCount = questions.length - answeredCount
+
+  const enterAction = remainingCount === 1 ? T.prompt.clarify.confirmAndContinue : T.prompt.clarify.lockAnswer
+
+  const hint = typing
+    ? T.prompt.clarify.typingHint(enterAction)
+    : multi
+      ? `${T.prompt.clarify.toggle} · ${T.prompt.clarify.hint(enterAction)}`
+      : T.prompt.clarify.hint(enterAction)
+
+  const footer = `${answeredCount}/${questions.length} answered · ${hint}`
+
+  // The active question is wrapped to the panel and paged when it is taller than the room the
+  // terminal leaves once everything else in the panel is drawn at its wrapped height: header, the
+  // other questions (one line each until Tab selects them), saved answers, choices, page line, footer.
+  const rowWidth = Math.max(20, cols - 4)
+
+  const questionLines = (activeQuestion?.question ?? '')
+    .split('\n')
+    .flatMap(line => wrapAnsi(line, Math.max(20, cols - 6), { hard: true, trim: false }).split('\n'))
+
+  const choiceLabels =
+    typing || activeChoices.length === 0
+      ? [`> ${custom}`]
+      : [...activeChoices, T.prompt.clarify.other].map((c, ci) => `▸ ${multi ? '[ ] ' : ''}${ci + 1}. ${c}`)
+
+  const savedAnswerRows = questions.reduce((n, q) => {
+    const answer = answers[q.qid]
+
+    return answer === undefined
+      ? n
+      : n + wrappedRows(answer ? clarifyAnswerText(answer, q.multiSelect) : T.prompt.clarify.skipped, rowWidth)
+  }, 0)
+
+  const otherRows =
+    2 +
+    (questions.length - 1) +
+    savedAnswerRows +
+    choiceLabels.reduce((n, label) => n + wrappedRows(label, rowWidth), 0) +
+    wrappedRows(footer, Math.max(20, cols - 2))
+
+  const pageSize = Math.max(3, termRows - otherRows - CLARIFY_OUTER_ROWS)
+  const qPages = Math.max(1, Math.ceil(questionLines.length / pageSize))
+  // A resize or entering Other changes the page size: keep the page index inside the new range.
+  const qPageNow = Math.min(qPage, qPages - 1)
+  const { end: qEnd, start: qStart } = commandPage(questionLines.length, qPageNow, pageSize)
+  // `v` is a letter of the answer wherever one is typed.
+  const letterKey = typing || activeChoices.length === 0 ? '' : 'v / '
+
+  // The global handlers leave Alt+PgUp/PgDn to this prompt only while it has pages to turn.
+  useEffect(() => {
+    $clarifyPages.set(qPages)
+
+    return () => $clarifyPages.set(1)
+  }, [qPages])
 
   const lockActive = (value: string) => {
     if (activeQuestion) {
@@ -498,6 +627,19 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
 
   const togglePick = (choice: string) =>
     setPicked(current => (current.includes(choice) ? current.filter(v => v !== choice) : [...current, choice]))
+
+  // Alt+PgUp/PgDn page the active question in every mode (plain PgUp/PgDn keep scrolling the
+  // transcript behind the prompt); `v` steps through the pages like the approval prompt while
+  // choosing, wrapping back to the top.
+  useInput((ch, key) => {
+    const step = questionPageStep(key)
+
+    if (step) {
+      setQPage(p => Math.max(0, Math.min(qPages - 1, Math.min(p, qPages - 1) + step)))
+    } else if (ch === 'v' && !key.ctrl && !key.meta && !typing && activeChoices.length) {
+      setQPage(p => (Math.min(p, qPages - 1) + 1) % qPages)
+    }
+  })
 
   useInput((ch, key) => {
     if (key.escape) {
@@ -529,8 +671,8 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
     }
 
     if (activeChoices.length === 0) {
-      // Open-ended question: any keypress starts typing (TextInput below).
-      setTyping(true)
+      // Open-ended question: any keypress but the pager's starts typing (TextInput below).
+      setTyping(!questionPageStep(key))
 
       return
     }
@@ -572,14 +714,6 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
     }
   })
 
-  const enterAction = remainingCount === 1 ? T.prompt.clarify.confirmAndContinue : T.prompt.clarify.lockAnswer
-
-  const hint = typing
-    ? T.prompt.clarify.typingHint(enterAction)
-    : multi
-      ? `${T.prompt.clarify.toggle} · ${T.prompt.clarify.hint(enterAction)}`
-      : T.prompt.clarify.hint(enterAction)
-
   return (
     <Box flexDirection="column">
       <Text bold>
@@ -599,11 +733,24 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
 
         return (
           <Box flexDirection="column" key={q.qid}>
-            <Text>
-              <Text bold={isActive} color={isActive ? t.color.text : t.color.muted}>
-                {marker} {q.question}
+            {isActive ? (
+              <>
+                {questionLines.slice(qStart, qEnd).map((line, li) => (
+                  <Text bold color={t.color.text} key={li} wrap="truncate-end">
+                    {li === 0 ? `${marker} ` : '  '}
+                    {line || ' '}
+                  </Text>
+                ))}
+
+                {qPages > 1 ? (
+                  <Text color={t.color.warn}>{T.prompt.clarify.page(qStart + 1, qEnd, questionLines.length, letterKey)}</Text>
+                ) : null}
+              </>
+            ) : (
+              <Text color={t.color.muted} wrap="truncate-end">
+                {marker} {q.question.split('\n')[0]}
               </Text>
-            </Text>
+            )}
 
             {answer !== undefined ? (
               // The locked answer on its own line, in the ok color, so the
@@ -645,9 +792,7 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
         )
       })}
 
-      <Text color={t.color.muted}>
-        {answeredCount}/{questions.length} answered · {hint}
-      </Text>
+      <Text color={t.color.muted}>{footer}</Text>
     </Box>
   )
 }
@@ -720,6 +865,8 @@ interface ApprovalPromptProps {
   /** `include`: the kept jobs (1-based) when a batched schedule card is allowed. */
   onChoice: (s: string, include?: number[]) => void
   onTell: (instruction: string) => void
+  /** Text typed over a job suggestion, for the composer. */
+  onType?: (text: string) => void
   req: ApprovalReq
   t: Theme
 }

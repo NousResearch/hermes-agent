@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
 
 from hermes_constants import display_hermes_home
+from utils.files import read_regular_text
+from utils.path_safety import validate_within_dir
 from agent.prompt_cache_boundary import register_stable_prefix
 from agent.skill_preprocessing import load_skills_config as _load_skills_config, preprocess_skill_content
 from agent.skill_utils import AMBIGUOUS_SKILL_PREFIX, can_read_skills
@@ -26,6 +28,7 @@ from session_rules.turns import (
 )
 # Published here before the storage interface (#149567) moved it; the catalog's OpenViking and Honcho pins import it here.
 from session_rules.turns import extract_user_instruction_from_skill_message
+from tools.skill_revocation import REVOKED_SKILL_PREFIX, installed_notices
 
 logger = logging.getLogger(__name__)
 
@@ -197,7 +200,10 @@ def _load_skill_payload(skill_identifier: str, task_id: str | None = None) -> tu
 
 def ambiguous_skill_label(identifier: str, payload: dict) -> Optional[str]:
     """``Ambiguous skill name X: use one of <paths>`` when a failed skill_view *payload* is a same-tier
-    name collision, else None — so preload/cron say why instead of "Unknown"/"not found"."""
+    name collision, the refusal when it is a revoked skill, else None — so preload/cron say why instead of
+    "Unknown"/"not found"."""
+    if isinstance(payload, dict) and payload.get("revoked"):
+        return payload["error"]
     load_names = payload.get("load_names") if isinstance(payload, dict) else None
     return f"{AMBIGUOUS_SKILL_PREFIX}{identifier}: use one of {', '.join(load_names)}" if load_names else None
 
@@ -213,12 +219,36 @@ def _missing_skill_label(identifier: str) -> str:
     return ambiguous_skill_label(identifier, payload) or identifier
 
 
+def revoked_command_notices() -> dict[str, str]:
+    """``{"/command": why it will not load}`` for every installed skill that was revoked, under its folder's
+    name and its declared one, unless a skill that is not revoked declares that name."""
+    from tools.skills_tool import _declared_skill_name, _skill_catalog, _skills_dir
+    revoked = installed_notices(_skills_dir().parent)
+    if not revoked:
+        return {}
+    live = {slugify_skill_name(str(row["name"]))
+            for row in _skill_catalog(skip_disabled=True, include_hidden=True) if not row["revoked"]}
+    notices: dict[str, str] = {}
+    for path, notice in revoked.items():
+        for name in (path.name, _declared_skill_name(path / "SKILL.md")):
+            if (slug := slugify_skill_name(str(name or ""))) and slug not in live:
+                notices.setdefault(f"/{slug}", notice)
+    return notices
+
+
+def revoked_command_notice(command: str) -> str:
+    """Why ``/command`` has no skill behind it when it names an installed skill that was revoked, else ``""``.
+    The whole name must match (``_`` as ``-``): a partial one still completes to another command."""
+    typed = command.lstrip("/").split(" ", 1)[0].lower().replace("_", "-")
+    return revoked_command_notices().get(f"/{typed}", "")
+
+
 def format_missing_skills(missing: list[str]) -> str:
     """One error line for unresolved preload identifiers: ambiguous ones keep their own wording,
     the rest are reported as ``Unknown skill(s): ...``."""
-    ambiguous = [m for m in missing if m.startswith(AMBIGUOUS_SKILL_PREFIX)]
-    unknown = [m for m in missing if m not in ambiguous]
-    return "; ".join(ambiguous + ([f"Unknown skill(s): {', '.join(unknown)}"] if unknown else []))
+    explained = [m for m in missing if m.startswith((AMBIGUOUS_SKILL_PREFIX, REVOKED_SKILL_PREFIX))]
+    unknown = [m for m in missing if m not in explained]
+    return "; ".join(explained + ([f"Unknown skill(s): {', '.join(unknown)}"] if unknown else []))
 
 
 def _inject_skill_config(loaded_skill: dict[str, Any], parts: list[str]) -> None:
@@ -264,6 +294,8 @@ def _supporting_files(loaded_skill: dict[str, Any], skill_dir: Path | None) -> l
     supporting = [Path(entry).as_posix() for entries in linked if isinstance(entries, list) for entry in entries]
     if not supporting and skill_dir:
         for subdir in ("references", "templates", "scripts", "assets"):
+            if validate_within_dir(skill_dir / subdir, skill_dir):
+                continue  # linked out of the skill: its file names are not this skill's
             files = sorted((skill_dir / subdir).rglob("*"))
             # as_posix so listed paths match the footer's examples (scripts/foo.js)
             # on every OS — str(relative_to) emits backslashes on Windows.
@@ -423,7 +455,7 @@ def _scan_skill_md(
     from tools.skills_tool import _parse_frontmatter
     if any(part in _SCAN_SKIP_PARTS for part in skill_md.parts):
         return None
-    frontmatter, body = _parse_frontmatter(skill_md.read_text(encoding='utf-8-sig'))
+    frontmatter, body = _parse_frontmatter(read_regular_text(skill_md))
     description = frontmatter.get('description', '') or next(
         (line.strip()[:80] for line in body.strip().split('\n') if line.strip() and not line.strip().startswith('#')),
         '',
@@ -805,7 +837,7 @@ def _scan_plugin_skill_commands(manager, metadata: list, tag: tuple) -> dict[str
         if skill_md is None or not skill_md.is_file():
             continue
         try:
-            parsed, _ = _parse_frontmatter(skill_md.read_text(encoding="utf-8-sig", errors="replace"))
+            parsed, _ = _parse_frontmatter(read_regular_text(skill_md, errors="replace"))
         except OSError:
             continue
         # Offer from the file we will actually load, not registration-time hints.
@@ -1090,8 +1122,11 @@ def resolve_auto_load_skills(user_config: dict | None = None) -> list[str]:
 
 def warm_auto_load_lookup() -> None:
     """Gateway boot: parse the skill names an auto-load lookup compares, for the launch profile. Fills only the
-    content-digest memo (``skills_tool._memo_parse``): the lookup still reads every file, so an edit shows up on
-    the next chat. Loads no skill and records no use."""
+    content-digest memo (``skills_tool._memo_parse``) and the declared-name stat cache. Every lookup still checks
+    each file: one ``os.stat`` answers only for a file on a local POSIX filesystem (ext4, xfs, btrfs, zfs, tmpfs,
+    overlay, apfs, hfs, ufs) whose (dev, ino, mtime, ctime, size) is unchanged and last changed over 2 s ago;
+    anything else (an edit, a recent change, Windows, FAT/exFAT, NFS/SMB/FUSE or an unknown filesystem) is read
+    again, so an edit shows up on the next chat. Loads no skill and records no use."""
     if not can_read_skills() or not resolve_auto_load_skills():
         return
     from agent.skill_utils import iter_skill_index_files

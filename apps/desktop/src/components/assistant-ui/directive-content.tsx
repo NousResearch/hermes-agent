@@ -121,9 +121,6 @@ export function DirectiveContent({
     [segments]
   )
 
-  const displayLabel = (segment: MentionSegment) =>
-    showAttachmentFileNames && segment.type === 'file' ? attachmentFileName(segment.id) : segment.label
-
   return (
     <span className="whitespace-pre-line" data-slot="aui_directive-text">
       {segments.map((segment, index) =>
@@ -134,9 +131,13 @@ export function DirectiveContent({
         ) : segment.type === 'skill' ? (
           <SlashChip key={`m-${index}-${segment.id}`} kind="skill" label={segment.label} value={segment.id} />
         ) : segment.type === 'file' ? (
-          <FileRefChip id={segment.id} key={`m-${index}-${segment.id}`} label={displayLabel(segment)} />
+          <FileRefChip
+            id={segment.id}
+            key={`m-${index}-${segment.id}`}
+            label={showAttachmentFileNames ? attachmentFileName(segment.id) : segment.label}
+          />
         ) : (
-          <DirectiveChip id={segment.id} key={`m-${index}-${segment.id}`} label={displayLabel(segment)} type={segment.type} />
+          <DirectiveChip id={segment.id} key={`m-${index}-${segment.id}`} label={segment.label} type={segment.type} />
         )
       )}
       {(mediaSegments.length > 0 || images.length > 0) && (

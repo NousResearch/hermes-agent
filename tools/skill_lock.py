@@ -389,8 +389,29 @@ def _operands(args: list[str]) -> list[str]:
 _CMD_LETTER_SWITCHES = {"del": "pfsqa", "erase": "pfsqa", "rd": "sq", "rmdir": "sq", "move": "y"}
 
 
+# PowerShell parameters whose value is no file the cmdlet writes.
+_VALUE_PARAMETERS = ("-value", "-encoding", "-filter", "-include", "-exclude", "-inputobject", "-itemtype",
+                     "-variable", "-width", "-erroraction", "-warningaction")
+
+
+def _without_parameter_values(args: list[str]) -> list[str]:
+    """*args* of a PowerShell cmdlet without the values of its ``_VALUE_PARAMETERS``, also shortened;
+    `-Fil` stays out because it is `-FilePath` for Out-File."""
+    kept: list[str] = []
+    words = iter(args)
+    for word in words:
+        kept.append(word)
+        name, _, joined = word.lower().partition(":")  # -Value:X carries its value itself
+        if not joined and len(name) > 3 and not "-filepath".startswith(name) and any(
+                parameter.startswith(name) for parameter in _VALUE_PARAMETERS):
+            next(words, None)
+    return kept
+
+
 def _written_operands(verb: str, args: list[str]) -> list[str]:
     """The operands of a verb that writes all of them."""
+    if "-" in verb:  # a PowerShell cmdlet
+        args = _without_parameter_values(args)
     switches = {f"/{letter}" for letter in _CMD_LETTER_SWITCHES.get(verb, "")}
     operands = [a for a in _operands(args) if a.lower() not in switches]
     if verb == "move-item":  # -Destination:DEST, also shortened

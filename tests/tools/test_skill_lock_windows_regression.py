@@ -23,7 +23,8 @@ def _refusal(command, home, cwd=None):
     skills = home / 'skills'
     skill = skills / 'locked'
     command = command.format(
-        skills=skills.as_posix(), skill=skill.as_posix(), target=(skill / 'SKILL.md').as_posix(), source='outside')
+        skills=skills.as_posix(), skill=skill.as_posix(), target=(skill / 'SKILL.md').as_posix(), source='outside',
+        home=home.as_posix())
     return command_refusal(command, str(cwd or home))
 
 
@@ -185,6 +186,16 @@ def test_windows_write_verbs_refused(locked_home, command):
     'powershell -Command "<# don\'t\nkeep it #> Remove-Item {target}"',
     'powershell -Command "@\'\nit\'s\n\'@|Set-Content {target}"',
     'powershell -Command "Remove-Item a#b {target}"',
+    # every parameter that names the written file, beside one that does not
+    'Set-Content -Value x {target}',
+    'Set-Content -Value:x {target}',
+    'Set-Content -Force {target} -Value x',
+    'Remove-Item -v {target}',
+    'Set-Content -LiteralPath {target} -Encoding utf8',
+    'Out-File -Encoding utf8 -FilePath {target}',
+    'Out-File -Fil {target}',
+    'Set-Content -Value -Encoding {target}',
+    'Move-Item -Exclude x -Path outside -Destination {target}',
 ])
 def test_windows_write_forms_refused(locked_home, command):
     assert _refusal(command, locked_home)
@@ -223,6 +234,13 @@ def test_windows_write_forms_refused(locked_home, command):
     'cmd /c "echo it\'s && type {target} 2>nul"',
     "powershell -Command 'Write-Host \"a `\" b\"; & {{ Get-Content {target} }}'",
     'powershell -Command "Get-Content {target} # Remove-Item {target}"',
+    # the value of a parameter that names no file to write
+    'Set-Content index.txt -Value {target}',
+    'Set-Content -Value {target} -Path index.txt',
+    'Add-Content -Path index.txt -Val {target} -Encoding utf8',
+    "powershell -Command 'Set-Content index.txt `\n -Value {target}'",
+    'powershell -Command "cd {skill}; Get-Content SKILL.md | Out-File {home}/copy.md -Encoding utf8"',
+    'powershell -Command "cd {skill}; New-Item {home}/copy.md -ItemType File -ErrorAction Stop"',
 ])
 def test_windows_reads_and_non_recursive_forms_allowed(locked_home, command):
     assert _refusal(command, locked_home) is None
@@ -291,6 +309,7 @@ def test_a_braced_powershell_variable_is_no_block():
     ('move', ['/Y', 'C:/a', 'C:/b'], ['C:/a', 'C:/b']),
     ('del', ['/c/tmp/x', '/c'], ['/c/tmp/x', '/c']),
     ('rm', ['/f'], ['/f']),
+    ('rm', ['-value', 'x'], ['x']),
 ])
 def test_cmd_switches_are_not_paths(verb, args, operands):
     assert _written_operands(verb, args) == operands

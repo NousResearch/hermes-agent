@@ -232,3 +232,19 @@ def test_migration_adds_disposable_default_zero(tmp_path, monkeypatch):
         assert task.disposable is False
     finally:
         conn.close()
+
+
+def test_retire_schema_refuses_a_different_board_instead_of_ignoring_it():
+    from tools.kanban_tools_schemas import KANBAN_RETIRE_SCHEMA
+
+    description = KANBAN_RETIRE_SCHEMA["parameters"]["properties"]["board"]["description"]
+    assert "refused" in description
+    assert "Ignored" not in description
+
+
+def test_retire_is_a_core_tool_and_exposed_to_codex_workers():
+    from agent.transports.hermes_tools_mcp_server import EXPOSED_TOOLS
+    from tools.toolsets import _HERMES_CORE_TOOLS
+
+    assert "kanban_retire" in _HERMES_CORE_TOOLS
+    assert "kanban_retire" in EXPOSED_TOOLS

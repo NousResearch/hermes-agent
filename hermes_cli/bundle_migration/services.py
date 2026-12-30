@@ -25,6 +25,7 @@ from hermes_cli.bundle_migration.launchers import (
     _extract_source_root_from_text,
 )
 from hermes_cli.bundle_migration.models import SourceServiceRef
+from hermes_platform.resolver.windows_system import system_tool
 from hermes_cli.gateway_systemd_unit_text import unit_text_values
 
 _WIN_SET_ENV_RE = re.compile(
@@ -228,7 +229,7 @@ def _windows_task_absent_via_csv(task_name: str) -> bool | None:
 
     try:
         proc = subprocess.run(
-            ["schtasks.exe", "/Query", "/FO", "CSV", "/NH"],
+            ["schtasks.exe", "/Query", "/FO", "CSV", "/NH"], executable=system_tool("schtasks"),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=10.0,
@@ -252,7 +253,7 @@ def _query_windows_task_xml(task_name: str) -> tuple[str | None, bool]:
 
     try:
         proc = subprocess.run(
-            ["schtasks.exe", "/Query", "/TN", task_name, "/XML"],
+            ["schtasks.exe", "/Query", "/TN", task_name, "/XML"], executable=system_tool("schtasks"),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=10.0,

@@ -133,7 +133,7 @@ class CanonicalPendingPrompt(Result):
     command: str | None = None
     description: str | None = None
     # Which approval card (``ApprovalKind``); absent = command. Not ``kind``: that names the prompt type.
-    approval_kind: Literal['command', 'access', 'network', 'schedule', 'schedule_edit'] | None = None
+    approval_kind: Literal['command', 'access', 'network', 'schedule', 'schedule_edit', 'spend'] | None = None
     # A job Hermes suggested: typing a message instead of answering dismisses the card. Absent = required.
     optional: bool | None = None
     edit: dict[str, JsonValue] | None = None
@@ -341,6 +341,10 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     clarify_batch: bool = False
     # Interactive CLI with explicitly selected computer_use only; never a grant of input permission.
     observe_computer: bool = False
+    # The client sent this prompt by itself (the CLI's ``/goal`` and ``/loop`` turns), nobody typed it: the
+    # turn is not stamped with the connection's client and is no presence. Sent only where ``gateway.ready``
+    # says ``automatic_turns``.
+    automatic: bool = False
 
 
 class CanonicalVoiceStopped(Result):

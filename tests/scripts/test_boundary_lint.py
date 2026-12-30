@@ -210,3 +210,22 @@ def test_blindfold_fails_closed_when_no_file_is_turn_runtime(tmp_path, capsys):
     with pytest.raises(SystemExit) as missing:
         lint.blindfold(tmp_path)
     assert missing.value.code == 2 and "TURN_RUNTIME" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("flag", ["--check", "--update"])
+def test_compaction_files_do_not_satisfy_the_turn_runtime_check(tmp_path, monkeypatch, capsys, flag):
+    # The compaction package widens reflection scope only: with no TURN_RUNTIME file the CLI still fails
+    # closed, and ``--update`` writes no baseline.
+    lint = _load()
+    _blindfold_tree(tmp_path)
+    (tmp_path / "agent" / "turn_phase.py").unlink()
+    _write(tmp_path / "agent" / "compaction" / "summary.py", "def read(agent):\n    return getattr(agent, 'x', None)\n")
+    baseline = tmp_path / "baseline.json"
+    _write(baseline, "{}")
+    collect = lint.collect
+    monkeypatch.setattr(lint, "collect", lambda: collect(tmp_path))
+    monkeypatch.setattr(lint, "BASELINE", baseline)
+    with pytest.raises(SystemExit) as missing:
+        lint.main([flag])
+    assert missing.value.code == 2 and "TURN_RUNTIME" in capsys.readouterr().err
+    assert baseline.read_text(encoding="utf-8") == "{}"

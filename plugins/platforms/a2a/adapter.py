@@ -221,6 +221,9 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
         if subpath in ("/.well-known/agent.json", "/.well-known/agent-card.json"):
             return self._json(200, adapter._build_card(public_url, agent=agent))
         if subpath == "/metrics":
+            # The counters add up every served profile's activity, so they need the same token as a POST.
+            if adapter._security_context.authenticate(self.headers.get("Authorization"), self._client_ip()) is None:
+                return self._error(401, None, protocol.ERR_UNAUTHORIZED, "unauthorized")
             return self._json(200, protocol.metrics.snapshot())
         if subpath not in ("/", "/health"):
             return self._json(404, {"error": "not found"})

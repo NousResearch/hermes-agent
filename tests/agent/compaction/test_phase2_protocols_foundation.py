@@ -22,6 +22,8 @@ import math
 from typing import Any
 
 import pytest
+from types import MappingProxyType
+
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -91,6 +93,29 @@ def test_the_real_compressor_satisfies_the_engine_roles(model, window, config) -
     # the instance never set (an EngineSizing read must not be the protocol's annotation).
     assert c._resolved_context_length is None and c._threshold_tokens is None
     assert isinstance(c.summary_target_ratio, float) and isinstance(c.tail_mode, str)
+
+
+def test_the_real_compressor_conforms_to_engine_sizing_statically() -> None:
+    # The annotated assignment is what ``ty`` checks: a signature drift between ``EngineSizing`` and
+    # ``ContextCompressor`` (e.g. ``apply_config(model_thresholds=...)``) fails the type gate, not just here.
+    compressor = _compressor(config_context_length=200_000)
+    sizing: protocols.EngineSizing = compressor
+    sizing.apply_config(model_thresholds=MappingProxyType({"gpt-5.5": 0.7}))
+    assert compressor.model_thresholds == {"gpt-5.5": 0.7} and type(compressor.model_thresholds) is dict
+
+
+def test_turn_state_payload_fields_default_to_none_not_false() -> None:
+    # They carry a reason string, a ``(session_id, pending)`` record and a ``(clock, route)`` pair; a
+    # ``False`` default would read as a payload to an ``is not None`` check.
+    state = CompactionTurnState()
+    for name in ("compression_blocked_transient", "deferred_prepared_pass", "route_offload_checked"):
+        assert getattr(state, name) is None, name
+    state.compression_blocked_transient = "unread_rows"
+    state.deferred_prepared_pass = ("s1", object())
+    state.route_offload_checked = (object(), ("openrouter", "https://x", "gpt-5.5"))
+    state.reset()
+    for name in ("compression_blocked_transient", "deferred_prepared_pass", "route_offload_checked"):
+        assert getattr(state, name) is None, name
 
 
 def test_a_plain_object_satisfies_no_engine_role() -> None:
@@ -299,36 +324,38 @@ _OPS = st.lists(st.one_of(
 
 
 class _Agent:
-    """The attributes ``preflight_flow`` keeps the overflow streak on today."""
+    """A host with the session identity ``preflight_flow`` stamps turn bookkeeping with."""
 
     def __init__(self) -> None:
         self.session_id: Any = None
         self._session_reset_epoch = 0
-        self._overflow_deferral_streak = 0
-        self._overflow_deferral_session: Any = None
-        self._overflow_cooldown_resend: Any = None
 
 
 @_EXAMPLES
 @given(ops=_OPS)
 def test_the_deferral_streak_reads_as_preflight_flow_reads_it(ops) -> None:
+    """``preflight_flow`` keeps the streak on the agent's own ``CompactionTurnState`` (no loose attributes):
+    its reads and its progress reset agree with an independent value driven through the same operations."""
+    from agent.compaction.turn.admission import compaction_turn_state
+
     state, agent = CompactionTurnState(), _Agent()
     for op in ops:
         if op[0] == "defer":
             _, stamp, storage_block = op
             agent.session_id, agent._session_reset_epoch = stamp
             state.note_overflow_deferral(stamp, storage_block=storage_block)
-            agent._overflow_deferral_streak = state.overflow_deferral_streak
-            agent._overflow_deferral_session = state.overflow_deferral_session
+            compaction_turn_state(agent).note_overflow_deferral(stamp, storage_block=storage_block)
         elif op[0] == "progress":
             state.note_overflow_progress()
             preflight_flow.note_overflow_progress(agent)
-            assert agent._overflow_deferral_streak == state.overflow_deferral_streak == 0
-            assert agent._overflow_cooldown_resend is state.overflow_cooldown_resend is None
+            owned = compaction_turn_state(agent)
+            assert owned.overflow_deferral_streak == state.overflow_deferral_streak == 0
+            assert owned.overflow_cooldown_resend is state.overflow_cooldown_resend is None
         else:
             _, stamp = op
             agent.session_id, agent._session_reset_epoch = stamp
             assert state.deferral_streak(stamp) == preflight_flow._overflow_deferral_streak(agent)
+    assert not any(name.startswith("_overflow_") for name in vars(agent))
 
 
 @_EXAMPLES

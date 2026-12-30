@@ -19,6 +19,9 @@ class _StubStartupCompressor:
         self.threshold_tokens = int(self.context_length * 0.95)
         self.threshold_percent = 0.95
 
+    def bind_tool_names(self, reader):
+        self.tool_names_reader = reader
+
     def get_tool_schemas(self):
         return []
 

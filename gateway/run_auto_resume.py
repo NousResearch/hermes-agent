@@ -76,6 +76,8 @@ def _stand_in_parent(runner: Any, db: Any, record: dict[str, Any], source: Any, 
                      gateway_session_key=route["session_key"] or None, skip_memory=True, skip_context_files=True,
                      session_db=db, enabled_toolsets=record.get("toolsets") or None)
     parent._end_session_on_close = False
+    # The resumed child's hooks name who asked for it; a record from before that was saved has only the route's user.
+    parent._inherited_sender_id = record.get("sender_id", route["user_id"]) or ""
     parent._oneshot_session = False  # a background continue, never the joined one-shot variant
     return parent
 

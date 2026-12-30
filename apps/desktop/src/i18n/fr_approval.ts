@@ -55,6 +55,11 @@ export const frApproval: Partial<ApprovalCopy> = {
     title: 'Autoriser cette modification du fichier ?',
     partial: 'Cette modification est trop longue pour être affichée en entier : la partie centrale est omise.'
   },
+  spend: {
+    title: 'Lancer cette vidéo payante ?',
+    timedOutSystemLine:
+      'Approbation expirée — la vidéo n’a pas été lancée et rien n’a été facturé. Demande à Hermes de réessayer si tu la veux toujours.'
+  },
   schedule: {
     title: 'Planifier cette tâche ?',
     allowSession: 'Autoriser pour cette discussion',

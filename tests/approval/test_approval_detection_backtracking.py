@@ -78,6 +78,35 @@ def test_env_file_under_a_directory_is_still_an_upload(command):
     assert "possible exfiltration" in (detect_dangerous_command(command)[1] or "")
 
 
+def test_long_word_after_an_earlier_tee_is_scanned_once():
+    # The tee rule's `.*` backed off through a long word after `tee` and, at each position, walked the word's
+    # directory run looking for `<dir>/.env` or `<dir>/config.yaml`: 48 KB took ~20 s per command, stalling chats.
+    _run_bounded('''
+from approval.detection.patterns import detect_dangerous_command
+word = "Qx/9+k" * 8000
+for command in (
+    f"tee img.b64 <<< '{word}'; true",
+    f"echo start | tee build.log; printf '%s' '{word}' | base64 -d > img.png",
+):
+    assert detect_dangerous_command(command)[0] is False, command[:30]
+''')
+
+
+@pytest.mark.parametrize("command", [
+    "echo x | tee .env",
+    "echo x | tee a/b/.env",
+    "echo x | tee -a ./.env.local",
+    "echo x | tee 'a b/.env'",
+    'echo x | tee "../conf/config.yaml"',
+    "echo x | tee a/config.yaml; ls",
+    "echo start | tee .env; printf '%s' 'Qx/9+k' | base64 -d > img.png",
+])
+def test_tee_into_a_project_env_or_config_still_asks(command):
+    from approval.detection.patterns import detect_dangerous_command
+
+    assert detect_dangerous_command(command)[1] == "overwrite project env/config via tee"
+
+
 def test_deep_command_substitution_fails_closed_quickly():
     _run_bounded('''
 import time
@@ -293,3 +322,19 @@ def test_a_continuation_cannot_fake_an_unquoted_heredoc_terminator(layout):
 
     command = layout.format(nest="$(" * 40 + "x" + ")" * 40)
     assert detect_hardline_command(command) == (True, _PARSER_LIMIT_DESCRIPTION)
+
+
+def test_powershell_option_walk_stays_cheap():
+    # The walk over PowerShell's own options commits to each word it steps over and is bounded, because every
+    # program word on the line starts a walk of its own. The separators keep the parser limit off.
+    _run_bounded('''
+import time
+from approval.detection.patterns import detect_dangerous_command
+detect_dangerous_command("ls")
+for piece in (" -config a", ' "-x" a', ' -wd "', " $(x", " -nop", " -wd -c", " 2>a -b", " pwsh -x", ' -a "pwsh -b"', " <pwsh",
+              ' "$("$(', ' pwsh -a "$("$(', ' "${', ' $("a" ', " pwsh |"):
+    command = "echo; pwsh" + piece * (12000 // len(piece)) + " done; ls"
+    started = time.perf_counter()
+    detect_dangerous_command(command)
+    assert time.perf_counter() - started < 3.0, piece
+''')

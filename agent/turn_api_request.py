@@ -8,13 +8,14 @@ the ``pre_api_request`` hook and the debug dump. Nothing here imports
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 import logging
 import time
 from typing import Any
 
 from agent.message_sanitization import sanitize_outbound_kwargs, strip_images_for_rejecting_model
-from agent.compaction.modes.prepared import has_deferred_prepared_guard, note_output_reserve
+from agent.compaction.modes.prepared import has_deferred_prepared_guard, note_main_request, note_output_reserve
 from agent.prompt_cache_lifecycle import cancel_prompt_cache_warming, start_in_flight_prompt_cache_warming
 from agent.prompt_cache_lifecycle.miss import sent_body, stage_request as stage_cache_miss_request
 from agent.turn_surface_tools import request_tools
@@ -221,6 +222,7 @@ def build_api_request(
         api_request_id=api_request_id, effective_task_id=effective_task_id, turn_id=turn_id,
         deferred_pressure=request_pressure_tokens or 0,
     )
+    note_main_request(agent, built.api_kwargs, len(messages))
     # The request about to go out keeps its own prefix warm while its reply generates.
     start_in_flight_prompt_cache_warming(agent, built.api_kwargs)
     api_kwargs, api_messages, _moa_prepared_request = built.api_kwargs, built.api_messages, built._moa_prepared_request
@@ -285,6 +287,9 @@ def projected_request_fits(agent: Any, messages: list[dict[str, Any]], active_sy
     Context selection, attachments and middleware can still change the final payload at dispatch.
     """
     from copy import deepcopy
+    from agent.codex_persistent_turn import carried_updates, project_codex_persistent_turn, request_reasoning
+    from agent.compaction.context_accounting import anchored_context_tokens
+    from agent.compaction.host_views import usage_anchor
     from agent.reasoning_carriers import chat_wire_messages
     from agent.codex_responses_adapter import responses_wire_route
     from agent.transports import get_transport
@@ -312,31 +317,58 @@ def projected_request_fits(agent: Any, messages: list[dict[str, Any]], active_sy
             body = {"messages": converted, "tools": tools, **overrides}
         else:
             params: dict[str, Any] = {}
+            set_aside = True  # only a Responses request of the chat's own turn carries Codex Persistent context
             if mode == "codex_responses":
                 _, route = responses_wire_route(agent)
-                params.update(route, base_url=agent.base_url, provider=agent.provider, request_overrides=overrides)
+                reasoning, set_aside = request_reasoning(agent)
+                params.update(route, base_url=agent.base_url, provider=agent.provider, request_overrides=overrides,
+                              reasoning_config=reasoning)
             elif mode == "anthropic_messages":
                 from agent.chat_completion_helpers import anthropic_wire_route
                 params.update(anthropic_wire_route(agent))
             body = transport.build_kwargs(model=agent.model, messages=rows, tools=deepcopy(tools), **params)
+            if not set_aside:
+                anchored = anchored_context_tokens(messages, usage_anchor(agent)) is not None
+                projected = project_codex_persistent_turn(
+                    body, agent, measured=_pressure_is_measured(agent, pressure, anchored))
+                return projected is not None and all(
+                    deferred_input_fits(agent, sent, pressure, reserve, carried_updates(request.unmeasured,
+                                                                                        sent.get("input")))
+                    for request in projected for sent in (sent_body(request.body),))
         return deferred_input_fits(agent, sent_body(body), pressure, reserve)
     except Exception:
         logging.getLogger(__name__).debug("Cannot project request; compact inline", exc_info=True)
         return False
 
 
+def _pressure_is_measured(agent: Any, pressure: int, anchored: bool) -> bool:
+    """Whether ``pressure`` rests on the provider's usage (its anchor, or its last prompt count used as the floor)
+    rather than on a rough count of the transcript, which turn start also shows as ``last_prompt_tokens``."""
+    from agent.compaction.host_views import last_real_prompt_tokens
+
+    return anchored or (pressure > 0 and pressure == last_real_prompt_tokens(agent.context_compressor))
+
+
 def deferred_request_fits(agent: Any, payload: Any, pressure: int) -> bool:
     """Whether the request as sent fits the window: ``extra_body`` (where ``request_overrides``
     land) replaces same-named top-level keys on the wire, including ``messages``/``tools`` and the
-    output cap. ``pressure`` is a floor under the wire estimate. Only this payload's own cap is
-    reserved; an uncapped route reserves nothing, never a reservation recorded for an earlier route."""
+    output cap. ``pressure``, plus the Codex Persistent updates it leaves out, is a floor under the wire
+    estimate. Only this payload's own cap is reserved; an uncapped route reserves nothing, never a reservation
+    recorded for an earlier route."""
+    from agent.codex_persistent_turn import unmeasured_updates
+
     if not isinstance(payload, dict):
         return False
-    return deferred_input_fits(agent, sent_body(payload), pressure, _output_reserve(agent, payload))
+    body = sent_body(payload)
+    anchored = agent._request_pressure_anchored is True  # agent_init default: False
+    updates = unmeasured_updates(agent, body.get("input"), measured=_pressure_is_measured(agent, pressure, anchored))
+    return deferred_input_fits(agent, body, pressure, _output_reserve(agent, payload), updates)
 
 
-def deferred_input_fits(agent: Any, body: dict[str, Any], pressure: int, reserve: int) -> bool:
-    """Use the larger of measured pressure and serialized inputs, both before scheduling and before send."""
+def deferred_input_fits(agent: Any, body: dict[str, Any], pressure: int, reserve: int,
+                        unmeasured: Sequence[Any] = ()) -> bool:
+    """Use the larger of the pressure with the ``unmeasured`` items it leaves out and the serialized inputs, both
+    before scheduling and before send."""
     from agent.chat_completion_helpers import estimate_request_context_tokens
     from agent.compaction.persistence.locks import request_exceeds_model_window
 
@@ -344,7 +376,7 @@ def deferred_input_fits(agent: Any, body: dict[str, Any], pressure: int, reserve
         return False
     wire = estimate_request_context_tokens([body[key] for key in _INPUT_KEYS if key in body])
     return wire > 0 and request_exceeds_model_window(
-        agent, max(pressure, wire) + reserve
+        agent, max(pressure + estimate_request_context_tokens(list(unmeasured)), wire) + reserve
     ) is False
 
 

@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 
-from hermes_cli.sessions_cmd_browse import _session_browse_picker
+from hermes_cli.sessions_cmd_browse import _label, _session_browse_picker
 
 
 # ─── Sample session data ──────────────────────────────────────────────────────
@@ -36,6 +36,11 @@ def _make_sessions(n=5):
 
 
 SAMPLE_SESSIONS = _make_sessions(5)
+
+
+def test_a_title_shows_no_eight_bit_terminal_codes():
+    """The stored title keeps them, so it still resolves by name; only what is printed is cleaned."""
+    assert _label({"id": "s", "title": "plan \x9b2Jnotes"}) == "plan notes"
 
 
 # ─── _session_browse_picker ──────────────────────────────────────────────────

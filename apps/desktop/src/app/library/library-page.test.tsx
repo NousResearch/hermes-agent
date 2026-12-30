@@ -321,14 +321,14 @@ it('clears a source filter whose chat went away on refresh instead of hiding eve
   fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
   fireEvent.keyDown(screen.getByRole('combobox', { name: 'All chats' }), { key: 'ArrowDown' })
   fireEvent.click(await screen.findByRole('option', { name: 'Gone' }))
-  await screen.findByRole('button', { name: /gone\.png/ })
+  await screen.findByRole('button', { name: 'gone.png' })
 
   listAllProfileSessions.mockResolvedValue({ sessions: [chat('art', 'Keep', 20)] })
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Refresh' })))
 
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Clear filters' })).toBeNull())
   expect(screen.getByRole('combobox', { name: 'All chats' }).textContent).toBe('All chats')
-  expect(await screen.findByRole('button', { name: /art\.png/ })).toBeTruthy()
+  expect(await screen.findByRole('button', { name: 'art.png' })).toBeTruthy()
 })
 
 it('closes a preview whose image went away, and opens the next image on the stage', async () => {

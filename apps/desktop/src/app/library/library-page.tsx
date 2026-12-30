@@ -46,6 +46,7 @@ import { useLibraryCopy } from './library-copy'
 import { filePreviewKind } from './library-file-kind'
 import { forgetImageReads } from './library-image-reads'
 import { ItemPreview, usePreviewedItem } from './library-item-preview'
+import { ItemSourceDialog } from './item-source-dialog'
 import { useLibraryPreviewCopy } from './library-preview-copy'
 import { usePreviewBeside } from './library-preview-parts'
 import { LibrarySelectionScope, useLibrarySelection } from './library-selection'
@@ -335,9 +336,10 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     [scrollNode]
   )
 
-  // The previewed item left the list (a refresh dropped its chat): close it here, so neither view
-  // reopens by itself should the item come back.
-  if (preview !== null && !previewed) {
+  // The previewed item left the Library (a refresh dropped its chat): close it here, so neither view
+  // reopens by itself should the item come back. The shown list cannot tell: a cleared search or a
+  // new tab can leave it behind for a render.
+  if (preview !== null && !items.some(item => item.id === preview)) {
     closePreview()
   }
 
@@ -418,6 +420,25 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     [chats, openPreview]
   )
 
+  // An item picked in another's details: list its own kind unfiltered, so its preview has a place.
+  const openRelated = useCallback(
+    (item: ArtifactRecord) => {
+      const listed = items.find(entry => entry.id === item.id)
+
+      if (!listed || (item.kind !== 'image' && !filePreviewKind(item))) {
+        void openFileItem(item, chatOfItem(chats, item))
+
+        return
+      }
+
+      setSearchText('')
+      setBrowse(current => ({ ...current, chat: '', connection: '', days: '', profile: '' }))
+      selectTab(tab === 'all' ? tab : item.kind)
+      openPreview(listed)
+    },
+    [chats, items, openPreview, selectTab, tab]
+  )
+
   const loading = items.length === 0 && (index.checkedAt === null || index.refreshing) && !index.error
   const refresh = (
     <Tip label={index.refreshing ? copy.refreshing : copy.refresh}>
@@ -442,6 +463,8 @@ export function LibraryPage(props: ComponentProps<'section'>) {
       escapeClears
       inputRef={searchRef}
       onChange={value => {
+        // A preview this list no longer shows must not come back with the next search.
+        setPreview(null)
         setSearchText(value)
         setPages({ all: 1, image: 1, file: 1, link: 1 })
       }}
@@ -537,6 +560,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
               chats={chats}
               filters={filters}
               onChange={next => {
+                setPreview(null)
                 setBrowse(next)
                 setPages({ all: 1, image: 1, file: 1, link: 1 })
               }}
@@ -556,6 +580,8 @@ export function LibraryPage(props: ComponentProps<'section'>) {
 
       {/* One element in both places: moving the preview would reload its document and restart its clip. */}
       {previewView && <div {...previewContainer(beside, previewCopy.pane)}>{previewView}</div>}
+
+      <ItemSourceDialog chats={chats} onOpen={openRelated} />
     </section>
   )
 }

@@ -578,7 +578,12 @@ it('draws the card of a removed agent without an author or version', async () =>
   const card = (await screen.findByRole('button', { name: 'Old Friend' })).closest('article')!
   const topline = card.querySelector<HTMLElement>('.catalog-card-topline')!
   expect(topline.firstElementChild?.textContent).toBe('')
-  expect(within(topline).getByRole('button', { name: 'Start chat: Old Friend' })).toBeTruthy()
+  expect(within(topline).getByText('Removed')).toBeTruthy()
+  expect(within(topline).queryByText('Added')).toBeNull()
+  expect(within(topline).queryByRole('button', { name: 'Start chat: Old Friend' })).toBeNull()
+  fireEvent.click(within(topline).getByRole('button', { name: 'Details: Old Friend' }))
+  expect(within(await screen.findByRole('dialog')).getByText('Security problem')).toBeTruthy()
+  expect(api.chat).not.toHaveBeenCalled()
   expect(card.querySelector('.catalog-card-footer')?.textContent).toBe('Community')
 })
 it('uses a friendly name for a separate copy and routes chat and settings to that copy', async () => {

@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -10,7 +10,7 @@ import { paper, rows } from './agent-fixtures'
 import { AgentsTab } from './agents-tab'
 
 const market = vi.hoisted(() => ({
-  installed: [] as { id: string; name: string; display_name: string }[],
+  installed: [] as { id: string; name: string; display_name: string; recalled?: string }[],
   names: [] as string[],
   connectionId: 'local',
   loading: false,
@@ -21,8 +21,12 @@ const market = vi.hoisted(() => ({
 vi.mock('./use-market-agents', () => ({ useMarketAgents: () => market }))
 
 async function addedCard(...names: string[]) {
-  market.installed = names.map(name => ({ id: paper.name, name, display_name: `My ${name}` }))
-  market.names = names
+  return cardOf(names.map(name => ({ id: paper.name, name, display_name: `My ${name}` })))
+}
+
+async function cardOf(installed: typeof market.installed) {
+  market.installed = installed
+  market.names = installed.map(row => row.name)
   const scope = {
     profile: 'default',
     key: 'local',
@@ -88,4 +92,16 @@ it('opens details for a choice instead of guessing which copy to chat with', asy
   fireEvent.click(choose)
   expect(within(screen.getByRole('dialog')).getByRole('combobox', { name: 'Your copy' })).toBeTruthy()
   expect(market.chat).not.toHaveBeenCalled()
+})
+
+it('calls an agent removed only once every copy of it is', async () => {
+  const copies = ['morning', 'evening'].map(name => ({ id: paper.name, name, display_name: name, recalled: 'Unsafe' }))
+  const removed = await cardOf(copies)
+  expect(removed.getByText('Removed')).toBeTruthy()
+  expect(removed.getByRole('button', { name: `Details: ${paper.title}` })).toBeTruthy()
+  cleanup()
+  const mixed = await cardOf([copies[0], { ...copies[1], recalled: undefined }])
+  expect(mixed.getByText('Added')).toBeTruthy()
+  expect(mixed.queryByText('Removed')).toBeNull()
+  expect(mixed.getByRole('button', { name: `Choose: ${paper.title}` })).toBeTruthy()
 })

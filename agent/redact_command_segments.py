@@ -68,8 +68,9 @@ def _after_closing_run(command: str, pos: int) -> int:
 
 
 def _piped_command_segments(command: str, *, lines: bool = True, nested: int = 0) -> list[tuple[bool, str]]:
-    """``_command_segments`` with, per segment, whether a pipe (``|`` or ``|&``) feeds its stdin. ``nested``
-    counts the shells whose here-document ``command`` is."""
+    """``_command_segments`` with, per segment, whether a pipe (``|`` or ``|&``) feeds its stdin or it stands in
+    a here-document's script; a reader there does not count as printing a file. ``nested`` counts the shells whose
+    here-document ``command`` is."""
     segments: list[tuple[bool, str]] = []
     buf: list[str] = []
     quote: str | None = None
@@ -106,8 +107,8 @@ def _piped_command_segments(command: str, *, lines: bool = True, nested: int = 0
                 buf.pop()
                 continue
             end, scripts = _after_heredocs(command, line_start, pos - 1, heredocs, nested)
-            for script in scripts:
-                segments += _piped_command_segments(script, nested=nested + 1)
+            for script in scripts:  # perhaps only text: ``cat <<EOF | grep -v bash`` names a shell and runs none
+                segments += [(True, seg) for _, seg in _piped_command_segments(script, nested=nested + 1)]
             heredocs.clear()
             pos = line_start = end + 1
             if not separators:  # after ``|`` the pipeline goes on in the next line

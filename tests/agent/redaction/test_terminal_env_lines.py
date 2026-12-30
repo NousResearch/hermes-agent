@@ -132,6 +132,13 @@ def test_whole_line_pass_preserves_non_secret_and_code(line):
         "cat <(env) notes.txt",
         "tail -f <(env)",
         "grep -vFf <(cut -d= -f1 .env.example | sort) .env",
+        # A here-document whose pipeline only names a shell is text; a reader in a script is judged like ``ssh host cat demo.sh``.
+        "cat <<EOF | grep -v bash\nMY_DB_PASSWORD=$MY_DB_PASSWORD\ncat demo.sh\nEOF",
+        "cat <<EOF | sudo grep -v ssh\nMY_DB_PASSWORD=$MY_DB_PASSWORD\ncat demo.sh\nEOF",
+        "ssh host tee run.sh <<EOF\nMY_DB_PASSWORD=$MY_DB_PASSWORD\ncat demo.sh\nEOF",
+        "bash -c 'tee run.sh' <<EOF\nMY_DB_PASSWORD=$MY_DB_PASSWORD\ncat demo.sh\nEOF",
+        "ssh -o 'ProxyCommand=ssh jump nc %h %p 2>/dev/null' host tee run.sh <<'EOF'\nMY_DB_PASSWORD=$MY_DB_PASSWORD\ncat demo.sh\nEOF",
+        "ssh host <<'EOF'\ncat demo.sh\nEOF",
         None,
     ],
 )
@@ -216,7 +223,8 @@ def test_program_output_masks_whole_line_secret(command):
         "(cat .env.example) 2>&1",
         "((cat demo.sh) 2>/dev/null) >&2",
         "case $1 in\n  show) cat demo.sh ;;\nesac",
-        "ssh host <<'EOF'\ncat demo.sh\nEOF",
+        "bash <<'EOF'\ntrue\nEOF\ncat demo.sh",
+        "grep -Ev 'fish|bash' <<'EOF'\nps eww\nEOF\ncat demo.sh",
         # An escaped quote ends no quote, unless none is left to close it (a Windows directory).
         'grep -A2 "\\"a > b\\"" demo.sh',
         'grep "a\\" | b" demo.sh',

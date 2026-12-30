@@ -17,7 +17,7 @@ import path from 'node:path'
 
 import { app, ipcMain, type Session, type WebContents, webContents } from 'electron'
 
-import { focusIsOutOfReach, GUEST_FIND_CHANNEL, isFindChord } from './preview-guest-find'
+import { findIsUnanswered, GUEST_FIND_CHANNEL, GUEST_FIND_READY_CHANNEL, isFindChord } from './preview-guest-find'
 import { isPreviewGuestSession } from './preview-guest-throttle'
 import { installZoomShortcuts, percentToZoomLevel, type ZoomAction } from './zoom'
 
@@ -179,11 +179,15 @@ function adoptGuest(guest: WebContents): void {
   // find bar to this page (store/find-in-page.ts).
   const openFindBar = () => guest.hostWebContents?.send('hermes:open-find-bar')
 
-  // The page had first refusal (preview-guest-find.ts), except in a frame its
-  // preload cannot reach: there the key is claimed before the page sees it.
+  // The page had first refusal (preview-guest-find.ts), except in a frame
+  // nothing listens in: there the key is claimed before the page sees it.
+  // By token: Electron may hand out a new object for the same frame.
+  const listening = new Set<string>()
+
+  guest.ipc.on(GUEST_FIND_READY_CHANNEL, ({ senderFrame }) => senderFrame && listening.add(senderFrame.frameToken))
   guest.ipc.on(GUEST_FIND_CHANNEL, openFindBar)
   guest.on('before-input-event', (event, input) => {
-    if (input.type === 'keyDown' && isFindChord(input, isMac) && focusIsOutOfReach(guest.focusedFrame, guest.mainFrame)) {
+    if (input.type === 'keyDown' && isFindChord(input, isMac) && findIsUnanswered(guest.focusedFrame, frame => listening.has(frame.frameToken))) {
       event.preventDefault()
       openFindBar()
     }

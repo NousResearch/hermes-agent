@@ -84,6 +84,18 @@ def _blines(agent: Any, *lines: str) -> None:
         agent._buffer_vprint(line)
 
 
+def _pool_may_recover_from_rate_limit(pool, model: Optional[str] = None) -> bool:
+    """Wait for credential-pool rotation (True) or fall back to ``fallback_model`` (False) after a 429.
+
+    Rotation only helps when the pool has somewhere to go; a single-credential pool would retry the same quota.
+    Asked for the failing *model*: a cooldown another model left on an entry does not stop it serving this one,
+    and the model-blind answer sent the turn to the fallback while a healthy entry sat idle (#120216).
+
+    See issues #11314 and #13636.
+    """
+    return pool is not None and pool.has_available(model=model) and len(pool.entries()) > 1
+
+
 def _image_error_max_dimension(error: Exception) -> Optional[int]:
     """Extract a provider-reported image dimension ceiling, if present."""
     parts = []
@@ -1791,9 +1803,9 @@ def route_classified_error(
     (immediately) and transport failures (after 1 retry) unless credential-pool rotation may
     still recover (upstream-aggregator 429s always fall back); persistent 401/403 → fallback
     chain once; genuine Nous 429 → cross-session breaker + re-enter the loop exactly once."""
-    from agent.compaction.conversation_compression import conversation_history_after_compression
+    from agent.compaction.transcript_anchors import conversation_history_after_compression
     from agent.compaction.turn.admission import decision_session
-    from agent.conversation_loop import _arm_fallback_restart, _ra
+    from agent.conversation_loop import _arm_fallback_restart
     from agent.model_metadata import estimate_request_tokens_rough
 
     _provider_overflow_recovery_pending = False
@@ -1922,7 +1934,7 @@ def route_classified_error(
         _is_upstream = classified.reason == FailoverReason.upstream_rate_limit
         pool_may_recover = (
             False if _is_upstream
-            else _ra()._pool_may_recover_from_rate_limit(agent._credential_pool, model=agent.model)
+            else _pool_may_recover_from_rate_limit(agent._credential_pool, model=agent.model)
         )
         if not pool_may_recover:
             agent._buffer_diagnostic_status(_eager_fallback_status(classified, _is_upstream, _is_transport_failure))

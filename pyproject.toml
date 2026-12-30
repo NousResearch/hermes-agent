@@ -468,6 +468,7 @@ mcp = [
 # Backwards-compatible no-op alias. Relay is a core dependency on supported
 # wheel targets and intentionally unavailable on other platforms.
 nemo-relay = []
+# aiohttp for the WhatsApp bridge client; named after the SMS adapter, which is now the sms catalog plugin.
 sms = ["aiohttp==3.14.5"]
 teams = [
   "microsoft-teams-apps==2.3.0",

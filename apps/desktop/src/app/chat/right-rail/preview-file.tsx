@@ -25,7 +25,7 @@ import { chunkTextLines, useFixedRowWindow } from '@/components/chat/fixed-row-w
 import { LazyShiki as ShikiHighlighter, ViewportShiki } from '@/components/chat/shiki-highlighter'
 import { ShowInFolderFrom } from '@/components/chat/show-in-folder'
 import { PageLoader } from '@/components/page-loader'
-import { Tip } from '@/components/ui/tooltip'
+import { Tip, TipHintLabel } from '@/components/ui/tooltip'
 import { translateNow, useI18n } from '@/i18n'
 import {
   desktopFileDiff,
@@ -43,6 +43,7 @@ import { ExternalLink } from '@/lib/external-link'
 import { Check, Pencil, X } from '@/lib/icons'
 import { createMemoizedMathPlugin } from '@/lib/katex-memo'
 import { isComposerChord } from '@/lib/keybinds/chords'
+import { formatCombo } from '@/lib/keybinds/combo'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { shikiLanguageForFilename, wrapsLongLines } from '@/lib/markdown-code'
 import { normalizeFilePreviewMath } from '@/lib/markdown-preprocess'
@@ -50,6 +51,7 @@ import {
   decodeHashFragment,
   noteDirectory,
   rehypePreviewHeadingIds,
+  rehypePreviewSourceLines,
   remarkPreviewFileLinks,
   scrollPreviewHeading
 } from '@/lib/preview-markdown-links'
@@ -64,14 +66,18 @@ import {
   openPreview,
   type PreviewTarget
 } from '@/store/preview'
-import { previewDraft, setPreviewDraft } from '@/store/preview-edit'
+import { previewDraft, resumablePreviewEditor, setPreviewDraft } from '@/store/preview-edit'
 import { previewFileMachine } from '@/store/preview-ownership'
 import { $connection, $currentCwd } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
+import { usePreviewEditKey } from './preview-edit-key'
 import { resolveBinaryPreviewDataUrl, useLocalFileAutoRefresh } from './preview-file-watch'
+import { useLeaveEdit } from './preview-leave-edit'
 import { MarkdownSpan } from './preview-math'
+import { type SaveRequest, useQueuedSave } from './preview-queued-save'
+import { EditorPlaceBox, editorStart, readingPlace, type ReadingPlace, RestoreReadingPlace } from './preview-reading-place'
 import { usePreviewSelectAll } from './preview-select-all'
 import { type SourceBodyProps, WrappedSource } from './preview-wrapped-source'
 import { ReportExportMenu } from './report-export-menu'
@@ -203,19 +209,6 @@ interface LocalPreviewState {
   /** Some bytes are not UTF-8: they were read as U+FFFD, and writing `text` back would destroy them. */
   lossy?: boolean
   truncated?: boolean
-}
-
-// True when focus is in a field that should swallow plain keystrokes (so the
-// bare-`e` edit shortcut never fires while the user is typing in the composer,
-// a search box, or the editor itself).
-function isTypableElement(el: Element | null): boolean {
-  if (!el) {
-    return false
-  }
-
-  const tag = el.tagName
-
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (el as HTMLElement).isContentEditable
 }
 
 function fileEditScopeKey() {
@@ -521,9 +514,12 @@ const MARKDOWN_COMPONENTS = {
 // Passing either plugin list REPLACES Streamdown's defaults, so both spread them.
 const PREVIEW_REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), remarkPreviewFileLinks]
 const PREVIEW_REHYPE_PLUGINS = [...Object.values(defaultRehypePlugins), rehypePreviewHeadingIds]
+const PREVIEW_REHYPE_PLUGINS_WITH_LINES = [...PREVIEW_REHYPE_PLUGINS, rehypePreviewSourceLines]
 
 export function MarkdownPreview({ filePath, sessionId, text }: { filePath?: string; sessionId?: string; text: string }) {
   const mathText = useMemo(() => normalizeFilePreviewMath(text), [text])
+  // Math put on lines of its own moves everything below it, so then no block claims a line of the file.
+  const sameLines = useMemo(() => mathText.split('\n').length === text.split('\n').length, [mathText, text])
 
   const note = useMemo(() => ({ filePath, sessionId }), [filePath, sessionId])
 
@@ -540,7 +536,7 @@ export function MarkdownPreview({ filePath, sessionId, text }: { filePath?: stri
           mode="static"
           parseIncompleteMarkdown={false}
           plugins={{ math: previewMathPlugin }}
-          rehypePlugins={PREVIEW_REHYPE_PLUGINS}
+          rehypePlugins={sameLines ? PREVIEW_REHYPE_PLUGINS_WITH_LINES : PREVIEW_REHYPE_PLUGINS}
           remarkPlugins={PREVIEW_REMARK_PLUGINS}
         >
           {mathText}
@@ -624,36 +620,60 @@ function EditControls({
   dirty,
   onCancel,
   onSave,
+  saved,
   saving
 }: {
   dirty: boolean
   onCancel: () => void
   onSave: () => void
+  /** This edit already saved once and stayed open. */
+  saved: boolean
   saving: boolean
 }) {
   const { t } = useI18n()
+  // With everything saved there is nothing left to cancel: the button only leaves.
+  const leaveLabel = saved && !dirty ? t.common.done : t.common.cancel
 
   return (
     <>
-      <button
-        className="flex items-center gap-1 rounded-md px-1.5 text-[0.625rem] font-bold text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-        onClick={onCancel}
-        type="button"
-      >
-        <X className="size-3" />
-        {t.common.cancel}
-      </button>
-      <button
-        className="flex items-center gap-1 rounded-md bg-primary px-2 py-0.5 text-[0.625rem] font-bold text-primary-foreground shadow-xs transition-opacity hover:opacity-90 disabled:opacity-50"
-        disabled={!dirty || saving}
-        onClick={onSave}
-        type="button"
-      >
-        <Check className="size-3" />
-        {saving ? t.common.saving : t.common.save}
-      </button>
+      <Tip label={<TipHintLabel hint={formatCombo('escape')} text={leaveLabel} />}>
+        <button
+          className="flex items-center gap-1 rounded-md px-1.5 text-[0.625rem] font-bold text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          onClick={onCancel}
+          type="button"
+        >
+          <X className="size-3" />
+          {leaveLabel}
+        </button>
+      </Tip>
+      <Tip label={<TipHintLabel hint={formatCombo('mod+enter')} text={t.common.save} />}>
+        <button
+          className="flex items-center gap-1 rounded-md bg-primary px-2 py-0.5 text-[0.625rem] font-bold text-primary-foreground shadow-xs transition-opacity hover:opacity-90 disabled:opacity-50"
+          disabled={!dirty || saving}
+          onClick={onSave}
+          type="button"
+        >
+          <Check className="size-3" />
+          {saving ? t.common.saving : t.common.save}
+        </button>
+      </Tip>
     </>
   )
+}
+
+/** The read view's header row with the edit controls in it. */
+function EditHeader(controls: ComponentProps<typeof EditControls>) {
+  return <PreviewModeSwitcher active="source" modes={[]} onSelect={() => {}} trailing={<EditControls {...controls} />} />
+}
+
+function SaveError({ reason }: { reason: null | string }) {
+  const { t } = useI18n()
+
+  return reason ? (
+    <div className="shrink-0 border-b border-destructive/40 bg-destructive/10 px-3 py-1.5 text-[0.7rem] text-destructive">
+      {t.preview.saveFailed(reason)}
+    </div>
+  ) : null
 }
 
 interface LineSelection {
@@ -753,6 +773,7 @@ export function SourceView({ filePath, language, text }: { filePath?: string; la
             ? 'bg-amber-200/45 text-amber-900 dark:bg-amber-300/20 dark:text-amber-100'
             : filePath && 'hover:text-foreground'
         )}
+        data-source-line={line}
         draggable={Boolean(filePath)}
         key={line}
         onClick={event => handleLineClick(event, line)}
@@ -1150,13 +1171,14 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   // The file whose write has not answered yet, even when its editor was closed meanwhile. It cannot be
   // edited again before that: the new edit would start on the text from before the save.
   const [writingPath, setWritingPath] = useState<null | string>(null)
+  const savingRef = useRef(false)
+  const stayOpenRef = useRef(false) // Overwrite finishes a stopped save, and stays or leaves as that one would have.
+  const [savedEdit, setSavedEdit] = useState<null | number>(null) // The `editorKey` of an edit that has saved.
   const [saveError, setSaveError] = useState<null | string>(null)
   const [conflict, setConflict] = useState(false)
   const [selfReload, setSelfReload] = useState(0)
-  // For the bare-`e` shortcut: the read-view root (to detect focus-within) and a
-  // hover flag (no state — only the keydown handler reads it).
   const readViewRef = useRef<HTMLDivElement>(null)
-  const hoverRef = useRef(false)
+  const placeRef = useRef<null | ReadingPlace>(null)
   const fsCacheKey = desktopFsCacheKey(useStore($connection))
   const filePath = filePathForTarget(target)
   const forcePreview = forcedPath === filePath
@@ -1166,7 +1188,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   const isImage = target.previewKind === 'image'
   const isPdf = target.previewKind === 'pdf'
 
-  useLocalFileAutoRefresh(autoReloadKey, filePath, sessionId, editingRef, baselineRef, setConflict, setSelfReload, readTextPreview)
+  useLocalFileAutoRefresh(autoReloadKey, filePath, sessionId, editingRef, savingRef, baselineRef, setConflict, setSelfReload, readTextPreview)
 
   useInPlaceRenameReset(
     filePath,
@@ -1336,8 +1358,6 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   // moment keeps the latest text and the disk text it is compared against.
   // While a save is writing, the old baseline is about to leave the disk, so
   // text undone back to it is still an edit to keep.
-  const savingRef = useRef(false)
-
   const parkDraft = useCallback(() => {
     const { current: draft } = draftRef
     const { current: baseline } = baselineRef
@@ -1365,6 +1385,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
 
   const beginEdit = () => {
     editStartAutoKeyRef.current = autoReloadKey
+    placeRef.current = readingPlace(readViewRef.current)
     const text = state.text ?? ''
     editorScopeRef.current = fileEditScopeKey()
     baselineRef.current = text
@@ -1377,43 +1398,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     setEditing(true)
   }
 
-  // Latest `beginEdit` for the keydown listener, so the listener can stay
-  // subscribed across renders without recreating itself or going stale.
-  const beginEditRef = useRef(beginEdit)
-  beginEditRef.current = beginEdit
-
-  // Bare `e` enters edit mode when the file pane is hovered or focused and no
-  // typable field has focus — a fast, button-free path (double-click felt laggy
-  // because of the browser's click-disambiguation delay).
-  useEffect(() => {
-    if (!canEdit || editing) {
-      return
-    }
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'e' || event.metaKey || event.ctrlKey || event.altKey) {
-        return
-      }
-
-      if (isTypableElement(document.activeElement)) {
-        return
-      }
-
-      const root = readViewRef.current
-      const focusWithin = Boolean(root && document.activeElement && root.contains(document.activeElement))
-
-      if (!hoverRef.current && !focusWithin) {
-        return
-      }
-
-      event.preventDefault()
-      beginEditRef.current()
-    }
-
-    window.addEventListener('keydown', onKeyDown)
-
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [canEdit, editing])
+  const hoverProps = usePreviewEditKey({ canEdit, editing }, readViewRef, beginEdit)
 
   // Drops the loaded text together with the editor: it is older than the file now, and an Edit
   // pressed before the reload starts would open on it.
@@ -1423,7 +1408,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     setSelfReload(n => n + 1)
   }
 
-  const cancelEdit = () => {
+  const leaveEdit = useLeaveEdit({ editing, label: target.label, savingRef, tabId }, () => {
     setSaveError(null)
     setConflict(false)
 
@@ -1433,7 +1418,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     } else {
       setEditing(false)
     }
-  }
+  })
 
   const discardAndReload = () => {
     setConflict(false)
@@ -1441,11 +1426,16 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     closeAndReload()
   }
 
-  const saveEdit = async (force = false) => {
-    if (saving) {
+  const saveEdit = async ({ force = false, stayOpen }: SaveRequest) => {
+    // The ref, not the state: a queued save starts before the render that shows it, and a second one let in
+    // then would take the first one's text for somebody else's change.
+    if (savingRef.current) {
+      queueSave({ stayOpen })
+
       return
     }
 
+    stayOpenRef.current = stayOpen
     setSaving(true)
     savingRef.current = true
     renameAbortErrorRef.current = false
@@ -1453,7 +1443,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
 
     const savePath = filePath
     const closedMeanwhile = () => !editingRef.current && filePathRef.current === savePath
-    let closedByThisSave = false
+    let editor: 'closed' | 'open' | 'unsaved' = 'unsaved'
     setWritingPath(savePath)
 
     try {
@@ -1482,15 +1472,17 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         return
       }
 
+      editor = 'open'
       baselineRef.current = outcome.writtenDraft
+      setSavedEdit(editorKey)
       setConflict(false)
       notifyWorkspaceChanged()
 
       // Keep the editor open and dirty if the user typed additional edits while
       // the write request was in flight, so those keystrokes are never dropped.
-      if (draftRef.current === outcome.writtenDraft) {
+      if (!stayOpen && draftRef.current === outcome.writtenDraft) {
         // At once: a key pressed before a scheduled close would still reach the editor and go down with it.
-        closedByThisSave = true
+        editor = 'closed'
         flushSync(() => {
           setDirty(false)
           closeAndReload()
@@ -1505,6 +1497,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     } finally {
       savingRef.current = false
       setSaving(false)
+      saveSettled()
       setWritingPath(path => (path === savePath ? null : path))
       setDirty(draftRef.current !== baselineRef.current)
 
@@ -1518,42 +1511,48 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
       }
 
       // Cancel came first: what is on disk now is only known from a new read.
-      if (!closedByThisSave && closedMeanwhile()) {
+      if (editor !== 'closed' && closedMeanwhile()) {
         closeAndReload()
       }
+
+      leaveEdit.saveAnswered(editor === 'open' && filePathRef.current === savePath)
     }
   }
+
+  const { queueSave, saveSettled } = useQueuedSave(filePath, { conflict, editing, saveError, savingRef }, request => void saveEdit(request))
 
   // Rendered before the loading/error branches so a background re-read (file
   // watcher, workspace tick) can't unmount the editor and drop the draft. Uses
   // the SAME container + fixed-height header as the read view so entering edit
   // never shifts the body — only the trailing controls and the body swap.
+  // Keyed, so it leaves the page whole: without its header the editor grows, and at the end of a file scrolls.
   if (editing) {
     return (
-      <div className="flex h-full flex-col overflow-hidden bg-transparent">
-        <PreviewModeSwitcher
-          active="source"
-          modes={[]}
-          onSelect={() => {}}
-          trailing={<EditControls dirty={dirty} onCancel={cancelEdit} onSave={() => void saveEdit()} saving={saving} />}
+      <div className="flex h-full flex-col overflow-hidden bg-transparent" key="editor">
+        <EditHeader
+          dirty={dirty}
+          onCancel={leaveEdit.requestLeave}
+          onSave={() => void saveEdit({ stayOpen: false })}
+          saved={savedEdit === editorKey}
+          saving={saving}
         />
-        {conflict && <DiskChangedNotice onDiscard={discardAndReload} onOverwrite={() => void saveEdit(true)} />}
-        {saveError && (
-          <div className="shrink-0 border-b border-destructive/40 bg-destructive/10 px-3 py-1.5 text-[0.7rem] text-destructive">
-            {t.preview.saveFailed(saveError)}
-          </div>
-        )}
-        <div className="min-h-0 flex-1 overflow-hidden">
+        {conflict && <DiskChangedNotice onDiscard={discardAndReload} onOverwrite={() => void saveEdit({ force: true, stayOpen: stayOpenRef.current })} />}
+        <SaveError reason={saveError} />
+        <EditorPlaceBox place={placeRef}>
           <CodeEditor
+            apiRef={leaveEdit.editorApi}
             filePath={filePath}
-            initialValue={draftRef.current}
             key={editorKey}
-            onCancel={cancelEdit}
-            onChange={handleEditorChange}
-            onSave={() => void saveEdit()}
+            {...resumablePreviewEditor(tabId, draftRef.current)}
+            onCancel={leaveEdit.requestLeave}
+            onChange={value => handleEditorChange(leaveEdit.typedOn(value))}
+            onSave={() => void saveEdit({ stayOpen: true })}
+            onSaveAndClose={() => void saveEdit({ stayOpen: false })}
+            startAt={editorStart(placeRef)}
             wrap={wrapsLongLines(sourceLanguage)}
           />
-        </div>
+        </EditorPlaceBox>
+        {leaveEdit.question}
       </div>
     )
   }
@@ -1652,6 +1651,8 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     // outranks the diff-first default.
     const mode = userMode && modes.includes(userMode) ? userMode : onSelectRendered ? 'source' : autoMode
     const selectMode = (next: PreviewViewMode) => {
+      placeRef.current = null
+
       if (next === 'rendered' && onSelectRendered) {
         onSelectRendered()
       } else {
@@ -1662,13 +1663,8 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     return (
       <div
         className="flex h-full flex-col overflow-hidden bg-transparent"
-        onMouseEnter={() => {
-          hoverRef.current = true
-        }}
-        onMouseLeave={() => {
-          hoverRef.current = false
-        }}
         ref={readViewRef}
+        {...hoverProps}
       >
         <PreviewNotice lossy={state.lossy} truncated={state.truncated} />
         <PreviewModeSwitcher
@@ -1715,6 +1711,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
             )}
           </div>
         )}
+        <RestoreReadingPlace key={mode} place={placeRef} root={readViewRef} text={state.text} />
       </div>
     )
   }

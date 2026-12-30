@@ -14,7 +14,7 @@ vi.mock('electron', () => ({
   webContents: { fromId: () => null }
 }))
 
-import { GUEST_FIND_CHANNEL } from './preview-guest-find'
+import { GUEST_FIND_CHANNEL, GUEST_FIND_READY_CHANNEL } from './preview-guest-find'
 import { applyPreviewGuestAttachPrefs, PREVIEW_GUEST_PARTITION } from './preview-guest-throttle'
 import { installPreviewPageZoom, reassertPageZooms } from './preview-page-zoom'
 import { percentToZoomLevel, zoomLevelToPercent } from './zoom'
@@ -35,8 +35,8 @@ class Guest extends EventEmitter {
   id = 7
   ipc = new EventEmitter()
   level = 0
-  mainFrame = { origin: 'https://a.example', parent: null }
-  focusedFrame: { origin: string; parent: unknown } = this.mainFrame
+  mainFrame = { frameToken: 'top', origin: 'https://a.example', parent: null }
+  focusedFrame: { frameToken: string; origin: string; parent: unknown } = this.mainFrame
   url = ''
 
   constructor(readonly session: Session) {
@@ -120,13 +120,17 @@ it('leaves ⌘F / Ctrl+F to the page and opens the find bar when its preload say
   expect(guest.hostWebContents.send).toHaveBeenCalledWith('hermes:open-find-bar')
 })
 
-it('claims the find chord only for a frame the preload cannot reach', () => {
+it('claims the find chord only for a frame nothing listens in', () => {
   const guest = new Guest(jar()).load('https://a.example/')
 
-  guest.focusedFrame = { origin: 'https://a.example', parent: guest.mainFrame }
+  guest.focusedFrame = { frameToken: 'same', origin: 'https://a.example', parent: guest.mainFrame }
   expect(guest.press('f')).not.toHaveBeenCalled()
 
-  guest.focusedFrame = { origin: 'https://embed.example', parent: guest.mainFrame }
+  guest.focusedFrame = { frameToken: 'embed', origin: 'https://embed.example', parent: guest.mainFrame }
   expect(guest.press('f')).toHaveBeenCalledOnce()
   expect(guest.hostWebContents.send).toHaveBeenCalledWith('hermes:open-find-bar')
+
+  // Its own preload is there, so that frame's page answers first too.
+  guest.ipc.emit(GUEST_FIND_READY_CHANNEL, { senderFrame: guest.focusedFrame })
+  expect(guest.press('f')).not.toHaveBeenCalled()
 })

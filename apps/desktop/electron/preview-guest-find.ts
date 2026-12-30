@@ -5,15 +5,21 @@
  * Runs in the guest preload's isolated world, so the page can neither see nor
  * call it, and a scripted key press (`isTrusted` false) does nothing.
  *
- * The preload lives in the top frame only. Editors often type into a hidden
- * same-origin frame, so those frames are listened to from here. Nothing here
- * can reach a cross-origin frame: `focusIsOutOfReach` tells main, which claims
- * the key itself in that one case.
+ * Each frame with a preload answers for itself, whatever its site. Electron runs
+ * none in a blank frame the page fills itself (editors do that) or in a frame
+ * whose scripts are off, so every frame also listens in the same-origin ones
+ * inside it. `findIsUnanswered` tells main which frames are left: there it
+ * claims the key.
  */
 
 import { isLetterKey } from './preview-guest-escape'
 
 export const GUEST_FIND_CHANNEL = 'hermes:page-find'
+/** A frame's preload is listening. */
+export const GUEST_FIND_READY_CHANNEL = 'hermes:page-find-ready'
+
+/** Frames of one site share the preload's world, so they see one event object: the first to hear it answers. */
+const HEARD = Symbol.for('hermes:page-find')
 
 interface FindChord {
   alt: boolean
@@ -33,7 +39,12 @@ export function isFindChord(input: FindChord, isMac: boolean): boolean {
 }
 
 export function installGuestFind(top: Window, isMac: boolean, openFindBar: () => void): void {
-  const onKeyDown = (event: KeyboardEvent) => {
+  const onKeyDown = (event: KeyboardEvent & { [HEARD]?: true }) => {
+    if (event[HEARD]) {
+      return
+    }
+
+    event[HEARD] = true
     const { altKey: alt, code, ctrlKey: control, isComposing, key, metaKey: meta, shiftKey: shift } = event
 
     if (!event.isTrusted || event.repeat || !isFindChord({ alt, code, control, isComposing, key, meta, shift }, isMac)) {
@@ -73,6 +84,7 @@ export function installGuestFind(top: Window, isMac: boolean, openFindBar: () =>
 }
 
 interface Frame {
+  frameToken: string
   origin: string
   parent: Frame | null
 }
@@ -80,10 +92,14 @@ interface Frame {
 /** Opaque origins: two frames that both report one still cannot reach each other. */
 const OPAQUE_ORIGINS = new Set(['file://', 'null'])
 
-/** Whether keys go to a frame the listeners above cannot be installed in. */
-export function focusIsOutOfReach(focused: Frame | null, top: Frame): boolean {
+/** Whether keys go to a frame without a preload that no frame around it can listen in either. */
+export function findIsUnanswered(focused: Frame | null, isListening: (frame: Frame) => boolean): boolean {
   for (let frame = focused; frame?.parent; frame = frame.parent) {
-    if (frame.origin !== top.origin || OPAQUE_ORIGINS.has(frame.origin)) {
+    if (isListening(frame)) {
+      return false
+    }
+
+    if (frame.origin !== frame.parent.origin || OPAQUE_ORIGINS.has(frame.origin)) {
       return true
     }
   }

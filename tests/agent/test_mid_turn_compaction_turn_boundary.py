@@ -34,7 +34,7 @@ def test_post_tool_compression_reanchors_the_active_user_boundary(monkeypatch):
         _current_turn_message_uid=None,
     )
     monkeypatch.setattr(
-        "agent.compaction.conversation_compression.conversation_history_after_compression",
+        "agent.compaction.transcript_anchors.conversation_history_after_compression",
         lambda _agent, _messages, _history: [],
     )
     monkeypatch.setattr(

@@ -185,6 +185,72 @@ const autopredictGateway = (entries: string[]) =>
     request: vi.fn().mockResolvedValue({ entries })
   }) as unknown as HermesGateway
 
+async function paintRiverHint(shared: string[] = []) {
+  vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([new DOMRect()] as unknown as DOMRectList)
+  const source = { id: 'source', role: 'user', parts: [{ type: 'text', text: 'river bend' }] } satisfies ChatMessage
+  $messages.set([source])
+  render(<Composer gateway={autopredictGateway(shared)} />)
+  const editor = await typeDraft('riv')
+  expect(screen.queryByText('er bend')).not.toBeNull()
+
+  return { editor, source }
+}
+
+it('withdraws the hint on rewind without a caret move', async () => {
+  const { editor } = await paintRiverHint()
+  act(() => $messages.set([]))
+  await nextFrame()
+  expect(screen.queryByText('er bend')).toBeNull()
+  expect(editor.textContent).toBe('riv')
+  expect(editor.ownerDocument.activeElement).toBe(editor)
+  expect(fireEvent.keyDown(editor, { key: 'Tab' })).toBe(true)
+})
+
+it('rechecks an edited row but only accepts the fallback after it paints', async () => {
+  const { editor, source } = await paintRiverHint(['river walk'])
+  source.parts[0]!.text = 'another prompt'
+  act(() => $messages.set([source]))
+  expect(fireEvent.keyDown(editor, { key: 'Tab' })).toBe(true)
+  expect(editor.textContent).toBe('riv')
+  await nextFrame()
+  expect(screen.queryByText('er walk')).not.toBeNull()
+  expect(fireEvent.keyDown(editor, { key: 'Tab' })).toBe(false)
+  expect(editor.textContent).toBe('river walk')
+})
+
+it('keeps the hint without looking up history again on assistant deltas', async () => {
+  const { source } = await paintRiverHint()
+  const read = vi.spyOn($messages, 'get')
+  for (const text of ['a', 'ab', 'abc']) {
+    act(() => $messages.set([source, { id: 'reply', role: 'assistant', parts: [{ type: 'text', text }] }]))
+    await nextFrame()
+  }
+  expect(read).not.toHaveBeenCalled()
+  expect(screen.queryByText('er bend')).not.toBeNull()
+})
+
+it('rechecks a hint invalidated between lookup and paint', async () => {
+  vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([new DOMRect()] as unknown as DOMRectList)
+  $messages.set([{ id: 'source', role: 'user', parts: [{ type: 'text', text: 'river bend' }] }])
+  render(<Composer gateway={autopredictGateway([])} />)
+  const editor = await typeDraft('rivx')
+  expect(screen.queryByText('er bend')).toBeNull()
+  editor.textContent = 'riv'
+  editor.ownerDocument.getSelection()!.collapse(editor.firstChild, 3)
+  editor.ownerDocument.dispatchEvent(new Event('selectionchange'))
+  await act(async () => {
+    await new Promise<void>(resolve => {
+      window.requestAnimationFrame(() => {
+        $messages.set([])
+        resolve()
+      })
+    })
+  })
+  await nextFrame()
+  expect(screen.queryByText('er bend')).toBeNull()
+  expect(editor.textContent).toBe('riv')
+})
+
 it('takes a painted suffix on Tab, then leaves the second Tab to move focus', async () => {
   const onBeforeAccept = vi.fn()
   vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([new DOMRect()] as unknown as DOMRectList)

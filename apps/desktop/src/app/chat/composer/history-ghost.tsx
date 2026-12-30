@@ -2,7 +2,7 @@ import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useSta
 
 import type { HermesGateway } from '@/hermes'
 import { hasCredentialShape } from '@/lib/browser-client-log-redaction'
-import { chatMessageText } from '@/lib/chat-messages'
+import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
 import { deriveUserHistory } from '@/store/composer-input-history'
 import { $gatewaySocketStates } from '@/store/gateway-socket-states'
 
@@ -144,6 +144,28 @@ function isAcceptKey(event: KeyboardEvent): boolean {
   )
 }
 
+// The live fold preserves unchanged rows. Compare identities, not prompt
+// text: a streamed reply must not rescan history on every token.
+function onlyRepliesChanged(next: readonly ChatMessage[], prev?: readonly ChatMessage[]): boolean {
+  if (!prev) {
+    return false
+  }
+
+  let changed = false
+  for (let i = 0; i < Math.max(next.length, prev.length); i++) {
+    if (next[i] === prev[i]) {
+      continue
+    }
+    if (next[i]?.role === 'user' || prev[i]?.role === 'user') {
+      return false
+    }
+    changed = true
+  }
+
+  // Republishing the same rows can signal an in-place edit.
+  return changed
+}
+
 export function HistoryGhost({
   candidates,
   disabled,
@@ -159,6 +181,7 @@ export function HistoryGhost({
   /** An open `/` or `@` completion list owns the keys and the draft's tail. */
   trigger: unknown
 }) {
+  const { $messages } = useComposerScope()
   const [ghost, setGhost] = useState<Ghost | null>(null)
   const overlayRef = useRef<HTMLDivElement | null>(null)
   // The suffix the user can actually see; only that is taken.
@@ -183,11 +206,14 @@ export function HistoryGhost({
     }
 
     let frame: number | undefined
+    let hasMatch = false
 
     const compute = () => {
       frame = undefined
       const next = ghostFor(editor, candidates())
 
+      // Invalidate even between computing the hint and committing its paint.
+      hasMatch = next !== null
       setGhost(prev => (prev?.text === next?.text && prev?.suffix === next?.suffix ? prev : next))
     }
 
@@ -205,6 +231,12 @@ export function HistoryGhost({
     })
     // A just-sent prompt the owner did not keep must not stay painted.
     const offForget = onPromptHistoryForget(schedule)
+    // A rewind can invalidate the hint without moving the caret.
+    const offMessages = $messages.listen((next, prev) => {
+      if (hasMatch && frame === undefined && !onlyRepliesChanged(next, prev)) {
+        schedule()
+      }
+    })
 
     // On the editor itself, so it runs before the composer's own (root-delegated)
     // key handling, which then never sees an accepted key. The suggestion is
@@ -235,6 +267,7 @@ export function HistoryGhost({
     return () => {
       offSocket()
       offForget()
+      offMessages()
       observer.disconnect()
       editor.removeEventListener('keydown', accept)
       document.removeEventListener('selectionchange', schedule)
@@ -245,7 +278,7 @@ export function HistoryGhost({
         window.cancelAnimationFrame(frame)
       }
     }
-  }, [candidates, clearPainted, editorRef, suppressed])
+  }, [$messages, candidates, clearPainted, editorRef, suppressed])
 
   // Lay the overlay exactly over the editor's text box, scrolled with it.
   useLayoutEffect(() => {

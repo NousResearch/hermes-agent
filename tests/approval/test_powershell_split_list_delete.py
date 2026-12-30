@@ -72,6 +72,60 @@ def test_a_person_decides_even_when_the_reviewer_would_approve(smart_cli, comman
     assert smart_cli(command) == (False, 1)
 
 
+def _delete_over(items):
+    """A single-quoted (so literal) pwsh script that deletes over the list *items*."""
+    script = "$p = " + items + "; Remove-Item $p -Recurse -Force"
+    return "pwsh -NoProfile -c '" + script.replace("'", "'\\''") + "'"
+
+
+@pytest.mark.parametrize("command", [
+    # Items other than a plain variable.
+    _delete_over(r"'C:\a', $dir.ToString() + '\b'"),
+    _delete_over(r"'C:\a', $item.TrimEnd('\') + '\b'"),
+    _delete_over(r"'C:\a', $($env:LOCALAPPDATA) + '\b'"),
+    _delete_over(r"'C:\a', (Get-Location).Path + '\b'"),
+    _delete_over(r"'C:\a', ${dir}?.FullName + '\b'"),
+    _delete_over(r"'C:\a', $dirs[$i[0]] + '\b'"),
+    _delete_over("'C:\\a', `\n  $env:LOCALAPPDATA + '\\b'"),
+    _delete_over(r"'C:\a', <# the ( cache #> $env:LOCALAPPDATA + '\b'"),
+    _delete_over(r"""'C:\a', "C:\Bob's" + $x"""),
+    _delete_over(r"'C:\a', 'C:\Bob''s' + $x"),
+    # Brackets, quotes and operators earlier in the script leave a later list alone.
+    r"""powershell -c "$name = $name.Replace('(', ''); $p = 'C:\a', $env:LOCALAPPDATA + '\b'; rm $p -Recurse" """,
+    _delete_over(r"'C:\a', $env:LOCALAPPDATA + '\b'").replace("$p =", '$t = "a `"(["; $p =', 1),
+    _delete_over("'C:\\a', $env:LOCALAPPDATA + '\\b'").replace("$p =", "$t = @\"\nit is a \" and (\n\"@\n$p =", 1),
+    _delete_over(r"'C:\a', $env:LOCALAPPDATA + '\b'").replace("$p =", r"dir C:\x[1; $p =", 1),
+    _delete_over(r"'C:\a', $env:LOCALAPPDATA + '\b'").replace("$p =", '$t = "{0}" -f 1, 2; $p =', 1),
+    r"""pwsh -c "Remove-Item -Recurse -f @('C:\a', $env:LOCALAPPDATA + '\b')" """,
+    # The command starts or ends on a continued line.
+    "cd /tmp && \\\n" + _delete_over(r"'C:\a', $env:LOCALAPPDATA + '\b'"),
+    _delete_over(r"'C:\a', $env:LOCALAPPDATA + '\b'") + " \\\n && echo ok",
+    # The script comes in on stdin.
+    "pwsh -NoProfile -Command - <<'EOF'\n$p = 'C:\\a', $env:LOCALAPPDATA + '\\b'\nRemove-Item $p -Recurse\nEOF",
+    "pwsh -NoProfile -Command - <<EOF\n\\$p = 'C:\\a', \\$env:LOCALAPPDATA + '\\b'\nRemove-Item \\$p -Recurse\nEOF",
+    "cat <<'EOF' | pwsh -NoProfile -Command -\n$p = 'C:\\a', $env:LOCALAPPDATA + '\\b'\nRemove-Item $p -Recurse\nEOF",
+    r"""echo "Remove-Item -Recurse @('C:\a', \$env:LOCALAPPDATA + '\b')" | pwsh -NoProfile -Command -""",
+])
+def test_a_person_decides_however_the_list_is_written(smart_cli, command):
+    assert smart_cli(command) == (False, 1)
+
+
+@pytest.mark.parametrize("before", [
+    "$x = $a[0, $i + 1]",
+    'Write-Host "Done, $count + "',
+    '$m = "{0} {1}" -f $a, $b + "c"',
+    '$m = $a -replace "x", $b + "c"',
+    '$m = $a -split ",", $n + 1',
+    "$o = New-Object Foo(1, $x + 1)",
+    '$t = $t.Replace("a(b", $b + "c")',
+    "# 'a', $b + 'c'",
+])
+def test_a_comma_that_builds_no_list_stays_with_the_reviewer(smart_cli, before):
+    command = "pwsh -c '" + before.replace("'", "'\\''") + "\nRemove-Item $env:TEMP\\x.log'"
+    assert detect_dangerous_command(command)[0]
+    assert smart_cli(command) == (True, 0)
+
+
 @pytest.mark.parametrize("command", [
     PARENTHESIZED,
     r"""powershell -c "Remove-Item -Recurse 'C:\a', 'C:\b'" """,
@@ -94,6 +148,11 @@ def test_other_deletes_stay_with_the_reviewer(smart_cli, command):
     "pwsh ./build.ps1 && awk '{print $1, $2 + $3}' r.txt > s.txt && rm r.txt",
     """git commit -m "powershell Remove-Item: $p = @('a', $x + 'b') splits" """,
     """grep -n Remove-Item a.ps1; awk '{x = ($1, $2 + $3)}' f""",
+    # Not a PowerShell script: another program's name, a script file's arguments, text that is only written out.
+    r"""./lint-powershell "Remove-Item 'C:\a', $env:X + '\b'" """,
+    r"""pwsh -NoProfile -ep Bypass -File ./lint.ps1 "Remove-Item 'C:\a', $env:X + '\b'" """,
+    "cat <<'EOF' > notes.txt\npwsh -c \"Remove-Item 'C:\\a', $env:X + '\\b'\"\nEOF",
+    "cat <<'EOF' > notes.txt; pwsh -c \"Get-Date\"\nRemove-Item 'C:\\a', $env:X + '\\b'\nEOF",
 ])
 def test_a_list_without_a_delete_keeps_its_rule(command):
     assert detect_dangerous_command(command)[1] != PS_SPLIT_LIST_DELETE_DESCRIPTION
@@ -112,7 +171,7 @@ def test_a_quoted_launcher_before_an_awk_list_and_rm_runs_without_a_prompt(smart
 
 
 def test_long_lists_are_read_quickly():
-    script = "Remove-Item $p; " + "$a.x(, (, $b, " * 20_000 + "$x[" * 20_000
     started = time.monotonic()
-    assert not deletes_over_split_list(script)
-    assert time.monotonic() - started < 5
+    for part in ("$a.x(, (, $b, ", "$x[", "@'\n", '@"\n', "<#", "'a", '`"', '"`', "'' ", ".a", "new-object ", ")", "}[", "#"):
+        assert not deletes_over_split_list("Remove-Item $p; " + part * 20_000)
+    assert time.monotonic() - started < 10

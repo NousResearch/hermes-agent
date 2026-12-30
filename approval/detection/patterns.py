@@ -33,7 +33,7 @@ from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operan
 from approval.detection.shell_tokens import _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
-from approval.detection.powershell_lists import PS_SPLIT_LIST_DELETE_DESCRIPTION, deletes_over_split_list
+from approval.detection.powershell_lists import PS_SPLIT_LIST_DELETE_DESCRIPTION, powershell_deletes_split_list
 from approval.detection.powershell_options import _PS_ENCODED_COMMAND_SWITCH
 from approval.detection.quoted_args import unquoted_word_variant
 from approval.detection.quoted_newlines import _mask_quoted_newlines, with_plain_redirects
@@ -1880,17 +1880,6 @@ def _execution_flag_findings_both_reads(command: str):
         yield from _execution_flag_findings(_normalize_command_for_detection(text))
 
 
-def _powershell_deletes_split_list(command: str) -> bool:
-    """:func:`deletes_over_split_list` for each command on the line whose own command word is powershell/pwsh, also
-    by a quoted or backslash path. Each is read to its own end: an ``rm`` or an awk list in a later command is not its
-    script. One started by a launcher (``cmd /c``, ``ssh host``) is an argument there and keeps the general rules."""
-    if not re.search(r"powershell|pwsh", command, re.IGNORECASE):
-        return False
-    return any(deletes_over_split_list(_shell_command_segment(command, start))
-               for start, _, word in _iter_shell_command_word_spans(command) if re.search(
-                   r"(?:powershell|pwsh)(?:\.exe)?$", _deobfuscate_shell_word_for_detection(word), re.IGNORECASE))
-
-
 def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = None):
     """Yield the description (= pattern key) of every dangerous match, in detection order; may repeat.
     *only* restricts the scan to those pattern rules and skips the parser-limit, execution-flag and
@@ -1906,7 +1895,7 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         # (`do shell script "rm ..."` would otherwise surface as a guardian-reviewable rm rule).
         yield from sorted(classify_osascript(unicodedata.normalize("NFKC", command.replace("\x00", ""))))
         # Manual-only too, so ahead of the general PowerShell delete rows.
-        yield from [PS_SPLIT_LIST_DELETE_DESCRIPTION] * _powershell_deletes_split_list(command)
+        yield from [PS_SPLIT_LIST_DELETE_DESCRIPTION] * powershell_deletes_split_list(command)
     patterns = DANGEROUS_PATTERNS_COMPILED if only is None else [
         (pattern_re, description) for pattern_re, description in DANGEROUS_PATTERNS_COMPILED if description in only
     ]

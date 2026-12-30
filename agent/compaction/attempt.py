@@ -1492,12 +1492,13 @@ class CompactionWindowMixin:
 
     def _take_prepared_summary(
         self, messages: list[dict[str, Any]], compress_start: int, *, fresh: bool, provider_context: bool,
+        overflow_window: Optional[int] = None,
     ) -> Optional[PreparedSummary]:
-        """The summary prepared in the background for this window, which an automatic compaction or a plain
-        manual ``/compress`` splices at ITS boundary; every newer message stays outside the summary, in the
-        tail. ``fresh`` compactions (a focus topic, ``/compress here N``, overflow recovery, memory-provider
-        context) summarize anew, and once a memory provider supplies context no further summaries are
-        prepared (each would be thrown away)."""
+        """The summary prepared in the background for this window, which an automatic compaction, a plain
+        manual ``/compress``, or an overflow recovery (when the spliced transcript fits strictly below
+        ``overflow_window``) splices at ITS boundary; every newer message stays outside the summary, in the
+        tail. ``fresh`` compactions (a focus topic, ``/compress here N``, memory-provider context) summarize
+        anew, and once a memory provider supplies context no further summaries are prepared."""
         if self.prepared_compaction is None:
             return None
         self.prepared_compaction.restore(self)  # a summary the session's previous agent saved when it closed
@@ -1511,6 +1512,12 @@ class CompactionWindowMixin:
             # leading assistant(tool_calls)/tool rows ahead of that user turn with no visible
             # non-system head. Fall back to a fresh summary over the extended window (#121880).
             return None
+        if prepared is not None and isinstance(overflow_window, int) and overflow_window > 0:
+            from agent.model_metadata import estimate_messages_tokens_rough
+
+            spliced = [*messages[:compress_start], {"role": "user", "content": prepared.summary}, *messages[prepared.compress_end:]]
+            if estimate_messages_tokens_rough(spliced) >= overflow_window:
+                return None
         return prepared
 
     def _save_prepared_summary(self) -> None:

@@ -1,8 +1,9 @@
 """The auth-gate refusal for a disabled sign-in plugin names the config that disables it, and the command
-it prints edits that config even when ``hermes profile use`` made another profile sticky.
+it prints edits that config even when ``hermes profile use`` made another profile sticky, or the operator's shell
+exports the HERMES_HOME of another installation.
 
 The gate and the printed command both run as real processes: the command is typed into ``/bin/sh`` by an
-operator whose shell has no HERMES_HOME, with ``hermes`` on PATH being this checkout's CLI. Only the package
+operator with their own environment, with ``hermes`` on PATH being this checkout's CLI. Only the package
 worker is replaced: it would download a runtime into each temporary home, so ``_CLI`` commits the selection
 the worker was handed to the home that selection names.
 """
@@ -17,7 +18,7 @@ import pytest
 
 import hermes_yaml as yaml
 
-pytestmark = pytest.mark.platforms("linux", "macos")  # runs the printed line through /bin/sh
+_POSIX = pytest.mark.platforms("linux", "macos")  # runs the printed line through /bin/sh
 
 _REPO = Path(__file__).resolve().parents[2]
 _GATE = """
@@ -53,13 +54,14 @@ _HOMES = {
     "named-under-custom-root": "team's hermes/profiles/work",
     "nested-custom-home": ".hermes/team",
 }
+_DECOY = "other install"  # the installation the operator's shell points at
 
 
 @pytest.fixture
 def operator(tmp_path):
-    """HOME with the plugin disabled in every home, and profile ``other`` sticky in both roots."""
+    """HOME with the plugin disabled in every home, and profile ``other`` sticky in every root."""
     user = tmp_path / "user"
-    for root in (".hermes", "team's hermes"):
+    for root in (".hermes", "team's hermes", _DECOY):
         for home in (root, f"{root}/profiles/work", f"{root}/profiles/other"):
             (user / home).mkdir(parents=True)
         (user / root / "active_profile").write_text("other\n", encoding="utf-8")
@@ -74,7 +76,8 @@ def operator(tmp_path):
 
 
 def _configs(user: Path) -> list[str]:
-    return [*_HOMES.values(), ".hermes/profiles/other", "team's hermes/profiles/other"]
+    return [*_HOMES.values(), ".hermes/profiles/other", "team's hermes/profiles/other",
+            _DECOY, f"{_DECOY}/profiles/work", f"{_DECOY}/profiles/other"]
 
 
 def _run(argv, user: Path, **extra) -> subprocess.CompletedProcess:
@@ -89,24 +92,28 @@ def _gate(user: Path, home: Path) -> subprocess.CompletedProcess:
                 HERMES_DASHBOARD_OAUTH_CLIENT_ID="agent:test-instance")
 
 
-@pytest.mark.parametrize("launch", _HOMES)
-def test_the_printed_command_re_enables_the_plugin_in_the_refused_home(operator, launch):
+@_POSIX
+@pytest.mark.parametrize(("launch", "shell_home"), [
+    *((launch, _DECOY) for launch in _HOMES), ("named", None), ("default", None),
+    ("default", f"{_DECOY}/profiles/work")])
+def test_the_printed_command_re_enables_the_plugin_in_the_refused_home(operator, launch, shell_home):
     home = operator / _HOMES[launch]
     refused = _gate(operator, home)
 
     assert "GATE PASSED" not in refused.stdout and refused.returncode != 0
     assert f"plugins.disabled in {home / 'config.yaml'}" in refused.stderr
     command = re.search(r"`([^`]*plugins enable dashboard_auth/nous)`", refused.stderr).group(1)
-    done = _run(["/bin/sh", "-c", command], operator)
+    before = {name: (operator / name / "config.yaml").read_bytes() for name in _configs(operator)}
+    done = _run(["/bin/sh", "-c", command], operator,
+                **({"HERMES_HOME": str(operator / shell_home)} if shell_home else {}))
 
     assert done.returncode == 0, (command, done.stdout, done.stderr)
-    enabled = [name for name in _configs(operator)
-               if "dashboard_auth/nous" not in (yaml.safe_load((operator / name / "config.yaml").read_text(
-                   encoding="utf-8")).get("plugins", {}).get("disabled") or [])]
-    assert enabled == [_HOMES[launch]], command
+    changed = [name for name, old in before.items() if (operator / name / "config.yaml").read_bytes() != old]
+    assert changed == [_HOMES[launch]], command
     assert "GATE PASSED" in _gate(operator, home).stdout
 
 
+@_POSIX
 def test_a_list_the_administrator_pins_is_not_answered_with_a_command_that_would_be_refused(operator):
     (operator / "managed").mkdir()
     (operator / "managed" / "config.yaml").write_text(yaml.safe_dump(_DISABLED), encoding="utf-8")
@@ -118,6 +125,7 @@ def test_a_list_the_administrator_pins_is_not_answered_with_a_command_that_would
     assert "plugins enable dashboard_auth/nous" not in refused.stderr
 
 
+@_POSIX
 def test_the_disabled_password_plugin_hint_is_pinned_too(operator):
     home = operator / ".hermes/profiles/work"
     (home / "config.yaml").write_text(yaml.safe_dump({
@@ -126,5 +134,33 @@ def test_the_disabled_password_plugin_hint_is_pinned_too(operator):
 
     refused = _gate(operator, home)
 
-    assert "`hermes -p work plugins enable basic`" in refused.stderr
+    assert f"`HERMES_HOME={shlex.quote(str(operator / '.hermes'))} hermes -p work plugins enable basic`" in refused.stderr
     assert str(home / "config.yaml") in refused.stderr
+
+
+def test_the_powershell_command_pins_the_root_and_puts_the_session_value_back():
+    from hermes_cli.web_server import _command_for_home
+
+    line = _command_for_home(Path("C:/team's hermes/profiles/work"), "plugins enable x", powershell=True)
+
+    pin, restore = line.index("$env:HERMES_HOME='"), line.index("finally { $env:HERMES_HOME = $was }")
+    assert line.startswith("& { $was = $env:HERMES_HOME; try { ") and pin < restore
+    assert "team''s hermes'; hermes -p work plugins enable x }" in line
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("session", [None, "C:\\other install"])
+def test_powershell_runs_it_on_the_refused_home_and_keeps_the_session_value(tmp_path, session):
+    from hermes_cli.web_server import _command_for_home
+
+    root = tmp_path / "team's hermes"
+    line = _command_for_home(root / "profiles" / "work", "plugins enable x", powershell=True)
+    script = ("function hermes { [Console]::Out.WriteLine(\"$env:HERMES_HOME|$args\") }; " + line
+              + "; [Console]::Out.WriteLine(\"after=$env:HERMES_HOME set=$(Test-Path Env:HERMES_HOME)\")")
+    env = {k: v for k, v in os.environ.items() if k.upper() != "HERMES_HOME"} | (
+        {"HERMES_HOME": session} if session else {})
+    ran = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                         env=env, capture_output=True, text=True, timeout=60, check=True)
+
+    assert ran.stdout.splitlines() == [
+        f"{root}|-p work plugins enable x", f"after={session or ''} set={bool(session)}"]

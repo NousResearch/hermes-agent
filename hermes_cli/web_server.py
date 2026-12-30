@@ -1117,16 +1117,29 @@ def _active_config_path() -> Path:
 
 
 def _plugin_enable_step(key: str) -> str:
-    """How to turn plugin *key* back on for this process's own home. The command names that home: a bare
-    ``hermes`` follows the sticky ``hermes profile use`` profile and would edit another config."""
+    """How to turn plugin *key* back on for this process's own home."""
     from hermes_cli.config_store import managed_key_refusal
-    from hermes_cli.gateway_migrate_backends_plan import hermes_command
     from hermes_constants import get_hermes_home
 
     if refusal := managed_key_refusal("plugins.disabled", "change"):
         return refusal
-    hermes = hermes_command(str(get_hermes_home()), powershell=sys.platform == "win32")
-    return f"Run `{hermes} plugins enable {key}`, then restart this gateway or dashboard."
+    command = _command_for_home(get_hermes_home(), f"plugins enable {key}", powershell=sys.platform == "win32")
+    return f"Run `{command}`, then restart this gateway or dashboard."
+
+
+def _command_for_home(home: Path, args: str, *, powershell: bool) -> str:
+    """``hermes ARGS`` that acts on *home* from any shell. The profile is named because a bare ``hermes``
+    follows the sticky ``hermes profile use`` one, and the root is pinned even when it is the standard one:
+    ``-p`` resolves against the HERMES_HOME the operator's shell may export for another installation.
+    PowerShell has no per-command environment, so that form puts the session's value back."""
+    from hermes_cli.gateway_migrate_backends_plan import pin_hermes_home
+    from hermes_constants import profile_layout_name, profile_layout_root
+
+    command = pin_hermes_home(
+        profile_layout_root(home), f"hermes -p {profile_layout_name(home) or 'default'} {args}", powershell=powershell)
+    if not powershell:
+        return command
+    return f"& {{ $was = $env:HERMES_HOME; try {{ {command} }} finally {{ $env:HERMES_HOME = $was }} }}"
 
 
 def _disabled_sign_in_plugins() -> list[str]:

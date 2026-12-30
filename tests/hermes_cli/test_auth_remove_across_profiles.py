@@ -243,3 +243,228 @@ def test_auth_add_in_the_default_profile_lifts_its_own_marker_without_a_note(hom
 
     assert "stays removed" not in capsys.readouterr().out
     assert is_source_suppressed("anthropic", "claude_code") is False
+
+
+# ── Accounts added one by one share a source name; removing one says nothing about the others ──
+
+
+def _codex(token: str) -> dict:
+    return {"tokens": {"access_token": f"tok-TEST-{token}", "refresh_token": f"tok-TEST-{token}-r"}}
+
+
+def _codex_row(row_id: str, source: str = "manual:device_code", priority: int = 0) -> dict:
+    return _row(row_id, source, auth_type="oauth", refresh_token=f"tok-TEST-{row_id}-r", priority=priority)
+
+
+def _codex_runtime_key() -> str:
+    from hermes_cli.auth import resolve_codex_runtime_credentials
+    return resolve_codex_runtime_credentials(refresh_if_expiring=False)["api_key"]
+
+
+def _remove(provider: str, target: str) -> None:
+    from hermes_cli.auth_commands import auth_remove_command
+    auth_remove_command(SimpleNamespace(provider=provider, target=target))
+
+
+def _saved(path: Path) -> dict:
+    return json.loads((path / "auth.json").read_text())
+
+
+def test_removing_a_profiles_added_codex_account_gives_back_the_default_profiles_logins(homes):
+    _store(homes.root, providers={"openai-codex": _codex("main")},
+           pool={"openai-codex": [_codex_row("main", "device_code"), _codex_row("team", priority=1)]})
+    _store(homes.profile, pool={"openai-codex": [_codex_row("own")]})
+    assert _pool_ids("openai-codex") == ["own"]
+
+    _remove("openai-codex", "own")
+
+    assert _pool_ids("openai-codex") == ["main", "team"]
+    assert _codex_runtime_key() == "tok-TEST-main"
+
+
+def test_a_codex_marker_pair_from_an_older_version_does_not_hide_the_default_profiles_logins(homes):
+    _store(homes.root, providers={"openai-codex": _codex("main")},
+           pool={"openai-codex": [_codex_row("main", "device_code"), _codex_row("team", priority=1)]})
+    _store(homes.profile, removed={"openai-codex": ["device_code", "manual:device_code"]})
+
+    assert _pool_ids("openai-codex") == ["main", "team"]
+    assert _codex_runtime_key() == "tok-TEST-main"
+
+
+@pytest.mark.parametrize("earlier", [None, {"openai-codex": ["device_code", "manual:device_code"]}])
+def test_removing_the_borrowed_codex_sign_in_itself_still_holds(homes, earlier):
+    from hermes_cli.auth import AuthError
+
+    _store(homes.root, providers={"openai-codex": _codex("main")},
+           pool={"openai-codex": [_codex_row("main", "device_code")]})
+    _store(homes.profile, removed=earlier)
+
+    _remove("openai-codex", "main")
+
+    assert _pool_ids("openai-codex") == []
+    with pytest.raises(AuthError):
+        _codex_runtime_key()
+
+
+def test_removing_an_added_codex_account_after_the_borrowed_sign_in_does_not_bring_the_sign_in_back(homes):
+    from hermes_cli.auth import AuthError
+
+    _store(homes.root, providers={"openai-codex": _codex("main")},
+           pool={"openai-codex": [_codex_row("main", "device_code")]})
+    _store(homes.profile, removed={"openai-codex": ["device_code"]}, pool={"openai-codex": [_codex_row("own")]})
+
+    _remove("openai-codex", "own")
+
+    assert _pool_ids("openai-codex") == []
+    with pytest.raises(AuthError):
+        _codex_runtime_key()
+
+
+@pytest.mark.parametrize("sign_in, kept", [("other", True), ("own", False)])
+def test_removing_an_added_codex_account_clears_the_profiles_sign_in_only_when_it_is_the_same_login(
+        homes, sign_in, kept):
+    _store(homes.root)
+    _store(homes.profile, providers={"openai-codex": _codex(sign_in)}, pool={"openai-codex": [_codex_row("own")]})
+
+    _remove("openai-codex", "own")
+
+    assert ("openai-codex" in _saved(homes.profile)["providers"]) is kept
+    assert "own" not in _pool_ids("openai-codex")
+
+
+# ── A removed machine-wide login is not read from its file either ──
+
+
+@pytest.fixture()
+def login_files(homes, tmp_path, monkeypatch):
+    """Valid Claude Code and Qwen CLI logins on this computer; the profile is set up for either provider."""
+    import agent.anthropic_credentials as creds_mod
+
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(creds_mod, "_read_claude_code_credentials_from_keychain", lambda: None)
+    later = 4102444800000
+    for name, payload in {
+        ".claude/.credentials.json": {"claudeAiOauth": {
+            "accessToken": "sk-ant-oat01-TEST", "refreshToken": "tok-TEST-r", "expiresAt": later}},
+        ".qwen/oauth_creds.json": {"access_token": "tok-TEST-qwen", "refresh_token": "tok-TEST-r", "expiry_date": later},
+    }.items():
+        (tmp_path / name).parent.mkdir()
+        (tmp_path / name).write_text(json.dumps(payload))
+    return homes
+
+
+_MACHINE_LOGINS = [("anthropic", "claude_code", "sk-ant-oat01-TEST"), ("qwen-oauth", "qwen-cli", "tok-TEST-qwen")]
+
+
+@pytest.mark.parametrize("removed_in", ["root", "profile"])
+@pytest.mark.parametrize("provider, source, token", _MACHINE_LOGINS)
+def test_runtime_does_not_read_a_removed_machine_wide_login_from_its_file(
+        login_files, provider, source, token, removed_in):
+    from hermes_cli.auth import AuthError
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    (login_files.profile / "config.yaml").write_text(f"model:\n  provider: {provider}\n")
+    _store(login_files.root)
+    _store(login_files.profile)
+    assert resolve_runtime_provider(requested=provider)["api_key"] == token
+
+    _store(login_files.profile)
+    _store(getattr(login_files, removed_in), removed={provider: [source]})
+
+    with pytest.raises(AuthError):
+        resolve_runtime_provider(requested=provider)
+
+
+def test_a_running_session_stops_using_the_claude_code_login_once_it_is_removed(login_files):
+    from agent.credential_pool import load_pool
+
+    (login_files.profile / "config.yaml").write_text("model:\n  provider: anthropic\n")
+    _store(login_files.root)
+    _store(login_files.profile)
+    session = load_pool("anthropic")
+    assert session.select().source == "claude_code"
+
+    _store(login_files.root, removed={"anthropic": ["claude_code"]})
+
+    assert session.select() is None
+
+
+@pytest.mark.parametrize("exit_code, linked", [(0, True), (1, False)])
+def test_signing_in_to_claude_code_again_from_setup_lifts_the_profiles_removal(
+        login_files, monkeypatch, exit_code, linked):
+    import agent.anthropic_credentials as creds_mod
+
+    _store(login_files.root)
+    _store(login_files.profile, removed={"anthropic": ["claude_code"]})
+    monkeypatch.setattr("agent.anthropic_adapter.find_claude_code_cli", lambda _: "claude")
+    monkeypatch.setattr(creds_mod.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=exit_code))
+
+    assert creds_mod.run_oauth_setup_token() == ("sk-ant-oat01-TEST" if linked else None)
+    assert (creds_mod.read_claude_code_credentials() is not None) is linked
+
+
+# ── A profile that sees only part of the default profile's pool ──
+
+
+def _root_order(homes, provider: str) -> list[str]:
+    rows = _saved(homes.root)["credential_pool"][provider]
+    assert sorted(row["priority"] for row in rows) == list(range(len(rows)))
+    return [row["id"] for row in sorted(rows, key=lambda row: row["priority"])]
+
+
+def _round_robin(homes) -> None:
+    (homes.profile / "config.yaml").write_text("credential_pool_strategies:\n  openai-codex: round_robin\n")
+    from agent.credential_pool import load_pool
+    assert load_pool("openai-codex").select().id == "b"
+
+
+def _move_last_first(homes) -> None:
+    from agent.credential_pool import load_pool
+    load_pool("openai-codex").move_entry("c", 0)
+
+
+@pytest.mark.parametrize("act, order", [
+    (_round_robin, ["a", "c", "b"]),
+    (_move_last_first, ["a", "c", "b"]),
+    (lambda homes: _remove("openai-codex", "b"), ["a", "b", "c"]),
+])
+def test_a_profile_that_removed_a_row_reorders_only_the_rows_it_sees(homes, act, order):
+    _store(homes.root, pool={"openai-codex": [
+        _codex_row("a", "device_code"), _codex_row("b", priority=1), _codex_row("c", priority=2)]})
+    _store(homes.profile, removed={"openai-codex": ["device_code"]})
+
+    act(homes)
+
+    assert _root_order(homes, "openai-codex") == order
+
+
+def test_loading_a_partly_removed_pool_leaves_the_default_profiles_order_alone(homes):
+    _store(homes.root, pool={"anthropic": [
+        _row("a", "hermes_pkce", auth_type="oauth", refresh_token="tok-TEST-r"),
+        _row("b", "manual:hermes_pkce", auth_type="oauth", refresh_token="tok-TEST-r2", priority=1)]})
+    _store(homes.profile, removed={"anthropic": ["hermes_pkce"]})
+
+    assert _pool_ids("anthropic") == ["b"]
+    assert _root_order(homes, "anthropic") == ["a", "b"]
+
+
+def test_a_session_that_loaded_a_key_before_its_removal_does_not_save_it_back(homes):
+    from agent.credential_pool import load_pool
+
+    _store(homes.root, pool={"openrouter": [_row("r0", "env:OPENROUTER_API_KEY"), _row("r1", "manual", priority=1)]})
+    _store(homes.profile)
+    session = load_pool("openrouter")
+    _remove("openrouter", "r0")
+
+    session.reset_status("r1")
+
+    assert _pool_ids("openrouter") == ["r1"]
+
+
+def test_removing_a_borrowed_pasted_key_keeps_it_removed_next_to_a_borrowed_env_key(homes):
+    _store(homes.root, pool={"openrouter": [_row("r0", "env:OPENROUTER_API_KEY"), _row("r1", "manual", priority=1)]})
+    _store(homes.profile)
+
+    _remove("openrouter", "r1")
+
+    assert _pool_ids("openrouter") == ["r0"]

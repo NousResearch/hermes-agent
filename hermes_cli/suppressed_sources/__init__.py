@@ -9,6 +9,8 @@ from hermes_cli.suppressed_sources.across_profiles import (
     borrowable_store,
     in_force,
     may_borrow_state,
+    without_removed,
 )
 
-__all__ = ["MACHINE_LOGIN_SOURCES", "borrowable_rows", "borrowable_store", "in_force", "may_borrow_state"]
+__all__ = ["MACHINE_LOGIN_SOURCES", "borrowable_rows", "borrowable_store", "in_force", "may_borrow_state",
+           "without_removed"]

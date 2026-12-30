@@ -36,7 +36,7 @@ from hermes_constants import OPENROUTER_BASE_URL, display_hermes_home, hermes_ho
 from agent.credential_persistence import sanitize_borrowed_credential_payload
 from hermes_cli.auth_store_paths import _resolved_key, open_lock_file, same_dir, store_lock_path
 from hermes_cli.auth_store_read import read_store_text
-from hermes_cli.suppressed_sources import borrowable_rows, in_force, may_borrow_state
+from hermes_cli.suppressed_sources import borrowable_rows, in_force, may_borrow_state, without_removed
 from utils import atomic_json_write, env_float, file_cache_version, is_truthy_value
 from hermes_cli.auth_zai_kimi import (
     ZAI_ENDPOINTS, detect_zai_endpoint)
@@ -1101,7 +1101,7 @@ def write_credential_pool(
                 status_cleared=e.get("id") in status_cleared,
             )
             if isinstance(e, dict) else e
-            for e in sanitized]
+            for e in without_removed(auth_store, provider_id, sanitized, existing_by_id)]
         for disk_entry in existing_list:
             disk_id = disk_entry.get("id") if isinstance(disk_entry, dict) else None
             if disk_id and disk_id not in new_ids and disk_id not in removed:

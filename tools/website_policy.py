@@ -31,6 +31,10 @@ _cached_policy_path: Optional[str] = None
 _cached_policy_time: float = 0.0
 # Per config path (one process serves many profiles) and never expired: used only when a reload fails.
 _last_good_policies: dict[str, dict[str, Any]] = {}
+# The managed config read last, ``${VAR}`` refs unexpanded (each profile expands its own). Kept apart from the
+# policies above so a profile's own edits apply while that file is broken.
+_last_managed_layer: dict[str, Any] = {}
+_managed_layer_lock = threading.Lock()  # one read+store at a time: a slow older read must not be stored last
 
 
 def _fresh_cached_policy(resolved_path: str, now: float) -> Optional[dict[str, Any]]:
@@ -80,9 +84,40 @@ def _require_mapping(value: Any, label: str) -> dict[str, Any]:
     return value or {}
 
 
+def _blocklist_section(config: dict[str, Any]) -> dict[str, Any]:
+    security = _require_mapping(config.get("security", {}), "security")
+    website_blocklist = _require_mapping(security.get("website_blocklist", {}), "security.website_blocklist")
+    return {**_DEFAULT_WEBSITE_BLOCKLIST, **website_blocklist}
+
+
+def _expand_layer(layer: dict[str, Any]) -> dict[str, Any]:
+    if not layer:
+        return {}
+    from hermes_cli.config import expand_config_refs  # health: allow PLC0415 -- only a managed install needs the config stack here
+
+    return expand_config_refs(layer)
+
+
+def _read_managed_layer() -> dict[str, Any]:
+    """The managed config.yaml, or the version this process read last when that file can't be read."""
+    global _last_managed_layer
+    with _managed_layer_lock:
+        try:
+            layer = apply_managed_overlay({}, strict=True, expand=False)
+            managed = _expand_layer(layer)
+        except Exception:
+            logger.warning("Managed config error (keeping the managed website blocklist read last, if any)", exc_info=True)
+            return _expand_layer(_last_managed_layer)
+        _policy_fields(_blocklist_section(managed))  # a wrong type fails the load here and is never kept
+        _last_managed_layer = layer
+        return managed
+
+
 def _load_policy_config(config_path: Path) -> dict[str, Any]:
     from hermes_cli.config_backend import config_exists, read_config_doc
 
+    # Before the profile's file, so that rules the administrator takes out are gone even while that file is broken.
+    managed = _read_managed_layer()
     try:
         import hermes_yaml as yaml
     except ImportError:
@@ -96,10 +131,11 @@ def _load_policy_config(config_path: Path) -> dict[str, Any]:
         raise WebsitePolicyError(f"Failed to read config file {config_path}: {exc}") from exc
     if not isinstance(config, dict):
         raise WebsitePolicyError("config root must be a mapping")
-    config = apply_managed_overlay(config)
-    security = _require_mapping(config.get("security", {}), "security")
-    website_blocklist = _require_mapping(security.get("website_blocklist", {}), "security.website_blocklist")
-    return {**_DEFAULT_WEBSITE_BLOCKLIST, **website_blocklist}
+    if managed:
+        from hermes_cli.config import _deep_merge  # health: allow PLC0415 -- only a managed install needs the config stack here
+
+        config = _deep_merge(config, managed)
+    return _blocklist_section(config)
 
 
 def _require_type(policy: dict[str, Any], key: str, kind: type, default: Any) -> Any:
@@ -111,6 +147,12 @@ def _require_type(policy: dict[str, Any], key: str, kind: type, default: Any) ->
         kind_name = "boolean" if kind is bool else "list"
         raise WebsitePolicyError(f"security.website_blocklist.{key} must be a {kind_name}")
     return value
+
+
+def _policy_fields(policy: dict[str, Any]) -> tuple[list[Any], list[Any], bool]:
+    """``(domains, shared_files, enabled)``, each checked for its type."""
+    return (_require_type(policy, "domains", list, []), _require_type(policy, "shared_files", list, []),
+            _require_type(policy, "enabled", bool, True))
 
 
 def load_website_blocklist(config_path: Optional[Path] = None) -> dict[str, Any]:
@@ -125,11 +167,8 @@ def load_website_blocklist(config_path: Optional[Path] = None) -> dict[str, Any]
         if cached is not None:
             return cached
     config_path = config_path or default_path
-    policy = _load_policy_config(config_path)
-    domains = map(_normalize_rule, _require_type(policy, "domains", list, []))
-    pairs: list[tuple[str, str]] = [(p, "config") for p in domains if p]
-    shared_files = _require_type(policy, "shared_files", list, [])
-    enabled = _require_type(policy, "enabled", bool, True)
+    domains, shared_files, enabled = _policy_fields(_load_policy_config(config_path))
+    pairs: list[tuple[str, str]] = [(p, "config") for p in map(_normalize_rule, domains) if p]
     for shared_file in shared_files:
         if not isinstance(shared_file, str) or not shared_file.strip():
             continue

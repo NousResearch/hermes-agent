@@ -1344,11 +1344,20 @@ class _UnresolvedMcpEnvError(ValueError):
 
 
 def _unset_launch_refs(config: dict) -> list[str]:
-    """``${VAR}`` references in a stdio server's ``command`` / ``args`` / ``cwd`` that nothing fills in."""
+    """``${VAR}`` references in a stdio server's ``command`` / ``args`` / ``cwd`` that nothing fills in.
+
+    Two shapes are not ours to judge: a name the entry's own ``env`` supplies (``mcp-remote`` expands
+    those itself, the documented way to pass it a header), and the arguments of a shell, whose
+    ``${x}`` is script syntax."""
+    from hermes_cli.mcp_security import _SHELL_INTERPRETERS, _token_basename  # health: allow PLC0415 -- lazy like the validator import in _suspicious_mcp_issues
     args = config.get("args")
-    values = [config.get("command"), config.get("cwd"), *(args if isinstance(args, list) else [])]
+    args = args if isinstance(args, list) else []
+    in_shell = any(_token_basename(str(word)) in _SHELL_INTERPRETERS for word in (config.get("command") or "", *args))
+    values = [config.get("command"), config.get("cwd"), *(() if in_shell else args)]
+    supplied = {key for key, value in (config.get("env") or {}).items() if not getattr(value, "unset_ref", False)}
     return [match.group(1) for value in values if isinstance(value, _RenderedStr) and value.missed
-            for match in _ENV_VAR_PATTERN.finditer(value)]
+            for match in _ENV_VAR_PATTERN.finditer(value)
+            if (name := _env_ref_name(match.group(1))) not in supplied and re.fullmatch(r"[A-Za-z_]\w*", name)]
 
 
 def _require_rendered(server_name: str, config: dict) -> dict:

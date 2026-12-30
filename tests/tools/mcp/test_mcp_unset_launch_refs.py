@@ -31,3 +31,13 @@ def test_unset_reference_is_named_and_the_server_is_not_started(hermes_home, tmp
     error, argv = _launch(tmp_path, args, **extra)
     assert argv is None
     assert "MCP_LAUNCH_UNSET" in error and "not set" in error
+
+
+@pytest.mark.parametrize("args, extra", [
+    (["--header", "Authorization:${MCP_LAUNCH_UNSET}"], {"env": {"MCP_LAUNCH_UNSET": "Bearer x"}}),  # mcp-remote
+    (["sh", "-c", "for f in a; do echo ${f}; done"], {}),
+    (["${MCP_LAUNCH_UNSET:-fallback}"], {}),
+])
+def test_a_reference_the_child_expands_itself_still_launches(hermes_home, tmp_path, monkeypatch, args, extra) -> None:
+    monkeypatch.delenv("MCP_LAUNCH_UNSET", raising=False)
+    assert _launch(tmp_path, args, **extra)[1] == " ".join(args)

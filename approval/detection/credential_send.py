@@ -53,8 +53,9 @@ _REDIRECT_RE = (r'(?:(?:<<<|<>|<(?!<)|&?>>?\|?)[^\S\n]*+|[<>]&\s*+)'
 _REDIRECTS_RE = re.compile(rf'(?<!<){_REDIRECT_RE}(?:[^\S\n]*+\d*+{_REDIRECT_RE})*+')
 _ONE_REDIRECT_RE = re.compile(_REDIRECT_RE)
 # socat opens an address as a file when a `/` comes before the first `:` or `,` (a bare name counts here too). What `>`
-# names is written, not sent, and what follows a `)` is not socat's (`X=$(socat ...) next`).
-_SOCAT_PATH_RE = re.compile(r'>[^\S\n]*+[^\s<>]*+|\)[^\n]*+|(?<=\s)(?P<path>[^\s:,<>]++)')
+# names is written, not sent. A `)` at the end of a word closes the `$(` or `(` around this socat, and what follows is not
+# socat's (`X=$(socat ... -) next`); any other `)` is part of a name (`/tmp/a(1)/f`).
+_SOCAT_PATH_RE = re.compile(r'>[^\S\n]*+[^\s<>)]*+|\)(?=[\s"\']|$)[^\n]*+|(?<=\s)(?P<path>(?:[^\s:,<>)]|\)(?![\s"\']|$))++)')
 # A file read in a substitution supplies a host or a device (`TCP:$(grep HOST .env):80`). Parentheses pair three deep; an
 # open one takes the rest of the line.
 _PARENS_RE = r'\((?:[^()\n]|\((?:[^()\n]|\([^()\n]*+\))*+\))*+(?:\)|[^\n]*+)'

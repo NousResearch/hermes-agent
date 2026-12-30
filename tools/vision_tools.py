@@ -447,7 +447,7 @@ def _flatten_transparency(img):
     """
     rgba = img.convert("RGBA")
     alpha = rgba.getchannel("A")
-    cutoff = alpha.getextrema()[1] // 2  # relative, so a picture that is faint all over still counts
+    cutoff = alpha.getextrema()[1] // 4  # relative, so a picture that is faint all over still counts
     tones = rgba.convert("L").histogram(alpha.point(lambda a: 255 if a > cutoff else 0))
     # White first: it wins a tie, and matches how most viewers show a document.
     shade = min((255, 0, 128), key=lambda s: sum(tones[max(s - 48, 0):s + 49]))

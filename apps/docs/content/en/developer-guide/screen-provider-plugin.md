@@ -7,6 +7,10 @@ description: "How to serve a profile's Bot Screen from a plugin instead of the c
 
 # Bot Screen Provider Plugins
 
+:::caution[Not covered by the Python SDK yet]
+`hermes_sdk` does not cover `ctx.register_screen_provider` yet. The catalog deadline applies to plugins that use it too: starting January 31, 2027, plugin catalog CI rejects Python plugins that do not use the [Python SDK](./plugins/sdk-guide.md). If your plugin needs this API, [ask for a seam now](./plugins/sdk-guide.md#outside-the-current-sdk).
+:::
+
 A **Bot Screen provider** supplies the desktop behind a profile's [Bot Screen](../user-guide/features/bot-screen.md):
 the Screen pane, the `/api/display/ws` viewer, Take Over / Hand Back, and the agent's own pause. Core
 normally serves it as a headless Xfce desktop on a Linux gateway host (or inside the profile's terminal

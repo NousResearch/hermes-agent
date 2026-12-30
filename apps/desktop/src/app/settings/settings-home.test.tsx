@@ -16,6 +16,8 @@ import { $activeGatewayProfile } from '@/store/profile'
 import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
+import { agentSettingsPage } from '../agent-settings/agent-page-route'
+
 import type * as PluginSettingsModule from './plugin-settings'
 import { redesignSettingsLabels } from './redesign-navigation'
 import { redesignNavigationCopy } from './redesign-navigation-copy'
@@ -141,16 +143,13 @@ describe('the full-page Settings home (HADESK-440)', () => {
     expect(params.get('tab')).toBe(tab)
   })
 
-  it.each(['Settings home', 'Advanced'])('opens Chat behavior and attachments from %s', async source => {
+  it('opens Chat behavior and attachments from Advanced', async () => {
     vi.mocked(window.hermesDesktop.api).mockImplementation(async ({ path }) =>
       path === '/api/config/schema' ? { fields: {} } : {}
     )
     renderSettings('/settings')
 
-    if (source === 'Advanced') {
-      fireEvent.click(within(home()).getByRole('button', { name: /^Advanced/ }))
-    }
-
+    fireEvent.click(within(home()).getByRole('button', { name: /^Advanced/ }))
     fireEvent.click(await screen.findByText(en.settings.sections.chat))
 
     expect(location().params.get('tab')).toBe('config:chat')
@@ -171,6 +170,27 @@ describe('the full-page Settings home (HADESK-440)', () => {
     expect(params.get('agentProfile')).toBe('research')
     expect(params.get('connection')).toBe('studio-mac')
     expect(params.get('panel')).toBe('settings')
+  })
+
+  it.each([
+    ['Chat', 'chat'],
+    ['Voice', 'voice'],
+    ['Safety & Approvals', 'safety'],
+    ['Memory & Context', 'memory'],
+    ['Browser & Logins', 'browser']
+  ])('opens the full %s page of the agent in use, on the machine in use', (label, section) => {
+    $activeGatewayProfile.set('research')
+    $connection.set({ connectionId: 'studio-mac' } as HermesConnection)
+    renderSettings('/settings')
+
+    const group = within(home()).getByRole('heading', { name: 'Settings for research' }).closest('section')!
+    fireEvent.click(within(group).getByRole('button', { name: new RegExp(`^${label}`) }))
+
+    const { pathname, params } = location()
+    expect(pathname).toBe('/settings')
+    expect(params.get('agentProfile')).toBe('research')
+    expect(params.get('connection')).toBe('studio-mac')
+    expect(agentSettingsPage(params)).toEqual({ kind: 'legacy', section })
   })
 
   it('names Backup & Transfer as Backup on a Hermes Cloud-served Webapp, and opens its tab', () => {

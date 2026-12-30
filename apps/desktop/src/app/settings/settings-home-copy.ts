@@ -6,6 +6,10 @@ export type SettingsHomeRowId =
   | 'billing'
   | 'usage'
   | 'chat'
+  | 'voice'
+  | 'safety'
+  | 'memory'
+  | 'browser'
   | 'sessions'
   | 'models'
   | 'backup'
@@ -38,6 +42,8 @@ export interface SettingsHomeCopy {
   }
   sections: {
     account: { title: string; description: string }
+    /** Named after the agent in use. */
+    agent: { title: (agent: string) => string; description: string }
     models: { title: string; description: string }
     look: { title: string; description: string }
     computers: { title: string; description: string }
@@ -67,6 +73,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
         title: 'Your account and data',
         description: 'Who is signed in, your plan, what you have used, and your past chats.'
       },
+      agent: {
+        title: agent => `Settings for ${agent}`,
+        description: 'These belong to this agent only. Your other agents keep their own.'
+      },
       models: {
         title: 'Models',
         description: 'Choose the main model, backup fallbacks, subagents, and provider keys.'
@@ -89,6 +99,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       billing: 'Your Nous account, plan and billing',
       usage: 'How much AI you have used, by model and by agent',
       chat: 'Personality, time zone, reasoning blocks and attachments',
+      voice: 'Voice calls, voice input, and reading replies aloud',
+      safety: 'When it asks you first, how long it waits, checkpoints, and private web addresses',
+      memory: 'What it remembers, how much, and how it handles long chats',
+      browser: 'Saved logins, using your own browser, and private web addresses',
       sessions: 'Manage archived chats and set the starting folder for new chats',
       models: 'Main model, fallback chain, subagent delegation, and auxiliary models',
       backup: 'Back up your settings, or move them to another computer',
@@ -123,6 +137,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
         title: 'Votre compte et vos données',
         description: 'Qui est connecté, votre forfait, ce que vous avez utilisé et vos conversations passées.'
       },
+      agent: {
+        title: agent => `Réglages de ${agent}`,
+        description: 'Ils ne concernent que cet agent. Vos autres agents gardent les leurs.'
+      },
       models: {
         title: 'Modèles',
         description: 'Choisissez le modèle principal, les secours, les sous-agents et les clés.'
@@ -146,6 +164,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       billing: 'Votre compte Nous, votre forfait et votre facturation',
       usage: 'La quantité d’IA utilisée, par modèle et par agent',
       chat: 'Personnalité, fuseau horaire, blocs de raisonnement et pièces jointes',
+      voice: 'Appels vocaux, saisie vocale et lecture des réponses à voix haute',
+      safety: 'Quand il vous demande d’abord, combien de temps il attend, points de contrôle et adresses web privées',
+      memory: 'Ce qu’il retient, en quelle quantité, et comment il gère les longues discussions',
+      browser: 'Identifiants enregistrés, votre propre navigateur et adresses web privées',
       sessions: 'Gérer les discussions archivées et choisir le dossier de départ des nouvelles discussions',
       models: 'Modèle principal, chaîne de secours, délégation et modèles auxiliaires',
       backup: 'Sauvegardez vos réglages ou transférez-les vers un autre ordinateur',
@@ -180,6 +202,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
         title: 'Dein Konto und deine Daten',
         description: 'Wer angemeldet ist, dein Tarif, deine Nutzung und deine bisherigen Chats.'
       },
+      agent: {
+        title: agent => `Einstellungen für ${agent}`,
+        description: 'Sie gelten nur für diesen Agenten. Deine anderen Agenten behalten ihre eigenen.'
+      },
       models: {
         title: 'Modelle',
         description: 'Wähle Hauptmodell, Fallbacks, Subagenten und Anbieter-Schlüssel.'
@@ -202,6 +228,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       billing: 'Dein Nous-Konto, Tarif und Abrechnung',
       usage: 'Wie viel KI du genutzt hast, nach Modell und Agent',
       chat: 'Persönlichkeit, Zeitzone, Denkblöcke und Anhänge',
+      voice: 'Sprachanrufe, Spracheingabe und Vorlesen von Antworten',
+      safety: 'Wann er zuerst fragt, wie lange er wartet, Checkpoints und private Webadressen',
+      memory: 'Was er sich merkt, wie viel, und wie er mit langen Chats umgeht',
+      browser: 'Gespeicherte Logins, dein eigener Browser und private Webadressen',
       sessions: 'Archivierte Chats verwalten und den Startordner für neue Chats festlegen',
       models: 'Hauptmodell, Fallback-Kette, Subagenten-Delegation und Hilfsmodelle',
       backup: 'Sichere deine Einstellungen oder übertrage sie auf einen anderen Computer',
@@ -237,6 +267,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
         title: 'Tu cuenta y tus datos',
         description: 'Quién ha iniciado sesión, tu plan, lo que has usado y tus chats anteriores.'
       },
+      agent: {
+        title: agent => `Ajustes de ${agent}`,
+        description: 'Solo afectan a este agente. Tus otros agentes conservan los suyos.'
+      },
       models: {
         title: 'Modelos',
         description: 'Elige el modelo principal, respaldos, subagentes y claves de proveedores.'
@@ -260,6 +294,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       billing: 'Tu cuenta Nous, tu plan y tu facturación',
       usage: 'Cuánta IA has usado, por modelo y por agente',
       chat: 'Personalidad, zona horaria, bloques de razonamiento y archivos adjuntos',
+      voice: 'Llamadas de voz, entrada por voz y lectura de respuestas en voz alta',
+      safety: 'Cuándo te pregunta primero, cuánto espera, puntos de control y direcciones web privadas',
+      memory: 'Qué recuerda, cuánto y cómo maneja los chats largos',
+      browser: 'Inicios de sesión guardados, tu propio navegador y direcciones web privadas',
       sessions: 'Gestionar los chats archivados y elegir la carpeta inicial de los nuevos chats',
       models: 'Modelo principal, cadena de respaldo, delegación y modelos auxiliares',
       backup: 'Haz copia de seguridad de tus ajustes o muévelos a otro ordenador',
@@ -294,6 +332,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
         title: 'アカウントとデータ',
         description: 'サインインしているユーザー、プラン、使用量、過去のチャット。'
       },
+      agent: {
+        title: agent => `${agent} の設定`,
+        description: 'このエージェントだけの設定です。ほかのエージェントにはそれぞれの設定があります。'
+      },
       models: {
         title: 'モデル',
         description: 'メインモデル、フォールバック、サブエージェント、プロバイダーキーを設定します。'
@@ -316,6 +358,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       billing: 'Nous アカウント、プラン、請求',
       usage: 'モデル別・エージェント別の AI 使用量',
       chat: 'パーソナリティ、タイムゾーン、推論ブロック、添付ファイル',
+      voice: '音声通話、音声入力、返信の読み上げ',
+      safety: '先に確認するタイミング、待ち時間、チェックポイント、プライベートな Web アドレス',
+      memory: '記憶する内容と量、長いチャットの扱い方',
+      browser: '保存したログイン、自分のブラウザーの使用、プライベートな Web アドレス',
       sessions: 'アーカイブしたチャットの管理と新しいチャットの開始フォルダーの設定',
       models: 'メインモデル、フォールバック順序、サブエージェント、補助モデル',
       backup: '設定をバックアップしたり、別のコンピューターに移行できます',
@@ -348,6 +394,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
         title: '你的账户与数据',
         description: '谁已登录、你的套餐、你的用量，以及过去的对话。'
       },
+      agent: {
+        title: agent => `${agent} 的设置`,
+        description: '仅适用于此智能体。其他智能体保留各自的设置。'
+      },
       models: {
         title: '模型',
         description: '配置主模型、备用回退、子智能体和提供商密钥。'
@@ -370,6 +420,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       billing: '你的 Nous 账户、套餐和账单',
       usage: '你已使用的 AI 用量，按模型和智能体划分',
       chat: '个性、时区、推理过程和附件',
+      voice: '语音通话、语音输入和朗读回复',
+      safety: '何时先询问你、等待多久、检查点和私有网址',
+      memory: '记住什么、记住多少，以及如何处理长对话',
+      browser: '已保存的登录信息、使用你自己的浏览器和私有网址',
       sessions: '管理已归档的对话，设置新对话的起始文件夹',
       models: '主模型、回退链、子智能体委派与辅助模型',
       backup: '备份你的设置，或将其迁移到另一台计算机',
@@ -402,6 +456,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
         title: '你的帳戶與資料',
         description: '誰已登入、你的方案、你的用量，以及過去的對話。'
       },
+      agent: {
+        title: agent => `${agent} 的設定`,
+        description: '僅適用於此智慧體。其他智慧體保留各自的設定。'
+      },
       models: {
         title: '模型',
         description: '設定主模型、備用回退、子智慧體與供應商金鑰。'
@@ -424,6 +482,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       billing: '你的 Nous 帳戶、方案和帳單',
       usage: '你已使用的 AI 用量，依模型和智慧體劃分',
       chat: '個性、時區、推理過程和附件',
+      voice: '語音通話、語音輸入和朗讀回覆',
+      safety: '何時先詢問你、等待多久、檢查點和私人網址',
+      memory: '記住什麼、記住多少，以及如何處理長對話',
+      browser: '已儲存的登入資訊、使用你自己的瀏覽器和私人網址',
       sessions: '管理已封存的對話，設定新對話的起始資料夾',
       models: '主模型、回退鏈、子智慧體委派與輔助模型',
       backup: '備份你的設定，或將其移轉到另一台電腦',
@@ -458,6 +520,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
         title: 'Аккаунт и данные',
         description: 'Кто вошёл, ваш тариф, что вы использовали и прошлые чаты.'
       },
+      agent: {
+        title: agent => `Настройки: ${agent}`,
+        description: 'Относятся только к этому агенту. У остальных агентов свои настройки.'
+      },
       models: {
         title: 'Модели',
         description: 'Выберите основную модель, резервные модели, субагентов и ключи провайдеров.'
@@ -481,6 +547,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       billing: 'Ваш аккаунт Nous, тариф и оплата',
       usage: 'Сколько ИИ вы использовали, по моделям и агентам',
       chat: 'Личность, часовой пояс, блоки рассуждений и вложения',
+      voice: 'Голосовые звонки, голосовой ввод и чтение ответов вслух',
+      safety: 'Когда он сначала спрашивает, сколько ждёт, контрольные точки и частные веб-адреса',
+      memory: 'Что и сколько он запоминает и как ведёт длинные чаты',
+      browser: 'Сохранённые логины, ваш собственный браузер и частные веб-адреса',
       sessions: 'Управление архивом чатов и выбор начальной папки для новых чатов',
       models: 'Основная модель, цепочка резервов, делегирование и вспомогательные модели',
       backup: 'Создайте резервную копию настроек или перенесите их на другой компьютер',
@@ -514,6 +584,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
         title: 'حسابك وبياناتك',
         description: 'من سجّل الدخول، وخطتك، وما استخدمته، ومحادثاتك السابقة.'
       },
+      agent: {
+        title: agent => `إعدادات ${agent}`,
+        description: 'تخص هذا الوكيل فقط. يحتفظ وكلاؤك الآخرون بإعداداتهم.'
+      },
       models: {
         title: 'النماذج',
         description: 'اختر النموذج الرئيسي والنماذج البديلة والوكلاء الفرعيين ومفاتيح المزوّدين.'
@@ -528,8 +602,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       },
       help: {
         title: 'المساعدة والخيارات المتقدمة',
-        description:
-          'التحديثات والأدلة والخيارات للمستخدمين المتقدمين. معظم الناس لا يحتاجون إلى الخيارات المتقدمة أبدًا.'
+        description: 'التحديثات والأدلة والخيارات للمستخدمين المتقدمين. معظم الناس لا يحتاجون إلى الخيارات المتقدمة أبدًا.'
       }
     },
     modelsRowLabel: 'النماذج والبدائل',
@@ -537,6 +610,10 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       billing: 'حساب Nous وخطتك وفوترتك',
       usage: 'مقدار الذكاء الاصطناعي الذي استخدمته، حسب النموذج والوكيل',
       chat: 'الشخصية والمنطقة الزمنية وكتل الاستدلال والمرفقات',
+      voice: 'المكالمات الصوتية والإدخال الصوتي وقراءة الردود بصوت عالٍ',
+      safety: 'متى يسألك أولًا، وكم ينتظر، ونقاط الحفظ، وعناوين الويب الخاصة',
+      memory: 'ما الذي يتذكره، وكم، وكيف يتعامل مع المحادثات الطويلة',
+      browser: 'بيانات الدخول المحفوظة، واستخدام متصفحك، وعناوين الويب الخاصة',
       sessions: 'إدارة المحادثات المؤرشفة وتحديد مجلد البدء للمحادثات الجديدة',
       models: 'النموذج الرئيسي وسلسلة البدائل وتفويض الوكلاء الفرعيين والنماذج المساعدة',
       backup: 'احتفظ بنسخة احتياطية من إعداداتك أو انقلها إلى حاسوب آخر',

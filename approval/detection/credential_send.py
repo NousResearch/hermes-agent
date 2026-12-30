@@ -34,7 +34,9 @@ _NETCAT_SINK = rf'(?:\|&?|>\()\s*{_SINK_START_RE}{NETCAT_RE}'
 # Programs whose quoted argument is text to find or store, never a command: `rg 'id_rsa|nc ' docs/`.
 _TEXT_ARGUMENT_COMMAND_RE = re.compile(
     r'(?:\S*/)?(?:[ef]?grep|rg|ag|git(?:\s+(?:(?-i:-C)\s+\S+|--no-pager))*\s+(?:commit|log|tag|show))(?=\s)', re.IGNORECASE)
-_QUOTED_WORD_RE = re.compile(r'(?<=[\s=])(?:\'[^\']*+\'|"[^"]*+")(?=\s|$)')
+_QUOTED_WORD_RE = re.compile(r'(?:(?<=[\s=])|(?<=\s-[a-z])|(?<=\s-[a-z]{2}))(?:\'[^\']*+\'|"[^"]*+")(?=\s|$)', re.IGNORECASE)
+_SINGLE_QUOTED_RE = re.compile(r"'[^']*+'")
+_OPERATORS_AS_BLANKS = str.maketrans("|<>`", "    ")
 # Text in these runs, quoted or not: `git commit -m "$(ssh host '... | nc ...')"`.
 _SUBSTITUTION_RE = re.compile(r'[$<>]\(|`')
 # Text that makes the detection variants pair quotes wrongly: an escaped quote (they drop the backslash), a heredoc (an
@@ -77,17 +79,19 @@ def quotes_survive(command: str) -> bool:
     return _UNPAIRED_QUOTE_RE.search(command) is None
 
 
-def _without_quoted_pipes(text: str) -> str:
-    """*text* with every ``|`` blanked that is quoted text of a search or a commit message, not a pipe. Elsewhere a
-    quoted pipe may still run (``ssh host "cat .env | nc ..."``)."""
+def _without_quoted_operators(text: str) -> str:
+    """*text* with every pipe, redirect and backtick blanked that is quoted text of a search or a commit message.
+    Elsewhere a quoted one may still run (``ssh host "cat .env | nc ..."``)."""
     from approval.detection.patterns import _iter_shell_command_word_spans, _shell_command_segment
 
+    # Without a double quote anywhere, single quotes pair from left to right and nothing between them runs.
+    single_only = '"' not in text
     pieces, done = [], 0
     for start, _, _ in _iter_shell_command_word_spans(text):
         if start >= done and _TEXT_ARGUMENT_COMMAND_RE.match(text, start):
             segment = _shell_command_segment(text, start)
-            if _SUBSTITUTION_RE.search(segment) is None:
-                segment = _QUOTED_WORD_RE.sub(lambda word: word.group().replace("|", " "), segment)
+            if _SUBSTITUTION_RE.search(_SINGLE_QUOTED_RE.sub(" ", segment) if single_only else segment) is None:
+                segment = _QUOTED_WORD_RE.sub(lambda word: word.group().translate(_OPERATORS_AS_BLANKS), segment)
             pieces += [text[done:start], segment]
             done = start + len(segment)
     return "".join(pieces) + text[done:]
@@ -109,7 +113,7 @@ class CredentialPipeMatcher:
         if self._rule.search(text) is None:
             return None
         text = _without_exclusions(text)
-        return self._rule.search(_without_quoted_pipes(text) if quotes_kept else text)
+        return self._rule.search(_without_quoted_operators(text) if quotes_kept else text)
 
 
 class CredentialNetcatMatcher:
@@ -128,7 +132,10 @@ class CredentialNetcatMatcher:
         self._program_after_redirects = re.compile(rf'[^\S\n]++(?:\w++=[^\s<>]*+[^\S\n]++)*+{program}', re.IGNORECASE)
 
     def search(self, text: str, quotes_kept: bool = False):
-        return self._pipe.search(text, quotes_kept) or self._redirected(text)
+        if found := self._pipe.search(text, quotes_kept):
+            return found
+        found = self._redirected(text)
+        return self._redirected(_without_quoted_operators(text)) if found and quotes_kept else found
 
     def _redirected(self, text: str):
         for run in _REDIRECTS_RE.finditer(text):

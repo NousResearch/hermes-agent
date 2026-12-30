@@ -406,14 +406,24 @@ def session_has_execution_tool(*, deferred: bool = True) -> bool | None:
     """Use only the current dispatch's grant, never another session's last schema.
     ``deferred=False`` skips looking up the tools behind the tool_call bridge."""
     grant = _grant.get()
-    if grant is None or grant.enabled is None:
+    if grant is None:
         return None
-    if "terminal" in grant.enabled or "execute_code" in grant.enabled:
+    # A background fork lists its parent's tools; its whitelist says which of them it may call.
+    # A session its call starts (a cron job, a subagent) inherits the grant but has its own tools.
+    names, link, session = {"terminal", "execute_code"}, grant, grant.ids.session_id or ""
+    while link is not None and (link.ids.session_id or "") == session:
+        if link.whitelist is not None:
+            names &= link.whitelist
+        link = link.parent
+    if not names:
+        return False
+    if grant.enabled is None:
+        return None
+    if names.intersection(grant.enabled):
         return True
     if not deferred:
         return False
-    reachable = _execute_code_tool_names(grant.enabled, grant.toolsets, grant.disabled)
-    return "terminal" in reachable or "execute_code" in reachable
+    return bool(names.intersection(_execute_code_tool_names(grant.enabled, grant.toolsets, grant.disabled)))
 
 
 def in_tool_call() -> bool:

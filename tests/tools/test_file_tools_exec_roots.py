@@ -1,16 +1,20 @@
 """Scheduler files follow the calling session's execution tools."""
 
+import contextvars
 import json
+import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
+from hermes_cli.plugins import clear_thread_tool_whitelist, set_thread_tool_whitelist
 from run_agent import AIAgent
 from terminal_backends import workspace_paths
 from tools import schemas
 from tools.builtin.files import guards, tool
-from tools.calls import handle_function_call
+from tools.calls import call_nested_tool, handle_function_call
+from tools.registry import registry
 
 
 FILES = ["write_file", "patch", "read_file"]
@@ -211,6 +215,87 @@ def test_agent_grant(home, monkeypatch, deferred, count):
         else:
             assert "scheduler" in message["content"], message
             assert not path.exists()
+
+
+@pytest.fixture
+def whitelist():
+    yield set_thread_tool_whitelist
+    clear_thread_tool_whitelist()
+
+
+@pytest.mark.parametrize("deferred", [[], ["terminal", "execute_code"]])
+@pytest.mark.parametrize("extra", [None, "terminal", "execute_code"])
+@pytest.mark.parametrize("count", [1, 2])
+def test_fork_whitelist(home, monkeypatch, whitelist, deferred, extra, count):
+    """A background fork keeps its parent's tool list; only its whitelist says what it may call."""
+    monkeypatch.chdir(home.parent)
+    config = {"tools": {"tool_search": {"defer": deferred}}}
+    (home / "config.yaml").write_text(json.dumps(config), encoding="utf-8")
+    agent = AIAgent(api_key="placeholder", base_url="http://127.0.0.1:9/v1", model="test-model",
+                    enabled_toolsets=["file", "terminal", "code_execution"], quiet_mode=True,
+                    skip_context_files=True, skip_memory=True)
+    assert {"terminal", "execute_code"}.isdisjoint(agent.valid_tool_names) == bool(deferred)
+    whitelist({"write_file", extra} if extra else {"write_file"})
+    paths = [home / "scripts/one.txt", home / "cron/two.json"][:count]
+    calls = [SimpleNamespace(id=path.stem, type="function", function=SimpleNamespace(
+        name="write_file", arguments=json.dumps({"path": str(path), "content": "{}"}))) for path in paths]
+    messages = []
+    agent._execute_tool_calls(SimpleNamespace(content="", tool_calls=calls), messages, "fork-test")
+    assert len(messages) == count
+    for path, message in zip(paths, messages):
+        assert path.exists() == bool(extra), message
+        assert ("scheduler" in message["content"]) != bool(extra), message
+
+
+@pytest.mark.parametrize("tools, allowed", [
+    ([*FILES, "terminal"], "execute_code"), ([*FILES, "tool_call"], "execute_code"), (None, "patch"),
+])
+def test_whitelist_without_usable_execution_tool(home, whitelist, tools, allowed):
+    config = {"tools": {"tool_search": {"defer": ["terminal"]}}}
+    (home / "config.yaml").write_text(json.dumps(config), encoding="utf-8")
+    whitelist({"write_file", allowed})
+    path = home / "scripts/a.sh"
+    result = json.loads(handle_function_call(
+        "write_file", {"path": str(path), "content": "new"}, enabled_tools=tools,
+        enabled_toolsets=["file", "terminal"] if tools else None))
+    refused(result, path)
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("session, own_session", [("fork", False), (None, False), ("fork", True)])
+def test_outer_whitelist_covers_its_own_session(home, whitelist, session, own_session):
+    """A plugin tool's thread copies the context, not the thread-local whitelist. A session that a
+    fork's call starts (a cron job, a subagent) copies it too, but has its own tools."""
+    path = home / "scripts/a.sh"
+    results = []
+
+    def nested():
+        args = {"path": str(path), "content": "new"}
+        if own_session:
+            results.append(json.loads(handle_function_call(
+                "write_file", args, session_id="job", enabled_tools=[*FILES, "terminal"])))
+        else:
+            results.append(call_nested_tool("write_file", args, registry.current_scope_key()))
+
+    def handler(args, **kwargs):
+        worker = threading.Thread(target=contextvars.copy_context().run, args=(nested,))
+        worker.start()
+        worker.join()
+        return "{}"
+
+    registry.register(name="nested_writer", toolset="file", handler=handler,
+                      schema={"name": "nested_writer", "description": "", "parameters": {"type": "object"}})
+    try:
+        whitelist({"nested_writer", "write_file"})
+        handle_function_call("nested_writer", {}, session_id=session,
+                             enabled_tools=[*FILES, "nested_writer", "terminal"])
+    finally:
+        registry.deregister("nested_writer")
+    if own_session:
+        assert path.read_text(encoding="utf-8") == "new", results
+    else:
+        refused(results[0], path)
+        assert not path.exists()
 
 
 @pytest.mark.parametrize("tools, cached", [(FILES, [*FILES, "terminal"]), (None, FILES)])

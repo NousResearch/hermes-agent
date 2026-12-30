@@ -6,6 +6,7 @@ import {
   type ReactNode,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState
 } from 'react'
@@ -20,6 +21,7 @@ import { CopyButton } from '@/components/ui/copy-button'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { AlertCircle, AlertTriangle, CheckCircle2, type IconComponent, Info } from '@/lib/icons'
+import { useRootAttribute } from '@/lib/root-attribute'
 import { cn } from '@/lib/utils'
 import { noticeIdForToast, recordFriction } from '@/store/desktop-metrics'
 import type { ErrorOrigin } from '@/store/error-origin'
@@ -81,6 +83,34 @@ function partitionNotifications(notifications: AppNotification[]) {
   }
 
   return { bottomRightStack, defaultStack }
+}
+
+const NOTICE_STACK_HEIGHT = '--notice-stack-height'
+
+/** Publishes how much of its corner the stack takes, so an open sheet can scroll clear of it (ui/sheet.css). */
+function useNoticeStackHeight(shown: boolean) {
+  const [stack, setStack] = useState<HTMLElement | null>(null)
+
+  useRootAttribute('data-notice-stack', shown)
+
+  useLayoutEffect(() => {
+    if (!stack || !shown) {
+      return
+    }
+
+    const { style } = document.documentElement
+    const publish = () => style.setProperty(NOTICE_STACK_HEIGHT, `${stack.offsetHeight}px`)
+    const observer = new ResizeObserver(publish)
+    observer.observe(stack)
+    publish()
+
+    return () => {
+      observer.disconnect()
+      style.removeProperty(NOTICE_STACK_HEIGHT)
+    }
+  }, [shown, stack])
+
+  return setStack
 }
 
 export function NotificationStack() {
@@ -213,6 +243,7 @@ function BottomRightStack({
   notifications: AppNotification[]
 }) {
   const [expanded, setExpanded] = useState(false)
+  const stackRef = useNoticeStackHeight(notifications.length > 0)
   const older = notifications.slice(1)
 
   useEffect(() => {
@@ -234,6 +265,7 @@ function BottomRightStack({
         expanded && 'max-h-[70vh] overflow-y-auto overscroll-contain'
       )}
       data-toast-region=""
+      ref={stackRef}
       role="region"
     >
       {older.length > 0 && (

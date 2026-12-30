@@ -314,9 +314,10 @@ def _replayed_builtin_prompt(head: str, arg: str, session_key: str) -> str | Non
     return build(arg) if build else None
 
 
-def _expand_skill_invocation_for_replay(text: str, task_id: str) -> str:
+def _expand_skill_invocation_for_replay(text: str, task_id: str, session: dict | None = None) -> str:
     """Inverse of :func:`_skill_scaffold_projection`: rewind/regenerate hands back the projected invocation,
-    and re-running it verbatim would drop the skill. Unchanged when not resolvable."""
+    and re-running it verbatim would drop the skill. The skill is looked up and its snippets run as in
+    ``command.dispatch``: for the profile of *session*. Unchanged when not resolvable."""
     from session_rules.prompt_commands import split_leading_refs
 
     refs, command = split_leading_refs((text or "").strip())
@@ -327,10 +328,12 @@ def _expand_skill_invocation_for_replay(text: str, task_id: str) -> str:
         from agent.skill_commands import build_skill_invocation_message, resolve_skill_command_key
         if (prompt := _replayed_builtin_prompt(head, arg.strip(), task_id)) is not None:
             return refs + prompt
-        cmd_key = resolve_skill_command_key(head.lstrip("/"), interactive=True)
-        if refs or cmd_key is None:
-            return text
-        return build_skill_invocation_message(cmd_key, arg.strip(), task_id=task_id) or text
+        with _session_home_scope(session):  # ty: ignore[unresolved-reference]  # rebound from server.py
+            cmd_key = resolve_skill_command_key(head.lstrip("/"), interactive=True)
+            if refs or cmd_key is None:
+                return text
+            with _skill_snippet_scope(session):  # ty: ignore[unresolved-reference]  # rebound from server.py
+                return build_skill_invocation_message(cmd_key, arg.strip(), task_id=task_id) or text
     except Exception:  # a skill that no longer resolves must not break the rewind
         logger.debug("skill re-expansion failed for replay", exc_info=True)
         return text

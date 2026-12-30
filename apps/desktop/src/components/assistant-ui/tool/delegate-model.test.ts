@@ -62,8 +62,28 @@ describe('delegateRowsFromCall', () => {
       summary,
       '[steer did not land — the subagent finished before it could be delivered: use metric units]'
     ])
+    // A restored failure row keeps its error before the note, as the completion notice does: the note
+    // must never read as the failure's reason.
     expect(rows[1].activity).toEqual([
+      'boom',
       '[steer did not land — the subagent finished before it could be delivered: check auth]'
+    ])
+  })
+
+  it('keeps the error and the missed steer of a failed unit a background handle ran inline', () => {
+    const rows = delegateRowsFromCall(
+      { tasks: [{ goal: 'A' }, { goal: 'B' }] },
+      {
+        status: 'dispatched',
+        goals: ['A', 'B'],
+        inline_results: [{ task_index: 1, status: 'timeout', error: 'Timed out after 600s', missed_steer: 'stop' }]
+      }
+    )
+
+    expect(rows.map(r => r.status)).toEqual(['dispatched', 'failed'])
+    expect(rows[1].activity).toEqual([
+      'Timed out after 600s',
+      '[steer did not land — the subagent finished before it could be delivered: stop]'
     ])
   })
 

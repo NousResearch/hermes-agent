@@ -173,3 +173,68 @@ def test_local_lineage_work_does_not_scale_with_single_segment_receipts(db):
     # SQLite VM steps, not elapsed time: an index seek stays bounded as the
     # store accumulates receipts without resets; the old JSON scan is O(rows).
     assert after_steps - before_steps < 100, (before_steps, after_steps)
+
+
+def test_authority_local_lineages_seeks_expression_index_and_keeps_list_edge_cases(db):
+    """Authority ``local_lineages`` must use idx_state_meta_local_lineage without scanning lineage-less receipts."""
+    from persistence.sqlite.authority._local import local_lineages
+
+    conn = db._conn
+    assert conn is not None
+    conn.executemany(
+        'INSERT INTO state_meta(key, value) VALUES(?, ?)',
+        [
+            (POLICY_PREFIX + 'empty-list', json.dumps({'session_id': 'empty-list', 'lineage': []})),
+            (POLICY_PREFIX + 'single', json.dumps({'session_id': 'single', 'lineage': ['single', 123]})),
+            (POLICY_PREFIX + 'non-list', json.dumps({'session_id': 'non-list', 'lineage': 'not-a-list'})),
+            (POLICY_PREFIX + 'null-lineage', json.dumps({'session_id': 'null-lineage', 'lineage': None})),
+            (POLICY_PREFIX + 'broken', '{not json'),
+        ],
+    )
+    conn.commit()
+
+    plan = ' | '.join(row[-1] for row in conn.execute(
+        f'EXPLAIN QUERY PLAN SELECT value FROM state_meta WHERE {LOCAL_LINEAGE_LEN_EXPR} >= 0'
+    ))
+    assert 'USING INDEX idx_state_meta_local_lineage' in plan, plan
+    assert 'SCAN' not in plan, plan
+
+    def measure():
+        steps = 0
+
+        def tick():
+            nonlocal steps
+            steps += 1
+            return 0
+
+        with db._read_ctx() as reader:
+            reader.set_progress_handler(tick, 1)
+        try:
+            result = local_lineages(db)
+        finally:
+            with db._read_ctx() as reader:
+                reader.set_progress_handler(None, 0)
+        return steps, result
+
+    before_steps, before = measure()
+    expected = {
+        ('owner', ('owner', 'head')),
+        ('empty-list', ()),
+        ('single', ('single',)),
+    }
+    assert {(owner, tuple(lineage)) for owner, lineage in before} == expected
+
+    # Simulate cron/local receipts that store policy snapshots with no lineage key.
+    config = 'x' * 4096
+    conn.executemany(
+        'INSERT INTO state_meta(key, value) VALUES(?, ?)',
+        ((POLICY_PREFIX + f'cron-{i}', json.dumps({
+            'session_id': f'cron-{i}',
+            'policy': {'config_json': config},
+        })) for i in range(400)),
+    )
+    conn.commit()
+
+    after_steps, after = measure()
+    assert {(owner, tuple(lineage)) for owner, lineage in after} == expected
+    assert after_steps - before_steps < 100, (before_steps, after_steps)

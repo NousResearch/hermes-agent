@@ -433,19 +433,20 @@ def acp_candidate_ids(holder):
 def local_lineages(holder):
     """``(owner, lineage)`` of every receipt, as the catalog reads them: an undecodable receipt, a non-string owner
     or a non-list lineage is skipped, and non-string members are dropped."""
-    from ..conversation._store.local import POLICY_PREFIX
+    from persistence.sqlite._schema_ddl import LOCAL_LINEAGE_LEN_EXPR
     found = []
     with holder._read_ctx() as conn:
-        rows = conn.execute('SELECT value FROM state_meta WHERE key GLOB ?', (POLICY_PREFIX + '*',)).fetchall()
-    for (raw,) in rows:
-        try:
-            receipt = json.loads(raw)
-        except (TypeError, ValueError):
-            continue
-        owner = receipt.get('session_id') if isinstance(receipt, dict) else None
-        lineage = receipt.get('lineage') if isinstance(owner, str) else None
-        if isinstance(lineage, list):
-            found.append((owner, [physical for physical in lineage if isinstance(physical, str)]))
+        # Seek idx_state_meta_local_lineage (>= 0 keeps empty-list lineages too; IS NOT NULL would scan)
+        # and stream rows so an unindexed legacy store never buffers every policy snapshot at once.
+        for (raw,) in conn.execute(f'SELECT value FROM state_meta WHERE {LOCAL_LINEAGE_LEN_EXPR} >= 0'):
+            try:
+                receipt = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            owner = receipt.get('session_id') if isinstance(receipt, dict) else None
+            lineage = receipt.get('lineage') if isinstance(owner, str) else None
+            if isinstance(lineage, list):
+                found.append((owner, [physical for physical in lineage if isinstance(physical, str)]))
     return found
 
 

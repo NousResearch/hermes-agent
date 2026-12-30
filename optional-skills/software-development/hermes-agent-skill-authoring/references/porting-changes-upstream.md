@@ -150,6 +150,13 @@ merge uses. Then regenerate the docs pages for every changed `SKILL.md`,
 keep only your own pages in the diff, and run the repo's gates on the
 ported package before committing.
 
+**Check a script's argument handling before passing a flag you have not
+used.** A repo script that takes no `--help` treats the flag as noise and
+does its FULL job: the skills-index builder invoked with `--help` crawled
+the whole tree for minutes, then failed a gate on its own output while
+producing no diff at all. Read the script's argument parsing, or run it
+with no arguments, before adding a flag to a command you have not run.
+
 ## Gates that decide admissibility
 
 Run the repo's own gates on the ported package BEFORE the commit, and

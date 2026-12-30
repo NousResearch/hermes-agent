@@ -543,6 +543,40 @@ A curator pass, a post-turn hook, or any other writer that touches the ACTIVE pr
 
 **A verification that reports MISSING for a file you just copied is usually the VERIFIER's path expression, not a failed copy.** When one script both copies and checks, the two path expressions drift apart: a check that builds `<root>/<package-dir>/<relative-path>` while the copy writes to `<package-dir>/<relative-path>` double-counts the package segment and reports every file absent, even though the destination holds them all. Re-derive the check's path from the SAME base the copy used before concluding the copy broke. The companion assertion is that the destination holds no file BEYOND the source's file set — a path expression that concatenates the package segment twice nests a duplicate tree inside the package that still answers to the same skill name and doubles every file count.
 
+## Watching the estate while a background writer works
+
+A curator pass, a post-turn hook or any other unattended writer keeps editing the active profile's tree. Watching it is the same job as propagating it, with a timer in front of it: the rules below are what make an unattended run safe to leave running.
+
+**Keep ONE stable merge base, taken once — never the newest backup.** The base a three-way merge resolves against must be the generation that existed BEFORE the writer's first change. Re-deriving it from the newest backup each cycle makes the base drift with the writer, so the merge resolves against a base that already contains the change and silently drops the earlier lessons the merge was meant to carry. Keep the base in its own snapshot directory and never overwrite it; a file with no base at all is reported, not guessed at.
+
+**Classify per FILE: one profile changed is writer output, two or more is a conflict.** Compare each file against the baseline. A file differing in exactly one profile is that writer's contribution and propagates to the siblings; a file differing in two or more profiles is a conflict — leave it alone and report it, because overwriting it destroys one side's contribution without a trace.
+
+**Propagate as a UNION and assert the union by OPCODES.** A propagated file must differ from the baseline only by insertions; any `delete` or `replace` opcode means the writer also dropped something, and the difference must be adjudicated line by line rather than copied over.
+
+**Exclude everything that is not content.** Archives, caches, curator backups, lockfiles and derived manifests are estate STATE. Propagating them copies churn and can resurrect a package someone archived on purpose.
+
+**The pending-upstream queue must ACCUMULATE.** A cycle that finds nothing new still owes the work it queued earlier, so a no-op run must not clear the queue. Drain an item only when it was ported or explicitly settled.
+
+**State files written by two runners must be ATOMIC.** A background loop and a scheduled monitor can execute the same script at the same moment; a half-written JSON state file is worse than no state file, because the next run reads it as truth. Write to a temp file in the target's own directory and rename it over the target.
+
+**The upstream step is a THREE-WAY merge onto upstream's CURRENT generation, never a copy.** Merge the writer's delta onto upstream's own file with the stable base as the merge base: upstream's wording survives, the branch's deliberate differences survive, and only the writer's additions land. Copying the profile file over upstream's destroys upstream's text; merging with the sides reversed inverts the polarity and writes upstream's own content back to it.
+
+**Resolve the upstream path by EXACT CATEGORY PATH, then by a UNIQUE basename, and refuse an ambiguous match.** Two packages can share a basename, and a wrong resolution writes one package's lesson into another package's file.
+
+**The unattended cycle's guards decide what it may do without a human.** A merge conflict stops the cycle and reports; a failed gate unstages and does not push; a dirty worktree is not touched; a missing worktree is reported rather than recreated blindly; a failed push leaves the commit local. Each guard aborts BEFORE anything reaches the remote.
+
+**Stage by PATH and run every gate before committing.** The order is stage → generate docs → lint → test → commit → push, so a failure anywhere leaves the tree staged and recoverable rather than committed-and-broken.
+
+**Prove the cycle end to end against a LOCAL remote before trusting it to push.** Make the worktree, the branch and the push target overridable, point the push at a local bare repository, and run the whole path — propagation, merge, gates, commit, push, ledger. A cycle that has never completed its path is a script, not a mechanism.
+
+**A chained shell command whose `cd` fails runs the REST of the chain in the PREVIOUS directory.** With `;` chaining, a failed `cd` leaves the shell where it was, and the following commands then mutate the real worktree or the real remote — repointing a live SSH remote, checking a test branch out over the production branch, or pushing to the wrong place. Assert the directory after each `cd` before any mutating command, and never chain a setup `cd` into a mutation without that guard.
+
+**After a smoke test, remove the fixture from EVERY profile and from the upstream worktree, and verify the residue is gone.** A marker left in one profile propagates on the next cycle, and the conservative conflict rule then refuses to re-sync a file that three profiles hold in three versions. The repair is to copy the known-good copy over the others and refresh the baseline — not to wait for the watcher to resolve a divergence it is designed to refuse.
+
+**Scope a ref-scoped git query to the ref.** A remote with thousands of branches answers a bare `ls-remote --heads` with all of them, which buries the one branch you asked about; name the ref.
+
+**A schedule card needs a click; a background loop does not.** When the cycle should run on a cadence, run it from a persistent background process and treat the scheduled card as the optional, human-approved variant — a card nobody answers saves nothing.
+
 ## Pitfalls
 
 - **Three generations of one skill across profiles is a MERGE, not a copy job.** Neither generation is a superset — each carries contributions the others lack — so copying one over the others destroys content. Diff the generations line-by-line against the upstream baseline, union the contributions, keep the merged copy profile-neutral, and install identical bytes verified by digest.

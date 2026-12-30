@@ -36,6 +36,7 @@ def _load_auxiliary_client() -> None:
 
 
 from agent.message_sanitization import normalize_finish_reason
+from agent.redact import redact_sensitive_text
 from hermes_constants import get_hermes_dir
 from terminal_backends.credential_files import to_agent_visible_cache_path
 from tools.debug_helpers import DebugSession
@@ -774,7 +775,7 @@ async def _vision_analyze_native(
             replay_hint=replay_hint)
     except Exception as exc:
         logger.warning("Native vision fast path failed: %s", exc)
-        return tool_error(f"Native vision failed: {exc}", success=False)
+        return tool_error(f"Native vision failed: {_mask_credentials(exc)}", success=False)
     finally:
         if reserved and not embedded:
             _release_embed(image_url)
@@ -840,10 +841,18 @@ _ANALYSIS_KINDS = {
     "video": ("video_analyze_tool", _VIDEO_ERROR_RULES)}
 
 
+def _mask_credentials(text: object) -> str:
+    """*text* without credentials. A provider's error can quote our own request header, a download error the
+    signed link it was for, and both go to the model and into the saved transcript."""
+    return redact_sensitive_text(str(text), force=True, redact_url_credentials=True)
+
+
 def _debug_call_data(kind: str, source: str, user_prompt: str, model) -> dict:
     prompt = user_prompt[:200] + "..." if len(user_prompt) > 200 else user_prompt
+    # The debug file is written past the log formatter, which masks links. A data: URL is image bytes, not text.
+    shown = source if str(source).lstrip()[:5].lower() == "data:" else _mask_credentials(source)
     return {
-        "parameters": {f"{kind}_url": source, "user_prompt": prompt, "model": model},
+        "parameters": {f"{kind}_url": shown, "user_prompt": prompt, "model": model},
         "error": None, "success": False, "analysis_length": 0, "model_used": model, f"{kind}_size_bytes": 0}
 
 
@@ -917,13 +926,14 @@ async def _run_analysis(
         debug_call_data.update(success=True, analysis_length=analysis_length)
         return finish(result)
     except Exception as e:
-        error_msg = f"Error analyzing {kind}: {e!s}"
+        shown = _mask_credentials(e)
+        error_msg = f"Error analyzing {kind}: {shown}"
         logger.error("%s", error_msg, exc_info=True)
         err_str = str(e).lower()
         template = next(
             (tpl for hints, tpl in rules if any(hint in err_str for hint in hints)),
             f"There was a problem with the request and the {kind} could not be analyzed. Error: {{e}}")
-        analysis = template.format(e=e, model=model)
+        analysis = template.format(e=shown, model=model)
         debug_call_data["error"] = error_msg
         failure = {"success": False, "error": error_msg, "analysis": analysis}
         # A provider failure after a successful read does not invalidate the image path.

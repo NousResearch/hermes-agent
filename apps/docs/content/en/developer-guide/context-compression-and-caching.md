@@ -350,7 +350,7 @@ auxiliary:
 | `codex_gpt55_autoraise_notice` | `true` | bool | Show the one-time Codex gpt-5.5 autoraise notice. Set `false` to keep the 85% autoraise but suppress the banner |
 | `codex_app_server_auto` | `native` | `native`, `hermes`, `off` | Thread-compaction mode for Codex app-server sessions (see below) |
 | `codex_responses_native` | `auto` | `auto`, `true`, `false` | Request server-side compaction automatically on official Codex OAuth. `true` also enables other eligible Responses routes, `false` disables it. Local compression remains available as a fallback. |
-| `codex_responses_compact_threshold` | `null` | `null` or positive integer | Server-side compaction trigger, read **only when native compaction is active** — it never changes when local compression fires; the local trigger is `threshold` (ratio) capped by `threshold_tokens`. `null` follows the resolved local compression trigger with an 8,192 token safety margin. A positive integer remains absolute and only clamps downward when required. Invalid values use automatic behavior. Automatic mode falls back to `200000` when no usable local trigger exists |
+| `codex_responses_compact_threshold` | `null` | `null` or positive integer | Server-side compaction trigger, read **only when native compaction is active** — it never changes when local compression fires; the local trigger is `threshold` (ratio) capped by `threshold_tokens`. With `null` on the ChatGPT Codex subscription, Hermes requests the server checkpoint itself when the local trigger is reached, and the server's own trigger sits halfway between that and the full window as a safety net; on other routes `null` follows the resolved local compression trigger with an 8,192 token safety margin. A positive integer remains absolute and only clamps downward when required. Invalid values use automatic behavior. Automatic mode falls back to `200000` when no usable local trigger exists |
 | `prepare_ahead` | `true` | bool | Near the trigger, write the next summary in the background and splice it at the next automatic compaction or plain `/compress` when it still covers the same messages (see below) |
 
 Cache-edge compaction is step 2 of the prompt-cache lifecycle (`agent/prompt_cache_lifecycle/`, no key; see Prompt caching below). Every compaction path summarizes first and archives after. `CompactionWindowMixin._plan_compaction_window` (`agent/compaction/attempt.py`) is write-free and only sets the boundaries; `summary_view` puts the window's ORIGINAL tool results back for the summarizer (a `clarify` result keeps its filtered one-liner, which drops legacy headless notices), and `_commit_window` runs only once a summary exists: `tools.results.archive_compaction_drops` writes each removed or shortened original byte-exact to `cache/pruned/` (short and duplicate string results too) and points its stub at the file, `_offload_window_results` archives the window's whole results, and lean mode demotes stale tail results. The prepared pass (`agent/compaction/modes/prepared.py`) summarizes `summary_view` rows and writes nothing; the splicing `compress()` archives. An aborted summary writes no archive; a failed write keeps that result whole and the compaction proceeds; on a sandboxed backend the stub names the path the sandbox reads (`tools.results._archive_stub_path`: `cache/pruned` is in `credential_files._CACHE_DIRS`, so docker bind-mounts it and modal/ssh/daytona/vercel_sandbox sync it), and only a backend that does not publish the folder (plugin, hosted scope; `_archive_backend()` is None) keeps plain stubs.
@@ -862,7 +862,32 @@ it as growing the transcript and strike the anti-thrash breaker, so that compact
 fresh window inline instead. Pass log lines carry `session=<id>`, and
 opt-in shared metrics count adoption and every pass and splice outcome
 (`hermes.prepared_compaction.count`, see the shared-metrics guide). Plugin context engines,
-Codex app-server sessions and native Responses compaction are not prepared.
+Codex app-server sessions and Responses routes where the server compacts by its own threshold are not
+prepared.
+
+#### Server checkpoints on the Codex subscription
+
+On official Codex OAuth, Hermes asks the server for an encrypted checkpoint at its own trigger, so there the
+background pass prepares that checkpoint instead of a summary (`native.checkpoint_ahead`). It uses the same
+12% band, state, matching, waiting, cancelling and saving, with these differences:
+
+- **Request.** It is the chat's last request exactly as built (kept from its send to the next pass hook),
+  without `context_management` and with a final `compaction_trigger` item, so the server reads it from its
+  prompt cache. It goes over HTTP and never uses the chat's WebSocket. The log line `Native compaction
+  checkpoint: in=… cached=… out=…` shows what it read.
+- **What it covers.** Every row before the newest assistant row. At the trigger the checkpoint is attached to
+  that assistant row, so the row, its tool calls and their results, and everything later stay word for word.
+- **Fit.** The model, endpoint, instructions and tools must also be the ones it was asked with. A checkpoint
+  the server wrote on a later row wins, and one that leaves too many rows after it to get below the trigger
+  is dropped. In every such case Hermes asks for a fresh checkpoint while the chat waits.
+- **Cost.** At most one request per approach to the trigger, even when it fails, is stopped or no longer
+  fits. The next one can start only after the prompt has read below the band again.
+- **Stop** closes a running request. A new message does not.
+
+It is off with `prepare_ahead: false`, `codex_responses_native: false`, `checkpoint_required: true` or a
+positive `codex_responses_compact_threshold`, and for chats on Persistent reasoning. Provider-overflow recovery
+and the messaging gateway's hygiene pass need fewer stored rows, so they drop a prepared checkpoint and write a
+summary.
 
 
 ## Before/After Example

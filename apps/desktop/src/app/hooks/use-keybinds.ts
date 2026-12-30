@@ -27,7 +27,6 @@ import {
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
 import { activateTreeTabSlot, cycleTreeTabInFocusedZone } from '@/components/pane-shell/tree/tab-zone-target'
 import { onReleaseTypingFocus } from '@/components/ui/keyboard-first'
-import { translateNow } from '@/i18n/runtime'
 import { ESCAPE_PRIORITY, isTopEscapeLayer } from '@/lib/escape-layers'
 import { findBarClaimsCombo } from '@/lib/find-in-page'
 import {
@@ -39,7 +38,15 @@ import {
   TAB_SLOT_COUNT
 } from '@/lib/keybinds/actions'
 import { handleApprovalKey, releaseApprovalKey } from '@/lib/keybinds/approval-keys'
-import { actionAllowedInInput, comboFromEvent, IS_MAC, isEditableTarget, isFocusWithin } from '@/lib/keybinds/combo'
+import {
+  actionAllowedInInput,
+  codeEditorClaimsCombo,
+  comboFromEvent,
+  IS_MAC,
+  isEditableTarget,
+  isFocusWithin,
+  typedCombo
+} from '@/lib/keybinds/combo'
 import {
   composerFocusKeysAllowed,
   composerFocusSoftTypeChar,
@@ -48,9 +55,7 @@ import {
 } from '@/lib/keybinds/composer-focus-keys'
 import { markKeybindHandled } from '@/lib/keybinds/handled-keys'
 import { registerBuiltinActionRunner } from '@/lib/keybinds/plugin-actions'
-import { cachedDeclaredEffortLevels } from '@/lib/model-options'
 import { openForTyping } from '@/lib/open-for-typing'
-import { stepReasoningEffort, writeSessionReasoningEffort } from '@/lib/reasoning-step'
 import { $archiveUndoPending } from '@/store/archive-undo'
 import { openWorktreeDialog } from '@/store/coding-status'
 import {
@@ -59,7 +64,6 @@ import {
   openCommandPalettePage,
   toggleCommandPalette
 } from '@/store/command-palette'
-import { $activeConnectionId } from '@/store/connections'
 import { recordAction, recordDislike } from '@/store/desktop-metrics'
 import {
   $findInPage,
@@ -81,12 +85,10 @@ import {
   toggleSidebarOpen
 } from '@/store/layout'
 import { requestNewAgent } from '@/store/new-agent-request'
-import { notifyError } from '@/store/notifications'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { togglePortalStatusBarOpen } from '@/store/portal-status-bar'
 import { toggleBrowserTab } from '@/store/preview'
 import {
-  $activeGatewayProfile,
   cycleProfile,
   requestProfileCreate,
   switchProfileToSlot,
@@ -97,14 +99,7 @@ import { toggleProfileRailVisible } from '@/store/profile-rail-prefs'
 import { openFolderAsProject } from '@/store/projects'
 import { toggleFocusedReview } from '@/store/review'
 import {
-  $activeSessionId,
-  $currentModel,
-  $currentProvider,
-  $currentReasoningEffort,
-  $defaultReasoningEffort,
   $selectedStoredSessionId,
-  markComposerSelectionManual,
-  setCurrentReasoningEffort,
   setModelPickerOpen
 } from '@/store/session'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from '@/store/session-focus'
@@ -152,10 +147,16 @@ import {
 } from '../routes'
 import { runNewSessionCommand } from '../session/new-session-command'
 
-import { stepTileReasoning } from './step-tile-reasoning'
+import { stepComposerReasoning, stepTileReasoning } from './step-reasoning'
 
 function keybindYieldsToActiveLayer(event: KeyboardEvent, combo: string): boolean {
   if ($findInPage.get().active && findBarClaimsCombo(combo)) {
+    return true
+  }
+
+  // CodeMirror's built-in Mod-/ command comments the selected file lines: yield before the
+  // global `keybinds.openPanel` binding resolves.
+  if (codeEditorClaimsCombo(event.target, typedCombo(event, combo))) {
     return true
   }
 
@@ -354,62 +355,8 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     togglePaneReveal(OVERVIEW_PANE_ID, 'open')
   }
 
-  // Reasoning level up/down (#71627): step the ACTIVE session one notch
-  // through off → minimal → … → xhigh (clamped; max/ultra stay behind the
-  // menu). Optimistic store write with rollback, and a monotonic sequence so
-  // a slow earlier response can't revert a newer press.
-  const reasoningRequestSeqRef = useRef(0)
-
-  const stepSessionReasoning = (direction: 1 | -1) => {
-    if ($focusedSessionIsTile.get()) {
-      stepTileReasoning(direction, deps.requestGateway)
-
-      return
-    }
-
-    const sessionId = $activeSessionId.get()
-
-    // No live session: the draft's pick still steps (it ships on the next
-    // session.create); no `config.set` — without a session the RPC falls
-    // back to the persistent profile config and would rewrite the default.
-    const rollback = $currentReasoningEffort.get()
-    const fallback = $defaultReasoningEffort.get() || undefined
-    // The same owner key the composer's reasoning menu reads (surfaces.tsx), never another profile's catalog.
-    const levels = cachedDeclaredEffortLevels(
-      { ownerConnectionId: $activeConnectionId.get(), profile: $activeGatewayProfile.get(), sessionId },
-      $currentProvider.get(),
-      $currentModel.get()
-    )
-    const next = stepReasoningEffort(rollback, direction, fallback, levels)
-
-    if (next === rollback.trim().toLowerCase()) {
-      return
-    }
-
-    markComposerSelectionManual()
-    setCurrentReasoningEffort(next)
-
-    if (!sessionId) {
-      return
-    }
-
-    const requestSeq = reasoningRequestSeqRef.current + 1
-
-    reasoningRequestSeqRef.current = requestSeq
-
-    void writeSessionReasoningEffort(deps.requestGateway, sessionId, next)
-      .then(value => {
-        if (reasoningRequestSeqRef.current === requestSeq) {
-          setCurrentReasoningEffort(value)
-        }
-      })
-      .catch(error => {
-        if (reasoningRequestSeqRef.current === requestSeq) {
-          setCurrentReasoningEffort(rollback)
-          notifyError(error, translateNow('shell.modelOptions.updateFailed'))
-        }
-      })
-  }
+  const stepSessionReasoning = (direction: 1 | -1) =>
+    ($focusedSessionIsTile.get() ? stepTileReasoning : stepComposerReasoning)(direction, deps.requestGateway)
 
   handlersRef.current = {
     'keybinds.openPanel': () => navigate(`${SETTINGS_ROUTE}?tab=keybinds`),
@@ -634,6 +581,38 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
   }, [])
 
   useEffect(() => {
+    // Main claims plain F11 for fullscreen on Windows/Linux. The renderer owns
+    // it instead whenever a saved binding wants it, a recording is in flight,
+    // or the focused terminal is typing — otherwise F11 would be stolen from
+    // all three. Focus moves are the only way the terminal case changes.
+    const updateF11Ownership = () => {
+      const hasF11Binding = $comboIndex.get().has('f11')
+      const terminalFocused = isFocusWithin('[data-interactive-terminal]')
+
+      window.hermesDesktop?.setF11ShortcutActive?.(hasF11Binding || $capture.get() !== null || terminalFocused)
+    }
+
+    const stopBindings = $comboIndex.subscribe(updateF11Ownership)
+    const stopCapture = $capture.subscribe(updateF11Ownership)
+
+    document.addEventListener('focusin', updateF11Ownership)
+    document.addEventListener('focusout', updateF11Ownership)
+    window.addEventListener('focus', updateF11Ownership)
+    window.addEventListener('blur', updateF11Ownership)
+    updateF11Ownership()
+
+    return () => {
+      stopBindings()
+      stopCapture()
+      document.removeEventListener('focusin', updateF11Ownership)
+      document.removeEventListener('focusout', updateF11Ownership)
+      window.removeEventListener('focus', updateF11Ownership)
+      window.removeEventListener('blur', updateF11Ownership)
+      window.hermesDesktop?.setF11ShortcutActive?.(false)
+    }
+  }, [])
+
+  useEffect(() => {
     // The Linux main process forwards Ctrl/Cmd+F because some compositors grab
     // it before the renderer sees the keydown (#81727). Run the registered
     // action, so the IPC path and the chord share one Settings-aware handler.
@@ -643,7 +622,19 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
   }, [])
 
   useEffect(() => {
-    const stopF12Shortcut = window.hermesDesktop?.onF12Shortcut?.(input => {
+    // Main echoes a shortcut the focused surface could not deliver to this
+    // window: F12 Chromium claims, and plain F11 a preview guest holds while
+    // this renderer owns it. Replay each through the same keydown dispatcher
+    // as the page path, so a binding, a recording, or the terminal decides.
+    const replayForwardedShortcut = (input: {
+      alt?: boolean
+      code?: string
+      control?: boolean
+      key: string
+      meta?: boolean
+      repeat?: boolean
+      shift?: boolean
+    }) => {
       const target = document.activeElement ?? document.body ?? document.documentElement
       target.dispatchEvent(
         new KeyboardEvent('keydown', {
@@ -658,9 +649,22 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
           shiftKey: input.shift
         })
       )
+    }
+
+    const stopF12Shortcut = window.hermesDesktop?.onF12Shortcut?.(replayForwardedShortcut)
+
+    // The guest's auto-repeats are swallowed in main; a repeat that still
+    // arrives must not run the bound action a second time.
+    const stopF11Shortcut = window.hermesDesktop?.onF11Shortcut?.(input => {
+      if (!input.repeat) {
+        replayForwardedShortcut(input)
+      }
     })
 
-    return () => stopF12Shortcut?.()
+    return () => {
+      stopF12Shortcut?.()
+      stopF11Shortcut?.()
+    }
   }, [])
 
   // macOS's Edit menu no longer binds ⌘Z to a role; main asks this window

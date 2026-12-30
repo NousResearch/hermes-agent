@@ -16,6 +16,7 @@ import type { QuickEntryWindowCaptureResult, QuickEntryWindowList } from '../ele
 import type { UpdateHoldWire } from '../electron/update-hold-types'
 import type { UpdateRunReport } from '../electron/updater/update-metrics'
 import type { UserDeviceBridge } from '../electron/user-device/bridge-types'
+import type { DialedGateway } from '../electron/user-device/target'
 import type { WindowSizeMode } from '../electron/window-size-types'
 
 import type { DesktopSyncReceipt } from './lib/sync-receipt'
@@ -535,6 +536,9 @@ declare global {
       gatewayService?: GatewayServiceBridge
       setDisableF12?: (blocked: boolean) => void
       setF12ShortcutActive?: (active: boolean) => void
+      /** Tell main whether this window's plain F11 belongs to a renderer handler
+       *  (a saved combo, keybind recording, or the focused integrated terminal). */
+      setF11ShortcutActive?: (active: boolean) => void
       /** Tell main whether this window's archive undo should claim ⌘Z. */
       setArchiveUndoShortcutActive?: (active: boolean) => void
       /** macOS Edit → Undo (tagged `menu`) and the claimed ⌘Z: run the archive restore. */
@@ -544,6 +548,18 @@ declare global {
       /** Edit → Select All (macOS ⌘A) while this window claimed it: select the focused preview body. */
       onPreviewSelectAll?: (callback: () => void) => () => void
       onF12Shortcut?: (
+        callback: (input: {
+          alt?: boolean
+          code?: string
+          control?: boolean
+          key: string
+          meta?: boolean
+          repeat?: boolean
+          shift?: boolean
+        }) => void
+      ) => () => void
+      /** A plain F11 the preview guest saw while this window's renderer owns it. */
+      onF11Shortcut?: (
         callback: (input: {
           alt?: boolean
           code?: string
@@ -793,6 +809,10 @@ declare global {
         } | null
       ) => void
       onClosePreviewRequested?: (callback: () => void) => () => void
+      /** A page in the in-app Browser opened a new tab (electron/preview-guest-popups.ts). */
+      onPreviewGuestOpenTab?: (callback: (request: { guestId: number; url: string }) => void) => () => void
+      /** A page opened a popup; answering true brings it to the front. */
+      onPreviewGuestPopup?: (inFront: (guestId: number) => boolean) => () => void
       onPreviewNav?: (callback: (command: 'back' | 'forward' | 'reload') => boolean | void) => () => void
       onOpenFolderRequested?: (callback: () => void) => () => void
       onOpenUpdatesRequested?: (callback: () => void) => () => void
@@ -1321,6 +1341,7 @@ export interface HermesConnection {
   // secondaries carry it directly; legacy primary remotes preserve it from
   // their selected stored route before dialing.
   connectionId?: string
+  deviceTarget?: DialedGateway // Light only
   // A desktop plugin runs this profile's backend on this computer
   // (host.setProfileBackend). It lists this host's profiles, not its own.
   launcher?: { plugin: string }

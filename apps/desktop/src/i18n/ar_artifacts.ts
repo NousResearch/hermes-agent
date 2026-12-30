@@ -94,6 +94,9 @@ export const arArtifacts = {
     saveScopeChanged: 'عُد إلى الاتصال والملف الشخصي الأصليين لحفظ هذه المسودة.',
     diskChangedTitle: 'تغيّر الملف على القرص',
     diskChangedBody: 'تغيّر هذا الملف منذ أن فتحته. هل تريد الكتابة فوقه بنسختك، أم تجاهل تعديلاتك وإعادة التحميل؟',
+    diskChangedKeepBoth:
+      'غيّر Hermes أو برنامج آخر هذا الملف أثناء تحريرك له. التغييرات في مواضع مختلفة، لذا يمكن الاحتفاظ بكليهما.',
+    keepBoth: 'الاحتفاظ بكليهما',
     overwrite: 'الكتابة فوقه',
     discardReload: 'تجاهل وإعادة التحميل',
     console: {
@@ -139,7 +142,12 @@ export const arArtifacts = {
       goForward: 'تقدم',
       reload: 'إعادة تحميل الصفحة',
       address: 'العنوان',
-      addressPlaceholder: 'أدخل العنوان',
+      addressPlaceholder: 'ابحث أو أدخل العنوان',
+      stopLoading: 'إيقاف التحميل',
+      searchWeb: text => `البحث في الويب عن «${text}»`,
+      recentPages: 'الصفحات الأخيرة',
+      clearRecentPages: 'مسح الكل',
+      removeRecentPage: page => `إزالة ${page}`,
       blankPageBody: 'اكتب عنوانًا في الأعلى للتصفح، أو اطلب من Hermes فتح صفحة.',
       finishedRestarting: message => `أنهى Hermes إعادة تشغيل خادم المعاينة${message ? `: ${message}` : ''}`,
       failedRestarting: message => `فشلت إعادة تشغيل الخادم: ${message}`,

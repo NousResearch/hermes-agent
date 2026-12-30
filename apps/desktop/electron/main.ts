@@ -294,7 +294,7 @@ import {
   terminalScriptExtension,
   tuiResumeArgs
 } from './external-terminal'
-import { f12ShortcutDecision, toF12KeyboardEventPayload } from './f12-shortcut'
+import { f12ShortcutDecision, toF12KeyboardEventPayload, toggleDevTools } from './f12-shortcut'
 import { resolveLaunchFacts, sshGatewayAttachEnabled } from './feature-flags'
 import {
   installFindShortcut,
@@ -360,6 +360,7 @@ import { snapHudBounds } from './hud-snap'
 import { createHudSnapShortcut } from './hud-snap-shortcut'
 import { buildHudWindowUrl } from './hud-url'
 import { linuxOzoneBackend, resolveHudWindowing } from './hud-windowing'
+import { fetchImageUrl } from './image-fetch'
 import { assertLocalBackendAllowed, INSTALL_STAMP, installShape, isLightVariant } from './install-stamp'
 import type { InstallStamp } from './install-stamp'
 import { createKeepAwakeController } from './keep-awake-controller'
@@ -494,6 +495,7 @@ import { onPreviewWatchOwnerDestroyed, sendPreviewFileChangedToOwner } from './p
 import { previewGuestInputAction } from './preview-guest-escape'
 import { registerPreviewGuestIpc } from './preview-guest-ipc'
 import { commandFocusedGuest } from './preview-guest-offscreen'
+import { focusedAppWindow, installPreviewGuestPopups } from './preview-guest-popups'
 import { applyPreviewGuestAttachPrefs } from './preview-guest-throttle'
 import { PreviewReachRegistry } from './preview-reach'
 import { registerPreviewSignins, runSigninExport } from './preview-signins'
@@ -741,11 +743,11 @@ import { startUpdateRelaunchWaiter } from './updater/relaunch-waiter'
 import { localUpdateAllRow, runningWorkRefusal } from './updater/running-work'
 import { preflightStateDb } from './updater/state-db-preflight'
 import { filenameFromUrl } from './url-filename'
-import { registerUserDeviceIpc } from './user-device/ipc'
+import { dialedRoute, dialedSource, registerUserDeviceIpc } from './user-device/ipc'
 import { isExternalVenvHolder, isHermesOwnedVenvDaemon } from './venv-holder-select'
 import { createWakeIndicatorWindowController } from './wake-indicator-window'
 import { dirWatchSnapshot, fileWatchSnapshot, guardedWatch } from './watch-storm-breaker'
-import { windowAcceleratorAction } from './window-accelerator'
+import { toggleWindowFullscreen, windowAcceleratorAction } from './window-accelerator'
 import { enumerateWindowsFrontToBack, enumerationFailed, readWindowBelow } from './window-below'
 import { type WindowChromeKind } from './window-chrome'
 import { createWindowChromeBands } from './window-chrome-bands'
@@ -758,6 +760,7 @@ import { windowMenuTemplate } from './window-menu'
 import { createWindowOpenHandler } from './window-open-policy'
 import { installWindowRendererLifecycle } from './window-renderer-lifecycle'
 import { wireWindowReveal } from './window-reveal'
+import { registerWindowShortcutOwnership } from './window-shortcut-ownership'
 import {
   bindGeometryPersistence,
   computeWindowOptions,
@@ -2010,6 +2013,7 @@ const remoteWsHeaderStore = createRemoteWsHeaderStore()
 const previewWatchers = new Map()
 let previewShortcutActive = false
 const f12ShortcutActiveWindows = new Set<number>()
+const f11ShortcutActiveWindows = new Set<number>()
 
 let bootProgressState = {
   error: null,
@@ -3341,7 +3345,7 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
       return storeMod.createStoreStrategy({
         python: payload.storePython, module: 'hermes_cli.windows_store_update',
         pythonPath: payloadPythonPath(payload), env: process.env, channel: resolveUpdaterChannelFromStamp(),
-        windowHandle: () => (BrowserWindow.getFocusedWindow() ?? mainWindow)?.getNativeWindowHandle() ?? null,
+        windowHandle: () => (focusedAppWindow() ?? mainWindow)?.getNativeWindowHandle() ?? null,
         appVersion: app.getVersion(), teardown: handoff.teardown, restore: handoff.restore,
         emitProgress: emitUpdateProgress, quit: () => app.quit(),
         registerPendingRelaunch: (fromVersion: string): Promise<RelaunchRegistration> =>
@@ -4120,7 +4124,7 @@ async function releaseBackendLock(updateRoot: string, tag: string): Promise<{ un
 const unsavedEditsWindow = () => revealUnsavedWindow(BrowserWindow.getAllWindows(), activeWorkByWebContents)
 
 const declinedRestartForUnsavedEdits = (action: UnsavedEditsAction = 'update') =>
-  confirmUpdateDiscardsUnsaved(activeWorkByWebContents.values(), BrowserWindow.getFocusedWindow() ?? unsavedEditsWindow(), dialog, action)
+  confirmUpdateDiscardsUnsaved(activeWorkByWebContents.values(), focusedAppWindow() ?? unsavedEditsWindow(), dialog, action)
 
 // applyUpdates — hand off to the installer's --update flow, then exit.
 //
@@ -5166,31 +5170,11 @@ async function resourceBufferFromUrl(rawUrl) {
     return { buffer, mimeType: mimeTypeForPath(resolvedPath) }
   }
 
-  const parsed = new URL(rawUrl)
-  const client = parsed.protocol === 'https:' ? https : http
+  if (/^https?:/i.test(rawUrl)) {
+    return fetchImageUrl(rawUrl)
+  }
 
-  return new Promise((resolve, reject) => {
-    const req = client.get(parsed, res => {
-      if ((res.statusCode || 500) >= 400) {
-        reject(new Error(`Failed to fetch ${rawUrl}: ${res.statusCode}`))
-        res.resume()
-
-        return
-      }
-
-      const chunks: Buffer[] = []
-      res.on('error', reject)
-      res.on('data', chunk => chunks.push(chunk))
-      res.on('end', () => {
-        resolve({
-          buffer: Buffer.concat(chunks),
-          mimeType: res.headers['content-type'] || 'application/octet-stream'
-        })
-      })
-    })
-
-    req.on('error', reject)
-  })
+  throw new Error('Unsupported image URL: ' + rawUrl)
 }
 
 async function saveImageFromUrl(rawUrl) {
@@ -5961,20 +5945,6 @@ function buildApplicationMenu() {
   return Menu.buildFromTemplate(template)
 }
 
-function toggleDevTools(window) {
-  // DevTools is enabled in packaged builds so users can diagnose renderer
-  // issues without needing a dev build. Trade-off: tiny attack surface
-  // increase versus a much better support story when WS connection or
-  // CSP issues surface in the field.
-  const { webContents } = window
-
-  if (webContents.isDevToolsOpened()) {
-    webContents.closeDevTools()
-  } else {
-    webContents.openDevTools({ mode: 'detach' })
-  }
-}
-
 function installDevToolsShortcut(window) {
   // Only Ctrl+Shift+I (or Cmd+Opt+I on Mac) opens DevTools.
   // F12 is explicitly blocked so Chromium's built-in handler doesn't open it.
@@ -6027,13 +5997,25 @@ function installPreviewShortcut(window) {
   window.on('focus', () => windowFocusClock.noteFocus(window))
 
   window.webContents.on('before-input-event', (event, input) => {
-    const action = windowAcceleratorAction(input, IS_MAC, windowFocusClock.msSinceFocus(window))
+    const action = windowAcceleratorAction(
+      input,
+      IS_MAC,
+      windowFocusClock.msSinceFocus(window),
+      f11ShortcutActiveWindows.has(window.webContents.id)
+    )
 
     // A ⌘W/⌘R that auto-repeats or lands right as focus arrives belongs to
     // the app that just lost focus (#105498). Claim it so the renderer's
     // keybind doesn't act on it either, and do nothing.
     if (action === 'swallow') {
       event.preventDefault()
+
+      return
+    }
+
+    if (action === 'toggle-fullscreen') {
+      event.preventDefault()
+      toggleWindowFullscreen(window)
 
       return
     }
@@ -8863,7 +8845,7 @@ async function resolveRemoteBackend(
       }
     )
 
-    return { ...connection, connectionId: source.id }
+    return { ...connection, ...dialedSource(source) }
   }
 
   const config = readDesktopConnectionConfig()
@@ -8918,7 +8900,7 @@ async function resolveRemoteBackend(
     Object.assign(connection, { launcher: route.launcher, remoteProfile: route.remoteProfile })
   }
 
-  return route.connectionId ? { ...connection, connectionId: route.connectionId } : connection
+  return dialedRoute(registry, route, connection)
 }
 
 // A remote profile's sessions live on its remote host's state.db, not on a local
@@ -9516,7 +9498,7 @@ async function ensureRegistryBackend(
     return {
       ...primary,
       profile: profileKey,
-      connectionId: id
+      ...dialedSource(source)
     }
   }
 
@@ -9657,8 +9639,8 @@ async function connectRegistryBackend(
 
     return {
       ...connection,
+      ...dialedSource(source),
       profile: profileKey,
-      connectionId: source.id,
       // The remote process runs as this profile; the desktop-side profile key
       // is only the routing label. hermes:api uses it to translate explicit
       // self-profile query filters into the backend's namespace.
@@ -9693,8 +9675,8 @@ async function connectRegistryBackend(
 
   return {
     ...connection,
+    ...dialedSource(source),
     profile: profileKey,
-    connectionId: source.id,
     // One host, many profiles: REST paths must carry ?profile= (same contract
     // as the global-remote shared-primary route).
     sharedRemote: true,
@@ -10891,30 +10873,39 @@ function installPreviewGuestEscapeHatch() {
     contents.on('before-input-event', (event, input) => {
       const owner = BrowserWindow.fromWebContents(contents.hostWebContents ?? contents)
       const msSinceFocus = windowFocusClock.msSinceFocus(owner)
+      const hostOwnsF11 = Boolean(owner && f11ShortcutActiveWindows.has(owner.webContents.id))
 
-      switch (previewGuestInputAction(input, Boolean(owner?.isFullScreen()), IS_MAC, msSinceFocus)) {
+      switch (previewGuestInputAction(input, Boolean(owner?.isFullScreen()), IS_MAC, msSinceFocus, hostOwnsF11)) {
         case 'exit-fullscreen': {
           event.preventDefault()
-
           if (owner && !owner.isDestroyed()) {
             owner.setFullScreen(false)
           }
-
           break
         }
+        case 'toggle-fullscreen':
+          event.preventDefault()
+          toggleWindowFullscreen(owner)
+          break
+
+        // The guest holds focus, so the owning renderer never saw this F11.
+        case 'forward-f11':
+          event.preventDefault()
+          if (owner && !owner.isDestroyed()) {
+            owner.webContents.send('hermes:f11-shortcut', toF12KeyboardEventPayload(input))
+          }
+          break
 
         case 'close-preview': {
           event.preventDefault()
           // The guest's own window (never main as a fallback for a lost owner).
           sendClosePreviewRequested(owner)
-
           break
         }
 
         // Plain ⌘W within FOCUS_GRACE_MS of activation: claim it, do nothing (#105498).
         case 'swallow': {
           event.preventDefault()
-
           break
         }
 
@@ -10931,13 +10922,8 @@ function installPreviewGuestEscapeHatch() {
  * partition, so the partition is the ownership key: any future webview that does not opt into that partition
  * gets no preload at all, not even one it names itself; web security stays on for every guest.
  *
- * The preload (preview-guest-preload-entry.ts) never opens anything itself.
- * It forwards a clicked `_blank` anchor to the host renderer via
- * `sendToHost`, and the pane admits the scheme and routes the URL through the
- * audited `hermes:openExternal` channel. Popup requests themselves stay
- * denied-by-omission: the webview has no `allowpopups`, and the
- * `setWindowOpenHandler` contract (GHSA-9f4c-93c8-jc8g) stays side-effect
- * free.
+ * What a guest page may open (tabs, sign-in popups) and the click that has to be behind it live in
+ * preview-guest-popups.ts (GHSA-9f4c-93c8-jc8g).
  */
 function installPreviewGuestPreload() {
   app.on('web-contents-created', (_event, contents) => {
@@ -10950,6 +10936,9 @@ function installPreviewGuestPreload() {
         installPreviewFileScope(session.fromPartition(p))
       )
     })
+    contents.on('did-attach-webview', (_attachEvent, guest) =>
+      installPreviewGuestPopups(guest, contents, { log: rememberLog, openExternal: openExternalUrl })
+    )
   })
 }
 
@@ -11196,7 +11185,7 @@ const instanceWindows = new Set<any>()
 // exactly on top of its source. Falls back to the persisted primary geometry
 // when there's no live source window (e.g. all windows closed on macOS). The
 // pure cascade math lives in session-windows.ts (instanceWindowBounds).
-function nextInstanceBounds(source: BrowserWindow | null = BrowserWindow.getFocusedWindow() || mainWindow) {
+function nextInstanceBounds(source: BrowserWindow | null = focusedAppWindow() || mainWindow) {
   const displays = screen.getAllDisplays()
 
   const fallback = computeWindowOptions(
@@ -11216,7 +11205,7 @@ function nextInstanceBounds(source: BrowserWindow | null = BrowserWindow.getFocu
 // joins the requested pooled backend through its own connection/profile route.
 function createInstanceWindow(
   options?: DesktopProfileRoute,
-  source: BrowserWindow | null = BrowserWindow.getFocusedWindow() || mainWindow
+  source: BrowserWindow | null = focusedAppWindow() || mainWindow
 ) {
   const route = resolveDesktopWindowLaunch(
     options,
@@ -14183,17 +14172,8 @@ registerPreviewSignins({
 // so nothing may subscribe to `app` at module-evaluation time.
 registerEditMenuShortcuts()
 
-ipcMain.on('hermes:f12ShortcutActive', (event, active) => {
-  if (active) {
-    f12ShortcutActiveWindows.add(event.sender.id)
-  } else {
-    f12ShortcutActiveWindows.delete(event.sender.id)
-  }
-})
-
-app.on('web-contents-created', (_event, contents) => {
-  contents.once('destroyed', () => f12ShortcutActiveWindows.delete(contents.id))
-})
+registerWindowShortcutOwnership(ipcMain, app, f12ShortcutActiveWindows, 'hermes:f12ShortcutActive')
+registerWindowShortcutOwnership(ipcMain, app, f11ShortcutActiveWindows, 'hermes:f11ShortcutActive')
 
 ipcMain.handle('hermes:requestMicrophoneAccess', async () => {
   if (!IS_MAC || typeof systemPreferences.askForMediaAccess !== 'function') {
@@ -16708,7 +16688,7 @@ function heldQuitForActiveWork(event: Electron.Event): boolean {
 
   // A hidden aux window must never parent the quit prompt: the dialog would
   // be invisible and the held quit unanswerable (#116376 §E).
-  const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find(window => window.isVisible()) ?? unsavedEditsWindow()
+  const parent = focusedAppWindow() ?? BrowserWindow.getAllWindows().find(window => window.isVisible()) ?? unsavedEditsWindow()
 
   if (!prompt || !parent || parent.isDestroyed()) {
     return false

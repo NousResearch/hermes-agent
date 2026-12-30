@@ -92,7 +92,7 @@ Examples:
 | `/loop [interval] <prompt> [--times N] [--forever] [--later] [--until <cond>]` | Start (or replace) the loop for this session. The first wakeup fires immediately (with `--later`, after one interval); later ones follow the cadence. |
 | `/loop` or `/loop status` | Show cadence, ticks fired, and time to the next wakeup. |
 | `/loop pause` | Stop firing without losing the loop. |
-| `/loop resume` | Pick it back up. |
+| `/loop resume` | Pick it back up. In a chat with an [admin list](../messaging/index.md), a loop over a slash command is resumed only by the member who set it or by an admin. |
 | `/loop stop` (or `/loop off`) | End the loop. |
 
 Works on the CLI, the TUI (`hermes --tui`), the web dashboard chat, the desktop app, and every gateway platform (Telegram, Discord, Slack, WhatsApp, …). On messaging platforms the gateway fires wakeups even between your messages — the loop belongs to the chat's session, and its results arrive as ordinary replies — also when that session is open in the TUI / Desktop app, which leaves the routed wakeup to the gateway.

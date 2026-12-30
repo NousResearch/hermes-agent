@@ -57,6 +57,7 @@ export function isPreviewPartition(partition: string | undefined): boolean {
 
 export interface PreviewGuestAttachPrefs {
   backgroundThrottling?: boolean
+  nodeIntegrationInSubFrames?: boolean
   preload?: string
   webSecurity?: boolean
 }
@@ -100,6 +101,9 @@ export function applyPreviewGuestAttachPrefs(
 
   webPreferences.preload = preloadPath
   webPreferences.backgroundThrottling = true
+  // Runs the preload in iframes too, still isolated and without Node: preview-guest-gesture.ts needs
+  // to know which frame the user pressed in.
+  webPreferences.nodeIntegrationInSubFrames = true
 
   // Remember the resolved preview jar so the activity gate recognizes this
   // guest's own (possibly non-default) session later.

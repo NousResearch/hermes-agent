@@ -10,7 +10,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.compaction.context_compressor import ContextCompressor
 from agent.codex_responses_adapter import ResponsesEndpointQuirks
 from agent.compaction.modes.native import (
     DEFAULT_COMPACT_THRESHOLD,
@@ -146,14 +145,6 @@ class TestRequestGate:
             )
             is None
         )
-
-    def test_threshold_clamped_below_local_compressor(self):
-        compressor = ContextCompressor(model="gpt-test", config_context_length=200_000, quiet_mode=True)
-        compressor.threshold_tokens = 100_000
-        payload = native_compaction_context_management(
-            _agent(compressor=compressor), is_codex_backend=False
-        )
-        assert payload[0]["compact_threshold"] < 100_000
 
 class TestThresholdClamp:
     def test_clamps_below_local_trigger(self):

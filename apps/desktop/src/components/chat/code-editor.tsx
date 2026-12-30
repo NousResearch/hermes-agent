@@ -3,13 +3,17 @@ import { bracketMatching, indentOnInput, LanguageDescription } from '@codemirror
 import { languages } from '@codemirror/language-data'
 import { Compartment, EditorState } from '@codemirror/state'
 import { Decoration, drawSelection, EditorView, keymap, lineNumbers } from '@codemirror/view'
-import { type RefObject, useEffect, useRef } from 'react'
+import { type RefObject, useEffect, useLayoutEffect, useRef } from 'react'
 
 import { tryFormatJson } from '@/lib/json-format'
 import { cn } from '@/lib/utils'
 import { useTheme } from '@/themes/context'
 
+import { applyText } from './code-editor-apply-text'
+import { fileIndentation } from './code-editor-indentation'
 import { keepLineEndings } from './code-editor-line-endings'
+import { type ParkedEditor, parkEditor } from './code-editor-parking'
+import { type LinePlace, openEditorAt } from './code-editor-place'
 import { githubEditorTheme } from './code-editor-theme'
 
 type FormatOutcome = { ok: true } | { ok: false; error: string }
@@ -34,6 +38,8 @@ function applyFormatJson(view: EditorView, onError?: (error: string) => void): F
 /** Imperative surface for callers that drive selection from outside (e.g. a
  *  config list focusing its block in the document). */
 export interface CodeEditorApi {
+  /** Turn the text into this one as a single undoable edit, leaving the caret and scroll where the user is. */
+  applyText: (text: string) => void
   focus: () => void
   formatJson: () => FormatOutcome
   setCursor: (pos: number) => void
@@ -63,7 +69,15 @@ interface CodeEditorProps {
   onFormatJsonError?: (error: string) => void
   /** Fires with the primary cursor offset whenever the selection moves. */
   onCursorChange?: (pos: number) => void
+  /** Unmounting: what to pass back as `parked` to continue with the same undo history, caret and scroll. */
+  onPark?: (parked: null | ParkedEditor) => void
   onSave?: () => void
+  /** Mod-Enter, in a host where that differs from Mod-S. Falls back to `onSave`. */
+  onSaveAndClose?: () => void
+  /** Read once at mount, like `initialValue`, and ignored when its text differs from that. */
+  parked?: null | ParkedEditor
+  /** Where to open instead of at the top. Read once at mount. */
+  startAt?: LinePlace | null
   /** Soft-wrap long lines in a pane editor. `framed` editors always wrap. */
   wrap?: boolean
 }
@@ -177,8 +191,9 @@ const FRAMED_THEME = EditorView.theme({
 // numbers, history, selection, bracket matching, syntax highlighting. No fold
 // gutter, autocomplete, or active-line chrome, so it reads like the preview it
 // replaces. It owns its own buffer; the parent tracks dirty via `onChange` and
-// resets by remounting. ⌘/Ctrl+S and ⌘/Ctrl+Enter save; Esc cancels; the app's
-// light/dark mode is followed live without losing the cursor.
+// resets by remounting. ⌘/Ctrl+S and ⌘/Ctrl+Enter save (a host can tell them
+// apart with `onSaveAndClose`); Esc cancels; the app's light/dark mode is followed
+// live without losing the cursor.
 export function CodeEditor({
   apiRef,
   className,
@@ -192,10 +207,14 @@ export function CodeEditor({
   onChange,
   onCursorChange,
   onFormatJsonError,
+  onPark,
   onSave,
+  onSaveAndClose,
+  parked,
+  startAt,
   wrap = false
 }: CodeEditorProps) {
-  const { resolvedMode } = useTheme()
+  const { renderedMode } = useTheme()
   const hostRef = useRef<HTMLDivElement | null>(null)
   const viewRef = useRef<EditorView | null>(null)
   const languageConf = useRef(new Compartment())
@@ -207,13 +226,18 @@ export function CodeEditor({
   const onChangeRef = useRef(onChange)
   const onCursorChangeRef = useRef(onCursorChange)
   const onFormatJsonErrorRef = useRef(onFormatJsonError)
+  const onParkRef = useRef(onPark)
+  const parkRef = useRef<(() => void) | null>(null)
   const onSaveRef = useRef(onSave)
+  const onSaveAndCloseRef = useRef(onSaveAndClose)
   const formatJsonRef = useRef(formatJson)
   onCancelRef.current = onCancel
   onChangeRef.current = onChange
   onCursorChangeRef.current = onCursorChange
   onFormatJsonErrorRef.current = onFormatJsonError
+  onParkRef.current = onPark
   onSaveRef.current = onSave
+  onSaveAndCloseRef.current = onSaveAndClose
   formatJsonRef.current = formatJson
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
@@ -224,12 +248,22 @@ export function CodeEditor({
       return
     }
 
-    const isDark = resolvedMode === 'dark'
+    // The surface the theme actually painted, not the stored light/dark pref: a
+    // palette can render dark while the mode says light (renderedModeFor in
+    // themes/context), and the editor's token colours must match the surface.
+    const isDark = renderedMode === 'dark'
 
     const save = () => {
       onSaveRef.current?.()
 
       return true
+    }
+
+    const saveAndClose = () => {
+      const run = onSaveAndCloseRef.current ?? onSaveRef.current
+      run?.()
+
+      return Boolean(run)
     }
 
     const runFormatJson = () => {
@@ -242,24 +276,29 @@ export function CodeEditor({
       return true
     }
 
-    const lineEndings = keepLineEndings(initialValue)
+    const resumed = parked?.text === initialValue ? parked : null
+    const lineEndings = resumed?.lineEndings ?? keepLineEndings(initialValue)
 
     const state = EditorState.create({
       doc: initialValue,
+      selection: resumed?.selection,
       extensions: [
         // Gutter only outside framed mode — framed prose reads better flush.
         ...(framed ? [] : [lineNumbers()]),
         history(),
         lineEndings.extension,
+        resumed?.fields ?? [],
         drawSelection(),
         indentOnInput(),
+        fileIndentation(filePath, initialValue),
         bracketMatching(),
         keymap.of([
+          // Ahead of the default keymap, whose own Mod-Enter inserts a blank line and would win.
+          { key: 'Mod-Enter', run: saveAndClose },
           ...defaultKeymap,
           ...historyKeymap,
           indentWithTab,
           { key: 'Mod-s', preventDefault: true, run: save },
-          { key: 'Mod-Enter', preventDefault: true, run: save },
           ...(formatJson ? [{ key: 'Mod-Shift-f', preventDefault: true, run: runFormatJson }] : []),
           {
             key: 'Escape',
@@ -296,13 +335,19 @@ export function CodeEditor({
       ]
     })
 
-    const view = new EditorView({ parent: host, state })
+    const view = new EditorView({ parent: host, scrollTo: resumed?.scroll, state })
     // Keeps that mask filled under window glass (`[data-glass-opaque]` in styles.css).
     view.dom.querySelector('.cm-gutters')?.setAttribute('data-glass-opaque', '')
     viewRef.current = view
+    parkRef.current = () => onParkRef.current?.(parkEditor(view, lineEndings))
 
     if (apiRef) {
       apiRef.current = {
+        applyText: text => {
+          applyText(view, lineEndings.read(view.state), text, lineEndings.replaceWith(text))
+          // Also when nothing differed: what the parent compares the text with may have moved.
+          onChangeRef.current(lineEndings.read(view.state))
+        },
         focus: () => viewRef.current?.focus(),
         formatJson: () => {
           const view = viewRef.current
@@ -321,6 +366,10 @@ export function CodeEditor({
       }
     }
 
+    if (startAt) {
+      openEditorAt(view, startAt)
+    }
+
     // Focus on mount so entering edit mode (button or double-click) lands the
     // caret in the buffer ready to type, no extra click required.
     view.focus()
@@ -328,6 +377,7 @@ export function CodeEditor({
     return () => {
       view.destroy()
       viewRef.current = null
+      parkRef.current = null
 
       if (apiRef) {
         apiRef.current = null
@@ -337,6 +387,9 @@ export function CodeEditor({
     // file or discard. Theme/language are applied reactively below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // A layout cleanup, because the scroll position is gone once the editor has left the page.
+  useLayoutEffect(() => () => parkRef.current?.(), [])
 
   // Load + apply syntax highlighting for the file's language (lazy per language).
   useEffect(() => {
@@ -362,9 +415,9 @@ export function CodeEditor({
 
   useEffect(() => {
     viewRef.current?.dispatch({
-      effects: themeConf.current.reconfigure(githubEditorTheme(resolvedMode === 'dark'))
+      effects: themeConf.current.reconfigure(githubEditorTheme(renderedMode === 'dark'))
     })
-  }, [resolvedMode])
+  }, [renderedMode])
 
   // A rename in place (notes.txt → notes.ts) changes `wrap` under a mounted editor.
   useEffect(() => {

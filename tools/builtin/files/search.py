@@ -31,7 +31,8 @@ from terminal_backends.local import (
 )
 from tools import context as tool_interrupt
 from agent.redaction.cut import CONTEXT_CHARS, Hide, seal
-from tools.builtin.files.models import ExecuteResult, SearchMatch, SearchResult, normalize_search_pagination
+from tools.builtin.files.models import (
+    ExecuteResult, SearchMatch, SearchResult, ZeroMatchHint, normalize_search_pagination)
 
 if TYPE_CHECKING:
     from tools.builtin.files.operations import Shell
@@ -520,6 +521,7 @@ class PreviewMatch(SearchMatch):
     before: str = field(default="", repr=False, compare=False)
     after: str = field(default="", repr=False, compare=False)
     dots: tuple[str, str] = field(default=("", ""), repr=False, compare=False)  # what marks the cuts in *content*
+    is_context: bool = field(default=False, repr=False, compare=False)  # a neighbour of a match, not one itself
 
     def seal(self, hide: Hide) -> None:
         """Leave out the part of a secret a cut of *content* went through."""
@@ -555,6 +557,14 @@ def _match_window(segment: str, half: int, span: int) -> Optional[tuple[str, tup
     lead = "..." if len(before) > half or (line_start == 0 and int(rel) == span) else ""
     kept = 2 * half - min(len(before), half)
     return lead + before[-half:] + after[:kept] + "...", (lead, "..."), before[:-half], after[kept:]
+
+
+def _preview_row(path: str, line_number: int, text: str, is_context: bool = False) -> PreviewMatch:
+    """A result row holding the start of its line, its end marked when it is cut."""
+    end = "..." if len(text) > _PREVIEW_CHARS else ""
+    cut = _PREVIEW_CHARS - len(end)
+    return PreviewMatch(path=path, line_number=line_number, content=text[:cut] + end,
+                        after=text[cut:cut + CONTEXT_CHARS], dots=("", end), is_context=is_context)
 
 
 def _parse_search_output(result, output_mode: str, limit: int, offset: int,
@@ -625,17 +635,13 @@ def _parse_search_output(result, output_mode: str, limit: int, offset: int,
             continue
         m = _MATCH_LINE_RE.match(line)
         if m:
-            matches.append(PreviewMatch(
-                path=(m.group(1) or '') + m.group(2), line_number=int(m.group(3)), content=m.group(4)[:_PREVIEW_CHARS],
-                after=m.group(4)[_PREVIEW_CHARS:_PREVIEW_CHARS + CONTEXT_CHARS],
-            ))
+            matches.append(_preview_row((m.group(1) or '') + m.group(2), int(m.group(3)), m.group(4)))
             continue
         # Context lines only when requested, to avoid false positives on dashy paths.
         if context > 0:
             parsed = _parse_search_context_line(line)
             if parsed:
-                matches.append(PreviewMatch(path=parsed[0], line_number=parsed[1], content=parsed[2][:_PREVIEW_CHARS],
-                                           after=parsed[2][_PREVIEW_CHARS:_PREVIEW_CHARS + CONTEXT_CHARS]))
+                matches.append(_preview_row(*parsed, is_context=True))
     total = len(matches)
     return SearchResult(
         matches=matches[offset:offset + limit], total_count=total,
@@ -1020,6 +1026,7 @@ class Searcher:
                 merged.matches.extend(sub.matches)
                 merged.files.extend(sub.files)
                 merged.counts.update(sub.counts)
+                merged.zero_match_hints.extend(sub.zero_match_hints)
                 merged.total_count += sub.total_count
                 merged.truncated = merged.truncated or sub.truncated
             merged.matches = merged.matches[:limit]
@@ -1065,7 +1072,7 @@ class Searcher:
                "(or pass a simpler substring)."),
     )
 
-    def _zero_match_probe(self, pattern: str, path: str, file_glob: Optional[str]) -> Optional[str]:
+    def _zero_match_probe(self, pattern: str, path: str, file_glob: Optional[str]) -> Optional[ZeroMatchHint]:
         """Steering hint for a 0-match content search, or None: a bare zero gives the
         model nothing to act on, so run cheap count-only rg probes (case-insensitive,
         hidden/ignored, fixed-string) and report the first that hits."""
@@ -1087,16 +1094,13 @@ class Searcher:
             probe_words = [rg, flags, _rg_crlf_flag(pattern), "--count-matches", glob_expr_probe,
                            "-e", self.shell.quote(pattern, translate_path=False), "--", self.shell.quote_native(path)]
             probe = self._run_rg_bounded(probe_words, 50, timeout=30)
-            total, per_file = 0, []
+            hits = []
             for line in (probe.stdout or "").strip().splitlines():
                 p, _sep, n = line.rpartition(":")
                 if n.isdigit():
-                    total += int(n)
-                    per_file.append(p)
-            if total > 0:
-                extra = len(per_file) - 5
-                paths = ", ".join(per_file[:5]) + (f" (+{extra} more)" if extra > 0 else "")
-                return template.format(total=total, n=len(per_file), paths=paths)
+                    hits.append((p or path, int(n)))  # a single-file root prints a bare count
+            if hits:
+                return ZeroMatchHint(template, tuple(hits))
         return None
 
     def hidden_match_counts(self, pattern: str, path: str, file_glob: Optional[str]) -> Optional[dict[str, int]]:
@@ -1506,6 +1510,9 @@ class Searcher:
                                           rg_executable=self.shell.resolve_command("rg") or "rg")
         elif self.shell.has_command('grep'):
             result = self._search_with_grep(pattern, path, file_glob, limit, offset, output_mode, context)
+            # Only literals: re-running a regex such as error.*timeout over one very long line can take minutes.
+            if context == 0 and re.fullmatch(r"[\w /:=@,-]+", pattern.removeprefix("(?i)")):
+                self._window_long_matches(result, pattern)
         else:
             return SearchResult(
                 error="Content search requires ripgrep (rg) or grep. "
@@ -1517,7 +1524,8 @@ class Searcher:
             except Exception:  # health: allow BLE001 -- advisory hint probe must never fail a completed search
                 hint = None
             if hint:
-                result.warning = hint if not result.warning else f"{result.warning} {hint}"
+                result.zero_match_hints.append(hint)
+                result.warning = hint.text() if not result.warning else f"{result.warning} {hint.text()}"
         # rg auto-enables --multiline for \n patterns, so the line-oriented
         # explanation only applies to the grep fallback.
         if used_rg:
@@ -1595,37 +1603,51 @@ class Searcher:
             _CRLF_REFUSED_PATTERNS.add(pattern)  # the probes below then build the same command
             cmd_parts.remove("--crlf")
             result = self._run_search_pipeline(cmd_parts, output_mode, limit, offset, context, warning=ml_note)
-        if not multiline and context == 0:  # context rows don't match: windowing them rescans the file
+        if not multiline:
             self._window_long_matches(result, pattern, rg_executable)
         return result
 
-    def _window_long_matches(self, result: SearchResult, pattern: str, rg_executable: str) -> None:
+    def _window_long_matches(self, result: SearchResult, pattern: str, rg_executable: str = "") -> None:
         """A long matched line previewed its first 500 characters, which in a minified bundle or a
         JSON dump rarely include the match. One fenced shell call re-reads only a byte window per
-        row: rg (``-n -o -b -E none``, the caller's pattern unchanged, columns capped) reports the first
-        match's absolute byte offset on that line in the file's RAW bytes (no BOM transcoding, so
-        the offset is the one ``tail -c`` seeks), and ``tail -c | head -c`` streams the bytes
-        around it, base64-wrapped so a cut multibyte character is trimmed here instead of turning
-        into U+FFFD. Nothing buffers the whole line and Python never evaluates the pattern. Rows
-        whose window does not come back keep their head preview."""
-        long_rows = [m for m in result.matches if len(m.content) >= _PREVIEW_CHARS][:_MATCH_WINDOW_ROWS]
+        row: one rg run per file (``-b --column -E none``, the caller's pattern unchanged, columns
+        capped), or grep ``-ob`` per row without an ``rg_executable``, reports ``line:column:offset``
+        whose sum is the first match's absolute byte offset on that line in the file's RAW bytes (no
+        BOM transcoding, so the offset is the one ``tail -c`` seeks), and ``tail -c | head -c``
+        streams the bytes around it, base64-wrapped so a cut multibyte character is trimmed here
+        instead of turning into U+FFFD. Nothing buffers the whole line and Python never evaluates the
+        pattern. Context rows hold no match. Rows whose window does not come back keep their head preview."""
+        long_rows = [m for m in result.matches if isinstance(m, PreviewMatch) and not m.is_context
+                     and len(m.content) >= _PREVIEW_CHARS][:_MATCH_WINDOW_ROWS]
         if not long_rows:
             return
         half = (_PREVIEW_CHARS - 6) // 2
         span = CONTEXT_CHARS  # bytes on each side: what is not shown tells whether a cut goes through a secret
         rg, pat = self._quote_executable(rg_executable), self.shell.quote(pattern, translate_path=False)
         reads = []
+        by_path: dict[str, dict[int, PreviewMatch]] = {}
         for m in long_rows:
-            path, rg_path = self.shell.quote(m.path), self.shell.quote_native(m.path)  # rg is native
+            by_path.setdefault(m.path, {})[m.line_number] = m
+        for name, rows in by_path.items():
+            path, rg_path = self.shell.quote(name), self.shell.quote_native(name)  # rg is native
+            if rg_executable:
+                find = (f"{rg} -n -b --column -E none --max-columns 64 {_rg_crlf_flag(pattern)} -e {pat} -- {rg_path} 2>/dev/null"
+                        f" | grep -a -m{len(rows)} -E '^({'|'.join(map(str, rows))}):'")
+            else:  # -o offsets are the match's own, so its column is 1
+                grep = " ".join(self._grep_cmd(["grep", "-nobF"], pattern, "content", 0))
+                find = (f"for n in {' '.join(map(str, rows))}; do {grep} {path} 2>/dev/null | grep -a -m1 \"^$n:\"; done"
+                        " | sed 's/:/:1:/'")
             reads.append(
-                f"o=$({rg} -n -o -b -E none --max-columns 64 {_rg_crlf_flag(pattern)} -e {pat} -- {rg_path} 2>/dev/null | grep -m1 '^{m.line_number}:'"
-                f" | cut -d: -f2); case \"$o\" in ''|*[!0-9]*) ;; *) s=$((o > {span} ? o - {span} : 0)); "
-                f"echo $((o - s)); tail -c +$((s + 1)) -- {path} 2>/dev/null | head -c {2 * span} | base64;; esac")
+                f"{find} | while IFS=: read -r n c b _; do case \"$c$b\" in ''|*[!0-9]*) continue;; esac; "
+                f"o=$((b + c - 1)); s=$((o > {span} ? o - {span} : 0)); "
+                f"echo \"@$n:$((o - s))\"; tail -c +$((s + 1)) -- {path} 2>/dev/null | head -c {2 * span} | base64; done")
         segments, _, _ = self.shell.fenced_read(*reads)
-        for m, out in zip(long_rows, segments or ()):
-            window = _match_window(out, half, span)
-            if window and isinstance(m, PreviewMatch):
-                m.content, m.dots, m.before, m.after = window
+        for rows, out in zip(by_path.values(), segments or ()):
+            for reply in out.split("@")[1:]:  # "@" is outside the base64 alphabet
+                number, _, segment = reply.partition(":")
+                window = _match_window(segment, half, span)
+                if window and number.isdigit() and (row := rows.get(int(number))):
+                    row.content, row.dots, row.before, row.after = window
 
     def _grep_cmd(self, head: list[str], pattern: str, output_mode: str, context: int,
                   file_glob: Optional[str] = None) -> list[str]:

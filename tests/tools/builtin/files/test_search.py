@@ -420,6 +420,55 @@ def test_long_line_preview_shows_the_match_not_the_line_start(tmp_path):
     assert env.max_stdout < _STDOUT_CEILING
 
 
+def test_context_search_previews_each_match_and_scans_the_file_once(tmp_path):
+    if shutil.which("rg") is None:
+        pytest.skip("rg not installed")
+    note = "n" * 900 + "\n"
+    (tmp_path / "archive.log").write_text(
+        note + "".join("q" * 3000 + f"needle {i}" + "z" * 900 + "\n" + note for i in range(12)), encoding="utf-8")
+    env = _BashRecordingEnv(str(tmp_path))
+    commands = []
+    execute = env.execute
+    env.execute = lambda command, **kw: commands.append(command) or execute(command, **kw)
+    ops = ShellFileOperations(env)
+    ops.shell.has_command = lambda cmd, cwd=None: cmd == "rg"
+
+    rows = ops.search("needle", path=str(tmp_path), target="content", context=1).matches
+    assert [f"needle {i}z" in m.content for i, m in enumerate(rows[1::2])] == [True] * 12
+    assert all(m.content == "n" * 497 + "..." for m in rows[::2])  # a cut neighbour says so
+    assert sum(cmd.count(" -E none ") for cmd in commands) == 1
+
+
+def test_grep_fallback_previews_a_literal_match_deep_in_a_long_line(tmp_path):
+    probe = subprocess.run(["grep", "-nobF", "needle"], input=b"xneedle\n", capture_output=True, check=False)
+    if probe.stdout.strip() != b"1:1:needle":
+        pytest.skip("grep lacks match byte offsets")
+    (tmp_path / "events.log").write_text(
+        "".join("q" * 3000 + f"needle {i}" + " needle" * 50 + "z" * 900 + "\n" for i in range(3)), encoding="utf-8")
+    ops = ShellFileOperations(_BashRecordingEnv(str(tmp_path)))
+    ops.shell.has_command = lambda cmd, cwd=None: cmd in {"grep", "find"}
+    for pattern in ("needle", "(?i)NEEDLE"):
+        rows = ops.search(pattern, path=str(tmp_path), target="content").matches
+        assert [f"needle {i} " in m.content for i, m in enumerate(rows)] == [True] * 3
+
+
+@pytest.mark.parametrize("context", [0, 1])
+def test_a_preview_cut_through_a_secret_hides_the_rest_of_it(tmp_path, monkeypatch, context):
+    """The key starts before the preview or ends after it, so neither cut may leave a readable part."""
+    monkeypatch.delenv("HERMES_REDACT_SECRETS", raising=False)
+    if shutil.which("rg") is None:
+        pytest.skip("rg not installed")
+    _bind_local(monkeypatch, tmp_path)
+    key = "ghp_" + "Q7wErTyUiOpAsDfGhJkLzXcVbNm123456789"
+    for gap in range(215, 255, 3):  # 247 characters are shown either side of the match
+        for side, line in (("before", f"{'x ' * 900}{key} {'y' * (gap - 1)} needle {'z ' * 900}"),
+                           ("after", f"{'x ' * 900}needle {'y' * (gap - 1)} {key} {'z ' * 900}")):
+            (tmp_path / "dump.json").write_text(f"top\n{line}\nend\n", encoding="utf-8")
+            raw = search_tool("needle", path=str(tmp_path), context=context, task_id=f"cut-{context}-{gap}-{side}")
+            assert "needle" in raw
+            assert not any(key[i:i + 8] in raw for i in range(4, len(key) - 8)), (gap, side)
+
+
 def test_hidden_probe_names_local_ignored_files_and_prunes_dependency_trees(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
     if shutil.which("rg") is None:
@@ -436,6 +485,45 @@ def test_hidden_probe_names_local_ignored_files_and_prunes_dependency_trees(tmp_
     warning = r.get("warning", "")
     assert r["total_count"] == 0 and "hidden or gitignored" in warning
     assert "settings.cfg" in warning and "dependency.js" not in warning
+
+
+def test_zero_match_hint_leaves_out_files_read_file_refuses(tmp_path, monkeypatch):
+    # read_file refuses .env, so a hint that names it or counts its matches would tell the
+    # model whether a guessed value is in a file it may not read.
+    _bind_local(monkeypatch, tmp_path)
+    if shutil.which("rg") is None:
+        pytest.skip("rg not installed")
+    d, other = tmp_path / "proj", tmp_path / "other"
+    (d / ".conf").mkdir(parents=True)
+    other.mkdir()
+    (d / ".env").write_text("OPENAI_API_KEY=tok-TEST\nSHARED=a\nSHARED=b\n", encoding="utf-8")
+    (d / ".conf" / "app.cfg").write_text("SHARED = 1\n", encoding="utf-8")
+
+    blocked_only = _j(search_tool("tok-TE", path=str(d), task_id="t-zm-blocked-only"))
+    assert blocked_only["total_count"] == 0 and "warning" not in blocked_only
+    # One root, then the merged warning of two roots.
+    for path in (str(d), f"{d}, {other}"):
+        warning = _j(search_tool("SHARED", path=path, task_id="t-zm-blocked-mixed"))["warning"]
+        assert "1 match(es) in 1 hidden or gitignored file(s)" in warning and "app.cfg" in warning
+        assert ".env" not in warning
+
+
+def test_zero_match_hint_judges_a_file_given_as_one_of_several_roots(tmp_path, monkeypatch):
+    # rg prints a bare count for a single file, so the hint has to take the name from the root.
+    _bind_local(monkeypatch, tmp_path)
+    if shutil.which("rg") is None:
+        pytest.skip("rg not installed")
+    env, one, two = tmp_path / ".env", tmp_path / "one.txt", tmp_path / "two.txt"
+    env.write_text("KEY=tok-TEST\n", encoding="utf-8")
+    one.write_text("nothing\n", encoding="utf-8")
+    two.write_text("Tok-Test\n", encoding="utf-8")
+
+    blocked_only = _j(search_tool("TOK-te", path=f"{env}, {one}", task_id="t-zm-file-root"))
+    assert "match(es)" not in blocked_only["warning"], blocked_only
+    # The readable file keeps its hint although the refused one had the same count.
+    mixed = _j(search_tool("TOK-te", path=f"{env}, {two}", task_id="t-zm-file-roots"))["warning"]
+    assert mixed.count("1 case-insensitive match(es) in 1 file(s)") == 1 and "two.txt" in mixed
+    assert ".env" not in mixed
 
 
 def test_missing_relative_path_hint_lists_dash_named_parent(tmp_path):

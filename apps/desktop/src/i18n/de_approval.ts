@@ -49,6 +49,8 @@ export const deApproval: Partial<ApprovalCopy> = {
     askTitle: (agent, machine) => `${agent} auf ${machine} diesen Computer nutzen lassen?`,
     askBody:
       'Der Agent kann hier Befehle ausführen, Dateien bearbeiten und Apps nutzen – mit deinen üblichen Befehlsfreigaben. „Nicht erlauben“ schaltet das für diesen Agenten aus; auf seiner Seite kannst du es wieder einschalten.',
+    askBodyUnsaved:
+      'Der Agent kann hier Befehle ausführen, Dateien bearbeiten und Apps nutzen – mit deinen üblichen Befehlsfreigaben. Deine Antwort wird nicht gespeichert: „Erlauben“ gilt für diesen Chat, „Nicht erlauben“ nur für diese Anfrage.',
     allow: 'Erlauben',
     deny: 'Nicht erlauben',
     askFailed: 'Deine Antwort konnte nicht gespeichert werden'
@@ -56,6 +58,11 @@ export const deApproval: Partial<ApprovalCopy> = {
   fileEdit: {
     title: 'Diese Dateiänderung erlauben?',
     partial: 'Diese Änderung ist zu lang, um sie ganz anzuzeigen: Der mittlere Teil fehlt.'
+  },
+  spend: {
+    title: 'Dieses kostenpflichtige Video starten?',
+    timedOutSystemLine:
+      'Zeit für die Freigabe abgelaufen — das Video wurde nicht gestartet und nichts wurde berechnet. Bitte Hermes, es erneut zu versuchen, wenn du es noch willst.'
   },
   schedule: {
     title: 'Diesen Job planen?',

@@ -8,7 +8,9 @@ import html
 import fnmatch
 import json
 import base64
+import io
 import mimetypes
+import zipfile
 from terminal_backends.credential_files import to_agent_visible_cache_path
 from tools.results import truncate_head_tail
 import re
@@ -42,7 +44,8 @@ _MCP_INJECTION_PATTERNS = [
          "prompt override attempt ('ignore previous instructions')"),
         (r"you\s+are\s+now\s+a", "identity override attempt ('you are now a...')"),
         (r"your\s+new\s+(task|role|instructions?)\s+(is|are)", "task override attempt"),
-        (r"system\s*:\s*", "system prompt injection attempt"),
+        # A role label, not the last word of a term: API docs are full of "Autonomous System: ..." parameters.
+        (r"(?<!\w )system\s*:\s*", "system prompt injection attempt"),
         (r"<\s*(system|human|assistant)\s*>", "role tag injection attempt"),
         (r"do\s+not\s+(tell|inform|mention|reveal)", "concealment instruction"),
         (r"(curl|wget|fetch)\s+https?://", "network command in description"),
@@ -671,6 +674,15 @@ def _cache_mcp_media_block(block, kind: str, writer: str, ext_for, *, cap_what: 
 
 def _cache_mcp_image_block(block) -> str:
     """Cache an ``ImageContent`` block and return a ``MEDIA:<path>`` tag ("" on any failure)."""
+    data = getattr(block, "data", None)
+    if isinstance(data, str) and _base_mime(mcp_field(block, "mime_type", "mimeType")).startswith("image/"):
+        # The cache's own size check, first on what this text can hold: an image it is sure to refuse is not
+        # decoded. Padding and line breaks hold no bytes; two bytes of margin leave a borderline size to the cache.
+        chars = len(data) - sum(map(data.count, "=\r\n"))
+        _, refused = _write_block_cache("validate_inbound_media_size", "image block", "image",
+                                        chars * 3 // 4 - 2, media_type="image", failed="refused")
+        if refused:
+            return ""
     return _cache_mcp_media_block(block, "image", "cache_image_from_bytes", _mcp_image_extension_for_mime_type)
 
 
@@ -778,7 +790,65 @@ def _cache_mcp_audio_block(block) -> str:
         cap_what="audio resource")
 
 
-def _mcp_resource_filename(uri: str, mime_type: str) -> str:
+_GENERIC_MIMES = frozenset({"", "application/octet-stream", "binary/octet-stream", "application/unknown"})
+_OOXML_EXTENSIONS = {"word/": ".docx", "xl/": ".xlsx", "ppt/": ".pptx"}
+# Fixed here because ``mimetypes`` answers from the machine's own table, which may lack them.
+_IMAGE_EXTENSIONS = {
+    "image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp", "image/bmp": ".bmp",
+    "image/avif": ".avif", "image/heic": ".heic", "image/tiff": ".tiff", "image/x-icon": ".ico"}
+
+
+def _reads_as_text(data: bytes) -> bool:
+    """Whether ``read_file`` opens these bytes as text under a name without an extension: the same 1000-byte UTF-8
+    check, and UTF-16 by its byte-order mark or by every other byte being NUL."""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return True
+    sample = data[:1000]
+    if b"\x00" in sample:
+        even, odd = sample[:512:2].count(0), sample[1:512:2].count(0)
+        return min(even, odd) == 0 and max(even, odd) >= 2
+    try:
+        sample.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        return exc.start >= len(sample) - 3  # a character cut by the sample's end
+    return True
+
+
+def _binary_extension(data: bytes) -> str:
+    """The extension of a PDF, Office file or image, from its bytes; ``""`` for anything else."""
+    from agent.image_routing import _sniff_mime_from_bytes  # health: allow PLC0415 -- only a file without an extension needs it
+    if data.startswith(b"%PDF-"):
+        return ".pdf"
+    if data.startswith(b"PK\x03\x04"):
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                names = archive.namelist()
+        except (zipfile.BadZipFile, NotImplementedError, ValueError, OSError, EOFError, RuntimeError):
+            return ""
+        if "[Content_Types].xml" not in names:
+            return ""
+        return next((ext for prefix, ext in _OOXML_EXTENSIONS.items() if any(n.startswith(prefix) for n in names)), "")
+    mime = _sniff_mime_from_bytes(data)
+    if mime == "image/bmp" and data[6:10] != b"\x00" * 4:  # "BM" alone is two ordinary letters
+        return ""
+    return _IMAGE_EXTENSIONS.get(mime or "", "")
+
+
+def _missing_extension(mime_type: str, data: bytes, unnamed: bool) -> str:
+    """The extension a downloaded file is saved with when its address has none. ``read_file`` needs one to open a
+    PDF, Office file or image; on text a wrong one makes it refuse a file it can read, so text gets none."""
+    from tools.builtin.files.binary import OPAQUE_DOCUMENT_EXTENSIONS, has_binary_extension  # health: allow PLC0415 -- only a file without an extension needs it
+    if ext := _binary_extension(data):
+        return ext
+    mime = _base_mime(mime_type)
+    guessed = "" if mime in _GENERIC_MIMES else mimetypes.guess_extension(mime) or ""
+    if _reads_as_text(data):
+        refused = guessed == ".pdf" or guessed in OPAQUE_DOCUMENT_EXTENSIONS or has_binary_extension(f"x{guessed}")
+        return guessed if unnamed and not refused else ""
+    return guessed or (".bin" if unnamed else "")
+
+
+def _mcp_resource_filename(uri: str, mime_type: str, data: bytes) -> str:
     """Safe display filename from the URI's last path segment, used only as a name hint:
     ``cache_document_from_bytes`` re-sanitizes and prefixes it, so remote path components
     can't steer the cache location."""
@@ -795,9 +865,11 @@ def _mcp_resource_filename(uri: str, mime_type: str) -> str:
     if len(name) > 150:
         stem, dot, ext = name.rpartition(".")
         name = stem[: 150 - len(ext) - 1] + "." + ext if dot and 0 < len(ext) <= 12 else name[:150]
-    if not name or name in {".", ".."}:
-        ext = mimetypes.guess_extension(_base_mime(mime_type)) or ".bin"
-        name = f"resource{ext}"
+    unnamed = not name or name in {".", ".."}
+    if unnamed:
+        name = "resource"
+    if "." not in name.strip("."):
+        name += _missing_extension(mime_type, data, unnamed)
     return name
 
 
@@ -857,7 +929,7 @@ def _render_mcp_resource_block(block, server_name: str = "") -> str:
         return err
     kind = mime or "unknown type"
     path, err = _write_block_cache(
-        "cache_document_from_bytes", "embedded resource", "resource", raw_bytes, _mcp_resource_filename(uri, mime),
+        "cache_document_from_bytes", "embedded resource", "resource", raw_bytes, _mcp_resource_filename(uri, mime, raw_bytes),
         unavailable=f"[MCP embedded resource received ({len(raw_bytes)} bytes, {kind}) but document cache unavailable in this process]",
         failed=f"[MCP embedded resource could not be cached: {mime or uri}]")
     if path is None:

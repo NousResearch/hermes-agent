@@ -400,6 +400,34 @@ def _route_requires_mistral_tool_ids(provider: str | None, model: str | None, ba
     return any(marker in model_lower for marker in _MISTRAL_MODEL_MARKERS)
 
 
+def _is_mistral_native(provider: str | None, base_url: str | None) -> bool:
+    """A route on Mistral's native schema: the ``mistral`` provider or a ``mistral.ai`` host (the Mistral row
+    of ``_REASONING_CARRIER_ROUTES``), except the OpenAI-compatible ``/openai/v1`` route, on any host."""
+    from utils import base_url_host_matches, base_url_path
+
+    url = str(base_url or "")
+    is_mistral = base_url_host_matches(url, "mistral.ai") or (provider or "").strip().lower() == "mistral"
+    return is_mistral and base_url_path(url).strip("/").split("/")[0] != "openai"
+
+
+def _mistral_native_think_chunk(msg: Any) -> Any:
+    """Assistant ``reasoning_content`` as the leading ThinkChunk native Mistral reads (the key itself
+    is a 422 there); a blank value is dropped. Other messages are returned unchanged."""
+    if not isinstance(msg, dict) or msg.get("role") != "assistant" or "reasoning_content" not in msg:
+        return msg
+    out = {k: v for k, v in msg.items() if k != "reasoning_content"}
+    text = msg["reasoning_content"]
+    if isinstance(text, str) and text.strip():
+        content = msg.get("content")
+        parts: list = [{"type": "thinking", "thinking": [{"type": "text", "text": text}]}]
+        if isinstance(content, list):
+            parts.extend(content)
+        elif isinstance(content, str) and content:
+            parts.append({"type": "text", "text": content})
+        out["content"] = parts
+    return out
+
+
 def _mistral_tool_id(key: str) -> str:
     """``key`` when already 9 alphanumeric characters, else a stable base62 digest of it."""
     if _MISTRAL_TOOL_ID_RE.fullmatch(key):
@@ -602,9 +630,13 @@ class ChatCompletionsTransport(ProviderTransport):
         if claude:
             sanitized_pairs = [(m, _relabel_message_images(m, s)) for m, s in sanitized_pairs]
         sanitized_pairs = _reconcile_chat_tool_ids(sanitized_pairs, mistral_tool_ids=mistral_ids)
-        if all(s is None for _, s in sanitized_pairs):
-            return messages
-        return [m if s is None else s for m, s in sanitized_pairs]
+        if any(s is not None for _, s in sanitized_pairs):
+            messages = [m if s is None else s for m, s in sanitized_pairs]
+        if _is_mistral_native(provider, kwargs.get("base_url")):
+            shaped = [_mistral_native_think_chunk(m) for m in messages]
+            if any(a is not b for a, b in zip(shaped, messages)):
+                messages = shaped
+        return messages
 
     def convert_tools(self, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Tools are already in OpenAI format — identity."""

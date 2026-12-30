@@ -292,6 +292,17 @@ def plan_compaction_cut(
     # The progress floor claims at least one non-handoff row; re-align FORWARD only, so a raised cut cannot split a
     # tool group (backward would give the floor's row back).
     cut = min(n, align_boundary_forward(messages, max(cut, progress_floor(messages, head_end, cut, is_summary))))
+    # Never split a user message from its reply: the summarizer sees only the window, so a user message whose
+    # reply stays in the tail gets an invented outcome written for it (e.g. a ``[SILENT]`` carried from earlier
+    # scheduled messages), which the next compaction then carries forward while the real reply is summarized
+    # away (#180149). Pull the cut back over the reply's assistant/tool rows to the user row that started the
+    # turn, so the pair stays verbatim in the tail.
+    if head_end < cut < n:
+        probe = cut - 1
+        while probe > head_end and messages[probe].get("role") in ("assistant", "tool"):
+            probe -= 1
+        if probe >= head_end and messages[probe].get("role") == "user":
+            cut = probe
     return CutPlanFact(
         n_messages=n, head_end=head_end, tail_start=cut, min_tail=min_tail, soft_ceiling=soft, split_active_turn=split,
     )

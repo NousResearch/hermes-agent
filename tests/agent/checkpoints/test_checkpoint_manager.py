@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 import time
 import pytest
 from pathlib import Path
@@ -150,6 +151,9 @@ class TestTakeCheckpoint:
         # Never snapshot the filesystem root or the user's home.
         assert mgr.ensure_checkpoint("/", "root") is False
         assert mgr.ensure_checkpoint(str(Path.home()), "home") is False
+        # Nor a shared temp root: it belongs to every process on the host.
+        assert mgr.ensure_checkpoint(tempfile.gettempdir(), "temp root") is False
+        assert mgr.ensure_checkpoint("/tmp", "temp root") is False
 
     def test_new_turn_resets_dedup_but_needs_changes(self, mgr, work_dir):
         assert mgr.ensure_checkpoint(str(work_dir), "turn 1") is True
@@ -894,6 +898,20 @@ class TestSnapshotScopeGuards:
         monkeypatch.setattr(Path, "home", classmethod(lambda cls: nested_home))
         for broad in (nested_home.parent, nested_home.parent.parent):
             assert mgr.ensure_checkpoint(str(broad), "broad") is False
+
+    def test_temp_root_registered_by_an_earlier_build_owns_nothing_below_it(
+        self, mgr, tmp_path, monkeypatch
+    ):
+        temp_root = tmp_path / "tmp"
+        project = temp_root / "project"
+        target = project / "src" / "main.py"
+        target.parent.mkdir(parents=True)
+        target.write_text("x\n")
+        (project / "pyproject.toml").touch()
+        monkeypatch.setattr(tempfile, "gettempdir", lambda: str(temp_root))
+        _touch_project(_store_path(), str(temp_root))  # store built before the fix
+        assert mgr.get_working_dir_for_path(str(target)) == str(project)
+        assert mgr.ensure_checkpoint(str(temp_root), "temp root") is False
 
     def test_existing_store_drops_a_browser_profile_it_already_captured(
         self, mgr, work_dir, monkeypatch,

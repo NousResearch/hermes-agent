@@ -2,10 +2,16 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { chatKey, encodeSnapshot, type IndexedChat } from '@/app/artifacts/item-index-snapshot'
+import { chatKey, type IndexedChat } from '@/app/artifacts/item-index-snapshot'
 import { announceAgentChange } from '@/store/agent-change'
-import { _resetItemIndexForTests } from '@/store/item-index'
-import { $libraryKeep, _resetLibraryKeepForTests, setListed, updateLibraryKeep } from '@/store/library-keep'
+import { $itemIndex, _resetItemIndexForTests } from '@/store/item-index'
+import {
+  $libraryKeep,
+  _resetLibraryKeepForTests,
+  DEFAULT_SAVED_BROWSE,
+  setListed,
+  updateLibraryKeep
+} from '@/store/library-keep'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -39,14 +45,19 @@ const chat = (sessionId: string, files: string[]): IndexedChat => ({
 /** The page paints from a stored index checked just now, so nothing is fetched. */
 function storeIndex(...chats: IndexedChat[]) {
   _resetItemIndexForTests()
-  window.localStorage.setItem(
-    'hermes:item-index:v1:local',
-    encodeSnapshot({
-      chats: Object.fromEntries(chats.map(entry => [entry.key, entry])),
-      checkedAt: Date.now(),
-      removed: {}
-    })
-  )
+  $itemIndex.set({
+    local: {
+      error: null,
+      failures: [],
+      listed: chats.length,
+      refreshing: false,
+      snapshot: {
+        chats: Object.fromEntries(chats.map(entry => [entry.key, entry])),
+        checkedAt: Date.now(),
+        removed: {}
+      }
+    }
+  })
 }
 
 const mount = () =>
@@ -100,6 +111,7 @@ it('reads an empty kind tab as an empty kind, not as items hidden by its list', 
 
   // The same goes for a Saved list: nothing of this kind in it is not "No favorites yet".
   await pickSaved('menuitemradio', /^Favorites/)
+
   expect(screen.getByText('Nothing here yet')).toBeTruthy()
   expect(screen.queryByText('No favorites yet')).toBeNull()
 })
@@ -191,6 +203,23 @@ it('makes a collection from an item and shows only what is in it', async () => {
   expect(file('notes.txt')).toBeTruthy()
   expect(file('brief.txt')).toBeNull()
   expect(Object.values($libraryKeep.get().local.records).map(record => record.item.profile)).toEqual(['studio'])
+})
+
+it('names a saved search by the browse filters it holds', async () => {
+  updateLibraryKeep('local', keep => ({
+    ...keep,
+    searches: [
+      { browse: { ...DEFAULT_SAVED_BROWSE, days: '7' }, id: 'days', query: 'guide', tab: 'file', view: 'all' },
+      { browse: { ...DEFAULT_SAVED_BROWSE, profile: 'design' }, id: 'agent', query: 'guide', tab: 'file', view: 'all' }
+    ]
+  }))
+  mount()
+
+  await openMenu(screen.getByRole('button', { name: 'Saved' }))
+  expect((await screen.findAllByRole('menuitemcheckbox')).map(row => row.textContent)).toEqual([
+    '“guide” · Files · Past 7 days',
+    '“guide” · Files · design'
+  ])
 })
 
 it('a saved search brings back the browse filters it was saved with', async () => {

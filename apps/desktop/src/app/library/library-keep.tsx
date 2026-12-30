@@ -173,7 +173,7 @@ interface SavedMenuProps {
 
 function SavedSearchItems({ onSearch, search, view }: SavedMenuProps & { view: LibraryKeepView }) {
   const copy = useLibraryKeepCopy()
-  const { tabs } = useLibraryCopy()
+  const { browse, tabs } = useLibraryCopy()
   const { apply, keep } = view
   const current = { browse: search.browse, query: search.query.trim(), tab: search.tab, view: view.view }
   const saved = keep.searches.find(entry => sameSearch(entry, current))
@@ -182,11 +182,21 @@ function SavedSearchItems({ onSearch, search, view }: SavedMenuProps & { view: L
     return null
   }
 
+  // Active source and date filters distinguish two searches with the same words.
+  const filterNames = (entry: SavedSearch) =>
+    [
+      entry.browse.profile,
+      entry.browse.connection,
+      entry.browse.chat.split('\u0000').pop(),
+      { '1': browse.day, '30': browse.month, '7': browse.week }[entry.browse.days]
+    ].filter(Boolean)
+
   const name = (entry: SavedSearch) =>
     [
       `“${entry.query}”`,
       entry.tab !== 'all' && tabs[entry.tab],
-      entry.view !== 'all' && viewName(keep, entry.view, copy)
+      entry.view !== 'all' && viewName(keep, entry.view, copy),
+      ...filterNames(entry)
     ]
       .filter(Boolean)
       .join(' · ')

@@ -17,6 +17,7 @@ SQLite failures cross the repository boundary only as the contract's error famil
 from __future__ import annotations
 
 import dataclasses
+import functools
 import inspect
 import logging
 import os
@@ -24,7 +25,7 @@ import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Literal, Mapping, Optional
 
 from persistence import (
     AwaitableStore, CorruptStoreError, DeclarativeDrift, DeletedWalGeneration, DiskFull, MalformedSchema,
@@ -118,24 +119,20 @@ def stub_repository(attribute: str, protocol: type) -> RepositoryFactory:
 
     def unimplemented(verb: str) -> Callable[..., Any]:
         member = getattr(protocol, verb, None)
-        signature = inspect.signature(member) if callable(member) else None
 
         def verb_stub(self: Any, *args: Any, **kwargs: Any) -> Any:
-            if signature is not None:
-                signature.bind(self, *args, **kwargs)
+            if callable(member):
+                member(self, *args, **kwargs)       # the protocol's empty body: refuses what its signature refuses
             raise NotImplementedError(f"sqlite-v2 {attribute}.{verb} is not implemented yet")
 
         verb_stub.__name__ = verb
-        if signature is not None:
-            verb_stub.__signature__ = signature  # type: ignore[attr-defined]
-        return verb_stub
+        return functools.wraps(member)(verb_stub) if callable(member) else verb_stub
 
     names = {name for name in dir(protocol) if not name.startswith("_")}
     names |= {name for name in inspect.get_annotations(protocol) if not name.startswith("_")}
     namespace: dict[str, Any] = {name: unimplemented(name) for name in sorted(names)}
     namespace["_attribute"] = attribute
-    cls = type(f"Stub{protocol.__name__}", (_Unimplemented,), namespace)
-    return cls
+    return type(f"Stub{protocol.__name__}", (_Unimplemented,), namespace)
 
 
 # ------------------------------------------------------------------ errors
@@ -193,7 +190,7 @@ class _Translated:
     def __enter__(self) -> None:
         return None
 
-    def __exit__(self, exc_type: object, exc: Optional[BaseException], tb: object) -> bool:
+    def __exit__(self, exc_type: object, exc: Optional[BaseException], tb: object) -> Literal[False]:
         if exc is None:
             return False
         error = _contract_error(exc)

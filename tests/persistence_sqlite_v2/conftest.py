@@ -10,6 +10,8 @@ Statements a test issues itself (seeding, raw probes) come from test frames and 
 
 Stub gate: a domain case runs only once the provider modules it exercises are implemented; ``require_implemented``
 skips it, naming the modules, while any of them still carries ``__stub__ = True``.
+
+Store fixtures: ``store``, and the ``v2``/``legacy`` pair; a module that needs a differently opened store defines its own.
 """
 
 from __future__ import annotations
@@ -21,11 +23,14 @@ import threading
 import types
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 import pytest
 
-from persistence.sqlite_v2 import _holder, sql_registry  # the package import declares every module's statements
+import persistence_assembly
+# the package import declares every module's statements
+from persistence.sqlite_v2 import _holder, _registry, sql_registry
+from persistence.sqlite_v2._backend import SQLiteV2Backend
 from tests.persistence_sqlite_v2 import statement_counting
 
 PACKAGE = "persistence.sqlite_v2"
@@ -137,6 +142,46 @@ def _sql_registration_audit():
     if found:
         pytest.fail("repository SQL executed without sql_registry.declare:\n  "
                     + "\n  ".join(str(entry) for entry in found), pytrace=False)
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Iterator[Any]:
+    """A sqlite-v2 store handle over a fresh profile home, opened."""
+    home = tmp_path / "home"
+    home.mkdir()
+    scope = persistence_assembly.profile_scope(home=home)
+    backend = SQLiteV2Backend({scope.hermes_home_key: home / "state.db"})
+    handle = backend.open(scope)
+    handle.ready()
+    try:
+        yield handle
+    finally:
+        backend.close()
+        _registry.close_all()
+
+
+@pytest.fixture
+def v2(tmp_path: Path) -> Iterator[Any]:
+    """A sqlite-v2 store handle in its own home, so a case can hold it beside ``legacy``."""
+    home = tmp_path / "v2"
+    home.mkdir()
+    scope = persistence_assembly.profile_scope(home=home)
+    backend = SQLiteV2Backend({scope.hermes_home_key: home / "state.db"})
+    handle = backend.open(scope)
+    handle.ready()
+    try:
+        yield handle
+    finally:
+        backend.close()
+
+
+@pytest.fixture
+def legacy(tmp_path: Path) -> Iterator[Any]:
+    """A handle over a fresh profile home on the default provider."""
+    home = tmp_path / "legacy"
+    home.mkdir()
+    with persistence_assembly.open_persistence(persistence_assembly.profile_scope(home=home), eager=True) as handle:
+        yield handle
 
 
 def provider_module(name: str, source: str) -> types.ModuleType:

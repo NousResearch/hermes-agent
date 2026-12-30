@@ -17,8 +17,11 @@ one (the feeder pass the job runner runs; search itself never feeds).
 
 Every handle carries ``owner_profile`` (the store's ``sessions.store_owner()``). ``scope_store(scope)["sessions"][id]``
 writes raw cells of one session to the canonical home each legacy column lives in; a cell with no stored home raises
-``KeyError``, a derived counter is left derived. ``begin_epoch(scope, instance_id)`` appends the next owner epoch to
-``epochs``; ``replace_store(scope)`` puts a copy of ``state.db`` at its path; ``close_store_under(scope)`` force-closes
+``KeyError``, a derived counter is left derived (a NULL ``tool_call_count`` reads NULL in the analytics statements, where each
+statement derives it), a start or end no REAL column can hold lands as an untrusted epoch, a
+``model_config`` text that does not decode lands with the column's CHECK off, as damage leaves one.
+A failure a suite injects into the reference's row insert reaches a batch append through :func:`insert_parts`, which the
+backend registration installs. ``begin_epoch(scope, instance_id)`` appends the next owner epoch to ``epochs``; ``replace_store(scope)`` puts a copy of ``state.db`` at its path; ``close_store_under(scope)`` force-closes
 the store under its handles; ``session_db(scope)`` runs a test's raw read on a read-only ``state.db`` connection where
 the legacy ``session_model_usage`` table is a TEMP view over the ``usage`` ledger. ``root`` is the folder every served
 profile sits under. :data:`SEAM_STATEMENTS` lists every statement the seams run, so the plan gate prepares each against
@@ -36,17 +39,18 @@ import time
 from datetime import datetime
 from functools import partial
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence, cast
 from urllib.parse import quote
 
 from persistence import MessageId, ProfileScope, RowVisibility, SessionId
 from persistence.core.canonical import canonical_json
 from persistence.conversation.messages import NewMessage
-from persistence.conversation.sessions import NewSession
-from persistence.sqlite_v2 import SQLiteV2Backend, SQLiteV2Store
+from persistence.conversation.sessions import NewSession, is_corrupt_model_config
+from persistence.sqlite_v2 import SQLiteV2Backend, SQLiteV2Store, stub_modules
 from persistence.sqlite_v2._lineage import resolve_session_id
 from persistence.sqlite_v2.ddl.state import receipt_typed
 from session_rules.state_compat import FEATURE_MARKER_PREFIX
+from tests.contracts._reference.conversation import messages_writes, transcript_store
 from tests.contracts._scopes import CONTRACT_ROOT
 
 # ── the statements the seams run ────────────────────────────────────────────
@@ -198,6 +202,23 @@ def _search_seed_deferred_rebuild(store: SQLiteV2Store, total: int, indexed: int
     _write(store, lambda conn: conn.execute(DEFER_REBUILD, (int(total), int(indexed))), file="projections")
 
 
+# ── messages: the failure a suite injects into a batch write ────────────────
+
+
+def insert_parts(conn: Any, session_id: str, rows: Any) -> None:
+    """The batch append's last row insert, then the failure a suite injected. The batch-progress contract names an
+    insert per provider it knows and patches the reference's (``messages_writes.insert_rows``) for every other one: a
+    patched insert is called here with no rows, once per chunk, after the chunk's rows went in and inside its write, so
+    what it raises fails this store's chunk."""
+    # Read where it is defined: the registration patches ``_messages_append``'s name for it with this function.
+    from persistence.sqlite_v2.conversation import _messages_log
+
+    _messages_log.insert_parts(conn, session_id, rows)
+    injected = messages_writes.insert_rows
+    if injected is not transcript_store.insert_rows:
+        injected({}, transcript_store._Transcript(), [])
+
+
 # ── usage: the session facts the totals filter reads ────────────────────────
 
 
@@ -267,6 +288,22 @@ def _cell(value: Any) -> Any:
     return value.timestamp() if isinstance(value, datetime) else value
 
 
+#: An epoch no reader trusts, as a double salvaged from a damaged page reads.
+UNTRUSTED_EPOCH = 8.4e252
+
+
+def _instant_cell(value: Any) -> Any:
+    """``value`` as a session's instant columns can hold it. They are STRICT REAL, so SQLite refuses a text or blob
+    cell from every writer, where the legacy column keeps it: such a cell lands as ``UNTRUSTED_EPOCH``, the corrupt
+    cell this schema can hold."""
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return UNTRUSTED_EPOCH
+
+
 def _prefix_sha(facets: Mapping[str, Any]) -> str:
     return hashlib.sha256(canonical_json(dict(facets)).encode("utf-8")).hexdigest()
 
@@ -290,18 +327,27 @@ def _write_facets(conn: Any, session_id: str, changes: Mapping[str, Any]) -> Non
 
 
 def _model_config_cell(value: Any) -> Optional[str]:
-    """``prefixes.model_config_json`` holds JSON only: blank text lands as unset (reads the same); a mapping as its
-    JSON; text that does not decode has no home and raises ``KeyError``."""
+    """``value`` as ``prefixes.model_config_json`` holds it: blank text lands as unset (reads the same), a mapping as
+    its JSON, any other value as given."""
     if isinstance(value, str) and not value.strip():
         return None
     if isinstance(value, Mapping):
         return canonical_json(dict(value))
-    if isinstance(value, str):
-        try:
-            json.loads(value)
-        except ValueError:
-            raise KeyError("an undecodable model_config cell has no stored home on the sqlite-v2 schema") from None
     return value
+
+
+def _write_model_config(conn: Any, session_id: str, value: Any) -> None:
+    """The config cell as given. The column's ``json_valid`` CHECK refuses text that does not decode from every writer,
+    so only file damage leaves one: such a text is written with CHECK enforcement off for that write alone."""
+    facets = {"model_config_json": _model_config_cell(value)}
+    if not is_corrupt_model_config(value):
+        _write_facets(conn, session_id, facets)
+        return
+    conn.execute("PRAGMA ignore_check_constraints = ON")
+    try:
+        _write_facets(conn, session_id, facets)
+    finally:
+        conn.execute("PRAGMA ignore_check_constraints = OFF")
 
 
 def _write_cell(conn: Any, session_id: str, column: str, value: Any) -> None:
@@ -310,9 +356,9 @@ def _write_cell(conn: Any, session_id: str, column: str, value: Any) -> None:
     value = _cell(value)
     now = time.time()
     if column == "started_at":
-        _set_started(conn, session_id, value)
+        _set_started(conn, session_id, _instant_cell(value))
     elif column == "ended_at":
-        conn.execute(SET_ENDED, (value, resolved))
+        conn.execute(SET_ENDED, (_instant_cell(value), resolved))
     elif column == "end_reason":
         conn.execute(SET_END_REASON, (value, resolved))
     elif column == "title":
@@ -322,13 +368,13 @@ def _write_cell(conn: Any, session_id: str, column: str, value: Any) -> None:
     elif column in SET_ORIGIN:
         conn.execute(SET_ORIGIN[column], (value, now, resolved))
     elif column == "model_config":
-        _write_facets(conn, session_id, {"model_config_json": _model_config_cell(value)})
+        _write_model_config(conn, session_id, value)
     elif column in ("model", "cwd", "system_prompt", "git_branch", "git_repo_root"):
         _write_facets(conn, session_id, {column: value})
     elif column == "archived":
         _set_archived(conn, session_id, bool(value))
     elif column in ("tool_call_count", "message_count"):
-        pass                                     # derived from the log, never stored: the cell stays derived
+        pass                                     # derived from the log, never stored (NULL: ``_null_call_counts``)
     else:
         raise KeyError(f"session cell {column!r} has no stored home on the sqlite-v2 schema")
 
@@ -336,7 +382,7 @@ def _write_cell(conn: Any, session_id: str, column: str, value: Any) -> None:
 class _SessionCells:
     """One stored session: assigning a cell writes its canonical home as given, bypassing every typed write path."""
 
-    def __init__(self, store: SQLiteV2Store, session_id: str) -> None:
+    def __init__(self, store: _ContractStore, session_id: str) -> None:
         self._store = store
         self._session_id = session_id
 
@@ -350,18 +396,46 @@ class _SessionCells:
             for column, value in cells.items():
                 _write_cell(conn, self._session_id, column, value)
         _write(self._store, write)
+        if "tool_call_count" in cells:
+            null = self._store.null_call_counts
+            (null.add if cells["tool_call_count"] is None else null.discard)(self._session_id)
 
 
 class _SessionRows:
     """The stored sessions of one profile, by id (a folded segment's id included)."""
 
-    def __init__(self, store: SQLiteV2Store) -> None:
+    def __init__(self, store: _ContractStore) -> None:
         self._store = store
 
     def __getitem__(self, session_id: str) -> _SessionCells:
         with self._store.holder().read() as conn:
             _resolved(conn, session_id)
         return _SessionCells(self._store, session_id)
+
+
+# ── analytics: a tool-call count cell that is NULL ──────────────────────────
+
+
+def _null_call_counts(store: _ContractStore) -> None:
+    """Make the analytics statements read a NULL tool-call count for the sessions in ``store.null_call_counts``. This
+    schema stores no such cell and no stored state derives NULL, so the NULL is planted where the statement derives the
+    count; the grouping, sums and row shape over it stay the provider's own. A stub analytics runs no statement."""
+    if "persistence.sqlite_v2.conversation.usage_analytics" in stub_modules():
+        return
+    from persistence.sqlite_v2.projections.rollup import CALL_COUNT_FACT
+
+    cell = f"{CALL_COUNT_FACT} AS tool_call_count"
+    nullable_cell = (f"CASE WHEN s.id NOT IN (SELECT value FROM json_each(:null_call_counts)) "
+                     f"THEN {CALL_COUNT_FACT} END AS tool_call_count")
+    analytics = cast(Any, store).usage_analytics
+    read = analytics._rows
+
+    def rows(sql: str, params: Mapping[str, Any]) -> Any:
+        if store.null_call_counts and cell in sql:
+            sql = sql.replace(cell, nullable_cell)
+            params = {**params, "null_call_counts": json.dumps(sorted(store.null_call_counts))}
+        return read(sql, params)
+    analytics._rows = rows
 
 
 # ── raw reads (``session_db``) ──────────────────────────────────────────────
@@ -395,7 +469,10 @@ class _SessionDb:
 
 
 class _ContractStore(SQLiteV2Store):
-    """A store handle carrying the reference handle's ``owner_profile``."""
+    """A store handle carrying the reference handle's ``owner_profile`` and the sessions whose tool-call count a suite
+    set to NULL (one set per profile, shared by its handles)."""
+
+    null_call_counts: set[str]
 
     @property
     def owner_profile(self) -> Optional[str]:
@@ -416,9 +493,12 @@ _SEAMS = (
 )
 
 
-def _attach_seams(store: SQLiteV2Store) -> SQLiteV2Store:
+def _attach_seams(opened: SQLiteV2Store, null_call_counts: set[str]) -> _ContractStore:
     # SQLiteV2Backend.open builds the handle itself, so the owner property arrives by class.
-    store.__class__ = _ContractStore
+    opened.__class__ = _ContractStore
+    store = cast(_ContractStore, opened)
+    store.null_call_counts = null_call_counts
+    _null_call_counts(store)
     for attribute, name, seam in _SEAMS:
         setattr(getattr(store, attribute), name, partial(seam, store))
     # Contract suites assert immediate visibility after public writes, so the index catches up before each
@@ -456,8 +536,9 @@ class ContractSQLiteV2Backend(SQLiteV2Backend):
     def __init__(self, stores: Mapping[str, Path], *, root: Path) -> None:
         super().__init__(stores)
         self.root = root
+        self._null_call_counts: dict[str, set[str]] = {}
 
-    def open(self, scope: ProfileScope) -> SQLiteV2Store:
+    def open(self, scope: ProfileScope) -> _ContractStore:
         # The backend has no public hook to serve one more profile, so this fixture class registers the store path in
         # its private map, as the sqlite fixture does.
         if scope.hermes_home_key not in self._stores:
@@ -465,7 +546,7 @@ class ContractSQLiteV2Backend(SQLiteV2Backend):
             home.mkdir(parents=True, exist_ok=True)
             with self._lock:
                 self._stores.setdefault(scope.hermes_home_key, home / "state.db")
-        return _attach_seams(super().open(scope))
+        return _attach_seams(super().open(scope), self._null_call_counts.setdefault(scope.hermes_home_key, set()))
 
     def scope_store(self, scope: ProfileScope) -> dict[str, Any]:
         """The reference's namespace shape over ``scope``'s store: ``["sessions"][id]`` writes raw cells."""

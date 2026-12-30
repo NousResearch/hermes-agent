@@ -150,6 +150,31 @@ SOURCES = ("cli", "telegram", "cron", "subagent", "desktop", "discord")
 TOOLS = ("terminal", "read_file", "web_search", "patch")
 
 
+def _seed_projections(directory: Path, rows: list[tuple], rollup: list[tuple]) -> None:
+    """The projections.db half of ``seed_store``: search postings and metadata for the message ``rows``, and the
+    ``rollup`` rows of all but every tenth session."""
+    with closing(_connect(directory / "projections.db")) as pj:
+        pj.execute("BEGIN")
+        for docid, sid, seq, ts, role, body, tool in rows:
+            pj.execute("INSERT INTO search_doc(docid, message_id, session_id, seq, ts, flags) VALUES (?, ?, ?, ?, ?, ?)",
+                       (docid, docid, sid, seq, ts, 1 if role == "tool" else 0))
+            pj.execute("INSERT INTO search_msg(rowid, content, tool_name, tool_calls) VALUES (?, ?, ?, '')",
+                       (docid, body or "", tool or ""))
+            if int(sid[1:]) % 6 not in (2, 3):
+                pj.execute("INSERT INTO search_trigram(rowid, content, tool_name) VALUES (?, ?, ?)",
+                           (docid, body or "", tool or ""))
+        for sid, head, count, last in rollup:
+            if int(sid[1:]) % 10 != 9:
+                pj.execute("INSERT INTO session_rollup(session_id, head_seq, live_count, tool_call_count, "
+                           "last_msg_at, last_activity_at, entry_count, usage_through) "
+                           "VALUES (?, ?, ?, 0, ?, ?, ?, 0)", (sid, head, count, last, last, count))
+        top = max(docid for docid, *_ in rows)
+        pj.execute("UPDATE search_state SET indexed_through_msg = ?", (top,))
+        pj.execute("UPDATE rollup_state SET msg_through = ?, session_count = ?", (top, len(rollup)))
+        pj.execute("INSERT INTO search_purge(docid) VALUES (?), (?)", (top + 1, top + 2))
+        pj.execute("COMMIT")
+
+
 def seed_store(directory: Path, *, sessions: int = 160, seed: int = 36) -> dict[str, Any]:
     """A store at ``directory`` with every hot table populated in realistic proportions through the canonical schema:
     sessions with origins, view rows, continuation/delegation/branch links; per session a prefix
@@ -275,26 +300,7 @@ def seed_store(directory: Path, *, sessions: int = 160, seed: int = 36) -> dict[
                           "WHERE m.kind = 'message' ORDER BY m.id").fetchall()
         rollup = st.execute("SELECT session_id, MAX(seq), COUNT(*), MAX(created_at) FROM messages GROUP BY session_id"
                             ).fetchall()
-    with closing(_connect(directory / "projections.db")) as pj:
-        pj.execute("BEGIN")
-        for docid, sid, seq, ts, role, body, tool in rows:
-            pj.execute("INSERT INTO search_doc(docid, message_id, session_id, seq, ts, flags) VALUES (?, ?, ?, ?, ?, ?)",
-                       (docid, docid, sid, seq, ts, 1 if role == "tool" else 0))
-            pj.execute("INSERT INTO search_msg(rowid, content, tool_name, tool_calls) VALUES (?, ?, ?, '')",
-                       (docid, body or "", tool or ""))
-            if int(sid[1:]) % 6 not in (2, 3):
-                pj.execute("INSERT INTO search_trigram(rowid, content, tool_name) VALUES (?, ?, ?)",
-                           (docid, body or "", tool or ""))
-        for sid, head, count, last in rollup:
-            if int(sid[1:]) % 10 != 9:
-                pj.execute("INSERT INTO session_rollup(session_id, head_seq, live_count, tool_call_count, "
-                           "last_msg_at, last_activity_at, entry_count, usage_through) "
-                           "VALUES (?, ?, ?, 0, ?, ?, ?, 0)", (sid, head, count, last, last, count))
-        top = max(docid for docid, *_ in rows)
-        pj.execute("UPDATE search_state SET indexed_through_msg = ?", (top,))
-        pj.execute("UPDATE rollup_state SET msg_through = ?, session_count = ?", (top, len(rollup)))
-        pj.execute("INSERT INTO search_purge(docid) VALUES (?), (?)", (top + 1, top + 2))
-        pj.execute("COMMIT")
+    _seed_projections(directory, rows, rollup)
     with closing(_connect(directory / "payloads.db")) as pl:
         for n in range(20):
             pl.execute("INSERT INTO payloads(sha256, size, media_type, data, created_at) VALUES (?, 4, 'text/plain', ?, ?)",
@@ -541,7 +547,7 @@ def cli_plans(directory: Path, layout: int, temp_ddl: tuple[str, ...], sql: str)
     the CLI's parse errors (a statement that does not prepare)."""
     assert CLI is not None
     main, attached = LAYOUTS[layout]
-    script = [".bail off", ".headers off"]
+    script = [".bail off", ".headers off", ".dbconfig defensive off"]
     script += [f"ATTACH '{directory / name}' AS {schema};" for schema, name in attached]
     script += [ddl.rstrip().rstrip(";") + ";" for ddl in temp_ddl]
     for marker, keys, eqp in (("@@own", "OFF", "on"), ("@@full", "ON", "trigger")):
@@ -938,9 +944,14 @@ def test_raw_cells_land_in_their_canonical_homes(contract_backend: seams.Contrac
                                 "JOIN prefixes p ON p.sha256 = m.prefix_sha256 WHERE m.kind = 'prefix' ORDER BY m.seq"
                                 ).fetchall()
     assert prefixes == [(1, "m1", None, None), (2, "m1", '{"a": 1}', None), (3, "m1", None, None)]
-    for column, value in (("model_config", "{not json"), ("no_such_column", 1)):
-        with pytest.raises(KeyError):
-            cells["s1"][column] = value
+    cells["s1"]["model_config"] = "{not json"                       # what only damage leaves: the CHECK is off for it alone
+    assert _one(store, "SELECT p.model_config_json FROM messages m JOIN prefixes p ON p.sha256 = m.prefix_sha256 "
+                       "WHERE m.kind = 'prefix' ORDER BY m.seq DESC LIMIT 1") == ("{not json",)
+    with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+        store.holder().write(lambda conn: conn.execute(
+            "INSERT INTO prefixes(sha256, model_config_json, created_at) VALUES (?, '{not json', 1)", ("0" * 64,)))
+    with pytest.raises(KeyError):
+        cells["s1"]["no_such_column"] = 1
     with pytest.raises(KeyError):
         cells["missing"]
 

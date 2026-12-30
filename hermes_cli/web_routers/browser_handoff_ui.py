@@ -45,9 +45,9 @@ _ICON_EYE = (
 _PAGE_CSS = """
   :root {
     --canvas:#0b0b24; --elevated:#0d0d1e; --surface:#111129; --control:#181834; --control-hover:#202040;
-    --viewport:#07071a; --ink:#f2f2f2; --ink-muted:rgba(242,242,242,0.62); --ink-faint:rgba(242,242,242,0.40);
-    --line:rgba(242,242,242,0.10); --line-strong:rgba(242,242,242,0.20);
-    --brand:#0000f2; --brand-hover:#1a1aff; --brand-ink:#8585ff; --on-brand:#f2f2f2;
+    --viewport:#07071a; --ink:#f2f2f2; --ink-muted:rgba(242,242,242,0.74); --ink-faint:rgba(242,242,242,0.48);
+    --line:rgba(242,242,242,0.12); --line-strong:rgba(242,242,242,0.24);
+    --brand:#0000f2; --brand-hover:#1a1aff; --brand-ink:#5c5cff; --on-brand:#f2f2f2;
     --brand-tint:rgba(0,0,242,0.18); --brand-stroke:rgba(133,133,255,0.45);
     --live:#00f279; --chip-good-bg:#005a2e; --chip-good-fg:#e2f5ea;
     --chip-warn-bg:#6b4000; --chip-warn-fg:#fdf0dc; --danger-fg:#ff7373;
@@ -165,8 +165,14 @@ _PAGE_CSS = """
   .field input:focus { border-color:var(--brand-ink); }
   .row { display:flex; gap:10px; }
   .row > .field { flex:1; min-width:0; }
-  .checkrow { display:flex; align-items:center; gap:9px; font-size:13px; color:var(--ink-muted); }
-  .checkrow input[type=checkbox] { width:16px; height:16px; accent-color:var(--brand); margin:0; }
+  .checkrow { display:flex; align-items:center; gap:9px; font-size:13px; color:var(--ink-muted); cursor:pointer; }
+  .checkrow input[type=checkbox] { appearance:none; -webkit-appearance:none; width:16px; height:16px; margin:0;
+                                    flex-shrink:0; background:var(--surface); border:1px solid var(--line-strong);
+                                    border-radius:var(--r-ctrl); cursor:pointer; position:relative; }
+  .checkrow input[type=checkbox]:checked { background:var(--brand); border-color:var(--brand); }
+  .checkrow input[type=checkbox]:checked::after { content:''; position:absolute; left:4px; top:1px; width:5px;
+                                                   height:9px; border:solid var(--on-brand); border-width:0 2px 2px 0;
+                                                   transform:rotate(45deg); }
   .submitbtn { background:var(--brand); color:var(--on-brand); border:1px solid var(--brand);
                 border-radius:var(--r-ctrl); padding:10px 14px; font-weight:600; font-size:13.5px; cursor:pointer; }
   .submitbtn:hover { background:var(--brand-hover); }

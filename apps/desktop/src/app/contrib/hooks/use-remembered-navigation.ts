@@ -1,3 +1,4 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
@@ -5,7 +6,11 @@ import { sessionCreatedThisRun } from '@/app/session/hooks/use-session-actions/c
 import { $diskPluginsScanPending } from '@/contrib/plugins-store'
 import { getSession } from '@/hermes'
 import { browserDraftOwnerFromHash } from '@/lib/browser-session-url'
+import { useStoresSelector } from '@/lib/use-session-slice'
+import { cloudMachineAsleep } from '@/store/cloud-machine-sleep'
 import { announceNewSessionDraftKey } from '@/store/composer'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $fleetRoster } from '@/store/fleet-roster'
 import {
   type FocusedChat,
   focusedChatRow,
@@ -597,7 +602,7 @@ function hiddenBotOwner(id: string | null, focused: FocusedChat | null, sessions
 // A bot-mode tab can be absent from the sidebar even after every owner has
 // listed. Its persisted id carries no ownership information. Only use a live
 // response from the remembered owner, and keep it local to navigation.
-function useHiddenBotChat(id: null | string, owner: FocusedChat['owner'] | undefined) {
+function useHiddenBotChat(id: null | string, owner: FocusedChat['owner'] | undefined, ownerWaitOver: boolean) {
   const connectionId = owner?.connectionId
   const profile = owner?.targetProfile ?? owner?.profile
   const lookup = useMemo(
@@ -606,8 +611,24 @@ function useHiddenBotChat(id: null | string, owner: FocusedChat['owner'] | undef
   )
   const [checked, setChecked] = useState<{ lookup: NonNullable<typeof lookup>; row?: RememberedSession }>()
 
+  // Nobody clicked: like any background contact, this never wakes a sleeping Cloud machine, and
+  // until the saved machines are read any other machine may be one.
+  const reachable = useStoresSelector(
+    [$connectionsRegistry, $fleetRoster],
+    () =>
+      connectionId === LOCAL_CONNECTION_ID ||
+      ($connectionsRegistry.get() !== null && !cloudMachineAsleep(connectionId ?? null))
+  )
+
+  // Past the wait the new chat shows; the keys stay for the next launch.
   useEffect(() => {
-    if (!lookup) {
+    if (lookup && !reachable && ownerWaitOver) {
+      settleLaunchRestore()
+    }
+  }, [lookup, ownerWaitOver, reachable])
+
+  useEffect(() => {
+    if (!lookup || !reachable) {
       return
     }
 
@@ -636,7 +657,7 @@ function useHiddenBotChat(id: null | string, owner: FocusedChat['owner'] | undef
     return () => {
       current = false
     }
-  }, [lookup])
+  }, [lookup, reachable])
 
   return !lookup ? undefined : checked?.lookup === lookup ? checked : null
 }
@@ -711,7 +732,11 @@ export function useRememberedNavigation({
       (destination.restorableNonSessionRoute ? null : destination.last))
     : routedSessionId
   const botId = canRemember && stored && stored !== resumeExhaustedSessionId && botChatIds.has(stored) ? stored : null
-  const bot = useHiddenBotChat(botId, hiddenBotOwner(botId, destination?.focused ?? null, sessions))
+  const bot = useHiddenBotChat(
+    botId,
+    hiddenBotOwner(botId, destination?.focused ?? null, sessions),
+    focusedOwnerWaitOver
+  )
 
   useEffect(() => {
     if (!profileReady) {

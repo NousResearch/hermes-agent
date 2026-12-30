@@ -273,11 +273,33 @@ export function captureLibraryRecords(
     profile
   }
 
-  return ids =>
-    forgetDeletedChat(ids, (connectionId, recordProfile) =>
-      sameDeletionOwner(target, { connectionId, profile: recordProfile })
-    )
+  return ids => {
+    const deleted = { target, ids: Array.from(ids).filter((id): id is string => !!id) }
+
+    removeLibraryRecords(deleted)
+    libraryDeletes?.postMessage(deleted)
+  }
 }
+
+// A collection's Undo lives in the window that removed it. A confirmed delete
+// in a sibling window must invalidate those records there too, even when the
+// collection was their only list and the shared storage no longer names them.
+interface LibraryDeletion {
+  target: SessionOwnerRoute
+  ids: string[]
+}
+
+function removeLibraryRecords({ target, ids }: LibraryDeletion): void {
+  forgetDeletedChat(ids, (connectionId, profile) => sameDeletionOwner(target, { connectionId, profile }))
+}
+
+const libraryDeletes = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('hermes:library-deletes')
+
+libraryDeletes?.addEventListener('message', ({ data }: MessageEvent<LibraryDeletion>) => {
+  if (isSessionOwnerRoute(data?.target) && Array.isArray(data.ids)) {
+    removeLibraryRecords(data)
+  }
+})
 
 function projectRows(): SessionInfo[] {
   return $projectTree

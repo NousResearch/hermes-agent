@@ -1,5 +1,6 @@
 """npm runs in a plugin update only for a plugin that is active before and after it, and only once every
-question is settled. Packages an update leaves are offered by ``hermes plugins enable`` in a terminal.
+question is settled. Packages an update leaves are offered by ``hermes plugins enable`` in a terminal, and the
+packages already on disk stay.
 """
 from __future__ import annotations
 
@@ -95,12 +96,21 @@ def _printed(capsys) -> str:
     return " ".join(re.sub(r"\x1b\[[0-9;]*m", "", capsys.readouterr().out).split())
 
 
+def _answered_at_install() -> None:
+    """The Node question of the installed package.json got its answer when the plugin was installed."""
+    from hermes_cli import plugins_cmd
+    from hermes_cli.plugins_transaction import record_node_deps
+
+    plugins_cmd._update_install_record(NAME, lambda record: record_node_deps(record, pending=False))
+
+
 def _with_node(plugin, *, enabled: bool, libraries=()) -> None:
     """The installed plugin has a package.json and the node_modules the user once accepted."""
     from hermes_cli import plugins_cmd
 
     plugin.publish("1.1.0", libraries=libraries, files=_package(1))
     _dashboard()
+    _answered_at_install()
     (plugin.target / "node_modules").mkdir()
     (plugin.target / "node_modules" / "old").write_text("old", encoding="utf-8")
     plugins_cmd._set_plugin_enabled(NAME, enable=enabled)
@@ -394,3 +404,119 @@ def test_updates_rebuild_as_usual_after_a_yes_at_enable(plugin, npm, monkeypatch
 
     assert len(npm) == 1 and npm[0] != plugin.target
     assert (plugin.target / "node_modules" / "fresh").is_file() and PENDING not in _record()
+
+
+ALL_ROUTES = pytest.mark.parametrize("update", [_dashboard, _unattended, _terminal])
+CLONED_LAYOUTS = pytest.mark.parametrize("plugin", ["catalog", "subdir"], indirect=True)
+
+
+def _active_with_packages_left(plugin) -> None:
+    _left_for_enable(plugin)
+    plugin.enable()
+
+
+@ALL_LAYOUTS
+@ROUTES
+@pytest.mark.parametrize("enabled", [True, False], ids=["active", "inactive"])
+def test_the_first_node_packages_of_a_plugin_are_offered_at_enable(plugin, npm, monkeypatch, update, enabled):
+    from hermes_cli import plugins_cmd
+
+    plugins_cmd._set_plugin_enabled(NAME, enable=enabled)
+    plugin.publish("1.1.0", libraries=())
+    assert update() is True
+    assert PENDING not in _record(), "no package.json, nothing to offer"
+    released = plugin.publish("2.0.0", libraries=(), files=_package(1))
+
+    assert update() is True
+
+    assert npm == [] and plugin.state()[0] == released
+    assert _record().get(PENDING) is True
+    assert len(_enable_answering(monkeypatch, "y")) == 1
+    assert npm == [plugin.target] and PENDING not in _record()
+
+
+@ALL_LAYOUTS
+@ROUTES
+def test_node_packages_declined_at_install_are_not_offered_again(plugin, npm, update):
+    plugin.publish("1.1.0", libraries=(), files=_package(1))
+    _dashboard()
+    _answered_at_install()
+    plugin.enable()
+    plugin.publish("2.0.0", libraries=(), files=_package(2))
+
+    assert update() is True
+
+    assert npm == [] and PENDING not in _record()
+
+
+@SUBDIR
+def test_a_subdirectory_offer_answered_no_waits_for_enable(plugin, npm, monkeypatch, capsys):
+    plugin.publish("1.1.0", libraries=())
+    _dashboard()
+    plugin.enable()
+    plugin.publish("2.0.0", libraries=(), files=_package(1))
+    _answers(monkeypatch, node="n")
+
+    assert _terminal() is True
+
+    assert npm == [] and _record().get(PENDING) is True
+    assert f"Skipped Node deps — run `hermes plugins enable {NAME}` again" in _printed(capsys)
+
+
+@CLONED_LAYOUTS
+@ALL_ROUTES
+@pytest.mark.parametrize("enabled", [True, False], ids=["active-pending", "inactive"])
+def test_an_update_without_npm_keeps_the_installed_node_packages(plugin, npm, monkeypatch, update, enabled):
+    if enabled:
+        _active_with_packages_left(plugin)
+        (plugin.target / "node_modules").mkdir(exist_ok=True)
+        (plugin.target / "node_modules" / "old").write_text("old", encoding="utf-8")
+    else:
+        _with_node(plugin, enabled=False)
+    (plugin.target / "node_modules" / ".bin").mkdir()
+    (plugin.target / "node_modules" / ".bin" / "tool").symlink_to("../old")
+    if update is _terminal:
+        _answers(monkeypatch)
+    released = plugin.publish("3.0.0", libraries=(), files=_package(3))
+
+    assert update() is True
+
+    assert npm == [] and plugin.state()[0] == released and _record()[PENDING] is True
+    link = plugin.target / "node_modules" / ".bin" / "tool"
+    assert link.is_symlink() and link.readlink().as_posix() == "../old"
+    assert link.read_text(encoding="utf-8") == "old"
+
+
+@CLONED_LAYOUTS
+def test_a_linked_node_modules_stays_a_link(plugin, npm, tmp_path):
+    _with_node(plugin, enabled=False)
+    shared = tmp_path / "shared-modules"
+    (plugin.target / "node_modules").rename(shared)
+    (plugin.target / "node_modules").symlink_to(shared, target_is_directory=True)
+    plugin.publish("2.0.0", libraries=(), files=_package(2))
+
+    _dashboard()
+
+    assert (plugin.target / "node_modules").is_symlink() and (plugin.target / "node_modules" / "old").is_file()
+
+
+@CLONED_LAYOUTS
+def test_node_packages_that_cannot_be_copied_leave_the_plugin_unchanged(plugin, npm, monkeypatch):
+    from hermes_cli import plugins_transaction
+
+    _with_node(plugin, enabled=False)
+    before = plugin.state()
+    plugin.publish("2.0.0", libraries=(), files=_package(2))
+    copytree = plugins_transaction.shutil.copytree
+
+    def full_disk(source, *args, **kwargs):
+        if source.name == "node_modules":
+            raise OSError("No space left on device")
+        return copytree(source, *args, **kwargs)
+
+    monkeypatch.setattr(plugins_transaction.shutil, "copytree", full_disk)
+
+    result = _review._update()
+
+    assert "could not be kept: No space left on device" in result.get("rpc_error", ""), result
+    assert plugin.state() == before and (plugin.target / "node_modules" / "old").is_file()

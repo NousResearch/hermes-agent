@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+import os
 import shutil
 
 # Install-record field: an update left this plugin's Node packages for `hermes plugins enable` to offer.
@@ -259,20 +260,24 @@ def _rebuild_node_deps(target: Path, staged: Path) -> bool:
     staged copy when its package.json/lock moved (custom pulls copy a stale node_modules; catalog re-pins
     and subdirectory re-clones come without one). Only a plugin that is active before and after the update
     gets that; for any other True says enable has to offer it. Packages an earlier update left stay left,
-    active or not: only a yes at enable installs them."""
+    active or not: only a yes at enable installs them. The first package.json of a plugin is left for enable
+    too; one that was there without its packages is a no the user gave. Whatever is left, the packages
+    already on disk stay with the plugin."""
     from hermes_cli import plugins_cmd as pc
     from hermes_cli.runtime_state import _bytes
     from pm.workspace import install_node_sidecar, staged_plugin_active
 
     if not (staged / "package.json").is_file():
         return False
-    if node_deps_pending(target):
-        return True
-    if not (target / "node_modules").is_dir() or (
-            (staged / "node_modules").is_dir()
-            and all(_bytes(target / name) == _bytes(staged / name) for name in ("package.json", "package-lock.json"))):
-        return False
-    if not (staged_plugin_active(target, target) and staged_plugin_active(staged, target)):
+    if not node_deps_pending(target):
+        if not (target / "node_modules").is_dir():
+            return not (target / "package.json").is_file() and not (staged / "node_modules").is_dir()
+        if (staged / "node_modules").is_dir() and all(
+                _bytes(target / name) == _bytes(staged / name) for name in ("package.json", "package-lock.json")):
+            return False
+    if node_deps_pending(target) or not (
+            staged_plugin_active(target, target) and staged_plugin_active(staged, target)):
+        _keep_node_modules(target, staged)
         return True
     reason = install_node_sidecar(staged, explicit=True)
     if reason:
@@ -282,12 +287,31 @@ def _rebuild_node_deps(target: Path, staged: Path) -> bool:
     return False
 
 
+def _keep_node_modules(target: Path, staged: Path) -> None:
+    """Copy the installed node_modules into a *staged* tree that comes without one, links as links, the way a
+    Git pull's staged copy has it."""
+    from hermes_cli import plugins_cmd as pc
+
+    source, kept = target / "node_modules", staged / "node_modules"
+    if not source.is_dir() or os.path.lexists(kept):
+        return
+    try:
+        if source.is_symlink():
+            kept.symlink_to(os.readlink(source), target_is_directory=True)
+        else:
+            shutil.copytree(source, kept, symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
+    except OSError as exc:  # shutil.Error included
+        raise pc.PluginOperationError(
+            f"The installed Node packages could not be kept: {exc}. "
+            "The installed plugin and active environment are unchanged.") from exc
+
+
 def refresh_recloned_dependencies(target: Path, staged: Path, manifest: dict, *, interactive: bool) -> bool:
     """:func:`_refresh_declared_dependencies` for a subdirectory re-clone without a review. An active plugin
     gets the Python question a reinstall asks, once; a terminal user who never accepted its Node packages is
     then offered them."""
     from hermes_cli import plugins_cmd as pc
-    from hermes_cli.plugins_cmd_install import _offer_node_deps
+    from hermes_cli.plugins_cmd_install import _enable_command, _offer_node_deps
     from pm.workspace import staged_plugin_active
 
     consented = False
@@ -300,8 +324,10 @@ def refresh_recloned_dependencies(target: Path, staged: Path, manifest: dict, *,
     left_for_enable = _refresh_declared_dependencies(target, staged, manifest, interactive=interactive, settle=_settle)
     if (interactive and never_accepted and (staged / "package.json").is_file()
             and staged_plugin_active(target, target) and staged_plugin_active(staged, target)):
-        _offer_node_deps(str(manifest.get("name") or target.name), staged, pc._console(),
-                         retry=f"run `hermes plugins update {target.name}` again to retry")
+        retry = _enable_command(target.name) if left_for_enable else f"hermes plugins update {target.name}"
+        if _offer_node_deps(str(manifest.get("name") or target.name), staged, pc._console(),
+                            retry=f"run `{retry}` again to retry"):
+            return False
     return left_for_enable
 
 

@@ -3466,8 +3466,8 @@ def _recover_provider_pool(provider: str, exc: Exception, *, failed_api_key: str
         from agent.agent_runtime_helpers import extract_api_error_context  # heavy: not on the aux import path
         next_entry = pool.mark_exhausted_and_rotate(
             status_code=fallback_status if status_code is None else status_code,
-            # The whole exception text as message: a wait in ``detail`` still sizes the bench (#131360).
-            error_context={**extract_api_error_context(exc), "message": str(exc), "status_code": status_code},
+            error_context={  # the whole exception text as message: a wait in ``detail`` still sizes the bench (#131360)
+                **extract_api_error_context(exc), "message": str(exc), "status_code": status_code, **aux_errors.model_refusal(verdict)},
             failure_reason=pool_failure_reason(verdict.reason, verdict.error_context, verdict.billing_unverified),
             model=verdict.model or None, **({"credential_id": failed_entry_id} if failed_entry_id else {"api_key_hint": failed_api_key or None}),
         )

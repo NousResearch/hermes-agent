@@ -1257,11 +1257,54 @@ def cmd_mcp_test(args):
     _success(f"Tools discovered: {len(tools)}")
     for dropped_name, reason in sorted(dropped.items()):
         _warning(f"Skipped tool '{dropped_name}': its definition is invalid ({reason})")
-    if tools:
-        print()
-        _print_tools(tools, 36, 55)
+    _print_filtered_tools(name, _resolve_mcp_server_config(cfg), tools)
     print()
     return 0
+
+
+def _print_filtered_tools(name: str, cfg: dict, tools: list[tuple[str, str]]) -> None:
+    """The tools a server offers, split the way registration splits them. *cfg* has its ``${VAR}`` rendered."""
+    from tools.mcp.handlers import _make_tool_filter  # health: allow PLC0415 -- the call layer is needed only once a probe connected
+
+    tools_filter = cfg.get("tools") or {}
+    kept, hidden = tools, []
+    if isinstance(tools_filter, Mapping):
+        keep = _make_tool_filter(name, cfg)
+        kept, hidden = [tool for tool in tools if keep(tool[0])], [tool[0] for tool in tools if not keep(tool[0])]
+    if hidden:
+        _info(f"{len(kept)} kept by this server's tools.include/tools.exclude, {len(hidden)} filtered out")
+    if kept:
+        print()
+        _print_tools(kept, 36, 55)
+    if hidden:
+        print()
+        _info("Filtered out by config (the agent won't get these):")
+        for tool_name in hidden:
+            print(color(f"    {tool_name}", Colors.DIM))
+    for problem in _tools_filter_problems(tools_filter, [tool[0] for tool in tools]):
+        print()
+        _warning(problem)
+
+
+def _tools_filter_problems(tools_filter: Any, offered: list[str]) -> list[str]:
+    """What is wrong with a server's ``tools`` setting: a shape registration cannot use, or a name no tool has."""
+    from tools.mcp.schema import _normalize_name_filter, matches_name_filter  # health: allow PLC0415 -- loads the MCP client
+
+    if not isinstance(tools_filter, Mapping):
+        return ["tools must hold an include or exclude list (tools: {include: [name]}). As written, the agent "
+                "cannot load this server's tools"]
+    lists = (str, list, tuple, set)
+    problems = [f"tools.{key} must be a list of tool names, so it is ignored" for key in ("include", "exclude")
+                if tools_filter.get(key) is not None and not isinstance(tools_filter[key], lists)]
+    # With an include list the exclude list is not read, so only the one in force is checked.
+    key = "include" if isinstance(tools_filter.get("include"), lists) else "exclude"
+    if offered and isinstance(tools_filter.get(key), lists):
+        unknown = sorted(entry for entry in _normalize_name_filter(tools_filter[key], f"tools.{key}")
+                         if not any(matches_name_filter(tool, {entry}) for tool in offered))
+        if unknown:
+            effect = "adds" if key == "include" else "hides"
+            problems.append(f"tools.{key} names a tool this server does not offer, so it {effect} nothing: {', '.join(unknown)}")
+    return problems
 
 
 def _app_published_token(name: str) -> bool:
@@ -1289,6 +1332,25 @@ def _has_previous_sign_in(name: str, config: dict) -> bool:
     except OSError as exc:
         logger.debug("Could not check the stored OAuth sign-in for '%s': %s", name, exc)
         return False
+
+
+def _declined_sign_in(name: str, config: dict, failure: BaseException | None) -> str | None:
+    """What to do about a stored sign-in that is kept but not refreshed until its saved server details are
+    confirmed; None when those details are in use. *failure* is why the new sign-in failed."""
+    from hermes_cli.memory_provider_migration import _profile_command  # health: allow PLC0415 -- only a failed sign-in prints it
+    from mcp.client.auth.oauth2 import OAuthRegistrationError  # health: allow PLC0415 -- loads the MCP SDK
+    from tools.mcp.auth import HermesTokenStorage  # health: allow PLC0415 -- loads the MCP SDK
+    from tools.mcp.auth.coordinator import SignInServerPublishesNothing  # health: allow PLC0415 -- loads the MCP SDK
+    storage = HermesTokenStorage(name, server_url=_resolve_mcp_server_config(config).get("url"))
+    if storage.load_oauth_metadata() is not None or storage.declined_metadata is None:
+        return None
+    if isinstance(failure, SignInServerPublishesNothing):
+        asyncio.run(storage.get_tokens())  # reads which server the token file names
+        return failure.advice(storage.sign_in_servers())  # another login fails in the same way
+    waits, flow = "The next use refreshes it if its server confirms its details.", storage.declined_login_flow()
+    if isinstance(failure, OAuthRegistrationError) and not flow:
+        return waits  # so does the same browser login
+    return f"{waits} To replace it, run `{_profile_command(f'mcp login {shlex.quote(name)}{flow}', get_hermes_home())}`."
 
 
 def stored_sign_in(name: str) -> bool:
@@ -1320,23 +1382,27 @@ def _ask_keep_sign_in(name: str) -> bool:
         return True
 
 
-def _settle_previous_sign_in(name: str) -> None:
+def _settle_previous_sign_in(name: str, config: dict, failure: BaseException | None) -> None:
     """After a failed sign-in, let the user keep or give up the previous one to *name*. Without a terminal
     nobody is there to ask: it is kept, and one line says how to sign out."""
     from tools.mcp.auth.coordinator import get_manager  # health: allow PLC0415 -- loads the MCP SDK
     from tools.mcp.auth.flows import _stdin_is_console  # health: allow PLC0415 -- loads with the coordinator
-    in_use = t("cli.mcp_sign_in.still_in_use", name=name)
+    declined = _declined_sign_in(name, config, failure)
+    in_use = t("cli.mcp_sign_in.still_saved" if declined else "cli.mcp_sign_in.still_in_use", name=name)
     if not _stdin_is_console() or not (sys.stdout.isatty() or sys.stderr.isatty()):
         _info(f"{in_use} {t('cli.mcp_sign_in.how_to_sign_out', command=sign_out_command(name))}")
     elif _ask_keep_sign_in(name):
         _info(in_use)
     else:
+        declined = None
         try:
             get_manager().remove(name)
         except OSError as exc:
             _error(t("cli.mcp_sign_in.sign_out_failed", name=name, error=exc))
         else:
             _success(t("cli.mcp_sign_in.signed_out", name=name))
+    if declined:
+        _info(declined)
 
 
 def _probe_signing_in(
@@ -1410,9 +1476,15 @@ def _reauth_oauth_server(
         return False
     had_sign_in, replaced = _has_previous_sign_in(name, server_config), []
 
-    def not_signed_in() -> bool:
+    def not_signed_in(failure: BaseException | None = None) -> bool:
         if had_sign_in and not replaced:
-            _settle_previous_sign_in(name) if kept is None else kept.append(name)
+            if kept is None:
+                _settle_previous_sign_in(name, server_config, failure)
+            elif declined := _declined_sign_in(name, server_config, failure):
+                _info(t("cli.mcp_sign_in.still_saved", name=name))
+                _info(declined)
+            else:
+                kept.append(name)
         return False
 
     print()
@@ -1462,7 +1534,7 @@ def _reauth_oauth_server(
             reason = redact_mcp_probe_text(humanized or exc)
         print()
         _error(f"Authentication failed: {reason}")
-        return not_signed_in()
+        return not_signed_in(exc)
 
 
 def cmd_mcp_login(args):

@@ -603,12 +603,16 @@ def _reject_all_turns(agent: Any, api_error: Exception) -> bool:
     return bool(reject(api_error)) if callable(reject) else False
 
 
+def _classified_context(classified: Any) -> dict[str, Any]:
+    return getattr(classified, "error_context", None) or {}
+
+
 def _pool_error_context(agent, classified: Any, error_context: Any) -> Any:
     """What the credential pool sees: a plan limit (usage-window 402) benches only the refused model on the
     credential, until its reset; every other failure passes the error context through unchanged."""
-    context = getattr(classified, "error_context", None) or {}
+    context = _classified_context(classified)
     if not context.get("usage_window"):
-        return {**(error_context or {}), "model_credits": True} if context.get("model_credits") else error_context
+        return {**(error_context or {}), **context} if context.get("model_credits") else error_context
     return {**(error_context if isinstance(error_context, dict) else {}), "usage_window": True,
             **_usage_window_reset_context(agent)}
 
@@ -901,7 +905,9 @@ def _stamp_limit_reset(result: dict[str, Any], agent: Any, api_error: Exception,
     same sentence appended to the chat text every plain surface (CLI/TUI/gateway) renders (#98852)."""
     if classified.reason not in _LIMIT_REASONS:
         return
-    resets_at = limit_reset_epoch(agent, api_error)
+    context = _classified_context(classified)
+    # A refusal of one model knows its own reset; the response names a wait of seconds that does not help.
+    resets_at = context.get("reset_at") if context.get("model_credits") else limit_reset_epoch(agent, api_error)
     if resets_at is None:
         return
     result["failure_resets_at"] = resets_at

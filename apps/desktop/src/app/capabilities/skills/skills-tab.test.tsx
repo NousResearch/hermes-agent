@@ -81,6 +81,7 @@ vi.mock('@/components/chat/code-editor', () => ({
       if (apiRef) {
         apiRef.current = node
           ? {
+              applyText: () => undefined,
               focus: () => node.focus(),
               formatJson: () => ({ ok: true }),
               setCursor: () => node.focus()

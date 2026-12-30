@@ -74,6 +74,7 @@ from agent.compaction.stubs import (
     tool_calls_by_result_index,
     unfinished_outcome,
 )
+from agent.message_sanitization import PROVIDER_ERROR_FINISH_REASONS
 from agent.compaction.transcript_anchors import _PRUNED_SKILL_RELOAD_NOTICE_HEADER
 # Rechecked beside ``self._is_real_user_turn``: an older cached ``assembly``/``cut_plan`` predicate omits it.
 from agent.compaction._scaffolding import is_user_role_scaffolding
@@ -1239,7 +1240,11 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         # every subsequent iterative update prompt, compounding the loss across compactions. Treat it as a
         # failure so it routes through the same main-model fallback + abort machinery as other degraded
         # responses instead of becoming a checkpoint.
-        if _response_finish_reason(response) == "length":
+        # A reply the provider aborted is partial for the same reason and takes the same route as an invalid one.
+        reason = _response_finish_reason(response)
+        if reason in PROVIDER_ERROR_FINISH_REASONS:
+            raise RuntimeError(f"Context compression LLM returned invalid response (finish_reason={reason}) {where}")
+        if reason == "length":
             raise RuntimeError(
                 f"Context compression summary was truncated ({_TRUNCATED_SUMMARY_MARKER}): generation hit the output "
                 f"token cap and the summary is incomplete {where}"

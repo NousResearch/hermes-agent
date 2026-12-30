@@ -427,3 +427,9 @@ def test_a_quote_in_an_earlier_body_or_comment_does_not_hide_a_heredoc(before):
 ])
 def test_an_inline_script_behind_a_program_name_built_at_run_time_prompts(command):
     assert detect_dangerous_command(command)[2] == "command parser limit or malformed executable payload"
+
+
+@pytest.mark.parametrize("program", ['"$HOME/bin/grep"', "${HOME}/bin/grep", '"$HOME"/bin/grep'])
+@pytest.mark.platforms("posix")
+def test_a_program_in_a_directory_built_at_run_time_has_a_known_name(program):
+    assert detect_hardline_command(program + r''' -E "\"a|reboot\"" log''') == (False, None)

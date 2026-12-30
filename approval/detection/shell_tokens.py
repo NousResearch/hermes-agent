@@ -32,6 +32,8 @@ def _backslash_may_be_literal(text: str) -> bool:
 # A command word expanded at run time (`${C}md`, `$SHELL_BIN`, `[c]md`, `c{m..m}d`), not a `[` / `[[` test
 # or a `{` group.
 _BUILT_WORD_RE = re.compile(r"[$`*?]|\[(?!\[?$)|\{(?!$)")
+# Only the directory is: `"$HOME/bin/grep"`.
+_BUILT_DIRECTORY_RE = re.compile(r"""(?:(?:["'\w.~+-]|\$\w++|\$\{\w++\})*+/)++["'\w.+-]++""")
 
 
 def _built_program_commands(text: str, preserved: str, command_words) -> list[str]:
@@ -43,7 +45,7 @@ def _built_program_commands(text: str, preserved: str, command_words) -> list[st
     if not re.search(r"""\\["']""", text):
         return []
     return [_normalize_command_for_detection(_shell_command_segment(preserved, start))
-            for start, _, word in command_words() if _BUILT_WORD_RE.search(word)]
+            for start, _, word in command_words() if _BUILT_WORD_RE.search(word) and not _BUILT_DIRECTORY_RE.fullmatch(word)]
 
 
 def unescape_quoted_expansions(text: str) -> str:

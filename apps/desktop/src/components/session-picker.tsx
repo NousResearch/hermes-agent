@@ -8,12 +8,13 @@ import { useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
 import { Check, MessageCircle } from '@/lib/icons'
 import { cn } from '@/lib/utils'
+import type { SessionInfo } from '@/types/hermes'
 
 interface SessionPickerDialogProps {
   /** Stored id of the session currently open, so it can be flagged in the list. */
   activeStoredSessionId?: string | null
   onOpenChange: (open: boolean) => void
-  onResume: (storedSessionId: string) => void
+  onResume: (storedSessionId: string, session?: SessionInfo) => void
   open: boolean
 }
 
@@ -68,7 +69,7 @@ export function SessionPickerDialog({ activeStoredSessionId, onOpenChange, onRes
                       className="gap-2.5"
                       key={session.id}
                       onSelect={() => {
-                        onResume(session.id)
+                        onResume(session.id, session)
                         onOpenChange(false)
                       }}
                       value={`${title} ${preview ?? ''} ${session.id}`}

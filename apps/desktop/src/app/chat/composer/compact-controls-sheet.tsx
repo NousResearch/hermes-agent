@@ -27,7 +27,7 @@ import { $signUpRequired } from '@/store/visitor-access'
 import { useComposerCodingRow } from './coding-status'
 import { useComposerModelPillLabel } from './contrib'
 import { GHOST_ICON_BTN } from './control-classes'
-import { onComposerModelMenuRequest } from './focus'
+import { focusEditorWithCaret, onComposerModelMenuRequest } from './focus'
 import { ModelPill } from './model-pill'
 import { ReasoningPill } from './reasoning-pill'
 import { RICH_INPUT_SLOT } from './rich-editor'
@@ -77,7 +77,8 @@ function captureActiveEditorSelection(): (() => void) | null {
       return
     }
 
-    editor.focus({ preventScroll: true })
+    // A draft repainted behind the sheet replaced the saved nodes: then the caret goes to its end.
+    focusEditorWithCaret(editor)
 
     if (savedRange && editor.contains(savedRange.anchorNode) && editor.contains(savedRange.focusNode)) {
       window

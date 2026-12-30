@@ -113,4 +113,34 @@ describe('Microsoft Store update lifecycle', () => {
     await new StoreStrategy(deps).apply()
     expect(calls).toEqual(['progress:fetch', 'download', 'progress:prepare', 'register', 'teardown', 'progress:restart', 'install', 'quit'])
   })
+
+  it('forwards channel when configured and omits it otherwise without setting releaseTag', async () => {
+    const { deps } = dependencies()
+    const withChannel = new StoreStrategy({
+      ...deps,
+      channel: 'stable',
+      run: async () => ({
+        ok: true,
+        available: true,
+        packages: ['NousResearchInc.HermesAgent_2026.8429.1051.3_x64__e60prshbsznhj']
+      })
+    })
+
+    const configured = await withChannel.check()
+    expect(configured).toMatchObject({
+      supported: true,
+      mechanism: 'microsoft-store',
+      channel: 'stable',
+      currentVersion: '1.0.0',
+      updateAvailable: true,
+      error: undefined
+    })
+    expect(configured.releaseTag).toBeUndefined()
+    expect('releaseTag' in configured).toBe(false)
+    expect(configured.latestTag).toBeUndefined()
+
+    const withoutChannel = await new StoreStrategy(deps).check()
+    expect(withoutChannel.channel).toBeUndefined()
+    expect('channel' in withoutChannel).toBe(false)
+  })
 })

@@ -1,3 +1,4 @@
+import { getMessagingPlatforms } from '@/api/messaging'
 import { enableCatalogDesktopPlugin, enablePackageDesktopHalf } from '@/contrib/plugins-store'
 import { discoverRuntimePlugins } from '@/contrib/runtime-loader'
 import type { useI18n } from '@/i18n'
@@ -168,6 +169,24 @@ function installOutcome(m: InstallModalCopy, live: AgentPluginLiveNow, nextChat:
   ]
 }
 
+/** Where a missing key can be entered: a messaging platform's own sheet when the key belongs to one (Tools
+ *  & Keys leaves messaging keys out of its list, so its deep link finds no card there), else that page's
+ *  credential card. The catalog is read on click: an unreadable one keeps the keys page. */
+async function missingKeyPage(key: string, profile: string): Promise<string> {
+  const keysPage = `/settings?tab=keys&key=${encodeURIComponent(key)}`
+
+  try {
+    const { platforms } = await getMessagingPlatforms(profile)
+    const platform = platforms.find(entry => entry.env_vars.some(variable => variable.key === key))
+
+    return platform
+      ? `/connections?tab=messaging&platform=${encodeURIComponent(platform.id)}&agentProfile=${encodeURIComponent(profile)}`
+      : keysPage
+  } catch {
+    return keysPage
+  }
+}
+
 function notifyAgentFollowUps(
   result: AgentPluginInstallResult,
   name: string,
@@ -181,10 +200,20 @@ function notifyAgentFollowUps(
     notify({
       kind: 'warning',
       message: deps.copy.missingEnv(name, missingEnv.join(', ')),
+      // Prefer a complete plugin schema, then the existing messaging/key route.
       action: {
         label: deps.copy.missingEnvAction,
-        onClick: () => {
-          void openPluginCredentialSettings(result.pluginName, missingEnv, profile, deps)
+        onClick: async () => {
+          if (!deps.onMachine()) {
+            return
+          }
+
+          const route = window.location.hash
+          await openPluginCredentialSettings(result.pluginName, missingEnv, profile, {
+            ...deps,
+            onMachine: () => deps.onMachine() && window.location.hash === route,
+            fallbackRoute: missingKeyPage
+          })
         }
       }
     })

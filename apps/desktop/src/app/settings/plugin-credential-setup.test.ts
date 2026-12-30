@@ -17,6 +17,7 @@ const secret = (env: string) => ({
 })
 const plugin: Row = { name: 'example', key: 'memory/example', settings_schema: [secret('EXAMPLE_API_KEY')] }
 const keys = ['EXAMPLE_API_KEY']
+const keyRoute = async (key: string) => `/settings?tab=keys&key=${encodeURIComponent(key)}`
 
 describe('plugin credential setup', () => {
   it('deep-links to the plugin schema using its canonical key and the install profile', () => {
@@ -29,10 +30,9 @@ describe('plugin credential setup', () => {
   })
 
   it('retains the existing route for legacy, unrelated, non-secret, incomplete or ambiguous schemas', () => {
-    const fallback = '/settings?tab=keys&key=EXAMPLE_API_KEY'
-    expect(pluginCredentialRoute([], 'example', keys, 'default')).toBe(fallback)
-    expect(pluginCredentialRoute([plugin], 'other', keys, 'default')).toBe(fallback)
-    expect(pluginCredentialRoute([{ ...plugin, key: undefined }], 'example', keys, 'default')).toBe(fallback)
+    expect(pluginCredentialRoute([], 'example', keys, 'default')).toBeUndefined()
+    expect(pluginCredentialRoute([plugin], 'other', keys, 'default')).toBeUndefined()
+    expect(pluginCredentialRoute([{ ...plugin, key: undefined }], 'example', keys, 'default')).toBeUndefined()
     expect(
       pluginCredentialRoute(
         [{ ...plugin, settings_schema: [{ ...secret('EXAMPLE_API_KEY'), type: 'string' }] }],
@@ -40,9 +40,9 @@ describe('plugin credential setup', () => {
         keys,
         'default'
       )
-    ).toBe(fallback)
-    expect(pluginCredentialRoute([plugin], 'example', [...keys, 'OTHER_KEY'], 'default')).toBe(fallback)
-    expect(pluginCredentialRoute([plugin, { ...plugin, key: 'other/example' }], 'example', keys, 'default')).toBe(fallback)
+    ).toBeUndefined()
+    expect(pluginCredentialRoute([plugin], 'example', [...keys, 'OTHER_KEY'], 'default')).toBeUndefined()
+    expect(pluginCredentialRoute([plugin, { ...plugin, key: 'other/example' }], 'example', keys, 'default')).toBeUndefined()
     expect(pluginCredentialRoute([plugin], 'example', [], 'default')).toBeUndefined()
   })
 
@@ -51,6 +51,7 @@ describe('plugin credential setup', () => {
     const navigate = vi.fn()
     await openPluginCredentialSettings('example', keys, 'research', {
       navigate,
+      fallbackRoute: keyRoute,
       onMachine: () => true,
       requestGateway: request as unknown as GatewayRequest
     })
@@ -67,12 +68,14 @@ describe('plugin credential setup', () => {
     })
     await openPluginCredentialSettings('example', keys, 'research', {
       navigate,
+      fallbackRoute: keyRoute,
       onMachine: () => sameMachine,
       requestGateway: request as unknown as GatewayRequest
     })
     expect(navigate).not.toHaveBeenCalled()
     await openPluginCredentialSettings('example', keys, 'research', {
       navigate,
+      fallbackRoute: keyRoute,
       onMachine: () => false,
       requestGateway: request as unknown as GatewayRequest
     })
@@ -83,9 +86,46 @@ describe('plugin credential setup', () => {
     })
     await openPluginCredentialSettings('example', keys, 'research', {
       navigate,
+      fallbackRoute: keyRoute,
       onMachine: () => true,
       requestGateway: failure as unknown as GatewayRequest
     })
     expect(navigate).toHaveBeenCalledWith('/settings?tab=keys&key=EXAMPLE_API_KEY')
+  })
+
+  it('uses the existing messaging route when no complete plugin schema owns the key', async () => {
+    const navigate = vi.fn()
+    const fallbackRoute = vi.fn(async () => '/connections?tab=messaging&platform=example&agentProfile=ops')
+    const requestGateway = vi.fn(async () => ({ plugins: [] })) as unknown as GatewayRequest
+
+    await openPluginCredentialSettings('example', keys, 'ops', {
+      navigate,
+      onMachine: () => true,
+      requestGateway,
+      fallbackRoute
+    })
+
+    expect(fallbackRoute).toHaveBeenCalledWith('EXAMPLE_API_KEY', 'ops')
+    expect(navigate).toHaveBeenCalledWith('/connections?tab=messaging&platform=example&agentProfile=ops')
+  })
+
+  it('does not perform the fallback lookup after the machine or route changes', async () => {
+    const navigate = vi.fn()
+    const fallbackRoute = vi.fn(keyRoute)
+    let current = true
+    const requestGateway = vi.fn(async () => {
+      current = false
+      return { plugins: [] }
+    }) as unknown as GatewayRequest
+
+    await openPluginCredentialSettings('example', keys, 'ops', {
+      navigate,
+      onMachine: () => current,
+      requestGateway,
+      fallbackRoute
+    })
+
+    expect(fallbackRoute).not.toHaveBeenCalled()
+    expect(navigate).not.toHaveBeenCalled()
   })
 })

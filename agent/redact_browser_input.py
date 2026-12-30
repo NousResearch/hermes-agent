@@ -18,6 +18,8 @@ import ast
 import re
 
 # helper -> position of its typed value when passed positionally
+# ``fill_ref`` no longer exists (#175792 reverted), but sessions recorded while it
+# existed still replay through this mask; keep recognising its typed value.
 _TYPING_CALLS = {"fill_input": 1, "fill_ref": 1, "type_text": 0}
 _TYPING_CALL_RE = re.compile(r"\b(?:fill_input|fill_ref|type_text)\s*\(|insertText")
 _MASK = "'***'"

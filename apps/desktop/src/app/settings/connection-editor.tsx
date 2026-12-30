@@ -215,6 +215,21 @@ function ConnectionEditorForm({
             description={agentToolsCopy.toggleDesc}
             title={agentToolsCopy.toggleTitle}
           />
+          {editor.agentExec && (
+            <ListRow
+              action={
+                <Input
+                  aria-label={agentToolsCopy.noteTitle}
+                  maxLength={200}
+                  onChange={e => onEditorChange({ ...editor, description: e.target.value })}
+                  placeholder={agentToolsCopy.notePlaceholder}
+                  value={editor.description}
+                />
+              }
+              description={agentToolsCopy.noteDesc}
+              title={agentToolsCopy.noteTitle}
+            />
+          )}
         </>
       )}
 

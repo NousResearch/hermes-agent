@@ -402,6 +402,23 @@ class PolicyEnv:
     wildcard: bool = False
 
 
+# The transports the gateway connects or has connected, by id: a plugin's transport need not be hashable.
+_connected: dict[int, PlatformAdapter] = {}
+
+
+def hold_transport(transport: PlatformAdapter) -> None:
+    """From a connection attempt until ``release_transport``, a plugin reload leaves *transport* its services."""
+    _connected[id(transport)] = transport
+
+
+def release_transport(transport: PlatformAdapter) -> None:
+    _connected.pop(id(transport), None)
+
+
+def transport_held(transport: PlatformAdapter) -> bool:
+    return id(transport) in _connected
+
+
 @dataclass(frozen=True, slots=True)
 class AdapterFactory:
     """Use as ``register_platform(adapter_factory=...)``. A new transport owns each connection.

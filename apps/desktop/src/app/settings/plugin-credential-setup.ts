@@ -5,12 +5,14 @@ type SettingsRow = Pick<AgentPluginRow, 'key' | 'name' | 'settings_schema'>
 
 interface CredentialSetupDeps {
   navigate: (to: string) => void
+  /** Also checks the user's original route when a lookup is in flight. */
   onMachine: () => boolean
   requestGateway: GatewayRequest
+  fallbackRoute: (key: string, profile: string) => Promise<string>
 }
 
 /** Prefer the installed plugin's own form only if it contains all the missing
- * credential fields. Ambiguous or legacy rows retain the existing key route. */
+ * credential fields. Ambiguous or legacy rows defer to the existing routing. */
 export function pluginCredentialRoute(
   rows: readonly SettingsRow[],
   pluginName: string | undefined,
@@ -33,7 +35,7 @@ export function pluginCredentialRoute(
     return pluginSettingsRouteHref({ agent: row.key }, profile)
   }
 
-  return `/settings?tab=keys&key=${encodeURIComponent(first)}`
+  return undefined
 }
 
 /** Resolve at click time: install may have only just completed or been sent to
@@ -45,7 +47,9 @@ export async function openPluginCredentialSettings(
   profile: string,
   deps: CredentialSetupDeps
 ): Promise<void> {
-  if (!missingEnv[0] || !deps.onMachine()) {
+  const first = missingEnv[0]
+
+  if (!first || !deps.onMachine()) {
     return
   }
 
@@ -58,17 +62,20 @@ export async function openPluginCredentialSettings(
         profile
       })
 
-      rows = result?.plugins ?? []
+      rows = Array.isArray(result?.plugins) ? result.plugins : []
     } catch {
-      // Older or unavailable backends retain the existing credential route.
+      // Older or unavailable backends retain the existing messaging/key routing.
     }
   }
 
-  if (deps.onMachine()) {
-    const route = pluginCredentialRoute(rows, pluginName, missingEnv, profile)
+  if (!deps.onMachine()) {
+    return
+  }
 
-    if (route) {
-      deps.navigate(route)
-    }
+  const route =
+    pluginCredentialRoute(rows, pluginName, missingEnv, profile) ?? (await deps.fallbackRoute(first, profile))
+
+  if (deps.onMachine()) {
+    deps.navigate(route)
   }
 }

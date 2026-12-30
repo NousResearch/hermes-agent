@@ -512,6 +512,12 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         _facade().logger.debug("Plugin %s registered on_unload callback", self.manifest.name)
         return handle
 
+    def _on_released(self, callback: Callable[[], None]) -> PluginRegistration:
+        """:meth:`on_unload` for what this load's hooks and middleware need to run (an SDK activation's services):
+        a forced sweep delivers them until it ends, so *callback* runs then and not at the unload."""
+        return self._track(
+            "on_unload", "released", lambda: self._manager._after_kept_callbacks(callback) or callback())
+
     def spawn_task(self, coro, *, name: Optional[str] = None) -> asyncio.Task:
         """Spawn a supervised asyncio task; unload/force reload cancels it. Needs a running loop."""
         if not _facade().asyncio.iscoroutine(coro):

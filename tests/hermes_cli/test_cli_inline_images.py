@@ -109,7 +109,12 @@ def test_pinned_kitty_in_tmux_wraps_the_transmit_for_passthrough(scrollback, pho
     assert painted.count("\x1bPtmux;\x1b\x1b_G") == 1 and "\x1b_G" not in painted.replace("\x1b\x1b_G", "")
 
 
-def test_a_relative_reply_image_is_read_from_the_session_folder(monkeypatch, tmp_path):
+@pytest.mark.parametrize("result, shown", [
+    ({}, True),
+    ({"response_previewed": True}, True),  # the text is already on screen, the picture is not
+    ({"response_previewed": True, "partial": True}, False),
+])
+def test_a_relative_reply_image_is_read_from_the_session_folder(monkeypatch, tmp_path, result, shown):
     # `hermes -w` points TERMINAL_CWD at the new worktree and leaves the process in the launch folder.
     session, launch = tmp_path / "session", tmp_path / "launch"
     for folder in (session, launch):
@@ -122,8 +127,8 @@ def test_a_relative_reply_image_is_read_from_the_session_folder(monkeypatch, tmp
     stub = SimpleNamespace(final_response_markdown="strip", _last_turn_interrupted=False, _streamed_text_this_turn="",
                            _stream_started=False, _stream_box_opened=False, _modern_layout=False,
                            _scrollback_box_width=lambda: 80)
-    turn = SimpleNamespace(use_streaming_tts=False, box_opened=False, result={})
+    turn = SimpleNamespace(use_streaming_tts=False, box_opened=False, result=result)
 
     cli_mod.HermesCLI._chat_print_response_panel(stub, turn, "Done: ![chart](chart.png)")
 
-    assert drawn == [str(session / "chart.png")]
+    assert drawn == ([str(session / "chart.png")] if shown else [])

@@ -41,6 +41,15 @@ export const zhHantCapabilities = {
         refusedProtected: (name: string) =>
           `${name} 不能使用該資料夾：其中包含 Hermes 的設定、金鑰或外掛資料。請選擇不包含它們的資料夾。`,
         loadFailed: (name: string) => `無法載入與 ${name} 共用的資料夾。`
+      },
+      leftoverAccess: {
+        title: '仍有已儲存的存取權限',
+        message: (name: string, ids: string) =>
+          `${name} 已移除，但仍儲存著以下外掛 ID 的資料夾或頁面存取權限：${ids}。沒有已知的已安裝外掛在使用它。`,
+        uncertain: '它可能屬於其他外掛。',
+        clear: '清除存取權限',
+        cleared: '已清除儲存的存取權限。',
+        clearFailed: '無法清除已儲存的存取權限'
       }
     },
     hub: {

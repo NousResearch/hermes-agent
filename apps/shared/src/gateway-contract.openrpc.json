@@ -60730,6 +60730,18 @@
       ]
     },
     {
+      "name": "turn.finishing",
+      "summary": "The model has answered; only end-of-turn work (hooks, saving) remains. The turn still ends at message.complete.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/EmptyPayload"
+          }
+        }
+      ]
+    },
+    {
       "name": "voice.interrupted",
       "summary": "Barge-in: the spoken interjection interrupted the turn; no payload.",
       "params": [

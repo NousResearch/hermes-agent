@@ -310,3 +310,15 @@ def test_a_copied_part_of_a_line_or_a_numbered_line_is_refused(tmp_path, mode):
     for old in ("Authorization: Bearer ***", "2|server a, Authorization: Bearer ***"):
         assert _refused(_patch(target, old, "see the vault", mode), "***")
     assert target.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize("mode", ["replace", "patch"])
+@pytest.mark.parametrize("retype", [str.lower, lambda line: line.replace(" ", "  "), lambda line: line.replace(" ", "\t")],
+                         ids=["capitals", "spaces", "tab"])
+def test_a_retyped_masked_line_never_counts_as_already_applied(tmp_path, mode, retype):
+    target = tmp_path / "notes.txt"
+    before = f"see the vault\nserver a, Authorization: Bearer {SHORT}\n"
+    target.write_text(before, encoding="utf-8")
+    shown = next(line for line in _shown(target).split("\n") if "***" in line)
+    assert _refused(_patch(target, retype(shown), "see the vault", mode), "***")
+    assert target.read_text(encoding="utf-8") == before

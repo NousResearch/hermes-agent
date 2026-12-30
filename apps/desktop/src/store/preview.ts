@@ -1518,7 +1518,9 @@ export function openPreview(
    *  whose stored session id has not bound yet). */
   ownerConnectionId?: null | string,
   /** Pin the tab, so a file of another chat shows in the one on screen. */
-  pin = false
+  pin = false,
+  /** Explicit creation never reuses another Browser tab. */
+  newBrowser = false
 ) {
   // Stamp the tip, not an alias: the alias map is memory-only, so a tab
   // stamped with a rotated-away id would be orphaned by the next relaunch.
@@ -1536,7 +1538,7 @@ export function openPreview(
 
   const existing =
     target.kind === 'url'
-      ? browserTabFor(visible, offscreen ? offscreenFrontTabId(owner) : $rightRailActiveTabId.get())
+      ? (newBrowser ? undefined : browserTabFor(visible, offscreen ? offscreenFrontTabId(owner) : $rightRailActiveTabId.get()))
       : target.kind === 'file'
         ? fileTabFor(tabsOnSameMachine(visible, owner ?? agentRuntimeId), target)
         : current.find(tab => tab.id === previewTabId(target))
@@ -1597,6 +1599,8 @@ export function openPreview(
     selectRightRailTab(id)
     $previewReveal.set({ id, seq: ($previewReveal.get()?.seq ?? 0) + 1 })
   }, () => $layoutTree.get())
+
+  return id
 }
 
 /** Signaled by an `openPreview` for a chat that is not on screen, so

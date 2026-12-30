@@ -9,6 +9,8 @@
  * tabs even while another session holds focus (#73890).
  */
 
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+
 import { findGroup } from '@/components/pane-shell/tree/model'
 import { $activeTreeGroup, $hoveredTreeGroup, $layoutTree } from '@/components/pane-shell/tree/store'
 import { $rightRailActiveTabId } from '@/store/layout'
@@ -75,6 +77,17 @@ export function resolveActivePreviewTab(tabs: readonly PreviewTab[] = previewTab
  *  all describe the chat the user moved to. */
 export function activePreviewTabFor(owner?: PreviewOwner): null | PreviewTab {
   const tabs = previewTabsFor(owner)
+  if (owner && typeof owner === 'object' && owner.tabId !== undefined) {
+    return (
+      tabs.find(
+        tab =>
+          tab.id === owner.tabId &&
+          !tab.pinned &&
+          tab.target.kind === 'url' &&
+          (tab.connectionId || LOCAL_CONNECTION_ID) === LOCAL_CONNECTION_ID
+      ) ?? null
+    )
+  }
   const front = owner === undefined ? null : offscreenFrontTabId(owner)
 
   return tabs.find(tab => tab.id === front) ?? resolveActivePreviewTab(tabs)

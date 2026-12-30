@@ -247,6 +247,111 @@ describe('approval request routing', () => {
 })
 
 describe('preview action request routing', () => {
+  it('opens two distinct browser tabs without replacing the first page', async () => {
+    setActiveSessionId('session-a')
+    setSelectedStoredSessionId('session-a')
+    try {
+      const first = deliver('preview.open_tab', { session_id: 'session-a', url: 'https://one.example/' }, 'session-a')
+      expect(first.handled).toBe(true)
+      await vi.waitFor(() => expect(first.respond).toHaveBeenCalledTimes(1))
+      const second = deliver('preview.open_tab', { session_id: 'session-a', url: 'https://two.example/' }, 'session-a')
+      await vi.waitFor(() => expect(second.respond).toHaveBeenCalledTimes(1))
+      const a = JSON.parse(first.respond.mock.calls[0][0].value)
+      const b = JSON.parse(second.respond.mock.calls[0][0].value)
+      expect(a).toMatchObject({ success: true, tab_id: expect.any(String) })
+      expect(b).toMatchObject({ success: true, tab_id: expect.any(String) })
+      const firstId = a.tab_id
+      const secondId = b.tab_id
+      expect(firstId).not.toBe(secondId)
+      expect($previewTabs.get().filter(tab => tab.id === firstId || tab.id === secondId)).toEqual([
+        expect.objectContaining({ id: firstId, target: expect.objectContaining({ url: 'https://one.example/' }) }),
+        expect.objectContaining({ id: secondId, target: expect.objectContaining({ url: 'https://two.example/' }) })
+      ])
+    } finally {
+      closeRightRail()
+      $previewTabs.set([])
+      setActiveSessionId(null)
+      setSelectedStoredSessionId(null)
+    }
+  })
+
+  it('reads an exact owned tab and refuses a missing ID instead of reading the selected sibling', async () => {
+    setActiveSessionId('session-a')
+    setSelectedStoredSessionId('session-a')
+    const make = (url: string) => deliver('preview.open_tab', { session_id: 'session-a', url }, 'session-a')
+    const read = (tabId: string) =>
+      deliver(
+        'preview.tab_operation',
+        {
+          session_id: 'session-a',
+          tab_id: tabId,
+          action: 'read'
+        },
+        'session-a'
+      )
+    try {
+      const a = make('https://one.example/')
+      const b = make('https://two.example/')
+      await vi.waitFor(() => expect(a.respond).toHaveBeenCalledTimes(1))
+      await vi.waitFor(() => expect(b.respond).toHaveBeenCalledTimes(1))
+      const { tab_id: firstId } = JSON.parse(a.respond.mock.calls[0][0].value)
+      const exact = read(firstId)
+      expect(exact.handled).toBe(true)
+      await vi.waitFor(() => expect(exact.respond).toHaveBeenCalledTimes(1))
+      expect(JSON.parse(exact.respond.mock.calls[0][0].value)).toMatchObject({ url: 'https://one.example/' })
+      const absent = read('url:browser-00000000-0000-4000-8000-000000000000')
+      await vi.waitFor(() => expect(absent.respond).toHaveBeenCalledTimes(1))
+      expect(JSON.parse(absent.respond.mock.calls[0][0].value)).toMatchObject({ success: false })
+    } finally {
+      closeRightRail()
+      $previewTabs.set([])
+      setActiveSessionId(null)
+      setSelectedStoredSessionId(null)
+    }
+  })
+
+  it('sends exact history input to the named tab instead of the selected sibling', async () => {
+    setActiveSessionId('session-a')
+    setSelectedStoredSessionId('session-a')
+    const backA = vi.fn(() => setActiveSessionId('session-after-history'))
+    const backB = vi.fn()
+    const unbind: Array<() => void> = []
+    try {
+      const a = deliver('preview.open_tab', { session_id: 'session-a', url: 'https://one.example/' }, 'session-a')
+      const b = deliver('preview.open_tab', { session_id: 'session-a', url: 'https://two.example/' }, 'session-a')
+      const firstId = JSON.parse(a.respond.mock.calls[0][0].value).tab_id
+      const secondId = JSON.parse(b.respond.mock.calls[0][0].value).tab_id
+      unbind.push(registerPreviewNav(firstId, { back: backA, forward: () => {}, reload: () => {} }))
+      unbind.push(registerPreviewNav(secondId, { back: backB, forward: () => {}, reload: () => {} }))
+      const pointer = deliver(
+        'preview.tab_operation',
+        { session_id: 'session-a', tab_id: firstId, action: 'click', selector: 'button' },
+        'session-a'
+      )
+      expect(JSON.parse(pointer.respond.mock.calls[0][0].value)).toMatchObject({
+        success: false,
+        error: expect.stringContaining('Select the requested browser tab')
+      })
+      const exact = deliver(
+        'preview.tab_operation',
+        { session_id: 'session-a', tab_id: firstId, action: 'back' },
+        'session-a'
+      )
+      await vi.waitFor(() => expect(exact.respond).toHaveBeenCalledTimes(1))
+      expect(JSON.parse(exact.respond.mock.calls[0][0].value)).toMatchObject({ success: true })
+      expect(backA).toHaveBeenCalledTimes(1)
+      expect(backB).not.toHaveBeenCalled()
+    } finally {
+      for (const stop of unbind) {
+        stop()
+      }
+      closeRightRail()
+      $previewTabs.set([])
+      setActiveSessionId(null)
+      setSelectedStoredSessionId(null)
+    }
+  })
+
   it('retries a replayed scoped request only while no session is bound yet', () => {
     expect(previewSessionRoute({ replayed: true, sessionId: 'session-a', activeSessionId: null })).toBe('retry')
     expect(previewSessionRoute({ replayed: true, sessionId: 'session-a', activeSessionId: 'session-a' })).toBe('run')
@@ -729,7 +834,11 @@ describe('preview requests act for the session that asked (#73890)', () => {
       expect(back).not.toHaveBeenCalled()
 
       // Told to open a page, it gets one of its own instead of navigating the pinned one away.
-      openPreview({ kind: 'url', label: 'b', source: 'https://b.example', url: 'https://b.example' }, 'stored-b', 'rt-b')
+      openPreview(
+        { kind: 'url', label: 'b', source: 'https://b.example', url: 'https://b.example' },
+        'stored-b',
+        'rt-b'
+      )
       expect($previewTabs.get().map(tab => [tab.sessionId, tab.target.url])).toEqual([
         ['stored-a', 'https://a.example'],
         ['stored-b', 'https://b.example']

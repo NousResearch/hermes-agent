@@ -238,8 +238,11 @@ def _finalize_wav_output(wav_path: str, output_path: str) -> str:
     if not ffmpeg:
         os.rename(wav_path, output_path)
         return output_path
-    _ffmpeg_run(ffmpeg, ["-i", wav_path, "-y", "-loglevel", "error", output_path],
-                check=True, capture=False)
+    cmd = ["-i", wav_path, "-y", "-loglevel", "error"]
+    if output_path.lower().endswith(".ogg"):
+        cmd += _OPUS_VOICE_ARGS  # ffmpeg defaults .ogg to Vorbis; Telegram voice needs Opus
+    cmd.append(output_path)
+    _ffmpeg_run(ffmpeg, cmd, check=True, capture=False)
     _remove_quietly(wav_path)
     return output_path
 

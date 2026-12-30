@@ -185,8 +185,9 @@ def _configured_secrets(config: Mapping[str, Any]) -> tuple[str, ...]:
     for value in (*env.values(), *args):
         found += [(ref, _interpolate_env_vars(f"${{{ref}}}")) for ref in _ENV_VAR_PATTERN.findall(getattr(value, "template", ""))
                   if ref.strip() not in _CONTEXT_VAR_RESOLVERS]
-    return _exact_forms(_Applied({f"{i}_{name}_SECRET": str(value) for i, (name, value) in enumerate(found)
-                                  if not os.path.isabs(str(value))}, MIN_KNOWN_SECRET_CHARS))
+    named = {f"{i}_{name}_SECRET": str(value) for i, (name, value) in enumerate(found) if not os.path.isabs(str(value))}
+    named.update((str(name), str(value)) for name, value in env.items())  # the shared check also knows MYSQL_PWD, SSHPASS
+    return _exact_forms(_Applied(named, MIN_KNOWN_SECRET_CHARS))
 
 
 def _server_output(server: Any, config: Mapping[str, Any]) -> str:

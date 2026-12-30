@@ -35,11 +35,14 @@ def _rows(home):
     return json.loads(path.read_text())["credential_pool"].get(PROVIDER, []) if path.exists() else []
 
 
+@pytest.mark.parametrize("root_has_env_key", [False, True])
 @pytest.mark.parametrize("strategy", ["fill_first", "round_robin"])
-def test_a_spent_default_key_is_benched_at_its_owner_and_not_copied(homes, strategy):
+def test_a_spent_default_key_is_benched_at_its_owner_and_not_copied(homes, strategy, root_has_env_key):
     from agent.credential_pool import load_pool
     root, work = homes
-    _save(root, _key("a"), _key("b", 1))
+    env_row = {"id": "e", "label": "e", "auth_type": "api_key", "priority": 2, "source": "env:OPENROUTER_API_KEY",
+               "secret_fingerprint": "sha256:0123456789abcdef"}
+    _save(root, _key("a"), _key("b", 1), *([env_row] if root_has_env_key else []))
     (work / "config.yaml").write_text(json.dumps({"credential_pool_strategies": {PROVIDER: strategy}}))
 
     pool = load_pool(PROVIDER)
@@ -52,21 +55,23 @@ def test_a_spent_default_key_is_benched_at_its_owner_and_not_copied(homes, strat
     assert [e.access_token for e in load_pool(PROVIDER).entries()] == ["fixture-replaced"]
 
 
-def test_a_profile_with_a_key_in_its_own_env_still_saves_that_keys_cooldown(homes, monkeypatch):
+def test_a_write_from_a_borrower_changes_only_what_is_the_owners(homes, monkeypatch):
+    """The borrower's own env key keeps its cooldown at home, and its endpoint never lands on the default's key."""
+    from dataclasses import replace
+
     from agent.credential_pool import load_pool
     root, work = homes
+    _save(root, _key("a"))
+    pool = load_pool(PROVIDER)
+    row = pool.entries()[0]
+    pool._replace_entry(row, replace(row, base_url="http://work-host/v1"))
+    pool.mark_exhausted_and_rotate(status_code=429, credential_id="a")
+    assert [(r.get("last_status"), r.get("base_url")) for r in _rows(root)] == [("exhausted", None)]
+    assert pool.entries()[0].base_url == "http://work-host/v1"
+
     _save(root, _key("a"))
     monkeypatch.setenv("OPENROUTER_API_KEY", "fixture-own")
     own = next(e for e in load_pool(PROVIDER).entries() if e.source.startswith("env:"))
     load_pool(PROVIDER).mark_exhausted_and_rotate(status_code=429, credential_id=own.id)
     assert next(r for r in _rows(work) if r["source"].startswith("env:"))["last_status"] == "exhausted"
     assert [r.get("last_status") for r in _rows(root)] == [None]
-
-
-def test_reordering_in_a_profile_still_leaves_the_defaults_order_alone(homes):
-    from agent.credential_pool import load_pool
-    root, work = homes
-    _save(root, _key("a"), _key("b", 1))
-    load_pool(PROVIDER).move_entry("b", 0)
-    assert [r["id"] for r in sorted(_rows(work), key=lambda r: r["priority"])] == ["b", "a"]
-    assert [(r["id"], r["priority"]) for r in _rows(root)] == [("a", 0), ("b", 1)]

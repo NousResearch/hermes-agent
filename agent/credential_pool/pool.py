@@ -245,6 +245,8 @@ def _update_root_pool_rows(
                 incoming, disk_entry, provider, base_pair=bases.get(did), status_cleared=did in cleared)
             if preserve_disk_order and "priority" in disk_entry:  # a runtime write keeps the root's newer order
                 updated = {**updated, "priority": disk_entry["priority"]}
+            if incoming.get("auth_type") == AUTH_TYPE_API_KEY:  # the host a key is sent to is the root's setting
+                updated = {**updated, "base_url": disk_entry.get("base_url")}
             if updated != disk_entry:
                 changed = True
             merged.append(updated)

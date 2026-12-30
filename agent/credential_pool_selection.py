@@ -119,14 +119,28 @@ def pick_pool_entry(available: list[PooledCredential], strategy: str) -> PooledC
 
 def borrowed_pool_root(provider: str, rows: Optional[list[dict[str, Any]]] = None) -> Optional[Path]:
     """Root auth.json that owns *provider*'s rows when this profile borrows a single-use pool, else None (active store).
-    *rows* is a runtime write: stored API keys are root's too, unless a row names a source of this profile (``env:VAR``)."""
-    from agent.credential_persistence import is_borrowed_credential_source
+    *rows* is a runtime write: rows this profile only reads from root are root's too, whatever the provider."""
     from agent.credential_pool import _borrowed_single_use_pool_root, _profile_owns_pool_provider
     from hermes_cli.auth_oauth_grants import uses_single_use_refresh_grants
-    stored_keys = bool(rows) and not any(is_borrowed_credential_source(row.get("source"), provider) for row in rows or ())
-    if (stored_keys or uses_single_use_refresh_grants(provider)) and not _profile_owns_pool_provider(provider):
-        return _borrowed_single_use_pool_root()
-    return None
+    if _profile_owns_pool_provider(provider) or not (
+            uses_single_use_refresh_grants(provider) or (rows and _all_rows_from_root(provider, rows))):
+        return None
+    return _borrowed_single_use_pool_root()
+
+
+def _all_rows_from_root(provider: str, rows: list[dict[str, Any]]) -> bool:
+    """Whether a profile with no stored rows for *provider* got every one of *rows* from root. A pasted key can come
+    from nowhere else, even when root has dropped it since; any other row (``env:VAR``, a login this profile seeded)
+    must hold the same secret as root's row of that id."""
+    from hermes_cli.auth import _entry_ids, _load_global_auth_store, pool_is_per_profile
+    if pool_is_per_profile(provider):
+        return False
+    pool = _load_global_auth_store().get("credential_pool")
+    stored = _entry_ids((pool.get(provider) if isinstance(pool, dict) else None) or [])
+    return all(
+        str(row.get("source") or "").split(":", 1)[0] == "manual"
+        or bool(fp := row.get("secret_fingerprint")) and fp == stored.get(row.get("id"), {}).get("secret_fingerprint")
+        for row in rows)
 
 
 class CredentialPoolSelectionMixin:

@@ -1,14 +1,18 @@
 """Finite background tasks launched by the gateway /bg command."""
 
+import asyncio
 from contextlib import ExitStack, suppress
 import logging
 import os
+from pathlib import Path
 from typing import Optional
 
 from agent.i18n import t
 from gateway.media_repair import repair_explicit_computer_use_media_paths
-from gateway.platforms.base import BasePlatformAdapter
+from gateway.platforms.base import BasePlatformAdapter, cache_image_from_url
+from gateway.relay.egress import declined_send
 from gateway.session import SessionSource
+from gateway.session_ingress_media import _IMAGE_EXT, sniff_image_mime
 
 logger = logging.getLogger("gateway.run")
 
@@ -17,6 +21,45 @@ def _bg_prompt_preview(prompt: str, limit: int = 60) -> str:
     """Short single-line quote of a /bg prompt for its failure notice (the task id means nothing to the user)."""
     text = " ".join(str(prompt or "").split())
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+async def _fetch_linked_image(url: str) -> str:
+    """Download an image and return its path. The cache names every file ``.jpg``, and adapters declare the type
+    by the name: give it the extension of what the bytes are."""
+    path = Path(await cache_image_from_url(url))
+
+    def _named_by_content() -> str:
+        with path.open("rb") as file:
+            ext = _IMAGE_EXT.get(sniff_image_mime(file.read(16)) or "", path.suffix)
+        return str(path if ext == path.suffix else path.rename(path.with_suffix(ext)))
+    return await asyncio.to_thread(_named_by_content)
+
+
+async def _send_linked_image(adapter, source: SessionSource, url: str, caption: str, metadata) -> None:
+    """Send an image the answer links to. An adapter that cannot show it sends the URL as text, so the adapter
+    gets the scrubbed one. That one no longer loads: fetch the image here and hand over the file. If the file
+    does not reach the chat, the caption and the scrubbed URL go out as text."""
+    from gateway.run import _sanitize_gateway_final_response
+    caption = _sanitize_gateway_final_response(source.platform, caption, replace_errors=False)
+    shown_url = _sanitize_gateway_final_response(source.platform, url, replace_errors=False)
+    if shown_url == url:
+        await adapter.send_image(chat_id=source.chat_id, image_url=url, caption=caption, metadata=metadata)
+        return
+    raw = {}
+    try:
+        path = await _fetch_linked_image(url)
+        result = await adapter.send_image_file(
+            chat_id=source.chat_id, image_path=path, caption=caption, metadata=metadata)
+        raw = result.raw_response if isinstance(result.raw_response, dict) else {}
+        # Delivered, maybe delivered, already explained by the adapter, or a chat the connector refuses.
+        if (result.success or declined_send(result)
+                or any(raw.get(key) for key in ("ambiguous", "delivery_uncertain", "failure_notice_sent"))):
+            return
+        logger.warning("Background image not delivered as a file on %s; sending its link", source.platform)
+    except Exception as e:  # health: allow BLE001 -- any failure ends in the text below; its message can quote the unmasked link
+        logger.warning("Background image not sent as a file on %s (%s); sending its link", source.platform, type(e).__name__)
+    text = shown_url if raw.get("caption_sent") or not caption else f"{caption}\n{shown_url}"
+    await adapter.send(chat_id=source.chat_id, content=text, metadata=metadata)
 
 
 class GatewayBackgroundMixin:
@@ -39,7 +82,7 @@ class GatewayBackgroundMixin:
         """Execute a background agent task and deliver the result to the chat."""
         from gateway.run import (
             _checkpoint_agent_kwargs, _current_max_iterations, _load_gateway_config,
-            _platform_config_key,
+            _platform_config_key, _sanitize_gateway_final_response,
         )
         from run_agent import AIAgent
         media_urls = media_urls or []
@@ -49,6 +92,8 @@ class GatewayBackgroundMixin:
             logger.warning("No adapter for platform %s in background task %s", source.platform, task_id)
             return
         _thread_metadata = self._thread_metadata_for_source(source, event_message_id)
+        # For the notices that quote the prompt. Scrubbed before it is cut: half a key matches no pattern.
+        quoted_prompt = _sanitize_gateway_final_response(source.platform, prompt, replace_errors=False)
 
         cleanup = ExitStack()
         try:
@@ -124,12 +169,13 @@ class GatewayBackgroundMixin:
 
             response = result.get("final_response", "") if result else ""
             if not response and result and result.get("error"):
-                response = t("gateway.shared.error_prefix", error=result["error"])
+                response = t("gateway.shared.error_prefix",
+                             error=_sanitize_gateway_final_response(source.platform, str(result["error"])))
             # Fresh conversation, so history_offset=0: every message in the run belongs to this turn.
             if response:
                 response = repair_explicit_computer_use_media_paths(response, result.get("messages", []))
 
-            preview = prompt[:60] + ("..." if len(prompt) > 60 else "")
+            preview = quoted_prompt[:60] + ("..." if len(quoted_prompt) > 60 else "")
             header = t("gateway.background.complete_header", preview=preview)
             images, media_files, text_content = [], [], ""
             if response:
@@ -138,6 +184,11 @@ class GatewayBackgroundMixin:
                 from gateway.platforms.docker_media_paths import stage_docker_media
                 media_files, _ = await stage_docker_media(media_files, [], cleanup)
                 images, text_content = adapter.extract_images(response)
+                # The scrub a chat turn's reply gets: this one does not pass through the turn's delivery
+                # path. After the extraction, so a replaced text cannot take its attachments with it. Only a
+                # failed run's text can be a provider error: "HTTP 404 on /about" is an answer.
+                text_content = _sanitize_gateway_final_response(
+                    source.platform, text_content, replace_errors=bool(result.get("failed") or result.get("error")))
             if text_content:
                 await adapter.send(chat_id=source.chat_id, content=header + text_content, metadata=_thread_metadata)
             elif not images and not media_files:
@@ -146,9 +197,7 @@ class GatewayBackgroundMixin:
                 )
             for image_url, alt_text in (images or []):
                 with suppress(Exception):
-                    await adapter.send_image(
-                        chat_id=source.chat_id, image_url=image_url, caption=alt_text, metadata=_thread_metadata,
-                    )
+                    await _send_linked_image(adapter, source, image_url, alt_text, _thread_metadata)
             # Route each media file by type (voice bubble / video / image / document), as the
             # streaming + kanban paths do.
             from gateway.platforms.base import should_send_media_as_audio as _should_send_media_as_audio
@@ -177,7 +226,7 @@ class GatewayBackgroundMixin:
                 if automatic_notices_allowed(source):
                     await adapter.emit_warning(
                         source.chat_id,
-                        t("gateway.background.failed", preview=_bg_prompt_preview(prompt)),
+                        t("gateway.background.failed", preview=_bg_prompt_preview(quoted_prompt)),
                         metadata=_thread_metadata, logical_platform=source.platform,
                     )
         finally:

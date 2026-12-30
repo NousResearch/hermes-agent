@@ -3,6 +3,8 @@ import type { ApprovalCopy } from './types_approval'
 export const ruApproval: Partial<ApprovalCopy> = {
   gatewayDisconnected: 'Шлюз Hermes не подключён',
   sendFailed: 'Не удалось отправить ответ на подтверждение',
+  alreadyAnswered: 'На этот запрос уже ответили. Ваш выбор не подтверждён.',
+  permanentUnconfirmed: 'На этот запрос уже ответили. Постоянный доступ не подтверждён.',
   run: 'Выполнить',
   command: 'Команда',
   moreOptions: 'Больше опций подтверждения',
@@ -45,6 +47,15 @@ export const ruApproval: Partial<ApprovalCopy> = {
     allow: 'Разрешить',
     deny: 'Не разрешать',
     askFailed: 'Не удалось сохранить ответ'
+  },
+  fileEdit: {
+    title: 'Разрешить это изменение файла?',
+    partial: 'Изменение слишком длинное, чтобы показать его целиком: середина пропущена.'
+  },
+  spend: {
+    title: 'Запустить это платное видео?',
+    timedOutSystemLine:
+      'Время на одобрение истекло — видео не запущено, деньги не списаны. Попросите Hermes повторить, если оно всё ещё нужно.'
   },
   schedule: {
     title: 'Запланировать это задание?',

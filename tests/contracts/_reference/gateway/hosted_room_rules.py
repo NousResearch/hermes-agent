@@ -41,6 +41,7 @@ __all__ = [
     "compact_json",
     "legacy_members_match",
     "payload_json",
+    "repin_peer_member",
     "replica_event_bytes",
     "room_grant_scope_key",
     "room_id",
@@ -54,6 +55,7 @@ room_id = neutral._room_id
 actor_json = neutral._actor_json
 payload_json = neutral._payload_json
 validate_members = neutral._validate_members
+repin_peer_member = neutral.repin_peer_member
 replica_event_bytes = neutral._event_bytes
 CONTROL_EVENT_KINDS = neutral._CONTROL_EVENT_KINDS
 validate_room_name = neutral._validate_room_name

@@ -18,7 +18,7 @@ from pathlib import Path
 
 TICKETS_PROTOCOL = 1
 # What ``--serve`` mints. The two profile purposes are the grants Desktop's Profiles screen uses: ``native-profile-create``
-# for ``POST /api/profiles``, ``native-profile-registry`` for ``PATCH``/``DELETE /api/profiles/<name>``
+# for ``POST /api/profiles`` and ``/api/profiles/import``, ``native-profile-registry`` for ``PATCH``/``DELETE /api/profiles/<name>``
 # (hermes_cli/dashboard_auth/native_http.py decides what each one may do).
 # ``interactive`` is the WebSocket's ticket as Desktop's local connection asks for it
 # (apps/desktop/electron/local-gateway.ts ``ticketScope``): scope ``host``, so the one socket selects

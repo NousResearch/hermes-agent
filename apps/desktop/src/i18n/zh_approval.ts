@@ -3,6 +3,8 @@ import type { ApprovalCopy } from './types_approval'
 export const zhApproval: Partial<ApprovalCopy> = {
   gatewayDisconnected: 'Hermes 网关未连接',
   sendFailed: '无法发送审批响应',
+  alreadyAnswered: '此请求已有答复，无法确认本次选择是否生效。',
+  permanentUnconfirmed: '此请求已有答复，无法确认永久授权是否生效。',
   run: '运行',
   command: '命令',
   moreOptions: '更多审批选项',
@@ -42,6 +44,15 @@ export const zhApproval: Partial<ApprovalCopy> = {
     allow: '允许',
     deny: '不允许',
     askFailed: '无法保存你的选择'
+  },
+  fileEdit: {
+    title: '允许此文件更改？',
+    partial: '此更改过长，无法完整显示：中间部分已省略。'
+  },
+  spend: {
+    title: '开始生成这个付费视频吗？',
+    timedOutSystemLine:
+      '审批超时——视频未开始，也未扣费。如果仍需要，请让 Hermes 重试。'
   },
   schedule: {
     title: '安排此任务？',

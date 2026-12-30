@@ -76,6 +76,12 @@ def delete_in_transaction(holder, conn, session_id, payload, *, media_root, owne
             raise AuthorityRefusal('session_pinned', field='session_id', detail='the delete would remove a pinned chat')
     require_idle(holder, conn, targets)
     retire_sessions(conn, targets, media_root=media_root)
+    # A deleted chat's legacy binding goes with it once no receipt is left for it to bind (a pruned reset ancestor's
+    # receipt, kept for the segments still living, keeps its binding too).
+    from ..conversation._store.local import POLICY_PREFIX
+    from ..conversation._store.local_migration import LEGACY_PREFIX
+    conn.executemany('DELETE FROM state_meta WHERE key=? AND NOT EXISTS (SELECT 1 FROM state_meta WHERE key=?)',
+                     [(LEGACY_PREFIX + sid, POLICY_PREFIX + sid) for sid in targets])
     for sid in targets:
         _bump_conversation_generation(holder, conn, sid, 'session_reset')
         conn.execute('UPDATE sessions SET parent_session_id=NULL, runtime_revision=runtime_revision+1 WHERE parent_session_id=?', (sid,))

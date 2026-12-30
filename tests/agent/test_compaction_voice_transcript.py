@@ -2,7 +2,7 @@
 
 import types
 
-from agent.context_compressor import ContextCompressor, _build_verbatim_user_section
+from agent.compaction.context_compressor import ContextCompressor, _build_verbatim_user_section
 from agent.session_persistence import _db_flush_row
 from agent import turn_context
 from gateway.session_surface import admit_surface, arm_surface_turn, surface_note, surface_turn_scope
@@ -71,7 +71,7 @@ def test_verbatim_block_quotes_spoken_lines_once_and_no_other_view_carries_them(
 
     # Model-only speech stays off display history, memory-provider handoffs and a redacted confirmation.
     from agent.memory_context import provider_visible_messages
-    from agent.replay_cleanup import strip_stale_dangerous_confirmations
+    from agent.compaction.assembly import strip_stale_dangerous_confirmations
     from hermes_cli.web_routers.sessions import _project_for_display
     confirm = {**row("confirm wipe", "User: confirm wipe"), "timestamp": 0}
     from tui_gateway import server
@@ -114,9 +114,11 @@ def test_verbatim_block_quotes_spoken_lines_once_and_no_other_view_carries_them(
     merged = merged_batch_display_metadata([{_KEY: "\n".join(line[:30])}, {_KEY: "\n".join(line[6:])}])[_KEY]
     assert merged == "\n".join(line)[-6000:].strip()
     assert "User: line 35" in _build_verbatim_user_section([{"role": "user", "content": "go", "display_metadata": {_KEY: merged}}])
-    # An oversized newest-but-one line is skipped, not a stop: the short older constraint still fits.
+    # An oversized newest-but-one line is skipped, not a stop: the short older constraint still fits. (An older
+    # row comes first: the oldest quoted message is the opening brief, whose per-message cap is larger.)
     spoken = "User: under 2000 dollars\nUser: " + "z" * 4500 + "\nUser: go"
-    block = _build_verbatim_user_section([{"role": "user", "content": "ok", "display_metadata": {_KEY: spoken}}])
+    block = _build_verbatim_user_section([{"role": "user", "content": "start"},
+                                          {"role": "user", "content": "ok", "display_metadata": {_KEY: spoken}}])
     assert "User: under 2000 dollars\n> User: go" in block
     # A single matching line is genuine repetition, not rolling overlap; an empty window resets matching.
     assert merged_batch_display_metadata([{_KEY: "User: first\nUser: yes"}, {_KEY: "User: yes\nUser: second"}])[_KEY] == (

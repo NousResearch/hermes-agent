@@ -16,6 +16,8 @@ failover legitimately move the session off the env credential, and config
 
 import os
 import sys
+import threading
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -278,6 +280,50 @@ class TestNamedCustomProviders:
         env["LONGCAT_API_KEY"] = "lc-fresh"
 
         assert agent._try_refresh_env_client_credentials() is False
+
+
+class TestKeepAliveDuringAdoption:
+    @pytest.mark.parametrize("resend", [False, True])
+    def test_keep_alive_sends_one_consistent_client_and_key(self, env, resend):
+        """The prompt-cache keep-alive runs on its own thread: one that starts, or resends after a 401,
+        while a new ``.env`` key is being adopted must never pair that key with the client it replaces."""
+        from agent.prompt_cache_lifecycle.warmer import PromptCacheWarmer
+        agent = _make_agent()
+        agent.model, agent.client = "m", "client of sk-old"
+        env["OPENAI_API_KEY"] = "sk-old"
+        assert agent._try_refresh_env_client_credentials() is False
+        run = SimpleNamespace(client=agent.client, billing={
+            "provider": agent.provider, "base_url": agent.base_url, "model": "m", "api_key": "sk-old"})
+        warmer, sent, adopting, reading = PromptCacheWarmer(agent), [], threading.Event(), threading.Event()
+
+        def send(run, client):
+            sent.append((client, run.billing["api_key"]))
+            if resend and len(sent) == 1:
+                reading.set()
+                assert adopting.wait(10)
+                raise RuntimeError("401")
+
+        warmer._send_with, warmer._still_admitted = send, lambda run: True
+        warmer._renewed_after_401 = lambda exc, issued: True
+        keep_alive = threading.Thread(target=warmer._send, args=(run,))
+
+        def replace(**_):
+            adopting.set()  # the new key is published, the client is not replaced yet
+            if not resend:
+                keep_alive.start()
+            keep_alive.join(0.5)
+            agent.client = "client of sk-new"
+            return True
+
+        agent._replace_primary_openai_client = replace
+        if resend:
+            keep_alive.start()
+            assert reading.wait(10)
+        env["OPENAI_API_KEY"] = "sk-new"
+        assert agent._try_refresh_env_client_credentials() is True
+        keep_alive.join(10)
+        assert not keep_alive.is_alive()
+        assert sent[-1] == ("client of sk-new", "sk-new")
 
 
 class TestLaunchKeyIsNeverSwapped:

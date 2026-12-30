@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { attachPresenceSource, PRESENCE_POLL_MS, type PresenceSnapshot } from './presence'
+import { attachPresenceSource, PRESENCE_POLL_MS, type PresenceSnapshot, sendToEveryWindow } from './presence'
 
 class FakeWindow extends EventEmitter {
   isDestroyed = () => false
@@ -296,5 +296,30 @@ describe('attachPresenceSource', () => {
     presence.getSystemIdleTime.mockClear()
     presence.tick(60)
     expect(presence.getSystemIdleTime).not.toHaveBeenCalled()
+  })
+})
+
+describe('sendToEveryWindow', () => {
+  it('broadcasts hermes:power-resume to every live window and skips destroyed ones', () => {
+    const first = vi.fn()
+    const second = vi.fn()
+    const deadWindow = vi.fn()
+    const deadContents = vi.fn()
+
+    sendToEveryWindow(
+      [
+        { isDestroyed: () => false, webContents: { isDestroyed: () => false, send: first } },
+        { isDestroyed: () => true, webContents: { isDestroyed: () => false, send: deadWindow } },
+        { isDestroyed: () => false, webContents: { isDestroyed: () => true, send: deadContents } },
+        { isDestroyed: () => false, webContents: { isDestroyed: () => false, send: second } }
+      ],
+      'hermes:power-resume',
+      undefined
+    )
+
+    expect(first).toHaveBeenCalledWith('hermes:power-resume', undefined)
+    expect(second).toHaveBeenCalledWith('hermes:power-resume', undefined)
+    expect(deadWindow).not.toHaveBeenCalled()
+    expect(deadContents).not.toHaveBeenCalled()
   })
 })

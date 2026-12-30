@@ -672,6 +672,36 @@ describe('useComposerQueue park integration', () => {
       }
     })
 
+    it('sends a message the gateway holds through its owner, and never interrupts on its own (#143689)', async () => {
+      const row = { attachments: [], queuedAt: 1, serverControls: ['send_next'], serverStatus: 'queued' }
+      $queuedPromptsBySession.set({
+        [SESSION_KEY]: [
+          { ...row, id: 'adm-1', text: 'first' },
+          { ...row, id: 'adm-2', text: 'second' }
+        ]
+      })
+      const request = vi.fn(async (_method: string, _params?: unknown) => ({}))
+      setPrimaryGateway({ request } as unknown as HermesGateway)
+      $sessions.set([{ id: SESSION_KEY } as SessionInfo])
+
+      try {
+        const { hook, onCancel, onSubmit } = renderQueueHook({ busy: true })
+
+        await act(async () => {
+          expect(await hook.result.current.sendQueuedNow('adm-2')).toBe(true)
+        })
+
+        expect(request.mock.calls.map(call => call.slice(0, 2))).toEqual([
+          ['prompt.send_queued_next', expect.objectContaining({ admission_id: 'adm-2' })]
+        ])
+        expect(onCancel).not.toHaveBeenCalled()
+        expect(onSubmit).not.toHaveBeenCalled()
+      } finally {
+        setPrimaryGateway(null)
+        $sessions.set([])
+      }
+    })
+
     it('falls back to send-now (interrupt) when the live turn refuses the steer', async () => {
       const other = enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'older' })!
       const entry = enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'refused' })!

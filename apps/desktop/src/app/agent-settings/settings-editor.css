@@ -113,7 +113,7 @@
   overflow: visible;
   padding: 0;
 }
-.agent-settings-card > [class~='@container'] {
+.agent-settings-card > .\@container {
   padding-inline: 0;
 }
 .agent-settings-main-model {

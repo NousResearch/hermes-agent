@@ -21,10 +21,12 @@ import {
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
 import { connectionScopedAtom } from '@/lib/connection-scoped'
 import { LAYOUT_KEYS } from '@/lib/layout-persistence'
+import { openForTyping } from '@/lib/open-for-typing'
 import { type Codec, Codecs, persistentAtom } from '@/lib/persisted'
 import { arraysEqual, insertUniqueId, readKey } from '@/lib/storage'
 import { modeBound, modeLayout } from '@/store/interface-mode'
 
+import { $portalAgentChatExpansion } from './agent-sidebar-preferences'
 import { trackArea } from './desktop-metrics'
 import { $paneStates, ensurePaneRegistered, setPaneOpen, setPaneWidthOverride } from './panes'
 import { $pinnedSessionIds, withoutPinIntent } from './pinned-sessions'
@@ -42,6 +44,8 @@ export const FILE_BROWSER_MIN_WIDTH = '10rem'
 export const FILE_BROWSER_MAX_WIDTH = '20rem'
 
 export const SIDEBAR_SESSIONS_PAGE_SIZE = 50
+// The most rows one list read returns (`hermes_cli/web_routers/profiles.py`).
+const SIDEBAR_SESSIONS_MAX_WINDOW = 500
 // How deep the list reaches once a filter is on. A filter that only searches
 // the loaded page answers the wrong question — "6 merged PRs" really meant "6
 // among the last 50 rows" — so narrowing the view widens the window it reads.
@@ -271,12 +275,12 @@ export const SIDEBAR_GROUPING_ORDER = ['date', 'project', 'status', 'profile'] a
  *  filter menu and the `view.cycleSidebarGrouping` keybind, which both walk it. */
 export type SidebarGrouping = (typeof SIDEBAR_GROUPING_ORDER)[number]
 /** What ranks rows within whatever grouping is active. */
-export type SidebarOrdering = 'cost' | 'created' | 'manual' | 'status' | 'tokens' | 'updated'
+export type SidebarOrdering = 'created' | 'manual' | 'status' | 'tokens' | 'updated'
 /** The sort keys the menu offers; `manual` is entered by dragging, not picked. */
 export type SidebarSortKey = Exclude<SidebarOrdering, 'manual'>
 /** Optional per-row metadata the user can switch on. `preview` is card-only:
  *  the one-line row has nowhere to put a second line. */
-export type SidebarRowMeta = 'cost' | 'pr' | 'preview' | 'profile' | 'tokens' | 'updated'
+export type SidebarRowMeta = 'pr' | 'preview' | 'profile' | 'tokens' | 'updated'
 
 function oneOf<T extends string>(values: readonly T[], fallback: T): Codec<T> {
   return {
@@ -285,17 +289,24 @@ function oneOf<T extends string>(values: readonly T[], fallback: T): Codec<T> {
   }
 }
 
-function listOf<T extends string>(values: readonly T[]): Codec<T[]> {
+/** Drops values this version no longer offers. A saved list holding nothing else reads as
+ *  `retired` (the default view), while a list the user emptied stays empty. */
+function listOf<T extends string>(values: readonly T[], retired: T[] = []): Codec<T[]> {
   return {
-    decode: raw => Codecs.stringArray.decode(raw).filter((item): item is T => values.includes(item as T)),
+    decode: raw => {
+      const saved = Codecs.stringArray.decode(raw)
+      const known = saved.filter((item): item is T => values.includes(item as T))
+
+      return saved.length > 0 && known.length === 0 ? retired : known
+    },
     encode: value => Codecs.stringArray.encode(value)
   }
 }
 
-const ROW_META: readonly SidebarRowMeta[] = ['cost', 'pr', 'preview', 'profile', 'tokens', 'updated']
+const ROW_META: readonly SidebarRowMeta[] = ['pr', 'preview', 'profile', 'tokens', 'updated']
 const STATUS_FILTERS: readonly SessionStatusBucket[] = ['needs-input', 'working', 'unread', 'draft', 'idle']
 const PR_FILTERS: readonly PullRequestBucket[] = ['open', 'draft', 'merged', 'closed', 'none']
-export const SIDEBAR_SORT_KEYS: readonly SidebarSortKey[] = ['updated', 'created', 'status', 'tokens', 'cost']
+export const SIDEBAR_SORT_KEYS: readonly SidebarSortKey[] = ['updated', 'created', 'status', 'tokens']
 
 // `project` deliberately does NOT live here. Entering a project from ⌘K, the
 // projects store, or a repo scan flips $sidebarAgentsGrouped directly, so that
@@ -335,7 +346,7 @@ const $sidebarSortKey = persistentAtom<SidebarSortKey>(
 const $sidebarRowMetaPref = persistentAtom<SidebarRowMeta[]>(
   SIDEBAR_ROW_META_STORAGE_KEY,
   SIDEBAR_DEFAULT_ROW_META,
-  listOf(ROW_META)
+  listOf(ROW_META, SIDEBAR_DEFAULT_ROW_META)
 )
 
 export const $sidebarRowMeta = modeBound('sidebarRowMeta', $sidebarRowMetaPref, meta => $sidebarRowMetaPref.set(meta))
@@ -445,7 +456,16 @@ export const $sidebarViewCustomized: ReadableAtom<boolean> = computed(
 // preview rail move to the left — a mirror of the default layout.
 export const $panesFlipped = modeLayout.atom(LAYOUT_KEYS.flipped, () => false, Codecs.bool)
 export const $isSidebarResizing = atom(false)
-export const $sessionsLimit = atom(SIDEBAR_SESSIONS_PAGE_SIZE)
+
+/** The window a fresh list starts from: one page, or as deep as the agent lists the user left
+ *  open with Show more / Load more need. */
+function startingSessionsLimit(): number {
+  const windows = Object.values($portalAgentChatExpansion.get()).map(entry => entry.window)
+
+  return Math.min(SIDEBAR_SESSIONS_MAX_WINDOW, Math.max(SIDEBAR_SESSIONS_PAGE_SIZE, ...windows))
+}
+
+export const $sessionsLimit = atom(startingSessionsLimit())
 
 // Live date/status divider ids (`list-group:yesterday`, …) currently in the
 // recents list. Not persisted — the open/closed choice lives on
@@ -811,11 +831,8 @@ export function revealFileInTree(path: string): void {
 export const SESSION_SEARCH_FOCUS_EVENT = 'hermes:focus-session-search'
 
 export function requestSessionSearchFocus() {
-  setSidebarOpen(true)
-
-  if (typeof window !== 'undefined') {
-    window.setTimeout(() => window.dispatchEvent(new CustomEvent(SESSION_SEARCH_FOCUS_EVENT)), 0)
-  }
+  openForTyping(() => setSidebarOpen(true))
+  openForTyping(() => window.dispatchEvent(new CustomEvent(SESSION_SEARCH_FOCUS_EVENT)))
 }
 
 export function togglePanesFlipped() {
@@ -1072,7 +1089,5 @@ export function raiseSessionsLimit(floor: number): boolean {
 }
 
 export function resetSessionsLimit() {
-  if ($sessionsLimit.get() !== SIDEBAR_SESSIONS_PAGE_SIZE) {
-    $sessionsLimit.set(SIDEBAR_SESSIONS_PAGE_SIZE)
-  }
+  $sessionsLimit.set(startingSessionsLimit())
 }

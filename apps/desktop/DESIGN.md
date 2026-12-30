@@ -1216,7 +1216,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-motion-tray-wing` | `600ms` | ″ | The notifications tray's wing artwork fades in once, with the tray (HADESK-1076). |
 | `--portal-motion-spin` | `1.2s` | ″ |  |
 | `--portal-motion-orbit` | `2.2s` | ″ |  |
-| `--portal-ease-indicator-spin` | `steps(29)` | ″ | The live status glyph's turn advances 24 times a second (29 steps of the 1.2s spin, 53 of the 2.2s orbit) instead of on every display frame. At 11px a step moves the arc under a pixel, so it still reads as a smooth turn, while a 144Hz screen renders the glyph 24 times a second, not 144 (HADESK-759). Keep each count at its period × 24 when a period changes. |
+| `--portal-ease-indicator-spin` | `steps(29)` | ″ | The live status glyph's turn advances 24 times a second (29 steps of the 1.2s spin, 53 of the 2.2s orbit) instead of on every display frame. At 11px a step moves the arc under a pixel, so it still reads as a smooth turn, while a 144Hz screen renders the glyph 24 times a second, not 144 (HADESK-759). Keep each count at its period × 24 and aligned with portal-status-glyph.tsx. |
 | `--portal-ease-indicator-orbit` | `steps(53)` | ″ |  |
 | `--portal-motion-type-erase-step` | `14ms` | ″ |  |
 | `--portal-motion-type-out` | `70ms` | ″ |  |
@@ -1243,6 +1243,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | Token | Dark | Light | Note |
 |---|---|---|---|
 | `--portal-layer-tray-veil` | `2` | ″ | The notifications tray's scroll veil, over the list but under its pinned header (HADESK-1076). |
+| `--portal-layer-frame-corners` | `2` | ″ | Layout-tree corner-spandrel masks: over layout-cover's z-index: 1 top highlight without clipping. |
 | `--portal-layer-dock` | `5` | ″ | The docked composer's own top layer (its spectrum edge over the card). |
 | `--portal-layer-stage-overlay` | `20` | ″ | What floats over the transcript inside the stage (the conversation header row). |
 | `--portal-layer-sheet-scrim` | `44` | ″ | Sheets below wide (the chat sidebar, a page panel) and their scrim: over the stage and the band, under menus and popovers (z-50), so a row's menu opens over its sheet. The rail joins a compact sheet from outside the page layer, so it alone sits just over route pages and z-50 surfaces. |
@@ -1501,7 +1502,10 @@ One routine on the stage: the breadcrumb (Routines › agent) at the page top li
 the H1 with its status chip, and three actions, each with a tooltip on hover and keyboard focus: Run now
 (Run routine while paused; Stop while a run is live), a Pause / Resume icon button and an Edit pencil.
 Under it, while the last run went wrong, a danger-tint banner names which run ("Yesterday's run
-failed"), its chip, the reason as one plain sentence (the backend's text behind Details) and Retry. One
+failed"), its chip, the reason as one plain sentence (the backend's text behind Details), Dismiss and Retry.
+Dismiss (also the × on a failed row under NEEDS ATTENTION) hides that one run's alert wherever the app counts
+it; it is kept by machine, agent, routine and run (`routine-dismissal.ts`), never sent to the backend, and the
+next failed run shows again. An overdue routine has no Dismiss: that is a live condition, not a run. One
 card holds the instruction (mono, folding past eight lines) beside Frequency, Last ran, Next run and Send
 results to, read in the app's own moment words; one column on compact. Run history is When · Duration ·
 Outcome; outcome chips only where the backend recorded one (never a guessed success); each row's View
@@ -1584,8 +1588,9 @@ The desktop updater's dialog (`updates-overlay.tsx`, shared with classic) takes 
 language in the redesign only while it pitches or installs an update (E2 18677:29477, E3
 18677:29591, `updates-portal-views.tsx`): the column's width, the title and line, the update's real
 notes (or changelog) as numbered rows, Update now and Maybe later, the release notes link; while
-installing, each updater stage reached as a row, done or under way, over the real progress. Every
-other view of the dialog is classic's.
+installing, each updater stage reached as a row, done or under way, over the real progress. A Windows
+app update stops once to list the running work that will keep Hermes closed (`$updateRunningWork`) in the
+same notice a backend update uses, in both looks. Every other view of the dialog is classic's.
 
 The **first-time splash** ("Welcome to Hermes", Figma "Prod - Desktop" › Onboarding 18695:17147) is
 the second splash, for a new install (the verdict the rename splash records as `not_applicable`). It
@@ -1815,7 +1820,8 @@ ordinary minimize/close behavior is retained rather than hiding an unreachable a
 Glass defaults to **29% Tint, Sidebar only** in both light and dark appearances.
 Fade defaults to zero so the content column and text stay opaque. Native frost
 keeps its platform/appearance defaults. Explicitly saved settings take precedence;
-changing defaults must not overwrite a user's existing choices. The shared
+changing defaults must not overwrite a user's existing choices. Where the OS has no
+glass material (Windows before 11 22H2) the untouched window is solid. The shared
 `apps/shared/src/translucency.ts` resolver owns these defaults for both the
 renderer and Electron's first window paint.
 

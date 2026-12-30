@@ -19,9 +19,10 @@ from pm.downloader import DownloadPaused, ProgressFn
 from pm.environments import remember_inherited_path
 from pm.filesystem import native, remove_tree, retry_held
 from pm.lock import Facts, Lockfile
+from pm.lookup import shared
 from pm.nix_admission import REMEDY as NIX_REMEDY, NixPackage, nix_package
 from pm.package import (
-    InstallError, Package, Runner, StatePackage, application_control_remedy, compose_env,
+    InstallBusy, InstallError, Package, Runner, StatePackage, application_control_remedy, compose_env,
     denied_entry_remedy, denied_store_entry,
 )
 from pm.plugin_inputs import Candidates, Members, PluginInput, Selection, StagedUpdate
@@ -120,7 +121,7 @@ def _installed_location(package: Package, lockfile: Lockfile, target: str, *,
             binary = package.binary(store.entry(fact["entry"]), target)
             if binary is not None and not binary.is_file():
                 continue
-            if binary is not None and target == current_target() and not _heal_exec_bit(binary, heal=heal):
+            if binary is not None and target == shared("target", current_target) and not _heal_exec_bit(binary, heal=heal):
                 continue
             if verify and not _entry_verified(package, fact, store, target):
                 continue
@@ -724,18 +725,18 @@ def ensure(
 
 
 def _store_snapshot() -> tuple[tuple[Path, ...], dict[Path, Facts]]:
-    """Share installed facts within a single lookup, never across commands."""
+    """Share installed facts within a single lookup (and one ``one_store_lookup`` block), never across commands."""
     primary = paths.store_root()
     roots = tuple(dict.fromkeys((primary, paths.writable_store_root())))
     # Only consult the writable fallback when a package misses the primary.
-    return roots, {primary: _facts()}
+    return roots, {primary: shared("facts", _facts)}
 
 
 def env_for(*names: str, base_env: Optional[dict] = None) -> dict[str, str]:
     """Composed env of already-installed packages only. Never installs,
     never raises on missing packages — they contribute nothing."""
-    lockfile = _lockfile()
-    target = current_target()
+    lockfile = shared("lockfile", _lockfile)
+    target = shared("target", current_target)
     known = []
     for name in names:
         try:
@@ -886,7 +887,7 @@ def _venv_install_lock(*, patient: bool):
     # a sibling profile's backend off its port behind a rebuild it did not request.
     with runtime_lock(paths.repo_root(), timeout=None if patient else INSTALL_LOCK_TIMEOUT_SECONDS) as held:
         if not held:
-            error = InstallError(
+            error = InstallBusy(
                 "venv",
                 f"another Hermes process is installing dependencies (waited {INSTALL_LOCK_TIMEOUT_SECONDS:.0f}s)",
                 "retry in a moment, or run `hermes pm install` to install explicitly",
@@ -1279,8 +1280,8 @@ def _store_path_dirs() -> list[str]:
     not fully installed contributes nothing: store npm over a missing store
     node would run the user's node, a partial toolchain. Never installs."""
 
-    lockfile = _lockfile()
-    target = current_target()
+    lockfile = shared("lockfile", _lockfile)
+    target = shared("target", current_target)
     # Resolved once per call, not once per package: each resolution walks the install stamp and
     # payload manifest from disk and re-reads facts.json, and every terminal command composes this
     # PATH (~11 ms -> <1 ms).

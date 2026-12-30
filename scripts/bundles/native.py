@@ -21,6 +21,9 @@ from pm.lock import Facts
 from pm.registry import get_package, walk
 from pm.store import current_target
 from pm.testenv import DEVELOPER_TOOLS
+from scripts.bundles.bytecode import bake_bytecode
+from scripts.bundles.hpkg_packages import HPKG_MACOS_PACKAGES, HPKG_PILOT_PACKAGES, pack_pilot_site_packages
+from scripts.bundles.payload import relativize_links
 
 # Local AI engines (llamacpp-*) and Chromium install into the writable store on
 # demand instead of packing every GPU backend into every desktop installer.
@@ -587,22 +590,8 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
     site = dependency_site(venv_dir, python_fact["version"], current_target())
     (site / "hermes-agent.pth").write_text(
         Path(os.path.relpath(repo_dir, site)).as_posix() + "\n", encoding="utf-8")
-    # An MSIX holds no links, and uv's Windows cache uses pointer files instead.
-    if not current_target().startswith("win32-"):
-        linked = link_cache_to_venv(payload_cache, site)
-        print(f"✓ uv-cache: {linked} files the venv holds byte for byte ship once, as links into it")
-    from scripts.bundles.payload import relativize_links
-    relativize_links(out)
-    from scripts.bundles.bytecode import bake_bytecode
-    baked = bake_bytecode(out, python_bin)
-    print(f"✓ baked bytecode ({baked['modules']} modules, unchecked-hash, owner-writable caches)")
-    if current_target().startswith("win32-"):
-        from scripts.bundles.hpkg_packages import pack_pilot_site_packages
-        for info in pack_pilot_site_packages(site, python_bin):
-            print(
-                f"✓ hpkg: packed {info['package']} into {info['archive']} "
-                f"({info['members']} members, {info['pyc_checked']} unchecked-hash pycs verified)"
-            )
+    _seal_prepared_site(out=out, site=site, payload_cache=payload_cache, python_bin=python_bin,
+                        target=current_target())
     inputs = AgentInputs(
         project=repo_dir / "pyproject.toml", code=repo_dir, repo="hermes-agent",
         placement="contained", target=current_target(), python=python_bin,
@@ -612,6 +601,31 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
         features=out / "enabled-features.json",
     )
     return publish_prepared(out, source, revision, inputs)
+
+
+def _link_prepared_cache(payload_cache: Path, site: Path) -> None:
+    linked = link_cache_to_venv(payload_cache, site)
+    print(f"✓ uv-cache: {linked} files the venv holds byte for byte ship once, as links into it")
+
+
+def _seal_prepared_site(*, out: Path, site: Path, payload_cache: Path, python_bin: Path, target: str) -> None:
+    macos = target.startswith("darwin-")
+    windows = target.startswith("win32-")
+    if not (macos or windows):
+        _link_prepared_cache(payload_cache, site)
+    relativize_links(out)
+    baked = bake_bytecode(out, python_bin)
+    print(f"✓ baked bytecode ({baked['modules']} modules, unchecked-hash, owner-writable caches)")
+    if macos or windows:
+        packages = HPKG_MACOS_PACKAGES if macos else HPKG_PILOT_PACKAGES
+        for info in pack_pilot_site_packages(site, python_bin, packages=packages):
+            print(
+                f"✓ hpkg: packed {info['package']} into {info['archive']} "
+                f"({info['members']} members, {info['pyc_checked']} unchecked-hash pycs verified)"
+            )
+    if macos:
+        # Earlier links would dangle when packing removes loose modules and their metadata.
+        _link_prepared_cache(payload_cache, site)
 
 
 def finish_native(prepared: Path, frontends: dict[str, Path]) -> int:

@@ -7,6 +7,8 @@ export const jaGatewayHost: GatewayHostTranslations = {
   webappHostTitle: 'Hermes ホスト',
   webappHostDesc:
     'Webapp は常にそれを配信する Hermes ホスト上で動作します。下の保存済み接続はこのマシンの一覧で、Hermes Desktop アプリと共有されます。他のゲートウェイにはこのホスト経由で接続します。',
+  useTokenInstead: '代わりにセッショントークンを使う',
+  signInInstead: '代わりにサインインする',
   webappOauthPaste: {
     title: 'サインインを完了',
     description: 'サインインのタブが読み込めないアドレスで止まった場合（このブラウザがゲートウェイのマシン上にない場合）、そのアドレスをここに貼り付けてください。',
@@ -51,6 +53,9 @@ export const jaGatewayHost: GatewayHostTranslations = {
     modeLanDetail: url => `Wi-Fi 上のデバイスで ${url} を開きます。信頼できるネットワークでのみ使用してください。`,
     lanUnencrypted: '接続は暗号化されていません。同じネットワーク上の他の人が送受信の内容を読み取れる可能性があります。',
     noLan: 'このコンピューターには、他のデバイスから到達できるネットワークアドレスがありません。',
+    lanMovedTitle: 'アドレスが変わりました',
+    lanMoved: origin =>
+      `サインインは、このコンピューターがもう持っていないアドレス ${origin} に登録されたままのため、他のデバイスからサインインできません。「停止」、続けて「開始」を選ぶと、新しいアドレスが登録されます。`,
     modePublic: '独自の URL',
     modePublicDetail: port => `Tailscale Serve やトンネルなど、すでに運用している HTTPS アドレスで、http://127.0.0.1:${port} に転送するもの。`,
     multiAccount: providers =>

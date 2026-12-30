@@ -3,7 +3,8 @@
 import bisect
 import re
 
-from gateway.platforms.helpers import convert_table_to_bullets as _wrap_markdown_tables
+from gateway.platforms.helpers import (
+    MD_LINK_LABEL, convert_table_to_bullets as _wrap_markdown_tables, unescape_md_link_label)
 from plugins.platforms.telegram.rich_code_regions import map_outside_code
 from plugins.platforms.telegram.telegram_latex import normalize_latex_macros, replace_macros_outside
 
@@ -300,7 +301,7 @@ def _render_emphasis(tokens: list, stash, escape) -> str:
 # title ("[Title](Title)") or Hermes' desktop-only "@session:" reference is shown as raw syntax.
 _RENDERABLE_LINK_TARGET_RE = re.compile(
     r'(?i)^(?:[a-z][a-z0-9+.-]*:[^\s@]\S*|[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[/?#:]\S*)?)$')
-_MD_LINK_RE = re.compile(r'\[([^\]]+)\]\(([^()]*(?:\([^()]*\)[^()]*)*)\)')
+_MD_LINK_RE = re.compile(r'\[(' + MD_LINK_LABEL + r')\]\(([^()]*(?:\([^()]*\)[^()]*)*)\)')
 
 
 def link_target_renders(target: str) -> bool:
@@ -324,7 +325,35 @@ def _escape_mdv2(text: str) -> str:
     return _MDV2_ESCAPE_RE.sub(r'\\\1', text)
 
 
-def to_markdown_v2(content: str) -> str:
+# Tokens emitted by to_markdown_v2: escaped literals, code (its punctuation
+# stays visible), link targets, then the remaining style/quote delimiters.
+_FRAME_SYNTAX = re.compile(
+    r"\\(.)|```[^\n]*\n((?:\\.|[^`\\])*)```|`((?:\\.|[^`\\])*)`|\]\((?:\\.|[^)\\])*\)|[\[*_~|>]"
+)
+
+
+def fit_table_frame(content: str, formatted: str, limit: int) -> str:
+    """Keep a single edit/draft in MarkdownV2 when repeated table headers outgrow it.
+
+    These callers already bounded the raw input. Don't compact a fitting bullet
+    list just because escapes, bold markers or link destinations put it over on
+    the wire. Normal sends can split after formatting and don't need this.
+    """
+    from gateway.platforms.base import utf16_len
+
+    if '|' not in content or '-' not in content or utf16_len(formatted) <= limit:
+        return formatted
+
+    def literal(match: re.Match) -> str:
+        code = match[2] or match[3]
+        return re.sub(r"\\([`\\])", r"\1", code) if code else match[1] or ""
+
+    if utf16_len(_FRAME_SYNTAX.sub(literal, formatted)) <= limit or _wrap_markdown_tables(content) == content:
+        return formatted
+    return to_markdown_v2(content, expand_tables=False)
+
+
+def to_markdown_v2(content: str, *, expand_tables: bool = True) -> str:
     """Convert standard markdown to Telegram MarkdownV2: code is stashed behind placeholders first (never
     modified), markdown constructs become MarkdownV2 syntax, everything else is escaped."""
     if not content:
@@ -347,7 +376,7 @@ def to_markdown_v2(content: str) -> str:
     #    GFM-style pipe tables into Telegram-friendly row groups.
     if "\\" in content:
         content = map_outside_code(content, normalize_latex_macros)
-    text = _wrap_markdown_tables(content)
+    text = _wrap_markdown_tables(content) if expand_tables else content
 
     # 1) Protect fenced code blocks (``` ... ```)
     #    Per MarkdownV2 spec, \ and ` inside pre/code must be escaped.
@@ -388,9 +417,9 @@ def to_markdown_v2(content: str) -> str:
         if _crosses_quote_edge(text, m.start(), m.end()):
             return m.group(0)  # Telegram ends the quote at the newline, cutting the link: keep it literal
         if not link_target_renders(m.group(2)):
-            return _ph(_escape_mdv2(m.group(1)))  # Telegram would show the raw [label](target) syntax
+            return _ph(_escape_mdv2(unescape_md_link_label(m.group(1))))  # Telegram would show the raw [label](target) syntax
         url = m.group(2).replace('\\', '\\\\').replace(')', '\\)')
-        return _ph(f'[{_escape_mdv2(m.group(1))}]({url})')
+        return _ph(f'[{_escape_mdv2(unescape_md_link_label(m.group(1)))}]({url})')
 
     text = _MD_LINK_RE.sub(_convert_link, text)
     text = _stash_bare_urls(text, _ph)

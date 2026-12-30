@@ -5,12 +5,15 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import hashlib
+import http.client
 import json
 import logging
 import re
+import shlex
+import tempfile
 import threading
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,10 +23,15 @@ from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlun
 
 import anyio
 
+from agent.redaction.cut import hidden_head
+from hermes_cli.version_info import hermes_user_agent
+from hermes_constants import get_hermes_home, mkdir_under_hermes_home, profile_cli_selector, secure_parent_dir
 from tools.mcp.auth import flows as _auth_flows
 from tools.mcp.auth import storage as _auth_storage
 from tools.mcp.auth.flows import OAuthNonInteractiveError, _is_interactive, force_interactive_oauth
 from tools.mcp.auth.storage import HermesTokenStorage, _get_token_dir, _model_json, _safe_filename, _write_json, remove_oauth_tokens
+from tools.mcp.call_failures import _TOOL_CALL_REJECTIONS
+from tools.mcp.missing_scope import insufficient_scope
 from tools.mcp.models import _sanitize_error
 
 logger = logging.getLogger(__name__)
@@ -43,6 +51,8 @@ _DISCOVERY_CONTEXT_LEAD = "Could not read authorization-server metadata"
 # A set-aside grant is re-checked this long before its access token expires: the check runs before the
 # request waits for the context lock, and the token may expire while it waits.
 _SET_ASIDE_RECHECK_MARGIN_SECONDS = 60.0
+# Longest a token endpoint's Retry-After is honored: a bogus one must not disable refresh for a day.
+_MAX_REFRESH_WAIT_SECONDS = 3600.0
 
 # A concrete Entra tenant endpoint as it appears in an RFC 9207 ``iss``: same front door and ``/v2.0``
 # path shape as the ``{tenantid}`` template, with the tenant spelled out (a GUID on the tenant-specific
@@ -79,14 +89,50 @@ def interactive_login() -> Generator[None, None, None]:
         yield
 
 
+@contextmanager
+def staged_sign_in(server_name: str) -> Generator[Callable[[], None], None, None]:
+    """Run a browser sign-in beside the stored one, and yield the call that replaces it.
+
+    Inside the block this server's OAuth state is a private, empty directory, so the attempt registers a
+    new client and never presents the old grant. The stored sign-in stays in use, here and in every
+    process sharing the files, until ``publish()`` runs. An attempt that fails, times out, is cancelled or
+    never starts leaves it as it was, including a refresh that happened meanwhile."""
+    home = get_hermes_home()
+    stored = HermesTokenStorage(server_name, hermes_home=home)
+    # Beside the token files: the same credential guards apply, and publishing is a rename.
+    token_dir = mkdir_under_hermes_home(_get_token_dir(home))
+    secure_parent_dir(stored._tokens_path())
+    with tempfile.TemporaryDirectory(prefix=".sign-in-", dir=token_dir, ignore_cleanup_errors=True) as staged_home:
+        staged = HermesTokenStorage(server_name, hermes_home=staged_home)
+        stored.seed_sign_in(staged)
+
+        def publish() -> None:
+            fence = asyncio.run(_auth_storage.acquire_refresh_fence(stored._tokens_path()))
+            try:
+                stored.adopt_sign_in(staged)
+            finally:
+                _auth_storage.release_refresh_fence(fence)
+            get_manager().evict(server_name, hermes_home=home)
+
+        token = _auth_storage._staged_home.set(Path(staged_home))
+        try:
+            yield publish
+        finally:
+            _auth_storage._staged_home.reset(token)
+            get_manager().evict(server_name, hermes_home=staged_home)
+
+
 def _default_auth_request_user_agent() -> str:
     """``Hermes-Agent/<version>`` for SDK-built OAuth requests that would otherwise carry no User-Agent at
     all; versioned so an operator debugging a WAF block can tell which client they are looking at."""
-    from hermes_cli.version_info import get_version_info
-    return f"Hermes-Agent/{get_version_info().base_version}"
+    return hermes_user_agent("Hermes-Agent")
 
 
-DEFAULT_AUTH_REQUEST_USER_AGENT = _default_auth_request_user_agent()
+def __getattr__(name: str) -> str:
+    """``DEFAULT_AUTH_REQUEST_USER_AGENT``, resolved when read: a source checkout asks git for the version."""
+    if name == "DEFAULT_AUTH_REQUEST_USER_AGENT":
+        return _default_auth_request_user_agent()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def stamp_default_user_agent(request):
@@ -100,7 +146,7 @@ def stamp_default_user_agent(request):
     user sees ``Registration failed: 404`` (#113771). Only an absent header is filled, so a
     configured ``oauth.user_agent`` (token requests) still wins."""
     if "user-agent" not in request.headers:
-        request.headers["User-Agent"] = DEFAULT_AUTH_REQUEST_USER_AGENT
+        request.headers["User-Agent"] = _default_auth_request_user_agent()
     return request
 
 
@@ -119,6 +165,23 @@ def _with_discovery_context(exc: Exception, failures: list[str]):
     failure, since the 404 on the guessed ``/register`` URL is only its consequence (#113771)."""
     return type(exc)(f"{_DISCOVERY_CONTEXT_LEAD} ({'; '.join(failures)}); dynamic client registration "
                      f"then fell back to a guessed endpoint on the MCP host and failed: {exc}")
+
+
+def _plain_registration_error(message: str) -> str:
+    """*message* with an HTML error page replaced by what it says and what to check. The SDK appends the
+    whole response body, so a server that answers with a web page put its markup in the terminal. The
+    status keeps its standard phrase: ``humanize_oauth_registration_error`` reads 403 and 404 by it."""
+    from agent.api_error_summary import html_page_title  # health: allow PLC0415 -- only a failed registration needs it
+    title = html_page_title(message)
+    if title is None:
+        return message
+    lead = message.split("<", 1)[0].strip()  # "Registration failed: <status>"
+    status = re.search(r"\b[1-5]\d\d\b", lead)
+    phrase = http.client.responses.get(int(status[0]), "") if status else ""
+    titled = f' titled "{title[:120]}"' if title else ""
+    return (f"{lead} {phrase}".strip() + f". The server sent a web page{titled} instead of registering Hermes. "
+            "Check the server URL. If the server needs an API key, set it under `headers`. If it needs a "
+            "pre-registered client, set `oauth.client_id`.")
 
 
 class _RefreshCompletedByPeer(Exception):
@@ -415,7 +478,7 @@ def enforce_refresh_token_issuer(context: Any) -> None:
 
 
 def prepare_oauth_config(server_name: str, server_url: str, oauth_config: dict | None) -> tuple[dict, HermesTokenStorage]:
-    cfg = dict(oauth_config or {})
+    cfg = _auth_flows.drop_unset_client(dict(oauth_config or {}), server_name)
     _auth_flows.apply_oauth_provider_defaults(cfg, server_name=server_name, server_url=server_url)
     return cfg, _auth_flows.HermesTokenStorage(server_name, server_url=server_url)
 
@@ -425,11 +488,14 @@ def build_provider_kwargs(cfg: dict, storage: HermesTokenStorage, *, ssh_proxy_h
     client_metadata = _auth_flows._build_client_metadata(cfg)
     _auth_flows._maybe_preregister_client(storage, cfg, client_metadata)
     redirect_uri = (cfg.get("redirect_uri") or None) if ssh_proxy_hint else None
+    flow_state: dict[str, str] = {}  # redirect handler records the auth URL's state; the waiter checks it
     return {
         "client_metadata": client_metadata,
         "storage": storage,
-        "redirect_handler": _auth_flows._make_redirect_handler(port, redirect_uri=redirect_uri, redirect_host=cfg.get("redirect_host")),
-        "callback_handler": _auth_flows._make_callback_waiter(port, cfg.get("_cimd_url"), timeout=float(cfg.get("timeout", 300))),
+        "redirect_handler": _auth_flows._make_redirect_handler(port, redirect_uri=redirect_uri, redirect_host=cfg.get("redirect_host"),
+                                                               state_sink=flow_state),
+        "callback_handler": _auth_flows._make_callback_waiter(port, cfg.get("_cimd_url"), timeout=float(cfg.get("timeout", 300)),
+                                                             expected_state=flow_state),
         "token_user_agent": _auth_flows.token_request_user_agent(cfg),
         "oauth_flow": cfg.get("flow", "browser"),
         "configured_client_id": cfg.get("client_id") or None,
@@ -476,6 +542,11 @@ class _ProviderEntry:
             self.config_fingerprint = _config_fingerprint(self.oauth_config)
 
 
+def _scope_names(scope: str | None) -> set[str]:
+    """The names in a scope string. Commas separate them too: GitHub's OAuth Apps report the granted ones that way."""
+    return set((scope or "").replace(",", " ").split())
+
+
 class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
     _hermes_logger = logger
 
@@ -489,6 +560,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         hermes_home: str = "",
         configured_client_id: str | None = None,
         configured_client_secret: str | None = None,
+        scope_filled_in: bool = False,
         **kwargs: Any,
     ):
         super().__init__(*args, **kwargs)
@@ -496,8 +568,16 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         self.context.lock = anyio.Semaphore(1, max_value=1)  # ty: ignore[invalid-assignment]  # intentional Semaphore drop-in for task-owned anyio.Lock across cross-task HTTPX close
         self._hermes_oauth_flow = oauth_flow
         self._hermes_token_user_agent = token_user_agent
+        # The refresh token the token endpoint answered 429/5xx for, and the monotonic time before which
+        # it is not presented again.
+        self._hermes_refresh_wait: tuple[str | None, float] = (None, 0.0)
         self._hermes_configured_scope = getattr(self.context.client_metadata, "scope", None) or None
+        # That scope is a default of Hermes (Figma), not the user's oauth.scope.
+        self._hermes_scope_filled_in = scope_filled_in
         self._hermes_challenge_scope: str | None = None
+        # The live access token and the scopes its sign-in requested but was not granted. A refresh carries them
+        # to the new token; tokens another process wrote (``hermes mcp login``) start without them.
+        self._hermes_not_granted: tuple[str, set[str]] = ("", set())
         self._hermes_server_name = server_name
         self._hermes_home = hermes_home
         self._hermes_preregistered = preregistered
@@ -521,8 +601,26 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
     def _log_nonfatal(self, what: str, exc: BaseException) -> None:
         logger.debug("MCP OAuth '%s': %s failed (non-fatal): %s", self._hermes_server_name, what, exc)
 
+    def _hermes_warn_broader_grant(self) -> None:
+        """A stored grant keeps its scopes when ``oauth.scope`` is narrowed afterwards (a refresh keeps them
+        too), and an authorization server may grant more than was asked for: say so rather than let the
+        config suggest the access is limited. ``offline_access`` is left out: the SDK asks for it itself.
+        Commas separate scopes here too: GitHub's OAuth Apps report the granted ones that way."""
+        tokens, pinned = self.context.current_tokens, self._hermes_configured_scope
+        if tokens is None or not tokens.scope or not pinned or self._hermes_scope_filled_in:
+            return
+        granted, asked = (set(scope.replace(",", " ").split()) for scope in (tokens.scope, pinned))
+        extra = sorted(granted - asked - {"offline_access"})
+        if extra:
+            self._hermes_logger.warning(
+                "MCP OAuth '%s': the stored sign-in also carries (%s), beyond the oauth.scope requested for this server "
+                "(%s), and stays in use. To sign in again with only the requested scopes, run: hermes %smcp login %s",
+                self._hermes_server_name, " ".join(extra), pinned,
+                profile_cli_selector(), shlex.quote(self._hermes_server_name))
+
     async def _initialize(self) -> None:
         await super()._initialize()
+        self._hermes_warn_broader_grant()
         storage = self._hermes_storage()
         # The SDK re-reads the record whenever the provider re-initializes (the disk watch, a failed
         # refresh), so another provider's registration at another server can arrive here too.
@@ -851,6 +949,9 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         a synthetic 401, and a metadata document may be accepted in a tolerated issuer shape."""
         if out is request and getattr(sent, "status_code", None) in (401, 403):
             from mcp.client.auth.utils import extract_scope_from_www_auth  # health: allow PLC0415 -- the MCP SDK is imported lazily across this module
+            if needed := insufficient_scope(sent):  # the SDK takes the first ``scope=`` it finds: make it this one
+                sent.headers["WWW-Authenticate"] = (
+                    f'Bearer error="insufficient_scope", scope="{needed}", {sent.headers["WWW-Authenticate"]}')
             self._hermes_challenge_scope = extract_scope_from_www_auth(sent)
         failure = _asm_discovery_failure(sent)
         if failure:
@@ -876,10 +977,12 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         SDK's ``_exchange_token_authorization_code``/``_refresh_token`` and ``tools.mcp.auth.flows``
         — and travel through ``client.send()``, which never merges the client's default headers, so
         without a stamp the POST leaves with NO ``User-Agent`` at all and a WAF-fronted authorization
-        server answers 403 (#115329)."""
+        server answers 403 (#115329). ``Accept: application/json`` too: GitHub's token endpoint
+        answers form-encoded without it, which the SDK's JSON-only parser rejects (#44592)."""
         ua = getattr(self, "_hermes_token_user_agent", None)
         if ua:
             request.headers["User-Agent"] = ua
+        request.headers.setdefault("Accept", "application/json")
         return stamp_default_user_agent(request)
 
     def _coerce_client_secret_post(self) -> None:
@@ -915,6 +1018,10 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         aborted) by one task, and async_auth_flow cannot interleave two
         refreshes inside one process.
         """
+        waiting, until = self._hermes_refresh_wait
+        if (waiting == getattr(self.context.current_tokens, "refresh_token", None) and time.monotonic() < until
+                and await self._hermes_rotated_candidate() is None):  # another grant on disk does not wait
+            raise ConnectionError("MCP OAuth refresh deferred until the retry deadline")
         self._coerce_client_secret_post()
         await self._hermes_acquire_refresh_fence()
         try:
@@ -1015,14 +1122,18 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         tag-stripped, redacted excerpt rides along with the status."""
         from mcp.client.auth.oauth2 import OAuthTokenError
         if not (200 <= response.status_code < 300):
-            excerpt = " ".join(re.sub(r"<[^>]+>", " ", response.text).split())[:200]
-            raise OAuthTokenError(f"Token exchange failed ({response.status_code}): {_sanitize_error(excerpt)}".rstrip(": "))
+            excerpt = hidden_head(" ".join(re.sub(r"<[^>]+>", " ", response.text).split()), 200, _sanitize_error)
+            raise OAuthTokenError(f"Token exchange failed ({response.status_code}): {excerpt}".rstrip(": "))
         from httpx import HTTPError
         from mcp.client.auth.utils import handle_token_response_scopes
         try:
             token_response = await handle_token_response_scopes(response)
         except (HTTPError, OAuthTokenError):
             raise OAuthTokenError("Invalid token response") from None
+        if token_response.scope is None:  # RFC 6749 §5.1: omitted means granted as requested
+            token_response.scope = self.context.client_metadata.scope
+        self._hermes_not_granted = (token_response.access_token, _scope_names(self.context.client_metadata.scope)
+                                    - _scope_names(token_response.scope))
         await self._store_tokens(token_response)
         if not self._hermes_configured_client_refused:
             bind_configured_client(self.context, self._hermes_configured_client_id, self._hermes_signed_in_issuer(),
@@ -1072,6 +1183,17 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                     "Recovered a peer-rotated refresh token instead of clearing the session"
                 )
                 return True
+            if response.status_code == 429 or 500 <= response.status_code <= 599:
+                from agent.retry_utils import parse_retry_after_seconds  # health: allow PLC0415 -- only on a failed refresh
+
+                delay = parse_retry_after_seconds(response.headers)
+                self._hermes_refresh_wait = (  # 0 also means a negative or past value
+                    getattr(self.context.current_tokens, "refresh_token", None),
+                    time.monotonic() + min(delay or 1.0, _MAX_REFRESH_WAIT_SECONDS))
+                # False would make the SDK send an anonymous resource request and enter full
+                # authorization; an auth error would park the server until a new sign-in.
+                raise ConnectionError(
+                    f"MCP OAuth refresh temporarily unavailable (HTTP {response.status_code})")
             self.context.clear_tokens()
             return False
         from httpx import HTTPError
@@ -1093,6 +1215,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                 token_response.refresh_token = prior.refresh_token
             if token_response.scope is None:
                 token_response.scope = prior.scope
+            if self._hermes_not_granted[0] == prior.access_token:
+                self._hermes_not_granted = (token_response.access_token, self._hermes_not_granted[1])
         await self._store_tokens(token_response)
         return True
 
@@ -1116,7 +1240,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         # context rather than taking a token argument, so the candidate has
         # to be installed to be tested; a losing probe must leave the context
         # exactly as it found it.
-        previous_tokens = self.context.current_tokens
+        previous_tokens, previous_expiry = self.context.current_tokens, self.context.token_expiry_time
         if (
             self._hermes_install_disk_pair(candidate)
             and self._hermes_live_ttl()
@@ -1124,8 +1248,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         ):
             return True
         self.context.current_tokens = previous_tokens
-        if previous_tokens is not None:
-            self.context.update_token_expiry(previous_tokens)
+        self.context.token_expiry_time = previous_expiry
         return False
 
 
@@ -1317,6 +1440,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                     except _RefreshCompletedByPeer:
                         break
                     except OAuthRegistrationError as exc:
+                        # In place: connect-error formatting prints the whole exception chain.
+                        exc.args = (_plain_registration_error(str(exc)),)
                         if discovery_failures and self.context.oauth_metadata is None:
                             raise _with_discovery_context(exc, discovery_failures) from exc
                         raise
@@ -1352,6 +1477,25 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         expiry = self.context.token_expiry_time
         return (not self.context.is_token_valid()
                 or (expiry is not None and expiry - time.time() <= _SET_ASIDE_RECHECK_MARGIN_SECONDS))
+
+    def _hermes_refuses_step_up(self, response) -> bool:
+        """Whether a tool call's 403 ``insufficient_scope`` goes back to the call as it is, because nobody is
+        there to approve more access. The SDK's step-up would raise inside the transport's request task, which
+        closes the session, and the call would only see "Connection closed".
+
+        With a user there, it still goes back when the server names no scope the sign-in lacks, or only ones the
+        provider did not grant when this sign-in asked for them: the same consent page would open again on every
+        such call (#163259)."""
+        if _TOOL_CALL_REJECTIONS.get() is None or (needed := insufficient_scope(response)) is None:
+            return False
+        if _auth_flows.get_dashboard_oauth_flow() is None and not _is_interactive():
+            return True
+        tokens = self.context.current_tokens
+        if tokens is None or not self.context.is_token_valid():
+            return False
+        asked_with, not_granted = self._hermes_not_granted
+        settled = _scope_names(tokens.scope) | (not_granted if asked_with == tokens.access_token else set())
+        return _scope_names(needed) <= settled
 
     async def async_auth_flow(self, request):
         if self._hermes_grant_set_aside and self._hermes_token_due_soon():
@@ -1391,6 +1535,10 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                     self._add_auth_header(request)
                     await inner.aclose()
                     retry_after_concurrent_auth = True
+                    break
+                if outgoing is request and self._hermes_refuses_step_up(incoming):
+                    await inner.aclose()
+                    self._persist_oauth_metadata_if_changed()  # also the answer after an approval in this flow
                     break
                 await self._maybe_flag_poisoned_client(incoming)
                 outgoing = await inner.asend(incoming)
@@ -1434,9 +1582,7 @@ class MCPOAuthManager:
 
     @staticmethod
     def _key(server_name: str, hermes_home: str | Path | None = None) -> tuple[str, str]:
-        from hermes_constants import get_hermes_home
-        home = Path(hermes_home) if hermes_home is not None else get_hermes_home()
-        return (str(home.expanduser().resolve(strict=False)), server_name)
+        return (str(_auth_storage.oauth_home(hermes_home).expanduser().resolve(strict=False)), server_name)
 
     def _build_provider(self, server_name: str, entry: _ProviderEntry, home_key: str) -> Optional[Any]:
         if _HERMES_PROVIDER_CLS is None:
@@ -1456,6 +1602,7 @@ class MCPOAuthManager:
             server_name=server_name,
             preregistered=bool(cfg.get("client_id")),
             hermes_home=home_key,
+            scope_filled_in=not (entry.oauth_config or {}).get("scope"),
             server_url=entry.server_url,
             **build_provider_kwargs(cfg, storage, ssh_proxy_hint=False),
         )
@@ -1465,12 +1612,6 @@ class MCPOAuthManager:
         remove_oauth_tokens(server_name, hermes_home=hermes_home)
         logger.info("MCP OAuth '%s': evicted from cache and removed from disk", server_name)
         return entry
-
-    def restore_entry(self, server_name: str, entry: _ProviderEntry | None, *, hermes_home: str | Path | None = None) -> None:
-        if entry is None:
-            return
-        with self._entries_lock:
-            self._entries.setdefault(self._key(server_name, hermes_home), entry)
 
     def evict(self, server_name: str, *, hermes_home: str | Path | None = None) -> _ProviderEntry | None:
         with self._entries_lock:
@@ -1519,6 +1660,16 @@ class MCPOAuthManager:
                 entry.provider._initialized = False
             logger.info("MCP OAuth '%s': tokens file changed (mtime %d -> %d), forcing reload", server_name, old, mtime_ns)
             return True
+
+    def known_scopes(self, server_name: str) -> str:
+        """The scopes in this server's ``oauth.scope``, then any others its stored sign-in carries."""
+        with self._entries_lock:
+            entry = self._entries.get(self._key(server_name))
+        if entry is None or entry.provider is None:
+            return ""
+        tokens = entry.provider.context.current_tokens
+        both = (entry.provider._hermes_configured_scope, tokens.scope if tokens is not None else None)
+        return " ".join(dict.fromkeys(" ".join(scope or "" for scope in both).split()))
 
     async def _recover_401(
         self,

@@ -43,6 +43,27 @@ describe('titlebarControlsPosition', () => {
     expect(titlebarControlsPosition(null).left).toBe(TITLEBAR_EDGE_INSET)
   })
 
+  it('preserves the 86px baseline at 100% zoom', () => {
+    // 12 (lights) + 74 (titlebar-controls offset) = 86; nativeChrome.start is 78 there.
+    expect(titlebarControlsPosition({ x: 12, y: 18 }, false, 78).left).toBe(12 + TITLEBAR_CONTROL_OFFSET_X)
+  })
+
+  it.each([87, 98, 104])(
+    'clamps up to the native reservation at 90/80/75%% zoom (%ipx)',
+    nativeChromeStart => {
+      // Main reports 87/98/104 CSS px, past the fixed 86px offset.
+      expect(titlebarControlsPosition({ x: 12, y: 18 }, false, nativeChromeStart).left).toBe(nativeChromeStart)
+    }
+  )
+
+  it('keeps the edge inset in fullscreen even with a zoomed reservation', () => {
+    expect(titlebarControlsPosition({ x: 12, y: 18 }, true, 104).left).toBe(TITLEBAR_EDGE_INSET)
+  })
+
+  it('keeps the edge inset without a native traffic-light position', () => {
+    expect(titlebarControlsPosition(null, false, 104).left).toBe(TITLEBAR_EDGE_INSET)
+  })
+
   it('does not move macOS tools when the native traffic-light position arrives', () => {
     vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
     expect(titlebarControlsPosition(undefined)).toEqual(titlebarControlsPosition({ x: 12, y: 10 }))

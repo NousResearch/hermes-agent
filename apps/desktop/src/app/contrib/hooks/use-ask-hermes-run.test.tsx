@@ -1,0 +1,74 @@
+import { act, cleanup, renderHook } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+import { $hermesQuestions, askHermes } from '@/store/ask-hermes'
+import { takeSessionDraft } from '@/store/composer'
+import { $notifications, clearNotifications } from '@/store/notifications'
+import { $gatewayState } from '@/store/session'
+import { type SessionTileDelegate, setSessionTileDelegate } from '@/store/session-states'
+
+import { useAskHermesRun } from './use-ask-hermes-run'
+
+const owner = { connectionId: 'studio', profile: 'omar' }
+const here = { connectionId: 'local', profile: 'default' }
+const chat = { runtimeId: 'run-1', storedSessionId: 'chat-1' }
+const submitToSession = vi.fn()
+const showChats = vi.fn()
+
+const mount = (open: Parameters<typeof useAskHermesRun>[0], path = '/') =>
+  renderHook(() => useAskHermesRun(open, showChats), {
+    wrapper: ({ children }) => <MemoryRouter initialEntries={[path]}>{children}</MemoryRouter>
+  })
+
+beforeEach(() => {
+  submitToSession.mockResolvedValue({ runtimeSessionId: 'run-1', storedSessionId: 'chat-1' })
+  setSessionTileDelegate({ submitToSession, updateSession: vi.fn() } as unknown as SessionTileDelegate)
+  $gatewayState.set('open')
+})
+
+afterEach(() => {
+  cleanup()
+  submitToSession.mockReset()
+  showChats.mockReset()
+  $hermesQuestions.set([])
+  $notifications.set([])
+  clearNotifications()
+})
+
+it('waits for the connection, then sends once to its own new chat, never as a command', async () => {
+  $gatewayState.set('connecting')
+  const open = vi.fn(async () => chat)
+  mount(open, '/settings')
+  act(() => askHermes('/new where is it', here))
+  expect(open).not.toHaveBeenCalled()
+
+  act(() => $gatewayState.set('open'))
+  await vi.waitFor(() => expect(submitToSession).toHaveBeenCalledExactlyOnceWith('run-1', '“/new where is it”'))
+  expect(open).toHaveBeenCalledExactlyOnceWith('center', { listed: false, profile: 'default', route: here })
+  // Asked from Settings: it must not stay on top of the new chat.
+  expect(showChats).toHaveBeenCalledOnce()
+})
+
+it('does not wait for the window\'s machine when the question goes to another one', async () => {
+  $gatewayState.set('closed')
+  const open = vi.fn(async () => chat)
+  mount(open)
+  act(() => askHermes('where is it', owner))
+
+  await vi.waitFor(() => expect(submitToSession).toHaveBeenCalledOnce())
+  expect($hermesQuestions.get()).toEqual([])
+  expect($notifications.get()).toEqual([])
+})
+
+it('keeps the words when the chat cannot be opened or refuses them', async () => {
+  const open = vi.fn<() => Promise<typeof chat | undefined>>(async () => undefined)
+  mount(open)
+  act(() => askHermes('where is it', owner))
+  await vi.waitFor(() => expect($notifications.get()).toHaveLength(1))
+
+  open.mockResolvedValue(chat)
+  submitToSession.mockRejectedValue(new Error('refused'))
+  act(() => $notifications.get()[0]!.action!.onClick())
+  await vi.waitFor(() => expect(takeSessionDraft('chat-1').text).toBe('where is it'))
+})

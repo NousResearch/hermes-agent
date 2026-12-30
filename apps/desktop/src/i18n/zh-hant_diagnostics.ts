@@ -127,6 +127,8 @@ export const zhHantDiagnostics = {
       scheduleTitleNamed: session => `Hermes 想要排定一項工作 — ${session}`,
       scheduleEditTitle: 'Hermes 想要修改一項排程工作',
       scheduleEditTitleNamed: session => `Hermes 想要修改一項排程工作 — ${session}`,
+      spendTitle: 'Hermes 想要開始產生一部付費影片',
+      spendTitleNamed: session => `Hermes 想要開始產生一部付費影片 — ${session}`,
       allowAction: '允許',
       denyAction: '拒絕',
       inputTitle: '需要輸入',

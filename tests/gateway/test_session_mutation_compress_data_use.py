@@ -3,7 +3,7 @@ import asyncio
 from contextlib import closing, nullcontext
 from types import SimpleNamespace
 
-from agent import context_compressor
+from agent.compaction import context_compressor
 from agent.message_metadata import data_use_requirement, stamp_data_use
 from gateway import session_policy
 from gateway.session_mutation_compress import prepare_compress

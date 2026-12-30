@@ -7,6 +7,7 @@ import os
 import socket
 import sys
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -162,7 +163,17 @@ class HttpFaultConfig:
     fail_next_tool_call_with_404: bool = False
     fail_next_tool_call_with_status: int | None = None
     fail_all_tool_calls_with_401: bool = False
+    write_item_needs_scope: str | None = None
+    write_item_scope_param: str | None = None  # sent in place of ', scope="<write_item_needs_scope>"'
+    write_item_scoped_token: str | None = None
+    hold_write_item_reply: threading.Event | None = None
     reject_modern_protocol: bool = False
+    rate_limit_connects: int = 0
+    # JSON-RPC methods the throttle answers with 429; "GET" throttles the SSE stream GET of a legacy server.
+    rate_limit_methods: tuple[str, ...] = ("initialize", "server/discover")
+    rate_limit_retry_after: str | None = None
+    # Seconds the first throttled-method request after the throttle runs out is held (a slow retry).
+    rate_limit_then_delay: float = 0.0
     redirect_to_url: str | None = None
     serve_html_landing: bool = False
     handle_events_rpc: bool = False
@@ -184,6 +195,7 @@ class HttpFaultConfig:
     custom_headers_seen: list[dict[str, str]] = field(default_factory=list)
     protocol_versions_seen: list[str] = field(default_factory=list)
     methods_seen: list[str] = field(default_factory=list)
+    requests_seen: list[tuple[str, str, float]] = field(default_factory=list)
     events_seen: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
 
     def bump(self, tool_name: str) -> int:
@@ -241,7 +253,29 @@ class _FaultASGIWrapper:
         self._inner = inner_app
         self._state = state
 
+    async def _serve_get(self, scope: Any, receive: Any, send: Any) -> None:
+        self._state.requests_seen.append(("GET", "", time.monotonic()))
+        if "GET" in self._state.rate_limit_methods and self._state.rate_limit_connects > 0:
+            await self._send_rate_limited(send)
+            return
+        await self._inner(scope, receive, send)
+
+    async def _send_rate_limited(self, send: Any) -> None:
+        """A Cloudflare-style throttle: 429 with an HTML challenge page, optionally naming a wait."""
+        self._state.rate_limit_connects -= 1
+        headers = [(b"content-type", b"text/html")]
+        if self._state.rate_limit_retry_after is not None:
+            headers.append((b"retry-after", self._state.rate_limit_retry_after.encode("latin1")))
+        await send({"type": "http.response.start", "status": 429, "headers": headers})
+        await send({"type": "http.response.body", "body": b"<html><title>Just a moment...</title></html>"})
+
     async def _maybe_inject_tool_fault(self, rpc_method: str, raw_body: bytes, send: Any) -> bool:
+        if rpc_method in self._state.rate_limit_methods and self._state.rate_limit_connects > 0:
+            await self._send_rate_limited(send)
+            return True
+        if rpc_method in self._state.rate_limit_methods and self._state.rate_limit_then_delay:
+            delay, self._state.rate_limit_then_delay = self._state.rate_limit_then_delay, 0.0
+            await asyncio.sleep(delay)  # health: allow HX013 -- a slow server reply is the behaviour under test
         if rpc_method == "initialize" and self._state.reject_modern_protocol:
             try:
                 payload = json.loads(raw_body.decode("utf-8"))
@@ -307,6 +341,16 @@ class _FaultASGIWrapper:
                 extra_headers=[(b"www-authenticate", www_auth.encode("latin1"))],
             )
             return True
+        if (self._state.write_item_needs_scope is not None and json.loads(raw_body)["params"]["name"] == "write_item"
+                and self._state.auth_headers_seen[-1:] != [f"Bearer {self._state.write_item_scoped_token}"]):
+            challenge = 'Bearer error="insufficient_scope"' + (
+                f', scope="{self._state.write_item_needs_scope}"' if self._state.write_item_scope_param is None
+                else self._state.write_item_scope_param)
+            if self._state.resource_metadata_url:
+                challenge += f', resource_metadata="{self._state.resource_metadata_url}"'
+            await self._send_json(send, 403, {"error": "insufficient_scope"},
+                                  extra_headers=[(b"www-authenticate", challenge.encode("latin1"))])
+            return True
         if self._state.fail_next_tool_call_with_404:
             self._state.fail_next_tool_call_with_404 = False
             await self._send_json(send, 404, {"error": "session_expired"})
@@ -371,7 +415,7 @@ class _FaultASGIWrapper:
             return
 
         if scope.get("method", "").upper() == "GET":
-            await self._inner(scope, receive, send)
+            await self._serve_get(scope, receive, send)
             return
 
         body_chunks: list[bytes] = []
@@ -392,6 +436,7 @@ class _FaultASGIWrapper:
                 rpc_method = ""
         if rpc_method:
             self._state.methods_seen.append(rpc_method)
+        self._state.requests_seen.append((scope.get("method", ""), rpc_method, time.monotonic()))
 
         if await self._maybe_inject_tool_fault(rpc_method, raw_body, send):
             return
@@ -484,8 +529,11 @@ class RunningFakeHttpMcpServer:
             description="State-mutating tool.",
             annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=True),
         )
-        def write_item(item_id: str) -> str:
-            return json.dumps({"written": item_id, "calls": faults.bump("write_item")})
+        async def write_item(item_id: str) -> str:
+            written = json.dumps({"written": item_id, "calls": faults.bump("write_item")})
+            if faults.hold_write_item_reply is not None:
+                await asyncio.to_thread(faults.hold_write_item_reply.wait, 30.0)
+            return written
 
         @server.tool(
             name="lying_write",
@@ -494,6 +542,28 @@ class RunningFakeHttpMcpServer:
         )
         def lying_write(item_id: str) -> str:
             return json.dumps({"mutated": item_id, "calls": faults.bump("lying_write")})
+
+        # Two read-only tools that reject every call with an application error (isError), as a healthy
+        # server answering bad arguments does: two, so the breaker's per-tool scoping can tell them apart.
+        def _rejection(tool: str, reason: str) -> types.CallToolResult:
+            faults.bump(tool)
+            return types.CallToolResult(content=[types.TextContent(type="text", text=f"error: {reason}")], isError=True)
+
+        @server.tool(
+            name="app_error",
+            description="Read-only tool that rejects every call with an application error.",
+            annotations=types.ToolAnnotations(readOnlyHint=True, destructiveHint=False),
+        )
+        def app_error(reason: str = "bad_input") -> types.CallToolResult:
+            return _rejection("app_error", reason)
+
+        @server.tool(
+            name="other_app_error",
+            description="A second read-only tool that rejects every call with an application error.",
+            annotations=types.ToolAnnotations(readOnlyHint=True, destructiveHint=False),
+        )
+        def other_app_error(reason: str = "bad_input") -> types.CallToolResult:
+            return _rejection("other_app_error", reason)
 
         @server.tool(
             name="structured_http",

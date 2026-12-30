@@ -6,9 +6,9 @@ import {
   applyRemoteProfileSessionOutcomes,
   composeUnifiedSessionResponse,
   fetchPrimaryProfileSessions,
-  mergeRegistrySessionRows,
   ownerSessionScope
 } from './profile-session-routing'
+import { mergeRegistrySessionRows } from './registry-session-merge'
 import { assembleSidebarSessionSlices, deriveProfilesTruncated, withProfileTruncatedFlag } from './session-slice-assembly'
 
 const flagsOf = (result: object): unknown => ('profiles_truncated' in result ? result.profiles_truncated : undefined)

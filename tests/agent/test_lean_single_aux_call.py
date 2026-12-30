@@ -15,7 +15,7 @@ from unittest.mock import patch, MagicMock
 
 import pytest
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     ContextCompressor,
     _LEAN_ANCHOR_HEADING,
     _build_anchor_index,
@@ -35,7 +35,7 @@ def _mk_compressor(**overrides):
     )
     kwargs.update(overrides)
     with patch(
-        "agent.context_compressor.get_model_context_length", return_value=100_000
+        "agent.compaction.context_compressor.get_model_context_length", return_value=100_000
     ):
         c = ContextCompressor(**kwargs)
         _ = c.context_length
@@ -93,6 +93,20 @@ SUMMARY_BODY = (
 )
 
 
+def test_branch_and_error_scanners_match_their_patterns():
+    """The ``str.find`` scanners yield exactly ``finditer``'s matches: boundaries, overlaps, cut tails."""
+    import random
+
+    from agent.compaction.anchors import _BRANCH, _ERROR, _branch_matches, _error_matches
+    parts = ["fix/", "feat/", "ent/", "agent/", "docs", "/", "abc", "x" * 59, "Error", "ValueError", "aError",
+             "Exception", "TracebackError", "ENOSPC", "SIGKILL", "_", "9", "é", "ß", " — ", " ", "\n", ":", "y" * 88]
+    rnd = random.Random(11)
+    for _ in range(4000):
+        text = "".join(rnd.choice(parts) for _ in range(rnd.randint(0, 14)))
+        for pattern, scan in ((_BRANCH, _branch_matches), (_ERROR, _error_matches)):
+            assert [m.span() for m in scan(text)] == [m.span() for m in pattern.finditer(text)], repr(text)
+
+
 def test_file_anchors_skip_long_nonmatches_without_losing_paths():
     # Repeated word boundaries used to make a failed search restart at every slash.
     text = 'ab/' * 8192 + 'miss.txt 路径/a.py ../lib/b.ts 路径/a.py x/a.md/y.rs'
@@ -105,7 +119,7 @@ class TestLeanSingleAuxiliaryCall:
         c = _mk_compressor()
         turns = _big_region()
         with patch(
-            "agent.context_compressor.call_llm",
+            "agent.compaction.context_compressor.call_llm",
             return_value=_llm_response(SUMMARY_BODY),
         ) as main_call, patch(
             "agent.auxiliary_client.call_llm",
@@ -121,7 +135,7 @@ class TestLeanSingleAuxiliaryCall:
         c = _mk_compressor()
         turns = _big_region(n_rounds=5)
         with patch(
-            "agent.context_compressor.call_llm",
+            "agent.compaction.context_compressor.call_llm",
             return_value=_llm_response(SUMMARY_BODY),
         ):
             summary = c._generate_summary(turns)
@@ -133,7 +147,7 @@ class TestLeanSingleAuxiliaryCall:
         c = _mk_compressor()
         turns = _big_region(n_rounds=120, tool_chars=6_000)  # ~720K chars raw
         with patch(
-            "agent.context_compressor.call_llm",
+            "agent.compaction.context_compressor.call_llm",
             return_value=_llm_response(SUMMARY_BODY),
         ) as mock_call:
             c._generate_summary(turns)
@@ -167,7 +181,7 @@ class TestSampledSummaryInput:
         c = _mk_compressor(tail_mode="legacy")
         turns = _big_region(n_rounds=120, tool_chars=6_000)
         with patch(
-            "agent.context_compressor.call_llm",
+            "agent.compaction.context_compressor.call_llm",
             return_value=_llm_response("## Historical Task Snapshot\nNone."),
         ) as mock_call:
             c._generate_summary(turns)

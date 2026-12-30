@@ -13,7 +13,7 @@ import pytest
 
 import approval.gate as approval_module
 from approval import context as approval_context
-from approval.detection.patterns import detect_dangerous_command
+from approval.detection.patterns import detect_content_rule_keys, detect_dangerous_command
 from approval.gate import check_all_command_guards
 from hermes_constants import get_hermes_home
 
@@ -106,7 +106,7 @@ def _manual_clean_state(monkeypatch):
     "echo \"it's > here\"; echo x > 'docs/AGENTS.md'",
 ])
 def test_shell_write_to_an_instruction_file_asks(cmd):
-    assert detect_dangerous_command(cmd) == (True, RULE, RULE)
+    assert detect_dangerous_command(cmd)[0] and detect_content_rule_keys(cmd) == [RULE]
 
 
 @pytest.mark.parametrize("cmd", [
@@ -163,7 +163,7 @@ def test_shell_write_to_an_instruction_file_asks(cmd):
     "sudo cp /tmp/AGENTS.md ./",
 ])
 def test_a_copy_into_a_directory_or_an_output_option_asks(cmd):
-    assert detect_dangerous_command(cmd) == (True, RULE, RULE)
+    assert detect_dangerous_command(cmd)[0] and detect_content_rule_keys(cmd) == [RULE]
 
 
 @pytest.mark.parametrize("cmd", [
@@ -287,6 +287,16 @@ def test_an_approved_first_rule_does_not_cover_the_instruction_file_write(write,
     assert check_all_command_guards(combined, "local", approval_callback=deny)["approved"] is False
     deny.assert_called_once()
     assert deny.call_args[0][1] == RULE
+
+
+def test_a_saved_answer_for_the_write_does_not_cover_another_rule(monkeypatch):
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    session = MagicMock(return_value="session")
+    assert check_all_command_guards("cp /tmp/x.md AGENTS.md", "local", approval_callback=session)["approved"]
+    deny = MagicMock(return_value="deny")
+    combined = "cp /tmp/x.md AGENTS.md && bash -c 'ls'"
+    assert check_all_command_guards(combined, "local", approval_callback=deny)["approved"] is False
+    assert deny.call_args[0][1] == detect_dangerous_command("bash -c 'ls'")[1]
 
 
 def test_a_cron_run_with_another_rule_allowed_still_refuses_the_write(monkeypatch):

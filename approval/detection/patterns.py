@@ -1874,13 +1874,13 @@ def _output_option_write_findings(command: str):
                 return
 
 
-def _write_target_findings(command: str, only: frozenset[str] | None):
-    """The rules that parse what a command writes; of them only the instruction-file rule is a content rule."""
-    if only is None:
-        yield from _output_option_write_findings(command)
+def _instruction_file_findings(variants: list[str], only: frozenset[str] | None):
+    """The instruction-file rule over all variants. It comes last: consent for it is asked wherever it falls
+    (a content rule), while as the first match its saved answer would hide a `bash -c` in the same command."""
     if only is None or INSTRUCTION_FILE_WRITE_DESCRIPTION in only:
         from approval.detection.instruction_files import instruction_file_write_findings  # health: allow PLC0415 -- that module builds on this module's shell parser
-        yield from instruction_file_write_findings(command)
+        for variant in variants:
+            yield from instruction_file_write_findings(variant)
 
 
 def _execution_flag_findings_both_reads(command: str):
@@ -1907,6 +1907,7 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         (pattern_re, description) for pattern_re, description in DANGEROUS_PATTERNS_COMPILED if description in only
     ]
     capped: list[str] = []
+    variants: list[str] = []
     for command_variant in _command_detection_variants(command, capped=capped):
         command_lower = _lower_preserving_flags(command_variant)
         masked_lower: str | None = None
@@ -1928,13 +1929,16 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
                     yield description
             elif pattern_re.search(command_lower):
                 yield description
-        yield from _write_target_findings(command_variant, only)
+        if only is None:
+            yield from _output_option_write_findings(command_variant)
+        variants.append(command_variant)
     if capped and only is None:
         yield _PARSER_LIMIT_DESCRIPTION
     if only is not None:
         # The variation-selector check is a content rule too, so the content-only scan keeps it.
         if _INVISIBLE_UNICODE_DESCRIPTION in only and _HIDDEN_VARIATION_SELECTOR_RE.search(command):
             yield _INVISIBLE_UNICODE_DESCRIPTION
+        yield from _instruction_file_findings(variants, only)
         return
     for description, _ in _execution_flag_findings_both_reads(command):
         yield description
@@ -1942,6 +1946,7 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         yield _GATEWAY_LIFECYCLE_SPLICE_DESCRIPTION
     if _HIDDEN_VARIATION_SELECTOR_RE.search(command):
         yield _INVISIBLE_UNICODE_DESCRIPTION
+    yield from _instruction_file_findings(variants, only)
 
 
 def detect_dangerous_command(command: str) -> tuple:

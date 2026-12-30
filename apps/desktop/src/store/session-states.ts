@@ -97,6 +97,7 @@ import {
 import { $sessionsWaitingOnCard, sessionNeedsInput } from './session-card-wait'
 import { $focusedStoredSessionId, frontMainIfSelected, portalMainCopyIsOpen, TILE_PANE_PREFIX } from './session-focus'
 import { turnHasReply, withNoReplyNotice } from './session-no-reply'
+import { noteUserSessionOpen } from './session-open-intent'
 import { assertSessionOwnerResolved } from './session-owner-resolution'
 import {
   isSessionOwnerRoute,
@@ -2219,37 +2220,29 @@ export function focusWorkspaceOwnerSessionTile(
       try {
         return isStaleTile(tile)
       } catch {
-        // A throwing probe must not break the click path — keep the tile.
         return false
       }
     })
-
     for (const tile of stale) {
       discardSessionTile(tile.storedSessionId)
     }
-
     owned = allOwned.filter(tile => !stale.includes(tile))
   }
-
-  // `onlyStoredIds`: the sessions this call may front (Bot Mode passes the
-  // canonical chat's registry id + lineage tip). Other tabs in the owner's
-  // zone stay open; they are simply not what the caller asked for.
   if (onlyStoredIds) {
     owned = owned.filter(tile => onlyStoredIds.includes(tile.storedSessionId))
   }
-
   if (owned.length === 0) {
     return null
   }
-
-  // Most recent first, so the fallback (no remembered pane) is the newest tab.
   const paneIds = owned.map(tile => `${TILE_PANE_PREFIX}${tile.storedSessionId}`).reverse()
   const paneId = resolveRememberedActivePane(workspaceScopeKey('bots', workspaceOwnerKey), paneIds) ?? paneIds[0]
   const storedSessionId = paneId.slice(TILE_PANE_PREFIX.length)
-
-  return focusOpenSession(storedSessionId, { workspaceMode: 'bots', workspaceOwnerKey }) === 'tile'
-    ? storedSessionId
-    : null
+  if (focusOpenSession(storedSessionId, { workspaceMode: 'bots', workspaceOwnerKey }) !== 'tile') {
+    return null
+  }
+  // Fronting an already-open Bot Chat bypasses openSession; record once fronted so the narrow drawer folds (#178720).
+  noteUserSessionOpen()
+  return storedSessionId
 }
 
 /** Does a sidebar click still need to navigate after `focusOpenSession`? A miss

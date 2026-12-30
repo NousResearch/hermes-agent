@@ -330,8 +330,10 @@ def register(ctx) -> None:
         name="sms", label="SMS (Twilio)", adapter_factory=SmsAdapter,
         dashboard_description="Send and receive text messages via Twilio.",
         docs_url="https://www.twilio.com/console",
-        dashboard_env_vars=("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN"),
-        dashboard_required_env=("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN"),
+        dashboard_env_vars=("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_PHONE_NUMBER", "SMS_WEBHOOK_URL"),
+        # The phone number is always fatal, so the card asks for it; the webhook URL is only fatal
+        # without SMS_INSECURE_NO_SIGNATURE, so leaving it empty must stay saveable.
+        dashboard_required_env=("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_PHONE_NUMBER"),
         check_fn=check_sms_requirements, is_connected=_is_connected,
         required_env=["TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_PHONE_NUMBER"],
         install_hint="pip install aiohttp", cron_deliver_env_var="SMS_HOME_CHANNEL",

@@ -173,6 +173,16 @@ def surface_turn_note(agent):
     return agent_surface_note(committed, agent) if committed else ''
 
 
+def restore_tools_and_note(agent, pin):
+    """Restore the chat's saved tools, then write the armed surface note again if it changed: it was written
+    from the tools this agent was built with, and may name one the saved array leaves waiting for compaction."""
+    from agent.tool_snapshot import restore_agent_tool_prefix
+    armed = surface_turn_note(agent)
+    restore_agent_tool_prefix(agent, pin)
+    if armed and (note := surface_turn_note(agent)) != armed:
+        agent._gateway_turn_context_notes = agent._gateway_turn_context_notes.replace(armed, note).strip()
+
+
 def arm_surface_turn(agent, notes=(), voice_turn=False, spoken_reply=False):
     """Project the executing admission's surface onto the agent's one-turn inputs, the same way in
     process and in a managed worker: the ``auxiliary.voice_chat`` marker, the spoken-reply marker

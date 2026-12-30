@@ -928,10 +928,12 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
     except Exception as exc:
         logger.exception("codex app-server turn failed")
         _close_codex_session(agent)
+        # A failed thread start lands here, not in the session's own error formatter: same masking as there.
+        detail = redact_sensitive_text(str(exc), force=True, redact_url_credentials=True)
         return _turn_result(
             _consume_user_interrupt(agent), messages, api_calls=0, completed=False,
-            error=str(exc) or type(exc).__name__,
-            final_response=f"Codex app-server turn failed: {exc}. Fall back to default runtime with `/model --runtime auto`.",
+            error=detail or type(exc).__name__,
+            final_response=f"Codex app-server turn failed: {detail}. Fall back to default runtime with `/model --runtime auto`.",
         )
     interrupt = _consume_user_interrupt(agent, turn.interrupted)
     # Wedged client (turn deadline blown, OAuth refresh died, subprocess exited): retire it. Post-tool

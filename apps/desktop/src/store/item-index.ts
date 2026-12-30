@@ -46,6 +46,7 @@ import {
   sessionMarker
 } from '@/app/artifacts/item-index-snapshot'
 import { getSessionMessages, listAllProfileSessions } from '@/hermes'
+import { libraryExcludedSessionSourceIds } from '@/lib/session-source'
 import { readJson, readKey, writeJson, writeKey } from '@/lib/storage'
 import type { SessionInfo, SessionMessage } from '@/types/hermes'
 
@@ -55,7 +56,9 @@ import {
   captureSessionTombstoneGenerations,
   tombstoneLifecycleChanged
 } from './session-removal'
-/** The recent chats the index follows (Figma 1163:17707: "Data: 30 latest chats"). */
+/** The recent chats the index follows (Figma 1163:17707: "Data: 30 latest chats").
+ *  Chat sources only: cron/kanban/one-shot/messaging rows are not conversations
+ *  and, being always newest, would fill the window and evict real chats. */
 export const INDEXED_CHAT_WINDOW = 30
 
 export const MAX_STORED_OWNERS = 3
@@ -588,7 +591,9 @@ async function runRefresh(owner: string): Promise<void> {
   setOwner(owner, { refreshing: true })
 
   try {
-    const list = await listAllProfileSessions(INDEXED_CHAT_WINDOW, 1)
+    const list = await listAllProfileSessions(INDEXED_CHAT_WINDOW, 1, 'exclude', 'recent', 'all', {
+      excludeSources: libraryExcludedSessionSourceIds()
+    })
 
     if (!stillOwner()) {
       return

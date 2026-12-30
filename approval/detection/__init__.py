@@ -7,6 +7,7 @@
 - ``shell_heredoc``: heredoc masking for shell-command scanners.
 - ``quoted_newlines``: quote-aware newline masking.
 - ``ansi_c``: rewrites bash/zsh ANSI-C quoting into plain single quotes.
+- ``awk_commands``: the shell commands an inline awk program runs.
 - ``env_split``: the GNU ``env -S`` projection.
 - ``deny_projection``: the executable projections the ``approvals.deny`` matcher reads.
 - ``home_fold``: folds the user home and ``HERMES_HOME`` to ``~/`` and ``~/.hermes/``.

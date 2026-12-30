@@ -20,6 +20,7 @@ import itertools
 import os
 import re
 
+from approval.detection.awk_commands import awk_shell_commands
 from approval.detection.ansi_c import expand_ansi_c_quotes
 from approval.detection.env_split import _env_split_payload
 from approval.detection.parser_budget import _scan_shell
@@ -495,11 +496,19 @@ def _su_payloads(command: str, script: bool = False):
         yield payload
 
 
+def _awk_payloads(command: str):
+    yield from filter(None, awk_shell_commands((_shell_segment_tokens(command, 0) or [])[1:]))
+
+
 # Carrier name -> reader of one bounded command, yielding what that command runs.
 _CARRIER_READERS = {
+    "awk": _awk_payloads,
     "env": _env_payloads,
     "find": _find_action_payloads,
+    "gawk": _awk_payloads,
     "gfind": _find_action_payloads,
+    "mawk": _awk_payloads,
+    "nawk": _awk_payloads,
     "runuser": _su_payloads,
     "script": functools.partial(_su_payloads, script=True),
     "su": _su_payloads,
@@ -508,8 +517,8 @@ _CARRIER_READERS = {
 
 
 def _carried_payloads(command: str):
-    """Literal command strings that env -S, su -c, runuser -c, script -c, watch or a shell -c would run, and the
-    argv of each find action."""
+    """Literal command strings that env -S, su -c, runuser -c, script -c, watch, an awk program or a shell -c would run,
+    and the argv of each find action."""
     from approval.detection.patterns import (
         _deobfuscate_shell_word_for_detection, _execution_flag_findings, _iter_shell_command_word_spans,
         _iter_top_level_shell_segments, _shell_command_segment,

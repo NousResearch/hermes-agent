@@ -1911,9 +1911,8 @@ class CLITuiMixin:
         )
         kb.add('escape', filter=_stash_panel_filter, eager=True)(self._tui_handle_stash_panel_close)
         kb.add('tab', eager=True)(self._tui_handle_tab)
-        # Right on the empty composer takes the painted next-prompt suggestion; otherwise it moves the caret.
         kb.add('right', filter=Condition(lambda: prompt_suggestion.painted_suggestion(self) is not None))(
-            lambda event: prompt_suggestion.accept(self, event.current_buffer))
+            lambda event: prompt_suggestion.accept_or_right(self, event.current_buffer))
 
     def _tui_bind_overlay_navigation(self, kb) -> None:
         """Clarify / approval / slash-confirm / model picker / command palette navigation keys."""
@@ -2199,6 +2198,7 @@ class CLITuiMixin:
                 return Transformation(fragments=ti.fragments)
 
         input_area.control.input_processors.append(_PlaceholderProcessor(self._tui_placeholder_text))
+        self._input_area = input_area  # prompt_suggestion needs the live area to tell a draft from empty
         return input_area
 
     def _tui_set_base_style(self):

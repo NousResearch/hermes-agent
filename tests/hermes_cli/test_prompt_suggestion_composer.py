@@ -46,8 +46,7 @@ def _drive(cli, script):
     from prompt_toolkit.layout import Layout
     from prompt_toolkit.output import DummyOutput
 
-    editor = cli._tui_build_input_area()
-    cli._input_area = editor
+    editor = cli._tui_build_input_area()  # wires cli._input_area itself, as the real CLI does
 
     async def run():
         with create_pipe_input() as pipe:
@@ -156,3 +155,10 @@ def test_without_a_gateway_session_nothing_is_painted(cli, monkeypatch):
     monkeypatch.setattr(gateway_tools_notify, "gateway_store", lambda _cli: None)
     assert prompt_suggestion.painted_suggestion(cli) is None
     assert SUGGESTED not in cli._tui_placeholder_text()
+
+
+def test_the_built_composer_alone_tells_a_draft_from_an_empty_one(cli):
+    editor = cli._tui_build_input_area()  # no test-side _input_area wiring: the builder must do it
+    assert prompt_suggestion.painted_suggestion(cli) == SUGGESTED
+    editor.buffer.text = "draft"
+    assert prompt_suggestion.painted_suggestion(cli) is None

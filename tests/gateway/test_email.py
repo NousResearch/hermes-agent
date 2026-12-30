@@ -39,80 +39,93 @@ class TestConfigEnvOverrides(unittest.TestCase):
         self.assertIsNotNone(home)
         self.assertEqual(home.chat_id, "user@test.com")
 
-    def test_smtp_credentials_without_send_only_do_not_activate(self):
-        """Three SMTP credentials without EMAIL_MODE=send_only must not enable Email."""
-        from gateway.config import Platform, load_gateway_config
-        env = {
-            "EMAIL_ADDRESS": "hermes@test.com",
-            "EMAIL_PASSWORD": "secret",
-            "EMAIL_SMTP_HOST": "smtp.test.com",
-            "EMAIL_IMAP_HOST": "",
-            "EMAIL_MODE": "",
+
+def _clear_platform_disable_env(monkeypatch):
+    """Hosted runners stamp GATEWAY_RELAY_URL, which disables direct platforms
+    during config loading. These vars are not in the suite env filter."""
+    monkeypatch.delenv("GATEWAY_RELAY_URL", raising=False)
+    monkeypatch.delenv("GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS", raising=False)
+
+
+def test_smtp_credentials_without_send_only_do_not_activate(monkeypatch):
+    """Three SMTP credentials without EMAIL_MODE=send_only must not enable Email."""
+    from gateway.config import Platform, load_gateway_config
+    _clear_platform_disable_env(monkeypatch)
+    env = {
+        "EMAIL_ADDRESS": "hermes@test.com",
+        "EMAIL_PASSWORD": "secret",
+        "EMAIL_SMTP_HOST": "smtp.test.com",
+        "EMAIL_IMAP_HOST": "",
+        "EMAIL_MODE": "",
+    }
+    with patch.dict(os.environ, env, clear=False):
+        config = load_gateway_config()
+    email_cfg = config.platforms.get(Platform.EMAIL)
+    assert email_cfg is None or not email_cfg.enabled
+
+
+def test_send_only_env_activation_delivers_over_smtp(monkeypatch):
+    """SMTP credentials plus EMAIL_MODE=send_only enable Email through the
+    config loader and deliver outbound mail over a fake SMTP transport."""
+    import asyncio
+    from gateway.config import Platform, load_gateway_config
+    from plugins.platforms.email.adapter import EmailAdapter
+
+    _clear_platform_disable_env(monkeypatch)
+    env = {
+        "EMAIL_ADDRESS": "hermes@test.com",
+        "EMAIL_PASSWORD": "secret",
+        "EMAIL_SMTP_HOST": "smtp.test.com",
+        "EMAIL_IMAP_HOST": "",
+        "EMAIL_MODE": "send_only",
+        "EMAIL_SMTP_PORT": "587",
+    }
+    with patch.dict(os.environ, env, clear=False):
+        config = load_gateway_config()
+        email_cfg = config.platforms[Platform.EMAIL]
+        assert email_cfg.enabled
+        adapter = EmailAdapter(email_cfg)
+
+        mock_server = MagicMock()
+        with patch("imaplib.IMAP4_SSL") as mock_imap, \
+             patch("smtplib.SMTP", return_value=mock_server):
+            connected = asyncio.run(adapter.connect())
+            result = asyncio.run(adapter.send("user@test.com", "hello from send-only"))
+
+    assert connected
+    mock_imap.assert_not_called()
+    assert adapter._running
+    assert adapter._poll_task is None
+    assert result.success
+    mock_server.login.assert_called()
+    mock_server.send_message.assert_called()
+    sent = mock_server.send_message.call_args[0][0]
+    assert sent["To"] == "user@test.com"
+
+
+def test_send_only_preserves_yaml_imap_host(monkeypatch):
+    """A YAML IMAP host must survive env seeding when EMAIL_IMAP_HOST is blank."""
+    from gateway.config import GatewayConfig, Platform, PlatformConfig, _apply_env_overrides
+    _clear_platform_disable_env(monkeypatch)
+    env = {
+        "EMAIL_ADDRESS": "hermes@test.com",
+        "EMAIL_PASSWORD": "secret",
+        "EMAIL_SMTP_HOST": "smtp.test.com",
+        "EMAIL_IMAP_HOST": "",
+        "EMAIL_MODE": "send_only",
+    }
+    config = GatewayConfig(
+        platforms={
+            Platform.EMAIL: PlatformConfig(
+                enabled=True,
+                extra={"imap_host": "imap.from.yaml", "mode": "send_only"},
+            ),
         }
-        with patch.dict(os.environ, env, clear=False):
-            config = load_gateway_config()
-        email_cfg = config.platforms.get(Platform.EMAIL)
-        self.assertTrue(email_cfg is None or not email_cfg.enabled)
-
-    def test_send_only_env_activation_delivers_over_smtp(self):
-        """SMTP credentials plus EMAIL_MODE=send_only enable Email through the
-        config loader and deliver outbound mail over a fake SMTP transport."""
-        import asyncio
-        from gateway.config import Platform, load_gateway_config
-        from plugins.platforms.email.adapter import EmailAdapter
-
-        env = {
-            "EMAIL_ADDRESS": "hermes@test.com",
-            "EMAIL_PASSWORD": "secret",
-            "EMAIL_SMTP_HOST": "smtp.test.com",
-            "EMAIL_IMAP_HOST": "",
-            "EMAIL_MODE": "send_only",
-            "EMAIL_SMTP_PORT": "587",
-        }
-        with patch.dict(os.environ, env, clear=False):
-            config = load_gateway_config()
-            email_cfg = config.platforms[Platform.EMAIL]
-            self.assertTrue(email_cfg.enabled)
-            adapter = EmailAdapter(email_cfg)
-
-            mock_server = MagicMock()
-            with patch("imaplib.IMAP4_SSL") as mock_imap, \
-                 patch("smtplib.SMTP", return_value=mock_server):
-                connected = asyncio.run(adapter.connect())
-                result = asyncio.run(adapter.send("user@test.com", "hello from send-only"))
-
-        self.assertTrue(connected)
-        mock_imap.assert_not_called()
-        self.assertTrue(adapter._running)
-        self.assertIsNone(adapter._poll_task)
-        self.assertTrue(result.success)
-        mock_server.login.assert_called()
-        mock_server.send_message.assert_called()
-        sent = mock_server.send_message.call_args[0][0]
-        self.assertEqual(sent["To"], "user@test.com")
-
-    def test_send_only_preserves_yaml_imap_host(self):
-        """A YAML IMAP host must survive env seeding when EMAIL_IMAP_HOST is blank."""
-        from gateway.config import GatewayConfig, Platform, PlatformConfig, _apply_env_overrides
-        env = {
-            "EMAIL_ADDRESS": "hermes@test.com",
-            "EMAIL_PASSWORD": "secret",
-            "EMAIL_SMTP_HOST": "smtp.test.com",
-            "EMAIL_IMAP_HOST": "",
-            "EMAIL_MODE": "send_only",
-        }
-        config = GatewayConfig(
-            platforms={
-                Platform.EMAIL: PlatformConfig(
-                    enabled=True,
-                    extra={"imap_host": "imap.from.yaml", "mode": "send_only"},
-                ),
-            }
-        )
-        with patch.dict(os.environ, env, clear=False):
-            _apply_env_overrides(config)
-        self.assertEqual(config.platforms[Platform.EMAIL].extra.get("imap_host"), "imap.from.yaml")
-        self.assertTrue(config.platforms[Platform.EMAIL].enabled)
+    )
+    with patch.dict(os.environ, env, clear=False):
+        _apply_env_overrides(config)
+    assert config.platforms[Platform.EMAIL].extra.get("imap_host") == "imap.from.yaml"
+    assert config.platforms[Platform.EMAIL].enabled
 
 
 class TestCheckRequirements(unittest.TestCase):

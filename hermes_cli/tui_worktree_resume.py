@@ -219,7 +219,7 @@ def _rebuild(repo_root: str, tree: Path, branch: str, git: str, env, start: str)
         logger.warning("could not recreate worktree %s: %s", tree, result.stderr.strip())
         return None
     try:
-        _copy_worktree_includes(start, staging)
+        _copy_worktree_includes(start, staging, repo_root)
         moved = _git(["worktree", "move", str(staging), str(tree)], repo_root, timeout=60,
                      stdin=subprocess.DEVNULL, env=env, executable=git)
         error = moved.stderr.strip() if moved.returncode != 0 else None

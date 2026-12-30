@@ -448,7 +448,15 @@ def _resolve_staged_renames_for_revert(
     top = Path(_git_ok(cwd, ["rev-parse", "--show-toplevel"]).strip() or cwd)
     out: list[tuple[str, bool]] = []
     for dest, src in matched:
-        recreate_protected = src.lower() != dest.lower() and (top / src).exists()
+        src_path = top / src
+        dest_path = top / dest
+        if not src_path.exists() and not src_path.is_symlink():
+            recreate_protected = False
+        else:
+            try:
+                recreate_protected = not os.path.samefile(src_path, dest_path)
+            except OSError:
+                recreate_protected = True
         out.append((src, recreate_protected))
     return out
 

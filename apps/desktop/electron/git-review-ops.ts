@@ -657,15 +657,23 @@ async function resolveStagedRenamesForRevert(
   const out: Array<{ recreateProtected: boolean; src: string }> = []
 
   for (const { dest, src } of matched) {
+    const srcPath = path.join(top, src)
+    const destPath = path.join(top, dest)
     let recreateProtected = false
 
-    if (src.toLowerCase() !== dest.toLowerCase()) {
+    try {
+      const srcStat = await fs.lstat(srcPath)
+
       try {
-        await fs.access(path.join(top, src))
-        recreateProtected = true
+        const destStat = await fs.lstat(destPath)
+        const sameInode = srcStat.dev === destStat.dev && srcStat.ino === destStat.ino && srcStat.ino !== 0
+
+        recreateProtected = !sameInode
       } catch {
-        recreateProtected = false
+        recreateProtected = true
       }
+    } catch {
+      recreateProtected = false
     }
 
     out.push({ recreateProtected, src })

@@ -301,6 +301,15 @@ def test_revert_restores_both_ends_of_a_staged_rename_and_preserves_recreated_so
     assert (repo / "a.txt").read_text(encoding="utf-8") == "recreated\n"
     assert _staged_names(repo) == []
 
+    # On a case-sensitive filesystem, recreating a case-differing source must also be preserved.
+    _git(repo, "checkout", "HEAD", "--", "a.txt")
+    _git(repo, "mv", "a.txt", "A.txt")
+    if not (repo / "a.txt").exists():
+        (repo / "a.txt").write_text("case-recreated\n", encoding="utf-8")
+        client.post("/api/git/review/revert", json={"path": str(repo), "file": "A.txt"}).raise_for_status()
+        assert not (repo / "A.txt").exists()
+        assert (repo / "a.txt").read_text(encoding="utf-8") == "case-recreated\n"
+
 
 def test_revert_all_refuses_while_merge_or_sequencer_is_in_progress(client, repo):
     (repo / "incoming.txt").write_text("theirs\n", encoding="utf-8")

@@ -1212,6 +1212,16 @@ test('revert restores both ends of a staged rename without overwriting a recreat
   assert.ok(!fs.existsSync(path.join(dir, 'renamed.txt')))
   assert.equal(fs.readFileSync(path.join(dir, 'tracked.txt'), 'utf8'), 'recreated\n')
   assert.deepEqual(revertStatus(dir), [' M tracked.txt'])
+
+  // On a case-sensitive filesystem, recreating a case-differing source must also be preserved.
+  await reviewRevert(dir, 'tracked.txt', 'git')
+  execFileSync('git', ['mv', 'tracked.txt', 'Tracked.txt'], { cwd: dir })
+  if (!fs.existsSync(path.join(dir, 'tracked.txt'))) {
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'case-recreated\n')
+    await reviewRevert(dir, 'Tracked.txt', 'git')
+    assert.ok(!fs.existsSync(path.join(dir, 'Tracked.txt')))
+    assert.equal(fs.readFileSync(path.join(dir, 'tracked.txt'), 'utf8'), 'case-recreated\n')
+  }
 })
 
 test('revert all refuses when a merge or sequencer operation is in progress', async () => {

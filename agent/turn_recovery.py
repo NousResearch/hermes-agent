@@ -829,10 +829,8 @@ def recover_after_classification(
         _retry.oauth_1m_beta_retry_attempted = True
         if not getattr(agent, "_oauth_1m_beta_disabled", False):
             agent._oauth_1m_beta_disabled = True
-            try:
-                agent._anthropic_client.close()
-            except Exception:
-                pass
+            from agent.client_lifecycle import retire_anthropic_client
+            retire_anthropic_client(agent, getattr(agent, "_anthropic_client", None))
             agent._rebuild_anthropic_client()
             _vlines(agent, "🔕 OAuth subscription doesn't support the 1M-context beta — disabled for this session and retrying...")
             return True, recovered_with_pool

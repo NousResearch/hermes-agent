@@ -238,3 +238,48 @@ def test_a_relayed_connect_failure_401_is_not_a_rejected_key(monkeypatch):
     with pytest.raises(Exception, match="connection attempts failed"):
         warmer._send(run)
     assert len(sent) == 1 and agent._anthropic_api_key == ARMED
+
+
+def test_rotation_while_warmer_holds_client_defers_close(monkeypatch):
+    """#180014: Rotating the Anthropic client while the warmer holds a borrowed ``with_options()`` copy
+    must defer closing the old transport until the in-flight send finishes, then close it."""
+    import threading
+
+    agent = _agent()
+    old_client = agent._anthropic_client
+    warmer, run = _armed(agent)
+
+    real_send = httpx.Client.send
+    sending = threading.Event()
+    rotated = threading.Event()
+
+    def send_with_rotation(client, request, **kwargs):
+        if client.is_closed:
+            raise RuntimeError("Cannot send a request, as the client has been closed.")
+        sending.set()
+        assert rotated.wait(5)
+        if client.is_closed:
+            raise RuntimeError("Cannot send a request, as the client has been closed.")
+        return httpx.Response(200, request=request, json={
+            "id": "msg_warm", "type": "message", "role": "assistant", "model": "claude-test",
+            "content": [{"type": "text", "text": "."}], "stop_reason": "max_tokens", "stop_sequence": None,
+            "usage": {"input_tokens": 3, "output_tokens": 1, "cache_read_input_tokens": 5000}})
+
+    monkeypatch.setattr(httpx.Client, "send", send_with_rotation)
+    assert real_send is not None
+
+    def rotate():
+        assert sending.wait(5)
+        assert agent._adopt_anthropic_token(RENEWED) is True
+        assert not old_client.is_closed()
+        rotated.set()
+
+    t = threading.Thread(target=rotate)
+    t.start()
+    reply = warmer._send(run)
+    t.join(5)
+
+    assert reply.usage.cache_read_input_tokens == 5000
+    assert old_client.is_closed()
+    assert agent._anthropic_client is not old_client
+    assert not agent._anthropic_client.is_closed()

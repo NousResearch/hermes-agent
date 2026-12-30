@@ -488,7 +488,7 @@ def _managed_provider_active(provider: dict, config: dict, managed_feature: str,
             current = cfg_get(config, section, key)
             if current == NOUS_MANAGED_PROVIDER or is_truthy_value(cfg_get(config, section, "use_gateway")):
                 return True
-            # An unset stt.provider runs the managed route whenever it is managed (signed in).
+            # An unset stt.provider reads as managed only where the local model can never run.
             if section == "stt" and not current:
                 return True
             # Browser is the one category runtime auto-detects: with no stored selection a managed
@@ -519,8 +519,8 @@ def _imagegen_backend_active(provider: dict, config: dict) -> bool:
 
 
 def _unset_stt_row(config: dict) -> str:
-    """The row an unset ``stt.provider`` runs: the managed (Nous) row when the signed-in account
-    serves it, else Local Whisper (an API key alone never selects a paid row)."""
+    """The row an unset ``stt.provider`` runs: Local transcription, or the managed (Nous) row
+    on a machine where that can never run (an API key alone never selects a paid row)."""
     from hermes_cli.tools_config import get_nous_subscription_features
 
     return "nous" if get_nous_subscription_features(config).features["stt"].managed_by_nous else "local"

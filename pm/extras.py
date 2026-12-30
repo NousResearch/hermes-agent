@@ -31,8 +31,8 @@ ANCHORS: dict[str, str | tuple[str, ...]] = {
     "kittentts": ("kittentts", "soundfile"),
     "piper": "piper",
     "tts-premium": "elevenlabs",
-    "voice": "faster_whisper",
-    "stt-whisper": "faster_whisper",
+    "voice": ("sounddevice", "numpy"),
+    "whisper": "faster_whisper",
     "audio-io": ("sounddevice", "numpy"),
     "silk": "pilk",
     "wake": "pyopen_wakeword",
@@ -479,6 +479,22 @@ _NEVER_CARRIED = frozenset({"messaging", "voice", "wake", "matrix-libolm"})
 _FORMER_ANCHORS = {"matrix-e2ee": ANCHORS["matrix-libolm"]}
 
 
+def _unused_whisper() -> frozenset[str]:
+    """``{"whisper"}`` unless some home's config runs Whisper.
+
+    Every voice user's old environment holds faster-whisper, the default engine until TinyASR replaced it,
+    so finding it there says nothing about who wants it. An unreadable config keeps it.
+    """
+    from pm.plugins_state import dependency_homes, read_home_selection
+    from speech.transcription.languages import needs_whisper
+
+    try:
+        used = any(needs_whisper(read_home_selection(home) or {}) for home in dependency_homes())
+    except ValueError:
+        return frozenset()
+    return frozenset() if used else frozenset({"whisper"})
+
+
 def _held_in(tree: Path, extra: str, recorded: Collection[str] = ()) -> bool:
     """Does this site-packages hold *extra*, under its current packages or its former ones?
 
@@ -502,7 +518,7 @@ def legacy_selection(project_root: Path) -> list[str]:
     root = Path(project_root)
     trees = _pre_pm_site_packages(root)
     # The old venv is never deleted, so this scan repeats for any data root without facts.
-    refused = declined_extras(root)
+    refused = declined_extras(root) | _unused_whisper()
     carried = sorted(
         # An umbrella extra shares its anchor with one member; carrying it
         # would install every sibling the user never chose.
@@ -601,7 +617,7 @@ def committed_generation_extras(project_root: Path) -> list[str]:
         return []
     trees = [tree for tree in (site_packages(venv), *venv.glob("lib/python*/site-packages")) if tree.is_dir()]
     held = _covered_extras(root, fact["extras"])
-    refused = declined_extras(root)
+    refused = declined_extras(root) | _unused_whisper()
     return sorted(
         extra for extra in ANCHORS if extra not in _NEVER_CARRIED and _canonical(extra) not in held
         and extra not in refused

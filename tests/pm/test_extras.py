@@ -142,8 +142,7 @@ def test_faster_whisper_targets_are_gated(monkeypatch):
     An extra whose anchor can never import there must be refused up front: without the gate,
     ensure_import rebuilt the whole dependency environment and still failed the anchor — on every
     status probe, forever. ``voice`` is deliberately NOT gated (its sounddevice/numpy are
-    installable on those targets; see the selection test above), so the lazy STT path asks for
-    ``stt-whisper``, the extra that carries only faster-whisper.
+    installable on those targets; see the selection test above); Whisper has its own extra.
     """
     monkeypatch.setattr(extras, "_PLATFORM_GATES", None)
     targets = {
@@ -155,7 +154,7 @@ def test_faster_whisper_targets_are_gated(monkeypatch):
                       "platform_machine": "x86_64", "os_name": "posix"},
     }
     supported = {
-        target: extras.extra_supported("stt-whisper", environment=environment,
+        target: extras.extra_supported("whisper", environment=environment,
                                        importable=lambda _: False)
         for target, environment in targets.items()
     }

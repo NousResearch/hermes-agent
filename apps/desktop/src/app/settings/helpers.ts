@@ -254,7 +254,7 @@ export function inferFieldSchema(value: unknown): ConfigFieldSchema {
 }
 
 // Rows a page draws even while the key is unset. `stt.provider` has no seeded default (unset =
-// autodetect, Local Whisper first), so neither the schema nor the config names it on a fresh agent,
+// autodetect, Local transcription first), so neither the schema nor the config names it on a fresh agent,
 // and the page lost its only provider picker.
 const UNSET_FIELD_SCHEMAS: Record<string, ConfigFieldSchema> = { 'stt.provider': { type: 'select' } }
 

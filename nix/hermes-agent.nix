@@ -171,6 +171,7 @@ let
     hermesNpmLib.nodejs
     pmPackages.ripgrep
     pmPackages.ffmpeg
+    pmPackages.hermes-asr
     git
     openssh
   ]

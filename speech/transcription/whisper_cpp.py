@@ -38,6 +38,13 @@ def _file_signature(path: Path, digest: str) -> tuple | None:
     return (digest, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
 
 
+def supported() -> bool:
+    """Is this a machine whose Whisper is whisper.cpp (Windows ARM64)?"""
+    from pm.registry import get_package
+    from pm.store import current_target
+    return get_package("whispercpp-cpu").missing_reason(current_target()) is None
+
+
 def whisper_cpp_command() -> str | None:
     import pm
 

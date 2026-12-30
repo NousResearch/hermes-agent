@@ -467,7 +467,7 @@ def _migrate_to_14(config: dict[str, Any], results: dict[str, Any], quiet: bool)
             target["model"] = legacy_model
 
     if provider in {"local", "local_command"}:
-        # An OpenAI model name is dropped; the local section already defaults to "base".
+        # An OpenAI model name is dropped; the local section has its own default.
         if isinstance(legacy_model, str) and legacy_model in _LOCAL_WHISPER_MODELS:
             _place("local")
     else:
@@ -1191,6 +1191,19 @@ def _migrate_to_66(config: dict[str, Any], results: dict[str, Any], quiet: bool)
         _keep()
 
 
+def _migrate_to_67(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 66 → 67: local speech-to-text defaults to TinyASR. The installers seeded stt.local.model "base", the old
+    # default, into every config.yaml, so that value is dropped and the file follows the new default; any other
+    # Whisper size, or another provider, is the user's.
+    local = _dict_at(_dict_at(config, "stt"), "local")
+    if local.get("model") != "base":
+        return
+    del local["model"]
+    _record(results, quiet, "stt.local.model unset (was base; now TinyASR)",
+            "  ✓ Voice messages on this machine now use TinyASR instead of Whisper: smaller, faster and it detects "
+            "the language. To go back: hermes config set stt.local.model base")
+
+
 MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], None]], ...] = (
     (12, _migrate_to_12),
     (13, _migrate_to_13),
@@ -1378,6 +1391,8 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
     (65, _migrate_to_65),
     # 65 → 66: record a home's core-era use of the Labs platforms leaving core (see _migrate_to_66).
     (66, _migrate_to_66),
+    # 66 → 67: TinyASR replaces Whisper as the default local speech-to-text model (see _migrate_to_67).
+    (67, _migrate_to_67),
 )
 
 #: Steps triggered by a legacy key or identifier (a renamed or retired key, a removed plugin or

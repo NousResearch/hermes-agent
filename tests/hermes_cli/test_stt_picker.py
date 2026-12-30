@@ -2,7 +2,7 @@
 
 Covers the STT provider picker rows, config writes (stt.provider /
 use_gateway), the model picker catalog, config-only checklist exclusion,
-and the faster_whisper post-setup readiness hook.
+and the local_stt post-setup readiness hook.
 """
 
 import sys
@@ -54,7 +54,7 @@ class TestActiveDetection:
         assert not _is_provider_active(_stt_provider_named("OpenAI"), config)
 
     def test_unset_provider_defaults_to_local(self):
-        assert _is_provider_active(_stt_provider_named("Local Whisper"), {})
+        assert _is_provider_active(_stt_provider_named("Local transcription"), {})
 
 class TestModelPicker:
 

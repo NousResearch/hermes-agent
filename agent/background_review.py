@@ -1184,6 +1184,7 @@ def build_cache_parity_fork(
     # emits go via _print_fn/status_callback, which bypass the stdout redirect.
     review_agent._skip_mcp_refresh = review_agent._persist_disabled = review_agent.suppress_status_output = True
     review_agent._end_session_on_close = False
+    review_agent._borrows_session = True
     review_agent._session_db = review_agent.persistence = None
     review_agent.session_id = agent.session_id
     # Routed or not, the fork replays the parent's rows: the signed blocks the parent retired or had refused stay

@@ -113,7 +113,11 @@ def test_manual_compress_uses_configured_plugin_engine(tmp_path, resident):
                 result, after = asyncio.run(compress(desc, sid))
         if not resident:  # a fresh gateway holds no agent for the session
             with daemon(root, home, env, barrier=False) as (_, desc):
+                before = len(log.read_text().splitlines())
                 result, after = asyncio.run(compress(desc, sid))
+                events = [json.loads(line) for line in log.read_text().splitlines()[before:]]
+                assert [e for e in events if e['event'] == 'end'] == [
+                    {'event': 'end', 'session_id': result['target_session_id']}]
     finally:
         peer.shutdown()
         peer.server_close()

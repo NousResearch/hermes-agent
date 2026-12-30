@@ -1041,7 +1041,8 @@ class GatewayAgentCacheMixin:
     def _commit_memory_before_soft_evict(self, agent: Any, key: str, boundary: bool = False) -> None:
         """Commit the live transcript to memory providers before resource-only eviction. A session
         boundary (reset, compress) also ends the context engine's session; that engine can run without a provider."""
-        if agent is None or not hasattr(agent, "commit_memory_session"):
+        commit = getattr(agent, "commit_memory_session" if boundary else "flush_memory_session", None)
+        if commit is None:
             return
         has_provider = getattr(agent, "_memory_manager", None) is not None
         has_engine = boundary and getattr(agent, "context_compressor", None) is not None
@@ -1049,7 +1050,7 @@ class GatewayAgentCacheMixin:
             return
         try:
             messages = getattr(agent, "_session_messages", None)
-            agent.commit_memory_session(messages if isinstance(messages, list) else None)
+            commit(messages if isinstance(messages, list) else None)
             logger.debug(
                 "Committed on_session_end extraction before soft-evicting "
                 "session=%s (resource eviction)", key,

@@ -1,5 +1,6 @@
 """A plugin context engine learns who it serves and how each compaction ends through typed host calls."""
 
+import asyncio
 import logging
 import os
 from pathlib import Path
@@ -30,6 +31,7 @@ class _ProbeEngine(ContextEngine):
         self.host: EngineHost | None = None
         self.owner_at_start: ContextOwner | None = None
         self.events: list[CompactionStarted | CompactionEnded | str] = []
+        self.ended: list[str] = []
 
     @property
     def name(self) -> str:
@@ -62,6 +64,9 @@ class _ProbeEngine(ContextEngine):
     def on_compaction_started(self, event: CompactionStarted) -> None:
         self.events.append(event)
 
+    def on_session_end(self, session_id: str, messages: list[dict[str, object]]) -> None:
+        self.ended.append(session_id)
+
     def on_compaction_ended(self, event: CompactionEnded) -> None:
         self.events.append(event)
 
@@ -88,6 +93,28 @@ def _agent(engine: _ProbeEngine, *, home: Path | None = None, platform: str = "c
                        quiet_mode=True, skip_context_files=True, skip_memory=True, platform=platform,
                        parent_session_id=parent_session_id, session_id="live-session",
                        persistence=persistence)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["cli exit", "/new", "shutdown idle-cache"])
+async def test_real_session_boundary_ends_the_engine_once(boundary: str) -> None:
+    from gateway.run import GatewayRunner
+    from hermes_cli.cli_shutdown import _shutdown_agent_memory_provider
+
+    engine = _ProbeEngine()
+    agent = _agent(engine, platform="cli" if boundary == "cli exit" else "telegram")
+    if boundary == "cli exit":
+        _shutdown_agent_memory_provider(agent)
+        agent.close()
+    else:
+        runner = object.__new__(GatewayRunner)
+        runner._run_housekeeping_in_executor = asyncio.to_thread
+        if boundary == "/new":
+            with patch.object(runner, "_cached_agent_for", return_value=agent):
+                await runner._cleanup_old_agent_for_reset("tg:1")
+        else:
+            await runner._cleanup_agent_resources_off_loop(agent, context=boundary)
+    assert engine.ended == ["live-session"]
 
 
 def test_engine_reads_its_owner_and_builds_the_configured_stock_compressor() -> None:

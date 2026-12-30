@@ -207,6 +207,8 @@ class CompactionHostDefaults:
     compression_summary: dict[str, Any] | None = None
 
     # --- modes (prepared) / recovery / engine bindings ----------------------------------------------------
+    # A helper can use the live session's id without owning its context-engine lifecycle.
+    _borrows_session: bool = False
     # ``(output-cap inputs, reserve)`` of the last main-turn request (``prepared.note_output_reserve``).
     _noted_output_reserve: tuple | None = None
     # ``(session_id, running pass)`` while preflight deferred compression for a running prepared pass.

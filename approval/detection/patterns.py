@@ -29,7 +29,7 @@ from approval.detection.fetch_exec import (
 from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_grep_pattern_spans  # re-exported
 from approval.detection.hermes_store import (
     _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT, _SQLITE3_COPY_ONTO_STORE)
-from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home, with_unquoted_home_variables
+from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home, unquoted_home_variables
 from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operands
 from approval.detection.shell_tokens import _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
@@ -1855,6 +1855,31 @@ def _quoted_text_is_executed(variant: str, pattern_re: "re.Pattern[str] | _PipeR
     return False
 
 
+def _uploads_credential_file(pattern_re, command_lower: str) -> bool:
+    matches = list(pattern_re.finditer(command_lower))
+    owner_ranges = _upload_flag_owner_ranges(command_lower) if matches else ([], [])
+    return any(_upload_flag_owned_by_curl_or_wget(owner_ranges, match.start()) for match in matches)
+
+
+def _unquoted_home_findings(variants, patterns):
+    """Matches of the path rules in *variants*, detection texts whose ``"$HOME"/x`` is read as ``$HOME/x``.
+    Path rules only: reading the texts with every rule doubled the scan, and a long script with one such
+    word ran out of its step budget. For the same reason this comes after every other text, and an upload
+    whose owner the budget no longer finds counts as one instead of ending the scan."""
+    path_rules = [(rule, description) for rule, description in patterns
+                  if any(path in getattr(rule, "pattern", "") for path in (r"\$home", _PROJECT_SENSITIVE_WRITE_TARGET))]
+    for variant in variants:
+        lowered = _lower_preserving_flags(variant)
+        for pattern_re, description in path_rules:
+            try:
+                found = (_uploads_credential_file(pattern_re, lowered) if description == _CREDENTIAL_UPLOAD_DESCRIPTION
+                         else pattern_re.search(lowered))
+            except _parser_budget.ParserBudgetExceeded:
+                found = True
+            if found:
+                yield description
+
+
 def _output_option_write_findings(command: str):
     """Yield the output-option rule when a command's own output option names a sensitive target:
     `curl -o ~/.ssh/authorized_keys URL` is the same write as `curl URL > ~/.ssh/...`."""
@@ -1897,7 +1922,8 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         (pattern_re, description) for pattern_re, description in DANGEROUS_PATTERNS_COMPILED if description in only
     ]
     capped: list[str] = []
-    for command_variant in with_unquoted_home_variables(_command_detection_variants(command, capped=capped)):
+    unquoted_homes: list[str] = []
+    for command_variant in _command_detection_variants(command, capped=capped):
         command_lower = _lower_preserving_flags(command_variant)
         masked_lower: str | None = None
         for pattern_re, description in patterns:
@@ -1912,14 +1938,16 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
                 ):
                     yield description
             elif description == _CREDENTIAL_UPLOAD_DESCRIPTION:
-                matches = list(pattern_re.finditer(command_lower))  # ty: ignore[missing-union-attribute]  # a regex row
-                owner_ranges = _upload_flag_owner_ranges(command_lower) if matches else ([], [])
-                if any(_upload_flag_owned_by_curl_or_wget(owner_ranges, match.start()) for match in matches):
+                if _uploads_credential_file(pattern_re, command_lower):
                     yield description
             elif pattern_re.search(command_lower):
                 yield description
+        unquoted = unquoted_home_variables(command_variant)
+        if unquoted != command_variant:
+            unquoted_homes.append(unquoted)
         if only is None:
             yield from _output_option_write_findings(command_variant)
+    yield from _unquoted_home_findings(unquoted_homes, patterns)
     if capped and only is None:
         yield _PARSER_LIMIT_DESCRIPTION
     if only is not None:

@@ -31,6 +31,6 @@ _HERMES_STORE_ROOT = (
 )
 _HERMES_HOME_BARE = rf'{_HERMES_HOME_ROOT}/?\*?{_PATH_WORD_END}'
 _HERMES_STORE_PATH = rf'(?:{_HERMES_STORE_FILE}|{_HERMES_HOME_BARE})'
-# `.backup ?OPTIONS? ?DB? FILE` (alias `.save`) writes the open database over FILE. Only a store in the FILE place
-# counts: `sqlite3 ~/.hermes/state.db ".backup /tmp/copy.db"` copies a store out.
-_SQLITE3_COPY_ONTO_STORE = rf'\.(?:backup|save)\s+(?:[\w-]+\s+){{0,3}}["\']?{_HERMES_STORE_FILE}'
+# `.backup ?OPTIONS? ?DB? FILE` (alias `.save`; sqlite3 takes `.bac`, `.sav` too) writes the open database over FILE.
+# Only a store in the FILE place counts: `sqlite3 ~/.hermes/state.db ".backup /tmp/copy.db"` copies a store out.
+_SQLITE3_COPY_ONTO_STORE = rf'\.(?:bac(?:k(?:up?)?)?|save?)\s+(?:["\']?[\w-]+["\']?\s+){{0,3}}["\']?{_HERMES_STORE_FILE}'

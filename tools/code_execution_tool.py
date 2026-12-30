@@ -28,7 +28,9 @@ from typing import Any, Dict, List, Optional, Tuple
 from terminal_backends.credential_files import to_agent_visible_cache_path
 from tools.context import hard_stop_pending, propagate_context_to_thread, script_stop_scope
 from tools.registry import registry, tool_error
-from tools.results import POLICY_STOP_KEY
+from tools.results import (
+    POLICY_STOP_KEY, _is_host_side_env, _persist_hosted, _resolve_storage_dir, _write_to_sandbox,
+)
 
 from hermes_time import get_timezone_name
 from tools.code_execution_env import _child_cwd_ladder, _resolve_child_cwd, _resolve_child_python
@@ -61,7 +63,7 @@ def _truncate_stdout_text(stdout_text: str, env: Any = None) -> tuple[str, dict[
     """Cap stdout by bytes (40% head / 60% tail) with explicit truncation metadata: byte counts
     ride alongside the textual marker because a client layer can miss or re-truncate it. The
     omitted middle is spilled to cache/exec and the result carries the path (recover-don't-rerun);
-    in a hosted scope it is spilled into *env*, the agent's own sandbox, never on this host."""
+    when *env*'s files are not this host's it is spilled into *env*, where read_file opens it."""
     stdout_bytes = stdout_text.encode("utf-8", errors="replace")
     total = len(stdout_bytes)
     captured = min(total, MAX_STDOUT_BYTES)
@@ -100,13 +102,13 @@ def _spill_full_stdout(stdout_text: str, env: Any = None) -> Optional[str]:
     the inline text, and is owner-only (cache/exec is never bind-mounted into a backend):
     files 0600, a new dir 0700; an existing dir loses only its world bits.
     In a hosted scope the file goes into the agent's own sandbox (*env*) or nowhere: the
-    output is the tenant's and this host keeps none of it.
+    output is the tenant's and this host keeps none of it. Any other *env* whose files are not
+    this host's gets it too: read_file runs there, and nothing mounts or syncs cache/exec.
     Past ``MAX_SPILLED_STDOUT_BYTES`` the file is a capped prefix (the caller flags it)."""
     try:
         import hashlib
         from hermes_constants import get_hermes_dir
         from utils.spill_safety import ensure_spill_dir, write_text_exclusive
-        from tools.results import _persist_hosted
         if len(stdout_text) > MAX_SPILLED_STDOUT_BYTES:
             from agent.redact import redact_code_output  # health: allow PLC0415 -- as on main: not loaded with this module
             end = clean_cut(stdout_text, MAX_SPILLED_STDOUT_BYTES, redact_code_output, keep="head")
@@ -116,6 +118,9 @@ def _spill_full_stdout(stdout_text: str, env: Any = None) -> Optional[str]:
         digest = hashlib.sha256(stdout_text.encode("utf-8", errors="replace")).hexdigest()[:12]
         if (hosted_path := _persist_hosted(stdout_text, f"exec-stdout-{digest}", env)) is not None:
             return hosted_path or None
+        if not _is_host_side_env(env):
+            remote_path = f"{_resolve_storage_dir(env)}/exec-stdout-{digest}.txt"
+            return remote_path if _write_to_sandbox(stdout_text, remote_path, env) else None
         cache_dir = ensure_spill_dir(get_hermes_dir("cache/exec", "exec_spill"), keep_group=True)
         path = cache_dir / f"stdout-{digest}.txt"
         write_text_exclusive(path, stdout_text, overwrite=True)

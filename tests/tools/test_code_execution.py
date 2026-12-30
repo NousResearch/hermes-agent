@@ -60,6 +60,7 @@ from tools.code_execution_tool import (
     _format_interrupted_output,
     _sandbox_tools_for,
     _sandbox_failure_hint,
+    _truncate_stdout_text,
 )
 from tools.registry import registry
 
@@ -910,30 +911,37 @@ class TestInterruptHandling(unittest.TestCase):
             t.join(timeout=3)
 
 
+class _SpillEnv:
+    """A backend with its own files: ``script.py`` prints *stdout*, *files* is what was written there."""
+
+    def __init__(self, stdout, disk_full=False):
+        self.stdout, self.disk_full, self.files = stdout, disk_full, {}
+
+    def get_temp_dir(self):
+        return "/tmp"
+
+    def execute(self, command, cwd=None, timeout=None, stdin_data=None):
+        if "command -v python3" in command:
+            return {"output": "OK\n", "returncode": 0}
+        if "python3 script.py" in command:
+            return {"output": self.stdout, "returncode": 0}
+        if stdin_data is not None and "hermes-results" in command:
+            if self.disk_full:
+                return {"output": "No space left on device", "returncode": 1}
+            self.files[command.rpartition("cat > ")[2]] = stdin_data
+        return {"output": "", "returncode": 0}
+
+
 class TestHeadTailTruncation(unittest.TestCase):
     """Tests for head+tail truncation of large stdout in execute_code."""
 
     def test_remote_large_output_gets_truncation_metadata(self):
         """Remote backend output capping is explicit in the JSON result."""
-        class FakeEnv:
-            def __init__(self):
-                self.commands = []
-
-            def get_temp_dir(self):
-                return "/tmp"
-
-            def execute(self, command, cwd=None, timeout=None):
-                self.commands.append((command, cwd, timeout))
-                if "command -v python3" in command:
-                    return {"output": "OK\n", "returncode": 0}
-                if "python3 script.py" in command:
-                    return {"output": "HEAD\n" + ("x" * 80_000) + "\nTAIL\n", "returncode": 0}
-                return {"output": "", "returncode": 0}
-
+        env = _SpillEnv("HEAD\n" + ("x" * 80_000) + "\nTAIL\n")
         fake_thread = MagicMock()
 
         with patch("tools.code_execution_tool._load_config", return_value={"timeout": 30, "max_tool_calls": 5}), \
-             patch("tools.code_execution_tool._get_or_create_env", return_value=(FakeEnv(), "ssh")), \
+             patch("tools.code_execution_tool._get_or_create_env", return_value=(env, "ssh")), \
              patch("tools.code_execution_tool._remote_write"), \
              patch("tools.code_kernel_remote._remote_write"), \
              patch("tools.code_execution_tool.threading.Thread", return_value=fake_thread):
@@ -950,35 +958,28 @@ class TestHeadTailTruncation(unittest.TestCase):
         # full-output file instead of advising a narrower re-run.
         self.assertIn("execute_code stdout was truncated", result["warning"])
         self.assertIn("read_file", result["warning"])
-        self.assertIn("stdout_spill_path", result)
-        with open(result["stdout_spill_path"], encoding="utf-8") as f:
-            body = f.read()
+        # read_file runs on the backend, so the file has to be there, not in this host's cache/exec.
+        self.assertIn(result["stdout_spill_path"], env.files)
+        body = env.files[result["stdout_spill_path"]]
         self.assertIn("HEAD", body)
         self.assertIn("TAIL", body)
 
-    def test_remote_stdout_spill_is_sanitized_and_private(self):
+    def test_remote_spill_that_cannot_be_written_is_not_named(self):
+        """No path the backend cannot open: the warning falls back to advising a narrower re-run."""
+        _text, meta = _truncate_stdout_text("x" * 80_000, _SpillEnv("", disk_full=True))
+
+        self.assertNotIn("stdout_spill_path", meta)
+        self.assertNotIn("read_file", meta["warning"])
+
+    def test_remote_stdout_spill_is_sanitized(self):
         """The spilled full output must not keep on disk the secrets the inline
         result masked; the warning directs the model to read that file."""
-        import stat as stat_mod
         secret = "ghp_" + "0123456789abcdef"
-
-        class FakeEnv:
-            def get_temp_dir(self):
-                return "/tmp"
-
-            def execute(self, command, cwd=None, timeout=None):
-                if "command -v python3" in command:
-                    return {"output": "OK\n", "returncode": 0}
-                if "python3 script.py" in command:
-                    return {"output": ("HEAD\n" + secret + "\n\x1b[31m"
-                                       + ("x" * 80_000) + "\x1b[0m\nTAIL\n"),
-                            "returncode": 0}
-                return {"output": "", "returncode": 0}
-
+        env = _SpillEnv("HEAD\n" + secret + "\n\x1b[31m" + ("x" * 80_000) + "\x1b[0m\nTAIL\n")
         fake_thread = MagicMock()
 
         with patch("tools.code_execution_tool._load_config", return_value={"timeout": 30, "max_tool_calls": 5}), \
-             patch("tools.code_execution_tool._get_or_create_env", return_value=(FakeEnv(), "ssh")), \
+             patch("tools.code_execution_tool._get_or_create_env", return_value=(env, "ssh")), \
              patch("tools.code_execution_tool._remote_write"), \
              patch("tools.code_kernel_remote._remote_write"), \
              patch("tools.code_execution_tool.threading.Thread", return_value=fake_thread):
@@ -986,18 +987,13 @@ class TestHeadTailTruncation(unittest.TestCase):
 
         self.assertEqual(result["status"], "success")
         self.assertNotIn(secret, result["output"])  # inline copy is masked
-        spill = result["stdout_spill_path"]
-        with open(spill, encoding="utf-8") as f:
-            body = f.read()
+        body = env.files[result["stdout_spill_path"]]
         from agent.redact import redact_sensitive_text
         self.assertNotIn(secret, body)
         # Masked remnant proves the pipeline ran; derive it so the mask format is not frozen.
         self.assertIn(redact_sensitive_text(secret, code_file=True), body)
         self.assertNotIn("\x1b[", body)       # ANSI-stripped like the inline copy
         self.assertIn("TAIL", body)
-        if os.name == "posix":
-            self.assertEqual(stat_mod.S_IMODE(os.stat(spill).st_mode), 0o600)
-            self.assertEqual(stat_mod.S_IMODE(os.stat(os.path.dirname(spill)).st_mode), 0o700)
 
     @pytest.mark.platforms("posix")
     def test_spill_keeps_group_bits_of_existing_cache_dir(self):

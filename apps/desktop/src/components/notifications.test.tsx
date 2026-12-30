@@ -95,24 +95,24 @@ describe('notices while a sheet or dialog is open', () => {
   })
 
   it.each(['sheet', 'dialog'] as const)('dismisses a notice without closing the open %s', async kind => {
-    render(<Page {...{ [kind]: true }} />)
+    const { baseElement } = render(<Page {...{ [kind]: true }} />)
     await settle()
     press(screen.getByRole('button', { name: 'Dismiss notification' }))
     await waitFor(() => expect(screen.queryByText('Agent removed')).toBeNull())
     await settle()
     expect(onOpenChange).not.toHaveBeenCalled()
 
-    press(document.querySelector<HTMLElement>(`[data-slot="${kind}-overlay"]`)!)
+    press(baseElement.querySelector<HTMLElement>(`[data-slot="${kind}-overlay"]`)!)
     await settle()
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
   it("rests notices on an open sheet's footer, also with a dialog over it, and lets go after", async () => {
     vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(72)
-    const root = document.documentElement
+    const { baseElement, rerender } = render(<Page />)
+    const root = baseElement.ownerDocument.documentElement
     const floor = () => root.style.getPropertyValue(TOAST_FLOOR_HEIGHT)
     const stackHeight = () => root.style.getPropertyValue('--notice-stack-height')
-    const { rerender } = render(<Page />)
     expect(floor()).toBe('')
     expect(stackHeight()).toBe('72px')
 

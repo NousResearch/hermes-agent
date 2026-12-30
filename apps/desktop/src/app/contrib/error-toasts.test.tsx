@@ -1,5 +1,6 @@
 import { EMPTY_PROVIDER_AUTH_HEALTH_STATE, GatewayTransportError } from '@hermes/shared'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { useState } from 'react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { NotificationStack, ToastAskButton } from '@/components/notifications'
@@ -9,11 +10,14 @@ import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
 import { $desktopOnboarding } from '@/store/onboarding'
 import { $profiles } from '@/store/profile'
+import { $profileRemoteOverrides } from '@/store/profile-remote-override'
 import { $providerAuthHealth } from '@/store/provider-auth-health'
-import { $currentProvider, $gatewayState } from '@/store/session'
+import { $connection, $currentProvider, $gatewayState } from '@/store/session'
 import { setPortalPreferred } from '@/store/shell-variant'
 import { $visitorAccess } from '@/store/visitor-access'
 import { stubResizeObserver } from '@/test/jsdom'
+
+import { ComboboxInput } from '../settings/combobox-input'
 
 import { AskAboutErrorButton, ErrorToasts } from './error-toasts'
 import { watchTypedText } from './typed-text'
@@ -126,13 +130,18 @@ describe('stays away when it cannot help', () => {
 })
 
 describe('knows whose error it is', () => {
-  const registry = (...ids: string[]) => ({ connections: ids.map(id => ({ id, kind: 'local' })), primary: ids[0] }) as never
+  const registry = (...ids: string[]) =>
+    ({ connections: ids.map(id => ({ id, kind: 'local' })), primary: ids[0] }) as never
   const agents = (...names: string[]) => names.map(name => ({ name })) as never
 
   afterEach(() => {
     $connectionsRegistry.set(null)
     $profiles.set([])
+    $connection.set(null)
+    $profileRemoteOverrides.set({})
   })
+
+  beforeEach(() => $connection.set({ mode: 'local', source: 'local' } as never))
 
   const raise = () => {
     render(<ErrorToasts />)
@@ -144,9 +153,7 @@ describe('knows whose error it is', () => {
     $profiles.set(agents('default'))
     raise()
     fireEvent.click(button()!)
-    await waitFor(() =>
-      expect($hermesQuestions.get()[0]?.owner).toEqual({ connectionId: 'local', profile: 'default' })
-    )
+    await waitFor(() => expect($hermesQuestions.get()[0]?.owner).toEqual({ connectionId: 'local', profile: 'default' }))
   })
 
   it.each([
@@ -160,6 +167,33 @@ describe('knows whose error it is', () => {
     raise()
     expect(button()).toBeNull()
   })
+
+  it.each<[string, () => void]>([
+    ['HERMES_DESKTOP_REMOTE_URL', () => $connection.set({ mode: 'remote', source: 'env' } as never)],
+    ["a profile's own remote", () => $connection.set({ mode: 'remote', source: 'profile' } as never)],
+    [
+      "a profile's own remote the window is not on yet",
+      () => $profileRemoteOverrides.set({ default: { host: 'far', url: 'https://far' } })
+    ],
+    ['a remote that is not saved', () => $connection.set({ mode: 'remote', source: 'settings' } as never)],
+    ['no connection yet', () => $connection.set(null)]
+  ])('and never takes %s for the saved machine', (_name, change) => {
+    $connectionsRegistry.set(registry('local'))
+    $profiles.set(agents('default'))
+    change()
+    raise()
+    expect(button()).toBeNull()
+  })
+
+  it('in a browser, where the serving gateway is the only machine', () => {
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+    $connectionsRegistry.set(registry('local'))
+    $profiles.set(agents('default'))
+    $connection.set({ mode: 'remote', source: 'settings' } as never)
+    raise()
+    delete document.documentElement.dataset.hermesDesktopHost
+    expect(button()).not.toBeNull()
+  })
 })
 
 describe('never costs typed text', () => {
@@ -172,47 +206,108 @@ describe('never costs typed text', () => {
 
   afterEach(() => stop())
 
+  const settle = () => new Promise(resolve => setTimeout(resolve, 700))
+
+  // Focus is all it takes, so no way of editing after it (typing, Tab, undo, a picked suggestion) can be missed.
   it.each([
-    [
-      'a dialog field',
-      <div key="a" role="dialog">
-        <input aria-label="field" />
-      </div>,
-      '#/connections'
-    ],
-    ['a settings field', <input aria-label="field" key="b" />, '#/settings'],
-    ['a long text', <textarea aria-label="field" key="c" />, '#/settings?agentProfile=default'],
-    ['a code editor', <div aria-label="field" contentEditable key="d" />, '#/connections']
-  ])('while %s holds some, and is back once it is gone', async (_name, form, hash) => {
-    window.location.hash = hash
+    ['a settings field', <input aria-label="field" key="a" />],
+    ['a long text', <textarea aria-label="field" key="b" />],
+    ['a code editor', <div aria-label="field" contentEditable key="c" suppressContentEditableWarning tabIndex={0} />]
+  ])('from the moment %s has focus until its page is left, also after it folds away', async (_name, form) => {
     const page = render(form)
     show()
     expect(button()).not.toBeNull()
 
-    const field = screen.getByLabelText('field')
-    fireEvent.input(field, { target: field instanceof HTMLInputElement ? { value: 'mine' } : { textContent: 'mine' } })
+    act(() => screen.getByLabelText('field').focus())
     expect(button()).toBeNull()
 
     page.unmount()
+    window.location.hash = '#/settings?tab=b'
+    await act(settle)
+    expect(button()).toBeNull()
+
     window.location.hash = '#/artifacts'
     await waitFor(() => expect(button()).not.toBeNull())
   })
 
-  it('also after the field folds away on the same page', async () => {
-    window.location.hash = '#/settings?tab=a'
-    const page = render(<input aria-label="field" />)
+  const options = ['model-a', 'model-b']
+
+  const model = () => {
+    const Field = () => {
+      const [value, setValue] = useState('model-a')
+
+      return <ComboboxInput aria-label="field" onChange={setValue} options={options} value={value} />
+    }
+
+    render(<Field />)
     show()
-    fireEvent.input(screen.getByLabelText('field'), { target: { value: 'mine' } })
-    page.unmount()
-    window.location.hash = '#/settings?tab=b'
-    await new Promise(resolve => setTimeout(resolve, 700))
+    const field = screen.getByLabelText<HTMLInputElement>('field')
+    act(() => field.focus())
+
+    return field
+  }
+
+  it('after a suggestion is picked with the mouse', async () => {
+    const field = model()
+    fireEvent.click(await screen.findByRole('option', { name: 'model-b' }))
+    await act(settle)
+    expect(field.value).toBe('model-b')
     expect(button()).toBeNull()
   })
 
-  it("but not for a chat's own message box, which keeps its text", () => {
-    render(<div aria-label="field" contentEditable data-slot="composer-rich-input" />)
+  it('after the field is cleared', async () => {
+    const field = model()
+    fireEvent.change(field, { target: { value: '' } })
+    await act(settle)
+    expect(button()).toBeNull()
+  })
+
+  it.each(['Escape', 'Tab'])('after the suggestion list closes with %s', async key => {
+    const field = model()
+    fireEvent.change(field, { target: { value: 'model' } })
+    fireEvent.keyDown(field, { key })
+    await act(settle)
+    expect(screen.queryByRole('option')).toBeNull()
+    expect(button()).toBeNull()
+  })
+
+  it('in a chat, until the field and any dialog are gone', async () => {
+    window.location.hash = '#/'
+    const dialog = render(<div role="dialog" />)
+    const page = render(<input aria-label="field" />)
     show()
-    fireEvent.input(screen.getByLabelText('field'), { target: { textContent: 'mine' } })
-    expect(button()).not.toBeNull()
+    act(() => screen.getByLabelText('field').focus())
+    page.unmount()
+    await act(settle)
+    expect(button()).toBeNull()
+
+    dialog.unmount()
+    await waitFor(() => expect(button()).not.toBeNull())
+  })
+
+  it('and stays for a switch, a menu, a terminal and the message box of a chat', () => {
+    render(
+      <>
+        <button aria-label="a switch" role="switch" />
+        <button aria-label="a menu" role="combobox" />
+        <input aria-label="a checkbox" type="checkbox" />
+        <div className="xterm">
+          <textarea aria-label="a terminal" />
+        </div>
+        <div
+          aria-label="a message box"
+          contentEditable
+          data-slot="composer-rich-input"
+          suppressContentEditableWarning
+          tabIndex={0}
+        />
+      </>
+    )
+    show()
+
+    for (const name of ['a switch', 'a menu', 'a checkbox', 'a terminal', 'a message box']) {
+      act(() => screen.getByLabelText(name).focus())
+      expect(button(), name).not.toBeNull()
+    }
   })
 })

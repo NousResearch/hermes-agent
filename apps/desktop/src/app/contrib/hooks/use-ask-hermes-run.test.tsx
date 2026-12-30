@@ -85,3 +85,19 @@ it('leaves an unsent message in the new chat and sends nothing', async () => {
   expect(submitToSession).not.toHaveBeenCalled()
   expect(takeSessionDraft('chat-0').text).toBe('my own words')
 })
+
+it('keeps the words of an unsent message whose chat did not open, and never leaves the page for it again', async () => {
+  const writeClipboard = vi.fn(async () => true)
+  vi.stubGlobal('hermesDesktop', { writeClipboard })
+  const open = vi.fn(async () => undefined)
+  mount(open, '/settings')
+  act(() => draftForHermes('I got an error', owner))
+  await vi.waitFor(() => expect($notifications.get()).toHaveLength(1))
+
+  // Text typed since then is on the page: the button must not open a chat over it.
+  act(() => $notifications.get()[0]!.action!.onClick())
+  await vi.waitFor(() => expect(writeClipboard).toHaveBeenCalledExactlyOnceWith('I got an error'))
+  expect($hermesQuestions.get()).toEqual([])
+  expect(open).toHaveBeenCalledOnce()
+  vi.unstubAllGlobals()
+})

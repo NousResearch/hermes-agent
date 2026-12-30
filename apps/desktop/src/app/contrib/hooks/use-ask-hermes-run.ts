@@ -11,7 +11,8 @@ import { useActiveRouteConnectionId } from '@/app/shell/approval-owner'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import { translateNow } from '@/i18n'
 import { textPart } from '@/lib/chat-messages'
-import { $hermesQuestions, askHermes, draftForHermes, type HermesQuestion } from '@/store/ask-hermes'
+import { writeClipboardText } from '@/lib/clipboard'
+import { $hermesQuestions, askHermes, type HermesQuestion } from '@/store/ask-hermes'
 import { requestComposerDraftSync, stashSessionDraft } from '@/store/composer'
 import { dismissNotification, notify, notifyError } from '@/store/notifications'
 import { $gatewayState, $sessions } from '@/store/session'
@@ -27,6 +28,13 @@ const WAITING_NOTICE = 'ask-hermes-waiting'
  *  question, so such text goes in quotes. */
 const asQuestion = (text: string) => (text.startsWith('/') ? `“${text}”` : text)
 
+const copyDraft = (text: string) =>
+  writeClipboardText(text).catch(error =>
+    notifyError(error, translateNow('common.copyFailed'), {
+      action: { label: translateNow('common.retry'), onClick: () => void copyDraft(text) }
+    })
+  )
+
 /** Opens the chat as its own tab and leaves the text in its message box. The chat's composer may be mounted
  *  already or not yet: saved first, the text is what either one shows. */
 async function runUnsent({ owner, text }: HermesQuestion, open: OpenNewSessionTile, copy: AskHermesCopy): Promise<void> {
@@ -35,8 +43,9 @@ async function runUnsent({ owner, text }: HermesQuestion, open: OpenNewSessionTi
   const chat = await open('center', { listed: false, ...newSessionSplitTarget(owner) })
 
   if (!chat) {
+    // No retry here: it would leave the page the person may be typing on by now.
     notify({
-      action: { label: translateNow('common.retry'), onClick: () => draftForHermes(text, owner) },
+      action: { label: translateNow('common.copy'), onClick: () => void copyDraft(text) },
       kind: 'warning',
       message: copy.notOpened
     })

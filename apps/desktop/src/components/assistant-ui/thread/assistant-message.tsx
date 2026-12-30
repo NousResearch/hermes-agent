@@ -41,7 +41,12 @@ import { PendingReplyIndicator, TurnActivityIndicator } from '@/components/assis
 import { threadMessageIndex } from '@/components/assistant-ui/thread/thread-message-index'
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
 import { tailReply } from '@/components/assistant-ui/thread/turn-activity'
-import { FoldedMessageMark, noteFolded, TurnWorkFoldContext } from '@/components/assistant-ui/thread/turn-work-fold'
+import {
+  FoldedMessageMark,
+  noteFolded,
+  TurnWorkFoldContext,
+  TurnWorkNotesContext
+} from '@/components/assistant-ui/thread/turn-work-fold'
 import { useMessageReactions, useTapbackDoubleClick } from '@/components/assistant-ui/thread/use-message-reactions'
 import { AGENT_MESSAGE_RE } from '@/components/assistant-ui/thread/user-message'
 import { startReplyToMessage } from '@/components/assistant-ui/thread/user-reply-header'
@@ -128,18 +133,12 @@ const MESSAGE_PARTS = <MessagePrimitive.Parts components={MESSAGE_PARTS_COMPONEN
 
 interface MessageActionProps {
   messageId: string
-  /** Lazy accessor — reads the live message text at action time. Passing the
-   *  text itself as a prop forces the whole footer to re-render on every
-   *  streaming delta flush (the text changes ~30×/s), which profiling showed
-   *  was a large slice of per-token script time on long transcripts. */
-  getMessageText: () => string
-  /** Lazy accessor for the whole response group's blank-line-joined text — the
-   *  explicit full-response copy/read-aloud scope (#118864). Identical to
-   *  `getMessageText` on a solo reply. */
+  /** Lazy accessor for the whole response group's blank-line-joined text, notes
+   *  included — the explicit full-response copy/read-aloud scope (#118864).
+   *  Passing the text itself as a prop forces the whole footer to re-render on
+   *  every streaming delta flush (the text changes ~30×/s), which profiling
+   *  showed was a large slice of per-token script time on long transcripts. */
   getFullResponseText: () => string
-  /** True when the response group carries more than one text-bearing reply, so
-   *  the current-reply and full-response scopes actually differ. */
-  fullResponseAvailable: boolean
   onBranchInNewChat?: (messageId: string) => void
 }
 
@@ -297,21 +296,15 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
   // stable across the 30 Hz delta stream, so this adds no per-token renders).
   const turnDurationS = useAuiState(s => s.message.metadata?.custom?.durationS as number | undefined)
 
-  // Response-scope text accessors (#118864). The DEFAULT copy/read-aloud reads
-  // only THIS message's text: joining the whole response group mixed sealed
-  // interim narration and mid-turn commentary into the final reply's clipboard
-  // and speech. The whole-turn semantic survives as an explicit second scope
-  // (Copy full response / Shift-click Read aloud) — the live-view counterpart
-  // of the rehydrated single bubble for the background-continuation grouping
-  // 3bdd4cc5fd delivered.
-  const getMessageText = useCallback(() => messageContentText(messageRuntime.getState().content), [messageRuntime])
-
   // Watch windows spectate; an empty/tool-only reply has no quotable line. Such
   // a message is not a reply target and offers no Reply action.
   const readOnly = isWatchWindow()
   const canReply =
     !readOnly && Boolean(scope.sessionKey) && Boolean(replyExcerpt(messageContentText(messageRuntime.getState().content)))
 
+  // The whole-turn text scope (#118864): Copy full response and Shift-click Read
+  // aloud, for the background-continuation grouping 3bdd4cc5fd delivered. The
+  // default scope is the action bar's own (`getAnswerText`).
   const getFullResponseText = useCallback(
     () =>
       responseIds.length
@@ -322,8 +315,6 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
         : messageContentText(messageRuntime.getState().content),
     [messageRuntime, responseIds, threadRuntime]
   )
-
-  const fullResponseAvailable = responseIds.length > 1
 
   // useEnterAnimation consults `enabled` ONLY when its callback ref fires,
   // i.e. at mount: the hook parks the value in a ref and returns a
@@ -394,9 +385,7 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
             (!isInterim || (responseIds.length > 0 && responseIds.at(-1) === messageId)) && (
               <AssistantFooter
                 durationS={turnDurationS}
-                fullResponseAvailable={fullResponseAvailable}
                 getFullResponseText={getFullResponseText}
-                getMessageText={getMessageText}
                 messageId={messageId}
                 onBranchInNewChat={branchable ? onBranchInNewChat : undefined}
               />
@@ -1527,7 +1516,7 @@ function useReadAloudAction({
   const isSpeaking = readAloudStatus === 'speaking'
   const anyPlaybackActive = voicePlayback.status !== 'idle'
 
-  // Default reads the current reply only; Shift-click reads the whole response
+  // Default reads the current reply's answer only; Shift-click reads the whole response
   // group — the read-aloud mirror of the two copy scopes (#118864).
   const read = useCallback(
     async (full: boolean) => {
@@ -1573,19 +1562,30 @@ function useReadAloudAction({
 
 const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
   durationS,
-  fullResponseAvailable,
   getFullResponseText,
   messageId,
-  getMessageText,
   onBranchInNewChat
 }) => {
   const { t } = useI18n()
   const copy = t.assistant.thread
   const scope = useComposerScope()
   const readOnly = isWatchWindow()
+  const messageRuntime = useMessageRuntime()
+  const notes = use(TurnWorkNotesContext)[messageId]
+  // The full scope differs once the group has another text-bearing reply, or this one has notes.
+  const fullResponseAvailable = use(ResponseMessageIds).length > 1 || notes !== undefined
+
+  // The DEFAULT scope of Copy, Read aloud and Reply: THIS message's answer. The rest
+  // of the response group is left out (#118864), and so are the notes that share the
+  // answer's bubble (#178467), whether or not they are on screen.
+  const getAnswerText = useCallback(
+    () => messageContentText(messageRuntime.getState().content.filter((_, index) => !notes?.includes(index))),
+    [messageRuntime, notes]
+  )
+
   // Read lazily at action time; the same gate decides whether Reply is offered
   // at all (an empty/tool-only reply has no quotable line).
-  const canReply = !readOnly && Boolean(scope.sessionKey) && Boolean(replyExcerpt(getMessageText()))
+  const canReply = !readOnly && Boolean(scope.sessionKey) && Boolean(replyExcerpt(getAnswerText()))
   const replyRowId = useAuiState(state => state.message.metadata?.custom?.rowId as number | undefined)
   const surface = useErrorSurface()
   const { reload: reloadMessage, disabled: actionBarReloadDisabled } = useActionBarReload()
@@ -1601,7 +1601,7 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
       rowId: replyRowId,
       scopeKey: scope.sessionKey,
       target: scope.target,
-      text: getMessageText()
+      text: getAnswerText()
     })
   }
 
@@ -1611,7 +1611,7 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
   const readAloud = useReadAloudAction({
     fullResponseAvailable,
     getFullText: getFullResponseText,
-    getText: getMessageText,
+    getText: getAnswerText,
     messageId
   })
 
@@ -1646,7 +1646,7 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
       buttonSize="icon"
       label={copy.copy}
       onCopied={() => recordAction(DESKTOP_BUTTON_ACTIONS.messageCopy, 'click')}
-      text={getMessageText}
+      text={getAnswerText}
     />
   )
 

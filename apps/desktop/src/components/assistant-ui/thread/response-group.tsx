@@ -19,6 +19,8 @@ import {
   type TurnWorkFold,
   turnWorkFold,
   TurnWorkFoldContext,
+  type TurnWorkNotes,
+  TurnWorkNotesContext,
   type TurnWorkRow,
   turnWorkRow,
   type TurnWorkRun,
@@ -348,6 +350,19 @@ function workLines(folds: readonly StretchWorkFold[], responseId: string): WorkL
   })
 }
 
+/** The notes those lines hold. A run without calls has no line, so what was written in it stays in view. */
+function lineNotes(folds: readonly StretchWorkFold[]): TurnWorkNotes {
+  const notes: Record<string, number[]> = {}
+
+  for (const run of folds.flatMap(fold => fold.runs).filter(({ calls }) => calls > 0)) {
+    for (const [id, at] of Object.entries(run.notes)) {
+      ;(notes[id] ??= []).push(...at)
+    }
+  }
+
+  return notes
+}
+
 interface CachedTurnWorkRow {
   content: GroupMessage['content']
   custom: NonNullable<GroupMessage['metadata']>['custom']
@@ -457,9 +472,60 @@ interface CachedFoldSignature {
 
 const foldSignatureCache = new WeakMap<readonly string[], CachedFoldSignature>()
 
-function useTurnWorkFolds(ids: readonly string[], promptId?: string): readonly StretchWorkFold[] {
+/**
+ * How many of a live response's messages, from its first, belong to turns that are over; 0 when none of it is
+ * live, as the fold then reads it whole. A turn is over once it has its receipt or the next one began, at the
+ * boundaries `responseTurnWorkFoldSignature` starts a stretch on. The turn being written never counts, however
+ * finished its last text looks. Reads flags, never content: the count holds while tokens stream.
+ */
+function endedTurnMessages(messages: ThreadMessages, ids: readonly string[], tail?: string): number {
+  let ended = 0
+
+  for (const [index, id] of ids.entries()) {
+    const message = messageById(messages, id)
+
+    if (message && responseMessageRole(message) === 'background') {
+      ended = index
+    }
+
+    if (message?.role !== 'assistant') {
+      continue
+    }
+
+    const custom = message.metadata?.custom
+    const receipted = Array.isArray(custom?.turnRowIds)
+
+    if (custom?.afterHiddenPrompt === true) {
+      ended = index
+    }
+
+    // Until a woken turn has a bubble, the answer before it is still the running thread's tail.
+    if (message.status?.type === 'running' || (id === tail && !receipted)) {
+      return ended
+    }
+
+    if (receipted) {
+      ended = index + 1
+    }
+  }
+
+  return tail === undefined ? 0 : ended
+}
+
+function useEndedTurnIds(ids: readonly string[]): readonly string[] {
+  const count = useAuiState(s => {
+    const tail = s.thread.isRunning ? s.thread.messages.at(-1)?.id : undefined
+
+    return endedTurnMessages(s.thread.messages, ids, tail && ids.includes(tail) ? tail : undefined)
+  })
+
+  return useMemo(() => ids.slice(0, count), [count, ids])
+}
+
+/** `ended`: every turn of `ids` is over, even if its last message is still the running thread's tail. */
+function useTurnWorkFolds(ids: readonly string[], promptId?: string, ended = false): readonly StretchWorkFold[] {
   const signature = useAuiState(s => {
-    const runningTail = s.thread.isRunning ? s.thread.messages.at(-1)?.id : undefined
+    const runningTail = s.thread.isRunning && !ended ? s.thread.messages.at(-1)?.id : undefined
     const tailInGroup = runningTail && ids.includes(runningTail) ? runningTail : undefined
     const promptMessage = promptId ? messageById(s.thread.messages, promptId) : undefined
     const resolved = ids.map(id => messageById(s.thread.messages, id))
@@ -546,6 +612,9 @@ function TurnWorkSection({
   const showToolActivity = useStore($showToolActivity)
   const workFolds = useTurnWorkFolds(ids, promptId)
   const folds = showToolActivity ? workFolds : NO_FOLDS
+  // Nothing folds while a later turn of this response runs, but the answers before it are still answers.
+  const endedFolds = useTurnWorkFolds(useEndedTurnIds(ids), promptId, true)
+  const notes = useMemo(() => lineNotes(workFolds.length ? workFolds : endedFolds), [endedFolds, workFolds])
   // An opened fold stays open while the turn is re-read under other ids and
   // bubbles (`ResponseKeys`) and while the stored chat's runtime attaches: the
   // key is the response's lasting identity in the chat's stored session, plus
@@ -576,15 +645,10 @@ function TurnWorkSection({
   const { above, context } = useMemo(() => {
     const above = new Map<string, ReactNode>()
     const inside: Record<string, Record<number, ReactNode>> = {}
-    const notes: Record<string, number[]> = {}
     const shown: Record<string, TurnWorkSpan[]> = {}
     const opened = new Set(lines.filter((_, index) => open[index] === '1').map(line => line.run))
 
     for (const run of folds.flatMap(fold => fold.runs)) {
-      for (const [id, at] of Object.entries(run.notes)) {
-        ;(notes[id] ??= []).push(...at)
-      }
-
       if (!run.calls || opened.has(run)) {
         for (const [id, span] of Object.entries(run.spans)) {
           ;(shown[id] ??= []).push(span)
@@ -618,14 +682,16 @@ function TurnWorkSection({
           }
         : null
     }
-  }, [folds, lines, open, summaryOwned])
+  }, [folds, lines, notes, open, summaryOwned])
 
   return (
-    <TurnWorkFoldContext.Provider value={context}>
-      <div className="flex min-w-0 flex-col gap-(--scaffold-block-gap)" data-slot="aui_response-group">
-        {/* Keyed siblings, never wrappers: a line appearing beside a message must not remount it. */}
-        {ids.flatMap((id, index) => [above.get(id), children[index]])}
-      </div>
-    </TurnWorkFoldContext.Provider>
+    <TurnWorkNotesContext.Provider value={notes}>
+      <TurnWorkFoldContext.Provider value={context}>
+        <div className="flex min-w-0 flex-col gap-(--scaffold-block-gap)" data-slot="aui_response-group">
+          {/* Keyed siblings, never wrappers: a line appearing beside a message must not remount it. */}
+          {ids.flatMap((id, index) => [above.get(id), children[index]])}
+        </div>
+      </TurnWorkFoldContext.Provider>
+    </TurnWorkNotesContext.Provider>
   )
 }

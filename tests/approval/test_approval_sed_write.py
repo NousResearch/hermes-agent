@@ -82,6 +82,48 @@ from approval.gate import check_all_command_guards
     "sed -n --l ' +5' 'w /etc/hosts' input",
     "sed -n -l $(tput cols) 'w /etc/hosts' input",
     "sed -l -e > log -e 'w /etc/hosts' input",
+    # An empty argument is an argument.
+    "sed -n -e '' -e 'w /etc/hosts' input",
+    'sed -n -e "" -e \'w /etc/hosts\' input',
+    "sed -n --expression '' -e 'w /etc/hosts' input",
+    "sed -n --line-length '' 'w /etc/hosts' input",
+    "sed -n -f '' -e 'w /etc/hosts' input",
+    "sed -n -e $'' -e 'w /etc/hosts' input",
+    "s''ed -n -e '' -e 'w /etc/hosts' input",
+    r"sed -n -i '' p\;w/etc/hosts input",
+    "sed -n -e ''$IFS-e 'w /etc/hosts' input",
+    "sed -n -e '' -e 'a t\\\nw /etc/hosts' input",
+    "sed -n -e $'\\'' -e '' -e 'a t\\\nw /etc/hosts' input",
+    # An escaped character is text, not shell syntax.
+    r"sed -n -e s/a/\)/ -e 'w /etc/hosts' input",
+    r"sed -n -e /\)/p -e 'w /etc/hosts' input",
+    r"sed -n -f \> -e 'w /etc/hosts' input",
+    r"sed -n -f \< -e 'w /etc/hosts' input",
+    r"sed -n -e \# -e 'w /etc/hosts' input",
+    r"sed -n -e p\;w\ /etc/hosts input",
+    r"sed -n -f <(echo \#) -e 'w /etc/hosts' input",
+    r"sed -n < <(echo \() 'w /etc/hosts'",
+    r"sed -n 2> >(echo \)) 'w /etc/hosts' input",
+    "sed -n -f \\\r -e 'w /etc/hosts' input",
+    # The same in a command another one carries.
+    "bash -c \"sed -n -e '' -e 'w /etc/hosts' input\"",
+    r"""bash -c "sed -n -e '' -e \"w \$HOME/.ssh/config\" input" """,
+    r"""bash -c 'sed -n -e s/a/\)/ -e "w /etc/hosts" input'""",
+    "bash \\\n  -c \"sed -n -e '' -e 'w /etc/hosts' input\"",
+    "eval \"sed -n -e '' -e 'w /etc/hosts' input\"",
+    "cat > log <<'EOF'\nit's\nEOF\nsed -n -e '' -e 'w /etc/hosts' input",
+    "printf '\x1b]0;t'; sed -n -e '' -e 'w /etc/hosts' input; printf '\x07'",
+    "eval 'cd . && \\\nsed -n -e \"\" -e \"w /etc/hosts\" input'",
+    # A backslash before a newline that does not continue the line.
+    "# old \\\nsed -n -e '' -e \\\n 'w /etc/hosts' input",
+    "echo a\\\\\nsed -n -e '' -e 'w /etc/hosts' input",
+    "sed -n \\\r\n -e '' \\\r\n -e 'w /etc/hosts' input",
+    # A backslash as the delimiter of `s`.
+    r"sed -n 's\x\y\w /etc/hosts' input",
+    r'sed -n "p;s\\x\\y\\w /etc/hosts" input',
+    "echo $(sed -n -e '' -e 'w /etc/hosts' input)",
+    # A backtick body has escapes of its own.
+    r"""echo "`sed -n \"w /etc/hosts\" input`" """,
     # BSD's `-i` and `-I` take the backup suffix as a word of its own.
     "sed -n -i .bak 'w /etc/hosts' input",
     "sed -n -I .bak 'w/etc/hosts' input",
@@ -147,6 +189,11 @@ def test_sed_write_to_a_sensitive_file_is_flagged(command):
     "sed -n p 2> >(cat); echo -e 'w /etc/hosts'",
     "echo \"sed -n 'w /etc/hosts' input\"",
     "sed p input | tail -f w /etc/hosts",
+    "sed -n -e '' -e 'w /tmp/out' input",
+    r"sed -n -e s/a/\)/ -e 'w /tmp/out' input",
+    r"sed -n p input \; 'w /tmp/out'",
+    r"sed 's/\w /etc hosts/' input",
+    "sed -n -e '' ~/.ssh/config",
 ])
 def test_sed_that_writes_no_sensitive_file_runs(command):
     assert detect_dangerous_command(command) == (False, None, None)

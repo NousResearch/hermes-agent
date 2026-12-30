@@ -143,7 +143,7 @@ def words_without_redirections(command: str, start: int) -> list[str]:
                 text, resume = "/dev/fd/63", _process_substitution_end(command, i)
         elif kind == "quote":
             in_quotes, text = not in_quotes, ""
-        elif kind == "esc" and (quote is None or text[1] in '"\\'):
+        elif kind == "esc" and (quote is None or text[1] in '"\\$`'):
             text = text[1]
         if word_start is None:
             word_start = i

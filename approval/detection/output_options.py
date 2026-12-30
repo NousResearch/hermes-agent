@@ -107,7 +107,7 @@ SED_NAMES = frozenset({"sed", "gsed"})
 OUTPUT_OPTION_TOOLS = frozenset(_GRAMMARS) | {"git"} | SED_NAMES
 
 # sed's `w F` / `W F` command (`w F`, `1,2w F`, `/x/w F`) and the `w F` flag of `s` (`s/x/y/gw F`, `s/x/y/wF`). Read by
-# shape, not by parsing the script: the detector sees it with its backslashes stripped, so `s/\\//x/` has no
+# shape, not by parsing the script: the detector also sees it with its backslashes stripped, so `s/\\//x/` has no
 # reliable delimiters left. `-w F` is an option in the text sed edits (`docker run -w F`). The bounds keep a long run
 # of `w` linear.
 _SED_WRITE_RE = re.compile(r"(?:(?<![A-Za-z_-])|(?<=[^\w\s-])[gpiImMe\d]{1,8})[wW](?=\s{0,8}(\S{1,512}))")
@@ -175,10 +175,10 @@ def _sed_scripts(args: list[str], short_options_re: re.Pattern[str]) -> list[str
             operands.append(word)
     if scripts or has_file:
         return scripts
-    # The suffix of BSD's `-i .bak` is left among the operands, because GNU's `-i` takes none there. No script starts with
-    # a dot. `-i bak` could be GNU's `-i SCRIPT FILE`, so the second word counts too when it has a blank, which an input
-    # path hardly has.
-    while operands and operands[0].startswith("."):
+    # The suffix of BSD's `-i .bak` or `-i ''` is left among the operands, because GNU's `-i` takes none there. No script
+    # starts with a dot, and an empty one writes nothing. `-i bak` could be GNU's `-i SCRIPT FILE`, so the second word
+    # counts too when it has a blank, which an input path hardly has.
+    while operands and operands[0][:1] in ("", "."):
         del operands[0]
     return operands[:1] + [word for word in operands[1:2] if separate_suffix and re.search(r"\s", word)]
 

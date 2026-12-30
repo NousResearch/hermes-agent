@@ -7309,17 +7309,17 @@ def _parameter_rungs(client: Any, max_tokens: Optional[int]) -> tuple:
         (_is_structured_output_rejection, _without_structured_output_format,
          "provider rejected the structured-output format field; retrying without it "
          "(schema enforcement degrades to prompt compliance)", remember_structured_output_rejection),
-        # A chat-only model on an OpenAI-compatible relay rejects the profile's thinking-off encoding
-        # (top-level ``reasoning_effort: none``), and strict-schema gateways reject the generic
-        # ``extra_body.reasoning`` fallback outright (#109774); the caller only wanted "no thinking",
-        # so retry with every reasoning field omitted and let the route default apply (#112781).
+        # A chat-only model on an OpenAI-compatible relay rejects the profile's thinking-off encoding (top-level
+        # ``reasoning_effort: none``), and strict-schema gateways reject the generic ``extra_body.reasoning`` fallback
+        # outright (#109774): retry with every reasoning field omitted and let the route default apply (#112781).
         # The endpoint refuses the *disable* rather than the field (Nous Portal gpt-6-astra: "Reasoning is
         # mandatory ... cannot be disabled"): step the effort up to the floor and remember the route so
         # the next thinking-off aux call starts there. Ordered before the strip so a floor that still
         # 400s falls through to it.
         (_is_reasoning_required_rejection, with_reasoning_floor,
          "provider requires reasoning; retrying at the floor effort", remember_reasoning_floor),
-        (_is_reasoning_field_rejection, _without_reasoning_fields,
+        (lambda exc: _is_reasoning_field_rejection(exc) or aux_errors.is_nvidia_reasoning_rejection(
+            str(exc), str(getattr(client, "base_url", ""))), _without_reasoning_fields,
          "provider rejected the reasoning field; retrying without it (route default applies)", None),
         (lambda exc: max_tokens is not None and _is_max_tokens_rejection(exc, client), _without_max_tokens,
          "provider rejected the output cap; retrying without it", None),

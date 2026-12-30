@@ -1,0 +1,21 @@
+name: oyeh
+title: Oyeh
+repo: https://github.com/amkentech/oyeh
+sha: b592f67741c432c53a51bb35196c95a7a38f39c4
+version: "1.0.3"
+maintainer: amkentech
+tier: community
+category: tools
+docs_url: https://github.com/amkentech/oyeh/blob/b592f67741c432c53a51bb35196c95a7a38f39c4/README.md#hermes-agent
+readme: true
+description: "Move selected context, constraints and files between your AI apps or share notes with contacts through Oyeh. Uncollected context expires after three days. Oyeh clears a single-recipient payload after delivery confirmation. This portable plugin connects Hermes to https://oyeh.app/lite over Streamable HTTP. It requires an Oyeh account and native Hermes OAuth sign-in. Hermes stores the OAuth credentials locally. Tool calls transmit their arguments to Oyeh and can read account data, send messages, share files or change account settings. The pinned package contains no local executable or bundled credentials. The hosted service supplies the tools at runtime and can change independently of this commit. Disclosure — Hermes stores the OAuth credentials locally and sends tool arguments to https://oyeh.app/lite. Hosted tools can read account data, share files, send messages and change settings, and results reach your model provider. The tool list can change independently of this pin. Keep trust: untrusted on the native oyeh connection."
+requires_hermes: ">=0.21.6"
+known_issues:
+  - "Configure a native MCP server named oyeh at https://oyeh.app/lite with auth: oauth. The portable manifest alone does not configure sign-in."
+  - "The package requests trust: untrusted. Keep this setting on the native server and keep approvals enabled. Choose one-time approval to review each call. Limit enabled tools to those you need."
+  - "To reach one destination, use the exact connection name shown by Oyeh. Automatic sign-in renewal after expiry remains unverified."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

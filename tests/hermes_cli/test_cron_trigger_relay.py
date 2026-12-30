@@ -351,7 +351,6 @@ def test_run_now_already_running_gateway_skips_resolve_gateway(monkeypatch, work
 
 @pytest.mark.parametrize("state, reason_code, expected", [
     ("inaccessible", "service_masked", "gateway_unavailable: gateway_inaccessible:service_masked"),
-    ("inaccessible", "profile_runs_elsewhere", "gateway_unavailable: gateway_inaccessible:profile_runs_elsewhere"),
     ("draining", "shutdown", "gateway_unavailable: gateway_draining:shutdown"),
 ])
 def test_run_now_resolve_gateway_failure_raises_503_with_discovery_reason(

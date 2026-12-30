@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
-import { refreshBackgroundProcesses } from '@/store/composer-status'
+import { backgroundRefreshSince, refreshBackgroundProcesses } from '@/store/composer-status'
 import { $liveWorkRoster, latestRosterKindAt } from '@/store/live-work-roster'
 import { $gatewayState, $sessions, lineageAliases } from '@/store/session'
 import { onSessionRebound } from '@/store/session-gone-latch'
@@ -53,10 +53,36 @@ export function useBackgroundProcessSync(
       }
     })
 
-    const unlistenRebind = onSessionRebound(ids => {
-      if (ids.includes(sessionId)) {
-        void refreshBackgroundProcesses(sessionId)
+    let active = true
+    const unlistenRebind = onSessionRebound((ids, info) => {
+      if (!ids.includes(sessionId)) {
+        return
       }
+
+      // On a warm switch, `session.activate` is dispatched right before the
+      // mount/switch effect above issues its seed `process.list`. Skip the
+      // duplicate read when `session.activate` resolves without recovering a
+      // gone latch and that newer seed already succeeded (or wait on an
+      // in-flight seed and refresh only if it fails).
+      if (!info.recovered.includes(sessionId) && info.startedAt > 0) {
+        const covered = backgroundRefreshSince(sessionId, info.startedAt)
+
+        if (covered === true) {
+          return
+        }
+
+        if (covered !== false) {
+          void covered.then(ok => {
+            if (!ok && active) {
+              void refreshBackgroundProcesses(sessionId)
+            }
+          })
+
+          return
+        }
+      }
+
+      void refreshBackgroundProcesses(sessionId)
     })
 
     const onReturn = () => {
@@ -69,6 +95,7 @@ export function useBackgroundProcessSync(
     document.addEventListener('visibilitychange', onReturn)
 
     return () => {
+      active = false
       unlistenGateway()
       unlistenRebind()
       window.removeEventListener('focus', onReturn)

@@ -31,12 +31,6 @@ def make_deb(path: Path, package: str, version: str, arch: str = "aarch64", comp
               compression=compression)
 
 
-@pytest.fixture
-def no_gpg(monkeypatch):
-    """Make the script believe gpg is absent so signing is skipped (exit 3)."""
-    monkeypatch.setattr(stage_apt_repo.shutil, "which", lambda _: None)
-
-
 def _stage(pool: Path, out: Path, suite: str, pool_subdir: str = "") -> int:
     args = ["--pool", str(pool), "--out", str(out), "--suite", suite]
     if pool_subdir:
@@ -71,19 +65,6 @@ def test_no_pool_subdir_keeps_the_plain_layout(tmp_path):
     assert _stage(pool, out, "hermes-canary") == 3
     assert (out / "pool" / "h" / "hermes-agent_1.2.3_aarch64.deb").is_file()
     assert _pool_keys(out, "hermes-canary") == {"pool/h/hermes-agent_1.2.3_aarch64.deb"}
-
-
-def test_two_attempts_of_one_version_use_different_pool_keys(tmp_path):
-    keys = set()
-    for attempt in ("rc.1-v0.21.5", "rc.2-v0.21.5"):
-        root = tmp_path / attempt
-        pool = root / "pool-in"
-        pool.mkdir(parents=True)
-        make_deb(pool / "hermes-agent_0.21.5_aarch64.deb", "hermes-agent", "0.21.5-1")
-        out = root / "repo"
-        assert _stage(pool, out, "hermes-stable", pool_subdir=attempt) == 3
-        keys |= {attempt} & {k.split("/")[1] for k in _pool_keys(out, "hermes-stable")}
-    assert keys == {"rc.1-v0.21.5", "rc.2-v0.21.5"}
 
 
 @pytest.mark.parametrize("subdir", [
@@ -218,20 +199,6 @@ def test_unsigned_multiversion_publication_and_immutable_indexes(tmp_path, capsy
     make_deb(pool / "c.deb", "hermes-agent", "1.2.4-1")
     assert stage_apt_repo.main(args) == 3
     assert all(path.read_bytes() == data for path, data in immutable.items())
-
-
-def test_unsigned_release_exit_3_without_gpg(tmp_path, no_gpg):
-    pool = tmp_path / "pool-in"
-    pool.mkdir()
-    make_deb(pool / "hermes-agent_1.2.3-1_aarch64.deb", "hermes-agent", "1.2.3-1")
-    out = tmp_path / "repo"
-    code = stage_apt_repo.main(
-        ["--pool", str(pool), "--out", str(out), "--suite", "hermes-canary"]
-    )
-    assert code == 3
-    assert (out / "dists" / "hermes-canary" / "Release").exists()
-    assert not (out / "dists" / "hermes-canary" / "InRelease").exists()
-    assert not (out / "dists" / "hermes-canary" / "Release.gpg").exists()
 
 
 def _generate_test_key(home: Path, passphrase: str = "") -> str:

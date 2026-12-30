@@ -206,6 +206,67 @@ def test_supply_chain_scan_flags_payload_lines_but_not_lockfiles(repo, step):
     assert "subprocess with encoded/obfuscated command" in report
 
 
+def _stale_base_pr(repo: Path, pr_files: dict[str, str | bytes]) -> dict[str, str]:
+    """A PR rebased past its event base: main gained a payload line after ``base.sha`` was recorded."""
+    stale = git(repo, "rev-parse", "HEAD").strip()
+    decode = "base64." + "b64decode"
+    main_tip = commit(repo, {"tests/fixture.py": f"exec({decode}(blob))\n"})
+    git(repo, "update-ref", "refs/remotes/origin/main", main_tip)
+    git(repo, "checkout", "-q", "-b", "pr")
+    head = commit(repo, pr_files)
+    _merge_ref_checkout(repo, "pr")
+    return {"_HERMES_PR_BASE_SHA": stale, "_HERMES_PR_HEAD_SHA": head, "BASE_REF": "main",
+            "GITHUB_SHA": git(repo, "rev-parse", "HEAD").strip()}
+
+
+@pytest.mark.parametrize(("pr_files", "found"), [({"ok.py": "print(1)\n"}, "false"),
+                                                 ({"evil.py": "exec(base64." + "b64decode(x))\n"}, "true")])
+def test_supply_chain_scan_diffs_from_the_verified_merge_parent_not_a_stale_event_base(
+        repo, step, pr_files, found):
+    env = _stale_base_pr(repo, pr_files)
+    assert step.run(repo, "scan_supply_chain.py", "patterns", **env).returncode == 0
+    assert step.outputs()["found"] == found
+
+
+def test_supply_chain_scan_keeps_the_event_base_when_the_merge_parent_is_unverified(repo, step):
+    env = _stale_base_pr(repo, {"ok.py": "print(1)\n"})
+    merge, head, main_tip = env["GITHUB_SHA"], env["_HERMES_PR_HEAD_SHA"], git(repo, "rev-parse", "HEAD^1").strip()
+    unverified = [
+        {"GITHUB_SHA": ""},                       # not the event's synthetic merge
+        {"GITHUB_SHA": head},                     # merge sha from another event
+        {"_HERMES_PR_HEAD_SHA": main_tip},        # second parent is not the exact event head
+        {"BASE_REF": ""},                         # no base branch to check the first parent against
+        {"BASE_REF": "release"},                  # first parent is not on that branch
+    ]
+    for override in unverified:
+        step.output.unlink(missing_ok=True)
+        assert step.run(repo, "scan_supply_chain.py", "patterns", **{**env, **override}).returncode == 0
+        assert step.outputs()["found"] == "true", override
+
+    # A contributor head that is itself a merge: its parents are never trusted, even as HEAD.
+    git(repo, "checkout", "-q", "-b", "side", main_tip)
+    side = commit(repo, {"side.py": "x = 1\n"})
+    git(repo, "checkout", "-q", "-b", "contrib", head)
+    git(repo, "merge", "-q", "--no-ff", "-m", "m", side)
+    contrib = git(repo, "rev-parse", "HEAD").strip()
+    step.output.unlink(missing_ok=True)
+    assert step.run(repo, "scan_supply_chain.py", "patterns", **{**env, "GITHUB_SHA": contrib,
+                    "_HERMES_PR_HEAD_SHA": contrib}).returncode == 0
+    assert step.outputs()["found"] == "true"
+    assert merge != contrib and git(repo, "rev-parse", "HEAD^2").strip() == side
+
+
+@pytest.mark.parametrize("scan", ["patterns", "dependency-bounds"])
+def test_supply_chain_scans_fail_when_the_pr_diff_cannot_be_computed(repo, step, scan):
+    """An unavailable event base with no trusted merge must fail the guard, never scan an empty diff."""
+    head = commit(repo, {"evil.py": "exec(base64." + "b64decode(x))\n", "pyproject.toml": '"a>=1"\n'})
+    failed = step.run(repo, "scan_supply_chain.py", scan, _HERMES_PR_BASE_SHA="d" * 40,
+                      _HERMES_PR_HEAD_SHA=head)
+    assert failed.returncode == 1, failed.stdout
+    assert "::error::git diff" in failed.stdout
+    assert "found" not in step.outputs()
+
+
 def _scan_pr(repo: Path, step: Step, base: str, files: dict[str, str]) -> str:
     """Commit ``files`` on a fresh branch off ``base`` and return the patterns scan's verdict."""
     git(repo, "checkout", "-q", "--detach", base)
@@ -268,6 +329,29 @@ def test_supply_chain_scan_flags_a_payload_line_taken_from_a_file_of_another_nam
     base = commit(repo, {"tests/fixture.py": module, "pkg/run.py": "x = 1\n"})
     taken = {"tests/fixture.py": module.removesuffix(payload), "pkg/run.py": "x = 1\n" + payload}
     assert _scan_pr(repo, step, base, taken) == "true"
+
+
+def test_supply_chain_scan_passes_git_rename_with_new_basename(repo, step):
+    module, new_payload = _module_with_payload()
+    base = commit(repo, {"pkg/file_ops.py": module})
+    git(repo, "checkout", "-q", "--detach", base)
+    git(repo, "mv", "pkg/file_ops.py", "pkg/ops.py")
+    git(repo, "commit", "-q", "-m", "rename with new basename")
+    head = git(repo, "rev-parse", "HEAD").strip()
+    step.output.unlink(missing_ok=True)
+    assert step.run(repo, "scan_supply_chain.py", "patterns", _HERMES_PR_BASE_SHA=base,
+                    _HERMES_PR_HEAD_SHA=head).returncode == 0
+    assert step.outputs()["found"] == "false"
+
+    # Adding a brand-new payload line inside the renamed file still triggers.
+    (repo / "pkg/ops.py").write_text(module + new_payload, encoding="utf-8")
+    git(repo, "add", "pkg/ops.py")
+    git(repo, "commit", "-q", "-m", "add payload to renamed file")
+    head2 = git(repo, "rev-parse", "HEAD").strip()
+    step.output.unlink(missing_ok=True)
+    assert step.run(repo, "scan_supply_chain.py", "patterns", _HERMES_PR_BASE_SHA=base,
+                    _HERMES_PR_HEAD_SHA=head2).returncode == 0
+    assert step.outputs()["found"] == "true"
 
 
 def test_dependency_bounds_report_lists_only_floor_only_specs(repo, step):

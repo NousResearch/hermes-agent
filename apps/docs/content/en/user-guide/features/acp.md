@@ -59,6 +59,28 @@ agent:
 MCP servers that the editor sends with `session/new` are separate. The
 client asks for them per session, and they are always added.
 
+## Files and selections from the editor
+
+Hermes accepts files and selections the editor attaches to a prompt
+(`@`-mentions, "add selection to thread"). It advertises embedded context, so
+editors send the selected text from the open buffer, including edits you
+have not saved yet, along with its `file://` URI and line range.
+
+The model sees each attachment under a header that names the file and the
+lines, followed by the original URI:
+
+```text
+[Attached file: app.py] (lines 2-3 of 40; differs from the saved file (unsaved edits))
+URI: file:///home/me/project/app.py#L2:3
+```
+
+- A link with a line fragment (`#L2:3`, `#L2-L3` or `#L2`) inlines only
+  those lines of the saved file. If the range is past the end of the file, the
+  whole file is inlined and the header says so.
+- Selected text the editor sends is kept as sent. The header says when it no
+  longer matches the saved file, or when the buffer is not saved on disk.
+- A prompt made only of a selection, with no typed text, still runs.
+
 ## Editor-provided MCP servers
 
 On gateways advertising `acp-session-mcp-v1`, editor `mcpServers` belong to the

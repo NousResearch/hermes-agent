@@ -1,5 +1,5 @@
 """An owner ``rewind`` of a composite compaction carrier keeps its handoff."""
-from agent.context_compressor import HISTORICAL_TASK_HEADING, SUMMARY_PREFIX, _SUMMARY_END_MARKER
+from agent.compaction.context_compressor import HISTORICAL_TASK_HEADING, SUMMARY_PREFIX, _SUMMARY_END_MARKER
 from persistence.sqlite.authority._mutation import mutate_runtime_session
 from persistence.sqlite.authority._runtime_ends import begin_runtime_epoch
 from persistence.sqlite.conversation._store.messages import append_message, get_messages, get_messages_as_conversation

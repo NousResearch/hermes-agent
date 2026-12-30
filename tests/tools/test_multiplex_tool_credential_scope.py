@@ -24,7 +24,8 @@ def secondary_scope(monkeypatch):
 
 
 def test_scoped_tool_credential_gates_ignore_default_profile_environ(monkeypatch, secondary_scope, tmp_path):
-    from tools import browser_use_cli, read_extract, tool_backend_helpers
+    from tools import browser_use_cli, tool_backend_helpers
+    from tools.builtin.files import extract as read_extract
 
     monkeypatch.setenv("FIRECRAWL_API_KEY", "fc-default")
     monkeypatch.setenv("MODAL_TOKEN_ID", "id-default")

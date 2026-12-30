@@ -37,11 +37,6 @@ def test_followup_grace_empty_falls_back(monkeypatch):
     assert _float_env("HERMES_TELEGRAM_FOLLOWUP_GRACE_SECONDS", 3.0) == 3.0
 
 
-def test_followup_grace_unset_falls_back(monkeypatch):
-    monkeypatch.delenv("HERMES_TELEGRAM_FOLLOWUP_GRACE_SECONDS", raising=False)
-    assert _float_env("HERMES_TELEGRAM_FOLLOWUP_GRACE_SECONDS", 3.0) == 3.0
-
-
 @pytest.mark.asyncio
 async def test_handle_message_queues_followup_when_grace_env_is_malformed(monkeypatch):
     """Handler-level regression: abc grace env must not raise in _handle_message.

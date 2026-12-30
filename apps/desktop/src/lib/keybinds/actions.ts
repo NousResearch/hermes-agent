@@ -14,7 +14,7 @@ import { isMacPlatform } from '@/lib/platform'
 
 import { inChromiumAppWindow } from './app-window'
 
-export type KeybindCategory = 'composer' | 'profiles' | 'session' | 'navigation' | 'view'
+export type KeybindCategory = 'composer' | 'profiles' | 'session' | 'navigation' | 'view' | 'editor'
 
 // A browser tab acts on some chords before the page sees the keydown: new
 // window / tab / private window, close tab / window, reopen tab, and tab
@@ -91,9 +91,16 @@ function hostAction(
 // the panel subtitle (not as its own row).
 export const KEYBIND_PANEL_ACTION = 'keybinds.openPanel'
 
-// `composer` is read-only; the rest are rebindable. `view` is the catch-all for
-// layout, appearance, and the panel-opener.
-export const KEYBIND_CATEGORIES: readonly KeybindCategory[] = ['composer', 'profiles', 'session', 'navigation', 'view']
+// `editor` holds only fixed rows. `view` is the catch-all for layout, appearance,
+// and the panel-opener.
+export const KEYBIND_CATEGORIES: readonly KeybindCategory[] = [
+  'composer',
+  'profiles',
+  'session',
+  'navigation',
+  'view',
+  'editor'
+]
 
 export interface KeybindActionMeta {
   id: string
@@ -237,6 +244,10 @@ export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   // every user — surfaced in the panel for opt-in binding (the issue suggests
   // ⌘⇧⌫ / Ctrl+Shift+⌫).
   { id: 'session.archive', category: 'session', defaults: [] },
+  // ⌘Z / Ctrl+Z — undo the last archive, matching Mail and Finder. Never fires
+  // from an editable target, so the input keeps its own text undo. Ships bound
+  // (unlike `session.archive`) because undo is the safety net, not the action.
+  { id: 'session.undoArchive', category: 'session', defaults: ['mod+z'], editableTargetPolicy: 'never' },
   // ⌘⇧B — "b" for branch: spin up a new git worktree from the active repo.
   { id: 'workspace.newWorktree', category: 'session', defaults: ['mod+shift+b'] },
   // ⌘O — the editor-standard "open folder" chord (VS Code ⌘O, Zed's
@@ -537,5 +548,15 @@ export const KEYBIND_READONLY: readonly KeybindReadonly[] = [
   { id: 'view.terminalCopy', category: 'view', keys: isMacPlatform() ? ['mod+c'] : ['mod+shift+c'] },
   { id: 'view.terminalPaste', category: 'view', keys: isMacPlatform() ? ['mod+v'] : ['mod+shift+v'] },
   // Global OS chord registered in main while HUD mode is up.
-  { id: 'hud.snapToPointer', category: 'view', keys: ['mod+shift+g'] }
+  { id: 'hud.snapToPointer', category: 'view', keys: ['mod+shift+g'] },
+  // The file editor's own keymap (components/chat/code-editor.tsx), so these keys can be found.
+  { id: 'editor.save', category: 'editor', keys: ['mod+s'] },
+  { id: 'editor.comment', category: 'editor', keys: ['mod+/'] },
+  { id: 'editor.indent', category: 'editor', keys: ['tab', 'mod+]'] },
+  { id: 'editor.outdent', category: 'editor', keys: ['shift+tab', 'mod+['] },
+  { id: 'editor.moveLine', category: 'editor', keys: ['alt+up', 'alt+down'] },
+  { id: 'editor.deleteLine', category: 'editor', keys: ['mod+shift+k'] },
+  { id: 'editor.undo', category: 'editor', keys: ['mod+z'] },
+  { id: 'editor.redo', category: 'editor', keys: isMacPlatform() ? ['mod+shift+z'] : ['mod+y'] },
+  { id: 'editor.cancel', category: 'editor', keys: ['escape'] }
 ]

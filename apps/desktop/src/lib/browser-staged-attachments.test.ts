@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -364,5 +365,74 @@ describe('browser staged attachment transport', () => {
       name: 'notes.txt', path, session_id: 'runtime',
       ...(upload ? { data_url: 'data:text/plain;base64,cGF5bG9hZA==' } : {})
     })
+  })
+
+  it.each([
+    [
+      'structured path permission_denied',
+      new JsonRpcGatewayError('permission_denied', {
+        code: 4001,
+        data: { reason: 'permission_denied', field: 'path', detail: 'gateway cannot read the attached file' }
+      })
+    ],
+    [
+      'legacy storage_unavailable',
+      new JsonRpcGatewayError('storage_unavailable', {
+        code: 4001,
+        data: { reason: 'storage_unavailable' }
+      })
+    ]
+  ])(
+    'falls back to Electron byte upload on local path %s (#149139)',
+    async (_label, gatewayErr) => {
+      const dataUrl = 'data:video/quicktime;base64,dmlkZW8='
+      const readFileDataUrlForAttach = vi.fn(async () => dataUrl)
+      Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { readFileDataUrlForAttach } })
+      const requestGateway = vi
+        .fn()
+        .mockRejectedValueOnce(gatewayErr)
+        .mockResolvedValueOnce(attached() as never)
+      const path = '/Users/example/Downloads/recording.mov'
+
+      const result = await uploadComposerAttachment(
+        { id: 'file:rec', kind: 'file', label: 'recording.mov', path },
+        { remote: false, terminalBackend: 'local', requestGateway, sessionId: 'runtime' }
+      )
+
+      expect(readFileDataUrlForAttach).toHaveBeenCalledExactlyOnceWith(path)
+      expect(requestGateway).toHaveBeenCalledTimes(2)
+      expect(requestGateway).toHaveBeenNthCalledWith(1, 'file.attach', {
+        name: 'recording.mov',
+        path,
+        session_id: 'runtime'
+      })
+      expect(requestGateway).toHaveBeenNthCalledWith(2, 'file.attach', {
+        data_url: dataUrl,
+        name: 'recording.mov',
+        session_id: 'runtime'
+      })
+      expect(result.refText).toBe(refText)
+    }
+  )
+
+  it('does not fall back to Electron bytes on non-path permission_denied refusals', async () => {
+    const readFileDataUrlForAttach = vi.fn(async () => 'data:text/plain;base64,cGF5bG9hZA==')
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { readFileDataUrlForAttach } })
+    const refusal = new JsonRpcGatewayError('permission_denied', {
+      code: 4001,
+      data: { reason: 'permission_denied', field: 'subscription' }
+    })
+    const requestGateway = vi.fn().mockRejectedValue(refusal)
+
+    await expect(
+      uploadComposerAttachment(rawAttachment('/Users/example/Downloads/notes.txt'), {
+        remote: false,
+        terminalBackend: 'local',
+        requestGateway,
+        sessionId: 'runtime'
+      })
+    ).rejects.toBe(refusal)
+    expect(readFileDataUrlForAttach).not.toHaveBeenCalled()
+    expect(requestGateway).toHaveBeenCalledTimes(1)
   })
 })

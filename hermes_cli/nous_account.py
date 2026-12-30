@@ -429,6 +429,49 @@ def cached_nous_portal_account_info(*, any_age: bool = False) -> Optional[NousPo
         return None
 
 
+def local_nous_portal_account_info() -> Optional[NousPortalAccountInfo]:
+    """The account as this machine already knows it. Never refreshes the login, never fetches; None
+    when nothing answers. For readiness reads (voice status) that must not touch the credential.
+    Order: a snapshot inside the cache TTL, then the live token's claims, then the last snapshot of
+    any age, so a top-up a refreshed token already carries is not hidden by an older cached denial."""
+    if cached := cached_nous_portal_account_info():
+        return cached
+    try:
+        from hermes_cli.auth import get_provider_auth_state
+        from hermes_cli.anon_auth import guest_without_free_tier, held_connectors_token
+
+        state = get_provider_auth_state("nous") or {}
+        token = "" if guest_without_free_tier(state) else (held_connectors_token(state) or "")
+        from_token = _info_from_valid_jwt(token, state, _portal_base_url(state), 0) if _nonblank(token) else None
+    except Exception:  # health: allow BLE001 -- a readiness read never raises; an unreadable store reads as "unknown"
+        logging.getLogger(__name__).debug("Local Nous account info unreadable", exc_info=True)
+        from_token = None
+    return from_token or cached_nous_portal_account_info(any_age=True)
+
+
+def nous_login_refreshable(category: str) -> bool:
+    """A stored Nous login whose access token has expired but which holds a refresh token, and whose
+    token claims do not deny it ``category`` (the managed route's coverage: paid access, else the free
+    pool's ``tool_access.coverage[category]``, as ``tool_gateway_entitled_for`` reads them): the next
+    real request refreshes it. Read only (never refreshes, never fetches), for readiness reads that
+    must not report such a login as signed out."""
+    try:
+        from hermes_cli.auth import _decode_jwt_claims, get_provider_auth_state
+        from hermes_cli.anon_auth import guest_without_free_tier
+
+        state = get_provider_auth_state("nous") or {}
+        if guest_without_free_tier(state) or not _nonblank(state.get("refresh_token")):
+            return False
+        claims = _decode_jwt_claims(state.get("access_token") or "")
+        if claims.get("paid_access") is not False:
+            return True
+        pool = _tool_access_from_value(claims.get("tool_access"))
+        return bool(pool and pool.enabled and pool.coverage.get(category) is True)
+    except Exception:  # health: allow BLE001 -- a readiness read never raises; an unreadable store reads as "no"
+        logging.getLogger(__name__).debug("Stored Nous login unreadable", exc_info=True)
+        return False
+
+
 def _account_identity(access_token: str, portal_base_url: Optional[str]) -> str:
     """Portal + the token's user and org (stable across a refresh); an opaque token falls back to its hash."""
     from hermes_cli.auth_constants import _decode_jwt_claims
@@ -440,6 +483,16 @@ def _account_identity(access_token: str, portal_base_url: Optional[str]) -> str:
     else:
         identity = hashlib.sha256(access_token.encode("utf-8")).hexdigest()
     return f"{portal_base_url or ''}:{identity}"
+
+
+def nous_token_account(access_token: str) -> Optional[str]:
+    """The account a Nous access token belongs to (its user and org claims, which a refresh keeps),
+    or None for a token that does not say (opaque, or no user claim). Read from the token alone."""
+    from hermes_cli.auth_constants import _decode_jwt_claims
+
+    claims = _decode_jwt_claims(access_token)
+    sub, org = claims.get("sub"), claims.get("org_id")
+    return f"{sub}:{org if _nonblank(org) else ''}" if _nonblank(sub) else None
 
 
 def _current_account_identity() -> Optional[str]:

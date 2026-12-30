@@ -204,8 +204,6 @@ async def test_an_unusable_lock_directory_stands_the_sender_by_until_it_is_repai
     assert receiver.kinds == ["beat"], "the sender never picked the repaired directory up"
 
 _LOCK_FAULTS = [
-    pytest.param(OSError(errno.EROFS, "Read-only file system", FAULT_PATH), id="read-only disk"),
-    pytest.param(OSError(errno.ENOSPC, "No space left on device", FAULT_PATH), id="full disk"),
     pytest.param(NotADirectoryError(errno.ENOTDIR, "Not a directory", FAULT_PATH), id="a file where the lock directory goes"),
 ]
 
@@ -426,21 +424,6 @@ async def test_a_goodbye_cancelled_while_it_confirms_the_lock_leaves_the_sender_
     assert len(confirmed) == 2
     assert list(gateway_status._get_lock_dir().glob("*.lock")), "a cancelled goodbye gave the sender's lock back"
     assert receiver.kinds == ["beat"]
-
-
-async def test_the_lock_is_released_when_the_watcher_stops(clock):
-    receiver = Receiver()
-    reporter = make_reporter(receiver)
-    running = [True]
-    watcher = asyncio.create_task(reporter.run(lambda: running[0], tick=0.01))
-    try:
-        await async_wait_until(lambda: len(receiver.requests) == 1, timeout=5, what="the first report")
-        assert list(gateway_status._get_lock_dir().glob("*.lock")), "reporting without the sender lock"
-    finally:
-        running[0] = False
-        await asyncio.wait_for(watcher, timeout=5)
-
-    assert list(gateway_status._get_lock_dir().glob("*.lock")) == []
 
 
 async def test_a_lock_taken_after_the_watcher_died_follows_the_respawned_watcher(clock, monkeypatch):

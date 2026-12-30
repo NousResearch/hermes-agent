@@ -15,14 +15,20 @@ class OAuthServerConfig:
     access_token: str = "tok-initial-1"
     refreshed_token: str = "tok-refreshed-2"
     refresh_token: str = "rt-initial-1"
+    granted_scope: str | None = None  # the scope an approval grants; None: not stated, so all that was requested
     expires_in: int = 3600
     dcr_status: int = 201
+    dcr_error_page: str = ""
     reject_refresh: bool = False
+    refresh_failure: tuple[int, str | None] | None = None  # (status, Retry-After) while the token endpoint is down
+    require_bearer: bool = False  # answer an unauthenticated GET of the resource path with 401
     device_pending_polls: int = 1
     device_final_error: str | None = None
     include_iss_in_redirect: bool = True
     override_redirect_iss: str | None = None
     advertise_device_endpoint: bool = True
+    form_encoded_by_default: bool = False  # as GitHub: JSON only for a request that accepts application/json
+    serve_metadata: bool = True  # answer the authorization-server metadata URLs, else 404
     requests: list[dict[str, Any]] = field(default_factory=list)
     _device_poll_count: int = 0
     _refresh_count: int = 0
@@ -48,6 +54,9 @@ class RunningFakeOAuthServer:
                 return
 
             def _send(self, status: int, body: dict[str, Any] | str, headers: dict[str, str] | None = None) -> None:
+                if (parent.config.form_encoded_by_default and isinstance(body, dict) and self.path in ("/token", "/device/code")
+                        and "application/json" not in self.headers.get("Accept", "")):
+                    body = urlencode(body)
                 raw = json.dumps(body).encode("utf-8") if isinstance(body, dict) else body.encode("utf-8")
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json" if isinstance(body, dict) else "text/plain")
@@ -79,7 +88,8 @@ class RunningFakeOAuthServer:
                     })
                     return
 
-                if path in ("/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"):
+                if parent.config.serve_metadata and path in (
+                        "/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"):
                     doc: dict[str, Any] = {
                         "issuer": parent.issuer,
                         "authorization_endpoint": f"{parent.issuer}/authorize",
@@ -113,6 +123,10 @@ class RunningFakeOAuthServer:
                     self.end_headers()
                     return
 
+                if path == "/mcp" and parent.config.require_bearer and "Authorization" not in self.headers:
+                    self._send(401, {"error": "unauthorized"})
+                    return
+
                 self._send(404, {"error": "not_found"})
 
             def do_POST(self) -> None:
@@ -130,6 +144,9 @@ class RunningFakeOAuthServer:
                 self._record("POST", path, parsed)
 
                 if path == "/register":
+                    if parent.config.dcr_error_page:
+                        self._send(parent.config.dcr_status, parent.config.dcr_error_page)
+                        return
                     if parent.config.dcr_status != 201:
                         self._send(parent.config.dcr_status, {"error": "registration_disabled"})
                         return
@@ -157,7 +174,9 @@ class RunningFakeOAuthServer:
                 if path == "/token":
                     grant = parsed.get("grant_type", "")
                     if grant == "authorization_code":
+                        granted = parent.config.granted_scope
                         self._send(200, {
+                            **({} if granted is None else {"scope": granted}),
                             "access_token": parent.config.access_token,
                             "token_type": "Bearer",
                             "expires_in": parent.config.expires_in,
@@ -165,6 +184,10 @@ class RunningFakeOAuthServer:
                         })
                         return
                     if grant == "refresh_token":
+                        if parent.config.refresh_failure:
+                            status, retry_after = parent.config.refresh_failure
+                            self._send(status, "unavailable", {"Retry-After": retry_after} if retry_after else None)
+                            return
                         if parent.config.reject_refresh:
                             self._send(400, {"error": "invalid_grant"})
                             return

@@ -168,9 +168,9 @@ async def _settle_dial(task: asyncio.Task) -> None:
 async def _dial_with_client_watch(
     ws: Any, home: Path, subject: str | None
 ) -> tuple[Any, list[dict], asyncio.Task | None] | None:
-    """Race ``dial_gateway`` against ``ws.receive()`` so a client disconnect cancels the dial
-    promptly while buffering up to ``_MAX_EARLY_FRAMES`` early client frames in arrival order."""
-    dial = asyncio.create_task(dial_gateway(home, subject))
+    """Race the client's bounded dial (``_client_dial``) against ``ws.receive()`` so a client disconnect
+    cancels the dial promptly while buffering up to ``_MAX_EARLY_FRAMES`` early client frames in arrival order."""
+    dial = asyncio.create_task(_client_dial(home, subject))
     reader: asyncio.Task | None = asyncio.create_task(ws.receive())
     early: list[dict] = []
     try:
@@ -229,6 +229,23 @@ def attach_only_reason(home: Path | None = None) -> str | None:
 
 #: The whole wait for one socket's gateway: ensuring or discovering it and a restart under the client.
 _SETTLE_S = 60.0
+#: A client's own dial (``relay``) answers within this, ensure or discovery, ticket and connect together:
+#: Desktop and the shared client give up 15 s after dialing when no ``gateway.ready`` came, so a later
+#: 4513 would never be read and the client would show a bare readiness timeout instead of the reason.
+#: The keeper and direct callers of ``_resolve_gateway`` keep ``_SETTLE_S``.
+_CLIENT_DIAL_S = 10.0
+#: How long past that deadline a client dial is still waited for (its own steps end by it) before it
+#: is cut off: a blocking ensure or ticket query cannot be interrupted, only abandoned.
+_CLIENT_DIAL_GRACE_S = 1.0
+#: The monotonic deadline of the client dial running in this context; None for the keeper.
+_DIAL_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar("session_relay_dial_deadline",
+                                                                             default=None)
+
+
+def _dial_left(cap: float) -> float:
+    """``cap``, cut to the time left before this context's client dial deadline (none for the keeper)."""
+    deadline = _DIAL_DEADLINE.get()
+    return cap if deadline is None else max(min(cap, deadline - time.monotonic()), 0.0)
 
 
 def _resolve_gateway(home: Path, settle_s: float | None = None, *, start: bool = True):
@@ -240,25 +257,27 @@ def _resolve_gateway(home: Path, settle_s: float | None = None, *, start: bool =
     bounds the whole call: each ensure/discover is given the time left."""
     from hermes_cli.gateway_runtime import (GatewayDiscovery, attachable, discover_gateway_endpoint,
                                            ensure_gateway_runtime, gateway_profile_home, run_elsewhere_verdict)
+    from hermes_cli.gateway_lock_repair import lock_decision
     if (refused := run_elsewhere_verdict(home)) is not None:  # as given: resolving may lead out of the root
         return refused
-    owner_home = gateway_profile_home(home)
-    why = attach_only_reason(owner_home)
-    deadline = time.monotonic() + (_SETTLE_S if settle_s is None else settle_s)
-    while True:
-        left = max(deadline - time.monotonic(), 0.5)
-        # Sessions only: a user who never started a gateway must not wake its messaging bots or cron.
-        found = (ensure_gateway_runtime(owner_home, timeout=left, idle_exit=True, sessions_only=True)
-                 if why is None and start
-                 else discover_gateway_endpoint(owner_home, timeout=min(left, 5.0)))
-        if attachable(found) or found.state not in {"draining", "starting"} or time.monotonic() >= deadline:
-            break
-        time.sleep(0.5)
-    if attachable(found) or why is None:
-        return found
-    return GatewayDiscovery(found.state, reason_code=f"attach_only_{why}",
-                            detail=f"no running gateway ({found.reason_code or found.state}); start it on this "
-                                   "host the usual way, this process never starts one here")
+    with lock_decision(home):  # one decision for the home asked about and its resolved owner
+        owner_home = gateway_profile_home(home)
+        why = attach_only_reason(owner_home)
+        deadline = time.monotonic() + (_SETTLE_S if settle_s is None else settle_s)
+        while True:
+            left = max(deadline - time.monotonic(), 0.5)
+            # Sessions only: a user who never started a gateway must not wake its messaging bots or cron.
+            found = (ensure_gateway_runtime(owner_home, timeout=left, idle_exit=True, sessions_only=True)
+                     if why is None and start
+                     else discover_gateway_endpoint(owner_home, timeout=min(left, 5.0)))
+            if attachable(found) or found.state not in {"draining", "starting"} or time.monotonic() >= deadline:
+                break
+            time.sleep(0.5)
+        if attachable(found) or why is None:
+            return found
+        return GatewayDiscovery(found.state, reason_code=f"attach_only_{why}",
+                                detail=f"no running gateway ({found.reason_code or found.state}); start it on this "
+                                       "host the usual way, this process never starts one here")
 
 
 def _local_owner(found) -> bool:
@@ -277,7 +296,7 @@ async def dial_gateway(home: Path, subject: str | None, *, start: bool = True):
     from hermes_cli.gateway_runtime import attachable, gateway_profile_home
     from hermes_cli.web_server_boundary import _DESKTOP_ATTACHMENT_WS_MAX_BYTES
 
-    found = await asyncio.to_thread(_resolve_gateway, home, start=start)
+    found = await asyncio.to_thread(_resolve_gateway, home, _dial_left(_SETTLE_S), start=start)
     if not attachable(found):
         raise GatewayUnavailable(f"gateway_{found.state}:{found.reason_code or 'not_ready'}", found.detail,
                                  local=_local_owner(found))
@@ -294,7 +313,7 @@ async def dial_gateway(home: Path, subject: str | None, *, start: bool = True):
         # No keepalive ping on this loopback hop (#164247): the gateway answers pings on its agent
         # event loop, which a long tool call can hold past one 20 s cycle, and a single missed pong
         # would drop a healthy relayed socket. A dead local gateway still ends TCP with FIN/RST.
-        gateway = await connect(url, subprotocols=protocols, open_timeout=10, proxy=None,
+        gateway = await connect(url, subprotocols=protocols, open_timeout=max(_dial_left(10.0), 0.5), proxy=None,
                                 max_size=_DESKTOP_ATTACHMENT_WS_MAX_BYTES,
                                 ping_interval=None, ping_timeout=None)
     except (OSError, TimeoutError, ValueError) as exc:  # InvalidHandshake is neither: caught below
@@ -306,6 +325,26 @@ async def dial_gateway(home: Path, subject: str | None, *, start: bool = True):
         raise GatewayUnavailable("protocol_mismatch")
     gateway.hermes_api_origin = found.endpoint.api_origin  # a display ticket it mints is dialed here
     return gateway
+
+
+async def _client_dial(home: Path, subject: str | None):
+    """``dial_gateway`` for a client's own socket, answered inside ``_CLIENT_DIAL_S``: each step gets
+    the time left, and a dial still running past the grace is cut off as ``dial_timeout`` (closing any
+    gateway socket it opened in the race), so the client reads a 4513 before its readiness wait ends."""
+    token = _DIAL_DEADLINE.set(time.monotonic() + _CLIENT_DIAL_S)
+    try:
+        dial = asyncio.create_task(dial_gateway(home, subject))  # the task copies the deadline
+    finally:
+        _DIAL_DEADLINE.reset(token)
+    try:
+        done, _ = await asyncio.wait({dial}, timeout=_CLIENT_DIAL_S + _CLIENT_DIAL_GRACE_S)
+    except BaseException:
+        await asyncio.shield(_settle_dial(dial))
+        raise
+    if not done:
+        await _settle_dial(dial)
+        raise GatewayUnavailable("dial_timeout", f"no gateway answer within {_CLIENT_DIAL_S:g} s")
+    return dial.result()
 
 
 # --- Old request shapes. The in-process dispatcher accepted these; the gateway refuses them with

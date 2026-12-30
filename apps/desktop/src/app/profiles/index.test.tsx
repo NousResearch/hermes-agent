@@ -7,7 +7,7 @@ import { en } from '@/i18n/en'
 import { retireLocalProfileGateways } from '@/store/gateway'
 import { refreshProfiles, selectProfile, setActiveProfile } from '@/store/profile'
 import { $shellChoice } from '@/store/shell-variant'
-import type { ProfileInfo } from '@/types/hermes'
+import type { ProfileInfo, UnfinishedProfileDelete } from '@/types/hermes'
 
 import { ProfilesView } from './index'
 
@@ -45,7 +45,8 @@ vi.mock('@/hermes', () => ({
 
 vi.mock('@/store/notifications', () => ({
   notify: vi.fn(),
-  notifyError: vi.fn()
+  notifyError: vi.fn(),
+  readableError: (error: Error) => ({ message: error.message })
 }))
 
 vi.mock('@/store/gateway', () => ({
@@ -56,14 +57,16 @@ vi.mock('@/store/gateway', () => ({
 const {
   $activeGatewayProfile: activeGateway,
   $profileColors,
-  $showAllProfiles
+  $showAllProfiles,
+  $unfinishedProfileDeletes
 } = vi.hoisted(() => {
   const { atom } = require('nanostores') as typeof Nanostores
 
   return {
     $activeGatewayProfile: atom<string>('default'),
     $profileColors: atom<Record<string, string>>({}),
-    $showAllProfiles: atom<boolean>(false)
+    $showAllProfiles: atom<boolean>(false),
+    $unfinishedProfileDeletes: atom<UnfinishedProfileDelete[]>([])
   }
 })
 
@@ -73,6 +76,7 @@ vi.mock('@/store/profile', () => ({
   // `session-states` -> `preview` -> `layout` reaches this mock now that the
   // right rail is scoped per profile; layout.ts derives its grouping from it.
   $showAllProfiles,
+  $unfinishedProfileDeletes,
   normalizeProfileKey: (name: null | string | undefined) => (name ?? '').trim() || 'default',
   profileLabel: (profile: { display_name?: string; name: string }) =>
     (profile.display_name ?? '').trim() || profile.name,
@@ -109,9 +113,9 @@ function realClick(el: HTMLElement) {
 // so the first paint is the loader and the rows commit a microtask later. Flush
 // that inside act() so the rows exist before anything queries them, and so the
 // mount setState isn't left unwrapped.
-async function renderProfilesView() {
+async function renderProfilesView(reactStrictMode = false) {
   await act(async () => {
-    render(<ProfilesView onClose={vi.fn()} />)
+    render(<ProfilesView onClose={vi.fn()} />, { reactStrictMode })
   })
 }
 
@@ -151,7 +155,7 @@ describe('ProfilesView', () => {
     expect(screen.getByText(missing)).toBeTruthy()
 
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save SOUL.md' })))
-    expect(updateProfileSoul).toHaveBeenLastCalledWith('default', '# My instructions')
+    expect(updateProfileSoul).toHaveBeenLastCalledWith('default', '# My instructions', undefined)
     expect(screen.queryByText(missing)).toBeNull()
 
     // An existing empty file is not a missing file. Selecting a row remounts
@@ -167,6 +171,77 @@ describe('ProfilesView', () => {
     await act(async () => fireEvent.click(selectRow('default')))
     expect(screen.getByText('Could not read SOUL.md')).toBeTruthy()
     expect(screen.queryByText(missing)).toBeNull()
+  })
+
+  it('names a profile whose delete did not finish, with the commands that finish or keep it', async () => {
+    const message =
+      "Deletion of profile 'gone' did not finish: /home/user/.hermes/profiles/gone still holds its files. " +
+      'Finish it with `hermes profile delete gone`, or keep it with `hermes profile rename gone <new-name>`.'
+
+    vi.mocked(refreshProfiles).mockResolvedValue([makeProfile('default', true)])
+    $unfinishedProfileDeletes.set([{ message, name: 'gone', path: '/home/user/.hermes/profiles/gone' }])
+
+    try {
+      await renderProfilesView()
+
+      expect(screen.getByText(`gone · ${en.profiles.unfinishedDelete}`)).toBeTruthy()
+      expect(screen.getByText(message)).toBeTruthy()
+      // A notice, not a row: nothing offers to select, rename or delete the tombstoned name.
+      expect(screen.queryByRole('button', { name: 'gone' })).toBeNull()
+    } finally {
+      $unfinishedProfileDeletes.set([])
+    }
+  })
+
+  it('keeps the unfinished-delete notice on an empty profile list', async () => {
+    const message = "Deletion of profile 'worker' did not finish. Finish it with `hermes profile delete worker`."
+
+    // An isolated `-p worker serve` backend lists no profiles but still reports the tombstone.
+    vi.mocked(refreshProfiles).mockResolvedValue([])
+    $unfinishedProfileDeletes.set([{ message, name: 'worker', path: '/home/user/.hermes/profiles/worker' }])
+
+    try {
+      await renderProfilesView()
+
+      expect(screen.getByText(en.profiles.noProfiles)).toBeTruthy()
+      expect(screen.getByText(`worker · ${en.profiles.unfinishedDelete}`)).toBeTruthy()
+      expect(screen.getByText(message)).toBeTruthy()
+    } finally {
+      $unfinishedProfileDeletes.set([])
+    }
+  })
+
+  it('never offers an empty editor that could save over a SOUL.md it failed to read', async () => {
+    vi.mocked(refreshProfiles).mockResolvedValue([makeProfile('default', true)])
+    vi.mocked(getProfileSoul).mockRejectedValueOnce(new Error('Could not read SOUL.md: EACCES'))
+    vi.mocked(updateProfileSoul).mockClear()
+
+    await renderProfilesView()
+
+    expect(screen.getByText('Could not read SOUL.md: EACCES')).toBeTruthy()
+    expect(screen.queryByLabelText('SOUL.md')).toBeNull()
+    expect((screen.getByRole('button', { name: 'Save SOUL.md' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(updateProfileSoul).not.toHaveBeenCalled()
+
+    vi.mocked(getProfileSoul).mockResolvedValueOnce({ content: '# Persona', exists: true })
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Retry' })))
+    expect(screen.getByLabelText('SOUL.md')).toBeTruthy()
+    expect(screen.queryByText('Could not read SOUL.md: EACCES')).toBeNull()
+  })
+
+  it('keeps the loaded SOUL.md when an older read of it fails late', async () => {
+    vi.mocked(refreshProfiles).mockResolvedValue([makeProfile('default', true)])
+    let failOlder!: (err: Error) => void
+    vi.mocked(getProfileSoul)
+      .mockReturnValueOnce(new Promise((_, reject) => (failOlder = reject)))
+      .mockResolvedValueOnce({ content: '# Persona', exists: true })
+
+    // StrictMode starts the read twice for the same profile.
+    await renderProfilesView(true)
+    await act(async () => failOlder(new Error('late failure')))
+
+    expect(screen.getByLabelText('SOUL.md')).toBeTruthy()
+    expect(screen.queryByText('late failure')).toBeNull()
   })
 
   it('opens the shared create dialog with the SOUL.md field (parity with the rail)', async () => {

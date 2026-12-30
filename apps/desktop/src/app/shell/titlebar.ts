@@ -1,4 +1,11 @@
+import { createContext } from 'react'
+
 import type { HermesConnection } from '@/global'
+
+/** Dynamic `--titlebar-tools-width` delivered directly to `ChatHeader` instead of
+ *  as an inherited CSS custom property on the root wrapper around the entire app
+ *  subtree (where changing it on sidebar/right-panel toggles restyled every node). */
+export const TitlebarToolsWidthContext = createContext<string | undefined>(undefined)
 
 export const TITLEBAR_HEIGHT = 34
 /** Browser touch chrome: the band (and the controls flush in it) are 44px
@@ -56,6 +63,21 @@ export function windowTopDragInset({ portal, touch }: TitlebarBandInput): number
   }
 
   return titlebarBandHeight({ portal, touch }) + TITLEBAR_DRAG_OVERHANG
+}
+
+/** How far down from the window top the redesign's window controls reach, in CSS px. Native controls
+ *  report their own clearance (`nativeTop`: main's nativeChrome.top, the macOS lights plus their
+ *  gap). The redesign seats the self-drawn Windows/Linux cluster inside the workspace card, spanning
+ *  its chat bar (portal-shell.css: 6px inset + 1px stroke + 48px), deeper than the 34px band main
+ *  reports. */
+export function windowControlsBottom({
+  customControls,
+  nativeTop
+}: {
+  customControls: boolean
+  nativeTop: number
+}): number {
+  return customControls ? PORTAL_WORKSPACE_INSET_TOP + 1 + PORTAL_CHAT_BAR_HEIGHT : nativeTop
 }
 
 /** Permanent native drag target beside a top-edge tab strip. */
@@ -119,10 +141,7 @@ export const bandEndsAtWindow = (nativeOverlayWidth: number): boolean => nativeO
  *  its footprint in rem (a measured native overlay keeps CSS px). */
 export function titlebarToolsRightCss(
   nativeOverlayWidth: number,
-  {
-    darwinMajor = 0,
-    isFullscreen = false
-  }: Pick<TitlebarChromeContext, 'darwinMajor' | 'isFullscreen'> = {},
+  { darwinMajor = 0, isFullscreen = false }: Pick<TitlebarChromeContext, 'darwinMajor' | 'isFullscreen'> = {},
   customWindowControls = false
 ): string {
   if (customWindowControls && !isFullscreen) {
@@ -167,9 +186,14 @@ export const titlebarHeaderTitleClass = 'min-w-0 flex-1 overflow-hidden'
 export const titlebarHeaderShadowClass =
   "after:pointer-events-none after:absolute after:left-0 after:right-0 after:top-full after:h-4 after:bg-linear-to-b after:from-(--ui-chat-surface-background) after:to-transparent after:content-['']"
 
+/** Where Classic's left tool cluster starts. `nativeChrome.start` is main's zoom-corrected
+ *  reservation for the macOS lights: at 100% zoom it is 78 CSS px (the fixed 12 + 74 offset wins),
+ *  but a zoomed-out window reports a larger CSS-px reservation (104 at 75%) that the offset alone
+ *  no longer covers, so the cluster clamps to whichever is further right. */
 export function titlebarControlsPosition(
   windowButtonPosition: HermesConnection['windowButtonPosition'] | undefined,
-  isFullscreen = false
+  isFullscreen = false,
+  nativeChromeStart?: number
 ) {
   const top = Math.max(0, TITLEBAR_CONTROLS_TOP)
 
@@ -184,10 +208,10 @@ export function titlebarControlsPosition(
   const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform)
   const fallbackX = isMac ? TITLEBAR_FALLBACK_WINDOW_BUTTON_X : TITLEBAR_NON_MAC_FALLBACK_WINDOW_BUTTON_X
 
-  return {
-    left: (windowButtonPosition?.x ?? fallbackX) + TITLEBAR_CONTROL_OFFSET_X,
-    top
-  }
+  const baseLeft = (windowButtonPosition?.x ?? fallbackX) + TITLEBAR_CONTROL_OFFSET_X
+  const safeStart = typeof nativeChromeStart === 'number' && Number.isFinite(nativeChromeStart) ? nativeChromeStart : 0
+
+  return { left: Math.max(baseLeft, safeStart), top }
 }
 
 /** Rebind panel measurements after titlebar nodes or their positions change. */

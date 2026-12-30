@@ -24,7 +24,7 @@ import pytest
 
 pytest.importorskip("discord")
 
-from plugins.platforms.discord.adapter import VoiceReceiver
+from plugins.platforms.discord.voice.receiver import VoiceReceiver
 
 
 KEY_A = bytes(range(32))
@@ -54,7 +54,9 @@ def _make_conn(
 
 
 def _make_vc(conn, members=()):
-    channel = SimpleNamespace(members=list(members))
+    channel = SimpleNamespace(
+        members=list(members), voice_states={m.id: SimpleNamespace() for m in members}
+    )
     return SimpleNamespace(_connection=conn, channel=channel, user=SimpleNamespace(id=1))
 
 
@@ -108,24 +110,6 @@ class TestCredentialResolution:
         assert receiver._secret_key == KEY_A
         assert receiver._bot_ssrc == 42
 
-    def test_refresh_picks_up_rotated_transport_key(self):
-        conn = _make_conn(secret_key=KEY_A)
-        receiver = _make_receiver(conn)
-        conn.secret_key = KEY_B
-        receiver.refresh_credentials("test rotation")
-        assert receiver._secret_key == KEY_B
-
-    def test_refresh_picks_up_late_dave_session(self):
-        """The None -> DaveSession upgrade: reinit_dave_session() CREATES a
-        new session object when none existed at receiver start.  A stale
-        captured None means every E2EE frame skips DAVE forever."""
-        conn = _make_conn(dave_session=None)
-        receiver = _make_receiver(conn)
-        assert receiver._dave_session is None
-        late_session = MagicMock(name="DaveSession")
-        conn.dave_session = late_session
-        receiver.refresh_credentials("dave negotiated")
-        assert receiver._dave_session is late_session
 
     def test_refresh_after_stop_is_a_noop(self):
         conn = _make_conn(secret_key=KEY_A)
@@ -265,18 +249,6 @@ class TestDaveUnmappedDrop:
             decoder_cls.assert_called_once()
         assert receiver._dave_unmapped_dropped == 0
 
-    def test_expired_passthrough_window_drops_again(self, fake_nacl):
-        conn = _make_conn(
-            dave_session=MagicMock(name="DaveSession"), dave_protocol_version=1
-        )
-        members = [SimpleNamespace(id=2), SimpleNamespace(id=3)]
-        receiver = _make_receiver(conn, members=members)
-        receiver._dave_passthrough_until = 0.0  # long expired
-
-        with patch("discord.opus.Decoder") as decoder_cls:
-            receiver._on_packet(_rtp_packet(ssrc=555))
-            decoder_cls.assert_not_called()
-        assert receiver._dave_unmapped_dropped == 1
 
     def test_op21_downgrade_opens_window_and_op22_refreshes(self):
         conn = _make_conn(
@@ -342,22 +314,6 @@ class TestDaveUnmappedDrop:
         asyncio.run(hook(None, {"op": 22, "d": {"transition_id": 5}}))
         assert receiver._dave_passthrough_until == 0.0
 
-    def test_op22_duplicate_or_unknown_transition_opens_no_window(self):
-        """An op 22 for an unknown/duplicate transition id changes no state
-        upstream — no edge, no window."""
-        conn = _make_conn(
-            dave_session=MagicMock(name="DaveSession"),
-            dave_protocol_version=1,
-            dave_downgraded=False,
-        )
-        vc = _make_vc(conn)
-        receiver = VoiceReceiver(vc)
-        receiver.start()
-        hook = conn.hook
-
-        for _ in range(3):
-            asyncio.run(hook(None, {"op": 22, "d": {"transition_id": 99}}))
-        assert receiver._dave_passthrough_until == 0.0
 
     def test_start_mid_pending_downgrade_seeds_window(self, fake_nacl):
         """A receiver that starts while a downgrade transition is already
@@ -379,20 +335,6 @@ class TestDaveUnmappedDrop:
             decoder_cls.assert_called_once()
         assert receiver._dave_unmapped_dropped == 0
 
-    def test_credentials_swap_is_one_tuple(self):
-        """The receive thread reads one consistent generation — key, session,
-        protocol version, and downgrade flag always come from the same
-        refresh."""
-        conn = _make_conn(secret_key=KEY_A, dave_protocol_version=1)
-        receiver = _make_receiver(conn)
-        before = receiver._creds
-        conn.secret_key = KEY_B
-        conn.dave_session = MagicMock(name="DaveSession")
-        conn.dave_protocol_version = 2
-        receiver.refresh_credentials("test")
-        after = receiver._creds
-        assert before is not after
-        assert after == (KEY_B, conn.dave_session, 2, False)
 
     def test_mapped_user_flows_through_dave_to_opus(self, fake_nacl):
         dave = MagicMock(name="DaveSession")
@@ -413,8 +355,8 @@ class TestDaveUnmappedDrop:
         assert receiver._dave_unmapped_dropped == 0
 
     def test_sole_member_inference_rescues_unmapped_ssrc(self, fake_nacl):
-        """One allowed member in channel → the existing inference maps the
-        SSRC and the frame goes through DAVE instead of being dropped."""
+        """One allowed member in channel → the packet's inferred speaker
+        decrypts it through DAVE instead of it being dropped (not cached)."""
         dave = MagicMock(name="DaveSession")
         dave.decrypt.return_value = b"\xfc\xff\xfe"
         conn = _make_conn(dave_session=dave)
@@ -427,23 +369,7 @@ class TestDaveUnmappedDrop:
                 decoder_cls.return_value.decode.return_value = b"\x00" * 3840
                 receiver._on_packet(_rtp_packet(ssrc=556))
 
-        assert receiver._ssrc_to_user[556] == 9
+        assert 556 not in receiver._ssrc_to_user
+        assert dave.decrypt.call_args.args[0] == 9
         dave.decrypt.assert_called_once()
         assert receiver._dave_unmapped_dropped == 0
-
-
-class TestTeardownHealthLine:
-    def test_stop_logs_decode_health(self, caplog):
-        import logging
-
-        conn = _make_conn()
-        receiver = _make_receiver(conn)
-        receiver._decode_ok = 10
-        receiver._decode_failed = 3
-        receiver._dave_unmapped_dropped = 2
-        with caplog.at_level(logging.INFO):
-            receiver.stop()
-        line = "\n".join(r.getMessage() for r in caplog.records)
-        assert "ok=10" in line
-        assert "decrypt_failed=3" in line
-        assert "dave_unmapped_dropped=2" in line

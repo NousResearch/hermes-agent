@@ -25,16 +25,24 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.conversation_compression import (
+from agent.compaction.attempt import _attempt_slots
+
+from agent.compaction.conversation_compression import (
     _COMPRESSOR_ATTEMPT_GENERATION,
     _claim_compressor_attempt,
     _clear_compression_cancelled_check_if_owner,
-    _compressor_attempt_is_current,
     _install_compression_cancelled_check,
     _raise_if_stale_attempt,
     _restore_compressor_attempt_state,
     _snapshot_compressor_attempt_state,
 )
+
+
+class _BareEngine:
+    """A plain engine carrying only attempt-state fields; its attempt ownership is kept beside it."""
+
+    def __init__(self, **fields):
+        vars(self).update(fields)
 
 
 def _compressor(**overrides):
@@ -46,7 +54,7 @@ def _compressor(**overrides):
         "_cooldown_persist_failed": False,
     }
     base.update(overrides)
-    return SimpleNamespace(**base)
+    return _BareEngine(**base)
 
 
 class TestCallerAttemptOwnership:
@@ -97,43 +105,6 @@ class TestLatePrimaryRestoreAfterFallbackCommit:
         assert compressor._previous_summary == "FALLBACK COMMITTED SUMMARY"
         assert compressor._summary_failure_cooldown_until == 123.0
 
-    def test_current_attempt_restore_still_works(self):
-        """The guard must not break the legitimate same-attempt rollback."""
-        compressor = _compressor()
-        snapshot = _snapshot_compressor_attempt_state(compressor)
-        gen = _claim_compressor_attempt(compressor)
-
-        compressor._previous_summary = "attempt scribbles"
-        _restore_compressor_attempt_state(
-            compressor, snapshot, attempt_generation=gen
-        )
-
-        assert compressor._previous_summary == "primary-era summary"
-
-    def test_legacy_callers_without_generation_are_unchanged(self):
-        """attempt_generation=None preserves the historical always-restore."""
-        compressor = _compressor()
-        snapshot = _snapshot_compressor_attempt_state(compressor)
-        _claim_compressor_attempt(compressor)  # someone else claims
-
-        compressor._previous_summary = "scribbles"
-        _restore_compressor_attempt_state(compressor, snapshot)
-
-        assert compressor._previous_summary == "primary-era summary"
-
-    def test_slotted_compressor_disables_guard_gracefully(self):
-        """A compressor that rejects attribute writes yields generation 0
-        (guard off) rather than raising into the compression path."""
-
-        class Frozen:
-            __slots__ = ()
-
-        gen = _claim_compressor_attempt(Frozen())
-        assert gen == 0
-        # Generation 0 always reports current — legacy behavior.
-        assert _compressor_attempt_is_current(Frozen(), 0) is True
-
-
 class TestCancelledCheckOwnership:
     """Claim 2: only the installing attempt may clear the shared callback."""
 
@@ -158,89 +129,21 @@ class TestCancelledCheckOwnership:
             compressor, primary_gen
         )
 
+        slots = _attempt_slots(compressor)
         assert cleared is False
-        assert compressor._compression_cancelled_check is fallback_check
+        assert slots is not None and slots._compression_cancelled_check is fallback_check
 
         # The owner can still clear its own callback afterwards.
         assert _clear_compression_cancelled_check_if_owner(
             compressor, fallback_gen
         ) is True
-        assert compressor._compression_cancelled_check is None
-
-    def test_owner_clear_roundtrip(self):
-        compressor = _compressor()
-        gen = _claim_compressor_attempt(compressor)
-        check = lambda: True
-        _install_compression_cancelled_check(compressor, check, gen)
-        assert compressor._compression_cancelled_check is check
-
-        assert _clear_compression_cancelled_check_if_owner(compressor, gen)
-        assert compressor._compression_cancelled_check is None
-        assert compressor._compression_cancelled_check_owner is None
-
-    def test_generation_zero_clear_is_unconditional(self):
-        """Guard-disabled (legacy/slotted) attempts keep the old clear."""
-        compressor = _compressor()
-        gen = _claim_compressor_attempt(compressor)
-        _install_compression_cancelled_check(compressor, lambda: True, gen)
-
-        # generation 0 = guard disabled → clears like the historical code.
-        assert _clear_compression_cancelled_check_if_owner(compressor, 0)
-        assert compressor._compression_cancelled_check is None
-
-
-class TestSummaryRoutePinSingleUse:
-    """The pin is single-use: consumed by the one summary call per attempt."""
-
-    def test_pin_is_consumed_once(self):
-        import contextvars
-
-        def _probe():
-            from agent.context_compressor import (
-                pin_summary_route,
-                take_pinned_summary_route,
-            )
-
-            route = {"provider": "fallback-prov", "model": "fallback-model"}
-            with pin_summary_route(route):
-                # Summary call consumes the pin (single-use preserved)...
-                consumed = take_pinned_summary_route()
-                assert consumed == route
-                # ...and the main-model retry never re-issues it.
-                assert take_pinned_summary_route() is None
-            return True
-
-        # Fresh context per test: state must not leak in from any other
-        # test that touched the contextvars.
-        assert contextvars.copy_context().run(_probe) is True
-
-    def test_consume_is_context_local(self):
-        """A consume in one context cannot leak into an unrelated attempt's."""
-        import contextvars
-
-        def _consume_in_isolated_context():
-            from agent.context_compressor import (
-                pin_summary_route,
-                take_pinned_summary_route,
-            )
-
-            with pin_summary_route({"provider": "p", "model": "m"}):
-                take_pinned_summary_route()
-
-        ctx = contextvars.copy_context()
-        ctx.run(_consume_in_isolated_context)
-
-        # Outer context never saw the pin.
-        from agent.context_compressor import take_pinned_summary_route
-
-        assert take_pinned_summary_route() is None
-
+        assert slots._compression_cancelled_check is None
 
 class TestMidRestoreClaimRace:
     """TOCTOU: a claim landing between entry check and write must void the restore."""
 
     def test_claim_during_restore_body_voids_the_write(self, monkeypatch):
-        import agent.conversation_compression as cc
+        import agent.compaction.conversation_compression as cc
 
         compressor = _compressor()
         snapshot = _snapshot_compressor_attempt_state(compressor)
@@ -276,7 +179,7 @@ class TestStaleAttemptEndToEnd:
     ``compress()``, and the stale unwind propagating as a cancellation."""
 
     def _compressor(self):
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
 
         compressor = ContextCompressor(
             model="test/model", quiet_mode=True,
@@ -305,7 +208,7 @@ class TestStaleAttemptEndToEnd:
     def test_outer_attempt_can_use_never_claimed_inner_compressor(self):
         from unittest.mock import patch
 
-        from agent.conversation_compression import _run_summary_dispatch
+        from agent.compaction.conversation_compression import _run_summary_dispatch
 
         inner = self._compressor()
 
@@ -319,7 +222,7 @@ class TestStaleAttemptEndToEnd:
         generation = _claim_compressor_attempt(engine)
 
         with patch(
-            "agent.context_compressor.call_llm",
+            "agent.compaction.context_compressor.call_llm",
             return_value=self._llm_response("## Goal\ndelegated summary"),
         ):
             compressed = _run_summary_dispatch(
@@ -336,7 +239,7 @@ class TestStaleAttemptEndToEnd:
         from unittest.mock import patch
 
         from agent.auxiliary_client import AuxiliaryExplicitCancellation
-        from agent.conversation_compression import (
+        from agent.compaction.conversation_compression import (
             _claim_compressor_attempt,
             _run_summary_dispatch,
         )
@@ -374,7 +277,7 @@ class TestStaleAttemptEndToEnd:
 
         gen1 = _claim_compressor_attempt(cc)
         assert gen1 == 1
-        with patch("agent.context_compressor.call_llm", side_effect=fake_call_llm):
+        with patch("agent.compaction.context_compressor.call_llm", side_effect=fake_call_llm):
             t = threading.Thread(target=attempt_a, daemon=True)
             thread_a[0] = t
             t.start()
@@ -407,7 +310,7 @@ class TestStaleAttemptEndToEnd:
         from unittest.mock import patch
 
         from agent.auxiliary_client import AuxiliaryExplicitCancellation
-        from agent.conversation_compression import (
+        from agent.compaction.conversation_compression import (
             _claim_compressor_attempt,
             _run_summary_dispatch,
         )
@@ -445,7 +348,7 @@ class TestStaleAttemptEndToEnd:
                 a_done.set()
 
         _claim_compressor_attempt(cc)
-        with patch("agent.context_compressor.call_llm", side_effect=fake_call_llm):
+        with patch("agent.compaction.context_compressor.call_llm", side_effect=fake_call_llm):
             t = threading.Thread(target=attempt_a, daemon=True)
             thread_a[0] = t
             t.start()

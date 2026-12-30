@@ -354,6 +354,7 @@ def desktop_env(base_env: Optional[dict[str, str]] = None) -> dict[str, str]:
     if published:
         touch_activity()  # a browser / cua-driver spawn is the agent using its screen
         env.update(published)
+        env["XDG_SESSION_TYPE"] = "x11"  # the published screen, not the gateway’s login session
         env.pop("WAYLAND_DISPLAY", None)  # X11 desktop; a leaked Wayland socket flips GTK/Chromium backends
     elif sandbox_host._read_marker():
         for key in ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DISPLAY"):
@@ -613,9 +614,11 @@ def is_running() -> bool:
 
 
 def open_rfb_stream() -> subprocess.Popen:
-    """Popen whose stdin/stdout carry RFB bytes for a sandbox-hosted screen (``in_sandbox()`` only)."""
+    """Popen whose stdin/stdout carry RFB bytes for a sandbox-hosted screen (``in_sandbox()`` only). Reaches
+    the sandbox the way status and the thumbnail do (:func:`_owned_sandbox_env`), so a viewer served by a
+    process that did not start the screen (a restarted gateway) re-attaches instead of going black."""
     from bots.desktop import sandbox_host
-    env = _sandbox_env(create=False)
+    env = _owned_sandbox_env()
     if env is None:
         raise RuntimeError("the sandbox hosting this screen is not running")
     return sandbox_host.open_rfb_stream(env, _profile_name())

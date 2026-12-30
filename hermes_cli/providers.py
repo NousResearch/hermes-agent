@@ -34,7 +34,7 @@ HERMES_OVERLAYS: dict[str, HermesOverlay] = {
     "openai-api": HermesOverlay(transport="codex_responses", base_url_override="https://api.openai.com/v1",
                                 base_url_env_var="OPENAI_BASE_URL"),
     "xai-oauth": HermesOverlay(transport="codex_responses", auth_type="oauth_external",
-                               base_url_override="https://api.x.ai/v1", base_url_env_var="XAI_BASE_URL"),
+                               base_url_override="https://cli-chat-proxy.grok.com/v1", base_url_env_var="XAI_BASE_URL"),
     "qwen-oauth": HermesOverlay(auth_type="oauth_external", base_url_override="https://portal.qwen.ai/v1",
                                 base_url_env_var="HERMES_QWEN_BASE_URL"),
     "lmstudio": HermesOverlay(extra_env_vars=("LM_API_KEY",), base_url_override="http://127.0.0.1:1234/v1",
@@ -300,10 +300,16 @@ def _plugin_alias_owner(canonical: str) -> str:
     return owner.name
 
 
+def provider_identity(name: str) -> str:
+    """The provider id *name* resolves to, as :func:`get_provider` looks it up: static aliases, overlay
+    profiles and plugin-declared aliases (``or`` -> ``openrouter``). ``custom:<name>`` ids keep their own."""
+    return _plugin_alias_owner(normalize_provider(name))
+
+
 def get_provider(name: str, *, allow_network: bool = True) -> Optional[ProviderDef]:
     """Look up a built-in provider by id or alias: models.dev catalog merged with the Hermes overlay;
     Hermes-only overlay (nous, openai-codex, …); plugin provider profiles with a concrete endpoint."""
-    canonical = _plugin_alias_owner(normalize_provider(name))
+    canonical = provider_identity(name)
     from hermes_cli.left_core_migration import provider_left_core
     if provider_left_core(canonical):  # its plugin is not loaded: models.dev must not stand in for it
         return None

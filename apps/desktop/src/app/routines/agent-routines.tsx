@@ -13,6 +13,7 @@ import { agentOverviewQueries } from '../agent-settings/overview-queries'
 import { CRON_ROUTE } from '../routes'
 import { SettingsCard, SettingsCardSkeleton, SettingsEmptyRow, SettingsLinkRow } from '../settings/settings-card'
 
+import { useMarkedRoutines } from './routine-dismissal'
 import { compareRoutines, routineStatus, routineTitle } from './routine-model'
 import { StatusChip } from './routine-parts'
 import { describeSchedule } from './routine-schedule'
@@ -60,7 +61,7 @@ export function AgentRoutines({ owner }: { owner: AgentSettingsOwner }) {
   const links = useRoutinesPageLinks(owner)
   const routines = useAgentRoutineList(owner)
   const schedule = useScheduleWords()
-  const jobs = [...(routines.data ?? [])].sort(compareRoutines)
+  const jobs = [...(useMarkedRoutines(routines.data, owner) ?? [])].sort(compareRoutines)
 
   return (
     <div className="routines-agent-list">

@@ -11,7 +11,6 @@ import json
 import os
 import select
 import signal
-import socket
 import subprocess
 import sys
 import time
@@ -22,17 +21,12 @@ import pytest
 import hermes_yaml as yaml
 
 from tests.gateway.fixtures.local_recovery_probe import child_env
+from tests.loopback_ports import listen_port as _free_port
 
 pytestmark = pytest.mark.platforms("linux")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 USER, PASSWORD = "prompt-admin", "throwaway-Prompt-Pw-41c2"  # invented for this test
-
-
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
 
 
 def _home(tmp_path, extra: dict | None = None):

@@ -357,6 +357,19 @@ slack:
     - "hermes,"
 ```
 
+这些键都可以在智能体的 `.env` 中用环境变量设置；另有几个 Slack 开关也以配置键 + 环境变量的形式提供：
+
+| 配置键（`slack:`） | 环境变量 | 作用 |
+|---|---|---|
+| `strict_mention` | `SLACK_STRICT_MENTION` | 见上文 |
+| `thread_require_mention` | `SLACK_THREAD_REQUIRE_MENTION` | 线程内的消息也需要新的 @提及 |
+| `ignore_other_user_mentions` | `SLACK_IGNORE_OTHER_USER_MENTIONS` | 跳过以 @提及其他人开头的消息 |
+| `require_mention_channels` | `SLACK_REQUIRE_MENTION_CHANNELS` | 在这些频道中重新要求 @提及（逗号分隔的频道 ID） |
+| `mention_patterns` | `SLACK_MENTION_PATTERNS` | JSON 列表，或换行/逗号分隔的正则 |
+| `disable_dms` | `SLACK_DISABLE_DMS` | 设为 `true` 时忽略发给机器人的一对一私信 |
+| `ignored_channels` | `SLACK_IGNORED_CHANNELS` | 逗号分隔的频道 ID，机器人在其中从不响应 |
+| `reactions` | `SLACK_REACTIONS` | 设为 `false` 关闭 `:eyes:` / 结果反应（默认 `true`） |
+
 :::tip[何时使用 `strict_mention`]
 在繁忙工作区中，如果 Slack 默认的"机器人记住此话题"行为让用户感到意外，请将此项设为 `true`——例如，在一个长技术支持话题中，机器人在开始时提供了帮助，而你希望它保持沉默，除非被明确 @ 提及。私信和活跃的交互会话不受影响。
 :::

@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from tools.skills_tool_setup import SkillReadinessStatus
+from utils.files import read_regular_text
+from utils.path_safety import has_traversal_component, validate_within_dir
 
 logger = logging.getLogger("tools.skills_tool")
 
@@ -33,7 +35,7 @@ def _fail(error: str, **extra) -> str:
 def _read_skill_text(path: Path) -> str:
     """utf-8-sig + errors="replace": user-authored SKILL.md may carry a Notepad BOM or stray
     bytes; pinning UTF-8 keeps skill_view deterministic across host locales."""
-    return path.read_text(encoding="utf-8-sig", errors="replace")
+    return read_regular_text(path, errors="replace")
 
 
 def _truncate_description(description: str) -> str:
@@ -59,7 +61,8 @@ def _available_skill_files(skill_dir: Path) -> dict[str, list[str]]:
     elsewhere); empty groups dropped."""
     groups: dict[str, list[str]] = {}
     for f in skill_dir.rglob("*"):
-        if not f.is_file() or f.name == "SKILL.md":
+        # A link that leaves the skill is not listed: _serve_skill_file refuses to read it.
+        if not f.is_file() or f.name == "SKILL.md" or validate_within_dir(f, skill_dir):
             continue
         rel = f.relative_to(skill_dir).as_posix()
         top = rel.split("/", 1)[0] if "/" in rel else None
@@ -68,41 +71,54 @@ def _available_skill_files(skill_dir: Path) -> dict[str, list[str]]:
     return {k: groups[k] for k in (*_SUPPORT_DIRS, "other") if k in groups}
 
 
+class _LinkedFileResult(str):
+    """Carry the source to the repeat-view check without exposing it in the JSON."""
+
+    source: tuple[Path, Path, str | None]
+
+
 def _serve_skill_file(
     skill_root: Path, file_path: str, label: str, *, hint: str | None = None,
-    list_available: bool = False, read_error_prefix: bool = False, mark_read: bool = False) -> str:
+    list_available: bool = False, read_error_prefix: bool = False, mark_read: bool = False, plugin: str | None = None) -> str:
     """Serve one linked file from a skill directory as a skill_view JSON result. ``hint``
     decorates traversal/containment errors; ``list_available`` adds the available-files listing
     on not-found (local); ``read_error_prefix`` wraps non-decode read errors (plugin) instead
     of propagating to the caller's handler."""
-    from utils.path_safety import has_traversal_component, validate_within_dir
     extra = {"hint": hint} if hint else {}
     if has_traversal_component(file_path):
         return _fail("Path traversal ('..') is not allowed.", **extra)
     target = skill_root / file_path
-    if path_error := validate_within_dir(target, skill_root):
+    try:
+        source = target.resolve()
+    except (OSError, ValueError) as exc:
+        return _fail(f"Path escapes allowed directory: {exc}", **extra)
+    if path_error := validate_within_dir(source, skill_root):
         return _fail(path_error, **extra)
     # is_file(), not exists(): a bare directory must take the not-found branch.
-    if not target.is_file():
+    if not source.is_file():
         listing = {} if not list_available else {
             "available_files": _available_skill_files(skill_root),
             "hint": "Use one of the available file paths listed above"}
         return _fail(f"File '{file_path}' not found in skill '{label}'.", **listing)
     try:
-        content = _read_skill_text(target)
+        content = _read_skill_text(source)
     except UnicodeDecodeError:
-        return _json({
+        result = _LinkedFileResult(_json({
             "success": True, "name": label, "file": file_path, "is_binary": True,
-            "content": f"[Binary file: {target.name}, size: {target.stat().st_size} bytes]"})
+            "content": f"[Binary file: {target.name}, size: {source.stat().st_size} bytes]"}))
+        result.source = (skill_root, source, plugin)
+        return result
     except Exception as exc:
         if not read_error_prefix:
             raise
         return _fail(f"Failed to read '{file_path}': {exc}")
     if mark_read:
         _mark_background_review_read(target)
-    return _json({
+    result = _LinkedFileResult(_json({
         "success": True, "name": label, "file": file_path, "content": content,
-        "file_type": target.suffix})
+        "file_type": target.suffix}))
+    result.source = (skill_root, source, plugin)
+    return result
 
 
 def _mark_background_review_read(path: Path) -> None:
@@ -144,7 +160,7 @@ def _serve_plugin_skill(
         return _fail(f"Skill '{qualified_name}' is not supported on this platform.",
                      readiness_status=SkillReadinessStatus.UNSUPPORTED.value)
     if file_path:
-        return _serve_skill_file(skill_md.parent, file_path, qualified_name, read_error_prefix=True)
+        return _serve_skill_file(skill_md.parent, file_path, qualified_name, read_error_prefix=True, plugin=qualified_name)
     if any(p in content.lower() for p in _INJECTION_PATTERNS):
         logger.warning(
             "Plugin skill '%s:%s' contains patterns that may indicate prompt injection", namespace, bare)
@@ -166,7 +182,6 @@ def _serve_plugin_skill(
 
 
 def _plugin_skill_linked_files(skill_root: Path) -> dict[str, list[str]] | None:
-    from utils.path_safety import validate_within_dir
     linked: dict[str, list[str]] = {}
     for category in _SUPPORT_DIRS:
         files = [

@@ -12,6 +12,7 @@ from hermes_cli.left_core_migration.homes import (
     _block_on, _home_env, _layered_config, _merged_platform_block, _platform_config, _plugins_listed, _read_config,
     _toolset_listed, platform_configured_on, plugin_present,
 )
+from hermes_cli.profile_env import load_env_file
 
 
 def homeassistant_in_use(home: Path, *, process_env: bool = False) -> bool:
@@ -20,7 +21,6 @@ def homeassistant_in_use(home: Path, *, process_env: bool = False) -> bool:
     (:func:`platform_configured_on`), or the ``homeassistant`` / ``hermes-homeassistant`` toolset selected for
     another platform or in the top-level ``toolsets`` list. *process_env* (the active home at startup only)
     also counts a ``HASS_TOKEN`` the process received from its environment (systemd unit, Docker, shell export)."""
-    from agent.secret_scope import load_env_file
     if (load_env_file(home / ".env").get("HASS_TOKEN") or "").strip():
         return True
     if process_env:
@@ -182,14 +182,16 @@ wecom_callback_in_use = platform_in_use(
                (("corp_id", "WECOM_CALLBACK_CORP_ID"), ("corp_secret", "WECOM_CALLBACK_CORP_SECRET"))))
 
 
-_WECOM_NOTICE = ("WeCom is now a Hermes Labs plugin: built by Nous Research, not supported, and likely not "
-                 "maintained going forward. Fixes from the community are welcome.")
+def labs_notice(label: str) -> Callable[..., str]:
+    """The ``notice`` of a row whose plugin is a Hermes Labs one: the placement sentence for *label*. A bare
+    plugin name in plugins.disabled (which core's adapter ignored) is kept by the automatic install, and the
+    kept-off notice (``_install_locked``) names the enable command."""
+    text = (f"{label} is now a Hermes Labs plugin: built by Nous Research, not supported, and likely not "
+            "maintained going forward. Fixes from the community are welcome.")
 
-
-def _wecom_notice(home: Path, *, process_env: bool = False) -> str:
-    # As for Yuanbao: the automatic install keeps a bare ``wecom`` in plugins.disabled (which core's adapter
-    # ignored), and its kept-off notice (_install_locked) names the enable command.
-    return _WECOM_NOTICE
+    def notice(home: Path, *, process_env: bool = False) -> str:
+        return text
+    return notice
 
 
 # ``gateway.config.Platform`` members in neither table above. Named, not imported: gateway.config imports
@@ -209,26 +211,6 @@ def _core_platforms_except(platform: str, *others: str) -> tuple[str, ...]:
     except OSError:
         bundled = set()
     return tuple(sorted({*PLATFORMS, *bundled, *_GATEWAY_ONLY_PLATFORMS, "acp", *others} - {platform}))
-
-
-_DINGTALK_NOTICE = ("DingTalk is now a Hermes Labs plugin: built by Nous Research, not supported, and likely not "
-                    "maintained going forward. Fixes from the community are welcome.")
-
-
-def _dingtalk_notice(home: Path, *, process_env: bool = False) -> str:
-    # As for Yuanbao: the automatic install keeps a bare ``dingtalk`` in plugins.disabled (which core's adapter
-    # ignored), and its kept-off notice (_install_locked) names the enable command.
-    return _DINGTALK_NOTICE
-
-
-_YUANBAO_NOTICE = ("Yuanbao is now a Hermes Labs plugin: built by Nous Research, not supported, and likely not "
-                   "maintained going forward. Fixes from the community are welcome.")
-
-
-def _yuanbao_notice(home: Path, *, process_env: bool = False) -> str:
-    # Core's adapter ignored a bare ``yuanbao`` in plugins.disabled; the catalog plugin does not, and the
-    # automatic install keeps the entry: its kept-off notice (_install_locked) names the enable command.
-    return _YUANBAO_NOTICE
 
 
 def _qqbot_notice(home: Path, *, process_env: bool = False) -> str:

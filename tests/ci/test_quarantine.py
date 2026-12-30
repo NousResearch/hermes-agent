@@ -405,6 +405,36 @@ def _build_mini_runner_repo(tmp_path: Path) -> Path:
     return root
 
 
+@pytest.mark.parametrize("broken, content, missing, mode", [
+    ("tests/test_broken.py", "def test_hangs():\n    __import__('time').sleep(90)\n", 1, "--no-pooled"),
+    ("tests/sub/conftest.py", "raise ImportError('build failed with 1 error')\n", 1, "--no-pooled"),
+    ("tests/sub/conftest.py", "raise ImportError('build failed with 1 error')\n", 1, "--pooled"),
+    ("tests/test_broken.py", "def test_dies():\n    __import__('os')._exit(23)\n", 1, "--no-pooled"),
+    ("tests/test_broken.py", "def test_fails():\n    assert False\n", 0, "--no-pooled"),
+    ("tests/test_broken.py", "def test_fails():\n    assert False\n", 0, "--pooled"),
+], ids=["hangs", "unloadable-conftest", "unloadable-conftest-pooled", "dies-silently", "reports-its-failure",
+        "reports-its-failure-pooled"])
+def test_a_file_that_never_finished_is_missing_telemetry(tmp_path, broken, content, missing, mode):
+    """Its healthy sibling's results must not make the merged report look complete."""
+    root = _build_mini_runner_repo(tmp_path)
+    (root / "tests/sub").mkdir()
+    (root / "tests/sub/test_below.py").write_text("def test_below():\n    pass\n", encoding="utf-8")
+    (root / "tests/test_healthy.py").write_text("def test_healthy():\n    pass\n", encoding="utf-8")
+    (root / broken).write_text(content, encoding="utf-8")
+    report = tmp_path / "report.xml"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_TEST_")} | {
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
+    run = subprocess.run(
+        [sys.executable, str(root / "scripts/run_tests_parallel.py"), "-j", "2", "--file-retries", "0",
+         "--file-timeout", "8", mode, "--junit-xml", str(report), "tests/", "--", "-qq"],
+        cwd=root, env=env, capture_output=True, text=True, timeout=120, check=False,
+    )
+    assert run.returncode == 1, run.stdout + run.stderr
+    collected = parse_artifact_zip_result(_zip(report), run_id="1")
+    assert (collected.reports_parsed, collected.failures) == (1, missing)
+    assert "tests/test_healthy.py::test_healthy" in {o.test_id for o in collected.observations}
+
+
 @pytest.mark.parametrize("pooled", [False, True])
 def test_python_runner_splits_blocking_and_quarantine_and_writes_junit(tmp_path, pooled):
     root = _build_mini_runner_repo(tmp_path)
@@ -500,20 +530,6 @@ def test_python_runner_splits_blocking_and_quarantine_and_writes_junit(tmp_path,
     args.generate_slices = 2  # prints a matrix and runs nothing
     apply_quarantine_selection([root / "tests/test_mixed.py"], args, root)
     assert cut_off.read_text(encoding="utf-8") == "kept"
-
-    #    So does one whose test hangs: the runner kills the file, and its siblings' report must not hide that.
-    mixed = root / "tests/test_mixed.py"
-    mixed.write_text(mixed.read_text(encoding="utf-8").replace("assert False", "__import__('time').sleep(90)  # "),
-                     encoding="utf-8")
-    hung_junit = tmp_path / "hung.xml"
-    subprocess.run(
-        [
-            sys.executable, str(runner), "-j", "1", "--file-retries", "0", "--file-timeout", "8",
-            "--no-pooled", "--quarantine-mode", "only", "--junit-xml", str(hung_junit), "tests/",
-        ],
-        cwd=root, env=env, capture_output=True, text=True, timeout=120, check=False,
-    )
-    assert parse_artifact_zip_result(_zip(hung_junit), run_id="1").failures == 1
 
     # 3. Empty manifest in quarantine-only mode -> exits 0 immediately with zero overhead.
     manifest.write_text(json.dumps({"schema": 1, "entries": []}), encoding="utf-8")

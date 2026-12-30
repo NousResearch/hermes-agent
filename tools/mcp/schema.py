@@ -672,6 +672,15 @@ def _cache_mcp_media_block(block, kind: str, writer: str, ext_for, *, cap_what: 
 
 def _cache_mcp_image_block(block) -> str:
     """Cache an ``ImageContent`` block and return a ``MEDIA:<path>`` tag ("" on any failure)."""
+    data = getattr(block, "data", None)
+    if isinstance(data, str) and _base_mime(mcp_field(block, "mime_type", "mimeType")).startswith("image/"):
+        # The cache's own size check, first on what this text can hold: an image it is sure to refuse is not
+        # decoded. Padding and line breaks hold no bytes; two bytes of margin leave a borderline size to the cache.
+        chars = len(data) - sum(map(data.count, "=\r\n"))
+        _, refused = _write_block_cache("validate_inbound_media_size", "image block", "image",
+                                        chars * 3 // 4 - 2, media_type="image", failed="refused")
+        if refused:
+            return ""
     return _cache_mcp_media_block(block, "image", "cache_image_from_bytes", _mcp_image_extension_for_mime_type)
 
 

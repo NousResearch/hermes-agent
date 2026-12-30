@@ -1547,7 +1547,9 @@ export const frOverrides = {
       },
       memory: {
         memoryEnabled: 'Sauvegarder des mémoires durables pouvant aider les sessions futures.',
-        userProfileEnabled: 'Maintenir un profil compact des préférences utilisateur.'
+        userProfileEnabled: 'Maintenir un profil compact des préférences utilisateur.',
+        memoryCharLimit: 'Ce que Hermes note sur son travail et votre environnement. Compté en caractères.',
+        userCharLimit: 'Ce que Hermes sait de vous. Compté en caractères.'
       },
       context: {
         engine: 'Stratégie pour gérer les longues conversations proches de la limite de contexte.'
@@ -4331,7 +4333,7 @@ export const frOverrides = {
       '/learn':
         'Apprendre une skill réutilisable à partir de ce que vous décrivez (dossiers, URL, cette conversation, notes)',
       '/init': 'Générer ou mettre à jour les instructions de projet AGENTS.md à partir d’une analyse du dépôt',
-      '/suggestions': 'Examiner les automatisations suggérées (accepter/ignorer)',
+      '/suggestions': 'Examiner les automatisations suggérées',
       '/blueprint': 'Configurer une automatisation à partir d’un modèle',
       '/browser': 'Gérer le navigateur de l’agent [connect|disconnect|status]',
       '/palette': 'Ouvrir la palette de commandes floue (aussi Ctrl+P)',

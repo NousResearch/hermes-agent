@@ -1544,7 +1544,9 @@ export const esOverrides = {
       },
       memory: {
         memoryEnabled: 'Guarda memorias duraderas que pueden ayudar en sesiones futuras.',
-        userProfileEnabled: 'Mantiene un perfil compacto de preferencias del usuario.'
+        userProfileEnabled: 'Mantiene un perfil compacto de preferencias del usuario.',
+        memoryCharLimit: 'Lo que Hermes anota sobre su trabajo y tu entorno. Se cuenta en caracteres.',
+        userCharLimit: 'Lo que Hermes sabe de ti. Se cuenta en caracteres.'
       },
       context: {
         engine: 'Estrategia para gestionar conversaciones largas cerca del límite de contexto.'
@@ -4316,7 +4318,7 @@ export const esOverrides = {
       '/hatch': 'Generar una mascota nueva (abre el generador)',
       '/learn': 'Aprender una skill reutilizable a partir de lo que describas (carpetas, URL, este chat, notas)',
       '/init': 'Generar o actualizar las instrucciones de proyecto AGENTS.md a partir de un análisis del repositorio',
-      '/suggestions': 'Revisar las automatizaciones sugeridas (aceptar/descartar)',
+      '/suggestions': 'Revisar las automatizaciones sugeridas',
       '/blueprint': 'Configurar una automatización a partir de una plantilla',
       '/browser': 'Gestionar el navegador del agente [connect|disconnect|status]',
       '/palette': 'Abrir la paleta de comandos aproximada (también Ctrl+P)',

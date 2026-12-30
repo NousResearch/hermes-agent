@@ -198,7 +198,7 @@ def test_gateway_query_credentials_never_reach_a_secondary_profiles_host(daemon,
 
 def test_secondary_plugin_socket_gets_a_named_refusal(daemon):
     """The host protocol carries no websockets yet: an admitted socket is refused by name (HTTP 501,
-    before accept), never run in-process. An unauthenticated dial gets the plain policy close."""
+    before accept), never run in-process. An unauthenticated dial is refused for its credential."""
     imported = _beta_plugin(daemon)
 
     with pytest.raises(WebSocketDenialResponse) as denied, \
@@ -210,7 +210,7 @@ def test_secondary_plugin_socket_gets_a_named_refusal(daemon):
     with pytest.raises(WebSocketDisconnect) as anonymous, \
             daemon.client.websocket_connect(f"{EVENTS}?profile=beta"):
         pass
-    assert not isinstance(anonymous.value, WebSocketDenialResponse) and anonymous.value.code == 1008
+    assert not isinstance(anonymous.value, WebSocketDenialResponse) and anonymous.value.code == 4401
     assert daemon.calls == [] and _never_imported(imported)
 
 
@@ -300,7 +300,7 @@ def test_secondary_consent_and_refusal_matrix(daemon, selector):
     assert enabled_http == (200, {"hosted": True}) and enabled_ws == ("denied", 501)
     refused = ((404, {"detail": "Plugin not found"}), ("closed", 1008), enabled_anonymous)
     assert outcomes == dict.fromkeys(outcomes, refused)
-    assert enabled_anonymous[1] == ("closed", 1008)
+    assert enabled_anonymous[1] == ("closed", 4401)
     assert [c.home for c in daemon.calls] == [daemon.beta]
     assert _never_imported(imported)
 

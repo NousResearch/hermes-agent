@@ -159,21 +159,25 @@ class DiscordMediaMixin:
         notice = t(
             "platform.discord.media.upload_too_large",
             filename=filename, size_mb=f"{size_mb:.1f}", limit_mb=f"{limit_mb:.0f}")
+        posted = None
         try:
             shown = self.warning_notifications_enabled()
             if shown:
                 # Legacy: the notice is posted in-channel only (forum parents get no bare notice).
                 if not self._is_forum_parent(channel):
                     await channel.send(content=notice)
+                    posted = {"failure_notice_sent": True}
             elif caption:
                 # Hidden: the requested caption still travels, on the channel's native shape.
                 if self._is_forum_parent(channel):
-                    await self._send_to_forum(channel, caption)
+                    sent = (await self._send_to_forum(channel, caption)).success
                 else:
                     await channel.send(content=caption)
+                    sent = True
+                posted = {"caption_sent": sent}
         except Exception:
             logger.debug("[%s] Failed to send oversized-file notice for %s", self.name, filename, exc_info=True)
-        return SendResult(success=False, error=error)
+        return SendResult(success=False, error=error, raw_response=posted)
 
     async def _send_file_attachment(
         self, chat_id: str, file_path: str, caption: Optional[str] = None,
@@ -223,6 +227,7 @@ class DiscordMediaMixin:
                 success=False,
                 error=f"Discord accepted the message but attached no files ({filename})",
                 message_id=str(getattr(msg, "id", "") or "") or None,
+                raw_response={"caption_sent": bool(caption)},
             )
         return SendResult(success=True, message_id=str(msg.id))
 

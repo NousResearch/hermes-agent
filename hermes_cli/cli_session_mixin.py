@@ -842,7 +842,8 @@ class CLISessionMixin:
                 return None
 
         self._publish_truncated_history(truncated, invalidate_prompt=False)
-        print(t("cli.session.retrying", preview=f"{last_message[:60]}{'...' if len(last_message) > 60 else ''}"))
+        shown = sanitize_display_text(last_message)
+        print(t("cli.session.retrying", preview=f"{shown[:60]}{'...' if len(shown) > 60 else ''}"))
         return last_message
 
     def undo_last(self, n: int = 1, prefill: bool = True):
@@ -870,8 +871,9 @@ class CLISessionMixin:
             return
         removed_text, removed_count = rewound
         key = "cli.session.undo_ok_one" if turns_undone == 1 else "cli.session.undo_ok_other"
+        shown = sanitize_display_text(removed_text)
         print(t(key, count=turns_undone, messages=removed_count,
-                backup=f"{removed_text[:60]}{'...' if len(removed_text) > 60 else ''}"))
+                backup=f"{shown[:60]}{'...' if len(shown) > 60 else ''}"))
         print(f"  {t('cli.session.undo_remaining', count=len(self.conversation_history))}")
         # Editable, not auto-sent (Claude-Code-style).
         if prefill and removed_text:

@@ -266,7 +266,7 @@ def session_yolo_enabled(model_config: Any) -> bool:
 
 
 _TITLE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
-_TITLE_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_TITLE_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x84\x86-\x9f]")
 _TITLE_INVISIBLE_RE = re.compile(r"[\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ufffc\ufff9-\ufffb]")
 
 

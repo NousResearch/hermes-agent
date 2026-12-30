@@ -52,6 +52,20 @@ def test_retry_last_truncates_history_before_requeueing_message():
     ]
 
 
+def test_retry_and_undo_echo_no_terminal_codes_and_keep_the_message(capsys):
+    text = "hello \x1b]0;pwned\x07world"
+    cli = _make_cli()
+    cli._session_db = None
+    cli._prefill_input_buffer = MagicMock()
+    cli.conversation_history = [{"role": "user", "content": text}]
+    assert cli.retry_last() == text
+    cli.conversation_history = [{"role": "user", "content": text}]
+    cli.undo_last()
+    cli._prefill_input_buffer.assert_called_once_with(text)
+    out = capsys.readouterr().out
+    assert out.count("hello world") == 2 and "\x1b" not in out and "\x07" not in out
+
+
 def test_process_command_retry_requeues_original_message_not_retry_command():
     cli = _make_cli()
     cli._session_db = None

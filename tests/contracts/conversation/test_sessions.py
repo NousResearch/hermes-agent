@@ -668,6 +668,7 @@ def test_touch_labels_survive_into_the_export_header(backend, scope_a):
         ("  Hello   world ", "Hello world"),
         ("tab\tsep\nline", "tab sep line"),
         ("nul\x00bell\x07x", "nulbellx"),
+        ("eight\x9b2J bit\x9d", "eight2J bit"),
         ("zero\u200bwidth\u200f bidi\u202e obj\ufffc feff\ufeff", "zerowidth bidi obj feff"),
         ("\ud800lone", "\ufffdlone"),
         ("Ünïcode 🚀 keeps CASE", "Ünïcode 🚀 keeps CASE"),

@@ -573,7 +573,7 @@ def _redact_approval_command(cmd: str | None) -> str:
     """
     from agent.redact import redact_approval_display
 
-    return redact_approval_display(cmd, force=True)
+    return redact_approval_display(cmd, force=True, is_command=True)
 
 
 def _format_exec_approval_fallback(

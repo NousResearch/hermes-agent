@@ -19,14 +19,26 @@ def moved_receipts(conn, target_ids=None):
     current target counts: an earlier ``/new`` segment that moved leaves the conversation the
     receipt guards local, and releasing it would strand that transcript. *target_ids* narrows the
     scan to the rows one repoint rewrote."""
-    rows = conn.execute(
-        "SELECT substr(m.key, ?), s.id, s.source FROM state_meta m JOIN sessions s "
-        "ON s.id = CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.entry.session_id') END "
-        "WHERE m.key GLOB ? AND s.session_key IS NOT NULL "
-        "AND s.session_key IS NOT CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.route') END",
-        (len(POLICY_PREFIX) + 1, POLICY_PREFIX + '*')).fetchall()
-    return {owner: (target, source) for owner, target, source in rows
-            if target_ids is None or target in target_ids}
+    # Match the partial expression index. TEXT is the affinity of sessions.id, including
+    # when an older receipt contains a numeric JSON id. Only the fixed prefix is SQL text.
+    target = "CAST(CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.entry.session_id') END AS TEXT)"
+    params = [len(POLICY_PREFIX) + 1]
+    rows = "state_meta m JOIN sessions s"
+    if target_ids is not None:
+        if not target_ids:
+            return {}
+        # Drive each index probe from a requested ID, even after ANALYZE on a skewed store.
+        rows = (
+            "json_each(?) AS wanted CROSS JOIN state_meta m INDEXED BY idx_state_meta_local_target "
+            f"ON {target} = wanted.value AND wanted.type = 'text' CROSS JOIN sessions s"
+        )
+        params.append(json.dumps(list(target_ids)))
+    query = (
+        f"SELECT substr(m.key, ?), s.id, s.source FROM {rows} "
+        f"ON s.id = {target} WHERE m.key GLOB '{POLICY_PREFIX}*' AND s.session_key IS NOT NULL "
+        "AND s.session_key IS NOT CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.route') END"
+    )
+    return {owner: (row_id, source) for owner, row_id, source in conn.execute(query, params)}
 
 
 def release_receipts(conn, owners):

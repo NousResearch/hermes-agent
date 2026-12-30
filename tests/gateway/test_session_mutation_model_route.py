@@ -164,6 +164,77 @@ async def test_a_bare_pick_on_a_named_provider_keeps_its_launch_key(home, endpoi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('success', [False, True])
+async def test_model_refusal_reaches_rpc_client_with_expired_target(home, monkeypatch, success):
+    from hermes_cli import model_switch
+    from hermes_cli.gateway_client import rpc_error
+
+    _configure(home, 'original', 'http://127.0.0.1:9/v1', 'local')
+    store, runner, authority, owner = _owner(home)
+    _bind_resolver(runner)
+    try:
+        await _create(owner, authority, home, 'create')
+        sid = next(iter(authority.sessions))
+        slug = 'google-ai-ultra'
+        (home / 'auth.json').write_text(json.dumps({'credential_pool': {slug: [
+            {'id': 'a', 'auth_type': 'oauth', 'source': 'manual', 'label': 'test@gmail.com',
+             'last_error_reason': 'invalid_grant'}, {'id': 'b', 'auth_type': 'oauth', 'last_status': 'dead'}]}}))
+        monkeypatch.setattr(model_switch, 'switch_model', lambda **k: model_switch.ModelSwitchResult(
+            success=success, target_provider=slug, provider_label='Google AI Ultra', new_model='picked'))
+        response = await _pick(owner, authority, sid, {'model': 'picked'})
+        error = json.loads(json.dumps(response))['error']
+        assert error['message'] == 'provider_reauth_required'
+        refusal = rpc_error(error)
+        assert refusal.code == 4001 and refusal.data == {
+            'reason': 'provider_reauth_required', 'field': slug,
+            'detail': 'Session for test@gmail.com expired. Reconnect to resume.'}
+        assert session_row(authority.persistence, sid)['model'] == 'original'
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+
+
+_DEAD_ANTHROPIC = {'credential_pool': {'anthropic': [{
+    'id': 'a', 'auth_type': 'oauth', 'source': 'manual:hermes_pkce', 'label': 'test@gmail.com',
+    'access_token': 'dead-access', 'refresh_token': 'dead-refresh', 'last_status': 'dead',
+    'last_error_reason': 'invalid_grant'}]}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('route_key', ['foundry-key', 'dead-access', ''])
+async def test_a_dead_anthropic_login_refuses_only_routes_that_use_it(home, monkeypatch, route_key):
+    """An ``anthropic`` route on Azure Foundry resolved with its own ``model.api_key``/``key_env``
+    key is picked beside a dead Anthropic OAuth row; a route left on that login asks for sign-in."""
+    from hermes_cli import model_switch
+
+    for key in ('ANTHROPIC_API_KEY', 'ANTHROPIC_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr('agent.credential_pool.seeding.adopt_claude_code_login_enabled', lambda: False)
+    _configure(home, 'original', 'http://127.0.0.1:9/v1', 'local')
+    store, runner, authority, owner = _owner(home)
+    _bind_resolver(runner)
+    try:
+        await _create(owner, authority, home, 'create')
+        sid = next(iter(authority.sessions))
+        (home / 'auth.json').write_text(json.dumps(_DEAD_ANTHROPIC), encoding='utf-8')
+        monkeypatch.setattr(model_switch, 'switch_model', lambda **k: model_switch.ModelSwitchResult(
+            success=True, target_provider='anthropic', provider_label='Anthropic', new_model='picked',
+            base_url='https://example.services.ai.azure.com/anthropic', api_key=route_key,
+            api_mode='anthropic_messages'))
+        response = await _pick(owner, authority, sid, {'model': 'picked'})
+        if route_key == 'foundry-key':
+            assert 'result' in response, response
+            assert session_row(authority.persistence, sid)['model'] == 'picked'
+        else:
+            assert response['error']['data'] == {'reason': 'provider_reauth_required', 'field': 'anthropic',
+                                                 'detail': 'Session for test@gmail.com expired. Reconnect to resume.'}
+            assert session_row(authority.persistence, sid)['model'] == 'original'
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
 async def test_a_pick_never_switches_from_the_fallback_route(home, endpoints):
     """While the session's own route cannot authenticate, a turn lands on its fallback; a pick still
     switches from the session's own route, so it never commits the fallback's endpoint."""
@@ -183,6 +254,7 @@ async def test_a_pick_never_switches_from_the_fallback_route(home, endpoints):
         response = await _pick(owner, authority, sid, {'model': 'picked', 'provider': 'custom'})
 
         assert response.get('error', {}).get('message') == 'model_resolution_failed', response
+        assert response['error']['data']['detail']
         assert fallback.received == []
         assert _route(runner, live) == ('current', url, 'key-fallback')
     finally:

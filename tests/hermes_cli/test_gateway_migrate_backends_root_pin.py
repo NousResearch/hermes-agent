@@ -194,17 +194,6 @@ def test_a_path_that_resolves_to_the_standard_root_is_not_pinned(team_root, tmp_
     assert plan.hermes_command(str(alias)) == "hermes -p default"
 
 
-def test_the_windows_owner_blocker_prints_the_powershell_pin(team_root):
-    home = team_root.root / "profiles" / "work"
-    host = SimpleNamespace(home=home, gateway_owner=lambda: ("unknown", None), os_family=lambda: "win32")
-
-    problem = plan._owner_problem(host)
-
-    pin = plan.pin_hermes_home(team_root.root, "hermes -p work", powershell=True)
-    assert f"({pin} gateway status)" in problem, problem
-    assert "HERMES_HOME=" not in problem.replace("$env:HERMES_HOME=", ""), problem
-
-
 @pytest.mark.parametrize("powershell", [True, False])
 def test_every_message_naming_a_hermes_command_follows_the_host_shell(team_root, powershell):
     """The plan's own messages (outside the printed recipes) pin the root in the host's shell: the
@@ -216,9 +205,10 @@ def test_every_message_naming_a_hermes_command_follows_the_host_shell(team_root,
         p = plan.BackendPlan(home=str(home), powershell=powershell)
         state = {"kind": kind, "installed": False, "active": False, "running_pid": 77, "unit": None}
         host = SimpleNamespace(gateway_state=lambda state=state: state, linger=lambda: None,
-                               gateway_preflight=lambda: None)
-        plan._gateway(p, host)
-        texts[f"{kind} stray gateway"] = (" ".join(p.blockers), f"({pin} gateway stop)")
+                               gateway_preflight=lambda: None, legacy_unit_records=list,
+                               stray_gateway=lambda pid: {"pid": pid, "idle_exit": False, "chats": 0, "unit": None})
+        plan._gateway(p, host, False)
+        texts[f"{kind} stray gateway"] = (" ".join(p.blockers), f"(or stop it first: {pin} gateway stop)")
         texts[f"{kind} gateway line"] = (plan._gateway_line(p), f"({pin} gateway install;")
     owner = SimpleNamespace(home=home, gateway_owner=lambda: ("unknown", None),
                             os_family=lambda: "win32" if powershell else "linux")

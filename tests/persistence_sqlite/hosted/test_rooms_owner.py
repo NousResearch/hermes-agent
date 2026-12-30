@@ -84,6 +84,23 @@ def test_bind_transport_inserts_once_and_refuses_another_text(seeded):
     assert store.hosted_rooms.transport_binding("room_s") == '{"a": 1}'
 
 
+def test_repeat_checks_of_a_member_request_leave_the_writer_alone(seeded, monkeypatch):
+    """A running turn is polled several times a second and each poll repeats both checks: only the first bind writes."""
+    store, epoch = seeded
+    holder, writes = store.holder(), []
+    execute = type(holder)._execute_write
+    monkeypatch.setattr(type(holder), "_execute_write", lambda self, fn, *a, **k: writes.append(fn) or execute(self, fn, *a, **k))
+    for _ in range(3):
+        store.hosted_rooms.claim_owner(epoch=epoch, room_id="owned", actor="alice", owner=None)
+        store.hosted_rooms.bind_transport(epoch=epoch, session_id="room_s", binding="{}")
+    assert len(writes) == 1
+    with pytest.raises(AuthorityRefusal):
+        store.hosted_rooms.claim_owner(epoch=epoch, room_id="owned", actor="mallory", owner=None)
+    with pytest.raises(FenceStale):
+        store.hosted_rooms.bind_transport(epoch=epoch + 1, session_id="room_s", binding="{}")
+    assert len(writes) == 1
+
+
 def test_label_room_session_titles_hides_and_reports_the_title_holder(seeded):
     store, epoch = seeded
     holder = store.holder()

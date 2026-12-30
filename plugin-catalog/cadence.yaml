@@ -1,17 +1,19 @@
 name: cadence
 repo: https://github.com/abundantbeing/cadence
-sha: 2e7920ce066696b37544cde10ada39ef0323fda1
+sha: 3180b8bdf929c588280a2bca355c595d5f5b7038
 title: Cadence
-description: "Local usage page: year heatmap, streaks from days a chat was used, model and place breakdowns, and this week against last week. Disclosure — reads the selected profile state.db read-only, or every profile's when the scope is all, and runs the local cadence command through Hermes cli.exec. No network calls, secrets, telemetry, or provider logins. Not a fork of hermes-activity."
+description: "Local usage page and Hermes Wrapped: a year heatmap, streaks, model and place breakdowns and this week against last week, plus your year with Hermes as a tap-through story in Dither, ASCII or Clean with two songs played on recorded instruments, with share cards and a video made on your machine. Disclosure — reads the selected profile state.db read-only, or every profile's when the scope is all, and runs the local cadence command through Hermes cli.exec; Combine machines runs cadence wrapped --export on a machine the user already connected in Hermes, over that connection. No network calls of its own, secrets, telemetry, or provider logins. Not a fork of hermes-activity."
 maintainer: abundantbeing
 tier: community
 category: desktop
 requires_hermes: ">=0.21.7"
 docs_url: https://github.com/abundantbeing/cadence
-version: "1.1.0"
+version: "1.2.0"
 image: https://raw.githubusercontent.com/abundantbeing/cadence/35ff6a7bdccee1319b61b881cd17771425080e3d/assets/catalog-cover.jpg
 screenshots:
-  - https://raw.githubusercontent.com/abundantbeing/cadence/2e7920ce066696b37544cde10ada39ef0323fda1/assets/cadence-preview.png
+  - https://raw.githubusercontent.com/abundantbeing/cadence/e472ecbbd7a1a853617c9c8c457fe348496b9ba7/assets/wrapped-slides.jpg
+  - https://raw.githubusercontent.com/abundantbeing/cadence/89ea91b7beb5402443b8f7503f402e06f30780e9/assets/wrapped-cards.jpg
+  - https://raw.githubusercontent.com/abundantbeing/cadence/0446fbc8341606ef2088efe23b885c30447ce2c5/assets/cadence-preview.png
 readme: true
 platforms: []
 capabilities:

@@ -2,7 +2,7 @@
 the session token (issue class: unauthenticated dashboard access, GHSA-ppp5-vxwm-4cf7 family).
 
 A relationship test, not a list: the route inventory is read at runtime from the SAME app the live
-server runs (``app.routes`` in a sandboxed interpreter, unioned with the live ``/openapi.json``), so a
+server runs (``app.routes`` in a sandboxed interpreter, unioned with the live ``/api/openapi.json``), so a
 route added tomorrow is covered the day it lands. The only exemptions are the ones the server itself
 declares public (``PUBLIC_API_PATHS`` and the MCP OAuth redirect target, which a browser reaches from
 the identity provider without our header). Because that allowlist comes from production, the
@@ -15,8 +15,8 @@ Every credential channel is probed per route: the ``X-Hermes-Session-Token`` hea
 download links (no header can ride on a URL the OS shell opens), so the REAL token in ``?token=``
 must be refused everywhere else.
 
-Controls keep each negative honest: the scraped token (read out of ``index.html`` like the SPA does)
-opens every GET route and the chat WebSockets, and a cross-origin page holding the token is still
+Controls keep each negative honest: the provisioned token (the dashboard's pages carry none) opens
+every GET route and the chat WebSockets, and a cross-origin page holding the token is still
 refused (CSWSH / DNS rebinding).
 """
 
@@ -79,7 +79,7 @@ def inventory(dash: H.Dashboard) -> dict:
     r = H.run_py(dash.sb, _INVENTORY)
     assert r.returncode == 0, r.stderr[-3000:]
     inv = json.loads(r.stdout.strip().splitlines()[-1])
-    live = dash.http.get("/openapi.json").json().get("paths", {})
+    live = dash.request("GET", "/api/openapi.json").raise_for_status().json().get("paths", {})
     http = {tuple(x) for x in inv["http"]}
     http |= {(m.upper(), p) for p, ops in live.items() for m in ops if m.upper() in {"GET", "POST", "PUT", "PATCH", "DELETE"}}
     inv["http"] = sorted(http)

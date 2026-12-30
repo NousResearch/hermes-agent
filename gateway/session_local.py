@@ -4,15 +4,18 @@ Source and supported launch settings are frozen per route, never process env.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from functools import partial
 
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.session import SessionSource
-from gateway.session_contract import CANONICAL_GATEWAY_PROTOCOL
+from gateway.session_contract import CANONICAL_GATEWAY_PROTOCOL, SessionRef
+from gateway.session_live_listing import running_turn_started_at
 from gateway.session_persistence import authority_persistence
 from persistence.core.errors import AuthorityRefusal
 
@@ -172,6 +175,48 @@ def authorize_local_source(runner, source):
     return adapter.authorize_source(source)
 
 
+_PLATFORM_LABELS = {'api_server': 'api'}
+
+
+def _nonlocal_owner_detail(source, shown):
+    """Where a refused write actually runs: a messaging chat, or a non-chat session."""
+    from gateway.config import PLATFORMS_WITHOUT_MESSAGING_INGRESS
+    platform = getattr(getattr(source, 'platform', None), 'value', None)
+    label = _PLATFORM_LABELS.get(platform, platform)
+    if platform and platform not in PLATFORMS_WITHOUT_MESSAGING_INGRESS:
+        where = f'the {label} chat that owns this session'
+    elif label:
+        where = f'the {label} session'
+    else:
+        where = 'the session that owns this conversation'
+    return f'{shown} runs in {where}, not from this viewer'
+
+
+def refuse_unless_local_command(runner, source, *, command='', label=None):
+    """Refuse a write on a nonlocal route, or fail closed when the source is not local.
+
+    ``authorize_local_source`` answers True for this runtime's local sessions, False for a
+    LOCAL source naming a profile this runtime does not serve, and None for messaging and
+    other nonlocal routes. A missing source, or a LOCAL source on a runtime with no
+    authorities, fails closed. Callers admit reviewed reads before reaching this helper.
+    """
+    verdict = authorize_local_source(runner, source)
+    if verdict is True:
+        return
+    if (verdict is False or source is None
+            or getattr(source, 'platform', None) == Platform.LOCAL):
+        raise AuthorityRefusal('permission_denied')
+    if label:
+        shown = label
+    elif (command := (command or '').strip()):
+        shown = command if command.split()[0].startswith('/') else f'/{command}'
+    else:
+        shown = 'This command'
+    raise AuthorityRefusal(
+        'unsupported_command', field='session_source',
+        detail=_nonlocal_owner_detail(source, shown))
+
+
 def _bypass_policy(params, *, private_secrets, client_local=False):
     """Frozen snapshot for --safe-mode / --ignore-user-config: code defaults plus the explicit
     launch options. The profile's config.yaml/.env are never read, so a malformed profile cannot
@@ -303,10 +348,53 @@ def staged_creation_follows(authority, actor, request_id):
     return isinstance(request, dict) and request.get('follow_profile_config') is True
 
 
-def stage_local_session(authority, actor, params, *, trusted_policy=None, trusted_secrets=None, skills_prompt=None,
-                        client_local=False, desktop_local=False):
+def staged_creation_source(authority, actor, request_id, default):
+    """The creation label a retry of *request_id* must carry: the one already staged under that
+    identity (an older build committed the session and stopped before its title), else *default*.
+    A different label would be a different request, refused for good."""
+    from persistence.authority.bindings import local_session_id
+    store = authority_persistence(authority)
+    sid = local_session_id(authority.profile_id, actor.subject, request_id)
+    if store.sessions.get(sid) is None:
+        return default
+    try:
+        request = json.loads(store.bindings.receipt(sid).policy['request_json'])
+    except (KeyError, TypeError, ValueError, AuthorityRefusal):
+        return default
+    source = request.get('source', 'cli') if isinstance(request, dict) else default
+    return source if isinstance(source, str) else default
+
+
+async def stage_client_session(authority, actor, params, **launch):
+    """``stage_local_session`` for the RPC: the editor's MCP servers start in a worker thread. They take
+    minutes when slow, and a loop held that long stalls every chat until its watchdog exits the gateway."""
+    from gateway.session_local_mcp import PRIVATE_KEY, attach_editor_mcp, rebind_editor_mcp
+    begun = _begin_staging(authority, actor, params, **launch)
+    if isinstance(begun, SessionRef):
+        return begun
+    sid, policy, private_secrets, finish = begun
+    if servers := private_secrets.pop(PRIVATE_KEY, None):
+        policy, _ = await asyncio.to_thread(rebind_editor_mcp, authority, sid, policy, servers)
+        authority._require_admission_open()  # a stop or a profile's retirement may have begun meanwhile
+        attach_editor_mcp(authority, policy, servers)
+    return finish(policy)
+
+
+def stage_local_session(authority, actor, params, **launch):
     """Everything before the creation commit: the existing session's ref on an exact retry, else the
-    receipt ``commit_local_session`` writes (the async RPC commits it off the owner loop).
+    receipt ``commit_local_session`` writes (the async RPC commits it off the owner loop). Starting an
+    editor's MCP servers blocks here (``stage_client_session`` does not)."""
+    begun = _begin_staging(authority, actor, params, **launch)
+    if isinstance(begun, SessionRef):
+        return begun
+    _sid, policy, _private_secrets, finish = begun
+    return finish(policy)
+
+
+def _begin_staging(authority, actor, params, *, trusted_policy=None, trusted_secrets=None, skills_prompt=None,
+                   client_local=False, desktop_local=False):
+    """The existing session's ref on an exact retry, else ``(sid, policy, private_secrets, finish)`` where
+    ``finish(policy)`` is the receipt.
     ``client_local``: the gateway's own proof that the client is on this host (its connection redeemed a
     ticket minted over the private control socket), never a value the client sends. ``desktop_local``:
     that client is also the Desktop app (``process_identity.local_desktop_client``); a Desktop chat
@@ -325,14 +413,15 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
     elif any(params.get(name) is True for name in BYPASS_FIELDS):
         policy = _bypass_policy(params, private_secrets=private_secrets, client_local=client_local)
     else:
-        from gateway.session_local_route import resolve_launch_route
+        from gateway.session_local_route import launch_default_model, resolve_launch_route, trial_pick_provider
         raw_model, sent = params.get('model'), params
         with profile_env_scope():  # an alias's ``key_env`` / ``${VAR}`` key reads the same .env
             config = load_profile_config()
             params = resolve_launch_route(params, config)
+            inferred = trial_pick_provider(params, config) if params is sent else None
         # A client's session.create is the one caller whose named folder may select the coding posture.
         policy = build_policy(params, config, private_secrets=private_secrets, workspace_posture=True,
-                              client_local=client_local)
+                              client_local=client_local, inferred_provider=inferred)
         if params is not sent:  # resolved, even to a model of the alias's own name
             # Owner-stamped provenance (not create fields): a remote client cannot re-resolve the typed
             # `-m` alias against its own home, so resume and an exact retry compare a repeat against the
@@ -345,9 +434,11 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
         marks = {LOCAL_DESKTOP_CHAT: True} if desktop_local and policy.source == 'gui' else {}
         if policy.model is None:
             from hermes_cli.anon_auth import GUEST_MODEL
-            policy = replace(policy, model=_resolve_gateway_model(policy.config()) or None)
-            if policy.model == GUEST_MODEL:
-                # Follows its profile, so the provider the user connects later replaces the trial model.
+            # Owner-filled like the profile default, so the client's request (and its exact retry) stays as sent.
+            entry_model = launch_default_model(params, config, policy)
+            policy = replace(policy, model=entry_model or _resolve_gateway_model(policy.config()) or None)
+            if not entry_model and policy.model == GUEST_MODEL:
+                # Follows its profile until it leaves the trial, once (``leave_trial``).
                 marks[FOLLOW_ADOPTED] = True
         if marks:
             import json
@@ -356,22 +447,20 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
     if not isinstance(request_id, str) or not request_id or len(request_id) > 256:
         raise AuthorityRefusal('invalid_params', field='request_id',
                                detail='must be a non-empty string of at most 256 characters')
-    from dataclasses import asdict
-    from gateway.session import SessionEntry
-    from gateway.session_lifecycle import _now
     from persistence.authority.bindings import local_session_id
     from gateway.session_local_recovery import restore_local_session
     authority._require_admission_open()
     sid = local_session_id(authority.profile_id, actor.subject, request_id)
-    from gateway.session_policy import bind_launch_key, restore_policy, launch_key
+    from gateway.session_policy import restore_policy, launch_key
     store = authority_persistence(authority)
     if store.sessions.get(sid) is not None:
         saved = store.bindings.receipt(sid)
         original = restore_policy(saved.policy)
-        from session_rules.local_create import same_create_retry
+        from session_rules.local_create import refused_retry_detail, same_create_retry
         if not same_create_retry(saved.policy, policy.request_json, params):
+            # The client's only clue, and what the gateway's refusal log carries (#167404).
             raise AuthorityRefusal('invalid_params', field='request_id',
-                                   detail='a resumed request_id must carry the same frozen request')
+                                   detail=refused_retry_detail(saved.policy, policy.request_json, params))
         import hmac
         import json
         if 'model_requested' in json.loads(original.request_json):
@@ -384,6 +473,11 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
             if key is None or not hmac.compare_digest(key, params.get('api_key') or ''):
                 raise AuthorityRefusal('admission_conflict')
         return restore_local_session(authority, sid)
+    if params.get('project_id'):
+        from hermes_cli.projects_db import is_active_project_id
+        if not is_active_project_id(store.scope.profile_dir, params['project_id']):
+            raise AuthorityRefusal('invalid_project', field='project_id',
+                                   detail=f"unknown or archived project: {params['project_id']}")
     from gateway.session_policy import launch_skills
     if launch_skills(params) and skills_prompt is None:
         # `-s` is rendered off-loop by the RPC handler (render_launch_skills); a caller that
@@ -393,6 +487,16 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
     policy = replace(policy, skills_prompt=skills_prompt)
     if warning := project_plugins_warning(policy):
         logger.warning('session %s: %s', sid, warning)
+    finish = partial(_finish_staging, authority, actor, params, sid, request_id, private_secrets, client_key)
+    return sid, policy, private_secrets, finish
+
+
+def _finish_staging(authority, actor, params, sid, request_id, private_secrets, client_key, policy):
+    """The receipt of a new session whose *policy* is settled. Fills the authority's in-memory tables: loop only."""
+    from dataclasses import asdict
+    from gateway.session import SessionEntry
+    from gateway.session_lifecycle import _now
+    from gateway.session_policy import bind_launch_key
     client_request = {k: params[k] for k in ('client_env',) if k in params}
     policy = bind_launch_key(authority, sid, policy, params.get("api_key"), config_secrets=private_secrets,
                              owner_key=client_key is None,  # an overlapping exact retry takes the held one
@@ -427,16 +531,95 @@ def publish_local_policy(authority, session_id, *, evict=True):
 
 def _lazy_model(authority, policy):
     """The model a not-yet-built session will run: with no provider pinned, the free tier's agent
-    build pins ``nous/welcome`` (``pin_model_for_route``), so the configured default is not it."""
-    import json
-    model = policy.current_model(authority) if policy else None
-    if (policy is None or json.loads(policy.request_json).get('model')
-            or str(policy.provider or '').strip().lower() not in {'', 'auto'}):
+    build pins ``nous/welcome`` even for a bare launch model (``pin_model_for_route``)."""
+    if policy is None:
+        return None
+    from hermes_cli.runtime_provider import nous_welcome_selected, uses_local_endpoint
+    config, model = policy.effective(authority, secrets=False)
+    route = config.get('model') or {}
+    provider = str(route.get('provider') or '').strip().lower()
+    if json.loads(policy.request_json).get('base_url') or uses_local_endpoint(route) or provider not in {'', 'auto', 'nous'}:
         return model
     from gateway.session_authorities import owner_scope
-    from hermes_cli.anon_auth import GUEST_MODEL, free_tier_route
+    from hermes_cli.anon_auth import GUEST_MODEL
     with owner_scope(authority):
-        return GUEST_MODEL if free_tier_route() else model
+        welcome = nous_welcome_selected(model, auto=provider != 'nous')
+        return GUEST_MODEL if welcome else model
+
+
+def _resolved_provider_identity(provider, requested_provider, base_url, model, *, config=None):
+    name = str(provider or '').strip()
+    if not name or name.lower() == 'auto':
+        return ''
+    if name.lower() != 'custom':
+        return name
+    from hermes_cli.runtime_provider_custom import session_provider_identity
+    return session_provider_identity(name, requested_provider, base_url, model, config=config)
+
+
+def _session_provider(authority, agent, policy):
+    from gateway.session_authorities import owner_scope
+    scope = owner_scope(authority) if authority is not None and hasattr(authority, 'profile_id') else nullcontext()
+    if agent is not None:
+        from agent.voice_turn_route import next_turn_view
+        view = next_turn_view(agent)
+        config = policy.config(authority, secrets=False) if policy is not None and authority is not None else None
+        with scope:
+            return _resolved_provider_identity(
+                getattr(view, 'provider', None), getattr(view, 'requested_provider', None),
+                getattr(view, 'base_url', None), getattr(view, 'model', None), config=config,
+            )
+    if policy is None:
+        return ''
+    effective, next_model = policy.effective(authority, secrets=False)
+    route = effective.get('model') or {}
+    with scope:
+        return _resolved_provider_identity(
+            route.get('provider'), None, route.get('base_url'), next_model, config=effective,
+        )
+
+
+def publish_local_session_info(authority, ref, payload=None, *, live=None):
+    # Stamp idle session.info at publish time rather than inside local_session_info so
+    # CanonicalSnapshotInfo (extra='forbid') stays valid on session.create/resume.
+    target = authority.sessions[ref.session_id] if live is None else live
+    handle_fn = getattr(authority, '_handle', None)
+    stream = target.event_stream
+    read_then_lock = getattr(stream, 'read_then_lock', None)
+    if callable(handle_fn) and callable(read_then_lock):
+        from gateway.session_events import Overtaken
+
+        def read_snapshot():
+            frame = dict(local_session_info(authority, ref) if payload is None else payload)
+            return frame, handle_fn(ref)
+
+        def publish(snapshot):
+            frame, handle = snapshot
+            frame.setdefault('execution_generation', handle.execution_generation)
+            frame.setdefault('revision', handle.revision)
+            return stream.publish(ref.session_id, frame, event_type='session.info')
+
+        try:
+            return read_then_lock(read_snapshot, publish)
+        except Overtaken:
+            # Already-committed caller mutations (e.g. service_tier_config) must not fail, and we
+            # must never emit an unfenced stale revision: schedule a coalesced fresh publish instead.
+            import logging
+            logging.getLogger(__name__).warning(
+                'publish_local_session_info overtaken by durable frames for %s; scheduling fresh publish',
+                ref.session_id)
+            schedule_retry = getattr(authority, '_schedule_pending_retry', None)
+            if callable(schedule_retry):
+                schedule_retry(target, ref, include_local_info=True)
+            return None
+    info = dict(local_session_info(authority, ref) if payload is None else payload)
+    if callable(handle_fn):
+        handle = handle_fn(ref)  # reads storage: before stream.lock (persistence.core.io_guard)
+        info.setdefault('execution_generation', handle.execution_generation)
+        info.setdefault('revision', handle.revision)
+    lock = getattr(stream, 'lock', None)
+    with lock if lock is not None else nullcontext():
+        return stream.publish(ref.session_id, info, event_type='session.info')
 
 
 def _resolve_session_effort_fields(
@@ -445,7 +628,7 @@ def _resolve_session_effort_fields(
     """Route-resolved effort/tier fields shared by ``local_session_info`` and ``service_tier_fast``.
 
     Handles cold messaging chats via ``messaging_route_info``, warm agents via
-    ``session_runtime_view`` (yielding to ``policy.effective`` when ``follows_profile`` is set and an
+    ``next_turn_view`` (yielding to ``policy.effective`` when ``follows_profile`` is set and an
     explicit ``tier_override`` is evaluated), and lazy LOCAL policies via ``policy.effective``.
     """
     if (agent is None and policy is None and live.source is not None
@@ -456,8 +639,8 @@ def _resolve_session_effort_fields(
         return messaging_route_info(authority.runner, live)
     use_agent = agent is not None and not (tier_override is not None and policy is not None and policy.follows_profile)
     if use_agent:
-        from agent.voice_turn_route import session_runtime_view
-        view = session_runtime_view(agent)
+        from agent.voice_turn_route import next_turn_view
+        view = next_turn_view(agent)
         config = None if tier_override is not None else getattr(view, 'reasoning_config', None)
         tier = (tier_override if tier_override is not None else getattr(view, 'service_tier', None)) or ''
         resolved_model = model or getattr(agent, 'model', None)
@@ -486,15 +669,13 @@ def _resolve_session_effort_fields(
 def effort_fields(config, tier, model, provider, base_url, api_mode=None):
     """Session-info ``reasoning_effort`` / ``_wire`` / ``service_tier`` / ``fast`` for one resolved route."""
     from agent.fast_mode import STATIC_TIERS
-    from agent.reasoning_effort import clamp_effort, route_supported_efforts
+    from agent.reasoning_effort import session_effort_wire
     from hermes_cli.models import resolve_fast_mode_overrides
     tier = tier or ''
     effort = ''
     if isinstance(config, dict):
         effort = 'none' if config.get('enabled') is False else str(config.get('effort') or '')
-    wire = ''
-    if effort and effort != 'none':
-        wire = str(clamp_effort(effort, route_supported_efforts(provider, model, api_mode, base_url)) or '')
+    wire = session_effort_wire(effort, provider, model, api_mode, base_url)
     try:
         fast = tier in STATIC_TIERS and resolve_fast_mode_overrides(
             model, provider=provider or None, base_url=base_url or None, tier=tier) is not None
@@ -527,14 +708,20 @@ def local_session_info(authority, ref):
         source = authority_persistence(authority).sessions.get(ref.session_id).source
     else:
         source = policy.source if policy else live.source.platform.value
+    from agent.voice_turn_route import next_turn_view
     info = {'source': source,
-            'model': (getattr(agent, 'model', policy.current_model(authority) if policy else None) if agent is not None
+            'model': (getattr(next_turn_view(agent), 'model', policy.current_model(authority) if policy else None) if agent is not None
                       else _lazy_model(authority, policy)),
+            'provider': _session_provider(authority, agent, policy),
             'lazy': agent is None,
             'profile_id': authority.profile_id, 'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL,
             # Main's TUI labels a named profile's composer (``alpha ❯``) from this field.
             'profile_name': served_profile_name(authority.profile_id),
             **({'cwd': policy.cwd} if policy else {}),
+            # The backend this session's frozen terminal policy runs on, not the gateway's own: clients
+            # gate host workspace features (Files, Git) on ``local``.
+            **({'terminal_backend': str(json.loads(policy.terminal_json).get('TERMINAL_ENV') or '').strip().lower()
+                or 'local'} if policy else {}),
             # An ACP session's edit approval policy: every attached surface reads the same one.
             **({'edit_approval_policy': policy.edit_approval_policy} if policy and policy.source == 'acp' else {})}
     peek = getattr(authority.runner, '_peek_session_state', None)
@@ -543,20 +730,35 @@ def local_session_info(authority, ref):
     info.update(_resolve_session_effort_fields(
         authority, live, agent, policy, model=info['model'], reasoning_override=override,
     ))
+    from gateway.session_state import SERVICE_TIER_UNSET
+    pin = state.conversation.service_tier_override if state is not None else SERVICE_TIER_UNSET
+    if pin is not SERVICE_TIER_UNSET:  # a session /fast is the next turn's tier, over the agent's or policy's
+        info.update(service_tier=pin or '', fast=service_tier_fast(authority, ref, pin or ''))
     if policy:
         # The creation request the route was frozen with (secrets already extracted), so a
         # resuming client can tell "same flags again" from a real override attempt.
-        import json
         info['launch_request'] = json.loads(policy.request_json)
         from gateway.session_client import policy_client
         if (client := policy_client(policy)) is not None:  # only a client that named itself
             info['client'] = client
         from agent.session_client_env import NOT_LOCAL_WARNING
         # Session-start notices main's TUI already renders as ``config_warning``.
-        notices = (project_plugins_warning(policy), NOT_LOCAL_WARNING if policy.client_env_remote else None)
+        notices = [project_plugins_warning(policy), NOT_LOCAL_WARNING if policy.client_env_remote else None]
+        from hermes_cli.anon_auth import GUEST_MODEL
+        requested = info['launch_request'].get('model')
+        if info['lazy'] and info['model'] == GUEST_MODEL and requested and requested != GUEST_MODEL:
+            from agent.i18n import t
+            info['provider'] = 'nous'
+            notices.append(t('cli.startup.switching_to_fallback', reason=requested, provider='nous', model=GUEST_MODEL))
         if warning := ' '.join(filter(None, notices)):
             info['config_warning'] = warning
     info.update(_classic_cli_fields(authority, ref, live, agent, policy))
+    # The owning profile's approvals.mode: a profile setting every chat of the profile shows, and the
+    # field a re-publish carries when the mode changes (``session_approval_mode``).
+    from gateway.session_approval_mode import profile_approval_mode
+    info['approval_mode'] = profile_approval_mode(authority)
+    if not info.get('provider'):  # unknown (an auto route before its agent builds): '' clears a viewer's
+        info.pop('provider', None)
     return info
 
 
@@ -575,7 +777,7 @@ def _classic_cli_fields(authority, ref, live, agent, policy):
         row = store.sessions.get(stored_id)
     yolo = bool(policy is not None and getattr(policy, 'yolo', False))
     with contextlib.suppress(Exception):
-        from tools.approval import is_session_yolo_enabled
+        from approval.gate import is_session_yolo_enabled
         yolo = yolo or is_session_yolo_enabled(live.route)
     api_mode = getattr(agent, 'api_mode', None) if agent is not None else None
     if api_mode is None and policy is not None:
@@ -588,7 +790,8 @@ def _classic_cli_fields(authority, ref, live, agent, policy):
     tools = getattr(agent, 'tools', None) if agent is not None else None
     started = row.started_at if row is not None else None
     return {'title': row.title if row is not None else None, 'started_at': started,
-            'last_active_at': (row.last_activity_at if row is not None else None) or started, 'yolo': yolo,
+            'last_active_at': (row.last_activity_at if row is not None else None) or started,
+            'turn_started_at': running_turn_started_at(authority._pending_rows(ref)), 'yolo': yolo,
             'archived': bool(row.archived) if row is not None else False,
             'api_mode': api_mode or None, 'tool_count': len(tools) if isinstance(tools, list) else None,
             'credential_hint': hint}

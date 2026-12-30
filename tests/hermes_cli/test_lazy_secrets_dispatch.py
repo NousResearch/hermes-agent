@@ -6,9 +6,7 @@ These tests invoke the real CLI paths as subprocesses to verify:
 3. `hermes secrets bitwarden disable` works (handler execution)
 4. `hermes secrets onepassword status` works (lazy backend loads on demand)
 
-Unlike test_lazy_secrets_import.py (which inspects sys.modules), these
-run the actual commands and verify exit codes — the exact paths the
-reviewer flagged as unproven.
+These run the actual commands and verify exit codes.
 """
 
 import os

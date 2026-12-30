@@ -33,7 +33,7 @@ test('a commit claim packages as its commit identity and never as a release', ()
   assert.equal(result.status, 0, result.stderr)
   const identity = JSON.parse(result.stdout)
   assert.equal(identity.version, '26.922.0.1403')
-  assert.equal(identity.fileVersion, '0.21.4+commit.20260922T001403Z')
+  assert.equal(identity.fileVersion, '0.21.4_commit.20260922T001403Z')
   assert.equal(identity.app, 'NousResearch.HermesBundledCommitaaaaaaa')
   // Without the commit identity a commit claim would build an updatable release: refused.
   assert.notEqual(run({ HERMES_PAYLOAD_TAG: claim.HERMES_PAYLOAD_TAG }).status, 0)

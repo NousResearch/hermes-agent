@@ -5,6 +5,7 @@ import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 import hermes_yaml as yaml
@@ -120,6 +121,21 @@ def test_rotated_key_for_another_endpoint_is_never_swapped_in(tmp_path, monkeypa
 def test_rotated_key_for_the_same_endpoint_is_swapped_in(tmp_path, monkeypatch):
     swap, runtime = _zai_runtime_pool(tmp_path, monkeypatch, ["https://a.example/v1"] * 2)
     assert swap(runtime)["api_key"] == "fixture-1"
+
+
+@pytest.mark.parametrize("source,target", [("oauth", "api_key"), ("api_key", "oauth"), ("oauth", "oauth")])
+@pytest.mark.parametrize("via_peek", [False, True])
+def test_rotation_never_copies_a_key_to_or_from_an_oauth_login(source, target, via_peek):
+    from agent.auxiliary_pool_retry import adopt_rotated_entry
+
+    base = "https://a.example/v1"
+    failed, spare = [PooledCredential(id=f"key-{i}", provider="zai", label=f"test-{i}", source="manual",
+                     auth_type=kind, priority=i, access_token=f"fixture-{i}", base_url=base)
+                     for i, kind in enumerate((source, target))]
+    pool = SimpleNamespace(entries=lambda: [failed, spare], peek=lambda **kwargs: spare)
+    runtime = {"provider": "zai", "api_key": "fixture-0", "base_url": base, "model": "glm-4.7"}
+    adopt_rotated_entry(runtime, "fixture-0", None if via_peek else spare, pool)
+    assert runtime["api_key"] == "fixture-0"
 
 
 def test_runtime_without_base_url_fails_closed(tmp_path, monkeypatch):

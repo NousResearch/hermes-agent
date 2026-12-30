@@ -73,6 +73,13 @@ test('backendOwnedByApp: an SSH primary is owned (the app starts and stops that 
   assert.equal(backendOwnedByApp({ ownedBackendCount: 0, primaryRouteKind: 'ssh' }), true)
 })
 
+test('backendOwnedByApp: an SSH primary attached to its host gateway is not owned, unless another SSH server is', () => {
+  // The host's gateway keeps the turn running after the app quits; a private serve the app owns does not.
+  assert.equal(backendOwnedByApp({ ownedBackendCount: 0, primaryRouteKind: 'ssh', primarySshAttached: true }), false)
+  assert.equal(backendOwnedByApp({ ownedBackendCount: 1, primaryRouteKind: 'ssh', primarySshAttached: true }), true)
+  assert.equal(quitPromptFor({ count: 1, titles: ['t'] }, false, false)?.buttons[1], 'Quit')
+})
+
 test('backendOwnedByApp: a remote URL or cloud primary with nothing spawned is not owned', () => {
   assert.equal(backendOwnedByApp({ ownedBackendCount: 0, primaryRouteKind: 'remote' }), false)
   assert.equal(backendOwnedByApp({ ownedBackendCount: 0, primaryRouteKind: 'cloud' }), false)
@@ -142,12 +149,23 @@ test('mergeActiveWork keeps a live count when the per-window map reads empty', (
   assert.deepEqual(merged.titles, ['Fix login'])
 })
 
-test('an idle cache does not resurrect finished work', () => {
-  // The cache is only refreshed by real publishes, so count=0 clears it.
-  const merged = mergeActiveWork([
-    { count: 0, titles: [] },
-    { count: 0, titles: [] }
+// -- unsaved Files-pane edits (Cowork v7.37095.0 parity) ----------------------
+
+test('unsaved edits alone make quitting and closing the last window ask, naming the files', () => {
+  const work = mergeActiveWork([
+    normalizeActiveWork({ count: 0, titles: [], unsavedFiles: ['notes.md', ' '] }),
+    normalizeActiveWork({ count: 0, titles: [], unsavedFiles: ['notes.md', 'plan.txt'] })
   ])
 
-  assert.equal(merged.count, 0)
+  assert.deepEqual(work.unsavedFiles, ['notes.md', 'plan.txt'])
+
+  // The local gateway is attached, so turns alone would not ask; unsaved edits do.
+  const prompt = quitPromptFor(work, false, false)
+
+  assert.ok(prompt)
+  assert.equal(prompt.message, 'You have unsaved changes in 2 files.')
+  assert.ok(prompt.detail.includes('• notes.md') && prompt.detail.includes('• plan.txt'))
+  assert.deepEqual(prompt.buttons, ['Cancel', 'Quit Without Saving'])
+  assert.equal(quitPromptFor(work, true), null, 'an update hand-off is asked before it starts, never here')
+  assert.equal(shouldGuardWindowClose(work, false, false, false), true)
 })

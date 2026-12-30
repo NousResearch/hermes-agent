@@ -18,7 +18,7 @@ from persistence_assembly import open_persistence, profile_scope
 from session_retention import collect_retired_media
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_seed import seed_messages, seed_session
-from tools.tool_result_storage import (
+from tools.results import (
     _build_persisted_message,
     cleanup_spillover_cache,
     referenced_spillover_names,
@@ -32,7 +32,7 @@ def _home(tmp_path, monkeypatch):
     """One scratch home per test: state.db at the root, spillover under cache/ — the same
     layout ``referenced_spillover_names`` derives from the spill dir."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    import tools.tool_result_storage as trs
+    import tools.results as trs
     monkeypatch.setattr(trs, "_spillover_pruned_homes", set())
     return tmp_path
 

@@ -1,18 +1,15 @@
 /**
- * New Bot creates its profile LAZILY. Two contracts hang off that:
+ * New Bot writes nothing until Create. Two contracts hang off that:
  *
- *  - MCP OAuth / API-key credentials must be configurable DURING creation
- *    rather than forcing create-then-edit, so the setup button materializes
- *    the profile through `ensureAgentCreated()` on its first action. The
- *    creation is single-flighted and idempotent: whichever door fires first
- *    (a setup click, the Capabilities tab, or Create Bot itself) is the only
- *    `profiles.create` the dialog ever sends.
+ *  - Capabilities are staged checklists (skills, tools, MCP, catalog plugins);
+ *    Create sends the one `profiles.create`, then applies the picks and runs
+ *    the installs that need the profile, on the machine Create used.
  *  - `reset()` has to restore the SAME clone source the dialog mounted with.
  *    It restored '__none__' instead: the first open cloned the main profile,
  *    every later open after a create or cancel silently started fresh.
  */
 
-import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { controlUnder, createAgentHarness } from './create-agent-test-utils'
@@ -40,7 +37,7 @@ describe('materializing the draft profile', () => {
       target: { value: enteredName }
     })
 
-    const create = screen.getByRole('button', { name: 'Create bot' })
+    const create = screen.getByRole('button', { name: translateBots('editor.createBot') })
 
     expect((create as HTMLButtonElement).disabled).toBe(false)
     fireEvent.click(create)
@@ -54,45 +51,86 @@ describe('materializing the draft profile', () => {
     await waitFor(() => expect(mocks.createCanonicalChat).toHaveBeenCalledWith(profileName, { kickoff: true }))
   })
 
-  it('creates it once when the Capabilities tab opens, pinned to the new slug', async () => {
+  // Teknium's ruling: nothing is written until Create. Opening Capabilities
+  // shows staged checklists; Create makes the profile once, then applies them.
+  it('opening Capabilities writes nothing; Create makes the profile, then applies its staged picks and installs', async () => {
+    const base = mocks.request.getMockImplementation()!
+    mocks.request.mockImplementation(async (method: string, params?: any) =>
+      method === 'profiles.describe'
+        ? { mcp_servers: [], skills: [{ enabled: true, name: 'arxiv' }], toolsets: [] }
+        : method === 'plugins.manage' && params?.action === 'onboarding'
+          ? {
+              onboarding: [
+                { name: 'notes-app', title: 'Notes' },
+                { name: 'broken-app', title: 'Broken' }
+              ]
+            }
+          : method === 'plugins.manage' && params?.catalog_name === 'broken-app'
+            ? Promise.reject(new Error('clone failed'))
+            : base(method, params)
+    )
     await renderDialog(true)
 
     fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'arxiv' }))
+    fireEvent.click(screen.getByRole('button', { name: translateBots('editor.plugins') }))
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'notes-app' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'broken-app' }))
+    await new Promise(resolve => setTimeout(resolve, 1000))
 
-    await waitFor(() => expect(createCalls()).toHaveLength(1))
-    expect(createCalls()[0][1]).toMatchObject({ clone_from: 'default', name: 'inbox-triage' })
-    // The live surface needs a REAL backend row to write to.
-    await waitFor(() => expect(mocks.skillsView.at(-1)).toMatchObject({ fixedProfile: 'inbox-triage' }))
+    const writes = () =>
+      mocks.request.mock.calls.filter(
+        ([method, params]) =>
+          method === 'profiles.create' ||
+          method === 'profiles.configure' ||
+          (method === 'plugins.manage' && params?.action === 'install')
+      )
 
-    // Create Bot goes through the same helper — no duplicate profiles.create.
-    fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
+    expect(writes()).toEqual([])
+
+    fireEvent.click(screen.getByRole('button', { name: translateBots('editor.createBot') }))
 
     await waitFor(() => expect(mocks.createCanonicalChat).toHaveBeenCalledWith('inbox-triage', { kickoff: true }))
-    expect(createCalls()).toHaveLength(1)
+    // Create first, then the staged picks onto THAT profile, then the installs that need it.
+    expect(writes().map(([method, params]) => [method, params.catalog_name ?? params.name])).toEqual([
+      ['profiles.create', 'inbox-triage'],
+      ['profiles.configure', 'inbox-triage'],
+      ['plugins.manage', 'notes-app'],
+      ['plugins.manage', 'broken-app']
+    ])
+    expect(writes()[1][1]).toMatchObject({ disabled_skills: ['arxiv'] })
+    expect(writes()[2][1]).toMatchObject({ action: 'install', profile: 'inbox-triage' })
+    // A failed install is a warning on the agent that now exists, not a failed Create.
+    expect(mocks.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'warning', message: expect.stringContaining('broken-app'), persistent: true })
+    )
+    expect(mocks.skillsView).toEqual([])
   })
 
-  it('creates it once a name is typed AFTER the Capabilities tab was opened nameless', async () => {
+  it('creates nothing when a name is typed AFTER the Capabilities tab was opened nameless, and Create uses it', async () => {
     await renderDialog(true)
     fireEvent.change(screen.getByPlaceholderText('inbox-triage'), { target: { value: '' } })
     fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
-    await screen.findByText(/Name the bot first/)
 
-    // Mid-word keystrokes must not each mint (and orphan) a draft.
     fireEvent.change(screen.getByPlaceholderText('inbox-triage'), { target: { value: 'late' } })
     fireEvent.change(screen.getByPlaceholderText('inbox-triage'), { target: { value: 'late-name' } })
-    // Edited during the debounce: the draft must carry it, not the value from the last name change.
     fireEvent.change(screen.getByPlaceholderText('Inbox Triage'), { target: { value: 'Late Title' } })
+    await new Promise(resolve => setTimeout(resolve, 1000))
+    expect(createCalls()).toHaveLength(0)
 
-    await waitFor(() => expect(mocks.skillsView.at(-1)).toMatchObject({ fixedProfile: 'late-name' }), { timeout: 3000 })
-    expect(createCalls().map(([, params]) => params.name)).toEqual(['late-name'])
-    expect(createCalls()[0][1].description).toBe('Late Title')
+    fireEvent.click(screen.getByRole('button', { name: translateBots('editor.createBot') }))
+    await waitFor(() => expect(createCalls()).toHaveLength(1))
+    expect(createCalls()[0][1]).toMatchObject({ description: 'Late Title', name: 'late-name' })
   })
 
-  it('pins a remote-target draft to the TARGET machine, not the active gateway', async () => {
+  it('honours a remote target at Create: the profile and its installs land on THAT machine', async () => {
     mocks.connections.mockResolvedValue([
       { id: 'local', label: 'This Mac' },
       { id: 'studio', label: 'Studio' }
     ])
+    mocks.requestProfile.mockImplementation(async (_route, method, params?: any) =>
+      method === 'plugins.manage' && params?.action === 'onboarding' ? { onboarding: [{ name: 'notes-app' }] } : {}
+    )
 
     await renderDialog(true)
 
@@ -101,6 +139,16 @@ describe('materializing the draft profile', () => {
     fireEvent.click(controlUnder('Create on'))
     fireEvent.click(await screen.findByRole('option', { name: 'Studio' }))
     fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
+    fireEvent.click(screen.getByRole('button', { name: translateBots('editor.plugins') }))
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'notes-app' }))
+    await new Promise(resolve => setTimeout(resolve, 1000))
+
+    const studioCalls = () =>
+      mocks.requestProfile.mock.calls.filter(([route]) => (route as any).connectionId === 'studio')
+
+    expect(studioCalls().map(([, method]) => method)).not.toContain('profiles.create')
+
+    fireEvent.click(screen.getByRole('button', { name: translateBots('editor.createBot') }))
 
     // The create lands on THAT machine's backend — no gateway switch, and the
     // clone source is the remote's own default (a local profile name the
@@ -108,14 +156,15 @@ describe('materializing the draft profile', () => {
     await waitFor(() =>
       expect(mocks.requestProfile).toHaveBeenCalledWith(
         expect.objectContaining({ connectionId: 'studio' }),
-        'profiles.create',
-        expect.objectContaining({ clone_from: 'default', name: 'inbox-triage' })
+        'plugins.manage',
+        expect.objectContaining({ action: 'install', catalog_name: 'notes-app', profile: 'inbox-triage' }),
+        expect.any(Number)
       )
     )
+    expect(studioCalls().filter(([, method]) => method === 'profiles.create')).toEqual([
+      [expect.anything(), 'profiles.create', expect.objectContaining({ clone_from: 'default', name: 'inbox-triage' })]
+    ])
     expect(createCalls()).toHaveLength(0)
-    await waitFor(() =>
-      expect(mocks.skillsView.at(-1)).toMatchObject({ fixedConnection: 'studio', fixedProfile: 'inbox-triage' })
-    )
   })
 
   it('lets a remote-target Bot start fresh instead of forcing a clone of the target default', async () => {
@@ -132,19 +181,17 @@ describe('materializing the draft profile', () => {
 
     // The picker stays live for a remote target and offers only what exists
     // on THAT machine: fresh, or its own default — never a local roster name.
-    const cloneFrom = controlUnder('Clone from profile (on Studio)')
+    const cloneFrom = controlUnder(translateBots('editor.cloneFromOn', 'Studio'))
 
     expect(cloneFrom.getAttribute('data-disabled')).toBeNull()
     fireEvent.click(cloneFrom)
     expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual([
-      'Fresh profile (bundled skills)',
+      translateBots('editor.freshProfile'),
       'default'
     ])
-    fireEvent.click(screen.getByRole('option', { name: /Fresh profile/ }))
-    // Shared keys live on the TARGET machine, and the label says which.
-    screen.getByText('Share keys & accounts with the default profile on Studio')
+    fireEvent.click(screen.getByRole('option', { name: translateBots('editor.freshProfile') }))
 
-    fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
+    fireEvent.click(screen.getByRole('button', { name: translateBots('editor.createBot') }))
 
     await waitFor(() =>
       expect(mocks.requestProfile).toHaveBeenCalledWith(
@@ -155,24 +202,41 @@ describe('materializing the draft profile', () => {
     )
   })
 
-  it('creates it on the first MCP setup click, then adds the server to it', async () => {
-    // Older builds keep the staged MCP tab, which is where the setup button
-    // lives. There is no "save the agent first" gate: the button is live.
+  it('shares one pending catalog read across doors, so a late reply cannot reset picks made meanwhile', async () => {
+    const base = mocks.request.getMockImplementation()!
+    const replies: (() => void)[] = []
+    mocks.request.mockImplementation((method: string, params?: unknown) =>
+      method === 'profiles.describe'
+        ? new Promise(resolve => {
+            replies.push(() => resolve({ mcp_servers: [], skills: [{ enabled: true, name: 'arxiv' }], toolsets: [] }))
+          })
+        : base(method, params)
+    )
+    // renderDialog opens Advanced (the first door); the Skills tab is the second.
+    await renderDialog(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Skills' }))
+    await new Promise(resolve => setTimeout(resolve, 50))
+
+    expect(replies).toHaveLength(1)
+    await act(async () => replies[0]())
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'arxiv' }))
+    fireEvent.click(screen.getByRole('button', { name: translateBots('editor.createBot') }))
+
+    await waitFor(() =>
+      expect(mocks.request).toHaveBeenCalledWith('profiles.configure', expect.objectContaining({ disabled_skills: ['arxiv'] }))
+    )
+  })
+
+  it('lists the clone source servers on the staged MCP tab without minting a draft or reading a catalog', async () => {
+    // Older builds keep the staged MCP tab: it shows what the clone source has configured, nothing to install.
     await renderDialog(false)
 
     fireEvent.click(screen.getByRole('button', { name: 'MCP' }))
-    fireEvent.click(await screen.findByRole('button', { name: /Set up/ }))
 
-    await waitFor(() => expect(createCalls()).toHaveLength(1))
-    expect(createCalls()[0][1]).toMatchObject({ name: 'inbox-triage' })
-    // The add lands on the profile the click just minted, not on `null`.
-    await waitFor(() =>
-      expect(mocks.request).toHaveBeenCalledWith('mcp.servers.add', {
-        name: 'linear',
-        preset: 'linear',
-        profile: 'inbox-triage'
-      })
-    )
+    expect(await screen.findByText('linear')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Set up/ })).toBeNull()
+    expect(mocks.request.mock.calls.map(([method]) => method)).not.toContain('mcp.catalog')
+    expect(createCalls()).toHaveLength(0)
   })
 })
 
@@ -193,7 +257,7 @@ describe('leftover prefs under the new bot name', () => {
     mocks.dropLeftoverProfilePrefs.mockImplementationOnce(() => expect(created).toBe(true))
 
     await renderDialog(true)
-    fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
+    fireEvent.click(screen.getByRole('button', { name: translateBots('editor.createBot') }))
 
     await waitFor(() => expect(mocks.createCanonicalChat).toHaveBeenCalledWith('inbox-triage', { kickoff: true }))
     expect(mocks.dropLeftoverProfilePrefs.mock.calls).toEqual([['inbox-triage', null]])
@@ -209,7 +273,7 @@ describe('leftover prefs under the new bot name', () => {
     await screen.findByText('Create on')
     fireEvent.click(controlUnder('Create on'))
     fireEvent.click(await screen.findByRole('option', { name: 'Studio' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
+    fireEvent.click(screen.getByRole('button', { name: translateBots('editor.createBot') }))
 
     await waitFor(() => expect(mocks.dropLeftoverProfilePrefs).toHaveBeenCalled())
     expect(mocks.dropLeftoverProfilePrefs.mock.calls).toEqual([['inbox-triage', 'studio']])
@@ -226,7 +290,7 @@ describe('leftover prefs under the new bot name', () => {
     })
 
     await renderDialog(true)
-    fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
+    fireEvent.click(screen.getByRole('button', { name: translateBots('editor.createBot') }))
 
     await waitFor(() => expect(createCalls()).toHaveLength(1))
     await new Promise(resolve => setTimeout(resolve, 50))
@@ -234,39 +298,12 @@ describe('leftover prefs under the new bot name', () => {
   })
 })
 
-// #141623: the draft profile is minted before the dialog finishes. Cancelling
-// must delete the draft THIS dialog created, on the machine it created it on,
-// including one whose create or configure is still in flight when the user
-// backs out — it used to survive as a bot.
-describe('cancelling New Bot discards its draft profile', () => {
-  it('deletes the draft whose profiles.create was still in flight at cancel', async () => {
-    const base = mocks.request.getMockImplementation()!
-    let finishCreate!: () => void
-    mocks.request.mockImplementation((method: string, params?: unknown) =>
-      method === 'profiles.create'
-        ? new Promise(resolve => {
-            finishCreate = () => resolve({})
-          })
-        : base(method, params)
-    )
-
-    await renderDialog(true)
-    fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
-    await waitFor(() => expect(createCalls()).toHaveLength(1))
-
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    finishCreate()
-
-    await waitFor(() => expect(mocks.deleteBot).toHaveBeenCalledWith({ name: 'inbox-triage' }))
-    // The abandoned draft is not configured or adopted as a finished bot.
-    expect(mocks.saveBotMeta).not.toHaveBeenCalled()
-    expect(mocks.createCanonicalChat).not.toHaveBeenCalled()
-  })
-
-  // The draft lives where it was CREATED. Moving "Create on" afterwards must not
-  // send the delete to the newly picked machine, where a real bot of the same
-  // name may live, and must not leave the draft behind on its own machine.
-  it('discards a local draft locally when "Create on" moves to another machine', async () => {
+// #141623 asked that backing out of New Bot leave nothing behind. With
+// nothing written before Create (Teknium's ruling) that holds by construction:
+// cancelling after opening Capabilities, on either machine, sends no create and
+// so has nothing to delete.
+describe('cancelling New Bot', () => {
+  it('writes nothing after Capabilities was opened, including after a "Create on" move', async () => {
     mocks.connections.mockResolvedValue([
       { id: 'local', label: 'This Mac' },
       { id: 'studio', label: 'Studio' }
@@ -275,50 +312,29 @@ describe('cancelling New Bot discards its draft profile', () => {
     await renderDialog(true)
     await screen.findByText('Create on')
     fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
-    await waitFor(() => expect(mocks.skillsView.at(-1)).toMatchObject({ fixedProfile: 'inbox-triage' }))
-
-    fireEvent.click(controlUnder('Create on'))
-    fireEvent.click(await screen.findByRole('option', { name: 'Studio' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-
-    await waitFor(() => expect(mocks.deleteBot).toHaveBeenCalledWith({ name: 'inbox-triage' }))
-    expect(mocks.requestProfile).not.toHaveBeenCalledWith(expect.anything(), 'cli.exec', expect.anything())
-  })
-
-  it('discards a remote draft on its own machine when "Create on" moves back', async () => {
-    mocks.connections.mockResolvedValue([
-      { id: 'local', label: 'This Mac' },
-      { id: 'studio', label: 'Studio' }
-    ])
-
-    await renderDialog(true)
-    await screen.findByText('Create on')
+    await new Promise(resolve => setTimeout(resolve, 1000))
     fireEvent.click(controlUnder('Create on'))
     fireEvent.click(await screen.findByRole('option', { name: 'Studio' }))
     fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
-    await waitFor(() =>
-      expect(mocks.skillsView.at(-1)).toMatchObject({ fixedConnection: 'studio', fixedProfile: 'inbox-triage' })
-    )
-
-    fireEvent.click(controlUnder('Create on'))
-    fireEvent.click(await screen.findByRole('option', { name: /This Mac/ }))
+    await new Promise(resolve => setTimeout(resolve, 1000))
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await new Promise(resolve => setTimeout(resolve, 50))
 
-    await waitFor(() =>
-      expect(mocks.requestProfile).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'studio' }), 'cli.exec', {
-        argv: ['profile', 'delete', 'inbox-triage', '--yes']
-      })
-    )
+    const methods = [
+      ...mocks.request.mock.calls.map(([method]) => method),
+      ...mocks.requestProfile.mock.calls.map(([, method]) => method)
+    ]
+
+    expect(methods).not.toContain('profiles.create')
+    expect(methods).not.toContain('cli.exec')
     expect(mocks.deleteBot).not.toHaveBeenCalled()
   })
 
   // The draft exists once profiles.create returns, but the flight still awaits
-  // the capability configure. A Cancel (or the dialog going away) in that window
-  // deletes the draft; the flight must not then record bot meta for it.
-  it.each([
-    ['Cancel', () => fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))],
-    ['unmount', () => cleanup()]
-  ])('writes no bot meta for a draft abandoned (%s) while its configure is pending', async (_label, abandon) => {
+  // the capability configure. The dialog going away in that window deletes the
+  // draft; the flight must not then record bot meta for it. (Cancel is disabled
+  // while Create runs.)
+  it('writes no bot meta for a draft abandoned (unmount) while its configure is pending', async () => {
     const base = mocks.request.getMockImplementation()!
     let finishConfigure!: () => void
     mocks.request.mockImplementation((method: string, params?: unknown) =>
@@ -332,15 +348,14 @@ describe('cancelling New Bot discards its draft profile', () => {
     )
 
     // The staged tabs are where a capability pick (and so a configure) is made
-    // before the profile exists, and where MCP setup mints the draft.
+    // before the profile exists; Create mints the draft.
     await renderDialog(false)
     fireEvent.click(screen.getByRole('button', { name: 'Skills' }))
     fireEvent.click(await screen.findByRole('checkbox', { name: 'arxiv' }))
-    fireEvent.click(screen.getByRole('button', { name: 'MCP' }))
-    fireEvent.click(await screen.findByRole('button', { name: /Set up/ }))
+    fireEvent.click(screen.getByRole('button', { name: translateBots('editor.createBot') }))
     await waitFor(() => expect(mocks.request).toHaveBeenCalledWith('profiles.configure', expect.anything()))
 
-    abandon()
+    cleanup()
     finishConfigure()
     await new Promise(resolve => setTimeout(resolve, 50))
 
@@ -359,7 +374,7 @@ describe('provider readiness before the intro turn', () => {
     const onConfigureModel = vi.fn()
 
     await renderDialog(true, onConfigureModel)
-    fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
+    fireEvent.click(screen.getByRole('button', { name: translateBots('editor.createBot') }))
 
     await waitFor(() => expect(mocks.createCanonicalChat).toHaveBeenCalledWith('inbox-triage', { kickoff: false }))
     expect(mocks.request).toHaveBeenCalledWith('setup.runtime_check', { profile: 'inbox-triage' })
@@ -369,8 +384,7 @@ describe('provider readiness before the intro turn', () => {
 
     expect(toast).toMatchObject({
       detail: notReady.error,
-      kind: 'warning',
-      title: 'Bot "Inbox Triage" created'
+      kind: 'warning'
     })
     toast.action.onClick()
     expect(onConfigureModel).toHaveBeenCalledWith(expect.objectContaining({ name: 'inbox-triage' }))
@@ -383,10 +397,10 @@ describe('provider readiness before the intro turn', () => {
     )
 
     await renderDialog(true)
-    fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
+    fireEvent.click(screen.getByRole('button', { name: translateBots('editor.createBot') }))
 
     await waitFor(() => expect(mocks.createCanonicalChat).toHaveBeenCalledWith('inbox-triage', { kickoff: true }))
-    expect(mocks.notify).toHaveBeenLastCalledWith({ kind: 'success', message: 'Bot "Inbox Triage" created' })
+    expect(mocks.notify).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'success' }))
   })
 
   it('checks a remote bot on its own machine and warns without an editor shortcut', async () => {
@@ -400,11 +414,11 @@ describe('provider readiness before the intro turn', () => {
     await screen.findByText('Create on')
     fireEvent.click(controlUnder('Create on'))
     fireEvent.click(await screen.findByRole('option', { name: 'Studio' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
+    fireEvent.click(screen.getByRole('button', { name: translateBots('editor.createBot') }))
 
     await waitFor(() =>
       expect(mocks.notify).toHaveBeenLastCalledWith(
-        expect.objectContaining({ kind: 'warning', title: 'Bot "Inbox Triage" created on Studio' })
+        expect.objectContaining({ kind: 'warning' })
       )
     )
     expect(mocks.requestProfile).toHaveBeenCalledWith(
@@ -423,15 +437,14 @@ describe('the clone-from default', () => {
 
     // `labeled()` renders a bare <label>, so the trigger is found by position.
     const cloneFrom = () =>
-      screen.getByText('Clone from profile').parentElement!.querySelector('[role="combobox"]') as HTMLElement
+      screen.getByText(translateBots('editor.cloneFrom')).parentElement!.querySelector('[role="combobox"]') as HTMLElement
 
     expect(cloneFrom().textContent).toBe('default')
 
     fireEvent.click(cloneFrom())
-    fireEvent.click(await screen.findByRole('option', { name: /Fresh profile/ }))
-    expect(cloneFrom().textContent).toMatch(/Fresh profile/)
+    fireEvent.click(await screen.findByRole('option', { name: translateBots('editor.freshProfile') }))
 
-    fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
+    fireEvent.click(screen.getByRole('button', { name: translateBots('editor.createBot') }))
     await waitFor(() => expect(mocks.createCanonicalChat).toHaveBeenCalled())
 
     // Second open: the picker must read `default` again, or every agent after

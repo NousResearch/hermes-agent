@@ -18,6 +18,7 @@ class BedrockTransport(ProviderTransport):
         "end_turn": "stop", "tool_use": "tool_calls", "max_tokens": "length", "stop_sequence": "stop",
         "guardrail_intervened": "content_filter", "content_filtered": "content_filter",
     }
+    _handoff: Optional[str] = None  # compaction handoff of the last request built (None: none, or not a GPT)
 
     @property
     def api_mode(self) -> str:
@@ -37,10 +38,12 @@ class BedrockTransport(ProviderTransport):
         self, model: str, messages: list[dict[str, Any]],
         tools: Optional[list[dict[str, Any]]] = None, **params,
     ) -> dict[str, Any]:
-        """Build Converse kwargs, leaving the optional output limit to the provider."""
-        from agent.bedrock_adapter import build_converse_kwargs
+        """Build Converse kwargs. Without ``max_tokens`` Claude gets its model output ceiling (Bedrock's
+        omitted-``maxTokens`` default is 4096, not the model maximum); other vendors keep the provider default."""
+        from agent.bedrock_adapter import build_converse_kwargs, converse_handoff_id
 
         self._model = model  # stamps the turns normalize_response captures as this model's own
+        self._handoff = converse_handoff_id(model, messages)  # ...and the compaction handoff they reason over
         kwargs = build_converse_kwargs(
             model=model, messages=messages, tools=tools, max_tokens=params.get("max_tokens"),
             temperature=params.get("temperature"), guardrail_config=params.get("guardrail_config"),
@@ -68,8 +71,10 @@ class BedrockTransport(ProviderTransport):
         }
         if provider_data.get("reasoning_details") and getattr(self, "_model", None):
             from agent.bedrock_adapter import CONVERSE_ISSUER_TYPE
-            provider_data["reasoning_details"] = [*provider_data["reasoning_details"],
-                                                  {"type": CONVERSE_ISSUER_TYPE, "model": self._model}]
+            stamp = {"type": CONVERSE_ISSUER_TYPE, "model": self._model}
+            if self._handoff is not None:
+                stamp["handoff"] = self._handoff
+            provider_data["reasoning_details"] = [*provider_data["reasoning_details"], stamp]
         return NormalizedResponse(
             content=msg.content, tool_calls=tool_calls,
             finish_reason=choice.finish_reason or "stop",

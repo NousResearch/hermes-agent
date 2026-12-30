@@ -172,8 +172,8 @@ export interface PreparedResumeGateway {
 
 /**
  * Probe stored session ownership, resolve its target gateway, and dial it —
- * latching `$historySignIn` immediately if either the metadata read or the
- * dial rejected with gateway re-auth (#178429).
+ * latching `$historySignIn` when the dial is refused (#178429). A refused
+ * metadata read decides nothing: the dial may renew the sign-in silently.
  */
 export async function prepareResumeGateway(params: {
   ambientConnectionId: string
@@ -212,12 +212,6 @@ export async function prepareResumeGateway(params: {
       scope: sessionRestScope,
       storedSessionId: params.storedSessionId
     })
-
-  if (storedProbe.status === 'reauth' && offerSignIn(storedProbe.error)) {
-    params.closeEarlyReadPaint()
-
-    return null
-  }
 
   try {
     await openResumeGateway(resolvedConnectionId, params.ownerRoute, sessionProfile).finally(

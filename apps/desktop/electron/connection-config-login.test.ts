@@ -153,22 +153,23 @@ it('a renewal leaves the refused session alone and is signed in only by a new on
   expect(send).not.toHaveBeenCalledWith('hermes:remote-logout', expect.anything())
 }, 30_000)
 
-it('tells every window which saved machine a confirmed sign-in reached, and only then', async () => {
+it.each(['remote', 'cloud'])('tells every window which saved %s machine a confirmed sign-in reached, and only then', async kind => {
+  const url = `https://team-${kind}.example`
   const changes = () => windows.map(win => win.webContents.send.mock.calls.filter(([channel]) => channel === 'hermes:connections:changed').map(call => call[1]))
   const open = () => ({ isDestroyed: () => false, webContents: { isDestroyed: () => false, send: vi.fn() } })
-  const { connection: saved } = await handlers.get('hermes:connections:save')!({}, { authMode: 'oauth', kind: 'remote', label: 'Team box', url: 'https://team.example' }) as unknown as { connection: { id: string } }
-  const signIn = (url: string) =>
-    handlers.get('hermes:connection-config:oauth-login')!({ sender: { send: vi.fn() } }, url, { authMode: 'oauth', connectionId: saved.id, kind: 'remote' })
+  const { connection: saved } = await handlers.get('hermes:connections:save')!({}, { authMode: 'oauth', kind, label: `Team ${kind}`, url }) as unknown as { connection: { id: string } }
+  const signIn = (address: string) =>
+    handlers.get('hermes:connection-config:oauth-login')!({ sender: { send: vi.fn() } }, address, { authMode: 'oauth', connectionId: saved.id, kind })
   ready = true
   load.mockReturnValue(null)
   windows.push(open(), open())
 
   try {
-    const cookie = { domain: 'team.example', name: 'hermes_session_at', path: '/', secure: true, value: 'fixture' }
+    const cookie = { domain: new URL(url).hostname, name: 'hermes_session_at', path: '/', secure: true, value: 'fixture' }
     jar.cookies.get.mockReset().mockResolvedValue([cookie])
     await expect(signIn('https://unsaved.example')).resolves.toMatchObject({ connected: true })
     expect(changes()).toEqual([[], []])
-    await expect(signIn('https://team.example')).resolves.toMatchObject({ connected: true })
+    await expect(signIn(url)).resolves.toMatchObject({ connected: true })
     const signedIn = [{ connectionId: saved.id, reason: 'signed-in' }]
     expect(changes()).toEqual([signedIn, signedIn])
   } finally {

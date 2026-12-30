@@ -8,9 +8,19 @@ interface PrimaryEditRedialOptions {
   redial: (options: { forceRevalidate: boolean }) => void
 }
 
-/** The address of the machine this window's own socket serves was edited: redial it once its work is done. */
+/**
+ * The address of the machine this window's own socket serves was edited: redial it once its work is done.
+ * Only for a machine reached by URL. Every window shares one SSH tunnel per machine, so a later window's
+ * redial would close the tunnel an earlier one had just opened.
+ */
 export function createPrimaryEditRedial({ canRedial, connection, redial }: PrimaryEditRedialOptions) {
   let edited: null | string = null
+
+  const serving = (connectionId: null | string) => {
+    const current = connection()
+
+    return current && current.connectionId === connectionId && current.remoteKind !== 'ssh' ? current : null
+  }
 
   // Only a proven different connection can safely be ignored, even across shared profiles.
   const working = () =>
@@ -23,9 +33,9 @@ export function createPrimaryEditRedial({ canRedial, connection, redial }: Prima
     })
 
   const drain = () => {
-    const current = connection()
+    const current = edited ? serving(edited) : null
 
-    if (!edited || current?.connectionId !== edited || !canRedial() || working()) {
+    if (!current || !canRedial() || working()) {
       return
     }
 
@@ -38,9 +48,9 @@ export function createPrimaryEditRedial({ canRedial, connection, redial }: Prima
   return {
     drain,
     edited(connectionId: string): void {
-      const current = connection()
+      const current = serving(connectionId)
 
-      if (current?.connectionId === connectionId && (current.registryScoped || current.source === 'registry')) {
+      if (current?.registryScoped || current?.source === 'registry') {
         edited = connectionId
         drain()
       }

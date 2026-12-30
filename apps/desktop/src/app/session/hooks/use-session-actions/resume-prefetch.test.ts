@@ -32,15 +32,24 @@ describe('hoisted cold transcript prefetch', () => {
     expect(vi.mocked(getLatestSessionMessages).mock.calls[1]).toEqual(['s', scope])
   })
 
-  it('does not repeat the read when the hoisted read already failed with gateway reauth (#178429)', async () => {
+  it.each([
+    ['the dial renewed the sign-in', true],
+    ['the machine is still signed out', false]
+  ])('retries a refused read once after the dial: %s (#178429)', async (_name, renewed) => {
     const reauth = Object.assign(new Error('Sign in required'), {
       name: 'GatewayReauthRequiredError',
       needsOauthLogin: true
     })
-    vi.mocked(getLatestSessionMessages).mockRejectedValueOnce(reauth)
-
+    const read = vi.mocked(getLatestSessionMessages).mockRejectedValue(reauth)
     const hoisted = startHoistedTranscriptPrefetch('s', scope, gate)
-    await expect(coldTranscriptPrefetch('s', hoisted, scope, { watchWindow: false })).rejects.toBe(reauth)
-    expect(getLatestSessionMessages).toHaveBeenCalledTimes(1)
+    await hoisted?.promise
+
+    if (renewed) {
+      read.mockResolvedValue({ messages: [{ id: 1 }], session_id: 's' } as never)
+    }
+
+    const page = coldTranscriptPrefetch('s', hoisted, scope, { watchWindow: false })
+    await (renewed ? expect(page).resolves.toMatchObject({ session_id: 's' }) : expect(page).rejects.toBe(reauth))
+    expect(read).toHaveBeenCalledTimes(2)
   })
 })

@@ -20,6 +20,8 @@ import { activePreviewTabFor } from './preview-active-tab'
 /** Runs JS source in the pane's guest page, resolving its completion value. */
 export interface PreviewScriptRunner {
   (code: string, signal?: AbortSignal): Promise<unknown>
+  /** When the action this runner serves has to be answered (epoch ms). */
+  until?: number
   /** Keep the same guest awake between a driven action's script/input trips. */
   withActivity?: <T>(operation: () => Promise<T>, signal?: AbortSignal) => Promise<T>
 }

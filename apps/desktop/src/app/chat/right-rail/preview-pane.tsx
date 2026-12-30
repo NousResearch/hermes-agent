@@ -965,16 +965,16 @@ export function PreviewPane({
         throw new Error('preview webview is not ready')
       }
 
+      const started = Date.now()
+
       const text = await withPreviewDeadline(
         signal => runPreviewGuestScript(webview, 'document.body ? document.body.innerText : ""', signal),
         lifetime.signal
       )
 
-      return {
-        text: typeof text === 'string' ? text : '',
-        view: await readPreviewView(webview, lifetime.signal),
-        ...guestPage(webview)
-      }
+      const page = { text: typeof text === 'string' ? text : '', ...guestPage(webview) }
+
+      return { ...page, view: await readPreviewView(webview, tabId, started, lifetime.signal) }
     })
 
     return () => {

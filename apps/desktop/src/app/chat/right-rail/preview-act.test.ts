@@ -827,13 +827,127 @@ describe('actOnActivePreview (drive_preview tool)', () => {
           return new Promise(() => {})
         }
 
-        const answer = /full"?: true/.test(code) ? { elements } : { delta: { same: 1 } }
+        const answer = /full"?: ?true/.test(code) ? { elements } : { delta: { same: 1 } }
 
         return JSON.stringify({ ...answer, success: true, url: 'https://example.com/slow' })
       })
     )
 
     expect(await actOnActivePreview({ kind: 'elements' })).toMatchObject({ elements, success: true })
+  })
+
+  it.each([
+    ['a scroll to the end', { kind: 'scroll', to: 'bottom' as const }],
+    ['a dropdown choice', { kind: 'type', ref: 'sel', text: 'Canada' }]
+  ])('does not call %s done when the page changed before it ran', async (_, action) => {
+    const elements = [{ label: 'Next', ref: 'btn-next', role: 'button' }]
+    const tabId = openBrowserTab()
+    const sent: string[] = []
+
+    cleanups.push(
+      registerPreviewScriptRunner(tabId, async code => {
+        if (code.includes('"kind":"locate"')) {
+          return JSON.stringify({ acted: 'x', point: { x: 1, y: 1 }, success: true, tag: 'SELECT', typable: false })
+        }
+
+        if (code.includes(`"kind":"${action.kind}"`)) {
+          sent.push(code)
+          invalidatePreviewScriptRunner(tabId, 'https://example.com/new')
+          setTimeout(() => markPreviewDocumentReady(tabId), 50)
+
+          return new Promise(() => {})
+        }
+
+        return JSON.stringify({ elements, success: true, url: 'https://example.com/new' })
+      }),
+      registerPreviewInput(tabId, { focus: vi.fn(), send: vi.fn() })
+    )
+
+    const result = await actOnActivePreview(action)
+
+    expect(result).toMatchObject({ elements, success: false, url: 'https://example.com/new' })
+    expect(result.error).toContain('changed before this ran')
+    expect(result.acted).toBeUndefined()
+    expect(sent).toHaveLength(1)
+  })
+
+  it('keeps an action done when the page it opened came after its answer', async () => {
+    const tabId = openBrowserTab()
+
+    cleanups.push(
+      registerPreviewScriptRunner(tabId, async code => {
+        if (code.includes('"kind":"scroll"')) {
+          invalidatePreviewScriptRunner(tabId, 'https://example.com/ca')
+          setTimeout(() => markPreviewDocumentReady(tabId), 50)
+
+          return JSON.stringify({ acted: 'chose "Canada"', success: true })
+        }
+
+        return JSON.stringify({ elements: [], success: true, url: 'https://example.com/ca' })
+      })
+    )
+
+    expect(await actOnActivePreview({ kind: 'scroll', to: 'bottom' })).toMatchObject({
+      acted: 'chose "Canada"',
+      note: expect.stringContaining('navigated to https://example.com/ca'),
+      success: true
+    })
+  })
+
+  it('answers for a click inside the time the gateway gives, however slow the page it opened', async () => {
+    vi.useFakeTimers()
+    const tabId = openBrowserTab()
+
+    cleanups.push(
+      registerPreviewScriptRunner(tabId, async code => {
+        if (code.includes('"kind":"locate"')) {
+          await new Promise(resolve => setTimeout(resolve, 3_000))
+
+          return JSON.stringify({ acted: 'a "Go"', point: { x: 9, y: 9 }, success: true })
+        }
+
+        return new Promise(() => {})
+      }),
+      registerPreviewInput(tabId, {
+        focus: vi.fn(),
+        send: event => {
+          if (event.type === 'mouseUp') {
+            invalidatePreviewScriptRunner(tabId, 'https://example.com/slow')
+            setTimeout(() => markPreviewDocumentReady(tabId), 4_000)
+          }
+        }
+      })
+    )
+
+    try {
+      const settled = vi.fn()
+      void actOnActivePreview({ kind: 'click', ref: '@e1' }).then(settled)
+      await vi.advanceTimersByTimeAsync(9_000)
+
+      expect(settled).toHaveBeenCalledOnce()
+      expect(settled.mock.calls[0][0]).toMatchObject({ acted: 'clicked a "Go"', success: true })
+      expect(settled.mock.calls[0][0].note).toMatch(/example\.com\/slow.*still loading.*[Dd]o not repeat/)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('types into a covered field that has the focus already', async () => {
+    const tabId = openBrowserTab()
+    const send = vi.fn()
+
+    cleanups.push(
+      registerPreviewScriptRunner(tabId, async code =>
+        code.includes('"kind":"locate"')
+          ? JSON.stringify({ acted: 'x', blocked: 'is covered', point: { x: 1, y: 1 }, success: true, tag: 'INPUT' })
+          : JSON.stringify({ focused: true, hit: null, success: true, tag: 'INPUT' })
+      ),
+      registerPreviewInput(tabId, { focus: vi.fn(), send })
+    )
+
+    expect(await actOnActivePreview({ kind: 'type', ref: '@e1', text: 'Hi' })).toMatchObject({ success: true })
+    expect(charKeys(send).join('')).toBe('Hi')
+    expect(sentTypes(send)).not.toContain('mouseDown')
   })
 
   it('takes a click that started a download for a click on a page that stayed', async () => {
@@ -943,14 +1057,14 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     let injected = ''
 
     withRunner(async code => {
-      injected = code
+      injected += code
 
       return JSON.stringify({ acted: 'clicked', success: true })
     })
 
     await actOnActivePreview({ kind: 'click', ref: '@e1' })
 
-    // The one-trip shape: the engine both acts and re-reads, no locate handshake.
+    // The engine acts in one trip and re-reads in the next, no locate handshake.
     expect(injected).toContain('"kind":"click"')
     expect(injected).not.toContain('"kind":"locate"')
   })

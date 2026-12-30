@@ -75,11 +75,15 @@ const TYPE_FAILED_CLEAR =
 
 const waitMs = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
-/** Cap on one round trip into the guest page. A click that starts a navigation
- *  tears the document down mid-settle, so the injected promise dies with it and
- *  `executeJavaScript` never settles — without this the tool eats its whole
- *  45s bridge deadline for what was actually a successful click. */
+/** One deadline for a whole action, its script trips and page waits together.
+ *  The gateway gives an action 10 seconds until the app has answered one, and
+ *  then says that no app is there, even when the click was made. A page that is
+ *  going away never answers, so something has to end the wait. */
 const ACT_TIMEOUT_MS = 8_000
+
+/** Typing a long text outlasts that by itself; reading the page back after it
+ *  still gets this long. */
+const LAST_READ_MS = 1_000
 
 /** How long to wait for a page that an action opened, before answering without
  *  it. */
@@ -111,7 +115,14 @@ const UNDONE = new Map([
 const NOTHING_OPEN = 'No page is open in the in-app browser. Open one with desktop_preview (action=open) first.'
 
 const NAVIGATED =
-  'The page stopped answering right after — it is probably navigating. Call elements to see where you landed.'
+  'The page stopped answering right after — it is probably navigating or still loading. Do not repeat the action; call elements to see where you landed.'
+
+/** A script that never answered: it may or may not have run. */
+const UNCONFIRMED =
+  'The page did not answer in time, so it is not known whether this was done. It may still be loading. Call elements to see the page before you repeat it.'
+
+/** The page was replaced under a script that had not answered yet. */
+const CHANGED = 'The page changed before this ran, so it was not done'
 
 /** Locate never returned, so the pointer was not sent. That is not a
  *  navigation: nothing this action did could have moved the page. */
@@ -343,7 +354,8 @@ ${preamble()}
 })()`
 }
 
-/** The no-real-input fallback: the engine both acts and reads, in one trip.
+/** The no-real-input fallback: the engine itself acts, or reads.
+ *
  *  Both reads mark the field — the explicit `elements` call and the re-read
  *  every other verb does on its way out — so the page is marked after every
  *  single action rather than only when the agent asks for an inventory outright.
@@ -351,28 +363,28 @@ ${preamble()}
  *  an outright `elements` is the agent reading the whole page, which is the
  *  moment worth showing, so it strobes. The re-read after a click is
  *  housekeeping, and strobing there would put five seconds of noise between
- *  every step of a task, so it sweeps. The two never collide: an `elements` call
- *  settles in 0ms and returns before the re-read. */
-function buildScriptedScript(action: PreviewActAction, settleMs: number): string {
+ *  every step of a task, so it sweeps. */
+function buildScriptedScript(action: PreviewActAction): string {
   return `(function () {
 ${preamble()}
   var result = act(${JSON.stringify(action)});
   ${action.kind === 'elements' ? "if (result.success) { watch('strobe'); }" : ''}
-  if (!result.success || ${settleMs} <= 0) { return Promise.resolve(JSON.stringify(result)); }
+  return JSON.stringify(result);
+})()`
+}
+
+/** Let the page react to what the engine did, and read it again. */
+function buildRereadScript(settleMs: number): string {
+  return `(function () {
+${preamble()}
   return wait(${settleMs}).then(function () {
     try {
       var after = act({ kind: 'elements' });
       watch('sweep');
-      // One or the other, never both: a re-read answers with the whole
-      // inventory only when it is the first look at this page.
-      result.elements = after.elements;
-      result.delta = after.delta;
-      result.url = after.url;
-      result.title = after.title;
+      return JSON.stringify(after);
     } catch (err) {
-      result.note = 'The page changed before it could be re-read: ' + err;
+      return JSON.stringify({ note: 'The page changed before it could be re-read: ' + err, success: true });
     }
-    return JSON.stringify(result);
   });
 })()`
 }
@@ -529,13 +541,14 @@ async function setFocusedField(
  *  difference. */
 type Trip = { error: string; kind: 'failed' } | { kind: 'answered'; result: PreviewActResult } | { kind: 'silent' }
 
-async function runJson(run: PreviewScriptRunner, code: string, stop?: AbortSignal): Promise<Trip> {
+async function runJson(run: PreviewScriptRunner, code: string, stop?: AbortSignal, limitMs?: number): Promise<Trip> {
   // Pages such as Trendyol replace Promise with ZoneAwarePromise. Electron
   // awaits native promises only, otherwise IPC clones the thenable's state.
   // An async function adopts it into a native promise without changing the page.
   const controller = new AbortController()
   const deadline = Promise.withResolvers<undefined>()
-  const timer = setTimeout(() => deadline.resolve(undefined), ACT_TIMEOUT_MS)
+  const left = Math.max(LAST_READ_MS, run.until ? run.until - Date.now() : ACT_TIMEOUT_MS)
+  const timer = setTimeout(() => deadline.resolve(undefined), Math.min(left, limitMs ?? left))
   stop?.addEventListener('abort', () => deadline.resolve(undefined), { once: true })
   let raw: unknown
 
@@ -575,16 +588,21 @@ interface ReadBack {
 }
 
 /** Run `code`, which reads the page after an action. When the action sent the
- *  page elsewhere, wait for the new page and read that one: the old document
- *  either dies without answering or answers for a page that is on its way out.
- *  `from` is the document the action was sent to. */
+ *  page elsewhere, wait for the new page and read that one with `again`: the old
+ *  document either dies without answering or answers for a page that is on its
+ *  way out. `from` is the document the action was sent to. The wait for a new
+ *  page and the read of it share one limit. */
 async function readBack(
   run: PreviewScriptRunner,
   documentNow: DocumentNow,
   from: number | undefined,
-  code: string
+  code: string,
+  // In full: the page may have run `code` already with nobody left to hear it,
+  // and would answer a repeat with what changed since then.
+  again = buildFinishScript(0, true),
+  patienceMs = OPENING_MS
 ): Promise<ReadBack> {
-  const until = Date.now() + OPENING_MS
+  const until = Math.min(Date.now() + patienceMs, Math.max(run.until ?? Infinity, Date.now() + LAST_READ_MS))
   let at = from
   let moved = false
 
@@ -592,13 +610,11 @@ async function readBack(
     if (documentNow()?.generation === at) {
       const left = new AbortController()
       const watch = setInterval(() => documentNow()?.generation !== at && left.abort(), DOCUMENT_POLL_MS)
-      // In full: the page may have run `code` already with nobody left to hear
-      // it, and would answer a repeat with what changed since then.
-      const trip = await runJson(run, moved ? buildFinishScript(0, true) : code, left.signal)
+      const trip = await runJson(run, moved ? again : code, left.signal, moved ? until - Date.now() : undefined)
       clearInterval(watch)
 
       if (documentNow()?.generation === at) {
-        return { moved, trip }
+        return { moved, opening: moved ? documentNow()?.loading : undefined, trip }
       }
     }
 
@@ -618,10 +634,51 @@ async function readBack(
   }
 }
 
+/** Run a script that ACTS, once. Null when the page was replaced before the
+ *  script answered: the engine acts and answers in one go, so it was still
+ *  waiting for its turn. It is never sent again, and the caller must not call it
+ *  done. */
+async function runOnce(run: PreviewScriptRunner, documentNow: DocumentNow, code: string): Promise<null | Trip> {
+  const from = documentNow()?.generation
+  const replaced = () => documentNow()?.generation !== from
+  const gone = new AbortController()
+  let seen = 0
+  // One more look first: an answer can be on its way while the page goes.
+  const watch = setInterval(() => replaced() && ++seen > 4 && gone.abort(), DOCUMENT_POLL_MS)
+  const trip = await runJson(run, code, gone.signal)
+  clearInterval(watch)
+
+  return trip.kind !== 'answered' && replaced() ? null : trip
+}
+
+/** Say that an action was not done because its page is gone, with everything on
+ *  the page that took its place. */
+async function pageChanged(run: PreviewScriptRunner, documentNow: DocumentNow): Promise<PreviewActResult> {
+  const list = buildFinishScript(0, true)
+  const { opening, trip } = await readBack(run, documentNow, documentNow()?.generation, list, list)
+
+  if (trip.kind !== 'answered') {
+    return {
+      error: `${CHANGED}. ${opening ? `${opening} is still loading` : 'The new page is still loading'}; call elements to see it, then repeat the action if it is still needed.`,
+      success: false
+    }
+  }
+
+  const { elements, title, url } = trip.result
+
+  return {
+    elements,
+    error: `${CHANGED}. The page is now ${url}, and the list is from there. Repeat the action if it is still needed.`,
+    success: false,
+    title,
+    url
+  }
+}
+
 /** What to say when nothing could be read back. */
 function unreadNote(after: ReadBack): string {
   return after.opening
-    ? `It asked for ${after.opening}, which has not opened yet. Do not repeat it; call elements to see where you are.`
+    ? `This was done and asked for ${after.opening}, which is still loading. Do not repeat it; call elements to see where you are.`
     : NAVIGATED
 }
 
@@ -710,7 +767,12 @@ async function typeInto(
   }
 
   takeFocus()
-  await clickAt(input)
+
+  // A field the pointer cannot reach is typed into only when it has the focus
+  // already, as after a click on a cover that hands it on.
+  if (!found.blocked) {
+    await clickAt(input)
+  }
 
   if (signal?.aborted) {
     return stoppedType(signal, 0, text.length)
@@ -793,19 +855,30 @@ async function driveAction(
   const target = String(found.acted || '').replace(/^looking at /, '')
   const picksOption = action.kind === 'type' && found.tag === 'SELECT'
 
-  // Neither a key press nor choosing an option goes through the pointer.
-  if (found.blocked && action.kind !== 'press' && !picksOption) {
+  // Neither a key press nor choosing an option goes through the pointer, nor
+  // does typing into a field that has the focus.
+  const pointed = action.kind !== 'press' && !picksOption
+  const covered = !!found.blocked && pointed
+
+  if (covered && (action.kind !== 'type' || (await focusedElsewhere(run)))) {
     return { error: `${target} ${found.blocked}, so nothing was ${UNDONE.get(action.kind)}.`, success: false }
   }
 
   const from = documentNow()?.generation
 
-  await glideTo(input, found.point)
+  if (!covered) {
+    await glideTo(input, found.point)
+  }
+
+  // Where the target was says nothing about the page that took its place.
+  if (documentNow()?.generation !== from) {
+    return pageChanged(run, documentNow)
+  }
 
   // Keys and clicks cannot reach a native dropdown's menu, so the engine picks
   // the option itself.
   if (picksOption) {
-    return runScripted(run, action, SETTLE_MS, documentNow)
+    return runScripted(run, action, documentNow)
   }
 
   if (action.kind === 'click') {
@@ -833,7 +906,19 @@ async function driveAction(
   // target, which is the whole request.
 
   const after = await readBack(run, documentNow, from, buildFinishScript(SETTLE_MS))
-  const acted = describeDone(action, target)
+
+  return reportDone(action, found, after, pointed && !covered)
+}
+
+/** The answer for input that was sent. `pointed`: with the pointer, which the page
+ *  must have seen. */
+function reportDone(
+  action: PreviewActAction,
+  found: PreviewActResult,
+  after: ReadBack,
+  pointed: boolean
+): PreviewActResult {
+  const acted = describeDone(action, String(found.acted || '').replace(/^looking at /, ''))
 
   // The action itself already happened as real input, so a page that will not
   // answer the read-back is a page that navigated — never a failed click.
@@ -852,7 +937,7 @@ async function driveAction(
 
   // The witness the locate trip armed. No record means the input never reached
   // the document, unless that document is gone and the witness with it.
-  if (!hit && !moved && CLICKS.indexOf(action.kind) !== -1) {
+  if (!hit && !moved && pointed && CLICKS.indexOf(action.kind) !== -1) {
     return {
       ...result,
       error: 'The pointer input never reached the page, so nothing was ' + acted.split(' ')[0] + '.',
@@ -912,20 +997,26 @@ ${preamble()}
 async function driveScroll(
   run: PreviewScriptRunner,
   input: PreviewInputHandle,
-  action: PreviewActAction
+  action: PreviewActAction,
+  documentNow: DocumentNow
 ): Promise<PreviewActResult> {
   const far = action.amount ?? 0
 
-  const trip = await runJson(run, buildScrollAnchorScript())
+  const trip = await runOnce(run, documentNow, buildScrollAnchorScript())
+
+  if (!trip) {
+    return pageChanged(run, documentNow)
+  }
 
   if (trip.kind === 'failed') {
     return { error: trip.error, success: false }
   }
 
   if (trip.kind === 'silent') {
-    return { acted: 'scrolled', note: NAVIGATED, success: true }
+    return { error: UNANSWERED, success: false }
   }
 
+  const from = documentNow()?.generation
   const anchor = trip.result as PreviewActResult & { page?: number; span?: number }
 
   if (!anchor.span) {
@@ -939,6 +1030,11 @@ async function driveScroll(
   }
 
   await wheelBy(input, action.amount ?? anchor.page ?? 600)
+
+  // The wheel turned over a page that is gone, or going.
+  if (documentNow()?.generation !== from) {
+    return pageChanged(run, documentNow)
+  }
 
   const after = await runJson(run, buildFinishScript(SETTLE_MS))
 
@@ -999,6 +1095,8 @@ export async function actOnActivePreview(
 
     return runner(code, signal && tripSignal ? AbortSignal.any([signal, tripSignal]) : (signal ?? tripSignal))
   }
+
+  run.until = Date.now() + ACT_TIMEOUT_MS
 
   const page = activePreviewInput(owner)
 
@@ -1065,7 +1163,7 @@ async function actWithChannels(
       return { error: trip.error, success: false }
     }
 
-    return trip.kind === 'answered' ? trip.result : { acted: typed.kind, note: NAVIGATED, success: true }
+    return trip.kind === 'answered' ? trip.result : { error: UNCONFIRMED, success: false }
   }
 
   if (input && DRIVEN.indexOf(typed.kind) !== -1) {
@@ -1077,38 +1175,74 @@ async function actWithChannels(
   const plain = typed.kind === 'scroll' && !typed.to && !typed.ref && !typed.selector
 
   if (plain && input) {
-    return driveScroll(run, input, typed)
+    return driveScroll(run, input, typed, documentNow)
   }
 
-  return runScripted(run, typed, typed.kind === 'elements' ? 0 : SETTLE_MS, documentNow)
+  return typed.kind === 'elements' ? lookOver(run, typed, documentNow) : runScripted(run, typed, documentNow)
 }
 
-/** Let the engine act by itself, with no real input, and re-read the page. */
+/** List what is on the page. Nothing is done to it, so a page that took its
+ *  place meanwhile is simply listed instead. */
+async function lookOver(
+  run: PreviewScriptRunner,
+  typed: PreviewActAction,
+  documentNow: DocumentNow
+): Promise<PreviewActResult> {
+  const look = (full?: boolean) => buildScriptedScript({ ...typed, full })
+  const from = documentNow()?.generation
+  const { moved, opening, trip } = await readBack(run, documentNow, from, look(typed.full), look(true), ACT_TIMEOUT_MS)
+
+  if (trip.kind === 'failed') {
+    return { error: trip.error, success: false }
+  }
+
+  if (trip.kind === 'silent') {
+    return { error: `${opening || 'The page'} is still loading. Call elements again in a moment.`, success: false }
+  }
+
+  return { ...trip.result, note: trip.result.note ?? wentNote(moved, undefined, trip.result.url) }
+}
+
+/** Let the engine act by itself, with no real input, and then re-read the page.
+ *  Two trips: only the answer to the first one says that the action was done. */
 async function runScripted(
   run: PreviewScriptRunner,
   typed: PreviewActAction,
-  settle: number,
   documentNow: DocumentNow
 ): Promise<PreviewActResult> {
-  const after = await readBack(run, documentNow, documentNow()?.generation, buildScriptedScript(typed, settle))
+  const from = documentNow()?.generation
+  const did = await runOnce(run, documentNow, buildScriptedScript(typed))
 
-  if (after.trip.kind === 'failed') {
-    return { error: after.trip.error, success: false }
+  if (!did) {
+    return pageChanged(run, documentNow)
   }
 
-  // The action almost certainly landed — a page that stops answering right
-  // after a click is one that navigated. Say so instead of failing it.
-  if (after.trip.kind === 'silent') {
-    return { acted: typed.kind, note: unreadNote(after), success: true }
+  if (did.kind !== 'answered') {
+    return { error: did.kind === 'failed' ? did.error : UNCONFIRMED, success: false }
   }
 
-  if (!after.moved) {
-    return after.trip.result
+  if (!did.result.success) {
+    return did.result
   }
 
-  const { elements, title, url } = after.trip.result
+  const after = await readBack(run, documentNow, from, buildRereadScript(SETTLE_MS))
 
-  return { acted: typed.kind, elements, note: wentNote(true, undefined, url), success: true, title, url }
+  if (after.trip.kind !== 'answered') {
+    return { ...did.result, note: did.result.note ?? unreadNote(after) }
+  }
+
+  // One or the other, never both: a re-read answers with the whole inventory
+  // only when it is the first look at this page.
+  const { delta, elements, title, url } = after.trip.result
+
+  return {
+    ...did.result,
+    delta,
+    elements,
+    note: after.moved ? wentNote(true, undefined, url) : did.result.note,
+    title,
+    url
+  }
 }
 
 // Self-accept so an edit here, or to the in-page sources this module

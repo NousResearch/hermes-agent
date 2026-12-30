@@ -69,8 +69,83 @@ export function aimKit(doc: Document, win: null | Window, naming: NamingKit): Ai
     return seen
   }
 
-  /** The whole thing in the way, not the bit of it under the pointer: a cookie
-   *  notice rather than the bold word in its first line. */
+  /** A selector that finds `el` and nothing else, or '' inside a shadow root. */
+  const selectorOf = (el: Element): string => {
+    const only = (selector: string): boolean => {
+      const all = el.ownerDocument.querySelectorAll(selector)
+
+      return all.length === 1 && all[0] === el
+    }
+
+    let path = ''
+
+    for (let at: Element | null = el; at; at = at.parentElement) {
+      const { localName, parentElement } = at
+      const twins = parentElement ? Array.from(parentElement.children).filter(one => one.localName === localName) : []
+      const nth = twins.length > 1 ? ':nth-of-type(' + (twins.indexOf(at) + 1) + ')' : ''
+      const rest = path ? ' > ' + path : ''
+      const named = naming.selectorFor(at)
+
+      path = naming.cssEscape(localName) + nth + rest
+
+      for (const selector of [named && named + rest, path]) {
+        if (selector && only(selector)) {
+          return selector
+        }
+      }
+    }
+
+    return ''
+  }
+
+  /** Whether `hit` is on top of `el` for `el`'s own sake, so that a click on it
+   *  is how the page means `el` to be clicked. */
+  const serves = (hit: Element, el: Element): boolean => {
+    const controls = 'a[href],button,input,select,textarea,summary,[role="button"],[onclick],[tabindex]'
+    const style = el.ownerDocument.defaultView?.getComputedStyle(el)
+
+    const holdsOnly = (box: Element | null): boolean =>
+      !!box &&
+      box !== box.ownerDocument.body &&
+      box !== box.ownerDocument.documentElement &&
+      Array.from(box.querySelectorAll(controls)).every(one => one.contains(el) || el.contains(one))
+
+    // The box around it: when it is there for this one control, or when the
+    // target lets the pointer through on purpose. Any other is a veil.
+    if (hit.contains(el)) {
+      return style?.pointerEvents === 'none' || holdsOnly(hit)
+    }
+
+    // The picture of a checkbox, drawn over the real one.
+    if (/^(checkbox|radio)$/.test((el as HTMLInputElement).type || '') || (style && parseFloat(style.opacity) < 0.1)) {
+      return !!el.parentElement?.contains(hit) && holdsOnly(el.parentElement)
+    }
+
+    // A link stretched over its card, where the target is a part of the card
+    // that does nothing by itself. Its own box is only the words of the link.
+    const link = hit.closest('a[href]')
+    let card = link
+
+    while (card && !card.contains(el)) {
+      card = card.parentElement
+    }
+
+    if (!link || !card || card === el.ownerDocument.body || el.closest(controls)) {
+      return false
+    }
+
+    const { x, y } = middle(el.getBoundingClientRect())
+    const [own, all] = [link.getBoundingClientRect(), card.getBoundingClientRect()]
+
+    return (
+      !(own.left <= x && x <= own.right && own.top <= y && y <= own.bottom) ||
+      (own.width >= all.width - 4 && own.height >= all.height - 4)
+    )
+  }
+
+  /** What is in the way, by the name of the whole thing (a cookie notice rather
+   *  than the bold word in its first line), and a selector for the very element
+   *  a click would land on, since the page may forward that click. */
   const coverOf = (over: Element, el: Element): string => {
     let cover = over
 
@@ -79,9 +154,13 @@ export function aimKit(doc: Document, win: null | Window, naming: NamingKit): Ai
     }
 
     const label = naming.labelOf(cover)
-    const selector = naming.selectorFor(cover)
+    const selector = selectorOf(over)
 
-    return cover.tagName.toLowerCase() + (label ? ' "' + label + '"' : '') + (selector ? ' (' + selector + ')' : '')
+    return (
+      cover.tagName.toLowerCase() +
+      (label ? ' "' + label + '"' : '') +
+      (selector ? ' (selector to click it: ' + selector + ')' : '')
+    )
   }
 
   /** The parts of `el` in view, one per line for text that wraps. */
@@ -117,7 +196,11 @@ export function aimKit(doc: Document, win: null | Window, naming: NamingKit): Ai
       return 'el'
     }
 
-    return hit.contains(el) ? 'around' : 'over'
+    if (!serves(hit, el)) {
+      return 'over'
+    }
+
+    return hit.contains(el) ? 'around' : 'el'
   }
 
   const aimAt = (el: Element): AimSpot => {
@@ -148,8 +231,7 @@ export function aimKit(doc: Document, win: null | Window, naming: NamingKit): Ai
       return { hit, lands: landsOn(hit, el), spot }
     })
 
-    // Failing the element itself, the box it sits in will do when that is what
-    // takes the click: a target that lets the pointer through on purpose.
+    // Failing the element itself, the box it sits in will do; see `serves`.
     const best = tried.find(({ lands }) => lands === 'el') || tried.find(({ lands }) => lands === 'around')
 
     if (best) {

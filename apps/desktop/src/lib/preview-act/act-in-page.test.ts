@@ -992,7 +992,51 @@ describe('locate aims at the part of the target that is on screen', () => {
 
     document.elementFromPoint = () => word
 
-    expect(locate().blocked).toBe('is covered by div "Cookie notice" (#notice)')
+    expect(locate().blocked).toBe('is covered by div "Cookie notice" (selector to click it: #word)')
+  })
+
+  it.each([
+    ['a sibling with no id', '<p><input id="t"><span class="c">Message</span></p><p><span>Other</span></p>'],
+    [
+      'a span with an id in a plain wrapper',
+      '<div><input id="t"><div><span class="c" id="go">Message</span></div></div>'
+    ],
+    ['one of many with a shared test id', '<a data-testid="x">1</a><b id="t">T</b><a data-testid="x" class="c">2</a>']
+  ])('gives a selector for the very element on top: %s', (_, html) => {
+    const holder = page(html)
+    const top = document.querySelector('.c')!
+    document.elementFromPoint = () => top
+
+    const { blocked } = actInPage(document, holder, { kind: 'locate', selector: '#t' })
+    const selector = /selector to click it: (.+)\)$/.exec(blocked ?? '')?.[1]
+
+    expect(Array.from(document.querySelectorAll(selector!))).toEqual([top])
+    expect(actInPage(document, holder, { kind: 'locate', selector }).blocked).toBeUndefined()
+  })
+
+  it.each([
+    [
+      'the text of a card under its stretched link',
+      '<div><h3 id="t">Title</h3><a href="/x" class="c">Read</a></div>',
+      false
+    ],
+    ['a button under a stretched link', '<div><button id="t">Save</button><a href="/x" class="c">Read</a></div>', true],
+    ['a checkbox under its drawn box', '<div><input type="checkbox" id="t"><i class="c"></i></div>', false],
+    ['one of two checkboxes in a box', '<div><input type="checkbox" id="t"><input><i class="c"></i></div>', true],
+    ['a control in its own wrapper', '<div class="c"><button id="t">Save</button></div>', false],
+    ['a control under the veil of a form', '<div class="c"><button id="t">Save</button><button>No</button></div>', true]
+  ])('knows a cover that belongs to its target: %s', (_, html, refused) => {
+    const holder = page(html)
+    const top = document.querySelector('.c')!
+    const link = top.closest('a')
+    document.elementFromPoint = () => top
+
+    // The link's own box is only its words; its ::after covers the card.
+    if (link) {
+      link.getBoundingClientRect = () => new DOMRect(0, 500, 10, 10)
+    }
+
+    expect(!!actInPage(document, holder, { kind: 'locate', selector: '#t' }).blocked).toBe(refused)
   })
 
   it('takes the drawn box of a checkbox as the checkbox', () => {

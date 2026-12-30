@@ -13,6 +13,7 @@
  */
 
 import { type PreviewDriveGuest, runPreviewGuestScript, withPreviewDeadline } from './preview-drive-channels'
+import { previewDocumentOf } from './preview-script-runner'
 
 /** What the guest answers. */
 export interface PreviewView {
@@ -264,14 +265,36 @@ export const previewViewScript = () => `(function () {
   };
 })()`
 
-/** Ask a guest page. A page that cannot answer costs the read these fields and
- *  nothing else. */
-export async function readPreviewView(guest: PreviewDriveGuest, lifetime?: AbortSignal): Promise<null | PreviewView> {
+/** A read that takes longer than this is answered without a view: the bridge to
+ *  a popped-out browser gives up on the whole read soon after. */
+const READ_BUDGET_MS = 7_000
+const VIEW_MS = 1_000
+
+/** Ask a guest page, for a read that began at `started` and has its text. A page
+ *  that cannot answer in time, or is another page by then, costs the read these
+ *  fields and nothing else. */
+export async function readPreviewView(
+  guest: PreviewDriveGuest,
+  tabId: string,
+  started: number,
+  lifetime?: AbortSignal
+): Promise<null | PreviewView> {
+  const documentNow = () => previewDocumentOf(tabId)?.generation
+  const from = documentNow()
+  const left = Math.min(VIEW_MS, started + READ_BUDGET_MS - Date.now())
+
+  if (left <= 0) {
+    return null
+  }
+
   try {
-    return (await withPreviewDeadline(
+    const view = await withPreviewDeadline(
       signal => runPreviewGuestScript(guest, previewViewScript(), signal),
-      lifetime
-    )) as null | PreviewView
+      lifetime,
+      left
+    )
+
+    return documentNow() === from ? (view as null | PreviewView) : null
   } catch {
     return null
   }

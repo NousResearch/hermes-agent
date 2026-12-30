@@ -188,14 +188,14 @@ def _copy_targets(command: ShellCommand) -> list[str]:
     name, args = command.name, command.argv[1:]
     if name == "dd":
         return [arg[3:] for arg in args if arg.startswith("of=")]
-    operands = [arg for arg in args if not arg.startswith("-")]
     if name == "tee":
-        return operands
+        return [arg for arg in args if not arg.startswith("-")]
     if name not in ("cp", "mv", "install"):
         return []
-    options = args[:args.index("--")] if "--" in args else args
+    flags, operands = _read_args(
+        args, "gmoSt target-directory suffix no-preserve sparse group mode owner strip-program")
     # `-t DIR` / `--target-directory=DIR` (or any prefix) names a folder, so every operand is only read.
-    into_folder = any(flag == "-t" or flag.startswith("--t") for flag in _read_args(options, "gmoSt")[0])
+    into_folder = any(flag == "-t" or flag.startswith("--t") for flag in flags)
     return [] if into_folder else operands[-1:]
 
 

@@ -11,6 +11,7 @@ import pytest
 from approval import context as approval_context
 from approval import gate
 from approval import smart as approval_smart
+from approval.detection.patterns import detect_dangerous_command
 from approval.detection.raw_disk import DISK_WIPE_DESCRIPTIONS
 from approval.gate import (
     check_all_command_guards, check_preconfirmed_command_guards, detect_dangerous_command, detect_hardline_command)
@@ -380,6 +381,9 @@ def test_reads_rehearsals_images_and_text_still_run(command):
     "bash -c 'cat x > /dev/disk/by-id/ata-Samsung'",
     "cp x.img /dev/nvme0n1",
     "cp -S .t x.img /dev/nvme0n1",
+    "cp x.img /dev/nvme0n1 --no-preserve mode",
+    "cp x.img /dev/nvme0n1 -S .bak",
+    "install x.img /dev/nvme0n1 --mode 600",
     "cp -- -t /dev/nvme0n1",
     "tee /dev/disk4 < x.img",
 ])
@@ -412,3 +416,10 @@ def test_the_text_after_a_substitution_in_a_heredoc_is_not_code(substitution, ru
     """What stands in the `$(...)` runs, the note around it does not."""
     note = f"cat <<EOF\nBuilt {substitution.replace('RUN', _RUN)} today\n{_RUN}\nEOF"
     assert detect_dangerous_command(note)[0] is runs
+
+
+@pytest.mark.parametrize("reader, runs", [
+    ("ash", True), ("fish", True), ("tcsh", True), ("sudo -i", True), ("sudo -i -u app", True), ("doas -s", True),
+    ("fish -n", False), ("sudo -u app cat", False)])
+def test_every_shell_runs_the_heredoc_it_reads(reader, runs):
+    assert detect_dangerous_command(f"{reader} <<'EOF'\n{_RUN}\nEOF")[0] is runs

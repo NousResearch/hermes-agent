@@ -19,7 +19,7 @@
  *   node bridge.js --port 3000 --session ~/.hermes/whatsapp/session
  */
 
-import { makeWASocket, useMultiFileAuthState, DisconnectReason, DEFAULT_CONNECTION_CONFIG, fetchLatestBaileysVersion, fetchLatestWaWebVersion, downloadMediaMessage, getAggregateVotesInPollMessage, decryptPollVote, getKeyAuthor, jidNormalizedUser } from '@whiskeysockets/baileys';
+import { makeWASocket, useMultiFileAuthState, DisconnectReason, DEFAULT_CONNECTION_CONFIG, fetchLatestBaileysVersion, fetchLatestWaWebVersion, downloadMediaMessage, getAggregateVotesInPollMessage, decryptPollVote, getKeyAuthor, isJidStatusBroadcast, jidNormalizedUser } from '@whiskeysockets/baileys';
 import express from 'express';
 import { Boom } from '@hapi/boom';
 import pino from 'pino';
@@ -492,6 +492,8 @@ async function startSocket() {
     browser: ['Hermes Agent', 'Chrome', '120.0'],
     syncFullHistory: false,
     markOnlineOnConnect: false,
+    // Contacts' Status posts are never for the agent: Baileys acks them without decrypting or downloading.
+    shouldIgnoreJid: isJidStatusBroadcast,
     // Successes are counted where libsignal decrypts, not from upserts (Baileys also upserts local notices).
     makeSignalRepository: (...args) => decryptHealth.wrapRepository(DEFAULT_CONNECTION_CONFIG.makeSignalRepository(...args)),
     // Required for Baileys 7.x: without this, incoming messages that need

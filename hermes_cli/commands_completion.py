@@ -244,7 +244,7 @@ def _score_path(filepath: str, query: str) -> int:
     """Score a file path against a fuzzy query. Higher = better; 0 = no match; 1 = empty query."""
     if not query:
         return 1
-    lower_file = _name_key(os.path.basename(filepath))
+    lower_file = _name_key(os.path.basename(filepath.rstrip("/")))
     lower_q = _name_key(query)
     for score, hit in ((100, lower_file == lower_q), (80, lower_file.startswith(lower_q)),
                        (60, lower_q in lower_file), (40, lower_q in _name_key(filepath))):
@@ -406,9 +406,18 @@ class SlashCommandCompleter(Completer):
         return files
 
     def _fuzzy_file_completions(self, word: str, query: str, limit: int = 20):
-        """Fuzzy file completions for bare @query (no query = recently modified files)."""
+        """Fuzzy file/folder completions for bare @query (no query = recently modified files)."""
         files = self._get_project_files()
         if query:
+            directories: set[str] = set()
+            for fp in files:
+                parent = os.path.dirname(fp)
+                while parent:
+                    rel = parent.replace(os.sep, "/").strip("/")
+                    if rel:
+                        directories.add(f"{rel}/")
+                    parent = os.path.dirname(parent)
+            files = list(dict.fromkeys(files)) + sorted(directories)
             scored = sorted(
                 ((s, fp) for fp in files if (s := _score_path(fp, query)) > 0),
                 key=lambda x: (-x[0], x[1]))
@@ -419,7 +428,8 @@ class SlashCommandCompleter(Completer):
             if query:
                 meta = f"{fp}  {meta}" if meta else fp
             yield _completion(
-                f"@{'folder' if is_dir else 'file'}:{fp}", word, os.path.basename(fp), meta)
+                f"@{'folder' if is_dir else 'file'}:{fp}", word,
+                os.path.basename(fp.rstrip("/")), meta)
 
     def get_completions(self, document, complete_event):
         text = document.text_before_cursor

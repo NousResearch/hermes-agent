@@ -106,13 +106,14 @@ _REASONING_TOGGLES = {
     **dict.fromkeys(("clamp", "collapse", "short"), ("reasoning_full", False, "headline_clamped", None)),
 }
 
-# /bg AIAgent provider-routing kwargs -> HermesCLI attribute carrying the value.
+# /bg AIAgent provider-routing and memory kwargs -> HermesCLI attribute carrying the value.
 _BG_PROVIDER_KWARGS = {
     "providers_allowed": "_providers_only", "providers_ignored": "_providers_ignore",
     "providers_order": "_providers_order", "provider_sort": "_provider_sort",
     "provider_require_parameters": "_provider_require_params",
     "provider_data_collection": "_provider_data_collection",
-    "openrouter_min_coding_score": "_openrouter_min_coding_score", "fallback_model": "_fallback_model"}
+    "openrouter_min_coding_score": "_openrouter_min_coding_score", "fallback_model": "_fallback_model",
+    "skip_memory": "ignore_rules", "skip_memory_prompt": "ignore_rules"}
 
 # /worktree subcommand -> CLICommandsMixin method name (all need a repo root).
 _WORKTREE_SUBCOMMANDS = {

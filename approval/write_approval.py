@@ -121,6 +121,15 @@ def get_pending(subsystem: str, pending_id: str) -> Optional[dict[str, Any]]:
         return None
 
 
+def update_pending(record: dict[str, Any]) -> None:
+    """Save a changed pending record; one approved or rejected meanwhile stays gone."""
+    if get_pending(record["subsystem"], record["id"]) is not None:
+        try:
+            atomic_json_write(_pending_path(record["subsystem"], record["id"]), record)
+        except OSError as e:  # it keeps its earlier text
+            logger.error("Failed to update pending %s/%s: %s", record["subsystem"], record["id"], e)
+
+
 def discard_pending(subsystem: str, pending_id: str) -> bool:
     """Delete a matching pending record. Return True on success."""
     try:

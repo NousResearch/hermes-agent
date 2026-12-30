@@ -14,7 +14,8 @@ import {
 import { getHermesConfigRecord, type HermesConfigRecord, retainConfigReadOrigin, saveHermesConfig } from '@/hermes'
 import { usePortalPresentation } from '@/store/shell-presentation'
 
-import { TRANSLATIONS } from './catalog'
+import { takeBootConfig } from './boot-language'
+import { EN_CATALOG } from './catalog'
 import {
   DEFAULT_LOCALE,
   isRtlLocale,
@@ -23,7 +24,14 @@ import {
   normalizeLocale,
   resolveInitialLocale
 } from './languages'
-import { $appLocaleVersion, normalizeLocaleId, resolveTranslations, shellWordingFor } from './registry'
+import {
+  $appLocaleVersion,
+  loadLocaleCopy,
+  normalizeLocaleId,
+  resetLazyCatalogs,
+  resolveTranslations,
+  shellWordingFor
+} from './registry'
 import { $requestedLocale, setRuntimeI18nLocale } from './runtime'
 import { LOCALE_HINT_STORAGE_KEY, startupLocale } from './startup-locale'
 import type { Locale, Translations } from './types'
@@ -43,7 +51,10 @@ const defaultConfigClient: I18nConfigClient = {
 
     // Merged defaults make an unset language indistinguishable from saved English.
     // Older backends ignore the option and keep returning English as before.
-    return getHermesConfigRecord(undefined, { includeDefaults: false })
+    const read = () => getHermesConfigRecord(undefined, { includeDefaults: false })
+
+    // The Webapp already made the first of these reads while the app was downloading.
+    return takeBootConfig()?.then(early => early ?? read()) ?? read()
   },
   saveConfig: config => {
     if (typeof window === 'undefined' || !window.hermesDesktop?.api) {
@@ -109,7 +120,7 @@ const I18nContext = createContext<I18nContextValue>({
   locale: DEFAULT_LOCALE,
   saveError: null,
   setLocale: async () => {},
-  t: TRANSLATIONS[DEFAULT_LOCALE]
+  t: EN_CATALOG
 })
 
 const I18nConfigStatusContext = createContext<I18nConfigStatus>({ configLoadError: null, isLoadingConfig: false })
@@ -159,6 +170,7 @@ export function I18nProvider({
   const [isSavingLocale, setIsSavingLocale] = useState(false)
   const [configLoadError, setConfigLoadError] = useState<Error | null>(null)
   const [saveError, setSaveError] = useState<Error | null>(null)
+  // The locale last asked for; `locale` follows once its copy is in memory.
   const localeRef = useRef(locale)
   // An explicit pick beats a late read in its own scope, not in other profiles.
   const userLocaleRef = useRef(false)
@@ -168,14 +180,39 @@ export function I18nProvider({
   const registryVersion = useLocaleRegistryVersion()
   // The shell picks the wording (classic vs the redesign overlay); a toggle flip re-resolves `t`.
   const shell = shellWordingFor(usePortalPresentation())
+
+  // A shell switch may need a chunk whose import already gave up: let it ask again.
+  useEffect(() => {
+    resetLazyCatalogs()
+  }, [shell])
+
+  // Keep the current language on screen until the next one's chunk settles, so `t`, the runtime
+  // locale and the document's lang/dir change in one commit (non-React translators read the copy at
+  // that moment and are not told when a chunk lands later). A newer ask wins over a late chunk.
+  const applyLocale = useCallback((next: Locale) => {
+    localeRef.current = next
+    const pending = loadLocaleCopy(next)
+
+    if (!pending) {
+      setLocaleState(next)
+
+      return
+    }
+
+    void pending.then(() => {
+      if (localeRef.current === next) {
+        // A transition, like the registry bump it lands with: one repaint, not two.
+        startTransition(() => setLocaleState(next))
+      }
+    })
+  }, [])
+
   // The language THIS scope's config asked for (what $requestedLocale was last
   // set to from here). A ref, not the atom: another provider's or an earlier
   // scope's ask must never be promoted into this one.
   const requestedRef = useRef<null | string>(null)
 
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
-    localeRef.current = locale
     setRuntimeI18nLocale(locale)
     applyDocumentLocale(locale, isRtlLocale(locale))
   }, [locale, registryVersion])
@@ -194,9 +231,9 @@ export function I18nProvider({
     const next = normalizeLocale(requested)
 
     if (next !== localeRef.current) {
-      setLocaleState(next)
+      applyLocale(next)
     }
-  }, [registryVersion])
+  }, [applyLocale, registryVersion])
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- scope-local request generation and user intent, not an atom mirror
   useEffect(() => {
@@ -244,7 +281,7 @@ export function I18nProvider({
           // A saved choice needs no machine probe and always takes precedence.
           if (isSupportedLocaleValue(saved)) {
             const next = normalizeLocale(saved)
-            setLocaleState(next)
+            applyLocale(next)
             writeLocaleHint(next)
 
             return
@@ -256,7 +293,7 @@ export function I18nProvider({
           const machineProfile = await window.hermesDesktop?.getMachineProfile?.().catch(() => null)
 
           if (!cancelled && !userLocaleRef.current) {
-            setLocaleState(resolveInitialLocale(requestedRef.current, machineProfile?.locale))
+            applyLocale(resolveInitialLocale(requestedRef.current, machineProfile?.locale))
           }
         })
         .catch(error => {
@@ -265,7 +302,7 @@ export function I18nProvider({
           }
 
           setConfigLoadError(toError(error))
-          setLocaleState(DEFAULT_LOCALE)
+          applyLocale(DEFAULT_LOCALE)
 
           if (retryCount < MAX_LOCALE_RETRIES) {
             retryCount += 1
@@ -291,7 +328,7 @@ export function I18nProvider({
         clearTimeout(retryTimer)
       }
     }
-  }, [configClient, initialLocale, scopeKey])
+  }, [applyLocale, configClient, initialLocale, scopeKey])
 
   const setLocale = useCallback(
     async (next: Locale) => {
@@ -300,7 +337,9 @@ export function I18nProvider({
 
       userLocaleRef.current = true
       setSaveError(null)
-      setLocaleState(next)
+      // An explicit pick retries a chunk a transient failure stopped importing.
+      resetLazyCatalogs()
+      applyLocale(next)
       requestedRef.current = next
       $requestedLocale.set(next)
 
@@ -327,7 +366,7 @@ export function I18nProvider({
         // The write still belongs to the GET's captured origin, but its late
         // outcome must not roll another profile's chrome back to this one.
         if (generation === scopeGenerationRef.current) {
-          setLocaleState(previousLocale)
+          applyLocale(previousLocale)
           setSaveError(nextError)
         }
 
@@ -338,7 +377,7 @@ export function I18nProvider({
         }
       }
     },
-    [configClient]
+    [applyLocale, configClient]
   )
 
   const value = useMemo<I18nContextValue>(

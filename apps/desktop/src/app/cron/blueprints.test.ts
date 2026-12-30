@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { AutomationBlueprint } from '@/hermes'
-import { TRANSLATIONS } from '@/i18n/catalog'
+import { TEST_CATALOGS } from '@/i18n/catalogs.test-util'
 
 import { initialBlueprintValues, localizeBlueprints } from './blueprints'
 
@@ -102,7 +102,7 @@ describe('initialBlueprintValues', () => {
 })
 
 describe('localizeBlueprints', () => {
-  const ru = TRANSLATIONS.ru.cron.blueprints
+  const ru = TEST_CATALOGS.ru.cron.blueprints
 
   const morning: AutomationBlueprint = {
     ...blueprint([

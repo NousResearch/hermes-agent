@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { TRANSLATIONS } from '@/i18n/catalog'
+import { TEST_CATALOGS } from '@/i18n/catalogs.test-util'
 
 import {
   currentPickerSelection,
@@ -216,10 +216,10 @@ describe('model-status-label', () => {
 
 describe('providerDisplayName', () => {
   it('names descriptive provider titles in the given language and keeps brand names', () => {
-    const ru = TRANSLATIONS.ru
+    const ru = TEST_CATALOGS.ru
 
     expect(providerDisplayName('openai-codex', ru)).toBe(ru.onboarding.providerNames['openai-codex'])
-    expect(providerDisplayName('openai-codex', ru)).not.toBe(providerDisplayName('openai-codex', TRANSLATIONS.en))
+    expect(providerDisplayName('openai-codex', ru)).not.toBe(providerDisplayName('openai-codex', TEST_CATALOGS.en))
     expect(providerDisplayName('google-ai-ultra', ru)).toBe('Тариф Google AI Ultra')
     expect(providerDisplayName(' Nous ', ru)).toBe('Nous Portal')
     expect(providerDisplayName('xai-oauth', ru)).toBe('xAI Grok')

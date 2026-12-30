@@ -332,7 +332,8 @@ export const ruOverrides = {
       profiles: 'Профили',
       session: 'Сеанс',
       navigation: 'Навигация',
-      view: 'Вид'
+      view: 'Вид',
+      editor: 'Редактор файлов (клавиши не меняются)'
     },
     actions: {
       'layout.editMode': 'Включить / выключить правку раскладки',
@@ -409,6 +410,7 @@ export const ruOverrides = {
       'view.findInPage': 'Найти на странице',
       'view.findNext': 'Следующее вхождение',
       'view.findPrevious': 'Предыдущее вхождение',
+      'view.editPreview': 'Редактировать файл в предпросмотре',
       'appearance.toggleMode': 'Сменить светлую / тёмную тему',
       'profile.default': 'Переключить на профиль по умолчанию',
       'profile.switch.1': 'Переключить на профиль 1',
@@ -443,7 +445,16 @@ export const ruOverrides = {
       'composer.slash': 'Палитра slash-команд',
       'composer.help': 'Быстрая справка',
       'composer.history': 'Переключить поповер / историю',
-      'composer.cancel': 'Закрыть поповер · отменить запуск'
+      'composer.cancel': 'Закрыть поповер · отменить запуск',
+      'editor.save': 'Сохранить файл',
+      'editor.comment': 'Закомментировать / раскомментировать строки',
+      'editor.indent': 'Увеличить отступ',
+      'editor.outdent': 'Уменьшить отступ',
+      'editor.moveLine': 'Переместить строку вверх / вниз',
+      'editor.deleteLine': 'Удалить строку',
+      'editor.undo': 'Отменить действие',
+      'editor.redo': 'Повторить действие',
+      'editor.cancel': 'Отменить редактирование'
     }
   },
   findInPage: {
@@ -4215,6 +4226,9 @@ export const ruOverrides = {
     diskChangedTitle: 'Файл изменился на диске',
     diskChangedBody:
       'Этот файл изменился с момента открытия. Перезаписать его вашей версией или сбросить правки и перезагрузить?',
+    diskChangedKeepBoth:
+      'Hermes или другая программа изменила этот файл, пока вы его редактировали. Правки сделаны в разных местах, поэтому можно сохранить и те и другие.',
+    keepBoth: 'Оставить обе версии',
     overwrite: 'Перезаписать',
     discardReload: 'Сбросить и перезагрузить',
     console: {
@@ -4380,6 +4394,7 @@ export const ruOverrides = {
       stillThinking: 'Всё ещё думает',
       reviewingToolOutput: 'Обработка вывода инструмента',
       continuingWithModel: model => `Продолжение с ${model}`,
+      finishingUp: 'Завершение',
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Продолжится, когда фоновая задача завершится'
@@ -4515,6 +4530,16 @@ export const ruOverrides = {
       copyPath: 'Копировать путь',
       failedCalls: (count: number) => `Вызовов с ошибкой: ${count}`,
       notRecordedCalls: (count: number) => `Ещё вызовов без записи: ${count}`,
+      drafting: {
+        browser: 'Подготовка действия в браузере…',
+        command: 'Составление команды…',
+        delegate: 'Подготовка задачи…',
+        edit: 'Подготовка правки…',
+        lookup: 'Подготовка просмотра файлов…',
+        other: 'Подготовка вызова инструмента…',
+        page: 'Подготовка к открытию страницы…',
+        search: 'Подготовка поиска…'
+      },
       skillActivity: {
         loading: 'Загружается скилл',
         loaded: 'Загружен скилл',

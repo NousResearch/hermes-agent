@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { TRANSLATIONS } from '@/i18n'
+import { EN_CATALOG } from '@/i18n/catalog'
 import type { ChatMessage, ChatMessagePart } from '@/lib/chat-messages'
 import type { ComposerAttachment } from '@/store/composer'
 
@@ -331,10 +331,10 @@ describe('isSlashCommandText', () => {
 // every tab surface in every locale (caught in #138962 review).
 describe('session title localization', () => {
   it('newSessionTitle resolves the command palette newChat title, not a key path', () => {
-    expect(newSessionTitle()).toBe(TRANSLATIONS.en.commandCenter.nav.newChat.title)
+    expect(newSessionTitle()).toBe(EN_CATALOG.commandCenter.nav.newChat.title)
   })
 
   it('sessionTitle falls back to the sidebar row placeholder for unnamed sessions', () => {
-    expect(sessionTitle({ title: '  ', preview: '' } as never)).toBe(TRANSLATIONS.en.sidebar.row.untitledPlaceholder)
+    expect(sessionTitle({ title: '  ', preview: '' } as never)).toBe(EN_CATALOG.sidebar.row.untitledPlaceholder)
   })
 })

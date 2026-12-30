@@ -462,7 +462,8 @@ export const zhOverrides = {
       profiles: '配置',
       session: '会话',
       navigation: '导航',
-      view: '视图'
+      view: '视图',
+      editor: '文件编辑器（固定按键）'
     },
     actions: {
       'keybinds.openPanel': '打开键盘快捷键',
@@ -524,6 +525,7 @@ export const zhOverrides = {
       'view.findInPage': '页面内查找',
       'view.findNext': '查找下一个',
       'view.findPrevious': '查找上一个',
+      'view.editPreview': '编辑预览中的文件',
       'appearance.toggleMode': '切换浅色/深色',
       'profile.default': '切换到默认配置',
       'profile.switch.1': '切换到配置 1',
@@ -558,7 +560,16 @@ export const zhOverrides = {
       'composer.slash': '斜杠命令面板',
       'composer.help': '快速帮助',
       'composer.history': '切换弹窗/历史',
-      'composer.cancel': '关闭弹窗·取消运行'
+      'composer.cancel': '关闭弹窗·取消运行',
+      'editor.save': '保存文件',
+      'editor.comment': '注释或取消注释行',
+      'editor.indent': '增加缩进',
+      'editor.outdent': '减少缩进',
+      'editor.moveLine': '上移 / 下移行',
+      'editor.deleteLine': '删除行',
+      'editor.undo': '撤销',
+      'editor.redo': '重做',
+      'editor.cancel': '取消编辑'
     }
   },
 
@@ -4730,6 +4741,8 @@ export const zhOverrides = {
     saveScopeChanged: '请切换回原来的连接和配置文件以保存此草稿。',
     diskChangedTitle: '文件已在磁盘上更改',
     diskChangedBody: '此文件自打开以来已更改。用你的版本覆盖，还是放弃你的编辑并重新加载？',
+    diskChangedKeepBoth: '你编辑时，Hermes 或其他程序更改了此文件。双方改动的位置不同，因此可以都保留。',
+    keepBoth: '两者都保留',
     overwrite: '覆盖',
     discardReload: '放弃并重新加载',
     console: {
@@ -4869,6 +4882,7 @@ export const zhOverrides = {
       stillThinking: '仍在思考',
       reviewingToolOutput: '正在分析工具输出',
       continuingWithModel: model => `正在使用 ${model} 继续`,
+      finishingUp: '正在收尾',
       resumeWhenBackgroundDone: count =>
         count === 1 ? '后台任务完成后将自动继续' : `${count} 个后台任务完成后将自动继续`,
       thinking: '思考中',
@@ -5105,6 +5119,16 @@ export const zhOverrides = {
       copyPath: '复制路径',
       failedCalls: (count: number) => `${count} 次工具调用失败`,
       notRecordedCalls: (count: number) => `另有 ${count} 次工具调用未记录`,
+      drafting: {
+        browser: '正在准备浏览器操作…',
+        command: '正在编写命令…',
+        delegate: '正在准备任务…',
+        edit: '正在准备编辑…',
+        lookup: '正在准备查找文件…',
+        other: '正在准备工具调用…',
+        page: '正在准备打开页面…',
+        search: '正在准备搜索…'
+      },
       skillActivity: {
         loading: '正在加载技能',
         loaded: '已加载技能',

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HermesConfigRecord } from '@/hermes'
 import type { I18nConfigClient} from '@/i18n';
 import { I18nProvider, useI18n } from '@/i18n'
-import { TRANSLATIONS } from '@/i18n/catalog'
+import { TEST_CATALOGS } from '@/i18n/catalogs.test-util'
 import { registerAppLocale, resetAppLocaleRegistry } from '@/i18n/registry'
 import { setRuntimeI18nLocale } from '@/i18n/runtime'
 import type { Locale } from '@/i18n/types'
@@ -67,7 +67,7 @@ describe('useComposerPlaceholder', () => {
   it('re-reads the resting starter from the active catalogue once the locale lands', async () => {
     renderProbe()
 
-    const enPool = TRANSLATIONS.en.composer.newSessionPlaceholders
+    const enPool = TEST_CATALOGS.en.composer.newSessionPlaceholders
     expect(enPool).toContain(api.placeholder)
 
     const pickedSlot = enPool.indexOf(api.placeholder!)
@@ -76,7 +76,7 @@ describe('useComposerPlaceholder', () => {
       await api.setLocale!('es')
     })
 
-    const esPool = TRANSLATIONS.es.composer.newSessionPlaceholders
+    const esPool = TEST_CATALOGS.es.composer.newSessionPlaceholders
     const localized = api.placeholder!
     expect(esPool).toContain(localized)
     // The slot survives the catalogue swap: the same starter position renders
@@ -88,7 +88,7 @@ describe('useComposerPlaceholder', () => {
     const view = renderProbe({ sessionId: null })
 
     const starter = api.placeholder!
-    expect(TRANSLATIONS.en.composer.newSessionPlaceholders).toContain(starter)
+    expect(TEST_CATALOGS.en.composer.newSessionPlaceholders).toContain(starter)
 
     view.rerender(
       <I18nProvider configClient={null} initialLocale="en">
@@ -102,7 +102,7 @@ describe('useComposerPlaceholder', () => {
         <Probe sessionId="session-2" />
       </I18nProvider>
     )
-    expect(TRANSLATIONS.en.composer.followUpPlaceholders).toContain(api.placeholder)
+    expect(TEST_CATALOGS.en.composer.followUpPlaceholders).toContain(api.placeholder)
   })
 
   it('follows a saved locale once its plugin pack registers, holding the starter slot', async () => {
@@ -114,7 +114,7 @@ describe('useComposerPlaceholder', () => {
     )
 
     // The saved `ko` is parked, not renderable: English shows on first paint.
-    const enPool = TRANSLATIONS.en.composer.newSessionPlaceholders
+    const enPool = TEST_CATALOGS.en.composer.newSessionPlaceholders
     expect(enPool).toContain(api.placeholder)
     const pickedSlot = enPool.indexOf(api.placeholder!)
 
@@ -143,7 +143,7 @@ describe('useComposerPlaceholder', () => {
       </I18nProvider>
     )
 
-    const enPool = TRANSLATIONS.en.composer.followUpPlaceholders
+    const enPool = TEST_CATALOGS.en.composer.followUpPlaceholders
     expect(enPool).toContain(api.placeholder)
     const pickedSlot = enPool.indexOf(api.placeholder!)
 

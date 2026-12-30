@@ -1,7 +1,7 @@
 import { DEFAULT_REASONING_EFFORT } from '@hermes/shared'
 import { describe, expect, it } from 'vitest'
 
-import { TRANSLATIONS } from '@/i18n/catalog'
+import { TEST_CATALOGS } from '@/i18n/catalogs.test-util'
 
 import {
   isThinkingEnabled,
@@ -61,11 +61,11 @@ describe('reasoning-effort', () => {
 
 describe('reasoningEffortLabel copy', () => {
   it('reads the compact labels from the catalog it is given', () => {
-    const ru = TRANSLATIONS.ru.shell.modelOptions.effortShort
+    const ru = TEST_CATALOGS.ru.shell.modelOptions.effortShort
 
     expect(reasoningEffortLabel('medium', undefined, ru)).toBe(ru.medium)
     expect(reasoningEffortLabel('ultra', 'max', ru)).toBe(`${ru.ultra}→${ru.max}`)
     expect(reasoningEffortLabel('persistent', 'max', ru)).toBe(`Постоянный→${ru.max}`)
-    expect(ru.medium).not.toBe(TRANSLATIONS.en.shell.modelOptions.effortShort.medium)
+    expect(ru.medium).not.toBe(TEST_CATALOGS.en.shell.modelOptions.effortShort.medium)
   })
 })

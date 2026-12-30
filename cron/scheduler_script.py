@@ -233,9 +233,11 @@ def _terminate_cron_script_process(proc: subprocess.Popen) -> None:
     if sys.platform != "win32":
         _terminate_process_group(proc)
     else:
+        from hermes_platform.resolver.windows_system import system_tool
         try:
             subprocess.run(
-                ["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, timeout=10,
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"], executable=system_tool("taskkill"),
+                capture_output=True, timeout=10,
                 creationflags=windows_hide_flags(), check=False)
         except (OSError, subprocess.TimeoutExpired):
             proc.kill()

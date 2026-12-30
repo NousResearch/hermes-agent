@@ -234,6 +234,50 @@ class TestRequiredArray:
         assert out["required"] == []
 
 
+class TestAdditionalProperties:
+    """A schema that allows any extra value must still allow any extra value."""
+
+    @pytest.mark.parametrize(
+        "node",
+        [
+            {"type": "object", "properties": {}, "additionalProperties": {}},
+            {"additionalProperties": {}},
+        ],
+    )
+    def test_empty_schema_stays_unrestricted(self, node):
+        free_form = {"type": "object", "additionalProperties": True, "required": []}
+        params = {
+            "type": "object",
+            "properties": {
+                "plain": node,
+                "union": {"anyOf": [node, {"type": "string"}]},
+            },
+            "additionalProperties": {},
+        }
+        out = sanitize_moonshot_tool_parameters(params)
+        assert out["additionalProperties"] is True
+        expected = {**node, **free_form}
+        assert out["properties"]["plain"] == expected
+        assert out["properties"]["union"]["anyOf"] == [expected, {"type": "string"}]
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            ({"description": "foo"}, {"description": "foo", "type": "string"}),
+            ({"type": "integer"}, {"type": "integer"}),
+            (
+                {"properties": {"n": {"type": "integer"}}},
+                {"type": "object", "properties": {"n": {"type": "integer"}}, "required": []},
+            ),
+            (True, True),
+            (False, False),
+        ],
+    )
+    def test_other_values_keep_their_constraint(self, value, expected):
+        params = {"type": "object", "properties": {}, "additionalProperties": value}
+        assert sanitize_moonshot_tool_parameters(params)["additionalProperties"] == expected
+
+
 class TestToolListSanitizer:
     """sanitize_moonshot_tools() walks an OpenAI-format tool list."""
 

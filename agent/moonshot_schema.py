@@ -43,6 +43,10 @@ def _repair_schema(node: Any) -> Any:
     for key, value in node.items():
         if key in _SCHEMA_MAP_KEYS and isinstance(value, dict):
             repaired[key] = {sub_key: _repair_schema(sub_val) for sub_key, sub_val in value.items()}
+        elif key == "additionalProperties" and value == {}:
+            # ``{}`` allows any value; rule 1 would narrow it to strings, which the
+            # constrained decoder then enforces. Moonshot accepts the equivalent ``true``.
+            repaired[key] = True
         elif (key in _SCHEMA_LIST_KEYS and isinstance(value, list)) or (
             key in _SCHEMA_NODE_KEYS and isinstance(value, dict)
         ):

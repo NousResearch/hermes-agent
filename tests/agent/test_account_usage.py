@@ -401,8 +401,9 @@ def test_redeem_clears_only_the_redeeming_credential_pool_cooldown(tmp_path, mon
     assert by_id["cred-still-exhausted"]["last_error_reset_at"] == reset_at
 
 
+@pytest.mark.parametrize("lost", [account_usage.httpx.ReadTimeout, account_usage.httpx.DecodingError])
 @pytest.mark.parametrize(("second_answer", "status"), [("already_redeemed", "reset"), (None, "unavailable")])
-def test_redeem_with_a_lost_answer_asks_again_under_the_same_request_id(monkeypatch, second_answer, status):
+def test_redeem_with_a_lost_answer_asks_again_under_the_same_request_id(monkeypatch, second_answer, status, lost):
     """The POST may have spent the reset before its answer was lost: never report that as "not reached",
     and never retry it under an id the backend would count as a second redemption."""
     sent, unfrozen = [], []
@@ -411,7 +412,7 @@ def test_redeem_with_a_lost_answer_asks_again_under_the_same_request_id(monkeypa
         def post(self, url, headers=None, json=None):
             sent.append(json["redeem_request_id"])
             if len(sent) == 1 or second_answer is None:
-                raise account_usage.httpx.ReadTimeout("timed out")
+                raise lost("no usable answer")
             return _FakeResponse({"code": second_answer})
 
     monkeypatch.setattr(account_usage, "_resolve_codex_usage_credentials",

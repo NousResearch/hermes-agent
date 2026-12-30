@@ -666,7 +666,7 @@ def _post_codex_reset(client: httpx.Client, url: str, headers: dict, request_id:
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.HTTPStatusError):
             if not sent:
                 raise  # never sent, or refused outright: nothing was spent
-        except (httpx.TransportError, ValueError):
+        except (httpx.RequestError, ValueError):  # RequestError: a corrupt compressed body too
             pass
         sent = True
     raise _ResetUnconfirmed

@@ -2,6 +2,8 @@ import { atom } from 'nanostores'
 
 import { persistStringArray, readKey, storedStringArray } from '@/lib/storage'
 
+import { $pinnedSessionIds, savedPinLists } from './pinned-sessions'
+
 /**
  * The order the user gave their pinned chats: durable pin ids, over every machine and agent.
  *
@@ -26,11 +28,17 @@ if (typeof window !== 'undefined') {
 
 /** Change what storage holds now, never this window's copy: another window may have moved a pin since. */
 function update(change: (order: string[]) => string[]): void {
-  // Nothing stored (or storage blocked): this window's copy is all there is.
-  const stored = readKey(PINNED_ORDER_KEY) === null ? [...$pinnedOrder.get()] : storedStringArray(PINNED_ORDER_KEY)
+  const first = readKey(PINNED_ORDER_KEY) === null
+
+  // Nothing stored: the update that brought this list, or storage is blocked. Each gateway's own list held its
+  // order until then, so all of them get their slots before any pin seen on screen, this gateway's first.
+  const stored = first
+    ? withUnplaced([...$pinnedOrder.get()], [...$pinnedSessionIds.get(), ...savedPinLists().flat()])
+    : storedStringArray(PINNED_ORDER_KEY)
+
   const next = change(stored)
 
-  if (next !== stored) {
+  if (next !== stored || (first && next.length)) {
     persistStringArray(PINNED_ORDER_KEY, next)
     $pinnedOrder.set(next)
   }
@@ -48,10 +56,11 @@ export function rememberPinnedOrder(ids: readonly string[]): void {
   update(order => withUnplaced(order, ids))
 }
 
-/** The user pinned this chat now: it goes last, or right before `beforeId`. */
-export function placePinnedChat(id: string, beforeId?: string): void {
+/** The user pinned this chat now: it goes last, or right before `beforeId`. `olderIds` are ids the chat had
+ *  before a compression; a slot left under one would pull it back to its old place. */
+export function placePinnedChat(id: string, beforeId?: string, olderIds: readonly string[] = []): void {
   update(order => {
-    const rest = order.filter(other => other !== id)
+    const rest = order.filter(other => other !== id && !olderIds.includes(other))
     const at = beforeId === undefined ? -1 : rest.indexOf(beforeId)
 
     rest.splice(at < 0 ? rest.length : at, 0, id)

@@ -291,7 +291,7 @@ export function useSimplifiedPinWrites(
     const edits = capturePinEdits(row, liveInstallIdOf)
 
     if (value) {
-      placePinnedChat(sessionPinId(row))
+      placePinnedChat(sessionPinId(row), undefined, [row.id, ...(row._lineage_ids ?? [])])
     }
 
     const record = captureIaRecorder()

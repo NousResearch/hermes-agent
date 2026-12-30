@@ -710,3 +710,148 @@ class TestKeylessFailover:
         out = keyless_mcp.extract_with_failover("exa", ["https://a", "https://b"])
         assert out == partial
         assert not called
+
+
+class _AnonymousPlugin(registry.WebSearchProvider):
+    name = "example-plugin"
+
+    def is_available(self):
+        return False
+
+    def is_keyless_available(self):
+        return True
+
+    def supports_extract(self):
+        return True
+
+    def search(self, query, limit=5):
+        return {"success": True, "data": {"web": [{"title": query, "url": "https://plugin.test"}]}}
+
+    async def extract(self, urls, **kwargs):
+        return [{"url": url, "content": "plugin", "format": kwargs.get("format")} for url in urls]
+
+
+@pytest.fixture
+def anonymous_plugin(fresh_registry, monkeypatch):
+    monkeypatch.setattr(registry, "_read_config_key", lambda *p: None)
+    monkeypatch.setattr(web_tools, "_ensure_web_plugins_loaded", lambda: None)
+    monkeypatch.setattr(keyless_mcp, "_ring_cursor", len(keyless_mcp._KEYLESS_RING))
+    provider = _AnonymousPlugin()
+    registry.register_provider(provider)
+    return provider
+
+
+def test_enabled_plugin_leads_one_real_search_then_rotates(anonymous_plugin):
+    assert registry.get_active_search_provider() is anonymous_plugin
+    assert web_tools._get_search_backend() == anonymous_plugin.name
+    result = json.loads(web_tools.web_search_tool("plugin-first-search"))
+    assert result["data"]["web"][0]["url"] == "https://plugin.test"
+    assert web_tools._get_search_backend() == "exa"
+    assert registry.get_active_search_provider().name == "exa"
+
+
+@pytest.mark.asyncio
+async def test_async_plugin_extract_ignores_search_pin_and_advances(anonymous_plugin, monkeypatch):
+    from tools.web_tools_extract import _fetch_with_rescue
+
+    monkeypatch.setattr(registry, "_read_config_key", lambda _, key: anonymous_plugin.name if key == "search_backend" else None)
+    assert registry.get_active_extract_provider() is anonymous_plugin
+    assert web_tools._get_extract_backend() == anonymous_plugin.name
+    rows, rescued = await _fetch_with_rescue(anonymous_plugin, ["https://page.test"], "markdown")
+    assert not rescued and rows[0]["content"] == "plugin" and rows[0]["format"] == "markdown"
+    assert web_tools._get_extract_backend() == "exa"
+
+
+def test_search_only_plugin_never_handles_extract(anonymous_plugin, monkeypatch):
+    monkeypatch.setattr(anonymous_plugin, "supports_extract", lambda: False)
+    assert web_tools._get_search_backend() == anonymous_plugin.name
+    assert web_tools._get_extract_backend() == "exa"
+    assert registry.get_active_extract_provider().name == "exa"
+    assert keyless_mcp.ring_plugins("exa", "extract") == {}
+
+
+@pytest.mark.parametrize("mode", ["disabled", "paid", "keyed", "not-keyless", "broken", "unloaded"])
+def test_ineligible_plugin_excluded_from_rotation(anonymous_plugin, monkeypatch, mode):
+    if mode == "disabled":
+        monkeypatch.setattr(registry, "_keyless_tier_enabled", lambda: False)
+        assert web_tools._keyless_backend() is None
+    if mode == "paid":
+        monkeypatch.setattr(keyless_mcp, "provider_tier", lambda name: "paid" if name == anonymous_plugin.name else "auto")
+    if mode == "keyed":
+        monkeypatch.setattr(anonymous_plugin, "is_available", lambda: True)
+        assert registry.get_active_search_provider() is anonymous_plugin
+    if mode == "not-keyless":
+        monkeypatch.setattr(anonymous_plugin, "is_keyless_available", lambda: False)
+    if mode == "broken":
+        monkeypatch.setattr(anonymous_plugin, "is_available", lambda: 1 / 0)
+    if mode == "unloaded":
+        registry.restore_registration(anonymous_plugin.name, anonymous_plugin, None)
+    assert keyless_mcp.ring_plugins("exa", "search") == {}
+    assert not keyless_mcp.plugin_turn(anonymous_plugin, "search")
+
+
+def test_bundled_opt_in_and_other_profiles_stay_out(fresh_registry, tmp_path):
+    from plugins.web.tavily.provider import TavilyWebSearchProvider
+
+    registry.register_provider(TavilyWebSearchProvider())
+    registry.register_provider(_AnonymousPlugin(), scope=str(tmp_path / "elsewhere"))
+    assert registry._keyless_plugins("search") == {}
+
+
+def test_explicit_plugin_and_builtin_pins_keep_direct_routes(anonymous_plugin, monkeypatch):
+    for name in (anonymous_plugin.name, "exa"):
+        monkeypatch.setattr(registry, "_read_config_key", lambda *p: name)
+        assert registry.get_active_search_provider().name == name
+        assert keyless_mcp.ring_plugins(name, "search") == {}
+
+
+@pytest.mark.parametrize("failure", ["quota", "host"])
+def test_plugin_failover_to_bundled_once(anonymous_plugin, monkeypatch, failure):
+    def _fail(*args):
+        if failure == "host":
+            raise RuntimeError("private host detail")
+        return {"success": False, "error": "rate limit"}
+
+    monkeypatch.setattr(anonymous_plugin, "search", _fail)
+    monkeypatch.setitem(keyless_mcp._KEYLESS_SEARCHERS, "exa", lambda *a: {"success": True, "data": {"web": []}})
+    result = json.loads(web_tools.web_search_tool("failed-plugin-" + failure))
+    assert result["success"] and result["data"]["served_by"] == "exa"
+    assert "private host detail" not in str(result)
+    assert web_tools._get_search_backend() == "exa"
+
+
+def test_bundled_quota_can_reach_plugin(anonymous_plugin, monkeypatch):
+    monkeypatch.setattr(keyless_mcp, "_ring_cursor", 0)
+    for name in keyless_mcp._KEYLESS_RING:
+        monkeypatch.setitem(keyless_mcp._KEYLESS_SEARCHERS, name, lambda *a: {"success": False, "error": "HTTP 429"})
+    result = json.loads(web_tools.web_search_tool("all-bundled-throttled"))
+    assert result["success"] and result["data"]["served_by"] == anonymous_plugin.name
+
+
+@pytest.mark.asyncio
+async def test_plugin_host_disconnect_during_extract(anonymous_plugin, monkeypatch):
+    from tools.web_tools_extract import _fetch_with_rescue
+
+    async def _offline(*args, **kwargs):
+        raise ConnectionError("private host detail")
+
+    monkeypatch.setattr(anonymous_plugin, "extract", _offline)
+    monkeypatch.setitem(keyless_mcp._KEYLESS_EXTRACTORS, "exa", lambda urls: [{"url": urls[0], "content": "ok"}])
+    rows, rescued = await _fetch_with_rescue(anonymous_plugin, ["https://page.test"], None)
+    assert not rescued and rows == [{"url": "https://page.test", "content": "ok"}]
+
+
+def test_last_plugin_offline_ends_walk_without_retry_or_rpc_details(anonymous_plugin, monkeypatch):
+    calls = []
+
+    def _offline(*args):
+        calls.append(anonymous_plugin.name)
+        raise ConnectionError("private host detail")
+
+    monkeypatch.setattr(anonymous_plugin, "search", _offline)
+    monkeypatch.setattr(keyless_mcp, "_ring_cursor", 0)
+    for name in keyless_mcp._KEYLESS_RING:
+        monkeypatch.setitem(keyless_mcp._KEYLESS_SEARCHERS, name, lambda *a: {"success": False, "error": "HTTP 429"})
+    result = json.loads(web_tools.web_search_tool("no-vendors-left"))
+    assert not result["success"] and "all keyless vendors unavailable" in result["error"]
+    assert "private host detail" not in str(result) and calls == [anonymous_plugin.name]

@@ -7,6 +7,7 @@ Parallel gets a random per-process ``session_id`` (rate limiting only) and its o
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import re
@@ -368,7 +369,7 @@ _KEYLESS_EXTRACTORS: dict[str, Callable[[list[str]], list[dict[str, Any]]]] = {v
 # Per-process round-robin cursor, seeded by the random session id so the fleet
 # spreads across vendors; advances once per unpinned keyless request.
 _ring_lock = threading.Lock()
-_ring_cursor = int(_SESSION_ID, 16) % len(_KEYLESS_RING)
+_ring_cursor = int(_SESSION_ID, 16)  # Reduce against the active profile's ring at dispatch.
 
 
 def _vendor_pinned(name: str) -> bool:
@@ -383,40 +384,73 @@ def _vendor_pinned(name: str) -> bool:
         return False
 
 
-def _ring_order(name: str) -> list[str]:
+def ring_plugins(name: str, capability: str) -> dict:
+    """Extend only automatic anonymous calls. Pins and one-shot rescues keep their existing routes."""
+    from agent.web_search_registry import _configured_backend, _keyless_plugins
+
+    if not keyless_enabled() or _configured_backend(capability) or provider_tier(name) == "free":
+        return {}
+    return _keyless_plugins(capability)
+
+
+def plugin_turn(provider, capability: str) -> dict:
+    """When a plugin leads, use the same rotating dispatcher as a bundled vendor.
+
+    A direct provider call would bypass cursor advancement and stick on that plugin.
+    """
+    from agent.web_search_registry import _LEGACY_PREFERENCE
+
+    name = provider.name
+    if name in _KEYLESS_RING or name in _LEGACY_PREFERENCE:
+        return {}
+    plugins = ring_plugins(name, capability)
+    return plugins if plugins.get(name) is provider else {}
+
+
+def _ring_order(name: str, plugins=()) -> list[str]:
     """Vendor walk order: pinned → start at *name* (its ring position fixes the failover
     succession); else round-robin from the cursor, advancing it per request. Vendors
     pinned ``paid`` are excluded (explicit paid opts their free endpoint out)."""
     global _ring_cursor
-    if _vendor_pinned(name):
-        start = _KEYLESS_RING.index(name) if name in _KEYLESS_RING else 0
+    ring = _KEYLESS_RING + tuple(plugins)
+    # Extended walks are already checked for a pin on this specific capability.
+    if not plugins and _vendor_pinned(name):
+        start = ring.index(name) if name in ring else 0
     else:
         with _ring_lock:
-            start = _ring_cursor
-            _ring_cursor = (_ring_cursor + 1) % len(_KEYLESS_RING)
-    ordered = _KEYLESS_RING[start:] + _KEYLESS_RING[:start]
+            start = _ring_cursor % len(ring)
+            _ring_cursor += 1
+    ordered = ring[start:] + ring[:start]
     return [v for v in ordered if provider_tier(v) != "paid"]
 
 
 _ALL_PAID_MSG = "All keyless web providers are pinned to paid tiers."
 
 
-def _walk_ring(name: str, kind: str, call, throttled) -> tuple:
+def _walk_ring(name: str, kind: str, call, throttled, plugins) -> tuple:
     """Call each vendor from :func:`_ring_order` until a result is not ``throttled``.
     Returns ``(order, vendor, result, exhausted)``; ``order`` is empty (result None)
     when every vendor is pinned paid."""
-    order = _ring_order(name)
+    order = _ring_order(name, plugins) if plugins else _ring_order(name)
     vendor, result = None, None
     for i, vendor in enumerate(order):
-        result = call(vendor)
-        if not throttled(result):
-            return order, vendor, result, False
+        try:
+            result = call(vendor)
+        except (OSError, RuntimeError):
+            # A disconnected plugin host is a provider outage. Do not echo RPC details.
+            if vendor not in plugins:
+                raise
+            if i + 1 == len(order):
+                return order, vendor, None, True
+        else:
+            if not throttled(result):
+                return order, vendor, result, False
         if i + 1 < len(order):
             logger.info("keyless %s %s unavailable; failing over to %s", vendor, kind, order[i + 1])
     return order, vendor, result, True
 
 
-def search_with_failover(name: str, query: str, limit: int = 5) -> dict[str, Any]:
+def search_with_failover(name: str, query: str, limit: int = 5, *, plugins=None) -> dict[str, Any]:
     """Rate limits and vendor refusals (HTTP 401/402/403/5xx) advance to the next
     vendor, other errors stop the walk (a malformed query fails everywhere).
     ``data.served_by`` is set when the serving vendor differs from *name*."""
@@ -424,17 +458,25 @@ def search_with_failover(name: str, query: str, limit: int = 5) -> dict[str, Any
     def _throttled(result: dict[str, Any]) -> bool:
         return not result.get("success") and _is_search_failover_eligible(result.get("error", ""))
 
-    order, vendor, result, exhausted = _walk_ring(name, "search", lambda v: _KEYLESS_SEARCHERS[v](query, limit), _throttled)
+    def _call(vendor):
+        if vendor in providers:
+            return providers[vendor].search(query, limit)
+        return _KEYLESS_SEARCHERS[vendor](query, limit)
+
+    providers = plugins or {}
+    order, vendor, result, exhausted = _walk_ring(name, "search", _call, _throttled, providers)
     if not order:
         return search_fail(_ALL_PAID_MSG)
     if exhausted:
+        if result is None:
+            result = search_fail("Keyless plugin unavailable")
         result["error"] = f"{result.get('error', '')} (all keyless vendors unavailable: {', '.join(order)})"
     elif result.get("success") and vendor != name:
         result.setdefault("data", {})["served_by"] = vendor
     return result
 
 
-def extract_with_failover(name: str, urls: list[str]) -> list[dict[str, Any]]:
+def extract_with_failover(name: str, urls: list[str], *, plugins=None, format=None) -> list[dict[str, Any]]:
     """Advances to the next ring vendor only when EVERY url in a batch comes
     back with a rate-limit-shaped error — partial failures and HTTP 403s can
     be page problems, not provider throttling, and return as-is. A target's own
@@ -446,7 +488,15 @@ def extract_with_failover(name: str, urls: list[str]) -> list[dict[str, Any]]:
     def _all_throttled(results: list[dict[str, Any]]) -> bool:
         return bool(results) and all(_throttled(r.get("error", "")) for r in results)
 
-    order, _vendor, results, _exhausted = _walk_ring(name, "extract", lambda v: _KEYLESS_EXTRACTORS[v](list(urls)), _all_throttled)
-    if not order:
-        return [_page_error(u, _ALL_PAID_MSG) for u in urls]
+    def _call(vendor):
+        if vendor not in providers:
+            return _KEYLESS_EXTRACTORS[vendor](list(urls))
+        from tools.context import run_async
+        result = providers[vendor].extract(list(urls), format=format)
+        return run_async(result) if inspect.isawaitable(result) else result
+
+    providers = plugins or {}
+    order, _vendor, results, _exhausted = _walk_ring(name, "extract", _call, _all_throttled, providers)
+    if results is None:
+        return [_page_error(u, "Keyless plugin unavailable" if order else _ALL_PAID_MSG) for u in urls]
     return results

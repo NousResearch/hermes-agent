@@ -78,7 +78,10 @@ class WebSearchProvider(ProviderBase):
         """True when this provider can serve calls WITHOUT credentials (public anonymous
         free tiers such as Exa / Parallel MCP); used only when NO provider is configured or
         keyed. Must never make :meth:`is_available` True, or the legacy preference walk would
-        route keyed users onto a higher-priority backend's free tier. Cheap, no network."""
+        route keyed users onto a higher-priority backend's free tier. An enabled plugin
+        returning True opts into automatic rotation for its supported capabilities when
+        is_available() is False. In that state search/extract must never use credentials.
+        Cheap, no network."""
         return False
 
     def supports_extract(self) -> bool:

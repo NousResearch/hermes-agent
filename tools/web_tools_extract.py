@@ -14,6 +14,7 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from agent.redaction.url import url_carries_secret
+from plugins.web import keyless_mcp
 from tools.tool_backend_helpers import selection_error, selection_exists
 from utils.url_safety import normalize_url_for_request
 from tools.web_tools_rescue import _rescue_eligible, _rescue_extract
@@ -160,9 +161,13 @@ async def _fetch_with_rescue(provider, fetch_urls: list[str], format: Optional[s
     so a batch with one never triggers it. Returns ``(results, rescued)``.
     """
     import inspect
+
+    plugins = keyless_mcp.plugin_turn(provider, "extract")
     timeout = _extract_timeout_seconds()
     try:
-        if inspect.iscoroutinefunction(provider.extract):
+        if plugins:
+            coro = asyncio.to_thread(keyless_mcp.extract_with_failover, provider.name, fetch_urls, plugins=plugins, format=format)
+        elif inspect.iscoroutinefunction(provider.extract):
             coro = provider.extract(fetch_urls, format=format)
         else:  # sync extract() runs in a thread so network I/O never blocks the loop
             coro = asyncio.to_thread(provider.extract, fetch_urls, format=format)
@@ -175,15 +180,15 @@ async def _fetch_with_rescue(provider, fetch_urls: list[str], format: Optional[s
                        provider.name, timeout, len(fetch_urls))
         failed = [_result_entry(u, f"Extract timed out after {timeout:.0f}s via {provider.name}")
                   for u in fetch_urls]
-        if not _rescue_eligible(provider):
+        if plugins or not _rescue_eligible(provider):
             return failed, False
         return await asyncio.to_thread(_rescue_extract, provider.name, fetch_urls, failed), True
     except Exception as exc:
-        if not _rescue_eligible(provider):
+        if plugins or not _rescue_eligible(provider):
             raise
         failed = [_result_entry(u, str(exc)) for u in fetch_urls]
         return await asyncio.to_thread(_rescue_extract, provider.name, fetch_urls, failed), True
-    if _backend_failed_whole_batch(results) and _rescue_eligible(provider):
+    if not plugins and _backend_failed_whole_batch(results) and _rescue_eligible(provider):
         return await asyncio.to_thread(_rescue_extract, provider.name, fetch_urls, results), True
     return results, False
 

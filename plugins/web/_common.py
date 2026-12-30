@@ -145,15 +145,15 @@ def vendor_error_entry(url: str, *, status: Any = None, reason: Any = None, body
 
 # --- Keyless ring hand-off (shared by exa / parallel / keenable) ---------------
 def keyless_search(display: str, name: str, query: str, limit: int, logger: logging.Logger) -> dict[str, Any]:
-    from plugins.web.keyless_mcp import search_with_failover
+    from plugins.web.keyless_mcp import ring_plugins, search_with_failover
     logger.info("%s keyless search: '%s' (limit=%d)", display, query, limit)
-    return search_with_failover(name, query, limit)
+    return search_with_failover(name, query, limit, plugins=ring_plugins(name, "search"))
 
 
 def keyless_extract(display: str, name: str, urls: list[str], logger: logging.Logger) -> list[dict[str, Any]]:
-    from plugins.web.keyless_mcp import extract_with_failover
+    from plugins.web.keyless_mcp import extract_with_failover, ring_plugins
     logger.info("%s keyless extract: %d URL(s)", display, len(urls))
-    return extract_with_failover(name, list(urls))
+    return extract_with_failover(name, list(urls), plugins=ring_plugins(name, "extract"))
 
 
 # --- Guarded execution: interrupt check + uniform failure classification ---

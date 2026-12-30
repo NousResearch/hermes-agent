@@ -28,6 +28,8 @@ def run_command(command: list[str]) -> subprocess.CompletedProcess[str]:
         encoding="utf-8",
         errors="replace",
         check=False,
+        stdin=subprocess.DEVNULL,
+        timeout=180,
     )
 
 
@@ -230,7 +232,7 @@ def main() -> int:
             )
         )
         return 0
-    except Exception as exc:
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 

@@ -23,6 +23,13 @@ interface CatalogDetailSheetProps {
 const EDITABLE = 'input, textarea, [contenteditable="true"]'
 const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), textarea:not(:disabled)'
 
+const OPEN_LAYER = ':is([data-slot="dialog-content"], [data-slot="sheet-content"])[data-state="open"]'
+
+/** The dialog or sheet that opened as this one closed. One that holds the card is only what the catalog
+ *  sits in, such as the New agent dialog. */
+const layerOver = (card: HTMLElement) =>
+  [...document.querySelectorAll<HTMLElement>(OPEN_LAYER)].findLast(layer => !layer.contains(card))
+
 export function CatalogDetailSheet({
   open,
   onOpenChange,
@@ -84,7 +91,12 @@ export function CatalogDetailSheet({
           }
 
           event.preventDefault()
+          const layer = layerOver(trigger)
+          const held = layer?.contains(document.activeElement) ? (document.activeElement as HTMLElement) : layer
           trigger.focus({ preventScroll: true })
+          // An action here opened its own dialog. Entering it from the card makes the card what that dialog
+          // returns focus to; what it already focused keeps focus.
+          held?.focus({ preventScroll: true })
         }}
         onEscapeKeyDown={onEscapeKeyDown}
         onExitComplete={release}

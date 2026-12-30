@@ -840,16 +840,15 @@ async function finishCellEdit(
   input: PreviewInputHandle,
   text: string
 ): Promise<string | null> {
-  let read = await readCellMatch(run, text)
+  // An open editor can look empty, or hold the new text, before the grid
+  // commits it. Read the cell only after that editor is closed.
+  const focus = await readCellFocus(run)
 
-  if (read.ok && !read.match) {
-    const focus = await readCellFocus(run)
-
-    if (focus.editorOpen) {
-      await pressKey(input, 'Enter')
-      read = await readCellMatch(run, text)
-    }
+  if (focus.editorOpen) {
+    await pressKey(input, 'Enter')
   }
+
+  const read = await readCellMatch(run, text)
 
   if (!read.ok) {
     return 'The cell could not be read back after the edit.'

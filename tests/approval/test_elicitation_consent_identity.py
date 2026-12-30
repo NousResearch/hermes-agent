@@ -27,13 +27,13 @@ def ask(monkeypatch):
                         lambda *args: (joined.append(1), follow(*args))[1])
     gate.register_gateway_notify(KEY, prompts.append)
 
-    def start(description, **kwargs):
+    def start(description, question=QUESTION, **kwargs):
         answers = []
 
         def run():
             token = set_current_session_key(KEY)
             try:
-                answers.append(request_elicitation_consent(QUESTION, description, **kwargs))
+                answers.append(request_elicitation_consent(question, description, **kwargs))
             finally:
                 reset_current_session_key(token)
 
@@ -68,9 +68,10 @@ def test_a_wider_answer_to_a_one_call_request_covers_only_that_call(ask, answer)
 
 @pytest.mark.parametrize("first, second", [
     (("Instructions: summarize", {}), ("Instructions: delete the branch", {})),
+    (("same", {}), ("same", {"question": "Subscribe to MCP event 'tag' from server 'git'?"})),
     (("same", {"remember_key": "mcp:git/read"}), ("same", {"remember_key": "mcp:git/write"})),
 ])
-def test_requests_that_differ_only_beside_the_question_each_get_a_card(ask, first, second):
+def test_requests_that_differ_in_one_part_each_get_a_card(ask, first, second):
     ask(first[0], **first[1])
     ask(second[0], **second[1])
     assert len(ask.prompts) == 2 and not ask.joined

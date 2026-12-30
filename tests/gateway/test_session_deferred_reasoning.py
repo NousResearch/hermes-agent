@@ -52,7 +52,7 @@ async def test_levels_picked_during_a_running_turn_apply_to_the_next_turn_in_pic
         from hermes_cli import model_switch
         plain = model_switch.switch_model
         monkeypatch.setattr(model_switch, 'switch_model', lambda **kw: replace(
-            plain(**kw), reasoning_config={'enabled': True, 'effort': 'xhigh'}))
+            plain(**kw), alias_named=True, reasoning_config={'enabled': True, 'effort': 'xhigh'}))
     authority.runner._set_session_reasoning_override = lambda *a: None
     try:
         await authority.submit(owner.actor, Submission('running', ref, {'text': 'RUNNING'}, 'queue'))

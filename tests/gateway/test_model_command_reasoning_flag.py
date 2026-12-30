@@ -61,10 +61,20 @@ async def test_normal_switch_replaces_stale_reasoning(platform, alias_reasoning,
     monkeypatch.setattr(gateway_run, "_load_gateway_config", lambda: {
         "model": {"default": "old"}, "agent": {"reasoning_effort": "low"}})
     runner._set_session_reasoning_override("k", {"enabled": True, "effort": "xhigh"})
-    result = SimpleNamespace(new_model="m", target_provider="nous", reasoning_config=alias_reasoning)
+    result = SimpleNamespace(new_model="m", target_provider="nous", reasoning_config=alias_reasoning, alias_named=True)
     ctx = _ModelSwitchContext(session_key="k", source=None, config_path=None, persist_global=False)
     await runner._commit_model_switch(result, ctx, source=SimpleNamespace(platform=platform))
     assert runner._resolve_session_reasoning_config(session_key="k", model="m") == (
         alias_reasoning if alias_reasoning is not None else {"enabled": True, "effort": "low"})
     assert "applied" not in calls
+
+
+@pytest.mark.asyncio
+async def test_a_plain_model_pick_keeps_the_session_level():
+    runner, _calls = _runner()
+    runner._set_session_reasoning_override("k", {"enabled": True, "effort": "xhigh"})
+    result = SimpleNamespace(new_model="m", target_provider="nous", reasoning_config=None, alias_named=False)
+    ctx = _ModelSwitchContext(session_key="k", source=None, config_path=None, persist_global=False)
+    await runner._commit_model_switch(result, ctx, source=SimpleNamespace(platform=Platform.TELEGRAM))
+    assert runner._resolve_session_reasoning_config(session_key="k", model="m") == {"enabled": True, "effort": "xhigh"}
 

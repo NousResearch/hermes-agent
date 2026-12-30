@@ -16,7 +16,7 @@ from persistence.core.errors import AuthorityRefusal
 logger = logging.getLogger(__name__)
 
 
-def defer_pick(authority, actor, ref, params):
+def defer_pick(authority, actor, ref, params, *, level_last=False):
     """Record *params* (an authorized ``model`` or ``reasoning`` mutation refused only because a turn
     is running).
 
@@ -38,7 +38,7 @@ def defer_pick(authority, actor, ref, params):
     result = authority_persistence(authority).runtime.defer_model_pick(
         authority.epoch, key=key, digest=digest, session_id=ref.session_id, pick=DeferredPick(
             operation=operation, principal_id=actor.subject, request_id=params['request_id'], payload=params['payload'],
-            shown=shown))
+            shown=shown, level_last=level_last))
     return result
 
 
@@ -195,6 +195,8 @@ async def _apply_pick(authority, ref, live):
     # The model writer keeps a separate level in the durable slot until its own commit.
     target_first = ('application_id' in pick and
                     pick.get('reasoning', {}).get('payload', {}).get('effort') == 'persistent')
+    if 'reasoning' in pick and not pick.get('level_older'):
+        pick['level_last'] = True  # kept with the model pick once the level itself is committed
     if 'reasoning' in pick and not target_first:
         raw = await _commit_level(authority, ref, raw, pick, live)
         if raw is None:

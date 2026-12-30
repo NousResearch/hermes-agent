@@ -237,6 +237,7 @@ def _reasoning(repo: Any, session_id: str, payload: Mapping[str, Any], prepared:
         pick.pop("reasoning", None)
         pick.get("payload", {}).pop("reasoning", None)
         if "application_id" in pick:
+            pick["level_last"] = True
             meta[key] = canonical_json(pick)
         else:
             del meta[key]

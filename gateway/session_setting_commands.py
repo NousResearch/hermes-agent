@@ -201,4 +201,5 @@ def defer_local_model_pick(authority, live, result, effort=''):
     if effort:
         payload['reasoning'] = effort  # `--reasoning <level>`: committed in the same selection
     defer_pick(authority, owner, SessionRef(authority.profile_id, sid),
-               {'request_id': 'typed-model:' + uuid.uuid4().hex, 'payload': payload})
+               {'request_id': 'typed-model:' + uuid.uuid4().hex, 'payload': payload},
+               level_last=True)  # *effort* already holds a named alias's own level

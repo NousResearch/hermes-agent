@@ -147,6 +147,12 @@ async def prepare_model(authority, live, payload, prepared, *, alias_effort=True
     # Off-loop: the context-pin check can do cold-start disk I/O.
     frozen['model'] = await asyncio.to_thread(apply_model_selection, frozen.get('model'), result)
     from agent.reasoning_effort import alias_reasoning_level
+    if alias_effort and payload.get('confirm') and 'reasoning' not in payload:
+        # The confirmed resend of a deferred pick: a level chosen while it waited is still the newer one.
+        from gateway.session_persistence import authority_persistence
+        stored = await authority_persistence(authority).aio.runtime.deferred_pick(session_id)
+        waiting = stored.pick if stored is not None else {}
+        alias_effort = not (waiting.get('level_last') and waiting.get('awaiting_confirm') == payload['confirm'])
     if level := payload.get('reasoning') or (alias_reasoning_level(result) if alias_effort else ''):
         # The level picked with the model (else the one its alias bundles) lands in the same commit.
         from gateway.session_policy import pin_reasoning_effort

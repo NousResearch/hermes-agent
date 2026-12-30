@@ -449,7 +449,7 @@ class ModelSwitchResult:
     error_message: str = ""
     warning_message: str = ""
     provider_label: str = ""
-    resolved_via_alias: str = ""; reasoning_config: Optional[dict] = None  # the alias's bundled effort
+    resolved_via_alias: str = ""; alias_named: bool = False; reasoning_config: Optional[dict] = None  # the NAMED alias's effort
     capabilities: Optional[ModelCapabilities] = None
     runtime_capabilities: Optional[dict[str, bool]] = None
     model_info: Optional[ModelInfo] = None
@@ -620,10 +620,9 @@ def parse_model_switch_args(raw: str) -> ModelSwitchRequest:
         errors.append(MODEL_SWITCH_ERR_ONCE_WITH_GLOBAL)
     if parsed.is_once and not parsed.model_input and not parsed.explicit_provider:
         errors.append(MODEL_SWITCH_ERR_ONCE_REQUIRES_TARGET)
-    if parsed.reasoning_effort:
-        from hermes_constants import parse_reasoning_effort
-        if parse_reasoning_effort(parsed.reasoning_effort) is None:
-            errors.append(MODEL_SWITCH_ERR_BAD_REASONING)
+    from hermes_constants import parse_reasoning_effort
+    if parsed.reasoning_effort and parse_reasoning_effort(parsed.reasoning_effort) is None:
+        errors.append(MODEL_SWITCH_ERR_BAD_REASONING)
     if parsed.model_input.strip().lower() == MODEL_SWITCH_RESET_TOKEN and (
             parsed.explicit_provider or parsed.reasoning_effort or parsed.is_global
             or parsed.is_session or parsed.is_once):
@@ -1215,7 +1214,7 @@ class _Switch:
     custom_providers: Optional[list]
     new_model: str = ""
     target_provider: str = ""
-    resolved_alias: str = ""; alias_reasoning: str | bool | None = None
+    resolved_alias: str = ""; alias_named: bool = False; alias_reasoning: str | bool | None = None
     alias_endpoint_applied: bool = False
     provider_label: str = ""
     api_key: str = ""
@@ -1628,11 +1627,12 @@ def _resolve_switch_credentials(st: _Switch) -> Optional[ModelSwitchResult]:
     else:
         _creds_for_current_provider(st)
 
-    # Direct alias override: its exact base_url, and its effort read now (another profile's switch may reload the cache).
+    # Direct alias override: its exact base_url; its effort only when the user named it (a full id reverse-matches too).
     if st.resolved_alias:
         _ensure_direct_aliases()
         da = DIRECT_ALIASES.get(st.resolved_alias)
-        st.alias_reasoning = da.reasoning_effort if da is not None else None
+        if da is not None and st.raw_input.strip().lower() == st.resolved_alias:
+            st.alias_named, st.alias_reasoning = True, da.reasoning_effort
         if da is not None and da.base_url:
             _apply_direct_alias_endpoint(st, da)
             st.alias_endpoint_applied = True
@@ -1788,7 +1788,7 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
         success=True, new_model=st.new_model, target_provider=st.target_provider,
         provider_changed=st.provider_changed, api_key=st.api_key, base_url=st.base_url, api_mode=st.api_mode,
         request_overrides=dict(request_overrides or {}), warning_message=" | ".join(warnings) if warnings else "",
-        provider_label=st.provider_label, resolved_via_alias=st.resolved_alias, capabilities=capabilities,
+        provider_label=st.provider_label, resolved_via_alias=st.resolved_alias, alias_named=st.alias_named, capabilities=capabilities,
         runtime_capabilities={
             k: v for k, v in runtime_capabilities.items() if isinstance(k, str) and isinstance(v, bool)},
         model_info=model_info, is_global=st.is_global, alias_endpoint_applied=st.alias_endpoint_applied)

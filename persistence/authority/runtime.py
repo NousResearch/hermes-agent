@@ -528,18 +528,19 @@ HistoryWrite = ClaimHistory | ImportControl
 
 @dataclass(frozen=True, slots=True)
 class DeferredPick:
-    """A model or reasoning pick refused only because a turn is running, kept for the next turn boundary. ``shown`` is the model a model pick's receipt names instead of the payload's (the configured default a queued reset adopts)."""
+    """A model or reasoning pick refused only because a turn is running, kept for the next turn boundary. ``shown`` is the model a model pick's receipt names instead of the payload's (the configured default a queued reset adopts). ``level_last``: the session's level is already settled, so the effort the model's alias bundles must not replace it."""
 
     operation: Literal["model", "reasoning"]
     principal_id: str
     request_id: str
     payload: Mapping[str, Any]
     shown: str | None = None
+    level_last: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class StoredDeferredPick:
-    """A session's deferred slot: ``pick`` is the stored value decoded (a dict: the model pick's fields, a ``reasoning`` entry, ``awaiting_confirm``), ``stored`` the raw value, the compare token."""
+    """A session's deferred slot: ``pick`` is the stored value decoded (a dict: the model pick's fields, a ``reasoning`` entry, ``level_older`` when the model was picked after it, ``level_last``, ``awaiting_confirm``), ``stored`` the raw value, the compare token."""
 
     pick: Mapping[str, Any]
     stored: str

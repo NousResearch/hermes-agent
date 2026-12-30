@@ -5800,6 +5800,10 @@ export const deOverrides = {
       credentialsHeading: 'Zugangsdaten'
     },
     mcpSetup: {
+      signInGatewayOld: 'Hermes auf dem anderen Rechner ist zu alt, um diese Anmeldung von hier abzuschließen. Aktualisiere es und versuche es erneut.',
+      signInNoAddress: 'Der Rechner, auf dem Hermes läuft, hat keine öffentliche Webadresse, daher kann die Anmeldeseite nicht zu diesem Browser zurückkehren. Setze dort webapp.public_url oder melde dich in Hermes Desktop an.',
+      signInDeclined: 'Die Anmeldung wurde im Browser abgelehnt.',
+      signInTimedOut: 'Die Anmeldung wurde nicht rechtzeitig abgeschlossen.',
       installTitle: 'MCP-Server hinzufügen',
       enableTitle: 'MCP-Server aktivieren',
       authorizeTitle: 'MCP-Server autorisieren',

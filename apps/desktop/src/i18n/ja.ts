@@ -3936,6 +3936,10 @@ export const jaOverrides = {
 
   assistant: {
     mcpSetup: {
+      signInGatewayOld: 'もう一方のマシンの Hermes が古いため、ここからサインインを完了できません。更新してからもう一度お試しください。',
+      signInNoAddress: 'Hermes を実行しているマシンに公開ウェブアドレスがないため、サインインページからこのブラウザに戻れません。そのマシンで webapp.public_url を設定するか、Hermes Desktop からサインインしてください。',
+      signInDeclined: 'ブラウザでサインインが拒否されました。',
+      signInTimedOut: 'サインインが時間内に完了しませんでした。',
       launchCommand: target => `実行: ${target}`,
       launchRemote: target => `接続先: ${target}`,
       updateTitle: 'MCP サーバーを更新',

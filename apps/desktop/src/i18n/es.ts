@@ -5783,6 +5783,10 @@ export const esOverrides = {
       credentialsHeading: 'Credenciales'
     },
     mcpSetup: {
+      signInGatewayOld: 'Hermes en el otro equipo es demasiado antiguo para completar este inicio de sesión desde aquí. Actualízalo e inténtalo de nuevo.',
+      signInNoAddress: 'El equipo que ejecuta Hermes no tiene una dirección web pública, así que la página de inicio de sesión no puede volver a este navegador. Configura allí webapp.public_url o inicia sesión desde Hermes Desktop.',
+      signInDeclined: 'El inicio de sesión se rechazó en el navegador.',
+      signInTimedOut: 'El inicio de sesión no se completó a tiempo.',
       installTitle: 'Añadir servidores MCP',
       enableTitle: 'Activar servidores MCP',
       authorizeTitle: 'Autorizar servidores MCP',

@@ -5807,6 +5807,10 @@ export const frOverrides = {
       credentialsHeading: 'Identifiants'
     },
     mcpSetup: {
+      signInGatewayOld: 'Hermes sur l’autre machine est trop ancien pour terminer cette connexion depuis ici. Mettez-le à jour, puis réessayez.',
+      signInNoAddress: 'La machine qui exécute Hermes n’a pas d’adresse web publique : la page de connexion ne peut pas revenir vers ce navigateur. Définissez-y webapp.public_url, ou connectez-vous depuis Hermes Desktop.',
+      signInDeclined: 'La connexion a été refusée dans le navigateur.',
+      signInTimedOut: 'La connexion n’a pas été terminée à temps.',
       installTitle: 'Ajouter des serveurs MCP',
       enableTitle: 'Activer des serveurs MCP',
       authorizeTitle: 'Autoriser des serveurs MCP',

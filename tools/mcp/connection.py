@@ -25,6 +25,8 @@ from tools.mcp import errors as _errors
 from tools.mcp import events as _events
 from tools.mcp import handlers as _registration
 from tools.mcp import models as _models
+from tools.mcp.windows import connection_route
+from tools.mcp.network_intent import NetworkIntentError, require_network_intent
 from tools.mcp import runtime as _lifecycle
 from tools.mcp import transport as _mcp_config
 from tools.mcp import transport as _transport
@@ -123,7 +125,7 @@ def _header_auth_park_key(identity: Optional[str], config: dict) -> str:
 
 class MCPServerTask:
     _MCP_CONTENT_TYPES = _MCP_CONTENT_TYPES
-    _REMOTE_REBIND_KEYS = ("url", "auth", "oauth", "headers", "transport", "client_cert", "client_key")
+    _REMOTE_REBIND_KEYS = ("url", "auth", "oauth", "headers", "transport", "client_cert", "client_key", "network")
 
     def __init__(self, name: str):
         self.name = name
@@ -652,6 +654,11 @@ class MCPServerTask:
 
     async def _prepare_run(self, config: dict) -> bool:
         self._config = config
+        try:
+            require_network_intent(config)
+        except NetworkIntentError as exc:
+            self._publish_error(exc)
+            return False
         self.tool_timeout = _resolve_tool_timeout(config)
         self._auth_type = (config.get("auth") or "").lower().strip()
         self._single_instance = bool(config.get("single_instance"))
@@ -692,14 +699,15 @@ class MCPServerTask:
                 and not self._ready.is_set()
                 and self._auth_type != "oauth"
             ):
-                await self._preflight_content_type(
-                    config["url"],
-                    headers=dict(config.get("headers") or {}),
-                    ssl_verify=config.get("ssl_verify", True),
-                    client_cert=_errors._resolve_client_cert(self.name, config),
-                    strict_redirect_headers=bool(config.get("strict_redirect_headers")),
-                )
-        except (_errors.InvalidMcpUrlError, _errors.NonMcpEndpointError) as exc:
+                async with connection_route(config):
+                    await self._preflight_content_type(
+                        config["url"],
+                        headers=dict(config.get("headers") or {}),
+                        ssl_verify=config.get("ssl_verify", True),
+                        client_cert=_errors._resolve_client_cert(self.name, config),
+                        strict_redirect_headers=bool(config.get("strict_redirect_headers")),
+                    )
+        except (_errors.InvalidMcpUrlError, _errors.NonMcpEndpointError, NetworkIntentError, OSError) as exc:
             logger.warning("%s", exc)
             self._publish_error(exc)
             return False
@@ -715,7 +723,8 @@ class MCPServerTask:
             return None
         fresh = (_mcp_config._load_mcp_config() or {}).get(self.name)
         if not isinstance(fresh, dict) or "url" not in fresh or all(
-            fresh.get(k) == config.get(k) for k in self._REMOTE_REBIND_KEYS
+            fresh.get(k, "local" if k == "network" else None) == config.get(k, "local" if k == "network" else None)
+            for k in self._REMOTE_REBIND_KEYS
         ):
             return None
         return fresh
@@ -1435,6 +1444,11 @@ class MCPServerTask:
     async def _run_http(self, config: dict):
         if not _ensure_mcp_sdk():
             raise _sdk_unavailable_error(self.name)
+        require_network_intent(config)
+        async with connection_route(config):
+            return await self._run_routed_http(config)
+
+    async def _run_routed_http(self, config: dict):
         inputs, configured_header_names = _connect_inputs(self.name, config)
         self._resolved_identity = _registration._identity_digest(inputs)
         self._sends_header_credentials = bool(configured_header_names)

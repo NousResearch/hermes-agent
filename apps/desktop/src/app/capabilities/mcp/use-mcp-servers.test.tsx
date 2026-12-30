@@ -2,6 +2,7 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import type { ProfileScope } from '@/hermes'
 import type { McpServers } from '@/lib/mcp-servers'
 import { queryClient } from '@/lib/query-client'
 import { $notifications, clearNotifications } from '@/store/notifications'
@@ -28,7 +29,7 @@ afterEach(() => {
 
 /** A gateway holding `servers`; `result` is a page that loaded before anything else wrote to it. `refusal` is what
  *  its single-server routes answer instead of saving. */
-async function openPage(servers: McpServers, refusal?: string) {
+async function openPage(servers: McpServers, refusal?: string, profile: ProfileScope = 'ops') {
   const disk = { servers }
 
   const api = vi.fn(async ({ path, method, body }) => {
@@ -55,7 +56,7 @@ async function openPage(servers: McpServers, refusal?: string) {
 
   vi.stubGlobal('hermesDesktop', { api })
 
-  const { result } = renderHook(() => useMcpServers({ gateway: null, profile: 'ops' }), {
+  const { result } = renderHook(() => useMcpServers({ gateway: null, profile }), {
     wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   })
 
@@ -204,4 +205,29 @@ it('a retry takes down the earlier notice, whose Sign out would delete the new s
   completeMcpOAuth.mockResolvedValue({ tools: [] })
   await act(() => result.current.authenticate('srv'))
   expect(offers()).toHaveLength(0)
+})
+
+it('a discovered entry is saved only to its exact consented local owner', async () => {
+  const local = { connectionId: 'local', profile: 'ops' } as const
+  const { api, disk, result } = await openPage({}, undefined, local)
+  const entry = { command: 'uvx', args: ['fixture-package'], tools: { include: [], resources: false, prompts: false }, connect_timeout: 1.5, timeout: 2 }
+  await act(async () => {
+    expect(await result.current.addServerEntry('fixture', entry, { connectionId: 'local', profile: 'other' })).toBe(false)
+  })
+  expect(disk.servers).toEqual({})
+  expect(api.mock.calls.some(([request]) => request.method === 'PUT')).toBe(false)
+  await act(async () => {
+    expect(await result.current.addServerEntry('fixture', entry, local)).toBe(true)
+  })
+  expect(disk.servers).toEqual({ fixture: entry })
+  expect(api).toHaveBeenCalledWith(expect.objectContaining({ method: 'PUT', connectionId: 'local', profile: 'ops' }))
+})
+
+it('a remote fresh config cannot accept a candidate approved for a local owner', async () => {
+  const { api, disk, result } = await openPage({}, undefined, { connectionId: 'remote-fixture', profile: 'ops' })
+  await act(async () => {
+    expect(await result.current.addServerEntry('fixture', { command: 'uvx' }, { connectionId: 'local', profile: 'ops' })).toBe(false)
+  })
+  expect(disk.servers).toEqual({})
+  expect(api.mock.calls.some(([request]) => request.method === 'PUT')).toBe(false)
 })

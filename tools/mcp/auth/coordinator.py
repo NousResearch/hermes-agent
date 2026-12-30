@@ -1306,7 +1306,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                 return True, None
             return (True, asm) if asm else (False, None)
 
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        from tools.mcp.windows import oauth_options
+        async with httpx.AsyncClient(timeout=10.0, **oauth_options(httpx, server_url)) as client:
             prm_urls = build_protected_resource_metadata_discovery_urls(None, server_url)
             prm = await _first_valid(prm_urls, "PRM", _parse_prm)
             if prm:

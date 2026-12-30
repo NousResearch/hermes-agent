@@ -7,6 +7,12 @@ import { freshProbe, PROBE_TTL_MS, probeCache, probeKey } from './mcp-probe-cach
 const result = (over: Partial<McpTestResult> = {}): McpTestResult => ({ ok: true, tools: [], ...over })
 
 describe('probeKey', () => {
+  it('keeps omitted and local identity equal, invalidates the Windows intent', () => {
+    const cfg = { url: 'http://localhost:8765/sse' }
+    expect(probeKey('editor', cfg, 'profile')).toBe(probeKey('editor', { ...cfg, network: 'local' }, 'profile'))
+    expect(probeKey('editor', cfg, 'profile')).not.toBe(probeKey('editor', { ...cfg, network: 'windows' }, 'profile'))
+  })
+
   it('scopes by profile, name, and connection-relevant config', () => {
     const server = { url: 'https://api.githubcopilot.com/mcp/' }
     expect(probeKey('github', server, 'default')).not.toBe(probeKey('github', server, 'work'))

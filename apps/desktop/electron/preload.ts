@@ -458,6 +458,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   },
   readFileText: (filePath, options) => ipcRenderer.invoke('hermes:readFileText', filePath, options),
   readPluginSource: (filePath: string) => ipcRenderer.invoke('hermes:readPluginSource', filePath),
+  discoverLocalMcp: request => ipcRenderer.invoke('hermes:mcp:discover-local', request),
   selectPaths: options => ipcRenderer.invoke('hermes:selectPaths', options),
   selectSavePath: options => ipcRenderer.invoke('hermes:selectSavePath', options),
   saveTextFileAs: request => ipcRenderer.invoke('hermes:saveTextFileAs', request),

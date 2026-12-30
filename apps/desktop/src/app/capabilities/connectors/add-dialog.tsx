@@ -2,7 +2,8 @@ import { useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
-import type { ProfileScope } from '@/hermes'
+import { peekConfigReadOrigin, type ProfileScope } from '@/hermes'
+import type { LocalMcpDiscoveryTarget } from '../../../../electron/mcp-source-types'
 import { useI18n } from '@/i18n'
 import { notifyError } from '@/store/notifications'
 
@@ -26,6 +27,21 @@ export function AddServerDialog({ controller, onOpenChange, open, profile }: Add
   const [draft, setDraft] = useState<AddServerDraft>(EMPTY_ADD_DRAFT)
   const [raw, setRaw] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [discoveredFor, setDiscoveredFor] = useState<LocalMcpDiscoveryTarget | null>(null)
+
+  // Explicit local pins, or a config read carrying a fully resolved local
+  // owner, can be used. Unpinned/unknown route reads never grant discovery.
+  const readOwner = peekConfigReadOrigin(controller.config)
+  const explicitScope = profile && typeof profile === 'object' ? profile : null
+  const localProfile = explicitScope
+    ? explicitScope.connectionId === 'local' && explicitScope.profile
+      ? explicitScope.profile
+      : null
+    : readOwner?.connectionId === 'local' && readOwner.profile
+      ? readOwner.profile
+      : null
+  const discoveryTarget: LocalMcpDiscoveryTarget | undefined =
+    localProfile && !controller.profilePending ? { connectionId: 'local', profile: localProfile } : undefined
 
   const name = draft.name.trim()
   const nameTaken = name !== '' && name in controller.servers
@@ -39,6 +55,7 @@ export function AddServerDialog({ controller, onOpenChange, open, profile }: Add
   const close = () => {
     discardRawDraft()
     setDraft(EMPTY_ADD_DRAFT)
+    setDiscoveredFor(null)
     setRaw(false)
     onOpenChange(false)
   }
@@ -57,12 +74,15 @@ export function AddServerDialog({ controller, onOpenChange, open, profile }: Add
     setSaving(true)
 
     try {
-      if (!(await controller.addServerEntry(name, entryOfDraft(draft)))) {
+      const saved = discoveredFor
+        ? await controller.addServerEntry(name, entryOfDraft(draft), discoveredFor)
+        : await controller.addServerEntry(name, entryOfDraft(draft))
+      if (!saved) {
         return
       }
 
-      if (draft.transport === 'http' && draft.auth === 'bearer' && draft.bearer.trim() !== '') {
-        await setMcpBearerToken(profile, name, draft.bearer.trim())
+      if (draft.transport !== 'stdio' && draft.auth === 'bearer' && draft.bearer.trim() !== '') {
+        await setMcpBearerToken(discoveredFor ?? profile, name, draft.bearer.trim())
         controller.refetchConfig()
       }
 
@@ -94,7 +114,16 @@ export function AddServerDialog({ controller, onOpenChange, open, profile }: Add
           </div>
         ) : (
           <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-            <AddServerForm draft={draft} nameTaken={nameTaken} onChange={setDraft} />
+            <AddServerForm
+              discoveryTarget={discoveryTarget}
+              draft={draft}
+              nameTaken={nameTaken}
+              onChange={setDraft}
+              onDiscoveryFill={(next, target) => {
+                setDiscoveredFor(target)
+                setDraft(next)
+              }}
+            />
           </div>
         )}
 

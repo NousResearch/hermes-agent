@@ -66,6 +66,8 @@ def start_flow(
     ``url_timeout`` for the authorization URL. With ``client_redirect_uri`` (invalid values
     raise ``ValueError``) no gateway-side listener is bound."""
     from tools.mcp.auth.flows import DashboardOAuthFlow
+    from tools.mcp.network_intent import require_network_intent
+    require_network_intent(cfg)
     if client_redirect_uri is not None:
         client_redirect_uri = _validate_client_redirect_uri(client_redirect_uri)
     cutoff = time.time() - _SESSION_TTL_SECONDS

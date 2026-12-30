@@ -185,6 +185,8 @@ def _owner_secret_scope():
 async def _connect_server(name: str, config: dict) -> _conn.MCPServerTask:
     """Create an MCPServerTask, start it, return once ready (tear down with ``server.shutdown()``
     on the same loop). Raises on bad config, missing HTTP support or connect failure."""
+    from tools.mcp.network_intent import require_network_intent
+    require_network_intent(config)
     server = _conn.MCPServerTask(name)
     claim = _models._connect_server_claim.get()
     if claim is not None:
@@ -467,8 +469,9 @@ def _register_lazy_from_cache(new_servers: dict[str, dict]) -> tuple[dict[str, d
         from tools.mcp.schema import config_fingerprint, get_cached_entry
     except Exception:  # pragma: no cover - cache module missing
         return eager_servers, 0, 0
+    from tools.mcp.network_intent import network_intent_error
     for name, cfg in new_servers.items():
-        if not _resolve_server_lazy(name, cfg):
+        if network_intent_error(cfg) or not _resolve_server_lazy(name, cfg):
             continue
         entry = get_cached_entry(name, config_fingerprint(cfg))
         if not entry:

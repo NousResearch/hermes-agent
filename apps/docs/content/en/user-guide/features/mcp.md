@@ -265,6 +265,47 @@ A server with `headers` and no `auth: oauth` authenticates with those headers on
 
 HTTP and SSE servers honor the standard proxy settings: `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` (a `socks://` alias is normalized to `socks5://`, and a value without a scheme such as `proxy.corp:3128` is read as `http://proxy.corp:3128`, as `curl` reads it), then the OS proxy (Windows registry, macOS system settings), with `NO_PROXY` hosts — including CIDR ranges and `*.example.com` patterns — connecting directly.
 
+### MCP servers on the Windows host of a WSL installation
+
+For a Windows loopback server under WSL NAT, choose **Windows** under Network in
+Desktop, or run `hermes mcp add editor --url http://localhost:8765/sse --transport sse --network windows`.
+Use the server's actual path. For Streamable HTTP omit `transport`.
+
+```yaml
+mcp_servers:
+  editor:
+    url: "http://localhost:8765/sse"
+    transport: sse
+    network: windows
+```
+
+- Omitted or `local` (Backend) always uses the backend network, including WSL mirrored networking.
+- `windows` requires a static loopback HTTP(S) URL. Native Windows connects directly.
+  WSL uses Windows interop and powershell.exe to forward the selected origin
+  over a private Unix socket without publishing a TCP listener. The original
+  URL, Host and TLS name stay intact. Other backends reject this selection.
+- Explicit `auto` tries local TCP first for loopback in WSL. Only an unavailable
+  local listener selects Windows. An authentication or protocol failure does
+  not retry credentials in another namespace. Prefer an explicit choice when
+  the same port may be occupied on both systems.
+
+### Finding tools on a known MCP server
+
+When Tool Search is enabled, use the exact configured server name in the
+existing `tool_search` call. For example, with a server named `editor`:
+
+```json
+{"server": "editor", "queries": []}
+```
+
+This lists the tools already available in the current execution context, in
+pages of up to ten. Follow `next_offset` in the result only when needed.
+For a particular task, use `"queries": ["read scene"]` instead to search only
+that server. Returned tools include their full schemas when they fit the
+response budget. Where a schema is omitted, use the existing `tool_describe`
+with the exact name. It never searches other server configurations, connects
+new servers, or bypasses the selected toolsets and tool filters.
+
 ### OAuth-authenticated HTTP servers
 
 Most hosted MCP servers (Cloudflare, Linear, Sentry, Atlassian, Asana, Figma, Stripe, …) require OAuth 2.1 instead of a static bearer token. Set `auth: oauth` and Hermes handles discovery, client identification, PKCE, token exchange, refresh, and step-up auth via the MCP Python SDK.
@@ -417,6 +458,44 @@ mcp_servers:
 - `value_from: profile` sends the active Hermes agent name, resolved once at connect time — useful when multiple agents on one machine talk to the same server and it needs to tell them apart.
 
 An explicit entry in the server's `headers` mapping with the same name (any casing) always wins; the identity header never overrides your own header config. Invalid `identity_header` blocks are warned about and ignored — they never block the server from connecting. On stdio servers the key is ignored with a warning (stdio transports have no headers).
+
+## Reuse local MCP configurations in Desktop
+
+In the local profile's Add MCP server dialog, **Find MCP servers** previews
+supported entries from a selected client or configuration. The native consent
+dialog identifies the destination local profile. Cursor and Claude Desktop use
+their known dedicated MCP settings; for Claude Code, Codex, or another Hermes
+profile, select the appropriate configuration file yourself. Review an individual
+entry and choose Save to add it through the ordinary profile setup flow.
+Unrepresentable permissions, unsupported commands, or credential-bearing
+entries are skipped rather than copied. A selected Hermes profile YAML or JSON
+file preserves supported literal tool filters, utility options, and explicit
+timeouts. It does not import profile identity, unrelated settings, or secrets.
+
+In bundled Desktop, choose **Running MCP processes** to find listeners without
+a configuration file. With your approval, Hermes matches MCP executable or
+module names owned by your account to live loopback TCP listeners. It uses
+a declared port or a single unambiguous listener port. Review the inferred
+`/mcp` or `/sse` URL before saving. A listening process does not confirm a
+successful MCP handshake. No connection is opened during preview. Processes
+with generic names or inaccessible metadata may be missed.
+
+A local service producer can hand its owner a plain JSON advertisement:
+
+```json
+{
+  "kind": "mcp-local-advertisements-v1",
+  "endpoints": {
+    "example": { "url": "http://localhost:1234/mcp" }
+  }
+}
+```
+
+Choose **Advertised local endpoints (unverified JSON)** to review that file.
+This is only the producer's declared metadata, not proof the endpoint is
+running. The preview does not contact the advertised address, start programs,
+scan local ports, or activate a server. Save is an explicit ordinary setup
+action, subject to the same current profile and transport checks.
 
 ## Basic configuration reference
 

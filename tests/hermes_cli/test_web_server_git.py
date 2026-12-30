@@ -222,6 +222,49 @@ def test_revert_works_in_a_repository_that_has_no_commits_yet(client, tmp_path):
     assert not (root / "new.txt").exists()
 
 
+def test_revert_removes_force_added_ignored_files_without_touching_other_ignored_files(client, repo):
+    (repo / ".gitignore").write_text("*.ignored\n", encoding="utf-8")
+    _git(repo, "add", ".gitignore")
+    _git(repo, "commit", "-qm", "add gitignore")
+
+    (repo / "keep.ignored").write_text("keep\n", encoding="utf-8")
+    (repo / "single.ignored").write_text("drop-one\n", encoding="utf-8")
+    _git(repo, "add", "-f", "single.ignored")
+
+    client.post("/api/git/review/revert", json={"path": str(repo), "file": "single.ignored"}).raise_for_status()
+    assert not (repo / "single.ignored").exists()
+    assert (repo / "keep.ignored").exists()
+
+    (repo / "bulk.ignored").write_text("drop-all\n", encoding="utf-8")
+    _git(repo, "add", "-f", "bulk.ignored")
+
+    client.post("/api/git/review/revert", json={"path": str(repo), "file": None}).raise_for_status()
+    assert not (repo / "bulk.ignored").exists()
+    assert (repo / "keep.ignored").exists()
+
+
+def test_revert_surfaces_ls_files_lookup_failure_instead_of_skipping_checkout(client, repo, monkeypatch):
+    from hermes_cli import web_git
+
+    real_git_ok = web_git._git_ok
+    calls = 0
+
+    def fail_second_ls_files(cwd, args):
+        nonlocal calls
+        if args and args[0] == "ls-files":
+            calls += 1
+            if calls == 2:
+                raise RuntimeError("ls-files lookup timed out")
+        return real_git_ok(cwd, args)
+
+    monkeypatch.setattr(web_git, "_git_ok", fail_second_ls_files)
+
+    refused = client.post("/api/git/review/revert", json={"path": str(repo), "file": "a.txt"})
+    assert refused.status_code == 400
+    assert "ls-files lookup timed out" in refused.json()["detail"]
+    assert (Path(repo) / "a.txt").read_text(encoding="utf-8") == "one\ntwo\nthree\n"
+
+
 def test_revert_reports_a_git_failure_instead_of_succeeding(client, repo):
     (Path(repo) / ".git" / "index.lock").write_text("", encoding="utf-8")
 

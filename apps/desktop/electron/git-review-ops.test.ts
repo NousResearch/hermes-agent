@@ -1150,6 +1150,33 @@ test('revert works in a repository that has no commits yet', async () => {
   assert.ok(!fs.existsSync(path.join(dir, 'new.txt')))
 })
 
+test('revert removes force-added ignored files while keeping unrelated ignored files', async () => {
+  const dir = makeRepo()
+
+  fs.writeFileSync(path.join(dir, '.gitignore'), '*.ignored\n')
+  execFileSync('git', ['add', '.gitignore'], { cwd: dir })
+  execFileSync('git', ['commit', '-qm', 'add gitignore'], { cwd: dir })
+
+  fs.writeFileSync(path.join(dir, 'keep.ignored'), 'keep\n')
+  fs.writeFileSync(path.join(dir, 'single.ignored'), 'drop-one\n')
+  execFileSync('git', ['add', '-f', 'single.ignored'], { cwd: dir })
+
+  await reviewRevert(dir, 'single.ignored', 'git')
+
+  assert.deepEqual(revertStatus(dir), [])
+  assert.ok(!fs.existsSync(path.join(dir, 'single.ignored')))
+  assert.ok(fs.existsSync(path.join(dir, 'keep.ignored')))
+
+  fs.writeFileSync(path.join(dir, 'bulk.ignored'), 'drop-all\n')
+  execFileSync('git', ['add', '-f', 'bulk.ignored'], { cwd: dir })
+
+  await reviewRevert(dir, null, 'git')
+
+  assert.deepEqual(revertStatus(dir), [])
+  assert.ok(!fs.existsSync(path.join(dir, 'bulk.ignored')))
+  assert.ok(fs.existsSync(path.join(dir, 'keep.ignored')))
+})
+
 test('revert rejects instead of reporting success when git cannot write the index', async () => {
   const dir = makeRepo()
 

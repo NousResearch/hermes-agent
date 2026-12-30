@@ -594,6 +594,8 @@ async function reviewRevert(repoPath, filePath, gitBin) {
   const git = gitFor(cwd, requireGit(gitBin))
   const target = ['--', filePath ? literalPathspec(filePath) : '.']
 
+  const stagedBefore = (await git.raw(['ls-files', '-z', ...target])).split('\0').filter(Boolean)
+
   // Unstage first: `checkout` cannot restore a staged new file (it is not in
   // HEAD) and `clean` skips whatever the index holds, so reverting one did
   // nothing. A repository without commits just ends with an empty index.
@@ -601,11 +603,23 @@ async function reviewRevert(repoPath, filePath, gitBin) {
 
   // Only paths the index now holds (i.e. HEAD has) can be restored; a new file
   // is left for `clean` to remove. Every failure rejects so the pane can toast.
-  if ((await git.raw(['ls-files', ...target])).trim()) {
+  const trackedAfter = (await git.raw(['ls-files', '-z', ...target])).split('\0').filter(Boolean)
+
+  if (trackedAfter.length > 0) {
     await git.raw(['checkout', 'HEAD', ...target])
   }
 
   await git.raw(['clean', '-fd', ...target])
+
+  // A force-added (`git add -f`) staged new file matches `.gitignore`, so plain
+  // `clean -fd` leaves it on disk after reset. Remove only those exact staged
+  // additions without touching unrelated ignored files.
+  const trackedSet = new Set(trackedAfter)
+  const stagedAdditions = stagedBefore.filter(entry => !trackedSet.has(entry))
+
+  if (stagedAdditions.length > 0) {
+    await git.raw(['clean', '-fdx', '--', ...stagedAdditions.map(literalPathspec)])
+  }
 
   return { ok: true }
 }

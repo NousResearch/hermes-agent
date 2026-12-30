@@ -99,11 +99,12 @@ def _git_line(cwd: str, args: list[str], *, run: _GitRunner = _git) -> str:
     return _git_out(cwd, args, run=run).strip()
 
 
-def _git_ok(cwd: str, args: list[str]) -> None:
-    """Run a git mutation, raising RuntimeError with stderr on failure."""
-    code, _, err = _git_write(cwd, args)
+def _git_ok(cwd: str, args: list[str]) -> str:
+    """Run a git command, raising RuntimeError with stderr on failure and returning stdout."""
+    code, out, err = _git_write(cwd, args)
     if code != 0:
         raise RuntimeError(err.strip() or f"git {' '.join(args)} failed")
+    return out
 
 
 def _is_dir(cwd: str) -> bool:
@@ -399,15 +400,24 @@ def review_revert(cwd: str, file_path: str | None) -> dict:
         raise RuntimeError("git is not available")
     # Literal: a row named ``a[1].txt`` must never also discard ``a1.txt``.
     target = ["--", f":(literal){file_path}" if file_path else "."]
+    staged_before = [p for p in _git_ok(cwd, ["ls-files", "-z", *target]).split("\0") if p]
     # Unstage first: ``checkout`` cannot restore a staged new file (it is not in HEAD)
     # and ``clean`` skips whatever the index holds, so reverting one did nothing. A
     # repository without commits just ends with an empty index.
     _git_ok(cwd, ["reset", "-q", *target])
     # Only paths the index now holds (i.e. HEAD has) can be restored; a new file is
     # left for ``clean`` to remove. Every failure raises so the pane can toast.
-    if _git_line(cwd, ["ls-files", *target], run=_git_write):
+    tracked_after = [p for p in _git_ok(cwd, ["ls-files", "-z", *target]).split("\0") if p]
+    if tracked_after:
         _git_ok(cwd, ["checkout", "HEAD", *target])
     _git_ok(cwd, ["clean", "-fd", *target])
+    # A force-added (`git add -f`) staged new file matches `.gitignore`, so plain
+    # `clean -fd` leaves it on disk after reset. Remove only those exact staged
+    # additions without touching unrelated ignored files.
+    tracked_set = set(tracked_after)
+    staged_additions = [p for p in staged_before if p not in tracked_set]
+    if staged_additions:
+        _git_ok(cwd, ["clean", "-fdx", "--", *(f":(literal){p}" for p in staged_additions)])
     return {"ok": True}
 
 

@@ -1,16 +1,15 @@
 # Contributor Quick Reference
 
-For occasional contributors and PR authors. Full developer docs: https://hermes-agent.nousresearch.com/docs/developer-guide/
+For occasional contributors and PR authors. Full developer docs: https://hermesagent.com/docs/developer-guide/
 
 ### Project Layout
 
 ```
 hermes-agent/
 ├── run_agent.py          # AIAgent — core conversation loop
-├── model_tools.py        # Tool discovery and dispatch
-├── toolsets.py           # Toolset definitions
 ├── cli.py                # Interactive CLI (HermesCLI)
-├── hermes_state.py       # SQLite session store
+├── persistence/          # Session storage contracts; persistence/sqlite/ is the SQLite store
+├── persistence_assembly.py # open_persistence(): opens a profile's store
 ├── agent/                # Prompt builder, context compression, memory, model routing, credential pooling, skill dispatch
 ├── hermes_cli/           # CLI subcommands, config, setup, commands
 │   ├── commands.py       # Slash command registry (CommandDef)
@@ -22,16 +21,16 @@ hermes-agent/
 │   └── platforms/        # Platform adapters (telegram, discord, etc.)
 ├── cron/                 # Job scheduler
 ├── tests/                # Extensive pytest suite (run via scripts/run_tests.sh)
-└── website/              # Docusaurus docs site
+└── apps/docs/           # Docs site (content/en/ holds the developer guide)
 ```
 
 Config: `~/.hermes/config.yaml` (settings), `~/.hermes/.env` (API keys) — both under `$HERMES_HOME` when it is set.
 
 ### Adding a Tool
 
-Two files. Auto-discovery imports any `tools/*.py` with a top-level
-`registry.register()` call, but a tool is only *exposed* to an agent once
-its name appears in a toolset.
+Three edits. Discovery imports the modules listed in
+`tools/registry.py::_TOOL_MODULES`, and a tool is only *exposed* to an agent
+once its name appears in a toolset.
 
 **1. Create `tools/your_tool.py`:**
 ```python
@@ -55,7 +54,10 @@ registry.register(
 )
 ```
 
-**2. Wire it into a toolset in `toolsets.py`** — add the name to
+**2. Add `"tools.your_tool"` to `_TOOL_MODULES` in `tools/registry.py`.**
+`just check` fails when a tool file is missing from it.
+
+**3. Wire it into a toolset in `tools/toolsets.py`** — add the name to
 `_HERMES_CORE_TOOLS` (every platform) or to a specific toolset.
 
 All handlers must return JSON strings. Use `get_hermes_home()` for paths,
@@ -84,9 +86,9 @@ run_conversation():
 
 ### Testing
 
-Use the canonical runner — it enforces CI-parity (hermetic `env -i`, unset
-credentials, TZ=UTC, per-file subprocess isolation via
-`scripts/run_tests_parallel.py` — no xdist, worker count auto-scaled):
+Use `scripts/run_tests.sh` for CI parity. It clears credentials, sets
+`TZ=UTC`, and runs each test file in a separate subprocess through
+`scripts/run_tests_parallel.py` on every platform. It does not use xdist.
 
 ```bash
 scripts/run_tests.sh                          # full suite
@@ -96,32 +98,27 @@ scripts/run_tests.sh -v --tb=long             # pass-through pytest flags
 ```
 
 - Tests auto-redirect `HERMES_HOME` to temp dirs — never touch real `~/.hermes/`.
-- The script probes `.venv`, then `venv`, then the shared worktree venv.
-- **Windows:** the wrapper is POSIX-only; see `references/windows-quirks.md`
-  for the direct-pytest workaround.
+- Prepare Python through the PM developer workflow before building a test environment.
+- Run `python -m pm.build_env --source . --out .venv --group dev --group test`.
+  The output must not exist. Stop its processes and intentionally remove only
+  that disposable environment before regeneration.
+- The runner probes repository `.venv`, `venv`, and the standard source-install
+  venv before falling back to `HERMES_PYTHON`. Each candidate must contain pytest.
+- **Windows:** run the same wrapper through Git Bash. See `references/windows-quirks.md`.
+- After editing `pyproject.toml`, run `hermes pm lock`, re-source `./activate`, and
+  commit `pyproject.toml` with `uv.lock`.
+  Do not mutate Hermes environments with raw pip or uv commands.
 
-**Cross-platform test guards:** tests using POSIX-only syscalls need a skip marker. Common ones already in the codebase:
-- Symlink creation → `@pytest.mark.skipif(sys.platform == "win32", reason="Symlinks require elevated privileges on Windows")` (see `tests/cron/test_cron_script.py`)
-- POSIX file modes (0o600, etc.) → `@pytest.mark.skipif(sys.platform.startswith("win"), reason="POSIX mode bits not enforced on Windows")` (see `tests/hermes_cli/test_auth_toctou_file_modes.py`)
-- `signal.SIGALRM` → Unix-only (per-test timeouts no longer use it directly; see the win32 timeout-method shim in `tests/conftest.py::pytest_configure`)
-- Live Winsock / Windows-specific regression tests → `@pytest.mark.skipif(sys.platform != "win32", reason="Windows-specific regression")`
-
-**Monkeypatching `sys.platform` is not enough** when the code under test also calls `platform.system()` / `platform.release()` / `platform.mac_ver()`. Those functions re-read the real OS independently, so a test that sets `sys.platform = "linux"` on a Windows runner will still see `platform.system() == "Windows"` and route through the Windows branch. Patch all three together:
-
-```python
-monkeypatch.setattr(sys, "platform", "linux")
-monkeypatch.setattr(platform, "system", lambda: "Linux")
-monkeypatch.setattr(platform, "release", lambda: "6.8.0-generic")
-```
-
-See `tests/agent/test_prompt_builder.py::TestEnvironmentHints` for a worked example.
+Host-specific tests run on the real host. Use one `@pytest.mark.platforms(...)`
+marker per test, such as `@pytest.mark.platforms("windows", arch="arm64")`.
+Do not fake the host by patching `sys.platform` or platform probes.
 
 ### System prompt's execution-environment block
 
 Factual host/backend guidance (OS, `$HOME`, cwd, terminal backend, shell)
 is emitted by `agent/prompt_builder.py::build_environment_hints()`. The key
 invariant for prompt authors: with a **remote** terminal backend
-(`docker, singularity, modal, daytona, ssh, managed_modal`), host info is
+(`docker, modal, daytona, ssh, managed_modal`, plus plugin backends declaring `is_remote`), host info is
 suppressed and *every* file tool runs inside the backend container — the
 prompt must never describe the host the agent can't touch.
 

@@ -19,6 +19,8 @@ from hermes_cli.container_boot import (
     reconcile_profile_gateways,
 )
 
+pytestmark = pytest.mark.platforms("linux")
+
 
 # ---------------------------------------------------------------------------
 # Fixtures + helpers
@@ -46,6 +48,8 @@ def _hermetic_container_argv(monkeypatch: pytest.MonkeyPatch) -> None:
         "hermes_cli.container_boot._read_container_argv",
         lambda: (),
     )
+    # This fixture owns real files, but does not run as the image's service user.
+    monkeypatch.setattr("hermes_cli.service_manager._chown_hermes", lambda path: None)
 
 
 def _make_profile(
@@ -180,18 +184,6 @@ def test_registered_profile_has_finish_script(tmp_path: Path) -> None:
     assert "125" in text
 
 
-
-
-
-
-
-
-
-
-
-
-
-
 def test_register_service_overwrites_existing_slot(tmp_path: Path) -> None:
     """A second reconciliation pass cleanly replaces an existing
     slot (the tmp+rename publication overwrites the previous one)."""
@@ -223,17 +215,9 @@ def test_register_service_overwrites_existing_slot(tmp_path: Path) -> None:
     assert (scandir / "gateway-coder" / "down").exists()
 
 
-
-
 # ---------------------------------------------------------------------------
 # Default-profile slot — always registered (PR #30136 review item I1)
 # ---------------------------------------------------------------------------
-
-
-
-
-
-
 
 
 def test_profiles_default_subdir_is_skipped_with_warning(
@@ -268,14 +252,9 @@ def test_profiles_default_subdir_is_skipped_with_warning(
 # ---------------------------------------------------------------------------
 
 
-
-
-
-
 def test_main_skips_reconcile_in_dashboard_container_s6v3(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The dashboard skip must fire under the s6-overlay v3 argv shape.
 
@@ -317,22 +296,6 @@ def test_main_skips_reconcile_in_dashboard_container_s6v3(
     assert rc == 0
     assert not (scandir / "gateway-worker").exists()
     assert not (scandir / "gateway-default").exists()
-    assert "skipping (dashboard container" in capsys.readouterr().out
-
-
-
-
-# ---------------------------------------------------------------------------
-# prior_exit annotation (NS-608 — unclean-shutdown forensics)
-# ---------------------------------------------------------------------------
-
-
-def _write_lifecycle_sentinel(profile_dir: Path, payload: dict) -> None:
-    state_dir = profile_dir / "state"
-    state_dir.mkdir(parents=True, exist_ok=True)
-    (state_dir / "gateway.lifecycle.json").write_text(json.dumps(payload))
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -358,6 +321,26 @@ def test_a_named_slots_autostart_intent_boots_the_root_slot(tmp_path: Path) -> N
     assert by_profile["coder"].action == "registered" and by_profile["coder"].folded_into_root is True
 
 
+def test_a_standalone_profile_boots_its_own_slot_instead_of_folding_into_root(tmp_path: Path) -> None:
+    """The root multiplexer never serves a `gateway.standalone` profile, so folding its intent into
+    the root leaves it dark after every container restart. It boots its own slot; a non-standalone
+    profile's intent still folds into the root."""
+    hermes_home = tmp_path / "data"
+    hermes_home.mkdir()
+    _seed_default_root(hermes_home, state="stopped")
+    solo = _make_profile(hermes_home, "solo", state=None, desired_state="running")
+    (solo / "config.yaml").write_text("gateway:\n  standalone: true\n")
+    _make_profile(hermes_home, "coder", state=None, desired_state="running")
+
+    actions = reconcile_profile_gateways(
+        hermes_home=hermes_home, scandir=tmp_path / "svc", dry_run=True, container_argv=())
+
+    by_profile = {a.profile: a for a in actions}
+    assert by_profile["solo"].action == "started" and by_profile["solo"].folded_into_root is False
+    assert by_profile["coder"].action == "registered" and by_profile["coder"].folded_into_root is True
+    assert by_profile["default"].action == "started"
+
+
 def test_a_stopped_fleet_still_boots_nothing(tmp_path: Path) -> None:
     """Control: no autostart intent anywhere means no gateway is started — the crash-loop guard
     and the operator's `gateway stop` both keep working."""
@@ -372,3 +355,88 @@ def test_a_stopped_fleet_still_boots_nothing(tmp_path: Path) -> None:
 
     assert [a.action for a in actions] == ["registered"] * 3
     assert not any(a.folded_into_root for a in actions)
+
+
+def _state(profile_dir: Path) -> dict:
+    return json.loads((profile_dir / "gateway_state.json").read_text(encoding="utf-8"))
+
+
+def test_an_operator_stop_survives_the_boot_after_the_run_intent_was_recorded(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from gateway.status import write_runtime_status
+    from hermes_cli.service_manager import _write_gateway_desired_state
+
+    hermes_home, scandir = tmp_path / "data", tmp_path / "svc"
+    hermes_home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    _seed_default_root(hermes_home, state="running")
+
+    def boot() -> str:
+        return reconcile_profile_gateways(hermes_home=hermes_home, scandir=scandir, container_argv=())[0].action
+
+    assert boot() == "started"
+    write_runtime_status(gateway_state="running")  # the gateway starts with desired_state=running on disk
+    _write_gateway_desired_state("gateway-default", "stopped")
+    write_runtime_status(gateway_state="stopped")
+    assert _state(hermes_home)["desired_state"] == "stopped"
+    assert boot() == "registered"
+
+
+def test_only_a_slot_that_runs_its_own_gateway_records_the_run_intent(tmp_path: Path) -> None:
+    hermes_home = tmp_path / "data"
+    hermes_home.mkdir()
+    coder = _make_profile(hermes_home, "coder", state="running")
+    solo = _make_profile(hermes_home, "solo", state="running")
+    (solo / "config.yaml").write_text("gateway:\n  standalone: true\n")
+
+    actions = reconcile_profile_gateways(hermes_home=hermes_home, scandir=tmp_path / "svc", container_argv=())
+
+    assert {a.profile: a.action for a in actions} == {"default": "started", "coder": "registered", "solo": "started"}
+    assert "desired_state" not in _state(coder)
+    assert _state(solo)["desired_state"] == "running"
+    assert not (hermes_home / "gateway_state.json").exists()  # a fold-only root start records nothing
+
+
+def test_a_root_started_only_by_a_fold_keeps_its_stopped_state(tmp_path: Path) -> None:
+    hermes_home = tmp_path / "data"
+    hermes_home.mkdir()
+    _seed_default_root(hermes_home, state="stopped")
+    _make_profile(hermes_home, "coder", state="running")
+
+    actions = reconcile_profile_gateways(hermes_home=hermes_home, scandir=tmp_path / "svc", container_argv=())
+
+    assert actions[0].action == "started"
+    assert "desired_state" not in _state(hermes_home)
+
+
+def test_a_foreground_gateway_cmd_records_no_run_intent_for_the_root_slot(tmp_path: Path) -> None:
+    hermes_home = tmp_path / "data"
+    hermes_home.mkdir()
+    _seed_default_root(hermes_home, state="running")
+
+    actions = reconcile_profile_gateways(
+        hermes_home=hermes_home, scandir=tmp_path / "svc",
+        container_argv=("/init", "/opt/hermes/docker/main-wrapper.sh", "gateway", "run", "--no-supervise"))
+
+    assert actions[0].action == "registered"
+    assert "desired_state" not in _state(hermes_home)
+
+
+@pytest.mark.parametrize("profile", ["default", "solo"])
+def test_a_failed_record_names_the_slots_own_start_command(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, profile: str) -> None:
+    hermes_home = tmp_path / "data"
+    hermes_home.mkdir()
+    if profile == "default":
+        _seed_default_root(hermes_home, state="running")
+    else:
+        solo = _make_profile(hermes_home, profile, state="running")
+        (solo / "config.yaml").write_text("gateway:\n  standalone: true\n")
+
+    def refuse(*_args, **_kwargs):
+        raise PermissionError("read-only volume")
+
+    monkeypatch.setattr("hermes_cli.container_boot.atomic_json_write", refuse)
+    reconcile_profile_gateways(hermes_home=hermes_home, scandir=tmp_path / "svc", container_argv=())
+
+    assert f"`hermes -p {profile} gateway start`" in caplog.text

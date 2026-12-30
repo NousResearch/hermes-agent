@@ -1,48 +1,40 @@
-"""A repeated summary stall escalates to the deterministic fallback summary — #112420.
+"""A repeated summary stall keeps the stalled route in its backoff after the deterministic commit — #112420.
 
-After one stall the host records a stall-class backoff (``_consecutive_timeout_failures`` >= 1). When the
-next attempt stalls again, "continuing without compression" would re-enter the same silent route every
-turn, so the stall retry ladder ends with a deterministic rung: the worker is re-run with the summary LLM
-skipped and compress() commits its static fallback summary through the ordinary lease/fence pipeline.
-A first stall keeps today's behaviour (backoff, LLM retry after it lapses) unless the request is already
-above the model's context window — then nothing can be sent unchanged and the rung runs at once (#114594). A pinned fallback route whose
-summary call fails still commits under the default ``abort_on_summary_failure=false`` — that must not be
-logged as a recovery (#112387 review caveat).
+The stall ladder itself (first stall keeps the transcript, a repeated or over-window stall commits the
+deterministic fallback summary with no further summary call, unchanged-at-deadline workers still take the rung,
+the single-use deterministic pin) is a zero-mock property in
+``tests/agent/compaction/test_compaction_d6b_attempt_storage_properties.py``. This test stays for the backoff the
+cancelled primary worker records from its own thread (``stall_interrupted``): it fires only once the idle window
+elapses, and the production 300 s floor on that window makes it reachable inside a unit budget only with the
+patched timeout resolver below.
 """
 
 from __future__ import annotations
 
-import logging
 import os
-import threading
 import time
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-import agent.conversation_compression as cc
+import agent.compaction.conversation_compression as cc
 from agent.auxiliary_client import AuxiliaryExplicitCancellation
-from agent.context_compressor import SUMMARY_PREFIX, pin_summary_route
-from agent.conversation_compression import CompressionCommitFence, run_compress_context_with_progress_timeout
-from hermes_state import SessionDB
-
-CHAIN_ENTRY = {
-    "provider": "custom", "model": "backup-summarizer", "base_url": "https://fallback.invalid/v1",
-    "api_key": "sk-fallback", "timeout": 0.4,
-}
+from agent.compaction.context_compressor import SUMMARY_PREFIX
+from tests.fixtures.storage_seed import seed_session
+from tests.gateway.fixtures.storage_handles import storage_handle
 
 
 def _make_agent(tmp_path, tag):
-    db = SessionDB(db_path=Path(tmp_path) / f"state-{tag}.db")
+    db = storage_handle(Path(tmp_path) / f"home-{tag}")
     session_id = f"STALL_DETERMINISTIC_{tag}"
-    db.create_session(session_id, source="cli")
+    seed_session(db, session_id, "cli")
     with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
         from run_agent import AIAgent
 
         agent = AIAgent(
             api_key="test-key", base_url="https://openrouter.ai/api/v1", model="test/model", quiet_mode=True,
-            session_db=db, session_id=session_id, skip_context_files=True, skip_memory=True,
+            persistence=db, session_id=session_id, skip_context_files=True, skip_memory=True,
         )
     agent._compression_feasibility_checked = True
     agent.compression_in_place = True
@@ -79,9 +71,22 @@ def _summary_rows(messages):
     return [m for m in messages if isinstance(m.get("content"), str) and m["content"].startswith(SUMMARY_PREFIX)]
 
 
+def _wait_cancelled_workers_settled():
+    """A fence-cancelled worker keeps unwinding after ``_compress_context`` returns and records its
+    ``stall_interrupted`` backoff from its own thread. Its admission slot frees only once it has returned,
+    so a free pool means every late write has landed: the state read next is the state under test."""
+    deadline = time.monotonic() + 30.0
+    while cc._compress_admitted_count and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert cc._compress_admitted_count == 0, "a cancelled compression worker never finished unwinding"
+
+
 @pytest.fixture
 def fast_timeouts(monkeypatch):
-    monkeypatch.setattr(cc, "resolve_context_compression_timeouts", lambda compression_cfg=None: (0.4, 4.0))
+    # The idle window bounds each attempt INCLUDING the deterministic rung's no-LLM compress pass (prompt
+    # rebuild, SQLite commit, malloc_trim), which outran a 0.4 s window on loaded CI runners. 2 s keeps a
+    # stall cheap while leaving that work several times its normal cost.
+    monkeypatch.setattr(cc, "resolve_context_compression_timeouts", lambda compression_cfg=None: (2.0, 20.0))
 
 
 def test_second_consecutive_stall_commits_the_deterministic_fallback_summary(tmp_path, fast_timeouts):
@@ -92,7 +97,7 @@ def test_second_consecutive_stall_commits_the_deterministic_fallback_summary(tmp
     compressor = agent.context_compressor
     calls = []
     live = _transcript()
-    with patch("agent.context_compressor.call_llm", side_effect=_stalling_call_llm(compressor, calls)), \
+    with patch("agent.compaction.context_compressor.call_llm", side_effect=_stalling_call_llm(compressor, calls)), \
             patch("agent.auxiliary_client._get_auxiliary_task_config", return_value={"fallback_chain": []}):
         first, _ = agent._compress_context(live, "sys", approx_tokens=50_000)
         assert first is live, "a first stall keeps the transcript and only arms the backoff"
@@ -101,25 +106,17 @@ def test_second_consecutive_stall_commits_the_deterministic_fallback_summary(tmp
         assert calls == ["primary"], "no deterministic rung on the FIRST stall: the LLM route gets its backoff retry"
 
         # The backoff lapses; the still-oversized context re-triggers compression (the reporter's next turn).
-        # The host arms this cooldown synchronously, but the fence-cancelled worker keeps unwinding after
-        # ``_compress_context`` has returned and may re-arm it from its own thread — a legitimate late write,
-        # not a result under test. Clear and retry until an attempt actually runs rather than racing it, so
-        # the assertions below depend only on the synchronous arm.
-        second = live
-        for _ in range(5):
-            # Re-assert the state this phase tests — one stall already on the record (line above) — and
-            # clear the lapsed backoff. Pinning the counter also stops a retry from ACCUMULATING stall
-            # history, which would let a regression that makes escalation harder (e.g. a threshold of 3)
-            # satisfy itself on a later iteration and pass. A refused, or fleetingly degraded, attempt
-            # stays retryable; a regression cannot buy itself green.
-            compressor._consecutive_timeout_failures = 1
-            compressor._summary_failure_cooldown_until = 0.0
-            compressor._session_db.clear_compression_failure_cooldown(compressor._session_id)
-            calls.clear()
-            second, _ = agent._compress_context(live, "sys", approx_tokens=50_000)
-            if second is not live:
-                break
-            time.sleep(0.05)
+        # The first attempt's cancelled worker re-arms the cooldown from its own thread after
+        # ``_compress_context`` returned; clearing before it lands let a cooldown-skipped attempt commit the
+        # static summary with no LLM call at all. Wait it out, then run the second attempt exactly once.
+        _wait_cancelled_workers_settled()
+        # One stall on the record (asserted above), lapsed backoff. Pinning the counter keeps a regression
+        # that makes escalation harder (e.g. a threshold of 3) from satisfying itself.
+        compressor._consecutive_timeout_failures = 1
+        compressor._summary_failure_cooldown_until = 0.0
+        compressor._session_db.messages.clear_compression_cooldown(compressor._session_id)
+        calls.clear()
+        second, _ = agent._compress_context(live, "sys", approx_tokens=50_000)
 
     assert second is not live and len(second) < len(live)
     assert len(_summary_rows(second)) == 1, "the deterministic fallback summary is committed as the handoff"
@@ -127,91 +124,10 @@ def test_second_consecutive_stall_commits_the_deterministic_fallback_summary(tmp
     assert getattr(agent, "_last_compression_timed_out", None) is not True
     # The stalled LLM route stays in its backoff even though the deterministic rung committed. This arm
     # comes from the cancelled PRIMARY worker's `stall_interrupted` record (the deterministic retry path
-    # never reaches `on_timeout`), which normally lands while the retry above runs — hence the read last,
-    # after that work, rather than immediately after the clear.
+    # never reaches `on_timeout`), written from that worker's thread — read it once the worker is done.
+    _wait_cancelled_workers_settled()
     assert compressor._summary_failure_cooldown_until > time.monotonic(), (
         "the stalled LLM route keeps its stall backoff after the deterministic commit"
     )
 
 
-def test_failing_pinned_fallback_route_is_not_logged_as_recovered(tmp_path, fast_timeouts, caplog):
-    """Primary stalls, the fallback_chain route raises: compress() still commits its static fallback
-    summary (abort_on_summary_failure=false), and the host log must say so instead of 'recovered'."""
-    agent = _make_agent(tmp_path, "B")
-    compressor = agent.context_compressor
-    calls = []
-    live = _transcript()
-    caplog.set_level(logging.INFO, logger="agent.conversation_compression")
-    with patch(
-        "agent.context_compressor.call_llm", side_effect=_stalling_call_llm(compressor, calls, fail_when_pinned=True),
-    ), patch("agent.auxiliary_client._get_auxiliary_task_config", return_value={"fallback_chain": [CHAIN_ENTRY]}):
-        out, _ = agent._compress_context(live, "sys", approx_tokens=50_000)
-
-    assert calls == ["primary", "custom"]
-    assert out is not live and len(_summary_rows(out)) == 1
-    records = [r for r in caplog.records if r.name == "agent.conversation_compression"]
-    assert not any("recovered on fallback_chain[0]" in r.getMessage() for r in records)
-    assert any(
-        "committed a deterministic fallback summary on fallback_chain[0]" in r.getMessage()
-        and r.levelno == logging.WARNING
-        for r in records
-    )
-
-
-def test_deterministic_pin_is_consumed_and_a_real_route_is_left_alone():
-    from agent.context_compressor import (
-        DETERMINISTIC_SUMMARY_ROUTE, take_deterministic_summary_pin, take_pinned_summary_route,
-    )
-
-    with pin_summary_route(dict(CHAIN_ENTRY)):
-        assert take_deterministic_summary_pin() is False
-        assert take_pinned_summary_route()["model"] == "backup-summarizer"
-    with pin_summary_route(dict(DETERMINISTIC_SUMMARY_ROUTE)):
-        assert take_deterministic_summary_pin() is True
-        assert take_deterministic_summary_pin() is False, "single use"
-    assert take_deterministic_summary_pin() is False
-
-
-def test_fence_level_retry_ladder_is_unchanged_without_a_prior_timeout():
-    """No agent-level timeout history (fence-level callers, fresh compressors): a stall with no chain still
-    degrades in one attempt — the deterministic rung is escalation, not the default."""
-    attempts = []
-    release = threading.Event()
-
-    def worker(fence: CompressionCommitFence):
-        attempts.append(fence)
-        # Block until the test releases it. The fence must give up on its idle window while the worker is
-        # demonstrably still running; a fixed sleep instead races the idle timer under load.
-        release.wait(10.0)
-        return ([{"role": "assistant", "content": "late"}], "late-prompt")
-
-    original = [{"role": "user", "content": "keep-me"}]
-    try:
-        with patch("agent.auxiliary_client._get_auxiliary_task_config", return_value={"fallback_chain": []}):
-            msgs, prompt = run_compress_context_with_progress_timeout(
-                worker=worker, messages=original, system_prompt_fallback="degraded-prompt",
-                idle_timeout_seconds=0.05, total_ceiling_seconds=2.0, on_timeout=lambda *a: None,
-            )
-        assert msgs is original and prompt == "degraded-prompt"
-        assert len(attempts) == 1
-    finally:
-        release.set()
-
-
-def test_over_window_request_commits_the_deterministic_fallback_on_the_first_stall(tmp_path, fast_timeouts):
-    """A request above the model's context window cannot be sent unchanged, so waiting for a SECOND stall
-    (which on the messaging gateway never comes — the first one auto-reset the session) is a dead end:
-    the deterministic rung runs on the first stall and the transcript is committed (#114594)."""
-    agent = _make_agent(tmp_path, "C")
-    compressor = agent.context_compressor
-    compressor.context_length = 64_000
-    calls = []
-    live = _transcript()
-    with patch("agent.context_compressor.call_llm", side_effect=_stalling_call_llm(compressor, calls)), \
-            patch("agent.auxiliary_client._get_auxiliary_task_config", return_value={"fallback_chain": []}):
-        out, _ = agent._compress_context(live, "sys", approx_tokens=70_000)
-
-    assert calls == ["primary"], "the deterministic rung makes no second summary LLM call"
-    assert out is not live and len(out) < len(live)
-    assert len(_summary_rows(out)) == 1, "the over-window request got a committed deterministic handoff"
-    assert getattr(agent, "_last_compression_timed_out", None) is not True

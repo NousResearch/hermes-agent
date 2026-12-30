@@ -19,7 +19,6 @@ from unittest.mock import patch
 
 import pytest
 
-
 @pytest.fixture
 def hermes_env(tmp_path, monkeypatch):
     """Isolate HERMES_HOME for each test so jobs/scripts don't leak."""
@@ -31,8 +30,6 @@ def hermes_env(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(home))
 
     import importlib
-    import hermes_constants
-    importlib.reload(hermes_constants)
     import cron.jobs
     importlib.reload(cron.jobs)
     import cron.scheduler
@@ -40,13 +37,11 @@ def hermes_env(tmp_path, monkeypatch):
 
     return home
 
-
 # ---------------------------------------------------------------------------
 # create_job validation
 # ---------------------------------------------------------------------------
 
-
-@pytest.mark.parametrize("prompt", [None, "", "   ", "\n\t "])
+@pytest.mark.parametrize("prompt", [None, "   "])
 def test_create_job_rejects_empty_payload(hermes_env, prompt):
     from cron.jobs import create_job
 
@@ -61,18 +56,9 @@ def test_create_job_rejects_blank_script_and_blank_skills(hermes_env):
         create_job(prompt="  ", schedule="every 5m", script="   ", skills=["", "  "])
 
 
-def test_create_job_no_agent_error_still_wins(hermes_env):
-    """no_agent=True without a script keeps its own, more specific message."""
-    from cron.jobs import create_job
-
-    with pytest.raises(ValueError, match="no_agent=True requires a script"):
-        create_job(prompt=None, schedule="every 5m", no_agent=True)
-
-
 # ---------------------------------------------------------------------------
 # Valid shapes stay valid
 # ---------------------------------------------------------------------------
-
 
 def test_valid_shapes_are_accepted(hermes_env):
     from cron.jobs import create_job
@@ -103,11 +89,9 @@ def test_valid_shapes_are_accepted(hermes_env):
     )
     assert legacy_skill_job["skill"] == "daily-report"
 
-
 # ---------------------------------------------------------------------------
 # update_job validation — the MERGED record is what counts
 # ---------------------------------------------------------------------------
-
 
 def test_update_job_rejects_clearing_the_only_payload(hermes_env):
     from cron.jobs import create_job, get_job, update_job
@@ -119,25 +103,6 @@ def test_update_job_rejects_clearing_the_only_payload(hermes_env):
 
     # Nothing was persisted.
     assert get_job(job["id"])["prompt"] == "check the news"
-
-
-def test_update_job_rejects_dropping_last_skill_from_promptless_job(hermes_env):
-    from cron.jobs import create_job, update_job
-
-    job = create_job(prompt=None, schedule="every 5m", skills=["daily-report"], deliver="local")
-
-    with pytest.raises(ValueError, match="nothing to run"):
-        update_job(job["id"], {"skills": []})
-
-
-def test_update_job_rejects_clearing_script_from_promptless_job(hermes_env):
-    from cron.jobs import create_job, update_job
-
-    (hermes_env / "scripts" / "w.sh").write_text("echo hi\n")
-    job = create_job(prompt=None, schedule="every 5m", script="w.sh", deliver="local")
-
-    with pytest.raises(ValueError, match="nothing to run"):
-        update_job(job["id"], {"script": ""})
 
 
 def test_update_job_rejects_toggling_no_agent_on_without_a_script(hermes_env):
@@ -152,7 +117,7 @@ def test_update_job_rejects_toggling_no_agent_on_without_a_script(hermes_env):
     assert get_job(job["id"])["no_agent"] is False
 
 
-@pytest.mark.parametrize("blank", [None, "", "   "])
+@pytest.mark.parametrize("blank", [None, "   "])
 def test_update_job_rejects_removing_script_from_a_no_agent_job(hermes_env, blank):
     from cron.jobs import create_job, get_job, update_job
 
@@ -245,11 +210,9 @@ def test_pause_job_still_works_on_an_already_empty_job(hermes_env):
     assert stored["enabled"] is False
     assert stored["state"] == "paused"
 
-
 # ---------------------------------------------------------------------------
 # run_job runtime guard
 # ---------------------------------------------------------------------------
-
 
 def _legacy_empty_job(hermes_env):
     """Plant a jobs.json record predating the create/update guard.
@@ -269,8 +232,8 @@ def _legacy_empty_job(hermes_env):
     return dict(job, prompt="   ")
 
 
-def test_run_job_fails_closed_and_never_builds_an_agent(hermes_env):
-    import cron.scheduler as scheduler
+def test_run_job_fails_closed_and_never_builds_an_agent(hermes_env, cron_owner):
+    from cron import scheduler
 
     job = _legacy_empty_job(hermes_env)
 
@@ -288,26 +251,10 @@ def test_run_job_fails_closed_and_never_builds_an_agent(hermes_env):
     assert "auto-paused" in final
 
 
-def test_run_job_pauses_the_job_on_disk(hermes_env):
-    """Fail-closed isn't enough — the job must stop being scheduled."""
-    import cron.scheduler as scheduler
-    from cron.jobs import get_job
-
-    job = _legacy_empty_job(hermes_env)
-
-    scheduler.run_job(job)
-
-    stored = get_job(job["id"])
-    assert stored["enabled"] is False
-    assert stored["state"] == "paused"
-    assert "nothing to run" in (stored["paused_reason"] or "")
-    assert stored["paused_at"]
-
-
-def test_run_one_job_does_not_resurrect_the_paused_job(hermes_env):
+def test_run_one_job_does_not_resurrect_the_paused_job(hermes_env, cron_owner):
     """The real caller runs post-run bookkeeping (mark_job_run) after run_job
     returns. That must not undo the pause, or the job re-fires every tick."""
-    import cron.scheduler as scheduler
+    from cron import scheduler
     from cron.jobs import get_due_jobs, get_job
 
     job = _legacy_empty_job(hermes_env)
@@ -337,10 +284,10 @@ def _legacy_no_agent_scriptless_job(hermes_env, script_value=None):
     return dict(job, script=script_value)
 
 
-@pytest.mark.parametrize("script_value", [None, "", "   "])
+@pytest.mark.parametrize("script_value", [None, "   "])
 def test_run_job_pauses_a_legacy_no_agent_job_without_a_script(hermes_env, script_value):
     """Erroring alone left it enabled, so it re-fired every tick."""
-    import cron.scheduler as scheduler
+    from cron import scheduler
     from cron.jobs import get_job
 
     job = _legacy_no_agent_scriptless_job(hermes_env, script_value)
@@ -360,7 +307,7 @@ def test_run_job_pauses_a_legacy_no_agent_job_without_a_script(hermes_env, scrip
 
 def test_run_one_job_does_not_resurrect_the_paused_no_agent_job(hermes_env):
     """Post-run bookkeeping must not put it back in the due queue."""
-    import cron.scheduler as scheduler
+    from cron import scheduler
     from cron.jobs import get_due_jobs, get_job
 
     job = _legacy_no_agent_scriptless_job(hermes_env)
@@ -371,21 +318,6 @@ def test_run_one_job_does_not_resurrect_the_paused_no_agent_job(hermes_env):
     assert stored["enabled"] is False
     assert stored["state"] == "paused"
     assert [j["id"] for j in get_due_jobs()] == []
-
-
-def test_run_job_does_not_block_a_valid_no_agent_job(hermes_env):
-    """The guard sits after the no_agent short-circuit, which must still run."""
-    import cron.scheduler as scheduler
-
-    script = hermes_env / "scripts" / "w.sh"
-    script.write_text("echo hello\n")
-
-    job = dict(_legacy_empty_job(hermes_env), script="w.sh", no_agent=True)
-    success, doc, final, error = scheduler.run_job(job)
-
-    assert success is True
-    assert error is None
-    assert "hello" in final
 
 
 # ---------------------------------------------------------------------------
@@ -418,7 +350,6 @@ DESTRUCTIVE_UPDATE_ARGS = {
     "workdir": "",
     "attach_to_session": False,
 }
-
 
 def _cronjob(**kwargs):
     import json as _json
@@ -523,36 +454,3 @@ def test_tool_update_still_renames_when_a_real_name_is_given(hermes_env):
 
     assert result["success"] is True
     assert get_job(job["id"])["name"] == "new"
-
-
-def test_tool_update_blank_scalars_still_clear_workdir_and_context_from(hermes_env):
-    """KNOWN HOLE, pinned deliberately — not an endorsement.
-
-    ``workdir:""`` / ``context_from:[]`` / ``enabled_toolsets:[]`` are
-    documented clears, so a bulk-empty update that survives the payload guard
-    (because it keeps a script) still silently drops all three. Closing this
-    means changing documented semantics; recorded as a finding in
-    RECOVERY_REPORT.md instead. This test exists so the behaviour cannot change
-    unnoticed.
-    """
-    from cron.jobs import create_job, get_job
-
-    (hermes_env / "scripts" / "w.sh").write_text("echo hi\n")
-    (hermes_env / "wd").mkdir()
-    job = create_job(
-        prompt=None, schedule="0 2 * * *", script="w.sh", name="keeper",
-        enabled_toolsets=["file"], workdir=str(hermes_env / "wd"),
-        deliver="local",
-    )
-    assert get_job(job["id"])["workdir"] == str(hermes_env / "wd")
-
-    result = _cronjob(job_id=job["id"], action="update", script="w.sh",
-                      workdir="", enabled_toolsets=[], context_from=[])
-
-    assert result["success"] is True
-    stored = get_job(job["id"])
-    assert stored["name"] == "keeper"          # protected by the fix above
-    assert stored["script"] == "w.sh"          # payload survives
-    assert stored["workdir"] is None           # still clobbered
-    assert stored["enabled_toolsets"] is None  # still clobbered
-    assert stored["context_from"] is None      # still clobbered

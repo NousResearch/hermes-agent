@@ -1528,7 +1528,8 @@ class SendResult:
     message_id: Optional[str] = None
     error: Optional[str] = None
     # Adapter-specific metadata. Contracts: raw_response["partial_overflow"] (Telegram edit-overflow partial: the stream
-    # consumer sends the missing tail); raw_response["failure_notice_sent"] (a failed media send already posted a notice).
+    # consumer sends the missing tail); on a failed media send, raw_response["failure_notice_sent"] (the adapter posted a
+    # notice) or ["caption_sent"] (only the caption is in the chat).
     raw_response: Any = None
     retryable: bool = False  # transient connection error — base retries automatically
     retry_after: Optional[float] = None  # server-requested delay (Telegram FloodWait) beats our backoff
@@ -2873,9 +2874,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                                          reply_to=reply_to, metadata=shown_metadata)
         if result is not None:
             return result
-        if caption:
-            await self.send(chat_id, caption, reply_to=reply_to, metadata=metadata)
-        return SendResult(success=False, error=notice)
+        sent = await self.send(chat_id, caption, reply_to=reply_to, metadata=metadata) if caption else None
+        return SendResult(success=False, error=notice, raw_response={"caption_sent": True} if sent and sent.success else None)
 
     def warning_text(self, visible: str, hidden: Optional[str] = "", *, logical_platform=None, chat_id=None, metadata=None) -> Optional[str]:
         """Project mixed content: the diagnostic variant when visible, else the requested remainder.

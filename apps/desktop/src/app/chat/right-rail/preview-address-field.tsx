@@ -24,6 +24,8 @@ import { resolveTypedAddress, type TypedAddress } from './preview-address'
 const MAX_SUGGESTIONS = 6
 
 interface PreviewAddressFieldProps {
+  /** The last load failed, so its address stays, to be corrected. */
+  failed: boolean
   loading: boolean
   /** False in the Webapp, whose frame cannot show the search site. */
   nativeControls: boolean
@@ -37,6 +39,7 @@ interface PreviewAddressFieldProps {
 }
 
 export function PreviewAddressField({
+  failed,
   loading,
   nativeControls,
   onNavigate,
@@ -77,6 +80,13 @@ export function PreviewAddressField({
   // The page moved (or a redirect landed somewhere else entirely), or its load
   // was stopped, so the real address supersedes what we asked for.
   useEffect(() => setPending(null), [stopped, url])
+
+  // Opened again, the page can end on the address it already had.
+  useEffect(() => {
+    if (!loading && !failed) {
+      setPending(null)
+    }
+  }, [failed, loading])
 
   const release = () => {
     setDraft(null)

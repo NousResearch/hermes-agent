@@ -927,7 +927,7 @@ export function PreviewPane({
     try {
       webviewRef.current?.stop?.()
     } catch {
-      return // Not attached yet: its first load has not begun.
+      // Not attached yet: its first load has not begun.
     }
 
     setLoading(false)
@@ -1550,6 +1550,7 @@ export function PreviewPane({
             commentCount={annotate.stack.pins.length}
             consoleOpen={consoleOpen}
             devToolsOpen={devtoolsOpen}
+            failed={Boolean(loadError)}
             loading={loading}
             onBack={goBack}
             onClose={onClose}

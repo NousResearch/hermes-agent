@@ -5,7 +5,10 @@ import { recordRecentPage } from '@/store/browser-recents'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { PreviewBrowserBar } from './preview-browser-bar'
+import { PreviewPane } from './preview-pane'
 import { PreviewStartPage } from './preview-start-page'
+
+vi.mock('./real-profile-consent-dialog', () => ({ RealProfileConsentDialog: () => null }))
 
 const props = {
   canGoBack: false,
@@ -103,6 +106,40 @@ describe('stopping a load', () => {
     expect(field().value).toBe('https://example.com')
 
     view.rerender(<PreviewBrowserBar {...props} />)
+    expect(screen.getByRole('button', { name: 'Reload page' })).toBeTruthy()
+  })
+
+  it('shows the page there once a load ends on the address it already had', () => {
+    const view = render(<PreviewBrowserBar {...props} url="http://127.0.0.1:39177/notes" />)
+    type('localhost:3000/notes')
+    fireEvent.keyDown(field(), { key: 'Enter' })
+    view.rerender(<PreviewBrowserBar {...props} loading url="http://127.0.0.1:39177/notes" />)
+    expect(field().value).toBe('http://localhost:3000/notes')
+
+    view.rerender(<PreviewBrowserBar {...props} url="http://127.0.0.1:39177/notes" />)
+    expect(field().value).toBe('http://127.0.0.1:39177/notes')
+  })
+
+  it('keeps the address of a load that failed, to be corrected', () => {
+    const view = render(<PreviewBrowserBar {...props} />)
+    type('nas.local:8080/notes')
+    fireEvent.keyDown(field(), { key: 'Enter' })
+    view.rerender(<PreviewBrowserBar {...props} loading />)
+    view.rerender(<PreviewBrowserBar {...props} failed />)
+
+    expect(field().value).toBe('http://nas.local:8080/notes')
+  })
+
+  it('ends the progress of a page that is not attached yet', () => {
+    const url = 'https://example.com/one'
+    const view = render(<PreviewPane tabId="early-stop" target={{ kind: 'url', label: 'Preview', source: url, url }} />)
+    Object.assign(view.container.querySelector('webview')!, {
+      stop: () => {
+        throw new Error('The WebView must be attached to the DOM')
+      }
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop loading' }))
     expect(screen.getByRole('button', { name: 'Reload page' })).toBeTruthy()
   })
 

@@ -42,19 +42,27 @@ describe('recentPageUrl', () => {
     ['https://example.com/s?author=ada', 'https://example.com/s?author=ada'],
     ['https://example.com/doc#part-2', 'https://example.com/doc'],
     ['https://example.com/#/board/7', 'https://example.com/#/board/7'],
-    ...['token=x', 'a=1&X-Amz-Signature=x', 'apiKey=x', 'PHPSESSID=x', 'code=x', 'sid=x', 'next=%2Fin%3Ftoken%3Dx',
-      'v=eyJhbGciOiJIUzI1NiJ9.e30.x', 'r=9f86d081884c7d659a2feaa0c55ad015'].map(query => [
-      `https://example.com/p?${query}`,
+    // Only the parameter named like a secret goes.
+    ['https://example.com/p?a=1&X-Amz-Signature=x', 'https://example.com/p?a=1'],
+    ['https://example.com/p?apiKey=x&b=%20c', 'https://example.com/p?b=%20c'],
+    ['https://example.com/p?%73ig=x&a=1', 'https://example.com/p?a=1'],
+    ['https://example.com/p?next=%2Fin%3Fsig%3Dx', 'https://example.com/p'],
+    ...['PHPSESSID', 'code', 'sid', 'ticket', 'keyid'].map(name => [
+      `https://example.com/p?${name}=x`,
       'https://example.com/p'
     ]),
-    ['https://example.com/#/in?token=x', 'https://example.com/'],
+    ['https://example.com/#/board?sig=x&tab=2', 'https://example.com/#/board?tab=2'],
     // An address with a random id is an ordinary page.
     ...[
       'https://docs.example.com/document/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit',
       'https://chat.example.com/c/67f3a1b2-88cc-8003-9d1e-2b7c4f5a6e70',
       'https://notes.example.com/Meeting-Notes-3fc2a613ac1b475d853d6f1be6dd9180',
-      'https://design.example.com/file/AbC123xYz987QwErTy/Login-screens',
       'https://video.example.com/watch?v=dQw4w9WgXcQ',
+      'https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLrAXtmErZgOeiKm4sgNOknGvNjby9efdf',
+      'https://example.com/p?r=9f86d081884c7d659a2feaa0c55ad015',
+      'https://example.com/authors?sort=presets&view=secretary',
+      'https://example.com/#/docs/sessions/overview',
+      'https://app.example.com/signin-oidc',
       'https://git.example.com/o/r/commit/9f86d081884c7d659a2feaa0c55ad015a3bf4f1b',
       'https://shop.example.com/authors/9f86d081884c7d65',
       // A page about such things, without a secret.
@@ -73,7 +81,6 @@ describe('recentPageUrl', () => {
     'about:blank',
     'file:///etc/hosts',
     'https://app.example.com/auth/callback?code=1',
-    'https://app.example.com/signin-oidc',
     'https://app.example.com/?code=1&state=2',
     'https://app.example.com/#access_token=1',
     'https://site.example/reset-password/3fc2a613-ac1b-475d-853d-6f1be6dd9180',
@@ -96,7 +103,33 @@ describe('recentPageUrl', () => {
     'https://site.example/%72eset/3fc2a613-ac1b-475d-853d-6f1be6dd9180',
     'https://site.example/#/reset-password/3fc2a613-ac1b-475d-853d-6f1be6dd9180',
     'https://site.example/#!/invite/x7Kp2QmR9d',
-    // Only an empty form is left without the token.
+    'https://site.example/verify/482913',
+    'https://site.example/invite/AbCdEfGh',
+    'https://design.example.com/file/AbC123xYz987QwErTy/Login-screens',
+    // Neutral names, and the word and the secret in different parts.
+    'https://site.example/reset-password?t=a77fcf9df25fe0d36120aee4',
+    'https://site.example/unsubscribe?u=9f86d081884c7d65',
+    'https://site.example/invite?i=x7Kp2QmR9d',
+    'https://site.example/magic-link?t=QvUaCzR218r95rTPqqvJjP82',
+    'https://site.example/verify?482913',
+    'https://site.example/invite#ABCDEF',
+    'https://site.example/#/reset?t=a77fcf9df25fe0d36120aee4',
+    'https://site.example/#!/invite?i=x7Kp2QmR9d',
+    'https://site.example/reset-password/#/x7Kp2QmR9d',
+    'https://site.example/u/3fc2a613-ac1b-475d-853d-6f1be6dd9180/#/unsubscribe',
+    'https://site.example/#/auth/callback?t=x7Kp2QmR9d',
+    'https://site.example/#/acs?t=x7Kp2QmR9d',
+    // Any encoding, any number of times.
+    'https://site.example/?%61ccess_token=abc',
+    'https://site.example/#%61ccess_token=abc',
+    'https://site.example/?%63ode=1&%73tate=2',
+    'https://site.example/%2572eset%3Ft=abc',
+    'https://site.example/?next=%252Freset%253Ft%253Dabc',
+    'https://site.example/%72eset%ff?t=abc',
+    ...['token=x', 'session=x', 'next=%2Fin%3Ftoken%3Dx', 'v=eyJhbGciOiJIUzI1NiJ9.e30.x'].map(
+      query => `https://example.com/p?${query}`
+    ),
+    'https://example.com/#/in?token=x',
     'https://site.example/reset-password?token=x',
     'https://site.example/login/magic/1?key=fake',
     'not a url'

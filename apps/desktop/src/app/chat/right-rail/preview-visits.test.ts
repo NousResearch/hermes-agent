@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest'
 
+import { originalPageUrl, rememberForward } from '@/lib/preview-origin'
 import { noteAgentTouch, noteTabOpened, noteUserOpen, noteUserTouch } from '@/lib/preview-touch'
 
 import { watchVisitedPages } from './preview-visits'
@@ -46,6 +47,39 @@ describe('watchVisitedPages', () => {
     noteUserTouch('tab')
     land('https://agent.test/four')
     expect(urls()).toEqual(['https://agent.test/four'])
+  })
+
+  it('does not keep an error answer whose anchor the user clicks', () => {
+    noteUserTouch('tab')
+    land('https://a.test/gone', { httpResponseCode: 404 })
+    webview.dispatchEvent(guest('did-navigate-in-page', { url: 'https://a.test/gone#top' }))
+
+    expect(urls()).toEqual([])
+  })
+
+  it('keeps the page the agent had opened once the user opens it too', () => {
+    noteTabOpened('tab', 'https://a.test/')
+    land('https://a.test/')
+    noteUserTouch('tab')
+    land('https://a.test/')
+
+    expect(urls()).toEqual(['https://a.test/'])
+  })
+
+  // The live address is a temporary port; only the remote one can be opened again.
+  it.each([
+    ['http://localhost:3000/notes', 'http://127.0.0.1:39177/notes', 'http://localhost:3000/notes'],
+    ['http://localhost:3000/', 'http://127.0.0.1:39177/list?page=2#/a', 'http://localhost:3000/list?page=2#/a'],
+    ['https://127.0.0.1:8443/', 'http://127.0.0.1:39178/x', 'https://127.0.0.1:8443/x'],
+    ['http://localhost:3000/', 'http://127.0.0.1:39179/reset?t=x7Kp2QmR9d', null],
+    ['http://localhost:3000/', 'http://127.0.0.1:40000/other', 'http://127.0.0.1:40000/other']
+  ])('asked for %s, landed on %s: keeps %s', (asked, live, kept) => {
+    rememberForward(asked, live.includes(':40000') ? 'http://127.0.0.1:39177/' : live)
+    noteUserTouch('tab')
+    land(live)
+
+    expect(urls()).toEqual(kept ? [kept] : [])
+    expect(originalPageUrl('https://example.com/a?b=c#d')).toBe('https://example.com/a?b=c#d')
   })
 
   it('keeps a link the user opened from the app', () => {

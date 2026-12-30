@@ -51,6 +51,8 @@ interface PreviewBrowserBarProps {
   commentCount?: number
   consoleOpen: boolean
   devToolsOpen: boolean
+  /** The last load failed: `url` is not the page the user asked for. */
+  failed?: boolean
   loading: boolean
   onBack: () => void
   /** The pane's Close — the one visible way out of a full-width Browser. */
@@ -95,6 +97,7 @@ export function PreviewBrowserBar({
   commentCount = 0,
   consoleOpen,
   devToolsOpen,
+  failed = false,
   loading,
   nativeControls = true,
   onBack,
@@ -149,6 +152,7 @@ export function PreviewBrowserBar({
         portal={portal}
       />
       <PreviewAddressField
+        failed={failed}
         loading={loading}
         nativeControls={nativeControls}
         onNavigate={onNavigate}

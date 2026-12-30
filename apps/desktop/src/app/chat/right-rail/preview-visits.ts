@@ -3,6 +3,7 @@
  * that really loaded, and only while the user, not the agent, is driving.
  */
 
+import { originalPageUrl } from '@/lib/preview-origin'
 import { notePageInput, userTouchedLast } from '@/lib/preview-touch'
 import { recentPageUrl } from '@/lib/recent-page-url'
 import { recordRecentPage, titleRecentPage } from '@/store/browser-recents'
@@ -10,23 +11,29 @@ import { recordRecentPage, titleRecentPage } from '@/store/browser-recents'
 /** Mirrors `GUEST_USER_INPUT_CHANNEL` in electron/preview-guest-user-input.ts. */
 const USER_INPUT_CHANNEL = 'preview-user-input'
 
-/** Notes each address a tab lands on; `owner` is read then, as it can resolve late. */
+/** Notes each address a tab lands on, an SSH preview by its address on the remote; `owner` is read then, as it can resolve late. */
 export function visitRecorder(tabId: string, owner: () => string) {
   // What the tab last landed on: a reload, or a route set twice, is not another visit.
   let landed: null | string = null
   let kept: null | string = null
+  let failed = false
 
   return {
+    /** Whether the document on screen is an error answer. */
+    failed: () => failed,
     land: (raw: string, title = '') => {
-      const url = recentPageUrl(raw)
+      const url = recentPageUrl(originalPageUrl(raw))
 
-      if (url !== landed) {
+      failed = false
+
+      if (url !== landed || !kept) {
         kept = url && userTouchedLast(tabId) ? recordRecentPage(owner(), url, title) : null
       }
 
       landed = url
     },
     miss: () => {
+      failed = true
       landed = null
       kept = null
     },
@@ -64,7 +71,7 @@ export function watchVisitedPages(webview: VisitedGuest, tabId: string | undefin
     }
   })
   on('did-navigate-in-page', ({ isMainFrame, url }) => {
-    if (isMainFrame !== false) {
+    if (isMainFrame !== false && !visits.failed()) {
       visits.land(String(url ?? ''), webview.getTitle?.())
     }
   })

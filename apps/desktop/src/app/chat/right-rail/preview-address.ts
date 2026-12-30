@@ -1,7 +1,8 @@
 /**
- * What the text in the address field means: an address to open, or words to
- * search for. The rules are a browser's, decided from the text alone plus the
- * hosts this person has already opened (`openedOrigin`).
+ * What the text in the address field means: an address to open, words to search
+ * for, or neither. Only what is plainly words is ever sent to the search site;
+ * the rest opens or is refused. Decided from the text alone, plus the hosts this
+ * person has already opened (`openedOrigin`).
  */
 
 /** The one search site. It cannot be shown in a frame, so the Webapp opens it in a tab. */
@@ -23,24 +24,27 @@ const KNOWN_SCHEME = /^(?:about|blob|chrome|data|devtools|file|ftp|https?|javasc
 // navigation's clothes, and no browser's address bar honors it either.
 const REFUSED = /^(?:view-source:)*(?:data|javascript):/i
 
-// Links another app opens. With `//` any scheme is one (`postgresql://`).
-const APP_SCHEME =
-  /^(?:bitcoin|callto|cid|ethereum|facetime|geo|intent|jdbc|ldap|lightning|magnet|mailto|mid|otpauth|sftp|sips?|skype|sms|ssh|tel|urn|vbscript|webcal|xmpp):\S/i
+/** One word or name: `weather`, `c++`, `3.14`, `rock'n'roll`. */
+const WORD = /^[\p{L}\p{M}\p{N}.'’&+-]*[\p{L}\p{N}][\p{L}\p{M}\p{N}.'’&+-]*$/u
+/** Longer than any word: a key or a token. Scripts written without spaces are not. */
+const TOO_LONG = /[!-~]{46}/
+const MAX_SLASHED = 8
+
+/** Text with a space is a search, unless it holds an address or starts as a path. */
+const NOT_A_SEARCH = /:\/\/|\S@\S|^(?:~|[a-z]:)?[\\/]/i
 
 /**
- * Addresses, paths and sign-ins in any state of repair. When such text cannot
- * be opened it is refused: only words may reach the search site.
+ * Without a space, the only text that may reach the search site: a word, or two
+ * or three short ones joined by a slash (`tcp/ip`, `MM/DD/YYYY`).
  */
-const NOT_WORDS = [
-  /:\/\//,
-  // `//host/path`, and files: `/home/me/x`, `~/x`, `\\nas\share`, `C:\x`.
-  /^(?:~?\/\S|\\\\|[a-z]:[\\/])/i,
-  // `name:password@host`, `name@host:port`.
-  /^[^\s:/?#@]+:\S[^@]*@\S|\S:\S+@|\S@[^\s/]+:\S/,
-  // `host:port/path`, but not `4:3/16:9`.
-  /^[^\s/?#]*[\p{L}.\]][^\s/?#]*:\d{1,5}[/?#]/u,
-  /^\S*\?[^\s=]+=/
-]
+function isWords(text: string): boolean {
+  const pieces = text.replace(/(?:[?!？！؟]+|#)$/, '').split('/')
+
+  return (
+    pieces.every(piece => WORD.test(piece)) &&
+    (pieces.length === 1 ? !TOO_LONG.test(text) : pieces.length < 4 && pieces.every(piece => piece.length <= MAX_SLASHED))
+  )
+}
 
 // Typed names of files, not hosts. None of these is a top-level domain.
 const FILE_NAME = /\.(?:css|csv|exe|gif|html?|jpe?g|jsx?|json|log|pdf|png|svg|toml|tsx?|txt|ya?ml)$/i
@@ -126,27 +130,30 @@ function isPlausibleHost(host: string): boolean {
   return labels.every(isLabel) && (labels.length > 1 ? /^(?:\p{L}{2,}|xn--.+)$/u : /\p{L}/u).test(last)
 }
 
-/** No scheme was typed. Does the text name a place anyway? */
+/** No scheme was typed. Can the text be opened as a place? */
 function looksLikeAddress(text: string, { host, port, rest }: HostParts): boolean {
   const authority = text.slice(0, text.length - rest.length)
   // `?name=value` is never words.
   const located = Boolean(port) || /\?[^\s=]+=/.test(rest)
+  const maybeWords = /\s/.test(text) || isWords(text)
 
-  // `127.1:5173` is a host, `3.14` a number.
-  if (/\s/.test(authority) || !isPlausibleHost(located ? fullHost(host) : host)) {
+  // `@name` and `mailto:` lead to a person. `127.1/x` is a host, `3.14` a number.
+  if (
+    /\s|^(?:@|mailto:)/i.test(authority) ||
+    !isPlausibleHost(located || !maybeWords ? fullHost(host) : host)
+  ) {
     return false
-  }
-
-  // `me@example.com` is a mail address; with a password, port or path it is a sign-in.
-  if (authority.includes('@')) {
-    return located || authority.includes(':') || !/^\??$/.test(rest)
   }
 
   if (located || rest === '/' || host.startsWith('[') || ipv4(host) || /^(?:.+\.)?(?:localhost|local)\.?$/.test(host)) {
     return true
   }
 
-  // `tcp/ip`, `example.com?` and `example.com/a or b` are words; `example.com/a` is a place.
+  if (!maybeWords) {
+    return host.includes('.') || rest !== '' || authority.includes('@')
+  }
+
+  // `node.js`, `example.com?` and `example.com/a or b` are words; `example.com/a` is a place.
   return host.includes('.') && !/\s|^\?$/.test(rest) && (rest !== '' || !FILE_NAME.test(host))
 }
 
@@ -172,10 +179,6 @@ export function normalizePreviewAddress(value: string, openedOrigin?: OpenedOrig
 
   if (KNOWN_SCHEME.test(text)) {
     return parsed(text)
-  }
-
-  if (APP_SCHEME.test(text) && !/^(?!tel:|sms:)[a-z]+:\d{1,5}(?:[/?#]|$)/i.test(text)) {
-    return null
   }
 
   // `//host/path` leaves only the scheme open.
@@ -205,11 +208,11 @@ export function resolveTypedAddress(value: string, openedOrigin?: OpenedOrigin):
     return { search: false, url: address }
   }
 
-  const words = !KNOWN_SCHEME.test(text) && !APP_SCHEME.test(text) && !NOT_WORDS.some(shape => shape.test(text))
-
-  if (!text || refused(text) || !words) {
+  if (refused(text) || KNOWN_SCHEME.test(text)) {
     return null
   }
 
-  return { search: true, url: SEARCH_URL + encodeURIComponent(text) }
+  const search = /\s/.test(text) ? !NOT_A_SEARCH.test(text) : isWords(text)
+
+  return search ? { search, url: SEARCH_URL + encodeURIComponent(text) } : null
 }

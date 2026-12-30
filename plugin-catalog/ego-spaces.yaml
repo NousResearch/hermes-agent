@@ -2,7 +2,7 @@ name: ego-spaces
 title: Ego Spaces
 repo: https://github.com/Vocllum/ego-spaces
 subdir: plugins/ego-spaces
-sha: b133d717d1262c51e88971be7b927956a5e27b78
+sha: da9d1688a6e8b747cc68b767a4e8bec9604fd983
 version: "0.1.0"
 maintainer: Vocllum
 tier: community
@@ -12,13 +12,13 @@ description: >-
   Follow an Ego Lite task in Hermes Desktop, take over the current tab and return it to the agent.
   Runs the local Ego CLI on the backend. Authorized clients can view and control signed-in pages.
   Address-bar searches go to Google. Use a private backend.
-image: https://raw.githubusercontent.com/Vocllum/ego-spaces/b133d717d1262c51e88971be7b927956a5e27b78/plugins/ego-spaces/docs/catalog-card.png
-docs_url: https://github.com/Vocllum/ego-spaces/tree/b133d717d1262c51e88971be7b927956a5e27b78/plugins/ego-spaces
+image: https://raw.githubusercontent.com/Vocllum/ego-spaces/da9d1688a6e8b747cc68b767a4e8bec9604fd983/plugins/ego-spaces/docs/catalog-card.png
+docs_url: https://github.com/Vocllum/ego-spaces/tree/da9d1688a6e8b747cc68b767a4e8bec9604fd983/plugins/ego-spaces
 screenshots:
-  - https://raw.githubusercontent.com/Vocllum/ego-spaces/b133d717d1262c51e88971be7b927956a5e27b78/plugins/ego-spaces/docs/screenshots/03-watch.png
-  - https://raw.githubusercontent.com/Vocllum/ego-spaces/b133d717d1262c51e88971be7b927956a5e27b78/plugins/ego-spaces/docs/screenshots/02-overview.png
-  - https://raw.githubusercontent.com/Vocllum/ego-spaces/b133d717d1262c51e88971be7b927956a5e27b78/plugins/ego-spaces/docs/screenshots/05-dusk.png
-  - https://raw.githubusercontent.com/Vocllum/ego-spaces/b133d717d1262c51e88971be7b927956a5e27b78/plugins/ego-spaces/docs/screenshots/06-returned.png
+  - https://raw.githubusercontent.com/Vocllum/ego-spaces/da9d1688a6e8b747cc68b767a4e8bec9604fd983/plugins/ego-spaces/docs/screenshots/03-watch.png
+  - https://raw.githubusercontent.com/Vocllum/ego-spaces/da9d1688a6e8b747cc68b767a4e8bec9604fd983/plugins/ego-spaces/docs/screenshots/02-overview.png
+  - https://raw.githubusercontent.com/Vocllum/ego-spaces/da9d1688a6e8b747cc68b767a4e8bec9604fd983/plugins/ego-spaces/docs/screenshots/05-dusk.png
+  - https://raw.githubusercontent.com/Vocllum/ego-spaces/da9d1688a6e8b747cc68b767a4e8bec9604fd983/plugins/ego-spaces/docs/screenshots/06-returned.png
 readme: true
 platforms: [linux, macos, windows]
 known_issues:

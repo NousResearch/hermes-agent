@@ -1,4 +1,4 @@
-"""Session-persistent Python kernels for execute_code: one child per (owner, mode,
+"""Session-persistent Python kernels for execute_code: one child per (owner, profile home, mode,
 interpreter, tool-set), one code cell per call, state survives across cwd changes.
 
 Constraints, in order: (1) SAME security envelope as per-call (``_build_child_env``
@@ -41,6 +41,7 @@ from agent import deadline as agent_deadline
 from agent.delegation_context import current_delegation_id, is_delegated_child_context
 from agent.redaction.cut import CONTEXT_CHARS, seal
 from hermes_cli._subprocess_compat import agent_job_prefix
+from hermes_constants import hermes_home_key
 from tools.code_execution_rpc import RpcLog, dispatch_sandbox_call, in_flight_fields, tool_errors_since
 from tools.context import propagate_context_to_thread, script_stop_scope
 from tools.results import truncation_notice
@@ -1227,8 +1228,10 @@ def execute_in_session_kernel(
     session_id: str | None = None, turn_id: str | None = None, conversation_id: str | None = None,
     missing_cwd: str = "",
 ) -> str:
-    """Run one cell in the (owner, mode, python, tools) session kernel. The owner is the
-    session key (``_resolve_owner``), not the per-turn task id, so state survives across turns."""
+    """Run one cell in the (owner, profile, mode, python, tools) session kernel. The owner is the
+    session key (``_resolve_owner``), not the per-turn task id, so state survives across turns. The
+    profile is part of the key because two profiles can hold the same session id (after a restore),
+    and a kernel keeps the variables and the environment of the profile it was started for."""
     # One physical directory for spawn and every cell: a lexical abspath would collapse ``..``
     # after a symlink, which the OS does not.
     child_cwd = os.path.realpath(child_cwd) if child_cwd else ""
@@ -1237,7 +1240,7 @@ def execute_in_session_kernel(
     # executable is NOT realpath'd: venv pythons are symlinks to one shared base interpreter.
     if not os.path.isabs(child_python):
         child_python = os.path.join(child_cwd or os.getcwd(), child_python)
-    key = (_resolve_owner(task_id) or "", mode, child_python, tuple(sorted(sandbox_tools)))
+    key = (_resolve_owner(task_id) or "", hermes_home_key(), mode, child_python, tuple(sorted(sandbox_tools)))
     exec_start = time.monotonic()
     kernel, state_reset = _acquire_kernel(key, reset, pinned=is_delegated_child_context())
     try:

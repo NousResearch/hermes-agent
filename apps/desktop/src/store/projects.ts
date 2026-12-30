@@ -377,7 +377,35 @@ async function activeProjectsContext(profile = projectProfile()): Promise<Active
   return { connectionId, gateway, profile, stampLocal }
 }
 
+// Whose projects the two stores hold. An agent switch kept them until the new agent answered, and a
+// gateway that is busy or restarting does not: the old agent's projects stood under the new one.
+let projectsHeldFor: null | string = null
+let projectTreeHeldFor: null | string = null
+
+const activeAgentKey = () =>
+  JSON.stringify([activeGatewayConnectionId() || 'local', normalizeProfileKey($activeGatewayProfile.get())])
+
+// All profiles shows every agent's projects, so nothing in the stores is out of place there.
+const heldForAnotherAgent = (heldFor: null | string) =>
+  heldFor !== null && heldFor !== activeAgentKey() && !viewingAllProfiles()
+
+function dropOtherAgentsProjects(): void {
+  if (heldForAnotherAgent(projectsHeldFor)) {
+    projectsHeldFor = null
+    $projects.set([])
+    $activeProjectId.set(null)
+  }
+}
+
+function dropOtherAgentsProjectTree(): void {
+  if (heldForAnotherAgent(projectTreeHeldFor)) {
+    projectTreeHeldFor = null
+    $projectTree.set([])
+  }
+}
+
 function applyPayload(payload: ProjectsPayload): void {
+  projectsHeldFor = activeAgentKey()
   $projects.set(payload.projects ?? [])
   $activeProjectId.set(payload.active_id ?? null)
 }
@@ -387,6 +415,7 @@ let projectsRefreshGeneration = 0
 // Pull the full project list + active pointer. Best-effort: a failure (gateway
 // not up yet) leaves the cached atoms intact so the sidebar doesn't flicker.
 export async function refreshProjects(): Promise<void> {
+  dropOtherAgentsProjects()
   const generation = ++projectsRefreshGeneration
   let context: ActiveProjectsContext | null = null
 
@@ -506,6 +535,7 @@ function applyProjectTreePayload(
 ): void {
   const scoped = new Set(res.scoped_session_ids ?? [])
   projectTreeConnectionId = owner.connectionId
+  projectTreeHeldFor = viewingAllProfiles() ? ALL_PROFILES : activeAgentKey()
   // The tree refreshes on every sessions.changed and window focus, and most of
   // those answers are unchanged. Keep unchanged nodes by reference so the
   // entered project doesn't refetch and rebuild on a no-op (#77591).
@@ -603,6 +633,8 @@ async function refreshProjectTreeOn(context: ActiveProjectsContext): Promise<voi
 // sessions + the scoped-session-id set). Best-effort: a failure leaves the
 // cached tree intact so the sidebar doesn't flicker.
 export async function refreshProjectTree(): Promise<void> {
+  dropOtherAgentsProjectTree()
+
   if (viewingAllProfiles()) {
     await refreshProjectTreeAcrossProfiles()
 

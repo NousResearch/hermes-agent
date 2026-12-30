@@ -5,63 +5,68 @@ import { type Command, keymap } from '@codemirror/view'
 // Enough to see a file's habit; a huge or minified file must not slow Edit down.
 const SAMPLE_CHARS = 200_000
 const SAMPLE_LINES = 2_000
-const SPACE_UNITS = [2, 3, 4, 8]
+const UNITS = ['  ', '   ', '    ', '        ', '\t']
 
 const MAKEFILE_RE = /(?:^(?:gnu|bsd)?makefile(?:\.(?:am|in|inc|common|local))?|\.mk|\.mak)$/i
 const YAML_RE = /\.ya?ml$/i
+const PYTHON_RE = /\.py[iw]?$/i
+// Indentation there is layout, not nesting.
+const PROSE_RE = /\.(?:mdx?|markdown|rst|txt)$/i
 
 const DEFAULT_UNITS: readonly (readonly [RegExp, string])[] = [
   [/\.go$|^go\.(?:mod|work)$/i, '\t'],
-  [/\.py[iw]?$/i, '    ']
+  [PYTHON_RE, '    ']
 ]
 
 const baseName = (filePath: string) => filePath.split(/[\\/]/).pop() ?? ''
 
-/** The body of a block comment (` * text`) sits one space past the code, so its width says nothing. */
-const isCommentContinuation = (indent: string, line: string) => indent.length % 2 === 1 && line[indent.length] === '*'
+const COLON_OPENS_RE = /:$/
+const OPENS_RE = /[{[(>:]$|\b(?:begin|do|else|then)$/
+const TRAILING_COMMENT_RE = /\s+(?:#|\/\/).*$/
 
-/** The unit most indented lines of `text` step by, or null when none of them tell. */
-function unitFromText(text: string): null | string {
-  const steps = new Map(SPACE_UNITS.map(unit => [unit, 0]))
-  let previous = 0
-  let spaced = 0
-  let tabbed = 0
-
-  for (const line of text.slice(0, SAMPLE_CHARS).split(/\r\n?|\n/, SAMPLE_LINES)) {
-    const indent = /^[ \t]*/.exec(line)![0]
-
-    if (indent.length === line.length || isCommentContinuation(indent, line)) {
-      continue
-    }
-
-    if (indent.startsWith('\t')) {
-      tabbed += 1
-
-      continue
-    }
-
-    spaced += indent.length > 1 ? 1 : 0
-
-    // Only steps inwards: one step back out can close several levels at once.
-    const step = indent.length - previous
-
-    if (steps.has(step)) {
-      steps.set(step, steps.get(step)! + 1)
-    }
-
-    previous = indent.length
+/** Example code in docstrings and YAML text blocks has its own indentation. */
+function withoutQuotedText(name: string, text: string): string {
+  if (PYTHON_RE.test(name)) {
+    return text.replace(/("""|''')[^]*?\1/g, '')
   }
 
-  if (tabbed > spaced) {
-    return '\t'
-  }
-
-  const best = SPACE_UNITS.reduce((a, b) => (steps.get(b)! > steps.get(a)! ? b : a))
-
-  return spaced > tabbed && steps.get(best) ? ' '.repeat(best) : null
+  // `key: |` or `- >-`, with every following line that is blank or deeper than the key.
+  return YAML_RE.test(name) ? text.replace(/^( *)(.*[|>][-+\d]*)[ \t]*\n(?:(?:\1 +.*|[ \t]*)(?:\n|$))+/gm, '$1$2\n') : text
 }
 
-/** One level of indentation for this file: what its own lines use, else what its kind of file uses. */
+/** The unit most blocks of `text` are indented by, or null when it has none. Only the first line inside a
+ *  block tells: wrapped arguments, aligned values and comments are indented by whatever looked right. */
+function unitFromText(name: string, text: string): null | string {
+  const votes = new Map(UNITS.map(unit => [unit, 0]))
+  const opens = PYTHON_RE.test(name) || YAML_RE.test(name) ? COLON_OPENS_RE : OPENS_RE
+  const sample = text.slice(0, SAMPLE_CHARS).replace(/\r\n?/g, '\n')
+  let block: null | string = null
+
+  for (const line of withoutQuotedText(name, sample).split('\n', SAMPLE_LINES)) {
+    const code = line.trimEnd()
+
+    if (!code) {
+      continue
+    }
+
+    const indent = /^[ \t]*/.exec(code)![0]
+
+    if (block !== null && indent.startsWith(block)) {
+      const unit = indent.slice(block.length)
+      votes.set(unit, (votes.get(unit) ?? 0) + 1)
+    }
+
+    // In `- key:` the key itself is what its block is indented from.
+    const from = YAML_RE.test(name) ? /^[ \t]*(?:- +)*/.exec(code)![0].replace(/-/g, ' ') : indent
+    block = opens.test(code) || opens.test(code.replace(TRAILING_COMMENT_RE, '')) ? from : null
+  }
+
+  const best = UNITS.reduce((a, b) => (votes.get(b)! > votes.get(a)! ? b : a))
+
+  return votes.get(best) ? best : null
+}
+
+/** One level of indentation for this file: what its own blocks use, else what its kind of file uses. */
 export function indentUnitFor(filePath: string, text: string): string {
   const name = baseName(filePath)
 
@@ -70,7 +75,7 @@ export function indentUnitFor(filePath: string, text: string): string {
     return '\t'
   }
 
-  const found = unitFromText(text)
+  const found = PROSE_RE.test(name) ? null : unitFromText(name, text)
 
   // YAML forbids tabs, so a stray one there is a mistake, not a habit.
   if (found && !(found === '\t' && YAML_RE.test(name))) {

@@ -29,6 +29,10 @@ it.each<[string, string, string, string, string]>([
   ['block comments say nothing', 'a.js', 'Tab', '/*\n * a\n * b\n */\nif (a) {\n    b()\n}\n|', '/*\n * a\n * b\n */\nif (a) {\n    b()\n}\n    |'],
   ['mixed, mostly spaces', 'a.js', 'Tab', 'a {\n    b\n    c\n\td\n}\n|', 'a {\n    b\n    c\n\td\n}\n    |'],
   ['YAML never gets a tab', 'a.yml', 'Tab', 'a:\n\tb: 1\n\tc: 1\n|', 'a:\n\tb: 1\n\tc: 1\n  |'],
+  ['Python with example text by four', 'a.py', 'Enter', '"""Usage:\n    a\nExamples:\n    b\n"""\ndef run():|\n  return 1', '"""Usage:\n    a\nExamples:\n    b\n"""\ndef run():\n  |\n  return 1'],
+  ['Python with aligned arguments', 'a.py', 'Enter', 'a = f(\n        1)\nb = f(\n        2)\ndef run():|\n    return 1', 'a = f(\n        1)\nb = f(\n        2)\ndef run():\n    |\n    return 1'],
+  ['YAML with text blocks by four', 'a.yml', 'Tab', 'a: >\n    One:\n        x\n\n    two\nb: >-\n    Three\nserver:\n  host: h\n|', 'a: >\n    One:\n        x\n\n    two\nb: >-\n    Three\nserver:\n  host: h\n  |'],
+  ['YAML lists', 'a.yml', 'Tab', '- a:\n    b: 1\n- a:\n    b: 1\n|', '- a:\n    b: 1\n- a:\n    b: 1\n  |'],
   ['no evidence', 'a.json', 'Tab', '|', '  |']
 ])('indents the way the file does: %s', async (_name, filePath, key, before, after) => {
   let text = before.replace('|', '')

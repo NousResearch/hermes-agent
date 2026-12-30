@@ -581,11 +581,13 @@ class FakeLlm(_Guarded):
         responder: Callable[..., str] | None = None,
         *,
         structured: Callable[..., Completion] | None = None,
+        side_question: Callable[..., str | None] | None = None,
         default_reply: str = "",
     ) -> None:
         super().__init__()
         self._responder = responder
         self._structured = structured
+        self._side_question = side_question
         self._default_reply = default_reply
         self.calls: list[dict[str, object]] = []
         """Every model call, oldest first."""
@@ -674,6 +676,13 @@ class FakeLlm(_Guarded):
             instructions, inputs, schema=schema, system=system, max_tokens=max_tokens, task=task, purpose=purpose,
             temperature=temperature, timeout=timeout,
         )
+
+    def side_question(self, token: str, prompt: str, *, timeout: float = 15.0) -> str | None:
+        """Record the call and return the stubbed answer, or None (a refused question) without one."""
+        self._check()
+        record: dict[str, object] = {"token": token, "prompt": prompt, "timeout": timeout}
+        self.calls.append(record)
+        return None if self._side_question is None else self._side_question(**record)
 
 
 class FakeOAuth(_Guarded):

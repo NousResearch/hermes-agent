@@ -447,6 +447,21 @@ class LlmService(Protocol):
         """`structured` without blocking the event loop."""
         ...
 
+    def side_question(self, token: str, prompt: str, *, timeout: float = 15.0) -> str | None:
+        """Ask the session's own agent one text-only question about the turn that just ended.
+
+        *token* is `TurnReply.side_question_token`: one attempt per turn, shared by every plugin,
+        valid for 60 seconds and until the next turn starts. The question runs on the session's own
+        model, history and warm prompt cache, not on `task` routing. No tool runs and nothing joins
+        the conversation. Returns None when the question is refused or fails.
+
+        Needs the `llm.side_question` capability. Without it this returns None and leaves the token
+        to a plugin that holds it. Blocks until the answer or *timeout* (at most 60 seconds), so call
+        it from your own thread and not in the hook handler. Unlike `ctx.side_question`, it raises
+        `RuntimeError` once the plugin is unloaded, as every service does.
+        """
+        ...
+
 
 class RedactionService(Protocol):
     """Mask sensitive values before displaying or exporting text."""

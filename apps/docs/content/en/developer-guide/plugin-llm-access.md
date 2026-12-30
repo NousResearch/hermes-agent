@@ -8,7 +8,7 @@ description: "Run any LLM call from inside a plugin via ctx.llm — chat or stru
 
 :::caution[Legacy native API]
 `ctx.llm` is deprecated for Python plugins. Use `services.llm` ([`LlmService`](./plugins/sdk/services.md#llm-service)); start with the [Python SDK guide](./plugins/sdk-guide.md).
-Starting January 31, 2027, plugin catalog CI rejects Python plugins that still use it. [Migrate now](./plugins/sdk-guide.md#migrate-a-native-plugin). `ctx.side_question` and `ctx.fork_session` have no SDK equivalent yet; if your plugin needs them, [ask for a seam now](./plugins/sdk-guide.md#outside-the-current-sdk).
+Starting January 31, 2027, plugin catalog CI rejects Python plugins that still use it. [Migrate now](./plugins/sdk-guide.md#migrate-a-native-plugin). After a turn, `ctx.side_question` is [`services.llm.side_question`](#from-the-python-sdk). `ctx.fork_session` and the token for slash-command handlers have no SDK equivalent yet; if your plugin needs them, [ask for a seam now](./plugins/sdk-guide.md#outside-the-current-sdk).
 :::
 
 `ctx.llm` is the supported way for a plugin to make an LLM call.
@@ -675,6 +675,40 @@ memory, and spends your main model's tokens."):
 capabilities:
   - llm.side_question
 ```
+
+### From the Python SDK
+
+The token is `event.side_question_token` on `turn.reply_ready`, and the
+call is `services.llm.side_question`. The capability, the consent and
+every rule below are the same. After your plugin is unloaded the call
+raises `RuntimeError`, as every SDK service does. SDK slash commands do
+not get a token yet.
+
+```python
+import threading
+
+from hermes_sdk import Plugin
+from hermes_sdk.hooks import turn
+
+plugin = Plugin()
+
+
+@plugin.on(turn.reply_ready)
+def after_reply(ctx, event):
+    if event.side_question_token:  # None: no consented plugin loaded, or not a user turn
+        threading.Thread(
+            target=suggest, args=(ctx.services, event.side_question_token), daemon=True).start()
+
+
+def suggest(services, token):
+    answer = services.llm.side_question(
+        token, "Suggest the user's most likely next prompt in one short line.")
+    if answer:
+        services.state.set("next_prompt", answer)
+```
+
+`hermes plugins manifest` does not write `capabilities`: add
+`llm.side_question` to `plugin.yaml` yourself.
 
 ### Lease rules
 

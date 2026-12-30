@@ -46,7 +46,7 @@ In-memory `LlmService` recording calls and returning stubbed replies.
 `from hermes_sdk.testing import FakeLlm`
 
 ```python
-FakeLlm(responder: Callable[..., str] | None = None, *, structured: Callable[..., Completion] | None = None, default_reply: str = '')
+FakeLlm(responder: Callable[..., str] | None = None, *, structured: Callable[..., Completion] | None = None, side_question: Callable[..., str | None] | None = None, default_reply: str = '')
 ```
 
 See [`Completion`](./services.md#completion).
@@ -98,6 +98,14 @@ FakeLlm.astructured(instructions: str, inputs: Sequence[str | Image], *, schema:
 ```
 
 See [`Image`](./services.md#image), [`Completion`](./services.md#completion).
+
+### FakeLlm.side_question [#fake-llm-side-question]
+
+Record the call and return the stubbed answer, or None (a refused question) without one.
+
+```python
+FakeLlm.side_question(token: str, prompt: str, *, timeout: float = 15.0) -> str | None
+```
 
 ## FakeOAuth [#fake-oauth]
 

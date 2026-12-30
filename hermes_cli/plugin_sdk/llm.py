@@ -153,6 +153,10 @@ class _Llm:
         ))
         return await asyncio.to_thread(self._completion, result)
 
+    def side_question(self, token: str, prompt: str, *, timeout: float = 15.0) -> str | None:
+        self._check()
+        return self._ctx.side_question(token, prompt, timeout=timeout)
+
     def _completion(self, result: "PluginLlmStructuredResult") -> "Completion":
         from hermes_sdk.services import Completion
 

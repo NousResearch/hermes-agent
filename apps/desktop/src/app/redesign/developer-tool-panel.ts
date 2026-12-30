@@ -1,7 +1,7 @@
 import { atom, computed } from 'nanostores'
 
 import { togglePaneReveal } from '@/components/pane-shell'
-import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
+import { $shownOverlayPane } from '@/components/pane-shell/narrow-overlay-state'
 import {
   allPaneIds,
   group as createGroup,
@@ -699,9 +699,9 @@ export function toggleDeveloperToolPanel(): boolean {
 
 /** Whether the Portal Overview tab is currently visible in the right side panel (or narrow sheet). */
 export const $overviewPaneVisible = computed(
-  [$portalShell, $paneVisible(OVERVIEW_PANE_ID), $narrowViewport, $narrowOverlayPaneIds],
-  (portal, dockedVisible, narrow, overlays) =>
-    portal && (narrow ? overlays.has(OVERVIEW_PANE_ID) : dockedVisible)
+  [$portalShell, $paneVisible(OVERVIEW_PANE_ID), $narrowViewport, $shownOverlayPane],
+  (portal, dockedVisible, narrow, shownPane) =>
+    portal && (narrow ? shownPane === OVERVIEW_PANE_ID : dockedVisible)
 )
 
 /** Key of the contribution currently displayed in the open Overview pane, or null when Overview is
@@ -739,7 +739,7 @@ export function toggleOverviewPane(targetPaneId?: string): boolean {
   }
 
   if ($narrowViewport.get()) {
-    const open = $narrowOverlayPaneIds.get().has(OVERVIEW_PANE_ID)
+    const open = $shownOverlayPane.get() === OVERVIEW_PANE_ID
 
     if (!open || switchingTarget) {
       openOverviewPane()

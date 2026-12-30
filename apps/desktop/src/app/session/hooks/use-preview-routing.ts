@@ -1,7 +1,6 @@
 import type { GatewayEvent } from '@hermes/shared'
 import { useCallback } from 'react'
 
-import { openAgentPreview } from '@/app/chat/open-agent-preview'
 import { gatewayEventCompletedFileDiff } from '@/lib/gateway-events'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { reachablePreviewUrl } from '@/lib/preview-reach'
@@ -9,6 +8,7 @@ import {
   beginPreviewServerRestart,
   closeAgentPreview,
   completePreviewServerRestart,
+  openAgentPreview,
   progressPreviewServerRestart,
   renderedHtmlTarget,
   requestPreviewReload
@@ -143,7 +143,7 @@ export function usePreviewRouting({ baseHandleGatewayEvent, currentCwd, requestG
               const ownerConnectionId =
                 runtimeOwner && typeof runtimeOwner === 'object' ? runtimeOwner.connectionId : undefined
 
-              await openAgentPreview(
+              openAgentPreview(
                 renderedHtmlTarget(trimmedLabel ? { ...reached, label: trimmedLabel } : reached),
                 previewOwnerForEvent(event.session_id),
                 // The runtime that ran the tool, should its stored id lag.

@@ -60,22 +60,18 @@ export function revealDesktopPane(pane: string, requester: null | string = null)
  *  which case the pane opens for that tile (Review on its repo, shipping to its composer). In a narrow
  *  window it becomes a tab of the side sheet, which only the user opens. */
 export function revealDesktopPaneForSession(pane: string, runtimeId: null | string, isActive: boolean): void {
+  const tile = !isActive && runtimeId ? storedSessionIdForRuntimeId(runtimeId) : null
+
+  if (!isActive && !(tile && isPaneVisible(`${TILE_PANE_PREFIX}${tile}`))) {
+    return
+  }
+
   // The terminal stays docked beside the chat there, and must not take the caret from the message.
   if (pane === 'terminal' && isNarrowViewport()) {
     holdTerminalFocus()
   }
 
-  if (isActive) {
-    withoutPaneOverlays(() => revealDesktopPane(pane, 'main'))
-
-    return
-  }
-
-  const tile = runtimeId ? storedSessionIdForRuntimeId(runtimeId) : null
-
-  if (tile && isPaneVisible(`${TILE_PANE_PREFIX}${tile}`)) {
-    withoutPaneOverlays(() => revealDesktopPane(pane, `tile:${tile}`))
-  }
+  withoutPaneOverlays(() => revealDesktopPane(pane, tile ? `tile:${tile}` : 'main'))
 }
 
 // Elite is the terminal deck with the tools its card names open. The preset itself rests them, so the

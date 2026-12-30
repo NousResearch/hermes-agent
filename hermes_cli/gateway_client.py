@@ -329,6 +329,15 @@ _UNKNOWN_TICKET_PARAMS = "PermissionError: invalid bootstrap parameters"
 _BINDING_REJECTED = "PermissionError: bootstrap binding rejected"
 
 
+def _refusal(answer: bytes) -> str | None:
+    """The error an owner refused with; None for a grant, or a reply ``_identify_response`` rejects as garbled."""
+    try:
+        reply = json.loads(answer.split(b"\n", 1)[0])
+    except (ValueError, RecursionError):
+        return None
+    return reply.get("error") if isinstance(reply, dict) else None
+
+
 def _session_ticket(home: Path, endpoint, *, purpose="interactive", scope=None, subject=None,
                     refuse_restart_wait=False, via=None) -> str:
     from hermes_cli.gateway_runtime import control_home_for
@@ -344,16 +353,14 @@ def _session_ticket(home: Path, endpoint, *, purpose="interactive", scope=None, 
               **({"scope": scope} if scope else {}), **({"subject": subject} if subject else {}), **newer}
     request = json.dumps({"protocol": 1, "id": 1, "verb": "session-ticket", "params": params}).encode() + b"\n"
     answer = private_control_query(home, request)
-    refused = json.loads(answer.split(b"\n", 1)[0]) if newer else None
-    if isinstance(refused, dict) and refused.get("error") == _UNKNOWN_TICKET_PARAMS:
+    if newer and _refusal(answer) == _UNKNOWN_TICKET_PARAMS:
         # An owner older than this client (the code on disk was updated under it) cannot hold the
         # policy; refusing it outright would strand the caller until it restarts. The pre-dial check stands.
         for name in newer:
             del params[name]
         answer = private_control_query(home, json.dumps(
             {"protocol": 1, "id": 1, "verb": "session-ticket", "params": params}).encode() + b"\n")
-    reply = json.loads(answer.split(b"\n", 1)[0])
-    if isinstance(reply, dict) and reply.get("error") == _BINDING_REJECTED:
+    if _refusal(answer) == _BINDING_REJECTED:
         # The owner does not serve this profile (a parked or standalone one): its final answer,
         # never a restarting owner's reset reply, so no caller re-ensures the owner over it.
         raise DiscoveryError("ticket_binding_rejected")

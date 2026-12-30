@@ -256,3 +256,24 @@ async def test_a_refused_ticket_reads_like_a_refusing_owner(monkeypatch, _worker
         async with gateway_client.connect_gateway():
             pass
     assert (raised.value.state, raised.value.reason_code) == ("inaccessible", "invalid_control_response")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outside_wait", [False, True], ids=["plain", "outside-restart-wait"])
+@pytest.mark.parametrize("reply", [b"{bad\n", b"\n", b"\xff\n", b"[" * 60_000 + b"\n"],
+                         ids=["not-json", "empty-line", "not-utf8", "too-deep"])
+async def test_a_garbled_ticket_reply_reads_like_a_restarting_owner(monkeypatch, _worker_env, reply, outside_wait):
+    """The worker waits out this verdict; the decoder's own error would end its attempt (#178254)."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from hermes_cli import gateway_runtime
+    from hermes_cli.gateway_owner_restart import restartable
+    endpoint = SimpleNamespace(profile_id="p", instance_id="owner", control_home=None)
+    monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime",
+                        lambda *_, **__: gateway_runtime.GatewayDiscovery("ready", endpoint=endpoint))
+    monkeypatch.setattr(gateway_client, "private_control_query", lambda *_, **__: reply)
+    with gateway_client.outside_restart_wait() if outside_wait else nullcontext():
+        with pytest.raises(GUE) as raised:
+            async with gateway_client.connect_gateway():
+                pass
+    assert raised.value.reason_code == "invalid_control_response" and restartable(raised.value)

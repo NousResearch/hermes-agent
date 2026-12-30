@@ -145,6 +145,16 @@ describe('search relevance', () => {
     expect(search(entries, 'memory graph')).toEqual(['memory-graph', 'recall', 'workspace'])
   })
 
+  it('ranks a plugin tag above prose without outranking a name match', () => {
+    const entries = parseCatalog('plugins', [
+      { name: 'workspace', tier: 'community', stars: 5000, description: 'A video editing workspace.' },
+      { name: 'cutroom', tier: 'community', tags: ['video-editor'] },
+      { name: 'video-editor', tier: 'community' }
+    ])
+
+    expect(search(entries, 'video edit')).toEqual(['video-editor', 'cutroom', 'workspace'])
+  })
+
   it('leaves browse order untouched when the query is empty', () => {
     const entries = parseCatalog('plugins', [
       { name: 'charlie', tier: 'community', stars: 1, addedAt: '2024-01-01', updatedAt: '2024-01-01' },

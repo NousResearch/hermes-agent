@@ -79,6 +79,24 @@ def test_valid_entry_without_optional_fields_passes(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_catalog_search_tags_are_recognized(tmp_path):
+    path = write_entry(tmp_path, {**VALID_ENTRY, "tags": ["video-editor", "captions"]})
+    result = run_validator("--json", str(path))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "unknown" not in result.stdout
+
+
+@pytest.mark.parametrize("tags", [
+    None, "video-editor", ["Video Editor"], [""], [False], ["editor\n"],
+    ["editor", "editor"], ["x" * 41], [f"tag-{i}" for i in range(13)],
+])
+def test_catalog_search_tags_reject_invalid_values(tmp_path, tags):
+    path = write_entry(tmp_path, {**VALID_ENTRY, "tags": tags})
+    result = run_validator(str(path))
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "tags" in result.stdout + result.stderr
+
+
 # ── each malformed field fails with a pointed error ────────────────────
 
 

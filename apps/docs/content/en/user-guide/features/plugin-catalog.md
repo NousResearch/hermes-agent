@@ -46,6 +46,7 @@ directory of the hermes-agent repository, declaring:
 | `tier` | `official` (maintained by NousResearch), `verified` (verified by the Nous team to come from the reputable company whose product it integrates), or `community`. Only Nous maintainers set `official` or `verified` |
 | `category` | Browse shelf: `desktop` (default), `memory`, `platform`, `web`, `tools`, `voice`, `automation`, `models` or `general` |
 | `maintainer` | Who owns the plugin |
+| `tags` | Optional search terms for Desktop and `hermes plugins search`: up to 12 unique lowercase alphanumeric tags, each at most 40 characters. Join words with hyphens, e.g. `transcript-editing`. Tags describe the plugin and do not affect installation or trust |
 | `capabilities` | Declared tools, hooks, middleware, and required env vars |
 | `requires_hermes` | Minimum Hermes version, e.g. `>=0.19` (optional). Enforced: installing on an older Hermes is refused with the version it needs, and `hermes plugins update` keeps the installed version until you update Hermes. `search` and `info` still list the entry, marked as needing a newer Hermes |
 | `platforms` | OS restrictions, empty = all (optional) |

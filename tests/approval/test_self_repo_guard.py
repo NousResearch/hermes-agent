@@ -48,11 +48,17 @@ class TestBlocksMutationsInSourceRepo:
             "apply --apply --check patch.diff",
             "apply --check --app patch.diff",
             "apply -- --stat",
+            # The word after an option that takes a value is that value, not a reporting option.
+            "apply --exclude --stat patch.diff",
+            "apply --directory --cached patch.diff",
+            "apply --exc --stat patch.diff",
+            "apply --end-of-options --stat",
             "am mbox.patch",
             "am --abort",
             "am --skip",
             "am --continue",
             "am -- --quit",
+            "am --resolvemsg --quit mbox.patch",
         ],
     )
     def test_cwd_inside_repo(self, repo, sub):
@@ -243,6 +249,9 @@ class TestAllowsSafeCommands:
             "git apply --numstat patch.diff",
             "git apply --summary patch.diff",
             "git apply --cached patch.diff",
+            "git apply --exclude docs --stat patch.diff",
+            "git apply --exclude=docs --stat patch.diff",
+            "git apply --exclude -- --stat patch.diff",
             "git am --show-current-patch",
             "git am --show-current-patch=diff",
             "git am --show-current-patch=raw",

@@ -40,6 +40,8 @@ _RESET_WORKTREE_MODES = frozenset({"--hard", "--merge", "--keep"})
 # `git apply` only reports with these, unless `--apply` is there too. `--cached` writes the index alone.
 _APPLY_SAFE_OPTIONS = frozenset({"--check", "--stat", "--numstat", "--summary"})
 _AM_SAFE_OPTIONS = frozenset({"--show-current-patch", "--show-current-patch=diff", "--show-current-patch=raw", "--quit"})
+# `git apply` / `git am` options whose separate value may be any text; git rejects a non-value after the others.
+_PATCH_OPTIONS_WITH_TEXT = ("--exclude", "--include", "--directory", "--build-fake-ancestor", "--resolvemsg")
 # `reset`/`stash`/`clean`/`restore`/`apply`/`am` reach this set only in their SAFE forms (_mutates_worktree
 # runs first); listing them skips a pointless `git config --get alias.<sub>` subprocess.
 _KNOWN_GIT_BUILTINS = frozenset({
@@ -429,8 +431,17 @@ def _has_flag(args: list[str], long: str, letter: str, short_only: bool = False)
 
 
 def _options(args: list[str]) -> list[str]:
-    """The words before ``--``: after it ``--stat`` names a file."""
-    return args[:args.index("--")] if "--" in args else args
+    """The words git reads as options. ``--stat`` is a path in ``--exclude --stat`` (git also takes
+    ``--exc``), and a file name after ``--``."""
+    options: list[str] = []
+    words = iter(args)
+    for word in words:
+        if word in {"--", "--end-of-options"}:
+            break
+        options.append(word)
+        if len(word) > 2 and any(option.startswith(word) for option in _PATCH_OPTIONS_WITH_TEXT):
+            next(words, None)
+    return options
 
 
 def _apply_writes_files(args: list[str]) -> bool:

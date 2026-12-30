@@ -72,6 +72,9 @@ def _scan_memory_content(content: str) -> Optional[str]:
 _SSH_USER_RE = re.compile(r"((?:ssh|sftp)://)(«redacted(?::\*{3}|[^»]*»)|[^\s:@/\"]+)@", re.IGNORECASE)
 _URL_PARAM_RE = re.compile(r"([?&]([\w.%-]+)=)([^\s&#\"'<>«*]+)(?=[&#\s\"'<>]|$)")
 _ENV_PAIR_RE = re.compile(r"(?<![\w$])([A-Z][A-Z0-9_]*)=([\"']?)(?![<{$%])([^\s\"']*[^\s\"',.;)])\2")
+# ``NAME = value`` and ``NAME="two words"``, which prose uses too: a name that only mentions a credential does not count.
+_LOOSE_PAIR_RE = re.compile(
+    r"(?<![\w$])([A-Z][A-Z0-9_]*)([ \t]*=[ \t]*)(?![=<{$%])(?:([\"'])(?![<{$%])([^\"'\n]+)\3|(?<=[ \t])([^\s\"']*[^\s\"',.;)]))")
 
 # ``AUTH_PROVIDER`` / ``PASSWORD_MIN_LENGTH`` / ``CACHE_KEY`` are settings about a credential, or keys that open nothing.
 # A closed list: ``API_KEY_PROD``, ``VAULT_SECRET_ID`` and ``COSMOS_PRIMARY_KEY`` still hold the credential. A token shape is masked either way.
@@ -89,6 +92,17 @@ def mask_credentials(text: str) -> str:
     return _mask_credentials_once(_mask_credentials_once(text))
 
 
+def _mask_loose_pair(match: re.Match[str]) -> str:
+    from agent.redact import (  # health: allow PLC0415 -- agent.redact reads security.redact_secrets when first imported
+        _is_python_repr_secret_key, _mask_token_nonreusable, _should_redact_assignment)
+    from agent.redact_spaced_cfg import _is_code_expression  # health: allow PLC0415 -- used with agent.redact above
+    name, equals, quote, quoted, bare = match.groups()
+    if (_SETTING_NAME_RE.fullmatch(name) or not _is_python_repr_secret_key(name) or (bare and _is_code_expression(name, bare))
+            or not _should_redact_assignment(name, quoted or bare, check_keyword=True)):
+        return match[0]
+    return f"{name}{equals}{quote or ''}{_mask_token_nonreusable(quoted or bare)}{quote or ''}"
+
+
 def _mask_credentials_once(text: str) -> str:
     from agent.redact import (  # health: allow PLC0415 -- agent.redact reads security.redact_secrets when first imported
         _is_sensitive_url_param, _looks_like_opaque_credential, _mask_token_nonreusable, _redact_enabled, _should_redact_assignment,
@@ -104,9 +118,10 @@ def _mask_credentials_once(text: str) -> str:
         masked = _SSH_USER_RE.sub(
             # A login name can look random (``svc_build_2025``, a hosting app id); only a known token shape is hidden.
             lambda m: f"{m[1]}{redact_sensitive_text(next(names), file_read=True)}@", masked)
-    return _ENV_PAIR_RE.sub(
+    masked = _ENV_PAIR_RE.sub(
         lambda m: f"{m[1]}={m[2]}{_mask_token_nonreusable(m[3])}{m[2]}"
         if not _SETTING_NAME_RE.fullmatch(m[1]) and _should_redact_assignment(m[1], m[3], check_keyword=True) else m[0], masked)
+    return _LOOSE_PAIR_RE.sub(_mask_loose_pair, masked)
 
 
 _MASK_RE = re.compile(r"«redacted(?::\*{3}|[^»\s]*»)|\[REDACTED PRIVATE KEY\]|(?<!\*)\*{3}(?!\*)|[\w-]{6}\.\.\.[\w-]{4}")

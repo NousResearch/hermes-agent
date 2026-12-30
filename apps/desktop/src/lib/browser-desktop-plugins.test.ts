@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { $pluginRecords } from '@/contrib/plugins-store'
+import { $pluginDecisions, $pluginRecords } from '@/contrib/plugins-store'
 import { discoverRuntimePlugins } from '@/contrib/runtime-loader'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
@@ -30,6 +30,7 @@ const SERVER: Record<string, unknown> = {
 
 afterEach(() => {
   clearWebappSession()
+  $pluginDecisions.set({})
   Reflect.deleteProperty(window, 'hermesDesktop')
   document.documentElement.removeAttribute('data-hermes-desktop-host')
   delete (globalThis as { __notesRegister?: unknown }).__notesRegister
@@ -38,51 +39,98 @@ afterEach(() => {
 })
 
 describe('browser-hosted Desktop plugins', () => {
-  it("loads a plugin from the serving host's desktop-plugins folder, never through /api/fs", async () => {
-    seedWebappSession('served-token')
-    const requested: string[] = []
+  it.each([
+    { scenario: 'standalone plugin', unified: false, defaults: [], enabled: undefined, expected: 'loaded' },
+    { scenario: 'unlisted package', unified: true, defaults: ['other-pkg'], enabled: undefined, expected: 'disabled' },
+    {
+      scenario: 'operator-selected package',
+      unified: true,
+      defaults: ['notes-pkg'],
+      enabled: undefined,
+      expected: 'loaded'
+    },
+    {
+      scenario: 'explicitly disabled package',
+      unified: true,
+      defaults: ['notes-pkg'],
+      enabled: false,
+      expected: 'disabled'
+    }
+  ])(
+    'loads $scenario using server defaults and explicit choices',
+    async ({ scenario, unified, defaults, enabled, expected }) => {
+      seedWebappSession('served-token')
 
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = new URL(String(input), window.location.href)
-        const route = `${url.pathname}${url.search}`
-        requested.push(route)
+      if (enabled !== undefined) {
+        $pluginDecisions.set({ notes: enabled })
+      }
+      const requested: string[] = []
+      const routes = {
+        ...SERVER,
+        '/api/desktop-plugins/root': { root: ROOT, defaultEnabledPackages: defaults }
+      } as Record<string, unknown>
+      // Node caches the data: URL used by the test loader, so each scenario needs its own module.
+      const sourceRoute = `/api/desktop-plugins/read?path=${encodeURIComponent(`${FOLDER}\\plugin.js`)}`
+      const source = SERVER[sourceRoute] as { text: string }
+      routes[sourceRoute] = { ...source, text: `${source.text}\n// ${scenario}` }
 
-        return route in SERVER
-          ? new Response(JSON.stringify(SERVER[route]), { status: 200 })
-          : new Response('Not Found', { status: 404 })
-      })
-    )
-
-    const register = vi.fn()
-
-    ;(globalThis as { __notesRegister?: unknown }).__notesRegister = register
-
-    // The loader evaluates plugins via blob-URL import(), which vite's module runner can't resolve
-    // in tests; a data: URL goes through node's own ESM loader (as in runtime-loader.test.ts).
-    vi.spyOn(URL, 'createObjectURL').mockImplementation(
-      blob =>
-        `data:text/javascript;base64,${Buffer.from((blob as unknown as { parts: string[] }).parts.join('')).toString('base64')}`
-    )
-    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
-    vi.stubGlobal(
-      'Blob',
-      class {
-        parts: string[]
-        constructor(parts: string[]) {
-          this.parts = parts
+      if (unified) {
+        const marker = `${FOLDER}\\.hermes-package.json`
+        routes[`/api/desktop-plugins/list?path=${encodeURIComponent(FOLDER)}`] = {
+          entries: [
+            { isDirectory: false, name: 'plugin.js', path: `${FOLDER}\\plugin.js` },
+            { isDirectory: false, name: '.hermes-package.json', path: marker }
+          ]
+        }
+        routes[`/api/desktop-plugins/read?path=${encodeURIComponent(marker)}`] = {
+          path: marker,
+          text: JSON.stringify({ package: 'notes-pkg' }),
+          truncated: false
         }
       }
-    )
 
-    expect(installBrowserDesktopBridge()).toBe(true)
-    await discoverRuntimePlugins()
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL) => {
+          const url = new URL(String(input), window.location.href)
+          const route = `${url.pathname}${url.search}`
+          requested.push(route)
 
-    expect($pluginRecords.get().notes).toMatchObject({ file: `${FOLDER}\\plugin.js`, kind: 'disk', status: 'loaded' })
-    expect(register).toHaveBeenCalledTimes(1)
-    expect(requested.filter(route => route.startsWith('/api/fs/'))).toEqual([])
-  })
+          return route in routes
+            ? new Response(JSON.stringify(routes[route]), { status: 200 })
+            : new Response('Not Found', { status: 404 })
+        })
+      )
+
+      const register = vi.fn()
+
+      ;(globalThis as { __notesRegister?: unknown }).__notesRegister = register
+
+      // The loader evaluates plugins via blob-URL import(), which vite's module runner can't resolve
+      // in tests; a data: URL goes through node's own ESM loader (as in runtime-loader.test.ts).
+      vi.spyOn(URL, 'createObjectURL').mockImplementation(
+        blob =>
+          `data:text/javascript;base64,${Buffer.from((blob as unknown as { parts: string[] }).parts.join('')).toString('base64')}`
+      )
+      vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+      vi.stubGlobal(
+        'Blob',
+        class {
+          parts: string[]
+          constructor(parts: string[]) {
+            this.parts = parts
+          }
+        }
+      )
+
+      expect(installBrowserDesktopBridge()).toBe(true)
+      await discoverRuntimePlugins()
+
+      expect($pluginRecords.get().notes).toMatchObject({ file: `${FOLDER}\\plugin.js`, kind: 'disk', status: expected })
+      expect(register).toHaveBeenCalledTimes(expected === 'loaded' ? 1 : 0)
+      expect(requested.filter(route => route.startsWith('/api/fs/'))).toEqual([])
+    }
+  )
 
   it('names the desktop halves the server refused, so the install tab does not report them installed', async () => {
     const api = vi.fn(async () => ({ refused: [{ name: 'radar', reason: 'links are not installed' }], touched: [] }))
@@ -125,7 +173,9 @@ describe('browser-hosted Desktop plugins', () => {
       path: '/srv/.hermes/desktop-plugins/notes/plugin.js'
     })
     expect(previews.watchPreviewFile).not.toHaveBeenCalled()
-    await expect(bridge.stopPreviewFileWatch?.('desktop-plugin:/srv/.hermes/desktop-plugins/notes/plugin.js')).resolves.toBe(true)
+    await expect(
+      bridge.stopPreviewFileWatch?.('desktop-plugin:/srv/.hermes/desktop-plugins/notes/plugin.js')
+    ).resolves.toBe(true)
     expect(previews.stopPreviewFileWatch).not.toHaveBeenCalled()
 
     await expect(bridge.watchPreviewFile?.('file:///srv/workspace/report.html')).resolves.toEqual({

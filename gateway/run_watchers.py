@@ -177,7 +177,7 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
                     return
                 # Async twin: building the scope reads the profile .env; on the loop a stalled
                 # open stops liveness probes until the watchdog exits the gateway (#178889).
-                async with self._async_profile_scope_for_source(entry.origin):
+                async with self._async_profile_scope_for_source(entry.origin):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                     live = authority.sessions.get(owner) if authority is not None else None
                     # The FIFO claim waits on ``claim_gate`` (as behind ``/compress``): a message
                     # arriving mid-summary starts its turn on the compacted history, not the old one.

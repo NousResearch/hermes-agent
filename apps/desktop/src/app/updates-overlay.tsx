@@ -276,7 +276,13 @@ export function UpdatesOverlay() {
     }
   }
 
-  const handleInstall = () => {
+  const handleInstall = (event?: { detail?: number }) => {
+    // The pinned button stays under the pointer when the running work appears, so the second click
+    // of a double-click would confirm work nobody has read about yet.
+    if (!isBackend && runningWork.length > 0 && (event?.detail ?? 0) > 1) {
+      return
+    }
+
     if (isBackend) {
       void applyBackendUpdate({
         owner: backendWait.preflightOwner ?? undefined,

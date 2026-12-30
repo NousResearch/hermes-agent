@@ -26,7 +26,11 @@ def test_a_link_lands_on_the_linked_words_only():
         "Open the users page, not the users sheet",
         "<users/1064> Open the <https://app.example|users> page, not the users sheet",
     ) == "Open the [users](https://app.example) page, not the users sheet"
+    # A person's mention shows as a name in the plain text only, so the occurrences no longer line up.
+    assert restore_link_urls(
+        "@Docs Team see Docs", "<users/77> see <https://docs.example/a|Docs>",
+    ) == "@Docs Team see Docs\n[Docs](https://docs.example/a)"
     # A label the plain text lost still leaves its URL; bare links and plain messages are untouched.
-    assert restore_link_urls("hi", "hi <https://x.example/a|there>") == "hi\nhttps://x.example/a"
+    assert restore_link_urls("hi", "hi <https://x.example/a|there>") == "hi\n[there](https://x.example/a)"
     assert restore_link_urls("https://x.example", "<https://x.example|https://x.example>") == "https://x.example"
     assert restore_link_urls("plain", None) == "plain"

@@ -314,9 +314,25 @@ export const $routeOverlayOpen = atom(false)
  *  mounted on every route so plugin components never remount on navigation. */
 export const WORKSPACE_PAGE_HEADER_AREA = 'workspace.pageHeader'
 
+let workspaceReveals = 0
+
 function revealWorkspacePane(): void {
-  noteActiveTreeGroup(null)
-  revealTreePane('workspace')
+  // A reveal lands the workspace pane in front exactly like a click back into the main chat does.
+  // The difference is intent: a page taking the stage is not the user choosing main, so focus
+  // watchers must be able to tell the two apart.
+  workspaceReveals += 1
+
+  try {
+    noteActiveTreeGroup(null)
+    revealTreePane('workspace')
+  } finally {
+    workspaceReveals -= 1
+  }
+}
+
+/** True while a route-driven reveal is switching the focused pane to the workspace. */
+export function isWorkspaceRevealInProgress(): boolean {
+  return workspaceReveals > 0
 }
 
 /**

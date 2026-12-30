@@ -19,6 +19,7 @@ from agent.error_classifier import FailoverReason
 from agent.interrupt_control import note_model_response
 from agent.message_metadata import append_message
 from agent.message_sanitization import close_interrupted_tool_sequence
+from agent.post_fallback_transition import FallbackResume, PostFallbackTransition, activate_fallback_transition
 from agent.repetition_guard import is_repetition_dominated
 from agent.turn_api_call import stop_thinking_spinner
 from agent.turn_failure_copy import content_policy_copy, provider_label_for, site_copy, stamp_failure
@@ -292,7 +293,9 @@ def _content_filter_fallback(st: _Trunc, _retry: TurnRetryState) -> Optional[Tru
         force=True, diagnostic=True,
     )
     agent._emit_diagnostic_status("Content filter terminated stream; switching to fallback...")
-    if agent._try_activate_fallback(reason=FailoverReason.content_policy_blocked):
+    if (_switched := activate_fallback_transition(
+            agent, FallbackResume.RESTART_ATTEMPT, retry=_retry,
+            reason=FailoverReason.content_policy_blocked)) is not None:
         logger.warning("%sContent filter terminated the stream — switched to fallback", agent.log_prefix)
         # Roll partial content back to the last clean turn so the fallback gets a
         # coherent continuation point; unmark survivors (their text left the partial).
@@ -305,10 +308,7 @@ def _content_filter_fallback(st: _Trunc, _retry: TurnRetryState) -> Optional[Tru
         agent._session_messages = st.messages
         st.length_continue_retries = 0
         st.truncated_response_parts = []
-        st.retry_count = 0
-        st.compression_attempts = 0
-        _retry.primary_recovery_attempted = False
-        _retry.restart_with_rebuilt_messages = True
+        st.retry_count, st.compression_attempts = _switched.restart_counters
         return st.done("break")
     agent._vprint(
         f"{agent.log_prefix}⚠️  No fallback provider configured — retrying with same provider "
@@ -598,7 +598,7 @@ def _position_continuation_after_prior(prior: dict, incoming: dict) -> dict:
     return rebased
 
 # Third return value of ``continue_codex_incomplete``: the reasoning-only stall was handed to a
-# fallback provider — the caller re-syncs the system prompt identity and continues the turn.
+# fallback provider — the caller continues the turn; ``prepare_iteration`` rebinds the prompt.
 CODEX_FALLBACK_ACTIVATED = "codex_fallback_activated"
 
 
@@ -682,14 +682,10 @@ def continue_codex_incomplete(
             agent._emit_interim_assistant_message(interim_msg)
 
     if reasoning_only and streak >= 3:
-        if agent._try_activate_fallback(reason=FailoverReason.incomplete_response):
+        if activate_fallback_transition(
+                agent, FallbackResume.CODEX_STALL_HANDOFF, api_call_count=api_call_count,
+                reason=FailoverReason.incomplete_response) is not None:
             logger.warning("%sCodex reasoning-only stall after %d attempts — switched to fallback", agent.log_prefix, streak)
-            # The trigger may have consumed the turn budget; without a grace call the loop
-            # exits before the fallback is ever asked.
-            if api_call_count >= agent.max_iterations or agent.iteration_budget.remaining <= 0:
-                agent._budget_grace_call = True
-            agent._codex_incomplete_retries = 0
-            agent._codex_reasoning_only_streak = 0
             if not agent.quiet_mode:
                 agent._vprint(
                     f"{agent.log_prefix}↻ Codex reasoning-only stall after {streak} attempts — "
@@ -761,26 +757,24 @@ def continue_codex_incomplete(
 @dataclass
 class RefusalVerdict:
     """Outcome of ``handle_content_policy_refusal``: ``"break"`` (fallback activated —
-    restart armed on ``_retry``; caller resets retry/compression counters) or
-    ``"return"`` (the typed content-policy result in ``result``). ``active_system_prompt``
-    is the possibly re-synced system prompt."""
+    ``transition`` holds the counters the caller resumes with) or ``"return"`` (the typed
+    content-policy result in ``result``)."""
 
     action: str
     result: Optional[dict[str, Any]]
-    active_system_prompt: Any
+    transition: Optional[PostFallbackTransition] = None
 
 
 def handle_content_policy_refusal(
     agent: Any, response: Any, _retry: TurnRetryState, *, thinking_spinner: Any,
-    messages: list[dict[str, Any]], api_messages: Any, api_kwargs: Any, active_system_prompt: Any,
-    conversation_history: Any, api_call_count: int, effective_task_id: Any, turn_id: Any,
+    messages: list[dict[str, Any]], api_kwargs: Any, conversation_history: Any, api_call_count: int, effective_task_id: Any, turn_id: Any,
     api_request_id: Any, api_start_time: float, retry_count: int, max_retries: int,
     current_turn_user_idx: Any = None, route_attempts: Optional[RouteAttemptTally] = None,
 ) -> RefusalVerdict:
     """HTTP-200 refusal (``finish_reason`` ``content_filter`` / ``guardrail_intervened``).
     Deterministic for the unchanged prompt — never retried: one configured-fallback try,
     else surface the refusal (explanation may live only in the reasoning channel)."""
-    from agent.conversation_loop import _arm_fallback_restart, _content_policy_blocked_result
+    from agent.conversation_loop import _content_policy_blocked_result
 
     # The refused request is a failed request on this route, counted before any fallback moves on.
     failed_on_route = count_failed_route_attempt(agent, route_attempts)
@@ -823,9 +817,10 @@ def handle_content_policy_refusal(
     # Name the cause: without a reason the switch notice reads "unavailable (provider failure)",
     # while the same refusal raised as an HTTP 400 (DeepSeek's "Content Exists Risk") says
     # "content policy blocked the request" (#124874). Not a rate-limit reason, so no cooldown is armed.
-    if agent._try_activate_fallback(reason=FailoverReason.content_policy_blocked):
-        active_system_prompt = _arm_fallback_restart(agent, api_messages, active_system_prompt, _retry)
-        return RefusalVerdict("break", None, active_system_prompt)
+    if (_switched := activate_fallback_transition(
+            agent, FallbackResume.RESTART_ATTEMPT, retry=_retry,
+            reason=FailoverReason.content_policy_blocked)) is not None:
+        return RefusalVerdict("break", None, _switched)
 
     agent._flush_status_buffer()
     agent._emit_diagnostic_status("⚠️ The model declined to respond to this request (safety refusal).")
@@ -866,4 +861,4 @@ def handle_content_policy_refusal(
         clean_history, api_call_count, final_response=_refusal_response,
         error_detail=_refusal_text or "model declined (content_filter)",
         boundary_row_id=_boundary_row_id,
-    ) | {"failure_attempts": failed_on_route}, active_system_prompt)
+    ) | {"failure_attempts": failed_on_route})

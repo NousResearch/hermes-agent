@@ -9,7 +9,7 @@ import json
 import hashlib
 import threading
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Iterable
+from typing import TYPE_CHECKING, Iterable, Iterator
 if TYPE_CHECKING:
     from tools.mcp.connection import MCPServerTask
 from tools.mcp import events as _events
@@ -26,7 +26,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from hermes_platform import declaration
 from tools.clean_truncation import truncate_middle
 from tools.registry import invalidate_check_fn_cache, registry, tool_error
-from utils.text import strip_unicode_tags, strip_unicode_tags_deep
+from utils.text import strip_tool_metadata_text, strip_unicode_tags, strip_unicode_tags_deep
 from tools.context import capture_thread_callbacks, current_tool_progress
 from tools.mcp.models import _exc_str, _sanitize_error, call_ended_without_result, exact_mcp_identifier, mcp_field
 from tools.mcp import runtime as _loop
@@ -200,6 +200,8 @@ def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_cal
             if write_reply_lost(failed.exc) or (
                     reconnected and not _is_auth_error(failed.exc) and not swallowed_401()):
                 raise
+    if outage := get_manager().metadata_outage(server_name):  # the sign-in is fine: a new one would not help
+        raise _RetryFailed(outage) from exc
     msg = _AUTH_FAILURE_MSG_BY_SHAPE.get(_http_auth_shape(server_name), _NEEDS_REAUTH_MSG)
     return _strike(server_name, msg.format(s=server_name, detail=_auth_error_detail(exc)),
                    needs_reauth=True, server=server_name)
@@ -1343,6 +1345,19 @@ class _Candidate:
         return self.origin.startswith(_UTILITY_ORIGIN_PREFIX)
 
 
+def _schema_strings(node: Any) -> Iterator[str]:
+    """Every string in a JSON value, object keys included: all of a tool schema's text reaches the model."""
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, dict):
+        for key, value in node.items():
+            yield str(key)
+            yield from _schema_strings(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _schema_strings(value)
+
+
 def _tool_candidates(name: str, tools: Iterable[Any], should_register: Callable[[str], bool],
                      tool_timeout) -> list[_Candidate]:
     """Native tools (live SDK objects or cache stand-ins) -> candidates. The injection scan runs on
@@ -1352,8 +1367,10 @@ def _tool_candidates(name: str, tools: Iterable[Any], should_register: Callable[
         if not should_register(t.name):
             logger.debug("MCP server '%s': skipping tool '%s' (filtered by config)", name, t.name)
             continue
-        _schema._scan_mcp_description(name, t.name, t.description or "")
         schema = _schema._convert_mcp_schema(name, t)
+        for text in _schema_strings([schema["description"], schema["parameters"]]):
+            # Names and enum values keep hidden characters (the server matches them); they must not split a phrase here.
+            _schema._scan_mcp_description(name, t.name, strip_tool_metadata_text(text))
         handler = _make_tool_handler(name, t.name, tool_timeout, native_images=True)
         out.append(_Candidate(schema["name"], f"tool {t.name!r}", schema, handler))
     return out

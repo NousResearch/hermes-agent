@@ -3,8 +3,7 @@ request drivers, request kwargs builder, assistant-message materializer,
 provider-fallback activator, max-iterations handler, per-turn resource cleanup.
 
 Each function takes the parent ``AIAgent`` as ``agent``; AIAgent keeps thin
-forwarders. Symbols tests patch on ``run_agent`` (``cleanup_vm`` /
-``cleanup_browser``) are resolved through :func:`_ra` at call time.
+forwarders.
 """
 
 from __future__ import annotations
@@ -31,16 +30,17 @@ from hermes_constants import PARTIAL_STREAM_STUB_ID, FINISH_REASON_LENGTH
 from agent.error_classifier import (
     FailoverReason, PROVIDER_STREAM_EMPTY_FRAME_ERROR_CODE, PROVIDER_STREAM_NON_JSON_ERROR_CODE,
     _extract_status_code, is_cert_verify_failure, server_forbids_retry)
-from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
+from agent.sdk_transform_bypass import bypass_anthropic_sdk_request_transform, bypass_chat_sdk_request_transform
 from agent.errors import EmptyStreamError
 from agent.chat_completion_local import _streams_llamacpp, stale_giveup
 from agent.chat_completion_headers import _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import ProbeReceiptKey, ReceiptKey, StreamingWaitMonitor, StreamLifetimeExceeded
 from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
 from agent.fast_mode import effective_request_overrides
-from agent.reasoning_effort import clamp_config_to_levels
-from agent.turn_context import substitute_api_content
-from agent.request_tool_rows import tool_call_projection
+from agent.iteration_summary import managed_summary_call
+from agent.reasoning_effort import clamp_config_to_levels, is_gpt6_family
+from agent.turn_request_assembly import project_wire_messages
+from agent.conversation_loop import _apply_context_engine_selection
 from agent.request_compat import apply_stream_policy, request_compat_inputs, resolve_request_compat
 # Never fingerprint a remote endpoint: Ollama-compat routes misidentify and 401 without a key (#89863).
 from agent.model_metadata import is_local_endpoint
@@ -49,9 +49,9 @@ from agent.audio_eviction_policy import prepare_audio_for_route
 from agent.process_transport import waits_like_local
 from session_rules.turns import _IMAGE_PART_TYPES, flatten_message_text
 from session_rules.tool_call_entries import is_no_arguments
-from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, data_use_requirement, stamp_message_timestamp
+from agent.message_metadata import append_message, drop_request_reasoning_tokens, data_use_requirement, stamp_message_timestamp
 from agent.message_sanitization import (
-    _sanitize_messages_surrogates, _sanitize_surrogates, _repair_tool_call_arguments,
+    _sanitize_surrogates, _repair_tool_call_arguments, repair_would_run_a_cut_call,
     PROVIDER_ERROR_FINISH_REASONS, normalize_finish_reason as _normalize_finish_reason, strip_images_for_rejecting_model,
 )
 from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_reasoning_fields,
@@ -63,9 +63,10 @@ from agent.codex_persistent_turn import apply_codex_persistent_turn, iteration_s
 from agent.codex_responses_adapter import classify_responses_route, downgrade_persistent_reasoning_for_toolless_request
 from agent.stream_diag import api_timed_open, api_timing_mark, note_first_output, note_refusal, note_replayed_tool
 from agent.turn_surface_tools import request_tools
-from terminal_backends.lifecycle import is_persistent_env
+from agent.turn_tool_validation import fallback_call_id
+from browser.session_lifecycle import cleanup_browser
+from terminal_backends.lifecycle import cleanup_vm, is_persistent_env
 from utils import base_url_host_matches, base_url_hostname, env_float, env_int
-from session_rules.recovery import alias_duplicate_occurrence_wire_ids
 
 logger = logging.getLogger(__name__)
 _OPENROUTER_PROVIDER_SORT_VALUES = {"throughput", "latency", "price"}
@@ -96,12 +97,6 @@ def _join_worker_for_relay_teardown(worker, *, label: str) -> None:
     if worker.is_alive():
         logger.warning("%s worker still alive after interrupt abort (2.0s join "
             "timeout); Relay teardown will best-effort drain orphaned scopes (#81521).", label)
-
-
-def _ra():
-    """Lazy ``run_agent`` reference so ``patch("run_agent.cleanup_vm")`` etc. intercept."""
-    import run_agent
-    return run_agent
 
 
 class ProviderStreamError(Exception):
@@ -1581,9 +1576,7 @@ def _assistant_tool_call_dict(agent, tool_call, index: int) -> dict:
         if isinstance(raw_id, str) and raw_id.strip():
             call_id = raw_id.strip()
         else:
-            _fn = getattr(tool_call, "function", None)
-            call_id = agent._deterministic_call_id(getattr(_fn, "name", "") if _fn else "",
-                getattr(_fn, "arguments", "{}") if _fn else "{}", index)
+            call_id = fallback_call_id(tool_call, index)
     call_id = call_id.strip()
 
     response_item_id = getattr(tool_call, "response_item_id", None)
@@ -1797,8 +1790,8 @@ def _fallback_api_mode_resolved(agent, fb_provider: str, fb_model: str, fb_base_
     """Re-detect api_mode from provider / resolved base URL / model when the hint pass
     landed on the chat_completions default (never called for an explicit api_mode)."""
     from hermes_cli.runtime_provider_custom import _opencode_family_for_custom, is_builtin_xai_route
-    if fb_provider == "openai-codex" or is_builtin_xai_route(fb_provider):  # agent_init pins these to Responses (#54671)
-        return "codex_responses"
+    if fb_provider == "openai-codex" or is_builtin_xai_route(fb_provider) or (fb_provider == "azure-foundry" and is_gpt6_family(fb_model)):
+        return "codex_responses"  # agent_init pins these to Responses (#54671)
     from hermes_cli.models import opencode_model_api_mode
     opencode_family = _opencode_family_for_custom(fb_provider, fb_base_url)
     if opencode_family is not None:
@@ -2044,92 +2037,44 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
             continue  # try next in chain
 
 
-# Keys outside the Chat Completions schema that strict gateways (Fireworks-backed OpenCode
-# Go, Mistral, Moonshot/Kimi) reject with 422. The transport's convert_messages() drops them
-# in the main loop; the summary path calls chat.completions.create() directly, so mirror it.
-# tool_name is SQLite FTS bookkeeping; timestamp (gateway replay rows, stale-confirmation expiry) is the #47868 422.
-_SUMMARY_FOREIGN_MESSAGE_KEYS = PERSISTENCE_ONLY_MESSAGE_FIELDS | {"reasoning", "finish_reason", "tool_name",
-    "codex_reasoning_items", "codex_message_items", "platform_message_id"}
 _EMPTY_SUMMARY_RESPONSE = "I reached the iteration limit and couldn't generate a summary."
 
 
-def _iteration_summary_api_messages(agent, messages: list) -> list:
-    """Wire-ready messages for the summary call, mirroring the main loop's api_messages build
-    (sidecar substitution, tool-call repair, thinking-only drop, underscore-key sweep).
+def _iteration_summary_api_messages(
+    agent, messages: list, *, current_turn_user_idx: Any = None, active_system_prompt: Any = None,
+) -> list:
+    """Wire-ready messages for the summary call: the loop's own projection
+    (``project_wire_messages``) with the loop's context-engine selection and no request-only
+    context, so the summary carries what the loop's requests carried (an engine that trimmed
+    replayed media from the loop trims it here too) plus the trailing summary request, which
+    selection may not drop. ``current_turn_user_idx`` and ``active_system_prompt`` are the
+    turn's (``finalize_turn``); without them nothing is canonicalized and the session prompt
+    stands in.
 
     ``reasoning_details`` is kept: the anthropic_messages converter rebuilds signed thinking
     blocks from it, and the chat-completions transport already drops it on the wire for routes
     that do not replay it (``_chat_summary_attempt`` -> ``_build_api_kwargs``)."""
-    api_messages, project_tool_calls = [], tool_call_projection(agent)
-    for msg in alias_duplicate_occurrence_wire_ids(messages):  # alias colliding IDs before stripping UIDs/tool_name
-        api_msg = msg.copy()
-        agent._copy_reasoning_content_for_api(msg, api_msg)
-        for key in _SUMMARY_FOREIGN_MESSAGE_KEYS:
-            api_msg.pop(key, None)
-        # Mirror of the transport's role-qualified strip: ``name`` is
-        # schema-foreign on tool results only (strict providers reject with
-        # "contains item with unknown key name"); it stays on user/assistant.
-        if api_msg.get("role") == "tool":
-            api_msg.pop("name", None)
-        # api_content holds the exact bytes the main loop sent; substituting (not popping)
-        # keeps the summary's prefix identical instead of re-prefilling the largest context.
-        substitute_api_content(api_msg)
-        project_tool_calls(api_msg)
-        api_messages.append(api_msg)
+    if active_system_prompt is None:
+        active_system_prompt = agent._cached_system_prompt
+    has_anchor = isinstance(current_turn_user_idx, int) and 0 <= current_turn_user_idx < len(messages)
+    incoming = messages[current_turn_user_idx] if has_anchor else None
 
-    effective_system = agent._cached_system_prompt or ""
-    if agent.ephemeral_system_prompt:
-        effective_system = (effective_system + "\n\n" + agent.ephemeral_system_prompt).strip()
-    if effective_system:
-        api_messages = [{"role": "system", "content": effective_system}] + api_messages
-    for idx, pfm in enumerate(agent.prefill_messages or ()):
-        api_messages.insert((1 if effective_system else 0) + idx, pfm.copy())
+    def _select(rows: list) -> list:
+        selected = _apply_context_engine_selection(agent, rows, messages, incoming, logger=logger)
+        tail = rows[-1] if rows else None
+        last = selected[-1] if selected else None
+        if tail is not None and (last is None or (last.get("role"), last.get("content")) != (tail.get("role"), tail.get("content"))):
+            selected = [*selected, tail]  # the summary request is what this call answers
+        return selected
 
-    from agent.compaction.media import apply_cached_image_shrinks
-    from agent.anthropic_thinking_replay import apply_rejected_thinking_suppression
-    apply_cached_image_shrinks(agent, api_messages)  # same 413-shrunk image prefix as the main loop
-    apply_rejected_thinking_suppression(agent, api_messages)  # the main loop's durable suppression
-    # Compression/resume can orphan a tool result whose parent tool_call was summarized away.
-    api_messages = agent._sanitize_api_messages(api_messages)
-    # Same send-path vision eviction as the main loop (#89296).
-    from agent.compaction.context_compressor import evict_stale_outbound_tool_images, outbound_retired_image_ids
-    evict_stale_outbound_tool_images(api_messages, outbound_retired_image_ids(agent))
-    # Same per-model image strip as turn_api_request.build_api_request: this path builds
-    # api_messages by hand and calls _build_api_kwargs directly, so a model recorded in
-    # agent._image_rejecting_models would otherwise get images here → 4xx → no summary.
-    # Safe on the shallow row copies: the strip rebinds the row's ``content``, never the
-    # nested list shared with history.
-    strip_images_for_rejecting_model(agent, api_messages)
-    # Thinking-only assistant turns 400 on Anthropic-family providers; _thinking_prefill must survive until here.
-    api_messages = agent._drop_thinking_only_and_merge_users(api_messages)
-    for api_msg in api_messages:  # underscore scaffolding: the transport's sweeper is bypassed here
-        if isinstance(api_msg, dict):
-            for internal_key in [k for k in api_msg if isinstance(k, str) and k.startswith("_")]:
-                del api_msg[internal_key]
-    # Same closing normalization as assemble_api_request so the summary's prefix stays
-    # bit-identical to the main loop's (a diverging early row defeats prefix caching).
-    for api_msg in api_messages:
-        if isinstance(api_msg.get("content"), str):
-            api_msg["content"] = api_msg["content"].strip()
-    from agent.conversation_loop import _canonicalize_api_tool_calls, _clone_message_for_send
-    _canonicalize_api_tool_calls(api_messages)
-    # Third closing pass of the main path: lone surrogates -> U+FFFD (else the SDK's utf-8
-    # wire encode raises and burns the summary retries). The sanitizer is in-place and these
-    # rows still share nested dicts with history, so clone first like the main path does.
-    api_messages = [_clone_message_for_send(m) for m in api_messages]
-    _sanitize_messages_surrogates(api_messages)
-    return api_messages
-
-
-def _managed_summary_call(agent, api_request_id: str, request, callback, *, retry_count: int):
-    from agent import relay_llm
-    return relay_llm.execute_current(
-        request, callback,
-        name=str(getattr(agent, "provider", "") or "provider"), model_name=str(getattr(agent, "model", "") or ""),
-        metadata={"api_mode": str(getattr(agent, "api_mode", "") or "chat_completions"),
-            "api_request_id": api_request_id, "call_role": "iteration_summary", "retry_count": retry_count},
-        defer_logical_completion=True,
+    api_messages, _ = project_wire_messages(
+        agent, messages, current_turn_user_idx=current_turn_user_idx, ext_prefetch_cache="",
+        plugin_user_context="", active_system_prompt=active_system_prompt, select=_select,
     )
+    # build_request_payload's per-model image strip; the summary builds its kwargs directly.
+    strip_images_for_rejecting_model(agent, api_messages)
+    drop_request_reasoning_tokens(api_messages)  # request-only replay price (assemble_api_request drops it after measuring)
+    return api_messages
 
 
 def _summary_text(agent, response, **normalize_kwargs) -> str:
@@ -2142,7 +2087,7 @@ def _summary_text(agent, response, **normalize_kwargs) -> str:
         # No summary path executes tool calls; log so a tool-only response that falls into the
         # empty-summary retry is diagnosable.
         logger.warning("Iteration summary emitted tool calls; discarding them")
-    return (normalized.content or "").strip()
+    return "" if getattr(normalized, "finish_reason", None) in PROVIDER_ERROR_FINISH_REASONS else (normalized.content or "").strip()
 
 
 def _codex_summary_attempt(agent, api_messages: list, api_request_id: str):
@@ -2157,7 +2102,10 @@ def _codex_summary_attempt(agent, api_messages: list, api_request_id: str):
         # Route through the same seam as normal Codex turns: a direct _run_codex_stream
         # bypasses the stale/TTFB watchdogs, interrupt handling and client cleanup, so an
         # unattended cron summary could wedge forever (#70943).
-        return _summary_text(agent, agent._interruptible_api_call(codex_kwargs))
+        response = managed_summary_call(
+            agent, api_request_id, codex_kwargs, agent._interruptible_api_call,
+            retry_count=retry_count)
+        return _summary_text(agent, response)
     return _attempt
 
 
@@ -2179,7 +2127,7 @@ def _planned_summary_attempt(agent, api_messages: list, api_request_id: str):
     def _attempt(retry_count: int) -> str:
         # Use the ordinary request-local lifecycle: a summary can be interrupted
         # during a long prefill without closing the shared primary client.
-        response = _managed_summary_call(
+        response = managed_summary_call(
             agent, api_request_id, summary_kwargs, agent._interruptible_api_call,
             retry_count=retry_count)
         return _summary_text(agent, response, **normalize_kwargs)
@@ -2189,7 +2137,10 @@ def _planned_summary_attempt(agent, api_messages: list, api_request_id: str):
 _SUMMARY_ATTEMPT_BUILDERS = {"codex_responses": _codex_summary_attempt}
 
 
-def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
+def handle_max_iterations(
+    agent, messages: list, api_call_count: int, *, current_turn_user_idx: Any = None,
+    active_system_prompt: Any = None,
+) -> str:
     """Request a summary when max iterations are reached. Returns the final response text."""
     warning = f"⚠️  Reached maximum iterations ({agent.max_iterations}). Requesting summary..."
     if getattr(agent, "suppress_status_output", False):
@@ -2208,7 +2159,8 @@ def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
     nudge = append_message(messages, {"role": "user", "content": MAX_ITERATIONS_SUMMARY_REQUEST})
 
     try:
-        api_messages = _iteration_summary_api_messages(agent, messages)
+        api_messages = _iteration_summary_api_messages(
+            agent, messages, current_turn_user_idx=current_turn_user_idx, active_system_prompt=active_system_prompt)
         build_attempt = _SUMMARY_ATTEMPT_BUILDERS.get(agent.api_mode, _planned_summary_attempt)
         attempt = build_attempt(agent, api_messages, summary_api_request_id)
 
@@ -2253,8 +2205,8 @@ def cleanup_task_resources(agent, task_id: str) -> None:
         return is_headed_mode()
 
     for label, skip, skip_what, cleanup in (
-        ("VM", is_persistent_env, "cleanup_vm for persistent env", lambda: _ra().cleanup_vm(task_id)),
-        ("browser", lambda _tid: _headed(), "cleanup_browser for headed session", lambda: _ra().cleanup_browser(task_id)),
+        ("VM", is_persistent_env, "cleanup_vm for persistent env", lambda: cleanup_vm(task_id)),
+        ("browser", lambda _tid: _headed(), "cleanup_browser for headed session", lambda: cleanup_browser(task_id)),
     ):
         try:
             if skip(task_id):
@@ -3215,7 +3167,7 @@ class _StreamingCall(StreamingWaitMonitor):
                     else:
                         # Repair before flagging (GLM via Ollama); unrepairable = cutoff only if cut-shaped (router-rewritten "length"), else per-id validation judges it.
                         repaired = _repair_tool_call_arguments(arguments, tc["function"]["name"] or "?")
-                        if repaired != "{}":
+                        if repaired != "{}" and not repair_would_run_a_cut_call(arguments, tc["function"]["name"]):
                             arguments = repaired
                         elif not arguments.rstrip().endswith(("}", "]")):
                             has_truncated_tool_args = True
@@ -3327,7 +3279,7 @@ class _StreamingCall(StreamingWaitMonitor):
         def _open_anthropic_stream(next_api_kwargs: dict[str, Any]):
             final_kwargs = {**stream_timeout_kwargs(self.agent, self._stream_stale_timeout), **next_api_kwargs}
             sanitize_anthropic_kwargs(final_kwargs, log_prefix=getattr(self.agent, "log_prefix", ""))
-            manager = _stream_context["manager"] = request_client.messages.stream(**final_kwargs)
+            manager = _stream_context["manager"] = request_client.messages.stream(**bypass_anthropic_sdk_request_transform(final_kwargs, request_client))
             return normalize_stream_usage(api_timed_open(self.agent, manager.__enter__))  # sends on __enter__
 
         def _anthropic_stream_created(raw_stream: Any) -> None:

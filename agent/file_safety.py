@@ -15,6 +15,7 @@ import socket
 from contextlib import suppress
 from functools import lru_cache
 from pathlib import Path
+from types import ModuleType
 from typing import Optional
 
 from hermes_cli.home_data_layout import (
@@ -346,7 +347,10 @@ HOME_CREDENTIAL_FILES = (".netrc", "_netrc", ".pgpass", ".npmrc", ".pypirc", ".g
 
 # Home-relative credential directories (POSIX paths). Also dropped from profile exports (hermes_cli.profiles)
 # and hidden by the dashboard Files API.
-HOME_CREDENTIAL_DIRS = (".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".codex", ".config/gh", ".config/gcloud")
+HOME_CREDENTIAL_DIRS = (
+    ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".codex", ".config/gh", ".config/gcloud",
+    # On Windows gcloud, the GitHub CLI and Gpg4win keep theirs under %APPDATA%, not ~/.config or ~/.gnupg.
+    "AppData/Roaming/gcloud", "AppData/Roaming/GitHub CLI", "AppData/Roaming/gnupg")
 
 
 # Basename globs (matched case-folded) that name credential material wherever it sits. Outbound uploads
@@ -546,6 +550,9 @@ def write_approval_key(path: str) -> Optional[str]:
 _BLOCKED_PROJECT_ENV_BASENAMES: set[str] = {
     ".env", ".env.local", ".env.development", ".env.production", ".env.test", ".env.staging", ".envrc",
 }
+# Copies of a ``.env`` hold the same secrets: ``.env.bak*`` (hermes_cli.post_update writes ``.env.bak-<stamp>``)
+# and the Docker image's ``.env.pre-docker-migrate.<stamp>`` (scripts/docker_config_migrate.py).
+_ENV_COPY_RE = re.compile(r"\.env\.(?:bak.*|pre-docker-migrate\..+)", re.DOTALL)
 
 _DID_SUFFIX = (
     " (Defense-in-depth — not a security boundary; the terminal tool can still bypass.)"
@@ -602,19 +609,20 @@ _BLOCKED_PROC_SUFFIXES = (
     "/mem", "/auxv", "/pagemap")
 
 
-def is_blocked_device_path(path: str) -> bool:
+def is_blocked_device_path(path: str, *, pathmod: ModuleType = os.path) -> bool:
     """True for a concrete device/fd/proc path that can hang reads or leak process state.
 
-    Path-only (no I/O, no ``~`` expansion): callers pass an expanded path. POSIX spellings only, so
-    after ``normpath`` a Windows path never matches."""
-    normalized = os.path.normpath(path)
+    Path-only (no I/O, no ``~`` expansion): callers pass an expanded path. The list holds POSIX
+    spellings, and Windows' ``normpath`` turns ``/dev/zero`` into ``\\dev\\zero``, so the result is compared with
+    ``/``: a container the Windows host drives has these files. A path with a drive never matches."""
+    normalized = pathmod.normpath(path).replace(pathmod.sep, "/")
     if normalized in _BLOCKED_DEVICE_PATHS:
         return True
     return normalized.startswith("/proc/") and normalized.endswith(_BLOCKED_PROC_SUFFIXES)
 
 
 def is_project_env_basename(name: str) -> bool:
-    """True if ``name`` is a secret-bearing project env filename.
+    """True if ``name`` is a secret-bearing project env filename or a backup copy of ``.env``.
 
     Shared by the read guard (:func:`get_read_block_error`, which blocks reading
     these anywhere on disk) and the media-delivery denylist
@@ -622,7 +630,8 @@ def is_project_env_basename(name: str) -> bool:
     exfil side can't drift from the read side. Case-insensitive basename match, by full Unicode case folding:
     ``.lower()`` keeps ``ſ``, which APFS folds to ``s``, so ``.env.ſtaging`` opens ``.env.staging``.
     """
-    return name.casefold() in _BLOCKED_PROJECT_ENV_BASENAMES
+    folded = name.casefold()
+    return folded in _BLOCKED_PROJECT_ENV_BASENAMES or _ENV_COPY_RE.fullmatch(folded) is not None
 
 
 def get_read_block_error(path: str) -> Optional[str]:
@@ -632,7 +641,7 @@ def get_read_block_error(path: str) -> Optional[str]:
     ``/proc/<pid>/environ``; the literal path and the one it resolves to), internal skill-hub
     caches (prompt-injection carriers), credential stores under HERMES_HOME, every profile home and
     the global root (exact files, plus anything under ``mcp-tokens/``, ``browser-profile/``,
-    ``vault/`` and ``webapp/``), and project-local ``.env`` files anywhere on disk (``.env.example`` is the documented-shape substitute).
+    ``vault/`` and ``webapp/``), and project-local ``.env`` files and their backup copies anywhere on disk (``.env.example`` is the documented-shape substitute).
 
     Callers that resolve relative paths against a non-process cwd (e.g.
     ``TERMINAL_CWD``) MUST pass an absolute path: ``resolve()`` here anchors at

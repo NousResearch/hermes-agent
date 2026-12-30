@@ -63,6 +63,12 @@ interface AttachImagesDetail {
   target: ComposerTarget
 }
 
+interface AttachTextDetail {
+  handled: boolean
+  target: ComposerTarget
+  text: string
+}
+
 interface FilePasteDetail {
   files: DroppedFile[]
   handled: boolean
@@ -74,6 +80,7 @@ const FILE_PASTE_EVENT = 'hermes:composer-file-paste'
 const INSERT_EVENT = 'hermes:composer-insert'
 const INSERT_REPLY_EVENT = 'hermes:composer-insert-reply'
 const ATTACH_IMAGES_EVENT = 'hermes:composer-attach-images'
+const ATTACH_TEXT_EVENT = 'hermes:composer-attach-text'
 const INSERT_REFS_EVENT = 'hermes:composer-insert-refs'
 const SUBMIT_EVENT = 'hermes:composer-submit'
 const VOICE_TOGGLE_EVENT = 'hermes:composer-voice-toggle'
@@ -516,6 +523,18 @@ export const requestComposerAttachImages = (
 
 export const onComposerAttachImagesRequest = (handler: (detail: AttachImagesDetail) => void) =>
   subscribe<AttachImagesDetail>(ATTACH_IMAGES_EVENT, handler)
+
+/** Hand long text to a composer as the attachment a long paste becomes. False when
+ *  no composer on the target takes it; the caller then inserts it as text. */
+export function requestComposerAttachText(text: string): boolean {
+  const detail: AttachTextDetail = { handled: false, target: resolveActive('insert'), text }
+  dispatchNow<AttachTextDetail>(ATTACH_TEXT_EVENT, detail)
+
+  return detail.handled
+}
+
+export const onComposerAttachTextRequest = (handler: (detail: AttachTextDetail) => void) =>
+  subscribe<AttachTextDetail>(ATTACH_TEXT_EVENT, handler)
 
 /** Pin the visible editor before a tab or session change can redirect the batch. */
 export function requestComposerFilePaste(

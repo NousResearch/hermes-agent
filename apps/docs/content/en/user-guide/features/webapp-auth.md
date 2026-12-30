@@ -96,7 +96,7 @@ Browsers disable secure-context APIs on plain `http://` origins other than `loca
 
 ## One owner per Hermes [#one-owner-per-hermes]
 
-Hermes is a personal agent with one owner. Sign-in only decides whether a browser or remote app may open the Webapp; it never creates a second identity. **Everyone who signs in acts as you**: they see and resume the same chats, share the same memory, drive the same agent with the same tools, and get the same terminal on this machine. There are no per-user chat lists, memories, or permissions inside one profile, and none are planned.
+Hermes is a personal agent with one owner. Sign-in only decides whether a browser or remote app may open the Webapp; it never creates a second identity. **Everyone who signs in acts as you**: they see and resume the same chats, share the same memory, drive the same agent with the same tools, and get the same terminal on this machine, running as the OS user the gateway runs as (so never run a gateway that other machines can reach as `root`). There are no per-user chat lists, memories, or permissions inside one profile, and none are planned.
 
 To give several people Hermes, give each person their own:
 

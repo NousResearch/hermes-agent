@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from hermes_cli import desktop_parked_update, main_desktop, source_build
+from hermes_cli import desktop_parked_update, gui_uninstall, main_desktop, source_build
+from hermes_cli.desktop_build_lock import DesktopBuildLock
 from tests.hermes_cli.test_source_build import copy_freshness_scripts, stamp_product, use_host_node_as_pm_node
 from tests.waiting import wait_until
 
@@ -182,3 +183,34 @@ def test_app_reopened_just_before_the_swap_survives(desktop_dir, parked_under_ru
             _quit(app)
     assert desktop_parked_update._install_after_quit(desktop_dir) == 0
     assert _installed(desktop_dir) == "NEW"
+
+
+def test_uninstall_is_not_undone_by_the_waiting_installer(
+        desktop_dir, parked_under_running_desktop, tmp_path, monkeypatch):
+    _quit(parked_under_running_desktop)
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "hermes-agent").symlink_to(desktop_dir.parents[1])
+    monkeypatch.setattr(gui_uninstall, "packaged_gui_app_paths", list)
+    monkeypatch.setattr(gui_uninstall, "desktop_install_record", lambda: tmp_path / "record.json")
+    remove, installs = gui_uninstall._remove_path, []
+
+    def installer_runs_next(path):
+        removed = remove(path)
+        if path.name == "release":
+            installs.append(desktop_parked_update._install_after_quit(desktop_dir))
+        return removed
+
+    monkeypatch.setattr(gui_uninstall, "_remove_path", installer_runs_next)
+    gui_uninstall.uninstall_gui(home, remove_userdata=False)
+    assert installs == [desktop_parked_update._RETRY]  # the uninstall holds the installer's lock
+    assert desktop_parked_update._install_after_quit(desktop_dir) == 1
+    assert not (desktop_dir / "release").exists()
+    assert not desktop_parked_update.parked_dir(desktop_dir).exists()
+
+
+def test_uninstall_goes_on_when_a_build_keeps_the_lock(desktop_dir, parked_under_running_desktop, capsys):
+    with DesktopBuildLock(desktop_dir.parents[1]):
+        with desktop_parked_update.cancelled_for_uninstall(desktop_dir, wait_s=0):
+            assert not desktop_parked_update.is_parked(desktop_dir)
+    assert "run this uninstall again" in capsys.readouterr().out

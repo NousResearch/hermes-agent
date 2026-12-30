@@ -14,8 +14,9 @@ import shutil
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 # A ``.staging-*`` name: git and the build receipts already ignore it. A build sweeps it only when
 # it is unfinished; a ready one goes once a newer pack is verified.
@@ -144,12 +145,45 @@ def _install(desktop_dir: Path) -> Optional[Path]:
 
 def acquire_build_lock(lock, desktop_dir: Path, wait_s: float = 30) -> bool:
     """``lock.acquire()`` for a launch, riding out the few seconds a waiter needs to install."""
-    deadline = time.monotonic() + (wait_s if is_parked(desktop_dir) else 0)
+    return _acquire_within(lock, wait_s if is_parked(desktop_dir) else 0)
+
+
+def _acquire_within(lock, wait_s: float) -> bool:
+    deadline = time.monotonic() + wait_s
     while not lock.acquire():
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.5)
     return True
+
+
+@contextmanager
+def cancelled_for_uninstall(desktop_dir: Path, wait_s: float = 60) -> Iterator[None]:
+    """Remove the app inside this block: a waiting pack is cancelled first, and the installer's own
+    lock is held, so it can neither be halfway through nor put the app back. A build that keeps the
+    lock longer than ``wait_s`` does not stop the uninstall."""
+    from hermes_cli.desktop_build_lock import DesktopBuildLock
+
+    if sys.platform == "win32" or not desktop_dir.is_dir():  # Windows never parks a pack
+        yield
+        return
+    lock = DesktopBuildLock(desktop_dir.parents[1])
+    try:
+        try:
+            if not lock.acquire():
+                print("  → Waiting for a running Hermes update or Desktop build to finish...")
+            if not _acquire_within(lock, wait_s):
+                print("  ⚠ A Hermes update or Desktop build is still running and may put the app back. "
+                      "If it does, run this uninstall again.")
+        except OSError as exc:
+            print(f"  ⚠ Could not lock the Desktop build folder ({exc}); removing the app anyway.")
+        try:
+            (parked_dir(desktop_dir) / _READY).unlink(missing_ok=True)
+        except OSError as exc:
+            print(f"  ⚠ Could not cancel the waiting Hermes Desktop update: {exc}")
+        yield
+    finally:
+        lock.release()
 
 
 def install_before_launch(desktop_dir: Path, *, builds_nothing: bool) -> None:

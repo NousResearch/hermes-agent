@@ -514,7 +514,9 @@ def build_provider_kwargs(cfg: dict, storage: HermesTokenStorage, *, ssh_proxy_h
     port = _auth_flows._configure_callback_port(cfg, storage)
     client_metadata = _auth_flows._build_client_metadata(cfg)
     _auth_flows._maybe_preregister_client(storage, cfg, client_metadata)
-    redirect_uri = (cfg.get("redirect_uri") or None) if ssh_proxy_hint else None
+    # Only a proxied callback needs the proxy hint; a loopback one takes the port-forward hint.
+    proxied = ssh_proxy_hint and _auth_flows.loopback_callback_port(cfg.get("redirect_uri")) is None
+    redirect_uri = (cfg.get("redirect_uri") or None) if proxied else None
     flow_state: dict[str, str] = {}  # redirect handler records the auth URL's state; the waiter checks it
     return {
         "client_metadata": client_metadata,

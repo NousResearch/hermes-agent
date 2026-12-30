@@ -18,6 +18,7 @@ from hermes_cli.oauth_callback_page import render_oauth_callback_page, send_call
 from hermes_constants import get_hermes_home
 from tools.mcp.auth.coordinator import interactive_login, staged_sign_in
 from tools.mcp.auth.flows import login_connect_timeout
+from tools.mcp.auth.storage import loopback_callback_port, pinned_loopback
 
 logger = logging.getLogger(__name__)
 
@@ -341,20 +342,17 @@ def _start_loopback_receiver(flow) -> http.server.HTTPServer:
     return httpd
 
 
-def _pinned_loopback(cfg: dict) -> bool:
-    oauth = cfg.get("oauth") or {}
-    return bool(oauth.get("client_id") and oauth.get("redirect_port"))
-
-
 def _pinned_redirect_uri(cfg: dict) -> str:
     oauth = cfg.get("oauth") or {}
+    if loopback_callback_port(oauth.get("redirect_uri")) is not None:
+        return oauth["redirect_uri"]
     host = oauth.get("redirect_host") or "127.0.0.1"
     return f"http://{host}:{oauth['redirect_port']}/callback"
 
 
 def choose_callback_receiver(flow, cfg: dict, client_redirect_uri: Optional[str] = None):
     """Set the redirect consumed by the SDK and return the optional backend HTTP receiver."""
-    if _pinned_loopback(cfg):
+    if pinned_loopback(cfg.get("oauth") or {}):
         flow.redirect_uri = _pinned_redirect_uri(cfg)
         return None
     if client_redirect_uri is not None:

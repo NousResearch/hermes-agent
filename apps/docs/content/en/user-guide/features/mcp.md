@@ -217,6 +217,10 @@ button works too: because the client is pre-registered with a pinned
 URL — so the browser you approve in must run on the same machine as the Hermes
 process. For a remote host, use `hermes mcp login` over SSH port-forwarding.
 
+If you have the whole registered URL, set it as `redirect_uri` instead of the
+host and port: `redirect_uri: http://localhost:27890/callback`. Hermes listens
+on the port in that URL.
+
 ### GitHub
 
 Hermes's bundled `github/*` skills driving the `gh` CLI are the GitHub

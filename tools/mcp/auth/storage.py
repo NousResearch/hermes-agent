@@ -211,6 +211,31 @@ def _cached_client_info(storage: HermesTokenStorage | None) -> dict | None:
     return info if isinstance(info, dict) else None
 
 
+def loopback_callback_port(raw: Any) -> int | None:
+    """The port of an ``http://127.0.0.1|localhost:<port>/callback`` URI, the shape Hermes' own listener serves;
+    None for any other (a proxy, the dashboard's callback route, no port, malformed)."""
+    try:
+        parsed = urlparse(str(raw))
+        # .port/.hostname are lazy properties that can raise ValueError on access.
+        ours = parsed.scheme == "http" and parsed.path == "/callback" and parsed.hostname in {"127.0.0.1", "localhost"}
+        return parsed.port if ours else None
+    except (TypeError, ValueError):
+        return None
+
+
+def configured_callback_port(cfg: dict) -> int:
+    """The loopback port the ``oauth`` block pins, 0 when none: ``redirect_port``, else the port of a loopback
+    ``redirect_uri``. The provider redirects to that URI verbatim, so a listener on any other port never
+    hears the approval (#99503)."""
+    return int(cfg.get("redirect_port") or 0) or loopback_callback_port(cfg.get("redirect_uri")) or 0
+
+
+def pinned_loopback(cfg: dict) -> bool:
+    """True when a card sign-in must keep the configured loopback callback instead of its own receiver: a
+    pre-registered client with a pinned port (the vendor matches the URI exactly), or a loopback ``redirect_uri``."""
+    return bool(cfg.get("client_id") and cfg.get("redirect_port")) or loopback_callback_port(cfg.get("redirect_uri")) is not None
+
+
 def _cached_redirect(storage: HermesTokenStorage | None) -> tuple[str | None, int | None]:
     """``(https proxy URI, loopback callback port)`` from the cached client registration (None when
     absent): a DCR ``client_id`` is bound to its registered redirect URI, so a new random port under
@@ -221,16 +246,12 @@ def _cached_redirect(storage: HermesTokenStorage | None) -> tuple[str | None, in
     for raw in uris if isinstance(uris, (list, tuple)) else ():
         try:
             parsed = urlparse(str(raw))
-            # .port/.hostname are lazy properties that can raise ValueError on access —
-            # resolve them inside the try so a malformed entry is skipped, not fatal.
-            parsed_hostname, parsed_port = parsed.hostname, parsed.port
+            _ = parsed.hostname, parsed.port  # a malformed entry raises here and is skipped, not fatal
         except (TypeError, ValueError):
             continue
         if uri is None and parsed.scheme == "https" and parsed.netloc:
             uri = str(raw)
-        is_loopback_callback = parsed.scheme == "http" and parsed.path == "/callback" and parsed_hostname in {"127.0.0.1", "localhost"}
-        if port is None and is_loopback_callback and parsed_port is not None:
-            port = int(parsed_port)
+        port = port if port is not None else loopback_callback_port(raw)
     return uri, port
 
 def _read_json(path: Path) -> dict | None:

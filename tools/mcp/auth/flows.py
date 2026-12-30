@@ -40,6 +40,9 @@ from tools.mcp.auth.storage import (
     _sdk_class,
     _write_json,
     acquire_refresh_fence,
+    configured_callback_port,
+    loopback_callback_port,
+    pinned_loopback,
     release_refresh_fence,
     remove_oauth_tokens,
 )
@@ -734,6 +737,9 @@ def _make_callback_waiter(port: int, cimd_url: str | None = None, timeout: float
         elapsed = 0.0
         try:
             while elapsed < timeout and not _result_taken(result):
+                if dashboard_flow is not None and dashboard_flow._callback_ready.is_set():
+                    # Canceled (raises, and the listener closes so a retry can bind) or relayed by the app.
+                    return _authorization_code_result(*await dashboard_flow.wait_for_callback())
                 await asyncio.sleep(0.5)
                 elapsed += 0.5
         finally:
@@ -849,19 +855,18 @@ def login_connect_timeout(config: dict) -> float:
 def _configure_callback_port(cfg: dict, storage: HermesTokenStorage | None = None) -> int:
     """Resolve the callback port into ``cfg['_resolved_port']`` (0 = non-loopback URI). Precedence:
     dashboard flow / cached https redirect URI → CIMD pinned port (sets ``cfg['_cimd_url']``) →
-    ``oauth.redirect_port`` → cached registration port → fresh ephemeral port (the only parked one).
+    the configured port (``configured_callback_port``) → cached registration port → fresh ephemeral port (the only parked one).
     """
     dashboard_flow = get_dashboard_oauth_flow()
-    # A pre-registered client with a pinned ``redirect_port`` (no DCR; the vendor matches the registered
-    # loopback URI exactly) keeps its loopback listener even under the dashboard/Desktop flow: the
-    # dashboard's own callback URL was never registered with the vendor, so that flow could not complete.
-    pinned_loopback = bool(cfg.get("client_id") and cfg.get("redirect_port")) or cfg.get("_pinned_loopback", False)
-    if dashboard_flow is not None and not pinned_loopback:
+    # A pinned loopback callback keeps its listener even under the dashboard/Desktop flow: the dashboard's
+    # own callback URL is not the one the vendor redirects to, so that flow could not complete.
+    pinned = pinned_loopback(cfg) or cfg.get("_pinned_loopback", False)
+    if dashboard_flow is not None and not pinned:
         cfg["_resolved_port"] = 0
         cfg["redirect_uri"] = cfg.get("redirect_uri") or dashboard_flow.redirect_uri
         return 0
     cached_uri, cached_port = _cached_redirect(storage)
-    if cached_uri and not cfg.get("redirect_uri") and not pinned_loopback:
+    if cached_uri and not cfg.get("redirect_uri") and not pinned:
         cfg["redirect_uri"] = cached_uri
         cfg["_resolved_port"] = 0
         return 0
@@ -869,7 +874,7 @@ def _configure_callback_port(cfg: dict, storage: HermesTokenStorage | None = Non
     if cimd is not None:
         cfg["_cimd_url"], port = cimd
     else:
-        port = int(cfg.get("redirect_port", 0)) or cached_port or _reserve_callback_port()
+        port = configured_callback_port(cfg) or cached_port or _reserve_callback_port()
         if port in _CIMD_PORTS and port not in _assigned_cimd_ports:
             _assigned_cimd_ports.append(port)
     cfg["_resolved_port"] = port
@@ -969,7 +974,7 @@ def drop_unset_client(cfg: dict, server_name: str) -> dict:
                        ".env or secret source; ignoring the configured client. A stored sign-in is kept.",
                        server_name, ", ".join(refs))
         # A card sign-in chose its callback receiver from the written config, before variables resolved.
-        cfg["_pinned_loopback"] = bool(cfg.get("client_id") and cfg.get("redirect_port"))
+        cfg["_pinned_loopback"] = pinned_loopback(cfg)
         cfg.pop("client_id", None)
         cfg.pop("client_secret", None)
     return cfg

@@ -37,6 +37,7 @@ logger = logging.getLogger("tools.mcp.client")
 from tools.mcp.models import get_runtime_store
 _store = get_runtime_store()
 from tools.mcp import models as _models
+from tools.mcp.saved_tools import saved_list_changes, saved_tools_lock, stand_ins
 
 _stdio_pids: dict[int, str] = {}
 _orphan_stdio_pids: set[int] = set()
@@ -618,6 +619,7 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
                 except BaseException as exc:
                     logger.debug("Error during MCP shutdown: %s", exc)
 
+    _forget_saved_tools(None if wildcard else scope, names, every_scope=wildcard)
     with _store.lock:
         if not servers_snapshot:
             clear_selected_status()
@@ -627,6 +629,17 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
         from tools.mcp.transport import _close_mcp_stderr_logs
 
         _close_mcp_stderr_logs(scope=scope)
+
+
+def _forget_saved_tools(scope: Optional[str], names: Optional[set], *, every_scope: bool) -> None:
+    """Drop the tools that stand in for servers which have not answered: their server may be gone from the config."""
+    from tools.mcp import manager as _discovery  # health: allow PLC0415 -- avoid discovery<->runtime cycle
+    with saved_tools_lock:
+        for key in [key for key in {*stand_ins, *saved_list_changes}
+                    if (every_scope or _key_scope(key) == scope) and (names is None or _key_name(key) in names)]:
+            saved_list_changes.pop(key, None)
+            if key in stand_ins:
+                _discovery._forget_lazy_server(key)
 
 
 def _take_reapable_pids(include_active: bool, server_name: Optional[str]) -> tuple[dict[int, str], dict[int, int], dict[int, int]]:

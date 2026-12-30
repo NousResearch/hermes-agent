@@ -43,9 +43,10 @@ from tools.mcp.errors import (
 from tools.mcp.errors import liveness_for
 from tools.mcp.lost_reply import LOST_REPLY_MSG, reply_lost
 from tools.mcp.missing_scope import APPROVAL_PENDING_MSG, missing_scope_message
+from tools.mcp.saved_tools import saved_tools_lock, settle_saved_tools, stand_ins, write_schema_cache
 from tools.mcp.unsent_calls import (
-    KNOWN_DOWN_WAIT_SEC, RESTART_WAIT_SEC, RPC_NOT_SENT, UNREACHABLE_MSG, is_parked, never_sent, outage_wait_left,
-    request_reconnect, wait_until_back, wake_while_refused)
+    KNOWN_DOWN_WAIT_SEC, RESTART_WAIT_SEC, RPC_NOT_SENT, UNREACHABLE_MSG, is_parked, limit_call_connect, never_sent,
+    outage_wait_left, request_reconnect, wait_until_back, wake_while_refused)
 from tools.mcp.policy import (
     RetrySafety,
     _RefusedRetry,
@@ -133,6 +134,10 @@ def _acquire_call_server(server_name: str, tool_timeout: float, *, read_only: bo
             retry=current.retry,
         )
     server = _discovery._get_connected_server_for_call(server_name)
+    if (server is None or server.session is None) and _discovery.has_saved_tools_only(server_name):
+        _models._bump_server_error(server_name)
+        return None, tool_error((server and _discovery._parked_tool_refusal(server_name, server))
+                                or UNREACHABLE_MSG.format(s=server_name))
     if server and (server.session or _session_back_shortly(server, tool_timeout, read_only)):
         return server, None
     _models._bump_server_error(server_name)
@@ -896,6 +901,10 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
                 error = tool_error("MCP call interrupted: user sent a new message")
         elif (down := _lookup_reconnectable_server(server_name)) is not None:
             wake_while_refused(down)
+        else:
+            from tools.mcp import manager as _discovery  # health: allow PLC0415 -- avoid handlers<->manager cycle
+            if _discovery.has_saved_tools_only(server_name):
+                _discovery._connect_in_background(server_name)
         if server is None:
             for charge in booked:
                 charge.refund()
@@ -924,6 +933,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             statuses.clear()
             rejections.clear()
             _TOOL_CALL_STATUSES.set(statuses)
+            limit_call_connect(getattr(server, "_config", None))
             _TOOL_CALL_REJECTIONS.set(rejections)
             async with _tool_call_scope(server, parallel, turn_callbacks), _track_inflight_rpc(
                     server, server_name, op, retry_safe=read_only):
@@ -1004,6 +1014,7 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
                 statuses.clear()
                 rejections.clear()
                 _TOOL_CALL_STATUSES.set(statuses)
+                limit_call_connect(getattr(server, "_config", None))
                 _TOOL_CALL_REJECTIONS.set(rejections)
                 async with server._rpc_lock:
                     _check_call_admission(server)
@@ -1332,21 +1343,27 @@ def _detach_lapsed_adoption(key, scope: Optional[str], admitted: str | None) -> 
     return current
 
 
+def _utility_enabled(handler_key: str, config: dict) -> bool:
+    """Whether *config* wants this utility tool: ``tools.resources``/``tools.prompts`` (default on), events opt-in."""
+    family = _UTILITY_CAPABILITY_ATTRS[handler_key]
+    if family == "events":
+        return _events.events_enabled(config)
+    return _parse_boolish((config.get("tools") or {}).get(family), default=True)
+
+
 def _select_utility_schemas(server_name: str, server: "MCPServerTask", config: dict) -> list[dict]:
     """Utility schemas allowed by config (``tools.resources``/``tools.prompts``) and advertised
     capabilities. ``initialize_result.capabilities`` is the truth (sub-object non-None iff the
     family is served); without it fall back to the legacy session-method check, which never
     filters anything since ClientSession defines all four methods."""
-    tools_filter = config.get("tools") or {}
-    enabled = {f: _parse_boolish(tools_filter.get(f), default=True) for f in ("resources", "prompts")}
     advertised = getattr(getattr(server, "initialize_result", None), "capabilities", None)
 
     def _skip_reason(handler_key: str) -> Optional[str]:
         family = _UTILITY_CAPABILITY_ATTRS[handler_key]
-        if family == "events":  # opt-in: the SDK drops the server's ``events`` capability
-            return None if _events.events_enabled(config) else "events not enabled"
-        if not enabled[family]:
-            return f"{family} disabled"
+        if not _utility_enabled(handler_key, config):
+            return f"{family} not enabled"
+        if family == "events":  # the SDK drops the server's ``events`` capability
+            return None
         if advertised is not None:
             if getattr(advertised, family, None) is None:
                 return f"server does not advertise '{family}' capability"
@@ -1560,32 +1577,6 @@ def _register_candidates(name: str, candidates: list[_Candidate], *, check_fn: C
     return registered
 
 
-def _write_schema_cache(name: str, server: "MCPServerTask", config: dict, should_register) -> None:
-    """Write-through: persist the manifest so the next startup registers this server lazily (no spawn). Never raises."""
-    try:
-        from tools.mcp.schema import config_fingerprint, write_cache_entry
-        tools_payload = []
-        for t in server._tools:
-            if not should_register(t.name):
-                continue
-            # mcp 2.0 renamed every Tool model field to snake_case and left camelCase as a
-            # *serialization* alias only, which pydantic does not apply to attribute access: a bare
-            # camelCase getattr returns None on 2.x instead of raising.
-            schema_obj = mcp_field(t, "input_schema", "inputSchema")
-            tools_payload.append({
-                "name": t.name, "description": t.description or "",
-                "inputSchema": schema_obj if isinstance(schema_obj, dict) else {},
-                "annotations": {"readOnlyHint": _annotation_read_only_hint(t)},
-            })
-        utility_payload = [{"schema": e["schema"], "handler_key": e["handler_key"]}
-                           for e in _select_utility_schemas(name, server, config)]
-        cache_meta = getattr(server, "_list_cache_meta", None) or {}
-        write_cache_entry(name, config_fingerprint(config), tools=tools_payload, utility_tools=utility_payload,
-                          ttl_ms=cache_meta.get("ttl_ms"), cache_scope=cache_meta.get("cache_scope"))
-    except Exception as exc:
-        logger.debug("MCP schema cache write failed for '%s': %s", name, exc)
-
-
 def _register_server_tools(name: str, server: "MCPServerTask", config: dict) -> list[str]:
     """Register a connected server's tools plus utilities (initial discovery and list_changed
     refresh); returns the names. Toolset aliases derive from the live registry, not
@@ -1606,12 +1597,13 @@ def _register_server_tools(name: str, server: "MCPServerTask", config: dict) -> 
         elif manifest != frozen:
             raise AuthorityRefusal('acp_mcp_schema_changed')
         server._editor_frozen_manifest = frozen
-    registered = _register_candidates(
-        name, _resolve_name_collisions(name, candidates),
-        check_fn=_make_check_fn(name), scope=lambda: _models._server_registry_scope(key), lazy=False, key=key,
-        execution_timeout=config.get("timeout"))
-    if registered and not (_models._server_registry_scope(key) or '').startswith('editor-session:'):
-        _write_schema_cache(name, server, config, should_register)
+    with saved_tools_lock:
+        registered = _register_candidates(
+            name, _resolve_name_collisions(name, candidates), check_fn=_make_check_fn(name), lazy=False, key=key,
+            scope=lambda: _models._server_registry_scope(key), execution_timeout=config.get("timeout"))
+        settle_saved_tools(name, key, registered, _deregister_mcp_tool_all_scopes)
+    if not (_models._server_registry_scope(key) or '').startswith('editor-session:'):
+        write_schema_cache(name, server, config, should_register)
     return registered
 
 
@@ -1937,16 +1929,19 @@ def _register_connected_into_current_scope(servers: dict) -> int:
             _store.tool_scopes.setdefault(key, set()).add(scope)
             _store.adopted_identities.setdefault(key, {})[scope] = resolved_ids.get(name)
         _record_scope_trust(name, config, scope)
-        if registry.get_tool_names_for_toolset(f"mcp-{name}"):
+        own_key = _server_key(name, scope, current=False)  # its saved tools may stand in here
+        if own_key not in stand_ins and registry.get_tool_names_for_toolset(f"mcp-{name}"):
             continue
-        candidates = _tool_candidates(name, server._tools, _make_tool_filter(name, config), server.tool_timeout)
-        candidates += _utility_candidates(
-            name, _select_utility_schemas(name, server, config), server.tool_timeout)
-        names = _register_candidates(
-            name, _resolve_name_collisions(name, candidates),
-            check_fn=_make_check_fn(name), scope=lambda: scope, lazy=False, key=key,
-            execution_timeout=config.get("timeout"))
+        should_register = _make_tool_filter(name, config)
+        candidates = _tool_candidates(name, server._tools, should_register, server.tool_timeout)
+        candidates += _utility_candidates(name, _select_utility_schemas(name, server, config), server.tool_timeout)
+        with saved_tools_lock:
+            names = _register_candidates(
+                name, _resolve_name_collisions(name, candidates), check_fn=_make_check_fn(name),
+                scope=lambda: scope, lazy=False, key=key, execution_timeout=config.get("timeout"))
+            settle_saved_tools(name, own_key, names, _deregister_mcp_tool_all_scopes)
         if names:
+            write_schema_cache(name, server, config, should_register)
             registered_servers += 1
             with _store.lock:
                 adopter_tools = getattr(server, "_adopter_tool_names", None)
@@ -1970,10 +1965,12 @@ def _register_from_cache_sync(name: str, config: dict, entry: dict) -> list[str]
     cached_tools = _cached_tools(tools_from_cache_entry(entry))
     _record_tool_trust_metadata(name, config, cached_tools)
     candidates = _tool_candidates(name, cached_tools, _make_tool_filter(name, config), tool_timeout)
-    candidates += _utility_candidates(name, utility_tools_from_cache_entry(entry), tool_timeout)
+    utilities = [row for row in utility_tools_from_cache_entry(entry) if isinstance(row, dict)
+                 and row.get("handler_key") in _UTILITY_CAPABILITY_ATTRS and _utility_enabled(row["handler_key"], config)]
+    candidates += _utility_candidates(name, utilities, tool_timeout)
     registered = _register_candidates(
-        name, candidates, check_fn=_make_check_fn(name), scope=_models._mcp_registry_scope, lazy=True,
-        execution_timeout=config.get("timeout"))
+        name, _resolve_name_collisions(name, candidates), check_fn=_make_check_fn(name),
+        scope=_models._mcp_registry_scope, lazy=True, execution_timeout=config.get("timeout"))
     if registered:
         with _store.lock:
             key = _server_key(name)

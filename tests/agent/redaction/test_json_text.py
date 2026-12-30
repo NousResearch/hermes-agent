@@ -46,6 +46,29 @@ def test_a_numeric_value_of_a_secret_key_is_masked():
     assert json.loads(_redacted('{"password": 918273645546, "line": 918273645546}')) == {"password": "***", "line": 918273645546}
 
 
+@pytest.mark.parametrize("content", [
+    f"cmd = ['docker', 'login',\n       '-p', '{SECRETS[0]}']", f"p.add('--password', '{SECRETS[0]}\tx')", f"['--token', '{SECRETS[0]}']",
+])
+def test_a_python_list_inside_a_string_leaves_the_document_valid(content):
+    out = json.loads(_redacted(json.dumps({"content": content, "n": 1})))
+    assert SECRETS[0] not in out["content"] and out["n"] == 1
+    assert out["content"].count("'") == content.count("'")
+
+
+def test_a_list_item_masked_inside_an_escape_pair_leaves_the_document_valid():
+    value = 'ab"cd' + SECRETS[0] + '\\"x\\'
+    out = json.loads(_redacted(json.dumps({"argv": ["--token", value, "--x"]})))
+    assert len(out["argv"]) == 3 and SECRETS[0] not in out["argv"][1]
+
+
+@pytest.mark.parametrize("indent", [None, 2])
+def test_a_registered_value_is_found_before_the_document_is_taken_apart(monkeypatch, indent):
+    registered = json.dumps({"user": "svc", "pin": SECRETS[0]}, indent=indent)
+    monkeypatch.setattr("agent.redact.redact_secret_source_values", lambda text: text.replace(registered, "[SOURCE]").replace("4711", "0"))
+    assert SECRETS[0] not in _redacted(registered)
+    assert json.loads(_redacted(json.dumps({"output": registered, "line": 4711}))) == {"output": "[SOURCE]", "line": 0}
+
+
 def test_an_option_and_its_value_in_a_list_stay_a_valid_list():
     argv = json.loads(_redacted(json.dumps({"argv": ["run", "--token", SECRETS[0], "--port", "80"]})))["argv"]
     assert argv[:2] + argv[3:] == ["run", "--token", "--port", "80"] and SECRETS[0] not in argv[2]
@@ -53,14 +76,21 @@ def test_an_option_and_its_value_in_a_list_stay_a_valid_list():
 
 def test_a_key_block_with_one_item_per_line_is_masked():
     block = ["-----BEGIN RSA " + "PRIVATE KEY-----", "MIIEow" + SECRETS[0] * 3, "-----END RSA " + "PRIVATE KEY-----"]
+    assert json.loads(_redacted(json.dumps({"lines": block, "n": 1})))["n"] == 1
     for document in ({"lines": block}, {"head": block[:2], "tail": block[2:]}):
         assert SECRETS[0] not in _redacted(json.dumps(document))
+
+
+@pytest.mark.parametrize("ascii_only", [True, False])
+def test_a_changed_string_is_written_as_the_document_was(ascii_only):
+    out = _redacted(json.dumps({"content": f"é A_TOKEN={SECRETS[0]}"}, ensure_ascii=ascii_only))
+    assert SECRETS[0] not in out and out.isascii() is ascii_only
 
 
 @pytest.mark.parametrize("text", [
     '{ "a":1.50, "a": 1e5,\t"p": "C:\\/x\\u00e9", "n": [null, true] }',
     json.dumps({"content": "def f(token): return token\nprint(1)"}, indent=2),
-    "[]",
+    "[]", '{"a": " x=1&b=2 "}',
 ])
 def test_a_document_without_a_secret_keeps_its_bytes(text):
     assert _redacted(text) == text

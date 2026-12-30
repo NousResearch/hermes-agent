@@ -5,10 +5,12 @@ take the next line's name for part of the value, stop at its value, and can swal
 patterns see no line starts at all. So each string of the document is redacted as the text it stands for.
 """
 
+import functools
 import json
 import re
 from collections.abc import Callable
 
+from agent.redaction.argv import redact_argv_secrets
 from agent.redaction.gates import COOKIE_LITERALS, FIELD_KEY_LITERALS, FoldedText
 
 _STRING = r'"(?:[^"\\]++|\\.)*+"'
@@ -23,12 +25,13 @@ def redact_json_text(text: str, redact: Callable[[str], str]) -> str | None:
     """*text* with *redact* applied to every string of the JSON object or array it holds, or None when it holds
     neither. Everything *redact* leaves alone keeps its bytes: spacing, number spelling, duplicate keys."""
     from agent.redact import (
-        _CLI_SECRET_ARGV_RE, _is_numeric_secret_key, _mask_flag_value, _mask_token, _redact_private_key_blocks,
-        redact_sensitive_text,
+        _is_numeric_secret_key, _redact_exact_values, _redact_private_key_blocks, redact_sensitive_text,
     )
 
     if not text.lstrip()[:1] in ("{", "["):
         return None
+    # A registered value (vault, secret source) can be a number or a whole JSON document: look before it is taken apart.
+    text = _redact_exact_values(text)
     try:
         json.loads(text)
     except (ValueError, RecursionError):
@@ -41,7 +44,7 @@ def redact_json_text(text: str, redact: Callable[[str], str]) -> str | None:
     def string(token: str) -> str:
         value = json.loads(token)
         masked = redact(value)
-        return token if masked == value else quote(masked)
+        return token if masked in (value, value.strip()) else quote(masked)  # the form pass strips what it reads
 
     def field(m: re.Match[str]) -> str:
         if m["sep"] is None:
@@ -53,7 +56,7 @@ def redact_json_text(text: str, redact: Callable[[str], str]) -> str | None:
             return name + m["sep"]
         masked = string(value)
         # The key decides too (``"api_key"``, ``"Cookie"``), also when only a part of the value was masked above.
-        if folded.contains(key, FIELD_KEY_LITERALS + COOKIE_LITERALS) and by_key(quote(key), _OPAQUE) != _OPAQUE:
+        if key_is_secret(key):
             whole = by_key(quote(key), json.loads(masked))
             masked = masked if whole == json.loads(masked) else quote(whole)
         return name + m["sep"] + masked
@@ -65,15 +68,10 @@ def redact_json_text(text: str, redact: Callable[[str], str]) -> str | None:
         except ValueError:
             return "***"
 
-    def argv_item(value: str) -> str:
-        return quote(_mask_token(value.replace("\\", "").replace('"', "")))
+    @functools.cache
+    def key_is_secret(key: str) -> bool:
+        return folded.contains(key, FIELD_KEY_LITERALS + COOKIE_LITERALS) and by_key(quote(key), _OPAQUE) != _OPAQUE
 
     # What one string cannot show: an option and its value as two items of a list (``["--token", "…"]``), and a key
-    # block with one item per line. The block can end outside its list; the caller then redacts the text as a whole.
-    masked = _CLI_SECRET_ARGV_RE.sub(lambda m: _mask_flag_value(m, argv_item), _FIELD_RE.sub(field, text))
-    if (joined := _redact_private_key_blocks(masked)) != masked:
-        try:
-            json.loads(joined)
-        except ValueError:
-            return None
-    return joined
+    # block with one item per line.
+    return _redact_private_key_blocks(redact_argv_secrets(_FIELD_RE.sub(field, text), folded))

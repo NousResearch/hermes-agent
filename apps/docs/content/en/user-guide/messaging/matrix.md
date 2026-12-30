@@ -82,6 +82,20 @@ Shared sessions can be useful for a collaborative room, but they also mean:
 - one person's long tool-heavy task can bloat everyone else's context
 - one person's in-flight run can interrupt another person's follow-up in the same room
 
+### Room Titles
+
+When Hermes auto-titles a session (the model-generated title, not the first-word placeholder), it renames the Matrix room to that title, the same way it renames a Telegram topic or a Discord thread. This happens once per session.
+
+Renaming needs power level 50 or higher for `m.room.name` — a bot merely invited to a private chat has level 0, so the rename is skipped there. Give the bot the level if you want titles in those rooms.
+
+To keep room names under your own control:
+
+```yaml
+matrix:
+  extra:
+    disable_room_auto_rename: true
+```
+
 ### Mention and Threading Configuration
 
 You can configure mention and auto-threading behavior via environment variables or `config.yaml`:

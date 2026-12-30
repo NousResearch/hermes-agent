@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from browser import desktop_profile, launcher
+from hermes_constants import get_hermes_home
 
 _FAKE = textwrap.dedent('''\
     #!{python}
@@ -104,6 +105,18 @@ def test_required_reports_why_no_browser_started(chromium, monkeypatch, kind):
     assert "browser.chromium_sandbox is 'required'" in err
     assert "add --no-sandbox" not in err
     assert len(chromium.starts()) == 1  # not tried again with the flags
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.live_system_guard_bypass
+def test_a_saved_required_reaches_the_launch(chromium, monkeypatch):
+    """Through ``config.yaml`` and the loader the launcher uses."""
+    _host(monkeypatch, "docker")
+    (get_hermes_home() / "config.yaml").write_text("browser:\n  chromium_sandbox: required\n", encoding="utf-8")
+    chromium(sandbox_ok=True)
+    browser, err = launcher.launch_chromium("saved", env=dict(os.environ))
+    assert browser is not None, err
+    assert len(chromium.starts()) == 1 and not _BYPASS & set(chromium.starts()[0])
 
 
 @pytest.mark.platforms("linux")

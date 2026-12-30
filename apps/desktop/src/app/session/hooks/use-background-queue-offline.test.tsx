@@ -130,6 +130,22 @@ it('browsing other chats while a machine is away neither tries its queue nor lea
   expect(vi.getTimerCount()).toBe(0)
 })
 
+it('dials an idle machine from an extra window, which keeps no machine connected', async () => {
+  window.history.replaceState(null, '', '/?peer=1')
+
+  try {
+    enqueueQueuedPrompt(CHAT, { text: 'lentil soup', attachments: [] })
+    const submitText = vi.fn(async () => true)
+    mount(submitText)
+    await pass(5_000)
+
+    expect(submitText).toHaveBeenCalledTimes(1)
+    expect(getQueuedPrompts(CHAT)).toEqual([])
+  } finally {
+    window.history.replaceState(null, '', '/')
+  }
+})
+
 it('never wakes a sleeping Cloud machine for a queue; the user\'s own Send does', async () => {
   $connectionsRegistry.set({
     connections: [{ cloudAccountId: 'acct', cloudMachineId: 'm-1', id: 'remote-a', kind: 'cloud', label: 'Studio' }],

@@ -10,6 +10,7 @@ import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { gatewayState } from '@/store/gateway-registry-state'
 import { $gatewaySocketStates } from '@/store/gateway-socket-states'
 import { knownOwnerForSession } from '@/store/session-states'
+import { isAuxiliaryWindow, isPeerInstanceWindow } from '@/store/windows'
 
 /** `open`: the chat's own socket is up. `reachable`: its machine is connected, this agent's socket opens on demand.
  *  `offline`: no connection to the machine, or a sleeping Cloud machine. */
@@ -24,6 +25,10 @@ const ROUTE_STORES = [
   $connectionsRegistry,
   $fleetRoster
 ]
+
+/** Only the main window keeps every saved machine connected (`keepGatewaysConnected`). In another one a machine
+ *  without a socket may be up and idle, and nothing would ever connect it, so there the send dials. */
+const keepsMachinesConnected = (): boolean => !isAuxiliaryWindow() && !isPeerInstanceWindow()
 
 /** Whether any socket of this window to the machine is open. */
 function machineConnected(connectionId: null | string): boolean {
@@ -55,7 +60,11 @@ function queuedChatRoute(queueKey: null | string | undefined): QueuedChatRoute {
   const socket = gatewayState().secondaries.get(route.key)
   const redialing = socket?.wantOpen && (socket.reconnecting || socket.reconnectTimer !== null)
 
-  return !redialing && machineConnected(connectionId) && !cloudMachineAsleep(connectionId) ? 'reachable' : 'offline'
+  if (redialing || cloudMachineAsleep(connectionId)) {
+    return 'offline'
+  }
+
+  return machineConnected(connectionId) || !keepsMachinesConnected() ? 'reachable' : 'offline'
 }
 
 /** Whether a queued chat has to wait for its machine: only the user's own Send may dial or wake it. */

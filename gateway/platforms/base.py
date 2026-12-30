@@ -3101,11 +3101,11 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         return re.sub(r'\n{3,}', '\n\n', _strip_media_tag_directives(text)).rstrip()
 
     @staticmethod
-    def extract_local_files(content: str) -> tuple[list[str], str]:
+    def extract_local_files(content: str, output_dirs: tuple[str, ...] = ()) -> tuple[list[str], str]:
         """Bare local file paths (absolute, ``~/`` or drive-letter) with deliverable extensions -> ``(expanded_paths, cleaned_text)``.
         Candidates must exist on disk (URLs / hallucinated paths ignored); paths inside fenced or inline code are skipped so code
         samples are never mutilated. A credential-denylisted path (#154893), or a Hermes home's own file (citing one is not asking to
-        send it), is neither returned nor cut from the text, so the reader keeps its name. Dispatch by type lives in ``gateway/run.py``."""
+        send it; *output_dirs* are not its own), is neither returned nor cut from the text, so the reader keeps its name. Dispatch by type lives in ``gateway/run.py``."""
         ext_part = '|'.join(e.lstrip('.') for e in MEDIA_DELIVERY_EXTS)
         # (?<![/:\w.]) rejects URL/relative matches (https://…/img.png, ./foo.png); (?:~/|/) anchors
         # absolute or home-relative Unix paths, (?:[A-Za-z]:[/\\]) Windows drive-letter paths (#34632).
@@ -3122,7 +3122,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             if not os.path.isfile(expanded):
                 # Most common reason a promised file never arrives — log the gap.
                 logger.info("Skipping bare file path in reply (no file on disk): %s", _log_safe_path(raw))
-            elif (resolved := _resolve_path(Path(expanded), strict=True)) and bare_path_withheld(verdict := _delivery_verdict(resolved), resolved, _credential_home_roots()):
+            elif (resolved := _resolve_path(Path(expanded), strict=True)) and bare_path_withheld(verdict := _delivery_verdict(resolved), expanded, resolved, _credential_home_roots(), output_dirs):
                 logger.log(*WITHHELD_LOG[verdict], _log_safe_path(raw))
             else:
                 unique.setdefault(expanded, raw)

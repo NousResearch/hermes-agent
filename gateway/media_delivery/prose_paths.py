@@ -1,6 +1,7 @@
 """Which files a reply may attach by naming their path in plain text (no ``MEDIA:`` tag)."""
 
 import logging
+import os
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Optional
@@ -9,7 +10,14 @@ from typing import Optional
 # state (prompt snapshots, skills, memories, logs, plans): a reply that cites such a file is not asking to send it.
 _OUTPUT_DIRS = frozenset({
     "image_cache", "audio_cache", "video_cache", "document_cache", "browser_screenshots",
-    "workspace", "home", "sandboxes", "downloads",
+    "workspace", "home", "sandboxes", "downloads", "wikis", "profile-exports", "session-exports",
+})
+
+# Folders under cache/ that hold saved tool output and Hermes' own state. The others stay output folders, since
+# skills write what they make to folders of their own there.
+_OWN_CACHE_DIRS = frozenset({
+    "blocked-scripts", "browser", "computer_use", "connectors", "delegation", "exec", "gateway-skills", "mcp-npx",
+    "plugin-update-locks", "plugin_host", "project_skill_scans", "pruned", "spillover", "terminal-output", "web",
 })
 
 # How a withheld path is logged, by its delivery verdict: a refused credential deserves a warning, a reply that
@@ -18,30 +26,64 @@ WITHHELD_LOG = {False: (logging.WARNING, "Not attaching credential path named in
                 None: (logging.INFO, "Not attaching Hermes-own path named in reply: %s")}
 
 
-def bare_path_withheld(verdict: Optional[bool], resolved: Path, homes: Iterable[Path]) -> bool:
+def bare_path_withheld(verdict: Optional[bool], named: str, resolved: Path, homes: Iterable[Path],
+                       output_dirs: Iterable[str] = ()) -> bool:
     """Whether a bare path stays text. *verdict* is the delivery verdict for *resolved*: False (credential or
     system path) is always withheld, True (a cache or operator-allowed root) never, None only for a Hermes
-    home's own file."""
-    return verdict is False or (verdict is None and _hermes_own_file(resolved, homes))
-
-
-def _hermes_own_file(resolved: Path, homes: Iterable[Path]) -> bool:
-    """True inside a Hermes home but outside the output folders of the innermost home that contains it."""
-    relative = None
-    for home in homes:
-        try:
-            parts = resolved.relative_to(home.resolve()).parts
-        except (OSError, RuntimeError, ValueError):
-            continue
-        # A profile lies under the root's profiles/, which is no output folder: judge the file as the profile's.
-        if relative is None or len(parts) < len(relative):
-            relative = parts
-    if relative is None:
+    home's own file. The path as *named* counts too: skills and memories may be links to a folder elsewhere.
+    *output_dirs* are further output folders, such as the workspace of the kanban task that names the path."""
+    if verdict is not None:
+        return not verdict
+    roots = _spellings(homes)
+    outputs = _spellings(Path(folder).expanduser() for folder in output_dirs)
+    if _in_further_output(resolved, roots, outputs):
         return False
-    folders = relative[:-1]
-    return not (
+    written = Path(os.path.abspath(named))
+    return _hermes_own_file(resolved, roots) or (
+        _hermes_own_file(written, roots) and not _in_further_output(written, roots, outputs))
+
+
+def _spellings(folders: Iterable[Path]) -> set[Path]:
+    """Each folder as written and with its links followed."""
+    found = set()
+    for folder in folders:
+        found.add(Path(os.path.abspath(folder)))
+        try:
+            found.add(folder.resolve())
+        except (OSError, RuntimeError):
+            continue
+    return found
+
+
+def _innermost_home(path: Path, homes: set[Path]) -> Optional[Path]:
+    # A profile lies under the root's profiles/, which is no output folder: judge the file as the profile's.
+    return max((home for home in homes if path.is_relative_to(home)), key=lambda home: len(home.parts), default=None)
+
+
+def _in_further_output(path: Path, homes: set[Path], outputs: set[Path]) -> bool:
+    """True in an output folder strictly below the file's own home: a folder that is or holds a whole home is none."""
+    home = _innermost_home(path, homes)
+    return home is not None and any(
+        path.is_relative_to(folder) and folder != home and folder.is_relative_to(home) for folder in outputs)
+
+
+def _hermes_own_file(path: Path, homes: set[Path]) -> bool:
+    """True inside a Hermes home but outside the output folders of the innermost home that contains it."""
+    home = _innermost_home(path, homes)
+    return home is not None and not _in_output_folder(path.relative_to(home).parts)
+
+
+def _in_output_folder(parts: tuple[str, ...]) -> bool:
+    """Whether a file, given by its *parts* below a Hermes home, lies in one of that home's output folders."""
+    folders, name = parts[:-1], parts[-1]
+    if folders[:1] == ("sandboxes",) and folders[3:5] == ("home", ".hermes"):
+        return _in_output_folder(parts[5:])  # sandboxes/<backend>/<task>/home/.hermes: the container's own Hermes home
+    if folders[:1] == ("cache",):
+        return len(folders) >= 2 and folders[1] not in _OWN_CACHE_DIRS  # never Hermes' own cache/*.json
+    if folders[:1] == ("wikis",) and name.startswith("."):
+        return False  # the code-wiki skill's state file, next to the pages
+    return bool(
         (folders and folders[0] in _OUTPUT_DIRS)
-        or (len(folders) >= 2 and folders[0] == "cache")  # cache/<folder>/..., never Hermes' own cache/*.json
         or folders[:2] == ("kanban", "workspaces")
         or (folders[:2] == ("kanban", "boards") and folders[3:4] == ("workspaces",))
     )

@@ -1,12 +1,17 @@
 """Bare paths distinguish Hermes state from files produced for the chat."""
 
+from types import SimpleNamespace
+
 import pytest
 
+from gateway.kanban_watchers import GatewayKanbanWatchersMixin
 from gateway.platforms import base
 from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource
 from gateway.config import Platform
+from hermes_cli import kanban_db as kb
 from tests.gateway.test_bare_path_credential_delivery import _Adapter
+from tests.gateway.test_kanban_member_files import _Chat
 
 
 @pytest.fixture
@@ -52,6 +57,15 @@ async def test_internal_file_needs_explicit_tag(root, name):
     ("hooks/a.py", "document_cache/a.pdf"),
     ("gateway_state.json", "browser_screenshots/a.png"),
     ("kanban/boardsx/b1/workspaces/t1/out.pdf", "downloads/a.pdf"),
+    ("wikis/demo/.codewiki-state.json", "wikis/demo/modules/architecture.md"),
+    ("profiles/work/plans/a.md", "profile-exports/work-20261229.tar.gz"),
+    ("sessions/a.json", "session-exports/chat.md"),
+    ("cache/delegation/subagent-summary-0.txt", "cache/my-skill/chart.png"),
+    ("cache/spillover/call_1.txt", "cache/browser-use/workspace/a.csv"),
+    ("cache/web/example-0123456789.md", "cache/terminal/out.csv"),
+    ("sandboxes/docker/default/home/.hermes/memories/MEMORY.md", "sandboxes/docker/default/home/out.pdf"),
+    ("sandboxes/docker/default/home/.hermes/cache/web/a.md",
+     "sandboxes/docker/default/home/.hermes/cache/scratch/r.pdf"),
 ])
 def test_task_summary_attaches_outputs_but_keeps_internal_names(root, internal, output):
     state = _file(root / internal)
@@ -83,6 +97,76 @@ def test_home_reached_through_a_link_is_judged_like_the_home(root, monkeypatch):
     monkeypatch.setattr(base, "_HERMES_ROOT", link)
     files, text = _Adapter().extract_local_files(f"See {state}\n{report}")
     assert files == [report] and text == f"See {state}"
+
+
+@pytest.mark.platforms("posix")
+def test_file_linked_out_of_the_home_is_still_the_homes(root):
+    elsewhere = root.parent / "dotfiles"
+    for name in ("skills/x/SKILL.md", "memories/MEMORY.md", "SOUL.md", "scratch/r.pdf"):
+        _file(elsewhere / name)
+    (root / "skills").mkdir(parents=True)
+    (root / "cache").mkdir()
+    for link, target in (("skills/x", "skills/x"), ("memories", "memories"), ("SOUL.md", "SOUL.md"),
+                         ("cache/scratch", "scratch")):
+        (root / link).symlink_to(elsewhere / target)
+    cited = f"See {root}/skills/x/SKILL.md {root}/memories/MEMORY.md {root}/SOUL.md"
+    report = str(root / "cache/scratch/r.pdf")
+    assert _Adapter().extract_local_files(f"{cited}\n{report}") == ([report], cited)
+
+
+async def _notify(monkeypatch, summary, workspace, result=None):
+    adapter, sent = _Adapter(), []
+
+    async def send_document(chat_id, file_path, metadata=None, **_kw):
+        sent.append(file_path)
+    monkeypatch.setattr(adapter, "send_document", send_document)
+    await GatewayKanbanWatchersMixin._deliver_kanban_artifacts(
+        None, adapter=adapter, chat_id="c", metadata={}, event_payload={"summary": summary},
+        task=result and SimpleNamespace(result=result), workspace=str(workspace))
+    return sent
+
+
+@pytest.mark.asyncio
+async def test_finished_card_attaches_reports_from_its_own_workspace(root, monkeypatch):
+    report, table = _file(root / "projects/team/report.pdf"), _file(root / "projects/team/table.csv")
+    other = _file(root / "projects/other/notes.md")
+    assert await _notify(monkeypatch, f"Done: {report} {other}", root / "projects/team", result=table) == [report, table]
+    # A chat reply has no workspace, and a workspace that is or holds a whole home does not open the home.
+    assert _Adapter().extract_local_files(f"Done: {report}")[0] == []
+    assert await _notify(monkeypatch, f"Done: {other}", root) == []
+    persona = _file(root / "profiles/work/SOUL.md")
+    assert await _notify(monkeypatch, f"Done: {persona}", root / "profiles") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.platforms("posix")
+async def test_card_workspace_reached_through_links(root, monkeypatch):
+    report = _file(root / "projects/team/report.pdf")
+    linked_home = root.parent / "linked-home"
+    linked_home.symlink_to(root, target_is_directory=True)
+    monkeypatch.setenv("HERMES_HOME", str(linked_home))
+    named = str(linked_home / "projects/team/report.pdf")
+    assert await _notify(monkeypatch, f"Done: {named}", root / "projects/team") == [report]
+    outside = _file(root.parent / "srv/plan.md")
+    (root / "projects/ext").symlink_to(root.parent / "srv")
+    named = str(root / "projects/ext/plan.md")
+    assert await _notify(monkeypatch, f"Done: {named}", root / "projects/ext") == [outside]
+    state = root / "projects/team/link.md"
+    state.symlink_to(_file(root / "memories/MEMORY.md"))
+    assert await _notify(monkeypatch, f"Done: {state}", root / "projects/team") == []
+
+
+@pytest.mark.asyncio
+async def test_notifier_passes_the_card_workspace_on(root, monkeypatch):
+    root.mkdir()
+    kb.init_db()
+    report, other = _file(root / "projects/team/report.pdf"), _file(root / "projects/other/notes.md")
+    chat = _Chat(monkeypatch, {})
+    card = await chat.new_card("111", f"card --workspace dir:{root}/projects/team")
+    await chat.say(f"/kanban complete {card} --summary 'See {report} {other}'", "111")
+    chat.adapter.files.clear()  # the command's own reply is an ordinary chat reply
+    await chat.tick()
+    assert chat.adapter.files == [report]
 
 
 def test_citing_a_home_file_is_not_logged_as_a_refused_credential(root, caplog):

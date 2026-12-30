@@ -788,6 +788,7 @@ class _KanbanNotification:
                     adapter=adapter, chat_id=sub["chat_id"], metadata=metadata,
                     event_payload=None if typed else getattr(ev, "payload", None),
                     task=self.task if self.d.get("result_files") else None,
+                    workspace=getattr(self.task, "workspace_path", None),
                 )
             except Exception as art_exc:
                 logger.debug("kanban notifier: artifact delivery for %s failed: %s", self.task_id, art_exc)

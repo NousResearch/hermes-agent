@@ -48,7 +48,14 @@ import {
   setTitlebarAppActionsSide,
   type TitlebarAppActionsSide
 } from '@/store/titlebar-app-actions'
-import { $hideCodeDiffs, $toolViewMode, setHideCodeDiffs, setToolViewMode } from '@/store/tool-view'
+import {
+  $hideCodeDiffs,
+  $keepOpenedToolRows,
+  $toolViewMode,
+  setHideCodeDiffs,
+  setKeepOpenedToolRows,
+  setToolViewMode
+} from '@/store/tool-view'
 import { $toursEnabled, setToursEnabled } from '@/store/tours'
 import {
   $translucency,
@@ -1147,6 +1154,22 @@ function CollapseThinkingRow({ copy }: RowProps) {
   )
 }
 
+function KeepOpenedToolRowsRow({ copy }: RowProps) {
+  const { t } = useI18n()
+  const a = t.settings.appearance
+  const keepOpened = useStore($keepOpenedToolRows)
+
+  return (
+    <ToggleRow
+      checked={keepOpened}
+      description={copy?.[1] ?? a.keepOpenedToolRowsDesc}
+      id={settingElementId(ids.keepOpenedToolRows)}
+      label={copy?.[0] ?? a.keepOpenedToolRowsTitle}
+      onChange={setKeepOpenedToolRows}
+    />
+  )
+}
+
 function LinkPreviewsRow({ copy }: RowProps) {
   const { t } = useI18n()
   const a = t.settings.appearance
@@ -1194,6 +1217,7 @@ function AppearanceChatInteractionSettings() {
       <ToolCallsRow />
       <HideCodeDiffsRow />
       <CollapseThinkingRow />
+      <KeepOpenedToolRowsRow />
       <LinkPreviewsRow />
     </>
   )
@@ -1443,6 +1467,7 @@ export function AppearanceAdvancedSettings() {
           <ToolCallsRow copy={copy.toolCalls} />
           <HideCodeDiffsRow copy={copy.hideCodeDiffs} />
           <CollapseThinkingRow copy={copy.collapseThinking} />
+          <KeepOpenedToolRowsRow copy={copy.keepOpenedToolRows} />
           <LinkPreviewsRow copy={copy.linkPreviews} />
           <ReactionsRow copy={copy.reactions} />
           {!portal && <VibeHeartsRow copy={copy.vibeHearts} />}

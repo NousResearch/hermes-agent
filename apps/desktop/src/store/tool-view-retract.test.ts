@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const STORAGE_KEY = 'hermes.desktop.toolDisclosure.v1'
+const KEEP_OPENED_STORAGE_KEY = 'hermes.desktop.toolView.keepOpened'
 
 beforeEach(() => {
   window.localStorage.clear()
@@ -30,6 +31,27 @@ describe('tool drawer persistence', () => {
       'tool-diff:m1:tool:call-1': true,
       'tool-entry:m2:tool:call-2': false,
       'notes:open': true
+    })
+  })
+
+  it('restores an open tool drawer when the keep-opened preference is on', async () => {
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        'tool-entry:m1:tool:call-1': true,
+        'tool-run:m1:call-1': true,
+        'tool-diff:m1:tool:call-1': true
+      })
+    )
+    window.localStorage.setItem(KEEP_OPENED_STORAGE_KEY, 'true')
+
+    const { $toolDisclosureStates, $keepOpenedToolRows } = await import('./tool-view')
+
+    expect($keepOpenedToolRows.get()).toBe(true)
+    expect($toolDisclosureStates.get()).toEqual({
+      'tool-entry:m1:tool:call-1': true,
+      'tool-run:m1:call-1': true,
+      'tool-diff:m1:tool:call-1': true
     })
   })
 })
@@ -66,5 +88,28 @@ describe('retracting tool drawers', () => {
 
     expect(retractToolDisclosures(['m1'])).toBe(0)
     expect($toolDisclosureStates.get()['tool-diff:m1:tool:call-1']).toBe(true)
+  })
+
+  it('leaves opened rows open when the keep-opened preference is on', async () => {
+    const { $toolDisclosureStates, retractToolDisclosures, setKeepOpenedToolRows, setToolDisclosureOpen } =
+      await import('./tool-view')
+
+    setToolDisclosureOpen('tool-entry:m1:tool:call-1', true)
+    setToolDisclosureOpen('tool-run:m1:call-1', true)
+    setKeepOpenedToolRows(true)
+
+    expect(retractToolDisclosures(['m1'])).toBe(0)
+    expect($toolDisclosureStates.get()).toEqual({
+      'tool-entry:m1:tool:call-1': true,
+      'tool-run:m1:call-1': true
+    })
+
+    // Turning it off hands the rows back to the retract on the next step.
+    setKeepOpenedToolRows(false)
+    expect(retractToolDisclosures(['m1'])).toBe(2)
+    expect($toolDisclosureStates.get()).toEqual({
+      'tool-entry:m1:tool:call-1': false,
+      'tool-run:m1:call-1': false
+    })
   })
 })

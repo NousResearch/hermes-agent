@@ -16,6 +16,7 @@ export interface AppearanceAdvancedCopy {
   vibeHearts: Row
   bubble: Row
   collapseThinking: Row
+  keepOpenedToolRows: Row
   density: Row
   readingWidth: Row
   timeline: Row
@@ -36,6 +37,10 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     vibeHearts: ['Vibe hearts', 'Floating hearts when you say thanks.'],
     bubble: ['Message bubble transparency', 'Solid at 0%; outline only at 100%.'],
     collapseThinking: ['Collapse thinking', 'Keep Hermes’s reasoning tucked away until you open it.'],
+    keepOpenedToolRows: [
+      'Keep opened tool rows expanded',
+      'Tool rows start expanded, stay open as Hermes continues, and finished turns keep their work unfolded after a reload.'
+    ],
     density: ['Spacing', 'How much room rows take in lists and the sidebar.'],
     readingWidth: ['Reading width', 'How wide chat messages and the composer stretch on large monitors.'],
     timeline: ['Thread timeline', 'Navigation bars along the right edge of a conversation.'],
@@ -66,6 +71,10 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     vibeHearts: ['Cœurs flottants', 'Des cœurs s’envolent quand vous dites merci.'],
     bubble: ['Transparence des bulles', 'Pleine à 0 % ; contour seul à 100 %.'],
     collapseThinking: ['Replier la réflexion', 'Garde le raisonnement de Hermes replié jusqu’à ce que vous l’ouvriez.'],
+    keepOpenedToolRows: [
+      'Garder ouvertes les lignes d’outils',
+      'Une ligne d’outil que vous ouvrez reste ouverte pendant qu’Hermes continue, et après rechargement.'
+    ],
     density: ['Espacement', 'La place que prennent les lignes dans les listes et la barre latérale.'],
     readingWidth: ['Largeur de lecture', 'Largeur maximale des messages et de la zone de saisie sur grand écran.'],
     timeline: ['Chronologie du fil', 'Barres de navigation le long du bord droit d’une conversation.'],
@@ -90,6 +99,10 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     vibeHearts: ['Vibe-Herzen', 'Schwebende Herzen, wenn du Danke sagst.'],
     bubble: ['Transparenz der Nachrichtenblasen', 'Deckend bei 0 %; nur Umriss bei 100 %.'],
     collapseThinking: ['Denken einklappen', 'Hält Hermes’ Überlegungen eingeklappt, bis du sie öffnest.'],
+    keepOpenedToolRows: [
+      'Geöffnete Tool-Zeilen offen halten',
+      'Eine Tool-Zeile, die du öffnest, bleibt offen, während Hermes fortfährt, und über einen Neustart hinweg.'
+    ],
     density: ['Abstände', 'Wie viel Platz Zeilen in Listen und in der Seitenleiste einnehmen.'],
     readingWidth: ['Lesebreite', 'Wie breit Nachrichten und Eingabefeld auf großen Monitoren werden.'],
     timeline: ['Verlaufsleiste', 'Navigationsbalken am rechten Rand einer Unterhaltung.'],
@@ -117,6 +130,10 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     vibeHearts: ['Corazones flotantes', 'Corazones que flotan cuando das las gracias.'],
     bubble: ['Transparencia de las burbujas', 'Opaca al 0 %; solo contorno al 100 %.'],
     collapseThinking: ['Contraer razonamiento', 'Mantiene el razonamiento de Hermes plegado hasta que lo abras.'],
+    keepOpenedToolRows: [
+      'Mantener abiertas las filas de herramientas',
+      'Una fila de herramienta que abres sigue abierta mientras Hermes continúa, y tras recargar.'
+    ],
     density: ['Espaciado', 'Cuánto espacio ocupan las filas en las listas y la barra lateral.'],
     readingWidth: ['Ancho de lectura', 'Qué tanto se expanden los mensajes y el editor en monitores grandes.'],
     timeline: ['Línea de tiempo del hilo', 'Barras de navegación en el borde derecho de una conversación.'],
@@ -135,6 +152,10 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     vibeHearts: ['ハートの演出', 'お礼を言うとハートが浮かびます。'],
     bubble: ['メッセージの吹き出しの透明度', '0% で不透明、100% で枠線のみ。'],
     collapseThinking: ['思考を折りたたむ', 'エージェントの思考を開くまで折りたたんでおきます。'],
+    keepOpenedToolRows: [
+      '開いたツール行を開いたままにする',
+      '開いたツール行は、Hermes の処理が続いても、再読み込み後も開いたままになります。'
+    ],
     density: ['間隔', 'リストとサイドバーの行の高さです。'],
     readingWidth: ['表示幅', '広い画面でチャット本文と入力欄をどこまで広げるか。'],
     timeline: ['スレッドのタイムライン', '会話の右端に表示されるナビゲーションバーです。'],
@@ -153,6 +174,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     vibeHearts: ['爱心特效', '道谢时飘出爱心。'],
     bubble: ['消息气泡透明度', '0% 为实心；100% 仅保留轮廓。'],
     collapseThinking: ['折叠思考过程', '在你展开之前，Hermes 的推理保持折叠。'],
+    keepOpenedToolRows: ['保持已展开的工具行', '你打开的工具行会在 Hermes 继续处理时保持展开，重新加载后也仍然展开。'],
     density: ['间距', '列表和侧边栏中每行占用的空间。'],
     readingWidth: ['阅读宽度', '在大屏幕上对话消息与输入框可展开的宽度。'],
     timeline: ['对话时间线', '对话右侧边缘的导航条。'],
@@ -171,6 +193,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     vibeHearts: ['愛心特效', '道謝時飄出愛心。'],
     bubble: ['訊息泡泡透明度', '0% 為實心；100% 只保留外框。'],
     collapseThinking: ['摺疊思考過程', '在你展開之前，Hermes 的推理保持摺疊。'],
+    keepOpenedToolRows: ['保持已展開的工具列', '你開啟的工具列會在 Hermes 繼續處理時保持展開，重新載入後也仍然展開。'],
     density: ['間距', '清單和側邊欄中每列佔用的空間。'],
     readingWidth: ['閱讀寬度', '在大螢幕上對話訊息與輸入框可展開的寬度。'],
     timeline: ['對話時間軸', '對話右側邊緣的導覽列。'],
@@ -189,6 +212,10 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     vibeHearts: ['Сердечки', 'Летящие сердечки, когда вы благодарите.'],
     bubble: ['Прозрачность пузырей сообщений', 'Сплошной при 0 %; только контур при 100 %.'],
     collapseThinking: ['Сворачивать размышления', 'Рассуждения Hermes свёрнуты, пока вы их не откроете.'],
+    keepOpenedToolRows: [
+      'Не сворачивать открытые строки инструментов',
+      'Строка инструмента, которую вы открыли, остаётся открытой, пока Hermes продолжает работу, и после перезагрузки.'
+    ],
     density: ['Интервалы', 'Сколько места занимают строки в списках и боковой панели.'],
     readingWidth: ['Ширина чтения', 'Насколько широко раскрываются сообщения и поле ввода на больших экранах.'],
     timeline: ['Шкала беседы', 'Панели навигации у правого края беседы.'],
@@ -207,6 +234,10 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     vibeHearts: ['قلوب عائمة', 'قلوب تطفو عندما تقول شكرًا.'],
     bubble: ['شفافية فقاعات الرسائل', 'مصمتة عند 0٪؛ إطار فقط عند 100٪.'],
     collapseThinking: ['طي التفكير', 'يبقي تفكير Hermes مطويًا حتى تفتحه.'],
+    keepOpenedToolRows: [
+      'إبقاء صفوف الأدوات المفتوحة مفتوحة',
+      'يبقى صف الأداة الذي تفتحه مفتوحًا بينما يواصل Hermes العمل، ويظل كذلك بعد إعادة التحميل.'
+    ],
     density: ['التباعد', 'المساحة التي تأخذها الصفوف في القوائم والشريط الجانبي.'],
     readingWidth: ['عرض القراءة', 'مدى اتساع رسائل المحادثة ومربع الإدخال على الشاشات الكبيرة.'],
     timeline: ['الخط الزمني للمحادثة', 'أشرطة التنقل على الحافة اليمنى للمحادثة.'],

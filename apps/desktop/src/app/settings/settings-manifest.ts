@@ -362,6 +362,12 @@ export const SETTINGS_MANIFEST = {
       'reasoningCollapsed',
       'collapseThinking'
     ),
+    keepOpenedToolRows: redesignedAppearanceSetting(
+      'chat-display',
+      ['tool', 'tool rows', 'drawer', 'retract', 'collapse', 'expand', 'open', 'keep', 'details'],
+      'keepOpenedToolRows',
+      'keepOpenedToolRows'
+    ),
     embeds: redesignedAppearanceSetting(
       'chat-display',
       ['external content', 'privacy', 'inline embeds', 'inline', 'embeds', 'link previews', 'links', 'previews'],

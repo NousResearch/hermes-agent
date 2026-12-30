@@ -10,6 +10,7 @@ type ToolDisclosureStates = Record<string, boolean>
 
 const TOOL_VIEW_TECHNICAL_STORAGE_KEY = 'hermes.desktop.toolView.technical'
 const HIDE_CODE_DIFFS_STORAGE_KEY = 'hermes.desktop.toolView.hideCodeDiffs'
+const KEEP_OPENED_STORAGE_KEY = 'hermes.desktop.toolView.keepOpened'
 const TOOL_DISCLOSURE_STORAGE_KEY = 'hermes.desktop.toolDisclosure.v1'
 const MAX_DISCLOSURE_STATES = 240
 
@@ -17,11 +18,13 @@ const MAX_DISCLOSURE_STATES = 240
  * Disclosure ids owned by the live tool transcript: a single row
  * (`tool-entry:<messageId>:…`) or a run of activity (`tool-run:<messageId>:…`).
  *
- * Their open state is intentionally ephemeral. A drawer the user opened is
+ * Their open state is ephemeral by default. A drawer the user opened is
  * retracted when the agent starts its next step, and every tool drawer in a
  * finished turn rests collapsed — so an open drawer must never survive a
- * reload or come back when a finished message remounts. Other disclosures
- * (if any are ever stored here) keep the plain persisted behaviour.
+ * reload or come back when a finished message remounts. Turning on
+ * `$keepOpenedToolRows` opts out of that for rows the user opened: they stay
+ * open across steps and reloads. Other disclosures (if any are ever stored
+ * here) keep the plain persisted behaviour.
  *
  * `tool-diff:` ids (a file edit's inline diff) deliberately do not match: that
  * diff is the deliverable under review, so it is neither retracted nor stripped
@@ -59,6 +62,10 @@ const $toolViewModePref = atom<ToolViewMode>(
 
 const $hideCodeDiffsPref = atom(storedBoolean(HIDE_CODE_DIFFS_STORAGE_KEY, false))
 
+/** Rows the user opens stay open through the next step and reloads. Off by default: the shipped
+ *  transcript is a drawer that retracts when the agent moves on. */
+export const $keepOpenedToolRows = atom(storedBoolean(KEEP_OPENED_STORAGE_KEY, false))
+
 export const $toolViewMode = modeBound('toolViewMode', $toolViewModePref, mode => $toolViewModePref.set(mode))
 export const $hideCodeDiffs = modeBound('hideCodeDiffs', $hideCodeDiffsPref, hidden => $hideCodeDiffsPref.set(hidden))
 export const $toolDisclosureStates = atom<ToolDisclosureStates>(loadToolDisclosureStates())
@@ -75,6 +82,7 @@ persistStore(
   (hidden, options) => persistBoolean(HIDE_CODE_DIFFS_STORAGE_KEY, hidden, options),
   false
 )
+persistStore($keepOpenedToolRows, (keep, options) => persistBoolean(KEEP_OPENED_STORAGE_KEY, keep, options), false)
 $toolDisclosureStates.subscribe(persistToolDisclosureStates)
 
 export function setToolViewMode(mode: ToolViewMode) {
@@ -83,6 +91,10 @@ export function setToolViewMode(mode: ToolViewMode) {
 
 export function setHideCodeDiffs(hidden: boolean) {
   $hideCodeDiffs.set(hidden)
+}
+
+export function setKeepOpenedToolRows(keep: boolean) {
+  $keepOpenedToolRows.set(keep)
 }
 
 export function $toolDisclosureOpen(id: string): ReadableAtom<boolean | undefined> {
@@ -148,10 +160,11 @@ function loadToolDisclosureStates(): ToolDisclosureStates {
           (entry): entry is [string, boolean] =>
             typeof entry[0] === 'string' &&
             typeof entry[1] === 'boolean' &&
-            // An open tool drawer is never restored: a completed turn rests
-            // collapsed, and the drawer a live turn had open belongs to a step
-            // the reload did not resume.
-            !(entry[1] && isToolDrawerDisclosureId(entry[0]))
+            // An open tool drawer is not restored unless the user opted into
+            // keeping opened rows: a completed turn rests collapsed, and the
+            // drawer a live turn had open belongs to a step the reload did not
+            // resume.
+            !(entry[1] && isToolDrawerDisclosureId(entry[0]) && !$keepOpenedToolRows.get())
         )
         .slice(-MAX_DISCLOSURE_STATES)
     )
@@ -196,9 +209,12 @@ export function setToolDisclosureOpen(id: string, open: boolean) {
  * drawer's run, on the first streamed reply token, and when the turn settles.
  * Returns how many drawers were retracted so callers (and tests) can tell a
  * real retract from a no-op without reading the whole map.
+ *
+ * With `$keepOpenedToolRows` on, nothing retracts: a drawer only opens when the
+ * user opens it, so closing it again is theirs to do.
  */
 export function retractToolDisclosures(messageIds: readonly string[]): number {
-  if (messageIds.length === 0) {
+  if (messageIds.length === 0 || $keepOpenedToolRows.get()) {
     return 0
   }
 

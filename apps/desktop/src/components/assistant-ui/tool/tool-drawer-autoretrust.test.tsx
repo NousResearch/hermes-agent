@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { $activeSessionId } from '@/store/session'
 import { clearDismissedToolRows } from '@/store/tool-dismiss'
-import { $toolDisclosureStates, setHideCodeDiffs, setToolViewMode } from '@/store/tool-view'
+import { $toolDisclosureStates, setHideCodeDiffs, setKeepOpenedToolRows, setToolViewMode } from '@/store/tool-view'
 
 import { stubThreadEnvironment, stubThreadViewportSize, ThreadRuntime, userMessage } from '../test-utils'
 import { Thread } from '../thread'
@@ -96,6 +96,7 @@ beforeEach(() => {
   $activeSessionId.set('sess-drawer')
   $toolDisclosureStates.set({})
   setHideCodeDiffs(false)
+  setKeepOpenedToolRows(false)
   setToolViewMode('product')
   clearDismissedToolRows()
 })
@@ -252,6 +253,39 @@ describe('auto-retract on the next step', () => {
     await waitFor(() => expect(rowToggle(container)?.getAttribute('aria-expanded')).toBe('false'))
     // No closing frame: the retracted row is gone in the same commit.
     expect(rowDrawer(container)).toBeNull()
+  })
+})
+
+describe('keeping opened rows expanded', () => {
+  it('opens tool rows by default and leaves them open when the agent moves on and the turn settles', async () => {
+    setKeepOpenedToolRows(true)
+
+    const message = singleRowMessage()
+    const { container, rerender } = render(<Harness message={message} />)
+
+    // A row starts expanded without a click, body and all.
+    await waitFor(() => expect(rowToggle(container)?.getAttribute('aria-expanded')).toBe('true'))
+    expect(rowDrawer(container)).not.toBeNull()
+
+    rerender(
+      <Harness
+        message={runningMessage(message.id, [
+          ...(message.content as unknown[]),
+          { type: 'reasoning', text: 'Next thought.' }
+        ])}
+      />
+    )
+
+    await waitFor(() => expect(rowToggle(container)?.getAttribute('aria-expanded')).toBe('true'))
+
+    rerender(<Harness message={singleRowMessage('assistant-drawer-row', 'complete')} />)
+
+    await waitFor(() => expect(workToggle(container)).not.toBeNull())
+    // Keeping opened rows on opens the finished turn's work instead of folding it away.
+    expect(workToggle(container)?.getAttribute('aria-expanded')).toBe('true')
+    await waitFor(() => expect(rowToggle(container)).not.toBeNull())
+    expect(rowToggle(container)?.getAttribute('aria-expanded')).toBe('true')
+    expect(rowDrawer(container)).not.toBeNull()
   })
 })
 

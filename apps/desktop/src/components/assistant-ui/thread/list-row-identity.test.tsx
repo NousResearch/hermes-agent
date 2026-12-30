@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { $reasoningCollapsedByDefault } from '@/store/reasoning-disclosure'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
+import { $keepOpenedToolRows, $toolDisclosureStates } from '@/store/tool-view'
 
 import { stubThreadEnvironment, stubThreadViewportSize } from '../test-utils'
 
@@ -450,6 +451,34 @@ describe('transcript row identity', () => {
     expect(container.textContent).toContain('First echo.')
     expect(container.textContent).not.toContain('Second echo.')
     expect(container.textContent).toContain('Both echoes ran reread')
+  })
+
+  it('keeps a finished turn\'s work open when opened tool rows stay expanded', async () => {
+    const settle = async () =>
+      act(async () => {
+        await new Promise<void>(resolve => window.setTimeout(resolve, 0))
+      })
+    const disclosures = $toolDisclosureStates.get()
+    $keepOpenedToolRows.set(true)
+
+    try {
+      const { container } = render(<Harness messages={steeredTurn('settled', 'keep-open')} />)
+      await settle()
+
+      // Both turns stay unfolded: finished work does not hide behind its work line.
+      expect(foldsOpen(container)).toEqual(['true', 'true'])
+      expect(container.textContent).toContain('Ran echo 1')
+      expect(container.textContent).toContain('Ran echo 2')
+      expect(container.textContent).toContain('First echo.')
+      expect(container.textContent).toContain('Second echo.')
+
+      // A line the reader closes stays closed; the other turn is unaffected.
+      fireEvent.click(workFoldToggle(container)!)
+      expect(foldsOpen(container)).toEqual(['false', 'true'])
+    } finally {
+      $keepOpenedToolRows.set(false)
+      $toolDisclosureStates.set(disclosures)
+    }
   })
 
   it('keeps a "Worked for" fold the reader opened open when the stored chat\'s runtime attaches', async () => {

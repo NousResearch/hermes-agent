@@ -631,8 +631,14 @@ def _no_provider_error(provider: str, stt_config: dict[str, Any]) -> dict[str, A
     reason = (_CLOUD_PROVIDER_SPECS.get(explicit or "") or (None, None))[1]
     if reason:
         return _error_result(reason, provider=explicit)
+    engine = "Local transcription"
+    if not _uses_tinyasr(stt_config):
+        engine = "Whisper, which your stt.local.model or language needs,"
+        if tinyasr.covers(stt_config) and tinyasr.installable():
+            return _error_result("Whisper can't be installed here. Use the default local engine instead: "
+                                 "`hermes config set stt.local.model tinyasr`", provider="local")
     return _error_result(
-        "No STT provider available: Local transcription can't be installed here. "
+        f"No STT provider available: {engine} can't be installed here. "
         f"Configure {LOCAL_STT_COMMAND_ENV} or a local whisper CLI, sign in to Nous Portal, or pick "
         f"a cloud provider (Groq, OpenAI, Mistral, xAI, ElevenLabs, DeepInfra, Gemini). {_SETUP_HINT}")
 

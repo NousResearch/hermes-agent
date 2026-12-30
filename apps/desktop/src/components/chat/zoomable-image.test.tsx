@@ -543,6 +543,38 @@ describe('ZoomableImage zoomSrc', () => {
     })
   })
 
+  it('keeps the clicked copy when another pane drops an earlier copy before remount', async () => {
+    const view = (withOtherPane: boolean) => (
+      <>
+        {withOtherPane && (
+          <div data-chat-surface="" data-composer-surface-id="other">
+            <ZoomableImage alt="other pane copy" src={THUMB} zoomSrc={FULL} />
+          </div>
+        )}
+        <div data-chat-surface="" data-composer-surface-id="pane">
+          <ZoomableImage alt="clicked copy" src={THUMB} zoomSrc={FULL} />
+        </div>
+      </>
+    )
+
+    const { unmount } = await renderWithI18n(view(true))
+    fireEvent.click(screen.getByAltText('clicked copy').closest('button')!)
+
+    const expectClickedViewer = () => {
+      const dialogs = screen.getAllByRole('dialog', { hidden: true })
+      expect(dialogs).toHaveLength(1)
+      expect(within(dialogs[0]!).getByAltText('clicked copy')).toBeTruthy()
+    }
+    await waitFor(expectClickedViewer)
+
+    // The other pane's copy is trimmed while the owner's row recycles. A
+    // document-wide copy count would have shifted the owner's position.
+    unmount()
+    await renderWithI18n(view(false))
+
+    await waitFor(expectClickedViewer)
+  })
+
   it('keeps only one preview open at a time and only the owning row can close it', async () => {
     await renderWithI18n(
       <>

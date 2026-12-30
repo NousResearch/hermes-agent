@@ -13,17 +13,34 @@ export interface LightboxNeighbors {
 export const NO_LIGHTBOX_NEIGHBORS: LightboxNeighbors = { next: null, previous: null }
 
 /**
+ * The container whose copies of one source share a position number: the
+ * owning message when there is one, else its pane. Counting across the whole
+ * document made a copy in another pane shift this one's index when that pane
+ * was trimmed, so a streaming remount could no longer recognise its own
+ * viewer.
+ */
+function lightboxCopyScope(anchor: HTMLElement): Element {
+  const message = anchor.closest<HTMLElement>('[data-message-id]')
+
+  if (message?.dataset.messageId) {
+    return message
+  }
+
+  return anchor.closest<HTMLElement>('[data-chat-surface]') ?? anchor.ownerDocument.body
+}
+
+/**
  * A stable name for one thumbnail, so its own instance can be recognised
  * after a transcript remount. The source alone cannot do that: the same
- * picture can legitimately be shown in two panes, or twice in one pane, and a
- * store keyed by source opened a viewer at every copy (#175935). The pane and
- * the copy's position among that source survive React replacing the DOM nodes
- * while a turn streams; a newly mounted copy refreshes the position if it
- * shifted the still-mounted owner.
+ * picture can legitimately be shown in two panes, or twice in one message, and
+ * a store keyed by source opened a viewer at every copy (#175935). The pane and
+ * the copy's position among that source inside its message survive React
+ * replacing the DOM nodes while a turn streams; a newly mounted copy refreshes
+ * the position if it shifted the still-mounted owner.
  */
 export function lightboxOccurrence(anchor: HTMLElement, src: string): string | null {
   const surface = anchor.closest<HTMLElement>('[data-chat-surface]')?.dataset.composerSurfaceId ?? ''
-  const copies = [...anchor.ownerDocument.querySelectorAll(`[${LIGHTBOX_SRC_ATTR}]`)].filter(
+  const copies = [...lightboxCopyScope(anchor).querySelectorAll(`[${LIGHTBOX_SRC_ATTR}]`)].filter(
     thumb => thumb.getAttribute(LIGHTBOX_SRC_ATTR) === src
   )
   const position = copies.indexOf(anchor)

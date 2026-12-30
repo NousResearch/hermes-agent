@@ -797,6 +797,10 @@ DANGEROUS_PATTERNS = [
     (r'\bdocker(?:-compose|\s+compose)\s+' + _GLOBAL_FLAGS + r'rm\b', "docker compose rm (container destruction)"),
     (r'\b(?:docker|podman)\s+' + _GLOBAL_FLAGS + r'volume\s+(?:rm|remove|prune)\b', "docker/podman volume rm/prune (volume data destruction)"),
     (r'\b(?:docker|podman)\s+' + _GLOBAL_FLAGS + r'(?:container\s+prune|system\s+(?:prune|reset))\b', "docker/podman container/system prune, podman system reset (deletes stopped containers and unused data)"),
+    # The Bitwarden CLIs print secret values, which then sit in the conversation. Hermes's own vault and secret sources
+    # start them directly, not through the terminal tool, and `bws run -- CMD` hands secrets over without printing them.
+    (r'\b(?:bws\s+' + _GLOBAL_FLAGS + r'secret\s+' + _GLOBAL_FLAGS + r'(?:get|list)|bw\s+' + _GLOBAL_FLAGS + r'(?:get|list|export))\b',
+     "read secrets with the Bitwarden CLI (bw/bws)"),
     # Gateway protection: never start gateway outside systemd management
     (r'gateway\s+run\b.*(&\s*$|&\s*;|\bdisown\b|\bsetsid\b)', "start gateway outside systemd (use 'systemctl --user restart hermes-gateway')"),
     (r'\bnohup\b.*gateway\s+run\b', "start gateway outside systemd (use 'systemctl --user restart hermes-gateway')"),

@@ -1,5 +1,8 @@
 import asyncio
+import subprocess
+import sys
 
+import pytest
 
 from gateway.config import Platform
 from gateway.kanban_watchers_common import (
@@ -47,6 +50,41 @@ def _make_runner(adapter):
     # singleton lock. Tests for startup or non-owner gateways clear this.
     runner._kanban_dispatcher_lock_handle = object()
     return runner
+
+
+_CLAIM_THEN_EXIT = """
+import os, sys
+from gateway.delivery_ledger import _owner_alive, _owner_stamp
+from hermes_cli import kanban_db_connect as kbc, kanban_db_notify as kbn
+sub = dict(task_id=sys.argv[1], platform="telegram", chat_id="chat-1")
+with kbc.connect() as conn:
+    _, _, events = kbn.claim_unseen_events_for_sub(conn, kinds=["completed"],
+                                                       claimant=kbn.Claimant(*_owner_stamp(), _owner_alive), **sub)
+    assert [event.kind for event in events] == ["completed"]
+    if sys.argv[2] == "pinged":
+        kbn.record_notify_ping(conn, event_id=events[0].id, **sub)
+os._exit(0)
+"""
+
+
+@pytest.mark.parametrize("stopped_at, sent_after_restart", [("claimed", 1), ("pinged", 0)])
+def test_notifier_takes_over_a_claim_whose_gateway_died(tmp_path, monkeypatch, stopped_at, sent_after_restart):
+    """A notice claimed but not sent before a crash goes out once; one already sent is not repeated."""
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "crashed-claim.db"))
+    kb.init_db()
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="notify once", assignee="worker")
+        kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="chat-1")
+        kb.complete_task(conn, tid, summary="done once")
+    child = subprocess.run([sys.executable, "-c", _CLAIM_THEN_EXIT, tid, stopped_at], capture_output=True,
+                           text=True, encoding="utf-8", errors="replace", check=False, stdin=subprocess.DEVNULL)
+    assert child.returncode == 0, child.stderr
+
+    adapter = RecordingAdapter()
+    for _tick in range(2):  # the second tick proves the takeover settled
+        runner = _make_runner(adapter)
+        asyncio.run(_run_one_notifier_tick(monkeypatch, runner))
+        assert len(adapter.sent) == sent_after_restart
 
 
 def test_kanban_notifier_replays_telegram_dm_topic_delivery_metadata(tmp_path, monkeypatch):

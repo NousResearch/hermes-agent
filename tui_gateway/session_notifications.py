@@ -719,7 +719,8 @@ def _kb_poll_board(_kb, slug: str, session_key: str, stray: tuple = (), unreclai
                 continue
             sub_ident = dict(task_id=sub["task_id"], platform=sub["platform"], chat_id=sub["chat_id"],
                              thread_id=sub.get("thread_id") or "")
-            _old, _new, events = _kbn.claim_unseen_events_for_sub(conn, kinds=_KANBAN_NOTIFY_KINDS, **sub_ident)
+            _old, _new, events = _kbn.claim_unseen_events_for_sub(
+                conn, kinds=_KANBAN_NOTIFY_KINDS, claimant=None, **sub_ident)  # never settled here
             if not events:
                 continue
             task = _kb.get_task(conn, sub["task_id"])

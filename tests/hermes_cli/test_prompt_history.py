@@ -79,3 +79,9 @@ def test_history_file_is_owner_only(tmp_path):
 
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert "hello" in path.read_text(encoding="utf-8")
+
+    # A home its group shares (the NixOS module's 2770): the other members keep their access.
+    path.chmod(0o660)
+    tmp_path.chmod(0o2770)
+    CredentialSafeFileHistory(str(path)).store_string("from another member")
+    assert stat.S_IMODE(path.stat().st_mode) == 0o660

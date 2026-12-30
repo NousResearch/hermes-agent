@@ -11,10 +11,16 @@ const file = join(dir, '.hermes_history')
 let cache: string[] | null = null
 let saves: Promise<void> = Promise.resolve()
 
-function read(): string[] {
+export function load() {
+  if (cache) {
+    return cache
+  }
+
   try {
     if (!existsSync(file)) {
-      return []
+      cache = []
+
+      return cache
     }
 
     const entries: string[] = []
@@ -33,27 +39,30 @@ function read(): string[] {
       entries.push(current.join('\n'))
     }
 
-    return entries.slice(-MAX)
+    cache = entries.slice(-MAX)
   } catch {
-    return []
+    cache = []
   }
-}
 
-export function load() {
-  return (cache ??= read())
+  return cache
 }
 
 /**
- * Recall `line` at once, and save it once `ownerKeeps` (the gateway's `prompt.history.add`) says so. The
- * gateway holds the one credential check and writes its own copy of the file. A prompt it leaves out, or
- * could not judge, stays in this session's recall only: a cleared, unsent draft has no other copy.
+ * Recall `line` at once and save it. `ownerSaves` hands it to the gateway on this machine, which writes this
+ * same file and leaves out a prompt with a credential in it; that prompt stays in this session's recall only.
+ * Without an `ownerSaves`, or when it fails, the prompt is written here unchecked, so none goes missing.
  */
-export function append(line: string, ownerKeeps: (text: string) => Promise<boolean>): Promise<void> {
+export function append(line: string, ownerSaves?: (text: string) => Promise<unknown>) {
   const trimmed = line.trim()
+
+  if (!trimmed) {
+    return
+  }
+
   const items = load()
 
-  if (!trimmed || items.at(-1) === trimmed) {
-    return saves
+  if (items.at(-1) === trimmed) {
+    return
   }
 
   items.push(trimmed)
@@ -62,33 +71,37 @@ export function append(line: string, ownerKeeps: (text: string) => Promise<boole
     items.splice(0, items.length - MAX)
   }
 
-  // One at a time, so the newest entry on disk tells whether the gateway already wrote this one.
-  saves = saves
-    .then(() => ownerKeeps(trimmed))
-    .then(kept => {
-      if (kept && read().at(-1) !== trimmed) {
-        write(trimmed) // a gateway on another machine saved to its own home, not this one
-      }
-    })
-    .catch(() => undefined)
+  if (!ownerSaves) {
+    write(trimmed)
 
-  return saves
+    return
+  }
+
+  // One at a time, so the file keeps the order the prompts were sent in.
+  saves = saves.then(() => ownerSaves(trimmed)).then(
+    () => undefined,
+    () => write(trimmed)
+  )
 }
 
 /** Resolves once every save asked for so far is done; exit waits on it. */
 export const settled = () => saves
 
 function write(text: string) {
-  if (!existsSync(dir)) {
-    mkdirSync(dir, { recursive: true })
+  try {
+    if (!existsSync(dir)) {
+      mkdirSync(dir, { recursive: true })
+    }
+
+    const ts = new Date().toISOString().replace('T', ' ').replace('Z', '')
+
+    const encoded = text
+      .split('\n')
+      .map(l => `+${l}`)
+      .join('\n')
+
+    appendFileSync(file, `\n# ${ts}\n${encoded}\n`)
+  } catch {
+    void 0
   }
-
-  const ts = new Date().toISOString().replace('T', ' ').replace('Z', '')
-
-  const encoded = text
-    .split('\n')
-    .map(l => `+${l}`)
-    .join('\n')
-
-  appendFileSync(file, `\n# ${ts}\n${encoded}\n`, { mode: 0o600 })
 }

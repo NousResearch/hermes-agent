@@ -41,3 +41,21 @@ def test_glob_looking_row_names_only_touch_that_file(tmp_path: Path) -> None:
     assert decoy.read_text(encoding="utf-8") == "base\ndecoy edit\n"
     assert not (tmp_path / "new[1].txt").exists()
     assert (tmp_path / "new1.txt").exists()
+
+
+def test_unstage_covers_both_names_of_a_rename_and_a_repository_without_commits(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "sub").mkdir(parents=True)
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.email", "t@example.com")
+    _git(repo, "config", "user.name", "Test")
+    (repo / "old.txt").write_text("one\ntwo\nthree\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    web_git.review_unstage(str(repo), None)
+    assert _git(repo, "status", "--porcelain") == "?? old.txt\n"
+
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "init")
+    _git(repo, "mv", "old.txt", "sub/new.txt")
+    web_git.review_unstage(str(repo / "sub"), "sub/new.txt")
+    assert _git(repo, "diff", "--cached", "--name-status") == ""

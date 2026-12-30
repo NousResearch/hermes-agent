@@ -385,12 +385,15 @@ def file_diff_vs_head(cwd: str, file_path: str) -> str:
 
 
 def review_stage(cwd: str, file_path: str | None) -> dict:
-    _git_ok(cwd, ["add", "--", f":(literal){file_path}"] if file_path else ["add", "-A"])
+    _git_ok(cwd, ["add", "--", f":(top,literal){file_path}"] if file_path else ["add", "-A"])
     return {"ok": True}
 
 
 def review_unstage(cwd: str, file_path: str | None) -> dict:
-    _git_ok(cwd, ["reset", "-q", "HEAD", *(["--", f":(literal){file_path}"] if file_path else [])])
+    # A staged rename is one row but two index entries: the old name goes back too, or it stays
+    # staged as a deletion. HEAD is not named, because a repository without commits has none.
+    paths = [file_path, *_staged_rename_sources(cwd, lambda dest: dest == file_path)] if file_path else []
+    _git_ok(cwd, ["reset", "-q", *(["--", *(f":(top,literal){p}" for p in paths)] if paths else [])])
     return {"ok": True}
 
 
@@ -452,18 +455,12 @@ def _parse_diff_cached_renames(raw: str) -> list[tuple[str, str]]:
     return pairs
 
 
-def _resolve_staged_rename_sources_for_revert(
-    cwd: str, file_path: str | None, staged_before: set[str]
-) -> list[str]:
+def _staged_rename_sources(cwd: str, matches: Callable[[str], bool]) -> list[str]:
     # Index-only diff avoids running unrelated working-tree clean filters.
     code, raw, _ = _git_write(cwd, ["diff", "--cached", "--no-relative", "--name-status", "-M", "-z"])
     if code != 0:
         return []
-    return [
-        src
-        for dest, src in _parse_diff_cached_renames(raw)
-        if (dest == file_path if file_path else dest in staged_before)
-    ]
+    return [src for dest, src in _parse_diff_cached_renames(raw) if matches(dest)]
 
 
 def _assert_rename_sources_unobstructed(top: Path, sources: list[str], selected: set[str]) -> None:
@@ -493,10 +490,12 @@ def review_revert(cwd: str, file_path: str | None) -> dict:
     # Literal + top: Review rows carry repo-root paths, and ``a[1].txt`` must stay literal.
     target = ["--", f":(top,literal){file_path}" if file_path else "."]
     staged_before = [p for p in _git_ok(cwd, ["ls-files", "--full-name", "-z", *target]).split("\0") if p]
-    rename_sources = _resolve_staged_rename_sources_for_revert(cwd, file_path, set(staged_before))
+    staged_set = set(staged_before)
+    rename_sources = _staged_rename_sources(
+        cwd, lambda dest: dest == file_path if file_path else dest in staged_set)
     top = Path(_git_ok(cwd, ["rev-parse", "--show-toplevel"]).rstrip("\r\n") or cwd) if (rename_sources or staged_before) else Path(cwd)
     if rename_sources:
-        _assert_rename_sources_unobstructed(top, rename_sources, set(staged_before))
+        _assert_rename_sources_unobstructed(top, rename_sources, staged_set)
     # Unstage first: ``checkout`` cannot restore a staged new file (it is not in HEAD)
     # and ``clean`` skips whatever the index holds, so reverting one did nothing. A
     # repository without commits just ends with an empty index.

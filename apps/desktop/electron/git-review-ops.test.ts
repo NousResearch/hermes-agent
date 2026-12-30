@@ -1194,6 +1194,50 @@ test('revert from a subdirectory uses the listed root path', async () => {
   assert.equal(fs.readFileSync(path.join(sub, 'new.py'), 'utf8'), 'keep')
 })
 
+// Every index state Git reports counts as staged: Commit must leave the other files' edits alone.
+test.each<[string, (dir: string, git: (...args: string[]) => string) => void]>([
+  ['rename', (_dir, git) => git('mv', 'tracked.txt', 'renamed.txt')],
+  ['edit whose file was then deleted', (dir, git) => {
+    fs.appendFileSync(path.join(dir, 'tracked.txt'), 'staged\n')
+    git('add', 'tracked.txt')
+    fs.rmSync(path.join(dir, 'tracked.txt'))
+  }]
+])('commit keeps unstaged edits out when the only staged change is a %s', async (_name, stage) => {
+  const dir = makeRepo()
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' })
+
+  fs.writeFileSync(path.join(dir, 'other.txt'), 'before\n')
+  git('add', 'other.txt')
+  git('commit', '-qm', 'other')
+  stage(dir, git)
+  fs.writeFileSync(path.join(dir, 'other.txt'), 'not staged\n')
+
+  assert.doesNotMatch((await reviewCommitContext(dir, 'git')).diff, /not staged/)
+  await reviewCommit(dir, 'staged only', false, 'git')
+  assert.equal(git('show', 'HEAD:other.txt'), 'before\n')
+})
+
+test('unstage takes both names of a staged rename out of the index, also from a subfolder', async () => {
+  const dir = makeRepo()
+  const sub = path.join(dir, 'sub')
+
+  fs.mkdirSync(sub)
+  execFileSync('git', ['mv', 'tracked.txt', 'sub/renamed.txt'], { cwd: dir })
+  await reviewUnstage(sub, 'sub/renamed.txt', 'git')
+  assert.equal(execFileSync('git', ['diff', '--cached', '--name-status'], { cwd: dir, encoding: 'utf8' }), '')
+})
+
+test('unstage all works before the first commit', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-desktop-git-unborn-'))
+
+  tempDirs.push(dir)
+  execFileSync('git', ['init', '-q'], { cwd: dir })
+  fs.writeFileSync(path.join(dir, 'new.txt'), 'new\n')
+  execFileSync('git', ['add', '-A'], { cwd: dir })
+  await reviewUnstage(dir, null, 'git')
+  assert.equal(execFileSync('git', ['status', '--porcelain'], { cwd: dir, encoding: 'utf8' }), '?? new.txt\n')
+})
+
 test('revert restores both ends of a staged rename without overwriting a recreated source', async () => {
   const dir = makeRepo()
 

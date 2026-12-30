@@ -361,6 +361,11 @@ function statusLetter(file) {
 
 const isStaged = file => Boolean(file.index && file.index !== ' ' && file.index !== '?')
 
+// Whether Commit takes the index as it is. Not simple-git's `status.staged`, which leaves out
+// renames, type changes and staged files later deleted on disk. An unresolved conflict is not a
+// staged choice: Commit still adds everything there, which marks the files resolved.
+const hasStagedChanges = status => status.files.some(file => isStaged(file) && !status.conflicted.includes(file.path))
+
 async function reviewList(repoPath, scope, baseRef, gitBin) {
   if (gitBin === null) {
     return { files: [], base: null }
@@ -574,7 +579,7 @@ async function fileDiffVsHead(repoPath, filePath, gitBin) {
 async function reviewStage(repoPath, filePath, gitBin) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review stage' })
 
-  await gitFor(cwd, requireGit(gitBin)).raw(filePath ? ['add', '--', literalPathspec(filePath)] : ['add', '-A'])
+  await gitFor(cwd, requireGit(gitBin)).raw(filePath ? ['add', '--', topLiteralPathspec(filePath)] : ['add', '-A'])
 
   return { ok: true }
 }
@@ -582,7 +587,13 @@ async function reviewStage(repoPath, filePath, gitBin) {
 async function reviewUnstage(repoPath, filePath, gitBin) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review unstage' })
 
-  await gitFor(cwd, requireGit(gitBin)).raw(filePath ? ['reset', '-q', 'HEAD', '--', literalPathspec(filePath)] : ['reset', '-q', 'HEAD'])
+  const git = gitFor(cwd, requireGit(gitBin))
+
+  // A staged rename is one row but two index entries: the old name goes back too, or it stays
+  // staged as a deletion. HEAD is not named, because a repository without commits has none.
+  const paths = filePath ? [filePath, ...(await stagedRenameSources(git, dest => dest === filePath))] : []
+
+  await git.raw(['reset', '-q', ...(paths.length > 0 ? ['--', ...paths.map(topLiteralPathspec)] : [])])
 
   return { ok: true }
 }
@@ -662,11 +673,7 @@ function parseDiffCachedRenames(raw: string): Array<{ dest: string; src: string 
   return pairs
 }
 
-async function resolveStagedRenameSourcesForRevert(
-  git: SimpleGit,
-  filePath: null | string,
-  stagedBeforeSet: ReadonlySet<string>
-): Promise<string[]> {
+async function stagedRenameSources(git: SimpleGit, matches: (dest: string) => boolean): Promise<string[]> {
   // Index-only diff avoids running unrelated working-tree clean filters.
   let raw = ''
 
@@ -678,7 +685,7 @@ async function resolveStagedRenameSourcesForRevert(
   }
 
   return parseDiffCachedRenames(raw)
-    .filter(({ dest }) => (filePath ? dest === filePath : stagedBeforeSet.has(dest)))
+    .filter(({ dest }) => matches(dest))
     .map(({ src }) => src)
 }
 
@@ -737,13 +744,14 @@ async function reviewRevert(repoPath, filePath, gitBin) {
 
   const target = ['--', filePath ? topLiteralPathspec(filePath) : '.']
   const stagedBefore = (await git.raw(['ls-files', '--full-name', '-z', ...target])).split('\0').filter(Boolean)
-  const renameSources = await resolveStagedRenameSourcesForRevert(git, filePath, new Set(stagedBefore))
+  const stagedBeforeSet = new Set(stagedBefore)
+  const renameSources = await stagedRenameSources(git, dest => (filePath ? dest === filePath : stagedBeforeSet.has(dest)))
   const top = renameSources.length > 0 || stagedBefore.length > 0
     ? (await git.raw(['rev-parse', '--show-toplevel'])).replace(/\r?\n$/, '') || cwd
     : cwd
 
   if (renameSources.length > 0) {
-    await assertRenameSourcesUnobstructed(top, renameSources, new Set(stagedBefore))
+    await assertRenameSourcesUnobstructed(top, renameSources, stagedBeforeSet)
   }
 
   // Unstage first: `checkout` cannot restore a staged new file (it is not in
@@ -835,7 +843,7 @@ async function reviewCommit(repoPath, message, push, gitBin) {
   const git = gitFor(cwd, requireGit(gitBin))
   const status = await git.status()
 
-  if (status.staged.length === 0) {
+  if (!hasStagedChanges(status)) {
     await git.raw(['add', '-A'])
   }
 
@@ -891,7 +899,7 @@ async function reviewCommitContext(repoPath, gitBin) {
 
   // What will land: staged changes if any, otherwise all tracked changes vs HEAD.
   let diff = capText(
-    status.staged.length > 0 ? await safe(['--cached']) : await safe(['HEAD']),
+    hasStagedChanges(status) ? await safe(['--cached']) : await safe(['HEAD']),
     COMMIT_CONTEXT_DIFF_MAX_CHARS,
     'diff truncated for commit-message generation'
   )

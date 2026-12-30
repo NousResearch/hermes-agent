@@ -1,7 +1,11 @@
 /** What of a preview tab is saved, and how a saved list is read back. `preview.ts` owns the list itself. */
 
-import { shownPageUrl } from './browser-pages'
+import { readJson, writeKey } from '@/lib/storage'
+
+import { $browserPages, shownPageUrl } from './browser-pages'
 import type { PreviewTab, PreviewTarget } from './preview'
+
+export const TABS_STORAGE_KEY = 'hermes.desktop.previewTabs.v2'
 
 function isPreviewTarget(value: unknown): value is PreviewTarget {
   if (!value || typeof value !== 'object') {
@@ -80,4 +84,70 @@ export function persistableTabs(tabs: PreviewTab[]): PreviewTab[] {
         target.kind !== 'artifact' && !target.transient && !(target.previewKind === 'html' && target.dataUrl)
     )
     .map(tab => (tab.target.kind === 'url' ? { ...tab, target: { ...tab.target, url: shownPageUrl(tab) } } : tab))
+}
+
+/** Save the address (and `title`) of one Browser tab into its own stored entry.
+ *  The list is read back at this moment and every other entry goes back as it
+ *  was: another window can have opened or closed tabs this one never heard of.
+ *  A tab that is no longer stored was closed, and stays closed. */
+export function savePageAddress(tabId: string, url: string, title?: string): void {
+  const stored = readJson<Record<string, unknown> | unknown[]>(TABS_STORAGE_KEY)
+
+  if (!stored || typeof stored !== 'object') {
+    return
+  }
+
+  const lists: unknown[] = Array.isArray(stored) ? [stored] : Object.values(stored)
+  const rows = lists.flatMap(list => (Array.isArray(list) ? list : []))
+  const target = rows.filter(isPreviewTab).find(tab => tab.id === tabId && tab.target.kind === 'url')?.target
+
+  if (!target || (target.url === url && (!title || target.label === title))) {
+    return
+  }
+
+  target.url = url
+  target.label = title || target.label
+  writeKey(TABS_STORAGE_KEY, JSON.stringify(stored))
+}
+
+/** A crash loses at most this much of where a page went. */
+const SAVE_EVERY_MS = 500
+
+/** Save each page's address as it moves, not when its pane unmounts: that write
+ *  can be missed. A page that moves many times a second is saved once per
+ *  `SAVE_EVERY_MS`, and at once when the window hides or closes. */
+export function watchPageAddresses(): void {
+  const moved = new Set<string>()
+  let timer: null | ReturnType<typeof setTimeout> = null
+
+  const save = () => {
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
+
+    for (const id of moved) {
+      const page = $browserPages.get()[id]
+
+      if (page) {
+        savePageAddress(id, page.url)
+      }
+    }
+
+    moved.clear()
+  }
+
+  $browserPages.listen((pages, before) => {
+    for (const id of Object.keys(pages)) {
+      if (pages[id].url !== before[id]?.url) {
+        moved.add(id)
+        timer ??= setTimeout(save, SAVE_EVERY_MS)
+      }
+    }
+  })
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pagehide', save)
+    window.document.addEventListener('visibilitychange', () => window.document.hidden && save())
+  }
 }

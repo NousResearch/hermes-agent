@@ -34,27 +34,28 @@ import { $dirtyPreviewUrls, holdDraftedTabs, prunePreviewDrafts, setPreviewDraft
 import { clearExplicitPreviewOpen, noteExplicitPreviewOpen, PREVIEW_TILE_PREFIX } from './preview-explicit'
 import {
   $adoptingDraftId,
+  $draftMachine,
   $pendingRuntimeByTab,
   $rotatedSessionIds,
   $selectionIsListed,
   bucketTabsFor,
+  chatMachine,
   createMountedPreviewTabs,
   currentSessionId,
   drawerShowsTab,
+  onOtherMachine,
   ownerIdentity,
   type PreviewOwner,
+  sessionConnectionId,
   setPendingRuntime,
   tabsOnSameMachine
 } from './preview-ownership'
-import { parseTabList, persistableTabs } from './preview-persistence'
+import { parseTabList, persistableTabs, savePageAddress, TABS_STORAGE_KEY, watchPageAddresses } from './preview-persistence'
 import { normalizeProfileKey } from './profile'
 import {
   $activeSessionId,
   $connection,
-  $selectedStoredSessionId,
-  $sessions,
-  getSessionOwnerHint,
-  sessionMatchesStoredId
+  $selectedStoredSessionId
 } from './session'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from './session-focus'
 import { $portalShell } from './shell-variant'
@@ -136,7 +137,6 @@ export interface PreviewTab {
   room?: string
 }
 
-const TABS_STORAGE_KEY = 'hermes.desktop.previewTabs.v2'
 /** Superseded by the tab list above; cleared so it can't leak forever. */
 const LEGACY_SESSION_REGISTRY_KEY = 'hermes.desktop.sessionPreviews.v1'
 
@@ -223,6 +223,10 @@ export const $previewTabs = atom<PreviewTab[]>([])
 // its `default` bucket the same way.
 let adoptingStoredTabs = true
 
+// Set while only one Browser's address changes: that is saved into its own entry
+// (`savePageAddress`), never as this window's whole list.
+let savingAddress = false
+
 $previewTabs.subscribe(tabs => {
   if (adoptingStoredTabs) {
     return
@@ -230,17 +234,16 @@ $previewTabs.subscribe(tabs => {
 
   // `subscribe` hands a readonly view; the bucket is a mutable store of its own.
   tabsByProfile.set(viewKey, [...tabs])
+
+  if (savingAddress) {
+    return
+  }
+
   persistTabs()
   forgetGonePendingTabs()
 })
 
-// Saved as the page moves, not when its pane unmounts: that write can be missed.
-// A popped-out window still saves on close: its copy of the other tabs is old.
-$browserPages.listen((pages, before) => {
-  if (!isBrowserWindow() && Object.keys(pages).some(id => pages[id].url !== before[id]?.url)) {
-    persistTabs()
-  }
-})
+watchPageAddresses()
 
 // Seed the view with this renderer's own bucket. Without it the primary
 // profile's rail never restores: `viewKey` already IS 'default', so
@@ -409,7 +412,7 @@ export function previewTabIdsVisibleTo(owner: PreviewOwner): string[] {
 
 /** The FOCUSED session's own tabs, pins and its pending runtime tabs. */
 export const $visiblePreviewTabs = computed(
-  [$previewTabs, $focusedStoredSessionId, $rotatedSessionIds, $pendingRuntimeByTab, $activeSessionId, $focusedSessionIsTile, $selectionIsListed, $adoptingDraftId],
+  [$previewTabs, $focusedStoredSessionId, $rotatedSessionIds, $pendingRuntimeByTab, $activeSessionId, $focusedSessionIsTile, $selectionIsListed, $adoptingDraftId, $draftMachine],
   (tabs, sessionId, rotated, pending, activeRuntime, focusedIsTile, selectionIsListed, adoptingId) =>
     tabs.filter(tab =>
       drawerShowsTab(tab, { activeRuntime, adoptingId, focusedIsTile, pending, rotated, selectionIsListed, sessionId })
@@ -590,12 +593,25 @@ export function preferredVisibleTabId(): RightRailTabId | null {
  *  drawer of every draft shows them). Called where the draft's first send
  *  assigns its stored id — beside the composer draft's own hand-over — so the
  *  tabs follow it into the conversation. Never on a focus change: clicking an
- *  existing session or a side tile must leave the draft's tabs in the draft. */
-export function adoptDraftPreviewTabs(storedSessionId: string): void {
+ *  existing session or a side tile must leave the draft's tabs in the draft.
+ *  `chat` is the agent the new chat was made for: a draft page of another agent,
+ *  or of the same name on another machine, stays in that agent's own draft. */
+export function adoptDraftPreviewTabs(
+  storedSessionId: string,
+  chat?: null | { connectionId: string; profile: string }
+): void {
+  const machine = chat?.connectionId.trim() || sessionConnectionId(storedSessionId) || chatMachine(null)
+
+  if (chat && (normalizeProfileKey(chat.profile) || 'default') !== viewKey) {
+    return
+  }
+
   const pending = $pendingRuntimeByTab.get()
   // A tab a live runtime opened before its stored id is that runtime's, not
   // the draft's.
-  const draftOwned = (tab: PreviewTab) => tab.sessionId == null && !tab.pinned && !pending.has(tab.id)
+  const draftOwned = (tab: PreviewTab) =>
+    tab.sessionId == null && !tab.pinned && !pending.has(tab.id) && !onOtherMachine(tab, machine)
+
   const tabs = $previewTabs.get()
 
   if (tabs.some(draftOwned)) {
@@ -720,12 +736,19 @@ export function commitBrowserTabLocation(tabId: string, url: string, title?: str
     target: { ...tab.target, ...(nextTitle ? { label: nextTitle } : {}), url: nextUrl }
   }
 
-  if (profile === viewKey) {
-    $previewTabs.set(next)
-  } else {
-    tabsByProfile.set(profile, next)
-    persistTabs()
+  savingAddress = true
+
+  try {
+    if (profile === viewKey) {
+      $previewTabs.set(next)
+    } else {
+      tabsByProfile.set(profile, next)
+    }
+  } finally {
+    savingAddress = false
   }
+
+  savePageAddress(tabId, nextUrl, nextTitle)
 }
 
 /** Pull one tab out of shared storage into this renderer's view. Two callers,
@@ -1077,27 +1100,6 @@ function stripTrailingRenameSeparator(path: string): string {
   return isWindowsAbsolutePath(cleaned) ? cleaned.replace(/[\\/]+$/, '') : cleaned.replace(/\/+$/, '')
 }
 
-function sessionConnectionId(sessionId: null | string | undefined): string | undefined {
-  if (!sessionId) {
-    return undefined
-  }
-
-  const sid = currentSessionId(sessionId)
-
-  if (!sid) {
-    return undefined
-  }
-
-  const row = $sessions.get().find(session => sessionMatchesStoredId(session, sid))
-  const rowConnection = row?.connection_id?.trim()
-
-  if (rowConnection) {
-    return rowConnection
-  }
-
-  return getSessionOwnerHint(sid)?.connectionId?.trim() || undefined
-}
-
 function tabMatchesRenameConnection(
   tab: PreviewTab,
   targetConnectionId: string | undefined,
@@ -1274,7 +1276,7 @@ function resolveOpenPreviewConnectionId(
   const isForeground = owner !== null ? owner === focusedOwner : !runtimeId || runtimeId === activeRuntimeId
 
   if (isForeground) {
-    return existingConnectionId ?? ($connection.get()?.connectionId?.trim() || undefined)
+    return existingConnectionId ?? ((owner === null && chatMachine(null)) || $connection.get()?.connectionId?.trim() || undefined)
   }
 
   return existingConnectionId
@@ -1458,7 +1460,7 @@ export function openPreview(
   // Reuse never crosses runtimes: with no stored id yet, the runtime decides
   // which ownerless tabs are this opener's (its own pending ones, or the
   // draft's when it is the draft on screen).
-  const who = ownerIdentity({ ownOnly, profile, runtimeId: owner === null ? runtimeId : null, sessionId: owner })
+  const who = ownerIdentity({ connectionId: ownerConnectionId, ownOnly, profile, runtimeId: owner === null ? runtimeId : null, sessionId: owner })
   const visible = bucketTabsFor(current, who, viewKey, viewKey)
 
   const existing =
@@ -1593,11 +1595,13 @@ export function toggleBrowserTab() {
 /** Another Browser, always — the strip's "+". */
 export function newBrowserTab() {
   const id = mintBrowserTabId()
+  const sessionId = currentSessionId($focusedStoredSessionId.get()) ?? undefined
+  const connectionId = chatMachine(sessionId) || $connection.get()?.connectionId?.trim()
 
   recordFeatureUse('browser_pane')
   $previewTabs.set([
     ...$previewTabs.get(),
-    { id, pinned: false, sessionId: currentSessionId($focusedStoredSessionId.get()) ?? undefined, target: blankPage() }
+    { ...(connectionId ? { connectionId } : {}), id, pinned: false, sessionId, target: blankPage() }
   ])
   noteExplicitPreviewOpen(id)
   selectRightRailTab(id)

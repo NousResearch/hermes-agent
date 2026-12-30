@@ -11,10 +11,12 @@ import { noteBrowserPage } from '@/store/browser-pages'
 import {
   $previewTabs,
   $visiblePreviewTabs,
+  commitBrowserTabLocation,
   dropPreviewTabsForProfile,
   getPreviewScope,
   newBrowserTab,
   openPreview,
+  previewTabIdsVisibleTo,
   previewTabOwnerProfile,
   previewTabsFor,
   setPreviewScope
@@ -38,11 +40,11 @@ const url = (address: string) => ({ kind: 'url', label: 'Browser', source: addre
 const lastTab = () => $previewTabs.get().at(-1)!
 
 /** The first message of the new chat on screen: its runtime and stored id arrive. */
-const sendFirstMessage = (stored: string, profile: string) => {
-  setSessionOwnerHint(stored, { connectionId: 'local', profile })
+const sendFirstMessage = (stored: string, profile: string, connectionId = 'local') => {
+  setSessionOwnerHint(stored, { connectionId, profile })
   publishCreatedSessionView({
     capturedProfile: profile,
-    capturedRoute: { connectionId: 'local', profile },
+    capturedRoute: { connectionId, profile },
     created: { info: {}, session_id: stored } as never,
     navigate: vi.fn() as never,
     releaseCreatingSessionGuard: vi.fn(),
@@ -52,10 +54,10 @@ const sendFirstMessage = (stored: string, profile: string) => {
   })
 }
 
-const showNewChat = (profile: string) => {
+const showNewChat = (profile: string, connectionId = 'local') => {
   $activeSessionId.set(null)
   $selectedStoredSessionId.set(null)
-  $newChatRoute.set({ connectionId: 'local', profile })
+  $newChatRoute.set({ connectionId, profile })
 }
 
 beforeEach(() => {
@@ -113,12 +115,105 @@ describe('a page opened in a new chat', () => {
   })
 })
 
+describe('a new chat for the same agent name on another machine', () => {
+  // Box and this device both have a `default`; the gateway was on either before.
+  const machines = ['local', 'box'] as const
+  const other = { box: 'local', local: 'box' } as const
+
+  it.each(machines)('neither shows, takes nor reads the page of a draft on %s', here => {
+    const there = other[here]
+    showNewChat('default', here)
+    newBrowserTab()
+    const { id } = lastTab()
+    openPreview(url('https://draft.example/'))
+    expect(lastTab()).toMatchObject({ connectionId: here, id })
+
+    // By way of a second agent's chat, as a user switching around does.
+    setSessionOwnerHint('scout-chat', { connectionId: here, profile: 'scout' })
+    $selectedStoredSessionId.set('scout-chat')
+    $activeSessionId.set('scout-chat')
+
+    showNewChat('default', there)
+    expect(getPreviewScope()).toBe('default')
+    expect($visiblePreviewTabs.get()).toEqual([])
+    expect(previewTabsFor(null)).toEqual([])
+
+    sendFirstMessage(`${there}-chat`, 'default', there)
+    const asker = { connectionId: there, profile: 'default', runtimeId: `${there}-chat`, sessionId: `${there}-chat` }
+    expect($visiblePreviewTabs.get()).toEqual([])
+    expect(previewTabsFor(asker)).toEqual([])
+    // Before its stored id is known the asking runtime has only its machine.
+    expect(previewTabsFor({ ...asker, sessionId: null })).toEqual([])
+    expect(previewTabIdsVisibleTo(asker)).toEqual([])
+
+    // Back in the first draft the page waits, and its own first message takes it.
+    showNewChat('default', here)
+    expect($visiblePreviewTabs.get().map(tab => tab.id)).toEqual([id])
+    sendFirstMessage(`${here}-chat`, 'default', here)
+    expect(previewTabsFor(`${here}-chat`).map(tab => tab.id)).toEqual([id])
+    expect(previewTabsFor(`${there}-chat`)).toEqual([])
+  })
+})
+
+describe('saving where a page went', () => {
+  const saved = () => JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as Record<string, { id: string }[]>
+  const row = (id: string, address: string) => ({ connectionId: 'local', id, pinned: false, sessionId: id, target: url(address) })
+  beforeEach(() => void vi.useFakeTimers())
+  afterEach(() => void vi.useRealTimers())
+
+  it('changes only its own entry among the tabs of other windows, and revives none', () => {
+    openPreview(url('https://a.example/'))
+    const mine = lastTab()
+    const peer = row('url:browser-peer', 'https://b.example/')
+    const other = row('url:browser-other', 'https://c.example/')
+    // Another window has added its tabs since this one last wrote.
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ default: [peer, mine], scout: [other] }))
+
+    noteBrowserPage(mine.id, { title: 'A2', url: 'https://a.example/2' })
+    vi.advanceTimersByTime(1000)
+    const moved = { ...mine, target: { ...mine.target, url: 'https://a.example/2' } }
+    expect(saved()).toEqual({ default: [peer, JSON.parse(JSON.stringify(moved))], scout: [other] })
+
+    // The pane going away saves its address the same way.
+    commitBrowserTabLocation(mine.id, 'https://a.example/3')
+    expect(saved().default.map(tab => tab.id)).toEqual([peer.id, mine.id])
+
+    // The other window closed its tab, then this one's: neither comes back.
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ scout: [other] }))
+    noteBrowserPage(mine.id, { title: 'A4', url: 'https://a.example/4' })
+    vi.advanceTimersByTime(1000)
+    commitBrowserTabLocation(mine.id, 'https://a.example/5')
+    expect(saved()).toEqual({ scout: [other] })
+  })
+
+  it('writes once for many moves, within a second, and at once when the window goes', () => {
+    openPreview(url('https://a.example/'))
+    const { id } = lastTab()
+    const write = vi.spyOn(Storage.prototype, 'setItem')
+    const writes = () => write.mock.calls.filter(([key]) => key === STORAGE_KEY).length
+
+    for (let step = 0; step < 50; step++) {
+      noteBrowserPage(id, { title: 'A', url: `https://a.example/${step}` })
+      vi.advanceTimersByTime(20)
+    }
+
+    expect(writes()).toBeLessThanOrEqual(2)
+    expect(JSON.stringify(saved())).toContain('https://a.example/49')
+
+    noteBrowserPage(id, { title: 'A', url: 'https://a.example/last' })
+    window.dispatchEvent(new Event('pagehide'))
+    expect(JSON.stringify(saved())).toContain('https://a.example/last')
+    write.mockRestore()
+  })
+})
+
 it('saves the address a Browser shows while it is open, and a new target over it', () => {
   openPreview(url('about:blank'))
   const { id } = lastTab()
   const saved = () => localStorage.getItem(STORAGE_KEY) ?? ''
 
   noteBrowserPage(id, { title: 'Form', url: 'https://typed.example/form' })
+  window.dispatchEvent(new Event('pagehide'))
   expect(saved()).toContain('https://typed.example/form')
   // The live target is untouched: the pane would steer the page back to it.
   expect(lastTab().target.url).toBe('about:blank')

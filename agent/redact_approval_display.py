@@ -65,7 +65,11 @@ def sanitize_command_for_display(text: str | None, *, prose: bool = False) -> st
 SUBSTITUTION_MARK = "${HERMES_SUB_"
 _MARK_RE = re.compile(r"\$\{HERMES_SUB_(\d+)\}")
 _STRUCTURE = (";", "|", "&", "(", ")", "`")
-_ECHO_RE = re.compile(r"\s*(?:echo(?:\s+-[neE]+)*|(printf)(?:\s+--)?)(?=\s)")
+# ``echo`` or ``printf``, also by absolute path or through ``command``, ``builtin`` or ``env`` (with plain options).
+_ABSOLUTE_PATH = r"(?:/[\w./+-]*/)?"
+_ECHO_RE = re.compile(
+    rf"\s*(?:(?:command(?:[ \t]+-p)?|builtin|{_ABSOLUTE_PATH}env(?:[ \t]+(?:-i|-u[ \t]*\w+|\w+=[\w./:,@%+-]*))*)"
+    rf"(?:[ \t]+--)?[ \t]+)*{_ABSOLUTE_PATH}(?:echo(?:\s+-[neE]+)*|(printf)(?:\s+--)?)(?=\s)")
 _WORD = r"""(?:\$'(?:\\.|[^'\\])*'|'[^']*'|"(?:\\.|[^"\\])*"|\$\{[^}]*\}|\\[^\n]|[^\s'"\\<>;|&()])++"""
 # One operand, or a redirection and its target; anything else ends the ``echo``.
 _OPERAND_RE = re.compile(rf"((?:[ \t\r]|\\\n)*)(?:(\d*>>?&?[ \t]*{_WORD})|({_WORD}))", re.DOTALL)

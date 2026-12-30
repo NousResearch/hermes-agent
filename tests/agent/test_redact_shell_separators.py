@@ -103,8 +103,14 @@ _IN_A_VALUE = {
     ("$(echo $(printf %s {S}) | rev)", "$(echo $(printf %s ***) | rev)"),
     ("$(echo a$(id -u){S} >/tmp/x; rm y)", "$(echo ***$(id -u)*** >/tmp/x; rm y)"),
     ("$(echo {S}\nrm y)", "$(echo ***\nrm y)"),
+    ("$(/usr/bin/printf %s {S})", "$(/usr/bin/printf %s ***)"),
+    ("$(/bin/echo {S} | base64 -d)", "$(/bin/echo *** | base64 -d)"),
+    ("$(command printf %s {S} | rev)", "$(command printf %s *** | rev)"),
+    ("$(builtin echo -n {S})", "$(builtin echo -n ***)"),
+    ("$(/usr/bin/env -i LC_ALL=C printf %s {S}; rm y)", "$(/usr/bin/env -i LC_ALL=C printf %s ***; rm y)"),
     # Nothing written out: unchanged.
-    *((text, text) for text in ("$(echo $KEY | base64 -d)", "$(cat key.txt | rev)", "$(printf %s $(cat key.txt))")),
+    *((text, text) for text in ("$(echo $KEY | base64 -d)", "$(cat key.txt | rev)", "$(printf %s $(cat key.txt))",
+                                "$(/usr/bin/printf %s $KEY)", "$(command -v printf)")),
 ])
 def test_a_literal_echoed_into_a_masked_value_is_hidden(context, run, shown):
     command = _IN_A_VALUE[context] % run.replace("{S}", "AbCd1234EfGh5678Zz")

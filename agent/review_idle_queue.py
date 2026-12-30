@@ -8,6 +8,8 @@ explicit /refine never defers). One slot per session, newest snapshot wins (a re
 the whole conversation, so coalescing is dedup, not loss); aged-out items (defer_max_age_s,
 default 30 min) dispatch regardless of idleness; in-memory best-effort like the immediate
 fork. Idle truth is the supervisor's /slots held for a settle window.
+The queue limits automatic review snapshots, not plugin jobs whose completion
+handles have their own launch and cancellation ownership.
 """
 
 from __future__ import annotations
@@ -15,17 +17,21 @@ from __future__ import annotations
 import contextvars
 import json
 import logging
+import sys
 import threading
 import time
 import urllib.request
+import weakref
 from dataclasses import dataclass, replace
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
 
 _IDLE_SETTLE_S = 15.0  # quiet window: two back-to-back prompts must not look idle, a coffee break must
 _POLL_INTERVAL_S = 5.0  # poll cadence while non-empty; the thread parks when empty
 _MAX_AGE_DEFAULT_S = 30.0 * 60.0  # dispatch regardless of idleness past this age
+_PENDING_SNAPSHOT_BYTES_MAX = 8 * 1024 * 1024
+_PENDING_REVIEWS_MAX = 16
 
 
 def defer_mode(task_cfg: Optional[dict[str, Any]]) -> str:
@@ -59,9 +65,39 @@ def review_targets_managed_local(agent: Any, task_cfg: Optional[dict[str, Any]])
         return False
 
 
+def _retained_snapshot_bytes(value: Any, *, stop_after: Optional[int] = None) -> int:
+    """Approximate the reachable JSON-shaped review snapshot without copying it."""
+    total = 0
+    seen: set[int] = set()
+    stack = [value]
+    while stack:
+        current = stack.pop()
+        identity = id(current)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        total += sys.getsizeof(current)
+        if stop_after is not None and total > stop_after:
+            return total
+        if isinstance(current, dict):
+            stack.extend(current.keys())
+            stack.extend(current.values())
+        elif isinstance(current, (list, tuple, set, frozenset)):
+            stack.extend(current)
+    return total
+
+
+def _agent_ref(agent: Any) -> Callable[[], Any]:
+    try:
+        return weakref.ref(agent)
+    except TypeError:
+        # Legacy non-weak-referenceable test doubles.
+        return lambda: agent
+
+
 @dataclass(slots=True)
 class _PendingReview:
-    agent: Any
+    agent_ref: Callable[[], Any]
     session_key: str
     kwargs: dict[str, Any]
     enqueued_at: float
@@ -69,6 +105,10 @@ class _PendingReview:
     # Other review-shaped work under the same idle rules (a plugin session fork): run this instead
     # of the agent's review spawn. ``kwargs["task_cfg"]`` still drives the age-out.
     dispatch: Optional[Callable[[], None]] = None
+    snapshot_bytes: int = 0
+
+    def parent(self) -> Any:
+        return self.agent_ref()
 
 
 class ReviewIdleQueue:
@@ -97,27 +137,70 @@ class ReviewIdleQueue:
                 self._quiet_since = self._now()
         self._wake.set()
 
+    def _enforce_review_bounds_locked(self) -> int:
+        # Plugin forks have their own completion handle/fencing lifecycle. Never
+        # silently evict one to put pressure on best-effort automatic reviews.
+        reviews = [item for item in self._pending.values() if item.dispatch is None]
+        total = sum(item.snapshot_bytes for item in reviews)
+        evicted = 0
+        while len(reviews) > _PENDING_REVIEWS_MAX or total > _PENDING_SNAPSHOT_BYTES_MAX:
+            oldest = min(reviews, key=lambda item: item.enqueued_at)
+            del self._pending[oldest.session_key]
+            reviews = [item for item in reviews if item is not oldest]
+            total -= oldest.snapshot_bytes
+            evicted += 1
+        return evicted
+
     def enqueue(self, agent: Any, session_key: str, kwargs: dict[str, Any],
-                dispatch: Optional[Callable[[], None]] = None) -> None:
-        """Add (or replace — newest snapshot wins) a session's pending review, keeping the ORIGINAL
-        enqueue time on coalesce so a busy session cannot push its age-out forever. Two automatic
-        reviews become one covering both scopes, with the higher retry count so the cap holds; a
-        plugin's ``dispatch`` item only replaces."""
+                dispatch: Optional[Callable[[], None]] = None) -> bool:
+        """Coalesce every session's reviews while bounding best-effort review snapshots.
+
+        A preempted review merges scope and retry count without reinstating its older
+        snapshot. Plugin dispatch jobs retain their existing ownership and are not evicted.
+        """
+        # Size incoming data outside the queue lock. A requeue can merge with
+        # a newer queued review without reinstating its older snapshot.
+        stored = dict(kwargs)
+        size = (_retained_snapshot_bytes(stored.get("messages_snapshot", ()),
+                                         stop_after=_PENDING_SNAPSHOT_BYTES_MAX)
+                if dispatch is None else 0)
         with self._lock:
             existing = self._pending.get(session_key)
             enqueued_at = existing.enqueued_at if existing is not None else self._now()
-            item = _PendingReview(agent, session_key, kwargs, enqueued_at, contextvars.copy_context(), dispatch)
+            keep_existing = (existing is not None and existing.dispatch is None
+                             and dispatch is None and bool(stored.get("_requeue_attempts")))
+            if keep_existing:
+                item = existing
+            else:
+                if size > _PENDING_SNAPSHOT_BYTES_MAX:
+                    logger.warning("Deferred background review dropped: snapshot>%d bytes", _PENDING_SNAPSHOT_BYTES_MAX)
+                    return False
+                # Preserve the plugin dispatch ownership; its completion handle
+                # cannot be dropped simply because a parent weakref expires.
+                parent = _agent_ref(agent) if dispatch is None else lambda: agent
+                item = _PendingReview(parent, session_key, stored, enqueued_at,
+                                      contextvars.copy_context(), dispatch, size)
             if existing is not None and existing.dispatch is None and dispatch is None:
-                # A preempted review comes back with its old snapshot; the one queued since is newer.
-                newest = existing if kwargs.get("_requeue_attempts") else item
-                both = (existing.kwargs, kwargs)
-                item = replace(newest, kwargs={
-                    **newest.kwargs, "_requeue_attempts": max(kw.get("_requeue_attempts", 0) for kw in both),
+                both = (existing.kwargs, stored)
+                item = replace(item, kwargs={
+                    **item.kwargs, "_requeue_attempts": max(kw.get("_requeue_attempts", 0) for kw in both),
                     **{scope: any(kw.get(scope) for kw in both) for scope in ("review_memory", "review_skills")}})
             self._pending[session_key] = item
-        self._ensure_thread()
-        self._wake.set()
-        logger.info("Background review deferred (session=%s, queued=%d)", session_key[-12:], len(self._pending))
+            evicted = self._enforce_review_bounds_locked()
+            retained = self._pending.get(session_key) is item
+            queued = len(self._pending)
+        if queued:
+            self._ensure_thread()
+            self._wake.set()
+        if evicted:
+            logger.warning("Deferred background review queue pressure: evicted %d oldest review(s)", evicted)
+        if retained:
+            logger.info("Background review deferred (session=%s, queued=%d)", session_key[-12:], queued)
+        return retained
+
+    def pending_snapshot_bytes(self) -> int:
+        with self._lock:
+            return sum(item.snapshot_bytes for item in self._pending.values() if item.dispatch is None)
 
     def pending_count(self) -> int:
         with self._lock:
@@ -198,7 +281,12 @@ class ReviewIdleQueue:
         logger.info(
             "Dispatching deferred background review (session=%s, waited=%.0fs, queued=%d)",
             item.session_key[-12:], self._now() - item.enqueued_at, self.pending_count())
-        item.agent._spawn_background_review_now(**item.kwargs)
+        agent = item.parent()
+        if agent is None:
+            logger.info("Deferred background review dropped: parent agent was released (session=%s)",
+                        item.session_key[-12:])
+            return
+        agent._spawn_background_review_now(**item.kwargs)
 
     @staticmethod
     def _still_enabled(item: _PendingReview) -> bool:

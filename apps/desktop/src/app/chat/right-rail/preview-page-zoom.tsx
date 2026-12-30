@@ -88,7 +88,7 @@ export function PageZoomMenuRow({ change, percent }: PageZoom) {
       <div aria-label={copy.zoom} className="flex items-center pl-2 text-xs" data-slot="preview-page-zoom" role="group">
         <span className="flex-1">{copy.zoom}</span>
         <DropdownMenuItem aria-label={copy.zoomOut} className={stepClass} onSelect={step('zoom-out')}>
-          <Codicon name="remove" size="0.8125rem" />
+          <Codicon name="chrome-minimize" size="0.8125rem" />
         </DropdownMenuItem>
         <DropdownMenuItem
           aria-label={copy.resetZoom(percent)}

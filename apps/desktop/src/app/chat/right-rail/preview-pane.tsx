@@ -1294,7 +1294,8 @@ export function PreviewPane({
     // true window CSS point was (901, 272) arrived as params (811, 246) =
     // (901*0.9, 272*0.9). Dividing by the zoom factor recovers CSS
     // coordinates; adding the webview rect on top double-counted the offset
-    // and dropped the menu far right+below the click.
+    // and dropped the menu far right+below the click. The page's own zoom is
+    // already in params, so only the window's is divided out.
     const onGuestContextMenu = (event: Event) => {
       const detail = event as Event & { params?: GuestContextMenuParams }
       const params = detail.params
@@ -1307,11 +1308,6 @@ export function PreviewPane({
       // Window CSS point of the click (the menu anchors here).
       const windowX = params.x / zoom
       const windowY = params.y / zoom
-      // Guest CSS point (inspectElement wants coordinates INSIDE the page):
-      // subtract the webview's own offset from the window point.
-      const rect = webview.getBoundingClientRect()
-      const guestX = Math.max(0, Math.round(windowX - rect.left))
-      const guestY = Math.max(0, Math.round(windowY - rect.top))
 
       openGuestContextMenu(
         windowX,
@@ -1351,7 +1347,8 @@ export function PreviewPane({
             webview.focus()
             webview[command]?.()
           },
-          inspectElement: () => webview.inspectElement?.(guestX, guestY),
+          // Same window-relative pixels as params: Electron subtracts the guest's own offset.
+          inspectElement: () => webview.inspectElement?.(Math.round(params.x), Math.round(params.y)),
           replaceMisspelling: (word: string) => webview.replaceMisspelling?.(word)
         }
       )

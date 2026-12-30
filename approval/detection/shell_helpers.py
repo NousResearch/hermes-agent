@@ -6,8 +6,9 @@ scans that text in addition to the command. Only what the call would run is adde
 stays quiet. ``${1:+word}``, ``${1+word}`` and ``${1/text/new}`` with a literal text are filled in; any other
 edit counts as the argument itself (``${1%/}`` and ``${1/[a-z]/new}`` as ``$1``). Not followed: ``shift``,
 ``set --``, arrays, ``<(...)`` arguments, the splitting of an unquoted ``$1``, a ``$1`` inside longer quoted
-text that the body hands to another shell, a redefinition that only some runs reach, and helpers from an
-earlier command or a sourced file.
+text that the body hands to another shell, a program behind ``xargs`` or the like that reads ``$1`` as code, a
+redefinition that only some runs or a later loop pass reach, and helpers from an earlier command or a
+sourced file.
 """
 
 import bisect
@@ -35,7 +36,7 @@ _LITERAL_EDIT_RE = re.compile(r"""/(/?)((?![#%])(?:[^\\/*?\[$`'"]|\\[^'"])++)(?:
 # Programs that read a quoted argument as code, at the call (`run bash -c "..."`, `run su - root -c "..."`)
 # or in the body (`db(){ sqlite3 app.db "$1"; }`).
 _CODE_CARRIERS = _SHELL_CARRIER_NAMES - {"."} | {
-    "su", "runuser", "env", "osascript", "powershell", "pwsh", "cmd", "sqlite3"}
+    "su", "runuser", "env", "osascript", "powershell", "pwsh", "cmd", "sqlite3", "ssh"}
 _MAX_NESTED_HELPERS = 3
 # Enough for real helpers, and read to the end within the detector's scan budget.
 _MAX_WRITTEN_CHARS = 8_192
@@ -113,7 +114,8 @@ def _as_argument(word: str) -> str:
 
 
 def _is_code_carrier(word: str) -> bool:
-    return _deobfuscate_shell_word_for_detection(word).rsplit("/", 1)[-1].lower() in _CODE_CARRIERS
+    name = _deobfuscate_shell_word_for_detection(word)
+    return not re.search(r"\s", name) and name.rsplit("/", 1)[-1].lower() in _CODE_CARRIERS
 
 
 def _code_spans(body: str) -> list[tuple[int, int]]:
@@ -134,6 +136,7 @@ def _expanded(match: re.Match[str], words: list[str]) -> str | None:
         return None
     if edit := _LITERAL_EDIT_RE.fullmatch(operand):
         old, new = re.sub(r"\\(.)", r"\1", edit[2]), _with_arguments(edit[3] or "", words, words)
+        new = re.sub(r"[;&|()<>\n]", ",", new)  # text to the shell, where the rules would read an operator
         if sum(word.count(old) for word in chosen) * len(new) <= _MAX_WRITTEN_CHARS:
             chosen = [word.replace(old, new, -1 if edit[1] else 1) for word in chosen]
     return " ".join(chosen)
@@ -157,8 +160,10 @@ def _with_arguments(body: str, words: list[str], code_words: list[str]) -> str:
             parts.append(body[i:j])
         else:
             resume = match.end()
-            alternate = _ALTERNATE_RE.match(match[4] or "")  # its word is text of the body, not the call's words
-            if quote and not alternate and parts[-1] == '"' and body.startswith('"', resume):
+            alternate = _ALTERNATE_RE.match(match[4] or "")
+            # `"${1:+word}"` is text of the body, `"${@+"$@"}"` the call's words.
+            is_text = alternate and not _PARAMETER_RE.fullmatch(alternate[2].strip('"'))
+            if quote and not is_text and parts[-1] == '"' and body.startswith('"', resume):
                 parts.pop()
                 resume += 1
             elif quote:
@@ -183,8 +188,9 @@ def _pipeline_starts(command: str, starts: list[int]) -> list[int]:
 
 
 def _written_out(source: str, helpers: _Helpers, moment: tuple[int, bool] | None):
-    """Yield ``(line, moment)`` per call of a helper in *source*, which runs at *moment* (None: the command
-    itself, where each call has its own)."""
+    """Yield ``(line, source, moment)`` per call of a helper in *source*, which runs at *moment* (None: the
+    command itself, where each call has its own). The yielded source is the line with its arguments as written:
+    a helper it calls may read them as code."""
     starts = sorted(_iter_shell_command_starts(source))
     begins = _pipeline_starts(source, starts)
     for start, end, word in _iter_shell_command_word_spans(source):
@@ -197,13 +203,12 @@ def _written_out(source: str, helpers: _Helpers, moment: tuple[int, bool] | None
         words = code_words if any(map(_is_code_carrier, code_words)) else [_as_argument(word) for word in code_words]
         at = moment or helpers.moment(start)
         for _, text, is_function in helpers.called(name, at):
-            if not is_function:
-                text += call[end - start:]
-            elif words:
-                text = _with_arguments(text, words, code_words)
-            elif "|" not in pipeline:
+            inner = text = text if is_function else text + call[end - start:]
+            if is_function and words:
+                inner, text = (_with_arguments(text, chosen, code_words) for chosen in (code_words, words))
+            elif is_function and "|" not in pipeline:
                 continue  # nothing to fill in: the body is read where it stands
-            yield pipeline + text, at
+            yield pipeline + text, pipeline + inner, at
 
 
 def inline_shell_helpers(command: str) -> str:
@@ -212,21 +217,23 @@ def inline_shell_helpers(command: str) -> str:
     if not _HELPER_HINT_RE.search(command):
         return ""
     helpers = _Helpers(command)
-    seen: dict[tuple[str, tuple[int, bool]], None] = {}
+    lines: dict[str, None] = {}
+    seen: set[tuple[str, tuple[int, bool]]] = set()
     room, sources = _MAX_WRITTEN_CHARS, {None: [command]}
     for _ in range(_MAX_NESTED_HELPERS if helpers.found else 0):
         written: dict[tuple[int, bool] | None, list[str]] = {}
-        for moment, lines in sources.items():
-            for line, at in _written_out("\n".join(lines), helpers, moment):
-                if (line, at) in seen:
+        for moment, texts in sources.items():
+            for line, inner, at in _written_out("\n".join(texts), helpers, moment):
+                if (inner, at) in seen:
                     continue
-                room -= len(line)
+                room -= 1 if line in lines else len(line)
                 if room < 0:
-                    return "\n".join(dict.fromkeys(line for line, _ in seen))
-                seen[line, at] = None
-                written.setdefault(at, []).append(line)
+                    return "\n".join(lines)
+                seen.add((inner, at))
+                lines[line] = None
+                written.setdefault(at, []).append(inner)
         sources = written
-    return "\n".join(dict.fromkeys(line for line, _ in seen))
+    return "\n".join(lines)
 
 
 def _read(command: str, scan, unread):

@@ -210,7 +210,13 @@ def test_remembered_first_match_still_covers_the_rest(command, manual_cli):
     ('run(){ "$@"; }; run sqlite3 ~/.hermes/state.db "DELETE FROM sessions WHERE id=1"', _SQL_WRITE),
     ('run(){ "$@"; }; run "bash" -c "echo ok; reboot"', "system shutdown/reboot"),
     ("run(){ \"$@\"; }; run /bin/ba'sh' -c \"echo ok; reboot\"", "system shutdown/reboot"),
+    ('on(){ ssh web1 "$1"; }; on "cd /srv; reboot"', "shut down or reboot a remote host (ssh)"),
+    # Also when another helper passes the argument on.
+    ('run(){ echo "+ $*"; "$@"; }; db(){ sqlite3 ~/.hermes/state.db "$1"; }; run db "DELETE FROM sessions WHERE id=1"', _SQL_WRITE),
+    ('q(){ as_root "$1"; }; as_root(){ su - root -c "$1"; }; q "cd /x; reboot"', "system shutdown/reboot"),
     # `${N:+word}` and `${N+word}` put the word there, `${N/text/new}` the edited argument.
+    ('g(){ git "${@+"$@"}"; }; g push --force origin main', _FORCE_PUSH),
+    ('r(){ rm "${@:+$@}"; }; r -rf build', "recursive delete"),
     ('p(){ git push ${2:+--force} origin "$1"; }; p main yes', _FORCE_PUSH),
     ('r(){ rm ${1:+-rf} ~/x; }; r yes', "recursive delete"),
     ('r(){ rm ${1+"$@"}; }; r ~/x -rf', "recursive delete (flags after operands)"),
@@ -239,6 +245,13 @@ def test_call_is_written_out_as_the_shell_runs_it(command, description):
     # The message goes to a program that runs it in neither place.
     'log(){ bash notify.sh "$1"; echo "$1"; }; log "deploy done; reboot needed"',
     'log(){ x="$(printf %s "$1" | jq -Rs .)"; sqlite3 log.db "$1"; echo "$x"; }; log "deploy done; reboot needed"',
+    'log(){ x="$(sqlite3 log.db .dump; printf %s "$1" | jq -Rs .)"; echo "$x"; }; log "deploy done; reboot needed"',
+    # The word of `${N:+word}` keeps the quotes it stands in.
+    'say(){ notify "${1:+deploy done; reboot needed}"; }; say yes',
+    'log(){ x="$(printf %s "$1" | jq -Rs .)"; echo "$x"; }; log "deploy done; reboot needed for /bin/bash"',
+    'say(){ log "$1"; }; log(){ x="$(printf %s "$1" | jq -Rs .)"; echo "$x"; }; say "deploy done; reboot needed"',
+    # An edit adds text, never an operator.
+    'p(){ journalctl | grep -E "${1//,/|}"; }; p shutdown,reboot,halt',
     'f(){ ls "$@"; }; f -rf build; f(){ rm "$@"; }',
     'f(){ ls "$@"; }; g(){ f "$@"; }; g -rf build; f(){ rm "$@"; }',
 ])
@@ -253,7 +266,8 @@ def test_huge_parameter_index_gets_a_verdict(parameter):
     assert detect_dangerous_command(f'f(){{ echo {parameter}; rm "$@"; }}; f -rf build')[1] == "recursive delete"
 
 
-def test_repeated_call_between_other_definitions_uses_the_size_limit_once():
-    script = "".join(f'step{i}(){{ make {i}; }}\nlog "building the {"long " * 20}target"\n' for i in range(120))
+@pytest.mark.parametrize("step", ["step{i}", "step"])
+def test_repeated_call_between_other_definitions_uses_the_size_limit_once(step):
+    script = "".join(f'{step.format(i=i)}(){{ make {i}; }}\nlog "building the {"long " * 20}target"\n' for i in range(120))
     command = 'log(){ echo "$1"; }\n' + script + 'f(){ rm "$@"; }\nf -rf build'
     assert detect_dangerous_command(command)[1] == "recursive delete"

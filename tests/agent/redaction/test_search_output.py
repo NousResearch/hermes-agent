@@ -21,6 +21,7 @@ def _enabled(monkeypatch):
     "rg.exe PASSWORD", "ls\ngrep -r PASSWORD .", "LC_ALL=C grep -r PASSWORD .", "bash -c 'grep -r PASSWORD .'",
     "ssh host \"grep -r PASSWORD .\"", "find . -name x -exec grep -H PASSWORD {} +", "(cd app && rg PASSWORD)", "if ! grep -r PASSWORD .; then ls; fi",
     "timeout 30 grep -rn PASSWORD app", "bash -lc \"grep -rn PASSWORD app\"", "find . -name x \\\n  -exec grep -H PASSWORD {} +", "cat a.txt; rg PASSWORD",
+    "git commit -qm \"Fix issue #12\" && git grep -n PASSWORD",
 ])
 @pytest.mark.parametrize("place, setting", [
     ("./app/.env:", "DB_PASSWORD="), ("app/.env:12:", "DB_PASSWORD="), ("app/.env:12:4:", "db_password="),
@@ -34,7 +35,8 @@ def test_a_line_from_a_secret_file_is_masked(command, place, setting):
 
 @pytest.mark.parametrize("line", [
     "home/.hermes/config.yaml-      x-api-key: {}", "home/.netrc-  password {}", "./home/.pgpass-db.internal:5432:app:bob:{}",
-    "my-app/.env-#OLD_API_KEY={}",
+    "my-app/.env-#OLD_API_KEY={}", "./home/.npmrc-//npm.corp.internal/:_authToken={}", "./home/.npmrc-2-//npm.corp.internal/:_authToken={}",
+    "./home/.pgpass-2-ab12.tsdb.cloud.internal:31234:tsdb:bob:{}",
 ])
 def test_an_unnumbered_context_line_is_masked_like_a_direct_read(line):
     assert redact_terminal_output(line.format(SECRET), "grep -r -A2 x home") == line.format("***")

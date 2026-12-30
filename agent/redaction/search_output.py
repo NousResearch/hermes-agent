@@ -12,7 +12,7 @@ from agent.redaction.as_read import as_read
 
 # A search word anywhere counts (``timeout 9 grep``, ``bash -lc "rg x"``), but for comments and the arguments of a
 # command that only prints: ``cat rg notes.txt``.
-_NO_SEARCH_RE = re.compile(r"(?:^|(?<=\s))#[^\n]*|(?:^|(?<=[\n;|&(]))[ \t]*(?:cat|head|tail|less|more|bat|echo|printf|man)\s[^\n;|&(`]*")
+_NO_SEARCH_RE = re.compile(r"(?:^|(?<=\s))#[^\n'\"]*|(?:^|(?<=[\n;|&(]))[ \t]*(?:cat|head|tail|less|more|bat|echo|printf|man)\s[^\n;|&(`]*")
 _SEARCH_COMMAND_RE = re.compile(r"(?:^|[\s;|&(`'\"])(?:/\S{0,100}bin/)?(?:[efz]?grep|rg|ag|ack)(?:\.exe)?(?=\s|$)")
 # ``path:text``, ``path:12:text``, with ``--column`` ``path:12:5:text``. ``C:`` belongs to a Windows path.
 _MATCH_RE = re.compile(r"((?:[A-Za-z]:(?=[\\/]))?[^:]+):(?:\d+:){0,2}")
@@ -20,7 +20,8 @@ _MATCH_RE = re.compile(r"((?:[A-Za-z]:(?=[\\/]))?[^:]+):(?:\d+:){0,2}")
 # follows must not be the rest of one: ``.env-2024-example:3:``, ``.env-setup.md-7-``, ``.env-files/a:3:``.
 _CONTEXT_MARK_RE = re.compile(r"(?<![-/\s])-(?:\d+-)?")
 _REST_OF_NAME_RE = re.compile(
-    r"[\w.-]*(?:/|(?:example|sample|template|dist|\.(?:mdx?|txt|rst|html?|py|[jt]sx?|sh|json|ya?ml|toml))(?:[\w.-]*[:\x1b]|-))",
+    r"[\w.-]+/|[\w.-]*(?:example|sample|template|dist|\.(?:mdx?|txt|rst|html?|py|[jt]sx?|sh|json|ya?ml|toml)(?!\w))"
+    r"(?:[\w.-]*[:\x1b]|-)",
     re.IGNORECASE)
 _MAX_PATH, _MAX_NAME = 1_000, 100
 

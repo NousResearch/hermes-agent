@@ -19,7 +19,7 @@ from approval.detection.quoted_newlines import _HEREDOC_OPENER_RE, _heredoc_bodi
 
 # Depth of `bash -c` / `eval` / `su -c` / ssh strings followed inside one another.
 _MAX_CARRIED = 3
-_CASE_RE, _ESAC_RE = re.compile(r"\bcase\s[^;\n]*?\sin\b"), re.compile(r"\besac\b")
+_CASE_RE, _ESAC_RE = re.compile(r"\bcase\s.*?\sin\b", re.DOTALL), re.compile(r"\besac\b")
 _EXPANSION_RE = re.compile(r"\\.|\$\(|`", re.DOTALL)
 _ASSIGNMENT_RE = re.compile(r"([A-Za-z_]\w*=)(.*)", re.DOTALL)
 _LOGIN_SHELLS = frozenset({"sudo", "doas"})  # left bare once wrappers are peeled: `sudo -i`
@@ -148,21 +148,16 @@ def _closing_paren(body: str, start: int) -> int:
 
 
 def _first_closing_paren(body: str, start: int) -> int:
-    plain: list[str] = []  # what stands outside quotes, with a `_` for the rest
-    opened = [0]  # where in *plain* each open parenthesis starts
+    depth, plain = 1, []  # *plain*: what stands outside quotes, with a `_` for the rest
     for kind, i, _, quote in _scan_shell(body, start, subst="q", comments=True):
         bare = kind == "char" and quote is None
-        if bare and body[i] == ")":
-            inside = "".join(plain[opened[-1]:])
-            charge(len(inside))
-            in_case = len(_CASE_RE.findall(inside)) > len(_ESAC_RE.findall(inside))
-            if not (in_case and _ESAC_RE.search(body, i)):  # else: it ends a pattern, `case x in x)`
-                opened.pop()
-                if not opened:
-                    return i
         plain.append(body[i] if bare else "_")
-        if bare and body[i] == "(":
-            opened.append(len(plain))
+        if bare and body[i] in "()":
+            depth += 1 if body[i] == "(" else -1
+            if not depth:
+                # In a `case`, a pattern's `)` closes nothing. Which one does is not worked out: all of it is read.
+                unsure = _CASE_RE.search("".join(plain)) and _ESAC_RE.search(body, start)
+                return len(body) if unsure else i
     return len(body)
 
 
@@ -226,6 +221,8 @@ def _only_checks_syntax(command: ShellCommand) -> bool:
     for arg in args:
         if arg in ("-", "--") or arg[:1] not in ("-", "+"):
             break
+        if arg == "--no-execute":  # fish
+            checks = True
         letters = "" if arg.startswith("--") else arg[1:]
         if "i" in letters:
             return False

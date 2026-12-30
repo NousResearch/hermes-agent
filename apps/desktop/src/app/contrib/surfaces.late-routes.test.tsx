@@ -7,11 +7,13 @@
  * to the `:sessionId` chat route. Uses the REAL useContributions + registry
  * (unlike surfaces.test.tsx) because the reactive flow is the subject.
  */
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { atom } from 'nanostores'
-import { MemoryRouter } from 'react-router'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Link, MemoryRouter, useLocation } from 'react-router'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
+import { ROUTES_AREA } from '@/app/routes'
+import { useOverlayRouting } from '@/app/shell/hooks/use-overlay-routing'
 import { registry } from '@/contrib/registry'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -97,4 +99,47 @@ describe('ChatRoutesSurface late-registered plugin routes', () => {
     expect(screen.queryByTestId('chat-view')).toBeNull()
     act(() => dispose())
   })
+})
+
+it.each(['classic', 'portal'])('closes a contributed page to the current chat in the %s shell', shell => {
+  $shellChoice.set(shell === 'portal')
+  const dispose = registry.register({
+    area: ROUTES_AREA,
+    id: 'test-board',
+    data: { path: '/test-board' },
+    render: ({ onClose }: { onClose?: () => void } = {}) => (
+      <button onClick={onClose} type="button">
+        Close board
+      </button>
+    )
+  })
+  onTestFinished(dispose)
+
+  const actions = {} as WiringActions
+
+  function Workspace() {
+    const { pathname, search, hash } = useLocation()
+    // ContribWiring updates actions in place so memoized surfaces can stay mounted.
+    actions.closeContributedRoute = useOverlayRouting().closeOverlayToPreviousRoute
+
+    return (
+      <>
+        <Link to="/test-board">Open board</Link>
+        <output data-testid="location">{`${pathname}${search}${hash}`}</output>
+        <ChatRoutesSurface actions={actions} />
+      </>
+    )
+  }
+
+  const chatRoute = '/conversation?profile=default#message'
+  render(
+    <MemoryRouter initialEntries={[chatRoute]}>
+      <Workspace />
+    </MemoryRouter>
+  )
+
+  fireEvent.click(screen.getByRole('link', { name: 'Open board' }))
+  expect(screen.getByTestId('location').textContent).toBe('/test-board')
+  fireEvent.click(screen.getByRole('button', { name: 'Close board' }))
+  expect(screen.getByTestId('location').textContent).toBe(chatRoute)
 })

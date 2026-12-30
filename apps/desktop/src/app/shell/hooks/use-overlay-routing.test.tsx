@@ -1,6 +1,11 @@
 import { act, cleanup, render } from '@testing-library/react'
 import { MemoryRouter, useLocation, useNavigate } from 'react-router'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+
+import { ROUTES_AREA } from '@/app/routes'
+import { registry } from '@/contrib/registry'
+import { $activeGatewayProfile } from '@/store/profile'
+import { setConnection } from '@/store/session'
 
 import { useOverlayRouting } from './use-overlay-routing'
 
@@ -13,7 +18,7 @@ function Driver() {
   const location = useLocation()
   routing = useOverlayRouting()
   navigateTo = to => void navigate(to)
-  path = `${location.pathname}${location.search}`
+  path = `${location.pathname}${location.search}${location.hash}`
 
   return null
 }
@@ -56,4 +61,83 @@ it('a Settings deep link with nothing before it falls back to a new chat', () =>
   mount('/settings')
   close()
   expect(path).toBe('/')
+})
+
+describe('closing contributed routes', () => {
+  let unregisterBoard: () => void
+
+  beforeEach(() => {
+    setConnection(null)
+    $activeGatewayProfile.set('default')
+    unregisterBoard = registry.register({
+      area: ROUTES_AREA,
+      id: 'kanban-close-test',
+      data: { path: '/kanban' },
+      render: () => null
+    })
+  })
+
+  afterEach(() => {
+    unregisterBoard()
+    setConnection(null)
+    $activeGatewayProfile.set('default')
+  })
+
+  it('returns to the full original route after a settings round trip, without a return loop', () => {
+    mount('/conversation?panel=tools#item')
+    go('/kanban')
+    go('/settings')
+    close()
+    expect(path).toBe('/kanban')
+    close()
+    expect(path).toBe('/conversation?panel=tools#item')
+    go('/kanban')
+    close()
+    expect(path).toBe('/conversation?panel=tools#item')
+  })
+
+  it('skips a previous contributed page if its plugin has unloaded', () => {
+    const unregisterPrevious = registry.register({
+      area: ROUTES_AREA,
+      id: 'previous-page',
+      data: { path: '/previous-plugin' },
+      render: () => null
+    })
+
+    mount('/conversation')
+    go('/previous-plugin')
+    go('/kanban')
+    unregisterPrevious()
+    close()
+    expect(path).toBe('/conversation')
+  })
+
+  it('returns home when launched directly', () => {
+    mount('/kanban')
+    close()
+    expect(path).toBe('/')
+  })
+
+  it.each(['profile', 'connection'] as const)('discards the return route after a %s switch', scope => {
+    mount('/conversation')
+    go('/kanban')
+    act(() => {
+      if (scope === 'profile') {
+        $activeGatewayProfile.set('other')
+      } else {
+        setConnection({
+          connectionId: 'other',
+          baseUrl: 'https://other.example',
+          wsUrl: 'wss://other.example/ws',
+          token: '',
+          logs: [],
+          isFullscreen: false,
+          nativeOverlayWidth: 0,
+          windowButtonPosition: null
+        })
+      }
+    })
+    close()
+    expect(path).toBe('/')
+  })
 })

@@ -17,16 +17,17 @@ interface ContribBoundaryProps {
 }
 
 interface ContribRenderProps {
-  render: () => ReactNode
+  render: (props: { onClose?: () => void }) => ReactNode
+  /** Route hosts supply their own return/close action; other surfaces omit it. */
+  onClose?: () => void
 }
 
 /** Mount a contribution callback as a component so its hooks and errors belong
  *  to the contribution, not to whichever host surface happened to call it.
- *  Memoized on the callback: registry re-registrations hand over a fresh
- *  `render` when their data changes, so a host re-render (a layout-tree chrome
- *  flip, a sidebar fold) never re-renders the pane's own subtree. */
-export const ContribRender = memo(function ContribRender({ render }: ContribRenderProps) {
-  return createElement(render)
+ *  Registry re-registrations hand over a fresh `render` when data changes.
+ *  A host-only render can leave the contribution's own subtree alone. */
+export const ContribRender = memo(function ContribRender({ render, onClose }: ContribRenderProps) {
+  return createElement(render, { onClose })
 })
 
 /**

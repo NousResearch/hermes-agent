@@ -7,7 +7,7 @@
  * main -> tree adoption lands it on the chosen edge; closing removes it.
  */
 
-import { type ReactNode, Suspense } from 'react'
+import { type ReactNode, Suspense, useCallback } from 'react'
 
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
@@ -142,6 +142,7 @@ export function RouteTilePane({ path }: { path: string }) {
   // called contributedRoutes() can stay memoized across that registration.
   const contributions = useContributions(ROUTES_AREA)
   const contrib = builtin ? null : contributedRoutes(contributions).find(r => r.path === path)
+  const close = useCallback(() => closeRouteTile(path), [path])
 
   if (builtin) {
     return (
@@ -159,7 +160,7 @@ export function RouteTilePane({ path }: { path: string }) {
     return (
       <RouteTileFrame>
         <ContribBoundary id={path}>
-          <ContribRender render={contrib.render} />
+          <ContribRender onClose={close} render={contrib.render} />
         </ContribBoundary>
       </RouteTileFrame>
     )

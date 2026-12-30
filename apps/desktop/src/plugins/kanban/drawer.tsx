@@ -835,11 +835,13 @@ export function TaskDrawer({
   columns,
   id,
   onClose,
+  onCloseAutoFocus,
   onOpen
 }: {
   columns: string[]
   id: null | string
   onClose: () => void
+  onCloseAutoFocus?: (event: Event) => void
   onOpen: (id: string) => void
 }) {
   const k = useKanban()
@@ -972,6 +974,7 @@ export function TaskDrawer({
         aria-describedby={undefined}
         bodyClassName="flex max-h-[min(84vh,54rem)] flex-col gap-0 overflow-hidden p-0"
         className="w-[min(62rem,94vw)] max-w-none"
+        onCloseAutoFocus={onCloseAutoFocus}
         showCloseButton={false}
       >
         <header className="flex flex-col gap-2 px-5 pt-4 pb-3">

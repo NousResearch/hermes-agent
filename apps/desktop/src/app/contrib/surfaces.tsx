@@ -8,7 +8,7 @@
  */
 
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, memo, type ReactNode, Suspense, useMemo, useState } from 'react'
+import { type ComponentProps, memo, type ReactNode, Suspense, useCallback, useMemo, useState } from 'react'
 import { Navigate, Route, Routes, useLocation, useParams } from 'react-router'
 
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
@@ -59,7 +59,6 @@ import { latestChatActions, latestSidebarActions } from './latest-actions'
 import { setStatusbarItemGroup, useStatusbarContributions } from './panes'
 import { useStatusRequester } from './status-requester'
 import type { SidebarActions, WiringActions } from './types'
-
 
 export function LegacySessionRedirect() {
   const { sessionId } = useParams()
@@ -264,6 +263,7 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({ actions }: { 
   )
 
   const chatActions = useMemo(() => latestChatActions(actions), [actions])
+  const closeContributedRoute = useCallback(() => actions.closeContributedRoute(), [actions])
   const portal = usePortalShell()
 
   const chatView = (
@@ -342,7 +342,7 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({ actions }: { 
             <div className="flex h-full min-h-0 w-full flex-col" data-plugin-page="">
               <div className="relative flex min-h-0 w-full flex-1 flex-col">
                 <ContribBoundary id={route.key}>
-                  <ContribRender render={route.render} />
+                  <ContribRender onClose={closeContributedRoute} render={route.render} />
                 </ContribBoundary>
               </div>
             </div>

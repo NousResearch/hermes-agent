@@ -26,8 +26,16 @@ _FILE_OPTION_RE = re.compile(
     rf"(?i){_OPTIONS}(?:[-/]{{1,2}}(?:{_ps_prefixes(('file', 1))})\s++(?!{_STDIN_NAME})|[^\s-]\S*\.ps1\s[^;|&\n]*\Z)")
 # The script is standard input: `-Command -`, `-File -`, or nothing but options. Redirections may follow.
 _STDIN_SCRIPT_RE = re.compile(rf"(?i)(?:{_OPTIONS}|(?s:.*)(?<!\S){_STDIN_NAME}\s*+)(?:\d*+\s*+[<>]|&\s*>|\Z)")
-# `cat > file`, not `2> file`, `> >(command)` or `> /dev/stdout`. Its output reaches nothing else on the line.
-_CAT_TO_FILE_RE = re.compile(r"""\s*(?:(?:then|do|else)\s+|[({]\s*)*cat\s[^|]*?(?<![\d&<>])1?>>?\s*+(?!["']?/dev/|[(&>|])""")
+# `cat > file` whose output reaches nothing else on the line. All its words and redirections are read, since the shell
+# follows the last redirection: one to a file is allowed, beside stderr's. Any other one (`> >(command)`, `3> file`,
+# `> /dev/stdout`) and any substitution leave the body visible.
+_CAT_BLANK = r"(?:\s|\\\n)"
+_CAT_WORD = r"""(?:[^\s"'\\`#;&|<>(){}$]|\\[^\n]|'[^']*'|"(?:[^"\\`$]|\\.|\$(?![({])|\$\{\w+\})*"|\$(?!["'({])|\$\{\w+\})++"""
+_CAT_WORDS = (rf"(?:{_CAT_BLANK}|<<-?{_CAT_BLANK}*{_CAT_WORD}|2>(?:&1|>?{_CAT_BLANK}*{_CAT_WORD})"
+              rf"|(?!\d+[<>]){_CAT_WORD})*+")
+_CAT_TO_FILE_RE = re.compile(
+    rf"\s*(?:(?:then|do|else)\s+|[({{]\s*)*cat(?=\s){_CAT_WORDS}1?>>?{_CAT_BLANK}*+(?![\"']?/+(?:dev|proc)/){_CAT_WORD}"
+    rf"{_CAT_WORDS}[\s)]*(?:\||(?<=[\s)])#|\Z)")
 _SUBSTITUTED_HEREDOC_RE = re.compile(r"\$\(\s*cat\s*<<[^\n]*\n")
 # PowerShell tokens. An unclosed comment or here-string runs to the end, as in PowerShell. The shell may have left the
 # backslash of `\$` and "\`" in place.

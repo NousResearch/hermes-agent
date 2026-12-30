@@ -153,6 +153,17 @@ QUOTED_DELETE = "pwsh -c \"Remove-Item -Recurse 'C:\\a', $env:X + '\\b'\"\n"
     ("cat <<'A' > notes.txt; bash <<'B'", "text\n", QUOTED_DELETE),
     ("{ cat <<'A'; cat <<'B'; } | bash", "text\n", QUOTED_DELETE),
     ("cat <<A > notes.txt; cat <<'B' > more.txt", "$(" + QUOTED_DELETE.strip() + ")\n", "text\n"),
+    # The first redirection to a file is not where the output goes: a later one, or none that the shell sees.
+    ("cat <<'A' >unused > >(bash); cat <<'B' > notes.txt", QUOTED_DELETE, "text\n"),
+    ("cat <<'A' >unused 1> >(bash); cat <<'B' > notes.txt", QUOTED_DELETE, "text\n"),
+    ("cat <<'A' >unused &> >(bash); cat <<'B' > notes.txt", QUOTED_DELETE, "text\n"),
+    ("(cat <<'A' >unused >/dev/stderr; cat <<'B' > notes.txt) 2>&1 | bash", QUOTED_DELETE, "text\n"),
+    ("(cat <<'A' 3>unused; cat <<'B' > notes.txt) | bash", QUOTED_DELETE, "text\n"),
+    ("(cat <<'A' {fd}>unused; cat <<'B' > notes.txt) | bash", QUOTED_DELETE, "text\n"),
+    ("(cat <<'A' - 'a > b'; cat <<'B' > notes.txt) | bash", QUOTED_DELETE, "text\n"),
+    ("(cat <<'A' - a\\>b; cat <<'B' > notes.txt) | bash", QUOTED_DELETE, "text\n"),
+    ("cat <<'B' > notes.txt; for i in 1; do cat <<'A' # > unused", "text\nB\n" + QUOTED_DELETE, "done | bash\n"),
+    ("cat <<'A' >\"$(bash)\"; cat <<'B' > notes.txt", QUOTED_DELETE, "text\n"),
 ])
 def test_each_heredoc_on_a_line_goes_to_its_own_command(smart_cli, line, first, second):
     assert smart_cli(f"{line}\n{first}A\n{second}B") == (False, 1)
@@ -172,6 +183,8 @@ def test_a_loop_that_ends_after_its_heredoc_may_pipe_it_to_a_shell(smart_cli):
     ("D=$(mktemp -d) && cat <<'A' > \"$D/a.md\"; cat <<'B' > ${D}/b.md && echo \"$(date)\"", QUOTED_DELETE, QUOTED_DELETE),
     ("cd \"$(dirname \"$0\")\" && (cat <<'A' > a.md; cat 1>> b.md <<'B')", QUOTED_DELETE, QUOTED_DELETE),
     ("if [ ! -f a.sh ]; then cat <<'A' > a.sh; cat <<'B' > b.sh; fi; ls | wc -l", QUOTED_DELETE, QUOTED_DELETE),
+    ("cat <<'A'>a.md 2>/dev/null; cat - 2>&1 1>\"my notes.md\" <<\\B # > c.md", QUOTED_DELETE, QUOTED_DELETE),
+    ("cat <<'A' > a\\ b.md 2>&1 && cat head.md - <<'B' >> \"${D}/b2\".md | bash", QUOTED_DELETE, QUOTED_DELETE),
     # PowerShell's own heredoc, as the input of a script it has from elsewhere.
     ("cat <<'A' > notes.txt; pwsh -Command '$input | Set-Content sample.ps1' <<'B'", "text\n", SPLIT_DELETE),
     ("cat <<'A' > notes.txt; pwsh -NoProfile -File ./lint.ps1 <<'B'", "text\n", SPLIT_DELETE),

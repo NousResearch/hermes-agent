@@ -20,8 +20,13 @@ vi.mock('@/api/client', async importOriginal => ({
   sessionFileOwnerScope: (id: string) => owners.get(id) ?? null
 }))
 
-const { attachLibraryItemToDraft, largeLibrarySource, libraryChipSource, libraryRevisionsCurrent } =
-  await import('./library-attach')
+const {
+  attachLibraryItemToDraft,
+  attachLibraryPicksToDraft,
+  largeLibrarySource,
+  libraryChipSource,
+  libraryRevisionsCurrent
+} = await import('./library-attach')
 
 const YESTERDAY = Date.UTC(2026, 11, 14, 12)
 
@@ -139,6 +144,28 @@ describe('Attach to draft from the Library', () => {
       stop()
       $sessionTiles.set([])
     }
+  })
+
+  it('keeps two chats’ same relative path as two distinct chips', async () => {
+    stat.mockResolvedValue({ mtimeMs: YESTERDAY - 60_000, stamp: 'same' })
+
+    const picks = [
+      {
+        chat: { ...chat('default'), sessionId: 'split-a' } as IndexedChat,
+        item: { ...sheet, id: 'a1', sessionId: 'split-a', value: './notes.md' }
+      },
+      {
+        chat: { ...chat('default'), sessionId: 'split-b' } as IndexedChat,
+        item: { ...sheet, id: 'b1', sessionId: 'split-b', value: './notes.md' }
+      }
+    ]
+
+    expect(await attachLibraryPicksToDraft(picks)).toBe(true)
+
+    const { attachments } = takeSessionDraft('draft-chat')
+    expect(attachments).toHaveLength(2)
+    expect(new Set(attachments.map(chip => chip.id)).size).toBe(2)
+    expect(attachments.map(chip => chip.label)).toEqual(['q4.xlsx', 'q4.xlsx'])
   })
 
   it('only stages an oversized file by absolute path on the gateway that resolved it', () => {

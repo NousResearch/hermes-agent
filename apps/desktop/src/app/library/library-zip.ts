@@ -13,17 +13,98 @@ import { librarySelectionCopy } from './library-selection-copy'
 /** The archive is built in memory: items past this total are left out and named. */
 const ZIP_MAX_BYTES = 512 * 1024 * 1024
 
-/** A flat entry name no archiver can place outside its folder, numbered when chats share one. */
+const INLINE_EXTENSIONS: Record<string, string> = {
+  'image/avif': 'avif',
+  'image/bmp': 'bmp',
+  'image/gif': 'gif',
+  'image/heic': 'heic',
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/svg+xml': 'svg',
+  'image/tiff': 'tiff',
+  'image/vnd.microsoft.icon': 'ico',
+  'image/webp': 'webp',
+  'image/x-icon': 'ico'
+}
+
+/** ZIP entry names are bytes in a 16-bit length field, and most extractors cap one name at 255
+ *  bytes; an inline data URL's base64 body or a deep path overflows that and fails extraction. */
+const ENTRY_NAME_MAX_BYTES = 180
+
+const utf8Length = (text: string) => new TextEncoder().encode(text).length
+
+function truncateUtf8(text: string, maxBytes: number): string {
+  if (utf8Length(text) <= maxBytes) {
+    return text
+  }
+
+  let out = ''
+  let used = 0
+
+  for (const char of text) {
+    const size = utf8Length(char)
+
+    if (used + size > maxBytes) {
+      break
+    }
+
+    out += char
+    used += size
+  }
+
+  return out
+}
+
+/** Inline bytes have no path: the index labels a data URL by its own base64 body, which is not a
+ *  name. Keep a real short label and its type's extension, else name it `image.<ext>`. */
+function inlineEntrySource(value: string, label: string): string {
+  const mime = /^data:([^;,]+)/i.exec(value)?.[1]?.trim().toLowerCase() ?? ''
+  const ext = INLINE_EXTENSIONS[mime]
+  const name = label.trim()
+  const usable =
+    name.length > 0 &&
+    name.length <= 80 &&
+    !name.startsWith('data:') &&
+    !name.includes(';base64,') &&
+    !name.includes(',') &&
+    !name.includes('/')
+
+  if (!usable) {
+    return `${mime.startsWith('image/') ? 'image' : 'file'}.${ext ?? 'bin'}`
+  }
+
+  if (!ext) {
+    return name
+  }
+
+  const dot = name.lastIndexOf('.')
+
+  return `${dot > 0 ? name.slice(0, dot) : name}.${ext}`
+}
+
+/** A flat entry name no archiver can place outside its folder, kept under the byte cap and
+ *  numbered when chats share one. */
 function entryName(pick: LibraryPick, taken: Set<string>): string {
-  const source = pick.item.value.startsWith('data:') ? pick.item.label : mediaName(pick.item.value)
+  const source = pick.item.value.startsWith('data:')
+    ? inlineEntrySource(pick.item.value, pick.item.label)
+    : mediaName(pick.item.value)
   // eslint-disable-next-line no-control-regex -- control characters are what is being removed
   const name = source.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+$/, '_') || 'file'
   const dot = name.lastIndexOf('.')
-  const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, '']
-  let unique = name
+  const [stem, ext] =
+    dot > 0
+      ? [
+          truncateUtf8(name.slice(0, dot), ENTRY_NAME_MAX_BYTES - 16),
+          truncateUtf8(name.slice(dot), 16)
+        ]
+      : [truncateUtf8(name, ENTRY_NAME_MAX_BYTES - 16), '']
+  let unique = `${stem}${ext}`
 
   for (let n = 2; taken.has(unique.toLowerCase()); n += 1) {
-    unique = `${stem} (${n})${ext}`
+    const suffix = ` (${n})`
+    const room = ENTRY_NAME_MAX_BYTES - utf8Length(suffix) - utf8Length(ext)
+
+    unique = `${truncateUtf8(stem, room)}${suffix}${ext}`
   }
 
   taken.add(unique.toLowerCase())

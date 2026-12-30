@@ -177,7 +177,9 @@ async function pinPicks(picks: readonly LibraryPick[], owner: Route): Promise<Co
 
         return {
           detail: item.value,
-          id: attachmentId('file', refText),
+          // A path alone is only unique inside its chat: two chats can list the same relative
+          // path, and the draft keeps one chip per id.
+          id: attachmentId('file', `${item.sessionId}\u0000${refText}`),
           kind: 'file' as const,
           label: item.label,
           libraryRevision: { ...revision, size: stat.size, stamp: stat.stamp },

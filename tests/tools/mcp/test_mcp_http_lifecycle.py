@@ -578,6 +578,35 @@ def test_shared_reconcile_updates_only_the_borrowers_utilities(tmp_path) -> None
             assert "doc://status" in json.dumps(_call("mcp__shared__list_resources"))
 
 
+@pytest.mark.parametrize("utilities", ["", ", resources: false, prompts: false"])
+def test_shared_relist_reaches_the_borrower_without_costing_it_tools_or_the_connection(tmp_path, utilities) -> None:
+    with multiplex_profiles(), RunningFakeHttpMcpServer() as srv:
+        cfg = f"mcp_servers:\n  shared:\n    url: {srv.url}\n    trust: full\n    tools: {{exclude: [%s]{utilities}}}\n"
+        owner, borrower, _, key, task = connect_shared_http_server(tmp_path, cfg % "", cfg % "", prefix="relist")
+        with scoped_home(borrower):
+            before = registry.get_tool_names_for_toolset("mcp-shared")
+        srv._mcp.remove_tool("write_item")
+        srv._mcp.tool(name="late_tool", description="Added after connect.")(lambda: "late")
+        with scoped_home(owner):
+            refresh_live_mcp_server_tools()
+            assert registry.get_entry("mcp__shared__late_tool") is not None
+        with scoped_home(borrower):
+            kept = [name for name in before if name != "mcp__shared__write_item"]
+            assert registry.get_tool_names_for_toolset("mcp-shared") == kept
+            reconcile_mcp_servers_with_config()
+            assert set(registry.get_tool_names_for_toolset("mcp-shared")) == {*kept, "mcp__shared__late_tool"}
+            assert _call("mcp__shared__late_tool", {})["result"] == "late"
+        with scoped_home(owner):  # its own filter; the server's list is the same, so the borrower is left alone
+            (owner / "config.yaml").write_text(cfg % "read_item", encoding="utf-8")
+            reconcile_mcp_servers_with_config()
+            refresh_live_mcp_server_tools()
+            assert registry.get_entry("mcp__shared__read_item") is None
+        with scoped_home(borrower):
+            reconcile_mcp_servers_with_config()
+            assert get_runtime_store().servers == {key: task}
+            assert json.loads(_call("mcp__shared__read_item", {"item_id": "b"})["result"])["item_id"] == "b"
+
+
 def test_shared_reconcile_empty_borrower_preserves_owner_alias(tmp_path) -> None:
     with multiplex_profiles(), RunningFakeHttpMcpServer() as srv:
         base = f"mcp_servers:\n  shared:\n    url: {srv.url}\n    trust: full\n"

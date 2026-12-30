@@ -1650,12 +1650,14 @@ def check_adopter_pre_wake_grant(key: Any, name: str, server: Any, scope: str) -
 
 
 def reconcile_adopter_utilities(servers: dict, scope: str | None) -> None:
-    """Utility switches belong to the borrower, not the shared connection's route."""
+    """Utility switches belong to the borrower, not the shared connection's route. A re-list registers its tools for
+    the owner alone, so a borrower whose tools came from another list is rebuilt here."""
     if scope is None:
         return
     with _store.lock:
         borrowed = [(key, server) for key, server in _store.servers.items()
                     if _key_scope(key) != scope and scope in _store.tool_scopes.get(key, ())
+                    and _resolve_server_key(_key_name(key), scope, current=False) == key  # not its own connection
                     and server.session is not None]
     for key, server in borrowed:
         name = _key_name(key)
@@ -1667,13 +1669,14 @@ def reconcile_adopter_utilities(servers: dict, scope: str | None) -> None:
         wanted = {row["schema"]["name"] for row in _select_utility_schemas(name, server, config)}
         current = set(registry.get_tool_names_for_toolset(f"mcp-{name}"))
         changed = (current ^ wanted) & utilities
-        if not changed:
+        stale = server._adopter_lists.get(scope) != server._tools
+        if not changed and not stale:
             continue
         # Native tools shadow generated wrappers and must survive a utility toggle.
         allowed = _make_tool_filter(name, config)
         changed.difference_update(_schema.mcp_prefixed_tool_name(name, tool.name)
                                   for tool in server._tools if allowed(tool.name))
-        if changed:
+        if changed or stale:
             restore_adopter_overlay_for_server(key, name, server, scope, replace_view=True)
 
 
@@ -1712,7 +1715,8 @@ def restore_adopter_overlay_for_server(
             ):
                 _remove_adopter_scope_if_owned_free(key, name, scope)
             return False
-        candidates = _tool_candidates(name, server._tools, _make_tool_filter(name, config), server.tool_timeout)
+        listed = server._tools
+        candidates = _tool_candidates(name, listed, _make_tool_filter(name, config), server.tool_timeout)
         candidates += _utility_candidates(
             name, _select_utility_schemas(name, server, config), server.tool_timeout)
         resolved_candidates = _resolve_name_collisions(name, candidates)
@@ -1749,6 +1753,7 @@ def restore_adopter_overlay_for_server(
                     _restore_server_toolset_alias(key)
                 with _store.lock:
                     _store.adopted_identities.setdefault(key, {})[scope] = resolved_id
+                    server._adopter_lists[scope] = listed
                     adopter_tools = getattr(server, "_adopter_tool_names", None)
                     if (names or replace_view) and isinstance(adopter_tools, dict):
                         adopter_tools[scope] = set(names)
@@ -1846,13 +1851,15 @@ def _register_connected_into_current_scope(servers: dict) -> int:
         _record_scope_trust(name, config, scope)
         if registry.get_tool_names_for_toolset(f"mcp-{name}"):
             continue
-        candidates = _tool_candidates(name, server._tools, _make_tool_filter(name, config), server.tool_timeout)
+        listed = server._tools
+        candidates = _tool_candidates(name, listed, _make_tool_filter(name, config), server.tool_timeout)
         candidates += _utility_candidates(
             name, _select_utility_schemas(name, server, config), server.tool_timeout)
         names = _register_candidates(
             name, _resolve_name_collisions(name, candidates),
             check_fn=_make_check_fn(name), scope=lambda: scope, lazy=False, key=key,
             execution_timeout=config.get("timeout"))
+        server._adopter_lists[scope] = listed
         if names:
             registered_servers += 1
             with _store.lock:

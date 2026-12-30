@@ -473,9 +473,10 @@ class _SyncSentencePCMStreamer:
 
 def _sync_sentence_to_pcm(text: str) -> tuple:
     """Synthesize *text* with the configured sync provider and return PCM."""
-    from tools.tts_tool import text_to_speech_tool
+    from tools.tts_tool import text_to_speech_tool, tts_scratch_dir
 
-    fd, tmp_path = tempfile.mkstemp(suffix=".mp3")
+    # Not the OS temp dir: the tool refuses a path outside the agent's HERMES_WRITE_SAFE_ROOT.
+    fd, tmp_path = tempfile.mkstemp(suffix=".mp3", dir=tts_scratch_dir())
     os.close(fd)
     extra = None
     try:

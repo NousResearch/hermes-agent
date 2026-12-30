@@ -161,7 +161,8 @@ class _SyncSentencePipeline:
             return None
         tmp_path = None
         try:
-            fd, tmp_path = tempfile.mkstemp(suffix=".mp3")
+            # Not the OS temp dir: the tool refuses a path outside the agent's HERMES_WRITE_SAFE_ROOT.
+            fd, tmp_path = tempfile.mkstemp(suffix=".mp3", dir=_origin().tts_scratch_dir())
             os.close(fd)
             raw = _origin().text_to_speech_tool(text=cleaned, output_path=tmp_path)
             written = _first_written_artifact(raw, tmp_path)

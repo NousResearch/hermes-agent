@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import time
+import wave
 from pathlib import Path
 from unittest.mock import MagicMock
 from urllib.parse import urlencode
@@ -309,6 +310,32 @@ def test_edge_speak_stream_speaks_each_sentence_instead_of_whole_text_fallback(
     assert first in calls[0] and second not in calls[0]
     assert second in calls[1] and first not in calls[1]
     assert reply not in calls
+
+
+@pytest.mark.platforms("posix")
+def test_speak_stream_speaks_for_an_agent_limited_to_a_project_folder(stream_client, tmp_path):
+    """The per-sentence temp file lands inside the served agent's own HERMES_WRITE_SAFE_ROOT, so a
+    limit that leaves out the OS temp dir does not turn sentence playback into ``fallback``."""
+    pcm, project = b"\x11\x00\x22\x00" * 50, tmp_path / "project"
+    project.mkdir()
+    spoken = tmp_path / "spoken.wav"
+    with wave.open(str(spoken), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(24000)
+        wf.writeframes(pcm)
+    home = Path(os.environ["HERMES_HOME"], "profiles", "limited")
+    home.mkdir(parents=True)
+    (home / ".env").write_text(f"HERMES_WRITE_SAFE_ROOT='{project}'\n", encoding="utf-8")
+    (home / "config.yaml").write_text(json.dumps({"tts": {"provider": "copy", "providers": {"copy": {
+        "type": "command", "command": f"cp '{spoken}' {{output_path}}", "format": "wav"}}}}), encoding="utf-8")
+
+    with stream_client.websocket_connect(_url() + "&profile=limited") as conn:
+        conn.send_json({"text": "Hello there.", "done": True})
+        assert conn.receive_json() == {"type": "start", "sample_rate": 24000, "channels": 1}
+        assert conn.receive_bytes() == pcm
+        assert conn.receive_json() == {"type": "end"}
+    assert [p for p in project.rglob("*") if p.is_file()] == []
 
 
 class _RejectingStreamer(_FakeStreamer):

@@ -56,7 +56,7 @@ def _make_runner(dispatched: list[str], auth_hook):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("prompt", ["/repro-skill", "check status"], ids=["slash", "plain"])
-@pytest.mark.parametrize("change", ["unchanged", "stop", "replace", "pause", "pause_queued"])
+@pytest.mark.parametrize("change", ["unchanged", "denied", "stop", "replace", "pause", "pause_queued"])
 async def test_loop_tick_rechecks_claim_and_pause_after_auth_wait(loop_home, change, prompt):
     sid = f"sid-{change}"
     mgr = LoopManager(session_id=sid)
@@ -72,7 +72,7 @@ async def test_loop_tick_rechecks_claim_and_pause_after_auth_wait(loop_home, cha
     async def auth_hook():
         auth_entered.set()
         await release_auth.wait()
-        return True
+        return change != "denied"
 
     async def pause_before_execution(fn, *args):
         estop.engage("paused while executor was queued")
@@ -83,14 +83,18 @@ async def test_loop_tick_rechecks_claim_and_pause_after_auth_wait(loop_home, cha
     task = asyncio.create_task(runner._loop_wakeup_fire_one(sid, state, 1000.0, set()))
     await asyncio.wait_for(auth_entered.wait(), timeout=5.0)
 
-    if change == "stop":
-        dispatch_loop_command(LoopManager(session_id=sid), "stop")
-    elif change == "replace":
-        dispatch_loop_command(LoopManager(session_id=sid), "5m /replacement-skill")
-    elif change == "pause":
-        estop.engage("paused during authorization")
-    elif change == "pause_queued":
+    def queue_pause():
         runner._run_in_executor_with_context = pause_before_execution
+
+    actions = {
+        "unchanged": lambda: None,
+        "denied": lambda: None,
+        "stop": lambda: dispatch_loop_command(LoopManager(session_id=sid), "stop"),
+        "replace": lambda: dispatch_loop_command(LoopManager(session_id=sid), "5m /replacement-skill"),
+        "pause": lambda: estop.engage("paused during authorization"),
+        "pause_queued": queue_pause,
+    }
+    actions[change]()
     release_auth.set()
     await asyncio.wait_for(task, timeout=5.0)
 
@@ -115,4 +119,7 @@ async def test_loop_tick_rechecks_claim_and_pause_after_auth_wait(loop_home, cha
     else:
         assert after.status == "active"
         assert after.ticks_fired == 0 and not after.awaiting_response
-        assert after.next_due_at == after.last_fired_at
+        if change == "denied":
+            assert after.next_due_at > after.last_fired_at
+        else:
+            assert after.next_due_at == after.last_fired_at

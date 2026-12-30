@@ -158,10 +158,12 @@ describe('lazy bundled catalogs', () => {
     // The user picks the locale: the app lets the chunk ask again.
     chunks.failBase = false
     registry.resetLazyCatalogs()
+    // The reset itself repaints: that is what makes a mounted window resolve, and so ask, again.
+    expect(registry.$appLocaleVersion.get()).toBe(failedAt + 1)
     registry.resolveTranslations('fr', 'classic')
 
     await vi.waitFor(() => expect(catalog.isBundledCatalogLoaded('fr')).toBe(true), { timeout: 3000 })
-    await vi.waitFor(() => expect(registry.$appLocaleVersion.get()).toBe(failedAt + 1), { timeout: 3000 })
+    await vi.waitFor(() => expect(registry.$appLocaleVersion.get()).toBe(failedAt + 2), { timeout: 3000 })
 
     expect(chunks.baseReads).toBe(3)
     expect(registry.resolveTranslations('fr', 'classic').common.save).not.toBe(catalog.EN_CATALOG.common.save)

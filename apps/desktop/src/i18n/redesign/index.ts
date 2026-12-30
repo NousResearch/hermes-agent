@@ -59,9 +59,9 @@ export function loadRedesignOverlay(locale: BundledLocale): Promise<RedesignOver
   return overlays.load(locale)
 }
 
-/** Forget failed imports so the next resolve tries the overlay again. */
-export function resetRedesignOverlays(): void {
-  overlays.reset()
+/** Forget failed imports so the next resolve tries the overlay again; whether there were any. */
+export function resetRedesignOverlays(): boolean {
+  return overlays.reset()
 }
 
 /** The slice of `overlay` whose keys `base` shows exactly as `english` does. */

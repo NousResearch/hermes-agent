@@ -9,7 +9,7 @@
  * server restarting, a blip), and when the first import works the retry never happens. Once both
  * attempts fail the locale is `failed` — resolving it keeps the English fallback instead of
  * re-importing on every render — until `reset()` clears that, which the app calls when the user
- * picks a locale or switches shell.
+ * picks a locale or switches shell, and when the gateway (the Webapp's chunk server) reconnects.
  */
 
 import type { BundledLocale } from './types'
@@ -27,8 +27,8 @@ export interface LazyLocaleStore<T> {
   /** Single-flight import with one delayed retry. Resolves with the chunk, or `undefined` once the
    *  locale is failed; concurrent callers share the one attempt. */
   load(locale: BundledLocale): Promise<T | undefined>
-  /** Forget failed imports so the next `load` asks again. */
-  reset(): void
+  /** Forget failed imports so the next `load` asks again; whether there were any. */
+  reset(): boolean
 }
 
 export function createLazyLocaleStore<T>(options: {
@@ -101,7 +101,10 @@ export function createLazyLocaleStore<T>(options: {
     },
 
     reset() {
+      const hadFailed = failed.size > 0
       failed.clear()
+
+      return hadFailed
     }
   }
 }

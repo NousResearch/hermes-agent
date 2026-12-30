@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
-from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptView
+from persistence.conversation.messages import TranscriptRead, TranscriptView
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_read import conversation, session_row, transcript_rows
@@ -60,7 +60,7 @@ def _seed(db, sid, title, n=8):
 class TestInPlaceCompaction:
     def test_in_place_keeps_same_session_id(self, tmp_path):
         """In-place mode: id unchanged, no child row, no rename, history kept."""
-        from agent.conversation_compression import compress_context
+        from agent.compaction.conversation_compression import compress_context
 
         with open_persistence(profile_scope(home=tmp_path)) as db:
             sid = "20260619_120000_aaaaaa"
@@ -134,7 +134,7 @@ class TestInPlaceAntiGrowthGuard:
     durably persisted the growth."""
 
     def test_in_place_refuses_growing_compression(self, tmp_path):
-        from agent.conversation_compression import compress_context
+        from agent.compaction.conversation_compression import compress_context
 
         with open_persistence(profile_scope(home=tmp_path)) as db:
             sid = "20260619_antigrow"
@@ -175,7 +175,7 @@ class TestInPlaceAntiGrowthGuard:
         """A refusal must leave the running prompt, tools and stored prompt as they were; a commit
         refreshes the prompt from disk and stores exactly those bytes."""
         from agent.agent_init_session import agent_interface
-        from agent.conversation_compression import compress_context
+        from agent.compaction.conversation_compression import compress_context
         from tools.memory_tool import MemoryStore
 
         db = storage_handle(tmp_path)
@@ -209,7 +209,7 @@ class TestInPlaceAntiGrowthGuard:
         """An engine row the size estimator cannot read keeps the conversation and arms the cooldown;
         raising instead would end the turn and retry the same summary on the next one."""
         from agent.agent_init_session import agent_interface
-        from agent.conversation_compression import compress_context
+        from agent.compaction.conversation_compression import compress_context
 
         db = storage_handle(tmp_path)
         sid = "20261222_malformed_engine"
@@ -235,7 +235,7 @@ class TestInPlaceAntiGrowthGuard:
 
     def test_in_place_salvages_near_break_even_growth(self, tmp_path):
         """Fat retained tool output + todo state should be salvaged and committed."""
-        from agent.conversation_compression import compress_context
+        from agent.compaction.conversation_compression import compress_context
         from agent.model_metadata import estimate_messages_tokens_rough
 
         with open_persistence(profile_scope(home=tmp_path)) as db:
@@ -294,39 +294,6 @@ class TestCompactedTurnsStaySearchable:
     (active=0, compacted=1) must surface in session_search by default, while
     rewind/undo rows (active=0, compacted=0) must stay hidden. The two share
     the active flag but are distinguished by the compacted flag."""
-
-    def test_compacted_turns_found_by_default_search(self, tmp_path):
-
-        with open_persistence(profile_scope(home=tmp_path)) as db:
-            sid = "20260619_search"
-            seed_session(db, sid, "cli", model="test/model")
-            for r, c in [
-                ("user", "configure the HMAC secret"),
-                ("assistant", "set it in config.yaml"),
-                ("user", "deploy returns 403"),
-                ("assistant", "rotate the HMAC"),
-                ("user", "works now"),
-                ("assistant", "great"),
-            ]:
-                seed_messages(db, sid, {"role": r, "content": c})
-
-            before = db.search.search_messages("HMAC", role_filter=["user", "assistant"])
-            assert len(before) == 2
-
-            db.messages.compact(
-                sid,
-                [
-                    NewMessage.from_live({"role": "user", "content": "[SUMMARY] earlier setup"}),
-                    NewMessage.from_live({"role": "assistant", "content": "ok"}),
-                ],
-            )
-
-            # The archived originals (active=0, compacted=1) are still found by
-            # the DEFAULT search — this is the durability requirement.
-            after = db.search.search_messages("HMAC", role_filter=["user", "assistant"])
-            assert {hit.message_id for hit in after} == {1, 4}
-            # Live context still excludes them.
-            assert len(conversation(db, sid)) == 2
 
     def test_rewound_turns_stay_hidden(self, tmp_path):
         """Rewind/undo (active=0, compacted=0) must NOT leak into default

@@ -48,7 +48,8 @@ import type { GatewayEventContext } from './types'
 // A timed-out new-job card says the job was not created, not that a command did not run.
 const TIMED_OUT_LINE_KEYS: Partial<Record<string, string>> = {
   schedule: 'assistant.approval.schedule.timedOutSystemLine',
-  schedule_edit: 'assistant.approval.schedule.editTimedOutSystemLine'
+  schedule_edit: 'assistant.approval.schedule.editTimedOutSystemLine',
+  spend: 'assistant.approval.spend.timedOutSystemLine'
 }
 
 const timedOutLine = (kind?: string): string =>

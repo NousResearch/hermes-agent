@@ -203,9 +203,31 @@ def test_clone_timeout_applies_to_every_network_step_of_a_pinned_install(monkeyp
     )
 
     assert _git(target, "rev-parse", "HEAD") == old_sha
-    assert ("clone", 137) in calls
-    assert ("fetch", 137) in calls
-    assert ("checkout", 137) in calls
+    assert {("fetch", 137), ("checkout", 137)} <= set(calls)
+    assert {timeout for step, timeout in calls if step in ("clone", "fetch", "checkout")} == {137}
+
+
+@pytest.mark.parametrize("direct_fetch_works", [True, False])
+def test_pinned_install_downloads_the_default_branch_only_when_it_has_to(monkeypatch, tmp_path, direct_fetch_works):
+    from hermes_cli import plugins_cmd
+
+    repo, old_sha, _new_sha = _plugin_repo(tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    run_git = plugins_cmd._run_plugin_git
+    steps = []
+
+    def git(git_exe, target, *args, **kwargs):
+        steps.append(args[0])
+        if args[0] == "fetch" and "clone" not in steps and not direct_fetch_works:
+            return subprocess.CompletedProcess(args, 128, "", "fatal: Server does not allow request for unadvertised object")
+        return run_git(git_exe, target, *args, **kwargs)
+
+    monkeypatch.setattr(plugins_cmd, "_run_plugin_git", git)
+    target, _manifest, _name = plugins_cmd._install_plugin_core(repo.as_uri(), force=False, ref=old_sha)
+
+    assert _git(target, "rev-parse", "HEAD") == old_sha
+    assert (target / "marker.txt").read_text(encoding="utf-8") == "old"
+    assert ("clone" in steps) is not direct_fetch_works
 
 
 @pytest.mark.parametrize("pinned", [False, True])

@@ -152,6 +152,8 @@ def test_sandbox_archive_is_read_at_the_path_the_sandbox_names(tmp_path, monkeyp
 def test_archive_list_translates_the_folder_once_and_follows_home_and_backend_changes(tmp_path, monkeypatch):
     from tools import results
 
+    # Long Windows temp paths can exhaust the summary cap before all 30 translations are visible.
+    monkeypatch.setattr(results, "ARCHIVE_LIST_MAX_CHARS", 10**7)
     real, calls = results._archive_stub_path, []
     monkeypatch.setattr(results, "_archive_stub_path", lambda path: calls.append(path) or real(path))
     names = [f"cache/pruned/r{i:02d}.txt" for i in range(30)]

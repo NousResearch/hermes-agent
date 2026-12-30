@@ -23,13 +23,18 @@ import { parseArgs } from 'node:util';
 
 export const LABEL = 'install-e2e-red';
 const RED = new Set(['failure', 'cancelled', 'timed_out', 'startup_failure']);
-const DIAGNOSTIC_PREFIX = 'Build diagnostic ';
-// stable-release.yml's track-canary-red job reports on its run; its own failure is not the release's.
-const TRACKER_JOB = 'Update the install-e2e-red tracker';
+// The jobs API reports a continue-on-error job as `failure`, though it fails nothing.
+const NON_GATING = [
+  /^\w+ diagnostic /,
+  /^Full CI pipeline \/ Desktop perf \(advisory\) \//,
+  /^Install and update E2E \/ Prepare [^/]+ leg inputs$/,
+  /^Update the install-e2e-red tracker$/,
+  /^Post the canary status to Discord$/,
+];
 const MAX_ROWS = 60;
 
 /** A job whose failure does not make the release red. @param {{name?: string}} job */
-const nonGating = (job) => String(job.name || '').startsWith(DIAGNOSTIC_PREFIX) || job.name === TRACKER_JOB;
+const nonGating = (job) => NON_GATING.some((pattern) => pattern.test(String(job.name || '')));
 
 /**
  * Decide what the tracker does for one completed run. Pure, so the policy is

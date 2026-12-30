@@ -72,7 +72,7 @@ def _ensure_teams_mock():
         async def initialize(self):
             pass
 
-        async def send(self, conversation_id, activity):
+        async def send(self, conversation_id, activity, *, service_url=None):
             result = MagicMock()
             result.id = "sent-activity-id"
             return result
@@ -1636,3 +1636,21 @@ async def test_shortened_card_preview_says_where_the_full_command_is():
         await adapter.send_exec_approval(chat_id="c1", command="echo " + "C" * 5000, session_key="s1")
     card_text = " ".join(texts)
     assert "Preview shortened" in card_text and "5005" in card_text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["card", "media"])
+async def test_cards_and_media_go_through_app_send_with_the_cached_service_url(kind):
+    """They used ``App.activity_sender``, which microsoft-teams-apps 2.1.1 removed. The namespace has no
+    such attribute, so the old call raises here as it does on the real SDK."""
+    chat, url = "19:chan@thread.tacv2", "https://smba.trafficmanager.net/emea/"
+    adapter = TeamsAdapter(_make_config(client_id="bot-id", client_secret="secret", tenant_id="tenant"))
+    send = AsyncMock(return_value=SimpleNamespace(id="sent-1"))
+    adapter._app = SimpleNamespace(send=send)
+    adapter._conv_refs[chat] = SimpleNamespace(service_url=url)
+    if kind == "card":
+        await adapter._send_card(chat, _teams_mod.AdaptiveCard())
+    else:
+        assert (await adapter.send_image(chat, "https://example.invalid/i.png")).success
+    assert send.await_args.args[0] == chat and send.await_args.kwargs["service_url"] == url
+    assert "sent-1" in adapter._sent_ids

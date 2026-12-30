@@ -280,6 +280,61 @@ def test_reinject_pruned_skill_markers_is_idempotent_and_complete(summary: str, 
     assert _reinject_pruned_skill_markers(once, skills) == once
 
 
+@given(
+    base=_PLAIN_TEXT,
+    repeats=st.lists(st.tuples(_SKILL_NAMES, st.integers(min_value=1, max_value=4)), min_size=1, max_size=4),
+    lost=st.lists(_SKILL_NAMES, max_size=4, unique=True),
+)
+def test_reinject_leaves_one_marker_per_skill_however_often_it_was_marked(
+    base: str, repeats: list[tuple[str, int]], lost: list[str],
+) -> None:
+    """A summary listing one stub per load of a skill (the deterministic fallback) keeps only the first marker."""
+    stubs = [f"{i}. [skill_view] name={name} (5,000 chars) {_skill_pruned_marker(name)}"
+             for i, (name, times) in enumerate(repeats) for _ in range(times)]
+    summary = _reinject_pruned_skill_markers(base + "\n" + "\n".join(stubs), lost)
+    for name in {name for name, _ in repeats} | set(lost):
+        assert summary.count(_skill_pruned_marker(name)) == 1
+    assert summary.startswith(base)
+    for name in {name for name, _ in repeats}:  # a dropped repeat leaves its stub line in place
+        assert summary.count(f"name={name} (5,000 chars)") == sum(times for n, times in repeats if n == name)
+
+
+def test_a_paraphrased_marker_and_the_canonical_one_leave_one_canonical_marker() -> None:
+    """A paraphrased marker (still naming the skill to reload) followed by the canonical one is one marker."""
+    skill = "git-workflow"
+    paraphrase = f"[SKILL_PRUNED: body dropped, reload with skill_view(name='{skill}') before continuing]"
+    summary = _reinject_pruned_skill_markers(f"## Goal\nx\n- {paraphrase}\n- {_skill_pruned_marker(skill)}", [skill])
+    assert summary.count(_skill_pruned_marker(skill)) == 1
+    assert _extract_pruned_skill_names(summary) == [skill]
+    assert summary.count("[SKILL_PRUNED:") == 1
+
+
+def test_a_marker_repeated_in_the_task_snapshot_survives_snapshot_grounding() -> None:
+    """The summarizer marks a skill in Historical Task Snapshot and again in Completed Actions. Grounding replaces
+    the snapshot section, so the surviving marker must be the one outside it (zero-mock: the real compressor's
+    summary path with its one model call answering a fixed text)."""
+    from agent.compaction.context_compressor import ContextCompressor
+    from session_rules.turns import HISTORICAL_TASK_HEADING
+
+    skill = "git-workflow"
+    marker = _skill_pruned_marker(skill)
+    reply = (f"{HISTORICAL_TASK_HEADING}\nUser asked to fix it. {marker}\n\n"
+             f"## Completed Actions\n1. loaded the skill {marker}\n")
+
+    class _Scripted(ContextCompressor):
+        def _call_summary_llm(self, messages, prompt_started_at, data_use=frozenset()):
+            return reply
+
+    comp = _Scripted(model="test-model", config_context_length=100_000, quiet_mode=True)
+    turns = [{"role": "user", "content": "fix the flaky test"},
+             {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {
+                 "name": "skill_view", "arguments": json.dumps({"name": skill})}}]},
+             {"role": "tool", "tool_call_id": "c1", "content": marker}]
+    summary = comp._generate_summary(turns)
+    assert summary is not None
+    assert summary.count(marker) == 1, summary
+
+
 # --- lean-tail sections ------------------------------------------------------------------------------------
 
 

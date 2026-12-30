@@ -99,6 +99,17 @@ def reconcile_merged_display_identity(
         target.pop(db_persisted_marker, None)
 
 
+def unhide_merged_reply(target: dict[str, Any], absorbed: Mapping[str, Any]) -> None:
+    """A hidden assistant row (interrupt placeholder, silent reply) that took in a visible reply is that reply now:
+    it takes the reply's display fields, or a compaction would write the answer back hidden."""
+    if target.get("display_kind") != "hidden" or absorbed.get("display_kind") == "hidden":
+        return
+    for key in ("display_kind", "display_metadata"):
+        target.pop(key, None)
+        if absorbed.get(key):
+            target[key] = absorbed[key]
+
+
 def merged_text_constituents(message: Mapping[str, Any], content: Any) -> Optional[list[str]]:
     """Return recorded constituent texts of a merged user row, or None when unmerged/malformed."""
     if not isinstance(content, str):

@@ -1,4 +1,4 @@
-import { registry } from '@/contrib/registry'
+import { contributionById, registry } from '@/contrib/registry'
 
 import { $layoutEditRevealsHidden } from '../edit-mode'
 import { $workspaceMode, $workspaceOwnerKey, workspaceScopeKey } from '../workspace-scope'
@@ -21,7 +21,7 @@ import { $routeCollapsedPanes } from './store-route-collapse'
 import { isTreeZoneVisible } from './tab-zone-target'
 
 const paneData = (paneId: string): { placement?: string; uncloseable?: boolean } | undefined =>
-  registry.getArea('panes').find(c => c.id === paneId)?.data as
+  contributionById(registry.getArea('panes'), paneId)?.data as
     | { placement?: string; uncloseable?: boolean }
     | undefined
 
@@ -32,7 +32,7 @@ function displayedForClose(group: { active?: string; panes: readonly string[] })
     hiddenPanes: $hiddenTreePanes.get(),
     memoryKey: workspaceScopeKey($workspaceMode.get(), $workspaceOwnerKey.get()),
     narrow: $narrowViewport.get(),
-    paneFor: id => registered.find(c => c.id === id),
+    paneFor: id => contributionById(registered, id),
     revealsHidden: $layoutEditRevealsHidden.get(),
     routeCollapsed: $routeCollapsedPanes.get()
   })

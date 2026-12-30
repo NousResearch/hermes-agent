@@ -116,8 +116,28 @@ export async function wheelBy(input: PreviewInputHandle, down: number): Promise<
   }
 }
 
-/** Send one key the long way round, so a page watching any of the three sees it. */
+/** Electron's names for the keys the DOM calls something else. It takes a name
+ *  it does not know as text, so 'ArrowDown' used to type "Arr" into a field.
+ *  Looked up in lower case: Electron ignores the case of a key's name. */
+const ELECTRON_KEYS = new Map([
+  ['arrowdown', 'Down'],
+  ['arrowleft', 'Left'],
+  ['arrowright', 'Right'],
+  ['arrowup', 'Up']
+])
+
+/** Electron's named keys that also enter a character, in any case. */
+const CHARACTER_KEY = /^(enter|return|space|plus|num(\d|dec|add|sub|mult|div))$/i
+
+/** Send one key the way a keyboard does: only a key that enters a character has
+ *  a `char` phase. */
 export async function pressKey(input: PreviewInputHandle, key: string): Promise<void> {
+  if ([...key].length > 1 && !CHARACTER_KEY.test(key)) {
+    await pressControlKey(input, ELECTRON_KEYS.get(key.toLowerCase()) ?? key)
+
+    return
+  }
+
   input.send({ keyCode: key, type: 'keyDown' })
   input.send({ keyCode: key, type: 'char' })
   input.send({ keyCode: key, type: 'keyUp' })

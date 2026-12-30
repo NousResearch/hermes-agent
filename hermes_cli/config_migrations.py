@@ -47,6 +47,11 @@ class StripSoulProtocol:
 
 
 @dataclass(frozen=True, slots=True)
+class UpgradeDefaultSoul:
+    quiet: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class RemoveEnvIfEquals:
     name: str
     value: str
@@ -54,7 +59,7 @@ class RemoveEnvIfEquals:
     quiet: bool = False
 
 
-MigrationEffect = PrintNotice | ClearEnv | MakeDir | StripSoulProtocol | RemoveEnvIfEquals
+MigrationEffect = PrintNotice | ClearEnv | MakeDir | StripSoulProtocol | UpgradeDefaultSoul | RemoveEnvIfEquals
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,6 +149,17 @@ def _apply_strip_soul_protocol(effect: StripSoulProtocol, results: dict[str, Any
             )
 
 
+def _apply_upgrade_default_soul(effect: UpgradeDefaultSoul, results: dict[str, Any]) -> None:
+    from hermes_cli.default_soul import upgrade_previous_default
+    from hermes_constants import get_hermes_home
+
+    if upgrade_previous_default(get_hermes_home()):
+        results.setdefault("config_added", []).append("updated the unedited default SOUL.md (shorter status updates)")
+        if not effect.quiet:
+            builtins.print("  ✓ Your unedited SOUL.md now asks for one-line updates while background work runs, then one "
+                           "full report. Edit or delete that part to change it.")
+
+
 def _apply_remove_env_if_equals(effect: RemoveEnvIfEquals) -> None:
     cfg = _cfg()
     # The file it edits, not the reader's whole-snapshot answer.
@@ -164,6 +180,8 @@ def apply_migration_effect(effect: QueuedEffect, results: dict[str, Any]) -> Non
         _apply_make_dir(target, results)
     elif isinstance(target, StripSoulProtocol):
         _apply_strip_soul_protocol(target, results)
+    elif isinstance(target, UpgradeDefaultSoul):
+        _apply_upgrade_default_soul(target, results)
     elif isinstance(target, RemoveEnvIfEquals):
         _apply_remove_env_if_equals(target)
     else:
@@ -236,8 +254,9 @@ def _print(*args: Any, sep: str = " ") -> None:
 
 
 def _effects_need_writable_home(effects: Iterable[QueuedEffect]) -> bool:
-    """Whether any queued effect touches files under HERMES_HOME (``PrintNotice`` is stdout-only)."""
-    return any(not isinstance(unwrap_migration_effect(eff), PrintNotice) for eff in effects)
+    """Whether any queued effect needs to write under HERMES_HOME. ``PrintNotice`` is stdout-only, and
+    ``UpgradeDefaultSoul`` rewrites one existing file in place or skips it: no reason to unlock a read-only home."""
+    return any(not isinstance(unwrap_migration_effect(eff), (PrintNotice, UpgradeDefaultSoul)) for eff in effects)
 
 
 def finish_migration_effects(effects: Iterable[QueuedEffect], results: dict[str, Any]) -> None:
@@ -525,8 +544,7 @@ def _installed_user_plugins(disabled: set) -> list[str]:
                 if not manifest_file.exists():
                     continue
                 try:
-                    with open(manifest_file, encoding="utf-8-sig") as _mf:
-                        manifest = _c.fast_safe_load(_mf) or {}
+                    manifest = _c.fast_safe_load(_c.read_regular_text(manifest_file)) or {}
                 except Exception:
                     manifest = {}
                 name = manifest.get("name") or child.name
@@ -757,6 +775,12 @@ def _migrate_to_41(config: dict[str, Any], results: dict[str, Any], quiet: bool)
     if not _local_files_allowed():
         return  # SOUL.md files only, across the whole roster
     _defer(StripSoulProtocol(quiet=quiet))
+
+
+def _migrate_to_65(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 64 → 65: an unedited SOUL.md of the previous default gains the reporting paragraph, once.
+    if _local_files_allowed():
+        _defer(UpgradeDefaultSoul(quiet=quiet))
 
 
 def _migrate_to_45(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
@@ -1104,6 +1128,21 @@ def _migrate_to_61(config: dict[str, Any], results: dict[str, Any], quiet: bool)
             "Set voice.gpt_live.model: gpt-live-1.1 to pin the older model everywhere.")
 
 
+def _migrate_to_63(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 62 → 63: a paste stays ordinary text up to 50 lines / 10,000 characters. Full-config saves wrote the
+    # old defaults out, so each saved value still equal to its old default moves; any other (0 = never) is the user's.
+    moved = []
+    for key, old, new in (("paste_collapse_threshold", 5, 50), ("paste_collapse_threshold_fallback", 5, 50),
+                          ("paste_collapse_char_threshold", 2000, 10_000)):
+        if config.get(key) == old:
+            config[key] = new
+            moved.append(f"{key}={new} (was: {old})")
+    if moved:
+        _record(results, quiet, ", ".join(moved),
+                "  ✓ Longer pastes now stay as text in the input (up to 50 lines or 10,000 characters). To choose your "
+                "own limits: hermes config set paste_collapse_threshold / paste_collapse_char_threshold")
+
+
 _LSP_DEFAULTS = (
     ("enabled", True, False, "disabled automatic language servers",
      "  ✓ Background language servers are off. To opt back in: hermes config set lsp.enabled true"),
@@ -1116,6 +1155,23 @@ def pending_lsp_defaults(doc: dict[str, Any]) -> dict[str, Any]:
     """The v60 resets owed by a never-stamped home, including on its first ordinary save."""
     lsp = _dict_at(doc, "lsp")
     return {key: new for key, old, new, *_ in _LSP_DEFAULTS if lsp.get(key) == old}
+
+
+#: The seeded pre-62 tts.gemini.model; Google shuts it down on 2027-01-30.
+LEGACY_GEMINI_TTS_MODEL = "gemini-2.5-flash-preview-tts"
+
+
+def _migrate_to_62(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 61 → 62: Google shuts down gemini-2.5-flash-preview-tts on 2027-01-30 (Gemini deprecations
+    # page; replacement gemini-3.8-flash-tts). The seeded copy of that old default is dropped so the
+    # file follows the new default.
+    gemini = _dict_at(_dict_at(config, "tts"), "gemini")
+    if gemini.get("model") != LEGACY_GEMINI_TTS_MODEL:
+        return
+    del gemini["model"]
+    _record(results, quiet, f"tts.gemini.model unset (was {LEGACY_GEMINI_TTS_MODEL}, retired 2027-01-30)",
+            f"  ✓ tts.gemini.model: was the old default {LEGACY_GEMINI_TTS_MODEL}, which Google shuts "
+            "down on 2027-01-30; now follows the default (gemini-3.8-flash-tts)")
 
 
 MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], None]], ...] = (
@@ -1285,6 +1341,24 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
     (60, functools.partial(_rewrite_stale_defaults, section="lsp", rows=_LSP_DEFAULTS)),
     # 60 → 61: a saved GPT-Live default model follows the credential's default (see _migrate_to_61).
     (61, _migrate_to_61),
+    # 61 → 62: the seeded Gemini TTS model retires 2027-01-30; follow the 3.8 default (see _migrate_to_62).
+    (62, _migrate_to_62),
+    # 62 → 63: saved old paste-collapse limits follow the larger defaults (see _migrate_to_63).
+    (63, _migrate_to_63),
+    # 63 → 64: compression.hygiene_hard_message_limit defaulted to 400 until June 2026 and full-config saves
+    # wrote it out. 400 messages is a few busy turns: it compacted large-window chats far below their token
+    # threshold. Drop only that exact value; any other limit is the user's.
+    (64, _rewrite_stale_default(
+        section="compression", key="hygiene_hard_message_limit", old=400, new=None,
+        # With compression off this number is the only cap on what a turn sends: keep it.
+        extra_guard=lambda raw: str(raw.get("enabled", True)).lower() in {"true", "1", "yes"},
+        added="removed compression.hygiene_hard_message_limit: 400 (the old default)",
+        message=(
+            "  ✓ Long chats are no longer compacted at 400 messages (the old default of "
+            "compression.hygiene_hard_message_limit). They compact when the context fills up. "
+            "Set the key to a number to keep a message limit."))),
+    # 64 → 65: an unedited previous default SOUL.md gains the reporting paragraph (see _migrate_to_65).
+    (65, _migrate_to_65),
 )
 
 #: Steps triggered by a legacy key or identifier (a renamed or retired key, a removed plugin or

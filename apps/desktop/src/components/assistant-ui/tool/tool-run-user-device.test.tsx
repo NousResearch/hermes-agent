@@ -1,5 +1,5 @@
 import { type ThreadMessage } from '@assistant-ui/react'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { clearAllPrompts } from '@/store/prompts'
@@ -98,9 +98,13 @@ describe('a folded turn that acted on the user computer', () => {
       })
     )
 
-    const fold = await screen.findByText(/^Worked/)
-    expect(fold.closest('[data-slot="aui_turn-work-summary"]')?.textContent).toContain('Your computer')
-    fireEvent.click(fold)
+    const summary = await waitFor(() => {
+      const el = container.querySelector('[data-slot="aui_turn-work-summary"]')
+      expect(el).not.toBeNull()
+      return el!
+    })
+    expect(summary.textContent).toContain('Your computer')
+    fireEvent.click(summary.querySelector('button')!)
     const rowTitle = await screen.findByText('Downloading from Google Drive')
     const row = rowTitle.closest('[data-tool-row]')
     expect(row).not.toBeNull()
@@ -111,9 +115,13 @@ describe('a folded turn that acted on the user computer', () => {
   it.each(['mcp__probe__select', 'plugin_probe'])('does not mark %s as desktop execution', async toolName => {
     const { container } = renderRun(hostnameRun(true, toolName))
 
-    const fold = await screen.findByText(/^Worked/)
+    const summary = await waitFor(() => {
+      const el = container.querySelector('[data-slot="aui_turn-work-summary"]')
+      expect(el).not.toBeNull()
+      return el!
+    })
     expect(container.querySelector('[data-slot="tool-device-badge"]')).toBeNull()
-    fireEvent.click(fold)
+    fireEvent.click(summary.querySelector('button')!)
     expect(container.querySelector('[data-tool-row]')).not.toBeNull()
     expect(container.querySelector('[data-slot="tool-device-badge"]')).toBeNull()
   })

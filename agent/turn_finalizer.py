@@ -16,12 +16,12 @@ from agent.codex_responses_adapter import _summarize_user_message_for_log
 from agent.delegation_context import is_dispatcher_owned_worker_context
 from agent.interrupt_control import interrupted_during_api_call_reason
 from agent.turn_failure_copy import exit_reason_failure, stamp_failure
-from agent.context_compressor import _DB_PERSISTED_MARKER
+from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 from session_rules.recovery import trailing_tool_run_has_receipt
 from session_rules.turns import flatten_message_text
 from agent.message_metadata import append_message, stamp_message_timestamp
 from agent.message_sanitization import _sanitize_surrogates
-from agent.review_signals import build_review_signals, skill_review_due
+from agent.review_signals import build_review_signals, restart_skill_review_count, skill_review_due
 from agent.served_model import result_model_fields
 
 # Verification-continuation nudges (verify-on-stop / pre_verify) must be stripped from
@@ -257,6 +257,14 @@ def _recover_final_from_stream(agent, final_response, interrupted, failed) -> tu
     if not (flatten_message_text(final_response).strip() if final_response else "") and _streamed:
         return _streamed, True
     return final_response, False
+
+
+def _announce_finishing(agent, final_response, interrupted, failed) -> None:
+    """Tell viewers the answer is settled: no model request follows, only cleanup, saving and hooks. An interrupted
+    turn, or one that ends without an answer, announces nothing."""
+    answer, _ = _recover_final_from_stream(agent, final_response, interrupted, failed)
+    if answer and not interrupted:
+        agent._fire_turn_finishing()
 
 
 def _close_transcript_tail(agent, messages, final_response, interrupted, _recovered_from_stream) -> None:
@@ -712,14 +720,19 @@ def finalize_turn(
 
     # Sibling producers (``turn_recovery``, ``codex_runtime``) return ``completed=False`` for an
     # interrupted turn; the gateway stream gate and the API run status rely on that contract.
+    # At the iteration cap only a real answer completes: a text response, or the housekeeping
+    # reply recovered from this same turn (``fallback_prior_turn_content``).
     completed = (
         final_response is not None
         and not failed
         and not interrupted
-        and (api_call_count < agent.max_iterations or str(_turn_exit_reason).startswith("text_response("))
+        and (api_call_count < agent.max_iterations
+             or str(_turn_exit_reason).startswith("text_response(")
+             or (_turn_exit_reason == "fallback_prior_turn_content" and bool(str(final_response).strip())))
     )
 
     _rollback_interrupted_preflight_display(agent, interrupted)
+    _announce_finishing(agent, final_response, interrupted, failed)
 
     from hermes_cli.observability.shared_metrics_harness import finish_turn
     finish_turn(agent, _turn_exit_reason, final_response, interrupted=interrupted, failed=failed)
@@ -906,19 +919,25 @@ def finalize_turn(
     end_voice_turn_route(agent)
 
     if _should_review_skills and not interrupted:
-        agent._iters_since_skill = 0
+        restart_skill_review_count(agent)
+    from agent.background_review import with_owed_background_review
+    _should_review_memory, _should_review_skills = with_owed_background_review(
+        agent, _should_review_memory, _should_review_skills)
 
     _mirror_turn_to_memory(
         agent, original_user_message=original_user_message, final_response=final_response,
         interrupted=interrupted, messages=messages, review_memory=_should_review_memory,
         review_skills=_should_review_skills, vetoed=vetoed,
     )
+    from agent.title_generator import settle_title_from_answer
+    settle_title_from_answer(
+        agent, final_response, stopped=interrupted or failed or vetoed or _exit_failure is not None)
 
     # compression.prepare_ahead (default on): near the trigger, write the next compaction summary
     # between turns. No-op otherwise; never raises. Not after a vetoed turn (no model calls), nor after a
     # stopped one: Stop cancels the turn's pending pass and must not start a fresh summary request. ``stopped``
     # covers a Stop that landed after the loop, during cleanup, whose flags the settle step just cleared.
-    from agent.compaction.prepared_compaction import maybe_prepare
+    from agent.compaction.modes.prepared import maybe_prepare
     if not vetoed and not interrupted and not stopped:
         maybe_prepare(agent, messages, origin="turn-end")
 

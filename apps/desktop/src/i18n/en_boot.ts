@@ -37,9 +37,12 @@ export const enBoot = {
         'Still trying to reconnect. You can keep reading and drafting. If this keeps up, reconnect now or check your connection settings.',
       reconnectNow: 'Reconnect now',
       connectionSettings: 'Connection settings',
+      machineUpdating: machine => `Hermes on ${machine} is being updated`,
+      machineUpdatingDetail: 'Its chats open again when the update finishes. Hermes reconnects by itself.',
       gatewaySignInRequired: 'Your remote Hermes signed you out',
       gatewaySignInRequiredDetail: 'Sign in again to reconnect. Your chats and settings are safe.',
       signInAgain: 'Sign in again',
+      machineSignedOut: machine => `Signed out of ${machine}`,
       ipcBridgeUnavailable: "Hermes Desktop couldn't talk to its own background layer. Restart the app."
     },
     // Plain causes for a local backend boot failure (`classifyBootFailure`);

@@ -94,21 +94,21 @@ _SESSION_OUTCOME_UNCERTAIN_MSG = (
     "UNKNOWN — the operation may or may not have taken effect server-side. It was NOT automatically retried to "
     "avoid a duplicate side effect. The connection has {state}. Verify whether the operation took effect (e.g. "
     "with a read-only tool) before re-invoking it.")
-# How long a call may wait for a healthy remote server between two sessions, after a sign-in refresh for example.
-SESSION_REBUILD_WAIT_SEC = 5.0
+SESSION_REBUILD_WAIT_SEC = 5.0  # for a healthy server between two sessions, after a sign-in refresh for example
 
 
-def _session_back_shortly(server_name: str, server: "MCPServerTask", tool_timeout: float) -> bool:
-    """Whether a server without a session gets one from the attempt that is running or that this starts. One that is
-    down (a local process that is gone, a remote server the last call could not reach) gets less time for it."""
+def _rebuild_wait(server: "MCPServerTask") -> float:
+    return RESTART_WAIT_SEC if getattr(server, "_down", False) or is_parked(server) else SESSION_REBUILD_WAIT_SEC
+
+
+def _session_back_shortly(server: "MCPServerTask", tool_timeout: float) -> bool:
+    """Whether a server without a session gets one within moments, by the attempt that is running or that this starts."""
     failures = _loop._failure_seq(server)
     if _loop._can_proactively_wake(server):
         _loop._wake_if_disconnected(server)
     elif server._in_connect_attempt is not True:
         return False  # nothing is bringing it back
-    key = _resolve_server_key(server_name)
-    unreached = _store.error_counts.get(key, 0) > 0 and not _store.errors_all_application.get(key)
-    limit = RESTART_WAIT_SEC if unreached or is_parked(server) or not server._is_http() else SESSION_REBUILD_WAIT_SEC
+    limit = _rebuild_wait(server)
     return wait_until_back(server, min(limit, float(tool_timeout or limit)), failures=failures)
 
 
@@ -138,7 +138,7 @@ def _acquire_call_server(server_name: str, tool_timeout: float):
         _models._bump_server_error(server_name)
         return None, tool_error((server and _discovery._parked_tool_refusal(server_name, server))
                                 or UNREACHABLE_MSG.format(s=server_name))
-    if server and (server.session or _session_back_shortly(server_name, server, tool_timeout)):
+    if server and (server.session or _session_back_shortly(server, tool_timeout)):
         return server, None
     _models._bump_server_error(server_name)
     if server and (getattr(server, "_in_connect_attempt", False) is True or _loop._can_proactively_wake(server)):
@@ -353,25 +353,25 @@ def _unsent_refusal(server_name: str, exc: Optional[BaseException] = None, *, st
         return None
     srv = _lookup_reconnectable_server(server_name)
     if srv is not None:
-        request_reconnect(srv, request["session"])
+        request_reconnect(srv, None if "" in statuses else request["session"])
     return _strike(server_name, message.format(s=server_name))
 
 
-def _back_for_unsent_call(server_name: str, request: dict, tool_timeout: float) -> bool:
-    """Have a local server restart and wait for it as long as an unsent call may, until its first failed start. A
-    remote server is not waited for: that it refused the connection is the answer."""
+def _back_for_unsent_call(server_name: str, request: dict, read_only: bool, tool_timeout: float, no_session: bool) -> bool:
+    """Whether an unsent call has a session to go out on, or gets one within moments. A remote server that refused the
+    connection is not waited for: that is the answer, unless another call has reconnected already."""
     srv = _lookup_reconnectable_server(server_name, require_loop=True)
-    if srv is None or is_parked(srv) or srv._is_http():
+    if srv is None or is_parked(srv) or (srv._is_http() and not read_only):
         return False
-    failures = _loop._failure_seq(srv)
+    failures, refused = _loop._failure_seq(srv), None if no_session else request["session"]
+    limit = _rebuild_wait(srv) if no_session else 0.0 if srv._is_http() else RESTART_WAIT_SEC
+    request_reconnect(srv, refused)
     # Half of the call's own time stays for the call: one cut off after it was sent is worse than one not sent.
-    seconds = min(RESTART_WAIT_SEC, float(tool_timeout) / 2)
-    request_reconnect(srv, request["session"])
-    return wait_until_back(srv, seconds, failed_session=request["session"], failures=failures)
+    return wait_until_back(srv, min(limit, float(tool_timeout) / 2), failed_session=refused, failures=failures)
 
 
 def _handle_unsent(server_name: str, exc: BaseException, retry_call, op_description: str, *, statuses: dict,
-                   request: dict, tool_timeout: float, tool_name: Optional[str] = None):
+                   request: dict, read_only: bool, tool_timeout: float, tool_name: Optional[str] = None):
     """A call that cannot have reached its server: no connection was made, or the local process was already gone.
     None otherwise. Sending it once the server is back is not a second time; when it is not back within moments the
     call fails and says that nothing was sent.
@@ -381,7 +381,7 @@ def _handle_unsent(server_name: str, exc: BaseException, retry_call, op_descript
     """
     if _unsent_message(exc, statuses) is None:
         return None
-    if not _back_for_unsent_call(server_name, request, tool_timeout):
+    if not _back_for_unsent_call(server_name, request, read_only, tool_timeout, "" in statuses):
         return _unsent_refusal(server_name, exc, statuses=statuses, request=request)
     logger.info("MCP server '%s' is back; sending %s, which had not been sent", server_name, op_description)
     try:
@@ -977,7 +977,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
         try:
             text = _dispatch(
                 server_name, server, op, _call, tool_timeout,
-                (partial(_handle_unsent, statuses=statuses, request=request, tool_timeout=tool_timeout, tool_name=tool_name),
+                (partial(_handle_unsent, statuses=statuses, request=request, read_only=read_only,
+                         tool_timeout=tool_timeout, tool_name=tool_name),
                  partial(_handle_stdio_child_exited, request=request),
                  partial(_handle_missing_scope, rejections=rejections), auth, session_expired),
                 _on_failure, record_outcome=True, tool_name=tool_name, rejections=rejections,
@@ -1035,7 +1036,7 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
 
             return _dispatch(
                 server_name, server, op, _call, tool_timeout,
-                (partial(_handle_unsent, statuses=statuses, request=request, tool_timeout=tool_timeout),
+                (partial(_handle_unsent, statuses=statuses, request=request, read_only=True, tool_timeout=tool_timeout),
                  partial(_handle_missing_scope, rejections=rejections), auth, session_expired),
                 _on_failure, rejections=rejections)
         return _handler

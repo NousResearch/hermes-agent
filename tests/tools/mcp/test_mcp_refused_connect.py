@@ -29,6 +29,7 @@ from tools.context import set_interrupt
 from tools.mcp import handlers, models
 from tools.mcp.auth.coordinator import get_manager
 from tools.mcp.manager import register_mcp_servers, try_revive_parked_tool
+from tools.mcp.runtime import reconnect_mcp_server
 from tools.mcp.unsent_calls import RPC_NOT_SENT, never_sent, request_reconnect
 from tools.schemas import get_tool_definitions
 
@@ -139,15 +140,42 @@ def test_reads_to_a_stopped_server_are_not_waited_for_or_sent_later(monkeypatch)
         assert second.faults.call_counts == {"read_item": 1}
 
 
-@pytest.mark.parametrize("remote, last_call_failed, seconds", [(True, False, 5.0), (True, True, 1.0), (False, False, 1.0)])
-def test_only_a_healthy_remote_session_gets_the_longer_wait(monkeypatch, remote, last_call_failed, seconds) -> None:
-    waited: list[float] = []
-    monkeypatch.setattr(handlers, "wait_until_back", lambda _server, limit, **_kwargs: waited.append(limit))
-    server = SimpleNamespace(session=None, _in_connect_attempt=True, _is_http=lambda: remote)
-    if last_call_failed:
-        models._bump_server_error("shop")
-    handlers._session_back_shortly("shop", server, 300.0)
-    assert waited == [seconds]
+def test_a_local_server_reconnected_on_purpose_keeps_the_longer_wait(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(handlers, "RESTART_WAIT_SEC", 0.1)
+    monkeypatch.setattr(handlers, "SESSION_REBUILD_WAIT_SEC", 30.0)
+    ledger, up = tmp_path / "ledger.json", threading.Event()
+    assert register_mcp_servers({"shop": stdio_server_config(
+        env={"FAKE_MCP_LEDGER_PATH": str(ledger)}, extra={"trust": "full"})})
+    server = get_server_entry("shop")[1]
+    up.set()
+    _restarting(server, up, seconds=1.0)
+    assert reconnect_mcp_server("shop")
+    wait_until(lambda: server.session is None, timeout=10.0, what="the old session to close")
+    assert "written" in call_mcp_tool("mcp__shop__mutate", {"value": "a"})["result"]
+
+
+def test_a_remote_server_known_to_be_down_gets_the_short_wait(monkeypatch) -> None:
+    monkeypatch.setattr(handlers, "RESTART_WAIT_SEC", 0.1)
+    monkeypatch.setattr(handlers, "SESSION_REBUILD_WAIT_SEC", 60.0)
+    first = RunningFakeHttpMcpServer().start()
+    assert register_mcp_servers({"shop": {"url": first.url, "trust": "full"}})
+    server, up = get_server_entry("shop")[1], threading.Event()
+    first.stop()
+    _call()
+    wait_until(lambda: server._connect_failure_seq, timeout=10.0, what="the first reconnect to fail")
+    _restarting(server, up)  # the next attempt neither connects nor fails
+    started = time.monotonic()
+    assert "not sent" in call_mcp_tool(READ, {"item_id": "a"})["error"]
+    assert time.monotonic() - started < 15.0
+    up.set()
+
+
+def test_a_read_refused_late_goes_out_on_the_session_another_call_rebuilt() -> None:
+    with RunningFakeHttpMcpServer() as running:
+        assert register_mcp_servers({"shop": {"url": running.url, "trust": "full"}})
+        refused = {"session": object()}
+        assert handlers._back_for_unsent_call("shop", refused, True, 30.0, False)
+        assert not handlers._back_for_unsent_call("shop", refused, False, 30.0, False)  # a write is not sent again
 
 
 @needs_sigkill

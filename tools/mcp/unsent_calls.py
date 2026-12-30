@@ -51,7 +51,7 @@ def never_sent(statuses: dict) -> bool:
 
 def request_reconnect(server: Any, failed_session: Any) -> None:
     """Ask *server*'s task to reconnect, without waiting. Another call may already have rebuilt the session that
-    failed (*failed_session*): that one stays."""
+    failed (*failed_session*, None when the call found none): that one stays."""
     from tools.mcp import runtime as _loop  # health: allow PLC0415 -- runtime imports errors, which imports this
 
     def reconnect() -> None:
@@ -61,6 +61,8 @@ def request_reconnect(server: Any, failed_session: Any) -> None:
         if not rebuilt and server._in_connect_attempt is not True:
             server._ready.clear()
             server._woken_by_call = True
+            if failed_session is not None:
+                server._down = True
             server._reconnect_event.set()
 
     loop = _loop._store.loop

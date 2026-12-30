@@ -48,6 +48,7 @@ from agent.model_metadata import (
 )
 from agent.compaction.context_accounting import anchored_context_tokens, bind_image_token_cost, restore_usage_anchor
 from tools.connectors.data_use import record_data_use
+from agent.memory_author import memory_turn_author
 from agent.turn_author import parse_turn_author
 from agent.turn_identity_projection import request_context_row
 from agent.turn_surface_tools import bind_turn_tools, request_tools
@@ -1289,7 +1290,7 @@ def _memory_turn_start_and_prefetch(
         return ""
     _query = _memory_query_text(original_user_message)
     # The author rides along so a provider can attribute THIS turn, not whoever opened the session.
-    _author = turn_author if isinstance(turn_author, dict) else {}
+    _author = memory_turn_author(turn_author) or {}
     with suppress(Exception):
         agent._memory_manager.on_turn_start(
             agent._user_turn_count, _query,

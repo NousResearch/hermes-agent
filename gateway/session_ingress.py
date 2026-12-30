@@ -337,6 +337,9 @@ def row_turn_author(policy, row):
         author = (payload.get(key) or {}).get('turn_author')
         if author is not None:
             return author
+    from agent.memory_author import SCHEDULER_AUTHOR, is_cron_report
+    if is_cron_report(payload):
+        return SCHEDULER_AUTHOR
     from gateway.session_a2a import forward_author
     return forward_author(policy)
 
@@ -424,6 +427,8 @@ async def _execute_claimed(authority, ref, row):
         event._claimed_owner = (ref.session_id, row['generation'])
     author = event.metadata.get('turn_author')
     author_token = admission_author.set(author if author is not None else row_turn_author(local_policy, row))
+    from agent.memory_author import cron_report_turn, is_cron_report
+    report_token = cron_report_turn.set(is_cron_report(row['payload']))
     from gateway.session_operator import is_viewer_input
     viewer_token = viewer_turn.set(live if is_viewer_input(row) else None)
     live_token = admitted_live.set(live)
@@ -512,6 +517,7 @@ async def _execute_claimed(authority, ref, row):
         execution_result.reset(result_token)
         api_execution.reset(api_token)
         admission_author.reset(author_token)
+        cron_report_turn.reset(report_token)
         viewer_turn.reset(viewer_token)
         admitted_live.reset(live_token)
 

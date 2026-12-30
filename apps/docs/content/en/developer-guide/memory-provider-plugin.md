@@ -146,7 +146,8 @@ Read optional keys with `kwargs.get(...)`; older Hermes versions omit the newer 
 `on_turn_start(turn_number, message, **kwargs)` receives `model` (the turn's primary model id at
 turn start; `""` when unset, a preset name under mixture-of-agents) and the turn's author:
 `author_id`, `author_name`, `author_is_bot`. Declare only the keywords you need; the manager passes
-a provider only the ones its signature accepts.
+a provider only the ones its signature accepts. A cron report delivered into Bot Chat has the author
+`cron:scheduler` with `author_is_bot` true: a job wrote it, not the person.
 
 It also receives `previous_message`: the text of the person's last message before this turn, taken
 from the transcript Hermes holds (`""` on a first turn, or when that message was image-only). Known

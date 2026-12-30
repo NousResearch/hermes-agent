@@ -86,6 +86,7 @@ def _automation_kind(row):
 
 
 def _bootstrap(authority, ref, row, policy, scope, text=None):
+    from agent.memory_author import is_cron_report
     from gateway.session_ingress import row_turn_author
     from gateway.session_policy import profile_read_scope, route_launch_key
     from gateway.session_policy_credentials import recover_config_secrets
@@ -109,6 +110,7 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
         # The chat's /approvals preapproved lives in this process: the child refuses as the owner would.
         **({'preapproved': True} if preapproved.is_active(live.route) else {}),
         **({'hermes_launched': True} if row['payload'].get('hermes_launched') is True or card else {}),
+        **({'cron_report': True} if is_cron_report(row['payload']) else {}),
         **({'surface_v1': row['payload']['surface_v1']} if row['payload'].get('surface_v1') else {}),
         **({'display_v1': row['payload']['display_v1']} if row['payload'].get('display_v1') else {})})
     from gateway.session_worker_construct import construct_inputs
@@ -186,9 +188,10 @@ def worker_turn_scope(frame):
             and (not isinstance(turn['automation_kind'], str) or turn['automation_kind'] not in MACHINERY_DISPLAY_KINDS)):
         raise ValueError('invalid_managed_worker_bootstrap')
     if (flags is None
-            or not {'finite', 'unattended', 'yolo'} <= set(flags) <= {'finite', 'unattended', 'yolo', 'hermes_launched', 'preapproved'}
+            or not {'finite', 'unattended', 'yolo'} <= set(flags) <= {'finite', 'unattended', 'yolo', 'hermes_launched', 'preapproved', 'cron_report'}
             or any(type(v) is not bool for v in flags.values()) or (turn['unattended'] and not turn['finite'])
-            or flags.get('hermes_launched') is False or flags.get('preapproved') is False):
+            or flags.get('hermes_launched') is False or flags.get('preapproved') is False
+            or flags.get('cron_report') is False):
         raise ValueError('invalid_managed_worker_bootstrap')
     try:
         surface = restore_surface(turn['surface_v1']) if 'surface_v1' in turn else None
@@ -203,11 +206,14 @@ def worker_turn_scope(frame):
     with finite_turn_scope(turn['finite'], turn['unattended'], turn.get('hermes_launched') is True), \
             surface_turn_scope(surface), \
             display_turn_scope(frame['scope']['execution_id'], display):
+        from agent.memory_author import cron_report_turn
         from agent.reply_delivery import reply_admission
         token = reply_admission.set(admission_id_from_worker_execution_id(frame['scope']['execution_id']))
+        report_token = cron_report_turn.set(turn.get('cron_report') is True)
         try:
             yield
         finally:
+            cron_report_turn.reset(report_token)
             reply_admission.reset(token)
 
 

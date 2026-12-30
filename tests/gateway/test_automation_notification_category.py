@@ -307,3 +307,40 @@ async def test_a_peer_dm_to_bot_chat_is_the_persons_words_and_cron_declares_a_no
         assert len(authority.persistence.admissions.match(session_id=ref.session_id)) == before
     finally:
         authority.runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_a_cron_report_in_bot_chat_runs_as_the_schedulers_turn_not_the_persons(tmp_path, monkeypatch):
+    """#163712: memory providers read the turn's author. A cron report names none at the door, so it
+    must run as the scheduler's; a DM without an author stays unattributed, as before."""
+    from agent.memory_author import cron_report_turn
+    from gateway.session_bot import deliver
+    from gateway.session_ingress import admission_author
+    from gateway.session_local import create_local_session
+    from gateway.session_local_title import title_new_session
+    schedule = SessionAuthority._schedule
+    runner, authority = await _authority(tmp_path, monkeypatch)
+    monkeypatch.setattr(SessionAuthority, '_schedule', schedule)
+    seen = {}
+
+    async def answer(event):
+        seen[event.text] = (admission_author.get(), cron_report_turn.get())
+        return 'ok'
+    monkeypatch.setattr(runner, '_handle_message', answer)
+    actor = SessionActor('test-owner', 'default', frozenset(
+        {'session:create', 'session:submit', 'session:read', 'session:operator'}), 'fixture')
+    try:
+        ref = create_local_session(authority, actor, dict(request_id='bot', source='gui', model='fixture', toolsets=[]))
+        title_new_session(authority, ref, 'Bot Chat')
+        connection = SimpleNamespace(authority=authority, actor=actor)
+        named = {'id': 'cron:scheduler', 'name': 'Daily', 'is_bot': False}
+        for key, text, extra in (('a', 'report', {'presentation': 'notice'}), ('b', 'a DM', {}),
+                                 ('c', 'a DM naming the id', {'author': named})):
+            await deliver(connection, dict(id=key * 32, profile='default', message=text, **extra))
+            await authority.sessions[ref.session_id].task
+        assert seen['a DM'] == (None, False)
+        assert (seen['report'][0]['id'], seen['report'][1]) == ('cron:scheduler', True)
+        # Only the report's turn is marked; a sender that picks the scheduler's id marks nothing.
+        assert seen['a DM naming the id'] == (named, False) and cron_report_turn.get() is False
+    finally:
+        authority.runner.session_store.close_all_db_handles()

@@ -60,7 +60,7 @@ export function useRoutineActions(source: RoutineSource): RoutineActions {
   const { triggerControllerRef, triggeringJobKeys: triggering } = useCronTriggerController()
   const [busy, setBusy] = useKeySet()
   const [stopping, setStopping] = useKeySet()
-  const { mutate, refreshFor, scopeFor } = source
+  const { mutate, pollFor, scopeFor } = source
 
   async function runNow(job: CronJob) {
     const controller = triggerControllerRef.current
@@ -150,12 +150,12 @@ export function useRoutineActions(source: RoutineSource): RoutineActions {
 
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        void refreshFor(movingRef.current)
+        void pollFor(movingRef.current)
       }
     }, LIVE_RUN_POLL_MS)
 
     return () => window.clearInterval(timer)
-  }, [anyLive, refreshFor])
+  }, [anyLive, pollFor])
 
   return {
     isBusy: job => busy.has(routineKey(job)) || triggering.has(routineKey(job)),

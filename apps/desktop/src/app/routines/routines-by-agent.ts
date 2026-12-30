@@ -15,7 +15,7 @@ import { activeGatewayConnectionId } from '@/store/gateway'
 import { machineOrderKey } from '@/store/portal-agent-order'
 
 import { $routineJobs, markDismissedFailures } from './routine-dismissal'
-import { $machineRoutines, $windowMachine, readMachineRoutines } from './routine-machines'
+import { $machineRoutines, $windowMachine, pollMachineRoutines } from './routine-machines'
 import { compareRoutines } from './routine-model'
 
 export interface AgentRoutinesState {
@@ -84,7 +84,7 @@ function useOtherMachineAgent(owner: { connectionId?: null | string; profile?: s
 
   useEffect(() => {
     if (elsewhere) {
-      void readMachineRoutines(connectionId)
+      void pollMachineRoutines(connectionId)
     }
   }, [connectionId, elsewhere])
 

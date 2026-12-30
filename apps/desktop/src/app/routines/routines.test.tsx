@@ -46,6 +46,7 @@ const api = vi.hoisted(() => ({
   getCronJobRuns: vi.fn(),
   getCronJobs: vi.fn(),
   getOwnerCronDeliveryTargets: vi.fn(),
+  getOwnerCronJobs: vi.fn(),
   getPausedCronTarget: vi.fn(),
   pauseCronJob: vi.fn(),
   resumeCronJob: vi.fn(),
@@ -198,6 +199,7 @@ beforeEach(() => {
   api.pauseCronJob.mockResolvedValue(brief)
   api.resumeCronJob.mockResolvedValue(brief)
   api.deleteCronJob.mockResolvedValue({ ok: true })
+  api.getOwnerCronJobs.mockResolvedValue([brief, review, paused])
 })
 
 afterEach(() => {

@@ -1903,6 +1903,18 @@ test('all-profiles cron list names the profile it could not read when asked', as
   assert.deepEqual(paths.sort(), ['/api/cron/jobs?profile=broken', '/api/cron/jobs?profile=work'])
 })
 
+test('all-profiles cron list keeps each profile’s copy of one job id when asked', async () => {
+  const read = (query: string) =>
+    fetchAllProfilesAggregatePerProfile(`/api/cron/jobs?profile=all${query}`, ['default', 'copy'], async profile => [
+      { id: 'brief', is_default_profile: profile === 'default', profile }
+    ]) as Promise<any>
+
+  const { jobs } = await read('&include_errors=true')
+
+  assert.deepEqual(jobs.map((job: any) => job.profile), ['default', 'copy'])
+  assert.deepEqual((await read('')).map((job: any) => job.profile), ['default'])
+})
+
 test('the primary aggregate names this device only for a local backend', async () => {
   assert.equal(await primaryAggregateConnectionId(async () => ({ connectionId: 'butler', mode: 'remote' })), 'butler')
   assert.equal(await primaryAggregateConnectionId(async () => ({ mode: 'local' })), 'local')

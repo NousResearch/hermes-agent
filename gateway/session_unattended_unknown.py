@@ -93,13 +93,16 @@ def _self_settling_unknown(records):
 
 def _end_cron_run_session(store, session_id: str, outcome: str | None) -> None:
     """Close a cron run's own session once its lost admission settles terminal, so Inbox
-    does not leave a finished or interrupted run badged as running (#171478)."""
-    record = store.sessions.get(session_id)
-    if record is None or (record.user_id != CRON_PRINCIPAL_ID and record.created_source != 'cron'):
-        return
-    tip = store.lineage.tip(session_id) or session_id
-    end_reason = 'cron_complete' if outcome == 'completed' else 'cron_incomplete_no_output'
-    store.sessions.end(tip, end_reason)
+    does not leave a finished or interrupted run badged as running (#171478). Best effort: the settlement
+    already committed and the Inbox reads it, so a store error here must not stop the recovery it runs in."""
+    try:
+        record = store.sessions.get(session_id)
+        if record is None or (record.user_id != CRON_PRINCIPAL_ID and record.created_source != 'cron'):
+            return
+        tip = store.lineage.tip(session_id) or session_id
+        store.sessions.end(tip, 'cron_complete' if outcome == 'completed' else 'cron_incomplete_no_output')
+    except Exception:
+        logger.warning('Interrupted cron run session %s was not closed', session_id, exc_info=True)
 
 
 def settle_recovered_unattended(store, epoch) -> int:

@@ -27,7 +27,7 @@ from persistence.sqlite.conversation._store.messages_sql import _DISPLAY_INDEX_M
 from persistence.sqlite.conversation._store.uid_projection import slot_sql, uid_admit_sql
 from persistence.sqlite.conversation._store.sessions import _workspace_key_clause, get_session
 from persistence.sqlite.conversation._store.sql_common import (
-    _in_one_read, _placeholders, _sql_last_message_at, _sql_preview_raw, _sql_session_last_active,
+    _CONTINUATION_EDGE_SQL, _in_one_read, _placeholders, _sql_last_message_at, _sql_preview_raw, _sql_session_last_active,
 )
 
 # The rows that can hold a compaction handoff (``ContextCompressor.classify_summary_content``'s prefixes,
@@ -86,16 +86,21 @@ _LAST_REPLIES_SQL = (
     " AND (active = 1 OR compacted = 1) AND content IS NOT NULL AND content <> ''"
     " AND COALESCE(display_kind, '') NOT IN ('hidden', 'failed_turn'){visible} ORDER BY id DESC LIMIT 8")
 
-# How each segment's newest turns ended, newest first, in one statement: the replies above, plus the rows a
-# failed turn leaves (its ``failed_turn`` notice, or the user row a safety refusal keeps for display).
+# How each session's newest turns ended, newest first, in one statement: finished replies (an assistant row that
+# calls tools is a turn still at work), plus the rows a failed turn leaves (its ``failed_turn`` notice, or the user
+# row a safety refusal keeps for display). Its own segment first, then its compression ancestors, 100 at most.
 _LATEST_OUTCOMES_SQL = (
-    "SELECT m.session_id, m.role, m.content, m._compressed_summary, m.tool_calls, m.display_metadata"
-    " FROM json_each(?) wanted CROSS JOIN messages m ON m.id IN ("
-    "SELECT id FROM messages INDEXED BY idx_messages_session_id WHERE session_id = wanted.value"
+    "WITH RECURSIVE segment(wanted, id, depth) AS (SELECT value, value, 1 FROM json_each(?) UNION"
+    " SELECT segment.wanted, p.id, depth + 1 FROM segment JOIN sessions c ON c.id = segment.id"
+    f" JOIN sessions p ON p.id = c.parent_session_id WHERE depth < 100 AND {_CONTINUATION_EDGE_SQL})"
+    " SELECT segment.wanted, m.role, m.content, m._compressed_summary, m.display_metadata"
+    " FROM segment CROSS JOIN messages m ON m.id IN ("
+    "SELECT id FROM messages INDEXED BY idx_messages_session_id WHERE session_id = segment.id"
     " AND (active = 1 OR compacted = 1) AND content IS NOT NULL AND content <> ''"
-    f" AND (role = 'assistant' AND COALESCE(display_kind, '') <> 'hidden'{{visible}}"
+    " AND (role = 'assistant' AND COALESCE(tool_calls, '') IN ('', '[]')"
+    " AND COALESCE(display_kind, '') <> 'hidden'{visible}"
     f" OR role = 'user' AND display_kind = '{CONTENT_REFUSED_DISPLAY_KIND}')"
-    " ORDER BY id DESC LIMIT 8) ORDER BY m.id DESC")
+    " ORDER BY id DESC LIMIT 8) ORDER BY depth, m.id DESC")
 
 
 def _ids(values: Iterable[str]) -> str:
@@ -363,19 +368,19 @@ def picker_session_facts(holder: StoreHolder, root_ids: Iterable[str], unlisted_
 
 
 def latest_outcomes(holder: StoreHolder, session_ids: Iterable[str]) -> dict[str, str]:
-    """``{session id: how its newest settled turn reads}`` in one statement: the reply, or the notice the
-    transcript shows for a turn that failed (never the error detail kept in its metadata). Ids with neither
-    are absent."""
+    """``{session id: how its newest settled turn reads}`` in one statement: the finished reply, or the notice
+    the transcript shows for a turn that failed (never the error detail kept in its metadata). Until the session's
+    own segment has either, its nearest compression ancestor's stands. Ids with neither are absent."""
     with holder._read_ctx() as conn:
         rows = conn.execute(_LATEST_OUTCOMES_SQL.format(visible=DISPLAY_VISIBLE_SQL), (_ids(session_ids),)).fetchall()
     found: dict[str, str] = {}
-    for session_id, role, content, summary, tool_calls, metadata in rows:
+    for session_id, role, content, summary, metadata in rows:
         if session_id in found:
             continue
         if role == "user":
             text = _shape_preview(refused_turn_notice(_decode_display_metadata(metadata)))
         else:
-            text = _last_reply([(_decode_content(content), bool(summary), tool_calls)])
+            text = _last_reply([(_decode_content(content), bool(summary), None)])
         if text:
             found[session_id] = text
     return found

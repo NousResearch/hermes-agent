@@ -107,7 +107,7 @@
   gap: 0.25rem 0.5rem;
   color: var(--ui-text-secondary);
 }
-.market-body {
+.market-body:not([hidden]) {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 1.25rem;
@@ -123,9 +123,8 @@
   font-size: var(--portal-type-tray-card-title-size, 1rem);
   font-weight: 600;
 }
-.market-text > .market-card,
-.market-recall,
-.market-update {
+.market-text > .market-card:not(.market-changes),
+.market-guide {
   display: grid;
   gap: 0.625rem;
   padding: 1.0625rem var(--market-pad);
@@ -338,10 +337,6 @@ button.market-plugin-name {
   width: 1rem;
   height: 1rem;
 }
-.market-routine-toggle {
-  margin-inline-start: auto;
-}
-
 /* At most half the sheet. Only its notes scroll: the actions and what is pinned above them stay in view. */
 .market-footer {
   position: relative;
@@ -359,10 +354,6 @@ button.market-plugin-name {
   right: var(--sheet-inset-right);
   left: var(--sheet-inset-left);
   border-top: 1px solid var(--portal-stroke-divider, var(--ui-stroke-secondary));
-}
-/* A review or a key field needs the room while it is open. */
-.market-footer:has(.app-pack-review) {
-  max-height: 75%;
 }
 .market-footer > * {
   flex-shrink: 0;
@@ -426,33 +417,141 @@ button.market-plugin-name {
     display: block;
   }
 }
-.market-actions,
-.market-copy {
+.market-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
 }
-/* The primary action ends the row, and is last when the row wraps. */
-.market-actions > :last-child {
-  margin-inline-start: auto;
+/* The actions end the row, and the primary one is last when it wraps. */
+.market-actions {
+  justify-content: flex-end;
 }
-.market-copy {
-  justify-content: space-between;
+.market-actions > .market-quiet,
+.market-another {
+  margin-inline-end: auto;
 }
-.market-copy [data-slot='select-trigger'] {
-  max-width: 75%;
+
+/* An added copy: what to set up, its routines, its update, or why it was removed. */
+.market-setup-list {
+  display: grid;
+  gap: 0.75rem;
 }
-.market-receipt {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
+.market-setup-card,
+.market-recall {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.75rem;
+  padding: 1.25rem var(--market-pad);
+}
+.market-setup-card > div {
+  display: grid;
+  justify-items: start;
+  gap: 0.25rem;
+}
+.market-setup-card > div > :is(.app-pack-review, .app-pack-fold, .app-pack-details) {
+  justify-self: stretch;
+}
+.market-setup-card > div > .app-pack-actions {
+  margin-top: 0.5rem;
+}
+.market-setup-type {
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: var(--portal-radius-surface, var(--radius-sm));
+  background: var(--portal-surface-brand-selected, var(--ui-bg-tertiary));
   color: var(--portal-text-brand, var(--primary));
 }
-.market-receipt svg {
-  flex-shrink: 0;
-  width: 1rem;
-  height: 1rem;
+.market-setup-type svg {
+  width: 1.125rem;
+  height: 1.125rem;
+}
+.market-setup-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-self: stretch;
+  justify-content: space-between;
+  gap: 0.25rem 0.75rem;
+}
+.market-setup-title strong,
+.market-changes h4,
+.market-update strong,
+.market-recall strong {
+  min-width: 0;
+  color: var(--ui-text-primary);
+  font-weight: 600;
+}
+.market-setup-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+}
+.market-setup-card p,
+.market-changes,
+.market-update,
+.market-recall {
+  color: var(--ui-text-secondary);
+}
+.market-update {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.875rem var(--market-pad);
+}
+.market-recall {
+  --market-pad: 1.125rem;
+  border-radius: var(--portal-radius-sheet-card, var(--radius-lg));
+  background: var(--portal-surface-danger, var(--ui-bg-quaternary));
+}
+.market-recall svg {
+  width: 1.25rem;
+  height: 1.25rem;
+  color: var(--ui-text-primary);
+}
+.market-recall > div {
+  display: grid;
+  gap: 0.25rem;
+}
+.market-versions {
+  margin: -0.25rem 1.375rem 1rem;
+}
+.market-changes {
+  padding: 0.625rem var(--market-pad);
+}
+.market-changes > section {
+  display: grid;
+  gap: 0.25rem;
+  padding-block: 0.75rem;
+}
+.market-changes > section + section {
+  border-top: 1px solid var(--portal-stroke-divider, var(--ui-stroke-secondary));
+}
+.market-changes li,
+.market-compare dd {
+  user-select: text;
+}
+.market-compare dt {
+  font-weight: 600;
+}
+.market-compare dd {
+  margin: 0 0 0.375rem;
+  white-space: pre-wrap;
+}
+[dir='rtl'] .market-arrow {
+  display: inline-block;
+  transform: scaleX(-1);
+}
+.market-choice {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  color: var(--ui-text-primary);
 }
 
 @media (width <= 640px) {
@@ -470,7 +569,8 @@ button.market-plugin-name {
   .market-card {
     --market-pad: 1rem;
   }
-  .market-text > h3 {
+  .market-text > h3,
+  .market-versions {
     margin-inline: 1rem;
   }
 }

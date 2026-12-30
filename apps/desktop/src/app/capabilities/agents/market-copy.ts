@@ -101,6 +101,8 @@ const en = {
   offline: 'Can’t check installed agents on this machine.',
   retry: 'Try again',
   fail: 'Couldn’t open this agent.',
+  recalledSkills: 'Its shipped skills were disabled.',
+  recalledRoutines: 'Its routines were paused and its shipped skills were disabled.',
   recalled: (name: string) => `${name} was removed from Agents Marketplace`,
   recalledPaused:
     'Its routines were paused and its shipped skills were disabled. You can still chat, and you can turn a routine back on.',
@@ -215,6 +217,8 @@ const COPY: Record<BundledLocale, MarketCopy> = {
     offline: 'Impossible de vérifier quels agents sont installés sur cette machine.',
     retry: 'Réessayer',
     fail: 'Impossible d’ouvrir cet agent.',
+    recalledSkills: 'Ses compétences incluses ont été désactivées.',
+    recalledRoutines: 'Ses routines ont été mises en pause et ses compétences incluses ont été désactivées.',
     recalled: name => `${name} a été retiré du Marché des agents`,
     recalledPaused:
       'Ses routines ont été mises en pause et ses compétences incluses ont été désactivées. Vous pouvez toujours discuter et réactiver une routine.',
@@ -325,6 +329,8 @@ const COPY: Record<BundledLocale, MarketCopy> = {
     offline: 'Es lässt sich nicht prüfen, welche Agenten auf dieser Maschine installiert sind.',
     retry: 'Erneut versuchen',
     fail: 'Dieser Agent konnte nicht geöffnet werden.',
+    recalledSkills: 'Die mitgelieferten Skills wurden deaktiviert.',
+    recalledRoutines: 'Die Routinen wurden pausiert und die mitgelieferten Skills wurden deaktiviert.',
     recalled: name => `${name} wurde aus dem Agenten-Marktplatz entfernt`,
     recalledPaused:
       'Die Routinen wurden pausiert und die mitgelieferten Skills wurden deaktiviert. Du kannst weiter chatten und eine Routine wieder einschalten.',
@@ -431,6 +437,8 @@ const COPY: Record<BundledLocale, MarketCopy> = {
     offline: 'No se pueden comprobar los agentes instalados en esta máquina.',
     retry: 'Reintentar',
     fail: 'No se pudo abrir este agente.',
+    recalledSkills: 'Sus habilidades incluidas se desactivaron.',
+    recalledRoutines: 'Sus rutinas se pausaron y sus habilidades incluidas se desactivaron.',
     recalled: name => `${name} se retiró del Mercado de agentes`,
     recalledPaused:
       'Sus rutinas se pausaron y sus habilidades incluidas se desactivaron. Puedes seguir chateando y volver a activar una rutina.',
@@ -538,6 +546,8 @@ const COPY: Record<BundledLocale, MarketCopy> = {
     offline: 'このマシンにインストールされているエージェントを確認できません。',
     retry: '再試行',
     fail: 'このエージェントを開けませんでした。',
+    recalledSkills: '同梱のスキルは無効になりました。',
+    recalledRoutines: 'ルーティンは一時停止され、同梱のスキルは無効になりました。',
     recalled: name => `${name} はエージェントマーケットプレイスから削除されました`,
     recalledPaused:
       'ルーティンは一時停止され、同梱のスキルは無効になりました。チャットは引き続き利用でき、ルーティンを再び有効にすることもできます。',
@@ -642,6 +652,8 @@ const COPY: Record<BundledLocale, MarketCopy> = {
     offline: '无法查看这台机器上已安装的智能体。',
     retry: '重试',
     fail: '无法打开此智能体。',
+    recalledSkills: '它自带的技能已停用。',
+    recalledRoutines: '它的例行任务已暂停，自带的技能已停用。',
     recalled: name => `${name} 已从智能体市场移除`,
     recalledPaused: '它的例行任务已暂停，自带的技能已停用。你仍可聊天，也可以重新开启例行任务。',
     recalledChat: '它自带的技能已停用。你仍可聊天。'
@@ -745,6 +757,8 @@ const COPY: Record<BundledLocale, MarketCopy> = {
     offline: '無法查看這台機器上已安裝的智慧體。',
     retry: '重試',
     fail: '無法開啟此智慧體。',
+    recalledSkills: '它內建的技能已停用。',
+    recalledRoutines: '它的例行工作已暫停，內建的技能已停用。',
     recalled: name => `${name} 已從智慧代理市集移除`,
     recalledPaused: '它的例行工作已暫停，內建的技能已停用。你仍可聊天，也可以重新開啟例行工作。',
     recalledChat: '它內建的技能已停用。你仍可聊天。'
@@ -851,6 +865,8 @@ const COPY: Record<BundledLocale, MarketCopy> = {
     offline: 'Не удалось проверить, какие агенты установлены на этой машине.',
     retry: 'Повторить попытку',
     fail: 'Не удалось открыть этого агента.',
+    recalledSkills: 'Его встроенные навыки отключены.',
+    recalledRoutines: 'Его рутины приостановлены, а встроенные навыки отключены.',
     recalled: name => `${name} удалён из Маркетплейса агентов`,
     recalledPaused:
       'Его рутины приостановлены, а встроенные навыки отключены. Вы по-прежнему можете общаться и снова включить рутину.',
@@ -955,6 +971,8 @@ const COPY: Record<BundledLocale, MarketCopy> = {
     offline: 'تعذّر التحقق من الوكلاء المثبّتين على هذا الجهاز.',
     retry: 'إعادة المحاولة',
     fail: 'تعذّر فتح هذا الوكيل.',
+    recalledSkills: 'عُطّلت مهاراته المضمّنة.',
+    recalledRoutines: 'أُوقفت روتيناته مؤقتًا وعُطّلت مهاراته المضمّنة.',
     recalled: name => `أُزيل ${name} من سوق الوكلاء`,
     recalledPaused: 'أُوقفت روتيناته مؤقتًا وعُطّلت مهاراته المضمّنة. لا يزال بإمكانك المحادثة وإعادة تفعيل أي روتين.',
     recalledChat: 'عُطّلت مهاراته المضمّنة. لا يزال بإمكانك المحادثة.'

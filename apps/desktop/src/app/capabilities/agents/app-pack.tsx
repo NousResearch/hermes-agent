@@ -1,7 +1,7 @@
 import './app-pack.css'
 
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useLayoutEffect, useRef, useState } from 'react'
+import { type ReactNode, useId, useLayoutEffect, useRef, useState } from 'react'
 
 import type { CatalogAttempt, CatalogRoutineChange, CatalogUpdateChoices } from '@/api/profiles'
 import { Button } from '@/components/ui/button'
@@ -10,9 +10,6 @@ import { useI18n } from '@/i18n'
 import { ChevronDown } from '@/lib/icons'
 import { COMMIT_SHA_RE } from '@/store/agent-plugins'
 import { $notifications, dismissNotification, type NotificationInput, notify } from '@/store/notifications'
-
-import { useRoutinesCopy } from '../../routines/routines-copy'
-import { catalogLabel } from '../catalog/catalog-data'
 
 import { useAppPackCopy } from './app-pack-copy'
 import { AppPackCredentials } from './app-pack-credentials'
@@ -26,9 +23,10 @@ import {
   installAppPackPlugin,
   isAppPackOwner
 } from './app-pack-install'
-import { RoutineChanges, SourceChange } from './app-pack-routines'
 import { useMarketCopy } from './market-copy'
 import { McpDisclosure, mcpServerEnvNames } from './mcp-disclosure'
+import { itemTitle, pluginLogo } from './plugin-identity'
+import { SetupCard, StatusChip } from './setup-card'
 
 export type { AppPackDependency, AppPackPluginReport } from './app-pack-dependencies'
 export { appPackConfigureHref, appPackPlugin } from './app-pack-dependencies'
@@ -78,116 +76,6 @@ export interface AppPackProps {
   failed?: boolean
   busy?: boolean
   onBusyChange?: (busy: boolean) => void
-}
-
-function UpdateItem({ path, names }: { path: string; names?: ReadonlyMap<string, string> }) {
-  const c = useAppPackCopy()
-  const market = useMarketCopy()
-  const routines = useRoutinesCopy()
-  const { t } = useI18n()
-  const routine = /^routine:([^:]+)(?::(name|delivery|prompt|schedule|add-paused))?$/.exec(path)
-  const skill = /^skills\/([^/]+)(?:\/(.+))?$/.exec(path)
-  let label
-  if (routine) {
-    const fields = new Map([
-      ['name', routines.name],
-      ['delivery', c.delivery],
-      ['prompt', market.instructions],
-      ['schedule', c.schedule],
-      ['add-paused', market.paused]
-    ])
-    const name = names?.get(routine[1]) || catalogLabel(routine[1])
-    label = [c.routine, name, fields.get(routine[2])].filter(Boolean).join(' · ')
-  } else if (skill) {
-    label = [c.skill, catalogLabel(skill[1]), skill[2] !== 'SKILL.md' && skill[2]].filter(Boolean).join(' · ')
-  } else if (path === 'distribution.yaml') {
-    label = c.agentInfo
-  } else if (path === 'config.yaml') {
-    label = t.settings.pluginPages.agentSettings
-  } else if (path === 'SOUL.md') {
-    label = market.instructions
-  }
-  if (!label) {
-    return <bdi>{path}</bdi>
-  }
-  return (
-    <details className="app-pack-details">
-      <summary>
-        <bdi>{label}</bdi>
-        <ChevronDown aria-hidden className="size-3" />
-      </summary>
-      <code dir="ltr">{path}</code>
-    </details>
-  )
-}
-
-interface UpdateReviewProps {
-  update: AppPackUpdate
-  disabled: boolean
-  apply: (choices: CatalogUpdateChoices) => void
-}
-
-function UpdateReview({ update, disabled, apply }: UpdateReviewProps) {
-  const c = useAppPackCopy()
-  const [open, setOpen] = useState(false)
-  // Nothing is kept running or accepted until the user says so in this review.
-  const [choices, setChoices] = useState<CatalogUpdateChoices>({ keepRunning: [], acceptSource: false })
-  const { sourceChange, routines = [] } = update
-  const canApply =
-    update.canApply && Boolean(update.reviewId) && update.conflicts.every(path => update.preserved.includes(path))
-  const changes = {
-    ...update,
-    preserved: update.preserved.filter(path => !update.conflicts.includes(path)),
-    // The blocks below already name the routines they describe.
-    activeRoutines: update.activeRoutines?.filter(id => !routines.some(row => row.id === id)).map(id => `routine:${id}`)
-  }
-  const { t } = useI18n()
-  return (
-    <div className="app-pack-review">
-      <div className="app-pack-actions">
-        <strong dir="ltr">
-          {update.from} → {update.to}
-        </strong>
-        <Button aria-expanded={open} disabled={disabled} onClick={() => setOpen(!open)} size="sm" variant="outline">
-          {open ? t.common.cancel : c.reviewUpdate}
-        </Button>
-      </div>
-      {open && (
-        <>
-          {sourceChange && (
-            <SourceChange change={sourceChange} choices={choices} disabled={disabled} onChange={setChoices} />
-          )}
-          {(['changes', 'preserved', 'conflicts', 'retired', 'removedDependencies', 'activeRoutines'] as const).map(
-            kind =>
-              Boolean(changes[kind]?.length) && (
-                <div key={kind}>
-                  <strong>{kind === 'conflicts' && canApply ? c.retainedConflicts : c[kind]}</strong>
-                  <ul>
-                    {changes[kind]?.map(path => (
-                      <li key={path}>
-                        <UpdateItem names={update.routineNames} path={path} />
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )
-          )}
-          <RoutineChanges choices={choices} disabled={disabled} onChange={setChoices} routines={routines} />
-          {canApply ? (
-            <Button
-              disabled={disabled || Boolean(sourceChange && !choices.acceptSource)}
-              onClick={() => apply(choices)}
-              size="sm"
-            >
-              {update.conflicts.length ? c.keepAndApply : c.apply}
-            </Button>
-          ) : (
-            !update.conflicts.length && <p role="alert">{c.blocked}</p>
-          )}
-        </>
-      )}
-    </div>
-  )
 }
 
 const keyOf = (item: AppPackDependency) =>
@@ -289,7 +177,20 @@ function panelForItem(panel: RowPanel | undefined, key: string, id: string, item
   return null
 }
 
+/** Setup the machine reports as missing. A state it cannot tell, or one only it can change, is not. */
+const UNSET = new Set<AppPackDependency['status']>([
+  'missing',
+  'needsCredentials',
+  'needsConsent',
+  'disabled',
+  'declined',
+  'failed'
+])
+const isUnset = (item: AppPackDependency) => UNSET.has(item.status) || item.server?.enabled === false
+
 interface RowButtonsProps {
+  /** A required item that is not set up asks for the primary button. */
+  primary: boolean
   disabled: boolean
   retry: boolean
   canReview: boolean
@@ -305,6 +206,7 @@ interface RowButtonsProps {
 }
 
 function RowButtons({
+  primary,
   disabled,
   retry,
   canReview,
@@ -320,30 +222,33 @@ function RowButtons({
 }: RowButtonsProps) {
   const c = useAppPackCopy()
   const market = useMarketCopy()
+  // A row can offer several. The first one leads.
+  const first = [canReview, hasServerKeys, turnOn, configure].indexOf(true)
+  const variant = (index: number) => (primary && index === first ? 'default' : 'secondary')
   return (
     <div className="app-pack-actions">
       {canReview && (
-        <Button disabled={disabled} onClick={onReview} size="sm" variant="outline">
+        <Button disabled={disabled} onClick={onReview} variant={variant(0)}>
           {retry ? market.retry : c.review}
         </Button>
       )}
       {hasServerKeys && (
-        <Button disabled={disabled} onClick={onSetKeys} size="sm" variant="outline">
+        <Button disabled={disabled} onClick={onSetKeys} variant={variant(1)}>
           {c.setKey}
         </Button>
       )}
       {turnOn && (
-        <Button disabled={disabled} onClick={onTurnOn} size="sm" variant="outline">
+        <Button disabled={disabled} onClick={onTurnOn} variant={variant(2)}>
           {retry ? market.retry : c.turnOn}
         </Button>
       )}
       {configure && (
-        <Button disabled={disabled} onClick={onConfigure} size="sm" variant={turnOn ? 'ghost' : 'outline'}>
+        <Button disabled={disabled} onClick={onConfigure} variant={variant(3)}>
           {retry && !turnOn ? market.retry : c.configure}
         </Button>
       )}
       {skip && (
-        <Button disabled={disabled} onClick={onSkip} size="sm" variant="ghost">
+        <Button disabled={disabled} onClick={onSkip} variant="ghost">
           {c.skip}
         </Button>
       )}
@@ -367,6 +272,30 @@ function panelActive(
       credentialKey(item) === panel.id &&
       item.status !== 'ready' &&
       (item.kind !== 'mcp' || serverMissingEnv(item, unsetEnv).length > 0)
+  )
+}
+
+/** What a server does, and its form, behind one button. Kept mounted, so a half-typed key stays. */
+function SetupDetails({ primary, children }: { primary: boolean; children: ReactNode }) {
+  const c = useAppPackCopy()
+  const [open, setOpen] = useState(false)
+  const id = useId()
+  return (
+    <>
+      <div className="app-pack-actions">
+        <Button
+          aria-controls={id}
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          variant={primary && !open ? 'default' : 'secondary'}
+        >
+          {open ? c.hideDetails : c.showDetails}
+        </Button>
+      </div>
+      <div className="app-pack-fold" hidden={!open} id={id}>
+        {children}
+      </div>
+    </>
   )
 }
 
@@ -674,6 +603,7 @@ export function useAppPack({
           })
         }
         onTurnOn={enableServer}
+        primary={item.required && isUnset(item)}
         retry={retry}
         skip={skip}
         turnOn={turnOn}
@@ -724,110 +654,136 @@ export function useAppPack({
           </p>
         )}
         {serverKeys.length > 0 && <p>{c.setKeysFirst(serverKeys.join(', '))}</p>}
-        {item.server && <McpDisclosure server={item.server} />}
         {item.knownIssues?.map(issue => (
           <p key={issue}>{issue}</p>
         ))}
-        {item.description &&
-          (item.kind === 'plugin' && item.description.length > 160 ? (
-            <details className="app-pack-details">
-              <summary>
-                {c.pluginDetails}
-                <span className="sr-only"> · {item.title || item.name}</span>
-                <ChevronDown aria-hidden className="size-3" />
-              </summary>
-              <p>{item.description}</p>
-            </details>
-          ) : (
-            <p>{item.description}</p>
-          ))}
       </>
     )
   }
 
-  function renderState(item: AppPackDependency) {
-    const key = keyOf(item)
+  function renderStateChip(item: AppPackDependency) {
     if (!valid || failed) {
       return null
     }
+    const { status = 'unknown' } = item
+    const word =
+      status === 'ready' ? c.complete : status === 'needsCredentials' && item.kind === 'env' ? c.missing : c[status]
     // "Not checked" says nothing about a server whose switch is known.
     const on = item.status === 'unknown' ? item.server?.enabled : undefined
+    const label = typeof on === 'boolean' ? (on ? t.common.on : c.notConnected) : word
     return (
-      <div className="app-pack-state">
-        <span className={item.status === 'recalled' ? 'font-medium text-destructive' : undefined}>
+      <span className="market-setup-status">
+        {working === keyOf(item) && <span role="status">{t.common.loading}</span>}
+        <StatusChip tone={item.status === 'ready' ? 'success' : item.status === 'recalled' ? 'destructive' : 'muted'}>
           {item.desktopStatus && `${t.settings.plugins.installModal.agentLabel} · `}
-          {typeof on === 'boolean' ? (on ? t.common.on : t.common.off) : c[item.status ?? 'unknown']}
-        </span>
+          {label}
+        </StatusChip>
         {item.desktopStatus && (
-          <span>
+          <StatusChip>
             {c.desktop} · {c[item.desktopStatus]}
-          </span>
+          </StatusChip>
         )}
-        {working === key && <span role="status">{t.common.loading}</span>}
-        {item.status !== 'ready' && controls(valid, item)}
-      </div>
+      </span>
     )
   }
 
-  /** One item's setup on this copy. `lead` names it the way its card does. */
-  function row(item: AppPackDependency, lead: ReactNode) {
+  /** One item's setup on this copy. */
+  function card(item: AppPackDependency) {
     const key = keyOf(item)
-    const names = item.requiresEnv?.length ? item.requiresEnv : item.missingEnv
+    const names = item.requiresEnv?.length ? item.requiresEnv : item.kind === 'env' ? [] : item.missingEnv
+    // It can fill a screen, so it comes last and closed.
+    const long = item.kind === 'plugin' && (item.description?.length ?? 0) > 160
+    const editable = valid && !failed && item.status === 'ready' && (item.kind === 'env' || item.kind === 'plugin')
+    const actionable = valid && !failed && item.status !== 'ready' && controls(valid, item)
     return (
-      <li className="app-pack-row" key={credentialKey(item)}>
-        <div className="app-pack-actions">
-          {lead}
-          {item.scope && <span>{c[item.scope]}</span>}
-        </div>
+      <SetupCard
+        end={renderStateChip(item)}
+        key={credentialKey(item)}
+        logo={item.kind === 'plugin' ? pluginLogo(item.name) : undefined}
+        title={
+          item.kind === 'env' && itemTitle(item) === item.name ? <code dir="ltr">{item.name}</code> : itemTitle(item)
+        }
+        type={item.kind}
+      >
+        {!long && item.description && <p>{item.description}</p>}
+        {item.scope && <p>{c[item.scope]}</p>}
         {names && names.length > 0 && (
-          <div>
+          <p>
             {t.catalog.requires} <code dir="ltr">{names.join(', ')}</code>
-          </div>
+          </p>
         )}
-        {item.cost ? (
-          <strong>{item.cost}</strong>
-        ) : (
-          item.kind === 'plugin' && item.status !== 'recalled' && <span>{c.charges}</span>
-        )}
+        {item.cost ? <p>{item.cost}</p> : item.kind === 'plugin' && item.status !== 'recalled' && <p>{c.charges}</p>}
         {item.pendingCapabilities && item.pendingCapabilities.length > 0 && (
           <code>{item.pendingCapabilities.join(', ')}</code>
         )}
-        {renderState(item)}
-        {!failed && error?.key === key && <p role="alert">{error.message}</p>}
         {renderNotes(item)}
-      </li>
+        {!failed && error?.key === key && <p role="alert">{error.message}</p>}
+        {item.server ? (
+          <SetupDetails primary={item.required && isUnset(item)}>
+            <McpDisclosure server={item.server} />
+            {actionable}
+          </SetupDetails>
+        ) : (
+          actionable
+        )}
+        {editable && (
+          <div className="app-pack-actions">
+            <Button
+              aria-label={`${t.skills.edit}: ${itemTitle(item)}`}
+              disabled={disabled}
+              onClick={() => void run(key, () => actions.configure(valid, item))}
+              variant="secondary"
+            >
+              {t.skills.edit}
+            </Button>
+          </div>
+        )}
+        {long && (
+          <details className="app-pack-details">
+            <summary>
+              {c.pluginDetails}
+              <span className="sr-only"> · {itemTitle(item)}</span>
+              <ChevronDown aria-hidden className="size-3" />
+            </summary>
+            <p>{item.description}</p>
+          </details>
+        )}
+      </SetupCard>
     )
   }
 
+  /** What the last write to this copy, or the last check of it, ended in. */
+  const failure = error && !dependencies.some(item => keyOf(item) === error.key) ? error.message : undefined
+
   return {
     items: dependencies,
-    row,
-    isReady,
+    card,
+    isUnset: (item: AppPackDependency) => Boolean(valid) && !failed && !loading && !isReady(item) && isUnset(item),
     failed,
+    failure,
     status: renderStatus(),
     /** "1 of 2 set up", once the copy has answered. */
     progress: (items: readonly AppPackDependency[]) =>
       valid && !failed && !loading ? c.progress(items.filter(isReady).length, items.length) : undefined,
-    update: valid && update && actions.applyUpdate && !failed && (
-      <UpdateReview
-        apply={choices =>
-          void run(
-            'update',
-            async () => {
-              try {
-                await actions.applyUpdate?.(valid, update, choices)
-              } finally {
-                // Even a failed commit can invalidate a preview. Never replay the write.
-                await refresh(valid)
-              }
-            },
-            c.updateError
-          )
-        }
-        disabled={disabled}
-        key={update.reviewId}
-        update={update}
-      />
-    )
+    update:
+      valid && update && actions.applyUpdate && !failed
+        ? {
+            update,
+            disabled,
+            apply: (choices: CatalogUpdateChoices) =>
+              void run(
+                'update',
+                async () => {
+                  try {
+                    await actions.applyUpdate?.(valid, update, choices)
+                  } finally {
+                    // Even a failed commit can invalidate a preview. Never replay the write.
+                    await refresh(valid)
+                  }
+                },
+                c.updateError
+              )
+          }
+        : undefined
   }
 }

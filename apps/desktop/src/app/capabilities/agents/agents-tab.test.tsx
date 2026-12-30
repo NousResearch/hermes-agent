@@ -115,7 +115,7 @@ it('goes from a linked review to the new copy’s chat in one click after Add', 
   expect(api.chat).toHaveBeenCalledExactlyOnceWith(paper.name)
 })
 
-it('explains an installed agent the catalog removed and still lets you chat', async () => {
+it('explains an installed agent the catalog removed and leaves only its settings', async () => {
   api.installed = [
     {
       id: 'gone',
@@ -128,15 +128,13 @@ it('explains an installed agent the catalog removed and still lets you chat', as
   ]
   const sheet = await details('Old Friend')
   const alert = sheet.getByRole('alert').textContent
-  expect(alert).toContain('Old Friend was removed from Agents Marketplace')
+  expect(alert).toContain('Removed from the catalog')
   expect(alert).toContain('Security problem')
-  expect(alert).toContain('You can still chat.')
   expect(alert).not.toContain('paused')
   expect(sheet.queryByRole('button', { name: 'Add another copy' })).toBeNull()
+  expect(sheet.queryByRole('button', { name: 'Start chat' })).toBeNull()
+  expect(sheet.getByRole('link', { name: 'Agent settings' })).toBeTruthy()
   expect(sheet.queryByText('No tools requested')).toBeNull()
-  expect(sheet.getByText('Device access unknown')).toBeTruthy()
-  fireEvent.click(sheet.getByRole('button', { name: 'Start chat' }))
-  await waitFor(() => expect(api.chat).toHaveBeenCalledWith('my-copy'))
 })
 
 it('ends the catalog with the developer banner, which opens the agent submission guide', async () => {
@@ -342,7 +340,7 @@ it('shows what each MCP server runs, contacts and is sent, and who wrote the age
 it('shows the community notice only before adding, and never for an official agent', async () => {
   api.installed = [{ id: tutor.name, name: 'my-tutor', display_name: 'My tutor' }]
   const sheet = await details(tutor.title)
-  expect(sheet.getByText('Added · My tutor')).toBeTruthy()
+  expect(sheet.getByText('Installed')).toBeTruthy()
   expect(sheet.getByText('Community')).toBeTruthy()
   expect(sheet.queryByRole('note')).toBeNull()
   cleanup()
@@ -590,7 +588,6 @@ it('uses a friendly name for a separate copy and routes chat and settings to tha
   const settings = () => sheet.getByRole('link', { name: 'Agent settings' }).getAttribute('href')
   expect(settings()).toBe('/settings?agentProfile=daily-newspaper&connection=office')
   fireEvent.click(sheet.getByRole('button', { name: 'Add another copy' }))
-  expect(sheet.getByText('This device')).toBeTruthy()
   const dialog = within(await screen.findByRole('dialog', { name: 'Name already in use' }))
   fireEvent.change(dialog.getByLabelText('Agent name'), { target: { value: 'Café Morning' } })
   fireEvent.click(dialog.getByRole('button', { name: 'Add agent' }))
@@ -658,7 +655,7 @@ it('shows no starters on a recalled copy, and those of the copy that is picked',
   expect(await sheet.findByText('Security problem')).toBeTruthy()
   expect(sheet.queryByText('Conversation starters')).toBeNull()
   expect(sheet.queryByText(paper.starters[0].label)).toBeNull()
-  expect(sheet.getByRole('button', { name: 'Start chat' })).toBeTruthy()
+  expect(sheet.queryByRole('button', { name: 'Start chat' })).toBeNull()
   await choose('Active')
   expect(await sheet.findByText(paper.starters[0].label)).toBeTruthy()
   expect(sheet.getByRole('button', { name: 'Start chat' })).toBeTruthy()
@@ -671,4 +668,26 @@ it('keeps the drawer open if the chat handoff is superseded', async () => {
   await waitFor(() => expect(api.chat).toHaveBeenCalledOnce())
   await waitFor(() => expect(sheet.getByRole<HTMLButtonElement>('button', { name: 'Start chat' }).disabled).toBe(false))
   expect(screen.getByRole('dialog').getAttribute('data-state')).toBe('open')
+})
+it('keeps what Add warned about in view, also after a look at another copy', async () => {
+  const scroll = Element.prototype.scrollIntoView
+  Element.prototype.scrollIntoView = vi.fn()
+  onTestFinished(() => {
+    Element.prototype.scrollIntoView = scroll
+  })
+  api.installed = [{ id: paper.name, name: 'old', display_name: 'Old' }]
+  api.add.mockResolvedValue({ name: 'fresh', warnings: ['Set a model key.'] })
+  const sheet = await details()
+  fireEvent.click(sheet.getByRole('button', { name: 'Add another copy' }))
+  fireEvent.click(within(await screen.findByRole('dialog', { name: 'Name already in use' })).getByText('Add agent'))
+  await sheet.findByText('Set a model key.')
+  await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull())
+  for (const [name, shown] of [
+    ['Old', false],
+    [/^Daily Newspaper/, true]
+  ] as const) {
+    fireEvent.keyDown(sheet.getByRole('combobox', { name: 'Your copy' }), { key: 'ArrowDown' })
+    fireEvent.click(await screen.findByRole('option', { name }))
+    await waitFor(() => expect(Boolean(sheet.queryByText('Set a model key.'))).toBe(shown))
+  }
 })

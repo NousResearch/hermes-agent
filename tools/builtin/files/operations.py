@@ -1384,7 +1384,12 @@ class ShellFileOperations(FileOperations):
         if is_binary:
             return self._read_binary_file(path, offset, limit, file_size, sample_bytes)
 
-        # 4*max+1 bytes: ``cut -b`` can split a multibyte codepoint; the char clamp still fires.
+        # Clamp each line to a byte budget IN THE SHELL so a 400MB single-line file
+        # never crosses the exec transport. 4*max+1 BYTES (not max+1): ``cut -b`` can
+        # split a multibyte codepoint, and a tighter byte clamp would yield fewer
+        # CHARS than max so the Python clamp in _add_line_numbers would never fire
+        # (silent truncation). UTF-8 codepoints are ≤4 bytes, so every over-long
+        # line still trips the char clamp, which also drops a boundary-split U+FFFD.
         from tools.results import get_max_line_length
         line_clamp_bytes = 4 * get_max_line_length() + 1 + CONTEXT_CHARS
         end_line = offset + limit - 1
@@ -1399,10 +1404,16 @@ class ShellFileOperations(FileOperations):
     def _assemble_read_result(self, read_output: str, *, offset: int, end_line: int,
                               total_lines: int, file_size: Optional[int],
                               file_ends_with_newline: Optional[bool]) -> ReadResult:
-        """Turn a raw ``sed | cut`` page into the final ``ReadResult``."""
+        """Turn a raw ``sed | cut`` page into the final ``ReadResult``. Shared by every
+        read path so the BOM strip, pagination hint, ``cut`` newline-artifact fix and
+        the ambiguous-silence guards never drift apart. ``file_ends_with_newline`` is
+        None when the caller could not tell (artifact left alone, as before).
+        ``file_size`` is None when the backend gave no usable size."""
         read_output = _strip_terminal_fence_leaks(read_output)
         total_lines = line_count(total_lines, file_size, file_ends_with_newline, read_output)
-        # Empty page: empty file, past EOF, or a lost reply. Fence noise is stripped first.
+        # Empty content is indistinguishable from a broken tool: name the dead end. Fence noise is
+        # stripped first. A page is empty for an empty file, an offset past the end, or a lost reply
+        # (``sed`` failing is hidden behind ``cut``'s exit status).
         if not read_output and not offset > total_lines > 0:
             if file_size == 0 and total_lines == 0:
                 return ReadResult(content="", total_lines=0, file_size=0, hint="File is empty (0 bytes).")
@@ -1414,7 +1425,8 @@ class ShellFileOperations(FileOperations):
         if truncated:
             hint = f"Use offset={end_line + 1} to continue reading (showing {offset}-{end_line} of {total_lines} lines)"
 
-        # GNU ``cut`` adds a newline the file did not have; strip that artifact.
+        # ``cut`` always newline-terminates, so a file without a trailing newline
+        # would grow a phantom empty last line; strip it when the last byte says so.
         if not truncated and read_output.endswith('\n') and file_ends_with_newline is False:
             read_output = read_output[:-1]
 

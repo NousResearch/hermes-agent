@@ -12,7 +12,9 @@ def newline_flag(reply: str) -> Optional[bool]:
 
 def line_count(newlines: int, file_size: Optional[int], ends_with_newline: Optional[bool],
                page: str = "") -> int:
-    """``wc -l`` plus one when a nonempty file does not end with a newline (#3907)."""
+    """Lines in a file with ``newlines`` newline characters: a last line without one adds a line (#3907).
+    "The last byte is not a newline" is also what ``tail | wc -l`` says about no bytes at all, so that
+    line needs proof that the file has content."""
     has_content = bool(newlines or file_size or page)
     return newlines + (1 if has_content and ends_with_newline is False else 0)
 
@@ -20,7 +22,9 @@ def line_count(newlines: int, file_size: Optional[int], ends_with_newline: Optio
 def page_is_short(page: str, offset: int, end_line: int, known_lines: int,
                   file_ends_with_newline: Optional[bool] = None,
                   cut_adds_newline: Optional[bool] = True) -> bool:
-    """Whether a ``sed | cut`` page is missing lines. BSD ``cut`` may omit the last newline."""
+    """Whether a raw ``sed | cut`` page lacks lines the file is known to have. GNU ``cut`` ends every
+    line with a newline, the file's unterminated last one included, so a page that ends mid-line was
+    torn unless BSD ``cut`` omitted that last newline."""
     expected = min(known_lines, end_line) - offset + 1
     newlines = page.count("\n")
     tail = _strip_terminal_fence_leaks(page[page.rfind("\n") + 1:])
@@ -67,7 +71,9 @@ def sequential_page(ops, escaped_path: str, offset: int, end_line: int,
     except ValueError:
         return "", 0, None, incomplete_read_error("the line count was lost")
 
-    # Last-byte probe only when the page can include the file's unterminated last line.
+    # Only the page reaching the file's final line can carry the ``cut`` newline
+    # artifact (see _assemble_read_result); probe the last byte just for that case. It also tells
+    # whether an empty or torn page lacks an unterminated last line. An empty file has no last byte.
     file_ends_with_newline: Optional[bool] = None
     if total_lines <= end_line and (file_size or total_lines or read_output):
         tail_result = ops._exec(f"tail -c 1 {escaped_path} | wc -l")

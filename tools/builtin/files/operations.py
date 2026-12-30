@@ -32,11 +32,11 @@ from tools.builtin.files.binary import has_binary_extension, is_columnar_data
 from agent.file_safety import get_write_denied_error
 from agent.redaction.cut import CONTEXT_CHARS, CUT_LINE_MARK
 from tools.builtin.files.models import (
-    ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult, past_eof_note,
+    IMAGE_EXTENSIONS, ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult, past_eof_note,
     _UTF8_BOM, _decode_utf16_bom, _detect_line_ending, _has_bom, _normalize_line_endings,
     _strip_bom, _strip_terminal_fence_leaks, _utf16_bom_encoding, filename_match_key, normalize_read_pagination,
     page_chunks, settle_tail, similar_names, skip_dense_prefix, tail_offset, tail_start)
-from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC_EXTS
+from tools.builtin.files.lint import LINTERS_INPROC, Linter, syntax_refusal
 from tools.builtin.files.search import Searcher, _bundled_rg
 from tools.builtin.files.utf16 import read_page_snippet
 from tools.builtin.files.v4a import OperationType, apply_v4a_operations, parse_v4a_patch
@@ -156,9 +156,6 @@ class FileOperations(ABC):
 
 
 # --- Shell-based implementation ----------------------------------------------
-
-# Image extensions (subset of binary that we can return as base64)
-IMAGE_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico'}
 
 # Echoed by the size probe when the path exists but is not a regular file.
 # `wc -c` prints only digits, so this can never collide with a real size.
@@ -1612,7 +1609,9 @@ class ShellFileOperations(FileOperations):
                 return WriteResult(error=denied)
         src = self._expand_path(src)
         dst = self._expand_path(dst)
-        result = self._exec(f"mv {self._escape_shell_arg(src)} {self._escape_shell_arg(dst)}")
+        parent = os.path.dirname(dst)  # created as write_file does, or a patch fails after its Delete has run
+        ensure = f"mkdir -p {self._escape_shell_arg(parent)} && " if parent else ""
+        result = self._exec(f"{ensure}mv {self._escape_shell_arg(src)} {self._escape_shell_arg(dst)}")
         if result.exit_code != 0:
             return WriteResult(error=f"Failed to move {src} -> {dst}: {result.stdout}")
         return WriteResult()
@@ -1634,23 +1633,6 @@ class ShellFileOperations(FileOperations):
                 f"surrogate character ({m.group(0)!r}) that cannot be "
                 "encoded as UTF-8. The file was NOT created or modified."))
         return None
-
-    @staticmethod
-    def _fail_closed_syntax_error(path: str, ext: str, content: str) -> Optional[WriteResult]:
-        """Fail-closed pre-write gate for ``_FAIL_CLOSED_INPROC_EXTS`` (JSON/YAML/TOML):
-        a structured-format write that doesn't parse is a corrupt write, so refuse
-        before any bytes touch disk. Checked against the RAW content, before the
-        BOM/CRLF shims (post-shim linting would false-positive on a BOM-marked file)."""
-        linter = LINTERS_INPROC.get(ext) if ext in _FAIL_CLOSED_INPROC_EXTS else None
-        if linter is None:
-            return None
-        ok, err = linter(content)
-        if ok or err == "__SKIP__":
-            return None
-        return WriteResult(error=(
-            f"Refusing to write '{path}': candidate content fails "
-            f"{ext} syntax validation ({err}). The file was "
-            "NOT created or modified. Fix the content and retry."))
 
     def _write_probe_cmd(self, path: str, sentinel: str, body: Optional[str]) -> str:
         """One shell command for the on-disk questions ``write_file`` asks. Two
@@ -1823,9 +1805,8 @@ class ShellFileOperations(FileOperations):
         if refused is not None:
             return refused
         ext = os.path.splitext(path)[1].lower()
-        refused = self._fail_closed_syntax_error(path, ext, content)
-        if refused is not None:
-            return refused
+        if (malformed := syntax_refusal(path, content)) is not None:
+            return WriteResult(error=malformed)
 
         # Pre-content is read only for extensions in the UNION of in-process lint and
         # LSP coverage (keeps the hot path fast for binaries).

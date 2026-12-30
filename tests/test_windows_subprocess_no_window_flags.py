@@ -587,7 +587,7 @@ def test_cached_nvidia_gpu_query_hides_console_window_and_caches(monkeypatch):
 
     def fake_run(cmd, **kwargs):
         captured.append((list(cmd), kwargs))
-        return _Completed(stdout="8192, 4096, NVIDIA GeForce RTX 4060 Ti, 0x250410DE, 4096, 12\n", returncode=0)
+        return _Completed(stdout="8192, 4096, NVIDIA GeForce RTX 4060 Ti, 0x250410DE, 4096, 12, 0, GPU-4060ti-uuid\n", returncode=0)
 
     monkeypatch.setattr(hardware, "_gpu_query_cache", None)
     monkeypatch.setattr(hardware, "_nvidia_smi_path", lambda: r"C:\Windows\System32\nvidia-smi.exe")
@@ -624,3 +624,49 @@ def test_cached_nvidia_gpu_query_failure_is_cached(monkeypatch):
     assert hardware._nvidia_vram() is None
     assert hardware._cached_nvidia_gpu_query() is None  # TTL hit, no second spawn
     assert len(captured) == 1, captured
+
+
+@pytest.mark.platforms("windows")
+def test_owned_spawn_combines_hidden_console_and_create_suspended(monkeypatch):
+    """The router spawn passes windows_hide_flags() (CREATE_NO_WINDOW) and
+    spawn_server's owned path ORs CREATE_SUSPENDED on top before assigning the
+    job; both bits must reach Popen — losing either flashes a console window or
+    lets the router escape its containment job before the resume."""
+    import hermes_cli._subprocess_compat as subprocess_compat
+    from hermes_cli.local_runtime import processes
+
+    _patch_hide_flags(monkeypatch)
+    captured = []
+
+    class _FakeProc:
+        pid = 4242
+
+    def fake_popen(cmd, **kwargs):
+        captured.append((list(cmd), kwargs))
+        return _FakeProc()
+
+    class _FakeJob:
+        def __init__(self):
+            self.assigned = False
+
+        def assign(self, proc):
+            self.assigned = True
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(processes.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(processes, "_WindowsJob", _FakeJob)
+    monkeypatch.setattr(processes, "psutil", SimpleNamespace(
+        Process=lambda pid: SimpleNamespace(resume=lambda: None)))
+
+    _proc, job = processes.spawn_server(
+        ["llama-server.exe"], owned=True,
+        creationflags=subprocess_compat.windows_hide_flags())
+
+    spawns = _spawns(captured, "llama-server.exe")
+    assert len(spawns) == 1, captured
+    flags = spawns[0][1]["creationflags"]
+    assert flags & _CREATE_NO_WINDOW, flags
+    assert flags & 0x00000004, flags  # CREATE_SUSPENDED
+    assert job.assigned

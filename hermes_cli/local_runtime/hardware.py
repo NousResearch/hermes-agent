@@ -235,6 +235,33 @@ _gpu_query_cache: tuple[float, dict | None] | None = None
 _GPU_QUERY_TTL_S = 4.0
 
 
+def _visible_gpu_filter() -> tuple[set[int], set[str]] | None:
+    """Devices the managed engine can actually use, from ``CUDA_VISIBLE_DEVICES``.
+
+    The server child inherits that variable untouched (see ``server_child_env``), so
+    nvidia-smi rows for hidden cards must not budget memory the engine cannot allocate.
+    Returns ``(indices, uuids)`` of the exposed devices, or ``None`` for "all" (unset /
+    empty / ``all``). ``none`` exposes no card: an empty pair, which drops every row and
+    restores the RAM-backed path. Unrecognised tokens are ignored, and a value with no
+    recognisable token fails open to ``None`` — hiding a usable card would be worse
+    than over-budgeting one.
+    """
+    raw = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
+    if not raw or raw.lower() == "all":
+        return None
+    if raw.lower() == "none":
+        return set(), set()
+    indices: set[int] = set()
+    uuids: set[str] = set()
+    for token in raw.split(","):
+        token = token.strip()
+        if token.isdigit():
+            indices.add(int(token))
+        elif token.startswith("GPU-"):
+            uuids.add(token)
+    return (indices, uuids) if indices or uuids else None
+
+
 def _cached_nvidia_gpu_query(ttl_s: float = _GPU_QUERY_TTL_S) -> dict | None:
     """One nvidia-smi read shared by the budget probe and the hardware endpoint.
 
@@ -255,7 +282,7 @@ def _cached_nvidia_gpu_query(ttl_s: float = _GPU_QUERY_TTL_S) -> dict | None:
     from hermes_cli._subprocess_compat import windows_hide_flags
     with suppress(OSError, ValueError, subprocess.TimeoutExpired):
         out = subprocess.run(
-            [exe, "--query-gpu=memory.total,memory.free,name,pci.device_id,memory.used,utilization.gpu",
+            [exe, "--query-gpu=memory.total,memory.free,name,pci.device_id,memory.used,utilization.gpu,index,uuid",
              "--format=csv,noheader,nounits"],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
             creationflags=windows_hide_flags(), check=False)
@@ -270,14 +297,25 @@ def _cached_nvidia_gpu_query(ttl_s: float = _GPU_QUERY_TTL_S) -> dict | None:
         # card reporting N/A used contributes 0 — cosmetic, used is display-only). The free sum
         # assumes llama.cpp's default split (proportional to each card's TOTAL memory): a small
         # card with little free can still be the binding constraint — an accepted approximation
-        # until --tensor-split is derived from per-card free memory.
+        # until --tensor-split is derived from per-card free memory. Rows for cards hidden
+        # from the engine (CUDA_VISIBLE_DEVICES) never budget: the server cannot allocate
+        # them, so summing them would grant memory that does not exist for the launch.
+        visible = _visible_gpu_filter()
         total_mib = free_mib = used_mib = 0
         saw_memory = False
         name = raw_id = util = ""
         rows = 0
         for row in csv.reader(out.stdout.strip().splitlines(), skipinitialspace=True):
-            if len(row) < 6:
+            if len(row) < 8:
                 continue
+            if visible is not None:
+                indices, uuids = visible
+                try:
+                    idx = int(row[6])
+                except ValueError:
+                    idx = -1
+                if idx not in indices and row[7].strip() not in uuids:
+                    continue
             rows += 1
             if rows == 1:
                 name, raw_id, util = row[2], row[3], row[5]

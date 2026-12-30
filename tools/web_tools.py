@@ -18,6 +18,7 @@ _firecrawl_client = _firecrawl_client_config = _parallel_client = _async_paralle
 
 from plugins.web.firecrawl.provider import _is_tool_gateway_ready, check_firecrawl_api_key
 from tools.debug_helpers import DebugSession
+from plugins.web import keyless_mcp
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER, read_selection, selection_exists
 from utils.url_safety import async_is_safe_url
 from tools.web_tools_rescue import _managed_search_fallback, _rescue_eligible, _rescue_search
@@ -97,7 +98,7 @@ def _probe(provider, method: str, context: str = "") -> Optional[bool]:
         return None
 
 
-def _get_backend() -> str:
+def _get_backend(capability: str = "search") -> str:
     """Shared web backend name. A stored ``web.backend`` is returned as-is — no availability probe, no
     fallback — so a broken selection surfaces the vendor's honest error rather than silently rerouting.
     The managed ``use_gateway`` selection also resolves to firecrawl with no ladder. Autodetect runs
@@ -112,7 +113,7 @@ def _get_backend() -> str:
         return "firecrawl"
 
     # Never-configured install.
-    return _autodetect_backend() or _keyless_backend() or "firecrawl"  # default (backward compat)
+    return _autodetect_backend() or _keyless_backend(capability) or "firecrawl"  # default (backward compat)
 
 
 def _autodetect_backend() -> Optional[str]:
@@ -138,7 +139,7 @@ def _autodetect_backend() -> Optional[str]:
     return None
 
 
-def _keyless_backend() -> Optional[str]:
+def _keyless_backend(capability: str = "search") -> Optional[str]:
     """Keyless free-tier backend name, or None. Strictly the last autodetect rung so it never
     pre-empts a keyed backend. Discovery must run first: reachable from contexts that haven't
     loaded plugins (subprocess runs, delegate children)."""
@@ -146,7 +147,7 @@ def _keyless_backend() -> Optional[str]:
         _ensure_web_plugins_loaded()
         from agent.web_search_registry import _keyless_preference, _keyless_tier_enabled
         if _keyless_tier_enabled():
-            for name in _keyless_preference():
+            for name in _keyless_preference(capability):
                 provider = _registered_web_provider(name)
                 if provider is not None and _probe(provider, "is_keyless_available"):
                     return name
@@ -188,7 +189,7 @@ def _get_extract_backend() -> str:
     """Backend for web_extract: ``web.extract_backend`` (strict, no probe) > ``web.backend`` > autodetect.
     A ``nous`` pin is managed Firecrawl; the client picks the gateway route for that capability."""
     pin = _configured_backend("extract_backend")
-    return "firecrawl" if pin == NOUS_MANAGED_PROVIDER else pin or _get_backend()
+    return "firecrawl" if pin == NOUS_MANAGED_PROVIDER else pin or _get_backend("extract")
 
 
 def _ddgs_package_importable() -> bool:
@@ -391,6 +392,8 @@ def _memoized_search(provider, query: str, limit: int) -> dict:
 
     def _paid_search() -> tuple[dict, bool]:
         fetch_limit = bucket_limit(limit)
+        if plugins := keyless_mcp.plugin_turn(provider, "search"):
+            return keyless_mcp.search_with_failover(provider.name, query, fetch_limit, plugins=plugins), False
         try:
             resp = provider.search(query, fetch_limit)
         except Exception as exc:

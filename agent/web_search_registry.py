@@ -69,15 +69,38 @@ _LEGACY_PREFERENCE = ("firecrawl", "parallel", "tavily", "perplexity", "exa", "s
 _KEYLESS_PREFERENCE = ("exa", "parallel", "firecrawl", "keenable")
 
 
-def _keyless_preference() -> tuple:
+def _keyless_plugins(capability: str) -> dict[str, WebSearchProvider]:
+    """An ephemeral snapshot of anonymous providers in the active profile.
+
+    Never call a plugin's normal entry point on the free tier if it would use
+    credentials. Bundled opt-in providers (e.g. Tavily) retain their own policy.
+    """
+    from plugins.web.keyless_mcp import provider_tier
+
+    candidates = {}
+    for name, provider in _registry.merged().items():
+        if name in _LEGACY_PREFERENCE or name in _KEYLESS_PREFERENCE:
+            continue
+        try:
+            capable = provider.supports_search if capability == "search" else provider.supports_extract
+            if (capable() and provider.is_keyless_available() and provider.is_available() is False
+                    and provider_tier(name) != "paid"):
+                candidates[name] = provider
+        except Exception:
+            logger.debug("Skipping web plugin %s during keyless discovery", name, exc_info=True)
+    return candidates
+
+
+def _keyless_preference(capability: str = "search") -> tuple:
     """Keyless walk order, starting at the ring cursor in
     :mod:`plugins.web.keyless_mcp` so resolution and dispatch agree on which
     vendor a fresh install starts at; the rest follow in ring order."""
     try:
         from plugins.web.keyless_mcp import _KEYLESS_RING, _ring_cursor
 
-        start = _ring_cursor % len(_KEYLESS_RING)
-        return tuple(_KEYLESS_RING[start:] + _KEYLESS_RING[:start])
+        ring = _KEYLESS_RING + tuple(_keyless_plugins(capability))
+        start = _ring_cursor % len(ring)
+        return ring[start:] + ring[:start]
     except Exception as exc:
         logger.debug("keyless ring order unavailable: %s", exc)
     return _KEYLESS_PREFERENCE
@@ -129,7 +152,7 @@ def _resolve(configured: Optional[str], *, capability: str) -> Optional[WebSearc
     # reachable solely when the legacy walk found nothing, never pre-empting a
     # keyed setup. Disabled via ``web.keyless_fallback: false``.
     if _keyless_tier_enabled():
-        for name in _keyless_preference():
+        for name in _keyless_preference(capability):
             provider = snapshot.get(name)
             if provider is None or not _capable(provider):
                 continue

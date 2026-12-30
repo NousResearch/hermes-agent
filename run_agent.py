@@ -191,7 +191,11 @@ def _flush_memory_manager_session(agent: Any, messages: Optional[list]) -> None:
 
 def _notify_context_engine_session_end(agent: Any, messages: Optional[list]) -> None:
     """Tell the context engine the session ended (flush DAG, close DBs) at the same lifecycle moment as the
-    memory manager, so per-session engine state never leaks into the next session."""
+    memory manager, so per-session engine state never leaks into the next session. A helper that borrows a live
+    session (``_borrows_session``) ends nothing: the chat goes on. ``_end_session_on_close`` can't tell the two
+    apart, because gateway shutdown clears it on real agents, too."""
+    if getattr(agent, "_borrows_session", False) is True:
+        return
     engine = getattr(agent, "context_compressor", None)
     if engine:
         _quietly(lambda: engine.on_session_end(agent.session_id or "", messages or []))

@@ -2,6 +2,7 @@
 end-of-session teardown (``shutdown_memory_provider`` / ``close``)."""
 
 import threading
+from unittest.mock import Mock
 
 import pytest
 
@@ -119,16 +120,24 @@ class TestAgentCacheMemoryLifecycle:
             releaser.join(timeout=5)
         assert events == ["shutdown"]
 
-    def test_gateway_soft_evict_commits_memory_before_provider_shutdown(self):
+    @pytest.mark.parametrize("boundary", [False, True], ids=["idle", "boundary"])
+    def test_gateway_soft_evict_commits_memory_before_provider_shutdown(self, boundary):
         """The sweep eviction path must run end-of-session extraction BEFORE release_clients()
         shuts the providers down (a shut-down provider can no longer commit)."""
         events = []
         agent, provider = self._agent_with_writer_provider("mem-commit-order-test", events)
+        agent.context_compressor = Mock()
+        messages = [{"role": "user", "content": "hi"}]
+        agent._session_messages = list(messages)
         runner = _make_runner()
         try:
-            runner._commit_then_release_soft(agent, "agent:main:telegram:dm:1")
+            runner._commit_then_release_soft(agent, "agent:main:telegram:dm:1", boundary=boundary)
             assert events == ["on_session_end", "shutdown"]
             assert not provider.writer.is_alive()
+            if boundary:
+                agent.context_compressor.on_session_end.assert_called_once_with(agent.session_id, messages)
+            else:
+                agent.context_compressor.on_session_end.assert_not_called()
         finally:
             agent.close()
 

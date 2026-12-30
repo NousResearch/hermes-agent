@@ -92,6 +92,7 @@ def cold_review_parent(runner, source, session_key, session_id):
             # The reviewer reads the transcript excerpt; this agent never runs a turn of its own.
             skip_memory=True)
         agent._end_session_on_close = False
+        agent._borrows_session = True
         try:
             yield agent
         finally:

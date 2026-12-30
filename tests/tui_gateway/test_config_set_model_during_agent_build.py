@@ -35,7 +35,6 @@ def test_pick_with_provider_waits_for_inflight_agent_build(monkeypatch):
         order.append("await")
         sess["agent"] = object()  # the build lands while the handler waits
         sess["agent_ready"].set()
-        return None
 
     def _apply(sid, sess, raw, **kw):
         order.append(("apply", sess["agent"] is not None))

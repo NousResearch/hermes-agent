@@ -25,6 +25,17 @@ from approval.detection.shell_commands import read_shell
     "ssh host \"cat <<'EOF' | docker exec -i app sh\nfind . -exec sudo rm {} +\nEOF\"",
     "ssh host \"cat > d <<'EOF'\nfind . -exec sudo rm {} +\nEOF\nmv d e.sh; bash e.sh\"",
     "ssh host \"cat > n <<'EOF'\nit's\nEOF\nfind . -exec sudo rm {} +\"",
+    # The shell runs `$(...)` and backticks of a body with an unquoted marker before any program reads it.
+    "cat <<EOF\n$(find . -exec sudo rm {} +)\nEOF",
+    "cat <<-EOF\n\tdon't `find . -exec sudo rm {} +` or `date -n`\n\tEOF",
+    "cat <<EOF\n$((1 + $(find . -exec sudo rm {} +)))\nEOF",
+    "cat <<EOF\n$( (cd app; ls)\nfind . -exec sudo rm {} +\n)\nEOF",
+    "cat <<EOF\n$(echo \"$(find . -exec sudo rm {} +)\")\nEOF",
+    "cat <<'A' <<B\nplain\nA\n$(find . -exec sudo rm {} +)\nB",
+    "ssh host 'cat > notes.md' <<EOF\n$(find . -exec sudo rm {} +)\nEOF",
+    "ssh host \"cat > notes.md <<'EOF'\n$(find . -exec sudo rm {} +)\nEOF\"",  # double quotes: expanded here, before the marker is read
+    "git commit -m \"$(cat <<EOF\n$(find . -exec sudo rm {} +)\nEOF\n)\"",
+    "cat <<EOF\n$(echo it's)\nEOF\nfind . -exec sudo rm {} +",
 ])
 def test_a_wrapped_rm_in_any_action_asks_under_the_bare_spellings_key(command):
     assert detect_dangerous_command(command)[1] == detect_dangerous_command(r"find . -exec rm {} \;")[1]
@@ -59,6 +70,11 @@ def test_a_heredoc_a_carried_shell_runs_still_asks(command):
     "ssh host \"cat > notes.md <<'EOF'\nfind . -exec sudo rm {} +\nEOF\"",
     "ssh host \"cd app && git commit -F - <<'EOF'\nfind . -exec sudo rm {} +\nEOF\"",
     "su -c \"cat > notes.md <<'EOF'\nfind . -exec sudo rm {} +\nEOF\" app",
+    "cat <<'EOF'\n$(find . -exec sudo rm {} +)\nEOF",
+    "cat <<\\EOF\n`find . -exec sudo rm {} +`\nEOF",
+    "cat <<EOF\n\\$(find . -exec sudo rm {} +) \\`find . -exec sudo rm {} +\\` $((1+2))\nEOF",
+    "git commit -F - <<EOF\ndon't run\nfind . -exec sudo rm {} +\nbuilt $(git rev-parse HEAD) on `date`\nEOF",
+    "cat <<EOF\n$(cat <<'X'\n$(find . -exec sudo rm {} +)\nX\n)\nEOF",
 ])
 def test_searches_that_delete_nothing_do_not_ask(command):
     assert detect_dangerous_command(command)[0] is False

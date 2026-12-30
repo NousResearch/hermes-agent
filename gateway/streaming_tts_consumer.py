@@ -59,8 +59,12 @@ class StreamingTTSConsumer:
     partial = property(lambda self: self._partial)  # some audio audible before a failure/drop
     audible = property(lambda self: bool(self._handle and self._handle.audible))  # PCM written
     dropped = property(lambda self: self._dropped)  # queue saturation dropped >= 1 clause
-    suppress_whole_file = property(lambda self: self._suppress_whole_file)  # skip whole-file TTS
     done = property(lambda self: self._task is not None and self._task.done())  # drain task ended
+
+    @property
+    def suppress_whole_file(self) -> bool:
+        """Don't send a second copy while the first upload awaits an acknowledgement."""
+        return self._suppress_whole_file or bool(self._handle and self._handle.delivery_pending)
 
     def _enqueue_clauses(self, clauses, full_msg: str, *, log_errors: bool) -> None:
         try:
@@ -196,7 +200,9 @@ class StreamingTTSConsumer:
         while True:
             # next() runs in a thread so a blocking provider never stalls the loop.
             chunk = await asyncio.to_thread(next, iterator, _DONE)
-            if chunk is _DONE or self._aborted or (self._handle is not None and self._handle.aborted):
+            if chunk is _DONE:
+                break
+            if self._aborted or (self._handle is not None and self._handle.aborted):
                 return
             if not chunk:
                 continue
@@ -207,8 +213,16 @@ class StreamingTTSConsumer:
                 raise _HandleDeclined()
             was_audible = handle.audible
             await self._adapter.write_streaming_tts(handle, chunk)
-            if not was_audible:
+            if not was_audible and not handle.defer_audible_until_flush:
                 handle.audible = self._suppress_whole_file = True
+        # A file/message sink can now deliver one complete clause instead of waiting
+        # for the entire turn. Continuous voice adapters keep the default no-op.
+        if self._handle is not None and not self._aborted:
+            flush: Any = getattr(self._adapter, "flush_streaming_tts", None)
+            if callable(flush):
+                await flush(self._handle)
+            if self._handle.audible:
+                self._suppress_whole_file = True
 
     async def _safe_abort(self, reason: str) -> None:
         """Abort the adapter stream, swallowing errors (idempotent)."""

@@ -112,7 +112,13 @@ streaming-audio seam. Adapters opt in by overriding, on
 - `begin_streaming_tts / write_streaming_tts / finish_streaming_tts /
   abort_streaming_tts`
 
-All default to unsupported/no-op, so existing adapters are untouched. When a
-turn's streaming audio completes, the whole-file auto-TTS reply for that turn
-is suppressed (no double playback); when streaming fails before any audio was
-audible, the gateway falls back to the legacy whole-file voice reply.
+Buffered adapters can also implement `flush_streaming_tts(handle)`. The consumer
+calls this optional hook after each spoken clause. Telegram sets
+`defer_audible_until_flush=True` and sends each clause as an Ogg/Opus voice
+message before synthesizing the next one.
+
+The gateway can fall back to a whole-file voice reply if the first upload
+definitely failed. It suppresses this fallback while `delivery_pending` is true,
+after a successful delivery, or if an acknowledgement was lost. This prevents a
+slow first upload from producing two copies when the gateway reaches its drain
+timeout. Continuous audio adapters keep their existing behavior.

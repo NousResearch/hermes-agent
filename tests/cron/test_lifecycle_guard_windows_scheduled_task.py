@@ -47,6 +47,8 @@ from cron.lifecycle_guard import contains_gateway_lifecycle_command
     "(Get-ScheduledTask -TaskName Hermes_Gateway) | Unregister-ScheduledTask -Confirm:$false",
     "Get-ScheduledTask -TaskName Hermes_Gateway* | ForEach-Object { Stop-ScheduledTask -InputObject $_ }",
     "Stop-ScheduledTask -InputObject (Get-ScheduledTask -TaskName Hermes_Gateway)",
+    # ...of a profile whose own name ends in the label
+    "Get-ScheduledTask -TaskName Hermes_Gateway_backup_hermes_gateway | Stop-ScheduledTask",
     # ...over several lines, and as a later statement of a block
     "Get-ScheduledTask -TaskName Hermes_Gateway |\n  Where-Object { $_.State -eq 'Running' } |\n  Stop-ScheduledTask",
     "Get-ScheduledTask -TaskName Hermes_Gateway |\r\n  Where-Object State -eq Running |\r\n  Stop-ScheduledTask",

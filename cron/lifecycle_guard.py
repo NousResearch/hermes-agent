@@ -95,7 +95,7 @@ _GATEWAY_LIFECYCLE_PATTERN = re.compile(
     r"|(?:\bschtasks\b(?=[^\n;|&)]*\bhermes[_.\-]?gateway)"
     r"(?:[^\n;|&)]*/(?:end|delete)\b|(?=[^\n;|&)]*/change\b)[^\n;|&)]*/disable\b))"
     r"|(?:\b(?:stop|unregister|disable)-scheduledtask\b[^\n;|&)]*\bhermes[_.\-]?gateway)"
-    r"|(?:\bhermes[_.\-]?gateway(?:(?!hermes[_.\-]?gateway)[^\n;&]|(?<=\|)\r?\n)*"
+    r"|(?:\bhermes[_.\-]?gateway(?:(?!\bhermes[_.\-]?gateway)[^\n;&]|(?<=\|)\r?\n)*"
     r"(?:(?<!\|)[|{]\s*|\{(?:[^{};\n]*+[;\n][ \t]*+)+)(?:stop|unregister|disable)-scheduledtask\b)"
 )
 

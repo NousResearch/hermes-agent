@@ -620,7 +620,7 @@ async def search_sessions(
             # quoted phrases and existing wildcards are kept as-is. The star would hide a closing full stop or backtick.
             prefix_query = " ".join(
                 tok if tok.startswith('"') or tok.endswith("*") else tok + "*"
-                for tok in re.findall(r'"[^"]*"|\S+', q.replace("`", " ").rstrip(". ")))
+                for tok in re.findall(r'"[^"]*"|\S+', q.replace("`", " ").strip().rstrip(". ")))
             # Over-fetch so lineage dedup can still surface `limit` distinct
             # conversations when several hits collapse onto one root.
             matches = store.search.search_messages(

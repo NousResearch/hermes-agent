@@ -69,6 +69,8 @@ def land(tmp_path, monkeypatch):
     names = {"example.com": "93.184.216.34", "intranet.example": "10.0.0.5"}
 
     def getaddrinfo(host, port, *args, **kwargs):
+        if ":" in host:
+            return [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", (host, port or 0, 0, 0))]
         ip = names.get(host) or (host if host.replace(".", "").isdigit() else None)
         if ip is None:
             raise socket.gaierror(socket.EAI_NONAME, "unknown")
@@ -130,7 +132,8 @@ def test_metadata_page_is_withheld_on_the_local_browser_too(land):
     assert "metadata" in result["error"]
 
 
-@pytest.mark.parametrize("url", [PRIVATE, "http://127.0.0.1:8080/", "http://intranet.example/wiki?id=PAGE_CHOSEN"])
+@pytest.mark.parametrize("url", [
+    PRIVATE, "http://127.0.0.1:8080/", "http://[fd12::1]/", "http://intranet.example/wiki?id=PAGE_CHOSEN"])
 def test_private_page_is_withheld_on_a_cloud_browser(land, cloud, url):
     result = land(url)
     assert _withheld(result)
@@ -195,6 +198,7 @@ def test_local_fallback_beside_a_cloud_provider_follows_the_hybrid_setting(land,
     PUBLIC,
     pytest.param("https://example.com/confirm?t=sk-" + "a1B2" * 12, id="key-shaped"),
     pytest.param("https://user@example.com/", id="userinfo"),
+    pytest.param("http://[2606:4700:4700::1111]/", id="public-ipv6"),
     pytest.param("https://only-the-cloud-resolves.example/", id="no-dns-answer"),
     pytest.param(None, id="no-web-page"),
 ])

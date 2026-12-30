@@ -1130,7 +1130,8 @@ the browser drops.
 
 After the code has run, Hermes asks the browser which page the session's tab ended on. It withholds the
 call's output when that page is a cloud-metadata endpoint, a site on your website blocklist, or a
-private address on a row that refuses private addresses. That catches an address assembled at run time
+private address on a row that refuses private addresses (with hybrid routing also when the cloud browser itself,
+not the sidecar, ended on one). That catches an address assembled at run time
 and a public page that redirects. The code's clicks and submits have already happened by then, and the
 message to the agent says so. Only that last page is checked: a page opened and left again during the call,
 another tab, and requests the code makes itself (`urllib`) are not. The output is returned when the browser does not

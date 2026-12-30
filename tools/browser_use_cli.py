@@ -1137,8 +1137,8 @@ def _landing_refusal(env: dict, *, local_sidecar: bool, local_browser: bool) -> 
     if err is None:
         return None
     logger.warning("browser_exec: output withheld, the page it ended on is refused: %s", err)
-    return (f"{err} The browser ended on that page after the code ran, so the output was withheld. The code's clicks, "
-            "typing and submits already happened: do not repeat them. Open another page to continue.")
+    return (f"{err} The browser ended on that page after the code ran, so the output was withheld. What the code did "
+            "before that (clicks, typing, submits) already happened: do not repeat it. Open another page to continue.")
 
 
 def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT_S,

@@ -30,6 +30,7 @@ from hermes_cli._subprocess_compat import pid_exists_stdlib, process_start_time_
 from gateway.status_lock_dir import unusable_lock_dir, unusable_lock_dir_recovered
 from gateway.status_pid_records import own_start_time
 from gateway.status_taskkill import taskkill_tree
+from gateway.supervisor_unit import initial_runtime_status_state, with_own_supervisor
 from utils import atomic_json_write
 
 if sys.platform == "win32":
@@ -1082,12 +1083,11 @@ def _prepare_runtime_status_update(
     with _runtime_status_state_lock:
         if reload_existing or _runtime_status_state_path != path or _runtime_status_state is None:
             _runtime_status_state_path = path
-            _runtime_status_state = (
-                (_read_json_file(path) if load_existing else None) or _build_runtime_status_record())
+            _runtime_status_state = initial_runtime_status_state(path, load_existing)
         # The module snapshot is only ever reassigned (never mutated in place) and
         # submit() copies again, so the previous snapshot can be handed out as-is.
         previous_payload = _runtime_status_state
-        payload = copy.deepcopy(previous_payload)
+        payload = with_own_supervisor(copy.deepcopy(previous_payload))
         pid, start_time = os.getpid(), own_start_time(_get_process_start_time)
         payload.setdefault("platforms", {})
         if not isinstance(payload["platforms"], dict):

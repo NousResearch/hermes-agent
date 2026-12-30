@@ -1,12 +1,13 @@
-"""Regression tests for /loop slash-command ticks invalidated during authorization (#174339)."""
+"""Regression tests for /loop ticks invalidated during authorization (#174339)."""
 
 import asyncio
-from types import SimpleNamespace
 
 import pytest
 
 from agent import estop
+from gateway.config import Platform
 from gateway.run import GatewayRunner
+from gateway.session import SessionSource
 from hermes_cli.goals import manager as goals_mod
 from hermes_cli.loops import LoopManager, dispatch_loop_command
 
@@ -26,7 +27,7 @@ def _make_runner(dispatched: list[str], auth_hook):
     runner = object.__new__(GatewayRunner)
     runner._running_agents = {}
     runner._loop_route_source = lambda _route, _profile=None: (
-        SimpleNamespace(platform="discord", chat_id="1", thread_id=None),
+        SessionSource(platform=Platform.DISCORD, chat_id="1"),
         "agent:main:discord:dm:1",
     )
 
@@ -37,9 +38,6 @@ def _make_runner(dispatched: list[str], auth_hook):
     runner._delivery_adapter_for = lambda _source: _FakeAdapter()
     runner._loop_queues_behind_busy = lambda _state: False
     runner._prime_revived_route = lambda _adapter, _source: None
-    runner._loop_tick_event = lambda _src, text, claim, sid, quiet: SimpleNamespace(
-        text=text, claim=claim, sid=sid, quiet=quiet
-    )
 
     async def in_executor(fn, *args):
         return fn(*args)
@@ -56,49 +54,13 @@ def _make_runner(dispatched: list[str], auth_hook):
     return runner
 
 
-def _apply_change(change: str, sid: str) -> None:
-    actions = {
-        "none": lambda: None,
-        "stop": lambda: dispatch_loop_command(LoopManager(session_id=sid), "stop"),
-        "replace": lambda: dispatch_loop_command(LoopManager(session_id=sid), "5m /replacement-skill"),
-        "pause": lambda: estop.engage("test pause"),
-    }
-    actions[change]()
-
-
-def _assert_after_state(change: str, after) -> None:
-    assert after is not None
-    checks = {
-        "none": lambda s: s.ticks_fired == 1 and not s.awaiting_response,
-        "stop": lambda s: s.status != "active",
-        "replace": lambda s: s.prompt == "/replacement-skill" and s.ticks_fired == 0 and not s.awaiting_response,
-        "pause": lambda s: (
-            s.status == "active"
-            and s.ticks_fired == 0
-            and not s.awaiting_response
-            and s.next_due_at == s.last_fired_at
-        ),
-    }
-    assert checks[change](after)
-
-
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("change", "expected_dispatched"),
-    [
-        ("none", ["/repro-skill"]),
-        ("stop", []),
-        ("replace", []),
-        ("pause", []),
-    ],
-    ids=["unchanged", "stop", "replace", "pause"],
-)
-async def test_slash_loop_tick_rechecks_claim_and_pause_after_auth_wait(
-    loop_home, change, expected_dispatched
-):
-    sid = f"sid-slash-{change}"
+@pytest.mark.parametrize("prompt", ["/repro-skill", "check status"], ids=["slash", "plain"])
+@pytest.mark.parametrize("change", ["unchanged", "stop", "replace", "pause", "pause_queued"])
+async def test_loop_tick_rechecks_claim_and_pause_after_auth_wait(loop_home, change, prompt):
+    sid = f"sid-{change}"
     mgr = LoopManager(session_id=sid)
-    dispatch_loop_command(mgr, "1m /repro-skill")
+    dispatch_loop_command(mgr, f"1m {prompt}")
     mgr.state.route = {"platform": "discord", "chat_id": "1"}
     mgr.state.next_due_at = 0.0
     mgr._save()
@@ -112,14 +74,45 @@ async def test_slash_loop_tick_rechecks_claim_and_pause_after_auth_wait(
         await release_auth.wait()
         return True
 
+    async def pause_before_execution(fn, *args):
+        estop.engage("paused while executor was queued")
+        return fn(*args)
+
     runner = _make_runner(dispatched, auth_hook)
     state = LoopManager(session_id=sid).state
     task = asyncio.create_task(runner._loop_wakeup_fire_one(sid, state, 1000.0, set()))
     await asyncio.wait_for(auth_entered.wait(), timeout=5.0)
 
-    _apply_change(change, sid)
+    if change == "stop":
+        dispatch_loop_command(LoopManager(session_id=sid), "stop")
+    elif change == "replace":
+        dispatch_loop_command(LoopManager(session_id=sid), "5m /replacement-skill")
+    elif change == "pause":
+        estop.engage("paused during authorization")
+    elif change == "pause_queued":
+        runner._run_in_executor_with_context = pause_before_execution
     release_auth.set()
     await asyncio.wait_for(task, timeout=5.0)
 
-    assert dispatched == expected_dispatched
-    _assert_after_state(change, LoopManager(session_id=sid).state)
+    after = LoopManager(session_id=sid).state
+    assert after is not None
+    if change == "unchanged":
+        assert after.ticks_fired == 1
+        if prompt.startswith("/"):
+            assert dispatched == [prompt]
+            assert not after.awaiting_response
+        else:
+            assert len(dispatched) == 1 and prompt in dispatched[0]
+            assert after.awaiting_response and after.queued_turn
+        return
+
+    assert dispatched == []
+    if change == "stop":
+        assert after.status != "active"
+    elif change == "replace":
+        assert after.prompt == "/replacement-skill"
+        assert after.ticks_fired == 0 and not after.awaiting_response
+    else:
+        assert after.status == "active"
+        assert after.ticks_fired == 0 and not after.awaiting_response
+        assert after.next_due_at == after.last_fired_at

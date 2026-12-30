@@ -164,19 +164,22 @@ class PluginChoice:
     enabled: frozenset = frozenset()
     disabled: frozenset = frozenset()
 
-    def is_disabled(self, plugin_dir: Path, name: str) -> bool:
+    @staticmethod
+    def _spellings(plugin_dir: Optional[Path], name: str) -> set[str]:
+        """Every name the plugin lists may use; a pip plugin without a package directory has only its own."""
+        from pm.plugins_state import plugin_spellings
+
+        return {name} if plugin_dir is None else plugin_spellings(plugin_dir, name)
+
+    def is_disabled(self, plugin_dir: Optional[Path], name: str) -> bool:
         """Whether ``plugins.disabled`` lists the plugin under any spelling the plugin commands write:
         the provider name, its directory name or its manifest ``name:`` (read without importing)."""
-        from pm.plugins_state import plugin_spellings
+        return bool(self.disabled and self._spellings(plugin_dir, name) & self.disabled)
 
-        return bool(self.disabled and plugin_spellings(plugin_dir, name) & self.disabled)
-
-    def allows_import(self, plugin_dir: Path, name: str) -> bool:
+    def allows_import(self, plugin_dir: Optional[Path], name: str) -> bool:
         """A user plugin's code may run for a listing only when it is turned on: selected for this
         category or in ``plugins.enabled``, and not in ``plugins.disabled``."""
-        from pm.plugins_state import plugin_spellings
-
-        spellings = plugin_spellings(plugin_dir, name)
+        spellings = self._spellings(plugin_dir, name)
         if spellings & self.disabled:
             return False
         return name == self.selected or bool(spellings & self.enabled)

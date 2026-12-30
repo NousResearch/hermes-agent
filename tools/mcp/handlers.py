@@ -156,10 +156,10 @@ class _RetryFailed(Exception):
         self.exc = exc
 
 
-def _retry_once(server_name: str, retry_call, op_description: str, what: str, tool_name: Optional[str] = None):
+def _retry_once(server_name: str, retry_call, op_description: str, what: str, call_key: Optional[_models.BreakerCall] = None):
     """Re-run ``retry_call`` after a recovery step. Returns the result when the RPC completed
     (an application error is still the tool's real answer, and still a breaker strike per #10447);
-    raises :class:`_RetryFailed` when the retry raised. *tool_name* keeps a post-retry application
+    raises :class:`_RetryFailed` when the retry raised. *call_key* keeps a post-retry application
     strike scoped to the rejected tool instead of blocking the whole server (#47851)."""
     try:
         result = retry_call()
@@ -168,13 +168,13 @@ def _retry_once(server_name: str, retry_call, op_description: str, what: str, to
     except Exception as retry_exc:
         logger.warning("MCP %s/%s retry after %s failed: %s", server_name, op_description, what, retry_exc)
         raise _RetryFailed(retry_exc) from retry_exc
-    return _record_call_outcome(server_name, result, tool_name=tool_name)
+    return _record_call_outcome(server_name, result, call_key=call_key)
 
 
 def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_call, op_description: str, *,
                                  swallowed_401: Callable[[], bool] = lambda: False,
                                  write_reply_lost: Callable[[BaseException], bool] = lambda _exc: False,
-                                 tool_name: Optional[str] = None):
+                                 call_key: Optional[_models.BreakerCall] = None):
     """OAuth recovery + one retry; None when *exc* is not an auth error. ``handle_401`` decides
     viability; if viable, signal a reconnect (fresh credentials), wait ready, retry once. A sign-in
     failure returns the structured ``needs_reauth`` error so the model stops refreshing; a retry on
@@ -195,7 +195,7 @@ def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_cal
         if reconnected:
             _models._reset_server_error(server_name)
         try:
-            return _retry_once(server_name, retry_call, op_description, "auth recovery", tool_name=tool_name)
+            return _retry_once(server_name, retry_call, op_description, "auth recovery", call_key=call_key)
         except _RetryFailed as failed:
             if write_reply_lost(failed.exc) or (
                     reconnected and not _is_auth_error(failed.exc) and not swallowed_401()):
@@ -263,7 +263,7 @@ def _http_auth_shape(server_name: str) -> Optional[str]:
 def _handle_session_expired_and_retry(server_name: str, exc: BaseException, retry_call, op_description: str,
                                       *, call_may_have_side_effects: bool = False,
                                       swallowed_404: Callable[[], bool] = lambda: False,
-                                      tool_name: Optional[str] = None):
+                                      call_key: Optional[_models.BreakerCall] = None):
     """Transport reconnect + one retry on session expiry; None to fall through. Skips
     ``handle_401``: the token is valid, only the server-side session is stale.
 
@@ -316,12 +316,12 @@ def _handle_session_expired_and_retry(server_name: str, exc: BaseException, retr
         logger.warning("MCP server '%s': reconnect did not ready within 15s after session-expired error; "
                        "falling through to error response.", server_name)
         return None
-    return _retry_once(server_name, retry_call, op_description, "session reconnect", tool_name=tool_name)
+    return _retry_once(server_name, retry_call, op_description, "session reconnect", call_key=call_key)
 
 
 def _handle_stdio_child_exited_and_retry(server_name: str, exc: Exception, retry_call, op_description: str, *,
                                          write_reply_lost: Callable[[BaseException], bool] = lambda _exc: False,
-                                         tool_name: Optional[str] = None):
+                                         call_key: Optional[_models.BreakerCall] = None):
     """Respawn a dead stdio child; retry once only when it was dead before dispatch.
 
     A mid-call exit is ambiguous: the server may have applied a side effect before its
@@ -358,7 +358,7 @@ def _handle_stdio_child_exited_and_retry(server_name: str, exc: Exception, retry
     if not reconnected:
         return _strike(server_name, _STDIO_NO_RESPAWN_MSG.format(s=server_name, t=_models._STDIO_RESPAWN_WAIT_SEC))
     try:
-        return _record_call_outcome(server_name, retry_call(), tool_name=tool_name)
+        return _record_call_outcome(server_name, retry_call(), call_key=call_key)
     except _StdioChildExited as retry_exc:
         logger.warning("MCP server '%s': %s stdio subprocess exited again right after respawn (%s); not retrying "
                        "further.", server_name, op_description, retry_exc)
@@ -443,14 +443,14 @@ def _run_admitted(server_name: str, server: Any, call, tool_timeout: float):
 
 def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float, recoverers,
               on_final_failure: Callable[[BaseException], None], record_outcome: bool = False,
-              tool_name: Optional[str] = None, rejections: Optional[dict] = None,
+              call_key: Optional[_models.BreakerCall] = None, rejections: Optional[dict] = None,
               write_reply_lost: Callable[[BaseException], bool] = lambda _exc: False) -> str:
     """Mark the call started on *server* (doubles may lack ``mark_tool_call``), run coroutine function *call*
     on the MCP loop and, on failure, walk ``recoverers`` (``(server_name, exc, retry_call, op) -> Optional[str]``,
     None = not its kind; order matters). Unrecovered exceptions go through ``on_final_failure`` and become the
     generic call-failed error, or an ``outcome_uncertain`` one when ``write_reply_lost`` says the call was a
     write that was sent and never answered. ``record_outcome`` applies breaker bookkeeping to the FIRST attempt only;
-    ``tool_name`` scopes an application-strike breaker opening to that tool (#47851)."""
+    ``call_key`` scopes an application-strike breaker opening to that call (#178406)."""
     if callable(getattr(server, "mark_tool_call", None)):
         server.mark_tool_call()
 
@@ -467,7 +467,7 @@ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float,
 
     try:
         result = call_once()
-        return _record_call_outcome(server_name, result, tool_name) if record_outcome else result
+        return _record_call_outcome(server_name, result, call_key) if record_outcome else result
     except InterruptedError as exc:
         return interrupted(exc)
     except Exception as exc:
@@ -826,7 +826,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
         error = _trust_gate_check(server_name, tool_name, booked, args)
         if error is not None:
             return error
-        server, error = None, _check_circuit_breaker(server_name, tool_name)
+        call_key = _models.BreakerCall.from_args(tool_name, args)
+        server, error = None, _check_circuit_breaker(server_name, call_key)
         if error is None:
             server, error = _acquire_call_server(server_name, tool_timeout)
         if server is None:
@@ -888,16 +889,16 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             _handle_session_expired_and_retry,
             call_may_have_side_effects=not read_only,
             swallowed_404=partial(_claim_tool_call_404, statuses),
-            tool_name=tool_name,
+            call_key=call_key,
         )
         auth = partial(_handle_auth_error_and_retry, write_reply_lost=_write_reply_lost,
-                       swallowed_401=partial(_claim_tool_call_401, statuses), tool_name=tool_name)
+                       swallowed_401=partial(_claim_tool_call_401, statuses), call_key=call_key)
         try:
             text = _dispatch(
                 server_name, server, op, _call, tool_timeout,
-                (partial(_handle_stdio_child_exited_and_retry, write_reply_lost=_write_reply_lost, tool_name=tool_name),
+                (partial(_handle_stdio_child_exited_and_retry, write_reply_lost=_write_reply_lost, call_key=call_key),
                  partial(_handle_missing_scope, rejections=rejections), auth, session_expired),
-                _on_failure, record_outcome=True, tool_name=tool_name, rejections=rejections,
+                _on_failure, record_outcome=True, call_key=call_key, rejections=rejections,
                 write_reply_lost=_write_reply_lost)
         finally:
             if not reached_server:

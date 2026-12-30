@@ -1,4 +1,4 @@
-"""Rejected MCP calls pause only the tools the server rejected, against a real loopback HTTP server (#47851)."""
+"""A real loopback MCP server pauses repeats of rejected calls (#47851, #178406)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import pytest
 from hermes_constants import hermes_home_key
 from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, call_mcp_tool, reset_mcp_state
 from tests.tools.mcp.fixtures.runtime import multiplex_profiles, scoped_home
+from tools.mcp import models, policy
 from tools.mcp.manager import register_mcp_servers
 from tools.mcp.models import _CIRCUIT_BREAKER_THRESHOLD, rekey_unscoped_connections
 
@@ -31,9 +32,9 @@ def _read(name: str, item_id: str) -> str:
 
 
 def test_http_rejected_tools_pause_alone_while_siblings_answer() -> None:
-    """Rejections (isError) still open the breaker (#10447), but only on the tools the server rejected
+    """Rejections (isError) still open the breaker (#10447), but only on the calls the server rejected
     (#47851): it answered every call, so its other tools stay the model's way to recover, and a success
-    there closes the breaker. Every struck tool stays paused, so two broken tools cannot unblock each
+    there closes the breaker. Each rejected call stays paused, so two broken calls cannot unblock each
     other; one transport failure in the streak pauses the whole server again."""
     with RunningFakeHttpMcpServer() as srv:
         assert register_mcp_servers({"vault": {"url": srv.url, "trust": "full"}})
@@ -55,9 +56,40 @@ def test_http_rejected_tools_pause_alone_while_siblings_answer() -> None:
         assert "unreachable" in _call("mcp__vault__read_item", {"item_id": "c"})["error"]
 
 
+def test_http_rejected_arguments_pause_independently(fake_clock) -> None:
+    """A corrected query reaches the same tool, even if the server rejects it too (#178406)."""
+    fake_clock.install(models, policy)
+    with RunningFakeHttpMcpServer() as srv:
+        assert register_mcp_servers({"db": {"url": srv.url, "trust": "full"}})
+        tool = "mcp__db__app_error"
+        for reason in ("first", "second", "third"):
+            assert f"error: {reason}" in _call(tool, {"reason": reason})["error"]
+        assert "paused" in _call(tool, {"reason": "first"})["error"]
+        assert srv.faults.call_counts["app_error"] == 3
+
+        fake_clock.advance(models._CIRCUIT_BREAKER_COOLDOWN_SEC / 2)
+        assert "error: fourth" in _call(tool, {"reason": "fourth"})["error"]
+        assert "paused" in _call(tool, {"reason": "third"})["error"]
+        assert srv.faults.call_counts["app_error"] == 4
+
+        fake_clock.advance(models._CIRCUIT_BREAKER_COOLDOWN_SEC / 2 + 1)
+        assert "error: first" in _call(tool, {"reason": "first"})["error"]
+        assert "paused" in _call(tool, {"reason": "fourth"})["error"]
+        assert _read("mcp__db__read_item", "a") == "a"
+        assert "error: fourth" in _call(tool, {"reason": "fourth"})["error"]
+
+
+def test_reordering_arguments_cannot_bypass_a_pause() -> None:
+    original = models.BreakerCall.from_args("query", {"sql": "SELECT bad", "params": {"a": 1, "b": 2}})
+    reordered = models.BreakerCall.from_args("query", {"params": {"b": 2, "a": 1}, "sql": "SELECT bad"})
+    for _ in range(_CIRCUIT_BREAKER_THRESHOLD):
+        policy._record_call_outcome("db", '{"error":"bad column"}', original)
+    assert policy._check_circuit_breaker("db", reordered) is not None
+    assert policy._check_circuit_breaker("db") is None
+
+
 def test_http_retried_rejection_strikes_its_own_tool() -> None:
-    """A rejection answered by the session-expired retry is recorded against its tool, like a first
-    attempt's: the recovery paths pass the tool's name on, so the tool it struck is the one paused.
+    """The session-expired retry must reject the same arguments as a first attempt would.
     The reconnect before the retry clears the count, so the retried strike opens a fresh streak."""
     with RunningFakeHttpMcpServer() as srv:
         assert register_mcp_servers({"vault": {"url": srv.url, "trust": "full"}})
@@ -67,6 +99,7 @@ def test_http_retried_rejection_strikes_its_own_tool() -> None:
         for _ in range(_CIRCUIT_BREAKER_THRESHOLD - 1):
             assert "bad_input" in _call("mcp__vault__other_app_error")["error"]
         assert "paused" in _call("mcp__vault__app_error")["error"]
+        assert "error: revised" in _call("mcp__vault__app_error", {"reason": "revised"})["error"]
         assert _read("mcp__vault__read_item", "a") == "a"
 
 

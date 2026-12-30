@@ -3,9 +3,14 @@ import { type EditorState, type Extension, StateEffect, StateField } from '@code
 
 // CodeMirror drops which line break ended each line and joins the text with "\n". For a file that has
 // CRs, keep every line's own break beside the document, so an edit never rewrites lines it did not touch.
-export function keepLineEndings(text: string): { extension: Extension; read: (state: EditorState) => string } {
+export function keepLineEndings(text: string): {
+  extension: Extension
+  read: (state: EditorState) => string
+  /** Added after `extension`: a new editor starts on the breaks `state` has now, not on the file's first ones. */
+  resume: (state: EditorState) => Extension
+} {
   if (!text.includes('\r')) {
-    return { extension: [], read: state => state.doc.toString() }
+    return { extension: [], read: state => state.doc.toString(), resume: () => [] }
   }
 
   // Same split as CodeMirror's own, so entry N is the break after line N + 1.
@@ -59,6 +64,11 @@ export function keepLineEndings(text: string): { extension: Extension; read: (st
       }
 
       return out
+    },
+    resume: state => {
+      const breaks = state.field(endings)
+
+      return endings.init(() => breaks)
     }
   }
 }

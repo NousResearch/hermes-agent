@@ -44,8 +44,8 @@ from agent.compaction.attempt import (
     _snapshot_compressor_attempt_state,
     lean_tail_budget,
     resolve_model_threshold,
-    tail_cut_progress_floor,
 )
+from agent.compaction._cut_planner import progress_floor
 from agent.compaction.context_compressor import _MIN_SUMMARY_TOKENS, ContextCompressor
 from agent.compaction._tail_limits import TAIL_MAX_THRESHOLD_FRACTION, lean_trigger_limit
 from agent.compaction.skills import LEAN_TAIL_CAP_TOKENS, LEAN_TAIL_FLOOR_TOKENS
@@ -163,10 +163,10 @@ def test_plan_compaction_window_keeps_bounds_on_the_pruned_plan(messages, protec
 
 @_SETTINGS
 @given(messages=transcripts(), head=st.integers(0, 3), cut=st.integers(0, 60))
-def test_tail_cut_progress_floor_stays_past_the_head(messages, head, cut):
+def test_progress_floor_stays_past_the_head(messages, head, cut):
     cc = _compressor(64_000, 0, 4)
     head_end = min(head, len(messages))
-    floor = tail_cut_progress_floor(cc, messages, head_end, min(cut, len(messages)))
+    floor = progress_floor(messages, head_end, min(cut, len(messages)), cc._is_context_summary_message)
     assert floor >= head_end + 1
     assert floor <= max(head_end + 1, len(messages))
 

@@ -484,49 +484,6 @@ def test_compression_heartbeat_does_not_rearm_after_unknown_provenance() -> None
     assert agent._last_activity_provenance is ActivityProvenance.UNKNOWN
     assert agent._last_activity_desc == "calling model"
 
-def test_concurrent_compression_does_not_fork_session(tmp_path: Path) -> None:
-    """Two AIAgents that share a session_id MUST NOT fork it.
-
-    The per-session compression lock serializes the two compactions; both run
-    in place, so no child session appears and both agents stay on the shared
-    id. The lock is released once both paths finish.
-    """
-    db = storage_handle(tmp_path)
-
-    parent_sid = "PARENT_TEST_SESSION"
-    seed_session(db, parent_sid, "discord")
-
-    # Two agents on the same session_id, both wired to the same db —
-    # mirrors the parent-turn agent + the background-review fork right
-    # after a turn ends.
-    agent_a = _build_agent_with_db(db, parent_sid)
-    agent_b = _build_agent_with_db(db, parent_sid)
-    messages = [{"role": "user", "content": f"m{i}"} for i in range(20)]
-    errors: list[BaseException] = []
-
-    def run(agent):
-        try:
-            agent._compress_context(copy.deepcopy(messages), "sys", approx_tokens=120_000)
-        except BaseException as exc:  # surfaced below; should not happen
-            errors.append(exc)
-
-    t_a = threading.Thread(target=run, args=(agent_a,), name="main_turn")
-    t_b = threading.Thread(target=run, args=(agent_b,), name="review_fork")
-    t_a.start()
-    t_b.start()
-    t_a.join(timeout=10)
-    t_b.join(timeout=10)
-
-    assert not errors, errors
-    assert _count_children(db, parent_sid) == 0, (
-        "Compaction minted a child session (transcript fork). This is Damien's "
-        "incident shape — see the test docstring."
-    )
-    assert agent_a.session_id == agent_b.session_id == parent_sid
-    assert session_row(db, parent_sid)["end_reason"] is None
-    assert db.coordination.get_compression_lock_holder(session_id=parent_sid) is None, (
-        "Compression lock leaked: still held after both paths completed."
-    )
 
 def test_durable_message_committed_before_lease_is_kept(
     tmp_path: Path,

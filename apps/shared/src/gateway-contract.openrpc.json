@@ -5132,6 +5132,36 @@
             "default": null,
             "title": "Terminal Input Ids"
           },
+          "cancelled_queued_admission_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cancelled Queued Admission Ids"
+          },
+          "cancelled_queued_input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cancelled Queued Input Ids"
+          },
           "session_id": {
             "title": "Session Id",
             "type": "string"
@@ -5397,6 +5427,36 @@
             ],
             "default": null,
             "title": "Terminal Input Ids"
+          },
+          "cancelled_queued_admission_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cancelled Queued Admission Ids"
+          },
+          "cancelled_queued_input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cancelled Queued Input Ids"
           }
         },
         "required": [
@@ -10867,6 +10927,36 @@
             ],
             "default": null,
             "title": "Terminal Input Ids"
+          },
+          "cancelled_queued_admission_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cancelled Queued Admission Ids"
+          },
+          "cancelled_queued_input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cancelled Queued Input Ids"
           },
           "detached_hold": {
             "anyOf": [
@@ -39226,6 +39316,36 @@
             ],
             "default": null,
             "title": "Terminal Input Ids"
+          },
+          "cancelled_queued_admission_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cancelled Queued Admission Ids"
+          },
+          "cancelled_queued_input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cancelled Queued Input Ids"
           },
           "result": {
             "anyOf": [

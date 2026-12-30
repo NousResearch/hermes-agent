@@ -211,3 +211,68 @@ async def test_adopt_refuses_closed_session_and_detaches_stale_subscription():
     assert adopted is False
     assert "s1" not in agent._snapshots
     assert ("session.detach", {"session_id": "s1", "subscription_id": "sub-stale"}) in rpcs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late_receipt", [False, True])
+async def test_close_does_not_carry_queued_cancel_text_into_reopened_session(late_receipt):
+    from acp.schema import TextContentBlock
+
+    agent, _ = _make_gateway_agent()
+    agent._conn = AsyncMock()
+    cancel_started = asyncio.Event()
+    release_cancel = asyncio.Event()
+    sent: list[str] = []
+
+    async def fake_rpc(method: str, **params):
+        if method == "prompt.submit":
+            sent.append(params["text"])
+            return {"admission_id": "adm-reopened"}
+        if method == "prompt.cancel":
+            if late_receipt and not cancel_started.is_set():
+                cancel_started.set()
+                await release_cancel.wait()
+            agent._inflight.pop(("s1", "adm-queued"), None)
+            async with agent._changed:
+                agent._changed.notify_all()
+            return {
+                "admission_id": "", "status": "terminal", "outcome": "cancelled",
+                "cancelled_queued_admission_ids": ["adm-queued"],
+                "cancelled_queued_input_ids": [],
+            }
+        if method == "session.resume":
+            return {"subscription_id": "sub-2", "pending": []}
+        if method == "session.detach":
+            return {"ok": True}
+        return {"status": "ok"}
+
+    agent._gateway.rpc = fake_rpc
+    agent._inflight[("s1", "adm-queued")] = "queued before close"
+    agent._admissions["s1"] = "adm-queued"
+
+    if late_receipt:
+        cancel_task = asyncio.create_task(agent.cancel("s1"))
+        await asyncio.wait_for(cancel_started.wait(), 2)
+        await agent.close_session("s1")
+        release_cancel.set()
+        await asyncio.wait_for(cancel_task, 2)
+    else:
+        await agent.close_session("s1")
+
+    assert "s1" not in agent._cancelled_queued
+    agent._closed_sessions.discard("s1")
+    agent._snapshots["s1"] = {"subscription_id": "sub-2", "pending": []}
+
+    reopened = asyncio.create_task(agent.prompt([TextContentBlock(type="text", text="fresh")], "s1"))
+    from tests.waiting import async_wait_until
+
+    await async_wait_until(
+        lambda: ("s1", "adm-reopened") in agent._inflight,
+        timeout=2, what="reopened prompt acked",
+    )
+    await agent._project({
+        "session_id": "s1", "type": "message.complete", "admission_id": "adm-reopened",
+        "payload": {"outcome": "completed", "text": ""},
+    })
+    await asyncio.wait_for(reopened, 2)
+    assert sent == ["fresh"]

@@ -44,6 +44,8 @@ class AdmissionStatus(Result):
     execution_generation: int | None
     cancelled_input_ids: list[str] | None = None
     terminal_input_ids: list[str] | None = None
+    cancelled_queued_admission_ids: list[str] | None = None
+    cancelled_queued_input_ids: list[str] | None = None
 
 
 class PromptReceiptParams(Params):

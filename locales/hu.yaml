@@ -1564,6 +1564,7 @@ platform:
       active: "✅ A natív mellékletküldés **aktív** ennél: `{who}`.\nToken: `{token_path}`\nKikapcsoláshoz küldd el a `/setup-files revoke` parancsot."
       not_authorized_yet: "🔧 Az ügyfél hitelesítő adatai tárolva vannak, de még nem engedélyezted. Kezdéshez küldd el a `/setup-files start` parancsot."
       no_client_credentials: "⚠️ Ehhez a profilhoz nincs tárolt ügyfél hitelesítő adat. Küldd el a `/setup-files` parancsot (argumentum nélkül) a beállítási útmutatóért."
+      revoke_older_left: "⚠️ Lehet, hogy egy régebbi bejelentkezés még aktív.\n```\n{output}\n```"
       done_output: "✅ Kész.\n```\n{output}\n```"
       authorized: "✅ Engedélyezve! A natív mellékletküldés mostantól aktív. Próbáld ki: kérj tőlem egy PDF-et."
       exchanged_not_loaded: "⚠️ A tokencsere sikerült, de az átjáró nem tudta betölteni az új hitelesítő adatokat a memóriába. Indítsd újra az átjárót, és a `{token_path}` helyen lévő tokent fel fogja venni.\nSegédprogram kimenete:\n```\n{output}\n```"

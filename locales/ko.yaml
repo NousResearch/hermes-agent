@@ -1547,6 +1547,7 @@ platform:
       active: "✅ `{who}`에 대해 네이티브 첨부 파일 전송이 **활성화**돼 있어요.\n토큰: `{token_path}`\n비활성화하려면 `/setup-files revoke`를 보내세요."
       not_authorized_yet: "🔧 클라이언트 자격 증명은 저장되어 있지만 아직 권한을 부여하지 않았어요. `/setup-files start`를 보내 시작하세요."
       no_client_credentials: "⚠️ 이 프로필에 저장된 클라이언트 자격 증명이 없어요. 설정 안내를 보려면 인수 없이 `/setup-files`를 보내세요."
+      revoke_older_left: "⚠️ 이전 로그인이 아직 활성 상태일 수 있습니다.\n```\n{output}\n```"
       done_output: "✅ 완료.\n```\n{output}\n```"
       authorized: "✅ 권한 부여 완료! 이제 네이티브 첨부 파일 전송이 활성화됐어요. PDF를 보내 달라고 요청해 보세요."
       exchanged_not_loaded: "⚠️ 토큰은 교환됐지만 게이트웨이가 새 자격 증명을 메모리에 불러오지 못했어요. 게이트웨이를 재시작하면 `{token_path}`의 토큰이 적용돼요.\n헬퍼 출력:\n```\n{output}\n```"

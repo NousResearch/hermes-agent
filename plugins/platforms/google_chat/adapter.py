@@ -33,6 +33,7 @@ from gateway.platforms._shared import (
 
 from .attachment_notes import undelivered_attachment_note
 from .cards import card_spec_to_cards_v2, format_message as _format_message
+from .token_names import older_token_file
 
 
 def _adc_would_borrow_foreign_credentials() -> bool:
@@ -1001,12 +1002,12 @@ class GoogleChatAdapter(BasePlatformAdapter):
             text = (event.text or "").strip()
             # The intercept skips the runner's allowlist, so it serves only a sender that check
             # accepts; anyone else goes to handle_message and gets the runner's deny/pairing path.
-            # The sender email (user_id_alt) is the per-user OAuth token key.
+            # user_id_alt (``users/<id>``) is the OAuth token key, chat_email that of some addresses.
             if text.startswith("/setup-files") and event.source is not None and self._is_sender_authorized(
                 event.source.user_id, event.source.chat_type, event.source.chat_id,
             ) is True and await self._handle_setup_files_command(
                 chat_id=event.source.chat_id, thread_id=event.source.thread_id, raw_text=text,
-                sender_email=event.source.user_id_alt or None,
+                sender_email=event.source.user_id_alt or None, chat_email=_sender_token_key(msg),
             ):
                 return
             await self.handle_message(event)
@@ -1044,10 +1045,10 @@ class GoogleChatAdapter(BasePlatformAdapter):
             _TURN_SENDER.set("")
 
     async def _handle_setup_files_command(self, chat_id: str, thread_id: Optional[str], raw_text: str,
-                                          sender_email: Optional[str] = None) -> bool:
+                                          sender_email: Optional[str] = None, chat_email: str = "") -> bool:
         """In-chat OAuth setup flow; see ``setup_files.handle_setup_files_command``."""
         from .setup_files import handle_setup_files_command
-        return await handle_setup_files_command(self, chat_id, thread_id, raw_text, sender_email)
+        return await handle_setup_files_command(self, chat_id, thread_id, raw_text, sender_email, chat_email)
 
     async def _build_message_event(self, msg: dict[str, Any], envelope: dict[str, Any]) -> Optional[MessageEvent]:
         """Parse a Chat API message into a hermes MessageEvent."""
@@ -1653,8 +1654,9 @@ class GoogleChatAdapter(BasePlatformAdapter):
         setup notice). The identity label (email / ``"__legacy__"``) selects the slot to evict."""
         if sender_email:
             api = await self._load_per_user_chat_api(sender_email)
-            if api is not None:
-                return api, sender_email
+            # An older token file that may be theirs: ask for a new sign-in, not another identity's upload.
+            if api is not None or await asyncio.to_thread(older_token_file, sender_email):
+                return api, sender_email if api is not None else None
         if self._user_chat_api is not None:
             refreshed = await self._refresh_or_none(self._user_credentials, None, "[GoogleChat] legacy creds refresh raised")
             if refreshed is None:
@@ -1813,7 +1815,6 @@ def _env_enablement() -> Optional[dict[str, Any]]:
     seed = {extra_name: value for extra_name, value in values if value}
     seed.update(_seed_extra_from_env(_ENV_SEED_KEYS, home_env="GOOGLE_CHAT_HOME_CHANNEL"))
     return seed
-
 
 
 _SETUP_WALKTHROUGH = """Google Chat needs a GCP project, a Pub/Sub topic + subscription,

@@ -1609,6 +1609,7 @@ platform:
       active: "✅ Native attachment delivery is **active** for `{who}`.\nToken: `{token_path}`\nSend `/setup-files revoke` to disable."
       not_authorized_yet: "🔧 Client credentials are stored but you haven't authorized yet. Send `/setup-files start` to begin."
       no_client_credentials: "⚠️ No client credentials stored for this profile. Send `/setup-files` (no args) for setup instructions."
+      revoke_older_left: "⚠️ An older sign-in may still be active.\n```\n{output}\n```"
       done_output: "✅ Done.\n```\n{output}\n```"
       authorized: "✅ Authorized! Native attachment delivery is now active. Try asking me to send you a PDF."
       exchanged_not_loaded: "⚠️ Token exchanged but the gateway couldn't load the new credentials in-memory. Restart the gateway and the token at `{token_path}` will be picked up.\nHelper output:\n```\n{output}\n```"

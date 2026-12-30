@@ -1547,6 +1547,7 @@ platform:
       active: "✅ Yerel ek teslimi `{who}` için **etkin**.\nToken: `{token_path}`\nDevre dışı bırakmak için `/setup-files revoke` gönderin."
       not_authorized_yet: "🔧 İstemci kimlik bilgileri kayıtlı ancak henüz yetkilendirme yapmadınız. Başlamak için `/setup-files start` gönderin."
       no_client_credentials: "⚠️ Bu profil için kayıtlı istemci kimlik bilgisi yok. Kurulum talimatları için `/setup-files` (argümansız) gönderin."
+      revoke_older_left: "⚠️ Daha eski bir oturum hâlâ etkin olabilir.\n```\n{output}\n```"
       done_output: "✅ Tamamlandı.\n```\n{output}\n```"
       authorized: "✅ Yetkilendirildi! Yerel ek teslimi artık etkin. Benden size bir PDF göndermemi isteyerek deneyin."
       exchanged_not_loaded: "⚠️ Token değiştirildi ancak gateway yeni kimlik bilgilerini belleğe yükleyemedi. Gateway'i yeniden başlatın; `{token_path}` konumundaki token alınacaktır.\nYardımcı çıktısı:\n```\n{output}\n```"

@@ -1547,6 +1547,7 @@ platform:
       active: "✅ 原生附件发送已对 `{who}` **启用**。\n令牌：`{token_path}`\n发送 `/setup-files revoke` 可停用。"
       not_authorized_yet: "🔧 客户端凭据已保存，但你尚未授权。发送 `/setup-files start` 开始。"
       no_client_credentials: "⚠️ 此配置文件未保存任何客户端凭据。发送 `/setup-files`（不带参数）查看设置说明。"
+      revoke_older_left: "⚠️ 较早的登录可能仍然有效。\n```\n{output}\n```"
       done_output: "✅ 完成。\n```\n{output}\n```"
       authorized: "✅ 授权成功！原生附件发送现已启用。试试让我给你发一个 PDF。"
       exchanged_not_loaded: "⚠️ 令牌已交换，但网关无法在内存中加载新凭据。重启网关后，将自动加载 `{token_path}` 处的令牌。\n辅助程序输出：\n```\n{output}\n```"

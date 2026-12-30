@@ -1547,6 +1547,7 @@ platform:
       active: "✅ Inheemse aanhegsel-aflewering is **aktief** vir `{who}`.\nToken: `{token_path}`\nStuur `/setup-files revoke` om dit te deaktiveer."
       not_authorized_yet: "🔧 Kliëntgeloofsbriewe is gestoor, maar jy het nog nie gemagtig nie. Stuur `/setup-files start` om te begin."
       no_client_credentials: "⚠️ Geen kliëntgeloofsbriewe vir hierdie profiel gestoor nie. Stuur `/setup-files` (sonder argumente) vir opstelinstruksies."
+      revoke_older_left: "⚠️ ’n Ouer aanmelding is dalk nog aktief.\n```\n{output}\n```"
       done_output: "✅ Klaar.\n```\n{output}\n```"
       authorized: "✅ Gemagtig! Inheemse aanhegsel-aflewering is nou aktief. Vra my gerus om vir jou 'n PDF te stuur."
       exchanged_not_loaded: "⚠️ Token is uitgeruil, maar die gateway kon nie die nuwe geloofsbriewe in die geheue laai nie. Herbegin die gateway, en die token by `{token_path}` sal opgeneem word.\nHelper-uitvoer:\n```\n{output}\n```"

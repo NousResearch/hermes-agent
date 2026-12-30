@@ -14,6 +14,8 @@ from typing import Any, Callable, Dict, Optional
 
 from agent.i18n import t
 
+from .token_names import ambiguous_name, older_token_file
+
 logger = logging.getLogger("gateway.platforms.google_chat")
 
 # Reply copy lives in the catalog under platform.google_chat.setup_files.* and is resolved
@@ -32,18 +34,23 @@ async def _run_captured(fn: Callable[..., Any], *args: Any) -> str:
 
 async def handle_setup_files_command(
     adapter: Any, chat_id: str, thread_id: Optional[str], raw_text: str,
-    sender_email: Optional[str] = None) -> bool:
+    sender_email: Optional[str] = None, chat_email: str = "") -> bool:
     """Run the in-chat OAuth setup flow. Returns True when the message was consumed.
 
     ``sender_email`` is the per-user OAuth key; ``None`` falls back to the legacy
-    single-user token slot so pre-multi-user installs keep working.
+    single-user token slot so pre-multi-user installs keep working. ``chat_email`` is the
+    sender's address, the key file sends look up.
     Subcommands: ``/setup-files`` (status), ``start`` (OAuth URL), ``revoke``,
     ``<CODE_OR_URL>`` (exchange). Requires client_secret.json on the host.
     """
     from . import oauth as oauth_helper
 
     # Same normalization as the token-path sanitizer so cache lookups stay consistent.
-    sender_key = sender_email.strip().lower() if sender_email else None
+    sender_key = resource_key = sender_email.strip().lower() if sender_email else None
+    # Their token saved by address may have lost its file name (``token_names``): the new
+    # sign-in has to land where file sends look, not under ``users/<id>``.
+    if ambiguous_name(chat_email):
+        sender_key = chat_email
     parts = raw_text.split(maxsplit=1)
     arg = parts[1].strip() if len(parts) > 1 else ""
 
@@ -106,12 +113,21 @@ async def handle_setup_files_command(
         return True
 
     if arg == "revoke":
-        output = await _run_helper("revoke", None, oauth_helper.revoke, sender_key)
+        # An earlier in-chat sign-in of an address-keyed sender is still under ``resource_key``.
+        stored = [k for k in dict.fromkeys((sender_key, resource_key))
+                  if k and (oauth_helper._token_path(k).exists() or older_token_file(k))]
+
+        def _revoke_stored() -> None:
+            for key in stored or [sender_key]:
+                oauth_helper.revoke(key)
+
+        output = await _run_helper("revoke", None, _revoke_stored)
         if output is None:
             return True
         output = t(_K + "revoke_completed") if output is _EXITED else (output.strip() or t(_K + "revoked"))
         _set_user_creds(None, None)
-        await _reply(t(_K + "done_output", output=output))
+        older_left = any(older_token_file(k) for k in stored)
+        await _reply(t(_K + ("revoke_older_left" if older_left else "done_output"), output=output))
         return True
 
     # Anything else is the auth code or the pasted failed-redirect URL.

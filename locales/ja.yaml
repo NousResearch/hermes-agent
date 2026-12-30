@@ -1547,6 +1547,7 @@ platform:
       active: "✅ ネイティブの添付ファイル配信は `{who}` に対して**有効**です。\nトークン: `{token_path}`\n無効にするには `/setup-files revoke` を送信してください。"
       not_authorized_yet: "🔧 クライアント認証情報は保存されていますが、まだ認可されていません。`/setup-files start` を送信して開始してください。"
       no_client_credentials: "⚠️ このプロファイルにはクライアント認証情報が保存されていません。`/setup-files`（引数なし）を送信するとセットアップ手順を表示します。"
+      revoke_older_left: "⚠️ 以前のサインインがまだ有効な可能性があります。\n```\n{output}\n```"
       done_output: "✅ 完了しました。\n```\n{output}\n```"
       authorized: "✅ 認可されました！ネイティブの添付ファイル配信が有効になりました。PDF を送るよう試しに依頼してみてください。"
       exchanged_not_loaded: "⚠️ トークンは交換されましたが、ゲートウェイが新しい認証情報をメモリに読み込めませんでした。ゲートウェイを再起動すると `{token_path}` のトークンが読み込まれます。\nヘルパーの出力:\n```\n{output}\n```"

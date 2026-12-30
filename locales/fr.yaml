@@ -1778,6 +1778,7 @@ platform:
         Envoyez `/setup-files revoke` pour le désactiver.
       not_authorized_yet: "🔧 Les identifiants client sont enregistrés, mais vous n'avez pas encore autorisé l'accès. Envoyez `/setup-files start` pour commencer."
       no_client_credentials: "⚠️ Aucun identifiant client enregistré pour ce profil. Envoyez `/setup-files` (sans argument) pour obtenir les instructions de configuration."
+      revoke_older_left: "⚠️ Une ancienne connexion est peut-être encore active.\n```\n{output}\n```"
       done_output: |-
         ✅ Terminé.
         ```

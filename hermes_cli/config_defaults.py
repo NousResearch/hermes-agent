@@ -1049,9 +1049,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "instructions": "Speak warmly and conversationally, at a natural, relaxed pace.",
             # Body field for compatible servers whose cloned voices demand it (400 consent_required).
             "consent_attestation": "",
-            # Raw PCM rate for streaming playback. OpenAI emits 24 kHz; a compatible endpoint that
-            # reports its rate (X-Audio-Sample-Rate header) overrides this automatically.
+            # The 24 kHz streaming PCM default can be overridden by X-Audio-Sample-Rate.
             "pcm_sample_rate": 24000,
+            "speed_mode": "forward",  # "local" applies ffmpeg tempo to completed audio files.
         },
         "gemini": {
             "model": "gemini-3.8-flash-tts",

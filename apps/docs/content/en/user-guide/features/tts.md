@@ -63,6 +63,7 @@ tts:
     base_url: "https://api.openai.com/v1"  # Override for OpenAI-compatible TTS endpoints
     pcm_sample_rate: 24000      # Streaming PCM rate expected from the endpoint (auto-overridden by X-Audio-Sample-Rate)
     speed: 1.0                  # 0.25 - 4.0
+    speed_mode: "forward"       # "local" uses ffmpeg to change the speed of complete files
     # language: "es"            # Sent as lang_code — only for OpenAI-compatible endpoints that support it (e.g. Kokoro)
     # consent_attestation: "I have the speaker's consent"  # Required by some OpenAI-compatible servers for cloned voices
   streaming:
@@ -126,6 +127,8 @@ MiniMax TTS selects its region, endpoint, and credential together:
 
 **Speed control**: The global `tts.speed` value applies to all providers by default. Each provider can override it with its own `speed` setting (e.g., `tts.openai.speed: 1.5`). Provider-specific speed takes precedence over the global value. Default is `1.0` (normal speed).
 
+For whole-file synthesis with the OpenAI provider, `tts.openai.speed_mode` defaults to `"forward"` and sends the speed multiplier to the endpoint. With `"local"`, Hermes synthesizes at normal speed and applies the multiplier to the completed file using ffmpeg's pitch-preserving `atempo` filter. This covers Audio Speech and Realtime file output, including the retired-model fallback. Local mode requires ffmpeg. Streaming playback uses endpoint-side speed.
+
 ### Gemini Persona Prompts
 
 Gemini TTS can follow natural-language performance direction. Set `tts.gemini.persona_prompt_file` to a local Markdown or text file that describes the voice persona. The file can include Gemini-style sections such as `AUDIO PROFILE`, `SCENE`, `DIRECTOR'S NOTES`, `SAMPLE CONTEXT`, and `TRANSCRIPT`.
@@ -167,7 +170,7 @@ The rewrite uses `auxiliary.tts_audio_tags` and defaults to your main chat model
 **OpenAI speech models retire on January 6, 2027**: OpenAI [shuts down](https://developers.openai.com/api/docs/deprecations#2026-10-01-text-to-speech-models) `gpt-4o-mini-tts`, `tts-1` and `tts-1-hd` that day. With your own OpenAI key you don't have to change anything: they keep speaking until OpenAI refuses them, then Hermes speaks with the replacement, `gpt-realtime-2.1-mini`, and logs one warning. To switch earlier, set `tts.openai.model: gpt-realtime-2.1-mini`. Three things differ on the new model:
 
 - `onyx`, `fable` and `nova` don't exist there. Hermes speaks with `cedar`, `ballad` and `coral` instead.
-- `speed` stops at 1.5.
+- Realtime caps endpoint-side speed at 1.5. Whole-file synthesis supports up to 4.0 with `tts.openai.speed_mode: "local"`.
 - It is a conversational model told to read your text aloud, so on rare occasions a word can differ from the text.
 
 A custom `tts.openai.base_url` is never switched. The Nous Subscription route has its own model list and is not covered by this switch.

@@ -1775,6 +1775,9 @@ platform_toolsets:
 #     telegram:
 #       max_file_bytes: 52428800
 #       safety_ratio: 0.85
+#   openai:
+#     speed: 1.0            # 0.25-4.0
+#     speed_mode: "forward" # "local" uses ffmpeg for pitch-preserving speed changes on complete files
 #   gemini:
 #     model: "gemini-3.8-flash-tts"   # 2.5/3.1 preview TTS models retire 2027-01-30
 #     voice: "Kore"

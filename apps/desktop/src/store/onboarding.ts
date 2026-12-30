@@ -10,6 +10,7 @@ import {
   OAUTH_LONG_POLL_SECONDS,
   pollOAuthSession,
   type ProfileScope,
+  reEnableOAuthProvider,
   setEnvVar,
   startOAuthLogin,
   submitOAuthCode,
@@ -1645,6 +1646,12 @@ export async function recheckExternalSignin(ctx: OnboardingContext) {
     setFlow({ status: 'error', provider, message: provider.cli_missing })
 
     return
+  }
+
+  // A disconnect here only made Hermes stop using Claude Code's own login: "I've signed in" lifts that.
+  // An older gateway has no such route and nothing to lift; the check below reports what is missing.
+  if (provider.id === 'claude-code') {
+    await reEnableOAuthProvider(provider.id, ctx.scope).catch(() => undefined)
   }
 
   // A `saved_model` card's command saved its own pick (for a discontinued login, another provider):

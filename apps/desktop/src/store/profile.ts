@@ -1628,13 +1628,13 @@ function restorePreservedDraftOwner(owner: AgentProfileRoute): void {
   $newChatConnectionId.set(owner.connectionId)
 }
 
-export function newSessionInProfile(name: string): void {
+export function newSessionInProfile(name: string, { byHand = true }: { byHand?: boolean } = {}): void {
   // The pick counts once the profile opened (a Retry that lands included).
   const commitPick = beginProfilePick()
   const preservedDraftOwner = browserDraftOwnerFromHash()
   const target = pinNewChatProfile(name)
   leaveForeignProjectScope(target)
-  requestFreshSession({ byHand: true, ...(preservedDraftOwner && { preserveRoute: true }) })
+  requestFreshSession({ byHand, ...(preservedDraftOwner && { preserveRoute: true }) })
   const intent = currentNewChatIntent()
   const request = $freshSessionRequest.get()
   const pickConnectionId = profilePickConnectionId(target)
@@ -1692,13 +1692,13 @@ export function pinNewChatRoute(route: AgentProfileRoute): AgentProfileRoute {
 /** Start a draft owned by a specific registry agent. Foreground activation is
  * only a presentation step; the route stays attached to the draft for the
  * eventual session.create request. */
-export function newSessionInAgent(route: AgentProfileRoute): void {
+export function newSessionInAgent(route: AgentProfileRoute, { byHand = true }: { byHand?: boolean } = {}): void {
   // The pick counts once the agent's backend opened.
   const commitPick = beginProfilePick()
   const preservedDraftOwner = browserDraftOwnerFromHash()
   const captured = pinNewChatRoute(route)
   leaveForeignProjectScope(captured.profile, captured.connectionId)
-  requestFreshSession({ byHand: true, ...(preservedDraftOwner && { preserveRoute: true }) })
+  requestFreshSession({ byHand, ...(preservedDraftOwner && { preserveRoute: true }) })
   const intent = currentNewChatIntent()
   const request = $freshSessionRequest.get()
 

@@ -13,13 +13,18 @@ import { setSessionDraftingTool } from '@/store/tool-drafting'
 
 import { finalizeStoppedMessages } from './rewind'
 
-/** The stopped turn's last reply carries how long the turn ran, as a finished one's does. */
-function withStoppedTurnLength(messages: ChatMessage[], durationS: number | undefined): ChatMessage[] {
+/** The stopped turn's last reply carries how long the turn ran, as a finished one's does. A turn stopped before it
+ *  wrote anything has no reply: with no prompt on screen either, the last one there is an earlier turn's. */
+function withStoppedTurnLength(state: ClientSessionState, messages: ChatMessage[]): ChatMessage[] {
+  const durationS = state.streamId || state.sawAssistantPayload ? measuredTurnSeconds(state) : undefined
   const at = messages.findLastIndex(message => message.role === 'assistant' && !message.hidden)
 
-  return durationS === undefined || at < 0 || at < messages.findLastIndex(isTurnPrompt)
-    ? messages
-    : messages.with(at, { ...messages[at], durationS })
+  const earlier = Math.max(
+    messages.findLastIndex(isTurnPrompt),
+    state.turnLive ? messages.findIndex(message => message.id === state.turnAnchorId) : -1
+  )
+
+  return durationS === undefined || at <= earlier ? messages : messages.with(at, { ...messages[at], durationS })
 }
 
 /**
@@ -35,7 +40,7 @@ function withStoppedTurnLength(messages: ChatMessage[], durationS: number | unde
 export function stoppedTurnState(state: ClientSessionState): ClientSessionState {
   return {
     ...state,
-    messages: withStoppedTurnLength(finalizeStoppedMessages(state.messages, state.streamId), measuredTurnSeconds(state)),
+    messages: withStoppedTurnLength(state, finalizeStoppedMessages(state.messages, state.streamId)),
     busy: false,
     awaitingResponse: false,
     streamId: null,

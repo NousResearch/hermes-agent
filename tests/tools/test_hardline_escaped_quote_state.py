@@ -419,3 +419,11 @@ def test_a_heredoc_after_such_text_is_still_found(before, delimiter):
 def test_a_quote_in_an_earlier_body_or_comment_does_not_hide_a_heredoc(before):
     command = before + "mysql b <<B\nsay \"\nB\nmake && sudo reboot"
     assert detect_hardline_command(command) == (True, "system shutdown/reboot")
+
+
+@pytest.mark.parametrize("command", [
+    r'S=ss; ${S}h win "dir \"logs\\\" & python -c pass"',
+    r'"$HOME/bin/${S}h" win "dir \"logs\\\" & python -c pass"',
+])
+def test_an_inline_script_behind_a_program_name_built_at_run_time_prompts(command):
+    assert detect_dangerous_command(command)[2] == "command parser limit or malformed executable payload"

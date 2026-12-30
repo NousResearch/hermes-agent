@@ -1891,6 +1891,10 @@ def _execution_flag_findings_both_reads(command: str):
         yield from _execution_flag_findings(preserved, faithful=True)
         if _backslash_may_be_literal(preserved) or _substitution_end_is_uncertain(preserved):
             yield from _execution_flag_findings(_normalize_command_for_detection(text))
+        else:
+            words = functools.partial(_iter_shell_command_word_spans, preserved)
+            for built in _built_program_commands(text, preserved, words):
+                yield from _execution_flag_findings(built)
 
 
 def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = None):

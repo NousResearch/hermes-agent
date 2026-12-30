@@ -29,7 +29,8 @@ audit, so take more care with agents you connect to important accounts.
 ## Before you add one
 
 - **Instructions.** They come from the agent's author. Hermes never needs you to paste a key into a chat, or to
-  turn off approvals, because an agent asks. Enter keys only in the agent's settings.
+  turn off approvals, because an agent asks. Enter keys only in the agent's setup or
+  settings.
 - **Tools and apps.** An agent you add gets the same built-in tools as a new agent of your own, often including
   your files, terminal and browser. Before you add it, **Tool access** on its page lists the tools its author
   chose. After you add it, the page also lists the tools your copy really has. You approve plugins and connect
@@ -75,7 +76,8 @@ After you add an agent, its page shows what is left to do. **Required setup** co
 Each item has its own card with a status, such as **Not set up**, **Not connected** or **Complete**.
 
 - **Plugins.** Choose **Review plugin** to see what it can do before you install it.
-- **Keys and connected apps.** Choose **Configure**.
+- **Keys and connected apps.** Choose **Configure**. To replace a saved key, choose **Edit** on its card. The old key
+  is never shown.
 - **MCP servers.** Choose **Show setup details** to see what the server runs or connects to. Enter its key if it needs
   one, then choose **Turn on**.
 - **Optional items.** Choose **Skip for now** if you do not need one.
@@ -115,9 +117,10 @@ If it was removed for a security or policy reason, Hermes protects your copy:
 - Its routines are paused. The page marks those **Paused by Hermes**.
 - You can no longer add, install or update it.
 
-You keep the copy, its chats, its memories and the skills you made yourself. You can still open it from your agents and
-chat with it. You can also turn a routine back on, and Hermes will not pause it again for the same reason. To
-delete the copy, open **Agent settings** from its page.
+You keep the copy, its chats, its memories and the skills you made yourself. Its Marketplace page no
+longer offers **Start chat**, but your chats and settings stay, and you can still open it from your agents. You can
+also turn a routine back on, and Hermes will not pause it again for the same reason. To delete the copy, open
+**Agent settings** from its page.
 
 **If you made a new agent by cloning it,** the skills that were copied are still covered. When the original is removed
 from the catalog, those skills stop working in the clone too. Routines are not copied to a clone.

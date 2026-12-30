@@ -553,7 +553,12 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
     except _bd_lease.HumanHasControl as e:
         return _refused(e)
     if admitted is not None:
-        _bd_ensure_started()  # headless gateway: bring the profile's screen up before the backend probes DISPLAY
+        from tools.computer_use.cua_backend_driver import targets_windows_host
+        try:
+            if not targets_windows_host():
+                _bd_ensure_started()  # headless guest profiles keep the existing Xvnc path
+        except ValueError as e:
+            return json.dumps({"error": str(e)})
     epoch = admitted.epoch if admitted is not None else None
     # Resolve before admission: the approval scope and actual delivery must agree.
     if action == "program" and args.get("delivery_mode") is None:

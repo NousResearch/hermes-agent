@@ -438,7 +438,7 @@ class _EmbeddedCuaDaemon:
         self._owns_runtime = self._running = False
         self._stderr_tail: deque[str] = deque(maxlen=20)
         self._token = token = uuid.uuid4().hex[:12]
-        self.socket_path = rf"\\.\pipe\hermes-cua-{token}" if sys.platform == "win32" else _socket_for(token)
+        self.socket_path = rf"\\.\pipe\hermes-cua-{token}" if _driver.is_windows_driver(driver_cmd) else _socket_for(token)
 
     notebook_start = False
 
@@ -466,7 +466,14 @@ class _EmbeddedCuaDaemon:
         serve_args = ["serve", "--embedded", "--socket", self.socket_path, "--no-permissions-gate", "--permission-mode",
                       self.permission_mode, *(["--dangerously-bypass-approvals"] if self.permission_mode == "unrestricted" else [])]
         if self.manifest_applies:
-            serve_args += ["--capability-manifest", str(self.capability_manifest), "--approve-capability-manifest"]
+            manifest = str(self.capability_manifest)
+            if sys.platform == "linux" and _driver.is_windows_driver(self._command):
+                # Windows receives argv unchanged through interop, including manifest paths.
+                converted = _cb()._run_quiet(["wslpath", "-w", manifest], timeout=3.0)
+                manifest = (converted.stdout or "").strip()
+                if converted.returncode or not manifest or "\n" in manifest:
+                    raise RuntimeError("Cannot translate the capability manifest for the Windows driver")
+            serve_args += ["--capability-manifest", manifest, "--approve-capability-manifest"]
         # The private daemon owns the cursor overlay, so the overlay policy must apply to this long-lived serve
         # process, not only its MCP proxy. Appended BEFORE the macOS app-launch wrapping so the flag travels inside
         # `open ... --args` with the rest of the serve args.
@@ -481,6 +488,7 @@ class _EmbeddedCuaDaemon:
         if not driver_cmd:
             raise RuntimeError(_driver.cua_driver_install_hint())
         self._command, self._mcp_args = _driver._resolve_mcp_invocation(driver_cmd)
+        self.socket_path = rf"\\.\pipe\hermes-cua-{self._token}" if _driver.is_windows_driver(self._command) else _socket_for(self._token)
         env = self._sanitized_env()
         command = _embedded_daemon_spawn_command(self._command, self._serve_args(), platform=sys.platform)
         if sys.platform == "darwin":
@@ -553,7 +561,7 @@ class _EmbeddedCuaDaemon:
         if process is not None:
             _wait_or_kill(process)
             release_process_group_once_empty(process.pid, proc=process)  # stopped it ourselves (a no-op for the macOS `open` launcher)
-        if sys.platform != "win32" and os.path.exists(self.socket_path):
+        if not _driver.is_windows_driver(self._command) and os.path.exists(self.socket_path):
             with contextlib.suppress(OSError):
                 os.remove(self.socket_path)
 

@@ -31,7 +31,8 @@ _FAKE_DOCKER = textwrap.dedent('''\
         subprocess.run(argv[image + 1:])
         if argv[image] == "POLITE":
             me.unlink()
-        while me.exists():
+        give_up = time.monotonic() + 60
+        while me.exists() and time.monotonic() < give_up:
             time.sleep(0.01)
     elif argv[0] == "ps":
         wanted = argv[argv.index("--filter") + 1].removeprefix("label=")

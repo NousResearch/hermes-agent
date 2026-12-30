@@ -13,7 +13,7 @@ import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
-from hermes_cli.gateway_bundled_env import systemd_env_line, systemd_literal
+from hermes_cli.gateway_bundled_env import systemd_directory, systemd_env_line
 
 
 @dataclass(frozen=True)
@@ -69,7 +69,7 @@ Wants=network-online.target
 [Service]
 Type={systemd_type}
 {watchdog_lines}{identity_lines}ExecStart={u.exec_start}
-WorkingDirectory={systemd_literal(u.working_dir)}
+WorkingDirectory={systemd_directory(u.working_dir)}
 {env_lines}{u.extra_env}{systemd_env_line("PATH", u.path)}
 {systemd_env_line("HERMES_HOME", u.hermes_home)}Environment="HERMES_SUPERVISED_CHILD=1"
 {u.bundled_env}Restart=always
@@ -144,6 +144,29 @@ def _unit_lines(text: str):
         pending, marked = None, False
     if pending is not None:
         yield pending.strip(), True
+
+
+def unit_text_values(text: str) -> list[str]:
+    """Every value a unit file's *text* holds, as systemd reads it: the words of each setting with their
+    quoting undone (``%%``, and ``$$`` in a command), and for a ``NAME=value`` word also the entries of a
+    ``:`` list and the value. Decoding follows the splitting, so an escaped quote ends no word."""
+    values: list[str] = []
+    for line, _ in _unit_lines(text):
+        key, sep, setting = line.partition("=")
+        key, setting = key.strip(), setting.strip()
+        if not sep:
+            continue
+        try:
+            words = [setting] if key == "WorkingDirectory" else shlex.split(setting)
+        except ValueError:  # a quote written unescaped, as older releases did: the setting is one word
+            words = [setting.strip('"')]
+        for word in words:
+            word = word.replace("%%", "%")
+            if key.startswith("Exec"):
+                word = word.replace("$$", "$")
+            _name, _, value = word.partition("=")
+            values += [*(value.split(":") if ":" in value else ()), value, word]
+    return [value for value in values if value]
 
 
 _IDENTITY_KEYS = {"user": "User", "dynamicuser": "DynamicUser"}

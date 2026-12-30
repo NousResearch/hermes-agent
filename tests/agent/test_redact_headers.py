@@ -92,3 +92,31 @@ def test_ordinary_authorization_text_is_unchanged(text):
 def test_no_part_of_a_credential_survives_a_masked_neighbour_or_a_json_escape(value):
     masked = redact_sensitive_text(f'{{"Authorization": "{value}"}}', force=True)
     assert json.loads(masked)["Authorization"].endswith("***") and value.split()[-1] not in masked
+
+
+@pytest.mark.parametrize("name", [
+    "OpenIDConnect", "OpenIdConnect", "OAuth2PasswordBearer", "OAuth2AuthorizationCodeBearer", "HTTPAuthorizationCredentials",
+    "HTTPBearerAuth", "APIKeyHeader", "ApiKeyAuth", "JWTBearerToken", "SAML2BearerAssertion", "AWS4SignerType", "mutualTLSAuthentication",
+    "HmacSHA256Signature", "X509CertificateAuthentication", "com.example.security.OAuth2BearerTokenFilter"])
+def test_scheme_and_class_names_are_not_credentials(name):
+    for text in (f'{{"Authorization": "{name}", "version": 1}}', f'{{"name": "Authorization", "value": "{name}"}}',
+                 f'Authorization: "{name}"'):
+        assert redact_sensitive_text(text, force=True, file_read=True) == text
+
+
+@pytest.mark.parametrize("reference", [
+    "${{ secrets.GITHUB_TOKEN }}", "${{secrets.DOCKERHUB2_TOKEN}}", "${{ steps.app-token.outputs.token }}",
+    "${{ secrets['DEPLOY_TOKEN'] }}", "${{ secrets.DEPLOY_TOKEN || github.token }}"])
+@pytest.mark.parametrize("line", ['{{"Authorization": "Bearer {}"}}', 'Authorization: "token {}"', "Authorization: Bearer {}",
+                                  'curl -H "Authorization: Bearer {}" https://api.example.com', "x-api-key: {}"])
+def test_workflow_expressions_are_references(line, reference):
+    text = line.format(reference)
+    assert redact_sensitive_text(text, force=True, file_read=True) == text
+
+
+@pytest.mark.parametrize("value", [
+    "AKIAIOSFODNNEXAMPLEQ7", "ABCDEFGHIJKLMNOPQRSTUVWX", "OpenIDConnect9f8e7d6c5b4a", "aBcDeFgHiJkLmNoPqRsT", "HTTPkeYJxqZbW4tRvUx",
+    "${{ '9f8e7d6c5b4a39281706f5e4' }}", "${{ secrets.TOKEN }}9f8e7d6c5b4a39281706"])
+def test_values_shaped_like_names_or_expressions_stay_masked(value):
+    masked = redact_sensitive_text(f'{{"Authorization": "Bearer {value}"}}', force=True, file_read=True)
+    assert value not in masked

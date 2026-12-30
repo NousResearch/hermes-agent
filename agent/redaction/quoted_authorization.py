@@ -27,8 +27,11 @@ _SCHEME_RE = re.compile(r"[A-Za-z][\w.+-]*\s+(?=\S)")
 _KNOWN_SCHEMES = frozenset({
     "bearer", "basic", "bot", "token", "digest", "negotiate", "ntlm", "oauth", "apikey", "hawk", "aws4-hmac-sha256"})
 _WORD_SPLIT_RE = re.compile(r"[\s,;\"'\\]+")
-# An identifier or sample with a short number: ``oauth2ClientCredentials``, ``test-token-123``.
-_IDENTIFIER_RE = re.compile(r"(?!.*[a-z]{15})(?:[A-Z]?[a-z]{3,}+\d?|[vV]\d{1,3}|[-_.](?:\d{1,4}(?![a-zA-Z\d]))?)++")
+# An identifier or sample with a short number: ``oauth2ClientCredentials``, ``test-token-123``. A short acronym
+# counts in front of a capitalized word: ``OpenIDConnect``, ``HTTPBearerAuth``, ``HmacSHA256Signature``.
+_IDENTIFIER_RE = re.compile(
+    r"(?!.*[a-z]{15})(?:[A-Z]?[a-z]{3,}+\d?|OAuth\d?|(?:Api|Key|Id)(?![a-z])|X509|[A-Z]{2,5}\d{0,3}(?=[A-Z][a-z]{2})"
+    r"|[vV]\d{1,3}|[-_.](?:\d{1,4}(?![a-zA-Z\d]))?)++")
 # ``\/`` and ``\u003d``: how some JSON encoders spell characters of a token.
 _ESCAPE_RE = re.compile(r"(?<!\\)\\++(?:u([0-9a-fA-F]{4})|/)")
 # Sample or prose words, not a credential: ``YOUR_API_KEY``, ``my-test-token``.

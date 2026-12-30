@@ -701,7 +701,7 @@ type FoldParts = Pick<TurnWorkFold, 'cutoffs' | 'lateAfter'>
 
 interface FoldState extends FoldParts {
   folded: boolean
-  /** Per message id: the indexes of the in-between notes a line holds. */
+  /** Per message id: the indexes of the in-between notes a line holds, open or closed. */
   notes?: Readonly<Record<string, readonly number[]>>
   /** Per message id: parts in view although they are work, of a run the reader opened or one of thoughts alone. */
   shown?: Readonly<Record<string, readonly TurnWorkSpan[]>>

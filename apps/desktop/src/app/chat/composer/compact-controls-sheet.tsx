@@ -236,6 +236,7 @@ function resolveModelSummaryLabel({
 
   return formatModelPillLabel(currentModel, {
     fastMode,
+    listed: model.listedModels,
     requireCapabilities: !runtimeId,
     serviceTier,
     supportsFast: model.supportsFast,

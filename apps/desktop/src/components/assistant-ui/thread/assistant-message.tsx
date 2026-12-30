@@ -1527,8 +1527,8 @@ function useReadAloudAction({
   const isSpeaking = readAloudStatus === 'speaking'
   const anyPlaybackActive = voicePlayback.status !== 'idle'
 
-  // Default reads the current reply only; Shift-click reads the whole response
-  // group — the read-aloud mirror of the two copy scopes (#118864).
+  // Default reads the current reply's answer only; Shift-click reads the whole response
+  // group, notes included (#118864, #178467).
   const read = useCallback(
     async (full: boolean) => {
       const text = full ? getFullText() : getText()
@@ -1608,10 +1608,22 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
   const [pickerOpen, setPickerOpen] = useState(false)
   const { enabled: reactionsEnabled, react, reactions: shownReactions } = useMessageReactions(messageId, 'assistant')
 
+  // Read aloud says the answer: the notes a "Worked for" line holds are left to Shift-click, whether
+  // or not the reader opened that line. A reply that is nothing but notes is read as it is.
+  const messageRuntime = useMessageRuntime()
+  const notes = use(TurnWorkFoldContext)?.notes?.[messageId]
+
+  const getSpokenText = useCallback(
+    () =>
+      messageContentText(messageRuntime.getState().content.filter((_, index) => !notes?.includes(index))) ||
+      getMessageText(),
+    [getMessageText, messageRuntime, notes]
+  )
+
   const readAloud = useReadAloudAction({
-    fullResponseAvailable,
+    fullResponseAvailable: fullResponseAvailable || Boolean(notes?.length),
     getFullText: getFullResponseText,
-    getText: getMessageText,
+    getText: getSpokenText,
     messageId
   })
 

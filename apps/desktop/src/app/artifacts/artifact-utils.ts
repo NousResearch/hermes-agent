@@ -730,7 +730,7 @@ function isRetryableLargePageError(error: unknown): boolean {
   )
 }
 
-async function loadArtifactPageWithFallback(
+export async function loadArtifactPageWithFallback(
   session: SessionInfo,
   loadPage: SessionMessagePageLoader,
   offset: number,

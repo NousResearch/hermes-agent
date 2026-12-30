@@ -15,6 +15,7 @@ import {
 } from '@/app/chat/right-rail/preview-typing-abort'
 import { readActiveTerminal } from '@/app/right-sidebar/terminal/buffer'
 import { pendingClarifyToolPayload } from '@/app/session/hooks/use-session-actions/restore-pending-clarify'
+import { withoutPaneOverlays } from '@/components/pane-shell'
 import { abortPluginRequest, runPluginRequest } from '@/contrib/plugin-requests'
 import { translateNow } from '@/i18n'
 import { restorePendingClarifyToolCall } from '@/lib/chat-messages'
@@ -806,7 +807,7 @@ const themeApply: Handler = ({ isActiveSession, request }) => {
   answerValue(
     request,
     isActiveSession
-      ? applyAppearance(appearanceValues(request))
+      ? withoutPaneOverlays(() => applyAppearance(appearanceValues(request)))
       : { error: 'set_theme only changes the app while the user is looking at this chat.', success: false }
   )
 }

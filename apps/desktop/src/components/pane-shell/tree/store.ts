@@ -60,6 +60,7 @@ import {
 import { isTreePaneParked } from './parked-panes'
 import { FLOATING_PLACEMENT } from './renderer/floating-rect'
 import { resolveDisplayedGroupPanes, tabStripVisibleForZone } from './renderer/strip-visibility'
+import { showsInSheet } from './shows-in-sheet'
 import { isNarrowViewport } from './store-narrow-viewport'
 import { $routeCollapsedPanes, toggledSet } from './store-route-collapse'
 import { findSplitWeights, keptAsViewSplit } from './store-view-splits'
@@ -1042,8 +1043,9 @@ export function revealTreePane(paneId: string) {
   }
 
   const side = treeSideOfPane(paneId)
+  const inSheet = showsInSheet(paneId)
 
-  if (side && $collapsedTreeSides.get().has(side)) {
+  if (side && !inSheet && $collapsedTreeSides.get().has(side)) {
     // Un-collapse the COLUMN, never the side's bound store: on the right that
     // store is ⌘J / $fileBrowserOpen, i.e. the file tree's own toggle. Routing
     // a reveal through it dragged the tree open behind every neighbour that
@@ -1064,15 +1066,11 @@ export function revealTreePane(paneId: string) {
   const group = tree ? findGroupOfPane(tree, paneId) : null
 
   if (tree && group) {
-    // A minimized zone must be restored — "reveal" means show the pane, not
-    // just front its tab behind a collapsed rail. Without this, a tool panel
-    // (terminal/logs) in a shared zone stays minimized after its toggle opens
-    // it: setPaneCollapsed's shared-zone branch calls revealTreePane instead
-    // of setTreeGroupMinimized, so the zone never un-minimizes and the
-    // pane appears to "close but not open" on ctrl-` / tab click.
+    // A minimized zone must be restored: "reveal" means show the pane, not just front its tab
+    // behind a collapsed rail (setPaneCollapsed's shared-zone branch relies on it).
     let next = tree
 
-    if (group.minimized) {
+    if (group.minimized && !inSheet) {
       next = setGroupMinimized(next, group.id, false)
     }
 

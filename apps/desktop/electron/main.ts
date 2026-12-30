@@ -234,6 +234,7 @@ import type { RosterProfileMetadata } from './connection-registry-profile-metada
 import { forgetRemovedGlobalRoute, registerGlobalRoute, removeSavedConnection } from './connection-registry-remove'
 import { buildRemoteBlock } from './connection-remote-block'
 import { dialUrlRoute, followEditedGateway, saveGatewayEdit } from './connection-route-follow'
+import { withRouteOwner } from './connection-route-identity'
 import { liveWindowState, overlayWindowState } from './connection-window-state'
 import { describeCrashReason, installCrashForensics } from './crash-forensics'
 import { createCrashRecoveryTracker, fileRunStateStore } from './crash-recovery-notice'
@@ -525,7 +526,7 @@ import {
   applyRemoteProfileSessionOutcomes,
   buildSidebarSessionSliceParams,
   composeUnifiedSessionResponse,
-  fetchPrimaryProfileSessions,
+  fetchOwnedPrimarySessions,
   fetchProfileRemoteSessionList,
   findRemoteOwnerProfileForSession,
   hasPinnedRegistrySessionSource,
@@ -538,7 +539,7 @@ import {
   remoteProfileQueryScope,
   settleRemoteProfileSessions,
   shouldIncludeLocalRegistrySessionSource,
-  tagPrimaryAggregateRows,
+  tagAppWideResponse,
   tagRegistrySessionResponse,
   uncoveredRegistryConnections,
   withUncoveredConnections
@@ -8873,7 +8874,7 @@ async function resolveRemoteBackend(
     Object.assign(connection, { launcher: route.launcher, remoteProfile: route.remoteProfile })
   }
 
-  return dialedRoute(registry, route, connection)
+  return dialedRoute(registry, route, withRouteOwner(connection, registry, route, { headers: decryptRemoteHeaders, token: decryptDesktopSecret }))
 }
 
 // A remote profile's sessions live on its remote host's state.db, not on a local
@@ -14396,11 +14397,11 @@ async function fetchProfilesSessionSlice(searchParams, remoteProfiles, registryS
   const requested = (searchParams.get('profile') || 'all').trim() || 'all'
 
   if (requested !== 'all') {
+    const aggregate = globalRemoteSessions.fetchOptions()
+
     const data = profileHasRemoteOverride(requested)
       ? await remoteSessionList(requested, searchParams)
-      : await fetchPrimaryProfileSessions(searchParams, fetchJsonForProfile, {
-          aggregate: globalRemoteSessions.fetchOptions()
-        })
+      : (await fetchOwnedPrimarySessions(searchParams, fetchJsonForProfile, { aggregate }, pinnedConnectionId)).data
 
     // The batched sidebar's Load more reads this profile's own flag; a slice read
     // straight from /api/profiles/sessions carries only totals (HADESK-1174).
@@ -14421,14 +14422,12 @@ async function mergeRemoteProfileSessions(searchParams, remoteProfiles, registry
   const offset = Math.max(0, Number(searchParams.get('offset')) || 0)
   const order = searchParams.get('order') === 'created' ? 'started_at' : 'last_active'
 
-  const base = (await fetchPrimaryProfileSessions(searchParams, fetchJsonForProfile, {
-    prefixForMerge: true,
-    aggregate: globalRemoteSessions.fetchOptions()
-  })) as any
+  const aggregate = globalRemoteSessions.fetchOptions()
 
   // The gateway the primary aggregate read. A URL/cloud registry primary is served by the primary backend
   // (reuseMatchingPrimaryRemoteBackend), never as a pooled registry source: answered here unless the read failed.
-  const primaryOwner = pinned ? await tagPrimaryAggregateRows(base, globalRemoteSessions.aggregateBackend, pinned) : null
+  const { data, owner: primaryOwner } = await fetchOwnedPrimarySessions(searchParams, fetchJsonForProfile, { prefixForMerge: true, aggregate }, pinned)
+  const base = data as any
 
   // Over-fetch each remote from offset 0 (limit+offset rows) so the merged window
   // is correct for this page — mirrors the primary's per-profile over-fetch.
@@ -14725,7 +14724,7 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
     await profileRename?.complete()
   }
 
-  return response
+  return tagAppWideResponse(request, connection, response, () => readDesktopConnectionsRegistry().connections)
 }
 
 ipcMain.handle('hermes:api', withCloudSignInSentinel(async (_event, request) => {
@@ -15253,7 +15252,7 @@ ipcMain.on('hermes:translucency:support', event => {
 ipcMain.on('hermes:feature-flags', (event: IpcMainEvent): void => {
   const isMainSender = !mainWindow || mainWindow.isDestroyed() || event.sender.id === mainWindow.webContents.id
   const isRemote = Boolean(windowConnectionRoutes.get(event.sender.id) || primaryBackendIsRemote())
-  const remoteLaunch = !isMainSender || windowConnectionRoutes.get(event.sender.id) || !primaryBackendIsRemote() ? null : resolveRemoteLaunchTarget({ profile: primaryProfileKey(), config: readDesktopConnectionConfig(), registry: readAvailableConnections(), env: { token: process.env.HERMES_DESKTOP_REMOTE_TOKEN, url: process.env.HERMES_DESKTOP_REMOTE_URL }, normalizeBaseUrl: normalizeRemoteBaseUrl, loadNativeTokens: _loadNativeTokens, decryptSecret: decryptDesktopSecret })
+  const remoteLaunch = !isMainSender || windowConnectionRoutes.get(event.sender.id) || !primaryBackendIsRemote() ? null : resolveRemoteLaunchTarget({ profile: primaryProfileKey(), config: readDesktopConnectionConfig(), registry: readAvailableConnections(), env: { token: process.env.HERMES_DESKTOP_REMOTE_TOKEN, url: process.env.HERMES_DESKTOP_REMOTE_URL }, normalizeBaseUrl: normalizeRemoteBaseUrl, loadNativeTokens: _loadNativeTokens, decryptHeaders: decryptRemoteHeaders, decryptSecret: decryptDesktopSecret })
   event.returnValue = resolveLaunchFacts({ argv: process.argv, canary: resolveUpdaterChannelFromStamp() === 'canary', localProfile: isRemote ? null : profileBeforeConnect({ hermesHome: HERMES_HOME, profile: readActiveDesktopProfile() }, primaryProfileKey()), packaged: app.isPackaged, remoteLaunch })
 })
 

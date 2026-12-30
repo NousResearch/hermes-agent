@@ -4,7 +4,7 @@ import { $activeTreeGroup, $hoveredTreeGroup, noteActiveTreeGroup } from '@/comp
 import { isEditableTarget, OVERLAY_SURFACE } from '@/lib/keybinds/combo'
 import { isTouchInteraction } from '@/lib/touch-interaction'
 import { $composerPopout } from '@/store/composer-popout'
-import { $frontedChat, onNextMove } from '@/store/fronted-chat'
+import { $frontedChat, type OpenWatch, watchOpen } from '@/store/fronted-chat'
 
 import { $floatingComposerOwner, type FloatingComposerOwner } from './floating-state'
 import {
@@ -24,7 +24,7 @@ let keyboardNavigation = false
 let floatingLayerFocused = false
 let reconcileQueued = false
 /** A chat the user opened whose composer is not on screen yet, until their next move. */
-let awaited: { stop: () => void; target: ComposerTarget } | null = null
+let awaited: { target: ComposerTarget; watch: OpenWatch } | null = null
 // Guard against layout-shift ping-pong: if a hover focus switch causes a side panel to shift a
 // split divider back under a near-stationary pointer, ignore immediate bounce-back pointermoves
 // until the user either clicks or moves deliberately (>= 24px) into the other pane.
@@ -442,9 +442,12 @@ export function registerFloatingComposer(id: string, surface: Omit<FloatingCompo
   }
 
   if (awaited?.target === surface.target) {
-    awaited.stop()
+    const { movedOn } = awaited.watch
     awaited = null
-    handKeyboardTo(id)
+
+    if (!movedOn) {
+      handKeyboardTo(id)
+    }
   }
 
   return () => {
@@ -487,43 +490,35 @@ export function claimFloatingComposer(id: string) {
   }
 }
 
-const editorOf = (el: Element | null) => el?.closest<HTMLElement>('[data-slot="composer-rich-input"]') ?? null
-
 function handKeyboardTo(id: string) {
   claimFloatingComposer(id)
+  const active = document.activeElement
 
-  // A running recording keeps its own chat; a tab reached with the keyboard keeps its roving focus.
-  if ($floatingComposerOwner.get()?.id !== id || document.activeElement?.closest('[role="tab"]')) {
+  // A running recording keeps its own chat; a tab reached with the keyboard keeps its roving focus; a
+  // terminal or any other field that is not a chat keeps its caret.
+  if ($floatingComposerOwner.get()?.id !== id || active?.closest('[role="tab"]') || keepsOwnFocus(active)) {
     return
   }
 
-  focusSelectedComposer()
-
-  // Touch, or a page still covering the chats: no caret here yet, but the chat the user left must not
-  // keep one either.
-  const editor = editorOf(document.activeElement)
+  // The chat the user left lets go first, also where no caret can land yet (touch, a page still
+  // covering the chats). Letting go after would call off the retries that wait for the new one.
+  const editor = active?.closest<HTMLElement>('[data-slot="composer-rich-input"]')
 
   if (editor && editor.closest<HTMLElement>('[data-composer-owner]')?.dataset.composerOwner !== id) {
     yieldComposerFocus(editor)
   }
+
+  focusSelectedComposer()
 }
 
 /** The user brought an open chat to the front. Beside another split nothing mounts, so without this
  *  the pane lit up while what was typed next still went to the chat they had just left. */
 $frontedChat.listen(chat => {
-  awaited?.stop()
-  awaited = null
-
-  if (!chat) {
-    return
-  }
-
-  const id = [...surfaces].find(([, surface]) => surface.target === chat.target)?.[0]
+  const id = [...surfaces].find(([, surface]) => surface.target === chat?.target)?.[0]
+  awaited = chat && !id ? { target: chat.target, watch: watchOpen() } : null
 
   if (id) {
     handKeyboardTo(id)
-  } else {
-    awaited = { stop: onNextMove(() => (awaited = null)), target: chat.target }
   }
 })
 

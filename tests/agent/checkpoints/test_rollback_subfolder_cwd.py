@@ -181,7 +181,8 @@ class TestSubfolderCwdReadsTheProject:
         assert result["success"], result
         assert (literal.read_text(encoding="utf-8"), memo.read_text(encoding="utf-8")) == ("saved", "keep")
 
-    def test_glob_chars_in_subfolder_name_do_not_restore_sibling(self, mgr, project):
+    @pytest.mark.parametrize("selection", ["page.txt", "[1-2]/page.txt", ".", None])
+    def test_glob_chars_in_subfolder_name_do_not_restore_sibling(self, mgr, project, selection):
         root, _, _ = project
         bracketed = root / "[1-2]"
         sibling = root / "1"
@@ -193,7 +194,8 @@ class TestSubfolderCwdReadsTheProject:
         (bracketed / "page.txt").write_text("bracket edited\n", encoding="utf-8")
         (sibling / "page.txt").write_text("sibling hand edit\n", encoding="utf-8")
 
-        result = mgr.restore(str(bracketed), mgr.list_checkpoints(str(bracketed))[0]["hash"], file_path="page.txt")
+        ref = mgr.list_checkpoints(str(bracketed))[0]["hash"]
+        result = mgr.restore(str(bracketed), ref, file_path=selection, safe=selection is None)
         assert result["success"], result
         assert (bracketed / "page.txt").read_text(encoding="utf-8") == "bracket orig\n"
         assert (sibling / "page.txt").read_text(encoding="utf-8") == "sibling hand edit\n"

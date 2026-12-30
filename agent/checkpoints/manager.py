@@ -230,11 +230,12 @@ def _selection_from_cwd(file_path: str, cwd_dir: str, abs_dir: str, ls_tree_out:
         local = posixpath.normpath(raw)
         if local == ".." or local.startswith(("../", "/")):
             return "", ""
-        return (PurePosixPath(rel) / local).as_posix(), (esc_rel if local == "." else f"{esc_rel}/{local}")
+        return (PurePosixPath(rel) / local).as_posix(), (f":(literal){rel}" if local == "." else f"{esc_rel}/{local}")
     tree_paths = {record.split("\t", 1)[1] for record in ls_tree_out.split("\x00") if "\t" in record}
     text = PurePosixPath(raw).as_posix()
     if _tree_has(text, tree_paths):
-        return text, text
+        # An exact preview name may contain Git wildcards, e.g. routes/[id]/page.tsx.
+        return text, f":(literal){text}"
     from_cwd = (PurePosixPath(rel) / text).as_posix()
     return (from_cwd, f"{esc_rel}/{text}") if _tree_has(from_cwd, tree_paths) or {"*", "?", "["} & set(text) else (text, text)
 
@@ -1491,7 +1492,7 @@ class CheckpointManager:
                 return {"success": False, "error": plan.get("error", "Safe-restore plan failed")}
             if plan.get("ledger_empty"):
                 restore_paths = None
-                git_spec = _escape_git_glob(Path(os.path.relpath(cwd_dir, abs_dir)).as_posix()) if cwd_dir != abs_dir else git_spec
+                _, git_spec = _selection_from_cwd(".", cwd_dir, abs_dir, tree_out)
             else:
                 restore_paths = plan["restore"]
                 skipped_user_edits = plan["skipped"]

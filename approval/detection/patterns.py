@@ -833,8 +833,9 @@ DANGEROUS_PATTERNS = [
     # deletes the same rows), and any heredoc into a store prompts (its SQL sits past the newline).
     (_CMDPOS + rf'sqlite3\b(?=[^\n]*{_HERMES_STORE_FILE})(?=[^\n]*(?:\b(?:delete\s+from|drop\s+\w+'
      r'|update\s+(?:or\s+\w+\s+)?\S+\s+(?:as\s+\S+\s+)?set|insert\s+(?:or\s+\w+\s+)?into|replace\s+into'
-     rf'|alter\s+table|vacuum(?!\s+(?:\w+\s+)?into))\b|\.restore\b|{_SQLITE3_COPY_ONTO_STORE}|(?<!<)<<(?!<)))',
+     r'|alter\s+table|vacuum(?!\s+(?:\w+\s+)?into))\b|\.restore\b|(?<!<)<<(?!<)))',
      "modify Hermes session store via sqlite3"),
+    (_CMDPOS + _SQLITE3_COPY_ONTO_STORE, "modify Hermes session store via sqlite3"),
     # In-place edits mutate the file directly, bypassing redirection/tee/cp coverage; gate the same
     # startup/credential files.
     (rf'\bsed\s+-[^\s]*i.*(?:{_USER_SENSITIVE_WRITE_TARGET})[^\s"\']*', "in-place edit of sensitive credential/SSH/shell-rc path"),

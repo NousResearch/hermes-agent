@@ -52,6 +52,7 @@ class TestQuotedHomeVariablePrefixIsTheSamePath:
         "git reset --hard; echo k >> {}/.ssh/authorized_keys",
         "git reset --hard && cp /tmp/k {}/.bashrc",
         "echo x > {}/app/.env; find /tmp/a -delete",
+        "sqlite3 /tmp/a.db <<'EOF'\n.backup {}/.hermes/state.db\nEOF",
     ])
     def test_same_rule_first_when_another_rule_matches_too(self, command):
         quoted, unquoted = (detect_dangerous_command(command.format(home)) for home in ('"$HOME"', "$HOME"))

@@ -111,7 +111,9 @@ OUTPUT_OPTION_TOOLS = frozenset(_GRAMMARS) | {"git"} | _SED_NAMES
 # reliable delimiters left. `-w F` is an option in the text sed edits (`docker run -w F`). The bounds keep a long run
 # of `w` linear.
 _SED_WRITE_RE = re.compile(r"(?:(?<![A-Za-z_-])|(?<=[^\w\s-])[gpiImMe\d]{1,8})[wW](?=\s{0,8}(\S{1,512}))")
-_SED_SHORT_OPTIONS_RE = re.compile(r"-([^efi]*)([efi]?)(.*)", re.DOTALL)
+# One cluster of short options, up to the first that takes a value: `-l` takes one in GNU sed, not in BSD's.
+_SED_SHORT_OPTIONS_RES = (re.compile(r"-[^efiIl]*([efiIl]?)(.*)", re.DOTALL), re.compile(r"-[^efiI]*([efiI]?)(.*)", re.DOTALL))
+_SED_NOT_A_SCRIPT_RE = re.compile(r"[+-]?(?:0[xX][\da-fA-F]+|\d+)|\..*", re.DOTALL)
 
 
 def _git_subcommand(args: list[str]) -> tuple["_Grammar | None", list[str]]:
@@ -137,38 +139,65 @@ def _short_cluster(grammar: _Grammar, cluster: str, args: list[str], i: int, fou
     return i + 1
 
 
-def _sed_scripts(args: list[str]) -> list[str]:
-    """The script text in sed's argv: every `-e`/`--expression` value, else the first operand unless `-f` gave a file."""
+def _without_redirects(args: list[str]) -> list[str]:
+    """*args* less the shell's redirections, which arrive split (`2>/dev/null` is `2`, `>`, `/dev/null`)."""
+    kept: list[str] = []
+    words = iter(args)
+    for word in words:
+        if word.strip("<>"):
+            kept.append(word)
+            continue
+        if next(words, "") == "&":  # `>& F`
+            next(words, None)
+        if kept and (kept[-1] == "&" or kept[-1].isdigit()):  # `&>F`, `2>F`
+            kept.pop()
+    return kept
+
+
+def _sed_scripts(args: list[str], short_options_re: re.Pattern[str]) -> list[str]:
+    """The script text in sed's argv: every `-e`/`--expression` value, else the first operand unless `-f` gave a file
+    (two operands where the first may be a backup suffix)."""
     scripts: list[str] = []
     operands: list[str] = []
-    has_file = False
-    words = iter(args)
+    has_file = separate_suffix = False
+    words = iter(_without_redirects(args))
     for word in words:
         if word == "--":
             operands.extend(words)
         elif word.startswith("--"):
-            name, eq, value = word.partition("=")
-            if name in ("--expression", "--file") and not eq:
+            name, eq, value = word.partition("=")  # GNU takes any unambiguous prefix; `--f` is also --follow-symlinks
+            is_script = len(name) > 2 and "--expression".startswith(name)
+            is_file = len(name) > 3 and "--file".startswith(name)
+            if (is_script or is_file) and not eq:
                 value = next(words, "")
-            if name == "--expression":
+            if is_script:
                 scripts.append(value)
-            has_file |= name == "--file"
-        elif len(word) > 1 and (options := _SED_SHORT_OPTIONS_RE.fullmatch(word)):
-            letter, value = options[2], options[3]
-            if letter in ("e", "f") and not value:  # `-i`'s suffix is only ever glued
+            has_file |= is_file
+        elif len(word) > 1 and (options := short_options_re.fullmatch(word)):
+            letter, value = options[1], options[2]
+            if letter in ("e", "f") and not value:
                 value = next(words, "")
             if letter == "e":
                 scripts.append(value)
             has_file |= letter == "f"
-        elif not word.isdigit():  # the N of GNU's `-l N`; BSD's `-l` takes no value
+            separate_suffix |= letter in ("i", "I") and not value
+        else:
             operands.append(word)
-    return scripts if scripts or has_file else operands[:1]
+    if scripts or has_file:
+        return scripts
+    # Left among the operands, because only one sed reads them as an option's value: the N of GNU's `-l N` and the
+    # suffix of BSD's `-i .bak`. No script is only a number or starts with a dot. `-i bak` could be GNU's
+    # `-i SCRIPT FILE`, so the second word counts too when it has a blank, which an input path hardly has.
+    while operands and _SED_NOT_A_SCRIPT_RE.fullmatch(operands[0]):
+        del operands[0]
+    return operands[:1] + [word for word in operands[1:2] if separate_suffix and re.search(r"\s", word)]
 
 
 def output_operands(tool: str, args: list[str]) -> list[tuple[str, bool]]:
     """Return ``(path, is_directory)`` for every path *tool* would write, given its argv after the name."""
     if tool in _SED_NAMES:
-        return [(match[1], False) for script in _sed_scripts(args) for match in _SED_WRITE_RE.finditer(script)]
+        scripts = dict.fromkeys(script for reading in _SED_SHORT_OPTIONS_RES for script in _sed_scripts(args, reading))
+        return [(match[1], False) for script in scripts for match in _SED_WRITE_RE.finditer(script)]
     grammar, args = _git_subcommand(args) if tool == "git" else (_GRAMMARS.get(tool), args)
     if grammar is None:
         return []

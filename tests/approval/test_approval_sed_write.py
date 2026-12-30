@@ -38,6 +38,30 @@ from approval.gate import check_all_command_guards
     "sed 's/x/y/Mw /etc/hosts' input",
     "sed -n -- 'w /etc/hosts' input",
     "sed -l 'w /etc/hosts' input",  # BSD: no value
+    # GNU's option prefixes, and every way to give `-l` its number.
+    "sed -n --expr='w /etc/hosts' input",
+    "sed -n --e 'w /etc/hosts' input",
+    "sed -n -l +5 'w /etc/hosts' input",
+    "sed -n --line-length 0x10 'w /etc/hosts' input",
+    "sed -nlf 'w /etc/hosts' input",
+    "sed -lf -n 'w /etc/hosts' input",
+    "sed -lne 'w /etc/hosts' -e p input",  # BSD: `-l -n -e SCRIPT`
+    "sed -n -li bak 'w /etc/hosts' input",
+    # The shell takes a redirection out before sed sees its arguments.
+    "sed -n 2>/dev/null 'w /etc/hosts' input",
+    "sed -n>/dev/null 'w /etc/hosts' input",
+    "sed -n < input 'w /etc/hosts'",
+    "sed -n 2>&1 'w /etc/hosts' input",
+    "sed -n >& log 'w /etc/hosts' input",
+    "sed -n &>/dev/null 'w /etc/hosts' input",
+    "sed -n -e 2>/dev/null 'w /etc/hosts' input",
+    # BSD's `-i` and `-I` take the backup suffix as a word of its own.
+    "sed -n -i .bak 'w /etc/hosts' input",
+    "sed -n -I .bak 'w/etc/hosts' input",
+    "sed -E -i .bak 'w /etc/hosts' input",
+    "gsed -i .bak 'w /etc/hosts' input",
+    "sed -n -i bak 'w /etc/hosts' input",
+    "sed -n -i '' 'w /etc/hosts' input",
 ])
 def test_sed_write_to_a_sensitive_file_is_flagged(command):
     assert detect_dangerous_command(command)[1] == _OUTPUT_OPTION_WRITE_DESCRIPTION
@@ -62,6 +86,10 @@ def test_sed_write_to_a_sensitive_file_is_flagged(command):
     "sed 's|tool -pw /etc/app|tool|' README.md",
     "sed 's|old|new /etc/hosts|' input",
     "sed -n '/show /p' /etc/hosts",
+    "sed --fil=prog.sed /srv/w/etc/hosts",
+    "sed -i p /srv/w/etc/hosts",
+    "sed -i.bak p /srv/w/etc/hosts",
+    "sed -n p < 'show w /etc/hosts'",
     "echo \"sed -n 'w /etc/hosts' input\"",
     "sed p input | tail -f w /etc/hosts",
 ])

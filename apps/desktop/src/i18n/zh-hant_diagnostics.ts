@@ -76,6 +76,7 @@ export const zhHantDiagnostics = {
       microphoneStartFailed: '無法開始麥克風錄音。',
       microphoneUnsupported: '目前執行環境不支援麥克風錄音。',
       noMicrophone: '找不到麥克風。',
+      chosenMicrophoneMissing: name => `「${name}」未連接，正在使用預設麥克風。`,
       noSpeechDetected: '未偵測到語音',
       playbackFailed: '語音播放失敗',
       ackCode: '正在處理。',

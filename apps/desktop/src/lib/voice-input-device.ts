@@ -4,8 +4,10 @@
 // name, so the hint matches an exact device ID first, then a case-insensitive
 // part-of-name match. A value that matches nothing — including the CLI/TUI's
 // numeric device indices — resolves to null and the system default input is
-// used: capture must not fail over a device preference.
+// used, and the user is told: capture must not fail over a device preference.
 
+import { translateNow } from '@/i18n'
+import { notify } from '@/store/notifications'
 import { $voiceInputDevice } from '@/store/voice-prefs'
 
 /** The device facts the resolver needs; `MediaDeviceInfo` satisfies it. */
@@ -50,28 +52,80 @@ export function resolveVoiceInputDevice(
   return null
 }
 
-/** Apply the configured `voice.input_device` to a capture constraint set. An
- *  unreadable device list or an unmatched hint leaves the system default in
- *  place (warned in the console, never fatal): a device preference must not
- *  be able to break capture. */
-export async function withVoiceInputDeviceHint(audio: MediaTrackConstraints): Promise<MediaTrackConstraints> {
-  const hint = $voiceInputDevice.get()
-
-  if (!hint || !navigator.mediaDevices?.enumerateDevices) {
-    return audio
-  }
-
+/** What the device list says about the configured microphone; null when it cannot be read. */
+async function configuredDevice(hint: string): Promise<null | { id: null | string; named: boolean }> {
   try {
-    const resolved = resolveVoiceInputDevice(await navigator.mediaDevices.enumerateDevices(), hint)
+    const devices = await navigator.mediaDevices.enumerateDevices()
 
-    if (resolved) {
-      return { ...audio, deviceId: { exact: resolved } }
+    return {
+      id: resolveVoiceInputDevice(devices, hint),
+      named: devices.some(device => device.kind === 'audioinput' && device.label !== '')
     }
-
-    console.warn('[voice] voice.input_device matches no audio input; using the system default')
   } catch {
-    // Enumeration failure must not block capture.
+    return null
+  }
+}
+
+/** The missing microphone the user was already told about: said once, not on every take. */
+let reportedMissing: null | string = null
+
+function reportMissing(hint: string): void {
+  if (reportedMissing !== hint) {
+    reportedMissing = hint
+    notify({
+      id: 'voice-input-device',
+      kind: 'warning',
+      message: translateNow('notifications.voice.chosenMicrophoneMissing', hint)
+    })
+  }
+}
+
+const deviceGone = (error: unknown) =>
+  error instanceof DOMException && (error.name === 'NotFoundError' || error.name === 'OverconstrainedError')
+
+/**
+ * The one way every voice capture (dictation, Voice Chat, the live engines and their uncancelled
+ * twin) opens the microphone: the device `voice.input_device` names, else the system default. A
+ * named device that is not there (unplugged, renamed) falls back to the default and says so.
+ */
+export async function openVoiceMicrophone(audio: MediaTrackConstraints): Promise<MediaStream> {
+  const hint = $voiceInputDevice.get()
+  const media = navigator.mediaDevices
+
+  if (!hint || !media.enumerateDevices) {
+    return media.getUserMedia({ audio })
   }
 
-  return audio
+  let device = await configuredDevice(hint)
+  let fallback: MediaStream | null = null
+
+  // Device names are hidden until the page has the microphone permission: ask for it first.
+  if (device && !device.id && !device.named) {
+    fallback = await media.getUserMedia({ audio })
+    device = await configuredDevice(hint)
+  }
+
+  if (device?.id) {
+    try {
+      const chosen = await media.getUserMedia({ audio: { ...audio, deviceId: { exact: device.id } } })
+      fallback?.getTracks().forEach(track => track.stop())
+      reportedMissing = null
+
+      return chosen
+    } catch (error) {
+      if (!deviceGone(error)) {
+        fallback?.getTracks().forEach(track => track.stop())
+
+        throw error
+      }
+    }
+  }
+
+  fallback ??= await media.getUserMedia({ audio })
+
+  if (device) {
+    reportMissing(hint)
+  }
+
+  return fallback
 }

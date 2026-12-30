@@ -500,6 +500,7 @@ export const en: Translations = {
       microphoneStartFailed: 'Could not start microphone recording.',
       microphoneUnsupported: 'This runtime does not support microphone recording.',
       noMicrophone: 'No microphone was found.',
+      chosenMicrophoneMissing: name => `“${name}” is not connected. Using your default microphone.`,
       noSpeechDetected: 'No speech detected',
       playbackFailed: 'Voice playback failed',
       ackCode: 'Working on it.',

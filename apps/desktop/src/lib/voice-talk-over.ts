@@ -1,6 +1,7 @@
 import { $bargeInEnabled } from '@/store/voice-prefs'
 
 import { resampleLinear } from './live-pcm'
+import { openVoiceMicrophone } from './voice-input-device'
 
 /**
  * Talk-over detection shared by every voice engine's mic.
@@ -83,9 +84,7 @@ const UNCANCELLED: MediaTrackConstraints = {
 /** A second capture with cancellation off, or null when the browser cannot give one. */
 export async function openUncancelled(): Promise<MediaStream | null> {
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: UNCANCELLED
-    })
+    const stream = await openVoiceMicrophone(UNCANCELLED)
 
     if (stream.getAudioTracks?.()[0]?.getSettings?.().echoCancellation === false) {
       return stream

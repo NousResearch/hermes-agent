@@ -1,0 +1,53 @@
+"""A gateway started in the background outlives its session with nothing to restart it, so it needs approval
+however the `&` or `setsid` is written. Command strings are only classified, never run."""
+
+import re
+import time
+
+import pytest
+
+from approval.detection.patterns import DANGEROUS_PATTERNS
+from approval.gate import detect_dangerous_command
+
+_BACKGROUND = "start gateway in the background (use 'systemctl --user restart hermes-gateway')"
+
+
+@pytest.mark.parametrize("command", [
+    'hermes gateway run >/dev/null 2>&1 & echo "gateway relaunched pid $!"',
+    "hermes gateway run & sleep 2 && curl localhost:8644/health",
+    "python -m hermes_cli.main gateway run --replace & sleep 1; echo ok",
+    "(hermes gateway run & sleep 1)",
+    "hermes gateway run &>/tmp/gateway.log & sleep 1",
+    "hermes gateway run >& /tmp/gateway.log & sleep 1",
+])
+def test_background_start_before_another_command_is_flagged(command):
+    assert detect_dangerous_command(command)[1] == _BACKGROUND, command
+
+
+@pytest.mark.parametrize("command", ["setsid hermes gateway run", "setsid -f hermes gateway run"])
+def test_detached_start_is_flagged(command):
+    assert "outside systemd" in (detect_dangerous_command(command)[1] or ""), command
+
+
+@pytest.mark.parametrize("command", [
+    "hermes gateway run 2>&1 | tail -5",
+    "hermes gateway run &> /tmp/gateway.log",
+    "hermes gateway run &>> /tmp/gateway.log",
+    "hermes gateway run >& /tmp/gateway.log",
+    "hermes gateway run |& tee /tmp/gateway.log",
+    "hermes gateway run --help && echo ok",
+    "hermes gateway run --help; sleep 1 & wait",
+    'hermes gateway run "a & b"',
+    'git commit -m "docs: hermes gateway run & friends"',
+    "grep -rn 'gateway run' docs & wait",
+])
+def test_foreground_start_and_quoted_text_are_not_flagged(command):
+    assert detect_dangerous_command(command) == (False, None, None), command
+
+
+@pytest.mark.parametrize("unit", ["gateway run ", "2>&1 ", "&>x ", "x ", ">&"])
+def test_a_long_command_is_scanned_linearly(unit):
+    rule = next(re.compile(p, re.IGNORECASE | re.DOTALL) for p, d in DANGEROUS_PATTERNS if d == _BACKGROUND)
+    start = time.monotonic()
+    assert not rule.search("gateway run " + unit * 20000 + ";")
+    assert time.monotonic() - start < 2

@@ -1153,6 +1153,15 @@ hosted_rooms:
 # session_search:
 #   allow_cross_profile: false
 
+# Set allow_cross_profile to false (default: true) to keep the file tools
+# (read_file, search_files, write_file, patch) out of other profiles' homes, in
+# both directions: this profile's file tools refuse paths in another profile's
+# home and theirs refuse paths in this one's. Everything under the Hermes root
+# outside profiles/ counts as the default profile's home. It limits these tools
+# only and does not isolate profiles: an agent with a terminal still can.
+# file_tools:
+#   allow_cross_profile: false
+
 # Optional direct endpoint for autonomous Bot Mode rooms spanning gateways.
 # Leave unset for the safe default: Desktop coordinates cross-gateway rooms and
 # same-gateway rooms can still continue on their own. Set this only to the

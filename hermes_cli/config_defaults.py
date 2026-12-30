@@ -43,9 +43,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # 0/null disables.
     "max_live_sessions": 16,
     "session": SessionSection.defaults(),
-    # allow_cross_profile: false = session_search neither reads other profiles from this one nor this one
-    # from others. It limits that tool only; it does not isolate profiles (terminal/file tools still can).
-    "session_search": {"allow_cross_profile": True},
+    # allow_cross_profile: false = session_search (file_tools: read_file/search_files/write_file/patch) neither reads
+    # other profiles from this one nor this one from others. It limits those tools only: no isolation (a terminal can).
+    "session_search": {"allow_cross_profile": True}, "file_tools": {"allow_cross_profile": True},
     # Where the TUI/desktop gateway stages session file attachments (uploads, pasted
     # text). "hermes-home" (default) keeps <profile home>/attachments — the dir
     # container backends bind-mount, so @file: refs resolve in the sandbox (#76577).

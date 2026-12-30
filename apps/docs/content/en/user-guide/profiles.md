@@ -258,6 +258,25 @@ Also note:
 - Changes to `SOUL.md` take effect cleanly on a new session. Existing sessions may still be using the old prompt state.
 - Asking the model "what directory are you in?" is not a reliable isolation test. If you need a predictable starting directory for tools, set `terminal.cwd` explicitly.
 
+### Keeping the file tools out of other agents' homes [#file-tools-allow-cross-profile]
+
+By default the file tools (`read_file`, `search_files`, `write_file`, `patch`) can open any agent's home directory: its memories, `SOUL.md`, `config.yaml`, session database. Only credential files are refused. To stop that for one agent (profile), set this in that agent's `config.yaml`:
+
+```yaml
+file_tools:
+  allow_cross_profile: false   # default: true
+```
+
+It works in both directions: the agent's file tools refuse every path inside another agent's home, and every other agent's file tools, the default agent's and your own Desktop, TUI, CLI and ACP sessions included, refuse paths inside this agent's home. Links and `..` spellings are followed first, and `search_files` leaves the other home's rows out of a wider search. The agent's own home and folders outside all Hermes homes are unaffected. Set on the default agent, it also closes `~/.hermes` to every named agent and their homes to the default agent. If either agent's `config.yaml` cannot be read, or the value is anything other than `true` (blank, a list, text that does not mean true), the access is refused. A value set by your administrator's managed config overrides both agents.
+
+Named agents live inside the default agent's home (`~/.hermes/profiles/<name>`), so everything else under `~/.hermes` counts as the default agent's. Before you turn the setting off, move files that several agents share (a notes folder a cron job writes, a workspace under `~/.hermes`) to a folder outside it. In the Docker image the default workspace is inside that home. Some features also hand one agent a file or folder in another agent's home, and the file tools refuse those too:
+
+- Kanban keeps its boards, task workspaces and attachments in the default agent's home. Set `HERMES_KANBAN_HOME` to a folder outside `~/.hermes` for the gateway and for every `hermes` command. It selects the board stored there; an existing board is not moved.
+- A large paste in Desktop can stay a file in the home Desktop was started with.
+- A subagent that runs as another agent starts in its parent's folder. Give the parent a working folder outside all Hermes homes.
+
+`file_tools.allow_cross_profile` limits these four tools only. It does not isolate agents: an agent with terminal or code-execution tools can still read and change another agent's files, and `@file:` references follow their own rule. It also covers this computer's files only: on a container, SSH or other remote terminal backend the file tools work on that machine's files and the setting is not applied, so do not mount another agent's home there. For real separation, use separate OS users or containers (`SECURITY.md` §2.2).
+
 ## Running gateways
 
 One gateway per machine serves every agent. Run it from the default agent; it connects each agent's own bot tokens and keeps each agent's sessions, memory and config separate:

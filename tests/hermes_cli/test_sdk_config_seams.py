@@ -405,7 +405,7 @@ def test_every_bundled_platform_section_is_reserved_without_hiding_typos(
     for name in [*platforms, "a2a_agents"]:
         assert _context(tmp_path, name, legacy_config_key=name).get_config("token") is None, name
     # `hermes config set` still warns about unknown keys below these.
-    assert not {"a2a_agents", "file_tools", "irc"} & _known_top_level_keys()
+    assert not {"a2a_agents", "worktree_sync", "irc"} & _known_top_level_keys()
 
 
 def test_a_category_plugin_cannot_take_a_section_by_its_manifest_name(tmp_path: Path) -> None:

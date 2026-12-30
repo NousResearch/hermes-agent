@@ -15,10 +15,11 @@ from agent import safe_worker_policy
 from agent.runtime_scope import bind_profile_scope
 from gateway.session_policy import _ACTIVE_POLICY, SURFACES, LocalSessionPolicy
 from hermes_cli.config_backend import ConfigBackendUnavailable
+from hermes_cli.cross_profile import allows_cross_profile
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_messages, seed_session
-from tools.session_search_tool import _allows_cross_profile, session_search
+from tools.session_search_tool import session_search
 
 
 def _seed(home: Path, sid: str, text: str) -> None:
@@ -157,7 +158,7 @@ def test_unusable_setting_refuses_the_cross_profile_read(two_profiles, config, s
     broken = eva if side == "named" else root
     _set(broken, config)
     before = sorted(broken.rglob("*"))
-    assert _allows_cross_profile(broken) is False
+    assert allows_cross_profile(broken, "session_search") is False
     assert sorted(broken.rglob("*")) == before  # judging a profile leaves no copy of its broken file there
     _assert_refused(_as(root, session_id="eva/s_eva"), "eva own marker")
 
@@ -242,7 +243,7 @@ def test_managed_env_reference_is_not_answered_by_the_profile(two_profiles, tmp_
     policy.mkdir()
     _set(policy, "session_search:\n  allow_cross_profile: ${XPROF_TEST}\n")
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(policy))
-    assert _allows_cross_profile(eva) is False  # on its own: the tool stops at the calling profile's refusal
+    assert allows_cross_profile(eva, "session_search") is False  # on its own: the tool stops at the calling profile's refusal
     _assert_refused(_as(root, session_id="eva/s_eva"), "eva own marker")
 
 
@@ -275,7 +276,7 @@ def test_unknown_profile_name_is_reported_before_any_config_is_read(two_profiles
         reads.append(Path(path).parent)
         raise ConfigBackendUnavailable("config service unreachable")
 
-    monkeypatch.setattr("tools.session_search_tool.read_config_doc", unavailable)
+    monkeypatch.setattr("hermes_cli.cross_profile.read_config_doc", unavailable)
     result = _as(root, session_id="s_eva", profile="evaa")
     assert result["success"] is False and "'evaa' does not exist" in result["error"] and reads == []
     _assert_refused(_as(root, session_id="eva/s_eva"), "eva own marker")

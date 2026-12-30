@@ -3,7 +3,7 @@
 Every guard returns ``None`` when the write may proceed, else an error string
 the tool returns verbatim.
 Guards, in the order the tools apply them: ``_check_sensitive_path`` (hard
-deny), ``_check_binary_document_write``, ``_check_protected_instruction_write``
+deny), ``other_profile_refusal`` (``file_tools.allow_cross_profile``), ``_check_binary_document_write``, ``_check_protected_instruction_write``
 (ALWAYS ask), ``_approval_required_write_refusal`` (normal gate; returns the refusal's tool-result
 fields so the policy breaker's marker reaches the result), ``_check_approval_required_write`` (its message),
 ``_check_cross_profile_path`` (sandbox-mirror lost-work), ``_is_internal_file_tool_content``.

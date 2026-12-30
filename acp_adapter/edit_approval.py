@@ -410,6 +410,32 @@ def should_auto_approve_edit(proposal: EditProposal, policy: str, cwd: str | Non
     return False
 
 
+def _other_profile_refusal(tool_name: str, arguments: dict[str, Any], task_id: str) -> str | None:
+    """The file tool's own refusal for a target that ``file_tools.allow_cross_profile`` closes to this profile. It
+    comes before the proposal, which reads the target and shows it to the client."""
+    if tool_name not in ("write_file", "patch"):
+        return None
+    from agent.display import edit_runs_on_local_backend
+    if not edit_runs_on_local_backend(arguments, task_id):
+        return None
+    try:
+        from tools.builtin.files.profile_scope import ProfileScope, other_profile_refusal
+    except ImportError:  # an editor process from before an update, whose loaded file tools have no such setting
+        return None
+    v4a = tool_name == "patch" and patch_shape(arguments) is PatchShape.V4A
+    targets = [str(arguments.get("path") or "")]
+    if v4a:  # as the proposal reads the headers, and as the parser behind the per-file diffs does
+        targets += _extract_v4a_patch_paths(arguments["patch"])
+        targets += [path or "" for op in parse_v4a_patch(arguments["patch"])[0] for path in (op.file_path, op.new_path)]
+    scope = ProfileScope(task_id)
+    for target in filter(None, targets):
+        # The proposal resolves by the default task, which may stand in another folder than the call's own.
+        shown = os.path.realpath(_required_path({"path": target}))
+        if refusal := other_profile_refusal(target, task_id) or scope.refusal(shown):
+            return refusal
+    return None
+
+
 def _denied(message: str) -> str:
     return json.dumps({"error": message}, ensure_ascii=False)
 
@@ -423,6 +449,8 @@ def maybe_require_edit_approval(tool_name: str, arguments: dict[str, Any], task_
     if requester is None:
         return None
     try:
+        if refusal := _other_profile_refusal(tool_name, arguments, task_id):
+            return _denied(refusal)
         proposal = build_edit_proposal(tool_name, arguments, task_id)
         touched = _touched_files(tool_name, arguments, task_id) if proposal is not None else {}
     except Exception as exc:

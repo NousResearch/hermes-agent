@@ -23,11 +23,13 @@ from typing import Any, Optional
 
 from agent.file_safety import (
     get_nt_namespace_error, get_read_block_error, get_write_denied_error, is_blocked_device_path, write_approval_key)
+from agent.read_deny_index import read_block_error, read_deny_index
 from tools.results import GUARDRAIL_REFUSAL_KEY, current_archive_path, expired_archive_fields, policy_stop_fields
 from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.fuzzy import fuzzy_find_and_replace
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
+from tools.builtin.files.profile_scope import ProfileScope, other_profile_refusal
 from tools.builtin.files.result_paths import ResultPaths
 from tools.skill_provenance import is_background_review
 from tools.builtin.files.operations import ShellFileOperations
@@ -269,6 +271,44 @@ def _is_blocked_device(filepath: str, base_dir: str | PurePath | None = None) ->
     except (OSError, ValueError):
         return False
     return is_blocked_device_path(resolved)
+
+
+def _search_roots(path: str, resolved: str, task_id: str) -> list[str]:
+    """The folders a search of *path* walks: *path*, and each part when it is several paths in one string
+    (split as ``_try_multi_path_search`` splits a path that does not exist)."""
+    if os.path.exists(resolved):
+        return [resolved]
+    parts = [part.strip() for part in path.split(",") if part.strip()] if "," in path else path.split()
+    return [resolved, *filter(None, (_resolve_or_none(part, task_id) for part in parts if len(parts) > 1))]
+
+
+def _judge_search(path: str, resolved: str, scope: ProfileScope, task_id: str) -> tuple[str, list[str], str | None]:
+    """``(path to search, the folders it walks, error)`` under ``file_tools.allow_cross_profile``.
+
+    The shell resolves a relative or ``~`` path again, from a directory another session sharing it may have
+    changed, and ``/proc/self/cwd`` is that directory too, so while a home is closed it gets the folders judged
+    here, spelled in full."""
+    if not scope.on_host:
+        return path, [], None
+    roots = _search_roots(path, resolved, task_id)
+    if refusal := next(filter(None, map(scope.refusal, roots)), None):
+        return path, roots, refusal
+    if not scope.closes_any():
+        return path, roots, None
+    if not any(map(os.path.exists, roots)):
+        return path, roots, f"Path not found: {path}"
+    parts = roots[1:] or roots
+    if len(parts) > 1 and any("," in part for part in parts):  # the shell's splitter would cut such a folder in two
+        return path, roots, f"Cannot search several paths at once here: {path}. Search one path per call."
+    return ",".join(parts), roots, None
+
+
+def _withhold_notes_about_closed_homes(result, scope: ProfileScope, roots: list[str]) -> None:
+    """A search's hints and skipped-path notes name files it walked, and only its rows are filtered: when a
+    home that ``file_tools.allow_cross_profile`` closes lies inside the scope, the notes are not passed on."""
+    if getattr(result, "warning", None) and any(map(scope.closed_below, roots)):
+        result.warning = ("Search notes withheld: the search scope includes another profile's home "
+                          "(file_tools.allow_cross_profile).")
 
 
 def _filter_read_blocked_search_results(result, paths: ResultPaths) -> int:
@@ -700,7 +740,8 @@ def _read_device_base(path: str, task_id: str) -> tuple[Path | PurePosixPath | N
 def _denied_or_directory_listing(resolved, task_id: str) -> str | None:
     """The denylist refusal for a read, else a host directory's listing (``ls -la``), else None.
     The denylist runs first so a protected directory is never listed."""
-    block_error = get_read_block_error(str(resolved))
+    index = read_deny_index()  # one listing of the homes for both checks
+    block_error = read_block_error(str(resolved), index) or ProfileScope(task_id, index.homes).refusal(str(resolved))
     if block_error:
         return tool_error(block_error)
     if _file_ops_uses_host_paths(_get_file_ops(task_id)) and os.path.isdir(resolved):
@@ -926,7 +967,7 @@ def _write_precheck_refusal(paths: list[str], content_paths: list[str], task_id:
     prompt covers every path of a multi-file patch.
     """
     for p in paths:
-        err = _check_sensitive_path(p, task_id) or (
+        err = _check_sensitive_path(p, task_id) or other_profile_refusal(p, task_id) or (
             None if cross_profile else _check_cross_profile_path(p, task_id))
         if err:
             return {"message": err}
@@ -1149,6 +1190,7 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
     # write_file checks the binary-document guard before the mirror guard.
     preview = _write_file_preview(path, content, task_id)
     err = (_check_sensitive_path(path, task_id)
+           or other_profile_refusal(path, task_id)
            or _check_binary_document_write(path, task_id)
            or _check_protected_instruction_write([path], task_id, preview))
     if not err and (refusal := _approval_required_write_refusal([path], task_id, preview)):
@@ -1395,8 +1437,10 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
             # path is itself denylisted (that error wins).
             if isinstance(exc, RuntimeError) and not get_read_block_error(path):
                 raise
-        block_error = get_read_block_error(resolved_search_path)
-        if block_error:
+        index = read_deny_index()
+        scope = ProfileScope(task_id, index.homes)
+        judged_path, roots, refusal = _judge_search(path, resolved_search_path, scope, task_id)
+        if block_error := read_block_error(resolved_search_path, index) or refusal:
             return tool_error(block_error)
 
         # A missing search root costs two shells (search + parent listing for
@@ -1406,10 +1450,11 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
             return cached_search_nf
 
         result = _get_file_ops(task_id).search(
-            pattern=pattern, path=path, target=target, file_glob=file_glob,
+            pattern=pattern, path=judged_path, target=target, file_glob=file_glob,
             limit=limit, offset=offset, output_mode=output_mode, context=context, order=order)
         paths = ResultPaths(task_id)
         omitted = _filter_read_blocked_search_results(result, paths)
+        _withhold_notes_about_closed_homes(result, scope, roots)
         for m in getattr(result, "matches", None) or ():
             if getattr(m, "content", None):
                 hide = partial(redact_sensitive_text, file_read=True,
@@ -1428,9 +1473,7 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
                 result_dict["matches"] = result.to_dict().get("matches", [])
 
         if omitted:
-            result_dict["_omitted"] = (
-                f"{omitted} result(s) omitted because they target credential, "
-                "token, cache, or secret-bearing environment files.")
+            result_dict["_omitted"] = paths.omitted_note(omitted)
 
         # No early return on a cached miss — same rationale as the read path.
         _search_err = result_dict.get("error") or ""
@@ -1452,7 +1495,7 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
             )
         elif target == "content" and offset == 0 and not is_programmatic_read():
             _note_search_complete(_get_file_ops(task_id), result, result_dict,
-                                  pattern=pattern, path=path, file_glob=file_glob, output_mode=output_mode,
+                                  pattern=pattern, path=judged_path, file_glob=file_glob, output_mode=output_mode,
                                   task_id=task_id)
         return json.dumps(result_dict, ensure_ascii=False)
     except Exception as e:

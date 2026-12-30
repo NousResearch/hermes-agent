@@ -93,8 +93,35 @@ it('waits for a draft wherever it is, also when another window already made the 
   expect(loads).toEqual(['board 2'])
 })
 
-it('does not wait for text nobody typed', async () => {
-  document.body.innerHTML = '<div data-plugin-page><textarea>saved settings</textarea></div>'
+it('keeps a draft begun while the new page was being read', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout'] })
+  document.body.innerHTML = '<textarea></textarea>'
+  const field = document.querySelector('textarea')!
+  reconcile.mockReset()
+  reconcile.mockImplementation(async () => {
+    disk.board = copy('board', 2)
+    field.value = 'just begun'
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+
+    return [`${root}/board`]
+  })
+  const done = refreshPluginPages()
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(reconcile).toHaveBeenCalledOnce()
+  expect(loads).toEqual([])
+
+  field.value = ''
+  await vi.advanceTimersByTimeAsync(2_000)
+  await done
+  expect(loads).toEqual(['board 2'])
+})
+
+it('does not wait for text nobody typed, or a search left standing', async () => {
+  document.body.innerHTML =
+    '<div data-plugin-page><textarea>saved settings</textarea></div><div data-slot="search-field"><input type="text"></div>'
+  const search = document.querySelector('input')!
+  search.value = 'invoices'
+  search.dispatchEvent(new Event('input', { bubbles: true }))
   disk.board = copy('board', 2)
   reconcile.mockResolvedValue([])
   await refreshPluginPages()

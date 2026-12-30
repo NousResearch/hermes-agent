@@ -3,7 +3,7 @@ import type { MutableRefObject } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ResumeExhaustedOverlay } from '@/app/chat/resume-exhausted-overlay'
-import { $signedOutMachines } from '@/store/machine-sign-in'
+import { $signedOutMachines, machineSignedIn } from '@/store/machine-sign-in'
 import {
   $resumeExhaustedSessionId,
   _resetSessionOwnerHintsForTests,
@@ -927,8 +927,7 @@ describe('useRouteResume bounded auto-retry after a failed resume', () => {
         />
       )
       expect(resumeSession).toHaveBeenCalledTimes(1)
-      // Signing in via Settings → Machines clears $signedOutMachines[id], which
-      // automatically clears $historySignIn and requests a resume.
+      // The machine takes the sign-in: the prompt goes and a resume is requested.
       $historySignIn.set({
         connectionId: 'conn-oauth',
         owner: { connectionId: 'conn-oauth', profile: 'default' },
@@ -936,7 +935,7 @@ describe('useRouteResume bounded auto-retry after a failed resume', () => {
         signIn: () => undefined,
         storedSessionId: 'session-1'
       })
-      $signedOutMachines.set({})
+      machineSignedIn('conn-oauth')
       expect($historySignIn.get()).toBeNull()
     } finally {
       $historySignIn.set(null)

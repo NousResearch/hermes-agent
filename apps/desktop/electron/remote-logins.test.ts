@@ -303,3 +303,26 @@ it.each(['cookies', 'confirmation'])('reports the replacement login during %s', 
   reply.resolve({ revoked: true })
   await expect(result).resolves.toMatchObject({ connected: true, replaced: true, remoteConfirmed: phase === 'confirmation' })
 })
+
+it.each(['native', 'cookie'])('a window whose login ended dials again on a %s sign-in it is told of, and one that has it keeps its ticket', async kind => {
+  const { deps } = setup()
+  const forWindow = windowLogins(deps)
+  const refused = forWindow({ send: vi.fn() })
+  const signedIn = forWindow({ send: vi.fn() })
+  refused.capture(url)
+
+  if (kind === 'cookie') {
+    await refused.logout(url, deps)
+  }
+
+  const next = kind === 'native' ? { ...tokens, loginId: 'native:B' } : null
+  deps.load.mockReturnValue(next)
+  signedIn.signIn(url, next)
+  expect(() => refused.dial(url, 'before')).toThrow()
+
+  const pending = signedIn.mint(url, async () => 'ticket')
+  refused.adopt(url)
+  signedIn.adopt(url)
+  expect(refused.dial(url, 'after')).toContain('ticket=after')
+  await expect(pending).resolves.toBe('ticket')
+})

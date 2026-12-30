@@ -377,3 +377,28 @@ export function resolveOauthPartition(requestUrl: unknown, opts: ResolveOauthPar
 
   return connectionOauthPartition(best.id)
 }
+
+/**
+ * The saved machines a confirmed sign-in to `baseUrl` signs in: the OAuth remotes at exactly that
+ * address whose requests read what it wrote. Native tokens are kept per address; cookies only per
+ * jar, so another entry for the same address with a jar of its own is still signed out.
+ */
+export function connectionsSignedIn(
+  baseUrl: string,
+  login: { native: boolean; partition: string },
+  opts: ResolveOauthPartitionOptions
+): string[] {
+  const target = normalizeForMatch(baseUrl)
+  const rows = Array.isArray(opts.registry?.connections) ? (opts.registry.connections as unknown[]) : []
+
+  return rows
+    .filter(
+      row =>
+        entryField(row, 'kind') === 'remote' &&
+        entryField(row, 'authMode') === 'oauth' &&
+        Boolean(target) &&
+        normalizeForMatch(entryField(row, 'url')) === target
+    )
+    .map(row => String(entryField(row, 'id')))
+    .filter(id => login.native || resolveOauthPartition(baseUrl, { ...opts, connectionId: id }) === login.partition)
+}

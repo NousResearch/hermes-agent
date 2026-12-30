@@ -314,8 +314,10 @@ declare global {
         // secondary gateways scoped to it. Optional: older Electron mains
         // don't emit it.
         onChanged?: (
-          callback: (payload: { connectionId: string; reason: 'removed' | 'saved' | 'updated' }) => void
+          callback: (payload: { connectionId: string; reason: 'removed' | 'saved' | 'signed-in' | 'updated' }) => void
         ) => () => void
+        // After 'signed-in': this window dials that machine on the confirmed login from now on.
+        adoptSignIn?: (id: string) => Promise<void>
       }
       sshConfigHosts: () => Promise<DesktopSshHostsResult>
       sshResolveHost: (host: string) => Promise<DesktopSshResolveResult>

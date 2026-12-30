@@ -220,7 +220,8 @@ interface ComposerTriggerPopoverProps {
   items: readonly Unstable_TriggerItem[]
   kind: '@' | '/' | ':'
   loading: boolean
-  onHover: (index: number) => void
+  /** `moved`: the user moved the pointer on this row, rather than the list opening or scrolling under it. */
+  onHover: (index: number, moved?: boolean) => void
   onPick: (item: Unstable_TriggerItem) => void
   placement?: DrawerPlacement
   /** The `@kind:` browse the list is filtered to, when there is one. Rendered
@@ -327,6 +328,7 @@ export function ComposerTriggerPopover({
   const drawer = (
     <div
       className={PORTAL_DRAWER_CLASS}
+      data-modal-inert=""
       data-slot="composer-completion-drawer"
       data-state="open"
       onMouseDown={event => event.preventDefault()}
@@ -386,6 +388,12 @@ export function ComposerTriggerPopover({
                     // not leave a marker behind for a later items refresh.
                     hoverIndexRef.current = index === activeIndex ? -1 : index
                     onHover(index)
+                  }}
+                  onMouseMove={event => {
+                    if (event.movementX || event.movementY) {
+                      hoverIndexRef.current = index === activeIndex ? -1 : index
+                      onHover(index, true)
+                    }
                   }}
                   type="button"
                 >

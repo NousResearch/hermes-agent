@@ -31,7 +31,7 @@ def read_config_version_stamp(*, raise_on_parse_error: bool = False) -> tuple[Op
     the legacy-key steps). A missing file, or malformed YAML under a tolerant caller, reads as
     ``latest`` exactly as ``check_config_version()`` always reported it."""
     from hermes_cli.config import InvalidUserConfigError, _warn_config_parse_failure, get_config_path
-    from hermes_cli.config_backend import config_exists, read_config_doc
+    from hermes_cli.config_backend import config_exists, read_config_doc_readonly
 
     latest = _coerce_config_version(DEFAULT_CONFIG.get("_config_version", 1)) or 1
     config_path = get_config_path()
@@ -39,7 +39,7 @@ def read_config_version_stamp(*, raise_on_parse_error: bool = False) -> tuple[Op
         return latest, latest
 
     try:
-        config = read_config_doc(config_path)
+        config = read_config_doc_readonly(config_path)
     except Exception as e:
         _warn_config_parse_failure(config_path, e)
         if raise_on_parse_error:

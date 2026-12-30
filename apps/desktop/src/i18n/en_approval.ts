@@ -4,6 +4,8 @@ export const enApproval: ApprovalCopy = {
   gatewayDisconnected:
     'Hermes is offline right now. The command is still waiting for your answer (until the approval timeout). Reconnect, then send it again.',
   sendFailed: 'Could not send your answer',
+  alreadyAnswered: 'Already answered. Your choice was not confirmed.',
+  permanentUnconfirmed: 'Already answered. Permanent access was not confirmed.',
   reconnect: 'Reconnect',
   timedOutSystemLine:
     'Approval timed out — the command was not run. Ask Hermes to try again, or raise the limit in Settings → Safety → Approval timeout.',
@@ -62,6 +64,15 @@ export const enApproval: ApprovalCopy = {
     allow: 'Allow',
     deny: 'Don’t allow',
     askFailed: 'Could not save your answer'
+  },
+  fileEdit: {
+    title: 'Allow this file change?',
+    partial: 'This change is too long to show in full: its middle is left out.'
+  },
+  spend: {
+    title: 'Start this paid video?',
+    timedOutSystemLine:
+      'Approval timed out — the video was not started and nothing was charged. Ask Hermes to try again if you still want it.'
   },
   schedule: {
     title: 'Schedule this job?',

@@ -15,6 +15,7 @@ string sniffing when absent or partial.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Any, Optional
 
@@ -70,10 +71,13 @@ _NON_RETRYABLE_REASONS = {
 _CUSTOM_ENDPOINT_PROVIDERS = {"custom", "local", "llama.cpp", "llamacpp", "ollama", "lmstudio", "vllm"}
 
 # Mid-stream drop markers. Deliberately narrow: our own retry-exhaustion
-# summaries plus the OpenAI SDK's stream-abort errors.
-_STREAM_DROP_FRAGMENTS = (
-    "stream connection", "peer closed connection", "incomplete chunked read",
-    "connection broken", "stream ended prematurely", "sse", "mid-stream",
+# summaries plus the OpenAI SDK's stream-abort errors. ``sse`` counts only as its
+# own token (``SSE``, ``sse:``, ``SSEError``): as a bare substring it matched
+# "processed", "assessed", "passes".
+_STREAM_DROP_RE = re.compile(
+    r"stream connection|peer closed connection|incomplete chunked read|connection broken"
+    r"|stream ended prematurely|(?-i:(?<![A-Za-z])(?:sse|SSE)(?![a-z]))|mid-stream",
+    re.IGNORECASE,
 )
 
 # Exception top-level modules that mean "API/transport call failed" (vs. a bug
@@ -91,7 +95,7 @@ def _is_custom_endpoint(provider: Optional[str]) -> bool:
 
 
 def _looks_like_stream_drop(message: str) -> bool:
-    return any(fragment in message.lower() for fragment in _STREAM_DROP_FRAGMENTS)
+    return _STREAM_DROP_RE.search(message) is not None
 
 
 def _surface(layer: str, code: str, retryable: bool, provider: str = "", model: str = "") -> dict:
@@ -250,9 +254,12 @@ def _build_result_surface(result: dict, provider: str, model: str) -> Optional[d
 
         if is_free_model(model):
             surface["free_model"] = True
-    if reason == "invalid_provider" and error_text:
+    if reason in ("invalid_provider", "persistent_rejected") and error_text:
         # The resolver's sentence names the stale provider and where to pick another one.
         surface["message"] = error_text
+    if result.get("provider_missing") is True:
+        # No provider was ever set up: a client offers setup, not a fix for a key nobody entered.
+        surface["provider_missing"] = True
     if surface.get("auth_kind") == "api_key" and result.get("auth_kind") == "oauth":
         # The turn sent a sign-in on an API-keys-tab provider (#158828): offer a re-login.
         surface["auth_kind"] = "oauth"
@@ -303,11 +310,11 @@ def _auth_error_surface(auth_err: Any, message: str, provider: str, model: str) 
         surface = _surface(LAYER_PROVIDER, "invalid_provider", False, "", model)
         surface["message"] = message
         return surface
+    if auth_code == "no_provider_configured":
+        return {**_surface(LAYER_AUTH, "auth_permanent", False, "", model), "provider_missing": True}
     err_provider = str(getattr(auth_err, "provider", "") or "").strip().lower()
     fallback_provider = (provider or "").strip().lower()
-    resolved = "" if auth_code == "no_provider_configured" else (
-        err_provider if err_provider not in ("", "auto") else fallback_provider
-    )
+    resolved = err_provider if err_provider not in ("", "auto") else fallback_provider
     if resolved == "auto":
         resolved = ""
     if is_rate_limited_auth_error(auth_err):

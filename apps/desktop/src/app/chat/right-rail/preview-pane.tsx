@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { requestComposerAttachImages, requestComposerFocus, requestComposerInsert } from '@/app/chat/composer/focus'
 import { openGuestContextMenu } from '@/app/context-menu/store'
 import { PanelEmpty } from '@/app/overlays/panel'
+import { useRestoredFileRefresh } from '@/components/chat/file-history-button'
 import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { Tip } from '@/components/ui/tooltip'
 import { type Translations, useI18n } from '@/i18n'
@@ -33,24 +34,24 @@ import {
 } from '@/lib/preview-annotate'
 import { handoffPreviewAnnotateStack } from '@/lib/preview-annotate/handoff'
 import { admitPreviewExternalUrl, PREVIEW_EXTERNAL_CHANNEL } from '@/lib/preview-external'
-import { reachablePreviewUrl } from '@/lib/preview-reach'
+import { needsForward, reachablePreviewUrl, startGuestAt } from '@/lib/preview-reach'
 import { rafCoalesce } from '@/lib/raf-coalesce'
 import { cn } from '@/lib/utils'
+import { $browserPages, noteBrowserPage } from '@/store/browser-pages'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { notify, notifyError } from '@/store/notifications'
 import {
-  $browserPages,
   $previewServerRestart,
+  $previewTabs,
   commitBrowserTabLocation,
   failPreviewServerRestart,
-  noteBrowserPage,
   popOutBrowserTab,
   type PreviewRenderMode,
   previewTabOwnerProfile,
   type PreviewTarget,
   setPreviewRenderMode
 } from '@/store/preview'
-import { currentSessionId } from '@/store/preview-ownership'
+import { currentSessionId, previewTabComposerTarget } from '@/store/preview-ownership'
 import { $selectedStoredSessionId, knownSessionProfile, ownerLookupSessionRows } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 import { canOpenBrowserWindow, isBrowserWindow } from '@/store/windows'
@@ -81,11 +82,12 @@ import {
 import { type ConsoleEntry, type PreviewConsoleState } from './preview-console-state'
 import { previewConsoleState } from './preview-console-store'
 import { runPreviewGuestScript, usePreviewDriveChannels, withPreviewDeadline } from './preview-drive-channels'
-import { LocalFilePreview, PreviewEmptyState, PreviewModeSwitcher } from './preview-file'
+import { LocalFilePreview, PreviewEmptyState, PreviewFileActions, PreviewModeSwitcher } from './preview-file'
 import { usePreviewFileWatch, usePreviewReloads, useRemoteHtmlPreviewData } from './preview-file-watch'
 import { usePreviewGuestOffscreen } from './preview-guest-offscreen'
 import { type PreviewInputEvent } from './preview-input'
 import { PREVIEW_BROWSER_ATTR, registerPreviewNav } from './preview-nav'
+import { watchPreviewPageUse } from './preview-page-hold'
 import { registerPreviewPageReader } from './preview-reader'
 import { watchPreviewDocumentLifecycle } from './preview-script-runner'
 import { RealProfileConsentDialog } from './real-profile-consent-dialog'
@@ -345,6 +347,8 @@ function RemoteHtmlBody({ html, title }: { html: ReturnType<typeof useRemoteHtml
   )
 }
 
+const filePathOf = (target: PreviewTarget) => target.path || target.source
+
 /** The body of a tab that is not a web page: a generated artifact or a file. */
 function PreviewDocumentBody(props: ComponentProps<typeof LocalFilePreview>) {
   return props.target.kind === 'artifact' ? (
@@ -457,6 +461,11 @@ export function PreviewPane({
   // the live address through this mirror instead of a stale closure.
   const targetUrlRef = useRef(target.url)
   targetUrlRef.current = target.url
+  // Read by the guest effect and `navigateTo` for the same reason: a language
+  // change hands over new copy, and as a dependency it would rebuild the page
+  // or send it back to the address its tab was opened with.
+  const copyRef = useRef(copy)
+  copyRef.current = copy
   const ownerSessionIdRef = useRef(sessionId)  // tab owner, read by the guest effect to resolve its partition
   ownerSessionIdRef.current = sessionId
   const [devtoolsOpen, setDevtoolsOpen] = useState(false)
@@ -681,17 +690,19 @@ export function PreviewPane({
         return
       }
     } else {
+      const composerTarget = previewTabComposerTarget($previewTabs.get(), tabId)
+
       await flushAnnotateStack(
         pins,
         {
           attachImage: blob => {
-            requestComposerAttachImages([blob])
+            requestComposerAttachImages([blob], { target: composerTarget })
           },
-          insertText: text => requestComposerInsert(text, { mode: 'block' })
+          insertText: text => requestComposerInsert(text, { mode: 'block', target: composerTarget })
         },
         currentUrl
       )
-      requestComposerFocus()
+      requestComposerFocus(composerTarget)
     }
 
     setAnnotate(session => ({ ...session, draft: null, stack: clearAnnotatePins(session.stack) }))
@@ -877,7 +888,7 @@ export function PreviewPane({
       // Show progress during the reach probe, before `did-start-loading` can fire.
       setLoading(true)
       const onError = (error: unknown) => {
-        setLoadError({ description: error instanceof Error ? error.message : copy.unreachableDescription, url })
+        setLoadError({ description: error instanceof Error ? error.message : copyRef.current.unreachableDescription, url })
         setLoading(false)
       }
 
@@ -887,14 +898,14 @@ export function PreviewPane({
         }
       }
 
-      // Only typed addresses still need the remote loopback check.
-      if (source === 'address') {
+      // A target is loadable as it is, unless it was saved: then it needs its forward again.
+      if (source === 'address' || needsForward(url)) {
         void reachablePreviewUrl(url).then(load, onError)
       } else {
         load(url)
       }
     },
-    [copy.unreachableDescription]
+    []
   )
 
   const goBack = useCallback(() => stepHistory(webviewRef.current, 'back'), [])
@@ -1070,6 +1081,7 @@ export function PreviewPane({
   }, [appendConsoleEntry, copy.workspaceReloading, currentUrl, reloadPreview, reloadRequest, target.kind])
 
   usePreviewFileWatch(target, sessionId, copy, appendConsoleEntry, reloads.autoRefreshPreview)
+  useRestoredFileRefresh(filePathOf(target), sessionId, reloads.autoRefreshPreview)
 
   // The guest is created ONCE per preview kind and reused across URL changes
   // within the session (#120265): an external target.url change steers the
@@ -1108,7 +1120,7 @@ export function PreviewPane({
       return mountBrowserPreviewFrame({
         host,
         navigationRef,
-        onError: url => setLoadError({ description: copy.unreachableDescription, url }),
+        onError: url => setLoadError({ description: copyRef.current.unreachableDescription, url }),
         setCurrentUrl,
         setLoading,
         url: initialUrl
@@ -1120,7 +1132,7 @@ export function PreviewPane({
     webview.className = 'flex h-full w-full flex-1 bg-white'
     // Per-profile cookie jar so one profile's in-app sign-ins never land in another's jar (#150283 P1-3).
     webview.setAttribute('partition', previewPartitionForTab(ownerSessionIdRef.current, tabId))
-    webview.setAttribute('src', initialUrl)
+    startGuestAt(webview, initialUrl, $previewTabs.get().find(tab => tab.id === tabId)?.connectionId)
     webview.setAttribute('webpreferences', 'contextIsolation=yes,nodeIntegration=no,sandbox=yes')
 
     // The guest preload (main.ts installs it on this partition) forwards a
@@ -1161,7 +1173,7 @@ export function PreviewPane({
 
       if ((detail.level ?? 0) >= 3 && isModuleMimeError(message)) {
         setLoadError({
-          description: copy.moduleMimeDescription,
+          description: copyRef.current.moduleMimeDescription,
           url: guestPage(webview, liveUrlRef.current).url
         })
         setLoading(false)
@@ -1231,11 +1243,14 @@ export function PreviewPane({
 
       appendConsoleEntry({
         level: 3,
-        message: copy.loadFailedConsole(errorCode, detail.errorDescription || detail.validatedURL || copy.unknownError)
+        message: copyRef.current.loadFailedConsole(
+          errorCode,
+          detail.errorDescription || detail.validatedURL || copyRef.current.unknownError
+        )
       })
       setLoadError({
         code: errorCode,
-        description: detail.errorDescription || copy.unreachableDescription,
+        description: detail.errorDescription || copyRef.current.unreachableDescription,
         url: detail.validatedURL || guestPage(webview, liveUrlRef.current).url
       })
       setLoading(false)
@@ -1348,6 +1363,7 @@ export function PreviewPane({
     webview.addEventListener('devtools-opened', onDevToolsOpened)
     webview.addEventListener('did-fail-load', onFail)
     const stopWatchingDocument = watchPreviewDocumentLifecycle(webview, tabId)
+    const stopWatchingUse = watchPreviewPageUse(webview, tabId)
     webview.addEventListener('did-navigate', onNavigate)
     webview.addEventListener('did-navigate-in-page', onNavigate)
     webview.addEventListener('did-start-loading', onStart)
@@ -1381,6 +1397,7 @@ export function PreviewPane({
       webview.removeEventListener('devtools-opened', onDevToolsOpened)
       webview.removeEventListener('did-fail-load', onFail)
       stopWatchingDocument()
+      stopWatchingUse()
       webview.removeEventListener('did-navigate', onNavigate)
       webview.removeEventListener('did-navigate-in-page', onNavigate)
       webview.removeEventListener('did-start-loading', onStart)
@@ -1391,7 +1408,7 @@ export function PreviewPane({
       webview.remove()
       setAnnotate(session => (session.mode ? { ...endAnnotateMode(session), stack: emptyAnnotateStack() } : session))
     }
-  }, [appendConsoleEntry, consoleState, copy, isRemoteHtml, isWebPreview, noteGuestReady, tabId, target.kind])
+  }, [appendConsoleEntry, consoleState, isRemoteHtml, isWebPreview, noteGuestReady, tabId, target.kind])
 
   // Steers the LIVE guest when the session opens a new URL (#120265): loadURL
   // keeps the webview instance (JS state, cookies, form data, scroll, refs,
@@ -1481,6 +1498,7 @@ export function PreviewPane({
             active="rendered"
             modes={['rendered', 'source']}
             onSelect={mode => selectRenderMode(mode === 'source' ? 'source' : 'preview')}
+            trailing={<PreviewFileActions filePath={filePathOf(target)} sessionId={sessionId} />}
           />
         )}
 
@@ -1540,6 +1558,7 @@ export function PreviewPane({
               onSelectRendered={canRenderHtmlFile ? () => selectRenderMode('preview') : undefined}
               reloadKey={reloads.localReloadKey}
               sessionId={sessionId}
+              tabId={tabId}
               target={target}
             />
           )}

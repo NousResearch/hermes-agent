@@ -29,7 +29,7 @@ const missing = (): string[] =>
 const prefetcher = (): CheckoutPrefetch =>
   new CheckoutPrefetch({
     isEnabled: () => enabled,
-    resolveGitBinary: () => 'git',
+    resolveGitBinary: async () => 'git',
     environment: async () => env,
     log: vi.fn()
   })

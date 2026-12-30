@@ -1,4 +1,5 @@
 import { arReportExport } from './ar_report_export'
+import { arVersionHistory } from './ar_version_history'
 import type { TranslationOverrides } from './define-locale'
 
 export const arArtifacts = {
@@ -170,6 +171,7 @@ export const arArtifacts = {
       vaultLoadFailed: 'تعذّر تحميل بيانات الدخول المحفوظة',
       vaultPageNotReady: 'لا تزال الصفحة قيد التحميل. أعد المحاولة عند اكتمالها.'
     },
-    reportExport: arReportExport
+    reportExport: arReportExport,
+    versionHistory: arVersionHistory
   }
 } satisfies Pick<TranslationOverrides, 'artifacts' | 'artifactCard' | 'artifactPreview' | 'preview'>

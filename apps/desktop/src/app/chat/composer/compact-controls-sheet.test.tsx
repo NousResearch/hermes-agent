@@ -14,7 +14,7 @@ import { $currentCwd, $gatewayState, $modelPickerOpen } from '@/store/session'
 import { ComposerCompactKeyboardControlsButton, useCompactControlsSheet } from './compact-controls-sheet'
 import { ComposerModelRow } from './controls'
 import { requestModelMenuToggle } from './focus'
-import { RICH_INPUT_SLOT } from './rich-editor'
+import { caretOffsetInEditor, RICH_INPUT_SLOT } from './rich-editor'
 import type { ChatBarState } from './types'
 
 const setApprovalModeForOwner = vi.hoisted(() => vi.fn(async () => {}))
@@ -289,6 +289,25 @@ describe('ComposerCompactControlsSheet (HADESK-369)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Session controls' })).toBeNull())
     expect(window.document.activeElement).not.toBe(editor)
+  })
+
+  it('puts the caret after a draft repainted while the sheet was open', async () => {
+    render(<Harness compactControls />)
+
+    const editor = screen.getByRole('textbox')
+    editor.focus()
+    window.getSelection()?.collapse(editor.firstChild, 3)
+    fireEvent.click(screen.getByTestId('composer-compact-settings-button'))
+    await screen.findByRole('dialog', { name: 'Session controls' })
+
+    // The selection is in the sheet's own search box when the draft is replaced.
+    window.getSelection()?.removeAllRanges()
+    editor.replaceChildren('new draft')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Session controls' })).toBeNull())
+    expect(window.document.activeElement).toBe(editor)
+    expect(caretOffsetInEditor(editor)).toBe('new draft'.length)
   })
 
   it.each([

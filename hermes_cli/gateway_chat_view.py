@@ -11,6 +11,15 @@ from hermes_cli.gateway_client import GatewayClientError, cli_reply_surface
 logger = logging.getLogger(__name__)
 
 
+def client_error_text(exc):
+    """Show an ``unsupported_command`` detail; every other client error keeps its own text."""
+    data = getattr(exc, "data", None)
+    detail = data.get("detail") if isinstance(data, dict) else None
+    if str(exc) == "unsupported_command" and isinstance(detail, str) and detail.strip():
+        return detail
+    return exc
+
+
 _PREVIEW_CHARS = 80
 
 
@@ -165,7 +174,7 @@ class GatewayChatView:
         print(f"\n{prompt.get('description') or prompt.get('question') or 'Approval required'}", file=sys.stderr)
         # A schedule card's ``command`` is the gate's synthetic ``<cronjob_manage> (...)`` label: the
         # description above already is the job.
-        if prompt.get("command") and prompt.get("approval_kind") not in ("schedule", "schedule_edit"):
+        if prompt.get("command") and prompt.get("approval_kind") not in ("schedule", "schedule_edit", "spend"):
             print(prompt["command"], file=sys.stderr)
         for job in prompt.get("jobs") or ():
             print(f"  {job['index']}. {job.get('summary') or job.get('name')}", file=sys.stderr)
@@ -733,7 +742,8 @@ class GatewayChatView:
                     except GatewayClientError as exc:
                         from storage_user_copy import disk_full_notice, says_disk_full
                         lost = "Your message was not sent."
-                        print(f"Error: {disk_full_notice(lost) if says_disk_full(exc) else exc}", file=sys.stderr)
+                        print(f"Error: {disk_full_notice(lost) if says_disk_full(exc) else client_error_text(exc)}",
+                              file=sys.stderr)
                 raise self.failure
         finally:
             renderer.cancel()

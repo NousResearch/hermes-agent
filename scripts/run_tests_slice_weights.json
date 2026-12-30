@@ -281,8 +281,6 @@
  "tests/gateway/test_worker_ledger_tool_execution.py": 8,
  "tests/gateway/test_worker_lifecycle_execution.py": 8,
  "tests/gateway/test_worker_persistence.py": 8,
- "tests/gateway/test_worker_rotation_adoption.py": 8,
- "tests/gateway/test_worker_rotation_execution.py": 8,
  "tests/gateway/test_yaml_env_bridge_process.py": 16,
  "tests/hermes_cli/gateway_migrate_backends_apply/test_engine.py": 16,
  "tests/hermes_cli/test_branch_command.py": 8,

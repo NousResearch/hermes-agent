@@ -166,14 +166,14 @@ export async function readSourceUpdate(probe: SourceUpdateProbe): Promise<Source
 /** `readSourceUpdate` bound to the shell's interpreter and git lookups, which run again on every check. */
 export function sourceUpdateReader(shell: {
   findPython: (root: string) => Promise<string | null>
-  resolveGitBinary: () => SourceUpdateProbe['git']
+  resolveGitBinary: () => Promise<string | null>
   hermesHome: string
   branchConfigPath: string
 }): (updateRoot: string, opts: { force?: boolean; setChannel?: SourceChannelName }) => Promise<SourceUpdate | null> {
   return async (updateRoot, opts) =>
     readSourceUpdate({
       python: await shell.findPython(updateRoot),
-      git: shell.resolveGitBinary(),
+      git: await shell.resolveGitBinary(),
       updateRoot,
       hermesHome: shell.hermesHome,
       branchConfigPath: shell.branchConfigPath,

@@ -61,7 +61,8 @@ export const arChrome = {
       profiles: 'الملفات الشخصية',
       session: 'الجلسة',
       navigation: 'التنقل',
-      view: 'العرض'
+      view: 'العرض',
+      editor: 'محرر الملفات (مفاتيح ثابتة)'
     },
     actions: {
       'keybinds.openPanel': 'فتح اختصارات لوحة المفاتيح',
@@ -147,7 +148,16 @@ export const arChrome = {
       'composer.slash': 'لوحة الأوامر المائلة',
       'composer.help': 'مساعدة سريعة',
       'composer.history': 'التنقل في النافذة المنبثقة / السجل',
-      'composer.cancel': 'إغلاق النافذة المنبثقة · إلغاء التشغيل'
+      'composer.cancel': 'إغلاق النافذة المنبثقة · إلغاء التشغيل',
+      'editor.save': 'حفظ الملف',
+      'editor.comment': 'تعليق الأسطر أو إلغاء تعليقها',
+      'editor.indent': 'زيادة المسافة البادئة',
+      'editor.outdent': 'تقليل المسافة البادئة',
+      'editor.moveLine': 'نقل السطر لأعلى / لأسفل',
+      'editor.deleteLine': 'حذف السطر',
+      'editor.undo': 'تراجع',
+      'editor.redo': 'إعادة',
+      'editor.cancel': 'إلغاء التحرير'
     }
   },
   sidebar: {
@@ -173,7 +183,6 @@ export const arChrome = {
       updated: 'محدّث',
       created: 'أُنشئ',
       tokens: 'الرموز',
-      cost: 'التكلفة',
       manual: 'يدوي',
       preview: 'معاينة',
       pr: 'PR',
@@ -338,6 +347,8 @@ export const arChrome = {
     row: {
       pin: 'تثبيت',
       unpin: 'إلغاء التثبيت',
+      pinFailed: 'تعذر تثبيت الجلسة',
+      unpinFailed: 'تعذر إلغاء تثبيت الجلسة',
       markUnread: 'وضع علامة كغير مقروء',
       markRead: 'وضع علامة كمقروء',
       unreadFailed: 'تعذر تحديث حالة القراءة',

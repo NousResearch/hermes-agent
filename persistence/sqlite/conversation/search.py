@@ -65,6 +65,8 @@ class SQLiteSessionSearch:
             ensure_uid_index(holder)
             from persistence.sqlite.conversation._store.rare_rows import backfill_rare_rows
             backfill_rare_rows(holder)
+            from persistence.sqlite.conversation._store.reply_hold_rows import backfill_reply_holds
+            backfill_reply_holds(holder)
             return retry_deferred_fts_recovery(holder)
 
     def search_messages(

@@ -40,8 +40,7 @@ def _rows(db, session_id):
             for family in ('goal', 'loop', 'heartbeat')}
 
 
-@pytest.mark.parametrize('in_place', [False, True])
-def test_manual_compress_carries_automation_to_the_live_segment(tmp_path, in_place):
+def test_manual_compress_keeps_automation_on_the_live_session(tmp_path):
     root = Path(__file__).resolve().parents[2]
     home, user = tmp_path / 'state', tmp_path / 'user'
     home.mkdir(mode=0o700)
@@ -56,8 +55,7 @@ def test_manual_compress_carries_automation_to_the_live_segment(tmp_path, in_pla
            'auxiliary': {'title_generation': {'enabled': False},
                          'compression': {'provider': 'custom', 'model': 'summary', 'base_url': url}},
            'platform_toolsets': {'cli': []},
-           'compression': {'protect_first_n': 1, 'protect_last_n': 2, 'min_tail_user_messages': 1,
-                           'in_place': in_place}}
+           'compression': {'protect_first_n': 1, 'protect_last_n': 2, 'min_tail_user_messages': 1}}
     (home / 'config.yaml').write_text(json.dumps(cfg), encoding='utf-8')
     (home / 'models_dev_cache.json').write_text(json.dumps({'custom': {'id': 'custom', 'models': {
         name: {'id': name, 'name': name, 'limit': {'context': 1000000, 'output': 4000}}
@@ -100,19 +98,14 @@ def test_manual_compress_carries_automation_to_the_live_segment(tmp_path, in_pla
         peer.shutdown()
         peer.server_close()
         thread.join(timeout=5)
-    child = result['target_session_id']
-    assert (child == sid) is in_place
+    assert result['target_session_id'] == result['previous_target_session_id'] == sid  # compacted in place
     assert control['goal'] and control['goal']['title'] == 'ship the research notes', control
     assert control['goal']['status'] == 'paused'
     assert control['loop']['prompt'] == 'check CI' and control['heartbeat']['status'] == 'paused', control
     with closing(sqlite3.connect(f'file:{home / "state.db"}?mode=ro', uri=True)) as db:
-        live, parent = _rows(db, child), _rows(db, sid)
-    if in_place:  # same segment: the rows are left exactly as they were
-        assert {k: v[0] for k, v in live.items()} == seeded
-        return
-    for family, value in seeded.items():
-        assert live[family][0] == value, family  # moved byte for byte: blocker, evidence, newer fields
-        assert json.loads(parent[family][0]) == dict(json.loads(value), status='cleared'), family  # one live copy
+        live = _rows(db, sid)
+    # Same session: the rows are left exactly as they were (blocker, evidence, newer fields).
+    assert {k: v[0] for k, v in live.items()} == seeded
 
 
 def _rotate(parent, child):

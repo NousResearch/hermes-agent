@@ -189,6 +189,19 @@ def test_canonical_session_resolves_compression_tip(home):
     assert "post-compression content" in canonical["preview"]
 
 
+def test_canonical_session_names_the_ids_an_older_version_split_off(home):
+    """Older compactions moved the title to a new session: a tab opened before still names the first (#172337)."""
+    db = _db(home)
+    _add_session(db, "first", title=None, ts=1000, text="Please plan the garden", end_reason="compression")
+    _add_session(db, "second", title=None, ts=2000, text="more", parent="first", end_reason="compression")
+    _add_session(db, "live", title="Bot Chat", ts=3000, text="Now the greenhouse", parent="second")
+    db.close()
+
+    canonical = _row(_profiles({}), "default")["canonical_session"]
+    assert (canonical["id"], canonical["resolved_id"]) == ("live", "live")
+    assert canonical["earlier_ids"] == ["first", "second"]
+
+
 def test_canonical_session_ignores_unmarked_normal_child(home):
     db = _db(home)
     _add_session(db, "root1", title="Bot Chat", ts=1000,

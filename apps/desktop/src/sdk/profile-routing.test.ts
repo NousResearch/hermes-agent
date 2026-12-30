@@ -77,6 +77,7 @@ vi.mock('@/store/session-states', async () => {
     $focusedBusy: atom(false),
     $focusedRuntimeId: atom(null),
     $focusedSessionState: atom(null),
+    $runtimeStatus: atom({}),
     $sessionTiles: atom([]),
     $sessionStates: atom({}),
     $stalledSessionIds: atom([]),
@@ -292,6 +293,7 @@ describe('connection-aware plugin host APIs', () => {
       }
     ])
     expect(refreshProfiles).toHaveBeenCalledOnce()
+    expect(refreshProfiles).toHaveBeenCalledWith({ maxAgeMs: 5 * 60_000 })
     expect(getProfileRoutes).toHaveBeenCalledWith(['desktop-primary', 'remote-worker'])
   })
 

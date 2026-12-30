@@ -28,7 +28,7 @@ const PREFETCH_TIMEOUT_MS = 30 * 60 * 1000
 export interface CheckoutPrefetchDeps {
   /** The user's background-update setting (`backgroundPrestage` in updates.json). */
   isEnabled: () => boolean
-  resolveGitBinary: () => string | null
+  resolveGitBinary: () => Promise<string | null>
   environment: (root: string) => Promise<NodeJS.ProcessEnv>
   log: (message: string) => void
 }
@@ -61,14 +61,8 @@ export class CheckoutPrefetch {
       return
     }
 
-    const git = this.deps.resolveGitBinary()
-
-    if (!git) {
-      return
-    }
-
     this.attempted = target
-    this.inFlight = this.run(git, root, target)
+    this.inFlight = this.run(root, target)
       .catch((error: unknown) => {
         const message = error instanceof Error ? error.message : String(error)
         this.deps.log(`[updates] background download stopped (the update downloads the rest itself): ${message}`)
@@ -100,7 +94,16 @@ export class CheckoutPrefetch {
     return this.inFlight ?? Promise.resolve()
   }
 
-  private async run(git: string, root: string, target: string): Promise<void> {
+  private async run(root: string, target: string): Promise<void> {
+    const git = await this.deps.resolveGitBinary()
+
+    if (!git) {
+      // Nothing was tried: a later check may find a git installed since.
+      this.attempted = null
+
+      return
+    }
+
     const env = await this.deps.environment(root)
     this.deps.log(`[updates] downloading ${target.slice(0, 10)} in the background`)
     await this.git(git, root, env, [

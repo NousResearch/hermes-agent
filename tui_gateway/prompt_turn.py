@@ -149,79 +149,180 @@ def _plan_goal_compression_recovery(
 
 def _admit_prompt_turn(
     sid: str, session: dict, text: Any, image_paths: list[str] | None,
-    queued_prompt_generation: int | None, display_kind: str | None,
-    display_metadata: dict | None, *, report_ownership_refusal: bool = True) -> tuple[list[str], Any] | None:
+    display_kind: str | None, display_metadata: dict | None, *,
+    report_ownership_refusal: bool = True) -> tuple[list[str], Any] | None:
     """Ownership + liveness gate every turn source must cross; ``(images, agent)`` or None.
     Synthesized turns (auto-continue, wake-ups) call ``_run_prompt_submit`` directly — the
-    bypass that once let a second backend run a duplicate turn."""
+    bypass that once let a second backend run a duplicate turn.
+
+    Every source claims ``running`` with a fresh ``TurnClaim`` as ``session["_turn_claim"]``; the user's Stop
+    cancels it (``_turn_stop_latch``). A cancelled claim never starts its turn: it is settled here
+    (``_settle_unstarted_turn``). Otherwise the agent's interrupt is an earlier turn's leftover and is cleared,
+    under the same lock the Stop latches with."""
     held_lease = session.get("active_session_lease")
+    claim = session.get("_turn_claim")
     # When the session already holds its lease this is a cheap dict check. See #94778.
     if not session.get("_closing") and (ownership_refusal := _ensure_active_session_slot(sid, session)) is not None:
         logger.info(
             "Refusing turn for session %s at _run_prompt_submit: %s",
             session.get("session_key") or sid,
             getattr(ownership_refusal, "reason", None) or "refused")
-        with session["history_lock"]:
-            session["running"] = False
-            session.pop("_submit_user_row", None)  # no turn runs: the submit-time row stays as the send
-        if report_ownership_refusal:
+        # No turn runs: the submit-time row stays as the send, and staged attachments stay staged.
+        _settle_unstarted_turn(sid, session, claim, error=str(ownership_refusal))
+        if claim is not None and claim.reason is not None:  # stopped first: settled as cancelled, not refused
+            _emit("error", sid, {"message": "Turn cancelled before the agent was ready"})  # ty: ignore[unresolved-reference]  # server globals
+        elif report_ownership_refusal:
             _emit("error", sid, {"message": str(ownership_refusal)})
         return None
+    images: list = []
     with session["history_lock"]:
-        if session.get("_closing") or (
-            queued_prompt_generation is not None
-            and int(session.get("_queued_prompt_generation", 0)) != queued_prompt_generation):
+        stopped = claim is not None and claim.reason is not None
+        closing = bool(session.get("_closing"))
+        if closing and session.get("active_session_lease") is not held_lease:
+            # Close stops waiting for this thread after a grace and then finalizes. A lease this
+            # admission claimed after that finalize has no other code path that releases it; one
+            # the session already held stays for close's own handoff (_settle_isolated_turn_before_close).
+            _release_active_session_slot(session)
+        if closing and not stopped:
             session["running"] = False
+            session.pop("_turn_claim", None)
             session.pop("_submit_user_row", None)
-            if session.get("_closing") and session.get("active_session_lease") is not held_lease:
-                # Close stops waiting for this thread after a grace and then finalizes. A lease this
-                # admission claimed after that finalize has no other code path that releases it; one
-                # the session already held stays for close's own handoff (_settle_isolated_turn_before_close).
-                _release_active_session_slot(session)
             return None
-        images = list(session.get("attached_images", []) if image_paths is None else image_paths)
-        if image_paths is None:
-            # Queued audio/video ride with the images; _route_turn_images splits them by kind.
-            images += session.get("attached_media") or []
-            session["attached_images"] = []
-            session["attached_media"] = []
-        inflight = session.get("inflight_turn")
-        # A retained failed turn (see _fail_inflight_turn) is a stale leftover
-        # by the time a new turn starts — replace it, never append onto it.
-        if not isinstance(inflight, dict) or inflight.get("status") == "error":
-            _start_inflight_turn(
-                session, text, display_kind=display_kind, display_metadata=display_metadata)
-        agent = session["agent"]
-        if agent is None:
-            session["running"] = False
-        else:
+        agent = None if stopped else session["agent"]
+        if agent is not None:  # a refused turn (no agent) leaves its attachments for the retry
+            claimed = claim.take_attachments() if image_paths is None and claim is not None else None
+            if image_paths is not None:
+                images = list(image_paths)
+            elif claimed is not None:
+                images = claimed  # what this prompt took at claim time; a paste since waits for the next prompt
+            else:
+                # Queued audio/video ride with the images; _route_turn_images splits them by kind.
+                images = [*(session.get("attached_images") or ()), *(session.get("attached_media") or ())]
+                session["attached_images"] = []
+                session["attached_media"] = []
+        if not stopped:
+            inflight = session.get("inflight_turn")
+            # A retained failed turn (see _fail_inflight_turn) is a stale leftover
+            # by the time a new turn starts — replace it, never append onto it.
+            if not isinstance(inflight, dict) or inflight.get("status") == "error":
+                _start_inflight_turn(
+                    session, text, display_kind=display_kind, display_metadata=display_metadata)
+        if agent is not None:
             with contextlib.suppress(Exception):
-                agent.clear_interrupt()
+                agent.clear_interrupt()  # not this claim's: a Stop for it cancelled the token above
+    if stopped or (agent is None and claim is not None and claim.reason is not None):  # a Stop after the lock too
+        _emit("error", sid, {"message": "Turn cancelled before the agent was ready"})  # ty: ignore[unresolved-reference]  # server globals
+        _settle_unstarted_turn(sid, session, claim)
+        return None
     if agent is None:
         # A deferred build can finish without attaching an agent (its record was replaced or closed
         # mid-build: ``agent_ready`` set, ``agent`` None, see ``_start_agent_build``).  Every turn source
         # crosses this gate, so refuse here with a retryable frame: the turn body used to dereference the
         # missing agent twice (in ``_invoke_agent`` and again in its ``finally``), which killed the turn
         # thread with ``running`` still True — the prompt vanished and the session stayed "busy" (#111531).
-        reason = session.get("agent_error") or AGENT_MISSING_FOR_TURN
+        reason = getattr(claim, "unready_error", None) or session.get("agent_error") or AGENT_MISSING_FOR_TURN
         logger.info("Refusing turn for session %s: no agent attached (%s)", session.get("session_key") or sid, reason)
         _emit_terminal_turn_error(
             sid, session, reason,
             error_surface=session.get("agent_error_surface") or {"layer": "runtime", "code": "agent_init_failed", "retryable": True})
+        _settle_unstarted_turn(sid, session, claim, error=str(reason))
         return None
     return images, agent
 
 
+def _settle_unstarted_turn(sid: str, session: dict, claim: Any, *, error: str | None = None) -> bool:
+    """The one settlement of a turn that ends before its body runs (a Stop at a gate, a refusal, a failed start).
+    Everything ``claim`` owns is settled BEFORE it releases ``running``, so the next turn (the caller's
+    ``_drain_queued_prompt``) inherits none of it, and nothing staged since the claim is touched. Stopped (the
+    claim was cancelled, even when ``error`` is passed): its attachments are dropped and its one-shot model / MoA
+    undone. ``error`` (refused or failed, no Stop): its attachments go back to staging and its one-shot waits for
+    the turn that runs.
+    False when another claim holds ``running``; without a claim (a legacy caller) ``running`` is just released."""
+    with session["history_lock"]:
+        if claim is not None and session.get("_turn_claim") is not claim:
+            return False
+        if claim is not None and claim.reason is not None:
+            error = None  # the user's Stop cancelled this claim first: it settles as cancelled, whatever else failed
+        one_turn, moa = claim.take_one_shot_restores(session) if claim is not None and error is None else (None, None)
+    # Outside history_lock (model switches restart the slash worker), still holding ``running``.
+    if one_turn is not None:
+        _restore_one_turn_model(sid, session, session.get("agent"), one_turn)
+    if moa is not None:
+        _restore_moa_one_shot(sid, session, moa[0])
+    if (loop_tick := getattr(claim, "loop_tick", None)) is not None:
+        with contextlib.suppress(Exception):  # ty: ignore[unresolved-reference]  # server globals
+            loop_tick.abandon_tick()  # no reply will answer the fired /loop tick
+    if (callback := getattr(claim, "terminal_callback", None)) is not None:
+        try:
+            callback({"status": "failed", "text": "", "error": error} if error is not None
+                     else {"status": "cancelled", "text": ""})
+        except Exception:
+            logger.warning("hosted terminal callback failed for an unstarted turn", exc_info=True)  # ty: ignore[unresolved-reference]  # server globals
+    with session["history_lock"]:
+        if claim is not None:
+            if error is not None:
+                claim.hand_back_attachments(session)
+            if claim.auto_continue is not None:
+                session["_auto_continue_scheduled"] = False  # the next resume may retry the crashed turn
+        # The submit-time row stays as the send; the turn's user-input mark and hosted task end with it.
+        for key in ("_submit_user_row", "_turn_user_input", "_hosted_room_task"):
+            session.pop(key, None)
+        inflight = session.get("inflight_turn")
+        if not (isinstance(inflight, dict) and inflight.get("status") == "error"):  # a failed turn stays replayable
+            _clear_inflight_turn(session)  # ty: ignore[unresolved-reference]  # server globals
+        _release_hosted_room_turn_slot(session)  # ty: ignore[unresolved-reference]  # server globals
+        if claim is not None:
+            session.pop("_turn_claim", None)
+        session["running"] = False  # last: nothing this turn owned outlives its claim
+        session["last_active"] = time.time()
+    return True
+
+
+def _restore_one_turn_model(sid: str, session: dict, agent: Any, snapshot: dict) -> None:
+    """Put back the model a ``/model --once`` replaced for one turn."""
+    try:
+        _restore_agent_model_runtime(agent, snapshot)  # ty: ignore[unresolved-reference]  # server globals
+        _restart_slash_worker(sid, session)
+        _persist_live_session_runtime(session)
+        _persist_live_session_system_prompt(session)
+    except Exception:
+        logger.debug("TUI one-turn model restore failed", exc_info=True)
+
+
+def _restore_moa_one_shot(sid: str, session: dict, restore: Any) -> None:
+    """Undo a /moa one-shot through the switch path: resetting model_override alone would leave the live
+    client pinned to MoA after the in-place switch_model(). Restores the model the user was on. See #53444."""
+    if isinstance(restore, dict):
+        prev_override, prev_model, prev_provider = restore.get("override"), restore.get("model"), restore.get("provider")
+        if prev_override is None:
+            session.pop("model_override", None)
+        else:
+            session["model_override"] = prev_override
+        if prev_model:
+            raw = f"{prev_model} --provider {prev_provider}" if prev_provider else prev_model
+            try:
+                _apply_model_switch(
+                    sid, session, raw, confirm_expensive_model=False, pin_session_override=bool(prev_override),
+                    persist_override=False, count_switch=False)  # session-internal restore, never config.yaml
+            except Exception as exc:
+                logger.warning("MoA one-shot model restore failed: %s", exc, exc_info=True)  # ty: ignore[unresolved-reference]  # server globals
+    elif restore is None:
+        session.pop("model_override", None)
+    else:
+        session["model_override"] = restore
+
+
 def _record_turn_marker(session: dict, text: Any, *, auto_continue: bool = True,
-                        notification_category: str | None = None) -> str:
+                        notification_category: str | None = None, claim: Any = None) -> str:
     """Write the durable crash marker; returns the session key it was written under (compression
     can rotate session_key mid-turn).  A surviving marker means the process died mid-turn.
     The key is published before the disk write so an interrupt racing startup can retire
     it; the post-write cancel check closes the inverse race (Stop landed first, no file)."""
     marker_home = _session_home(session)
     marker_key = str(session.get("session_key") or "")
-    marker_attempt = int(session.pop("_auto_continue_attempt", 0) or 0)
-    marker_text = session.pop("_auto_continue_prompt", None) or text
+    # A crash auto-continue's claim carries the attempt count (crash breaker) and the ORIGINAL prompt.
+    marker_attempt, marker_text = getattr(claim, "auto_continue", None) or (0, None)
+    marker_text = marker_text or text
     if isinstance(marker_text, str) and marker_text.strip():
         with session["history_lock"]:
             session["_active_turn_marker_key"] = marker_key
@@ -428,7 +529,7 @@ def _goal_followup_after_turn(
         return goal_followup
     try:
         if session.get("session_key") and (goal_mgr := _active_goal_manager(session, judging=True)) is not None:
-            from hermes_cli.goals import count_active_delegations
+            from hermes_cli.goals import count_active_delegations, judge_on_agent_route
             # The internal queue projection also travels through the isolated compute host.
             if isinstance(user_message, tuple):
                 parts = [text for stamp, text in user_message
@@ -436,7 +537,7 @@ def _goal_followup_after_turn(
                 user_message = _ac_batch_text(parts)  # ty: ignore[unresolved-reference]  # server globals
             user_message = _coerce_message_text(user_message, image_urls=False)  # ty: ignore[unresolved-reference]
             # Live subagents hold the goal; background processes are never a goal input (CLI/gateway rule).
-            with goal_mgr.unless_replaced():
+            with judge_on_agent_route(session.get("agent")), goal_mgr.unless_replaced():
                 decision = goal_mgr.evaluate_after_turn(
                     raw, user_initiated=bool(user_message), user_message=user_message,
                     active_delegations=count_active_delegations(getattr(session.get("agent"), "session_id", None)))
@@ -463,7 +564,9 @@ def _after_complete_turn(sid: str, session: dict, st: _TurnRun, raw: Any) -> Non
             loop_mgr = LoopManager(session_id=loop_sid_key)
             loop_state = loop_mgr.state
             if loop_state is not None and loop_state.awaiting_response:
-                loop_decision = loop_mgr.complete_tick(raw if isinstance(raw, str) else "")
+                from hermes_cli.goals import judge_on_agent_route
+                with judge_on_agent_route(session.get("agent")):
+                    loop_decision = loop_mgr.complete_tick(raw if isinstance(raw, str) else "")
                 if loop_msg := loop_decision.get("message") or "":
                     _emit("status.update", sid, {"kind": "loop", "text": loop_msg})
     except Exception as _loop_exc:
@@ -497,7 +600,7 @@ def _dispatch_followup_turn(rid, sid: str, session: dict, prompt: Any, what: str
                             on_done=None, on_error=None) -> None:
     """Chain one follow-up turn (caller set ``running``); on failure run ``on_error``, log,
     release ``running`` while it is still the caller's claim (``_notif_release_claim``)."""
-    claim = session.get("_notif_turn_claim")
+    claim = session.get("_turn_claim")
     try:
         _emit("message.start", sid)
         _run_prompt_submit(rid, sid, session, prompt)
@@ -529,7 +632,8 @@ def _run_post_turn_followups(
             if session.get("_turn_cancel_requested"):
                 return  # the user pressed Stop; the goal resumes after their next prompt
             session["running"] = True
-            session["_notif_turn_claim"] = object()  # _dispatch_followup_turn's failure release frees only this claim
+            # _dispatch_followup_turn's failure release frees only this claim.
+            session["_turn_claim"] = TurnClaim()  # ty: ignore[unresolved-reference]  # synthesized: no user one-shots
         _dispatch_followup_turn(rid, sid, session, goal_followup, "goal continuation dispatch")
     # Safety net for completion events that arrived mid-turn.  Ownership is positive-proof
     # and compression-chain aware (same fail-closed gate as the poller): session B must
@@ -800,13 +904,14 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     prompt = text
     if isinstance(prompt, str) and "@" in prompt:
         from agent.context_references import preprocess_context_references
+        from agent.compaction.host_views import compaction_config_of
         from agent.model_metadata import get_model_context_length
         ctx_len = get_model_context_length(
             getattr(agent, "model", "") or _resolve_model(),
             base_url=getattr(agent, "base_url", "") or "",
             api_key=getattr(agent, "api_key", "") or "",
             provider=getattr(agent, "provider", "") or "",
-            config_context_length=getattr(agent, "_config_context_length", None))
+            config_context_length=compaction_config_of(agent).config_context_length)
         ctx = preprocess_context_references(
             prompt, cwd=cwd, allowed_root=cwd, context_length=ctx_len)
         if ctx.blocked:
@@ -843,6 +948,8 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     agent._voice_reasoning_only_pending = isinstance(spoken, str)
     agent._voice_live_transcript = spoken if isinstance(spoken, str) else ""
     agent._voice_aside_pending = session.pop("voice_aside", None)
+    from agent.turn_surface_tools import mark_hud_turn
+    mark_hud_turn(agent, bool(session.pop("hud_turn", False)))
     hud_note = _hud_surface_note(session, spoken)
     return (prompt, _prepend_note(run_message, hud_note), _prepend_note(persist_run_message, hud_note),  # ty: ignore[unresolved-reference]
             cols, streamer)
@@ -856,7 +963,7 @@ def _invoke_agent(
     """Wire the streaming callbacks and run the conversation into ``st.result``.
     ``text`` is the turn's raw submit, matched against the row staged by prompt.submit."""
     agent = st.agent
-    st.compression_count = getattr(getattr(agent, "context_compressor", None), "compression_count", None)
+    st.compression_count = _compression_count(agent)
     # Bot Chat mirrors gateway.stream_consumer: deltas are withheld while the reply could still
     # be a bare silence marker ("NO"->"NO_REPLY") or its last line a closing one
     # ("Paris.\n\nNO"), so a marker is never shown or spoken (the client keeps streamed text
@@ -1025,32 +1132,7 @@ def _absorb_turn_result(
                             **(message.get("display_metadata") or {}), **display_metadata}
                     break
     if "moa_one_shot_restore" in session:
-        # Undo a /moa one-shot through the switch path: resetting model_override alone
-        # would leave the live client pinned to MoA after the in-place switch_model().
-        _restore = session.pop("moa_one_shot_restore", None)
-        # Restore the model the user was on before the /moa one-shot. See #53444.
-        if isinstance(_restore, dict):
-            _prev_override = _restore.get("override")
-            _prev_model = _restore.get("model")
-            _prev_provider = _restore.get("provider")
-            if _prev_override is None:
-                session.pop("model_override", None)
-            else:
-                session["model_override"] = _prev_override
-            if _prev_model:
-                _raw = (
-                    f"{_prev_model} --provider {_prev_provider}" if _prev_provider else _prev_model)
-                try:
-                    _apply_model_switch(
-                        sid, session, _raw, confirm_expensive_model=False,
-                        pin_session_override=bool(_prev_override),
-                        persist_override=False, count_switch=False)  # session-internal restore, never config.yaml
-                except Exception as _moa_restore_exc:
-                    logger.warning("MoA one-shot model restore failed: %s", _moa_restore_exc)
-        elif _restore is None:
-            session.pop("model_override", None)
-        else:
-            session["model_override"] = _restore
+        _restore_moa_one_shot(sid, session, session.pop("moa_one_shot_restore", None))
     status_note = None
     if isinstance(result, dict):
         if isinstance(result.get("messages"), list):
@@ -1083,11 +1165,18 @@ def _persisted_turn_receipt(st: _TurnRun, raw: Any, status: str) -> dict | None:
     return persisted_turn_receipt(
         messages, getattr(st.agent, "_persist_user_message_idx", None), st.history,
         raw, status,
-        compression_unchanged=type(st.compression_count) is int and st.compression_count == getattr(
-            getattr(st.agent, "context_compressor", None), "compression_count", None),
+        compression_unchanged=(type(st.compression_count) is int
+                               and st.compression_count == _compression_count(st.agent)),
         prefix_row_matches=lambda before, after: (
             committed_row_id(before) is not None and committed_row_id(before) == committed_row_id(after)),
         turn_uids=getattr(st.agent, "_current_turn_uids", ()))
+
+
+def _compression_count(agent) -> int | None:
+    """The agent engine's compaction count, or ``None`` when it has no ``ContextEngine`` to ask."""
+    from agent.compaction.host_views import agent_engine
+    from agent.compaction.ui.display import engine_outcome
+    return engine_outcome(agent_engine(agent)).compression_count
 
 
 def _retain_refused_turn(agent, result: dict) -> None:
@@ -1257,13 +1346,7 @@ def _release_turn_scopes(sid: str, session: dict, st: _TurnRun) -> None:
     if st.tts_queue is not None:
         st.tts_queue.put(None)  # end-of-text sentinel — flush + finish speaking
     if st.one_turn_restore:
-        try:
-            _restore_agent_model_runtime(st.agent, st.one_turn_restore)
-            _restart_slash_worker(sid, session)
-            _persist_live_session_runtime(session)
-            _persist_live_session_system_prompt(session)
-        except Exception:
-            logger.debug("TUI one-turn model restore failed", exc_info=True)
+        _restore_one_turn_model(sid, session, st.agent, st.one_turn_restore)
     scopes = st.scopes
     with contextlib.suppress(Exception):
         if scopes.approval is not None:
@@ -1319,9 +1402,13 @@ def _reopen_routed_session_row(persistence, sid: str, session: dict) -> None:
 def _run_prompt_submit(
     rid, sid: str, session: dict, text: Any, *, display_kind: str | None = None,
     display_metadata: dict | None = None, image_paths: list[str] | None = None,
-    queued_prompt_generation: int | None = None,
+    user_prompt: bool = False,
     terminal_callback: Callable[[dict[str, Any]], None] | None = None,
     turn_author: dict | None = None, report_ownership_refusal: bool = True, goal_reply: Any = None) -> bool:
+    """``user_prompt``: the user's own text (prompt.submit, a queued-prompt drain), whose ``message.start`` carries it;
+    a synthesized turn's caller announced its own start."""
+    # The caller's claim (it holds ``running``; only its owner releases a held claim, so nothing replaces it).
+    claim = session.get("_turn_claim")
     # the synthesized turns that enter here directly (crash auto-continue, queued-prompt drain,
     # wake-ups) bypass prompt.submit's persist, and a row-less turn is otherwise materialized by
     # the token-accounting guard as an anonymous session (#111999).
@@ -1330,9 +1417,12 @@ def _run_prompt_submit(
             "prompt dispatch: session store unavailable for %s — this turn may not persist",
             session.get("session_key") or sid)
     admitted = _admit_prompt_turn(
-        sid, session, text, image_paths, queued_prompt_generation, display_kind, display_metadata,
+        sid, session, text, image_paths, display_kind, display_metadata,
         report_ownership_refusal=report_ownership_refusal)
     if admitted is None:
+        if claim is not None and claim.reason is not None:
+            # A prompt queued after the Stop still runs.
+            _drain_queued_prompt(rid, sid, session)  # ty: ignore[unresolved-reference]  # server globals
         return False
     images, agent = admitted
     from gateway.warning_notifications import diagnostic_turn_muted
@@ -1360,10 +1450,10 @@ def _run_prompt_submit(
     # frames are the same here and in a compute-host child; dropped in run_body's finally.
     from tui_gateway.stream_segments import SESSION_KEY, TurnSegments  # bound functions run in server's globals
     session[SESSION_KEY] = segments = TurnSegments()
-    start_text = session.pop("_start_user_text", None)
+    start_text = getattr(claim, "start_text", None)
     if not muted:
         from gateway.session_display import tui_start_user_prompt_payload
-        synthesized = session.get("_notif_turn_claim") is not None and queued_prompt_generation is None
+        synthesized = claim is not None and not user_prompt
         start_fields = (
             {}
             if synthesized
@@ -1382,7 +1472,7 @@ def _run_prompt_submit(
             session["agent"], session.pop("one_turn_model_restore", None), terminal_callback,
             receipt_committed=terminal_callback is None)
         st.marker_key = _record_turn_marker(session, text, auto_continue=terminal_callback is None,
-            notification_category=(display_metadata or {}).get("notification_category"))
+            notification_category=(display_metadata or {}).get("notification_category"), claim=claim)
         goal_followup = None
         try:
             prepared = _prepare_turn_input(sid, session, st, text, images, display_metadata)
@@ -1394,10 +1484,14 @@ def _run_prompt_submit(
                     st.receipt_committed = True
                 return
             prompt, run_message, persist_run_message, cols, streamer = prepared
-            _invoke_agent(
-                sid, session, st, prompt, run_message, streamer, images, display_kind,
-                display_metadata, turn_author, text, persist_run_message=persist_run_message,
-                wire_turn_id=segments.turn_id)
+            from contextlib import nullcontext
+            # _prepare_turn_input may rebuild session["agent"] (Execution / bot capabilities): track the replacement too.
+            rebound = claim.track(st.agent) if claim is not None and st.agent is not agent else nullcontext()
+            with rebound:
+                _invoke_agent(
+                    sid, session, st, prompt, run_message, streamer, images, display_kind,
+                    display_metadata, turn_author, text, persist_run_message=persist_run_message,
+                    wire_turn_id=segments.turn_id)
             status_note = _absorb_turn_result(
                 sid, session, st, text, display_kind, display_metadata)
             payload, raw, status = _complete_turn_payload(session, st, status_note, cols)
@@ -1425,6 +1519,8 @@ def _run_prompt_submit(
                 st.agent.interim_assistant_callback = None
                 with session["history_lock"]:
                     session["running"] = False
+                    if claim is not None and session.get("_turn_claim") is claim:
+                        session.pop("_turn_claim")
                     session["last_active"] = time.time()
                     session.pop("_turn_user_input", None)  # per turn: never leaks into the next one
                     if not st.error_retained:
@@ -1457,17 +1553,41 @@ def _run_prompt_submit(
             finally:
                 _post_turn_housekeeping(sid, session, st)
         return st.result, goal_followup
+    def release_unstarted() -> None:
+        """No body ran (so its ``finally`` never settles): settle this turn's claim and drop its wire identity,
+        never a newer turn's."""
+        settled = _settle_unstarted_turn(sid, session, claim, error="The turn could not start.")
+        with session["history_lock"]:
+            if session.get(SESSION_KEY) is segments:
+                session.pop(SESSION_KEY)
+        if settled and claim is not None and claim.reason is not None:  # stopped: a prompt queued after the Stop runs
+            with _sessions_lock:  # ty: ignore[unresolved-reference]  # server globals
+                registered = _sessions.get(sid)  # ty: ignore[unresolved-reference]  # server globals
+            if registered is None or registered is session:  # never into a replaced session (_drain checks closing)
+                _drain_queued_prompt(rid, sid, session)  # ty: ignore[unresolved-reference]  # server globals
     def run():
         from agent.notification_presentation import notification_turn
         # _prepare_turn_input owns profile binding for the worker. The context
         # here only gates presentation; do not introduce a second runtime scope.
         from agent.notification_presentation import notification_policy_snapshot
-        with notification_policy_snapshot(agent, "tui", notification_config), notification_turn(agent, muted=muted, session_id=sid):
-            followup = run_body()
+        body_entered = False
+        try:
+            # A Stop for this claim that lands after the gate still reaches the body: track() re-applies it.
+            from contextlib import nullcontext
+            tracked = claim.track(agent) if claim is not None else nullcontext()
+            with (notification_policy_snapshot(agent, "tui", notification_config),
+                  notification_turn(agent, muted=muted, session_id=sid), tracked):
+                body_entered = True
+                followup = run_body()
+        except BaseException:
+            if not body_entered:
+                release_unstarted()
+            raise
         if followup is not None:
             _run_post_turn_followups(rid, sid, session, *followup)
     # The handle is resolved BEFORE _sessions_lock: a profile session opens its own SessionDB through the
     # state registry, and _sessions_lock gates every create/close/prompt on this backend.
+    start_error: BaseException | None = None
     with _routing_provenance_db(session) as routing_db, _persistence_for(routing_db) as routing, _sessions_lock:
         registered = _sessions.get(sid)
         can_start = not session.get("_closing") and (registered is None or registered is session)
@@ -1476,12 +1596,14 @@ def _run_prompt_submit(
             # still run its turn, but its stamp stays (#106459).
             if registered is session:
                 _reopen_routed_session_row(routing, sid, session)
-            can_start = _start_session_work(run, name=f"prompt-turn-{sid}", session=session) is not None
+            try:
+                can_start = _start_session_work(run, name=f"prompt-turn-{sid}", session=session) is not None
+            except BaseException as exc:  # health: allow BLE001 -- re-raised below once the claim is released outside _sessions_lock
+                can_start, start_error = False, exc
     if not can_start:
-        with session["history_lock"]:
-            session["running"] = False
-            if session.get(SESSION_KEY) is segments:
-                session.pop(SESSION_KEY)
+        release_unstarted()  # after _sessions_lock: it takes history_lock
+        if start_error is not None:
+            raise start_error
     return can_start
 
 

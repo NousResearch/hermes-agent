@@ -8,13 +8,12 @@ inside each method (``from cli import ...``) — never at module load time (impo
 from __future__ import annotations
 
 import contextlib
-import errno
-import functools
 import os
 import shutil
 import sys
 
 from agent.i18n import t
+from hermes_cli.stdio import tolerate_lost_stdout
 from hermes_constants import get_hermes_home
 from session_rules.session_ids import new_session_id
 from pathlib import Path
@@ -31,30 +30,6 @@ def _user_turn_indices(history: list) -> list[int]:
     return [
         i for i, m in enumerate(history)
         if not _is_ephemeral_scaffolding(m) and user_originated_turn_view(m) is not None]
-
-
-def _tolerate_lost_stdout(print_summary):
-    """Exit summaries print last, and a closed terminal (EIO after SIGHUP) or a reader that left
-    (EPIPE, ``hermes chat -q … | head``) means nobody can read them: drop the summary and point
-    stdout at /dev/null so the shutdown flush cannot fail too. Raising made the exit a crash
-    (``crash_class=os_error``) with exit code 120. Any other OSError still raises."""
-
-    @functools.wraps(print_summary)
-    def wrapper(*args, **kwargs):
-        try:
-            print_summary(*args, **kwargs)
-            sys.stdout.flush()  # a pipe buffers the summary: its loss must surface here, not at shutdown
-        except OSError as exc:
-            if exc.errno not in (errno.EIO, errno.EPIPE):
-                raise
-            try:
-                devnull = os.open(os.devnull, os.O_WRONLY)
-                os.dup2(devnull, sys.stdout.fileno())
-                os.close(devnull)
-            except (OSError, ValueError, AttributeError):  # no real fd: drop the stream instead
-                sys.stdout = open(os.devnull, "w", encoding="utf-8")
-
-    return wrapper
 
 
 def _timestamp_or(value, default):
@@ -461,6 +436,7 @@ class CLISessionMixin:
     def show_history(self):
         """Display conversation history."""
         from cli import _cli_visible_print
+        from hermes_cli.cli_agent_setup_mixin import _user_row_text
         if not self.conversation_history:
             if not self._show_recent_sessions(reason="history"):
                 _cli_visible_print(t("cli.session.history_empty"))
@@ -503,10 +479,12 @@ class CLISessionMixin:
                 continue
             if role not in {"user", "assistant"}:
                 continue
+            content = _user_row_text(msg) if role == "user" else msg.get("content")
+            if role == "user" and content is None:
+                continue  # a row only the model reads
             flush_tool_summary()
             visible_index += 1
 
-            content = msg.get("content")
             content_text = "" if content is None else str(content)
             preview = content_text[:preview_limit]
             suffix = "..." if len(content_text) > preview_limit else ""
@@ -604,7 +582,7 @@ class CLISessionMixin:
         _boundary_snapshot = None
         if self.agent:
             # The user ended this chat: its prepared summary must not be saved for it at the boundary below.
-            from agent.compaction.prepared_compaction import forget_for_agent
+            from agent.compaction.modes.prepared import forget_for_agent
             forget_for_agent(getattr(self, "agent", None))
             if self.conversation_history:
                 # Context-engine boundary now; provider extraction is queued below (after
@@ -807,7 +785,7 @@ class CLISessionMixin:
         if agent is None:
             return
         # The agent keeps the session: a prepared summary of cut messages must not block a fresh one.
-        from agent.compaction.prepared_compaction import revalidate_for_agent
+        from agent.compaction.modes.prepared import revalidate_for_agent
         revalidate_for_agent(agent)
         if invalidate_prompt and hasattr(agent, "_invalidate_system_prompt"):
             with contextlib.suppress(Exception):
@@ -1029,8 +1007,8 @@ class CLISessionMixin:
         No ``compression_enabled`` gate: that flag disables *automatic* compaction only, and
         the context-overflow error path directs users here when it is off.
         """
-        from agent.conversation_compression import finalize_context_engine_compression_notification
-        from agent.compaction.conversation_compression_manual import (
+        from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
+        from agent.compaction.modes.manual import (
             AGGRESSIVE_UNSUPPORTED, MIN_MESSAGES, compress_now, parse_compress_args, render_compress_result)
 
         if len(self.conversation_history or ()) < MIN_MESSAGES:
@@ -1218,7 +1196,7 @@ class CLISessionMixin:
         except (Exception, KeyboardInterrupt) as e:
             logger.debug("Could not persist active CLI session before close: %s", e)
 
-    @_tolerate_lost_stdout
+    @tolerate_lost_stdout
     def _print_exit_summary(self, clear_screen: bool = True):
         """Print session resume info on exit. ``clear_screen`` (interactive TUI teardown)
         wipes screen + scrollback first; single-query mode passes False to keep the answer.

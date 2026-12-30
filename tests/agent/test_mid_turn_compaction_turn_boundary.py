@@ -1,8 +1,8 @@
-from agent.compaction.turn_compaction_guard import TurnCompactionGuard
+from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from agent.compaction.turn_preflight import compress_after_tool_results
+from agent.compaction.turn.preflight_flow import compress_after_tool_results
 from run_agent import AIAgent
 
 
@@ -25,6 +25,8 @@ def test_post_tool_compression_reanchors_the_active_user_boundary(monkeypatch):
     agent = SimpleNamespace(
         context_compressor=Compressor(),
         compression_enabled=True,
+        _compression_feasibility_checked=False,
+        _compression_feasibility_route=None,
         _clear_context_overflow_warn=lambda: None,
         _safe_print=lambda *_args: None,
         _compress_context=lambda *_args, **_kwargs: (compressed, "system"),
@@ -32,7 +34,7 @@ def test_post_tool_compression_reanchors_the_active_user_boundary(monkeypatch):
         _current_turn_message_uid=None,
     )
     monkeypatch.setattr(
-        "agent.compaction.turn_preflight.conversation_history_after_compression",
+        "agent.compaction.transcript_anchors.conversation_history_after_compression",
         lambda _agent, _messages, _history: [],
     )
     monkeypatch.setattr(
@@ -86,7 +88,7 @@ def test_pre_api_compression_mid_turn_keeps_this_turns_tool_pair_on_the_wire():
         patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
         patch("agent.model_metadata.get_model_context_length", return_value=256_000),
-        patch("agent.context_compressor.get_model_context_length", return_value=256_000),
+        patch("agent.compaction.context_compressor.get_model_context_length", return_value=256_000),
     ):
         agent = AIAgent(
             api_key="test-key-1234567890", base_url="https://openrouter.ai/api/v1", model="test/model",

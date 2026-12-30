@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.compaction.compression_facade import _CommitFenceRegistration, _run_under_progress_timeout
-from agent.conversation_compression import CompressionCommitFence
+from agent.compaction.turn.runtime_bridge import _CommitFenceRegistration, _run_under_progress_timeout
+from agent.compaction.conversation_compression import CompressionCommitFence
 from agent.message_metadata import begin_turn_token, turn_token_scope
 from agent.turn_identity_projection import compress_keeping_turn, publish_selected_candidate
 
@@ -45,7 +45,7 @@ def test_uidless_projection_shrinks_collectively_large_tool_round(count, width):
 
 
 def test_running_turn_excerpts_respect_engine_budget_and_loaded_skills():
-    from agent.compaction.context_compressor_prune import excerpt_running_turn
+    from agent.compaction.stubs import excerpt_running_turn
 
     calls = [{"id": "s", "function": {"name": "skill_view", "arguments": '{"name":"foo"}'}},
              {"id": "r", "function": {"name": "read_file", "arguments": "{}"}}]
@@ -78,7 +78,7 @@ def test_pool_distinguishes_in_place_commit_from_unchanged_snapshot(commit):
             fence.finish_commit()
 
     result, _ = _run_under_progress_timeout(
-        SimpleNamespace(), run, live, "sys", active_fence=fence, registration=_CommitFenceRegistration(fence),
+        SimpleNamespace(context_compressor=None), run, live, "sys", active_fence=fence, registration=_CommitFenceRegistration(fence),
         fence_registration_lock=threading.RLock(), idle_timeout=5, total_ceiling=10)
     assert live == [{"role": "user", "content": "old"}]
     assert (result == summary and result is not live) if commit else result is live

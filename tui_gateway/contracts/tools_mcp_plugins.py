@@ -436,6 +436,11 @@ class McpServerRuntimeRow(Result):
     plugin: str | None = None
     # Parked on a rejected OAuth credential (older backends omit it).
     needs_auth: bool = False
+    # Sanitized inline raster ``data:image/...`` URIs from MCP serverInfo.icons on initialize.
+    # Remote URLs (including same-origin HTTPS) are never accepted, so an <img> can neither
+    # follow an off-origin redirect nor parse untrusted SVG XML.
+    icon_url: str | None = None
+    icon_url_dark: str | None = None
 
 
 class McpServersStatusResult(Result):

@@ -3,14 +3,14 @@ store keeps their originals out of recall."""
 
 from unittest.mock import patch
 
-from agent.context_compressor import _COMPACTION_TAIL_MARKER, ContextCompressor
+from agent.compaction.context_compressor import _COMPACTION_TAIL_MARKER, ContextCompressor
 
 
 def test_compress_marks_carried_forward_tail_dicts():
     """compress() must tag its carried-forward tail dicts so the caller
     can pass an accurate tail_count to archive_and_compact (#86366);
     untagged, the tail originals are recalled as compacted history."""
-    with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100_000):
         compressor = ContextCompressor(
             model="test/model", protect_first_n=2, protect_last_n=2, quiet_mode=True,
         )
@@ -20,7 +20,7 @@ def test_compress_marks_carried_forward_tail_dicts():
         {"role": "user" if i % 2 == 0 else "assistant", "content": f"filler turn {i} " + "x" * 400}
         for i in range(12)
     ]
-    with patch("agent.context_compressor.call_llm", side_effect=RuntimeError("no provider")):
+    with patch("agent.compaction.context_compressor.call_llm", side_effect=RuntimeError("no provider")):
         out = compressor.compress(list(history))
 
     assert len(out) < len(history)

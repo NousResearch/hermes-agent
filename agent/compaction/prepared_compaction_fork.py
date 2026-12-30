@@ -21,10 +21,12 @@ import logging
 import time
 import weakref
 from dataclasses import replace
-from typing import Any, Optional
+from typing import Any, Callable, Optional, Protocol, runtime_checkable
 
-from agent.compaction.prepared_compaction import (
+from agent.compaction.host_defaults import context_engine_of
+from agent.compaction.modes.prepared import (
     _WAIT_POLL_SECONDS,
+    PreparedCheckpoint,
     PreparedCompaction,
     PreparedSummary,
     _Miss,
@@ -32,8 +34,32 @@ from agent.compaction.prepared_compaction import (
     _mismatch,
     _no_shrink,
 )
+from agent.compaction.protocols import PreparedEngine
 
 logger = logging.getLogger(__name__)
+
+
+@runtime_checkable
+class _TailCutEngine(Protocol):
+    def _user_leading_tail_cut(self, messages: list[dict[str, Any]], start: int, end: int) -> int: ...
+
+
+@runtime_checkable
+class _SessionIdHolder(Protocol):
+    _session_id: str
+
+
+@runtime_checkable
+class _BorrowablePending(Protocol):
+    published: Any
+
+    def add_waiter(
+        self,
+        on_progress: Optional[Callable[[], None]],
+        on_reading: Optional[Callable[[float], None]],
+    ) -> object: ...
+
+    def remove_waiter(self, token: object) -> None: ...
 
 
 def _weak_or_none(obj: Any) -> Optional[weakref.ref[Any]]:
@@ -44,17 +70,18 @@ def _weak_or_none(obj: Any) -> Optional[weakref.ref[Any]]:
 
 
 def _entry_supports_borrow(entry: Any) -> bool:
-    """True when *entry* carries the ``borrowed`` field (false for a pre-update ``PreparedSummary``)."""
-    return hasattr(entry, "borrowed")
+    """True when *entry* is a ``PreparedSummary`` carrying the ``borrowed`` field (false for pre-update entries)."""
+    return isinstance(entry, PreparedSummary) and "borrowed" in vars(entry)
 
 
 def _pending_supports_borrow(pending: Any) -> bool:
-    """True when *pending* supports fork waiter hooks and ``published`` (false for a pre-update ``_PendingPass``)."""
-    return (
-        callable(getattr(pending, "add_waiter", None))
-        and callable(getattr(pending, "remove_waiter", None))
-        and hasattr(pending, "published")
-    )
+    """True when *pending* supports fork waiter hooks and ``published`` (false for pre-update ``_PendingPass``)."""
+    return isinstance(pending, _BorrowablePending)
+
+
+def _pending_published_summary(pending: Any) -> Optional[PreparedSummary]:
+    published = pending.published if isinstance(pending, _BorrowablePending) else None
+    return published if isinstance(published, PreparedSummary) else None
 
 
 class ForkPreparedCompaction(PreparedCompaction):
@@ -71,13 +98,14 @@ class ForkPreparedCompaction(PreparedCompaction):
         with parent_state._lock:
             entry, pending = parent_state._entry, parent_state._pending
         self._snapshot_entry: Optional[PreparedSummary] = (
-            entry if entry is not None and entry.session_id == parent_session_id else None
+            entry if isinstance(entry, PreparedSummary) and entry.session_id == parent_session_id else None
         )
         self._snapshot_pending: Optional[_PendingPass] = (
             pending
             if (
                 self._snapshot_entry is None
                 and pending is not None
+                and pending.window.route is None
                 and pending.window.session_id == parent_session_id
                 and not pending.cancelled.is_set()
             )
@@ -111,10 +139,16 @@ class ForkPreparedCompaction(PreparedCompaction):
     def stop_for_provider_context(self) -> None:
         self._clear_borrowed()
 
+    def take_checkpoint(
+        self, messages: list[dict[str, Any]], session_id: str, route: str,
+    ) -> Optional[PreparedCheckpoint]:
+        return None
+
     def _tail_cut_fits(self, messages: list[dict[str, Any]], start: int, end: int) -> bool:
         fork_cc = self._fork_cc_ref() if self._fork_cc_ref is not None else None
-        tail_cut_fn = getattr(fork_cc, "_user_leading_tail_cut", None)
-        return not callable(tail_cut_fn) or tail_cut_fn(messages, start, end) == end
+        if not isinstance(fork_cc, _TailCutEngine):
+            return True
+        return fork_cc._user_leading_tail_cut(messages, start, end) == end
 
     def _resolve_candidate(self) -> tuple[Optional[PreparedSummary], Optional[_PendingPass]]:
         """Consume the fork's borrow handles once and return ``(entry, pending)`` read-only."""
@@ -128,29 +162,30 @@ class ForkPreparedCompaction(PreparedCompaction):
         if entry is not None:
             return entry, None
         if pending is not None and (pending.done.is_set() or pending.cancelled.is_set()):
-            published = getattr(pending, "published", None)
+            published = _pending_published_summary(pending)
             if published is not None:
                 return published, None
             pending = None
 
         # Peek the live parent only if it still owns the same PreparedCompaction object
         # (hand_over replaces it with a fresh empty instance, /new discards its contents).
-        live_state = getattr(parent_cc, "prepared_compaction", None) if parent_cc is not None else None
+        live_state = parent_cc.prepared_compaction if isinstance(parent_cc, PreparedEngine) else None
         if isinstance(live_state, PreparedCompaction) and live_state is parent_state:
             with live_state._lock:
                 live_entry, live_pending = live_state._entry, live_state._pending
-            if live_entry is not None and live_entry.session_id == self._parent_session_id:
+            if isinstance(live_entry, PreparedSummary) and live_entry.session_id == self._parent_session_id:
                 return live_entry, None
             if (
                 pending is None
                 and live_pending is not None
+                and live_pending.window.route is None
                 and live_pending.window.session_id == self._parent_session_id
                 and not live_pending.cancelled.is_set()
             ):
                 pending = live_pending
 
         if pending is not None and pending.done.is_set():
-            return getattr(pending, "published", None), None
+            return _pending_published_summary(pending), None
         return None, pending
 
     def _await_borrowed(
@@ -174,7 +209,8 @@ class ForkPreparedCompaction(PreparedCompaction):
         )
         from agent.local_prompt_progress import current_prompt_reading_hook
 
-        waiter_token = pending.add_waiter(getattr(_aux_progress, "hook", None), current_prompt_reading_hook())
+        progress_hook = vars(_aux_progress).get("hook")
+        waiter_token = pending.add_waiter(progress_hook, current_prompt_reading_hook())
         cancel_check = _capture_aux_cancel_check()
         fallback = time.monotonic() + float(_effective_aux_timeout("compression", None))
         logger.info(
@@ -189,7 +225,7 @@ class ForkPreparedCompaction(PreparedCompaction):
             ):
                 if cancel_check is not None and _captured_aux_cancel_requested(cancel_check):
                     raise AuxiliaryExplicitCancellation()
-                if pending.cancelled.is_set() and pending.published is None:
+                if pending.cancelled.is_set() and _pending_published_summary(pending) is None:
                     return None, _Miss("discarded_while_waiting", "parent running pass discarded")
                 if time.monotonic() >= (_current_aux_stream_deadline() or fallback):
                     return None, _Miss("wait_timeout", "parent running pass did not finish in time")
@@ -200,7 +236,7 @@ class ForkPreparedCompaction(PreparedCompaction):
 
         # Read pending.published directly: a concurrent parent take() may already have consumed
         # parent._entry and set pending.cancelled in its finally after a successful publish.
-        published = getattr(pending, "published", None)
+        published = _pending_published_summary(pending)
         if published is None or not _entry_supports_borrow(published) or published.identities != pending.window.identities:
             return None, _Miss("pass_failed_while_waiting", "parent running pass failed")
         return replace(published, session_id=session_id, restored=False, borrowed=True), None
@@ -259,15 +295,15 @@ def share_for_fork(source: Any, target: Any) -> None:
     """Install a read-only ``ForkPreparedCompaction`` on detached same-model fork *target*
     pointing at live parent *source*'s prepared state. No-op unless both compressors have
     ``PreparedCompaction`` enabled and the parent compressor is bound to a non-empty session id."""
-    live = getattr(source, "context_compressor", None)
-    fork = getattr(target, "context_compressor", None)
-    if live is None or fork is None:
+    live = context_engine_of(source)
+    fork = context_engine_of(target)
+    if not isinstance(live, PreparedEngine) or not isinstance(fork, PreparedEngine):
         return
-    parent_state = getattr(live, "prepared_compaction", None)
-    fork_state = getattr(fork, "prepared_compaction", None)
+    parent_state = live.prepared_compaction
+    fork_state = fork.prepared_compaction
     if not isinstance(parent_state, PreparedCompaction) or not isinstance(fork_state, PreparedCompaction):
         return
-    parent_session_id = getattr(live, "_session_id", "") or ""
+    parent_session_id = live._session_id if isinstance(live, _SessionIdHolder) else ""
     if not isinstance(parent_session_id, str) or not parent_session_id:
         return
     fork.prepared_compaction = ForkPreparedCompaction(live, parent_state, parent_session_id, fork)

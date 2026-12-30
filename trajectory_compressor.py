@@ -14,6 +14,7 @@ Usage:
 import json
 import os
 import random
+import re
 import shutil
 import tempfile
 import time
@@ -30,8 +31,10 @@ import fire
 from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn, TimeElapsedColumn, TimeRemainingColumn
 from rich.console import Console
 from hermes_constants import OPENROUTER_BASE_URL, get_hermes_home
-from agent.compaction.compression_marker import elide_middle
+from agent.compaction.stubs import elide_middle
+from agent.redact import _may_start_prefixed_token, redact_sensitive_text
 from agent.retry_utils import jittered_backoff
+from agent.trajectory import _redact_json, redact_trajectory_value
 from hermes_cli.env_loader import load_hermes_dotenv
 from hermes_cli._startup_fast import project_root_str
 
@@ -39,10 +42,47 @@ from hermes_cli._startup_fast import project_root_str
 load_hermes_dotenv(hermes_home=get_hermes_home(), project_env=Path(project_root_str()) / ".env")
 
 
+# A word may start with ``_`` or ``-``, so the redactor sees that a key is glued to it (``_sk-build-scripts``).
+_ESCAPE_THEN_WORD_RE = re.compile(r"(\\[bfnrt]|)([A-Za-z0-9_-][A-Za-z0-9_.+/=%-]{9,})")
+# Key formats that do not read as the start of a folder name, and whose body can lack a long mixed run.
+_VENDOR_KEY_RE = re.compile(r"AKIA|AIza|AQ\.|SG\.|gAAAA|GR1348941|xox[a-eprs]-|xapp-\d|gl[a-z]+-")
+
+
+def _scrub_turn(value: Any) -> Any:
+    """``value`` as the summariser, a third-party endpoint, may see it.
+
+    Tool JSON is decoded first: in its raw text a key after an escaped line break is glued to the ``n``. Decoding
+    does not reach every key (JSON inside a JSON string, JSON next to a literal tool tag, object names), so words
+    are checked once more in the result. One word at a time, because a pass over the whole text can match from one
+    tool result into the next and drop what is between.
+    """
+    try:
+        if isinstance(value, (dict, list)):  # another tool's file: the same rules as for stored tool JSON
+            value = json.dumps(_redact_json(value), ensure_ascii=False)
+        else:
+            value = redact_trajectory_value(value)
+    except (ValueError, RecursionError):  # tool JSON the decoder refuses (huge number, deep nesting)
+        value = redact_sensitive_text(str(value), force=True)
+    if not isinstance(value, str):
+        return value
+    return _ESCAPE_THEN_WORD_RE.sub(_scrub_word, value)
+
+
+def _scrub_word(m: re.Match[str]) -> str:
+    escape, word = m.groups()
+    if not _may_start_prefixed_token(word):
+        return m[0]
+    if not escape or _VENDOR_KEY_RE.match(word):
+        return escape + redact_sensitive_text(word, force=True)
+    # ``\tsk-build-scripts`` can be a Windows path as well: the ``_`` asks for the redactor's rule for a key glued
+    # to other text, which wants a random-looking body.
+    return escape + redact_sensitive_text(f"_{word}", force=True)[1:]
+
+
 def _response_finish_reason(response: Any) -> str:
     """Lowercased ``choices[0].finish_reason`` of a dict/object response, ``""`` if absent.
 
-    Local copy of ``agent.context_compressor._response_finish_reason``: this
+    Local copy of ``agent.compaction.context_compressor._response_finish_reason``: this
     standalone CLI deliberately avoids importing the heavy context compressor.
     """
     try:
@@ -107,6 +147,8 @@ _YAML_SECTIONS: dict[str, tuple[str, ...]] = {
 class CompressionConfig:
     """Configuration for trajectory compression (tokenizer / targets / protected turns / summarizer / output / processing / metrics)."""
     tokenizer_name: str = "moonshotai/Kimi-K2-Thinking"
+    # When True, loading the tokenizer runs Python code shipped in the ``tokenizer_name`` repository.
+    # Some tokenizers need it (the Kimi default does); set it to False for any that does not.
     trust_remote_code: bool = True
     target_max_tokens: int = 15250
     summary_target_tokens: int = 750
@@ -289,14 +331,18 @@ class TrajectoryCompressor:
     def __init__(self, config: CompressionConfig):
         self.config = config
         self.aggregate_metrics = AggregateMetrics()
+        self.logger = logging.getLogger(__name__)
         self._init_tokenizer()
         self._init_summarizer()
-        self.logger = logging.getLogger(__name__)
 
     def _init_tokenizer(self):
         """Initialize HuggingFace tokenizer for token counting."""
         try:
             from transformers import AutoTokenizer
+            if self.config.trust_remote_code:
+                self.logger.warning(
+                    "trust_remote_code is on for tokenizer '%s': loading it runs code from that repository. "
+                    "Only use it with a repository you trust.", self.config.tokenizer_name)
             self.tokenizer = AutoTokenizer.from_pretrained(self.config.tokenizer_name, trust_remote_code=self.config.trust_remote_code)
             print(f"✅ Loaded tokenizer: {self.config.tokenizer_name}")
         except Exception as e:
@@ -395,11 +441,14 @@ class TrajectoryCompressor:
         return backward
 
     def _extract_turn_content_for_summary(self, trajectory: list[dict[str, str]], start: int, end: int) -> str:
-        """Format turns ``[start, end)`` for the summarization prompt (long values truncated)."""
+        """Format turns ``[start, end)`` for the summarization prompt (scrubbed, long values truncated)."""
         parts = []
         for i in range(start, end):
             turn = trajectory[i]
-            value = turn.get("value", "")
+            # Each turn on its own (a pass over the joined text matches from a key marker in one turn to its end
+            # in another and drops the turns between), and before the cut below (which can remove the part a rule
+            # matches on).
+            value = _scrub_turn(turn.get("value", ""))
             if len(value) > 3000:
                 value = elide_middle(value, 1500, 500)
             parts.append(f"[Turn {i} - {turn.get('from', 'unknown').upper()}]:\n{value}")

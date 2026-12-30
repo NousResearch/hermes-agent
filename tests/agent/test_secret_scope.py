@@ -533,6 +533,46 @@ class TestRelayRoutingStampGlobals:
             assert not profile_env.is_global_env(name), name
 
 
+class TestCredentialUnderKnobPrefix:
+    """``HERMES_KANBAN_*`` / ``HERMES_TELEGRAM_*`` are process-wide tuning knobs, but a credential
+    named under either prefix belongs to the profile that holds it, like any other credential."""
+
+    CREDENTIALS = ("HERMES_TELEGRAM_TOKEN", "HERMES_TELEGRAM_CUSTOM_SECRET", "HERMES_KANBAN_CUSTOM_KEY",
+                   "HERMES_KANBAN_DB_PASSWORD")
+
+    @pytest.mark.parametrize("name", CREDENTIALS)
+    def test_served_profile_reads_its_own_value_or_none(self, monkeypatch, tmp_path, name):
+        """Through a served profile's real ``.env`` and scope, for ``get_secret`` and a config ref."""
+        from agent.runtime_scope import bind_state, scope_for_profile
+        from hermes_cli.config_env_refs import _env_ref_lookup
+        launch, served = tmp_path / ".hermes", tmp_path / ".hermes" / "profiles" / "served"
+        served.mkdir(parents=True)
+        monkeypatch.setenv("HERMES_HOME", str(launch))
+        monkeypatch.setenv(name, "launch-value")
+        ss.set_multiplex_active(True)
+        try:
+            for dotenv, expected in (("", None), (f"{name}=served-value\n", "served-value")):
+                (served / ".env").write_text(dotenv, encoding="utf-8")
+                with bind_state(scope_for_profile(served), hydrate_secrets=False):
+                    assert ss.get_secret(name) == expected
+                    assert _env_ref_lookup(name) == expected
+        finally:
+            ss.set_multiplex_active(False)
+
+    @pytest.mark.parametrize("name", [
+        "HERMES_TELEGRAM_HTTP_POOL_SIZE", "HERMES_KANBAN_CLAIM_LOCK", "HERMES_KANBAN_SPECIFY_MAX_TOKENS",
+        "TERMINAL_SSH_KEY", "TERMINAL_DOCKER_SHARED_CONTAINER_KEY"])
+    def test_settings_stay_process_wide(self, monkeypatch, name):
+        monkeypatch.setenv(name, "deployment")
+        ss.set_multiplex_active(True)
+        token = ss.set_secret_scope({})
+        try:
+            assert ss.get_secret(name) == "deployment"
+        finally:
+            ss.reset_secret_scope(token)
+            ss.set_multiplex_active(False)
+
+
 class TestSecretScopeAcrossExecutorThreads:
     """Multiplexed profile state must reach pool workers (see #95119).
 

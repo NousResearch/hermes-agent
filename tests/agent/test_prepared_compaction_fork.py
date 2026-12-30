@@ -30,9 +30,9 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.compaction import prepared_compaction as pc
+from agent.compaction.modes import prepared as pc
 from agent.background_review import _interrupt_background_review, build_cache_parity_fork
-from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
+from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
 from agent.compaction.prepared_compaction_fork import ForkPreparedCompaction
 from agent.turn_finalizer import _clone_background_review_messages
 from tests.fixtures.storage_seed import seed_session
@@ -541,8 +541,12 @@ def test_live_peek_misses_after_hand_over_new_session_or_rewind(tmp_path: Path, 
     elif mutation == "hand_over":
         fork, _ = _build_fork(tmp_path, parent)
         _stub_summaries(fork, calls, "fork-inline")
+        from agent.compaction.context_compressor import ContextCompressor
+
         old_state = parent.context_compressor.prepared_compaction
-        hygiene = SimpleNamespace(context_compressor=SimpleNamespace(prepared_compaction=pc.PreparedCompaction()))
+        hygiene_cc = ContextCompressor(model="test/model", quiet_mode=True, config_context_length=25_000)
+        hygiene_cc.prepared_compaction = pc.PreparedCompaction()
+        hygiene = SimpleNamespace(context_compressor=hygiene_cc)
         pc.hand_over(parent, hygiene)
         assert parent.context_compressor.prepared_compaction is not old_state
         # Even if a summary lands on the swapped-out old_state, the fork must not read it.

@@ -18,7 +18,7 @@ import {
 } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
 import { $workspaceMode, $workspaceOwnerKey, workspaceScopeKey } from '@/components/pane-shell/workspace-scope'
-import { $registryVersion, registry } from '@/contrib/registry'
+import { $registryVersion, contributionById, registry } from '@/contrib/registry'
 import { ROUTE_TILE_PREFIX } from '@/store/route-tiles'
 import { $portalShell } from '@/store/shell-variant'
 
@@ -111,7 +111,7 @@ export function visibleConversationGroups(tree: LayoutNode | null): GroupNode[] 
   }
 
   const panes = registry.getArea('panes')
-  const paneFor = (id: string) => panes.find(c => c.id === id)
+  const paneFor = (id: string) => contributionById(panes, id)
   const hiddenPanes = $hiddenTreePanes.get()
   const narrow = $narrowViewport.get()
   const routeCollapsed = $routeCollapsedPanes.get()

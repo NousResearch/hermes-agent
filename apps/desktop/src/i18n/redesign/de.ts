@@ -4,7 +4,7 @@ import type { RedesignOverlay } from './types'
 export const deRedesign: RedesignOverlay = {
   inbox: {
     emptyDesc:
-      'Dieser Posteingang zeigt Ergebnisse, die die Routinen dieses Agenten hierher senden. Die Zustellungseinstellungen und letzten Läufe einer Routine finden Sie unter Routinen.',
+      'Dieser Posteingang zeigt Ergebnisse, die die Routinen hierher senden. Die Zustellungseinstellungen und letzten Läufe einer Routine finden Sie unter Routinen.',
     newResultsTitle: (count: number) => `${count} neue Routine-Ergebnisse`
   },
   sharedMetrics: {
@@ -694,6 +694,8 @@ export const deRedesign: RedesignOverlay = {
       showAllCount: (count: number) => `Alle ${count} Chats anzeigen`
     },
     row: {
+      pinFailed: 'Chat konnte nicht angepinnt werden',
+      unpinFailed: 'Chat konnte nicht gelöst werden',
       ownedByProfile: profile => `Agent: ${profile}`,
       copyIdFailed: 'Chat-ID konnte nicht kopiert werden',
       sessionActions: 'Chat-Aktionen',
@@ -721,7 +723,7 @@ export const deRedesign: RedesignOverlay = {
       '/export': 'Einen Agenten (Einstellungen, Skills, Theme) als teilbares Archiv exportieren',
       '/import': 'Ein geteiltes Agentenarchiv als neuen Agenten importieren',
       '/profile': 'Aktiven Agenten wechseln',
-      '/suggestions': 'Vorgeschlagene Routinen prüfen (annehmen/verwerfen)',
+      '/suggestions': 'Vorgeschlagene Routinen prüfen',
       '/blueprint': 'Eine Routine aus einer Blueprint-Vorlage einrichten',
       '/platform': 'Eine fehlerhafte Messaging-Plattform pausieren, fortsetzen oder auflisten',
       '/clear': 'neuen Chat starten',

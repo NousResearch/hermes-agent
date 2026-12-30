@@ -9,6 +9,7 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Any, Optional
 
+import hermes_time
 from agent import turn_retry_receipt
 from agent.message_sanitization import close_interrupted_tool_sequence
 from agent.turn_retry_state import TurnRetryState
@@ -49,6 +50,10 @@ def abort_turn_on_interrupt(
         "final_response": interrupt_text, "messages": messages, "api_calls": api_call_count,
         "completed": False, "interrupted": True,
     }
+    # A system producer's stop is attributed to it; settle_turn_end below clears the issuer.
+    from agent.interrupt_control import interrupted_by_system_reason
+    if system_reason := interrupted_by_system_reason(agent):
+        result["turn_exit_reason"] = system_reason
     # Only the user's own Stop drops a pending steer (hard-cancel semantics). Any other interrupt
     # (an incoming message, a watchdog) ends the turn the way the finalizer does: a ticketless
     # steer is handed back as the next user turn and a ticketed transfer stays buffered for its
@@ -109,13 +114,14 @@ def interruptible_backoff_sleep(
     """Sleep ``wait_time`` in 200 ms slices so interrupts are honoured promptly, touching
     activity every ~30 s so the gateway's inactivity monitor knows we are alive. Returns
     ``end_turn_on_interrupt``'s verdict on interrupt (a zero wait still honours a pending Stop),
-    else ``None``."""
-    started = time.time()
+    else ``None``. Timed on ``deadline_clock``: a wall-clock correction neither cuts nor stretches
+    the wait, and a wait that ran out while the machine slept ends on wake."""
+    started = hermes_time.deadline_clock()
     sleep_end = started + wait_time
     _touch_counter = 0
     while True:
         if is_interrupt_requested(agent):
-            turn_retry_receipt.note_attempt(agent, "provider_delay", waited_s=time.time() - started)
+            turn_retry_receipt.note_attempt(agent, "provider_delay", waited_s=hermes_time.deadline_clock() - started)
             stopped = end_turn_on_interrupt(
                 agent, _retry, messages=messages, conversation_history=conversation_history,
                 api_call_count=api_call_count, abort_message=abort_message, interrupt_text=interrupt_text,
@@ -123,13 +129,15 @@ def interruptible_backoff_sleep(
             if stopped is not None:
                 turn_retry_receipt.resolve(agent, "provider_delay", turn_retry_receipt.STOPPED)
             return stopped
-        if time.time() >= sleep_end:
-            turn_retry_receipt.note_attempt(agent, "provider_delay", waited_s=time.time() - started)
+        now = hermes_time.deadline_clock()
+        if now >= sleep_end:
+            turn_retry_receipt.note_attempt(agent, "provider_delay", waited_s=now - started)
             break
         time.sleep(_SLEEP_SLICE_S)
         _touch_counter += 1
         if _touch_counter % _TOUCH_EVERY_SLICES == 0:
-            agent._touch_activity(f"{activity_label}, {int(sleep_end - time.time())}s remaining")
+            remaining = max(0, int(sleep_end - hermes_time.deadline_clock()))
+            agent._touch_activity(f"{activity_label}, {remaining}s remaining")
     # A long wait can outlive a short-lived credential (the free tier's JWT lives 15 minutes), and
     # the per-iteration pre-expiry adoption does not run between retries.
     agent._adopt_nous_key_before_expiry()

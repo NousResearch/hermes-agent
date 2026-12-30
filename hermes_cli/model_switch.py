@@ -392,6 +392,7 @@ def resolve_startup_model_route(
                       for entry in (custom_providers or []) if isinstance(entry, dict) and _clean(entry.get("name")))
     qualified_provider, qualified_model = parse_model_input(raw, "", custom_ids=custom_ids)
     pin = provider_identity(pinned_provider) if _clean(pinned_provider) else "auto"
+    pin = "auto" if pin == "custom" and not _custom_endpoint_source() else pin  # endpointless: the OpenRouter rung
     if (qualified_provider and pin != "auto" and raw.split(":", 1)[0].strip().lower() not in ("custom", "moa")
             and provider_identity(qualified_provider) != pin):
         return StartupModelRoute(model=raw)

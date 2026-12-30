@@ -13,7 +13,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from hermes_constants import _container_or_chmod_skipped, get_managed_system
+from hermes_constants import _container_or_chmod_skipped, get_default_hermes_root, get_hermes_home, get_managed_system
 from utils import atomic_write_text
 from approval.threat_patterns import first_threat_message as _first_threat_message, scan_for_threats
 from tools.context import host_feature_enabled
@@ -30,8 +30,12 @@ ENTRY_DELIMITER = "\n§\n"
 
 def _new_file_mode() -> int | None:
     """Mode for a memory file or snapshot Hermes creates: owner-only, since it holds private notes. ``None`` (the
-    umask decides) where files are shared between accounts on purpose, as in ``hermes_cli.config._secure_file``."""
-    return None if get_managed_system() or _container_or_chmod_skipped() else 0o600
+    umask decides) where files are shared between accounts on purpose, as in ``hermes_cli.config._secure_file``.
+    NixOS marks only the root home as managed, so a named profile asks that one too."""
+    if get_managed_system() or _container_or_chmod_skipped():
+        return None
+    root = get_default_hermes_root(home=get_hermes_home())
+    return None if get_managed_system(root, use_process_env=False) else 0o600
 
 
 def _disk_text(text: str) -> str:

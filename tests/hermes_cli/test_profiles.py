@@ -230,6 +230,27 @@ class TestCreateProfile:
             assert all((cloned / name).stat().st_mode & stat.S_IXUSR for name in ("MEMORY.md.bak.d", "MEMORY.md.sh"))
 
     @pytest.mark.platforms("posix")
+    @pytest.mark.parametrize("managed, mode", [(True, 0o644), (False, 0o600)])
+    @pytest.mark.parametrize("clone", ["clone_config", "clone_all"])
+    def test_memory_files_cloned_from_a_named_profile_follow_the_root_home(self, profile_env, monkeypatch, clone, managed, mode):
+        """NixOS marks only the root home as managed. A clone started from a named profile in a shell without the
+        service's ``HERMES_MANAGED`` must still see that the install shares its files between accounts."""
+        monkeypatch.setattr("hermes_cli.config._container_or_chmod_skipped", lambda: False)
+        monkeypatch.delenv("HERMES_MANAGED", raising=False)
+        root = profile_env / ".hermes"
+        source = create_profile("coder", no_alias=True)
+        (source / "memories" / "MEMORY.md").write_text("a shared note", encoding="utf-8")
+        (source / "memories" / "MEMORY.md").chmod(0o644)
+        if managed:
+            (root / ".managed").write_text("nixos", encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(source))
+
+        cloned = create_profile("writer", clone_from="coder", no_alias=True, **{clone: True})
+
+        assert cloned.parent == root / "profiles"
+        assert stat.S_IMODE((cloned / "memories" / "MEMORY.md").stat().st_mode) == mode
+
+    @pytest.mark.platforms("posix")
     @pytest.mark.parametrize("linked", ["file", "folder"])
     def test_clone_all_leaves_the_target_of_a_memory_link_alone(self, profile_env, monkeypatch, linked):
         """A linked memory file or folder points outside the profile (a dotfiles repository, a shared folder)."""

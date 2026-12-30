@@ -305,12 +305,22 @@ class TestMemoryFileLockPermissions:
 
 
 @pytest.mark.platforms("posix")
-@pytest.mark.parametrize("shared, managed, mode", [(False, None, 0o600), (True, None, 0o644), (False, "nixos", 0o644)])
-def test_new_memory_files_and_snapshots_are_owner_only(store, monkeypatch, shared, managed, mode):
+@pytest.mark.parametrize("shared, managed, mode", [
+    (False, None, 0o600), (True, None, 0o644), (False, "env", 0o644), (False, "profile", 0o644), (False, "root", 0o644)])
+def test_new_memory_files_and_snapshots_are_owner_only(store, tmp_path, monkeypatch, shared, managed, mode):
     """The first write and a drift snapshot hold private notes. Containers and managed installs share their files
-    between accounts, so there the umask still decides."""
+    between accounts, so there the umask still decides. NixOS writes its marker only to the root home, and a shell
+    that runs a named profile does not have the service's ``HERMES_MANAGED``."""
+    root = tmp_path / "root"
+    profile = root / "profiles" / "coder"
+    profile.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(profile))
+    monkeypatch.delenv("HERMES_MANAGED", raising=False)
+    if managed == "env":
+        monkeypatch.setenv("HERMES_MANAGED", "nixos")
+    elif managed:
+        ({"root": root, "profile": profile}[managed] / ".managed").write_text("nixos", encoding="utf-8")
     monkeypatch.setattr("tools.memory_tool_store._container_or_chmod_skipped", lambda: shared)
-    monkeypatch.setattr("tools.memory_tool_store.get_managed_system", lambda: managed)
     previous_umask = os.umask(0o022)
     try:
         assert store.add("memory", "Prefers brevity.")["success"]

@@ -34,6 +34,7 @@ class Provider(MemoryProvider):
 
 def register(ctx):
     ctx.register_memory_provider(Provider())
+    ctx.register_tool({name!r} + "_lookup", "memory", {{"name": {name!r} + "_lookup", "parameters": {{}}}}, lambda *a, **kw: "")
 """
 
 
@@ -179,6 +180,17 @@ def test_a_provider_that_is_not_turned_on_is_listed_without_loading_or_checking_
     assert notes.activity() == set()
     assert (row["available"], row["status"], row["not_loaded"]) == (False, "needs_config", True)
     assert next(r for r in hub if r["name"] == "notes") == row
+
+
+@pytest.mark.parametrize(("on", "registered"), [({}, False), ({"enabled": ["notes"]}, True), ({"selected": "notes"}, True)])
+def test_a_list_adds_the_tools_of_turned_on_providers_only(client, install, on, registered):
+    from tools.registry import registry
+
+    install("user")
+    _config(**on)
+    _status_row(client)
+
+    assert ("notes_lookup" in registry.get_all_tool_names()) is registered
 
 
 @pytest.mark.parametrize(("method", "path", "body"), [

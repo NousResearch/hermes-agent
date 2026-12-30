@@ -12,6 +12,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
+import { promisify } from 'node:util'
 
 const LOCAL_FILESYSTEM_PATH_RE = /^(?:\/(?!\/)|\/\/\/|~\/|[a-zA-Z]:[\\/]|\\\\)/
 const PROTOCOL_RELATIVE_RE = /^\/\/[^/\s]/
@@ -67,9 +68,9 @@ export interface LocalPathStat {
   mode: number
 }
 
-function statLocalPath(filePath: string): LocalPathStat | null {
+async function statLocalPath(filePath: string): Promise<LocalPathStat | null> {
   try {
-    const stat = fs.statSync(filePath)
+    const stat = await fs.promises.stat(filePath)
 
     return { isFile: stat.isFile(), mode: stat.mode }
   } catch {
@@ -77,9 +78,13 @@ function statLocalPath(filePath: string): LocalPathStat | null {
   }
 }
 
-function realLocalPath(filePath: string): string | null {
+/** Not `fs.promises.realpath`: that one asks Windows itself, which fails on some virtual drives, and a
+ *  link whose target is unknown would be opened as what its name says. */
+const realpath = promisify(fs.realpath)
+
+async function realLocalPath(filePath: string): Promise<string | null> {
   try {
-    return fs.realpathSync(filePath)
+    return await realpath(filePath)
   } catch {
     return null
   }
@@ -106,13 +111,13 @@ function launchableExtension(filePath: string, platform: NodeJS.Platform): { ext
  * The OS opener follows symlinks, so the resolved target is judged too: a
  * `notes.pdf` link to `Tool.app` is the app, not a document.
  */
-export function isLaunchableLocalPath(
+export async function isLaunchableLocalPath(
   filePath: string,
   platform: NodeJS.Platform = process.platform,
-  stat: (p: string) => LocalPathStat | null = statLocalPath,
-  realPath: (p: string) => string | null = realLocalPath
-): boolean {
-  const target = realPath(filePath)
+  stat: (p: string) => LocalPathStat | null | Promise<LocalPathStat | null> = statLocalPath,
+  realPath: (p: string) => string | null | Promise<string | null> = realLocalPath
+): Promise<boolean> {
+  const target = await realPath(filePath)
   const named = launchableExtension(filePath, platform)
   const resolved = target && target !== filePath ? launchableExtension(target, platform) : named
 
@@ -124,7 +129,7 @@ export function isLaunchableLocalPath(
     return false
   }
 
-  const info = stat(target ?? filePath)
+  const info = await stat(target ?? filePath)
 
   return Boolean(info?.isFile && info.mode & 0o111)
 }

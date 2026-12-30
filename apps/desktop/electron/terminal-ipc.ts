@@ -11,6 +11,7 @@ import { app, ipcMain } from 'electron'
 import nodePty from 'node-pty'
 
 import { resolveTerminalConnection, resolveTerminalConnectionForSender } from './connection-apply'
+import { startFolder } from './fs-probes'
 import { mountFreeEnv } from './relaunch-target'
 import { ensureSpawnHelperExecutable } from './spawn-helper-perms'
 import { buildInteractiveSshArgs } from './ssh-connection'
@@ -156,18 +157,6 @@ export function registerTerminalIpc({
     const shellPath = ['/bin/zsh', '/bin/bash', '/bin/sh'].find(candidate => isExecutableFile(candidate))
 
     return posixShellSpec(shellPath || '/bin/sh')
-  }
-
-  function safeTerminalCwd(cwd) {
-    const candidate = path.resolve(String(cwd || app.getPath('home')))
-
-    try {
-      const stat = fs.statSync(candidate)
-
-      return stat.isDirectory() ? candidate : path.dirname(candidate)
-    } catch {
-      return app.getPath('home')
-    }
   }
 
   function terminalShellEnv(command: string) {
@@ -375,7 +364,8 @@ export function registerTerminalIpc({
 
     const id = crypto.randomUUID()
     const { args, command, name } = terminalShellCommand()
-    const cwd = safeTerminalCwd(payload?.cwd)
+    const home = app.getPath('home')
+    const cwd = await startFolder(path.resolve(String(payload?.cwd || home)), home)
     const cols = Math.max(2, Number.parseInt(String(payload?.cols || 80), 10) || 80)
     const rows = Math.max(2, Number.parseInt(String(payload?.rows || 24), 10) || 24)
 
@@ -386,6 +376,11 @@ export function registerTerminalIpc({
     // spawning a local shell the tab would label with the remote's name.
     if ('unavailable' in resolved) {
       return { connectionId: owner?.connectionId ?? null, cwd: null, id: '', shell: '', unavailable: resolved.unavailable }
+    }
+
+    // A folder on a silent share is waited for; the window may be gone by then, and with it the shell's owner.
+    if (event.sender.isDestroyed()) {
+      throw new Error('The window closed before its terminal started')
     }
 
     const { sshTarget } = resolved

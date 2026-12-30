@@ -21,6 +21,7 @@ import {
   reconcileUnifiedDesktopHalves
 } from './desktop-plugins-root'
 import { DESKTOP_PROFILE_NAME_RE } from './desktop-profile'
+import { pathKind } from './fs-probes'
 import { readDirForIpc } from './fs-read-dir'
 import { gitRootForIpc } from './git-root'
 import { sensitiveFileBlockReason } from './hardening'
@@ -34,7 +35,6 @@ export interface FsIpcDeps {
   readActiveDesktopProfile: () => null | string
   expandUserPath: (value: string) => string
   resolveRequestedPathForIpc: (value: string, options: { purpose: string }) => string
-  directoryExists: (value: string) => boolean
   resolveGitBinary: () => Promise<string | null>
   /** Ready the Git this build carries, if any; false when there is none to run. */
   unpackGit?: () => Promise<boolean>
@@ -46,7 +46,6 @@ export function registerFsIpc({
   readActiveDesktopProfile,
   expandUserPath,
   resolveRequestedPathForIpc,
-  directoryExists,
   resolveGitBinary,
   unpackGit
 }: FsIpcDeps) {
@@ -95,7 +94,7 @@ export function registerFsIpc({
       // manager is shown — so `~/…` from the renderer is not a false miss.
       const local = expandUserPath(target)
 
-      if (!fs.existsSync(local)) {
+      if (!(await fs.promises.access(local).then(() => true, () => false))) {
         return false
       }
 
@@ -312,7 +311,7 @@ export function registerFsIpc({
 
     const resolved = resolveRequestedPathForIpc(expandUserPath(raw), { purpose: 'Write text file' })
 
-    if (!directoryExists(path.dirname(resolved))) {
+    if ((await pathKind(path.dirname(resolved))) !== 'directory') {
       throw new Error('Parent directory does not exist')
     }
 

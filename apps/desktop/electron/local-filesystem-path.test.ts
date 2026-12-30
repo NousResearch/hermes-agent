@@ -40,7 +40,7 @@ test('absolutizes protocol-relative URLs as https and leaves everything else alo
   assert.equal(absolutizeProtocolRelativeUrl('https://example.com'), 'https://example.com')
 })
 
-test('launchable file types are never handed to the OS opener; documents still are', () => {
+test('launchable file types are never handed to the OS opener; documents still are', async () => {
   const noStat = () => null
   const noLink = () => null
 
@@ -64,17 +64,17 @@ test('launchable file types are never handed to the OS opener; documents still a
   ]
 
   for (const [value, platform] of launchable) {
-    assert.equal(isLaunchableLocalPath(value, platform, noStat, noLink), true, `expected ${value} to be revealed`)
+    assert.equal(await isLaunchableLocalPath(value, platform, noStat, noLink), true, `expected ${value} to be revealed`)
   }
 
   for (const value of ['/home/me/report.pdf', '/home/me/notes.md', '/home/me/shot.png', '/home/me/page.html']) {
-    assert.equal(isLaunchableLocalPath(value, 'linux', noStat, noLink), false, `expected ${value} to open`)
+    assert.equal(await isLaunchableLocalPath(value, 'linux', noStat, noLink), false, `expected ${value} to open`)
   }
 
-  assert.equal(isLaunchableLocalPath('C:\\Users\\me\\report.docx', 'win32', noStat, noLink), false)
+  assert.equal(await isLaunchableLocalPath('C:\\Users\\me\\report.docx', 'win32', noStat, noLink), false)
 })
 
-test('a location, profile or library file is revealed like the shortcut types beside it', () => {
+test('a location, profile or library file is revealed like the shortcut types beside it', async () => {
   const noStat = () => null
   const noLink = () => null
 
@@ -98,36 +98,36 @@ test('a location, profile or library file is revealed like the shortcut types be
   ]
 
   for (const name of ['report.pdf', 'photo.png', 'notes.txt', 'Documents']) {
-    assert.equal(isLaunchableLocalPath(`/Users/me/${name}`, 'darwin', noStat, noLink), false)
+    assert.equal(await isLaunchableLocalPath(`/Users/me/${name}`, 'darwin', noStat, noLink), false)
   }
 
   for (const [value, platform] of pointers) {
-    assert.equal(isLaunchableLocalPath(value, platform, noStat, noLink), true, `expected ${value} to be revealed`)
+    assert.equal(await isLaunchableLocalPath(value, platform, noStat, noLink), true, `expected ${value} to be revealed`)
   }
 })
 
-test('an extensionless executable file is launchable on POSIX; an executable document is not', () => {
+test('an extensionless executable file is launchable on POSIX; an executable document is not', async () => {
   const executable = () => ({ isFile: true, mode: 0o100755 })
   const plain = () => ({ isFile: true, mode: 0o100644 })
 
-  assert.equal(isLaunchableLocalPath('/home/me/Downloads/payload', 'linux', executable), true)
-  assert.equal(isLaunchableLocalPath('/home/me/Downloads/payload', 'darwin', executable), true)
-  assert.equal(isLaunchableLocalPath('/home/me/Downloads/README', 'linux', plain), false)
-  assert.equal(isLaunchableLocalPath('/mnt/c/Users/me/notes.md', 'linux', executable), false)
+  assert.equal(await isLaunchableLocalPath('/home/me/Downloads/payload', 'linux', executable), true)
+  assert.equal(await isLaunchableLocalPath('/home/me/Downloads/payload', 'darwin', executable), true)
+  assert.equal(await isLaunchableLocalPath('/home/me/Downloads/README', 'linux', plain), false)
+  assert.equal(await isLaunchableLocalPath('/mnt/c/Users/me/notes.md', 'linux', executable), false)
   assert.equal(
-    isLaunchableLocalPath('/home/me/project', 'linux', () => ({ isFile: false, mode: 0o40755 })),
+    await isLaunchableLocalPath('/home/me/project', 'linux', () => ({ isFile: false, mode: 0o40755 })),
     false
   )
 })
 
-test('a symlink is judged by the target the OS opener follows', () => {
+test('a symlink is judged by the target the OS opener follows', async () => {
   const plain = () => ({ isFile: true, mode: 0o100644 })
   const toApp = () => '/Applications/Tool.app'
   const toExecutable = () => '/home/me/bin/payload'
   const executable = () => ({ isFile: true, mode: 0o100755 })
   const toDocument = () => '/home/me/docs/report.pdf'
 
-  assert.equal(isLaunchableLocalPath('/Users/me/notes.pdf', 'darwin', plain, toApp), true)
-  assert.equal(isLaunchableLocalPath('/home/me/notes.pdf', 'linux', executable, toExecutable), true)
-  assert.equal(isLaunchableLocalPath('/home/me/latest', 'linux', executable, toDocument), false)
+  assert.equal(await isLaunchableLocalPath('/Users/me/notes.pdf', 'darwin', plain, toApp), true)
+  assert.equal(await isLaunchableLocalPath('/home/me/notes.pdf', 'linux', executable, toExecutable), true)
+  assert.equal(await isLaunchableLocalPath('/home/me/latest', 'linux', executable, toDocument), false)
 })

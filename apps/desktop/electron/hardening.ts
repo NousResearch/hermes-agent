@@ -16,7 +16,7 @@ import {
 } from '../../shared/src/data-url-read-max'
 import { withoutLineReference } from '../../shared/src/file-url'
 
-import { directoryExists, fileExists } from './fs-probes'
+import { pathKind } from './fs-probes'
 import { percentDecodedResolvedPathCandidate } from './percent-path-candidate'
 import { shellMessages } from './shell-wording'
 
@@ -796,9 +796,9 @@ function rejectUnsafePathSyntax(filePath, purpose = 'File read') {
  * trees) must still reach the OS, so a stat failure here never fabricates a
  * miss.
  */
-function assertExistingPathForOpen(resolvedPath: string, purpose = 'Open file') {
+async function assertExistingPathForOpen(resolvedPath: string, purpose = 'Open file'): Promise<void> {
   try {
-    fs.statSync(resolvedPath)
+    await fs.promises.stat(resolvedPath)
   } catch (error) {
     const code = error && typeof error === 'object' && 'code' in error ? (error as { code?: string }).code : undefined
 
@@ -902,14 +902,20 @@ export function isNetworkShare(value: string): boolean {
   return /^[\\/]{2}(?!(?:wsl\$|wsl\.localhost)[\\/])/i.test(value)
 }
 
-function resolveLiteralPreviewPath(
+/** A preview target and what is there, so that nobody has to ask the disk or the network again. */
+export interface PreviewPath {
+  kind: 'directory' | 'file' | null
+  path: string
+}
+
+async function resolveLiteralPreviewPath(
   raw: string,
   target: string,
   base: string,
   home: string,
   hermesHome: string,
   automatic: boolean
-): string {
+): Promise<PreviewPath> {
   let resolved = resolveRequestedPathForIpc(target, {
     baseDir: base,
     purpose: 'Preview target'
@@ -919,16 +925,19 @@ function resolveLiteralPreviewPath(
     throw ipcPathError('EACCES', 'Preview requires opening the network share.')
   }
 
+  let kind = await pathKind(resolved)
+
   // Attachment references stored in chat history are frequently HOME-relative
   // (e.g. "AppData/Local/hermes/attachments/foo.xlsx" on Windows, or
   // ".hermes/attachments/foo.xlsx" elsewhere) rather than relative to the
   // agent's working directory. The primary resolution above only tries
   // `base` (the working dir), so such a ref never exists there and the
   // preview/download 404s even though the file is present on disk (#115609).
-  if (!fileExists(resolved) && !directoryExists(resolved)) {
+  if (!kind) {
     for (const candidate of homeRelativeAttachmentCandidates(raw, home, hermesHome)) {
-      if ((!automatic || !isNetworkShare(candidate)) && fileExists(candidate)) {
+      if ((!automatic || !isNetworkShare(candidate)) && (await pathKind(candidate)) === 'file') {
         resolved = candidate
+        kind = 'file'
 
         break
       }
@@ -940,37 +949,39 @@ function resolveLiteralPreviewPath(
   // decoded form so chat links to paths with spaces still open in the preview
   // rail (#102782) — before the directory/missing classification below, so a
   // decoded target is typed by what it actually is.
-  if (!fileExists(resolved) && !directoryExists(resolved)) {
+  if (!kind) {
     const decoded = decodedPathIfMissing(resolved)
+    const decodedKind = decoded && (!automatic || !isNetworkShare(decoded)) ? await pathKind(decoded) : null
 
-    if (decoded && (!automatic || !isNetworkShare(decoded)) && (fileExists(decoded) || directoryExists(decoded))) {
+    if (decoded && decodedKind) {
       resolved = decoded
+      kind = decodedKind
     }
   }
 
-  return resolved
+  return { kind, path: resolved }
 }
 
 /** Agents point at code as `main.py:42`; when no file has that literal name, this is the file it names. */
-export function resolvePreviewFilePath(
+export async function resolvePreviewFilePath(
   raw: string,
   target: string,
   base: string,
   home: string,
   hermesHome: string,
   automatic: boolean
-): string {
-  const literal = resolveLiteralPreviewPath(raw, target, base, home, hermesHome, automatic)
+): Promise<PreviewPath> {
+  const literal = await resolveLiteralPreviewPath(raw, target, base, home, hermesHome, automatic)
   const bare = withoutLineReference(raw)
 
-  if (!bare || fileExists(literal) || directoryExists(literal)) {
+  if (!bare || literal.kind) {
     return literal
   }
 
   const bareTarget = withoutLineReference(target) ?? target
-  const file = resolveLiteralPreviewPath(bare, bareTarget, base, home, hermesHome, automatic)
+  const file = await resolveLiteralPreviewPath(bare, bareTarget, base, home, hermesHome, automatic)
 
-  return fileExists(file) ? file : literal
+  return file.kind === 'file' ? file : literal
 }
 
 async function statForIpc(fsImpl: { promises: { stat: typeof fs.promises.stat } }, resolvedPath, purpose, typeLabel) {

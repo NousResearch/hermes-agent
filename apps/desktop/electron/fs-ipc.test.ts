@@ -47,7 +47,6 @@ registerFsIpc({
   // `~/` resolves under the scratch dir so tilde paths can be exercised.
   expandUserPath: value => (value.startsWith('~/') ? path.join(scratch, value.slice(2)) : value),
   resolveRequestedPathForIpc: value => value,
-  directoryExists: value => fs.existsSync(value),
   resolveGitBinary: async () => 'git'
 })
 

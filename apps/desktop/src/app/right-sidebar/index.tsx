@@ -18,6 +18,7 @@ import { $panesFlipped } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
 import { openPreview } from '@/store/preview'
 import { openFolderAsProject } from '@/store/projects'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $focusedWorkspaceCwd } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -81,6 +82,9 @@ export function RightSidebarPane({ onActivateFile, onActivateFolder }: RightSide
   const canCollapse = Object.values(openState).some(Boolean)
 
   const previewFile = async (path: string) => {
+    // The chat clicked in: a slow path can answer after the reader moved to another one.
+    const owner = $focusedStoredSessionId.get()
+
     try {
       const preview = await normalizeOrLocalPreviewTarget(path, effectiveCwd || undefined)
 
@@ -88,7 +92,7 @@ export function RightSidebarPane({ onActivateFile, onActivateFolder }: RightSide
         throw new Error(r.couldNotPreview(path))
       }
 
-      openPreview(preview)
+      openPreview(preview, owner)
     } catch (error) {
       notifyError(error, r.previewUnavailable)
     }

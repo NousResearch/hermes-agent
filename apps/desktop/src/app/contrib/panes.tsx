@@ -28,6 +28,7 @@ import { getLogs } from '@/hermes'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { cn } from '@/lib/utils'
 import { openPreview } from '@/store/preview'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $focusedWorkspaceCwd } from '@/store/session-states'
 
 // ---------------------------------------------------------------------------
@@ -110,10 +111,13 @@ export const $restartPreviewServer = atom<((url: string, context?: string) => Pr
 
 /** Open a file from the tree in the real preview pipeline. */
 function previewFile(path: string) {
+  // The chat clicked in: a slow path can answer after the reader moved to another one.
+  const owner = $focusedStoredSessionId.get()
+
   void normalizeOrLocalPreviewTarget(path, $focusedWorkspaceCwd.get() || undefined)
     .then(target => {
       if (target) {
-        openPreview(target)
+        openPreview(target, owner)
       }
     })
     .catch(() => undefined)

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/context'
 import type { ComposerAttachment } from '@/store/composer'
 import { $previewTabs } from '@/store/preview'
+import { $selectedStoredSessionId } from '@/store/session'
 
 import { AttachmentList } from './attachments'
 
@@ -75,6 +76,26 @@ describe('AttachmentList', () => {
 
     expect(lightbox.querySelector<HTMLImageElement>('img')?.src).toBe(DATA_URL)
     expect($previewTabs.get()).toHaveLength(0)
+  })
+
+  it('opens a file that answers late for the chat it was clicked in', async () => {
+    $previewTabs.set([])
+    $selectedStoredSessionId.set('chat-a')
+    let answer = (_target: unknown) => {}
+    const normalizePreviewTarget = () => new Promise(resolve => (answer = resolve))
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { normalizePreviewTarget } })
+    const path = 'C:\\work\\notes.txt'
+
+    await renderWithI18n(<AttachmentList attachments={[{ id: 'a', kind: 'file', label: 'notes.txt', path }]} />)
+    await act(async () => void fireEvent.click(screen.getByRole('button', { name: /notes\.txt/ })))
+    act(() => $selectedStoredSessionId.set('chat-b'))
+    await act(async () =>
+      answer({ kind: 'file', label: 'notes.txt', path, source: path, url: 'file:///C:/work/notes.txt' })
+    )
+
+    expect($previewTabs.get().map(tab => tab.sessionId)).toEqual(['chat-a'])
+    $previewTabs.set([])
+    $selectedStoredSessionId.set(null)
   })
 
   it('loads a path-backed full image only when opened and releases it when closed', async () => {

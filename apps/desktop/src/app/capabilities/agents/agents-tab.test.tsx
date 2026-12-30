@@ -28,7 +28,7 @@ const api = vi.hoisted(() => ({
   add: vi.fn(),
   chat: vi.fn()
 }))
-vi.mock('./use-market-agents', () => ({ useMarketAgents: () => api }))
+vi.mock('./use-market-agents', () => ({ useMarketAgents: () => ({ ...api }) }))
 vi.mock('@/lib/external-link', async original => ({
   ...(await original<Record<string, unknown>>()),
   openExternalLink: vi.fn()
@@ -725,4 +725,47 @@ it('leaves a chat it started from a linked review alone when it closes', async (
   // The sheet closes itself only after the chat has answered.
   await act(() => new Promise(resolve => setTimeout(resolve, 50)))
   expect(where).toBe('/chat')
+})
+
+it.each([
+  ['the machine is gone', new TypeError('Failed to fetch'), 'Hermes didn’t answer on this machine.'],
+  ['the gateway says why', new Error('409: {"detail":"Review this agent again."}'), 'Review this agent again.'],
+  ['nobody says why', new Error('500: '), '']
+])('says that adding failed, and the reason when there is one: %s', async (_what, reason, text) => {
+  api.names = []
+  api.add.mockRejectedValue(reason)
+  const sheet = await details()
+  fireEvent.click(sheet.getByRole('button', { name: 'Add agent' }))
+  expect((await sheet.findByRole('alert')).textContent).toBe(`Couldn’t add this agent. ${text}`.trim())
+})
+it('drops a failed Add once the machine is back', async () => {
+  api.names = []
+  api.add.mockRejectedValue(new TypeError('Failed to fetch'))
+  const sheet = await details()
+  const rerender = (value: string) =>
+    fireEvent.change(screen.getAllByRole('textbox', { hidden: true })[0], { target: { value } })
+  fireEvent.click(sheet.getByRole('button', { name: 'Add agent' }))
+  await sheet.findByText(/Couldn’t add this agent/)
+  api.error = 'offline'
+  rerender('d')
+  await sheet.findByText(/Can’t check installed agents/)
+  expect(sheet.getByText(/Couldn’t add this agent/)).toBeTruthy()
+  api.error = null
+  rerender('')
+  await waitFor(() => expect(sheet.queryByText(/Couldn’t add this agent/)).toBeNull())
+  expect(sheet.getByRole<HTMLButtonElement>('button', { name: 'Add agent' }).disabled).toBe(false)
+})
+it.each([
+  ['states a minimum Hermes', '>=99.0', true],
+  ['states none', undefined, false]
+])('reads a refused Add as a needed update only for an agent that %s', async (_what, requiresHermes, outdated) => {
+  api.names = []
+  api.add.mockRejectedValue(new Error('400: {"detail":"Invalid agent request or distribution."}'))
+  fetchCatalog.mockResolvedValueOnce(Response.json([{ ...paper, requiresHermes }]))
+  const sheet = await details()
+  fireEvent.click(sheet.getByRole('button', { name: 'Add agent' }))
+  const alert = await sheet.findByRole('alert')
+  expect(alert.textContent!.includes('Update Hermes first.')).toBe(outdated)
+  expect(alert.textContent!.includes('Couldn’t add')).toBe(!outdated)
+  expect(sheet.getByRole<HTMLButtonElement>('button', { name: 'Add agent' }).disabled).toBe(outdated)
 })

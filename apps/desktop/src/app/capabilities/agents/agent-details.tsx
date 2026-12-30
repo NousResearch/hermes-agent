@@ -19,6 +19,7 @@ import { useConnectionsCopy } from '../connectors/redesign/connections-copy'
 import { AddFooter, CopyFooter } from './agent-footer'
 import { useAppPackCopy } from './app-pack-copy'
 import { AgentNameTaken, type AgentRecipe, profileIdFor, suggestedName } from './catalog'
+import { refusal, unanswered } from './gateway-support'
 import { useMarketCopy } from './market-copy'
 import { RemovedRoutines } from './market-routines'
 import { useMarketSetup } from './market-setup'
@@ -292,7 +293,9 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
   const [selected, setSelected] = useState<string>()
   const [created, setCreated] = useState<CatalogProfile[]>([])
   const [naming, setNaming] = useState({ open: false, taken: true })
-  const [refused, setRefused] = useState<string[]>([])
+  const [taken, setTaken] = useState<string[]>([])
+  /** The machine refused this agent for its own Hermes version. */
+  const [refused, setRefused] = useState(false)
   const [error, setError] = useState<string>()
   const [warnings, setWarnings] = useState<Record<string, string[]>>({})
   const [useKey, setUseKey] = useState(false)
@@ -308,6 +311,16 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
   const installed = copies.find(row => row.name === selected) ?? copies[0]
   const starters = useStarters(recipe, installed, market.connectionId)
   const setup = useMarketSetup(recipe, installed?.name, market, busy, setBusy)
+  // What failed while the machine was in trouble says nothing once it is back.
+  const trouble = Boolean(market.error || setup.failed)
+  const [troubled, setTroubled] = useState(trouble)
+  if (trouble !== troubled) {
+    setTroubled(trouble)
+    if (!trouble) {
+      setError(undefined)
+      setRefused(false)
+    }
+  }
   const { recalled } = installed ?? {}
   const setupItems = recalled ? [] : setup.items
   const review = useUpdateReview(
@@ -318,11 +331,7 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
       {setup.guides}
     </>
   )
-  const names = [
-    ...market.names,
-    ...refused,
-    ...copies.flatMap(row => [row.name, profileIdFor(row.display_name ?? '')])
-  ]
+  const names = [...market.names, ...taken, ...copies.flatMap(row => [row.name, profileIdFor(row.display_name ?? '')])]
   const suggestion = suggestedName(recipe, names)
   const copyName = (row: CatalogProfile) => {
     const title = row.display_name || recipe.name
@@ -370,11 +379,18 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
       setNaming(old => ({ ...old, open: false }))
     } catch (reason) {
       if (reason instanceof AgentNameTaken) {
-        setRefused(rows => [...rows, id])
+        setTaken(rows => [...rows, id])
         setNaming(old => (old.open ? old : { open: true, taken: true }))
-      } else {
-        setError(errorPageText(reason) || copy.fail)
+        return
       }
+      const answer = refusal(reason)
+      if (answer?.status === 400 && setup.refusesMinimum) {
+        setRefused(true)
+        setNaming(old => ({ ...old, open: false }))
+        return
+      }
+      const why = errorPageText(reason) ?? (unanswered(reason) ? pack.noAnswer : (answer?.detail ?? ''))
+      setError(`${copy.addFail} ${why}`.trim())
     } finally {
       settle()
     }
@@ -400,14 +416,14 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
   }
 
   function problem() {
-    if (setup.outdated) {
+    if (setup.outdated || refused) {
       return { message: copy.outdated }
     }
     if (market.error) {
       return { message: copy.offline, retry: market.refresh }
     }
     if (setup.failed) {
-      return { message: pack.refreshError, retry: setup.retry, retrying: setup.retrying }
+      return { message: setup.failure, retry: setup.retry, retrying: setup.retrying }
     }
   }
 

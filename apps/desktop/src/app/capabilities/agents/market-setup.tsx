@@ -32,7 +32,7 @@ import { useAppPackCopy } from './app-pack-copy'
 import { withDesktopState } from './app-pack-dependencies'
 import { isAppPackOwner } from './app-pack-install'
 import type { AgentRecipe } from './catalog'
-import { missingRoute, needsNewerHermes } from './gateway-support'
+import { missingRoute, needsNewerHermes, readableVersion, unanswered } from './gateway-support'
 import { useMarketCopy } from './market-copy'
 import { saveMarketSkip } from './market-setup-choices'
 import { decisionKey, reportedPlugin, samePlugin, setupItems, updatePreview, validateSetup } from './market-setup-data'
@@ -134,11 +134,14 @@ function useOutdated(
     retry: false,
     gcTime: 0
   })
+  /** With an unreadable version the machine refuses every agent that states a minimum. */
+  const refusesMinimum = Boolean(requiresHermes) && !readableVersion(hermes.data)
   if (market.outdated || noSetupRoute) {
-    return true
+    return { outdated: true, refusesMinimum }
   }
   const unknownHere = bundled && market.entries?.some(row => row.name === id) === false
-  return !installed && (unknownHere || needsNewerHermes(requiresHermes, hermes.data))
+  const outdated = !installed && (unknownHere || needsNewerHermes(requiresHermes, hermes.data))
+  return { outdated, refusesMinimum }
 }
 
 /** Only the open sheet reads setup. A new copy starts with no status, even
@@ -210,7 +213,14 @@ export function useMarketSetup(
     }
     return present(item)
   })
-  const outdated = useOutdated(recipe, market, route, Boolean(profile), failed && missingRoute(query.error))
+  const { outdated, refusesMinimum } = useOutdated(
+    recipe,
+    market,
+    route,
+    Boolean(profile),
+    failed && missingRoute(query.error)
+  )
+  const failure = unanswered(query.error) ? labels.noAnswer : labels.refreshError
 
   function reviewUpdate() {
     const update =
@@ -466,6 +476,7 @@ export function useMarketSetup(
     busy,
     dependencies,
     failed,
+    failure,
     loading: waiting,
     onBusyChange,
     owner: managed ? owner : null,
@@ -510,7 +521,9 @@ export function useMarketSetup(
     warnings: notice?.route === hashKey(key) ? notice.warnings : [],
     waiting,
     failed,
+    failure,
     outdated,
+    refusesMinimum,
     retrying: query.isFetching,
     retry: () => void query.refetch(),
     toolsets: data?.toolsets,

@@ -1145,6 +1145,16 @@ def _enable_clears_only(key: str, entries: list[str]) -> bool:
         return False
 
 
+def _shared_entry_step(key: str, entries: list[str], others: list[str], where: Path | str) -> str:
+    """One save for the owner of the list at *where*: *others* must be listed by the time *entries* are gone,
+    or the restart that follows loads them."""
+    if any(repr(name)[1:-1] != name for name in (*entries, *others)):  # printed escaped, it is not the entry to type
+        return (f"Ask the owner of plugins.disabled at {where} to allow {key}: the entry that turns it off "
+                "also turns off other plugins.")
+    return (f"For the owner of plugins.disabled at {where}: replace {_quoted(entries)} with {_quoted(others)}, "
+            "keep every other current entry, and save once. Then restart this gateway or dashboard.")
+
+
 def _plugin_enable_step(key: str, entries: list[str], others: list[str]) -> str:
     """How to turn bundled plugin *key*, which *entries* of ``plugins.disabled`` turn off, back on for this
     process's own home without changing another plugin. A step that is not a command names those entries (the
@@ -1153,21 +1163,26 @@ def _plugin_enable_step(key: str, entries: list[str], others: list[str]) -> str:
     from hermes_cli.config_store import managed_key_refusal
     from hermes_constants import get_hermes_home
 
-    keep_off = f" Add {_quoted(others)} to that list to keep what else it turns off." if others else ""
     if refusal := managed_key_refusal("plugins.disabled", "change"):
-        return f"{refusal} They need to remove {_quoted(entries)} from that list.{keep_off}"
+        if others:
+            return _shared_entry_step(key, entries, others, f"{_disabled_list_source()} (managed by your administrator)")
+        return f"{refusal} They need to remove {_quoted(entries)} from that list."
     home, backend = get_hermes_home(), get_config_backend()
     if not backend.supports_file_tooling():
         # No command: a lock refuses it, and in a shell without this deployment's environment it edits a
         # local config.yaml nobody reads and still reports success.
         level = backend.locked(home, "plugins.disabled")
         where = f"the {level} level of Remote Config, which locks it" if level else backend.destination(home)
+        if others:
+            return _shared_entry_step(key, entries, others, where)
         # "its current entries": a list set at the profile level replaces an inherited one.
         return (f"Set plugins.disabled to its current entries without {_quoted(entries)} at {where}, "
-                f"then restart this gateway or dashboard.{keep_off}")
-    if others or not _enable_clears_only(key, entries):
+                "then restart this gateway or dashboard.")
+    if others:
+        return _shared_entry_step(key, entries, others, _disabled_list_source())
+    if not _enable_clears_only(key, entries):
         return (f"In {_disabled_list_source()}, remove {_quoted(entries)} from plugins.disabled and keep its "
-                f"other entries, then restart this gateway or dashboard.{keep_off}")
+                "other entries, then restart this gateway or dashboard.")
     powershell = sys.platform == "win32"
     command = _command_for_home(home, f"plugins enable {key}", powershell=powershell)
     return f"Run {'in PowerShell: ' if powershell else ''}`{command}`, then restart this gateway or dashboard."

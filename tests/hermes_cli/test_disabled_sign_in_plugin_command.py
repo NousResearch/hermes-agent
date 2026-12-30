@@ -246,6 +246,11 @@ _SIGN_IN_ENV = {
 }
 
 
+def _refusal(refused: subprocess.CompletedProcess) -> str:
+    """The gate's own message, without what the loader logs about the lists before it."""
+    return refused.stderr[refused.stderr.index("Refusing to bind"):]
+
+
 def _relaunch(user: Path, home: Path, provider: str) -> subprocess.CompletedProcess:
     return _gate(user, home, **{"HERMES_DASHBOARD_OAUTH_CLIENT_ID": "", **_SIGN_IN_ENV[provider]})
 
@@ -305,29 +310,67 @@ def test_the_command_names_the_bundled_plugin_when_another_has_its_short_name(op
 
 
 @_POSIX
-@pytest.mark.parametrize("remote", [False, True])
-@pytest.mark.parametrize("provider", ["nous", "basic"])
-def test_an_entry_that_turns_off_two_plugins_is_replaced_by_the_other_ones_key(operator, provider, remote):
-    """A nested plugin may declare the same manifest name; the loader reads the one entry as both."""
-    home, other = operator / ".hermes/profiles/work", "team/signin"
-    _install_separate(home, other, provider)
-    lists = {"enabled": [other], "disabled": ["disk-cleanup", provider]}
-    _write_lists(home, **lists)
+@pytest.mark.parametrize("source", ["local", "remote profile", "remote inherited", "remote locked", "administrator"])
+@pytest.mark.parametrize(("provider", "spellings"), [("nous", ["nous"]), ("basic", ["dashboard_auth/basic", "basic"])])
+def test_an_entry_shared_with_other_plugins_is_replaced_in_one_save(operator, provider, spellings, source):
+    """Nested plugins may declare the same manifest name, and the loader reads the one entry as all of them.
+    The first save the hint asks for must already keep them off: the operator restarts after it."""
+    home, managed = operator / ".hermes/profiles/work", operator / "managed/config.yaml"
+    others, own = ["team/another", "team/signin"], "own-entry"
+    for folder in others:
+        _install_separate(home, folder, provider)
+    _install_separate(home, own, own)
+    enabled, listed = [*others, own], ["disk-cleanup", *spellings, own]
     with StubPlane() as plane:
-        env = {"HERMES_DASHBOARD_OAUTH_CLIENT_ID": "", **_SIGN_IN_ENV[provider], **(remote_env(plane) if remote else {})}
-        plane.profile("work")["values"]["plugins"] = lists
+        env = {"HERMES_DASHBOARD_OAUTH_CLIENT_ID": "", **_SIGN_IN_ENV[provider]}
+        values = plane.profile("work")["values"]
+        if source.startswith("remote"):
+            env |= remote_env(plane)
+            plane.upper_locks = [{"path": "plugins.disabled", "level": "tenant"}] if source == "remote locked" else []
+
+        def save(disabled: list[str], *, first: bool = False) -> None:
+            _write_lists(home, enabled, disabled if source == "local" else [])
+            values["plugins"] = {"enabled": enabled}
+            if source == "administrator":
+                managed.parent.mkdir(exist_ok=True)
+                managed.write_text(yaml.safe_dump({"plugins": {"disabled": disabled}}), encoding="utf-8")
+            elif source == "remote locked" or (source == "remote inherited" and first):
+                plane.upper = {"plugins": {"disabled": disabled}}
+            else:
+                values["plugins"]["disabled"] = disabled
+
+        save(listed, first=True)
         refused = _gate(operator, home, **env)
 
         assert "GATE PASSED" not in refused.stdout and refused.returncode != 0
-        assert "plugins enable" not in refused.stderr
-        assert _named(refused.stderr, r"(?:remove|without) (.+) (?:from plugins\.disabled|at Remote)") == [provider]
-        assert _named(refused.stderr, r"Add (.+) to that list") == [other]
+        assert "SEPARATE LOADED" not in refused.stdout
+        where = {"local": str(home / "config.yaml"), "administrator": f"{managed} (managed by your administrator)",
+                 "remote locked": "the tenant level of Remote Config, which locks it"}.get(
+                     source, "Remote Config (profile 'work' level)")
+        ((old, new),) = re.findall(
+            rf"For the owner of plugins\.disabled at {re.escape(where)}: replace (.+) with (.+), keep every other "
+            r"current entry, and save once\. Then restart this gateway or dashboard\.\n", refused.stderr)
+        old, new = (re.findall(r"'([^']+)'", names) for names in (old, new))
+        assert (old, new) == (sorted(spellings), others)
+        assert not re.search(r"plugins enable|remove|Add |own-entry|disk-cleanup", _refusal(refused))
 
-        lists = {"enabled": [other], "disabled": ["disk-cleanup", other]}
-        _write_lists(home, **lists)
-        plane.profile("work")["values"]["plugins"] = lists
+        save([*(entry for entry in listed if entry not in old), *new])
         passed = _gate(operator, home, **env)
-        assert "GATE PASSED" in passed.stdout and "SEPARATE LOADED" not in passed.stdout
+        assert "GATE PASSED" in passed.stdout, passed.stderr
+        assert "SEPARATE LOADED" not in passed.stdout
+
+
+@_POSIX
+def test_a_shared_entry_whose_replacement_cannot_be_printed_exactly_is_left_to_the_owner(operator):
+    home = operator / ".hermes/profiles/work"
+    _install_separate(home, "team/sign\\in", "nous")
+    _write_lists(home, ["team/sign\\in"], ["nous"])
+
+    refused = _relaunch(operator, home, "nous")
+
+    assert "GATE PASSED" not in refused.stdout and refused.returncode != 0
+    assert f"Ask the owner of plugins.disabled at {home / 'config.yaml'} " in refused.stderr
+    assert not re.search(r"plugins enable|remove|replace|sign.*in'", _refusal(refused))
 
 
 _USERNAME, _PASSWORD = "HERMES_DASHBOARD_BASIC_AUTH_USERNAME", "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD"

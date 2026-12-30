@@ -452,14 +452,15 @@ def configured_client_owner_elsewhere(storage: HermesTokenStorage, client_id: st
     return owner if owner and not issuers_match(owner, issuer) else None
 
 
-def enforce_refresh_token_issuer(context: Any) -> None:
+def enforce_refresh_token_issuer(context: Any, *, owner_elsewhere: str | None = None) -> None:
     """Refuse to reuse a refresh token minted by a different issuer.
 
     The authorization server discovered for an MCP server can change (DNS takeover, protected-resource
     metadata edit, server migration); sending the stored refresh token to the new issuer hands it a
     long-lived credential. On mismatch the refresh token is stripped (memory + disk) while an unexpired
     access token stays usable; full re-authorization happens at expiry. Token files predating the field
-    adopt the current issuer once rather than forcing a re-login. Runs after ``_initialize`` restored
+    adopt the current issuer once rather than forcing a re-login, unless *owner_elsewhere* names the other
+    server such a grant belongs to. Runs after ``_initialize`` restored
     tokens + metadata, before the SDK's ``can_refresh_token()`` decision."""
     from tools.mcp.auth.storage import HermesTokenStorage
     storage = getattr(context, "storage", None)
@@ -469,11 +470,11 @@ def enforce_refresh_token_issuer(context: Any) -> None:
     current = _metadata_issuer(context)
     if current is None:
         return
-    stored = (storage.loaded_issuer or "").rstrip("/") or None
+    stored = (storage.loaded_issuer or "").rstrip("/") or owner_elsewhere
     if stored is None:
         storage.stamp_issuer(current)
         return
-    if stored != current:
+    if owner_elsewhere or stored != current:
         logger.warning("MCP OAuth: authorization server issuer changed (%s -> %s); dropping the stored "
                        "refresh token rather than sending it to a different issuer", stored, current)
         storage.strip_refresh_token()
@@ -598,6 +599,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         # installed (``_hermes_metadata_label``): (document, recorded at all, server or None without PRM).
         self._hermes_metadata_labelled: tuple[Any, bool, str | None] = (None, False, None)
         self._hermes_metadata_served_from: str | None = None  # the URL that document was read from
+        # The access token the resource refused before its expiry: due for a refresh, also after a reload from disk.
+        self._hermes_refused_token: str | None = None
 
     def _hermes_metadata_owed(self) -> bool:
         """Whether the saved metadata was declined and nothing has replaced it yet. The grant then stays as it
@@ -618,16 +621,37 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         """Discover owed metadata and judge the grant by it, before a refresh. Runs under ``context.lock``, and
         a cancelled or failed attempt changes nothing, so the next refresh starts over. Raising the outage
         keeps the SDK from starting a new sign-in although the grant is fine."""
+        storage = self._hermes_storage()
+        declined = storage.declined_metadata if storage is not None else None
         try:
             await self._prefetch_oauth_metadata()
         except Exception as exc:  # health: allow BLE001 -- any failed discovery is reported as the outage below
             self._log_nonfatal("metadata discovery before a refresh", exc)
         if outage := self._hermes_metadata_outage():
             raise outage
-        enforce_refresh_token_issuer(self.context)
+        owner = self._hermes_owner_elsewhere(*declined) if declined and storage and not storage.loaded_issuer else None
+        enforce_refresh_token_issuer(self.context, owner_elsewhere=owner)
+        info = self.context.client_info
+        if owner and storage and info and info.issuer is None and info.client_id != self._hermes_configured_client_id:
+            # Registered there as well: a new sign-in elsewhere registers its own client.
+            self.context.client_info = info.model_copy(update={"issuer": owner})
+            await storage.set_client_info(self.context.client_info)
         self._hermes_drop_refresh_elsewhere()
         if not self.context.can_refresh_token():
             raise _RefreshCompletedByPeer  # the grant belongs elsewhere: start over without it
+
+    def _hermes_owner_elsewhere(self, declined: Any, server: str | None) -> str | None:
+        """The server a grant belongs to whose token file names none, when the metadata just discovered is not
+        that server's; None when it is. The *declined* document was saved with the grant: it belongs to the
+        *server* recorded for it, else to its issuer, in any spelling a sign-in accepts."""
+        now = self._hermes_metadata_label()[1]
+        if server:
+            same = bool(now) and now.rstrip("/") == server.rstrip("/")
+        elif now:
+            same = _metadata_names_server(declined, now)
+        else:
+            same = str(declined.issuer).rstrip("/") == _metadata_issuer(self.context)
+        return None if same else (server or str(declined.issuer))
 
     def _hermes_storage(self):
         return self.context.storage if isinstance(self.context.storage, HermesTokenStorage) else None
@@ -684,6 +708,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                 self.context.token_expiry_time = time.time() - 1
             else:
                 self.context.update_token_expiry(tokens)
+        if tokens is not None and tokens.access_token == self._hermes_refused_token:
+            self.context.token_expiry_time = time.time() - 1
         if self._hermes_metadata_owed():
             return
         if tokens is not None and self.context.oauth_metadata is None:
@@ -1265,6 +1291,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
             if self._hermes_not_granted[0] == prior.access_token:
                 self._hermes_not_granted = (token_response.access_token, self._hermes_not_granted[1])
         await self._store_tokens(token_response)
+        self._hermes_refused_token = None
         return True
 
     async def _hermes_reload_tokens_after_refresh_failure(self) -> bool:
@@ -1571,8 +1598,9 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                         sent, thrown = None, exc
                     else:
                         if out is request and not refreshed_on_401 and self._hermes_refreshes_on(sent):
-                            # The expiry is kept with the token, so a later request refreshes too if this one cannot.
+                            # Kept with the token, so a later request refreshes too if this one cannot.
                             refreshed_on_401, self.context.token_expiry_time = True, time.time() - 1
+                            self._hermes_refused_token = self.context.current_tokens.access_token
                             await inner.aclose()
                             break
                         served_from = getattr(sent, "url", None)

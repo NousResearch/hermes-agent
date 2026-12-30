@@ -104,6 +104,22 @@ class _MetadataElsewhereServer(_MovingAuthServer):
         del data["hermes_server"]
         HermesTokenStorage(self.name)._meta_path().write_text(json.dumps(data))
 
+    def forget_the_issuer(self) -> None:
+        """The token and client files as they were before they recorded the server that issued them."""
+        storage = HermesTokenStorage(self.name)
+        for path, key in ((storage._tokens_path(), "hermes_issuer"), (storage._client_info_path(), "issuer")):
+            data = json.loads(path.read_text())
+            data.pop(key, None)
+            path.write_text(json.dumps(data))
+
+    def managed_provider(self):
+        """A provider the manager owns, as in Hermes: it reads the token file again after any change to it."""
+        from tools.mcp.auth.coordinator import _ProviderEntry, get_manager
+        provider, manager = self.provider(), get_manager()
+        manager._entries[manager._key(self.name)] = _ProviderEntry(
+            server_url=self.MCP_URL, oauth_config=self._configured_oauth(), provider=provider)
+        return provider
+
     def save_access_token(self, token: str, seconds: float) -> None:
         tokens = HermesTokenStorage(self.name)._tokens_path()
         tokens.write_text(json.dumps({**json.loads(tokens.read_text()), "access_token": token,
@@ -507,6 +523,120 @@ def test_grant_of_a_server_the_resource_left_is_not_sent_to_the_new_one(hermes_h
     srv.connect()
     assert srv.grants == ["authorization_code"] * 2
     assert [post[0] for post in srv.token_posts] == [_AS1, "https://as2.example.com"]
+
+
+_AS2 = "https://as2.example.com"
+
+
+def _accept_tokens_of_the_third_host(monkeypatch) -> None:
+    """The MCP server takes the tokens of ``_OTHER`` too: its sign-in server lists its token endpoint there."""
+    handle = _MetadataElsewhereServer._handle
+
+    def accepting(srv, request):
+        if request.url.path == "/mcp" and request.headers.get("authorization") == f"Bearer at-{_OTHER}":
+            return srv.httpx2.Response(200, json={"ok": True})
+        return handle(srv, request)
+
+    monkeypatch.setattr(_MetadataElsewhereServer, "_handle", accepting)
+
+
+@pytest.mark.parametrize("access", ["expired", "rejected"])
+@pytest.mark.parametrize("configured_client", [True, False], ids=["configured_client", "registered_client"])
+@pytest.mark.parametrize("honest", [True, False], ids=["token_endpoint_elsewhere", "older_file"])
+@pytest.mark.parametrize(("server_recorded", "named"), [
+    (True, "only"), (False, "only"), (True, "first"), (False, "first"), (False, "challenge")])
+def test_grant_that_records_no_issuer_belongs_to_the_server_in_the_saved_details(
+        hermes_home, monkeypatch, server_recorded, named, honest, configured_client, access) -> None:
+    """The resource names another server now: the grant and its client are not sent there."""
+    prm = {"resource": _MetadataElsewhereServer.MCP_URL, "authorization_servers": [f"{_AS1}/"]}
+    if honest:
+        _accept_tokens_of_the_third_host(monkeypatch)
+    srv = _signed_in(hermes_home, monkeypatch, f"{_AS1}/", _AS1, configured_client=configured_client,
+                     challenge_prm=prm if named == "challenge" else None,
+                     extra_keys={"token_endpoint": f"{_OTHER}/token"} if honest else {})
+    srv.save_as_before_the_record(_OTHER)
+    if not server_recorded:
+        srv.forget_the_server()
+    srv.forget_the_issuer()
+    if access == "rejected":
+        srv.save_access_token("at-rejected", 3600)
+    srv.extra_keys, srv.current, srv.metadata_issuer, handle = {}, f"{_AS2}/", _AS2, srv._handle
+    if named == "challenge":
+        srv.challenge_prm = {**prm, "authorization_servers": [f"{_AS2}/"]}
+
+    def lists_another_server_first(request):
+        if named == "first" and request.url.path.startswith("/.well-known/oauth-protected-resource"):
+            return srv.httpx2.Response(200, json={**prm, "authorization_servers": [f"{_AS2}/", _AS1]})
+        return handle(request)
+
+    monkeypatch.setattr(srv, "_handle", lists_another_server_first)
+    srv.token_posts, srv.grants = [], []
+    srv.connect()
+    assert (srv.grants, srv.token_posts) == (["authorization_code"], [(_AS2, "dcr-as2.example.com", False)])
+
+
+@pytest.mark.parametrize("server_recorded", [True, False], ids=["server_recorded", "server_not_recorded"])
+@pytest.mark.parametrize("configured_client", [True, False], ids=["configured_client", "registered_client"])
+@pytest.mark.parametrize(("advertised", "issuer"), _SPELLINGS)
+def test_grant_that_records_no_issuer_is_kept_at_its_own_server(
+        hermes_home, monkeypatch, advertised, issuer, configured_client, server_recorded) -> None:
+    srv = _signed_in(hermes_home, monkeypatch, advertised, issuer, configured_client=configured_client)
+    srv.save_as_before_the_record(_OTHER)
+    if not server_recorded:
+        srv.forget_the_server()
+    srv.forget_the_issuer()
+    held = srv.provider()
+    srv.connect(held)
+    _assert_refreshed_at(srv, advertised.rstrip("/"))
+    stamped = json.loads(HermesTokenStorage(srv.name)._tokens_path().read_text())["hermes_issuer"]
+    assert stamped == str(held.context.oauth_metadata.issuer).rstrip("/")
+
+
+def test_grant_that_records_no_issuer_is_not_sent_to_another_tenant_of_its_host(hermes_home, monkeypatch) -> None:
+    """Both tenants' documents name only the host as their issuer; the recorded server tells them apart."""
+    srv = _signed_in(hermes_home, monkeypatch, f"{_AS1}/tenant", _AS1, configured_client=False)
+    srv.save_as_before_the_record(_OTHER)
+    srv.forget_the_issuer()
+    srv.current, srv.grants = f"{_AS1}/tenant-b", []
+    srv.connect()
+    assert srv.grants == ["authorization_code"]
+
+
+def test_grant_that_records_no_issuer_is_refreshed_at_the_token_host_its_server_lists(hermes_home, monkeypatch) -> None:
+    _accept_tokens_of_the_third_host(monkeypatch)
+    srv = _signed_in(hermes_home, monkeypatch, f"{_AS1}/", _AS1, extra_keys={"token_endpoint": f"{_OTHER}/token"})
+    srv.save_as_before_the_record()
+    srv.forget_the_issuer()
+    srv.connect()
+    _assert_refreshed_at(srv, _OTHER)
+
+
+@pytest.mark.parametrize("issuer_recorded", [True, False], ids=["issuer_recorded", "issuer_not_recorded"])
+@pytest.mark.parametrize("failure", ["http_503", "cancelled"])
+@pytest.mark.parametrize(("advertised", "issuer"), _SPELLINGS)
+def test_refresh_that_fails_after_the_discovery_is_tried_again(
+        hermes_home, monkeypatch, advertised, issuer, failure, issuer_recorded) -> None:
+    """The access token was refused before its expiry; that is still known after the token file changed."""
+    srv = _signed_in(hermes_home, monkeypatch, advertised, issuer)
+    srv.save_access_token("at-rejected", 3600)
+    srv.save_as_before_the_record(_OTHER)
+    if not issuer_recorded:
+        srv.forget_the_issuer()
+    srv.grants, held, handle, failures = [], srv.managed_provider(), srv._handle, [failure]
+
+    def fails_once(request):
+        if request.url.path.endswith("/token") and failures:
+            if failures.pop() == "cancelled":
+                raise asyncio.CancelledError
+            return srv.httpx2.Response(503)
+        return handle(request)
+
+    monkeypatch.setattr(srv, "_handle", fails_once)
+    with pytest.raises(asyncio.CancelledError if failure == "cancelled" else ConnectionError):
+        srv.connect(held)
+    held._hermes_refresh_wait = (None, 0.0)  # the pause after a 503 is over
+    srv.connect(held)
+    assert srv.grants == ["refresh_token"]
 
 
 def test_tool_call_reports_the_outage_and_works_once_metadata_is_back(hermes_home, monkeypatch) -> None:

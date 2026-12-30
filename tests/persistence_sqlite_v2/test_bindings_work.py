@@ -162,7 +162,7 @@ def test_a_child_read_with_its_parent_is_the_node_read_by_id(store):
 
 def test_answers_hold_on_cycles_forks_and_resets(store):
     epoch = begin(store)
-    binding, reserved = reserve(store, epoch)
+    binding, _reserved = reserve(store, epoch)
     owner = str(binding.session_id)
     _reset(store, epoch, owner, "r1")
     moved = store.bindings.receipt(binding.session_id)

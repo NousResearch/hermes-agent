@@ -18,16 +18,17 @@ from persistence.conversation.messages import (
 
 from .. import _lineage, sql_registry
 from ._messages_display import has_copies
-from ._messages_rows import _HEAD, _MSG, _TAKEN_BACK, LATER_TEXT_COPY, NOT_TAKEN_BACK, SEQ_MAX, Row, display_index, load_ids, load_page
+from ._messages_rows import _HEAD, _MSG, _TAKEN_BACK, LATER_TEXT_COPY, LIVE_CARRY_SLOT, NOT_TAKEN_BACK, SEQ_MAX, Row, display_index, load_ids, load_page
 
 __all__ = [
     "active_ids",
     "anchor_seq",
     "blocked_tool_results",
+    "carried_original",
     "conversation_revision",
     "cooldown",
-    "copy_spans",
     "cooldown_snapshot",
+    "copy_spans",
     "count_all",
     "count_around",
     "count_view",
@@ -164,6 +165,15 @@ ORDER BY 2 DESC""",
 _BY_UID = sql_registry.declare(
     "messages.by_uid", "hot read",
     "SELECT id FROM messages INDEXED BY messages_legacy_uid WHERE session_id = ?1 AND legacy_uid = ?2",
+)
+
+_CARRIED_ORIGINAL = sql_registry.declare(
+    "messages.carried_original", "hot read",
+    f"""SELECT MIN(o.id) FROM messages e INDEXED BY messages_edits
+CROSS JOIN parts p ON p.message_id = e.id AND p.ordinal = {LIVE_CARRY_SLOT}
+CROSS JOIN messages o ON o.session_id = ?1 AND o.seq = e.to_seq
+WHERE e.session_id = ?1 AND e.kind != 'message' AND e.kind = 'edit' AND e.seq > ?2
+  AND e.edit_op = 'display' AND p.audience = 'display' AND p.body = ?3""",
 )
 
 # Each named uid's first and newest stored copy in the session (main 3a507a1971a, f539b361289: the newest copy of a
@@ -379,6 +389,12 @@ def uid_rows(conn: Any, session_id: str, uid: str, *, in_write: bool = False) ->
     """Every row of the session carrying ``uid`` (its copies), in seq order (a messages_legacy_uid seek)."""
     ids = [int(r[0]) for r in conn.execute(_BY_UID, (session_id, uid))]
     return load_ids(conn, session_id, ids, in_write=in_write)[0] if ids else []
+
+
+def carried_original(conn: Any, session_id: str, seq: int, copy_id: int) -> Optional[int]:
+    """The displayed original's row id for a hidden carried copy, else None."""
+    row = conn.execute(_CARRIED_ORIGINAL, (session_id, int(seq), str(int(copy_id)))).fetchone()
+    return int(row[0]) if row and row[0] is not None else None
 
 
 def copy_spans(conn: Any, session_id: str, uids: Sequence[str]) -> dict[str, tuple[int, int]]:

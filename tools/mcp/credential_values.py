@@ -41,6 +41,10 @@ _HEADER_NAME_RE = re.compile(r"(?i).+[-_]header")
 _IDENTIFIER_PART = rf"(?:{_CAMEL}\d{{0,8}}[A-Za-z]{{0,2}}|\d{{1,8}}[A-Za-z]{{0,2}}\d{{0,2}})"
 _IDENTIFIER_RE = re.compile(rf"{_IDENTIFIER_PART}(?:[-_.:/ ]+{_IDENTIFIER_PART})*+")
 _OPAQUE_TOKEN_RE = re.compile(r"[\w.~+/=-]+")
+# ``9f8a7b6c.1b0c9d8e`` reads as a host name too, but a real one ends in a word or has only identifier-like
+# labels (``redis2.cache.node01``). A password may look like anything, so its name decides.
+_HOST_RE = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+")
+_PASSWORD_NAME_RE = re.compile(r"(?i).*(?:password|passwd|pass|pwd|pw)[-_.]?\d*")
 
 
 def _is_credential(value: str) -> bool:
@@ -50,6 +54,11 @@ def _is_credential(value: str) -> bool:
 
 def _is_file_or_email(value: str) -> bool:
     return bool(_PATH_ROOT_RE.match(value) or _FILE_NAME_RE.fullmatch(value) or _EMAIL_RE.fullmatch(value))
+
+
+def _is_host_setting(name: str, value: str) -> bool:
+    return bool(_HOST_RE.fullmatch(value) and not _PASSWORD_NAME_RE.fullmatch(name)
+                and (value.rpartition(".")[2].isalpha() or _IDENTIFIER_RE.fullmatch(value)))
 
 
 def _is_relative_path(value: str) -> bool:
@@ -79,11 +88,12 @@ def server_credentials(fields: Mapping[str, Any], url: str = "") -> list[str]:
     """The credential values among a server's configured env or headers, and in its URL query."""
     from agent.redact import _is_sensitive_url_param  # health: allow PLC0415 -- agent.redact reads security.redact_secrets when first imported
     values = [bare for name, value in fields.items() if isinstance(value, str)
-              for bare in _named_credentials(str(name), value)]
+              for bare in _named_credentials(str(name), value) if not _is_host_setting(str(name), bare)]
     for part in url.partition("#")[0].partition("?")[2].split("&"):
         name, _, raw = part.partition("=")
         if _is_sensitive_url_param(name) and not _is_file_or_email(urllib.parse.unquote(raw)):  # an HTTP error quotes the URL as configured, a server the decoded value
-            values += [value for value in (raw, urllib.parse.unquote(raw)) if _is_credential(raw.replace("+", " ").strip())]
+            values += [value for value in (raw, urllib.parse.unquote(raw))
+                       if _is_credential(raw.replace("+", " ").strip()) and not _is_host_setting(name, value)]
     return [value for value in dict.fromkeys(values) if _is_credential(value)]
 
 
@@ -93,6 +103,6 @@ def publish_server_credentials(server_name: str, fields: Mapping[str, Any], url:
     from agent.redact import _redact_enabled  # health: allow PLC0415 -- agent.redact reads security.redact_secrets when first imported
     if not _redact_enabled():
         return
-    for value in server_credentials(fields, url):
-        publish_secret_source_values(get_hermes_home(), {"MCP_SECRET": value},
+    for value in server_credentials(fields, url):  # chosen by the field's own name: under a password name the registry keeps every value
+        publish_secret_source_values(get_hermes_home(), {"MCP_PASSWORD": value},
                                      origin=f"mcp:{server_name}:{hashlib.sha256(value.encode()).hexdigest()[:16]}")

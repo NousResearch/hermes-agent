@@ -47,9 +47,9 @@ from uuid import uuid4
 
 from agent.model_metadata import CHARS_PER_TOKEN
 from session_rules.recovery import NO_EFFECT_TOOL_NAMES, tool_may_have_side_effect
-from agent.redact import redact_for_egress
 from agent.redaction.cut import hidden_head
 from agent.redaction.exact_stream import redact_exact_values
+from agent.redaction.exception_text import mask_exception_text
 import hermes_constants
 from hermes_constants import hermes_home_key
 from session_rules.media import (
@@ -1604,12 +1604,6 @@ _TOOL_ERROR_STRIP_RES = (
     re.compile(r'\s*```\s*$', re.MULTILINE),
     re.compile(r'<!\[CDATA\[.*?\]\]>', re.DOTALL),
 )
-
-
-def mask_exception_text(text: str) -> str:
-    """*text* of an exception a tool raised, without credentials: an HTTP client quotes the request it sent, and
-    no tool chose what the text shows, so ``security.redact_secrets: false`` does not apply. Never raises."""
-    return redact_for_egress(text)
 
 
 def _sanitize_tool_error(error_msg: str) -> str:

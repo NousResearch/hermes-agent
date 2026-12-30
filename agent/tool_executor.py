@@ -41,6 +41,7 @@ from agent import plugin_live_notes, session_worktrees
 from agent import turn_tool_tally
 from agent.lsp import deferred as lsp_deferred
 from agent.prompt_cache_scope import conversation_id
+from agent.redaction.exception_text import mask_exception_text
 from agent.inline_tool_executors import (
     InlineToolContext, ToolRoute, apply_transform_tool_result,
     emit_on_tool_start, emit_terminal_post_tool_call, resolve_tool_executor, tool_hook_ids, tool_route,
@@ -67,7 +68,6 @@ from tools.results import (
     maybe_persist_tool_result,
     enforce_turn_budget,
     extract_persisted_path,
-    mask_exception_text,
 )
 from tools.results import BudgetConfig, DEFAULT_BUDGET, budget_for_context_window
 from hermes_cli.observability.shared_metrics_efficiency import note_tool_result, record_tool_batch

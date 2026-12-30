@@ -19,6 +19,7 @@ from functools import partial
 from typing import Any, Optional
 
 from agent.compaction.stubs import elide
+from agent.redaction.exception_text import mask_exception_text
 from agent.subagents.effect_fence import refusal as fenced_refusal
 from approval.tool_policy import tool_policy_block
 from hermes_cli import middleware
@@ -28,7 +29,7 @@ from tools.arg_coercion import coerce_tool_args
 from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforced
 from tools.context import CallIds
 from tools.registry import registry, tool_error
-from tools.results import DEFAULT_RESULT_SIZE_CHARS, _sanitize_tool_error, mask_exception_text
+from tools.results import DEFAULT_RESULT_SIZE_CHARS, _sanitize_tool_error
 from tools.toolsets import CLIENT_SURFACE_TOOLSETS, _select_tool_names
 from tools.user_device.dispatch import device_dispatch
 

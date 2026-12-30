@@ -32,8 +32,8 @@ from agent.memory_provider import MemoryProvider, PRE_COMPRESS_CHECKPOINT_API_VE
 from session_rules.turns import extract_user_instruction_from_skill_message
 from hermes_constants import hermes_home_key
 from agent.hook_output_spill import get_spill_config
+from agent.redaction.exception_text import mask_exception_text
 from tools.registry import tool_error
-from tools.results import mask_exception_text
 
 logger = logging.getLogger(__name__)
 

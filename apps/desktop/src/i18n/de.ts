@@ -735,6 +735,7 @@ export const deOverrides = {
       'view.findInPage': 'Auf Seite suchen',
       'view.findNext': 'Nächsten Treffer suchen',
       'view.findPrevious': 'Vorherigen Treffer suchen',
+      'view.editPreview': 'Datei in der Vorschau bearbeiten',
       'view.tabSlot.1': 'Zu Tab 1 wechseln',
       'view.tabSlot.2': 'Zu Tab 2 wechseln',
       'view.tabSlot.3': 'Zu Tab 3 wechseln',

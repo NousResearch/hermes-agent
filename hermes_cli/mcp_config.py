@@ -12,6 +12,7 @@ import time
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from agent.i18n import t
+from agent.redaction.cut import hidden_tail
 from hermes_cli.config import (
     cfg_get,
     load_config,
@@ -25,8 +26,9 @@ from hermes_constants import display_hermes_home
 from hermes_cli.mcp_security import validate_mcp_server_entry
 from tools.mcp.transport import _ENV_VAR_PATTERN
 from tools.mcp.models import _env_ref_name, mcp_server_enabled
-from tools.mcp.errors import liveness_for
+from tools.mcp.errors import NodeAbiMismatchError, liveness_for
 from hermes_cli.plugins import discover_plugins
+from utils.text import strip_ansi
 
 logger = logging.getLogger(__name__)
 
@@ -161,10 +163,54 @@ def redact_mcp_header_display(name: str, value: object) -> str:
     return "***"
 
 
-def _redact_probe_exception(exc: BaseException) -> Exception:
-    """Return a raise-able exception whose ``str()`` is safe to print."""
+_SERVER_WROTE = "\nThe server wrote:\n"  # what follows is the server's text, never the reason of the failure
+
+
+def _configured_secrets(config: Mapping[str, Any]) -> tuple[str, ...]:
+    """Every form in which a server may print a secret of its own config: a secret-named ``env`` value or
+    argument, and whatever a ``${VAR}`` stood for. Plain words, host names and paths stay readable."""
+    from agent.redact_secret_sources import MIN_KNOWN_SECRET_CHARS, _Applied, _exact_forms
+    from tools.connectors.mcp_launch import _is_secret_name, _mask_arg
+    from tools.mcp.transport import _CONTEXT_VAR_RESOLVERS, _interpolate_env_vars
+
+    env, args = config.get("env") or {}, config.get("args") or []
+    env, args = env if isinstance(env, Mapping) else {}, args if isinstance(args, list) else []
+    found = [(name, value) for name, value in env.items() if _is_secret_name(str(name)) or str(name).lower().endswith("key")]
+    flag = ""
+    for arg in map(str, args):
+        shown, value_follows = _mask_arg(arg)
+        if flag or shown != arg:
+            found.append((flag or arg, arg if flag else arg[len(shown) - len("***"):]))
+        flag = arg if value_follows else ""
+    for value in (*env.values(), *args):
+        found += [(ref, _interpolate_env_vars(f"${{{ref}}}")) for ref in _ENV_VAR_PATTERN.findall(getattr(value, "template", ""))
+                  if ref.strip() not in _CONTEXT_VAR_RESOLVERS]
+    named = {f"{i}_{name}_SECRET": str(value) for i, (name, value) in enumerate(found) if not os.path.isabs(str(value))}
+    named.update((str(name), str(value)) for name, value in env.items())  # the shared check also knows MYSQL_PWD, SSHPASS
+    return _exact_forms(_Applied(named, MIN_KNOWN_SECRET_CHARS))
+
+
+def _server_output(server: Any, config: Mapping[str, Any]) -> str:
+    """The last lines a stdio server's own process printed, masked like every probe string; ``""`` for none."""
+    secrets = _configured_secrets(config)
+
+    def mask(text: str) -> str:
+        for secret in secrets:
+            text = text.replace(secret, "***")
+        return redact_mcp_probe_text(text)
+
+    text = strip_ansi(server.stderr_tail()).strip()
+    lines = [line for line in hidden_tail(text, 2000, mask).splitlines() if line.strip()]
+    return "\n".join(f"  {line}" for line in lines[-8:])
+
+
+def _redact_probe_exception(exc: BaseException, server_output: str = "") -> Exception:
+    """Return a raise-able exception whose ``str()`` is safe to print. *server_output* (already masked) says
+    why a stdio server died or hung, which the bare transport error does not."""
     root = _unwrap_exception_group(exc)
     safe = redact_mcp_probe_text(root)
+    if server_output and not isinstance(root, NodeAbiMismatchError):  # that one already explains the output
+        safe += f"{_SERVER_WROTE}{server_output}"
     if safe == str(root) and isinstance(root, Exception):
         return root
     try:
@@ -465,11 +511,11 @@ def _probe_single_server(
     config["connect_timeout"] = connect_timeout
 
     tools_found: list[tuple[str, str]] = []
+    claimed: list[Any] = []
 
     async def _probe():
         from tools.mcp.runtime import capture_connected_servers
 
-        claimed = []
         if details is not None:
             details["initialized"] = False
         try:
@@ -531,16 +577,20 @@ def _probe_single_server(
         finally:
             await server.shutdown()
 
+    failure: Optional[BaseException] = None
     try:
         with borrowed_mcp_loop():
             _run_on_mcp_loop(_probe, timeout=connect_timeout + PROBE_GRACE_SECONDS)
     except BaseException as exc:
-        redacted = _redact_probe_exception(exc)
-        with contextlib.suppress(Exception):
-            redacted.interrupted = isinstance(exc, KeyboardInterrupt)  # ty: ignore[missing-attribute] -- read by the login
-            redacted.failure_class = probe_failure_class(exc)
-        raise redacted from None
-    return tools_found
+        failure = exc
+    if failure is None:
+        return tools_found
+    # Raised outside the handler: as its ``__context__`` the original would be quoted a second time.
+    redacted = _redact_probe_exception(failure, _server_output(claimed[0], config) if claimed else "")
+    with contextlib.suppress(Exception):
+        redacted.interrupted = isinstance(failure, KeyboardInterrupt)  # ty: ignore[missing-attribute] -- read by the login
+        redacted.failure_class = probe_failure_class(failure)
+    raise redacted from None
 
 
 def normalize_mcp_tools_filter(raw: object) -> dict[str, list[str]] | None:
@@ -1209,7 +1259,7 @@ def _probe_failure_next_step(name: str, exc: BaseException) -> str:
         return f"The server rejected the sign-in. Run: hermes mcp login {name}"
     if isinstance(root, NodeAbiMismatchError):
         return f"After rebuilding it under Hermes's Node as above, run: hermes mcp test {name}"
-    if "missing executable" in _format_connect_error(exc):
+    if "missing executable" in _format_connect_error(exc).partition(_SERVER_WROTE)[0]:
         return (f"Install that command, or set mcp_servers.{name}.command in {display_hermes_home()}/config.yaml "
                 "to its full path.")
     return f"Check the server is running and the URL/command in its config, then run: hermes mcp test {name}"

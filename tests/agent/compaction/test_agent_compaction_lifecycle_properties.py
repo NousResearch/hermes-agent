@@ -51,6 +51,7 @@ from agent.compaction.stubs import _COMPRESSION_MARKER_RE
 from agent.context_engine import ContextEngine
 from agent.memory_manager import MemoryManager
 from agent.memory_provider import MemoryProvider
+from hermes_logging import release_profile_log_handlers
 from persistence_assembly import open_persistence, profile_scope
 from tests.fakes.fake_llm_provider import FakeLLMServer, write_hermes_home
 from tests.fixtures.storage_read import conversation
@@ -302,10 +303,14 @@ def _redaction_policy(opted_out: bool, llm: FakeLLMServer, tmp: Path) -> Iterato
     home = write_hermes_home(tmp / "opted-out-profile", llm.base_url)
     with (home / ".env").open("a", encoding="utf-8") as env:
         env.write("HERMES_REDACT_SECRETS=false\n")
-    with bind_profile_scope(home):
-        probe = "api key: sk-" + "q" * 30
-        assert redact_sensitive_text(probe) == probe, "precondition: ordinary redaction is off in this profile"
-        yield
+    try:
+        with bind_profile_scope(home):
+            probe = "api key: sk-" + "q" * 30
+            assert redact_sensitive_text(probe) == probe, "precondition: ordinary redaction is off in this profile"
+            yield
+    finally:
+        # Log lines are written on another thread, which would still write here while the directory is removed.
+        release_profile_log_handlers(home)
 
 
 @st.composite

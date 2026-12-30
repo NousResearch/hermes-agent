@@ -96,6 +96,7 @@ import { useComposerQueue } from './hooks/use-composer-queue'
 import { useComposerScreenshot } from './hooks/use-composer-screenshot'
 import { useComposerSubmit } from './hooks/use-composer-submit'
 import { useComposerSurfaceFocus } from './hooks/use-composer-surface-focus'
+import { useComposerTextRequests } from './hooks/use-composer-text-requests'
 import { triggerKeyUpHandler, triggerMouseUpHandler, useComposerTrigger } from './hooks/use-composer-trigger'
 import { useComposerUndo } from './hooks/use-composer-undo'
 import { useComposerUrlDialog } from './hooks/use-composer-url-dialog'
@@ -674,6 +675,7 @@ export const ChatBar = memo(function ChatBar({
   })
 
   useComposerImageRequests(scope.target, onAttachImageBlob, activeQueueSessionKey)
+  useComposerTextRequests(scope.target, onAttachPastedText, activeQueueSessionKey)
 
   // Prior history belongs to the draft that just left — undoing into another
   // conversation's text is worse than having none.

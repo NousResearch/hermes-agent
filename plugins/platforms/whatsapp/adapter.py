@@ -148,7 +148,7 @@ def _kill_port_process(port: int) -> None:
                 from hermes_cli._subprocess_compat import windows_hide_flags
                 # Only SubprocessError is swallowed per-PID; an OSError (e.g. taskkill missing) aborts the scan.
                 with suppress(subprocess.SubprocessError):
-                    subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, stdin=subprocess.DEVNULL, timeout=5, creationflags=windows_hide_flags(), check=False)
+                    subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, stdin=subprocess.DEVNULL, timeout=5, creationflags=windows_hide_flags(), check=False)  # windows-footgun: ok — the OS searches System32 before PATH for it
             else:
                 with suppress(OSError):  # ProcessLookupError/PermissionError are OSError subclasses
                     os.kill(pid, signal.SIGTERM)
@@ -348,7 +348,7 @@ def _terminate_bridge_process(proc, *, force: bool = False) -> None:
     if _IS_WINDOWS:
         try:
             result = subprocess.run(
-                ["taskkill", "/PID", str(proc.pid), "/T"] + (["/F"] if force else []),
+                ["taskkill", "/PID", str(proc.pid), "/T"] + (["/F"] if force else []),  # windows-footgun: ok — the OS searches System32 before PATH for it
                 stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=10,
                 check=False,
             )

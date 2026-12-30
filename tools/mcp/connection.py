@@ -11,6 +11,7 @@ import logging
 import os
 import threading
 import time
+from collections import deque
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
@@ -35,6 +36,7 @@ from tools.mcp.elicitation import ElicitationHandler, SamplingHandler
 from tools.mcp.listing_guard import guard_session_streams
 from tools.mcp.structured_output import install_lenient_output_validation
 from tools.mcp.call_failures import _unwrap_exception_group
+from tools.mcp.config_values import configured_args, configured_headers
 from tools.mcp.errors import (
     _MCP_HTTP_MAX_BODY_BYTES,
     McpCredentialsRejectedError,
@@ -182,6 +184,8 @@ class MCPServerTask:
         self._teardown_race: bool = False
         self._permanent_grace_used: bool = False
         self._stdio_child_pids: set[int] = set()
+        # stderr of this server's own latest starts: a retry that has printed nothing yet must not hide why the last one died.
+        self._stderr_tees: deque[_StderrTee] = deque(maxlen=2)
         self._auth_type: str = ""
         self._refresh_lock = asyncio.Lock()
         self._rpc_lock = asyncio.Lock()
@@ -201,6 +205,10 @@ class MCPServerTask:
         self._ping_unsupported: bool = False
 
 
+
+    def stderr_tail(self) -> str:
+        """What this server's own process last printed to stderr (raw), ``""`` when nothing."""
+        return next((tail for tee in reversed(self._stderr_tees) if (tail := tee.tail()).strip()), "")
 
     def _is_http(self) -> bool:
         return "url" in self._config
@@ -697,7 +705,7 @@ class MCPServerTask:
             ):
                 await self._preflight_content_type(
                     config["url"],
-                    headers=dict(config.get("headers") or {}),
+                    headers=configured_headers(config),
                     ssl_verify=config.get("ssl_verify", True),
                     client_cert=_errors._resolve_client_cert(self.name, config),
                     strict_redirect_headers=bool(config.get("strict_redirect_headers")),
@@ -1397,7 +1405,7 @@ class MCPServerTask:
         inputs, _ = _connect_inputs(self.name, config)
         self._resolved_identity = _registration._identity_digest(inputs)
         command, safe_env, stdio_cwd = inputs
-        command, args = await _preflight_stdio_command(self.name, command, config.get("args", []))
+        command, args = await _preflight_stdio_command(self.name, command, configured_args(config))
         spawn_id = uuid4().hex
         server_params = StdioServerParameters(
             command=command, args=args, env={**(safe_env or {}), _lifecycle._STDIO_SPAWN_ID: spawn_id},
@@ -1415,6 +1423,7 @@ class MCPServerTask:
         new_pids: set = set()
         _write_stderr_log_header(self.name)
         stderr = _StderrTee(_get_mcp_stderr_log())
+        self._stderr_tees.append(stderr)
         try:
             async with AsyncExitStack() as transport:
                 pids_before = _lifecycle._snapshot_child_pids()

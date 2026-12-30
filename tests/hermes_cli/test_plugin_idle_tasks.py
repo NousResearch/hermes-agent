@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest, get_plugin_manager
 from hermes_cli.plugins_idle_tasks import cmd_idle_tasks, load_state, registered_idle_tasks, run_plugin_idle_tasks
 
 T0 = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
@@ -85,6 +85,29 @@ def test_registration_validates_and_floors_the_interval(home):
     assert _poll(manager, T0) == {"wisdom:tight": "ok"}
     assert _poll(manager, T0 + timedelta(minutes=59)) == {}  # floored to one hour
     assert _poll(manager, T0 + timedelta(hours=1)) == {"wisdom:tight": "ok"}
+
+
+def test_listing_discovers_uninitialized_tasks_without_seeding_them(home, capsys):
+    plugin = home / "plugins" / "sample"
+    plugin.mkdir(parents=True)
+    (home / "config.yaml").write_text("plugins:\n  enabled: [sample]\n", encoding="utf-8")
+    (plugin / "plugin.yaml").write_text("name: sample\nversion: '1.0'\n", encoding="utf-8")
+    (plugin / "__init__.py").write_text(
+        "def register(ctx):\n    ctx.register_idle_task('tidy', lambda run: None, interval_hours=24)\n",
+        encoding="utf-8",
+    )
+
+    cmd_idle_tasks()
+    assert "sample:tidy  uninitialized  runs=0  last=-  next=-" in capsys.readouterr().out
+    manager = get_plugin_manager()
+    assert not registered_idle_tasks(manager)["sample:tidy"].state_path().exists()
+    cmd_idle_tasks("other")
+    assert "sample:tidy" not in capsys.readouterr().out
+
+    _poll(manager, T0)
+    cmd_idle_tasks("sample")
+    out = capsys.readouterr().out
+    assert out.count("sample:tidy") == 1 and "sample:tidy  seeded  runs=0" in out
 
 
 def test_pause_and_resume_from_the_cli(home, capsys):

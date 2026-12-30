@@ -68,7 +68,13 @@ def test_supervisor_withholds_credentials_whose_names_do_not_look_like_one(tmp_p
 def test_spawn_server_keeps_the_callers_environment(monkeypatch):
     """The generic spawner (bounded_probe_run's git/PowerShell probes) must pass an explicit
     ``env=`` through untouched: a gh-backed credential helper needs GITHUB_TOKEN."""
-    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kwargs: SimpleNamespace(kwargs=kwargs))
+    # A stub Popen has no native process handle for Windows job assignment or resume.
+    if os.name == "nt":
+        from unittest.mock import Mock
+        from hermes_cli.local_runtime import processes
+        monkeypatch.setattr(processes, "_WindowsJob", Mock())
+        monkeypatch.setattr(processes, "psutil", Mock())
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kwargs: SimpleNamespace(pid=123, kwargs=kwargs))
     proc, _job = spawn_server(["git", "fetch"], env={"GITHUB_TOKEN": "g", "PATH": "/bin"})
     assert proc.kwargs["env"] == {"GITHUB_TOKEN": "g", "PATH": "/bin"}
 

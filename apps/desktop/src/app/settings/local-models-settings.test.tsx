@@ -153,7 +153,7 @@ function renderPane() {
 
 // The fresh-machine states these tests exercise now lead with the
 // quickstart card; the full pane (runtime rows, model list, browser)
-// is one 'Let me choose' click away. Render and click through.
+// is one 'See more options' click away. Render and click through.
 async function renderFullPane(): Promise<ReturnType<typeof renderPane>> {
   const result: ReturnType<typeof renderPane> = renderPane()
 
@@ -162,12 +162,12 @@ async function renderFullPane(): Promise<ReturnType<typeof renderPane>> {
   // straight to the full pane, the runtime section directly.
   await waitFor((): void => {
     expect(
-      Boolean(screen.queryByRole('button', { name: /let me choose/i })) ||
+      Boolean(screen.queryByRole('button', { name: /see more options/i })) ||
         screen.queryAllByText(/this machine/i).length > 0
     ).toBe(true)
   })
 
-  const configure: HTMLElement | null = screen.queryByRole('button', { name: /let me choose/i })
+  const configure: HTMLElement | null = screen.queryByRole('button', { name: /see more options/i })
 
   if (configure) {
     fireEvent.click(configure)
@@ -465,6 +465,66 @@ describe('LocalModelsSettings', () => {
 })
 
 describe('quickstart', () => {
+  it('selects the recommended Fast id from quickstart', async () => {
+    const fast = { ...FITTING_MODEL, hyperflare_fast: true, id: 'qwen4-35b-a3b-fast', display_name: 'Qwen4 35B (Fast)' }
+    mocked.getLocalCatalog.mockResolvedValue({ models: [fast] })
+    renderPane()
+    expect(await screen.findByText('Beta')).toBeTruthy()
+    fireEvent.click(await screen.findByRole('button', { name: /set up for me/i }))
+    await waitFor(() => expect(mocked.quickstartLocalModels.mock.calls.at(-1)?.[0]).toBe(fast.id))
+  })
+
+  it.each([true, false])('sets up the chosen recommendation (Fast = %s)', async fastSelected => {
+    const fast = {
+      ...FITTING_MODEL,
+      hyperflare_fast: true,
+      id: FITTING_MODEL.id + '-fast',
+      display_name: FITTING_MODEL.display_name + ' (Fast)',
+      size_label: '31.4 GB'
+    }
+    mocked.getLocalCatalog.mockResolvedValue({ models: [fast, FITTING_MODEL] })
+    renderPane()
+    const [standardRadio, fastRadio] = await screen.findAllByRole('radio')
+    expect(standardRadio).toBe(screen.getByRole('radio', { name: FITTING_MODEL.display_name + ' \u2014 Standard llama.cpp' }))
+    expect(fastRadio).toBe(screen.getByRole('radio', { name: fast.display_name + ' \u2014 Beta engine for faster responses' }))
+    expect((standardRadio as HTMLInputElement).checked).toBe(true)
+    expect(screen.getByText(/17.6 GB/)).toBeTruthy()
+    if (fastSelected) {
+      fireEvent.click(fastRadio)
+      expect(screen.getByText(/31.4 GB/)).toBeTruthy()
+      expect(screen.queryByText(/17.6 GB/)).toBeNull()
+    }
+    fireEvent.click(screen.getByRole('button', { name: /set up for me/i }))
+    await waitFor(() =>
+      expect(mocked.quickstartLocalModels.mock.calls.at(-1)?.[0]).toBe(fastSelected ? fast.id : FITTING_MODEL.id)
+    )
+  })
+
+  it('downloads Fast weights through the Hermes model job without starting a server', async () => {
+    const fast = { ...FITTING_MODEL, hyperflare_fast: true, id: 'qwen4-35b-a3b-fast', size_label: '31.4 GB' }
+    mocked.getLocalCatalog.mockResolvedValue({ models: [fast] })
+    mocked.downloadLocalModel.mockResolvedValue({ job_id: 'fast-download' })
+    renderPane()
+    fireEvent.click(await screen.findByRole('button', { name: /see more options/i }))
+    fireEvent.click(screen.getByRole('button', { name: /download · 31.4 GB/i }))
+    await waitFor(() => expect(mocked.downloadLocalModel.mock.calls.at(-1)?.[0]).toBe(fast.id))
+    expect(mocked.quickstartLocalModels).not.toHaveBeenCalled()
+  })
+
+  it('shows Fast beside stock and sends the explicit Fast id from the list', async () => {
+    const fast = { ...FITTING_MODEL, downloaded: true, downloaded_model_id: 'qwen4-35b-a3b-fast', hyperflare_fast: true, id: 'qwen4-35b-a3b-fast', display_name: 'Qwen4 35B (Fast)' }
+    mocked.getLocalCatalog.mockResolvedValue({ models: [fast, FITTING_MODEL] })
+    renderPane()
+    const fastTitle = await screen.findByText(fast.display_name)
+    expect(fastTitle.textContent).toContain('Beta')
+    expect(screen.getAllByText('Recommended')).toHaveLength(2)
+    expect(screen.getAllByText('Beta')).toHaveLength(1)
+    expect(screen.getByText(FITTING_MODEL.display_name).textContent).not.toContain('Beta')
+    expect(screen.getByText(FITTING_MODEL.display_name)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /use/i }))
+    await waitFor(() => expect(mocked.quickstartLocalModels.mock.calls.at(-1)?.[0]).toBe(fast.id))
+  })
+
   it('leads with one button on a fresh machine and fires the quickstart job', async () => {
     mocked.quickstartLocalModels.mockResolvedValue({
       display_name: 'Qwen3.6 27B',
@@ -480,6 +540,7 @@ describe('quickstart', () => {
     // runtime/model machinery is NOT on screen.
     expect(await screen.findByRole('button', { name: /set up for me/i })).toBeTruthy()
     expect(screen.queryByText('Install the local runtime')).toBeNull()
+    expect(screen.queryByRole('radio')).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: /set up for me/i }))
     await waitFor(() => {
@@ -627,7 +688,7 @@ describe('BrowseSection', () => {
         await vi.runOnlyPendingTimersAsync()
       })
       // Fresh machine leads with the quickstart card — enter the full pane.
-      fireEvent.click(screen.getByRole('button', { name: /let me choose/i }))
+      fireEvent.click(screen.getByRole('button', { name: /see more options/i }))
 
       const box = screen.getByPlaceholderText(/search models/i)
       fireEvent.change(box, { target: { value: 'qwen' } })

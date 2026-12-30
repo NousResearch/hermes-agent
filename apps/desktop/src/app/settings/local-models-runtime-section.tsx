@@ -64,7 +64,7 @@ function ServerRow({ scope, status }: ServerRowProps): ReactElement {
           ? copy.runtimeRunningDetail
           : copy.runtimeInstalledDetail(status.tag, status.runtime_backend ?? 'cpu')
       }
-      title={status.runtime_installed ? copy.runtimeInstalled : copy.serverRunning}
+      title={status.hyperflare_active ? 'HyperFlare' : status.runtime_installed ? copy.runtimeInstalled : copy.serverRunning}
     />
   )
 }

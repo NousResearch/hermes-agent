@@ -93,6 +93,23 @@ afterEach(() => {
   queryClient.clear()
   vi.restoreAllMocks()
 })
+it('opens HyperFlare settings without installing the stock runtime', async () => {
+  api.mockImplementation(async request =>
+    request.path.endsWith('/jobs')
+      ? { jobs: [] }
+      : {
+          ...eligible,
+          hyperflare_available: true,
+          update_available: false,
+          active_model_id: 'qwen4-35b-a3b'
+        }
+  )
+  await due()
+  fireEvent.click(screen.getByRole('button', { name: 'Try Fast Mode' }))
+  expect(screen.getByRole('status').textContent).toBe(`${SETTINGS_ROUTE}?tab=providers&pview=local`)
+  expect(api.mock.calls.some(([req]) => req.path.endsWith('/install'))).toBe(false)
+})
+
 it('discards a completed read that waited too long for a quiet tick', async () => {
   await act(async () => {
     offer()

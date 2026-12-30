@@ -164,6 +164,8 @@ class LlamaServerSupervisor:
         # in by boot — the supervisor never discovers binaries itself: a
         # legacy-directory scan could resurrect bytes pm did not pin.
         self.binary = Path(binary)
+        self.hyperflare_model: str | None = None
+        self.skip_initial_restore = False
         self.models_dir = Path(models_dir)
         self.models_max = models_max
         self.port = port or _stable_port()
@@ -304,9 +306,25 @@ class LlamaServerSupervisor:
             with suppress(urllib.error.URLError, OSError, TimeoutError):
                 with urllib.request.urlopen(self._url("/health"), timeout=3) as r:
                     if r.status == 200:
+                        if "--models-catalog" in self.extra_args:
+                            if not self.skip_initial_restore:
+                                self._restore_hyperflare_model()
+                            self.skip_initial_restore = False
                         return
             time.sleep(1)
         raise TimeoutError(f"llama-server not healthy after {timeout_s}s (log: {self.log_path})")
+
+    def _restore_hyperflare_model(self) -> None:
+        # Catalog models only become addressable after an explicit load.
+        from hermes_cli.local_runtime import hyperflare
+        model = self.hyperflare_model
+        if model:
+            try:
+                recipe = hyperflare.select_recipe(self._request("/models/catalog"), model)
+                self._request("/models/load", hyperflare.load_body(model, recipe))
+            except (RuntimeError, OSError) as exc:
+                # Keep the router available to select a different compatible mode.
+                logger.warning("Unable to restore %s with HyperFlare: %s", model, exc)
 
     def _watch(self) -> None:
         """Restart the router (not its children) on crash, with backoff."""

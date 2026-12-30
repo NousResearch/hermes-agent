@@ -37,7 +37,7 @@ from hermes_cli.web_routers.files import _is_local_sensitive_path
 from hermes_cli.web_server_files import _managed_files_policy, _path_is_under
 from hermes_cli.local_runtime import (
     binaries, bootstrap, catalog, context_policy, estimator, growth, hardware, hf_browse,
-    load_progress, presets, sideload, supervisor,
+    hyperflare, hyperflare_assets, load_progress, presets, sideload, supervisor,
 )
 from agent.memory_provider import spawn_context_thread
 from pm.downloader import Download, DownloadPaused, Source
@@ -57,7 +57,6 @@ _RUNNING: dict[str, dict[str, Any]] = {}
 # One quickstart at a time: the job sequences installs, downloads, a server bounce and a config write — two
 # racing runs would interleave all four. Held for the job's lifetime, released in the worker.
 _QUICKSTART_LOCK = threading.Lock()
-_LLAMACPP_PROVIDERS = ("llamacpp", "llama.cpp", "llama-cpp")
 _SPLIT_PART_RE = r"-\d{5}-of-\d{5}"
 _DOWNLOAD_PHASES = frozenset({"starting", "installing-runtime", "downloading-runtime", "downloading"})
 # Trailing window the transfer rate averages over. Long enough that a bursty
@@ -312,6 +311,8 @@ def _refresh_runtime(skip_msg: str, profile: Optional[str] = None, *, require_en
         # Preserve an incumbent server when adding a model without an installed engine;
         # delete still stops a server that may still hold the unlinked file.
         with _config_profile_scope(profile), _server_control():
+            if hyperflare.selected():
+                return
             if require_engine and not _has_installed_engine(config_mod.load_config_readonly()):
                 return
             bootstrap.refresh_local_runtime()
@@ -320,7 +321,7 @@ def _refresh_runtime(skip_msg: str, profile: Optional[str] = None, *, require_en
 
 
 def _router_request(endpoint: dict[str, Any], path: str, *, timeout: float, payload: dict | None = None) -> Any:
-    """Call the local router (base_url minus ``/v1``) with its bearer key; GET (no payload) -> parsed JSON, POST -> None."""
+    """Call the local router (base_url minus ``/v1``) with its bearer key; GET (no payload) -> parsed JSON, POST -> JSON when present."""
     headers = {"Authorization": f"Bearer {endpoint.get('api_key', '')}"}
     data = None
     if payload is not None:
@@ -329,7 +330,8 @@ def _router_request(endpoint: dict[str, Any], path: str, *, timeout: float, payl
     req = urllib.request.Request(endpoint["base_url"].rsplit("/v1", 1)[0] + path, data=data, headers=headers,
                                  method="POST" if payload is not None else None)
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return None if payload is not None else json.loads(r.read())
+        raw = r.read()
+        return json.loads(raw) if raw else None
 
 
 def _load_config() -> dict:
@@ -509,7 +511,9 @@ def _download_progress_hook(job: dict[str, Any]):
 def _download_job(job: dict[str, Any], plan) -> None:
     """Model bytes use the same resumable transfer as pinned PM archives."""
     running = _RUNNING.get(job["job_id"], {})
-    dl = Download([Source(url, dest) for url, dest, _ in plan], pause_event=running.get("pause"))
+    sources = [Source(url, dest, *digest) for url, dest, _, *digest in plan]
+    options = {"authorize": hyperflare_assets.authorize} if hyperflare.contains(job.get("model_id")) else {}
+    dl = Download(sources, pause_event=running.get("pause"), **options)
     dl.run(progress=_download_progress_hook(job))
 
 
@@ -570,13 +574,7 @@ def _staged_row(gguf: Path) -> dict[str, Any] | None:
 def _active_llamacpp_model_id() -> str | None:
     """The active main model when it is one of ours (config authority: the model.provider + model.default
     that /api/model/set writes)."""
-    def read() -> str | None:
-        model_section = (_load_config() or {}).get("model") or {}
-        if str(model_section.get("provider", "")).strip().lower() in _LLAMACPP_PROVIDERS:
-            return str(model_section.get("default") or model_section.get("name") or "").strip() or None
-        return None
-
-    return _quiet(read, None)
+    return _quiet(lambda: hyperflare.local_default(_load_config()), None)
 
 
 @router.get("/api/local-models/status")
@@ -589,13 +587,17 @@ def _local_models_status():
     """Cheap, immediate: config state + installed runtime + staged models + supervisor state (GPU facts live
     in /hardware). Sync def on purpose: blocking urlopen/scans run in the threadpool."""
     section = _runtime_section()
-    engine = binaries.installed_engine(section.get("backend", "auto"))
+    running_sup = bootstrap.get_supervisor()
+    selected = running_sup.hyperflare_model if running_sup is not None else hyperflare.selected(_load_config())
+    hyperflare_dir = hyperflare.directory() if selected else None
+    engine = (binaries.Engine("cuda", hyperflare.BUILD, hyperflare_dir / "llama-server.exe") if hyperflare_dir
+              else binaries.installed_engine(section.get("backend", "auto")))
     runtime_backend = engine.backend if engine is not None else None
-    configured_tag = binaries.pinned_tag(runtime_backend) if runtime_backend else _runtime_target()[0]
+    configured_tag = hyperflare.BUILD if hyperflare_dir else (binaries.pinned_tag(runtime_backend) if runtime_backend else _runtime_target()[0])
     tag = engine.tag if engine is not None else configured_tag
     import pm
 
-    current = pm.installed_package(binaries.BACKEND_PACKAGES[runtime_backend]) if runtime_backend else None
+    current = pm.installed_package(binaries.BACKEND_PACKAGES[runtime_backend]) if runtime_backend and not hyperflare_dir else None
     # The pane must list models from the old per-profile layout even while the runtime is off.
     _quiet(bootstrap.adopt_legacy_models, [], warn="legacy model adoption failed: %r")
     mdir = bootstrap.models_dir()
@@ -606,7 +608,10 @@ def _local_models_status():
         lambda: _loaded_models(running), ({}, {}), warn="loaded-models read failed: %r")
     return {
         "enabled": bool(section.get("enabled")), "tag": tag, "configured_tag": configured_tag,
-        "update_available": bool(section.get("enabled") and engine is not None and current is None),
+        **({"hyperflare_active": True} if hyperflare_dir else {}),
+        **({"hyperflare_available": True} if hyperflare.directory() and "qwen4-35b-a3b-fast" in
+           hyperflare.candidates(hardware.probe_budget(planning=True)) else {}),
+        "update_available": bool(not hyperflare_dir and section.get("enabled") and engine is not None and current is None),
         "runtime_installed": runtime_backend is not None, "runtime_backend": runtime_backend,
         "server_running": running is not None, "server_base_url": (running or {}).get("base_url"),
         "active_model_id": _active_llamacpp_model_id(), "loaded_models": loaded,
@@ -614,8 +619,9 @@ def _local_models_status():
         # The chat's loading bar and the picker rows poll this; garnish, never a 500.
         "loading": _quiet(load_progress.get_loading_progress, {}),
         "placement": placement,
-        "models": [row for gguf in bootstrap.staged_models() if (row := _staged_row(gguf)) is not None]
-        if mdir.exists() else [],
+        "models": ([row for gguf in bootstrap.staged_models() if (row := _staged_row(gguf)) is not None]
+                   if mdir.exists() else []) + ([{"id": selected, "size_bytes": 0, "size_label": "HyperFlare"}]
+                                              if selected else []),
         "models_dir": str(mdir),
     }
 
@@ -742,8 +748,10 @@ def _local_models_catalog():
     recommended_id = recommended.id if recommended is not None else None
     # Completeness-checked staging (split parts all present) — same answer the picker and router see, so a
     # mid-download model never reads as downloaded.
-    staged_ids = set(bootstrap.staged_model_ids())
-    return {"models": [_catalog_row(e, budget, recommended_id, recommended_reason, staged_ids) for e in catalog.CATALOG]}
+    staged_ids = ({_model_id_for(p) for p in bootstrap.staged_models()} if hyperflare.selected()
+                  else set(bootstrap.staged_model_ids()))
+    rows = [_catalog_row(e, budget, recommended_id, recommended_reason, staged_ids) for e in catalog.CATALOG]
+    return {"models": hyperflare.merge(rows, budget)}
 
 
 # ── runtime install (job) ────────────────────────────────────
@@ -766,7 +774,7 @@ def _install_engine_job(job: dict[str, Any], backend: str):
     return binaries.ensure_engine(
         backend, progress=_runtime_progress_hook(job),
         download_progress=_download_progress_hook(job),
-        pause_event=_RUNNING[job["job_id"]]["pause"],
+        pause_event=_RUNNING.get(job["job_id"], {}).get("pause"),
     )
 
 
@@ -837,7 +845,7 @@ def local_models_runtime_install(body: RuntimeInstallBody, profile: Optional[str
             running = bootstrap.get_supervisor()
             serving = bootstrap.serving_engine()
             stale = previous != engine or not was_current or (serving is not None and serving.tag != engine.tag)
-            if running is not None and (stale or owed["restart"]):
+            if running is not None and not hyperflare.selected() and (stale or owed["restart"]):
                 _step(job, "restarting", "Switching the running server to the pinned build"
                       if stale else "Restarting the local server")
                 bootstrap.refresh_local_runtime()
@@ -873,22 +881,50 @@ def _download_target(model_id: str):
     return entry, choice.variant
 
 
+def _fast_plan(model):
+    entry = catalog.catalog_by_id().get(model.removesuffix("-fast"))
+    if not entry or model not in hyperflare.candidates(hardware.probe_budget(planning=True)):
+        raise HTTPException(status_code=400, detail="Fast model unavailable on this hardware")
+    item, package = hyperflare.assets(model)
+    remaining = 0 if hyperflare_assets.ready(item, package) else hyperflare_assets.download_size(item, package)
+    return item["display_name"], remaining
+
+
+def _download_fast(job, model, label):
+    hyperflare_assets.download(*hyperflare.assets(model), lambda plan: _run_download_plan(job, plan, label))
+
+
 @router.post("/api/local-models/download")
 def local_models_download(body: ModelDownloadBody, profile: Optional[str] = None):
     """Accepts either a family id (downloads this machine's selected variant) or an exact variant model_id."""
-    with _config_profile_scope(profile):
-        entry, variant = _download_target(body.model_id)
-    plan = _download_plan(entry, variant)
-    if plan and all(dest.is_file() for _, dest, _ in plan):
-        return {"job_id": None, "already_downloaded": True, "model_id": variant.model_id}
-    job = _job("model-download", f"{entry.display_name} ({variant.quant})", model_id=entry.id)
+    fast = hyperflare.contains(body.model_id)
+    if fast:
+        with _config_profile_scope(profile):
+            label, remaining = _fast_plan(body.model_id)
+        downloaded = not remaining
+        target = family = body.model_id
+    else:
+        with _config_profile_scope(profile):
+            entry, variant = _download_target(body.model_id)
+        plan = _download_plan(entry, variant)
+        target, family = variant.model_id, entry.id
+        label = f"{entry.display_name} ({variant.quant})"
+        downloaded = bool(plan) and all(dest.is_file() for _, dest, _ in plan)
+    if downloaded:
+        return {"job_id": None, "already_downloaded": True, "model_id": target}
+    job = _job("model-download", label, model_id=family)
+
     def _run():
-        _run_download_plan(job, plan, entry.display_name, entry)
-        _finish(job, f"{entry.display_name} ready")
-        _refresh_runtime("post-download runtime refresh skipped", profile)
+        if fast:
+            _download_fast(job, target, label)
+        else:
+            _run_download_plan(job, plan, label, entry)
+        _finish(job, f"{label} ready")
+        if not fast:
+            _refresh_runtime("post-download runtime refresh skipped", profile)
 
     _spawn_job(job, "lr-model-download", _run, fail_msg="model download failed: %s", resumable=True)
-    return {"job_id": job["job_id"], "model_id": variant.model_id}
+    return {"job_id": job["job_id"], "model_id": target}
 
 
 @router.post("/api/local-models/download/pause")
@@ -917,6 +953,17 @@ async def local_models_download_resume(body: JobIdBody):
 async def local_models_delete(model_id: str):
     """Remove every split part plus private assets, then bounce the router off the request thread (deleting
     the active file mid-serve is exactly the stale state the refresh exists for)."""
+    if hyperflare.contains(model_id):
+        running = bootstrap.get_supervisor()
+        if hyperflare.selected() == model_id or (running and running.hyperflare_model == model_id):
+            raise HTTPException(status_code=409, detail="Switch models before deleting the active Fast model")
+        item, _ = hyperflare.assets(model_id)
+        files = [p for _, p, _, _ in hyperflare_assets.checkpoint_files(item) if p.is_file()]
+        if not files:
+            raise HTTPException(status_code=404, detail="model not found")
+        for path in files:
+            path.unlink(missing_ok=True)
+        return {"ok": True}
     files = _variant_files_on_disk(model_id)
     if not files:
         raise HTTPException(status_code=404, detail="model not found")
@@ -971,6 +1018,42 @@ def _repriced_quickstart(job: dict[str, Any], body: QuickstartBody, variant):
     return entry, picked, plan if any(not dest.is_file() for _, dest, _ in plan) else []
 
 
+def _stop_for_switch():
+    if bootstrap.get_supervisor() is not None:
+        bootstrap.shutdown_local_runtime()
+    elif _state_endpoint() is not None:
+        _terminate_state_pid()
+
+
+def _hyperflare_quickstart(model, profile):
+    label, remaining = _fast_plan(model)
+    if not _QUICKSTART_LOCK.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Setup is already running")
+    job = _job("quickstart", label, model_id=model)
+
+    def run():
+        if remaining:
+            _download_fast(job, model, label)
+        with _config_profile_scope(profile), _server_control(), hyperflare.route(model, _stop_for_switch):
+            _step(job, "starting-server", "Starting HyperFlare")
+            _start_local_server(_load_config(), "Cannot start HyperFlare. Check the Windows package and driver.")
+            endpoint = _state_endpoint()
+            if not endpoint:
+                raise RuntimeError("HyperFlare endpoint unavailable")
+
+            def request(path, body=None, timeout=30):
+                return _router_request(endpoint, path, timeout=timeout, payload=body)
+
+            hyperflare.activate(request, model, lambda phase, detail: _step(job, phase, detail))
+            _set_runtime_enabled(True)
+            _assign_default(job, model)
+        _finish(job, f"{label} is ready for new chats")
+
+    _spawn_job(job, "hyperflare-quickstart", run, on_exit=_QUICKSTART_LOCK.release, resumable=True)
+    return {"job_id": job["job_id"], "model_id": model, "display_name": label,
+            "needs_runtime": False, "needs_download": bool(remaining), "download_bytes": remaining}
+
+
 @router.post("/api/local-models/quickstart")
 def local_models_quickstart(body: QuickstartBody, profile: Optional[str] = None):
     """One job: install the runtime (if missing), download this machine's build of the recommended model (if
@@ -981,6 +1064,8 @@ def local_models_quickstart(body: QuickstartBody, profile: Optional[str] = None)
         # Refuse before the job can install an engine, download a model or bounce the
         # server; queuing first left all that work done behind a failed config write.
         config_write_allowed_or_409("set up the local model")
+        if hyperflare.contains(body.model_id):
+            return _hyperflare_quickstart(body.model_id, profile)
         entry, variant = _quickstart_target(body, hardware.probe_budget(planning=True))
         _tag, backend = _runtime_target()
         need_runtime = binaries.installed_engine(backend) is None
@@ -1006,7 +1091,7 @@ def local_models_quickstart(body: QuickstartBody, profile: Optional[str] = None)
                     job.update(done_bytes=0, total_bytes=None, ranges={})
             _run_download_plan(job, download_plan, entry.display_name, entry)
         _step(job, "starting-server", "Starting the local server")
-        with _config_profile_scope(profile):
+        with _config_profile_scope(profile), _server_control(), hyperflare.route(None, _stop_for_switch):
             _ensure_server(job, _set_runtime_enabled(True), variant.model_id,
                            fail_detail="The local server could not start — open Local Models for details",
                            skip_msg="quickstart rescan check skipped")
@@ -1105,27 +1190,42 @@ async def local_models_activate(body: ModelActivateBody, profile: Optional[str] 
 def _activate_model(model_id: str, profile: str | None = None, *, require_enabled: bool = False,
                     stop_generation: str | None = None):
     # Split variants stage under their first part — resolve like the other routes.
-    if model_id not in bootstrap.staged_model_ids():
-        raise HTTPException(status_code=404, detail=f"{model_id} is not downloaded")
+    with _config_profile_scope(profile):
+        staged = ({_model_id_for(p) for p in bootstrap.staged_models()}
+                  if hyperflare.selected() else bootstrap.staged_model_ids())
+        if model_id not in staged:
+            raise HTTPException(status_code=404, detail=f"{model_id} is not downloaded")
+    if not _QUICKSTART_LOCK.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Setup is already running")
     job = _job("model-activate", model_id, model_id=model_id)
 
     def _run():
         # The llama runtime is one host-wide process, but "my default model" is a
         # config.yaml write — scope it to the profile the request names, inside the job
         # thread (the contextvar override must be set where the write happens).
+        generation = stop_generation
+        if hyperflare.directory():
+            with _config_profile_scope(profile):
+                backend = _runtime_target()[1]
+                if binaries.installed_engine(backend) is None:
+                    if generation is None:
+                        generation = _stop_generation()
+                    _install_engine_job(job, backend)
         with _config_profile_scope(profile), _server_control():
             config = config_mod.load_config()
-            if ((stop_generation is not None and stop_generation != _stop_generation())
+            if ((generation is not None and generation != _stop_generation())
                     or (require_enabled and not (config.get("local_runtime") or {}).get("enabled"))):
                 raise RuntimeError("The local server was turned off during installation. The default model is unchanged.")
-            _ensure_server(job, config, model_id,
-                           fail_detail=_SERVER_START_FAILED, skip_msg="activate rescan check skipped")
+            with hyperflare.route(None, _stop_for_switch):
+                _ensure_server(job, config, model_id,
+                               fail_detail=_SERVER_START_FAILED, skip_msg="activate rescan check skipped")
             _step(job, "setting-default", "Making it your default")
             _set_runtime_enabled(True)
             _assign_default(job, model_id)
             _finish(job, f"{model_id} is the default for new chats")
 
-    _spawn_job(job, "lr-model-activate", _run, fail_msg="model activate failed: %s")
+    _spawn_job(job, "lr-model-activate", _run, fail_msg="model activate failed: %s",
+               on_exit=_QUICKSTART_LOCK.release)
     return {"job_id": job["job_id"]}
 
 

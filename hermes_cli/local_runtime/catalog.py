@@ -57,14 +57,16 @@ class QuantVariant:
     # Bytes of tensors the engine reads from the file on demand instead of loading (see
     # gguf._LAZY_READ_TENSORS), taken from the build's tensor table at authoring time.
     lazy_bytes: int = 0
+    hyperflare_id: str = ""
+    hyperflare_bytes: int = 0
 
     @property
     def model_id(self) -> str:
-        return model_id_from_stem(PurePosixPath(self.files[0].path).name.removesuffix(".gguf"))
+        return self.hyperflare_id or model_id_from_stem(PurePosixPath(self.files[0].path).name.removesuffix(".gguf"))
 
     @property
     def size_bytes(self) -> int:
-        return sum(f.size_bytes for f in self.files)
+        return self.hyperflare_bytes or sum(f.size_bytes for f in self.files)
 
     @property
     def weights_bytes(self) -> int:
@@ -385,9 +387,14 @@ def _load_catalog(doc: dict) -> tuple[CatalogEntry, ...]:
                          f"(this build reads {_SCHEMA_VERSION})")
     entries = []
     for m in doc["models"]:
+        hyperflare = m.get("hyperflare") if "hyperflare" in doc else None
         variants = tuple(QuantVariant(quant=v["quant"], validated=bool(v.get("validated")),
                                       files=tuple(_asset_from(f) for f in v["files"]),
-                                      lazy_bytes=int(v.get("lazy_bytes", 0)))
+                                      lazy_bytes=int(v.get("lazy_bytes", 0)),
+                                      hyperflare_id=m["id"] if hyperflare else "",
+                                      hyperflare_bytes=(hyperflare["checkpoint"]["bytes"] - hyperflare.get("tp2_bytes", 0)
+                                                 + (0 if hyperflare.get("publisher_in_repo") else
+                                                    sum(f["size_bytes"] for f in v["files"][1:]))) if hyperflare else 0)
                          for v in m["variants"])
         scalars: dict = {k: coerce(m[k] if default is None else m.get(k, default))
                          for k, (coerce, default) in _SCALAR_FIELDS.items()}
@@ -425,6 +432,8 @@ def refresh_catalog(force: bool = False) -> bool:
         req = urllib.request.Request(_CATALOG_URL, headers={"User-Agent": "hermes-local-runtime"})
         with urllib.request.urlopen(req, timeout=10) as r:
             fetched = _load_catalog(json.load(r))
+        from hermes_cli.local_runtime.hyperflare import validate_refresh
+        validate_refresh(fetched)
     except Exception as exc:
         logger.debug("catalog refresh skipped: %s", exc)
         return False

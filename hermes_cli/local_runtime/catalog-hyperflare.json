@@ -1,0 +1,215 @@
+{
+  "schema_version": 4,
+  "models": [
+    {
+      "id": "qwen4-35b-a3b-fast",
+      "display_name": "Qwen4 35B-A3B (Fast)",
+      "description": "Mixture-of-experts with engram memory and multi-token prediction; sees images",
+      "architecture": "qwen4exp",
+      "n_ctx_train": 1048576,
+      "full_layers": 10,
+      "recurrent_layers": 30,
+      "per_layer_f16": 2560,
+      "n_vocab": 248320,
+      "moe": true,
+      "quality": 92,
+      "decode_fraction": 0.15,
+      "repo": "nvidia/Qwen4-35B-A3B-FP4-Local",
+      "variants": [
+        {
+          "quant": "HyperFlare",
+          "files": [
+            {
+              "path": "model.safetensors",
+              "size_bytes": 22822506,
+              "sha256": "fe19c5c4bf4852c04dd046644cbdd184565d64cea18d3c941d224c7503ab81ed",
+              "revision": "3f8e116fcb5c90c9cf38cd3888b7da020d387dc6",
+              "repo": "nvidia/Qwen4-35B-A3B-FP4-Local"
+            },
+            {
+              "path": "publisher.json",
+              "size_bytes": 465,
+              "sha256": "908f3fffa361d25fd6fc7fe3f9a6045148836a0b10df0a4ebc1226afe9b9ca8f",
+              "revision": "da7b8064d33171cf1f5b274b5172f35cd9bb394d",
+              "repo": "nvidia/Qwen4-35B-A3B-FP4-Local"
+            }
+          ]
+        }
+      ],
+      "hyperflare": {
+        "recipe": {
+          "id": "hyperflare-gb10",
+          "engine": "hyperflare",
+          "package_min_version": "0.7.11",
+          "requires": {
+            "os": [
+              "linux",
+              "windows"
+            ],
+            "arch": [
+              "aarch64"
+            ],
+            "gpu": {
+              "platform": [
+                "gb10"
+              ],
+              "integrated": true
+            },
+            "vram_mb_min": 44000
+          },
+          "args": [],
+          "checkpoint": "qwen4-35b-a3b/hyperflare-gb10"
+        },
+        "checkpoint": {
+          "track": "gb10",
+          "files": 55,
+          "bytes": 60677136917,
+          "manifest_sha256": "cf7eeab6206606408bca8490069584a841d94b0ac54dd1f76689ccc0bf5334f7"
+        },
+        "modalities": [
+          "text"
+        ],
+        "publisher_in_repo": false,
+        "tp2_bytes": 25241915778
+      }
+    },
+    {
+      "id": "qwen3.8-flash-next-fast",
+      "display_name": "Qwen3.8 Flash Next (Fast)",
+      "description": "Frontier-scale mixture-of-experts with multi-token prediction; sees images",
+      "architecture": "qwen4exp",
+      "n_ctx_train": 262144,
+      "full_layers": 12,
+      "recurrent_layers": 36,
+      "per_layer_f16": 2048,
+      "n_vocab": 248320,
+      "moe": true,
+      "quality": 95,
+      "decode_fraction": 0.08,
+      "repo": "nvidia/Qwen3.8-Flash-Next-FP4-Local",
+      "variants": [
+        {
+          "quant": "HyperFlare",
+          "files": [
+            {
+              "path": "model.safetensors",
+              "size_bytes": 22336272,
+              "sha256": "5ce236ecb6b5843835ff9bd740fa3a9c53c27806559589decb70b38db098df23",
+              "revision": "b6a3612f085f4458291cf74f16a2dddf32eedb94",
+              "repo": "nvidia/Qwen3.8-Flash-Next-FP4-Local"
+            },
+            {
+              "path": "publisher.json",
+              "size_bytes": 465,
+              "sha256": "908f3fffa361d25fd6fc7fe3f9a6045148836a0b10df0a4ebc1226afe9b9ca8f",
+              "revision": "da7b8064d33171cf1f5b274b5172f35cd9bb394d",
+              "repo": "nvidia/Qwen4-35B-A3B-FP4-Local"
+            }
+          ]
+        }
+      ],
+      "hyperflare": {
+        "recipe": {
+          "id": "hyperflare-gb10",
+          "engine": "hyperflare",
+          "package_min_version": "0.7.11",
+          "requires": {
+            "os": [
+              "linux",
+              "windows"
+            ],
+            "arch": [
+              "aarch64"
+            ],
+            "gpu": {
+              "platform": [
+                "gb10"
+              ],
+              "integrated": true
+            },
+            "vram_mb_min": 90000
+          },
+          "args": [],
+          "notes": "Run on a 128 GB GB10 system (Windows ARM64, flare 0.7.11, 2026-12-28, concurrency 2): flare picked the gb10-tp1-pool deployment (gb10-tp1 needs 70.78 GiB, more than its default 50% unified-memory budget of 54.83 GiB) and used about 54 GiB: 13.9 GiB model memory, 26.8 GiB embedding tables in RAM, an 11.37 GiB expert pool and a 1.9 GiB KV cache, streaming the other experts from disk; text and image requests answered. The 90,000 MB floor limits the recipe to 128 GB systems.",
+          "checkpoint": "qwen3.8-flash-next/hyperflare-gb10"
+        },
+        "checkpoint": {
+          "track": "gb10",
+          "files": 96,
+          "bytes": 183140455395,
+          "manifest_sha256": "efc935e2f93f63d5fb22ec59c8ef1e38ebd57dca7168c09983e9c2f80c2e6208"
+        },
+        "modalities": [
+          "text",
+          "image"
+        ],
+        "publisher_in_repo": false,
+        "tp2_bytes": 76989717789
+      }
+    }
+  ],
+  "hyperflare": {
+    "platforms": {
+      "gb10": {
+        "vendor": "0x10de",
+        "pci_ids": [
+          "0x2e02",
+          "0x2e03",
+          "0x2e06",
+          "0x2e12",
+          "0x2e13",
+          "0x2e2a",
+          "0x2e3a"
+        ]
+      }
+    },
+    "packages": {
+      "hyperflare": {
+        "version": "0.8.0",
+        "artifacts": [
+          {
+            "os": "windows",
+            "arch": "aarch64",
+            "url": "https://github.com/NVIDIA/hyperflare-inference/releases/download/v0.8.0/flare-windows-arm64.zip",
+            "sha256": "920fbcc687ac8a79f28365d6bcab6a5631d678e42966cabc678d95de1459335e",
+            "archive": "zip",
+            "exe": "flare/flare.exe",
+            "size": 55171851,
+            "exe_sha256": "627fd22cb8b6c4885a5f4b5a180c2ba80536290f870fcac35d96061151ed0324"
+          }
+        ]
+      }
+    },
+    "engines": {
+      "hyperflare": {
+        "package": "hyperflare",
+        "cmd": [
+          "{exe}",
+          "run",
+          "{model_path}/{entry}",
+          "--offline",
+          "--publisher-keys",
+          "{model_path}/publisher.json",
+          "--gpus",
+          "{gpus}",
+          "--trust-store",
+          "{state_dir}/trust.toml",
+          "--host",
+          "127.0.0.1",
+          "--port",
+          "{port}"
+        ],
+        "ready": {
+          "type": "http",
+          "path": "/health",
+          "timeout_s": 120
+        },
+        "notes": "HyperFlare (flare 0.7.11). Runs prepared model cores.",
+        "concurrency_args": [
+          "--max-concurrency",
+          "{value}"
+        ]
+      }
+    }
+  }
+}

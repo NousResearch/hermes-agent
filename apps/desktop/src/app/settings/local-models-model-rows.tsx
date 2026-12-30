@@ -15,6 +15,7 @@ import {
   ejectModel,
   isActiveStatus,
   type LocalModelsActionScope,
+  runQuickstart,
   useLocalModelsActionScope
 } from './local-models-actions'
 import { ListRow, Pill } from './primitives'
@@ -44,8 +45,8 @@ function runningActivation(jobs: readonly LocalRuntimeJob[], modelId: null | str
   )
 }
 
-function activationDisabled(status: LocalModelsStatus, jobs: readonly LocalRuntimeJob[]): boolean {
-  if (!status.runtime_installed && !status.server_running) {
+function activationDisabled(status: LocalModelsStatus, jobs: readonly LocalRuntimeJob[], fast = false): boolean {
+  if (!fast && !status.runtime_installed && !status.server_running) {
     return true
   }
 
@@ -158,7 +159,7 @@ export function CatalogModelRow({ model, status, jobs }: CatalogModelRowProps): 
           <div className="flex items-center justify-end gap-2">
             <ResidencyPills residency={residency} />
 
-            {isActive ? (
+            {isActive && (!model.hyperflare_fast || (status.server_running && (isLoaded || isLoadingNow))) ? (
               <Tip label={copy.activeDetail}>
                 <Pill tone="primary">
                   <Check className="mr-1 size-3" />
@@ -168,8 +169,12 @@ export function CatalogModelRow({ model, status, jobs }: CatalogModelRowProps): 
             ) : (
               <Button
                 className={cn(activating && '[&_svg]:animate-spin')}
-                disabled={activationDisabled(status, jobs)}
-                onClick={() => void activateModel(scope, activateTarget ?? null, model.display_name)}
+                disabled={activationDisabled(status, jobs, !!model.hyperflare_fast)}
+                onClick={() =>
+                  model.hyperflare_fast
+                    ? void runQuickstart(scope, model.id)
+                    : void activateModel(scope, activateTarget ?? null, model.display_name)
+                }
                 size="sm"
               >
                 {activating ? <Loader2 /> : <Check />}
@@ -177,15 +182,20 @@ export function CatalogModelRow({ model, status, jobs }: CatalogModelRowProps): 
               </Button>
             )}
 
-            {isLoaded && <EjectModelButton modelId={activateTarget ?? model.id} />}
+            {isLoaded && !model.hyperflare_fast && <EjectModelButton modelId={activateTarget ?? model.id} />}
 
-            <DeleteModelButton modelId={model.downloaded_model_id ?? model.id} />
+            {(!model.hyperflare_fast || !isActive) && <DeleteModelButton modelId={model.downloaded_model_id ?? model.id} />}
           </div>
+        ) : !model.hyperflare_fast && status.hyperflare_available && !status.runtime_installed && model.fits && !model.needs_engine && !dJob ? (
+          <Button disabled={anyDownloadRunning || jobs.some(j => j.kind === 'model-activate' && j.status === 'running')}
+            onClick={() => void runQuickstart(scope, model.id)} size="sm" variant="outline">
+            <Download />{copy.quickstartAction}
+          </Button>
         ) : dJob ? (
           <LocalModelDownloadActions job={dJob} owner={owner} />
         ) : (
           <Button
-            disabled={!model.fits || anyDownloadRunning || !status.runtime_installed}
+            disabled={!model.fits || anyDownloadRunning || (!model.hyperflare_fast && !status.runtime_installed)}
             onClick={() => void downloadCatalogModel(scope, model)}
             size="sm"
             variant="outline"
@@ -268,8 +278,9 @@ export function CatalogModelRow({ model, status, jobs }: CatalogModelRowProps): 
         </>
       }
       title={
-        <span className="inline-flex items-center gap-2">
+        <span className="inline-flex flex-wrap items-center gap-2">
           {model.display_name}
+          {model.hyperflare_fast && <Pill tone="primary">Beta</Pill>}
 
           {model.recommended &&
             (model.recommended_reason ? (

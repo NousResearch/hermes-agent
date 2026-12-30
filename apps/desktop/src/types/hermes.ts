@@ -1581,6 +1581,8 @@ export interface LocalModelLoadProgress {
 }
 
 export interface LocalModelsStatus {
+  hyperflare_available?: boolean
+  hyperflare_active?: boolean
   enabled: boolean
   tag: string
   configured_tag: string
@@ -1611,6 +1613,8 @@ export interface LocalHardware {
 }
 
 export interface LocalCatalogModel {
+  hyperflare_fast?: boolean
+  needs_engine?: boolean
   id: string
   display_name: string
   description: string

@@ -148,6 +148,27 @@ def test_the_detector_sees_a_bare_bound_limit_recompile(connections: _Connection
     assert not connections.warm_callbacks("SELECT key FROM state_meta WHERE key LIKE +?1")
 
 
+def test_every_registered_statement_is_compiled_once_per_connection(connections: _Connections):
+    statements = _provider_statements()
+    names = {s.name for s in statements}
+    assert set(FTS5_INTERNAL) <= names, f"stale allow-list entries: {set(FTS5_INTERNAL) - names}"
+    recompiled, allowed_misuse, checked = {}, {}, 0
+    for statement in statements:
+        if _NOT_RUN.match(without_comments(statement.sql)):
+            continue
+        checked += 1
+        seen = connections.warm_callbacks(statement.sql)
+        if statement.name in FTS5_INTERNAL:
+            own = [args for args in seen if args[0] in _TABLE_ACTIONS and args[1] not in connections.shadow]
+            if own:
+                allowed_misuse[statement.name] = own[:4]
+        elif seen:
+            recompiled[statement.name] = len(seen)
+    assert checked > 1000
+    assert not allowed_misuse, f"allow-listed statements touching non-shadow tables on re-execution: {allowed_misuse}"
+    assert not recompiled, f"statements compiled again on every execution: {recompiled}"
+
+
 def test_list_prefix_runs_its_cached_statement(store: Any):
     store.state_meta.set("loop:a", "1")
     paths = store.holder().paths

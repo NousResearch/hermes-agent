@@ -34,6 +34,7 @@ The gate's runtime half (no repository statement runs unregistered) lives in ``c
 from __future__ import annotations
 
 import importlib
+import os
 import pkgutil
 import random
 import re
@@ -1019,3 +1020,19 @@ def test_session_db_reads_the_usage_ledger_as_the_legacy_table(contract_backend:
     assert tuple(row) == ("s1", "m", 3, 25, 1.0, 4.0)                      # the buffered row was drained first
     with pytest.raises(sqlite3.OperationalError):
         contract_backend.session_db(scope)._read_all("DELETE FROM sessions")      # read-only
+
+
+def test_replace_and_close_under_reach_the_open_handles(contract_backend: seams.ContractSQLiteV2Backend):
+    scope = profile_scope("profile-a")
+    store: Any = contract_backend.open(scope)
+    _raw_session(store, "s1")
+    holder = store.holder()
+    if os.name != "nt":                                             # Windows refuses to replace a file that is open
+        contract_backend.replace_store(scope)
+        with pytest.raises(StoreFileReplacedError):
+            holder.write(lambda conn: conn.execute("UPDATE sessions SET title = 't' WHERE id = 's1'"))
+    fresh: Any = contract_backend.open(profile_scope("profile-b"))
+    fresh.ready()
+    fresh_holder = fresh.holder()
+    contract_backend.close_store_under(profile_scope("profile-b"))
+    assert fresh_holder.closed

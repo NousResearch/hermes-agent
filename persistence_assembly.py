@@ -17,6 +17,7 @@ import inspect
 import logging
 import queue
 import re
+import sys
 import threading
 import weakref
 from contextlib import contextmanager
@@ -33,6 +34,7 @@ __all__ = [
     "close_all_stores",
     "close_stores_under",
     "close_when_collected",
+    "configured_provider",
     "ensure_collected_reaper",
     "live_stores",
     "open_long_read",
@@ -50,11 +52,21 @@ __all__ = [
     "transcript_write_patience_s",
 ]
 
-_KNOWN_PROVIDERS = ("sqlite",)
+_KNOWN_PROVIDERS = ("sqlite", "sqlite-v2")
+# The sqlite-v2 provider's store registry, when this process loaded the provider: a process that never opened a
+# sqlite-v2 store holds none, and the shutdown and profile-delete sweeps need not import the package to learn it.
+_V2_REGISTRY = "persistence.sqlite_v2._registry"
 
 
 def store_schema_version() -> int | None:
-    """Return the active store backend's integer schema version, or None if unavailable."""
+    """Return the active store backend's integer schema version, or None if unavailable: the version of the provider
+    the current home configures (``configured_provider``), so a sqlite-v2 profile answers sqlite-v2's."""
+    from hermes_constants import get_hermes_home
+
+    if configured_provider(get_hermes_home()) == "sqlite-v2":
+        from persistence.sqlite_v2._ddl import SCHEMA_VERSION as V2_SCHEMA_VERSION
+
+        return int(V2_SCHEMA_VERSION)
     from persistence.sqlite._schema_ddl import SCHEMA_VERSION
 
     return int(SCHEMA_VERSION)
@@ -223,19 +235,7 @@ def _provider_for_home(home: Path) -> str:
 
         section = load_config_readonly().get("persistence")
     else:
-        config_path = home / "config.yaml"
-        # No ``exists()`` pre-check: the read already raises ``FileNotFoundError`` into the ``except`` below,
-        # which means the default provider — one stat instead of two per call on a ~590/min path.
-        from utils import load_yaml_file_readonly
-
-        try:
-            # mtime-cached: the change watcher calls this several times a second across every served home,
-            # and an unchanged profile must not re-parse its YAML each time (#159451).
-            loaded = load_yaml_file_readonly(config_path)
-        except Exception:  # health: allow BLE001 -- an unreadable or missing foreign config means the default
-            loaded = None
-        if isinstance(loaded, dict):
-            section = loaded.get("persistence")
+        section = _foreign_persistence_section(home)
     provider = "sqlite"
     if isinstance(section, dict) and section.get("provider"):
         provider = str(section["provider"])
@@ -244,6 +244,41 @@ def _provider_for_home(home: Path) -> str:
             f"unknown persistence provider {provider!r} for {home} (known: {', '.join(_KNOWN_PROVIDERS)})"
         )
     return provider
+
+
+def _foreign_persistence_section(home: Path) -> Any:
+    """The ``persistence`` section of another home's own ``config.yaml``; None when it has none or cannot be read."""
+    # No ``exists()`` pre-check: the read already raises ``FileNotFoundError`` into the ``except`` below,
+    # which means the default provider — one stat instead of two per call on a ~590/min path.
+    from utils import load_yaml_file_readonly
+
+    try:
+        # mtime-cached: the change watcher calls this several times a second across every served home,
+        # and an unchanged profile must not re-parse its YAML each time (#159451).
+        loaded = load_yaml_file_readonly(home / "config.yaml")
+    except Exception:  # health: allow BLE001 -- an unreadable or missing foreign config means the default
+        return None
+    return loaded.get("persistence") if isinstance(loaded, dict) else None
+
+
+def configured_provider(home: Path) -> str:
+    """The provider ``home`` configures, for a question that opens no store. Unlike ``_provider_for_home`` it never
+    loads the process config, which would create and secure the current home's folders, and it never raises for the
+    setting: an unreadable or unknown one answers ``sqlite``."""
+    from hermes_constants import get_hermes_home, hermes_home_key
+
+    if hermes_home_key(home) == hermes_home_key(get_hermes_home()):
+        from hermes_cli.config import read_raw_config_readonly
+        from hermes_cli.config_backend import user_config_ignored
+        from hermes_cli.config_env_refs import expand_config_refs
+        from hermes_cli.managed_scope import apply_managed_overlay
+
+        user = {} if user_config_ignored() else {"persistence": read_raw_config_readonly().get("persistence")}
+        section = apply_managed_overlay(expand_config_refs(user)).get("persistence")
+    else:
+        section = _foreign_persistence_section(home)
+    named = section.get("provider") if isinstance(section, dict) else None
+    return str(named) if named in _KNOWN_PROVIDERS else "sqlite"
 
 
 def _assemble(provider: str, stores: Mapping[str, Path], *, read_only: bool = False,
@@ -346,7 +381,7 @@ def open_long_read(db: Any, *, patience_s: Optional[float] = None) -> Iterator[A
     the store's file, or ``db`` itself when one is not safe or cannot open.
 
     ``db`` is yielded when it is not a writable ``Persistence``, its store has no file yet or is not a SQLite store, or
-    ``persistence.sqlite.long_read.side_reader`` yields no reader (not WAL, no free side-reader slot or descriptors,
+    the provider's ``long_read.side_reader`` (``persistence.sqlite`` or ``persistence.sqlite_v2``) yields no reader (not WAL, no free side-reader slot or descriptors,
     or the open failed). A closed ``db`` raises ``RuntimeError`` as its own reads do. A failed open is logged at debug
     and is never recorded as the store's init error. ``patience_s`` is the side reader's lock wait (see
     ``open_persistence_reader``). The side reader closes when the block exits."""
@@ -361,10 +396,13 @@ def open_long_read(db: Any, *, patience_s: Optional[float] = None) -> Iterator[A
     except (OSError, ValueError):
         yield db
         return
-    if provider != "sqlite":
+    if provider == "sqlite":
+        from persistence.sqlite.long_read import side_reader
+    elif provider == "sqlite-v2":
+        from persistence.sqlite_v2.long_read import side_reader
+    else:
         yield db
         return
-    from persistence.sqlite.long_read import side_reader
 
     with side_reader(
         path,
@@ -428,7 +466,13 @@ def store_location(scope: ProfileScope) -> Optional[Path]:
 
 
 def storage_health(scope: ProfileScope) -> StorageHealth:
-    """The health latch and readiness probe of ``scope``'s store, answered without opening it."""
+    """The health latch and readiness probe of ``scope``'s store under its configured provider, answered without
+    opening it or loading the process config. A provider that cannot be read (an unreadable or unknown setting)
+    answers through the default one."""
+    if configured_provider(scope.profile_dir) == "sqlite-v2":
+        from persistence.sqlite_v2._registry import V2StorageHealth
+
+        return V2StorageHealth(_state_db(scope))
     from persistence.sqlite.services import SQLiteStorageHealth
 
     return SQLiteStorageHealth(_state_db(scope))
@@ -447,11 +491,18 @@ def live_stores() -> Iterator[list[Persistence]]:
     store as it is held and never opens it again. The handles close when the block exits."""
     from persistence.sqlite import SQLiteBackend, _registry
 
-    with _registry.borrow_live_shared_session_dbs() as holders:
+    v2_registry = sys.modules.get(_V2_REGISTRY)
+    with _registry.borrow_live_shared_session_dbs() as holders, (
+            v2_registry.borrow_live() if v2_registry is not None else _no_holders()) as v2_holders:
         handles = []
-        for holder in holders:
+        lent: list[tuple[Any, Any]] = [(holder, SQLiteBackend) for holder in holders]
+        if v2_holders:
+            from persistence.sqlite_v2 import SQLiteV2Backend
+
+            lent += [(holder, SQLiteV2Backend) for holder in v2_holders]
+        for holder, backend_cls in lent:
             scope = profile_scope(home=Path(holder.db_path).parent)
-            backend = SQLiteBackend.lending(scope.hermes_home_key, holder)
+            backend = backend_cls.lending(scope.hermes_home_key, holder)
             handles.append(Persistence(scope, read_only=False, bind=lambda backend=backend, scope=scope: backend.open(scope),
                                        release=backend.close))
         try:
@@ -461,16 +512,29 @@ def live_stores() -> Iterator[list[Persistence]]:
                 handle.close()
 
 
+@contextmanager
+def _no_holders() -> Iterator[list[Any]]:
+    yield []
+
+
 def close_stores_under(directory: str | Path) -> int:
     """Force-close every store this process holds under ``directory`` (profile delete); returns how many closed. A
     backend that held one acquires it again on its next touch."""
     from persistence.sqlite import _registry
 
-    return _registry.close_all_under(directory)
+    closed = _registry.close_all_under(directory)
+    v2_registry = sys.modules.get(_V2_REGISTRY)
+    if v2_registry is not None:
+        closed += v2_registry.close_all_under(directory)
+    return closed
 
 
 def close_all_stores() -> int:
     """Close every store this process holds, regardless of references (gateway shutdown); returns how many closed."""
     from persistence.sqlite import _registry
 
-    return _registry.close_all()
+    closed = _registry.close_all()
+    v2_registry = sys.modules.get(_V2_REGISTRY)
+    if v2_registry is not None:
+        closed += v2_registry.close_all()
+    return closed

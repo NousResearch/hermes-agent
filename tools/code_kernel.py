@@ -1181,7 +1181,7 @@ def live_output_payload(text: str) -> dict[str, Any]:
     if after:
         shown = captured_stream({"stdout": shown, "stdout_after": after}, "stdout")
         shown += f"\n\n... [OUTPUT TRUNCATED - only the first {_LIVE_OUTPUT_CHARS:,} chars were kept] ...\n"
-    return {"stdout": shown}
+    return {"stdout": shown, "stdout_clipped": bool(after)}
 
 
 def _read_live_output(kernel: SessionKernel) -> str:
@@ -1264,6 +1264,11 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
                 "Cell stdout exceeded the inline cap; head shown. "
                 "Re-run with a narrower output slice for the omitted middle."
             )
+    elif payload.get("stdout_clipped"):  # a killed cell: the text came from its capped live file
+        result["warning"] = f"Only the first {_LIVE_OUTPUT_CHARS:,} chars the cell printed were kept."
+        if path := result.get("stdout_spill_path"):
+            result["stdout_spill_capped"] = True
+            result["warning"] += f" The file at {path} is INCOMPLETE too."
     stale_warning = stale_modules_warning(payload)
     if stale_warning:
         result["warning"] = " ".join(filter(None, [result.get("warning"), stale_warning]))

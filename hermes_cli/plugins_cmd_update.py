@@ -89,7 +89,8 @@ def _reclone_plugin_update(target: Path, source: str, previous_revision: object,
     which also answers the install core's Python question at publication).
     """
     from hermes_cli.plugins_cmd_catalog import RepinConsentRequired, _carry_user_files
-    from hermes_cli.plugins_transaction import consent_turning_on
+    from hermes_cli.plugins_transaction import (
+        _refresh_declared_dependencies, consent_turning_on, refresh_recloned_dependencies)
     candidate = ""
 
     def _before_swap(manifest, tree):
@@ -107,6 +108,12 @@ def _reclone_plugin_update(target: Path, source: str, previous_revision: object,
             consent_turning_on(target, tree, manifest, interactive=interactive)
         return _carry_user_files(target, tree, None)
 
+    def _settle_dependencies(manifest, tree) -> bool:
+        if review is None:
+            return refresh_recloned_dependencies(target, tree, manifest, interactive=interactive)
+        return _refresh_declared_dependencies(target, tree, manifest, interactive=False,
+                                              settle=lambda: review.settle(candidate, manifest, tree))
+
     def _accepted_for_candidate(_result) -> bool:  # known only once the source is cloned
         return force and review is not None and review.covers(candidate)
 
@@ -118,8 +125,7 @@ def _reclone_plugin_update(target: Path, source: str, previous_revision: object,
             scan_decision_cb=scan_decision_cb if review is None else _accepted_for_candidate,
             allow_removed=allow_removed,
             before_swap=_before_swap,
-            assume_deps_consent=(
-                False if review is None else lambda manifest, tree: review.settle(candidate, manifest, tree)),
+            assume_deps_consent=_settle_dependencies,
         )
     except _pc().PluginScanBlocked as exc:
         exc.revision = candidate

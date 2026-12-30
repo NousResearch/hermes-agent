@@ -144,7 +144,7 @@ class _ConsentRefusal(str):
 
 
 def _install_plugin_python_deps(
-    manifest: dict, target: Path, console, *, assume_yes: bool = False
+    manifest: dict, target: Path, console, *, assume_yes: bool = False, node: bool = True
 ) -> tuple[bool, Optional[str]]:
     """Consent gate for plugin python deps (settled 2026-09-02; C13 rework).
 
@@ -159,6 +159,7 @@ def _install_plugin_python_deps(
     Never raises — the caller keeps the plugin installed-but-disabled.
     *assume_yes* is ``--yes-deps``: the user's own non-interactive answer
     to the Python question, so a headless install is not refused (#122134).
+    *node* False skips the Node question (an update's re-clone settles it itself).
     """
     from pm.plugin_declarations import assess_workspace_membership, read_python_declaration
 
@@ -169,30 +170,40 @@ def _install_plugin_python_deps(
         has_python = assessment.needs_member
     except Exception as exc:
         return False, _ConsentRefusal(f"invalid Python dependency declaration: {exc}", "manifest_invalid")
-    has_package_json = (target / "package.json").is_file()
+    has_package_json = node and (target / "package.json").is_file()
     if not has_python and not has_package_json:
         return True, None  # no declared deps at all
 
     # Node sidecar (package.json): the npm ci executor — separate consent
     # question, same try-then-enable posture. Failure never blocks the
     # python path below.
-    node_reason = None
     if has_package_json:
-        console.print(f"\n[bold]{manifest.get('name', 'this plugin')}[/bold] declares Node dependencies (package.json).")
-        node_ok = sys.stdin.isatty() and sys.stdout.isatty() and _ask_yes_no(
-            ("node", manifest.get("name")), "  Install them into the plugin's own node_modules now? [y/N]: ", console)
-        if node_ok:
-            from pm.workspace import install_node_sidecar
-
-            node_reason = install_node_sidecar(target, explicit=True)
-            if node_reason:
-                console.print(f"[yellow]⚠[/yellow] Node deps: {node_reason}")
-        else:
-            console.print("[dim]Skipped Node deps — run `hermes plugins install` again to retry.[/dim]\n")
+        _offer_node_deps(manifest.get("name", "this plugin"), target, console,
+                         retry="run `hermes plugins install` again to retry")
 
     if not has_python:
         return True, None
     return _consent_python_deps(manifest.get("name", "this plugin"), deps, console, assume_yes=assume_yes)
+
+
+def _offer_node_deps(plugin_name: str, target: Path, console, *, retry: str) -> bool:
+    """The Node question every surface asks, then npm in *target* on a yes. True once installed; a no, no
+    terminal or an npm failure prints *retry*, the way to be asked again."""
+    from rich.markup import escape
+
+    console.print(f"\n[bold]{plugin_name}[/bold] declares Node dependencies (package.json).")
+    if not (sys.stdin.isatty() and sys.stdout.isatty() and _ask_yes_no(
+            ("node", plugin_name), "  Install them into the plugin's own node_modules now? [y/N]: ", console)):
+        console.print(f"[dim]Skipped Node deps — {retry}.[/dim]\n")
+        return False
+    from pm.workspace import install_node_sidecar
+
+    reason = install_node_sidecar(target, explicit=True)
+    if reason:
+        # npm's own output may hold brackets; it is never parsed as markup.
+        console.print(f"[yellow]⚠[/yellow] Node deps: {escape(reason)} — {retry}.")
+        return False
+    return True
 
 
 def _consent_python_deps(
@@ -504,7 +515,7 @@ def _install_plugin_core(
     reviewed_scan_findings: tuple = (),
     scan_notes: Optional[list] = None,
     python_deps: bool = True,
-    assume_deps_consent: bool | Callable[[dict, Path], None] = False,
+    assume_deps_consent: bool | Callable[[dict, Path], bool] = False,
     catalog: Optional[dict] = None,
     allow_removed: bool = False,
     before_swap=None,

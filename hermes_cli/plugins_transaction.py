@@ -8,6 +8,9 @@ from pathlib import Path
 from typing import Any
 import shutil
 
+# Install-record field: an update left this plugin's Node packages for `hermes plugins enable` to offer.
+_NODE_DEPS_PENDING = "node_deps_pending"
+
 
 @dataclass(frozen=True)
 class PendingConsent:
@@ -122,15 +125,50 @@ def recover_plugin_publication(project: Path, row: dict, journal: Path) -> None:
     _recover_plugin_publication(project, row, journal)
 
 
+def node_deps_pending(target: Path) -> bool:
+    """Whether an update left the Node packages of the plugin at *target* for enable to offer."""
+    from hermes_cli.plugins_cmd_catalog import _install_record
+
+    return (_install_record(target) or {}).get(_NODE_DEPS_PENDING) is True
+
+
+def record_node_deps(record: dict, *, pending: bool) -> dict:
+    """*record* saying whether the plugin's Node packages wait for enable (absent: nothing waits)."""
+    kept = {key: value for key, value in record.items() if key != _NODE_DEPS_PENDING}
+    return {**kept, _NODE_DEPS_PENDING: True} if pending else kept
+
+
+def _consent_active_replacement(staged: Path, target: Path, *, node: bool = True) -> bool:
+    """Ask for the dependencies of a *staged* tree that will be active; ``PluginOperationError`` on a no,
+    False when it will be inactive. *node* False leaves the Node question to the caller."""
+    from hermes_cli import plugins_cmd
+    from pm.workspace import staged_plugin_active
+
+    if not staged_plugin_active(staged, target):
+        return False
+    consented, reason = plugins_cmd._install_plugin_python_deps(
+        plugins_cmd._read_manifest_for_install(staged), staged, plugins_cmd._console(), node=node)
+    if not consented:
+        outcome = ("Reinstall declined: {}. The installed plugin and active environment are unchanged."
+                   if target.exists() else "Install declined: {}. Nothing was installed.")
+        # The refusal carries its closed class (plugins_cmd_install._ConsentRefusal).
+        from hermes_cli.observability.shared_metrics_fields import tagged_failure_class
+
+        raise plugins_cmd.PluginOperationError(
+            outcome.format(reason), failure_class=tagged_failure_class(reason) or "other")
+    return True
+
+
 def publish_plugin(staged: Path, target: Path, old_metadata: dict, new_metadata: dict,
                    *, target_digest: str | None = None, require_consent: bool = False,
-                   assume_consent: bool | Callable[[dict, Path], None] = False) -> None:
+                   assume_consent: bool | Callable[[dict, Path], bool] = False) -> None:
     """Publish *staged* into *target*. *assume_consent* is consent the caller
     already holds (``--yes-deps``, or a memory-provider migration under
     ``security.allow_lazy_installs``): the active-replacement consent veto is
     skipped, so an unattended install carries that decision instead of being
-    refused non-interactively. A callable settles consent itself on the final
-    ``(manifest, staged)`` and raises to refuse (an update's :class:`ReviewGate`)."""
+    refused non-interactively. A callable (an update's re-clone) settles consent and the Node
+    packages itself on the final ``(manifest, staged)``: it raises to refuse and returns whether
+    the Node packages were left for enable."""
     from pm.client import sync_venv
     from pm.plugin_inputs import StagedUpdate
     from pm.store import tree_digest
@@ -138,22 +176,10 @@ def publish_plugin(staged: Path, target: Path, old_metadata: dict, new_metadata:
     if callable(assume_consent):
         from hermes_cli import plugins_cmd
 
-        assume_consent(plugins_cmd._read_manifest_for_install(staged), staged)
+        pending = assume_consent(plugins_cmd._read_manifest_for_install(staged), staged)
+        new_metadata = {**new_metadata, target.name: record_node_deps(new_metadata[target.name], pending=pending)}
     elif require_consent and not assume_consent:
-        from hermes_cli import plugins_cmd
-        from pm.workspace import staged_plugin_active
-
-        if staged_plugin_active(staged, target):
-            consented, reason = plugins_cmd._install_plugin_python_deps(
-                plugins_cmd._read_manifest_for_install(staged), staged, plugins_cmd._console())
-            if not consented:
-                outcome = ("Reinstall declined: {}. The installed plugin and active environment are unchanged."
-                           if target.exists() else "Install declined: {}. Nothing was installed.")
-                # The refusal carries its closed class (plugins_cmd_install._ConsentRefusal).
-                from hermes_cli.observability.shared_metrics_fields import tagged_failure_class
-
-                raise plugins_cmd.PluginOperationError(
-                    outcome.format(reason), failure_class=tagged_failure_class(reason) or "other")
+        _consent_active_replacement(staged, target)
 
     sync_venv(explicit=True, plugins=StagedUpdate({
         "staged": str(staged.resolve()), "target": str(target.absolute()),
@@ -201,8 +227,9 @@ def _refresh_declared_dependencies(
     interactive: bool,
     assume_deps_consent: bool = False,
     settle: Callable[[], None] | None = None,
-) -> None:
-    """Dependency changes carried by an update clear the same gates as an install.
+) -> bool:
+    """Dependency changes carried by an update clear the same gates as an install. Every question is
+    settled before npm runs. Returns whether the plugin's Node packages were left for enable.
 
     New Python requirements install packages into the shared environment: install and
     reinstall prompt for that, so an update prompts too, and an unattended one (dashboard,
@@ -211,28 +238,74 @@ def _refresh_declared_dependencies(
     refusal/prompt only when the plugin is already active; disabled or inactive installs and an
     inactive plugin turning itself on (for example via ``kind: model-provider``) still require
     consent. *settle* replaces the question for a client that reviews without a terminal: it raises
-    unless the user approved this candidate, before npm runs and again on what is published. Publication
-    replaces the whole tree, so a Node sidecar the user accepted earlier is rebuilt in the staged copy
-    when its package.json/lock moved (custom pulls copy a stale node_modules; catalog re-pins
-    clone without one).
+    unless the user approved this candidate, before npm runs and again on what is published.
     """
+    if settle is None:
+        _ask_about_dependencies(target, staged, manifest, interactive=interactive,
+                                assume_deps_consent=assume_deps_consent)
+        return _rebuild_node_deps(target, staged)
+    settle()
+    left_for_enable = _rebuild_node_deps(target, staged)
+    settle()
+    return left_for_enable
+
+
+def _rebuild_node_deps(target: Path, staged: Path) -> bool:
+    """Publication replaces the whole tree, so a Node sidecar the user accepted earlier is rebuilt in the
+    staged copy when its package.json/lock moved (custom pulls copy a stale node_modules; catalog re-pins
+    and subdirectory re-clones come without one). Only a plugin that is active before and after the update
+    gets that; for any other True says enable has to offer it. Packages an earlier update left stay left,
+    active or not: only a yes at enable installs them."""
     from hermes_cli import plugins_cmd as pc
     from hermes_cli.runtime_state import _bytes
-    from pm.workspace import install_node_sidecar
+    from pm.workspace import install_node_sidecar, staged_plugin_active
 
-    if settle is not None:
-        settle()
-    if (target / "node_modules").is_dir() and (staged / "package.json").is_file() and (
-            not (staged / "node_modules").is_dir()
-            or any(_bytes(target / name) != _bytes(staged / name) for name in ("package.json", "package-lock.json"))):
-        reason = install_node_sidecar(staged, explicit=True)
-        if reason:
-            raise pc.PluginOperationError(
-                f"Node dependencies could not be refreshed: {reason}. "
-                "The installed plugin and active environment are unchanged.")
-    if settle is not None:
-        settle()
-        return
+    if not (staged / "package.json").is_file():
+        return False
+    if node_deps_pending(target):
+        return True
+    if not (target / "node_modules").is_dir() or (
+            (staged / "node_modules").is_dir()
+            and all(_bytes(target / name) == _bytes(staged / name) for name in ("package.json", "package-lock.json"))):
+        return False
+    if not (staged_plugin_active(target, target) and staged_plugin_active(staged, target)):
+        return True
+    reason = install_node_sidecar(staged, explicit=True)
+    if reason:
+        raise pc.PluginOperationError(
+            f"Node dependencies could not be refreshed: {reason}. "
+            "The installed plugin and active environment are unchanged.")
+    return False
+
+
+def refresh_recloned_dependencies(target: Path, staged: Path, manifest: dict, *, interactive: bool) -> bool:
+    """:func:`_refresh_declared_dependencies` for a subdirectory re-clone without a review. An active plugin
+    gets the Python question a reinstall asks, once; a terminal user who never accepted its Node packages is
+    then offered them."""
+    from hermes_cli import plugins_cmd as pc
+    from hermes_cli.plugins_cmd_install import _offer_node_deps
+    from pm.workspace import staged_plugin_active
+
+    consented = False
+
+    def _settle() -> None:
+        nonlocal consented
+        consented = consented or _consent_active_replacement(staged, target, node=False)
+
+    never_accepted = not (target / "node_modules").is_dir() and not node_deps_pending(target)
+    left_for_enable = _refresh_declared_dependencies(target, staged, manifest, interactive=interactive, settle=_settle)
+    if (interactive and never_accepted and (staged / "package.json").is_file()
+            and staged_plugin_active(target, target) and staged_plugin_active(staged, target)):
+        _offer_node_deps(str(manifest.get("name") or target.name), staged, pc._console(),
+                         retry=f"run `hermes plugins update {target.name}` again to retry")
+    return left_for_enable
+
+
+def _ask_about_dependencies(target: Path, staged: Path, manifest: dict, *, interactive: bool,
+                            assume_deps_consent: bool) -> None:
+    """The terminal/unattended questions of an update: new Python packages, or turning the plugin on."""
+    from hermes_cli import plugins_cmd as pc
+
     pending = pending_consent(target, staged, assume_deps_consent=assume_deps_consent)
     if not pending.installs_python:
         consent_turning_on(target, staged, manifest, interactive=interactive)
@@ -390,14 +463,16 @@ def update_plugin(
                                      reviewed=catalog_entry.reviewed_scan_findings if catalog_entry else (),
                                      notes=scan_notes)
             pc._copy_example_files(staged, pc._console())
-            _refresh_declared_dependencies(
+            was_pending = node_deps_pending(target)
+            left_for_enable = _refresh_declared_dependencies(
                 target, staged, manifest, interactive=interactive, assume_deps_consent=assume_deps_consent,
                 settle=None if review is None else lambda: review.settle(candidate, manifest, staged),
             )
             if tree_digest(target) != before:
                 raise pc.PluginOperationError("Plugin files changed while preparing the update; retry.")
             record["revision"] = revision
-            if new_target == target and tree_digest(staged) == before:
+            record = record_node_deps(record, pending=left_for_enable)
+            if new_target == target and tree_digest(staged) == before and left_for_enable == was_pending:
                 return output
             publish_plugin(
                 staged,

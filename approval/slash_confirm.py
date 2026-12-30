@@ -87,23 +87,26 @@ def clear_if_stale(session_key: str, timeout: float = DEFAULT_TIMEOUT_SECONDS) -
 
 
 async def resolve(session_key: str, confirm_id: str, choice: str,
-                  timeout: float = DEFAULT_TIMEOUT_SECONDS) -> Optional[str]:
+                  timeout: float = DEFAULT_TIMEOUT_SECONDS, *,
+                  on_claimed: Optional[Callable[[bool], Awaitable[None]]] = None) -> Optional[str]:
     """Run the pending handler with ``choice`` ("once" / "always" / "cancel").
 
     Returns the handler's output string, or None if the confirm was stale, already resolved,
-    or the confirm_id doesn't match (superseded prompt).
+    or the confirm_id doesn't match (superseded prompt). ``on_claimed`` is awaited before the handler
+    runs, with whether one will: a button card renders the decision there, so a tap that runs nothing
+    is never shown as approved.
     """
     with _lock:
-        entry = _pending.get(session_key)
-        if not entry or entry.get("confirm_id") != confirm_id:
-            return None
-        # Pop before running so duplicate callbacks (button double-click) cannot run it twice.
-        _pending.pop(session_key, None)
-        if _is_stale(entry, timeout):
-            return None
-        handler = entry.get("handler")
+        entry = _pending.get(session_key) or {}
+        handler = None
+        if entry.get("confirm_id") == confirm_id:
+            # Pop before running so duplicate callbacks (button double-click) cannot run it twice.
+            _pending.pop(session_key, None)
+            handler = None if _is_stale(entry, timeout) else entry.get("handler")
         command = entry.get("command", "?")
 
+    if on_claimed:
+        await on_claimed(handler is not None)
     if not handler:
         return None
     try:

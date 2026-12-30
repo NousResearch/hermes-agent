@@ -380,7 +380,10 @@ Once / Always Approve / Cancel for a slash command with an expensive side effect
 answers it with `approval.slash_confirm.resolve(session_key, confirm_id, choice)`, `choice` being
 `"once"`, `"always"` or `"cancel"`. It runs the command's handler at most once and returns the text to
 show, or `None` when the confirm was already answered, superseded by a newer one, or older than five
-minutes. Check the clicker with `slash_confirm_refusal` first. Releases up to 0.23.5 ship the module
+minutes. To redraw the card before the command runs, pass `on_claimed`, an async callback (releases
+after 1.0.6): it gets `True` when the command will run and `False` when nothing will, so an expired card
+is never shown as approved.
+Check the clicker with `slash_confirm_refusal` first. Releases up to 0.23.5 ship the module
 only as `tools.slash_confirm`; both spellings are public, and the old one keeps importing on newer
 releases.
 

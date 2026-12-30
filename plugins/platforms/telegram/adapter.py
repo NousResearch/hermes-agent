@@ -4438,17 +4438,17 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if not self._slash_confirm_state.pop(confirm_id, None):  # a concurrent tap claimed it first
             await answer_callback(query, resolved)
             return
-        label_key = {"once": "slash_confirm.resolved_once", "always": "slash_confirm.resolved_always", "cancel": "slash_confirm.resolved_cancel"}.get(
-            choice, "approval.resolved_generic")
-        user_display = getattr(query.from_user, "first_name", None) or t("platform.telegram.user_fallback")
-        label = t(f"platform.telegram.{label_key}")
-        await answer_callback(query, label[:_TOAST_LIMIT])
-        decided = t("platform.telegram.approval.resolved_by_user", label=label, user=user_display)
-        await edit_keeping_prompt(self, query, decided)
+        async def render(live: bool) -> None:  # after the claim: a tap on a timed-out confirm runs nothing and is not "Approved"
+            label_key = {"once": "slash_confirm.resolved_once", "always": "slash_confirm.resolved_always", "cancel": "slash_confirm.resolved_cancel"}.get(
+                choice, "approval.resolved_generic") if live else "approval.expired"
+            label = t(f"platform.telegram.{label_key}")
+            await answer_callback(query, label[:_TOAST_LIMIT])
+            user_display = getattr(query.from_user, "first_name", None) or t("platform.telegram.user_fallback")
+            await edit_keeping_prompt(self, query, t("platform.telegram.approval." + ("resolved_by_user" if live else "expired_detail"), label=label, user=user_display))
         # The runner stored a handler keyed by session_key; run it and send any returned text as a follow-up.
         try:
             from approval.slash_confirm import resolve as resolve_slash_confirm
-            result_text = await resolve_slash_confirm(session_key, confirm_id, choice)
+            result_text = await resolve_slash_confirm(session_key, confirm_id, choice, on_claimed=render)
             if result_text and query.message:
                 # Inherit the prompt's topic: forums use message_thread_id; private DM-topic lanes need
                 # both the topic id and the prompt reply anchor.

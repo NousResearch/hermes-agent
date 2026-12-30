@@ -318,7 +318,7 @@ async def test_side_question_provider_error_becomes_the_category_reply():
     assert str(error) in await _btw_text(side_effect=error, platform=Platform.WEBHOOK)
 
 
-def _status_error(status: int, message: str, **fields) -> RuntimeError:
+def _status_error(status: int, message: str, /, **fields) -> RuntimeError:
     """Worded as the OpenAI and Anthropic SDKs word a refused request."""
     return RuntimeError(f"Error code: {status} - " + str({"error": {"message": message, **fields}, "user_id": "user_TEST4411"}))
 
@@ -382,10 +382,33 @@ async def test_side_question_says_that_the_balance_is_used_up(error):
     (_status_error(403, "Refused", code="member_spend_cap_exceeded", resets_in_seconds=7200), "resets in ~2h"),
     (_status_error(403, "Workspace monthly budget exceeded", type="permission_error", resets_in_seconds=7200), "resets in ~2h"),
     (_status_error(402, "Usage limit reached. Please try again later."), "rate-limiting"),
+    (_status_error(429, OPENAI_QUOTA, status="RESOURCE_EXHAUSTED"), "rate-limiting"),
+    (_status_error(429, OPENAI_QUOTA, details=[{"retryDelay": "34s"}]), "rate-limiting"),
+    (_status_error(429, OPENAI_QUOTA, retry_after=3600), "rate-limiting"),
+    (_status_error(429, OPENAI_QUOTA, reset_at="Wed, 18 May 2033 03:33:19 GMT"), "rate-limiting"),
+    (_status_error(429, OPENAI_QUOTA, reset_at=1999999999, type="quota"), "rate-limiting"),
+    (_status_error(402, "Usage limit reached, try again in a few minutes"), "rate-limiting"),
+    (_status_error(429, "Insufficient balance, try again in a few minutes"), "rate-limiting"),
+    (_status_error(402, "Daily quota exceeded, your budget reopens. Try again tomorrow."), "rate-limiting"),
+    (_status_error(402, "Quota exceeded, please try again"), "rate-limiting"),
+    (_status_error(402, "Usage limit reached for the current 5-hour window"), "rate-limiting"),
+    (_status_error(402, "Usage limit reached for the current 5h window"), "rate-limiting"),
+    (_status_error(429, f"{OPENAI_QUOTA} Insufficient balance. Wait until midnight UTC."), "rate-limiting"),
+    (_status_error(402, "Daily limit reached. Try again tomorrow."), "rate-limiting"),
+    (_status_error(402, "Requests per min exceeded."), "rate-limiting"),
+    (f"API call failed: 429 RESOURCE_EXHAUSTED. {OPENAI_QUOTA}", "rate-limiting"),
+    (_status_error(402, "Quota exceeded, 3 requests remaining"), "rate-limiting"),
+    (_status_error(400, "You have reached your specified API usage limits. You will regain access on 2033-09-01 at 00:00 UTC."),
+     "rate-limiting"),
+    (_status_error(429, "You have reached your API usage limits. You will regain access on 2033-09-01.",
+                   details={"error_code": "enforced_spend_limit_reached"}), "rate-limiting"),
+    (_status_error(429, f"Rate limit reached for requests per min (RPM). {OPENAI_QUOTA}"), "rate-limiting"),
 ], ids=["retry-named", "window-named", "window-field", "window-field-429", "429-retry", "credit-on-hold", "402-tokens", "deactivated",
         "deactivated-workspace", "plan-without-model", "free-tier", "free-tier-prose", "extra-usage", "permission-quota-code", "permission-denied",
         "reset-at", "resets-at", "minute-window", "spending-limit-window", "monthly-budget-window",
-        "spend-code-window", "spend-cap-window", "permission-budget-window", "later"])
+        "spend-code-window", "spend-cap-window", "permission-budget-window", "later",
+        "google-exhausted", "google-delay", "retry-after-field", "http-date", "reset-at-first", "few-minutes", "429-few-minutes", "tomorrow", "bare-try-again",
+        "named-window", "short-window", "wait-until", "daily-limit", "402-per-min", "google-text", "requests-left", "anthropic-date", "anthropic-cap-date", "per-min"])
 def test_an_error_that_is_not_about_a_spent_balance_keeps_its_reply(error, reply):
     text = _sanitize_gateway_final_response(Platform.TELEGRAM, str(error))
     assert reply in text and "balance" not in text, text
@@ -398,7 +421,24 @@ def test_an_error_that_is_not_about_a_spent_balance_keeps_its_reply(error, reply
     _status_error(429, "Insufficient credits. Top up and retry.", code=429),
     _status_error(429, "Request refused. Do not wait.", code="credit_balance_exhausted"),
     _status_error(429, "Request refused", code="insufficient_credits", resets_at=None),
-], ids=["credits", "no-requests-left", "budget-limit", "429", "billing-code", "empty-reset-field"])
+    _status_error(429, "Insufficient credits, 0 requests remaining"),
+    _status_error(429, "Insufficient credits for this context window", request_id="req_wait123"),
+    _status_error(429, "Insufficient balance. Awaiting payment for periodic billing."),
+    _status_error(429, "Insufficient balance, please try again"),
+    _status_error(429, "Insufficient balance", reset_at=0),
+    _status_error(429, "Insufficient balance", resets_at="2020-01-01T00:00:00Z", retry_after=0),
+    _status_error(429, OPENAI_QUOTA, code="insufficient_quota", retry_after=20),
+    _status_error(429, "You have reached your API usage limits.", type="rate_limit_error",
+                  details={"error_code": "enforced_spend_limit_reached"}),
+    _status_error(429, "Your project has exceeded its monthly spending cap.", status="RESOURCE_EXHAUSTED"),
+    _status_error(429, "Your project has exceeded its monthly spending cap. Please try again later.", retry_after=30),
+    _status_error(429, "Out of funds", status="RESOURCE_EXHAUSTED"),
+    _status_error(429, "Payment required. Please update your payment method and try again."),
+    _status_error(429, "Hard billing limit reached for this key. Increase your limit and retry."),
+    _status_error(429, "Billing hard limit reached. Increase it and try again."),
+], ids=["credits", "no-requests-left", "budget-limit", "429", "billing-code", "empty-reset-field", "429-no-requests-left",
+        "context-window", "awaiting-payment", "429-try-again", "zero-reset", "past-reset", "code-and-short-wait",
+        "anthropic-cap", "google-cap", "google-cap-retry", "exhausted-funds", "payment", "hard-billing-limit", "billing-hard-limit"])
 def test_advice_to_retry_after_paying_is_not_a_reset(error):
     assert "balance or quota is used up" in _sanitize_gateway_final_response(Platform.TELEGRAM, str(error))
 

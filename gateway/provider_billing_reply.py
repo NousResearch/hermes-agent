@@ -3,26 +3,38 @@
 import re
 
 from agent.error_classifier import (
-    _403_404_WALL_PATTERNS, _BILLING_ERROR_CODES, _BILLING_PATTERNS, _FREE_TIER_REFUSAL_PATTERNS,
-    _PERMISSION_REFUSAL_TYPES, _RATE_LIMIT_PATTERNS, _USAGE_LIMIT_PATTERNS, _USAGE_LIMIT_TRANSIENT_SIGNALS,
-    _XAI_SPENDING_LIMIT_ERROR_CODE)
+    _403_404_WALL_PATTERNS, _BILLING_ERROR_CODES, _BILLING_PATTERNS, _DETAIL_WALL_CODES, _FREE_TIER_REFUSAL_PATTERNS,
+    _LONG_QUOTA_WINDOW_PATTERNS, _PERMISSION_REFUSAL_TYPES, _RATE_LIMIT_PATTERNS, _RESOURCE_EXHAUSTED_PATTERNS,
+    _USAGE_LIMIT_PATTERNS, _XAI_SPENDING_LIMIT_ERROR_CODE)
+from agent.google_quota_errors import _SPENDING_CAP
 from agent.i18n import t
-from agent.provider_error_resets import names_spent_minute_window
-from agent.retry_utils import reset_delay_from_message
+from agent.provider_error_resets import body_reset, names_spent_minute_window
+from agent.retry_utils import parse_retry_after_seconds, reset_delay_from_message
 
 _STATUS_402_RE = re.compile(r"\b(?:http|code|status)\W{0,3}402\b")
 _STATUS_403_RE = re.compile(r"\b(?:http|code|status)\W{0,3}403\b")
 _PERMISSION_TYPE_RE = re.compile(rf"""['"]type['"]\s*:\s*['"](?:{"|".join(sorted(_PERMISSION_REFUSAL_TYPES))})['"]""")
 _CODE_OR_TYPE_FIELD_RE = re.compile(r"""['"](?:code|type)['"]\s*:\s*['"][^'"]*['"]""")
-_RESET_AT_FIELD_RE = re.compile(r"""\bresets?_at['"]?\s*[:=]\s*['"]?\d""")
+# Structured reset fields as the SDKs print them; ``retryDelay`` is Google's ("34s").
+_RESET_AT_FIELD_RE = re.compile(r"""\bresets?_at['"]?\s*[:=]\s*['"]?([\d.]+\b(?![-:])|[^'"}]+)""")
+_RETRY_FIELD_RE = re.compile(r"""\b(?:retry_after|retrydelay)['"]?\s*[:=]\s*['"]?([\d.]+)""")
 # Refusals that topping up does not lift, whatever the status or code next to them says.
 _NOT_A_SPENT_BALANCE = (
     *_FREE_TIER_REFUSAL_PATTERNS, "not supported on the free tier", "deactivated", "plan does not include", "out of extra usage")
-_SPENT_CODES = tuple(_BILLING_ERROR_CODES)
+# Google's spending cap comes without a code; its sentence is as decisive as one.
+_SPENT_CODES = (
+    *_BILLING_ERROR_CODES, *(code for code, wall in _DETAIL_WALL_CODES.items() if wall == "monthly_cap"), _SPENDING_CAP)
 _SPENT_BALANCE = (*_BILLING_PATTERNS, *_SPENT_CODES, "spending limit", "monthly budget")
-_LIMITS = (*_USAGE_LIMIT_PATTERNS, *_RATE_LIMIT_PATTERNS, "rate-limited", "429")
-# Without the bare "try again" and "retry": after "add credits and" they do not say that a wait helps.
-_WAIT_HELPS = (*(s for s in _USAGE_LIMIT_TRANSIENT_SIGNALS if s not in ("try again", "retry")), "try again later", "retry later")
+_LIMITS = (
+    *_USAGE_LIMIT_PATTERNS, *_RATE_LIMIT_PATTERNS, *_LONG_QUOTA_WINDOW_PATTERNS, "requests per min", "rate-limited", "429")
+# Whole phrases, since "context window" or "0 requests remaining" do not say that a wait helps.
+_WAIT_HELPS_RE = re.compile(
+    r"\b(?:try again|retry) (?:later|shortly|soon|tomorrow|in (?:an?|few|some|several)\b)|\bplease wait\b|\bwait (?:\d|an? |until )"
+    r"|\b(?:resets?|rests?) (?:at|in|after|until)\b|(?<!not )\bavailable (?:again|in)\b|\bper (?:min|minute|second)\b"
+    r"|\b[1-9]\d* requests remaining|(?<!context )\bwindow\b|\bperiodic (?:usage|quota|limit)")
+# A bare "try again" helps only where the text does not ask for money: it may mean "after you paid".
+_BARE_RETRY_RE = re.compile(r"\b(?:try again|retry)\b")
+_ASKS_FOR_MONEY = ("credit", "balance", "funds", "budget", "spending", "top up", "upgrade", "payment", "billing limit", "hard limit")
 
 
 def _permission_refusal(msg: str) -> bool:
@@ -40,12 +52,26 @@ def _about_billing(msg: str) -> bool:
     return bool(_STATUS_402_RE.search(msg)) or any(p in msg for p in _SPENT_BALANCE)
 
 
+def _names_reset(msg: str) -> bool:
+    # Upper case again: an ISO instant's "z" is only read as "Z".
+    return bool(reset_delay_from_message(msg) or names_spent_minute_window(msg) or "will regain access on" in msg
+                or any(body_reset({"reset_at": at.upper()}) for at in _RESET_AT_FIELD_RE.findall(msg)))
+
+
 def _limit_reopens(msg: str) -> bool:
     """Whether the error is a limit that a wait clears: it names its reset, or it is a limit without a billing
     code and says to wait."""
-    if reset_delay_from_message(msg) or _RESET_AT_FIELD_RE.search(msg) or names_spent_minute_window(msg):
+    if _names_reset(msg):
         return True
-    return any(p in msg for p in _LIMITS) and any(p in msg for p in _WAIT_HELPS) and not any(c in msg for c in _SPENT_CODES)
+    if any(c in msg for c in _SPENT_CODES):
+        return False
+    if any(map(parse_retry_after_seconds, _RETRY_FIELD_RE.findall(msg))):
+        return True
+    limit = any(p in msg for p in _LIMITS)
+    if limit and _WAIT_HELPS_RE.search(msg):
+        return True
+    exhausted = "429" in msg and any(p in msg for p in _RESOURCE_EXHAUSTED_PATTERNS)
+    return bool(exhausted or limit and _BARE_RETRY_RE.search(msg)) and not any(p in msg for p in _ASKS_FOR_MONEY)
 
 
 def billing_limit_reopens(text: str) -> bool:

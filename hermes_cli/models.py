@@ -1954,7 +1954,9 @@ def _normalized_cache_slug(provider: Optional[str]) -> str:
     return requested if requested == "ollama" else (normalize_provider(provider) or (provider or ""))
 
 
-def _model_requires_account_discovery(provider: Optional[str], model: str) -> bool:
+def _model_requires_account_discovery(provider: Optional[str], model: str, base_url: str = "") -> bool:
+    """Whether only a verified account listing may advertise *model*. *base_url* is the selected
+    route's endpoint when the caller knows it (a picker row); otherwise the discovery endpoint."""
     from hermes_cli.codex_models import codex_model_requires_account_discovery
     slug = _normalized_cache_slug(provider)
     if slug == "openai-codex":
@@ -1967,7 +1969,7 @@ def _model_requires_account_discovery(provider: Optional[str], model: str) -> bo
         return False
     from hermes_cli.providers import is_official_openai_host
 
-    return is_official_openai_host(_openai_discovery_base_url(slug))
+    return is_official_openai_host(base_url.strip() or _openai_discovery_base_url(slug))
 
 
 def cached_provider_model_ids(

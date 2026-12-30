@@ -2,7 +2,7 @@ import { KeyboardSensor, PointerSensor, useSensor, useSensors } from '@dnd-kit/c
 import { sortableKeyboardCoordinates } from '@dnd-kit/sortable'
 import { useStore } from '@nanostores/react'
 import type * as React from 'react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'react-router'
 
 import { PlatformAvatar } from '@/app/messaging/platform-icon'
@@ -415,6 +415,10 @@ export function ChatSidebar({
   // Drag-resized section heights. SectionSash writes these CSS variables onto
   // the list directly mid-drag; the store only changes on release.
   const sectionListRef = useRef<HTMLDivElement>(null)
+  const sectionDomId = useId()
+  const pinnedDomId = `${sectionDomId}pinned`
+  const sessionsDomId = `${sectionDomId}sessions`
+  const bottomDomId = `${sectionDomId}bottom`
   const pinnedHeight = useStore($paneHeightOverride(SIDEBAR_PINNED_SECTION_ID))
   const sessionsHeight = useStore($paneHeightOverride(SIDEBAR_SESSIONS_SECTION_ID))
   const bottomHeight = useStore($paneHeightOverride(SIDEBAR_BOTTOM_SECTION_ID))
@@ -1737,6 +1741,7 @@ export function ChatSidebar({
                     pinnedSessions.length > 0 &&
                     cn(SHRINK_TO_FIT, 'overflow-hidden compact:overflow-visible')
                 )}
+                rootId={pinnedDomId}
                 sectionId="pinned"
                 sessions={pinnedSessions}
                 showProfileTags={showAllProfiles}
@@ -1746,7 +1751,12 @@ export function ChatSidebar({
 
             {!trimmedQuery && inProject && projectLoadFailed && <SidebarLoadErrorState onRetry={retryProject} />}
             {!trimmedQuery && sessionsOpen && pinsOpen && pinnedSessions.length > 0 && (
-              <SectionSash containerRef={sectionListRef} edge="pinned-seam" label={s.resize.pinnedBoundary} />
+              <SectionSash
+                containerRef={sectionListRef}
+                controls={`${pinnedDomId} ${sessionsDomId}`}
+                edge="pinned-seam"
+                label={s.resize.pinnedBoundary}
+              />
             )}
             {!trimmedQuery && (
               <SidebarSessionsSection
@@ -1941,6 +1951,7 @@ export function ChatSidebar({
                     : 'flex-1',
                   !recentsVirtualizes && 'compact:min-h-0 compact:flex-none compact:overflow-visible'
                 )}
+                rootId={sessionsDomId}
                 sectionId="sessions"
                 sessions={displayAgentSessions}
                 sortable={!showAllProfiles && agentSessions.length > 1}
@@ -1948,7 +1959,12 @@ export function ChatSidebar({
             )}
             {sessionsBottomSash && (
               <>
-                <SectionSash containerRef={sectionListRef} edge="bottom-seam" label={s.resize.sessionsBottom} />
+                <SectionSash
+                  containerRef={sectionListRef}
+                  controls={`${sessionsDomId} ${bottomDomId}`}
+                  edge="bottom-seam"
+                  label={s.resize.sessionsBottom}
+                />
                 {sessionsLoadMore && <div className="flex shrink-0 flex-col">{sessionsLoadMore}</div>}
               </>
             )}
@@ -1961,6 +1977,7 @@ export function ChatSidebar({
                   bottomHeight !== undefined && SHRINK_TO_FIT
                 )}
                 data-sidebar-section="bottom"
+                id={bottomDomId}
               >
                 {messagingGroups.map(group => {
                   const visible = messagingVisible[group.sourceId] ?? NON_SESSION_INITIAL_ROWS

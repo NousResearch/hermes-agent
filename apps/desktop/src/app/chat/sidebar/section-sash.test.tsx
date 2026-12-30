@@ -26,9 +26,9 @@ function SectionList() {
       <div data-sidebar-section="pinned">
         <div data-sidebar="group-content" data-testid="pinned" />
       </div>
-      <SectionSash containerRef={ref} edge="pinned-seam" label={PINNED_LABEL} />
+      <SectionSash containerRef={ref} controls="pinned sessions" edge="pinned-seam" label={PINNED_LABEL} />
       <div data-sidebar-section="sessions" data-testid="sessions" />
-      <SectionSash containerRef={ref} edge="bottom-seam" label={BOTTOM_LABEL} />
+      <SectionSash containerRef={ref} controls="sessions bottom" edge="bottom-seam" label={BOTTOM_LABEL} />
       <div data-sidebar-section="bottom" data-testid="bottom" />
     </div>
   )

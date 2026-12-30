@@ -23,7 +23,7 @@ import {
   $sessionsLoading
 } from '@/store/session'
 import { makeSessionInfo } from '@/test/session-info'
-import type { CronJob } from '@/types/hermes'
+import type { CronJob } from '@/types/cron'
 
 import { SIDEBAR_BOTTOM_SECTION_ID, SIDEBAR_PINNED_SECTION_ID, SIDEBAR_SESSIONS_SECTION_ID } from './section-resize'
 import { BOTTOM_H_VAR, PINNED_H_VAR, SESSIONS_H_VAR } from './section-sash'
@@ -194,6 +194,22 @@ describe('ChatSidebar section resizing', () => {
 
     expect(Boolean(seam(PINNED_SEAM))).toBe(pinned)
     expect(Boolean(seam(BOTTOM_SEAM))).toBe(bottom)
+  })
+
+  it('points each seam at the two sections it trades height between', () => {
+    const { container } = renderSidebar()
+
+    for (const [label, sections] of [
+      [PINNED_SEAM, ['pinned', 'sessions']],
+      [BOTTOM_SEAM, ['sessions', 'bottom']]
+    ] as const) {
+      const controlled = seam(label)!
+        .getAttribute('aria-controls')!
+        .split(' ')
+        .map(id => container.ownerDocument.getElementById(id)?.getAttribute('data-sidebar-section'))
+
+      expect(controlled).toEqual(sections)
+    }
   })
 
   it('drops both seams while searching', () => {

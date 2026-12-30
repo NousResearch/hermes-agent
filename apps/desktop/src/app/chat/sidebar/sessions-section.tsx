@@ -135,6 +135,8 @@ interface SidebarSessionsSectionProps {
   pinned: boolean
   /** Marks the root as `data-sidebar-section` so a SectionSash can measure it. */
   sectionId?: string
+  /** DOM id of the root, for a SectionSash's aria-controls. */
+  rootId?: string
   rootClassName?: string
   contentClassName?: string
   emptyState: React.ReactNode
@@ -231,6 +233,7 @@ export function SidebarSessionsSection({
   onNewSessionSplit,
   pinned,
   sectionId,
+  rootId,
   rootClassName,
   contentClassName,
   emptyState,
@@ -648,6 +651,7 @@ export function SidebarSessionsSection({
     <SidebarGroup
       className={cn(rootClassName, DROP_TARGET_RING)}
       data-sidebar-section={sectionId}
+      id={rootId}
       {...sessionDropTargetProps(pinned)}
     >
       <SidebarSectionHeader

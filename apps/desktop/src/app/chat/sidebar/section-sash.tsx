@@ -52,6 +52,8 @@ const SEAMS: Record<SectionSashEdge, SeamSpec> = {
 interface SectionSashProps {
   /** The sidebar's section list; it carries the height CSS variables. */
   containerRef: RefObject<HTMLDivElement | null>
+  /** Space-separated DOM ids of the two sections this seam trades height between. */
+  controls: string
   edge: SectionSashEdge
   label: string
 }
@@ -91,7 +93,7 @@ function commit(seam: SeamSpec, heights: SeamHeights) {
  * and must not re-render per pointer frame — and persists once on release.
  * Double-click returns every section to its natural size.
  */
-export function SectionSash({ containerRef, edge, label }: SectionSashProps) {
+export function SectionSash({ containerRef, controls, edge, label }: SectionSashProps) {
   const [dragging, setDragging] = useState(false)
   // The separator's value for assistive tech, read from layout on focus and
   // after every commit; never per pointer frame.
@@ -186,6 +188,7 @@ export function SectionSash({ containerRef, edge, label }: SectionSashProps) {
     // into one scroll, where per-section heights don't apply.
     <div className="relative h-0 shrink-0 compact:hidden">
       <div
+        aria-controls={controls}
         aria-label={label}
         aria-orientation="horizontal"
         aria-valuemax={range ? Math.round(range.max) : undefined}

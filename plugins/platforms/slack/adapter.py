@@ -6254,7 +6254,7 @@ class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackVaultCo
             await ack(response_type="ephemeral", text=t("platform.slack.slash.running", command=slash))
         await self._handle_slash_command(command)
 
-    async def _handle_slash_command(self, command: dict, *, metadata: Optional[dict[str, Any]] = None) -> Optional[MessageEvent]:
+    async def _handle_slash_command(self, command: dict) -> Optional[MessageEvent]:
         """Slash commands: native ``/<command> [args]`` for every COMMAND_REGISTRY entry, or
         ``/hermes <subcommand> [args]``; other text after ``/hermes`` is a regular message."""
         user_id = command.get("user_id", "")
@@ -6286,7 +6286,7 @@ class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackVaultCo
         event = MessageEvent(
             text=text,
             message_type=(MessageType.COMMAND if text.startswith("/") else MessageType.TEXT),
-            source=source, raw_message=command, metadata=metadata or {},
+            source=source, raw_message=command,
             channel_prompt=self._channel_prompt_with_identity(channel_id, team_id),
             # Bound skills load only when a session starts; "/hermes <question>" can start one.
             auto_skill=resolve_channel_skills(self.config.extra, channel_id, None))

@@ -7,7 +7,7 @@ import pytest
 
 from gateway.config import PlatformConfig
 from hermes_cli.slack_cli import _build_full_manifest
-from gateway.stop_processes import STOP_ONLY_THREAD, runs_a_stop_may_end
+from gateway.stop_processes import runs_a_stop_may_end
 from tests.gateway.test_slack import SlackAdapter
 
 
@@ -44,6 +44,7 @@ async def test_native_stop_acts_as_stop_in_its_thread_for_authorized_users_only(
     assert stop.text == "/stop" and stop.get_command() == "stop"
     assert (stop.source.chat_id, stop.source.thread_id, stop.source.user_id, stop.source.scope_id) == (
         "C1", "1700.0001", "U1", "T1")
+    assert stop.raw_message["stop_only_thread"] == "1700.0001"
     if accepted:
         client.agents_sessions_setStatus.assert_any_await(channel_id="C1", thread_ts="1700.0001", status="active")
     else:  # the turn is still running, so Slack must not show it as finished
@@ -57,11 +58,11 @@ def test_a_pressed_stop_leaves_the_turn_answering_another_thread():
     runner = SimpleNamespace(_peek_session_state=lambda key: SimpleNamespace(turn=turn))
     runs = [("agent:main:slack:dm:D1", "dm", "")]
 
-    def reach(**metadata):
-        return runs_a_stop_may_end(runner, SimpleNamespace(metadata=metadata), runs)
+    def reach(**payload):
+        return runs_a_stop_may_end(runner, SimpleNamespace(raw_message={"command": "/stop", **payload}), runs)
     assert reach() == runs
-    assert reach(**{STOP_ONLY_THREAD: "1700.0005"}) == runs
-    assert reach(**{STOP_ONLY_THREAD: "1700.0001"}) == []
+    assert reach(stop_only_thread="1700.0005") == runs
+    assert reach(stop_only_thread="1700.0001") == []
 
 
 def test_agent_manifest_subscribes_to_native_stop():

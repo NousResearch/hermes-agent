@@ -17,6 +17,8 @@ from datetime import datetime
 from agent.i18n import t
 from wcwidth import wcswidth
 
+from hermes_cli.accessibility import spinner_frame
+
 logger = logging.getLogger(__name__)
 
 _SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
@@ -431,7 +433,7 @@ def top_rule_fragments(cli) -> list:
     busy = getattr(cli, "_agent_running", False) or getattr(cli, "_command_running", False)
     left: list = []
     if busy:
-        frame = _SPIN[int(time.monotonic() * 10) % len(_SPIN)]
+        frame = spinner_frame(_SPIN)
         left = [(rule, "── "), (accent, frame + " "), ("", activity_text(cli))]
         # Classic's spinner suffix: turn time and the streamed-token count (``↓ 547 tok``).
         for extra in (_turn_elapsed(cli), cli._spinner_token_flow()):

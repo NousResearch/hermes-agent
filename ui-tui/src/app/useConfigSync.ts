@@ -3,6 +3,7 @@ import type { ReloadMcpResult } from '@hermes/shared/gateway-events'
 import type { ConfigFullResponse, ConfigMtimeResponse } from '@hermes/shared/gateway-types'
 import { useEffect, useRef } from 'react'
 
+import { resolveReducedMotion } from '../config/env.js'
 import { DEFAULT_PASTE_COLLAPSE_CHARS, DEFAULT_PASTE_COLLAPSE_LINES } from '../config/limits.js'
 import { resolveDetailsMode, resolveSections } from '../domain/details.js'
 import type { GatewayClient } from '../gatewayClient.js'
@@ -376,6 +377,7 @@ export const applyDisplay = (
     mouseTracking: normalizeMouseTracking(d),
     pasteCollapseLines: _pasteCollapseLinesFromConfig(cfg),
     pasteCollapseChars: _pasteCollapseCharsFromConfig(cfg),
+    reducedMotion: resolveReducedMotion(d.reduced_motion),
     sections: resolveSections(d.sections),
     showReasoning: !!d.show_reasoning,
     statusBar: normalizeStatusBar(d.tui_statusbar),

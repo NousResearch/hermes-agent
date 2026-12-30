@@ -730,9 +730,11 @@ class CLIStreamMixin:
         return t("cli.stream.processing_command")
 
     def _command_spinner_frame(self) -> str:
-        """Return the current spinner frame for slow slash commands."""
+        """Return the current spinner frame for slow slash commands (static under reduced motion)."""
         from cli import _COMMAND_SPINNER_FRAMES
-        return _COMMAND_SPINNER_FRAMES[int(time.monotonic() * 10) % len(_COMMAND_SPINNER_FRAMES)]
+        from hermes_cli.accessibility import spinner_frame
+
+        return spinner_frame(_COMMAND_SPINNER_FRAMES)
 
     @contextmanager
     def _busy_command(self, status: str, *, blocks_input: bool = True):

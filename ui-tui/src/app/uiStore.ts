@@ -1,6 +1,6 @@
 import { atom, computed } from 'nanostores'
 
-import { MOUSE_TRACKING } from '../config/env.js'
+import { MOUSE_TRACKING, resolveReducedMotion } from '../config/env.js'
 import { DEFAULT_PASTE_COLLAPSE_CHARS, DEFAULT_PASTE_COLLAPSE_LINES } from '../config/limits.js'
 import { ZERO } from '../domain/usage.js'
 import { t } from '../i18n/runtime.js'
@@ -30,6 +30,7 @@ const buildUiState = (): UiState => ({
   notice: null,
   pasteCollapseLines: DEFAULT_PASTE_COLLAPSE_LINES,
   pasteCollapseChars: DEFAULT_PASTE_COLLAPSE_CHARS,
+  reducedMotion: resolveReducedMotion(),
   sections: {},
   sessionTitle: '',
   showReasoning: false,

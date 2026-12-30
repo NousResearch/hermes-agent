@@ -82,6 +82,8 @@ _GIT_CLEAN_FORCE = r'-(?:[^-\se]*f|-f(?:o(?:r(?:c(?:e)?)?)?)?\b)'
 _GIT_CLEAN_EXCLUDE = r'(?:-[^-\sef]*e|--e[a-z]*+)'
 # One argument; a redirection's `&`/`|` (`2>&1`, `&>`, `>|`) stays in it, as in _GIT_PUSH_ARGS.
 _GIT_ARG = rf'(?:{_GIT_WORD}|(?<=[<>])&|(?<![<>])&(?=>)|(?<=>)\|)++'
+# Redirections, which the shell takes out of the arguments (`-e 2>&1 PATTERN`, `-e > log PATTERN`).
+_GIT_REDIRECTS = rf'(?>[^\S\n]+(?:\d++|&)?[<>]++[&|]?+[^\S\n]*+{_GIT_ARG})*+'
 
 
 def _git_args_then(flag: str, valued: str = r'(?!)') -> str:
@@ -90,7 +92,7 @@ def _git_args_then(flag: str, valued: str = r'(?!)') -> str:
     is atomic and stops at one ending in `git`, whose own search covers the rest, so a long or repeated
     run is scanned once; an operand that itself ends in `git` (`origin/foo.git --hard`) is missed by design.
     An option matching *valued* takes the next word as its value, whatever that word looks like."""
-    return rf'(?>(?=[<>&]){_GIT_ARG})?+(?>[^\S\n]+(?:{valued}[^\S\n]+{_GIT_ARG}|(?!{flag}|--\s){_GIT_ARG}))*+[^\S\n]+{flag}'
+    return rf'(?>(?=[<>&]){_GIT_ARG})?+(?>[^\S\n]+(?:{valued}{_GIT_REDIRECTS}[^\S\n]+{_GIT_ARG}|(?!{flag}|--\s){_GIT_ARG}))*+[^\S\n]+{flag}'
 
 
 def _join_escaped_word_chars(command: str) -> str:

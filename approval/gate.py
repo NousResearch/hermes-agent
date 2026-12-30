@@ -1608,8 +1608,8 @@ def _run_approval_gate(
     Unattended deny text is ``ctx.block_message(subject, noun, advice)`` unless the caller passes
     an explicit ``*_deny_message`` (the file-tool write gates word their own). ``pattern_keys``
     (default ``[pattern_key]``) are what a session/always answer persists. ``require_human`` (an
-    explicit ``approvals.tools: ask`` rule): neither yolo / mode=off nor an unattended approve-mode
-    answers it, nor an automated callback marked ``_is_auto_approve``; only a person does, else it blocks.
+    ``approvals.tools: ask`` rule, a plugin's mandatory approval): neither yolo / mode=off nor an unattended
+    approve-mode answers it, nor an automated callback marked ``_is_auto_approve``; only a person, else it blocks.
     ``once_only`` offers neither session nor always. ``preview(display_target)`` -> ``(prompt text, file_diff)``.
     """
     # Hardline blocks are the caller's job BEFORE this gate, so yolo here only skips the recoverable approval layer.
@@ -1739,7 +1739,7 @@ def check_dangerous_command(command: str, env_type: str,
 
 
 def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", approval_callback=None,
-                          effect=None) -> dict:
+                          effect=None, approval_policy: str = "", args: Optional[dict] = None) -> dict:
     """Escalate an arbitrary tool call to the human-approval gate.
 
     Entry point for a plugin ``pre_tool_call`` hook returning ``{"action": "approve", ...}``:
@@ -1754,12 +1754,21 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
     its arguments: the card shows it, and its fingerprint joins the rule key, so a session or
     always grant covers only the same operation, recipients and account; one with no recipients read or no
     account known is one call at a time (``Effect.reusable``), and one whose account changed grants nothing.
+
+    ``approval_policy="mandatory"`` asks a person about this one call, whatever yolo, ``approvals.mode``,
+    an unattended approve-mode or an earlier grant says, and shows them ``args``; nothing is persisted.
     """
     description = reason or f"Plugin requires approval for {tool_name}"
     if not rule_key:
         rule_key = f"{tool_name}:{hashlib.sha256(description.encode('utf-8')).hexdigest()[:12]}"
     grant_key = f"{rule_key}#{effect.fingerprint()}" if effect is not None else rule_key
     subject = f"Tool '{tool_name}' requires approval ({description})"
+    display_target, mandatory = f"<{tool_name}> (plugin approval rule)", approval_policy == "mandatory"
+    if mandatory:
+        from approval.tool_policy import _display_invocation  # health: allow PLC0415 -- it imports this module
+        display_target = _display_invocation(tool_name, args)
+    elif approval_policy:
+        return _blocked("BLOCKED: unknown tool approval policy", pattern_key=rule_key, description=description)
     # A plugin escalates when a person has to decide, so the unattended block offers neither another
     # route nor the approvals.<ctx>_mode: approve switch the agent could flip itself; it points at the
     # user (#132507). ``rule_key`` is read after the derivation above: the identity ``pattern_key`` carries.
@@ -1772,14 +1781,15 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
         # Namespaced so plugin-rule approvals share the allowlist machinery without ever colliding with a real
         # command pattern key; the display target is a synthetic label for the display/allowlist layer.
         pattern_key=f"plugin_rule:{grant_key}", description=description,
-        display_target=f"<{tool_name}> (plugin approval rule)", approval_callback=approval_callback, subject=subject,
+        display_target=display_target, approval_callback=approval_callback, subject=subject,
         single_query_deny_message=plugin_deny(_SINGLE_QUERY_CTX.clause),
         cron_deny_message=plugin_deny(_CRON_CTX.clause),
         unattended_deny_message=plugin_deny(_unattended_clause()),
         autoapprove_log_prefix=f"plugin-escalated tool call '{tool_name}' in non-interactive non-gateway context",
         no_human_block_message=(f"BLOCKED: {subject} but no interactive user or gateway is present "
                                 "to approve it. A plugin flagged this action for human confirmation."),
-        effect=effect, once_only=effect is not None and not effect.reusable, fail_closed_when_no_human=True,
+        effect=effect, once_only=mandatory or (effect is not None and not effect.reusable),
+        require_human=mandatory, fail_closed_when_no_human=True,
     )
 
 

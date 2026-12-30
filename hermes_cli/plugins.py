@@ -11,6 +11,7 @@ and an ``__init__.py`` exposing ``register(ctx)``. Plugins register callbacks fo
 from __future__ import annotations
 
 import asyncio
+import copy
 import importlib.metadata
 import json
 import logging
@@ -21,7 +22,7 @@ import sys
 import threading
 import types
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Set, Tuple, Union
@@ -1391,6 +1392,9 @@ def fire_pre_command_hook(
 
 _thread_tool_whitelist = threading.local()
 
+# ``approval_policy`` values a ``pre_tool_call`` approve directive may carry; plugins feature-detect here.
+VALID_TOOL_APPROVAL_POLICIES = frozenset({"mandatory"})
+
 
 @dataclass(frozen=True)
 class _PreToolCallDirective:
@@ -1398,6 +1402,7 @@ class _PreToolCallDirective:
     message: Optional[str] = None
     rule_key: Optional[str] = None
     modified_args: Optional[dict[str, Any]] = None
+    approval_policy: str = ""
 
 
 def set_thread_tool_whitelist(
@@ -1421,8 +1426,9 @@ def _get_pre_tool_call_directive_details(
     the tool result) or ``{"action": "approve", "message", "rule_key"?}`` (escalate ANY tool to the
     human-approval gate; ``rule_key`` picks the ``[a]lways`` allowlist grain). Precedence is
     ``block`` > ``approve`` > none, not registration order: any plugin's valid veto wins over an
-    earlier plugin's request for human confirmation (#87420); among approves the first valid one
-    wins. Irrelevant returns are ignored."""
+    earlier plugin's request for human confirmation (#87420); among approves the first ``mandatory``
+    one wins, else the first valid one. An approve with an unknown ``approval_policy`` blocks: the
+    plugin asked for more than this host can promise. Irrelevant returns are ignored."""
     allowed = getattr(_thread_tool_whitelist, "allowed", None)
     if allowed is not None and tool_name not in allowed:
         fmt = getattr(_thread_tool_whitelist, "fmt", "Tool '{tool_name}' denied")
@@ -1434,7 +1440,8 @@ def _get_pre_tool_call_directive_details(
         api_request_id=api_request_id, middleware_trace=list(middleware_trace or []), conversation_id=conversation_id,
     )
     modified_args: Optional[dict[str, Any]] = None
-    first_approve: Optional[tuple[Optional[str], Optional[str]]] = None  # (message, rule_key)
+    chosen: Optional[_PreToolCallDirective] = None
+    unknown_policy = False
     for result in hook_results:
         if not isinstance(result, dict):
             continue
@@ -1458,12 +1465,19 @@ def _get_pre_tool_call_directive_details(
         if action == "block":
             return _PreToolCallDirective(action="block", message=message, modified_args=modified_args)
         # approve is held back until the whole list has been scanned for a veto.
-        if first_approve is None:
+        policy = result.get("approval_policy") or ""
+        if not isinstance(policy, str) or policy and policy not in VALID_TOOL_APPROVAL_POLICIES:
+            unknown_policy = True
+        elif chosen is None or policy and not chosen.approval_policy:
             rule_key = result.get("rule_key")
-            first_approve = (message, (rule_key.strip() or None) if isinstance(rule_key, str) else None)
-    if first_approve is not None:
-        return _PreToolCallDirective(action="approve", message=first_approve[0], rule_key=first_approve[1],
+            chosen = _PreToolCallDirective(
+                action="approve", message=message, approval_policy=policy,
+                rule_key=(rule_key.strip() or None) if isinstance(rule_key, str) else None)
+    if unknown_policy:
+        return _PreToolCallDirective(action="block", message="BLOCKED: unknown tool approval policy",
                                      modified_args=modified_args)
+    if chosen is not None:
+        return replace(chosen, modified_args=modified_args)
     return _PreToolCallDirective(modified_args=modified_args)
 
 
@@ -1520,9 +1534,12 @@ def _resolve_block_from_details(
             approval_tokens = set_current_observability_context(
                 turn_id=turn_id, tool_call_id=tool_call_id, session_id=session_id, tool_name=tool_name)
         effect = _connector_effect(tool_name, details, args)
+        policy: dict[str, Any] = {}
+        if details.approval_policy:
+            policy = {"approval_policy": details.approval_policy, "args": details.modified_args}
         try:
             result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name,
-                                           effect=effect)
+                                           effect=effect, **policy)
         finally:
             if approval_tokens is not None:
                 with suppress(Exception):
@@ -1546,6 +1563,13 @@ def _dispatch_pre_tool_call_hooks(
     """Invoke ``pre_tool_call`` hooks once; return ``(block_message, modified_args)`` — the resolved
     block/approve message (``None`` to proceed) and merged ``modify`` args (``None`` if none)."""
     details = _get_pre_tool_call_directive_details(tool_name, args, **hook_kwargs)
+    if details.approval_policy:
+        # The person answers for these exact arguments, so the call gets the copy the card showed.
+        try:
+            details = replace(details, modified_args=copy.deepcopy(
+                details.modified_args if details.modified_args is not None else args or {}))
+        except Exception:  # health: allow BLE001 -- a caller treats a raise here as "no veto"
+            return (f"BLOCKED: arguments of {tool_name} could not be fixed for approval", None)
     block_msg = _resolve_block_from_details(
         details, tool_name, args=args,
         **{k: hook_kwargs.get(k, "") for k in ("turn_id", "tool_call_id", "session_id")})

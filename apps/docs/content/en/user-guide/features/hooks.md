@@ -587,6 +587,16 @@ return {"action": "approve", "message": "Why approval is required", "rule_key": 
 
 Precedence is `block` > `approve` > no directive, regardless of registration order: any plugin's valid `block` wins over an earlier plugin's `approve`, and among `approve` directives the first valid one wins (Python plugins are registered first, then shell hooks). `block` requires a non-empty `message` and short-circuits the tool with that text as the error returned to the model. `approve` escalates the call to the existing human-approval gate; `message` and `rule_key` are optional, and denial, timeout, or gate error fails closed. Other return values are ignored, so existing observer-only callbacks keep working unchanged.
 
+**Return value — require a fresh human answer:**
+
+```python
+return {"action": "approve", "approval_policy": "mandatory", "message": "Why a person must decide"}
+```
+
+An ordinary `approve` is a request to the approval layer, so `--yolo`, `approvals.mode: off`, an unattended approve mode or an earlier "session" / "always" answer can satisfy it. With `approval_policy: "mandatory"` only a person can: the prompt shows the redacted arguments of this call, offers only once or deny, and saves nothing. With no person present, or on timeout, denial or a delivery failure, the call is blocked. The call receives the same arguments the prompt was built from. A `block` from any plugin still wins, and a mandatory approve wins over an ordinary one.
+
+An unknown `approval_policy` blocks the call. Hosts older than this policy ignore the key, so check `"mandatory" in getattr(hermes_cli.plugins, "VALID_TOOL_APPROVAL_POLICIES", ())` first and return `block` when it is missing.
+
 **Return value — rewrite the tool's arguments:**
 
 ```python
@@ -2181,6 +2191,8 @@ The same field is included by the shared outbound-webhook payload builder.
 // Escalate a pre_tool_call to the human-approval gate (Hermes-only; `message` and `rule_key`
 // are optional). Claude-Code's `{"decision": "approve"}` means auto-allow and is NOT mapped here:
 {"action": "approve", "message": "Why approval is required", "rule_key": "optional:scope"}
+// The same, answered by a person every time (see pre_tool_call above):
+{"action": "approve", "approval_policy": "mandatory", "message": "Why a person must decide"}
 
 // Inject context for pre_llm_call:
 {"context": "Today is Friday, 2026-04-17"}

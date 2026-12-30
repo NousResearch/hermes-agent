@@ -45,7 +45,7 @@ _STRIP_MSG_KEYS = (
     "platform_message_id", "message_id", "api_content", "anthropic_content_blocks", "bedrock_content_blocks",
     MESSAGE_UID, DATA_USE,
 )
-RESPONSES_TOOL_CALL_FIELDS = frozenset({"call_id", "response_item_id", "_codex_output_index"})
+RESPONSES_TOOL_CALL_FIELDS = frozenset({"call_id", "response_item_id", "_codex_output_index", "_responses_namespace"})
 
 
 def _rename_tool_search_bridge_for_xai(tools: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, str]]:

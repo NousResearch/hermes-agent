@@ -222,7 +222,7 @@ function SystemStatusSection() {
                     <span className="truncate font-medium capitalize">{name}</span>
                     <span className="flex shrink-0 items-center gap-1.5 text-[length:var(--portal-type-micro-size)] text-(--ui-text-secondary)">
                       <StatusDot tone={platformStatusTone({ state: platform.state })} />
-                      {platform.state.replace(/_/g, ' ')}
+                      {platform.state ? platform.state.replace(/_/g, ' ') : t.messaging.unknown}
                     </span>
                   </li>
                 ))}

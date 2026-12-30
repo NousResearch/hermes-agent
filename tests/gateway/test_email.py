@@ -615,7 +615,7 @@ class TestFetchNewMessages(unittest.TestCase):
         mock_imap.uid.side_effect = uid_handler
 
         with patch("imaplib.IMAP4_SSL", return_value=mock_imap):
-            results = adapter._fetch_new_messages(lambda _c: True)
+            results, _fetched = adapter._fetch_new_messages(lambda _c: True)
 
         # Only UID 3 should be fetched (1 and 2 already seen)
         self.assertEqual(len(results), 1)
@@ -714,9 +714,10 @@ class TestPollLoop(unittest.TestCase):
             asyncio.run(adapter._check_inbox())
 
         self.assertEqual([message["message_id"] for message in dispatched], ["<trusted@example.com>"])
-        self.assertNotIn((b"9", "(RFC822)"), fetch_specs)
-        self.assertNotIn((b"11", "(RFC822)"), fetch_specs)
-        self.assertIn((b"10", "(RFC822)"), fetch_specs)
+        # Full body is fetched with BODY.PEEK[] (seen-write happens post-dispatch), and only for accepted mail.
+        self.assertNotIn((b"9", "(BODY.PEEK[])"), fetch_specs)
+        self.assertNotIn((b"11", "(BODY.PEEK[])"), fetch_specs)
+        self.assertIn((b"10", "(BODY.PEEK[])"), fetch_specs)
         header_specs = [spec for _, spec in fetch_specs if "BODY.PEEK[HEADER.FIELDS" in spec]
         self.assertEqual(len(header_specs), 3)
         self.assertTrue(all(f"<0.{_MAX_PREAUTH_HEADER_BYTES + 1}>" in spec for spec in header_specs))
@@ -824,7 +825,7 @@ class TestPollLoop(unittest.TestCase):
         mock_imap.uid.side_effect = uid_handler
 
         with patch("imaplib.IMAP4_SSL", return_value=mock_imap):
-            results = adapter._fetch_new_messages(lambda _c: True)
+            results, _fetched = adapter._fetch_new_messages(lambda _c: True)
 
         self.assertEqual(len(results), 1)
         self.assertIn(b"1", adapter._seen_uids)     # fetched → seen
@@ -863,7 +864,7 @@ class TestPollLoop(unittest.TestCase):
             "plugins.platforms.email.adapter.EmailAdapter._parse_fetched_message",
             side_effect=[ValueError("unparseable"), {"subject": "good"}],
         ):
-            results = adapter._fetch_new_messages(lambda _c: True)
+            results, _fetched = adapter._fetch_new_messages(lambda _c: True)
 
         # Poison message consumed (seen, skipped); good message survived.
         self.assertEqual(len(results), 1)
@@ -934,6 +935,107 @@ class TestReconnectSeenUidsRestore(unittest.TestCase):
         self.assertEqual(adapter._seen_uids, {b"4", b"5"})
         import asyncio
         asyncio.run(adapter.disconnect())
+
+
+class TestTrimSeenUidsNeverReDispatches(unittest.TestCase):
+    """Regression for the Greptile P1 on #163907: once the seen-write moved to
+    post-dispatch (BODY.PEEK + _mark_uids_seen), the 2000-entry seen-UID cap
+    must never evict a UID the server still reports UNSEEN — an evicted unread
+    UID comes back in every later poll's UNSEEN search and is re-dispatched,
+    forever."""
+
+    def _make_adapter(self):
+        from gateway.config import PlatformConfig
+        with patch.dict(os.environ, {
+            "EMAIL_ADDRESS": "hermes@test.com",
+            "EMAIL_PASSWORD": "secret",
+            "EMAIL_IMAP_HOST": "imap.test.com",
+            "EMAIL_SMTP_HOST": "smtp.test.com",
+        }):
+            from plugins.platforms.email.adapter import EmailAdapter
+            adapter = EmailAdapter(PlatformConfig(enabled=True))
+        return adapter
+
+    def test_trim_keeps_uids_the_server_still_reports_unseen(self):
+        """A dispatched UID whose post-dispatch seen-write failed (still UNSEEN
+        on the server) survives the trim; seen-on-server UIDs are evicted."""
+        adapter = self._make_adapter()
+        adapter._seen_uids = {str(i).encode() for i in range(1, 2002)}  # 2001 entries
+        adapter._trim_seen_uids({b"1"})
+        self.assertIn(b"1", adapter._seen_uids)      # UNSEEN on the server → never evicted
+        self.assertNotIn(b"2", adapter._seen_uids)   # seen on the server → evicted
+        self.assertLessEqual(len(adapter._seen_uids), adapter._seen_uids_max)
+
+    def test_trim_evicts_nothing_while_every_uid_is_still_unseen(self):
+        """A failing seen-write can only grow the set, never cause re-delivery."""
+        adapter = self._make_adapter()
+        adapter._seen_uids = {str(i).encode() for i in range(1, 2002)}
+        adapter._trim_seen_uids(set(adapter._seen_uids))
+        self.assertEqual(len(adapter._seen_uids), 2001)
+
+    def test_mark_uid_consumed_does_not_evict_other_unseen_uids(self):
+        """The trim inside _mark_uid_consumed protects the whole poll's UNSEEN
+        set, not just the rejected UID."""
+        adapter = self._make_adapter()
+        adapter._seen_uids = {str(i).encode() for i in range(1, 2002)}  # b"1" dispatched-but-unseen
+        mock_imap = MagicMock()
+        mock_imap.uid.return_value = ("OK", [b""])
+        adapter._mark_uid_consumed(mock_imap, b"3000", {b"1", b"3000"})
+        self.assertIn(b"1", adapter._seen_uids)      # other UNSEEN UID never evicted
+        self.assertIn(b"3000", adapter._seen_uids)   # rejected UID remembered
+        store_calls = [c.args for c in mock_imap.uid.call_args_list if c.args and c.args[0] == "store"]
+        self.assertEqual(store_calls, [("store", b"3000", "+FLAGS.SILENT", r"(\Seen)")])
+
+    def test_dispatched_unseen_uid_survives_trim_across_polls(self):
+        """End to end: with the seen-set over the cap, a dispatched message
+        whose seen-write failed is skipped — not re-fetched — by every later
+        poll, including after the trim evicted 1001 old entries."""
+        adapter = self._make_adapter()
+        adapter._seen_uids = {str(i).encode() for i in range(1, 2002)}
+        # Server state: b"2".."b2001" acknowledged \Seen; b"1" was dispatched but
+        # its post-dispatch seen-write failed, so it is still UNSEEN there;
+        # b"2002" just arrived.
+        server_seen = {str(i).encode() for i in range(2, 2002)}
+        new_email = MIMEText("fresh body", "plain", "utf-8")
+        new_email["From"] = "sender@test.com"
+        new_email["Subject"] = "new mail"
+        new_email["Message-ID"] = "<fresh@test.com>"
+        headers = b"From: sender@test.com\r\nSubject: new mail\r\nMessage-ID: <fresh@test.com>\r\n\r\n"
+        body_fetches = []
+
+        mock_imap = MagicMock()
+
+        def uid_handler(command, *args):
+            if command == "search":
+                unseen = [u for u in (b"1", b"2002") if u not in server_seen]
+                return ("OK", [b" ".join(unseen)])
+            if command == "fetch":
+                uid, spec = args
+                if "BODY.PEEK[HEADER.FIELDS" in spec:
+                    return ("OK", [(uid, headers)])
+                if uid == b"2002":
+                    body_fetches.append(uid)
+                    return ("OK", [(uid, new_email.as_bytes())])
+                return ("NO", [])
+            return ("NO", [])
+
+        mock_imap.uid.side_effect = uid_handler
+
+        with patch("imaplib.IMAP4_SSL", return_value=mock_imap):
+            first = adapter._fetch_new_messages(lambda _c: True)
+            # The caller dispatched `first`; the post-dispatch seen-write then
+            # failed, so b"2002" is still UNSEEN on the server for poll 2.
+            second = adapter._fetch_new_messages(lambda _c: True)
+
+        self.assertEqual([m["uid"] for m in first[0]], [b"2002"])
+        self.assertEqual(first[1], [b"2002"])       # the caller's seen-pass would acknowledge exactly this UID
+        self.assertEqual(second, ([], []))
+        self.assertEqual(body_fetches, [b"2002"])  # fetched exactly once — never re-dispatched
+        # The trim ran (the set was over the cap) and evicted only seen-on-server UIDs.
+        self.assertNotIn(b"2", adapter._seen_uids)
+        self.assertIn(b"1", adapter._seen_uids)
+        self.assertIn(b"2002", adapter._seen_uids)
+        self.assertLessEqual(len(adapter._seen_uids), adapter._seen_uids_max)
 
 
 class TestSendEmailStandalone(unittest.TestCase):
@@ -1048,7 +1150,7 @@ class TestImapConnectionCleanup(unittest.TestCase):
         mock_imap.uid.side_effect = uid_handler
 
         with patch("imaplib.IMAP4_SSL", return_value=mock_imap):
-            results = adapter._fetch_new_messages(lambda _c: True)
+            results, _fetched = adapter._fetch_new_messages(lambda _c: True)
 
         self.assertEqual(results, [])
         mock_imap.logout.assert_called_once()

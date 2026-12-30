@@ -764,10 +764,18 @@ class EmailAdapter(BasePlatformAdapter):
             # Delivery already happened; a flag-write failure must not read as a lost message.
             logger.warning("[Email] Post-dispatch seen-mark batch failed: %s", exc)
 
-    def _mark_uid_consumed(self, imap: imaplib.IMAP4, uid: Any) -> None:
-        """Remember a rejected UID and mark it seen without fetching its MIME body."""
+    def _mark_uid_consumed(self, imap: imaplib.IMAP4, uid: Any, protect: Optional[set] = None) -> None:
+        """Remember a rejected UID and mark it seen without fetching its MIME body.
+
+        ``protect`` carries the poll's UNSEEN set so the trim below cannot evict
+        OTHER UIDs the server still reports UNSEEN — a dispatched message whose
+        post-dispatch seen-write failed is exactly such a UID, and evicting it
+        would re-fetch and re-dispatch it (Greptile P1 on #163907). The rejected
+        *uid* itself is protected unconditionally (it is UNSEEN until the store
+        below succeeds).
+        """
         self._seen_uids.add(uid)
-        self._trim_seen_uids({uid})
+        self._trim_seen_uids({uid, *(protect or ())})
         status, _ = imap.uid("store", uid, "+FLAGS.SILENT", r"(\Seen)")
         if status != "OK":
             logger.warning("[Email] Could not mark rejected UID %s seen", uid)
@@ -794,7 +802,7 @@ class EmailAdapter(BasePlatformAdapter):
                     raw_headers = _imap_payload(header_data)
                     if raw_headers is None or len(raw_headers) > _MAX_PREAUTH_HEADER_BYTES:
                         logger.warning("[Email] Unusable pre-authorization headers for UID %s, skipping", uid)
-                        self._mark_uid_consumed(imap, uid)
+                        self._mark_uid_consumed(imap, uid, unseen_now)
                         continue
                     try:
                         candidate = self._parse_fetched_headers(uid, raw_headers)
@@ -803,7 +811,7 @@ class EmailAdapter(BasePlatformAdapter):
                         logger.error("[Email] Failed to authorize message UID %s, skipping: %s", uid, auth_exc)
                         accepted = False
                     if not accepted:
-                        self._mark_uid_consumed(imap, uid)
+                        self._mark_uid_consumed(imap, uid, unseen_now)
                         continue
                     # BODY.PEEK[] rather than RFC822: an RFC822 fetch implicitly sets \Seen
                     # at read time, so mail that was fetched but never delivered (dispatch

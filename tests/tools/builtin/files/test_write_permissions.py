@@ -145,6 +145,23 @@ def test_a_file_someone_else_owns_is_written_where_its_final_folder_allows_it(ro
         assert _files(root) == before and foreign.exists()
 
 
+@not_root
+@pytest.mark.parametrize("tool", ["write", "replace", "patch"])
+def test_someone_elses_read_only_file_can_be_edited_twice(root, someone_elses, tool):
+    """The replacement is this user's, but kept the other owner's 0444, so the second edit was refused."""
+    foreign = _foreign(root, someone_elses)
+    if tool == "patch":
+        assert _patch(_update("shared/foreign.txt", "old", "mid"), _update("shared/foreign.txt", "mid", "new")) is None
+    else:
+        _j(read_file_tool(str(foreign), task_id="perm"))
+        for old, new in (("old", "mid"), ("mid", "new")):
+            result = _j(write_file_tool(str(foreign), new + "\n", task_id="perm") if tool == "write" else
+                        patch_tool(path=str(foreign), old_string=old, new_string=new, task_id="perm"))
+            assert not result.get("error"), result
+    assert foreign.read_text(encoding="utf-8") == "new\n"
+    assert stat.S_IMODE(foreign.stat().st_mode) == 0o644
+
+
 _THROUGH_A_CHANGED_LINK = {
     "edit": [_move("a/link", "b/link"), _update("b/link")],
     "edited-before-the-move": [_update("a/link", "old", "mid"), _move("a/link", "b/link"), _update("b/link", "mid")],

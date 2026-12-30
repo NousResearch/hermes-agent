@@ -143,7 +143,10 @@ def atomic_write(path: str, data: bytes) -> Optional[str]:
     try:
         os.makedirs(parent, exist_ok=True)
         try:
-            mode: Optional[int] = stat.S_IMODE(os.stat(target).st_mode)
+            st = os.stat(target)
+            mode: Optional[int] = stat.S_IMODE(st.st_mode)
+            if st.st_uid != os.geteuid():  # windows-footgun: ok (this writer runs on POSIX only)
+                mode |= stat.S_IWUSR  # the replacement is this user's own, and they never marked it read-only
         except FileNotFoundError:
             mode = None
         if refusal := write_refusal(target):

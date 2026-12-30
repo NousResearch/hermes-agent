@@ -48,7 +48,7 @@ export function withOpenedSetup(
   provider: MemoryProviderInfo,
   config: MemoryProviderConfig | null,
 ): MemoryProviderInfo {
-  if (!isNotActiveYet(provider)) return provider;
+  if (!provider.not_loaded) return provider;
   return { ...provider, setup: config?.name === provider.name ? config.setup : undefined };
 }
 

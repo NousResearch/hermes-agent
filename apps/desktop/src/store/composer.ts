@@ -307,6 +307,7 @@ export const rotateFreshDraftKey = (): string => {
   persistString(FRESH_DRAFT_STORAGE_KEY, key)
   // The restored text stays with the new chat that got it; the next one starts without the notice.
   $restoredDraftNotice.set(null)
+  heldGoneDraftsDue = true
 
   return key
 }
@@ -326,6 +327,8 @@ export const draftKey = (scope: string | null | undefined) => scope?.trim() || f
 /** Inline "Restored your unsent message" notice for the fresh draft (see
  *  `adoptGoneSessionDraft`). `null` = nothing to show. */
 export interface RestoredDraftNotice {
+  /** The agent the text was written for (`agentKey`), when the announcement named one. */
+  agent?: string
   /** The dead stored-session key the text came from. */
   fromKey: string
   /** The text as restored — Undo only applies while the draft still equals it. */
@@ -709,33 +712,60 @@ export function adoptNewSessionDraft(toKey: string | null | undefined): boolean 
  * the source key is cleared by the move, so re-opening the dead id later
  * finds nothing to restore.
  */
-let announcedGoneSessionDraftKey: string | null = null
+let announcedGoneSessionDraft: { agent?: string; key: string } | null = null
 
-export function announceGoneSessionDraft(fromKey: string | null | undefined): void {
-  announcedGoneSessionDraftKey = fromKey?.trim() || null
+/** Only a new chat the user opens offers a held draft: at boot the agent behind the fresh draft can still change. */
+let heldGoneDraftsDue = false
+
+/** `agent` is the gone chat's own agent (`agentKey`). */
+export function announceGoneSessionDraft(fromKey: string | null | undefined, agent?: string): void {
+  const key = fromKey?.trim()
+  announcedGoneSessionDraft = key ? { agent, key } : null
+}
+
+// Text of a gone chat waits here for the next new chat with ITS agent. A fresh-draft key, so the
+// dead-session prune keeps it; persisted with the other drafts, so it outlives a restart.
+const heldGoneDraftPrefix = (agent: string): string => `${NEW_SESSION_DRAFT_KEY}:gone:${encodeURIComponent(agent)}:`
+
+const holdGoneDraft = (agent: string, deadKey: string, fromKey: string | null): boolean =>
+  migrateSessionDraft(fromKey, heldGoneDraftPrefix(agent) + encodeURIComponent(deadKey))
+
+/** The gone chat whose text the open new chat with `agent` may show, and where that text is stashed. */
+function takeGoneDraftSource(agent?: string): { agent?: string; from: string; key: string } | null {
+  const announced = announcedGoneSessionDraft
+  const heldDue = heldGoneDraftsDue
+  announcedGoneSessionDraft = null
+  heldGoneDraftsDue = false
+
+  if (announced?.agent && announced.agent !== agent) {
+    holdGoneDraft(announced.agent, announced.key, announced.key)
+  } else if (announced && takeSessionDraft(announced.key).text.trim()) {
+    return { ...announced, from: announced.key }
+  }
+
+  const prefix = agent && heldDue ? heldGoneDraftPrefix(agent) : null
+  const from = prefix && [...draftsBySession.keys()].find(key => key.startsWith(prefix))
+
+  return prefix && from ? { agent, from, key: decodeURIComponent(from.slice(prefix.length)) } : null
 }
 
 /**
- * Consume the announcement when a composer enters the fresh-draft scope.
- * Moves the dead key's draft into the `__new__` bucket and publishes the
- * notice. Declines (no notice) when nothing was announced, the key holds no
+ * Consume the announcement when a composer enters the fresh-draft scope of a
+ * new chat with `agent`. Moves the dead key's draft into the `__new__` bucket
+ * and publishes the notice. Text written for another agent is held for a new
+ * chat with that agent instead: Enter here would send it to the wrong one.
+ * Declines (no notice) when nothing was announced or held, the key holds no
  * text, or the user is already composing a new chat — never clobber what
  * they are typing. Keyed on the announcement, not on the composer observing
  * an id → fresh transition: the composer can remount across the drop (a
  * loading route mounts no composer), so the dead scope may never have been
  * this instance's previous scope.
  */
-export function adoptGoneSessionDraft(): boolean {
-  const announced = announcedGoneSessionDraftKey
-  announcedGoneSessionDraftKey = null
+export function adoptGoneSessionDraft(agent?: string): boolean {
+  const gone = takeGoneDraftSource(agent)
+  const source = gone && draftsBySession.get(gone.from)
 
-  if (!announced) {
-    return false
-  }
-
-  const source = draftsBySession.get(draftKey(announced))
-
-  if (!source?.text.trim()) {
+  if (!gone || !source?.text.trim()) {
     return false
   }
 
@@ -747,10 +777,24 @@ export function adoptGoneSessionDraft(): boolean {
 
   const { attachments, text } = source
   stashSessionDraft(null, text, attachments)
-  clearSessionDraft(announced)
-  $restoredDraftNotice.set({ fromKey: announced, text })
+  clearSessionDraft(gone.from)
+  $restoredDraftNotice.set({ agent: gone.agent, fromKey: gone.key, text })
 
   return true
+}
+
+/** The open new chat now belongs to `agent`: untouched restored text written for another agent goes
+ *  back to waiting for its own. Returns whether the fresh draft was emptied (the caller repaints). */
+export function releaseRestoredDraft(agent: string, liveText: string): boolean {
+  const notice = $restoredDraftNotice.get()
+
+  if (!notice?.agent || notice.agent === agent || liveText !== notice.text) {
+    return false
+  }
+
+  $restoredDraftNotice.set(null)
+
+  return holdGoneDraft(notice.agent, notice.fromKey, null)
 }
 
 export function dismissRestoredDraftNotice(): void {

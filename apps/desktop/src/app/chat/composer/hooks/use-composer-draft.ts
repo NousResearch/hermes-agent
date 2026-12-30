@@ -1,5 +1,6 @@
 import { useAui, useAuiState, useComposerRuntime } from '@assistant-ui/react'
 import { SLASH_COMMAND_RE } from '@hermes/shared'
+import { useStore } from '@nanostores/react'
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { isElementInHiddenPane } from '@/components/pane-shell/pane-visibility'
@@ -19,6 +20,7 @@ import {
   mainComposerScope,
   newSessionDraftAnnouncedFor,
   onComposerDraftSyncRequest,
+  releaseRestoredDraft,
   reloadPersistedDrafts,
   savedDraftAt,
   stashSessionDraft,
@@ -37,6 +39,7 @@ import { isBrowsingHistory } from '@/store/composer-input-history'
 import { adoptInterruptedSend, type InterruptedSendHandlers, restoreInterruptedSend } from '@/store/composer-outbox'
 import { $composerPopout } from '@/store/composer-popout'
 import { migrateQueuedPrompts } from '@/store/composer-queue'
+import { $newChatAgentKey, newChatAgentKey } from '@/store/new-chat-agent'
 import { notify } from '@/store/notifications'
 import { clearReplyTarget, replyTargetFor, setReplyTarget } from '@/store/reply-target'
 import { $portalShell } from '@/store/shell-variant'
@@ -819,7 +822,7 @@ export function useComposerDraft({
       // unmounted one's — so move it into the fresh draft when the gone
       // verdict announced it. No announcement, no-op. Never an `else` of the
       // forward handoff: a composer mounting on the fresh key passes both.
-      adoptGoneSessionDraft()
+      adoptGoneSessionDraft(newChatAgentKey())
     }
 
     draftScopeRef.current = activeQueueSessionKey
@@ -944,6 +947,18 @@ export function useComposerDraft({
       }
     }
   }, [activeQueueSessionKey]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Restored text belongs to the agent it was written for: when the open new chat is
+  // re-pointed at another one, untouched text leaves the box and waits for its own.
+  const newChatAgent = useStore($newChatAgentKey)
+
+  useLayoutEffect(() => {
+    const scope = draftScopeRef.current
+
+    if ((!scope || isFreshDraftScope(scope)) && releaseRestoredDraft(newChatAgent, syncDraftFromEditor())) {
+      loadIntoComposer('', [])
+    }
+  }, [newChatAgent]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // The HUD handoff's two verbs. Entering HUD mode flushes this editor's text
   // into the shared stash so the HUD's composer boots with it; leaving repaints

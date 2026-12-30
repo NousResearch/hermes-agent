@@ -1,7 +1,11 @@
 import { announceGoneSessionDraft } from '@/store/composer'
+import { activeGatewayConnectionId } from '@/store/gateway'
 import { $gatewaySwitching } from '@/store/gateway-switch'
+import { agentKey } from '@/store/new-chat-agent'
 import { $activeGatewayProfile, $gatewaySwapTarget, normalizeProfileKey } from '@/store/profile'
 import { setResumeFailedSessionId } from '@/store/session'
+import type { SessionOwnerRoute } from '@/store/session-request-router'
+import type { SessionInfo } from '@/types/hermes'
 
 import { sessionCreatedThisRun } from './created-this-run'
 import { listedByGateway } from './listed-by-gateway'
@@ -10,12 +14,29 @@ import { goneSessionVerdict } from './utils'
 interface GoneResumeRecovery {
   isCurrent: () => boolean
   onDraft: () => void
-  sessionProfile?: string | null
+  /** The chat's agent as its link, or a remembered open, names it. */
+  ownerRoute?: SessionOwnerRoute
+  stored?: SessionInfo
   storedSessionId: string
 }
 
 /** Resolve the existing session-404 recovery ladder after the history fallback fails. */
-export async function recoverGoneResume({ isCurrent, onDraft, sessionProfile, storedSessionId }: GoneResumeRecovery) {
+export async function recoverGoneResume({
+  isCurrent,
+  onDraft,
+  ownerRoute,
+  stored,
+  storedSessionId
+}: GoneResumeRecovery) {
+  const sessionProfile = stored?.profile
+  // With no owner on record, the agent this window asked is the one that answered "gone".
+  const agent = agentKey(
+    ownerRoute ?? {
+      connectionId: stored?.connection_id || activeGatewayConnectionId(),
+      profile: sessionProfile || $activeGatewayProfile.get()
+    }
+  )
+
   // A 404 is only trustworthy from the backend that owns the session. A
   // cross-profile open races the gateway swap (#88540); re-resolve before
   // discarding a row that might still exist on another profile.
@@ -45,7 +66,8 @@ export async function recoverGoneResume({ isCurrent, onDraft, sessionProfile, st
   }
 
   // A definitively gone session's unsent text still belongs to the draft.
-  // The composer's swap carries it over with an undoable notice (#111868).
-  announceGoneSessionDraft(storedSessionId)
+  // The composer's swap carries it over with an undoable notice (#111868), into a new
+  // chat with this chat's own agent only: the open one can belong to another.
+  announceGoneSessionDraft(storedSessionId, agent)
   onDraft()
 }

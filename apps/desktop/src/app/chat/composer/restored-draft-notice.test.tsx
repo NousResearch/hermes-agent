@@ -15,14 +15,20 @@ import {
   stashSessionDraft,
   takeSessionDraft
 } from '@/store/composer'
+import { agentKey } from '@/store/new-chat-agent'
+import { $newChatRoute } from '@/store/profile'
 
 import { composerPlainText } from './rich-editor'
 import type { ChatBarState } from './types'
 
 import { ChatBar } from './index'
 
+const STUDIO = { connectionId: 'studio', profile: 'default' }
+const LOCAL = { connectionId: 'local', profile: 'default' }
+
 afterEach(() => {
   cleanup()
+  $newChatRoute.set(null)
   clearSessionDraft('session-gone')
   clearSessionDraft(null)
   mainComposerScope.clear()
@@ -110,4 +116,37 @@ it('the next new chat starts empty and without the notice (#179235)', () => {
   act(() => void rotateFreshDraftKey())
   expect(typed()).toBe('')
   expect(screen.queryByText(en.composer.restoredDraftNotice)).toBeNull()
+})
+
+it("unsent text of one agent's gone chat never enters another agent's new chat, and comes back in its own (#179235)", () => {
+  const openNewChat = (agent: typeof LOCAL) =>
+    act(() => {
+      $newChatRoute.set(agent)
+      rotateFreshDraftKey()
+    })
+
+  // The deleted Studio chat's link, opened while new chats go to the agent on this machine.
+  $newChatRoute.set(LOCAL)
+  stashSessionDraft('session-gone', 'a note for Studio', [])
+  const view = render(<Harness storedSessionId="session-gone" />)
+  announceGoneSessionDraft('session-gone', agentKey(STUDIO))
+  act(() => void rotateFreshDraftKey())
+  view.rerender(<Harness storedSessionId={null} />)
+  expect(typed()).toBe('')
+  expect(screen.queryByText(en.composer.restoredDraftNotice)).toBeNull()
+
+  openNewChat(STUDIO)
+  expect(typed()).toBe('a note for Studio')
+  expect(screen.getByText(en.composer.restoredDraftNotice)).toBeTruthy()
+
+  // The open new chat is re-pointed: untouched text leaves with its agent.
+  act(() => $newChatRoute.set(LOCAL))
+  expect(typed()).toBe('')
+  openNewChat(LOCAL)
+  expect(typed()).toBe('')
+
+  openNewChat(STUDIO)
+  expect(typed()).toBe('a note for Studio')
+  openNewChat(STUDIO)
+  expect(typed()).toBe('')
 })

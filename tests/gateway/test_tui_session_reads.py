@@ -88,7 +88,7 @@ async def test_tui_context_is_main_live_context(owner):
 @pytest.mark.asyncio
 async def test_tui_context_with_a_live_agent_renders_the_category_table(owner, monkeypatch):
     sid = (await owner.call('session.create', request_id='t', source='tui', cwd=str(owner.workdir)))['session_id']
-    from agent.compaction import context_breakdown
+    from agent.compaction.ui import display as context_breakdown
     agent = SimpleNamespace(model='fake-model', provider='custom')
     owner.authority.runner._cached_agent_for = lambda route: agent
     monkeypatch.setattr(context_breakdown, 'live_context_breakdown', lambda a, m, *, replay: {
@@ -98,6 +98,30 @@ async def test_tui_context_with_a_live_agent_renders_the_category_table(owner, m
     out = await _exec(owner, sid, 'context')
     assert 'Estimated usage by category' in out and 'System prompt' in out, out
     assert out.splitlines()[0] == 'Conversation is empty (no messages yet).'
+
+
+@pytest.mark.asyncio
+async def test_tui_context_without_a_breakdown_reads_the_agents_snapshot(owner, monkeypatch):
+    """Without the category table the usage line is the engine's ``ContextSnapshot``: its reading and whole
+    percent, and no reading at all while it awaits the first one after a compaction."""
+    from agent.compaction.context_compressor import ContextCompressor
+    from agent.compaction.ui import display as context_breakdown
+    sid = (await owner.call('session.create', request_id='t', source='tui', cwd=str(owner.workdir)))['session_id']
+    engine = ContextCompressor(model='fake-model', config_context_length=128_000, quiet_mode=True)
+    engine.update_from_response({'prompt_tokens': 64_100, 'completion_tokens': 0})
+    engine.compression_count = 3
+    owner.authority.runner._cached_agent_for = lambda route: SimpleNamespace(
+        model='fake-model', provider='custom', context_compressor=engine)
+
+    def _no_table(*_a, **_k):
+        raise RuntimeError('breakdown unavailable')
+    monkeypatch.setattr(context_breakdown, 'live_context_breakdown', _no_table)
+    out = await _exec(owner, sid, 'context')
+    assert 'Context usage: 64,100 / 128,000 tokens (50%)' in out and 'Compressions: 3' in out, out
+
+    engine.awaiting_real_usage_after_compression = True  # a compaction committed; no reading yet
+    out = await _exec(owner, sid, 'context')
+    assert 'Context usage' not in out and '64,100' not in out and 'Compressions: 3' in out, out
 
 
 @pytest.mark.asyncio
@@ -233,7 +257,7 @@ async def test_context_breakdown_verb_serves_the_owner_agents_categories(owner, 
     empty = await owner.call('session.context_breakdown', session_id=sid)
     assert empty['categories'] == [] and empty['estimated_total'] == 0
     from agent import context_file_sources
-    from agent.compaction import context_breakdown
+    from agent.compaction.ui import display as context_breakdown
     agent = SimpleNamespace(model='fake-model', provider='custom')
     owner.authority.runner._cached_agent_for = lambda route: agent
     monkeypatch.setattr(context_breakdown, 'live_context_breakdown', lambda a, m, *, replay: {
@@ -253,7 +277,7 @@ async def test_context_breakdown_is_reused_until_the_transcript_moves(owner, mon
     recomputes once a row lands."""
     sid = (await owner.call('session.create', request_id='r', source='cli', cwd=str(owner.workdir)))['session_id']
     from agent import context_file_sources
-    from agent.compaction import context_breakdown
+    from agent.compaction.ui import display as context_breakdown
     agent = SimpleNamespace(model='fake-model', provider='custom')
     owner.authority.runner._cached_agent_for = lambda route: agent
     computed = []
@@ -285,7 +309,7 @@ async def test_context_breakdown_follows_an_in_place_row_rewrite(owner, monkeypa
     A breakdown cached before the rewrite must not keep the old size (probe by @dokterdok)."""
     sid = (await owner.call('session.create', request_id='r', source='cli', cwd=str(owner.workdir)))['session_id']
     from agent import context_file_sources
-    from agent.compaction import context_breakdown
+    from agent.compaction.ui import display as context_breakdown
     agent = SimpleNamespace(model='fake-model', provider='custom')
     owner.authority.runner._cached_agent_for = lambda route: agent
 

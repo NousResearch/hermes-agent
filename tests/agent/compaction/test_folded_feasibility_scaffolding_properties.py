@@ -114,7 +114,7 @@ def test_pre_compress_memory_rows_are_direct_ordered_and_idempotent(messages):
 @given(notices=st.lists(st.sampled_from(["clamped to 64k", "no aux provider", "provider unavailable"]), max_size=10))
 def test_feasibility_notices_emit_once_per_change(notices):
     emitted: list[str] = []
-    agent = SimpleNamespace(_emit_warning=emitted.append)
+    agent = SimpleNamespace(_emit_warning=emitted.append, _last_feasibility_notice=None)
     for notice in notices:
         _emit_feasibility_notice(agent, notice)
     assert emitted == [notice for notice, _ in itertools.groupby(notices)]
@@ -124,7 +124,9 @@ def test_feasibility_notices_emit_once_per_change(notices):
 
 def _agent(**extra):
     # compression disabled: the real probe returns at once, so the latch is exercised without a summariser.
-    return SimpleNamespace(compression_enabled=False, **extra)
+    # The latch slots ``CompactionHostDefaults`` declares on the real agent.
+    latch = {"_compression_feasibility_checked": False, "_compression_feasibility_route": None}
+    return SimpleNamespace(compression_enabled=False, **{**latch, **extra})
 
 
 @settings(max_examples=25, deadline=None)

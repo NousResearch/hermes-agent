@@ -22,7 +22,7 @@ import { FileDiffPanel } from '@/components/chat/diff-lines'
 import { DiskChangedNotice } from '@/components/chat/disk-changed-notice'
 import { FileHistoryButton } from '@/components/chat/file-history-button'
 import { chunkTextLines, useFixedRowWindow } from '@/components/chat/fixed-row-window'
-import { LazyShiki as ShikiHighlighter } from '@/components/chat/shiki-highlighter'
+import { LazyShiki as ShikiHighlighter, ViewportShiki } from '@/components/chat/shiki-highlighter'
 import { ShowInFolderFrom } from '@/components/chat/show-in-folder'
 import { PageLoader } from '@/components/page-loader'
 import { Tip } from '@/components/ui/tooltip'
@@ -32,6 +32,7 @@ import {
   DesktopFileMissingError,
   desktopFsCacheKey,
   desktopFsRequestRouteKey,
+  desktopFsSessionOwner,
   desktopGitRoot,
   isReadFileErrorResult,
   readDesktopFileText,
@@ -63,11 +64,14 @@ import {
   openPreview,
   type PreviewTarget
 } from '@/store/preview'
-import { setPreviewDirty } from '@/store/preview-edit'
+import { previewDraft, setPreviewDraft } from '@/store/preview-edit'
+import { previewFileMachine } from '@/store/preview-ownership'
 import { $connection, $currentCwd } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
 import { resolveBinaryPreviewDataUrl, useLocalFileAutoRefresh } from './preview-file-watch'
+import { MarkdownSpan } from './preview-math'
 import { usePreviewSelectAll } from './preview-select-all'
 import { type SourceBodyProps, WrappedSource } from './preview-wrapped-source'
 import { ReportExportMenu } from './report-export-menu'
@@ -391,7 +395,8 @@ function MarkdownCode({ className, children, ...props }: ComponentProps<'code'>)
 
   const code = String(children).replace(/\n$/, '')
 
-  const highlighted = <ShikiHighlighter code={code} language={language} theme={SHIKI_THEME} />
+  // Off-screen fences stay plain text: one element per token for a whole file slows typing in the chat.
+  const highlighted = <ViewportShiki code={code} language={language} theme={SHIKI_THEME} />
 
   // ```mermaid / ```svg fences route to the shared lazy renderers (same
   // registry the chat transcript uses); everything else stays on the highlighter.
@@ -423,23 +428,30 @@ function MarkdownImage({ alt, src, ...rest }: ComponentProps<'img'>) {
   )
 }
 
-const PreviewNoteContext = createContext<string | undefined>(undefined)
+const PreviewNoteContext = createContext<{ filePath?: string; sessionId?: string }>({})
 
 const MARKDOWN_LINK_CLASS = 'text-foreground underline underline-offset-2 hover:text-primary'
 
-async function openLinkedNote(target: string, filePath?: string) {
-  const preview = await normalizeOrLocalPreviewTarget(target, noteDirectory(filePath))
+async function openLinkedNote(target: string, filePath?: string, sessionId?: string) {
+  const preview = await normalizeOrLocalPreviewTarget(target, noteDirectory(filePath), sessionId ? { sessionId } : undefined)
 
-  if (preview) {
-    openPreview(preview)
+  if (!preview) {
+    return
   }
+
+  // A pinned note can be another machine's than the chat on screen. What it links to is on the
+  // note's machine too, so it opens for the note's chat, and pinned like the note to be seen here.
+  const focused = $focusedStoredSessionId.get()
+  const away = preview.kind === 'file' && previewFileMachine(sessionId) !== previewFileMachine(focused)
+
+  openPreview(preview, away ? (sessionId ?? null) : focused, undefined, undefined, undefined, away)
 }
 
 // Same doors as chat links: web → ExternalLink (in-app browser, Cmd/Ctrl for
 // native; a blank window is denied by Electron), `#preview/…` → the preview
 // rail, `#fragment` → scroll this note (the hash must never reach the router).
 function MarkdownLink({ children, className, href, node: _node, ...rest }: ComponentProps<'a'> & { node?: unknown }) {
-  const filePath = useContext(PreviewNoteContext)
+  const { filePath, sessionId } = useContext(PreviewNoteContext)
   const raw = href?.trim() ?? ''
   const fileTarget = previewTargetFromMarkdownHref(raw)
   const linkClass = cn(MARKDOWN_LINK_CLASS, className)
@@ -467,7 +479,7 @@ function MarkdownLink({ children, className, href, node: _node, ...rest }: Compo
         event.stopPropagation()
 
         if (fileTarget) {
-          void openLinkedNote(fileTarget, filePath)
+          void openLinkedNote(fileTarget, filePath, sessionId)
 
           return
         }
@@ -502,18 +514,21 @@ const MARKDOWN_COMPONENTS = {
   td: tagged('td'),
   thead: tagged('thead'),
   img: MarkdownImage,
-  a: MarkdownLink
+  a: MarkdownLink,
+  span: MarkdownSpan
 }
 
 // Passing either plugin list REPLACES Streamdown's defaults, so both spread them.
 const PREVIEW_REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), remarkPreviewFileLinks]
 const PREVIEW_REHYPE_PLUGINS = [...Object.values(defaultRehypePlugins), rehypePreviewHeadingIds]
 
-export function MarkdownPreview({ filePath, text }: { filePath?: string; text: string }) {
+export function MarkdownPreview({ filePath, sessionId, text }: { filePath?: string; sessionId?: string; text: string }) {
   const mathText = useMemo(() => normalizeFilePreviewMath(text), [text])
 
+  const note = useMemo(() => ({ filePath, sessionId }), [filePath, sessionId])
+
   return (
-    <PreviewNoteContext.Provider value={filePath}>
+    <PreviewNoteContext.Provider value={note}>
       <div
         className="preview-markdown mx-auto max-w-3xl px-4 py-3 text-sm text-foreground"
         data-preview-markdown=""
@@ -548,7 +563,7 @@ export function PreviewSelectAllScroller({
   findScope?: string
 }) {
   return (
-    <div className={className} data-find-scope={findScope} {...usePreviewSelectAll()}>
+    <div className={className} data-find-scope={findScope} data-seen-root="" {...usePreviewSelectAll()}>
       {children}
     </div>
   )
@@ -807,6 +822,14 @@ function ScrollingSource({ language, renderGutterCell, text, theme }: SourceBody
 
 export type PreviewViewMode = 'diff' | 'rendered' | 'source'
 
+/** The editor state a (re)mounted preview starts from: the draft parked in the
+ *  store when its body last unmounted dirty, else a clean read view. */
+function restoredDraft(tabId: string) {
+  const parked = previewDraft(tabId)
+
+  return parked ? { ...parked, editing: true } : { baseline: '', draft: '', editing: false, scope: '' }
+}
+
 class FileRenamedDuringSaveError extends Error {
   constructor() {
     super('This file was renamed while saving. Save again to write to the new path.')
@@ -856,34 +879,37 @@ async function runCoordinatedFileSave(options: {
 
     // Stale-on-disk guard: re-read what's on disk now and compare to the
     // snapshot the user started from. If something changed underneath (an
-    // agent edit, an external save), don't clobber it silently — surface the
-    // choice. `force` is the user picking "overwrite" from that banner.
-    if (!force) {
-      try {
-        const current = await readTextPreview(filePath, sessionId)
+    // agent edit, a delete, an external save), don't clobber it silently —
+    // surface the choice. `force` is the user picking "overwrite" from that
+    // banner. A restored draft can be saved before (or without) a successful
+    // load, so the write takes this read's metadata, and an unreadable file
+    // stops the save with the draft kept.
+    let current: Awaited<ReturnType<typeof readTextPreview>> | null = null
+    let readError: unknown = null
 
-        requireEditorOwner()
-        requirePathUnchanged()
-
-        if (!current.binary && (current.text ?? '') !== baseline) {
-          return { kind: 'conflict' }
-        }
-      } catch (error) {
-        if (error instanceof FileRenamedDuringSaveError || (error instanceof Error && error.message === saveScopeChangedMessage)) {
-          throw error
-        }
-        // Couldn't re-read for the check — fall through after re-checking owner and rename state.
-      }
+    try {
+      current = await readTextPreview(filePath, sessionId)
+    } catch (error) {
+      // A gateway answers a missing file with a 404.
+      const missing = error instanceof DesktopFileMissingError || /(?:^\s*|error:\s*)404:/i.test(String(error))
+      readError = missing || (force && source) ? null : error
     }
 
-    // Also guards Overwrite and catches any rename that happened while readTextPreview waited.
     requireEditorOwner()
     requirePathUnchanged()
+
+    if (readError) {
+      throw readError
+    }
+
+    if (!force && (!current || current.binary || (current.text ?? '') !== baseline)) {
+      return { kind: 'conflict' }
+    }
 
     // Sample the live draft immediately before writing so keystrokes typed
     // during a slow conflict read are included in the saved bytes.
     const writtenDraft = draftRef.current
-    await writeDesktopFileText(filePath, writtenDraft, { sessionId }, source)
+    await writeDesktopFileText(filePath, writtenDraft, { sessionId }, current ?? source, saveTarget.agentFile)
     requirePathUnchanged()
 
     return { kind: 'saved', writtenDraft }
@@ -892,13 +918,11 @@ async function runCoordinatedFileSave(options: {
 
 function useInPlaceRenameReset(
   filePath: string,
-  reloadKey: number,
   target: PreviewTarget,
   onReset: (fileChanged: boolean) => void,
   onInPlaceRename: () => void
 ) {
   const prevFilePathRef = useRef(filePath)
-  const prevReloadKeyRef = useRef(reloadKey)
   const targetRef = useRef(target)
   const onResetRef = useRef(onReset)
   const onInPlaceRenameRef = useRef(onInPlaceRename)
@@ -906,22 +930,20 @@ function useInPlaceRenameReset(
   onResetRef.current = onReset
   onInPlaceRenameRef.current = onInPlaceRename
 
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- tracks previous filePath/reloadKey props (not an atom) to detect in-place renames
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- tracks previous filePath prop (not an atom) to detect in-place renames
   useEffect(() => {
     const fileChanged = prevFilePathRef.current !== filePath
-    const isInPlaceRename =
-      prevReloadKeyRef.current === reloadKey &&
-      fileChanged &&
-      isRenamedPreviewTarget(targetRef.current, prevFilePathRef.current)
+    const isInPlaceRename = fileChanged && isRenamedPreviewTarget(targetRef.current, prevFilePathRef.current)
     prevFilePathRef.current = filePath
-    prevReloadKeyRef.current = reloadKey
 
     if (isInPlaceRename) {
       onInPlaceRenameRef.current()
     } else {
       onResetRef.current(fileChanged)
     }
-  }, [filePath, reloadKey])
+    // Keyed on file IDENTITY only: a reload tick re-reads the file (load effect)
+    // but must not reset an edit in progress.
+  }, [filePath])
 }
 
 /** "Show in Explorer" for the previewed file, when its chat's agent runs on this computer. */
@@ -1077,23 +1099,27 @@ function buildTextPreviewState(
   }
 }
 
-async function loadOptionalFileDiff(filePath: string): Promise<string> {
+async function loadOptionalFileDiff(filePath: string, sessionId?: string): Promise<string> {
   try {
-    const root = await desktopGitRoot(filePath)
+    // The machine the text was read from: the same path here can be another checkout.
+    const scope = { owner: desktopFsSessionOwner({ sessionId }) }
+    const root = await desktopGitRoot(filePath, scope)
 
-    return root ? await desktopFileDiff(root, filePath) : ''
+    return root ? await desktopFileDiff(root, filePath, scope) : ''
   } catch {
     return ''
   }
 }
 
-export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onClose, onSelectRendered, reloadKey, sessionId, target }: {
+export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onClose, onSelectRendered, reloadKey, sessionId, tabId = '', target }: {
   autoReloadKey?: number
   initialSource?: boolean
   onClose?: () => void
   onSelectRendered?: () => void
   reloadKey: number
   sessionId?: string
+  /** The tab an unsaved draft belongs to; without one it lives only in this body. */
+  tabId?: string
   target: PreviewTarget
 }) {
   const { t } = useI18n()
@@ -1109,14 +1135,16 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   // never re-renders this (large) component — `dirty` is the only render-worthy
   // signal and it flips just once when crossing the clean↔dirty boundary.
   // `selfReload` re-runs the load after a save without the parent.
-  const [editing, setEditing] = useState(false)
+  // A draft parked when this body unmounted dirty (session switch, tab eviction) comes back on mount.
+  const [restored] = useState(() => restoredDraft(tabId))
+  const [editing, setEditing] = useState(restored.editing)
   const editingRef = useRef(editing)
   editingRef.current = editing
   const editStartAutoKeyRef = useRef(0)
-  const draftRef = useRef('')
-  const baselineRef = useRef('')
-  const editorScopeRef = useRef('')
-  const [dirty, setDirty] = useState(false)
+  const draftRef = useRef(restored.draft)
+  const baselineRef = useRef(restored.baseline)
+  const editorScopeRef = useRef(restored.scope)
+  const [dirty, setDirty] = useState(restored.editing)
   const [editorKey, setEditorKey] = useState(0)
   const [saving, setSaving] = useState(false)
   // The file whose write has not answered yet, even when its editor was closed meanwhile. It cannot be
@@ -1129,8 +1157,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   // hover flag (no state — only the keydown handler reads it).
   const readViewRef = useRef<HTMLDivElement>(null)
   const hoverRef = useRef(false)
-  const connection = useStore($connection)
-  const fsCacheKey = desktopFsCacheKey(connection)
+  const fsCacheKey = desktopFsCacheKey(useStore($connection))
   const filePath = filePathForTarget(target)
   const forcePreview = forcedPath === filePath
   const filePathRef = useRef(filePath)
@@ -1143,20 +1170,23 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
 
   useInPlaceRenameReset(
     filePath,
-    reloadKey,
     target,
     fileChanged => {
       if (fileChanged) {
         setForcedPath(null)
       }
 
+      const parked = restoredDraft(tabId)
       setUserMode(null)
-      setEditing(false)
-      setDirty(false)
+      setEditing(parked.editing)
+      setDirty(parked.editing)
       setSaving(false)
       renameAbortErrorRef.current = false
       setSaveError(null)
       setConflict(false)
+      draftRef.current = parked.draft
+      baselineRef.current = parked.baseline
+      editorScopeRef.current = parked.scope
     },
     () => {
       setForcedPath(previous => (previous === null ? null : filePath))
@@ -1219,7 +1249,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         setState(nextState)
 
         if (!shouldBlock) {
-          const diff = await loadOptionalFileDiff(filePath)
+          const diff = await loadOptionalFileDiff(filePath, sessionId)
 
           if (active && diff.trim()) {
             setState(prev => (prev.text === result.text ? { ...prev, diff } : prev))
@@ -1233,7 +1263,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         const missing = error instanceof DesktopFileMissingError
 
         if (missing) {
-          markPreviewTabMissing(target.url)
+          markPreviewTabMissing(tabId || target.url)
         }
 
         setState({
@@ -1260,6 +1290,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     reloadKey,
     selfReload,
     sessionId,
+    tabId,
     target.dataUrl,
     target.language,
     target.url
@@ -1301,19 +1332,36 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   // Per-keystroke: update the draft ref (no render) and only set `dirty` when it
   // actually changes — React bails on an identical value, so a long typing run
   // triggers a single re-render at most.
-  const handleEditorChange = useCallback((value: string) => {
-    draftRef.current = value
-    const next = value !== baselineRef.current
-    setDirty(prev => (prev === next ? prev : next))
-  }, [])
+  // Mirrored into the store (a Map write, no render) so an unmount at any
+  // moment keeps the latest text and the disk text it is compared against.
+  // While a save is writing, the old baseline is about to leave the disk, so
+  // text undone back to it is still an edit to keep.
+  const savingRef = useRef(false)
 
-  // Publish the unsaved state to the rail so the tab can show a modified dot.
-  // Keyed by url; cleared on unmount/tab-change so a stale dot never lingers.
+  const parkDraft = useCallback(() => {
+    const { current: draft } = draftRef
+    const { current: baseline } = baselineRef
+    setPreviewDraft(tabId, draft === baseline && !savingRef.current ? null : { baseline, draft, scope: editorScopeRef.current })
+  }, [tabId])
+
+  const handleEditorChange = useCallback(
+    (value: string) => {
+      draftRef.current = value
+      const next = savingRef.current || value !== baselineRef.current
+      setDirty(prev => (prev === next ? prev : next))
+      parkDraft()
+    },
+    [parkDraft]
+  )
+
+  // Leaving edit mode, or reaching a clean buffer, drops the parked draft.
+  // Deliberately no unmount cleanup: an unmount while dirty is exactly the
+  // case the parked draft exists for. Closing the tab forgets it.
   useEffect(() => {
-    setPreviewDirty(target.url, editing && dirty)
-
-    return () => setPreviewDirty(target.url, false)
-  }, [target.url, editing, dirty])
+    if (!editing || !dirty) {
+      setPreviewDraft(tabId, null)
+    }
+  }, [tabId, editing, dirty])
 
   const beginEdit = () => {
     editStartAutoKeyRef.current = autoReloadKey
@@ -1399,6 +1447,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     }
 
     setSaving(true)
+    savingRef.current = true
     renameAbortErrorRef.current = false
     setSaveError(null)
 
@@ -1439,9 +1488,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
 
       // Keep the editor open and dirty if the user typed additional edits while
       // the write request was in flight, so those keystrokes are never dropped.
-      if (draftRef.current !== outcome.writtenDraft) {
-        setDirty(true)
-      } else {
+      if (draftRef.current === outcome.writtenDraft) {
         // At once: a key pressed before a scheduled close would still reach the editor and go down with it.
         closedByThisSave = true
         flushSync(() => {
@@ -1456,8 +1503,19 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
 
       setSaveError(error instanceof Error ? error.message : String(error))
     } finally {
+      savingRef.current = false
       setSaving(false)
       setWritingPath(path => (path === savePath ? null : path))
+      setDirty(draftRef.current !== baselineRef.current)
+
+      // This body may have unmounted while the write ran: settle the stored draft
+      // as it is now, and leave one the user has since discarded gone.
+      const parked = previewDraft(tabId)
+
+      if (parked) {
+        const baseline = baselineRef.current
+        setPreviewDraft(tabId, parked.draft === baseline ? null : { ...parked, baseline })
+      }
 
       // Cancel came first: what is on disk now is only known from a new read.
       if (!closedByThisSave && closedMeanwhile()) {
@@ -1488,7 +1546,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         <div className="min-h-0 flex-1 overflow-hidden">
           <CodeEditor
             filePath={filePath}
-            initialValue={baselineRef.current}
+            initialValue={draftRef.current}
             key={editorKey}
             onCancel={cancelEdit}
             onChange={handleEditorChange}
@@ -1633,7 +1691,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         {/* Find scope for ⌘F while this preview has focus (#174650). */}
         {mode === 'rendered' ? (
           <PreviewSelectAllScroller className="min-h-0 flex-1 overflow-auto outline-none" findScope="preview">
-            <MarkdownPreview filePath={filePath} text={state.text} />
+            <MarkdownPreview filePath={filePath} sessionId={sessionId} text={state.text} />
           </PreviewSelectAllScroller>
         ) : (
           // Source owns its select-all (with the full windowed buffer); diff

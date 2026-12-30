@@ -14,7 +14,8 @@ import {
   installDesktopPluginFromGit,
   probePluginRepo,
   resolvePluginGitUrl,
-  resolveSubdirWithin
+  resolveSubdirWithin,
+  runGitOrThrow
 } from './desktop-plugin-install'
 import { PACKAGE_MARKER, reconcileUnifiedDesktopHalves } from './desktop-plugins-root'
 
@@ -153,6 +154,14 @@ describe('detectPluginComponents on the shared detection cases', () => {
 
     expect({ agent: detected.agent, desktop: detected.desktop, agent_name: detected.agentName }).toEqual(expected)
   })
+})
+
+it('shows a localized git error whole when one character arrives in two reads', async () => {
+  const script = `const b = Buffer.from('仓库');
+process.stderr.write(b.subarray(0, 1));
+setTimeout(() => { process.stderr.write(b.subarray(1)); process.exitCode = 1 }, 200)`
+
+  await expect(runGitOrThrow(process.execPath, ['-e', script])).rejects.toThrow('仓库')
 })
 
 describe('probePluginRepo', () => {

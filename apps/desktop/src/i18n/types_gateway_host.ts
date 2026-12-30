@@ -68,6 +68,9 @@ export interface WebAccessTranslations {
   modeLanDetail: (url: string) => string
   lanUnencrypted: string
   noLan: string
+  /** Sign-in is registered for `origin`, an address this computer no longer has. */
+  lanMovedTitle: string
+  lanMoved: (origin: string) => string
   modePublic: string
   modePublicDetail: (port: number) => string
   /** The served sign-in can admit more than one account (`providers`: their names, comma-joined). */

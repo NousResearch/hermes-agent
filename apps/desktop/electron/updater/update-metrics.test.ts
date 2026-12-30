@@ -4,6 +4,7 @@ import path from 'node:path'
 
 import { afterEach, expect, test } from 'vitest'
 
+import { UpdateFailure } from './update-failure'
 import { PENDING_UPDATE_RUN_FILE, UpdateRunRecorder, type UpdateRunReport } from './update-metrics'
 
 const dirs: string[] = []
@@ -114,4 +115,52 @@ test('a run that dies in prepare reports the pre-apply stage, never post-apply v
   ).rejects.toThrow()
 
   expect(recorder.take()?.failed_stage).toBe('prepare')
+})
+
+test('a failed run reports its class and keeps the message off disk', async (): Promise<void> => {
+  const dir = tempDir()
+  const recorder = new UpdateRunRecorder({ dir: () => dir, appVersion: () => '1.0.0' })
+
+  await expect(
+    recorder.track('microsoft-store', null, async () => {
+      recorder.noteProgress('prepare')
+      throw new UpdateFailure('background_work_running', 'busy: /Users/alice')
+    })
+  ).rejects.toThrow('busy')
+
+  expect(fs.readFileSync(path.join(dir, PENDING_UPDATE_RUN_FILE), 'utf8')).not.toMatch(/alice/)
+  expect(recorder.take()).toMatchObject({ failed_stage: 'prepare', failure_class: 'background_work_running' })
+})
+
+test.each([
+  [[], 'other', 'closed_before_install'],
+  [['fetch'], 'download', 'closed_before_install'],
+  [['fetch', 'prepare'], 'prepare', 'closed_before_install'],
+  [['fetch', 'restart'], 'apply', 'closed_before_install'],
+  [['fetch', 'prepare', 'install', 'restart'], 'apply', 'install_not_applied']
+])(
+  'a run that ended with the app after %j is told apart from a failed install',
+  (stages, stage, failureClass): void => {
+    const dir = tempDir()
+    const closed = new UpdateRunRecorder({ dir: () => dir, appVersion: () => '1.0.0' })
+    void closed.track('electron-updater', null, () => new Promise(() => {}))
+    stages.forEach((name: string): void => closed.noteProgress(name))
+
+    const sameVersion = new UpdateRunRecorder({ dir: () => dir, appVersion: () => '1.0.0' })
+    expect(sameVersion.take()).toMatchObject({ outcome: 'failed', failed_stage: stage, failure_class: failureClass })
+
+    const newVersion = new UpdateRunRecorder({ dir: () => dir, appVersion: () => '1.1.0' })
+    const success = newVersion.take()
+    expect(success?.outcome).toBe('success')
+    expect(success).not.toHaveProperty('failure_class')
+  }
+)
+
+test('a record saved by a build without stages still reports apply, with no class claimed', (): void => {
+  const dir = tempDir()
+  const run = { v: 1, mechanism: 'electron-updater', startedAt: Date.now(), fromVersion: '1.0.0' }
+  fs.writeFileSync(path.join(dir, PENDING_UPDATE_RUN_FILE), JSON.stringify(run))
+
+  const recorder = new UpdateRunRecorder({ dir: () => dir, appVersion: () => '1.0.0' })
+  expect(recorder.take()).toMatchObject({ outcome: 'failed', failed_stage: 'apply', failure_class: 'unknown' })
 })

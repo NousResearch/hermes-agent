@@ -38,10 +38,12 @@ import { appearanceOverviewCopy } from '@/app/settings/appearance-overview-copy'
 import { appearanceThemeCopy } from '@/app/settings/appearance-theme-copy'
 import { cloudMachinesCopy } from '@/app/settings/cloud-machines-copy'
 import { machineVersionCopy } from '@/app/settings/machine-version-copy'
+import { rareFieldsCopy } from '@/app/settings/rare-fields-copy'
 import { redesignNavigationCopy } from '@/app/settings/redesign-navigation-copy'
 import { settingsHomeCopy } from '@/app/settings/settings-home-copy'
 import { settingsPagesCopy } from '@/app/settings/settings-pages-copy'
 import { voiceKindsCopy } from '@/app/settings/voice-kinds-copy'
+import { settingDirectiveCopy } from '@/components/assistant-ui/setting-directive-copy'
 import { lightSetupCopy } from '@/components/remote-setup/light-setup-copy'
 
 import type { RedesignCopy } from './redesign-copy'
@@ -76,9 +78,11 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   portalBranchCopyFor,
   portalProjectsCopy,
   portalStatusBarCopy,
+  rareFieldsCopy,
   readingWidthLabels,
   redesignNavigationCopy,
   routinesCopy,
+  settingDirectiveCopy,
   settingsHomeCopy,
   settingsPagesCopy,
   usageStatsCopy,

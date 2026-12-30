@@ -39,8 +39,9 @@ CODEX_ASTRA_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 ASTRA_MODEL_IDS: frozenset[str] = frozenset({"gpt-6-astra", "gpt-6-astra-900k"})
 GPT62_MODEL_IDS: frozenset[str] = frozenset({"gpt-6.2-astra", "gpt-6.2-sol"})
 GPT63_ASTRA_MODEL_IDS: frozenset[str] = frozenset({"gpt-6.3-astra"})
-#: GPT-6 Sol/Terra/Luna (the 5.6 successors; ``-pro``/``-900k``/dated snapshots share the prefix).
-GPT6_TIER_PREFIXES: tuple[str, ...] = ("gpt-6-sol", "gpt-6-luna")
+#: GPT-6 Sol/Luna and GPT-6.1 Terra (the 5.6 successors; ``-pro``/``-900k``/dated snapshots share the
+#: prefix). 6.1 Terra takes ``none`` AND ``max`` (model page + live Responses API, 2026-10-27).
+GPT6_TIER_PREFIXES: tuple[str, ...] = ("gpt-6-sol", "gpt-6-luna", "gpt-6.1-terra")
 #: GPT-6.1 Sol takes Astra's ``low..max`` ladder (``none`` 400s, live 2026-09-29) without Astra's
 #: account gating, so it stays in the static catalogs.
 NO_DISABLE_TIER_PREFIXES: tuple[str, ...] = ("gpt-6.1-sol",)
@@ -410,7 +411,8 @@ def route_supported_efforts(
     ``max`` (codex runs it at ``max``; a model without ``max`` rejects it), so it is sent verbatim
     there."""
     if (provider or "").strip().lower() == "openai-codex":
-        supported = codex_supported_efforts(model)
+        from agent.codex_service_tiers import with_catalog_efforts
+        supported = with_catalog_efforts(codex_supported_efforts(model), model, base_url)
         extras: tuple[str, ...] = ()
         if api_mode == "codex_app_server" and "max" in supported:
             extras += ("ultra",)

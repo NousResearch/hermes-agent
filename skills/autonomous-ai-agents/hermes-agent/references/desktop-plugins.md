@@ -110,7 +110,8 @@ The ONLY import surface is `@hermes/plugin-sdk` (plus `react` /
   the assistant can render your component inline in a chat message by
   emitting `::task{id="BB-12"}` alone on its own line. Attrs are untrusted
   `key="value"` strings — validate them. Unclaimed/malformed directives fall
-  back to plain text; core's own `::preview{file="…"}` is the reference.
+  back to plain text; core's own `::preview{file="…"}` is the reference
+  (core also owns `::setting{key="…"}`, a live Settings row).
   After registering one, TELL the model it exists (a bundled skill or the
   user's instructions) — it won't discover the name on its own.
 - TOOL media: a unified package's desktop half can draw the `MEDIA:` files

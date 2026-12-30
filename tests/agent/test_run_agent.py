@@ -392,7 +392,7 @@ class TestSessionFilenameSafety:
         # The sanitizer is the chokepoint: every session-ID-derived artifact
         # path goes through it, so it must always yield a single, traversal-free
         # path segment while leaving legitimate IDs untouched.
-        from agent.session_persistence import _safe_session_filename_component as f
+        from session_rules.session_files import safe_session_filename_component as f
         for raw in ("../../etc/passwd", "/abs/path", "..\\win\\trav", "a/b/c"):
             out = f(raw)
             assert "/" not in out and "\\" not in out and ".." not in out, out

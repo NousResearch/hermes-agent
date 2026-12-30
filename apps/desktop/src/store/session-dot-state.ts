@@ -36,6 +36,7 @@ import { $runtimeSessionOwnersVersion, runtimeSessionOwner } from './session-run
 import {
   $attentionSessionIds,
   $draftSessionIds,
+  $runtimeStatus,
   $sessionStates,
   $stalledSessionIds,
   $workingSessionIds
@@ -310,6 +311,26 @@ export const $sessionDotStateById = computed(
     claim(attention, 'needs-input')
 
     return (dotStates = stableRecord(dotStates, next))
+  }
+)
+
+let listedStatuses: Readonly<Record<string, SessionDotState>> = Object.create(null)
+
+/** What the status filter and the status order read: the dot, plus an explicit `idle` for a chat this window holds
+ *  with no live state. A listed row's `is_running` can predate the end this window saw, so it only speaks for a
+ *  chat that is not held here (one running in another process). */
+export const $listedSessionStatusById = computed(
+  [$runtimeStatus, $sessionDotStateById, $sessions],
+  (runtimes, dots, sessions) => {
+    const next: Record<string, SessionDotState> = Object.create(null)
+
+    for (const { storedSessionId } of Object.values(runtimes)) {
+      for (const alias of storedSessionId ? lineageAliases(storedSessionId, sessions) : []) {
+        next[alias] = 'idle'
+      }
+    }
+
+    return (listedStatuses = stableRecord(listedStatuses, Object.assign(next, dots)))
   }
 )
 

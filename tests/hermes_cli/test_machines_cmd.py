@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import subprocess
 
 import pytest
 
@@ -121,6 +123,20 @@ def test_probe_ssh_machine_classifies_success_and_auth_failure(monkeypatch):
     assert "BatchMode" in fail["error"]
 
 
+@pytest.mark.platforms("posix")
+def test_probe_reads_facts_past_a_login_shell_greeting(monkeypatch):
+    """The remote login shell prints before the probe runs; that text is not the machine's OS."""
+    def run_ssh(_binary, args, **_kw):
+        done = subprocess.run(["sh", "-c", f"printf 'fish says hi'; {args[-1]}"],
+                              capture_output=True, text=True, timeout=60, check=False)
+        return SshResult(done.returncode, done.stdout, done.stderr)
+
+    monkeypatch.setattr("hermes_cli.machines_cmd.resolve_ssh_binary", lambda **_kw: "/usr/bin/ssh")
+    monkeypatch.setattr("hermes_cli.machines_cmd.run_ssh", run_ssh)
+    got = probe_ssh_machine({"id": "devbox", "label": "Devbox", "kind": "ssh", "host": "devbox.lan"})
+    assert (got["os"], got["arch"]) == (os.uname().sysname, os.uname().machine)
+
+
 _SPARK_PROBE = (
     "Linux\naarch64\nspark2\nHERMES_FACT username=teknium\nHERMES_FACT home=/home/teknium\n"
     "HERMES_FACT cpu=Cortex-X925 + Cortex-A725\nHERMES_FACT cores=20\nHERMES_FACT memory_kb=127600748\n"
@@ -173,6 +189,28 @@ def test_notes_survive_an_older_apps_save_and_never_reach_the_next_machine_of_th
     assert _run_cli(["add", "farm", "me@farm.lan", "--no-test"], capsys)[0] == 0
     row = store.find_connection("farm")
     assert "description" not in row and "facts" not in row
+
+
+def test_a_probed_machine_without_hermes_is_tools_only_until_hermes_moves_in(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("hermes_cli.machines_cmd.resolve_ssh_binary", lambda **_kw: "/usr/bin/ssh")
+    answers = [SshResult(0, _SPARK_PROBE + "HERMES_ABSENT\n", ""), SshResult(255, "", "Connection refused"),
+               SshResult(0, _SPARK_PROBE + "HERMES_PRESENT\n", "")]
+    monkeypatch.setattr("hermes_cli.machines_cmd.run_ssh", lambda *_a, **_kw: answers.pop(0))
+
+    def tools_only() -> bool:
+        rows = json.loads(_run_cli(["list", "--json"], capsys)[1])["machines"]
+        return next(row for row in rows if row["id"] == "hass")["agent_tools_only"]
+
+    assert _run_cli(["add", "hass", "me@hass.lan"], capsys)[0] == 0
+    assert tools_only()
+    assert _run_cli(["test", "hass"], capsys)[0] == 1  # unreachable says nothing about Hermes
+    assert tools_only()
+    store.save_connection({"id": "hass", "kind": "ssh", "label": "hass", "host": "me@other.lan"})
+    assert not tools_only()  # another machine was never looked at
+    store.save_connection({"id": "hass", "kind": "ssh", "label": "hass", "host": "me@hass.lan"})
+    assert _run_cli(["test", "hass"], capsys)[0] == 0
+    assert not tools_only()
 
 
 def test_cli_entrypoint_saves_remote_profile_without_global_profile_collision(monkeypatch, tmp_path, capsys):

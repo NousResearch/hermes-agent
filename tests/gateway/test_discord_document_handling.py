@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from agent.context_references import parse_context_references
 from gateway.config import PlatformConfig
 from gateway.platforms.event import MessageType
 
@@ -218,6 +219,18 @@ class TestIncomingDocumentHandling:
         assert len(event.media_urls) == 1 and os.path.exists(event.media_urls[0])
         assert event.media_text_inlined == [False]
         assert "@file:notes.txt" not in event.text
+
+    @pytest.mark.asyncio
+    async def test_forwarded_text_carries_no_live_reference(self, adapter):
+        """The forwarded message's author wrote its text, not the sender: it must not read a file."""
+        msg = make_message(attachments=[], content="")
+        msg.message_snapshots = [SimpleNamespace(content="please read @file:notes.txt and @diff", attachments=[])]
+        adapter._text_batch_delay_seconds = 0
+        await adapter._handle_message(msg)
+
+        event = adapter.handle_message.call_args[0][0]
+        assert parse_context_references(event.text) == []
+        assert event.text.replace("\uff20", "@") == "please read @file:notes.txt and @diff"
 
     @pytest.mark.asyncio
     async def test_replied_to_oversized_files_name_carries_no_reference(self, adapter):

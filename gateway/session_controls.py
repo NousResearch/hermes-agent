@@ -140,9 +140,11 @@ _PROFILE_IMPLICIT = frozenset({'session.create', 'session.list', 'session.info',
                                'prompt.submit', 'prompt.receipt', 'prompt.cancel', 'prompt.resolve_unknown',
                                'prompt.recheck_detached_hold',
                                'prompt.steer_queued', 'prompt.replace_queued', 'prompt.resume_queue',
+                               'prompt.send_queued_next',
                                'session.interrupt', 'session.events.since', 'session.mutate', 'session.stats',
                                'session.account_usage',
-                               'approval.respond', 'clarify.respond'})
+                               'approval.respond', 'clarify.respond',
+                               'bot_relay.roster.sync', 'bot_relay.outbox.drain', 'bot_relay.reply'})
 # Connection-local verbs touch only ``self.transport`` and need no off-loop profile-scope hop.
 _CONNECTION_LOCAL_METHODS = frozenset({'client.capabilities', 'client.activity'})
 
@@ -731,7 +733,15 @@ class AuthorityConnection:
         # never part of the frozen launch request (#143653: the Hermes-Relay app sends it on every create).
         params.pop('cols', None)
         if title is None:
-            return await self._create(params, None)
+            if not (params.get('editor') or {}).get('mcp_servers'):
+                return await self._create(params, None)
+            # The editor's servers start off the loop: a retry of the same request waits for the first
+            # attempt and gets its session, instead of starting (and stopping) the same servers again.
+            params.setdefault('request_id', uuid.uuid4().hex)
+            locks = vars(self.authority).setdefault('_editor_create_locks', weakref.WeakValueDictionary())
+            lock = locks.setdefault((self.actor.subject, params['request_id']), asyncio.Lock())
+            async with lock:
+                return await self._create(params, None)
         # ``-c <title> --create-if-missing``: resolve -> create -> title is one owner step per
         # authority (the commits run off the loop), so concurrent programmatic callers converge.
         lock = getattr(self.authority, '_titled_create_lock', None)
@@ -741,7 +751,7 @@ class AuthorityConnection:
             return await self._create(params, title)
 
     async def _create(self, params, title):
-        from gateway.session_local import commit_local_session, stage_local_session, staged_creation_follows
+        from gateway.session_local import commit_local_session, stage_client_session, staged_creation_follows
         from gateway.session_local_recovery import restore_local_session
         from gateway.session_local_title import resolve_settled_title, title_new_session
         from gateway.session_policy import BYPASS_FIELDS
@@ -779,9 +789,9 @@ class AuthorityConnection:
                 if store.sessions.get(sid) is None:
                     skills_prompt = await asyncio.to_thread(render_launch_skills, params, sid)
             # Host-bound client values apply only over the gateway's own ticketed attach (run_api).
-            ref = stage_local_session(self.authority, self.actor, params, skills_prompt=skills_prompt,
-                                      client_local=self.native_owner,
-                                      desktop_local=getattr(self.transport, 'desktop_local', False))
+            ref = await stage_client_session(self.authority, self.actor, params, skills_prompt=skills_prompt,
+                                             client_local=self.native_owner,
+                                             desktop_local=getattr(self.transport, 'desktop_local', False))
             if held is not None:
                 from gateway.session_bot import _displace_bot_chat
                 logger.warning("Bot Chat title held by %s, history no open can adopt: moving it aside", held)
@@ -933,13 +943,23 @@ class AuthorityConnection:
             return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
         if live.source.platform != Platform.LOCAL:
             # A messaging lane has no launch policy (no banner inventory), and opening it builds no agent, so
-            # this reply is the only place a viewer reads the model and effort its next turn runs.
+            # this reply is the only place a viewer reads the model and effort its next turn runs. Its
+            # status-bar usage rides here too: a messaging chat opened in a local viewer paints its cache
+            # hit, context and t/s from this snapshot before a turn of its own has run.
             from gateway.session_local import local_session_info
+            from gateway.session_usage import snapshot_usage
+
+            def read_usage(agent):
+                with contextlib.suppress(Exception):  # the model and effort still show without it
+                    return snapshot_usage(self.authority, ref, agent)
             try:
-                return await to_thread(local_session_info, self.authority, ref)
+                info, usage = await asyncio.gather(
+                    to_thread(local_session_info, self.authority, ref),
+                    to_thread(read_usage, self.authority.agent(ref)))
             except Exception:  # health: allow BLE001 -- a display read never fails the open
                 logger.warning('messaging session info unavailable on resume', exc_info=True)
                 return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
+            return {**info, 'usage': usage} if usage is not None else info
         from gateway.session_policy import policy_for_source, refresh_profile_hooks
         policy = policy_for_source(self.authority.runner, live.source)
         if not live_reconnect:
@@ -1253,7 +1273,8 @@ class AuthorityConnection:
         forbidden = set(params) - {'session_id', 'text', 'submission_id', 'input_id', 'queued', 'attachments', 'finite', 'unattended',
                                    'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside', 'hud_origin',
                                    'display_kind', 'title_preview', 'reply_to',
-                                   'turn_author', 'api_text', 'goal_resume', 'model_override', 'clarify_batch', 'observe_computer'}
+                                   'turn_author', 'api_text', 'goal_resume', 'model_override', 'clarify_batch', 'observe_computer',
+                                   'automatic'}
         if forbidden or (params.get('observe_computer') and not self.native_owner):
             raise AuthorityRefusal('invalid_params')
         request_id = params.get('submission_id') or params.get('input_id')
@@ -1273,7 +1294,7 @@ class AuthorityConnection:
                     payload['attachments'] = list(replayed)
             elif (staged := self.staged_images.get(ref.session_id)):
                 payload['attachments'] = list(staged)
-        if self.client is not None:
+        if self.client is not None and not params.get('automatic'):
             # The owner stamps the turn with the connection's announced label; the wire cannot.
             payload['client'] = self.client
         return Submission(request_id, ref, payload, 'queue')

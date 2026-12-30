@@ -9,7 +9,8 @@ from __future__ import annotations
 import json
 from typing import Any, Iterable, Optional
 
-from session_rules.turns import flatten_message_text, project_compaction_message_for_display
+from persistence.conversation.messages import CONTENT_REFUSED_DISPLAY_KIND
+from session_rules.turns import flatten_message_text, project_compaction_message_for_display, refused_turn_notice
 
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._schema_ddl import _sql_json_extract
@@ -19,8 +20,8 @@ from persistence.sqlite.conversation._store.compression import _compression_tip_
 from persistence.sqlite.conversation._store.local import LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_policy_target_expr
 from persistence.sqlite.conversation._store.core import row_dict
 from persistence.sqlite.conversation._store.messages import (
-    _decode_content, _dedupe_display_generations, _display_rows_from_conn, _encode_content, _fetch_conversation_rows,
-    _message_column_names, _resume_lineage_ids, _row_to_message_dict, _rows_to_conversation,
+    _decode_content, _decode_display_metadata, _dedupe_display_generations, _display_rows_from_conn,
+    _encode_content, _fetch_conversation_rows, _message_column_names, _resume_lineage_ids, _row_to_message_dict, _rows_to_conversation,
 )
 from persistence.sqlite.conversation._store.messages_sql import _DISPLAY_INDEX_MISSING_SQL, DISPLAY_VISIBLE_SQL
 from persistence.sqlite.conversation._store.uid_projection import slot_sql, uid_admit_sql
@@ -84,6 +85,17 @@ _LAST_REPLIES_SQL = (
     " WHERE session_id = ? AND role = 'assistant'"
     " AND (active = 1 OR compacted = 1) AND content IS NOT NULL AND content <> ''"
     " AND COALESCE(display_kind, '') NOT IN ('hidden', 'failed_turn'){visible} ORDER BY id DESC LIMIT 8")
+
+# How each segment's newest turns ended, newest first, in one statement: the replies above, plus the rows a
+# failed turn leaves (its ``failed_turn`` notice, or the user row a safety refusal keeps for display).
+_LATEST_OUTCOMES_SQL = (
+    "SELECT m.session_id, m.role, m.content, m._compressed_summary, m.tool_calls, m.display_metadata"
+    " FROM json_each(?) wanted CROSS JOIN messages m ON m.id IN ("
+    "SELECT id FROM messages INDEXED BY idx_messages_session_id WHERE session_id = wanted.value"
+    " AND (active = 1 OR compacted = 1) AND content IS NOT NULL AND content <> ''"
+    f" AND (role = 'assistant' AND COALESCE(display_kind, '') <> 'hidden'{{visible}}"
+    f" OR role = 'user' AND display_kind = '{CONTENT_REFUSED_DISPLAY_KIND}')"
+    " ORDER BY id DESC LIMIT 8) ORDER BY m.id DESC")
 
 
 def _ids(values: Iterable[str]) -> str:
@@ -348,6 +360,25 @@ def picker_session_facts(holder: StoreHolder, root_ids: Iterable[str], unlisted_
                              for content, summary, tool_calls in conn.execute(sql, (segment,))]
                    for segment in set(segment_ids)}
     return roots, unlisted, {segment: _last_reply(candidates) for segment, candidates in replies.items()}
+
+
+def latest_outcomes(holder: StoreHolder, session_ids: Iterable[str]) -> dict[str, str]:
+    """``{session id: how its newest settled turn reads}`` in one statement: the reply, or the notice the
+    transcript shows for a turn that failed (never the error detail kept in its metadata). Ids with neither
+    are absent."""
+    with holder._read_ctx() as conn:
+        rows = conn.execute(_LATEST_OUTCOMES_SQL.format(visible=DISPLAY_VISIBLE_SQL), (_ids(session_ids),)).fetchall()
+    found: dict[str, str] = {}
+    for session_id, role, content, summary, tool_calls, metadata in rows:
+        if session_id in found:
+            continue
+        if role == "user":
+            text = _shape_preview(refused_turn_notice(_decode_display_metadata(metadata)))
+        else:
+            text = _last_reply([(_decode_content(content), bool(summary), tool_calls)])
+        if text:
+            found[session_id] = text
+    return found
 
 
 def session_current_segments(holder: StoreHolder, session_ids: Iterable[str]) -> dict[str, str]:

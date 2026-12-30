@@ -1,16 +1,13 @@
-"""_common.py — shared helper module for the data-analysis skills.
+"""_common.py — self-contained helper module for data-checksum-seal.
 
 Helpers provided:
 - atomic no-clobber file writing (write_new_text / write_new_bytes)
-- pre-open denylist checking (denylist_matches)
-- streaming SHA-256 hashing (sha256_file / sha256_bytes)
+- pre-open denylist checking (denylist_matches / load_denylist)
+- streaming SHA-256 hashing (sha256_file)
 - portable UTC ISO-8601 timestamps (now_utc / fmt_utc), no time zone database needed
 - unified JSON receipt emission including skill and stage (emit_json / make_receipt)
-- secret redaction for sample output (redact_text)
 
-This module is copied identically into every data-analysis skill folder so each
-installed skill is self-contained. All six copies must share one SHA-256.
-Python 3.13+ standard library only. Bytecode writing must be disabled
+Python 3.11+ standard library only. Bytecode writing must be disabled
 (PYTHONDONTWRITEBYTECODE=1 and python3 -B).
 """
 
@@ -21,7 +18,6 @@ import fnmatch
 import hashlib
 import json
 import os
-import re
 import sys
 
 SCHEMA_VERSION = "1.0"
@@ -50,20 +46,18 @@ class UsageError(SkillError):
     exit_code = 2
 
 
-class VerifyError(SkillError):
-    exit_code = 3
-
-
 class NoClobberError(SkillError):
     exit_code = 4
 
 
-class MissingDependencyError(SkillError):
-    exit_code = 5
-
-
 class DenylistedError(SkillError):
     exit_code = 6
+
+
+class DenylistError(UsageError):
+    """Raised when references/denylist.json is missing, unreadable, or malformed."""
+
+    exit_code = 2
 
 
 # ---------------------------------------------------------------------------
@@ -71,7 +65,7 @@ class DenylistedError(SkillError):
 # ---------------------------------------------------------------------------
 
 def now_utc() -> _dt.datetime:
-    return _dt.datetime.now(_dt.timezone.utc)
+    return _dt.datetime.now(_dt.UTC)
 
 
 def fmt_utc(dt: _dt.datetime | None = None) -> str:
@@ -79,16 +73,12 @@ def fmt_utc(dt: _dt.datetime | None = None) -> str:
     dt = dt or now_utc()
     if dt.tzinfo is None:
         raise InternalError("naive datetime passed to fmt_utc")
-    return dt.astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return dt.astimezone(_dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 # ---------------------------------------------------------------------------
 # Hashing (streaming, bounded memory)
 # ---------------------------------------------------------------------------
-
-def sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
 
 def sha256_file(path: str, chunk: int = _READ_CHUNK) -> str:
     h = hashlib.sha256()
@@ -102,37 +92,46 @@ def sha256_file(path: str, chunk: int = _READ_CHUNK) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Atomic no-clobber writing
+# Atomic no-clobber file writing
 # ---------------------------------------------------------------------------
 
 def write_new_bytes(path: str, data: bytes) -> None:
-    """Write a brand-new file atomically; refuse to clobber. Exit 4 on refusal.
+    """Write data to a brand-new path using .tmp + fsync + atomic link/rename.
 
-    Writes <path>.tmp then hard-links it into place; a failed link because the
-    destination exists raises NoClobberError. A .tmp left behind after a failure
-    is reported by path and never deleted automatically.
+    Never overwrites an existing target; raises NoClobberError (exit 4) when
+    path already exists.
     """
     if os.path.exists(path):
         raise NoClobberError(f"refusing to overwrite existing file: {path}")
-    tmp = path + ".tmp"
+    parent = os.path.dirname(os.path.abspath(path))
+    if parent and not os.path.isdir(parent):
+        raise UsageError(f"parent directory does not exist: {parent}")
+    tmp = f"{path}.tmp.{os.getpid()}"
     if os.path.exists(tmp):
-        raise NoClobberError(f"refusing to overwrite existing temp file: {tmp}")
-    with open(tmp, "xb") as fh:
-        fh.write(data)
-        fh.flush()
-        os.fsync(fh.fileno())
+        raise NoClobberError(f"temporary path already exists: {tmp}")
     try:
-        os.link(tmp, path)
-    except OSError:
-        # Cross-device fallback: exclusive create.
+        with open(tmp, "xb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
         try:
+            os.link(tmp, path)
+            os.unlink(tmp)
+        except OSError:
+            if os.path.exists(path):
+                raise NoClobberError(f"refusing to overwrite existing file: {path}")
             with open(path, "xb") as fh:
                 fh.write(data)
-        except FileExistsError:
-            raise NoClobberError(f"refusing to overwrite existing file: {path}")
-    finally:
-        if os.path.exists(tmp):
+                fh.flush()
+                os.fsync(fh.fileno())
             os.unlink(tmp)
+    except Exception:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        raise
 
 
 def write_new_text(path: str, text: str) -> None:
@@ -146,92 +145,77 @@ def write_new_text(path: str, text: str) -> None:
 def denylist_matches(path: str, patterns: list[str]) -> str | None:
     """Return the matching denylist pattern for path, or None.
 
-    Matches the full path, the basename, and the path with a leading './'.
-    Patterns are shell-style globs (fnmatch) such as '*.env' or '/etc/nut/*'.
-    Checked BEFORE any bytes are read.
+    Matches the path as given, the path with backslashes written as forward
+    slashes, the normalized path, the basename, the normalized path with a
+    leading './', and each path component. Patterns are shell-style globs
+    (fnmatch) such as '*.env' or '/etc/nut/*', and a trailing '/' on a pattern
+    is ignored. Checked BEFORE any bytes are read.
     """
+    slashed = path.replace("\\", "/")
     norm = os.path.normpath(path)
-    candidates = {path, norm, os.path.basename(norm), "./" + norm}
+    norm_slashed = os.path.normpath(slashed)
+    candidates = {
+        path, slashed, norm, norm_slashed,
+        os.path.basename(norm), os.path.basename(norm_slashed),
+        "./" + norm, "./" + norm_slashed,
+    }
+    parts = [p for p in slashed.split("/") if p and p != "."]
     for pat in patterns:
+        stripped = pat.rstrip("/")
         for cand in candidates:
-            if fnmatch.fnmatch(cand, pat) or fnmatch.fnmatch(cand, pat.rstrip("/")):
+            if fnmatch.fnmatch(cand, pat) or fnmatch.fnmatch(cand, stripped):
                 return pat
+        if any(fnmatch.fnmatch(part, pat) or fnmatch.fnmatch(part, stripped) for part in parts):
+            return pat
     return None
 
 
-class DenylistError(SkillError):
-    """The denylist file is missing, unreadable, or malformed: callers fail closed."""
-    exit_code = 2
-
-
 def load_denylist(path: str) -> list[str]:
-    """Load denylist patterns and fail closed on any problem.
+    """Load denylist patterns fail-closed.
 
-    Raises DenylistError when the file is missing, unreadable, not UTF-8, not
-    valid JSON, not a JSON object, lacks a "patterns" key, or "patterns" is not
-    a list of strings. Callers must refuse to continue (non-zero exit) instead
-    of falling back to an empty denylist.
+    Raises DenylistError (exit 2) if path is missing, unreadable, not valid
+    JSON, missing the 'patterns' key, or if 'patterns' is not a list of
+    non-empty strings.
     """
     try:
         with open(path, "rb") as fh:
             raw = fh.read()
     except OSError as exc:
-        raise DenylistError(f"denylist unreadable: {exc.__class__.__name__}") from exc
+        raise DenylistError(f"cannot read denylist {path}: {exc}") from exc
     try:
         doc = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
-        raise DenylistError("denylist is not valid UTF-8 JSON") from exc
+        raise DenylistError(f"invalid JSON in denylist {path}: {exc}") from exc
     if not isinstance(doc, dict) or "patterns" not in doc:
-        raise DenylistError("denylist has no 'patterns' key")
-    pats = doc["patterns"]
-    if not isinstance(pats, list) or not all(isinstance(x, str) and x for x in pats):
-        raise DenylistError("denylist 'patterns' is not a list of non-empty strings")
-    return list(pats)
+        raise DenylistError(f"denylist {path} missing required 'patterns' key")
+    patterns = doc["patterns"]
+    if (
+        not isinstance(patterns, list)
+        or not patterns
+        or not all(isinstance(p, str) and p.strip() for p in patterns)
+    ):
+        raise DenylistError(f"denylist {path} 'patterns' must be a non-empty list of strings")
+    return list(patterns)
+
+
+def has_symlink_in_relpath(root: str, rel: str) -> bool:
+    """Return True if any path component from root to rel is a symbolic link."""
+    cur = root
+    for part in rel.replace("\\", "/").split("/"):
+        if not part or part == ".":
+            continue
+        cur = os.path.join(cur, part)
+        if os.path.islink(cur):
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------
-# Redaction (no secret value is ever echoed)
+# Receipt emission
 # ---------------------------------------------------------------------------
-
-_REDACT_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("bearer", re.compile(r"(?i)Authorization:\s*Bearer\s+[A-Za-z0-9._~+/=-]+")),
-    ("api_key", re.compile(r"\b(?:hf_[A-Za-z0-9]{12,}|sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{12,}|"
-                           r"gho_[A-Za-z0-9]{12,}|xoxb-[A-Za-z0-9-]{8,}|xoxp-[A-Za-z0-9-]{8,})\b")),
-    ("github_pat", re.compile(r"github_pat_[A-Za-z0-9_]{12,}")),
-    ("google_key", re.compile(r"\bAIza[0-9A-Za-z_-]{16,}\b")),
-    ("aws_key", re.compile(r"\bAKIA[0-9A-Z]{12,}\b")),
-    ("private_key", re.compile(r"-----BEGIN(?: [A-Z0-9 ]*)? PRIVATE KEY-----")),
-    ("password", re.compile(r"(?i)\b(?:password|passwd|pwd)\s*[=:]\s*\S+")),
-    ("kv_secret", re.compile(r"\b(?:TOKEN|API_KEY|PASSWORD|SECRET)=[^\s\"'&,;]+")),
-    ("presigned", re.compile(r"\b(?:X-Amz-Signature|sig)=[0-9a-fA-F]{16,}\b")),
-    ("email", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
-]
-
-
-def redact_text(text: str) -> tuple[str, int]:
-    """Replace secret-shaped runs with [REDACTED:<class>]. Returns (text, count)."""
-    count = 0
-    for cls, pat in _REDACT_PATTERNS:
-        text, n = pat.subn(f"[REDACTED:{cls}]", text)
-        count += n
-    return text, count
-
-
-# ---------------------------------------------------------------------------
-# Unified JSON receipt emission (skill + stage are mandatory top-level fields)
-# ---------------------------------------------------------------------------
-
-def emit_json(obj: dict) -> None:
-    sys.stdout.write(json.dumps(obj, sort_keys=True, indent=2, ensure_ascii=False) + "\n")
-
 
 def make_receipt(skill: str, stage: str, **fields) -> dict:
-    """Build a receipt dict. skill and stage are always present as strings."""
-    if not isinstance(skill, str) or not skill:
-        raise InternalError("receipt skill must be a non-empty string")
-    if not isinstance(stage, str) or not stage:
-        raise InternalError("receipt stage must be a non-empty string")
-    receipt = {
+    rec = {
         "schema_version": SCHEMA_VERSION,
         "skill": skill,
         "stage": stage,
@@ -239,9 +223,11 @@ def make_receipt(skill: str, stage: str, **fields) -> dict:
         "finished_utc": now_utc().isoformat(timespec="seconds"),
         "finished_utc_iso": fmt_utc(),
     }
-    receipt.update(fields)
-    return receipt
+    rec.update(fields)
+    return rec
 
 
-def run_exit(exc: SkillError) -> int:
-    return exc.exit_code
+def emit_json(obj: dict, stream=None) -> None:
+    stream = stream or sys.stdout
+    stream.write(json.dumps(obj, sort_keys=True, indent=2, ensure_ascii=False) + "\n")
+    stream.flush()

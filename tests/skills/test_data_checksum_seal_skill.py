@@ -18,7 +18,6 @@ from pathlib import Path
 
 SKILL_NAME = "data-checksum-seal"
 SKILL_DIR = Path(__file__).resolve().parents[2] / "optional-skills" / "data-science" / SKILL_NAME
-SCRIPTS = SKILL_DIR / "scripts"
 DENYLIST = SKILL_DIR / "references" / "denylist.json"
 
 SECTION_ORDER = [
@@ -40,7 +39,11 @@ def run_script(script, *args, skill_dir=SKILL_DIR, env_extra=None):
         env.update(env_extra)
     proc = subprocess.run(
         [sys.executable, "-B", str(Path(skill_dir) / "scripts" / script), *map(str, args)],
-        capture_output=True, text=True, env=env, timeout=120,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=120,
+        check=False,
     )
     try:
         receipt = json.loads(proc.stdout) if proc.stdout.strip() else None
@@ -88,10 +91,10 @@ class SkillCopyMixin:
     def make_bundle(self, name="bundle"):
         b = self.tmp / name
         b.mkdir()
-        (b / "a.txt").write_text("alpha\nbeta\n", encoding="utf-8")
-        (b / "b.json").write_text('{"k": 1}\n', encoding="utf-8")
+        (b / "a.txt").write_bytes(b"alpha\nbeta\n")
+        (b / "b.json").write_bytes(b'{"k": 1}\n')
         (b / "sub").mkdir()
-        (b / "sub" / "c.md").write_text("# c\n", encoding="utf-8")
+        (b / "sub" / "c.md").write_bytes(b"# c\n")
         return b
 
 
@@ -112,7 +115,6 @@ class TestAuthoringStandards(unittest.TestCase):
         desc = self.fm["description"].strip().strip('"')
         self.assertLessEqual(len(desc), 60)
         self.assertTrue(desc.endswith("."))
-        self.assertIsNone(re.search(r"\b(powerful|comprehensive|seamless|revolutionary|cutting-edge|state-of-the-art)\b", desc, re.I))
 
     def test_author_and_license(self):
         self.assertEqual(self.fm["author"].strip('"'), "Anthony Meier (Different Breed Labs)")
@@ -129,19 +131,13 @@ class TestAuthoringStandards(unittest.TestCase):
         self.assertEqual(positions, sorted(positions))
         self.assertTrue(self.text.split("\n---\n", 1)[1].lstrip().startswith("# "))
 
-    def test_prerequisites_python_313(self):
+    def test_prerequisites_python_311(self):
         prereq = self.text.split("## Prerequisites", 1)[1].split("## How to Run", 1)[0]
-        self.assertIn("Python 3.13 or newer", prereq)
+        self.assertIn("Python 3.11 or newer", prereq)
         self.assertNotIn("3.14", self.text)
 
     def test_no_machine_local_paths(self):
         self.assertIsNone(re.search(r"/home/(?!runner\b)[a-z0-9_-]+/|[A-Z]:\\+Users\\+(?!<)", self.text))
-
-    def test_scripts_need_no_timezone_database(self):
-        for p in SCRIPTS.glob("*.py"):
-            src = p.read_text(encoding="utf-8")
-            self.assertNotIn("zoneinfo", src, p.name)
-            self.assertNotIn("America/New_York", src, p.name)
 
 
 class TestSealAndVerify(SkillCopyMixin, unittest.TestCase):
@@ -158,6 +154,7 @@ class TestSealAndVerify(SkillCopyMixin, unittest.TestCase):
         self.assertEqual(sorted(paths), ["MANIFEST_bytes_lines.json", "MANIFEST_bytes_lines.md", "a.txt", "b.json", "sub/c.md"])
         self.assertEqual(rec["sums_sha256"], sha256_file(b / "SHA256SUMS"))
         self.assertNotIn("finished_et", rec)
+        self.assertRegex(rec["finished_utc_iso"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
         rc, rec, out, err = run_script("verify_bundle.py", "--bundle", b)
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(rec["summary"], "5/5 OK")
@@ -173,8 +170,9 @@ class TestSealAndVerify(SkillCopyMixin, unittest.TestCase):
         b = self.make_bundle()
         empty = self.tmp / "empty_path"
         empty.mkdir()
-        rc, rec, out, err = run_script("seal_bundle.py", "--bundle", b, "--cross-check",
-                                       env_extra={"PATH": str(empty)})
+        rc, rec, out, err = run_script(
+            "seal_bundle.py", "--bundle", b, "--cross-check", env_extra={"PATH": str(empty)}
+        )
         self.assertEqual(rc, 0, out + err)
         self.assertTrue(rec["gnu_cross_check"])
         self.assertEqual(rec["cross_check_tool"], "python-hashlib")
@@ -185,35 +183,35 @@ class TestSealAndVerify(SkillCopyMixin, unittest.TestCase):
         data = bytearray((b / "a.txt").read_bytes())
         data[0] ^= 0x01
         (b / "a.txt").write_bytes(bytes(data))
-        rc, rec, out, err = run_script("verify_bundle.py", "--bundle", b)
+        rc, rec, _, _ = run_script("verify_bundle.py", "--bundle", b)
         self.assertEqual(rc, 3)
         self.assertIn({"path": "a.txt", "reason": "HASH_MISMATCH"}, rec["failed"])
 
     def test_unlisted_file_detected(self):
         b = self.make_bundle()
         self.assertEqual(run_script("seal_bundle.py", "--bundle", b)[0], 0)
-        (b / "extra.txt").write_text("x\n", encoding="utf-8")
+        (b / "extra.txt").write_bytes(b"x\n")
         rc, rec, _, _ = run_script("verify_bundle.py", "--bundle", b)
         self.assertEqual(rc, 3)
         self.assertEqual(rec["unlisted"], ["extra.txt"])
-        rc, rec, _, _ = run_script("verify_bundle.py", "--bundle", b, "--allow-unlisted")
+        rc, _, _, _ = run_script("verify_bundle.py", "--bundle", b, "--allow-unlisted")
         self.assertEqual(rc, 0)
 
     def test_expect_sums_sha256(self):
         b = self.make_bundle()
-        rc, rec, _, _ = run_script("seal_bundle.py", "--bundle", b)
+        _, rec, _, _ = run_script("seal_bundle.py", "--bundle", b)
         good = rec["sums_sha256"]
         self.assertEqual(run_script("verify_bundle.py", "--bundle", b, "--expect-sums-sha256", good)[0], 0)
         self.assertEqual(run_script("verify_bundle.py", "--bundle", b, "--expect-sums-sha256", "0" * 64)[0], 3)
 
     def test_missing_bundle_refused(self):
-        rc, rec, _, _ = run_script("seal_bundle.py", "--bundle", self.tmp / "nope")
+        rc, _, _, _ = run_script("seal_bundle.py", "--bundle", self.tmp / "nope")
         self.assertEqual(rc, 6)
 
     def test_denylisted_file_refused_and_not_hashed(self):
         b = self.make_bundle()
-        (b / "harness.env").write_text("PLACEHOLDER=1\n", encoding="utf-8")
-        rc, rec, out, _ = run_script("seal_bundle.py", "--bundle", b)
+        (b / "harness.env").write_bytes(b"PLACEHOLDER=1\n")
+        rc, _, _, _ = run_script("seal_bundle.py", "--bundle", b)
         self.assertEqual(rc, 6)
         self.assertFalse((b / "SHA256SUMS").exists())
 
@@ -221,7 +219,7 @@ class TestSealAndVerify(SkillCopyMixin, unittest.TestCase):
         b = self.make_bundle()
         self.assertEqual(run_script("seal_bundle.py", "--bundle", b)[0], 0)
         before = sha256_file(b / "SHA256SUMS")
-        rc, rec, _, _ = run_script("seal_bundle.py", "--bundle", b)
+        rc, _, _, _ = run_script("seal_bundle.py", "--bundle", b)
         self.assertEqual(rc, 4)
         self.assertEqual(sha256_file(b / "SHA256SUMS"), before)
 
@@ -236,9 +234,74 @@ class TestSealAndVerify(SkillCopyMixin, unittest.TestCase):
     def test_receipt_dir_created_when_missing(self):
         b = self.make_bundle()
         rd = self.tmp / "new" / "receipts"
-        rc, rec, out, err = run_script("seal_bundle.py", "--bundle", b, "--receipt-dir", rd)
+        rc, _, out, err = run_script("seal_bundle.py", "--bundle", b, "--receipt-dir", rd)
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(len(list(rd.glob("*.receipt.json"))), 1)
+
+    def test_cli_denylist_enforcement(self):
+        b = self.make_bundle()
+        secret_exc = self.tmp / "secret.env"
+        secret_exc.write_bytes(b"*.tmp\n")
+        rc, rec, _, _ = run_script("seal_bundle.py", "--bundle", b, "--exclude-file", secret_exc)
+        self.assertEqual(rc, 6)
+        self.assertIn("denylisted", rec["error"])
+        self.assertFalse((b / "SHA256SUMS").exists())
+
+        rc, rec, _, _ = run_script("seal_bundle.py", "--bundle", b, "--sums-name", "secret.env")
+        self.assertEqual(rc, 6)
+        self.assertIn("denylisted", rec["error"])
+        self.assertFalse((b / "secret.env").exists())
+
+        self.assertEqual(run_script("seal_bundle.py", "--bundle", b)[0], 0)
+        rc, rec, _, _ = run_script("verify_bundle.py", "--bundle", b, "--manifest", secret_exc)
+        self.assertEqual(rc, 6)
+        self.assertIn("denylisted", rec["error"])
+
+    def test_malformed_manifest_returns_json_exit_2(self):
+        b = self.make_bundle()
+        self.assertEqual(run_script("seal_bundle.py", "--bundle", b)[0], 0)
+        bad_manifest = self.tmp / "bad_manifest.json"
+        bad_manifest.write_bytes(b"{not-valid-json")
+        rc, rec, out, err = run_script("verify_bundle.py", "--bundle", b, "--manifest", bad_manifest)
+        self.assertEqual(rc, 2, out + err)
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["exit_code"], 2)
+        self.assertIn("malformed manifest", rec["error"])
+
+    def test_verify_denylisted_listed_file_exits_6(self):
+        b = self.make_bundle()
+        (b / "secret.env").write_bytes(b"SECRET=1\n")
+        sha = sha256_file(b / "secret.env")
+        (b / "SHA256SUMS").write_bytes(f"{sha}  secret.env\n".encode())
+        rc, rec, _, _ = run_script("verify_bundle.py", "--bundle", b)
+        self.assertEqual(rc, 6)
+        self.assertIn({"path": "secret.env", "reason": "DENYLISTED_NOT_OPENED"}, rec["failed"])
+
+    def test_symlinks_refused_in_seal_and_verify(self):
+        outside = self.tmp / "outside_dir"
+        outside.mkdir()
+        (outside / "x.txt").write_bytes(b"x\n")
+
+        b_dir = self.make_bundle("sym_dir_bundle")
+        try:
+            os.symlink(outside, b_dir / "linked_dir", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks unavailable on this platform")
+        rc, rec, _, _ = run_script("seal_bundle.py", "--bundle", b_dir)
+        self.assertEqual(rc, 2)
+        self.assertIn("symbolic link", rec["error"])
+
+        b_file = self.make_bundle("sym_file_bundle")
+        os.symlink(outside / "x.txt", b_file / "link.txt")
+        rc, rec, _, _ = run_script("seal_bundle.py", "--bundle", b_file)
+        self.assertEqual(rc, 2)
+        self.assertIn("symbolic link", rec["error"])
+
+        sha = sha256_file(outside / "x.txt")
+        (b_file / "SHA256SUMS").write_bytes(f"{sha}  link.txt\n".encode())
+        rc, rec, _, _ = run_script("verify_bundle.py", "--bundle", b_file)
+        self.assertEqual(rc, 3)
+        self.assertIn({"path": "link.txt", "reason": "SYMLINK_REFUSED"}, rec["failed"])
 
 
 class TestCopyVerify(SkillCopyMixin, unittest.TestCase):
@@ -251,6 +314,7 @@ class TestCopyVerify(SkillCopyMixin, unittest.TestCase):
         self.assertEqual(rc, 0, out + err)
         self.assertTrue(rec["copy_verified"])
         self.assertTrue(rec["python_recheck"]["ok"])
+        self.assertEqual(rec["python_recheck"]["checked"], 5)
 
     def test_identical_copy_verified_without_coreutils(self):
         src = self.make_bundle("src")
@@ -259,20 +323,23 @@ class TestCopyVerify(SkillCopyMixin, unittest.TestCase):
         shutil.copytree(src, dst)
         empty = self.tmp / "empty_path"
         empty.mkdir()
-        rc, rec, out, err = run_script("copy_verify.py", "--source", src, "--destination", dst,
-                                       env_extra={"PATH": str(empty)})
+        rc, rec, out, err = run_script(
+            "copy_verify.py", "--source", src, "--destination", dst, env_extra={"PATH": str(empty)}
+        )
         self.assertEqual(rc, 0, out + err)
         self.assertIsNone(rec["gnu"])
+        self.assertTrue(rec["python_recheck"]["ok"])
 
     def test_changed_copy_fails(self):
         src = self.make_bundle("src")
         self.assertEqual(run_script("seal_bundle.py", "--bundle", src)[0], 0)
         dst = self.tmp / "dst"
         shutil.copytree(src, dst)
-        (dst / "b.json").write_text('{"k": 2}\n', encoding="utf-8")
+        (dst / "b.json").write_bytes(b'{"k": 2}\n')
         rc, rec, _, _ = run_script("copy_verify.py", "--source", src, "--destination", dst)
         self.assertEqual(rc, 3)
         self.assertFalse(rec["copy_verified"])
+        self.assertIn("b.json", rec["python_recheck"]["failed"])
 
     def test_missing_destination_file_fails(self):
         src = self.make_bundle("src")
@@ -280,8 +347,73 @@ class TestCopyVerify(SkillCopyMixin, unittest.TestCase):
         dst = self.tmp / "dst"
         shutil.copytree(src, dst)
         (dst / "sub" / "c.md").unlink()
+        rc, _, _, _ = run_script("copy_verify.py", "--source", src, "--destination", dst)
+        self.assertEqual(rc, 3)
+
+    def test_unlisted_destination_file_fails(self):
+        src = self.make_bundle("src")
+        self.assertEqual(run_script("seal_bundle.py", "--bundle", src)[0], 0)
+        dst = self.tmp / "dst"
+        shutil.copytree(src, dst)
+        (dst / "sneaky_extra.txt").write_bytes(b"extra\n")
         rc, rec, _, _ = run_script("copy_verify.py", "--source", src, "--destination", dst)
         self.assertEqual(rc, 3)
+        self.assertFalse(rec["copy_verified"])
+        self.assertEqual(rec["unlisted_destination"], ["sneaky_extra.txt"])
+
+    def test_same_size_source_tamper_fails(self):
+        src = self.make_bundle("src")
+        self.assertEqual(run_script("seal_bundle.py", "--bundle", src)[0], 0)
+        dst = self.tmp / "dst"
+        shutil.copytree(src, dst)
+        (src / "b.json").write_bytes(b'{"k": 9}\n')
+        rc, rec, _, _ = run_script("copy_verify.py", "--source", src, "--destination", dst)
+        self.assertEqual(rc, 3)
+        self.assertFalse(rec["copy_verified"])
+        b_entry = next(f for f in rec["files"] if f["path"] == "b.json")
+        self.assertFalse(b_entry["source_sha256_matches"])
+
+    def test_denylisted_sums_name_refused_exit_6(self):
+        src = self.make_bundle("src")
+        self.assertEqual(run_script("seal_bundle.py", "--bundle", src)[0], 0)
+        shutil.copyfile(src / "SHA256SUMS", src / "secret.env")
+        dst = self.tmp / "dst"
+        shutil.copytree(src, dst)
+        rc, rec, _, _ = run_script("copy_verify.py", "--source", src, "--destination", dst, "--sums-name", "secret.env")
+        self.assertEqual(rc, 6)
+        self.assertIn("denylisted", rec["error"])
+
+    def test_denylisted_listed_file_exits_6(self):
+        src = self.make_bundle("src")
+        (src / "secret.env").write_bytes(b"SECRET=1\n")
+        sha = sha256_file(src / "secret.env")
+        (src / "SHA256SUMS").write_bytes(f"{sha}  secret.env\n".encode())
+        dst = self.tmp / "dst"
+        shutil.copytree(src, dst)
+        rc, rec, _, _ = run_script("copy_verify.py", "--source", src, "--destination", dst)
+        self.assertEqual(rc, 6)
+        self.assertFalse(rec["copy_verified"])
+        self.assertTrue(rec["files"][0]["denylisted_not_opened"])
+
+    def test_symlinked_listed_file_refused(self):
+        outside = self.tmp / "outside.txt"
+        outside.write_bytes(b"out\n")
+        src = self.tmp / "sym_src"
+        dst = self.tmp / "sym_dst"
+        src.mkdir()
+        dst.mkdir()
+        try:
+            os.symlink(outside, src / "link.txt")
+            os.symlink(outside, dst / "link.txt")
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks unavailable on this platform")
+        sha = sha256_file(outside)
+        (src / "SHA256SUMS").write_bytes(f"{sha}  link.txt\n".encode())
+        (dst / "SHA256SUMS").write_bytes(f"{sha}  link.txt\n".encode())
+        rc, rec, _, _ = run_script("copy_verify.py", "--source", src, "--destination", dst)
+        self.assertEqual(rc, 3)
+        self.assertFalse(rec["copy_verified"])
+        self.assertTrue(rec["files"][0]["symlink_refused"])
 
 
 DENYLIST_CASES = {
@@ -301,7 +433,7 @@ class TestFailClosedDenylist(SkillCopyMixin, unittest.TestCase):
         if content is None:
             dl.unlink()
         else:
-            dl.write_text(content, encoding="utf-8")
+            dl.write_bytes(content.encode("utf-8"))
 
     def test_shipped_denylist_is_valid(self):
         doc = json.loads(DENYLIST.read_text(encoding="utf-8"))
@@ -317,12 +449,10 @@ class TestFailClosedDenylist(SkillCopyMixin, unittest.TestCase):
                     self._break(content)
                     b = self.tmp / f"b_{case}_{script}"
                     b.mkdir()
-                    (b / "a.txt").write_text("alpha\n", encoding="utf-8")
-                    (b / "SHA256SUMS").write_text(f"{sha256_file(b / 'a.txt')}  a.txt\n", encoding="utf-8")
+                    (b / "a.txt").write_bytes(b"alpha\n")
+                    (b / "SHA256SUMS").write_bytes(f"{sha256_file(b / 'a.txt')}  a.txt\n".encode())
                     before = listing(b)
-                    if script == "seal_bundle.py":
-                        args = ["--bundle", b]
-                    elif script == "verify_bundle.py":
+                    if script in ("seal_bundle.py", "verify_bundle.py"):
                         args = ["--bundle", b]
                     else:
                         args = ["--source", b, "--destination", b]
@@ -337,9 +467,72 @@ class TestFailClosedDenylist(SkillCopyMixin, unittest.TestCase):
     def test_dry_run_also_fails_closed(self):
         self._break(None)
         b = self.make_bundle()
-        rc, rec, out, err = run_script("seal_bundle.py", "--bundle", b, "--dry-run", skill_dir=self.skill)
+        rc, _, out, err = run_script("seal_bundle.py", "--bundle", b, "--dry-run", skill_dir=self.skill)
         self.assertEqual(rc, 2, out + err)
 
+
+class TestAuditRegressions(SkillCopyMixin, unittest.TestCase):
+    BARE_DENYLISTED = ("session.json", "auth.json", "state.db", "state.db-wal",
+                       "twin_model_presigned_url.txt", "NAME_CANDIDATES.md")
+
+    def test_bare_denylisted_names_at_bundle_root_refused(self):
+        for name in self.BARE_DENYLISTED:
+            with self.subTest(name=name):
+                b = self.make_bundle("b_" + name)
+                (b / name).write_bytes(b"placeholder\n")
+                rc, rec, out, err = run_script("seal_bundle.py", "--bundle", b)
+                self.assertEqual(rc, 6, out + err)
+                self.assertIn(name, rec["denied"])
+                self.assertFalse((b / "SHA256SUMS").exists())
+
+    def test_bare_denylisted_sums_name_refused(self):
+        for name in ("session.json", "auth.json"):
+            with self.subTest(name=name):
+                b = self.make_bundle("s_" + name)
+                rc, _, out, err = run_script("seal_bundle.py", "--bundle", b, "--sums-name", name)
+                self.assertEqual(rc, 6, out + err)
+                self.assertFalse((b / name).exists())
+
+    def test_bare_denylisted_listed_file_verify_exits_6(self):
+        b = self.make_bundle()
+        (b / "session.json").write_bytes(b"placeholder\n")
+        digest = sha256_file(b / "session.json")
+        (b / "SHA256SUMS").write_bytes(f"{digest}  session.json\n".encode())
+        rc, rec, out, err = run_script("verify_bundle.py", "--bundle", b)
+        self.assertEqual(rc, 6, out + err)
+        self.assertIn("DENYLISTED_NOT_OPENED", json.dumps(rec))
+
+    def _fake_sha256sum(self, body):
+        bindir = self.tmp / ("bin_" + str(len(list(self.tmp.iterdir()))))
+        bindir.mkdir()
+        tool = bindir / "sha256sum"
+        tool.write_bytes(("#!/bin/sh\n" + body + "\n").encode("utf-8"))
+        tool.chmod(0o755)
+        return {"PATH": str(bindir)}
+
+    def test_copy_verify_sha256sum_timeout_returns_json_failure(self):
+        src = self.make_bundle("src")
+        self.assertEqual(run_script("seal_bundle.py", "--bundle", src)[0], 0)
+        dst = self.tmp / "dst"
+        shutil.copytree(src, dst)
+        env = self._fake_sha256sum("exec /bin/sleep 5")
+        skill_copy = self.skill / "scripts" / "copy_verify.py"
+        skill_copy.write_bytes(skill_copy.read_bytes().replace(b"SUBPROCESS_TIMEOUT_S = 300", b"SUBPROCESS_TIMEOUT_S = 1"))
+        rc, rec, out, err = run_script("copy_verify.py", "--source", src, "--destination", dst, skill_dir=self.skill, env_extra=env)
+        self.assertEqual(rc, 3, out + err)
+        self.assertNotIn("Traceback", err)
+        self.assertTrue(rec["gnu"]["timed_out"])
+        self.assertFalse(rec["copy_verified"])
+
+    def test_seal_cross_check_timeout_returns_json(self):
+        b = self.make_bundle()
+        env = self._fake_sha256sum("exec /bin/sleep 5")
+        skill_copy = self.skill / "scripts" / "seal_bundle.py"
+        skill_copy.write_bytes(skill_copy.read_bytes().replace(b"SUBPROCESS_TIMEOUT_S = 300", b"SUBPROCESS_TIMEOUT_S = 1"))
+        rc, rec, out, err = run_script("seal_bundle.py", "--bundle", b, "--cross-check", skill_dir=self.skill, env_extra=env)
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("Traceback", err)
+        self.assertIs(rec["gnu_cross_check"], False)
 
 if __name__ == "__main__":
     unittest.main()

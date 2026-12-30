@@ -32,15 +32,17 @@ files; or to decide whether content is safe to publish.
 
 ## Prerequisites
 
-- Python 3.13 or newer, standard library only (`hashlib`, `os`, `json`,
+- Python 3.11 or newer, standard library only (`hashlib`, `os`, `json`,
   `argparse`). No third-party packages and no GNU coreutils are required.
 - GNU coreutils `sha256sum` is optional: when it is installed, `copy_verify.py`
   and `seal_bundle.py --cross-check` add it as an extra independent check.
 
 Read-only default: inputs are opened read-only. Every output is a brand-new
 file written by the `.tmp` plus atomic no-clobber rule; an existing
-`SHA256SUMS` or manifest is never overwritten (exit 4). Denylisted files are
-refused by path before any bytes are read (exit 6 unless explicitly excluded).
+`SHA256SUMS` or manifest is never overwritten (exit 4). Denylisted files
+(including CLI-supplied `--sums-name`, `--manifest`, and `--exclude-file`
+paths) are refused by path before any bytes are read (exit 6 unless explicitly
+excluded during sealing).
 
 ## How to Run
 
@@ -65,11 +67,12 @@ with the shell's own syntax.
 | `verify_bundle.py` | Check a sealed folder for changes | Nothing |
 | `copy_verify.py` | Prove a destination copy matches its sealed source | Receipt only |
 
-- Exit 0 sealed / verified / copy verified; 1 internal; 2 usage or unusable
-  denylist; 3 verification failure (HASH_MISMATCH, MISSING,
-  BYTE_COUNT_MISMATCH, LINE_COUNT_MISMATCH, unlisted file, or sums hash
-  different from expectation); 4 no-clobber; 6 refused (missing bundle or
-  denylisted file present).
+- Exit 0 sealed / verified / copy verified; 1 internal; 2 usage, malformed
+  manifest, symbolic link during sealing, or unusable denylist; 3 verification
+  failure (`HASH_MISMATCH`, `MISSING`, `BYTE_COUNT_MISMATCH`,
+  `LINE_COUNT_MISMATCH`, `SYMLINK_REFUSED`, unlisted file, source/destination
+  mismatch, or sums hash different from expectation); 4 no-clobber; 6 refused
+  (missing bundle or denylisted file present).
 - `SHA256SUMS` lines are `<64-hex>  <relative-path>`, two spaces, LF endings,
   byte-order (`LC_ALL=C`) sorted by path, never listing itself. Paths are
   always relative and use forward slashes.
@@ -85,25 +88,29 @@ with the shell's own syntax.
 
 ## Procedure
 
-1. Seal with `seal_bundle.py`; it writes the companion manifests first, then
-   `SHA256SUMS` over every file including the manifests.
-2. Verify with `verify_bundle.py`; expect `N/N OK`.
-3. After any copy, run `copy_verify.py`; both byte sizes and SHA-256 values
-   must match on the destination.
+1. Seal the finished folder with `seal_bundle.py --cross-check`.
+2. Record `sums_sha256` in the handoff report or journal.
+3. After any copy or move, run `copy_verify.py` against the sealed source and
+   destination.
+4. Before consuming a sealed folder later, run `verify_bundle.py` with
+   `--expect-sums-sha256`.
 
 ## Pitfalls
 
-- Never overwrite a sealed file or `SHA256SUMS` in place.
-- A file name containing a newline, carriage return, or backslash is refused.
-- Symbolic links inside a bundle are refused.
-- Regenerable scratch folders must be declared with `--exclude` or stay outside.
-- Byte size alone is not enough; a same-size different-content copy fails.
+- `SHA256SUMS` never lists itself; listing itself would make verification
+  impossible.
+- Symbolic links (files or directories) inside a bundle are refused rather
+  than followed silently across sealing, verification, and copy verification.
+- File names containing newlines, carriage returns, or backslashes are refused
+  because `SHA256SUMS` is line-oriented.
+- `--dry-run` never creates `--receipt-dir` or writes any file.
 
 ## Verification
 
-- Seal a three-file bundle: exit 0, `verify_bundle.py` reports `5/5 OK`
-  (three files plus two manifests), sums does not list itself, all paths
-  relative.
-- Toggle one byte: verify exit 3 with HASH_MISMATCH. Add an unlisted file:
-  exit 3 unless `--allow-unlisted`.
-- `--dry-run` writes nothing; folder listing unchanged.
+- `seal_bundle.py` then `verify_bundle.py` returns `N/N OK` with exit 0.
+- Flipping one byte in a sealed file makes `verify_bundle.py` return exit 3
+  with `HASH_MISMATCH`.
+- An unlisted file returns exit 3 unless `--allow-unlisted` is passed;
+  `copy_verify.py` rejects unlisted destination files and source tampering.
+- Re-running `seal_bundle.py` on an already-sealed folder returns exit 4 and
+  leaves the original `SHA256SUMS` untouched.

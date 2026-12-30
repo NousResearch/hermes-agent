@@ -26,19 +26,25 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import _common as C  # noqa: E402
+import _common as C
 
 SKILL = "data-checksum-seal"
 STAGE = "seal"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DENYLIST = os.path.join(HERE, "..", "references", "denylist.json")
 DEFAULT_LINE_EXT = ".md,.txt,.jsonl,.csv,.tsv,.json,.log"
+SUBPROCESS_TIMEOUT_S = 300
 
 
 def walk_bundle(bundle: str) -> list[str]:
     rels: list[str] = []
     for root, dirs, files in os.walk(bundle):
         dirs.sort()
+        for dname in dirs:
+            dfull = os.path.join(root, dname)
+            if os.path.islink(dfull):
+                drel = os.path.relpath(dfull, bundle).replace("\\", "/")
+                raise C.UsageError(f"symbolic link directory inside bundle: {drel}")
         for name in files:
             full = os.path.join(root, name)
             rel = os.path.relpath(full, bundle)
@@ -46,6 +52,110 @@ def walk_bundle(bundle: str) -> list[str]:
                 raise C.UsageError(f"file name contains newline, carriage return, or backslash: {rel!r}")
             rels.append(rel)
     return sorted(rels, key=lambda r: r.encode("utf-8", "surrogateescape"))
+
+
+def _load_extra_excludes(exclude_file: str | None, deny_patterns: list[str]) -> tuple[list[str], int | None]:
+    if not exclude_file:
+        return [], None
+    abs_exc = os.path.abspath(exclude_file)
+    if C.denylist_matches(exclude_file, deny_patterns) or C.denylist_matches(abs_exc, deny_patterns):
+        C.emit_json(C.make_receipt(SKILL, STAGE, status="error", error="exclude file is denylisted", exit_code=6))
+        return [], 6
+    try:
+        with open(abs_exc, "rb") as fh:
+            raw = fh.read().decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        C.emit_json(C.make_receipt(SKILL, STAGE, status="error", error=f"cannot read exclude file: {exc}", exit_code=2))
+        return [], 2
+    return [ln.strip() for ln in raw.splitlines() if ln.strip()], None
+
+
+def _collect_entries(
+    bundle: str,
+    rels: list[str],
+    sums_name: str,
+    excludes: list[str],
+    deny_patterns: list[str],
+    line_exts: tuple[str, ...],
+) -> tuple[list[dict], list[str], list[str]]:
+    entries: list[dict] = []
+    excluded: list[str] = []
+    denied: list[str] = []
+    for rel in rels:
+        if rel == sums_name:
+            continue
+        if any(fnmatch.fnmatch(rel, g) for g in excludes):
+            excluded.append(rel)
+            continue
+        if C.denylist_matches(rel, deny_patterns):
+            denied.append(rel)
+            continue
+        full = os.path.join(bundle, rel)
+        if os.path.islink(full):
+            raise C.UsageError(f"symbolic link inside bundle: {rel}")
+        size = os.path.getsize(full)
+        sha = C.sha256_file(full)
+        lines = None
+        if rel.endswith(line_exts):
+            with open(full, "rb") as fh:
+                lines = sum(1 for _ in fh)
+        entries.append({"path": rel, "bytes": size, "lines": lines, "sha256": sha})
+    return entries, excluded, denied
+
+
+def _cross_check(bundle: str, sums_name: str, sums_text: str) -> tuple[bool, str]:
+    gnu_ok = True
+    for ln in sums_text.splitlines():
+        want, _, rel = ln.partition("  ")
+        if C.sha256_file(os.path.join(bundle, rel)) != want:
+            gnu_ok = False
+    tool = "python-hashlib"
+    if shutil.which("sha256sum"):
+        try:
+            proc = subprocess.run(
+                ["sha256sum", "-c", sums_name],
+                cwd=bundle,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=SUBPROCESS_TIMEOUT_S,
+            )
+            gnu_ok = gnu_ok and proc.returncode == 0
+        except subprocess.TimeoutExpired:
+            gnu_ok = False
+        tool = "python-hashlib+sha256sum"
+    return gnu_ok, tool
+
+
+def _write_receipt_if_requested(receipt_dir: str | None, receipt: dict) -> int:
+    if not receipt_dir:
+        return 0
+    stamp = C.now_utc().strftime("%Y%m%dT%H%M%SZ")
+    os.makedirs(receipt_dir, exist_ok=True)
+    C.write_new_text(
+        os.path.join(receipt_dir, f"{SKILL}_{stamp}_seal.receipt.json"),
+        json.dumps(receipt, sort_keys=True, indent=2, ensure_ascii=False) + "\n",
+    )
+    return 0
+
+
+def _build_manifests(entries: list[dict], excluded: list[str]) -> tuple[dict, str, str]:
+    manifest = {
+        "schema_version": C.SCHEMA_VERSION,
+        "skill": SKILL,
+        "stage": STAGE,
+        "file_count": len(entries),
+        "total_bytes": sum(e["bytes"] for e in entries),
+        "exclusions": excluded,
+        "files": entries,
+    }
+    manifest_json = json.dumps(manifest, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
+    md_rows = ["# Byte and line manifest", ""]
+    for e in entries:
+        lstr = e["lines"] if e["lines"] is not None else "n/a"
+        md_rows.append(f"- {e['path']}: bytes={e['bytes']} lines={lstr} sha256={e['sha256']}")
+    md_rows += ["", f"exclusions: {excluded}", f"file_count: {len(entries)}", f"total_bytes: {manifest['total_bytes']}"]
+    return manifest, manifest_json, "\n".join(md_rows) + "\n"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -72,60 +182,36 @@ def main(argv: list[str] | None = None) -> int:
                                    error=f"denylist unavailable, refusing to continue: {exc.message}",
                                    exit_code=2))
         return 2
-    extra_excludes = []
-    if args.exclude_file:
-        extra_excludes = [ln.strip() for ln in open(args.exclude_file) if ln.strip()]
-    line_exts = tuple(e.strip() for e in args.line_count_ext.split(",") if e.strip())
 
     sums_path = os.path.join(bundle, args.sums_name)
+    if C.denylist_matches(args.sums_name, deny_patterns) or C.denylist_matches(sums_path, deny_patterns):
+        C.emit_json(C.make_receipt(SKILL, STAGE, status="error", error="sums file is denylisted", exit_code=6))
+        return 6
+
+    extra_excludes, err_rc = _load_extra_excludes(args.exclude_file, deny_patterns)
+    if err_rc is not None:
+        return err_rc
+
+    if args.receipt_dir and not args.dry_run and os.path.exists(args.receipt_dir) and not os.path.isdir(args.receipt_dir):
+        sys.stderr.write(f"usage error: --receipt-dir is not a directory: {args.receipt_dir}\n")
+        return 2
+
+    line_exts = tuple(e.strip() for e in args.line_count_ext.split(",") if e.strip())
     manifest_json_path = os.path.join(bundle, "MANIFEST_bytes_lines.json")
     manifest_md_path = os.path.join(bundle, "MANIFEST_bytes_lines.md")
 
     try:
         rels = walk_bundle(bundle)
-        entries, excluded, denied = [], [], []
-        for rel in rels:
-            if rel == args.sums_name:
-                continue
-            if any(fnmatch.fnmatch(rel, g) for g in args.exclude + extra_excludes):
-                excluded.append(rel)
-                continue
-            if C.denylist_matches(rel, deny_patterns):
-                denied.append(rel)
-                continue
-            full = os.path.join(bundle, rel)
-            if os.path.islink(full):
-                raise C.UsageError(f"symbolic link inside bundle: {rel}")
-            size = os.path.getsize(full)
-            sha = C.sha256_file(full)
-            lines = None
-            if rel.endswith(line_exts):
-                with open(full, "rb") as fh:
-                    lines = sum(1 for _ in fh)
-            entries.append({"path": rel, "bytes": size, "lines": lines, "sha256": sha})
-
+        entries, excluded, denied = _collect_entries(
+            bundle, rels, args.sums_name, args.exclude + extra_excludes, deny_patterns, line_exts
+        )
         if denied:
             C.emit_json(C.make_receipt(SKILL, STAGE, status="error",
                                        error="denylisted files present, not hashed", denied=denied, exit_code=6))
             return 6
 
         sums_lines = [f"{e['sha256']}  {e['path']}" for e in entries]
-        # Manifest covers data files; SHA256SUMS then covers data files + manifests.
-        manifest = {
-            "schema_version": C.SCHEMA_VERSION,
-            "skill": SKILL,
-            "stage": STAGE,
-            "file_count": len(entries),
-            "total_bytes": sum(e["bytes"] for e in entries),
-            "exclusions": excluded,
-            "files": entries,
-        }
-        manifest_json = json.dumps(manifest, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
-        md_rows = ["# Byte and line manifest", ""]
-        for e in entries:
-            md_rows.append(f"- {e['path']}: bytes={e['bytes']} lines={e['lines'] if e['lines'] is not None else 'n/a'} sha256={e['sha256']}")
-        md_rows += ["", f"exclusions: {excluded}", f"file_count: {len(entries)}", f"total_bytes: {manifest['total_bytes']}"]
-        manifest_md = "\n".join(md_rows) + "\n"
+        manifest, manifest_json, manifest_md = _build_manifests(entries, excluded)
 
         if args.dry_run:
             C.emit_json(C.make_receipt(
@@ -148,39 +234,15 @@ def main(argv: list[str] | None = None) -> int:
         sums_text = "\n".join(sums_lines) + "\n"
         C.write_new_text(sums_path, sums_text)
 
-        gnu_ok = None
-        cross_check_tool = None
-        if args.cross_check:
-            # Independent re-verification in pure Python (portable on every platform).
-            gnu_ok = True
-            for ln in sums_text.splitlines():
-                want, _, rel = ln.partition("  ")
-                if C.sha256_file(os.path.join(bundle, rel)) != want:
-                    gnu_ok = False
-            cross_check_tool = "python-hashlib"
-            # Optional extra cross-check with GNU coreutils when it is installed.
-            if shutil.which("sha256sum"):
-                proc = subprocess.run(["sha256sum", "-c", args.sums_name], cwd=bundle,
-                                      capture_output=True, text=True)
-                gnu_ok = gnu_ok and proc.returncode == 0
-                cross_check_tool = "python-hashlib+sha256sum"
+        gnu_ok, cross_check_tool = _cross_check(bundle, args.sums_name, sums_text) if args.cross_check else (None, None)
 
         receipt = C.make_receipt(
             SKILL, STAGE, status="sealed", sums_path=sums_path,
             sums_sha256=C.sha256_file(sums_path), file_count=len(entries),
             total_bytes=manifest["total_bytes"], exclusions=excluded, gnu_cross_check=gnu_ok,
-            cross_check_tool=cross_check_tool,
-            exit_code=0)
+            cross_check_tool=cross_check_tool, exit_code=0)
         C.emit_json(receipt)
-        if args.receipt_dir:
-            stamp = C.now_utc().strftime("%Y%m%dT%H%M%SZ")
-            if os.path.exists(args.receipt_dir) and not os.path.isdir(args.receipt_dir):
-                sys.stderr.write(f"usage error: --receipt-dir is not a directory: {args.receipt_dir}\n")
-                return 2
-            os.makedirs(args.receipt_dir, exist_ok=True)
-            C.write_new_text(os.path.join(args.receipt_dir, f"{SKILL}_{stamp}_seal.receipt.json"),
-                             json.dumps(receipt, sort_keys=True, indent=2, ensure_ascii=False) + "\n")
-        return 0
+        return _write_receipt_if_requested(args.receipt_dir, receipt)
     except C.SkillError as exc:
         C.emit_json(C.make_receipt(SKILL, STAGE, status="error", error=exc.message, exit_code=exc.exit_code))
         return exc.exit_code

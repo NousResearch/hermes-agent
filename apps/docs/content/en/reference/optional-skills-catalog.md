@@ -93,6 +93,7 @@ hermes skills uninstall <skill-name>
 
 | Skill | Description |
 |-------|-------------|
+| [**data-checksum-seal**](../user-guide/skills/optional/data-science/data-science-data-checksum-seal.md) | Seal folders with SHA-256 sums and verify copies. |
 | [**jupyter-notebook**](../user-guide/skills/optional/data-science/data-science-jupyter-notebook.md) | Iterative Python via live Jupyter kernel (hamelnb). |
 
 ## devops

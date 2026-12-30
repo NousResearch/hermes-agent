@@ -112,7 +112,7 @@ class GatewayAgentCacheMixin:
     def _agent_config_signature(
         model: str, runtime: dict, enabled_toolsets: list, ephemeral_prompt: str,
         cache_keys: dict | None = None, user_id: str | None = None, user_id_alt: str | None = None,
-        skip_context_files: bool = False,
+        skip_context_files: bool = False, context_files_digest: str = "",
     ) -> str:
         """Stable key from agent config: change → cached AIAgent rebuilt; unchanged → reused (frozen
         prompt + schemas for cache hits). ``user_id`` / ``user_id_alt`` participate because Honcho
@@ -146,6 +146,9 @@ class GatewayAgentCacheMixin:
                 # skip_context_files changes the agent's frozen system prompt (context files in vs out):
                 # a toggled edit must rebuild the cached agent, not silently reuse it.
                 bool(skip_context_files),
+                # Digest of SOUL.md / context files read into the frozen system prompt: editing them
+                # must rebuild the cached agent instead of answering with the old prompt (#179375).
+                context_files_digest or "",
             ],
             sort_keys=True, default=str,
         )

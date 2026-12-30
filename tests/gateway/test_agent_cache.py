@@ -45,7 +45,10 @@ def test_cached_desktop_agent_adopts_native_settings_without_rebuilding(tmp_path
                             _native_compaction_rejected=False, runtime_capabilities=None, capabilities={},
                             context_compressor=ContextCompressor(model=route["model"], config_context_length=900_000, quiet_mode=True))
     agent.context_compressor.threshold_tokens = 436_000
-    sig = runner._agent_config_signature(agent.model, runtime, [], "", cache_keys=runner._extract_cache_busting_config(frozen))
+    with policy_scope(policy, home=tmp_path):
+        sig = runner._agent_config_signature(
+            agent.model, runtime, [], "", cache_keys=runner._extract_cache_busting_config(frozen),
+            context_files_digest=turn._context_files_digest(False))
     runner._agent_cache[ctx.session_key] = (agent, sig, None, ctx.session_id)
 
     def after_edit(text):

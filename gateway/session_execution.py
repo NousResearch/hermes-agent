@@ -110,6 +110,19 @@ class GatewaySessionAgentMixin:
             return False
         return bool((platforms_cfg.get(platform_key) or {}).get("skip_context_files"))
 
+    def _context_files_digest(self, skip_context_files: bool) -> str:
+        """Change digest of SOUL.md / project context files that feed the cached agent's frozen
+        system prompt (see ``agent.context_file_sources.context_identity_fingerprint``)."""
+        from agent.context_file_sources import context_identity_fingerprint
+        from agent.runtime_cwd import resolve_context_cwd
+        from gateway.session_policy import policy_for_source
+        policy = policy_for_source(self._runner, self._ctx.source)  # ty: ignore[missing-attribute]  # TurnRunner supplies these
+        cwd = resolve_context_cwd()
+        return context_identity_fingerprint(
+            cwd=str(cwd) if cwd is not None else None,
+            include_project=not skip_context_files,
+            include_soul=not bool(policy and policy.ignore_rules))
+
     def _cached_sid_is_dead(self, cache_lock, cache) -> tuple:
         """(peeked cached session_id, is_dead) — checked OUTSIDE the cache lock. "cached sid != current
         sid" normally means an intentional switch (reuse), but the routing-key self-heal yields the same
@@ -270,12 +283,14 @@ class GatewaySessionAgentMixin:
         cache_keys = runner._extract_cache_busting_config(ctx.user_config)
         if device:
             cache_keys = {**cache_keys, "user_device.fingerprint": device_fingerprint(device)}
+        context_files_digest = self._context_files_digest(skip_context_files)
         sig = runner._agent_config_signature(
             turn_route["model"], turn_route["runtime"], ctx.enabled_toolsets, combined_ephemeral,
             cache_keys=cache_keys,
             user_id=getattr(ctx.source, "user_id", None),
             user_id_alt=getattr(ctx.source, "user_id_alt", None),
             skip_context_files=skip_context_files,
+            context_files_digest=context_files_digest,
         )
         cache_lock = getattr(runner, "_agent_cache_lock", None)
         cache = getattr(runner, "_agent_cache", None)

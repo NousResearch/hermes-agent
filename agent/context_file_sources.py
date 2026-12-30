@@ -14,6 +14,7 @@ here, and the AGENTS.md directory-chain cap (applied to the merged chain after p
 
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -126,3 +127,38 @@ def render_context_file_lines(sources: list[dict[str, Any]]) -> list[str]:
         suffix = f"  ({note})" if note else ""
         lines.append(f"{glyph} {src.get('label') or ''!s:<{width}} ~{int(src.get('est_tokens') or 0):>9,} tokens{suffix}")
     return lines
+
+
+def context_identity_fingerprint(
+    cwd: Optional[str] = None, home_override: Optional[Path] = None, include_project: bool = True,
+    include_soul: bool = True,
+) -> str:
+    """Digest of the identity / project context files loaded into a system prompt.
+
+    Reads the same files the prompt builder loads (SOUL.md, then the highest-priority non-empty
+    project context type) and hashes their bytes, so same-size or same-mtime edits still change the
+    digest. The gateway folds this into its agent-cache signature: a cached AIAgent keeps the system
+    prompt it was built with, so editing SOUL.md or an AGENTS.md must rebuild it (#179375).
+    """
+    digest = hashlib.sha256()
+
+    def _feed(label: str, path: Path, content: Optional[str]) -> None:
+        digest.update(f"{label}\0{path}\0{content or ''}\0".encode("utf-8", "surrogatepass"))
+
+    if include_soul:
+        soul_path = (Path(home_override) if home_override is not None else _pb.get_hermes_home()) / "SOUL.md"
+        _feed("SOUL.md", soul_path, _pb._read_context_file(soul_path))
+    if include_project:
+        cwd_path = _pb._context_cwd_path(cwd)
+        if cwd_path is not None and not _pb._project_context_suppressed(cwd, cwd_path, False):
+            for group in (
+                _pb._hermes_md_candidates(cwd_path),
+                _pb._agents_md_candidates(cwd_path),
+                _pb._claude_md_candidates(cwd_path),
+                _pb._cursorrules_candidates(cwd_path),
+            ):
+                if any(content for _, _, content in group):
+                    for label, path, content in group:
+                        _feed(label, path, content)
+                    break
+    return digest.hexdigest()[:16]

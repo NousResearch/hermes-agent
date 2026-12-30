@@ -1,5 +1,7 @@
 import { type ElectronApplication, expect, type Page, test } from '@playwright/test'
 
+import { CLASSIC_SHELL } from '../ui-preferences-seed'
+
 import {
   composer,
   coreAppEnv,
@@ -31,7 +33,7 @@ test.beforeAll(async () => {
   writeProviderHome(
     sandbox.hermesHome,
     provider.url,
-    'platform_toolsets:\n  cli: [terminal]\nagent:\n  coding_context: off\nsecurity:\n  allow_lazy_installs: false'
+    'display:\n  language: en\nplatform_toolsets:\n  cli: [terminal]\nagent:\n  coding_context: off\nsecurity:\n  allow_lazy_installs: false'
   )
   const launched = await launchCoreApp(coreAppEnv(sandbox))
   app = launched.app
@@ -77,21 +79,11 @@ test('returns to the same chat and gives nested controls the first Escape', asyn
 
   await page.keyboard.press('ControlOrMeta+k')
   await page.getByRole('combobox').fill('Kanban: Open board')
-  await expect(page.getByRole('option', { name: 'Kanban: Open board' })).toBeVisible()
-  await page.keyboard.press('ArrowDown')
+  await expect(page.getByRole('option', { name: 'Kanban: Open board', exact: true, selected: true })).toBeVisible()
   await page.keyboard.press('Enter')
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(page).toHaveURL(/#\/kanban$/)
   await page.keyboard.press('Escape')
-  await expect(page).toHaveURL(previousUrl)
-
-  await openBoard()
-  await page.getByRole('button', { name: 'Open settings', exact: true }).click()
-  await expect(page).toHaveURL(/#\/settings/)
-  const settings = page.locator('[data-overlay-surface]')
-  await settings.getByRole('button', { name: 'Close settings', exact: true }).click()
-  await expect(page).toHaveURL(/#\/kanban$/)
-  await closeButton.click()
   await expect(page).toHaveURL(previousUrl)
 
   await openBoard()
@@ -140,7 +132,48 @@ test('returns to the same chat and gives nested controls the first Escape', asyn
   await expect(page).toHaveURL(previousUrl)
 
   // The live counter is a third entry point into the same route.
-  await page.getByRole('contentinfo').getByRole('button', { name: '1', exact: true }).click()
+  const statusbar = page.locator('[data-slot="portal-status-bar"]')
+  await statusbar.getByRole('button', { name: '1', exact: true }).click()
+  await expect(page).toHaveURL(/#\/kanban$/)
+  await closeButton.click()
+  await expect(page).toHaveURL(previousUrl)
+
+  // Closing the board must not also stop the conversation behind it.
+  await send(page, `${HELD_MARKER} Keep running while I inspect the board.`, 'Enter', ws)
+  await provider.streamStarted(HELD_MARKER)
+  await openBoard()
+  await page.keyboard.press('Escape')
+  await expect(page).toHaveURL(previousUrl)
+  await expect(page.locator('[data-slot="composer-root"] button[aria-label="Stop"]')).toBeVisible()
+  held.open()
+  await expect(page.getByText(HELD_REPLY, { exact: true })).toBeVisible()
+  await expect(page.locator('[data-slot="composer-root"] button[aria-label="Stop"]')).toHaveCount(0)
+
+  await openBoard()
+  await page.screenshot({ path: testInfo.outputPath('kanban-close.png') })
+  await closeButton.click()
+  await expect(page).toHaveURL(previousUrl)
+  await page.screenshot({ path: testInfo.outputPath('returned-conversation.png') })
+
+  // Classic exposes the Settings Close button and the split menu for contributed pages.
+  await page.evaluate(values => {
+    const { hermesDesktop } = window as unknown as {
+      hermesDesktop: { uiPreferences: { write: (patch: { values: Record<string, string> }) => Promise<unknown> } }
+    }
+
+    return hermesDesktop.uiPreferences.write({ values })
+  }, CLASSIC_SHELL)
+  await page.reload()
+  await waitForInteractive(app, page, 120_000)
+  await expect(page.locator('html')).not.toHaveAttribute('data-shell', /.*/)
+  await expect(page).toHaveURL(previousUrl)
+  await expect(page.getByText(FIRST_REPLY, { exact: true })).toBeVisible()
+
+  await openBoard()
+  await page.keyboard.press('ControlOrMeta+Comma')
+  await expect(page).toHaveURL(/#\/settings/)
+  const settings = page.locator('[data-overlay-surface]')
+  await settings.getByRole('button', { name: 'Close settings', exact: true }).click()
   await expect(page).toHaveURL(/#\/kanban$/)
   await closeButton.click()
   await expect(page).toHaveURL(previousUrl)
@@ -168,20 +201,4 @@ test('returns to the same chat and gives nested controls the first Escape', asyn
   await page.keyboard.press('Escape')
   await expect(page.getByRole('heading', { name: 'Kanban', exact: true })).toHaveCount(0)
   await expect(page).toHaveURL(previousUrl)
-
-  // Closing the board must not also stop the conversation behind it.
-  await send(page, `${HELD_MARKER} Keep running while I inspect the board.`, 'Enter', ws)
-  await provider.streamStarted(HELD_MARKER)
-  await openBoard()
-  await page.keyboard.press('Escape')
-  await expect(page).toHaveURL(previousUrl)
-  await expect(page.locator('[data-slot="composer-root"] button[aria-label="Stop"]')).toBeVisible()
-  held.open()
-  await expect(page.getByText(HELD_REPLY, { exact: true })).toBeVisible()
-  await expect(page.locator('[data-slot="composer-root"] button[aria-label="Stop"]')).toHaveCount(0)
-
-  await openBoard()
-  await page.screenshot({ path: testInfo.outputPath('kanban-close.png') })
-  await closeButton.click()
-  await page.screenshot({ path: testInfo.outputPath('returned-conversation.png') })
 })

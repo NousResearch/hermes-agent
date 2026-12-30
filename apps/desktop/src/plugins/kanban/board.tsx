@@ -1491,7 +1491,20 @@ export function KanbanBoardPage({ onClose }: KanbanBoardPageProps = {}) {
       )}
 
       <NewTaskDialog onClose={() => setAddStatus(null)} parents={parentOptions} target={addStatus} />
-      <TaskDrawer columns={columnNames} id={openId} onClose={() => setOpenId(null)} onOpen={setOpenId} />
+      <TaskDrawer
+        columns={columnNames}
+        id={openId}
+        onClose={() => setOpenId(null)}
+        onCloseAutoFocus={() => {
+          // A card opens the dialog without a DialogTrigger. Try the board after Radix restores focus.
+          queueMicrotask(() => {
+            if (document.activeElement === document.body) {
+              pageRef.current?.focus({ preventScroll: true })
+            }
+          })
+        }}
+        onOpen={setOpenId}
+      />
     </div>
   )
 }

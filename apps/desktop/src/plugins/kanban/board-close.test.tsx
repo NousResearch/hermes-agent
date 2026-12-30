@@ -1,6 +1,6 @@
 import type { PluginRestOptions } from '@hermes/plugin-sdk'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ContribRender } from '@/contrib/react/boundary'
@@ -95,18 +95,21 @@ describe('Kanban close controls', () => {
     const card = await screen.findByText(task.title)
     fireEvent.click(card, { ctrlKey: true })
     expect(screen.getByRole('button', { name: en.clearSelection })).toBeTruthy()
+    const board = card.closest<HTMLElement>('[tabindex="-1"]')!
+    board.focus()
     fireEvent.click(card)
     await screen.findByRole('heading', { name: task.title })
 
-    fireEvent.keyDown(card, { key: 'Escape' })
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
     expect(screen.queryByRole('heading', { name: task.title })).toBeNull()
     expect(screen.getByRole('button', { name: en.clearSelection })).toBeTruthy()
     expect(close).not.toHaveBeenCalled()
+    await waitFor(() => expect(board.ownerDocument.activeElement === board).toBe(true))
 
-    fireEvent.keyDown(card, { key: 'Escape' })
+    fireEvent.keyDown(board, { key: 'Escape' })
     expect(screen.queryByRole('button', { name: en.clearSelection })).toBeNull()
     expect(close).not.toHaveBeenCalled()
-    fireEvent.keyDown(card, { key: 'Escape' })
+    fireEvent.keyDown(board, { key: 'Escape' })
     expect(close).toHaveBeenCalledOnce()
   })
 

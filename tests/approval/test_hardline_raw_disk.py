@@ -1,4 +1,4 @@
-"""Tools that erase a disk ask a person every time; writing data to a disk is an ordinary prompt.
+"""Erasing, formatting or overwriting a disk asks a person every time; other data written to one is an ordinary prompt.
 
 Commands here are only classified, never run.
 """
@@ -12,11 +12,14 @@ from approval import context as approval_context
 from approval import gate
 from approval import smart as approval_smart
 from approval.detection.raw_disk import DISK_WIPE_DESCRIPTIONS
-from approval.gate import check_all_command_guards, detect_dangerous_command, detect_hardline_command
+from approval.gate import (
+    check_all_command_guards, check_preconfirmed_command_guards, detect_dangerous_command, detect_hardline_command)
 from hermes_cli.approvals_test import evaluate_command
 
 SESSION = "disk-wipe"
 WIPE = "wipefs -a /dev/sdb"
+every_wipe = pytest.mark.parametrize("wipe", [
+    WIPE, "mkfs.ext4 /dev/sdb", "sudo dd if=x.iso of=/dev/sdb bs=4M", "xz -dc x | dd of=/dev/sdb", "cat x > /dev/sdb"])
 
 
 @pytest.fixture
@@ -64,6 +67,10 @@ def _guard(command, person, env="local"):
     "ssh host uptime; bash <<'EOF'\nwipefs -a /dev/sda\nEOF",
     "ssh host <<'A' && bash <<'B'\nuptime\nA\nwipefs -a /dev/sda\nB",
     "bash -c \"$(cat <<'EOF'\nwipefs -a /dev/sda\nEOF\n)\"",
+    "sudo mkfs.xfs -f /dev/nvme0n1",
+    "bash -c 'mkfs -t vfat /dev/sda1'",
+    "dd of=/dev/nvme0n1 if=x.iso",
+    "> /dev/sda",
 ])
 def test_erasing_a_disk_asks_even_under_yolo(command, person, monkeypatch):
     monkeypatch.setattr(gate, "_YOLO_MODE_FROZEN", True)
@@ -73,8 +80,24 @@ def test_erasing_a_disk_asks_even_under_yolo(command, person, monkeypatch):
     assert detect_dangerous_command(command)[1] in DISK_WIPE_DESCRIPTIONS
 
 
+@pytest.mark.parametrize("command,disks", [
+    ("wipefs -a /dev/sda && mkfs.ext4 /dev/sdb1", "/dev/sda, /dev/sdb1"),
+    ("mkfs.btrfs -L Data /dev/sda /dev/sdb", "/dev/sda, /dev/sdb"),
+    ("dd if=/dev/sdc of=/dev/sda; dd if=x of=/dev/sdb", "/dev/sda, /dev/sdb"),
+    ("cat x > /dev/sda; cat y >/dev/nvme0n1p2", "/dev/sda, /dev/nvme0n1p2"),
+    ("mkfs.ext4 -L root /dev/mapper/vg-Home", "/dev/mapper/vg-Home"),
+    ("mkfs.ext4 Disk.img", "Disk.img"),
+    ("mkfs.ext4 --help", "no disk named"),
+])
+def test_the_card_names_every_disk_written(command, disks, person):
+    _guard(command, person)
+    assert person.answers.call_args.args[0] == command
+    assert person.answers.call_args.args[1].endswith(f"block device: {disks}")
+
+
+@every_wipe
 @pytest.mark.parametrize("bypass", ["manual", "off", "yolo", "session yolo", "allowlist", "smart"])
-def test_only_a_person_approves_a_wipe_one_run_at_a_time(bypass, person, monkeypatch):
+def test_only_a_person_approves_a_wipe_one_run_at_a_time(bypass, wipe, person, monkeypatch):
     guardian = MagicMock(return_value="approve")
     monkeypatch.setattr(approval_smart, "_smart_approve", guardian)
     if bypass in ("manual", "off", "smart"):
@@ -84,22 +107,25 @@ def test_only_a_person_approves_a_wipe_one_run_at_a_time(bypass, person, monkeyp
     elif bypass == "session yolo":
         gate.enable_session_yolo(SESSION)
     else:
-        gate.load_permanent({WIPE, "wipefs *", *DISK_WIPE_DESCRIPTIONS})
+        gate.load_permanent({wipe, wipe.split()[0] + " *", "disk copy", "format filesystem", "write to block device",
+                             *DISK_WIPE_DESCRIPTIONS})
     person.answers.return_value = "always"  # an old client that still offers it
     for _ in range(2):
-        assert _guard(WIPE, person)["approved"] is True
+        assert _guard(wipe, person)["approved"] is True
     assert person.answers.call_count == 2
     command, description = person.answers.call_args.args[:2]
-    assert command == WIPE and "/dev/sdb" in description
+    assert command == wipe and "/dev/sdb" in description
     assert person.answers.call_args.kwargs["allow_session"] is False
     assert person.answers.call_args.kwargs["allow_permanent"] is False
     person.answers.return_value = "deny"
-    assert _guard(WIPE, person)["approved"] is False
+    assert _guard(wipe, person)["approved"] is False
     guardian.assert_not_called()
-    assert evaluate_command(WIPE)["verdict"] == "ask-approval"
+    dry_run = evaluate_command(wipe)
+    assert dry_run["verdict"] == "ask-approval" and "/dev/sdb" in dry_run["rule"]
 
 
-def test_a_chat_card_shows_the_command_and_disk_and_offers_once_or_deny(person, monkeypatch):
+@every_wipe
+def test_a_chat_card_shows_the_command_and_disk_and_offers_once_or_deny(wipe, person, monkeypatch):
     gate.enable_session_yolo(SESSION)
     monkeypatch.delenv("HERMES_INTERACTIVE")
     monkeypatch.setenv("HERMES_GATEWAY_SESSION", "1")
@@ -110,18 +136,19 @@ def test_a_chat_card_shows_the_command_and_disk_and_offers_once_or_deny(person, 
         threading.Thread(target=gate.resolve_gateway_approval, args=(SESSION, "session")).start()
     gate.register_gateway_notify(SESSION, notify)
     try:
-        assert check_all_command_guards(WIPE, "local")["approved"] is True
-        assert check_all_command_guards(WIPE, "local")["approved"] is True
+        assert check_all_command_guards(wipe, "local")["approved"] is True
+        assert check_all_command_guards(wipe, "local")["approved"] is True
     finally:
         gate.unregister_gateway_notify(SESSION)
     assert len(cards) == 2  # a "session" answer covered one run
-    assert cards[0]["command"] == WIPE and "/dev/sdb" in cards[0]["description"]
+    assert cards[0]["command"] == wipe and "/dev/sdb" in cards[0]["description"]
     assert cards[0]["allow_session"] is False and cards[0]["allow_permanent"] is False
 
 
+@every_wipe
 @pytest.mark.parametrize("marker", ["HERMES_CRON_SESSION", "HERMES_SINGLE_QUERY_SESSION", None])
 @pytest.mark.parametrize("bypass", ["approve", "yolo"])
-def test_a_wipe_is_refused_where_nobody_can_answer(marker, bypass, person, monkeypatch):
+def test_a_wipe_is_refused_where_nobody_can_answer(marker, bypass, wipe, person, monkeypatch):
     monkeypatch.delenv("HERMES_INTERACTIVE")
     if marker:
         monkeypatch.setenv(marker, "1")
@@ -129,18 +156,20 @@ def test_a_wipe_is_refused_where_nobody_can_answer(marker, bypass, person, monke
         monkeypatch.setattr(gate, "_YOLO_MODE_FROZEN", True)
     monkeypatch.setattr(approval_context, "_get_cron_approval_mode", lambda: "approve")
     monkeypatch.setattr(approval_context, "_get_single_query_approval_mode", lambda: "approve")
-    gate.load_permanent({WIPE, *DISK_WIPE_DESCRIPTIONS})
-    refused = _guard(WIPE, person)
-    assert refused["approved"] is False
+    gate.load_permanent({wipe, *DISK_WIPE_DESCRIPTIONS})
+    refused = _guard(wipe, person)
+    assert refused["approved"] is False and not refused.get("hardline")
     assert "no human is present" in refused["message"] and "interactive chat" in refused["message"]
     person.answers.assert_not_called()
     assert _guard("rm -rf build", person)["approved"] is True
+    assert "erases a disk" in check_preconfirmed_command_guards(wipe, "local")["message"]
 
 
-def test_an_automatic_answerer_is_not_a_person(person):
+@every_wipe
+def test_an_automatic_answerer_is_not_a_person(wipe, person):
     person.answers = lambda *_a, **_k: "once"
     person.answers._is_auto_approve = True
-    assert _guard(WIPE, person)["approved"] is False
+    assert _guard(wipe, person)["approved"] is False
 
 
 @pytest.mark.parametrize("command", [
@@ -150,6 +179,8 @@ def test_an_automatic_answerer_is_not_a_person(person):
     "fastboot erase userdata",
     "fastboot -w",
     "ssh host 'wipefs -a /dev/sdb'",
+    "ssh host 'mkfs.ext4 /dev/sdb1'",
+    "adb shell dd if=x of=/dev/block/sda",
     "wipefs -a disk.img",
     "mkswap /swapfile",
     "blkdiscard /dev/loop0",
@@ -170,10 +201,33 @@ def test_an_isolated_container_runs_a_wipe_and_a_remote_terminal_asks(person):
     person.answers.assert_called_once()
 
 
-@pytest.mark.parametrize("command", ["mkfs.ext4 /dev/sdb1", "dd if=x.iso of=/dev/sda", "cat x > /dev/nvme0n1"])
-def test_the_blocklist_still_refuses(command, person):
+@pytest.mark.parametrize("command", [
+    "rm -rf /etc",
+    "format C:",
+    "Clear-Disk -Number 1",
+    "mkfs.ext4 /dev/sdb1 && reboot",
+    "reboot; dd if=x.iso of=/dev/sda",
+    "cat x > /dev/nvme0n1; rm -rf /",
+])
+def test_the_blocklist_still_refuses_alone_or_next_to_a_disk_command(command, person):
     assert _guard(command, person)["hardline"] is True
     person.answers.assert_not_called()
+
+
+def test_a_deny_rule_wins_over_the_question(person, monkeypatch):
+    monkeypatch.setattr(approval_context, "_get_approval_config", lambda: {"mode": "manual", "deny": ["mkfs*"]})
+    assert _guard("mkfs.ext4 /dev/sdb1", person)["user_deny"] is True
+    person.answers.assert_not_called()
+
+
+@every_wipe
+def test_the_direct_shell_route_has_no_prompt_so_it_refuses(wipe, monkeypatch):
+    from tui_gateway import server
+
+    # A regression here must fail the test, never start the command.
+    monkeypatch.setattr(server, "_captured_exec", MagicMock(side_effect=AssertionError("command reached the shell")))
+    reply = server._methods["shell.exec"]("1", {"command": wipe})
+    assert "block device: /dev/sdb" in reply["error"]["message"] and "Use the agent" in reply["error"]["message"]
 
 
 @pytest.mark.parametrize("command", [

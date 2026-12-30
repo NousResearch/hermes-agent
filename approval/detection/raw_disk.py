@@ -3,22 +3,23 @@ device operands.
 
 A tool that only erases or formats needs a person's answer every time, also under YOLO, and is refused
 where nobody can answer. So only a real write counts: a rehearsal or help run, a disk image or loop device
-(files, not disks) and text that merely names a command all stay runnable. Writing data to a disk (`dd`,
-`>`, `cp`, `tee`) is also how people flash an SD card or restore a backup, so it is an ordinary prompt.
-What the hardline text rules refuse (`mkfs`, `dd of=/dev/sda`) stays refused.
+(files, not disks) and text that merely names a command all stay runnable. `mkfs`, and `dd` or `>` onto
+/dev/sda and the like, follow the same rule through the text rules in `patterns.DISK_WIPE_PATTERNS`. Any
+other data written to a disk (`dd`, `>`, `cp`, `tee`) is also how people flash an SD card or restore a
+backup, so it is an ordinary prompt.
 """
 
 import posixpath
 import re
 from collections.abc import Callable, Iterator
 
-from approval.detection.parser_budget import ParserBudgetExceeded, _scan_shell, parser_budget
+from approval.detection.parser_budget import DiskWipes, ParserBudgetExceeded, _scan_shell, parser_budget
 from approval.detection.shell_commands import ShellCommand, read_shell, unquoted
 
 WIPE_DESCRIPTION = "wipe raw block device"
-_FORMAT_DESCRIPTION = "format raw block device"
+FORMAT_DESCRIPTION = "format raw block device"
 # Never saved, never answered by YOLO, the allowlist or the smart reviewer (approval/gate.py).
-DISK_WIPE_DESCRIPTIONS = frozenset({WIPE_DESCRIPTION, _FORMAT_DESCRIPTION})
+DISK_WIPE_DESCRIPTIONS = frozenset({WIPE_DESCRIPTION, FORMAT_DESCRIPTION})
 _COPY_DESCRIPTION = "write to block device"
 
 _DEVICE_RE = re.compile(
@@ -31,6 +32,7 @@ _LVM_RE = re.compile(
 _MAC_DISK_RE = re.compile(r"(?:/dev/)?r?disk\d+(?:s\d+)*")
 _MENTION_RE = re.compile(r"/dev/|diskutil")
 _WIPE_TOOL_RE = re.compile(r"wipefs|sgdisk|blkdiscard|shred|mke2fs|mkswap|newfs|diskutil", re.IGNORECASE)
+_WRITTEN_DEVICE_RE = re.compile(r"(?:of=|>\s*)(/dev/\w+)", re.IGNORECASE)
 _QUOTE_CHARS = str.maketrans("", "", "'\"\\")
 _INFO = frozenset({"--help", "--version", "-V"})
 _DISKUTIL_WRITES = frozenset({
@@ -87,19 +89,19 @@ _WRITERS: dict[str, tuple[str, Callable[[list[str]], bool]]] = {
         a, "aAbcCdijklmnNrRStTuU", {"-z", "-Z", "-o", "--zap", "--zap-all", "--clear"}, {"-P", "--pretend"})),
     "blkdiscard": (WIPE_DESCRIPTION, lambda a: _on_disk(a, "olp", unless={"-h"})),
     "shred": (WIPE_DESCRIPTION, lambda a: _on_disk(a, "ns")),
-    "mke2fs": (_FORMAT_DESCRIPTION, lambda a: _on_disk(a, "bCdEefgGiIJlLmMNoOrtTUz", unless={"-n"})),
-    "mkswap": (_FORMAT_DESCRIPTION, lambda a: _on_disk(a, "eLoipsUv", unless={"-h"})),
-    "diskutil": (_FORMAT_DESCRIPTION, _diskutil),
+    "mke2fs": (FORMAT_DESCRIPTION, lambda a: _on_disk(a, "bCdEefgGiIJlLmMNoOrtTUz", unless={"-n"})),
+    "mkswap": (FORMAT_DESCRIPTION, lambda a: _on_disk(a, "eLoipsUv", unless={"-h"})),
+    "diskutil": (FORMAT_DESCRIPTION, _diskutil),
 }
 
 
-def _wiped_disk(command: ShellCommand) -> tuple[str, str] | None:
+def _wiped_disk(command: ShellCommand) -> tuple[str, tuple[str, ...]] | None:
     """(what happens, the disks named) when *command* erases or formats a disk."""
     name, args = command.name, command.argv[1:]
-    description, writes = (_FORMAT_DESCRIPTION, _newfs) if re.fullmatch(r"newfs(?:_\w+)?", name) else _WRITERS.get(name, ("", None))
+    description, writes = (FORMAT_DESCRIPTION, _newfs) if re.fullmatch(r"newfs(?:_\w+)?", name) else _WRITERS.get(name, ("", None))
     if not writes or not writes(args):
         return None
-    return description, ", ".join(arg for arg in args if _is_disk(arg, lvm=True) or _MAC_DISK_RE.fullmatch(arg))
+    return description, tuple(arg for arg in args if _is_disk(arg, lvm=True) or _MAC_DISK_RE.fullmatch(arg))
 
 
 def _redirects_to_disk(text: str) -> bool:
@@ -118,16 +120,30 @@ def _names_a_disk(command: str) -> bool:
     return bool(_MENTION_RE.search(command.translate(_QUOTE_CHARS)))
 
 
-def disk_wipe(command: str) -> tuple[str, str] | None:
-    """``(approval key, disks)`` when *command* erases or formats a disk on this machine. A command that
-    names such a tool and a disk but is too complex to read counts as one."""
+def tool_wipes(command: str) -> DiskWipes:
+    """``(approval key, disks)`` for each program in *command* that erases or formats a disk on this machine.
+    A command that names such a tool and a disk but is too complex to read counts as one."""
     if not _names_a_disk(command) or not _WIPE_TOOL_RE.search(command.translate(_QUOTE_CHARS)):
-        return None
+        return ()
     try:
         with parser_budget(command):
-            return next((wiped for _, commands in read_shell(command) for wiped in map(_wiped_disk, commands) if wiped), None)
+            return tuple(wiped for _, commands in read_shell(command) for wiped in map(_wiped_disk, commands) if wiped)
     except (ParserBudgetExceeded, RecursionError):
-        return WIPE_DESCRIPTION, "command too complex to tell which disk"
+        return ((WIPE_DESCRIPTION, ("command too complex to tell which disk",)),)
+
+
+def text_rule_wipe(key: str, rule: re.Pattern, matched: str, shown: str) -> tuple[str, tuple[str, ...]]:
+    """``(key, disks)`` for a `DISK_WIPE_PATTERNS` *rule* found in *matched*; the disks are read from
+    *shown*, the same text before it was lowercased and masked."""
+    disks: list[str] = []
+    for found in rule.finditer(matched):
+        if key == FORMAT_DESCRIPTION:  # the rule ends at the program name, its operands follow
+            operands = [word.strip("'\"") for word in re.split(r"[\n;|&<>()`]", shown[found.end():], maxsplit=1)[0].split()]
+            operands = [word for word in operands if word and not word.startswith("-")]
+            disks += [word for word in operands if word.startswith("/dev/")] or operands[-1:]
+        else:
+            disks += _WRITTEN_DEVICE_RE.findall(shown[found.start():found.end()])
+    return key, tuple(disks) or ("no disk named",)
 
 
 def _copy_targets(command: ShellCommand) -> list[str]:

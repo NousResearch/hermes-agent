@@ -30,7 +30,8 @@ from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_
 from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
 from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
 from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operands
-from approval.detection.raw_disk import DISK_WIPE_DESCRIPTIONS, disk_copy_findings, disk_wipe
+from approval.detection.raw_disk import (
+    DISK_WIPE_DESCRIPTIONS, FORMAT_DESCRIPTION, WIPE_DESCRIPTION, disk_copy_findings, text_rule_wipe, tool_wipes)
 from approval.detection.shell_tokens import _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
@@ -133,9 +134,9 @@ _OUTPUT_OPTION_WRITE_DESCRIPTION = "overwrite sensitive file via a tool's output
 # Commands that NEVER run via the agent, regardless of --yolo, approvals.mode=off, or cron approve
 # mode — a floor below yolo. Applies only to environments that can damage the host (local, ssh,
 # container-host cron); containerized backends already bypass the dangerous-command layer.
-# Deliberately tiny: only things with no recovery path (root wipe, raw block device writes,
-# shutdown, DoS). Recoverable operations (git reset --hard, chmod -R 777, curl|sh) stay in
-# DANGEROUS_PATTERNS.
+# Deliberately tiny: only things with no recovery path (root wipe, shutdown, DoS). Formatting or overwriting
+# a disk has none either, but is a normal job on a spare one: see DISK_WIPE_PATTERNS. Recoverable operations
+# (git reset --hard, chmod -R 777, curl|sh) stay in DANGEROUS_PATTERNS.
 
 # Start-of-command position: start of string, newline, subshell opener ($( or backtick), optionally consuming
 # sudo/env/exec/nohup/setsid/time wrappers. Keeps shutdown/reboot rules from firing on "echo reboot" / "grep
@@ -221,23 +222,10 @@ HARDLINE_PATTERNS = [
     (_RM_FLAG_PREFIX + '(?:' + _hardline_rm_path(_HARDLINE_SYSTEM_DIRS) + '|' + _QUOTED_ROOT_SYSTEM_DIR + ')',
      "recursive delete of system directory"),
     (_RM_FLAG_PREFIX + _hardline_rm_path(r'(?:~|\$\{?HOME\}?)(?:/?|/\*)?'), "recursive delete of home directory"),
-    # Command-name rules (mkfs, dd, kill, shutdown...) are _CMDPOS-anchored so quoted prose
-    # (`echo "does this use mkfs?"`) cannot trip the floor.
-    # See #93392.
-    (_CMDPOS + r'mkfs(\.[a-z0-9]+)?\b', "format filesystem (mkfs)"),
-    # `dd` is a command-name token, so anchor it to command position like mkfs/rm/shutdown (#93392): quoted
-    # prose such as `git commit -m "never dd of=/dev/sda"` is an argument, not a command. The argument tail
-    # ([^\n]*of=/dev/...) is kept so flag order doesn't matter.
-    (_CMDPOS + r'dd\b[^\n]*\bof=/dev/(sd|nvme|hd|mmcblk|vd|xvd)[a-z0-9]*', "dd to raw block device"),
-    # Positionless rules (no command-name token: `>` sits mid-command, the fork bomb is a function
-    # definition) are matched against a QUOTE-MASKED variant (_QUOTE_MASKED_HARDLINE_DESCRIPTIONS /
-    # _mask_quoted_prose) so quoted prose cannot trip them; sh -c / bash -c / eval payloads still scan raw.
-    # The redirect rule has no command-name token to anchor (`>` appears mid-command: `cat f > /dev/sda`),
-    # so command-position anchoring is the wrong tool. It is instead matched against a QUOTE-MASKED variant
-    # of the command (see _QUOTE_MASKED_HARDLINE / _mask_quoted_strings) so quoted prose (`echo "cat f >
-    # /dev/sda"`) cannot trip it, while shell-carrying wrappers (sh -c / bash -c / eval) still surface their
-    # payload as a raw detection variant — quoting is not a bypass (#93392).
-    (r'>\s*/dev/(sd|nvme|hd|mmcblk|vd|xvd)[a-z0-9]*\b', "redirect to raw block device"),
+    # Command-name rules (kill, shutdown...) are _CMDPOS-anchored so quoted prose cannot trip the floor (#93392).
+    # Positionless rules (no command-name token: the fork bomb is a function definition, the disk redirect's `>`
+    # sits mid-command) are matched against a QUOTE-MASKED variant (_QUOTE_MASKED_HARDLINE_DESCRIPTIONS /
+    # _mask_quoted_prose) for the same reason; sh -c / bash -c / eval payloads still scan raw.
     (r':\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:', "fork bomb"),
     # Kill every process on the system — anchor the command-name token so `echo "kill -1 sends SIGHUP to
     # everything"` doesn't trip (#93392).
@@ -253,9 +241,17 @@ HARDLINE_PATTERNS = [
 # (re._cache can be evicted by unrelated regex work).
 _RE_FLAGS = re.IGNORECASE | re.DOTALL
 # Positionless hardline rules matched against quote-masked variants (see above).
-_QUOTE_MASKED_HARDLINE_DESCRIPTIONS = frozenset({"redirect to raw block device", "fork bomb"})
+_QUOTE_MASKED_HARDLINE_DESCRIPTIONS = frozenset({"fork bomb"})
 HARDLINE_PATTERNS_COMPILED = [
     (re.compile(p, _RE_FLAGS), d, d in _QUOTE_MASKED_HARDLINE_DESCRIPTIONS) for p, d in HARDLINE_PATTERNS
+]
+# Formatting or overwriting a disk: read by the hardline scan, in the same (rule, description, quote-masked) shape,
+# but a person may approve one run (:func:`disk_wipe`). A hardline rule matching the same command still refuses it.
+# The dd tail ([^\n]*of=/dev/...) is kept so flag order doesn't matter.
+DISK_WIPE_PATTERNS = [
+    (re.compile(_CMDPOS + r'mkfs(\.[a-z0-9]+)?\b', _RE_FLAGS), FORMAT_DESCRIPTION, False),
+    (re.compile(_CMDPOS + r'dd\b[^\n]*\bof=/dev/(sd|nvme|hd|mmcblk|vd|xvd)[a-z0-9]*', _RE_FLAGS), WIPE_DESCRIPTION, False),
+    (re.compile(r'>\s*/dev/(sd|nvme|hd|mmcblk|vd|xvd)[a-z0-9]*\b', _RE_FLAGS), WIPE_DESCRIPTION, True),
 ]
 _WHATIF_STRICT = windows_whatif_strict_patterns(_CMDPOS)
 _HARDLINE_PATTERNS_NO_WHATIF = [
@@ -377,9 +373,9 @@ def _mask_quoted_prose(command: str) -> str:
     the shell really executes them. An unclosed quote masks to end-of-string, which cannot hide a
     runnable command (the shell would not run it either).
 
-    Detection-only rewrite used by the quote-masked hardline rules (redirect-to-block-device, fork bomb):
+    Detection-only rewrite used by the quote-masked rules (redirect-to-block-device, fork bomb):
     text inside single or double quotes is data the shell passes as an argument, so `echo "cat f >
-    /dev/sda"` must not trip the unconditional floor (#93392). Unquoted text is untouched.
+    /dev/sda"` must not trip them (#93392). Unquoted text is untouched.
     """
     return "".join(
         command[i:j] if quote is None or kind in ("quote", "subst") else " " * (j - i)
@@ -400,17 +396,34 @@ def detect_hardline_command(command: str) -> tuple:
     and real-nesting limits refuse. A scan that runs out of its step budget refuses only when the
     linear :func:`_hardline_fallback` matches a rule; otherwise it returns (False, None) and
     :func:`detect_dangerous_command` reports it as a finding only a human may approve, once."""
+    return _scan_hardline(command)[0]
+
+
+def _scan_hardline(command: str) -> tuple[tuple, _parser_budget.DiskWipes]:
+    """(hardline verdict, the disk wipes the same scan found); recorded for the gates that follow."""
     complete = True
+    wipes: list = []
     try:
         with _parser_budget.parser_budget(command):
-            verdict = _detect_hardline_command(command)
+            verdict = _detect_hardline_command(command, wipes)
     except RecursionError:
         verdict = (True, _PARSER_LIMIT_DESCRIPTION)
     except _parser_budget.ParserBudgetExceeded:
-        fallback = _hardline_fallback(command)
+        fallback = _hardline_fallback(command, wipes)
         verdict, complete = ((True, fallback + _FALLBACK_MATCH_SUFFIX) if fallback else (False, None)), False
-    _parser_budget.record_scan(command, complete)
-    return verdict
+    found = tuple(dict.fromkeys(wipes))
+    _parser_budget.record_scan(command, complete, found)
+    return verdict, found
+
+
+def disk_wipe(command: str) -> tuple[str, str] | None:
+    """``(approval key, disks)`` when *command* erases, formats or overwrites a disk on this machine: a person
+    answers for each run."""
+    recorded = _parser_budget.recorded_wipes(command)
+    wipes = tool_wipes(command) + (_scan_hardline(command)[1] if recorded is None else recorded)
+    if not wipes:
+        return None
+    return wipes[0][0], ", ".join(dict.fromkeys(disk for _, disks in wipes for disk in disks))
 
 
 # Where a command may start, for the fallback below: separators, grouping, substitution openers,
@@ -422,8 +435,9 @@ _FALLBACK_UNQUOTED_START_RE = re.compile(
     r"\$\(|[;&|()`\n]|(?<!\$)\{|\}|(?<![\w./-])(?:if|then|else|elif|do|while|until|!)(?=\s)")
 
 
-def _hardline_fallback(command: str) -> str | None:
-    """The hardline rule a budget-tripped command may hold, from a linear over-approximation.
+def _hardline_fallback(command: str, wipes: list | None = None) -> str | None:
+    """The hardline rule a budget-tripped command may hold, from a linear over-approximation. Disk wipes it may
+    hold are added to *wipes*.
 
     The full scan finds command positions with a quote-aware walk; when it runs out of budget, a
     verb it never reached (`true; reboot`, `(reboot)`, `sudo reboot`, `bash -c 'rm -rf /'` after a
@@ -441,6 +455,8 @@ def _hardline_fallback(command: str) -> str | None:
             for pattern_re, description, _quote_masked in HARDLINE_PATTERNS_COMPILED:
                 if pattern_re.search(variant):
                     return description
+            if wipes is not None:
+                wipes += [text_rule_wipe(key, rule, variant, variant) for rule, key, _ in DISK_WIPE_PATTERNS if rule.search(variant)]
     return None
 
 
@@ -481,7 +497,7 @@ def _names_prompt_expansion(command: str) -> bool:
     return "@P}" in text or "PS4" in text.translate(_QUOTE_CHARS)
 
 
-def _detect_hardline_command(command: str) -> tuple:
+def _detect_hardline_command(command: str, wipes: list) -> tuple:
     if _command_parser_limit_exceeded(command):
         return (True, _PARSER_LIMIT_DESCRIPTION)
     # The malformed-quoting verdict needs the author's quote state. Normalization strips escapes
@@ -504,7 +520,7 @@ def _detect_hardline_command(command: str) -> tuple:
     for command_variant in hardline_detection_variants(command, capped=capped):
         variant_lower = command_variant.lower()
         masked_lower: str | None = None
-        for pattern_re, description, quote_masked in patterns:
+        for pattern_re, description, quote_masked in (*patterns, *DISK_WIPE_PATTERNS):
             if quote_masked and masked_lower is None:
                 # Positionless rules see quoted prose as DATA, except under shell carriers
                 # (sh -c, eval, source) whose quoted argument is code — those scan raw. bash -c
@@ -513,8 +529,11 @@ def _detect_hardline_command(command: str) -> tuple:
                     variant_lower if _contains_shell_carrier(command_variant)
                     else _mask_quoted_prose(command_variant).lower()
                 )
-            if pattern_re.search(masked_lower if quote_masked else variant_lower):
-                return (True, description)
+            matched = masked_lower if quote_masked else variant_lower
+            if pattern_re.search(matched):
+                if description not in DISK_WIPE_DESCRIPTIONS:
+                    return (True, description)
+                wipes.append(text_rule_wipe(description, pattern_re, matched, command_variant))
     # eval code nested past _MAX_EVAL_NESTING was not inspected: fail closed like the other parser limits.
     return (True, _PARSER_LIMIT_DESCRIPTION) if capped else (False, None)
 

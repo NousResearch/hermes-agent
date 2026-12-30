@@ -8,8 +8,9 @@ order the runtime guard (``check_all_command_guards``) applies them:
 that bind-mounts host paths is not isolated), 2. hardline blocklist (never
 bypassable, fires before yolo/off), 3. sudo-stdin guard (unconditional), 4. user ``approvals.deny``
 rules (fire before yolo/off), 5. yolo / ``approvals.mode: off`` bypass (which refuses a command
-the hardline scan could not read to the end: only a human may approve that), 6. permanent
-``command_allowlist`` (not for such a command), 7. dangerous-pattern detection (would prompt).
+the hardline scan could not read to the end: only a human may approve that; a command that erases,
+formats or overwrites a disk still asks), 6. permanent ``command_allowlist`` (not for either),
+7. dangerous-pattern detection (would prompt).
 """
 
 from __future__ import annotations

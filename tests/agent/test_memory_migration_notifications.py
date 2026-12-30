@@ -1,8 +1,10 @@
 """A configured memory provider that cannot be recovered at agent start is shown to the user,
 never only logged (#119769): the CLI prints it; other drivers get a warn notice, which a
 messaging-gateway agent (callbacks wired per turn) replays on its first turn."""
+import pytest
+
 from agent.agent_init import _init_memory
-from agent.status_output import StatusOutputMixin
+from agent.status_output import StatusOutputMixin, deliver_kept_startup_notices
 from hermes_cli import memory_provider_migration as mig
 
 
@@ -58,3 +60,37 @@ def test_a_gateway_hosted_cli_session_prints_the_startup_warning_on_its_first_tu
     agent._replay_startup_warnings()  # first turn: the viewer's sink is wired now
     agent._replay_startup_warnings()
     assert agent.printed == ["✓ Something moved out of core — installed its plugin."]
+
+
+@pytest.mark.parametrize("platform, content, depth, expected", [
+    ("cli", "private_value: [", 0, "print"),
+    ("telegram", "private_value: [", 0, "notice"),
+    ("cron", "private_value: [", 0, None),
+    ("cli", "private_value: [", 1, None),
+    ("cli", "display: {}", 0, None),
+    ("cli", "", 0, None),
+    ("cli", None, 0, None),
+])
+def test_managed_policy_warning_once_per_watched_agent(tmp_path, monkeypatch, platform, content, depth, expected):
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(tmp_path))
+    path = tmp_path / "config.yaml"
+    if content is not None:
+        path.write_text(content, encoding="utf-8")
+    agent = StartupAgent(platform)
+    agent._delegate_depth = depth
+    agent._warning_presentation_enabled = lambda: True
+    notices = []
+    if platform != "cli":
+        agent.notice_callback = notices.append
+    deliver_kept_startup_notices(agent)
+    if content in (None, "", "display: {}"):
+        path.write_text("[]", encoding="utf-8")  # an existing agent does not recheck on later turns
+    deliver_kept_startup_notices(agent)
+    assert len(agent.printed) == int(expected == "print")
+    assert len(notices) == int(expected == "notice")
+    if notices:
+        assert (notices[0].level, notices[0].kind) == ("warn", "sticky")
+    if expected:
+        message = notices[0].text if notices else agent.printed[0]
+        assert str(path) in message and "private_value" not in message
+        assert "not applied" in message.lower() and "administrator" in message and "fix" in message

@@ -172,6 +172,25 @@ def load_managed_config(*, strict: bool = False) -> dict:
     return _load_managed_file("config.yaml", _CONFIG_CACHE, _parse_managed_config, strict=strict)
 
 
+def managed_config_problem() -> Optional[str]:
+    """Describe a failed policy read without exposing YAML excerpts or values."""
+    try:
+        load_managed_config(strict=True)
+    except Exception as exc:  # health: allow BLE001 -- mirror _cached_read; a parser failure must never block a turn
+        directory = configured_managed_dir()
+        if directory is None:
+            return None
+        # Even the first line of a YAML error can quote an unknown tag or key.
+        first = str(exc).partition("\n")[0]
+        if isinstance(exc, OSError) or first.startswith(("managed config.yaml:", "while parsing ", "while scanning ")):
+            reason = first or type(exc).__name__
+        else:
+            reason = f"invalid YAML ({type(exc).__name__})"
+        return (f"⚠ The administrator's settings in {directory / 'config.yaml'} are NOT applied: "
+                f"{reason}. Ask your administrator to fix the file and restart Hermes.")
+    return None
+
+
 def last_good_managed_config() -> dict:
     """The last managed config.yaml with content this process parsed, {} when there was none. For a
     caller that must keep honouring what a running Hermes loaded after the file or its directory

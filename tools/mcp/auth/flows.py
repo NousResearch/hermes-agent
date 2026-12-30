@@ -243,11 +243,14 @@ _reserved_sockets: dict[int, socket.socket] = {}
 _MAX_RESERVED_SOCKETS = 8
 
 
-def _bind_reserved(port: int) -> int | None:
+def _bind_reserved(port: int, *, reuse: bool = False) -> int | None:
     """Bind ``127.0.0.1:port`` (0 = ephemeral) and park it until the waiter adopts it; None if taken.
     The cap evicts ephemeral parks only: losing a pinned CIMD port (the only ones the published
-    document declares) mid-flow would reopen the race."""
+    document declares) mid-flow would reopen the race. *reuse* is for a port that listens at once: a parked
+    one must refuse a sibling, but a repeat sign-in must get past the last one's TIME_WAIT."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if reuse:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         sock.bind(("127.0.0.1", port))
     except OSError:
@@ -272,6 +275,14 @@ def _reserve_callback_port() -> int:
     if port is None:
         raise OSError("failed to bind an ephemeral OAuth callback port")
     return port
+
+def _listen_before_redirect(port: int) -> None:
+    """Accept connections on the callback port before the user sees the authorization URL. A provider that
+    needs no click redirects at once, and the waiter only starts listening after the browser call returned.
+    Early callbacks queue on the socket the waiter adopts. A port already taken is reported by the waiter."""
+    if port and (port in _reserved_sockets or _bind_reserved(port, reuse=True) is not None):
+        _reserved_sockets[port].listen()
+
 
 def _stdin_is_console() -> bool:
     """A human can type on stdin. ``isatty()`` alone is wrong on Windows: the CRT reports True for
@@ -593,11 +604,13 @@ def _make_redirect_handler(port: int, redirect_uri: str | None = None, redirect_
             state_sink["expected"] = _parse_redirect_query(urlparse(authorization_url).query)["state"]
         dashboard_flow = get_dashboard_oauth_flow()
         if dashboard_flow is not None:
+            _listen_before_redirect(port)
             await dashboard_flow.publish_authorization_url(authorization_url)
             return
         _raise_if_non_interactive(
             "MCP OAuth requires browser authorization but no interactive session is available (non-interactive/background context)."
         )
+        _listen_before_redirect(port)
         _announce_authorization_url(authorization_url, port, redirect_uri, redirect_host)
 
     return _redirect_handler

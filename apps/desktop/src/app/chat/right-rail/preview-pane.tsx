@@ -34,7 +34,7 @@ import {
 } from '@/lib/preview-annotate'
 import { handoffPreviewAnnotateStack } from '@/lib/preview-annotate/handoff'
 import { admitPreviewExternalUrl, PREVIEW_EXTERNAL_CHANNEL } from '@/lib/preview-external'
-import { reachablePreviewUrl } from '@/lib/preview-reach'
+import { needsForward, reachablePreviewUrl, startGuestAt } from '@/lib/preview-reach'
 import { rafCoalesce } from '@/lib/raf-coalesce'
 import { cn } from '@/lib/utils'
 import { $browserPages, noteBrowserPage } from '@/store/browser-pages'
@@ -87,6 +87,7 @@ import { usePreviewFileWatch, usePreviewReloads, useRemoteHtmlPreviewData } from
 import { usePreviewGuestOffscreen } from './preview-guest-offscreen'
 import { type PreviewInputEvent } from './preview-input'
 import { PREVIEW_BROWSER_ATTR, registerPreviewNav } from './preview-nav'
+import { watchPreviewPageUse } from './preview-page-hold'
 import { registerPreviewPageReader } from './preview-reader'
 import { watchPreviewDocumentLifecycle } from './preview-script-runner'
 import { RealProfileConsentDialog } from './real-profile-consent-dialog'
@@ -897,8 +898,8 @@ export function PreviewPane({
         }
       }
 
-      // Only typed addresses still need the remote loopback check.
-      if (source === 'address') {
+      // A target is loadable as it is, unless it was saved: then it needs its forward again.
+      if (source === 'address' || needsForward(url)) {
         void reachablePreviewUrl(url).then(load, onError)
       } else {
         load(url)
@@ -1131,7 +1132,7 @@ export function PreviewPane({
     webview.className = 'flex h-full w-full flex-1 bg-white'
     // Per-profile cookie jar so one profile's in-app sign-ins never land in another's jar (#150283 P1-3).
     webview.setAttribute('partition', previewPartitionForTab(ownerSessionIdRef.current, tabId))
-    webview.setAttribute('src', initialUrl)
+    startGuestAt(webview, initialUrl, $previewTabs.get().find(tab => tab.id === tabId)?.connectionId)
     webview.setAttribute('webpreferences', 'contextIsolation=yes,nodeIntegration=no,sandbox=yes')
 
     // The guest preload (main.ts installs it on this partition) forwards a
@@ -1362,6 +1363,7 @@ export function PreviewPane({
     webview.addEventListener('devtools-opened', onDevToolsOpened)
     webview.addEventListener('did-fail-load', onFail)
     const stopWatchingDocument = watchPreviewDocumentLifecycle(webview, tabId)
+    const stopWatchingUse = watchPreviewPageUse(webview, tabId)
     webview.addEventListener('did-navigate', onNavigate)
     webview.addEventListener('did-navigate-in-page', onNavigate)
     webview.addEventListener('did-start-loading', onStart)
@@ -1395,6 +1397,7 @@ export function PreviewPane({
       webview.removeEventListener('devtools-opened', onDevToolsOpened)
       webview.removeEventListener('did-fail-load', onFail)
       stopWatchingDocument()
+      stopWatchingUse()
       webview.removeEventListener('did-navigate', onNavigate)
       webview.removeEventListener('did-navigate-in-page', onNavigate)
       webview.removeEventListener('did-start-loading', onStart)

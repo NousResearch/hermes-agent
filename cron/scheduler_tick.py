@@ -31,7 +31,7 @@ def _log_tick_yield_once(reason: str) -> None:
 
 
 def tick(verbose=True, adapters=None, loop=None, sync=True, *, can_dispatch=None,
-         headless: bool = False):
+         headless: bool = False, on_scanned=None):
     from hermes_cli.backend_retirement import retirement
     from hermes_cli.profiles_run_elsewhere import run_elsewhere_for_home
     from hermes_constants import get_hermes_home
@@ -48,7 +48,7 @@ def tick(verbose=True, adapters=None, loop=None, sync=True, *, can_dispatch=None
         if not admitted:
             return 0
         return _tick_admitted(verbose, adapters, loop, sync, can_dispatch=can_dispatch,
-                              headless=headless)
+                              headless=headless, on_scanned=on_scanned)
 
 
 def _acquire_tick_lock_or_degrade(_sched):
@@ -99,11 +99,12 @@ def _pre_dispatch_housekeeping(_sched, headless: bool) -> None:
 
 def _tick_admitted(
     verbose: bool = True, adapters=None, loop=None, sync: bool = True, *, can_dispatch=None,
-    headless: bool = False):
+    headless: bool = False, on_scanned=None):
     """Check and run all due jobs. File-locked so only one tick runs at a time (gateway ticker vs
     standalone daemon / manual tick). ``can_dispatch``: optional gate; false leaves due jobs for the
     next allowed tick. ``headless``: the tick runs outside any gateway (system crontab, ``hermes
-    cron tick``) and must refuse agent jobs rather than spawn one. Returns the number of jobs
+    cron tick``) and must refuse agent jobs rather than spawn one. ``on_scanned``: called once the due
+    jobs were read, which a 0 result alone does not say. Returns the number of jobs
     executed (0 if another tick holds the lock)."""
     from cron import scheduler as _sched
 
@@ -138,6 +139,8 @@ def _tick_admitted(
             _sched.logger.debug("Worktree maintenance dispatch failed: %s", _wt_exc)
 
         due_jobs = _sched.get_due_jobs()
+        if on_scanned is not None:
+            on_scanned()
         _sched._sweep_stale_inflight_for_tick(due_jobs)
         if headless:
             from cron.scheduler_gateway_gate import refuse_agent_jobs_without_gateway

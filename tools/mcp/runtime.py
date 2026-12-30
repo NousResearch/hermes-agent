@@ -38,6 +38,7 @@ from tools.mcp.models import get_runtime_store
 _store = get_runtime_store()
 from tools.mcp import models as _models
 from tools.mcp.saved_tools import saved_list_changes, saved_tools_lock, stand_ins
+from tools.mcp.unsent_calls import wake_unattended
 
 _stdio_pids: dict[int, str] = {}
 _orphan_stdio_pids: set[int] = set()
@@ -187,7 +188,7 @@ def _wake_if_disconnected(server: Any) -> bool:
         if not _can_proactively_wake(server):
             return
         server._woken_by_call = True
-        event.set()
+        wake_unattended(server)
 
     loop = _store.loop
     if isinstance(event, asyncio.Event) and loop is not None and loop.is_running():
@@ -291,9 +292,8 @@ def _wake_if_disconnected_and_wait(
         if not _can_proactively_wake(srv):
             blocked.set()
             return
-        reconnect_event = getattr(srv, "_reconnect_event", None)
-        if hasattr(reconnect_event, "set"):
-            reconnect_event.set()
+        if hasattr(getattr(srv, "_reconnect_event", None), "set"):
+            wake_unattended(srv)
 
     logger.info("MCP server '%s': %s requesting conditional wake", server_name, op_description)
     loop.call_soon_threadsafe(_wake)

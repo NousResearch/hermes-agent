@@ -556,7 +556,7 @@ async def set_memory_provider(body: MemoryProviderSelect, profile: Optional[str]
     provider = _normalize_memory_provider_name(body.provider)
 
     def _run():
-        # Readiness resolves through load_config()/_discover_memory_provider_statuses(), so it
+        # Readiness resolves through load_config()/_named_memory_provider_status(), so it
         # MUST run inside the scope: outside it a provider configured only in the target profile
         # reads as "not ready" (refused) and one configured only in the launch profile reads as
         # ready and gets written into the target as a broken setting.

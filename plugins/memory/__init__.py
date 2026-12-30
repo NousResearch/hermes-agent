@@ -198,29 +198,67 @@ def list_memory_provider_names() -> list[str]:
     return sorted(names)
 
 
+def _entry_points_after(dirs: list[tuple[str, Path]]) -> list:
+    """The pip entry points a listing shows: one per name, none that a directory in *dirs* already takes."""
+    seen = {name for name, _ in dirs}
+    return [ep for ep in _iter_entry_points() if not (ep.name in seen or seen.add(ep.name))]
+
+
+def _listing_choice() -> _loader.PluginChoice:
+    from agent.memory_provider import CORE_MEMORY_PROVIDER_SENTINELS
+
+    return _loader.read_plugin_choice("memory", "provider", builtin=CORE_MEMORY_PROVIDER_SENTINELS)
+
+
+def _entry_point_turned_on(entry_point, choice: _loader.PluginChoice) -> bool:
+    """Turned on by its entry-point name; turned off by any spelling ``load_memory_provider`` refuses."""
+    return (choice.allows_import(None, entry_point.name)
+            and not choice.is_disabled(_entry_point_package_dir(entry_point), entry_point.name))
+
+
 def discover_memory_providers() -> list[tuple[str, str, bool]]:
     """``[(name, description, is_available), ...]``; bundled wins on name collisions,
-    then user directories, then pip. A user or pip provider that ``plugins.disabled`` lists is listed
-    as not available without loading it; ``load_memory_provider`` refuses it too."""
-    choice = _loader.read_plugin_choice()
-    results = [
-        _loader.describe_without_import(name, child)
-        if not _is_bundled(child) and choice.is_disabled(child, name)
-        else (name, _loader.read_plugin_description(child),
-              _loader.probe_availability(lambda c=child: _load_provider_from_dir(c, register_skills=False)))
-        for name, child in _iter_provider_dirs()
+    then user directories, then pip. A user, project or pip provider is loaded and asked whether it is
+    available only when it is turned on (``memory.provider`` or ``plugins.enabled`` names it, and
+    ``plugins.disabled`` does not); any other is listed from its manifest as not available."""
+    choice = _listing_choice()
+    dirs = _iter_provider_dirs()
+    results = _loader.list_category(
+        dirs, choice, _is_bundled, lambda child: _load_provider_from_dir(child, register_skills=False))
+    results += [
+        (ep.name, "", _entry_point_turned_on(ep, choice)
+         and _loader.probe_availability(lambda ep=ep: _load_listed_entry_point(ep)))
+        for ep in _entry_points_after(dirs)
     ]
-    seen = {name for name, _, _ in results}
-    for entry_point in _iter_entry_points():
-        if entry_point.name not in seen:
-            seen.add(entry_point.name)
-            if choice.is_disabled(_entry_point_package_dir(entry_point), entry_point.name):
-                results.append((entry_point.name, "", False))
-                continue
-            results.append((entry_point.name, "", _loader.probe_availability(
-                lambda ep=entry_point: _load_provider_from_entry_point(ep, register_skills=False)
-            )))
     return results
+
+
+def memory_providers_not_turned_on() -> frozenset[str]:
+    """The providers :func:`discover_memory_providers` lists without loading them, so a caller that wants
+    more than the row knows which ones to leave alone until the user names one."""
+    choice = _listing_choice()
+    dirs = _iter_provider_dirs()
+    names = {name for name, child in dirs if not _is_bundled(child) and not choice.allows_import(child, name)}
+    return frozenset(names | {ep.name for ep in _entry_points_after(dirs) if not _entry_point_turned_on(ep, choice)})
+
+
+def _load_listed_entry_point(entry_point) -> Optional[MemoryProvider]:
+    """A turned-on pip provider for the listing. Under ``plugins.isolation: host`` it loads the way
+    ``load_memory_provider`` does: a package through the plugin host, a single module not at all."""
+    from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
+    package_dir = _entry_point_package_dir(entry_point) if isolation_mode() == ISOLATION_HOST else None
+    if package_dir is not None:
+        return _load_provider_from_dir(package_dir, register_skills=False)
+    return _load_entry_point_in_process(entry_point, register_skills=False)
+
+
+def _load_entry_point_in_process(entry_point, *, register_skills: bool) -> Optional[MemoryProvider]:
+    from hermes_cli.plugin_isolation import in_process_import_refusal
+    refusal = in_process_import_refusal(f"pip-installed memory provider {entry_point.name!r}")
+    if refusal:
+        logger.warning("%s", refusal)
+        return None
+    return _load_provider_from_entry_point(entry_point, register_skills=register_skills)
 
 
 def load_memory_provider(name: str, *, register_skills: Optional[bool] = None,
@@ -247,12 +285,7 @@ def load_memory_provider(name: str, *, register_skills: Optional[bool] = None,
     def _load(_dir):
         if provider_dir:
             return _load_provider_from_dir(provider_dir, register_skills=register_skills, manager=manager)
-        from hermes_cli.plugin_isolation import in_process_import_refusal
-        refusal = in_process_import_refusal(f"pip-installed memory provider {name!r}")
-        if refusal:
-            logger.warning("%s", refusal)
-            return None
-        return _load_provider_from_entry_point(entry_point, register_skills=register_skills)
+        return _load_entry_point_in_process(entry_point, register_skills=register_skills)
 
     return _loader.load_named(name, provider_dir, _load, kind="Memory provider", noun="provider", logger=logger)
 

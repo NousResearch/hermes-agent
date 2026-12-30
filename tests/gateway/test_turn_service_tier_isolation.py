@@ -31,7 +31,7 @@ def _turn(runner, chat_id, built):
     turn = TurnRunner.__new__(TurnRunner)
     turn._runner = runner
     source = SimpleNamespace(platform=Platform.LOCAL, chat_id=chat_id, user_id='u', user_id_alt=None,
-                             user_name=None, chat_name=None, chat_type='dm', thread_id=None)
+                             user_name=None, chat_name=None, chat_type='dm', thread_id=None, parent_chat_id=None)
     turn._ctx = SimpleNamespace(source=source, session_key=chat_id, session_id=chat_id, user_config={},
                                 message='hi', inbound_message_id=None, enabled_toolsets=[], disabled_toolsets=None,
                                 AIAgent=lambda **kw: built.update({chat_id: kw}) or SimpleNamespace(),

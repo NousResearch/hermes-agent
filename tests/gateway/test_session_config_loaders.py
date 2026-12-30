@@ -133,7 +133,7 @@ def _in_process_agent(authority, policy, monkeypatch, chat_id):
     turn._runner = SimpleNamespace(session_authority=authority, _prefill_messages=STALE, _service_tier=None,
                                    _session_db=None, _refresh_fallback_model=lambda: None)
     source = SimpleNamespace(chat_id=chat_id, user_id='u', user_id_alt=None, user_name=None, chat_name=None,
-                             chat_type='dm', thread_id=None)
+                             chat_type='dm', thread_id=None, parent_chat_id=None)
     turn._ctx = SimpleNamespace(source=source, user_config={}, enabled_toolsets=[], disabled_toolsets=None,
                                 session_id=chat_id, session_key='k', AIAgent=lambda **kw: SimpleNamespace(**kw))
     return turn._build_fresh_agent({'model': 'm', 'runtime': {}}, 'local', None, 1, None, {}, False)

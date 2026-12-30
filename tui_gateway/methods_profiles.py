@@ -198,6 +198,8 @@ def _canonical_session_row(persistence, profile_path):
         tip = head.tip
         tip_row = persistence.sessions.get(tip) or row
         started = row.started_at or 0
+        # The listing's read rule for the tip, so every client shows the same Bot Chat dot.
+        read = persistence.sessions.picker_session_facts((), (tip,), ()).segments.get(tip)
         segments = dict.fromkeys([*persistence.lineage.lineage(head.owner),
                                   *persistence.bindings.conversation_ids(head.owner)])
         return {
@@ -207,7 +209,8 @@ def _canonical_session_row(persistence, profile_path):
             "started_at": tip_row.started_at or started,
             "last_active": tip_row.last_activity_at or tip_row.started_at or started,
             "message_count": tip_row.message_count or 0, **_display_count_field(persistence, tip),
-            "earlier_ids": [sid for sid in segments if sid not in (head.owner, tip)]}
+            "earlier_ids": [sid for sid in segments if sid not in (head.owner, tip)],
+            "unread": bool(read and read.unread), "last_read_at": read.last_read_at if read else None}
     except Exception:
         return None
 

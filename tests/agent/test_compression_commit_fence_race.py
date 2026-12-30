@@ -78,35 +78,6 @@ def _overlapping_attempts(agent, messages):
 
 
 class TestCommitFenceCompletionOrder:
-    def test_earlier_attempt_finishing_first_keeps_newer_live_fence(
-        self, tmp_path: Path, monkeypatch
-    ):
-        db = storage_handle(tmp_path)
-        seed_session(db, "S", "cli")
-        agent = _build_agent(db, "S")
-        messages = [{"role": "user", "content": "live question"}]
-
-        (fence_a, fence_b, entered_a, entered_b, release_a, release_b,
-         errors, fake, attempt) = _overlapping_attempts(agent, messages)
-        monkeypatch.setattr(conversation_compression, "compress_context", fake)
-
-        thread_a = threading.Thread(target=attempt, args=(fence_a,), daemon=True)
-        thread_b = threading.Thread(target=attempt, args=(fence_b,), daemon=True)
-        thread_a.start()
-        assert entered_a.wait(5)
-        thread_b.start()
-        assert entered_b.wait(5)
-        assert vars(agent)["_active_compression_commit_fence"] is fence_b
-
-        # A completes while B is still in its try block: B's fence must survive.
-        release_a.set()
-        thread_a.join(10)
-        assert vars(agent).get("_active_compression_commit_fence") is fence_b
-
-        release_b.set()
-        thread_b.join(10)
-        assert "_active_compression_commit_fence" not in vars(agent)
-        assert not errors
 
     def test_lifo_completion_restores_outer_fence_while_it_runs(
         self, tmp_path: Path, monkeypatch

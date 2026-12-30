@@ -59,6 +59,7 @@ For each company include, where available:
 4. status/security pages
 5. reputable trade and financial press
 6. job postings as weak supporting evidence
+Use `blogwatcher` (optional, stateful) for feeds, `xurl` (optional, needs API access) for community discussion, and `web_search`/`web_extract` for pages; `rss-feeds` and `reddit-reading` are optional extras - install with `hermes skills install official/research/rss-feeds` or `hermes skills install official/social-media/reddit-reading`. Write the watch contract (watchlist, categories, materiality threshold, last cutoff) to a state file under `~/.hermes/competitor-watches/<watch-slug>.json`, then create the job:
 
 Use `rss-feeds` (optional) or `blogwatcher` (optional, stateful) for feeds, `reddit-reading` for community discussion, and `web_search`/`web_extract` for pages. Write the watch contract (watchlist, categories, materiality threshold, last cutoff) to a state file under `~/.hermes/competitor-watches/<watch-slug>.json`, then create the job:
 

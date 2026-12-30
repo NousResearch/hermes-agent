@@ -55,6 +55,9 @@ CDP; hand aesthetics to the user.
 - Locating a stable selector for a component you're about to change
 - Checking a design token's computed value on a real node
 - Reading renderer console errors the user mentions but can't copy out
+**Don't use for:** perf profiling or heap work (use Node's inspector and a heap
+snapshot instead), or anything where the real question is "does this look
+right".
 
 **Don't use for:** perf profiling or heap work (`node-inspect-debugger`,
 `debugging-hermes-desktop`), or anything where the real question is "does this

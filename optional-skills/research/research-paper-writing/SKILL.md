@@ -1,4 +1,5 @@
 ---
+
 name: research-paper-writing
 title: Research Paper Writing Pipeline
 description: "Write ML papers for NeurIPS/ICML/ICLR: design→submit."
@@ -15,7 +16,6 @@ metadata:
     requires_toolsets: [terminal, files]
 
 ---
-
 # Research Paper Writing Pipeline
 
 End-to-end pipeline for producing publication-ready ML/AI research papers targeting **NeurIPS, ICML, ICLR, ACL, AAAI, and COLM**. This skill covers the full research lifecycle: experiment design, execution, monitoring, analysis, paper writing, review, revision, and submission.
@@ -244,6 +244,7 @@ search_files(pattern="*.bib", target="files", path=".")
 ```
 
 ### Step 1.2: Search for Related Work
+**Read `references/citation-workflow.md`** for structured paper discovery — it covers arXiv REST API search, Semantic Scholar citation graphs, author profiles, and BibTeX generation.
 
 **Load the `arxiv` skill** for structured paper discovery: `skill_view("arxiv")`. It provides arXiv REST API search, Semantic Scholar citation graphs, author profiles, and BibTeX generation.
 

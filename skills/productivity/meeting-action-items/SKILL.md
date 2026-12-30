@@ -1,4 +1,5 @@
 ---
+
 name: meeting-action-items
 description: "Turn meeting notes into cited decisions, owners, tickets."
 version: 0.1.0
@@ -10,8 +11,8 @@ metadata:
     tags: [Meetings, Action-Items, Follow-Up, Productivity]
     related_skills: [teams-meeting-pipeline]
 ---
-
 # Meeting Action Items
+Convert an existing transcript or notes set into accountable follow-through. Retrieve the recording or transcript first, from whatever source holds it; this skill begins once notes/transcript content is available, from any source.
 
 Convert an existing transcript or notes set into accountable follow-through. `teams-meeting-pipeline` can retrieve Teams artifacts; this skill begins once notes/transcript content is available, from any source.
 

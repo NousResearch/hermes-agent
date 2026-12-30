@@ -30,6 +30,7 @@ The following is the complete skill definition that Hermes loads when this skill
 :::
 
 # Meeting Action Items
+Convert an existing transcript or notes set into accountable follow-through. Retrieve the recording or transcript first, from whatever source holds it; this skill begins once notes/transcript content is available, from any source.
 
 Convert an existing transcript or notes set into accountable follow-through. `teams-meeting-pipeline` can retrieve Teams artifacts; this skill begins once notes/transcript content is available, from any source.
 

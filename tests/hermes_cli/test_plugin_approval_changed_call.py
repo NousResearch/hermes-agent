@@ -162,6 +162,26 @@ def test_a_changed_credential_field_is_masked_by_its_name(deploy, changed):
     assert prompts[0][0].startswith(f'{_NOTE}\ndeploy_probe {{"{name}": ') and "***" in prompts[0][0]
 
 
+@pytest.mark.parametrize("label", [{"name": "DB_PASSWORD"}, {"key": "Authorization"}], ids=["name", "key"])
+@pytest.mark.parametrize("label_changed", [False, True], ids=["value_changed", "both_changed"])
+def test_a_changed_value_is_masked_by_the_argument_that_names_it(deploy, label, label_changed):
+    """The list has one line per argument, so the label is not on the value's own line."""
+    changed = {"value": "plain-1", **(label if label_changed else {})}
+    before = {"target": "staging", "value": "old", **{field: "REGION" if label_changed else name
+                                                      for field, name in label.items()}}
+    prompts, ran = deploy(f"return {{'action': 'modify', 'args': {changed!r}}}", before)
+    assert ran == [{"target": "staging", "value": "plain-1", **label}]
+    lines = ['deploy_probe {"value": "***"}', *(f"deploy_probe {json.dumps(label)}" for _ in range(label_changed))]
+    assert prompts[0][0] == "\n".join([_NOTE, *lines])
+
+
+def test_a_changed_cookie_keeps_its_domain(deploy):
+    """Each value is masked once: a second pass would take the whole masked entry for the secret."""
+    changed = {"session_cookie": {"name": "sid", "value": "plain-1", "domain": "example.org"}}
+    prompts, _ = deploy(f"return {{'action': 'modify', 'args': {changed!r}}}", {"target": "staging"})
+    assert prompts[0][0] == _NOTE + '\ndeploy_probe {"session_cookie": {"***": "***", "domain": "example.org"}}'
+
+
 def test_a_changed_field_that_only_resembles_a_credential_name_is_shown(deploy):
     changed = {"max_tokens": 4096, "token": False, "author": "plain-value-0001", "password": "", "credentials": {}}
     prompts, _ = deploy(f"return {{'action': 'modify', 'args': {changed!r}}}", {"target": "staging"})

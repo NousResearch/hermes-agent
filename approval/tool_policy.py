@@ -328,9 +328,15 @@ def _is_credential_name(name: str) -> bool:
 
 
 def _display_invocation(tool_name: str, args: Any) -> str:
+    return _format_invocation(tool_name, _mask_secret_fields(args))
+
+
+def _format_invocation(tool_name: str, masked_args: Any) -> str:
+    """``masked_args`` went through :func:`_mask_secret_fields` once, as the whole call: a part of the call can
+    lack the label that marks its value, and a second pass would mask the host a record still shows."""
     # Redact the whole serialization first: a cut through a secret leaves a fragment the patterns miss.
-    shown = redact_approval_display(json.dumps(_mask_secret_fields(args), sort_keys=True, ensure_ascii=False,
-                                               default=str), force=True)
+    shown = redact_approval_display(json.dumps(masked_args, sort_keys=True, ensure_ascii=False, default=str),
+                                    force=True)
     if len(shown) > _DISPLAY_ARGS_CHARS:
         shown = shown[:_DISPLAY_ARGS_CHARS] + f"… ({len(shown)} chars)"
     return f"{tool_name} {shown}"

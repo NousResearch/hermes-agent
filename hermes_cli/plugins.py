@@ -1499,7 +1499,7 @@ def _changed_call(tool_name: str, seen_args: Optional[list[Any]], final_args: An
     back in between differs from the second only. None: the caller kept none."""
     if seen_args is None:
         return ""
-    from approval.tool_policy import _display_invocation
+    from approval.tool_policy import _format_invocation, _mask_secret_fields
     from tools.arg_coercion import coerce_tool_args
 
     *earlier, final = (coerce_tool_args(tool_name, copy.deepcopy(args)) if isinstance(args, dict) else {}
@@ -1510,7 +1510,8 @@ def _changed_call(tool_name: str, seen_args: Optional[list[Any]], final_args: An
 
     changed = [name for name in dict.fromkeys(name for seen in (*earlier, final) for name in seen)
                if any(text(seen, name) != text(final, name) for seen in earlier)]
-    return "\n".join(sorted((_display_invocation(tool_name, {name: final[name]}) if name in final
+    masked = _mask_secret_fields(final)  # the whole call: a ``name`` argument can mark the ``value`` beside it
+    return "\n".join(sorted((_format_invocation(tool_name, {name: masked[name]}) if name in final
                              else f"{tool_name} without {name}" for name in changed), key=len))
 
 

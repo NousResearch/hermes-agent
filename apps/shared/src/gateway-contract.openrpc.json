@@ -47391,6 +47391,151 @@
         "title": "SessionStatusResult",
         "type": "object"
       },
+      "SessionSummaryParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "preview",
+              "generate"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "coverage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Coverage"
+          }
+        },
+        "required": [
+          "session_id",
+          "action"
+        ],
+        "title": "SessionSummaryParams",
+        "type": "object"
+      },
+      "SessionSummaryResult": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ready",
+              "generated",
+              "changed",
+              "unsupported",
+              "restricted",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "coverage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Coverage"
+          },
+          "message_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message Count"
+          },
+          "last_row_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Row Id"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Provider"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SummarySections"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "session_id",
+          "status"
+        ],
+        "title": "SessionSummaryResult",
+        "type": "object"
+      },
       "SessionTitleParams": {
         "additionalProperties": false,
         "properties": {
@@ -53245,6 +53390,39 @@
           "session_id"
         ],
         "title": "SudoRequestParams",
+        "type": "object"
+      },
+      "SummarySections": {
+        "additionalProperties": false,
+        "properties": {
+          "decisions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Decisions",
+            "type": "array"
+          },
+          "completed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Completed",
+            "type": "array"
+          },
+          "outstanding": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Outstanding",
+            "type": "array"
+          }
+        },
+        "required": [
+          "decisions",
+          "completed",
+          "outstanding"
+        ],
+        "title": "SummarySections",
         "type": "object"
       },
       "SystemBatteryParams": {
@@ -59250,6 +59428,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/CanonicalCorrectionResult"
+        }
+      }
+    },
+    {
+      "name": "session.summary",
+      "summary": "Preview the current local owner's complete visible user/assistant text scope and route without inference. Only after explicit confirmation, generate with that coverage. Excludes tools, reasoning and attachments. Never saves or appends the summary.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/SessionSummaryParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SessionSummaryResult"
         }
       }
     },

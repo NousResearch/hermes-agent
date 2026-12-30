@@ -3132,6 +3132,29 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       copyId: string
       export: string
       branchFrom: string
+      summaryTitle: string
+      summary: {
+        requirements: string
+        provider: string
+        model: string
+        scope: (n: number) => string
+        notice: string
+        generate: string
+        update: string
+        replacing: string
+        generating: string
+        decisions: string
+        completed: string
+        outstanding: string
+        current: string
+        stale: string
+        added: (n: number) => string
+        changed: string
+        restricted: string
+        unsupported: string
+        failed: string
+        retry: string
+      }
       branchTag: (branch: string) => string
       rename: string
       archive: string

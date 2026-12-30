@@ -12,6 +12,35 @@ from .common import TranscriptMessage
 from .registry import canonical_method
 
 
+class SessionSummaryParams(CanonicalSessionParams):
+    action: Literal['preview', 'generate']
+    # Required only on generate. Echo the exact preview the user approved.
+    coverage: str | None = None
+
+
+class SummarySections(Result):
+    decisions: list[str]
+    completed: list[str]
+    outstanding: list[str]
+
+
+class SessionSummaryResult(Result):
+    session_id: str
+    status: Literal['ready', 'generated', 'changed', 'unsupported', 'restricted', 'failed']
+    coverage: str | None = None
+    message_count: int | None = None
+    last_row_id: int | None = None
+    provider: str | None = None
+    model: str | None = None
+    summary: SummarySections | None = None
+
+
+canonical_method('session.summary', params=SessionSummaryParams, result=SessionSummaryResult,
+                 doc="Preview the current local owner's complete visible user/assistant text scope and route "
+                     "without inference. Only after explicit confirmation, generate with that coverage. "
+                     "Excludes tools, reasoning and attachments. Never saves or appends the summary.")
+
+
 class StoredTranscriptParams(CanonicalSessionParams):
     # A delegated child of ``session_id`` (a ``subagent.list`` row's ``subagent_id``): read its transcript.
     subagent_id: str | None = None

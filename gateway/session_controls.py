@@ -284,7 +284,7 @@ _HANDLER_MODULES = (
     'busy_controls', 'queued_controls', 'config', 'tui_config', 'ancillary', 'shell', 'tui_ops', 'file_versions', 'tui_side',
     'hello', 'llm_oneshot', 'teammate_waits', 'images', 'complete_path', 'prune', 'prompt_history', 'usage',
     'active_list', 'viewer_automation', 'reactions', 'clarify_lock', 'connections', 'handoff', 'control_actions',
-    'onboarding', 'stored_reads', 'inbox', 'worktrees', 'setup', 'detached_workers',
+    'onboarding', 'stored_reads', 'summary', 'inbox', 'worktrees', 'setup', 'detached_workers',
 )
 
 
@@ -502,6 +502,8 @@ class AuthorityConnection:
         handlers.update(onboarding_handlers(self))
         from gateway.session_stored_reads import handlers as stored_read_handlers
         handlers.update(stored_read_handlers(self))
+        from gateway.session_summary import handlers as summary_handlers
+        handlers.update(summary_handlers(self))
         from gateway.session_inbox import handlers as inbox_handlers
         handlers.update(inbox_handlers(self))
         from gateway.session_worktrees import handlers as worktree_handlers
@@ -584,7 +586,8 @@ class AuthorityConnection:
         authority = self.authority
         if method == 'prompt.submit':  # Cold adoption and profile setup can both suspend.
             cancel_turn_warmup(getattr(authority, 'runner', None))
-        if (isinstance(ref.session_id, str) and ref.session_id and not getattr(authority, 'retiring', False)
+        if (method != 'session.summary' and isinstance(ref.session_id, str) and ref.session_id
+                and not getattr(authority, 'retiring', False)
                 and ref.profile_id == getattr(authority, 'profile_id', None)
                 and ref.session_id not in getattr(authority, 'sessions', {ref.session_id: None})):
             # A first read of a session recovery never restored: its compression catch-up (#140060)

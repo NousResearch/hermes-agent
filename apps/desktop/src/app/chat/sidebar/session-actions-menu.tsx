@@ -86,6 +86,8 @@ import { canOpenSessionInTerminal, canOpenSessionWindow, openSessionInTerminal }
 
 import type { SessionTitleResponse } from '../../types'
 
+import { SessionSummary } from './session-summary'
+
 // Rename a session, preferring the gateway's session.title RPC over REST.
 //
 // A freshly *branched* session (and any brand-new chat) lives only in the
@@ -587,6 +589,7 @@ function useSessionActions({
 
   const actionScope = sessionActionScope(ownerRoute, profile, ambientOnly, { connectionId: scopeConnection, profile: scopeProfile })
   const [renameOpen, setRenameOpen] = useState(false)
+  const [summaryOpen, setSummaryOpen] = useState(false)
   // The rename item opens a Dialog. When a menu closes, Radix restores focus to
   // its trigger — for a sidebar row that trigger is the row's own <button>, so
   // focus lands there instead of the dialog's input: Space then activates the
@@ -735,6 +738,15 @@ function useSessionActions({
       onSelect: () => {
         triggerHaptic('selection')
         onBranch?.()
+      }
+    }),
+    spec({
+      disabled: !sessionId,
+      icon: 'note',
+      label: r.summaryTitle,
+      onSelect: () => {
+        suppressCloseFocusRef.current = true
+        setSummaryOpen(true)
       }
     }),
     spec({
@@ -964,7 +976,23 @@ function useSessionActions({
     }
   }
 
-  return { onCloseAutoFocus, renameDialog, renderItems }
+  const dialogs = (
+    <>
+      {renameDialog}
+      {summaryOpen && (
+        <SessionSummary
+          onClose={() => setSummaryOpen(false)}
+          ownerRoute={ownerRoute}
+          profile={profile}
+          sessionId={sessionId}
+          surface={surface}
+          title={title}
+        />
+      )}
+    </>
+  )
+
+  return { dialogs, onCloseAutoFocus, renderItems }
 }
 
 interface SessionActionsMenuProps
@@ -987,7 +1015,7 @@ export function SessionActionsMenu({
   ...actions
 }: SessionActionsMenuProps) {
   const { t } = useI18n()
-  const { onCloseAutoFocus, renameDialog, renderItems } = useSessionActions(actions)
+  const { dialogs, onCloseAutoFocus, renderItems } = useSessionActions(actions)
   const menuWidth = SESSION_MENU_WIDTH[usePortalShell() ? 'portal' : 'classic']
 
   return (
@@ -1005,7 +1033,7 @@ export function SessionActionsMenu({
       >
         {children}
       </ActionsMenu>
-      {renameDialog}
+      {dialogs}
     </>
   )
 }
@@ -1016,7 +1044,7 @@ interface SessionContextMenuProps extends SessionActions {
 
 export function SessionContextMenu({ children, ...actions }: SessionContextMenuProps) {
   const { t } = useI18n()
-  const { onCloseAutoFocus, renameDialog, renderItems } = useSessionActions(actions)
+  const { dialogs, onCloseAutoFocus, renderItems } = useSessionActions(actions)
   const menuWidth = SESSION_MENU_WIDTH[usePortalShell() ? 'portal' : 'classic']
 
   return (
@@ -1029,7 +1057,7 @@ export function SessionContextMenu({ children, ...actions }: SessionContextMenuP
       >
         {children}
       </ActionsContextMenu>
-      {renameDialog}
+      {dialogs}
     </>
   )
 }

@@ -581,11 +581,17 @@ class PairingStore:
         try:
             with use_cron_store(home):
                 for job in list_jobs():
-                    origin = job.get("origin") or {}
-                    if (str(origin.get("platform") or "").lower() == platform.lower()
-                            and _user_ids_match(platform, str(origin.get("user_id") or ""), user_id)):
+                    origin = job.get("origin")
+                    if (not isinstance(origin, dict)  # older jobs can hold a plain provenance string
+                            or str(origin.get("platform") or "").lower() != platform.lower()
+                            or not _user_ids_match(platform, str(origin.get("user_id") or ""), user_id)):
+                        continue
+                    try:
                         pause_job(job["id"], reason=f"creator's {platform} access was revoked")
-                        logger.info("Paused cron job %s: its creator's %s access was revoked", job["id"], platform)
+                    except ValueError:  # it finished since list_jobs(); the user's other jobs still need pausing
+                        logger.warning("Could not pause cron job %s of a revoked %s user", job["id"], platform, exc_info=True)
+                        continue
+                    logger.info("Paused cron job %s: its creator's %s access was revoked", job["id"], platform)
         except (OSError, RuntimeError, ValueError):  # RuntimeError: the jobs file cannot be read
             logger.warning("Revoked a %s user but could not pause their cron jobs; pause them with "
                            "`hermes cron pause`", platform, exc_info=True)

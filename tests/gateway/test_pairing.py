@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -541,15 +542,17 @@ class TestRevoke:
     def test_revoke_pauses_only_the_revoked_users_cron_jobs(self, tmp_path):
         """A revoked user's chat-scheduled jobs would otherwise keep running and delivering to them."""
         from cron.jobs import create_job, list_jobs, use_cron_store
+        from gateway.run import _command_origin_for_source
 
         home = tmp_path / "home"
         with patch("gateway.pairing.PAIRING_DIR", tmp_path / "pairing"), use_cron_store(home), \
                 patch("gateway.pairing.get_hermes_home", return_value=home):
             store = PairingStore()
             store.approve_code("telegram", store.generate_code("telegram", "555", "Mallory"))
+            create_job(prompt="digest", schedule="every 1h", name="legacy", origin="combined-digest")
             for name, uid in (("mallory", "555"), ("owner", "999")):
-                create_job(prompt="digest", schedule="every 1h", name=name,
-                           origin={"platform": "telegram", "chat_id": uid, "user_id": uid})
+                source = SimpleNamespace(platform="telegram", chat_id=uid, user_id=uid)  # /blueprint, /suggestions
+                create_job(prompt="digest", schedule="every 1h", name=name, origin=_command_origin_for_source(source))
             assert store.revoke("telegram", "555") is True
             states = {j["name"]: (j["enabled"], j.get("paused_reason")) for j in list_jobs(include_disabled=True)}
         assert states["mallory"] == (False, "creator's telegram access was revoked")

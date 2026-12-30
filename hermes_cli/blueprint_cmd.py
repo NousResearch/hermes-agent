@@ -36,6 +36,7 @@ def _resolve_origin(explicit: Optional[dict[str, Any]]) -> Optional[dict[str, An
                 "platform": platform, "chat_id": chat_id,
                 "chat_name": get_session_env("HERMES_SESSION_CHAT_NAME") or None,
                 "thread_id": get_session_env("HERMES_SESSION_THREAD_ID") or None,
+                "user_id": get_session_env("HERMES_SESSION_USER_ID") or None,
             }
     except Exception:
         pass

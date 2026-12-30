@@ -270,9 +270,9 @@ The following patterns trigger approval prompts (defined in `approval/gate.py`):
 | `DROP TABLE/DATABASE` | SQL DROP |
 | `DELETE FROM` (without WHERE) | SQL DELETE without WHERE |
 | `TRUNCATE TABLE` | SQL TRUNCATE |
+| `crontab -r` | Deletes the user's whole crontab (`crontab -l`, `crontab -e` and installing a table stay quiet) |
 | `> /etc/` | Overwrite system config |
 | `systemctl stop/restart/disable/mask` | Stop/restart/disable system services |
-| `crontab -r` | Deletes the user's whole crontab (`crontab -l`, `crontab -e` and installing a table stay quiet) |
 | `kill -9 -1` | Kill all processes |
 | `pkill -9` | Force kill processes |
 | Fork bomb patterns | Fork bombs |

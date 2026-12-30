@@ -22,8 +22,8 @@ from utils import normalize_proxy_env_vars
 
 from agent.anthropic_credentials import _is_oauth_token, anthropic_route_is_oauth, is_native_anthropic_host
 from agent.anthropic_endpoints import (
-    _base_url_needs_context_1m_beta, _is_azure_anthropic_endpoint, _is_kimi_coding_endpoint,
-    _is_minimax_anthropic_endpoint, _is_opencode_endpoint,
+    _base_url_needs_context_1m_beta, _is_azure_anthropic_endpoint, _is_copilot_endpoint,
+    _is_kimi_coding_endpoint, _is_minimax_anthropic_endpoint, _is_opencode_endpoint,
     _is_third_party_anthropic_endpoint, _model_name_is_kimi_family, _normalize_base_url_text,
     _requires_bearer_auth,
 )
@@ -243,6 +243,7 @@ _TOOL_STREAMING_BETA = "fine-grained-tool-streaming-2025-05-14"
 _COMMON_BETAS = ["interleaved-thinking-2025-05-14", _TOOL_STREAMING_BETA]
 _CONTEXT_1M_BETA = "context-1m-2025-08-07"
 _FAST_MODE_BETA = "fast-mode-2026-02-01"
+_THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01"
 # Required for OAuth/subscription auth; matches Claude Code / pi-ai / OpenCode.
 _OAUTH_ONLY_BETAS = ["claude-code-20250219", "oauth-2025-04-20"]
 
@@ -403,6 +404,8 @@ def _common_betas_for_base_url(base_url: str | None, *, drop_context_1m_beta: bo
     betas = list(_COMMON_BETAS)
     if _base_url_needs_context_1m_beta(base_url) and not drop_context_1m_beta:
         betas.append(_CONTEXT_1M_BETA)
+    if _is_copilot_endpoint(base_url):
+        betas.append(_THINKING_BINDING_BETA)
     if _is_minimax_anthropic_endpoint(base_url):
         return [b for b in betas if b not in (_TOOL_STREAMING_BETA, _CONTEXT_1M_BETA)]
     return betas
@@ -632,6 +635,17 @@ def build_anthropic_client(
         # get these from profile.default_headers, but this route never sees the profile.
         for k, v in _attribution_headers().items():
             headers.setdefault(k, v)
+    if _is_copilot_endpoint(base_url):
+        try:
+            from agent.provider_route_hooks import route_answer
+            route_headers = route_answer(
+                "client_headers", provider=str(provider or ""),
+                base_url=str(base_url or normalized_base_url or ""), api_key=api_key,
+            )
+            for k, v in (route_headers or {}).items():
+                headers.setdefault(k, v)
+        except Exception:
+            logger.debug("route client_headers skipped for Anthropic client", exc_info=True)
     return _new_sdk_client(sdk, kwargs, headers, route=base_url, identity=(provider, requested_provider))
 
 
@@ -803,7 +817,9 @@ def _apply_claude_code_identity(system, anthropic_tools, anthropic_messages, to_
     return system
 
 
-def _thinking_kwargs(reasoning_config: dict[str, Any], model: str, effective_max_tokens: int) -> dict[str, Any]:
+def _thinking_kwargs(
+    reasoning_config: dict[str, Any], model: str, effective_max_tokens: int, *, base_url: str | None = None,
+) -> dict[str, Any]:
     """Map ``reasoning_config`` to Anthropic thinking kwargs. Adaptive models (Claude 4.6+,
     Kimi/Moonshot) get ``thinking.type=adaptive`` + ``output_config.effort``; older models and
     manual-only compat endpoints (MiniMax) get budget_tokens. Haiku through 4.5 gets none. On
@@ -823,7 +839,10 @@ def _thinking_kwargs(reasoning_config: dict[str, Any], model: str, effective_max
         adaptive_effort = ADAPTIVE_EFFORT_MAP.get(effort, "medium")
         if adaptive_effort == "xhigh" and not _supports_xhigh_effort(model):
             adaptive_effort = "max"
-        return {"thinking": {"type": "adaptive", "display": "summarized"}, "output_config": {"effort": adaptive_effort}}
+        thinking: dict[str, Any] = {"type": "adaptive", "display": "summarized"}
+        if _is_copilot_endpoint(base_url):
+            thinking["block_binding"] = {"prefix_mismatch_behavior": "drop_block"}
+        return {"thinking": thinking, "output_config": {"effort": adaptive_effort}}
     budget = THINKING_BUDGET.get(effort, 8000)
     return {
         "thinking": {"type": "enabled", "budget_tokens": budget},
@@ -887,7 +906,7 @@ def build_anthropic_kwargs(
     # reasoning blocks stay populated — matching 4.6 behavior and preserving the activity-feed UX during
     # long tool runs.
     if reasoning_config and isinstance(reasoning_config, dict):
-        kwargs.update(_thinking_kwargs(reasoning_config, model, effective_max_tokens))
+        kwargs.update(_thinking_kwargs(reasoning_config, model, effective_max_tokens, base_url=base_url))
     # Safety net so upstream 4.6 -> 4.7 migrations don't need coordinated edits everywhere callers
     # (auxiliary_client, ...) set sampling params.
     if _forbids_sampling_params(model):

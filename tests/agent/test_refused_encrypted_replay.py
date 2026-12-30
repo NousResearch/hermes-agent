@@ -94,3 +94,51 @@ def test_a_fork_replays_the_parents_prefix_and_keeps_its_own_refusals_to_itself(
         for agent in (fork, parent):
             if agent is not None:
                 agent.release_clients()
+
+
+def test_copilot_opaque_carriers_are_fingerprinted_and_suppressed_durably(tmp_path, monkeypatch):
+    from agent.anthropic_thinking_replay import (
+        apply_rejected_thinking_suppression,
+        drop_rejected_details,
+        thinking_retired_by_compaction,
+    )
+    from agent.reasoning_carriers import CARRIER_TYPE
+
+    monkeypatch.setattr(
+        "agent.reasoning_carriers.declared_carrier_keys",
+        lambda: (("reasoning_opaque",), ("reasoning_text",)),
+    )
+
+    db = _session_db(tmp_path, "s1")
+
+    def process():
+        agent = _agent(db, model="claude-sonnet-5.6", route=("copilot", "https://api.business.githubcopilot.com"))
+        agent.api_mode = "chat_completions"
+        return agent
+
+    def copilot_turn(opaque: str, *, persisted_only: bool = False):
+        msg = {
+            "role": "assistant",
+            "content": "A",
+            "reasoning_details": [{"type": CARRIER_TYPE, "reasoning_opaque": opaque, "reasoning_text": "t"}],
+        }
+        if not persisted_only:
+            msg["reasoning_opaque"] = opaque
+            msg["reasoning_text"] = "t"
+        return [{"role": "user", "content": "Q"}, msg]
+
+    old_live = copilot_turn("sig-old")
+    retry_copy = copy.deepcopy(old_live)
+    assert drop_rejected_details(process(), retry_copy) == 1
+    assert "reasoning_opaque" not in retry_copy[1]
+    assert "reasoning_text" not in retry_copy[1]
+    assert "reasoning_details" not in retry_copy[1]
+
+    # On a later request (live or resumed with persisted-only carrier record), old is suppressed while new replays.
+    rebuilt = copilot_turn("sig-old", persisted_only=True) + copilot_turn("sig-new")
+    assert apply_rejected_thinking_suppression(process(), rebuilt) == 1
+    assert "reasoning_details" not in rebuilt[1]
+    assert rebuilt[3]["reasoning_opaque"] == "sig-new"
+
+    # Compaction retires sealed chat carriers too.
+    assert thinking_retired_by_compaction(copilot_turn("sig-compacted", persisted_only=True))

@@ -980,6 +980,11 @@ class ClientLifecycleMixin:
             from agent.route_verdicts import reset_route_verdicts_if_moved
             prior_base_url, self.base_url = self.base_url, base_url.rstrip("/")
             reset_route_verdicts_if_moved(self, prior_base_url)
+        if self.api_mode == "anthropic_messages":
+            self._anthropic_api_key = self.api_key
+            self._anthropic_base_url = str(self.base_url or "")
+            self._rebuild_anthropic_client()
+            return True
         self._sync_client_kwargs_credentials()
         self._apply_client_headers_for_base_url(str(self.base_url or ""))
         return self._replace_primary_openai_client(reason=f"{profile.name}_credential_{reason}")

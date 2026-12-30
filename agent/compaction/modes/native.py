@@ -875,6 +875,7 @@ class CheckpointRequest:
     issuer_model: Optional[str]
     timeout: Optional[float]
     covered: int  # how many of the chat's rows, from the first, the request carries
+    no_progress_timeout: Optional[float] = None
 
     def send(self) -> Optional[list[dict[str, Any]]]:
         """The stamped checkpoint items, or None when the server returned none. Honours this thread's auxiliary
@@ -885,7 +886,7 @@ class CheckpointRequest:
         from agent.sdk_transform_bypass import bypass_sdk_request_transform
 
         # Pass client=None so a timeout closes only this attempt's stream, never the chat's client.
-        guard = _CodexStreamGuard(None, self.timeout)
+        guard = _CodexStreamGuard(None, self.timeout, no_progress_timeout=self.no_progress_timeout)
         if guard.cancel_requested():
             raise AuxiliaryExplicitCancellation()
         done = threading.Event()
@@ -929,6 +930,8 @@ class CheckpointRequest:
         except Exception as exc:
             if guard.cancel_requested():
                 raise AuxiliaryExplicitCancellation() from exc
+            if guard.timed_out.is_set():
+                raise TimeoutError(guard.timeout_message()) from None
             raise
         finally:
             done.set()
@@ -950,6 +953,7 @@ class CheckpointRequest:
 
 
 def _checkpoint_request(agent: Any, route: tuple[bool, bool, Any, list], kwargs: dict[str, Any], covered: int) -> CheckpointRequest:
+    from agent.auxiliary_client import _get_task_no_progress_timeout
     from agent.codex_responses_adapter import _classify_responses_issuer, _wire_model_identity
 
     is_codex_backend, is_xai_responses, endpoint, _ = route
@@ -962,6 +966,8 @@ def _checkpoint_request(agent: Any, route: tuple[bool, bool, Any, list], kwargs:
         ),
         issuer_model=_wire_model_identity(kwargs.get("model") or agent.model),
         timeout=float(timeout) if isinstance(timeout, (int, float)) and timeout > 0 else None,
+        # Resolve in the chat's profile, before a prepared request leaves this thread.
+        no_progress_timeout=_get_task_no_progress_timeout("compression"),
     )
 
 

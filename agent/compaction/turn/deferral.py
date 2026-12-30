@@ -53,8 +53,9 @@ def resume_after_compaction(agent: Any, state: Any, result: dict[str, Any]) -> b
     guard.waits += 1
     from agent.agent_init_session import agent_interface
     from agent.compaction.conversation_compression import (
-        COMPACTION_STATUS, _CompressionActivityHeartbeat, _emit_compaction_done, resolve_context_compression_timeouts,
+        COMPACTION_STATUS, _emit_compaction_done, resolve_context_compression_timeouts,
     )
+    from agent.compaction.persistence.locks import _CompressionActivityHeartbeat
     from agent.turn_api_call import stop_thinking_spinner
     from agent.turn_interrupt_exit import is_interrupt_requested
     from persistence.core.errors import PersistenceError

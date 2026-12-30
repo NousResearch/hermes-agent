@@ -9,7 +9,7 @@ Two rules close that:
 
 * a prompt that Hermes's own secret redaction would mask (vendor-prefixed tokens, bearer headers,
   private keys, credentials in a URL, …) never reaches the file and is never auto-suggested. Up still
-  recalls it until this process exits: the check also matches harmless text (``password: str``), and
+  recalls it until this process exits: the check also matches some harmless text (``?key=chapter1``), and
   a draft cleared with double-Esc or a send that was not confirmed has no other copy;
 * the history file is created ``0600`` and an existing group/world-readable one is tightened the
   first time this process writes to it (POSIX only; Windows ACLs already scope ``%USERPROFILE%``).

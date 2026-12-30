@@ -51,7 +51,13 @@ function Harness() {
     routePathname: useLocation().pathname
   })
 
-  return <Link to="/artifacts">Artifacts</Link>
+  return (
+    <>
+      <Link to="/artifacts">Artifacts</Link>
+      <Link to="/settings">Settings</Link>
+      <Link to="/work-chat?profile=work">Work chat</Link>
+    </>
+  )
 }
 
 function closeSurvivor() {
@@ -76,11 +82,21 @@ async function flush() {
   })
 }
 
-function startWebappTab(url: string, launch = 'default') {
+function startWebappTab(url: string, launch = 'default', firstProfileLookupGate?: Promise<void>) {
   ;(window as WebappWindow).__HERMES_DASHBOARD_PROFILE__ = launch
   window.history.replaceState(null, '', url)
   seedWebappSession('served-token')
   expect(installBrowserDesktopBridge()).toBe(true)
+  if (firstProfileLookupGate) {
+    const desktop = window.hermesDesktop!
+    const getProfileRoutes = desktop.getProfileRoutes.bind(desktop)
+    vi.spyOn(desktop, 'getProfileRoutes').mockImplementationOnce(async (...args) => {
+      const routes = await getProfileRoutes(...args)
+      await firstProfileLookupGate
+      return routes
+    })
+  }
+
   return render(
     <HashRouter useTransitions={false}>
       <Harness />
@@ -414,6 +430,78 @@ it('navigating to Artifacts finishes boot while plugin discovery runs', async ()
   expect($activeGatewayProfile.get()).toBe('research')
   expect($connection.get()?.profile).toBe('research')
   expect(window.location.search).toBe('?profile=research')
+  expect(window.location.hash).toBe('#/artifacts')
+})
+
+it.each([
+  { initial: 'Artifacts', hash: '#/artifacts', unresolved: false },
+  { initial: 'an unresolved route', hash: '#/stored-chat?profile=default', unresolved: true }
+])(
+  'boot keeps the tab profile when Settings replaces Artifacts during lookup, starting on $initial',
+  async ({ hash, unresolved }) => {
+    const lookup = Promise.withResolvers<void>()
+    $diskPluginsScanPending.set(true)
+    const tab = startWebappTab(`/?profile=research${hash}`, 'default', lookup.promise)
+    const getProfileRoutes = window.hermesDesktop!.getProfileRoutes
+    await flush()
+
+    if (unresolved) {
+      expect(getProfileRoutes).not.toHaveBeenCalled()
+      fireEvent.click(tab.getByRole('link', { name: 'Artifacts' }))
+      await flush()
+    }
+
+    expect(getProfileRoutes).toHaveBeenCalledWith(['research'])
+    expect($activeGatewayProfile.get()).toBe('default')
+
+    fireEvent.click(tab.getByRole('link', { name: 'Settings' }))
+    lookup.resolve()
+    await finishWebappBoot()
+
+    expect($activeGatewayProfile.get()).toBe('research')
+    expect($connection.get()?.profile).toBe('research')
+    expect(window.location.search).toBe('?profile=research')
+    expect(window.location.hash).toBe('#/settings')
+  }
+)
+
+it('boot uses the new chat owner when a chat replaces Artifacts during profile lookup', async () => {
+  installed.push('work')
+  const lookup = Promise.withResolvers<void>()
+  const tab = startWebappTab('/?profile=research#/artifacts', 'default', lookup.promise)
+  await flush()
+
+  expect(window.hermesDesktop!.getProfileRoutes).toHaveBeenCalledWith(['research'])
+  fireEvent.click(tab.getByRole('link', { name: 'Work chat' }))
+  lookup.resolve()
+  await finishWebappBoot()
+
+  expect($activeGatewayProfile.get()).toBe('work')
+  expect($connection.get()?.profile).toBe('work')
+  expect(window.location.search).toBe('?profile=work')
+  expect(window.location.hash).toBe('#/work-chat?profile=work')
+})
+
+it('a profile picked during route lookup wins over the boot profile', async () => {
+  installed.push('work')
+  const lookup = Promise.withResolvers<void>()
+  startWebappTab('/?profile=research#/artifacts', 'default', lookup.promise)
+  await flush()
+
+  expect(window.hermesDesktop!.getProfileRoutes).toHaveBeenCalledWith(['research'])
+  await act(async () => {
+    await ensureGatewayProfile('work')
+    await window.hermesDesktop!.profile.remember('work')
+  })
+  expect($activeGatewayProfile.get()).toBe('work')
+
+  lookup.resolve()
+  await flush()
+  await finishWebappBoot()
+
+  expect($activeGatewayProfile.get()).toBe('work')
+  expect($connection.get()?.profile).toBe('work')
+  expect(window.location.search).toBe('?profile=work')
   expect(window.location.hash).toBe('#/artifacts')
 })
 

@@ -6,7 +6,7 @@ Each signature signs only its own block, so the stream normalizer must keep them
 
 import base64
 
-from agent.bedrock_adapter import _replay_ordered_blocks, normalize_converse_stream_events
+from agent.bedrock_adapter import _replay_ordered_blocks, convert_messages_to_converse, normalize_converse_stream_events
 
 
 def _delta(reasoning):
@@ -52,3 +52,9 @@ def test_signed_block_with_omitted_text_keeps_its_signature():
     assert _replay_ordered_blocks(msg.bedrock_content_blocks)[0] == {
         "reasoningContent": {"reasoningText": {"text": "", "signature": "SIG"}}}
     assert msg.reasoning_details == [{"type": "thinking", "thinking": "", "signature": "SIG"}]
+    # A resumed session has only the persisted reasoning_details, not the live ordered sidecar.
+    _system, converse = convert_messages_to_converse([
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "answer", "reasoning_details": msg.reasoning_details},
+        {"role": "user", "content": "more"}], model="anthropic.claude-opus-4-7")
+    assert converse[1]["content"][0] == {"reasoningContent": {"reasoningText": {"text": "", "signature": "SIG"}}}

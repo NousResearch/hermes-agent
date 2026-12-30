@@ -1,65 +1,148 @@
+import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 
-import { renderSync, Text } from '@hermes/ink'
-import React from 'react'
+import { renderSync } from '@hermes/ink'
+import React, { useRef, useState } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { resetOverlayState } from '../app/overlayStore.js'
 import { resetUiState } from '../app/uiStore.js'
+import { useInputHandlers } from '../app/useInputHandlers.js'
+import { useSubmission } from '../app/useSubmission.js'
+import { TextInput } from '../components/textInput.js'
 import { useCompletion } from '../hooks/useCompletion.js'
 
-const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+class FakeInput extends EventEmitter {
+  chunks: string[] = []
+  isRaw = false
+  isTTY = true
+  readableLength = 0
+  ref = vi.fn()
+  unref = vi.fn()
+  setEncoding = vi.fn()
+  setRawMode = vi.fn()
 
-afterEach(() => resetUiState())
+  read() {
+    const next = this.chunks.shift() ?? null
+    this.readableLength = this.chunks.length
 
-// Enter/Tab act on the held rows only when they answer the text being acted on. A key burst
-// (`/` opens the menu, then `zzqx` + Enter land before the refresh) used to apply row 0 of the
-// `/` menu, so typing an unknown command ran `/new`.
-it('held rows name the input they answer until the refresh for the new text lands', async () => {
-  const pending: Array<() => void> = []
-
-  const request = vi.fn((_method: string, params: { text: string }) =>
-    params.text === '/'
-      ? Promise.resolve({ items: [{ display: '/new', text: '/new' }], replace_from: 1 })
-      : new Promise(resolve => pending.push(() => resolve({ items: [], replace_from: 1 })))
-  )
-
-  let input = '/'
-  let rerender!: () => void
-  let seen!: ReturnType<typeof useCompletion>
-
-  function Harness() {
-    seen = useCompletion(input, false, { request } as never)
-
-    return <Text>{seen.completions.length}</Text>
+    return next
   }
 
-  const stdout = Object.assign(new PassThrough(), { columns: 80, isTTY: false, rows: 10 })
+  send(data: string) {
+    this.chunks.push(data)
+    this.readableLength = this.chunks.length
+    this.emit('readable')
+  }
+}
 
-  const instance = renderSync(<Harness />, {
-    patchConsole: false,
-    stderr: new PassThrough() as never,
-    stdout: stdout as never
+let unmount = () => {}
+
+afterEach(() => {
+  unmount()
+  resetUiState()
+  resetOverlayState()
+})
+
+// The real composer input, completion hook, Tab handler and submit, over a gateway that offers `/new` for
+// `/` and `/status` for `/sta`.
+function mount() {
+  const stdin = new FakeInput()
+  const stdout = Object.assign(new PassThrough(), { columns: 80, isTTY: false, rows: 24 })
+  const seen = { input: '', rows: [] as string[], slash: vi.fn((_command: string) => true) }
+
+  const request = async (_method: string, { text }: { text: string }) => ({
+    items: text === '/' ? [{ display: '/new', text: '/new' }] : text === '/sta' ? [{ display: '/status', text: '/status' }] : [],
+    replace_from: 1
   })
 
-  rerender = () => instance.rerender(<Harness />)
+  const gw = { isCanonical: false, request } as any
 
-  try {
-    await wait(120)
-    expect(seen.completions.map(c => c.text)).toEqual(['/new'])
-    expect(seen.compFor).toBe('/')
+  function Harness() {
+    const [input, setInput] = useState('')
+    const liveInputRef = useRef('')
+    const slashRef = useRef(seen.slash)
+    const submitRef = useRef<(value: string) => void>(() => {})
+    const completion = useCompletion(input, false, gw)
+    const queueRef = useRef([])
+    const state = { ...completion, historyIdx: null, input, inputBuf: [], queuedDisplay: [], queueEditIdx: null, tokens: [] }
 
-    input = '/zzqx'
-    rerender()
-    await wait(120)
-    // The `/` rows are still on screen (no blink), but they do not answer `/zzqx`.
-    expect(seen.completions.map(c => c.text)).toEqual(['/new'])
-    expect(seen.compFor).not.toBe(input)
+    const actions = {
+      clearIn: () => setInput(''),
+      collapsePaste: (value: string) => value,
+      pushHistory: vi.fn(),
+      setInput,
+      setInputBuf: vi.fn(),
+      setQueueEdit: vi.fn()
+    }
 
-    pending.splice(0).forEach(release => release())
-    await wait(40)
-    expect(seen.completions).toEqual([])
-  } finally {
-    instance.unmount()
-    instance.cleanup()
+    seen.input = input
+    seen.rows = completion.completions.map(row => row.text)
+
+    const { submit } = useSubmission({
+      appendMessage: vi.fn(),
+      composerActions: actions,
+      composerRefs: { queueEditRef: { current: null }, queueRef, tokensRef: { current: [] } },
+      composerState: state,
+      gw,
+      setLastUserMsg: vi.fn(),
+      slashRef,
+      submitRef,
+      sys: vi.fn()
+    } as any)
+
+    useInputHandlers({
+      actions: { countPrompts: () => 0, dispatchSubmission: vi.fn(), openBacktrack: vi.fn(), sys: vi.fn() },
+      composer: { actions, liveInputRef, refs: { queueRef }, state, suggestion: null },
+      gateway: { gw },
+      terminal: { hasSelection: false, stdout },
+      voice: { recordKey: 'ctrl+b' },
+      wheelStep: 3
+    } as any)
+
+    return <TextInput columns={60} liveValueRef={liveInputRef} onChange={setInput} onSubmit={submit} value={input} />
   }
+
+  const instance = renderSync(<Harness />, {
+    exitOnCtrlC: false,
+    patchConsole: false,
+    stdin: stdin as any,
+    stdout: stdout as any
+  })
+
+  unmount = () => instance.unmount()
+
+  return { seen, stdin }
+}
+
+it.each([
+  ['Tab', '\t'],
+  ['Enter', '\r']
+])('letters and %s in one read never apply the row offered for the older text', async (_name, key) => {
+  const { seen, stdin } = mount()
+  stdin.send('/')
+  await vi.waitFor(() => expect(seen.rows[0]).toBe('/new'))
+
+  stdin.send(`zzqx${key}`)
+
+  if (key === '\t') {
+    await vi.waitFor(() => expect(seen.rows).toEqual([]))
+    expect(seen.input).toBe('/zzqx')
+  } else {
+    await vi.waitFor(() => expect(seen.slash).toHaveBeenCalled())
+    expect(seen.slash.mock.calls[0]![0]).toBe('/zzqx')
+  }
+})
+
+it.each([
+  ['Tab', '\t'],
+  ['Enter', '\r']
+])('%s still takes the highlighted row once the menu matches the text', async (_name, key) => {
+  const { seen, stdin } = mount()
+  stdin.send('/sta')
+  await vi.waitFor(() => expect(seen.rows).toEqual(['/status']))
+
+  stdin.send(key)
+  await vi.waitFor(() => expect(seen.input).toBe('/status'))
+  expect(seen.slash).not.toHaveBeenCalled()
 })

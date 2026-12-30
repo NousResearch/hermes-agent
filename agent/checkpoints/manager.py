@@ -1159,9 +1159,9 @@ class CheckpointManager:
 
             # Counted before the lock, which never waits: a slow walk under it cost every
             # other session its snapshot.
-            oversized = _dir_file_count(abs_dir) > _MAX_FILES
+            file_count = _dir_file_count(abs_dir)
             with store_lock(_resolve_checkpoint_base()):
-                return self._take(abs_dir, reason, oversized=oversized)
+                return self._take(abs_dir, reason, file_count=file_count)
         except Exception as e:
             logger.debug("Checkpoint failed (non-fatal): %s", e)
             return False
@@ -1508,7 +1508,7 @@ class CheckpointManager:
         # Take a pre-rollback snapshot so you can undo the undo.  Counted afresh: on a filesystem
         # whose directory timestamps do not move, a remembered refusal would lose the user's edits.
         self._take(abs_dir, f"pre-rollback snapshot (restoring to {commit_hash[:8]})",
-                   oversized=_dir_file_count(abs_dir, fresh=True) > _MAX_FILES, prune=False)
+                   file_count=_dir_file_count(abs_dir, fresh=True), prune=False)
 
         dir_hash = _project_hash(abs_dir)
         index_file = _index_path(store, dir_hash)
@@ -1655,7 +1655,7 @@ class CheckpointManager:
     # Internal
     # ------------------------------------------------------------------
 
-    def _take(self, working_dir: str, reason: str, *, oversized: bool, prune: bool = True) -> bool:
+    def _take(self, working_dir: str, reason: str, *, file_count: int, prune: bool = True) -> bool:
         """Take a snapshot.  Returns True on success."""
         store = _store_path()
 
@@ -1670,7 +1670,7 @@ class CheckpointManager:
 
         # Quick size guard — don't try to snapshot enormous directories, nor register them as
         # projects: a registered root claims every write below it, so none would get a snapshot.
-        if oversized:
+        if file_count > _MAX_FILES:
             logger.debug("Checkpoint skipped: >%d files in %s", _MAX_FILES, working_dir)
             _touch_or_forget_project(store, working_dir)
             return False
@@ -1692,7 +1692,9 @@ class CheckpointManager:
         if clean is None:
             logger.debug("Checkpoint could not drop newly excluded paths from the index")
             return False
-        ok, err, oversize = self._stage_with_oversize_preflight(store, working_dir, index_file)
+        ok, err, oversize = self._stage_with_oversize_preflight(
+            store, working_dir, index_file, first_import=ref_commit is None, file_count=file_count,
+        )
         if not ok:
             logger.debug("Checkpoint git-add failed: %s", err)
             return False
@@ -1843,7 +1845,7 @@ class CheckpointManager:
         return cap > 0 and _size_exceeds(str(path), cap)
 
     def _stage_with_oversize_preflight(
-        self, store: Path, working_dir: str, index_file: Path,
+        self, store: Path, working_dir: str, index_file: Path, *, first_import: bool, file_count: int,
     ) -> tuple[bool, str, list[str]]:
         """Stage the worktree without opening files already over the size cap.
 
@@ -1868,10 +1870,16 @@ class CheckpointManager:
                     f"--pathspec-from-file={oversize_pathspec}",
                     "--pathspec-file-nul",
                 ])
+        timeout = _GIT_TIMEOUT * 2
+        if first_import:
+            # Git packs eligible blobs directly while still applying clean filters.
+            add_args = ["-c", "core.bigFileThreshold=1", *add_args]
+            # Allow 20 ms per candidate for cold staging, based on #127857.
+            timeout = max(timeout, file_count * 0.020)
         try:
             ok, _, err = _run_git(
                 add_args, store, working_dir,
-                timeout=_GIT_TIMEOUT * 2, index_file=index_file,
+                timeout=timeout, index_file=index_file,
             )
             return ok, err, tracked_oversize
         finally:

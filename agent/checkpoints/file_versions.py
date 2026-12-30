@@ -17,7 +17,6 @@ from typing import Optional
 
 from agent.checkpoints.manager import (
     _GIT_TIMEOUT,
-    _MAX_FILES,
     CheckpointManager,
     _dir_file_count,
     _git_env,
@@ -199,7 +198,7 @@ class CheckpointedFile:
             return
         # Not pruned until the write is done: the selected version may be the oldest one kept.
         manager._take(str(self.root), f"pre-rollback snapshot (restoring {self.rel} to {commit_hash[:8]})",
-                      oversized=_dir_file_count(str(self.root), fresh=True) > _MAX_FILES, prune=False)
+                      file_count=_dir_file_count(str(self.root), fresh=True), prune=False)
         # ``_take`` answers False both for "nothing new" and for a failure, and leaves out ignored and
         # oversize files: only the stored bytes prove that the current content can be brought back.
         if not self._backed_up(current_hash):

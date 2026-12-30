@@ -117,7 +117,15 @@ test('an explicit default survives last-used profile writes and app restarts, is
     const homeA = path.join(root, 'a', 'active-profile.json')
     const homeB = path.join(root, 'b', 'active-profile.json')
     const changes: unknown[] = []
-    const a = createDesktopProfilePreferences(homeA, { onDefaultChanged: route => changes.push(route) })
+    const kinds: string[] = []
+
+    const a = createDesktopProfilePreferences(homeA, {
+      onDefaultChanged: (route, change) => {
+        changes.push(route)
+        kinds.push(change)
+      }
+    })
+
     const b = createDesktopProfilePreferences(homeB)
     const route = { connectionId: 'remote-work', profile: 'work' }
 
@@ -158,6 +166,9 @@ test('an explicit default survives last-used profile writes and app restarts, is
     a.setDefault(route)
     a.connectionRemoved(route.connectionId)
     assert.equal(createDesktopProfilePreferences(homeA).getDefault(), null)
+    // Windows keep their own new-chat picks through a rename or removal of the
+    // saved default; only a default the user chose replaces them.
+    assert.deepEqual(kinds, ['chosen', 'renamed', 'removed', 'chosen', 'renamed', 'removed', 'chosen', 'removed'])
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }

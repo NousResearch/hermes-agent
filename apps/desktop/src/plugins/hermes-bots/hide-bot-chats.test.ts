@@ -119,6 +119,55 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+describe('regression guards (no profile-completion memory or row-loop abort)', () => {
+  it('rechecks a profile when a pre-reconnect listing finishes after gateway open', async () => {
+    lastRoster.value = [{ name: 'alpha' } as RosterRow]
+    let release!: () => void
+    hostMock.listPersistedSessions
+      .mockImplementationOnce(async () => {
+        await new Promise<void>(resolve => {
+          release = resolve
+        })
+
+        return { sessions: [] }
+      })
+      .mockResolvedValue({ sessions: [{ id: 'late', started_at: 1, title: 'Bot Chat' }] })
+
+    await runSweep()
+    expect(hostMock.listPersistedSessions).toHaveBeenCalledTimes(1)
+    const [onGateway] = hostMock.state.gateway.listen.mock.calls[0] as unknown as [(state: string) => void]
+    onGateway('closed')
+    onGateway('open')
+    release()
+
+    for (let turn = 0; turn < 5; turn += 1) {
+      await new Promise(resolve => setTimeout(resolve, 0))
+    }
+
+    expect(hostMock.listPersistedSessions).toHaveBeenCalledTimes(2)
+    expect(hiddenCalls().map(([, options]) => options.sessionId)).toEqual(['late'])
+  })
+
+  it('continues hiding remaining eligible rows when one hide rejects', async () => {
+    lastRoster.value = [{ name: 'alpha' } as RosterRow]
+    hostMock.listPersistedSessions.mockResolvedValue({
+      sessions: [
+        { id: 'bad', started_at: 1, title: 'Group: room' },
+        { id: 'ok-1', started_at: 1, title: 'Group: room' },
+        { id: 'ok-2', started_at: 1, title: 'Group: room' }
+      ]
+    })
+    hostMock.setPersistedSessionHidden
+      .mockRejectedValueOnce(new Error('HTTP 404'))
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+
+    await runSweep()
+
+    expect(hiddenCalls().map(([, options]) => options.sessionId)).toEqual(['bad', 'ok-1', 'ok-2'])
+  })
+})
+
 describe('the id half: group room member sessions', () => {
   it('hides every room member session exactly once', async () => {
     groupChats.value = {
@@ -282,5 +331,58 @@ describe('the title half: each roster bot’s own profile listing', () => {
     await runSweep()
 
     expect(hiddenCalls().map(([, options]) => options.sessionId)).toEqual(['room-core-a'])
+    expect(hiddenCalls()[0]?.[0]).toMatchObject({ connectionId: 'local', mode: 'local', profile: 'alpha' })
+  })
+
+  it('keeps a remote connectionId even when sourceScoped/remoteSource flags are absent and skips unreachable or ownerless remote rows', async () => {
+    lastRoster.value = [
+      { connectionId: 'remote-b', name: 'agent-a' },
+      { connectionId: '', name: 'ghost-remote', remoteSource: true },
+      { connectionId: 'remote-c', name: 'offline-agent', remoteSource: true, sourceReachable: false },
+      { connectionId: 'ssh-box', name: 'cold-ssh', remoteSource: true, sourceError: 'connect-on-demand' },
+      { connectionId: 'removed-box', name: 'missing-agent', remoteSource: true, sourceMissing: true }
+    ]
+
+    hostMock.listPersistedSessions.mockResolvedValue({ sessions: [] })
+
+    await runSweep()
+
+    const lists = hostMock.listPersistedSessions.mock.calls as Array<
+      [null | ProfileRoute, { profile: string }]
+    >
+
+    expect(lists).toHaveLength(1)
+    expect(lists[0]?.[0]?.connectionId).toBe('remote-b')
+    expect(lists[0]?.[1]?.profile).toBe('agent-a')
+  })
+
+  it('pins the owning connectionId from profiles.list fallback even if the window switches to local before listing sessions', async () => {
+    let activeConn = 'remote-b'
+    ;(hostMock.state as { connectionId?: { get: () => string } }).connectionId = { get: () => activeConn }
+    lastRoster.value = []
+
+    requestForBotMock.mockImplementationOnce(async () => {
+      // Simulate the window switching back to local while profiles.list was in flight.
+      activeConn = 'local'
+
+      return { profiles: [{ name: 'agent-a' }, { name: 'agent-b' }] }
+    })
+
+    hostMock.listPersistedSessions.mockResolvedValue({ sessions: [] })
+
+    try {
+      await runSweep()
+
+      const lists = hostMock.listPersistedSessions.mock.calls as Array<
+        [null | ProfileRoute, { profile: string }]
+      >
+
+      expect(lists.map(([route, options]) => `${route?.connectionId ?? 'ambient'}:${options.profile}`).sort()).toEqual([
+        'remote-b:agent-a',
+        'remote-b:agent-b'
+      ])
+    } finally {
+      delete (hostMock.state as { connectionId?: { get: () => string } }).connectionId
+    }
   })
 })

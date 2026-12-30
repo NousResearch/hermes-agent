@@ -1,5 +1,16 @@
 import { useStore } from '@nanostores/react'
-import { memo, type ReactNode, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  type Dispatch,
+  memo,
+  type ReactNode,
+  type SetStateAction,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 import { Link } from 'react-router'
 
 import { agentCapabilityHref } from '@/app/agent-settings/settings-routes'
@@ -116,6 +127,11 @@ interface CatalogBrowserProps {
   renderInstalledDetail?: (entry: CatalogEntry, inDialog?: boolean) => ReactNode
   /** Returning `false` suppresses both the action slot and the uninstalled Install fallback. */
   renderInstalledAction?: (entry: CatalogEntry, surface?: 'detail' | 'item') => ReactNode | false
+  /** List and card views: entries with a non-null key render as a section
+   *  under its renderGroupHeader header; null-key rows (e.g. the public feed)
+   *  stay flat, after the sections. Absent → the flat layout, unchanged. */
+  groupInstalledBy?: (entry: CatalogEntry) => string | null
+  renderGroupHeader?: (group: string) => ReactNode
   selectedEntryId?: string | null
   detailSuppressed?: boolean
   sources?: Record<string, string>
@@ -641,24 +657,26 @@ function CatalogFilteredCards({
   entries,
   card,
   grid,
+  groupInstalledBy,
   more,
   onClear,
   onMore,
   sourceMore,
-  sources
+  sources,
+  renderGroupHeader
 }: {
   entries: CatalogEntry[]
   card: React.ComponentProps<typeof CatalogDiscovery>['card']
   /** Portal rows share one height (`.catalog-grid`); Classic keeps its masonry lanes. */
   grid: boolean
+  groupInstalledBy?: (entry: CatalogEntry) => string | null
   more: boolean
   onClear: () => void
   onMore: () => void
   sourceMore?: SourceMore
   sources?: Record<string, string>
+  renderGroupHeader?: (group: string) => ReactNode
 }) {
-  const cards = entries.map((entry, index) => card(entry, index, 'default'))
-
   if (!entries.length) {
     return (
       <div className="catalog-filtered-results pt-(--capabilities-gap-lead) pb-2">
@@ -667,15 +685,65 @@ function CatalogFilteredCards({
     )
   }
 
+  const cardGrid = (items: CatalogEntry[], firstAccent: number) => {
+    let accent = firstAccent
+    const cards = items.map(entry => card(entry, accent++, 'default'))
+
+    return CATALOG_MASONRY && !grid ? (
+      <Masonry data-catalog-hover-group>{cards}</Masonry>
+    ) : (
+      <div className="catalog-grid" data-catalog-hover-group>
+        {cards}
+      </div>
+    )
+  }
+
+  // Opt-in sections (skills): entries with a non-null key group under a header;
+  // null-key rows (the public feed) stay flat, after the sections. Accents keep
+  // running across shelves in page order.
+  let body: React.ReactNode
+
+  if (!groupInstalledBy) {
+    body = cardGrid(entries, 0)
+  } else {
+    const byGroup = new Map<string, CatalogEntry[]>()
+    const flatRows: CatalogEntry[] = []
+
+    for (const entry of entries) {
+      const group = groupInstalledBy(entry)
+
+      if (group === null) {
+        flatRows.push(entry)
+      } else {
+        byGroup.set(group, [...(byGroup.get(group) ?? []), entry])
+      }
+    }
+
+    const sections = Array.from(byGroup.entries()).sort((a, b) => a[0].localeCompare(b[0]))
+    let accent = 0
+
+    body = (
+      <div className="space-y-5">
+        {sections.map(([group, rows]) => {
+          const gridNode = cardGrid(rows, accent)
+
+          accent += rows.length
+
+          return (
+            <section className="space-y-2" data-catalog-section={group} key={group}>
+              {renderGroupHeader?.(group)}
+              {gridNode}
+            </section>
+          )
+        })}
+        {flatRows.length > 0 && cardGrid(flatRows, accent)}
+      </div>
+    )
+  }
+
   return (
     <div className="catalog-filtered-results pt-(--capabilities-gap-lead) pb-2">
-      {CATALOG_MASONRY && !grid ? (
-        <Masonry data-catalog-hover-group>{cards}</Masonry>
-      ) : (
-        <div className="catalog-grid" data-catalog-hover-group>
-          {cards}
-        </div>
-      )}
+      {body}
       {more && <CatalogMoreButton onMore={onMore} />}
       <ProviderMoreButton labels={sources} more={sourceMore} />
     </div>
@@ -691,6 +759,7 @@ const CatalogCards = memo(function CatalogCards({
   drilled,
   entries,
   grid,
+  groupInstalledBy,
   grouping,
   kind,
   limit,
@@ -698,6 +767,7 @@ const CatalogCards = memo(function CatalogCards({
   onClear,
   onMore,
   onSource,
+  renderGroupHeader,
   scrollKey,
   sourceMore,
   sources
@@ -713,6 +783,7 @@ const CatalogCards = memo(function CatalogCards({
   drilled: boolean
   entries: CatalogEntry[]
   grid: boolean
+  groupInstalledBy?: (entry: CatalogEntry) => string | null
   grouping: SkillCategoryGrouping | null
   kind: CatalogKind
   limit: number
@@ -720,6 +791,7 @@ const CatalogCards = memo(function CatalogCards({
   onClear: () => void
   onMore: () => void
   onSource: (source: string) => void
+  renderGroupHeader?: (group: string) => ReactNode
   scrollKey: string
   sourceMore?: SourceMore
   sources?: Record<string, string>
@@ -753,9 +825,11 @@ const CatalogCards = memo(function CatalogCards({
             card={card}
             entries={entries.slice(0, limit)}
             grid={grid}
+            groupInstalledBy={groupInstalledBy}
             more={entries.length > limit}
             onClear={onClear}
             onMore={onMore}
+            renderGroupHeader={renderGroupHeader}
             sourceMore={sourceMore}
             sources={sources}
           />
@@ -1244,6 +1318,7 @@ interface CatalogClassicListProps {
   entries: CatalogEntry[]
   /** The detail column's footer; a provider-managed row shows none (its provider owns the snapshot). */
   footer?: ReactNode
+  groupInstalledBy?: (entry: CatalogEntry) => string | null
   isInstalled: (entry: CatalogEntry) => boolean
   kind: CatalogKind
   limit: number
@@ -1256,6 +1331,9 @@ interface CatalogClassicListProps {
   onSearch: (value: string) => void
   onTag: (value: string | null) => void
   pane?: ReactNode
+  renderGroupHeader?: (group: string) => ReactNode
+  /** Only called for section rows (the grouped layout); flat rows stay plain. */
+  renderRowAction?: (entry: CatalogEntry) => ReactNode
   selectedId: string
 }
 
@@ -1267,6 +1345,7 @@ function CatalogClassicList({
   details,
   entries,
   footer,
+  groupInstalledBy,
   isInstalled,
   kind,
   limit,
@@ -1278,9 +1357,63 @@ function CatalogClassicList({
   onSearch,
   onTag,
   pane,
+  renderGroupHeader,
+  renderRowAction,
   selectedId
 }: CatalogClassicListProps) {
   const { t } = useI18n()
+
+  const page = entries.slice(0, limit)
+  const row = (entry: CatalogEntry, inSection = false) => (
+    <CatalogListRow
+      action={inSection ? renderRowAction?.(entry) : undefined}
+      entry={entry}
+      indent={inSection}
+      installed={isInstalled(entry)}
+      key={entry.id}
+      kind={kind}
+      onCategory={onCategory}
+      onOpen={onOpen}
+      onSearch={onSearch}
+      onTag={onTag}
+      selected={entry.id === selectedId}
+    />
+  )
+
+  // Opt-in sections (skills): keyed rows group under a header; null-key rows
+  // (the public feed) stay flat, after the sections.
+  let rows: React.ReactNode
+
+  if (!groupInstalledBy) {
+    rows = page.map(entry => row(entry))
+  } else {
+    const byGroup = new Map<string, CatalogEntry[]>()
+    const flatRows: CatalogEntry[] = []
+
+    for (const entry of page) {
+      const group = groupInstalledBy(entry)
+
+      if (group === null) {
+        flatRows.push(entry)
+      } else {
+        byGroup.set(group, [...(byGroup.get(group) ?? []), entry])
+      }
+    }
+
+    const sections = Array.from(byGroup.entries()).sort((a, b) => a[0].localeCompare(b[0]))
+
+    rows = (
+      <>
+        {sections.map(([group, groupRows]) => (
+          <div className="contents" key={group}>
+            {renderGroupHeader?.(group)}
+            {groupRows.map(entry => row(entry, true))}
+          </div>
+        ))}
+        {flatRows.map(entry => row(entry))}
+      </>
+    )
+  }
 
   return (
     <div
@@ -1292,19 +1425,7 @@ function CatalogClassicList({
     >
       <MasterDetail pane={pane} resizeId="capabilities-split" split="wide">
         <ListColumn key={currentKey}>
-          {entries.slice(0, limit).map(entry => (
-            <CatalogListRow
-              entry={entry}
-              installed={isInstalled(entry)}
-              key={entry.id}
-              kind={kind}
-              onCategory={onCategory}
-              onOpen={onOpen}
-              onSearch={onSearch}
-              onTag={onTag}
-              selected={entry.id === selectedId}
-            />
-          ))}
+          {rows}
           {entries.length > limit && <CatalogMoreButton onMore={onMore} />}
           {moreSources}
         </ListColumn>
@@ -1320,6 +1441,54 @@ function CatalogClassicList({
       </MasterDetail>
     </div>
   )
+}
+
+/** Clearing the query only widens results, and a deep link clears it while selecting its target.
+ *  A deep link asks to open one entry; selection stays local afterwards. */
+function useCatalogSelectionSync(
+  deferredQuery: string,
+  selectedEntryId: string | null | undefined,
+  setLimit: Dispatch<SetStateAction<number>>,
+  setSelectedId: Dispatch<SetStateAction<string | null>>,
+  setDetailOpen: Dispatch<SetStateAction<boolean>>
+) {
+  useEffect(() => {
+    setLimit(PAGE_SIZE)
+
+    if (deferredQuery) {
+      setSelectedId(null)
+    }
+  }, [deferredQuery, setLimit, setSelectedId])
+
+  useEffect(() => {
+    if (!selectedEntryId) {
+      return
+    }
+
+    setSelectedId(selectedEntryId)
+    setDetailOpen(true)
+  }, [selectedEntryId, setDetailOpen, setSelectedId])
+}
+
+/** The browser's own root: the redesign scrolls the page (its catalog box gives up the wheel);
+ *  Classic scrolls the tab and tracks the pointer over it. */
+function useCatalogRoot(redesign: boolean) {
+  const root = useRef<HTMLDivElement>(null)
+  const pageScroller = useCallback(() => {
+    const node = root.current
+
+    return (
+      (node?.closest('.page-scroll') as HTMLElement | null) ??
+      node?.querySelector<HTMLElement>('[data-catalog-scroll]') ??
+      null
+    )
+  }, [])
+  useEffect(
+    () => (CATALOG_POINTER_ENABLED && !redesign && root.current ? trackCatalogPointer(root.current) : undefined),
+    [redesign]
+  )
+
+  return { pageScroller, root }
 }
 
 // Props take no destructuring defaults: React Compiler 1.0 skips components that have them.
@@ -1344,6 +1513,8 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   onDetailExit,
   renderInstalledDetail,
   renderInstalledAction,
+  groupInstalledBy,
+  renderGroupHeader,
   installedOnly,
   selectedEntryId,
   detailSuppressed,
@@ -1413,40 +1584,10 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   // explicit pick (Name, Newest, …) sticks until the user changes it.
   const sort = resolveCatalogSort(sortChoice, kind, deferredQuery)
 
-  // Clearing the query only widens results, and a deep link clears it while selecting its target.
-  useEffect(() => {
-    setLimit(PAGE_SIZE)
+  // Clearing the query widens results; a deep link clears it and opens its target.
+  useCatalogSelectionSync(deferredQuery, selectedEntryId, setLimit, setSelectedId, setDetailOpen)
 
-    if (deferredQuery) {
-      setSelectedId(null)
-    }
-  }, [deferredQuery])
-
-  // A deep link asks to open one entry; selection stays local afterwards.
-  useEffect(() => {
-    if (!selectedEntryId) {
-      return
-    }
-
-    setSelectedId(selectedEntryId)
-    setDetailOpen(true)
-  }, [selectedEntryId])
-
-  const root = useRef<HTMLDivElement>(null)
-  // The redesign scrolls the page (its catalog box gives up the wheel); Classic scrolls the tab.
-  const pageScroller = useCallback(() => {
-    const node = root.current
-
-    return (
-      (node?.closest('.page-scroll') as HTMLElement | null) ??
-      node?.querySelector<HTMLElement>('[data-catalog-scroll]') ??
-      null
-    )
-  }, [])
-  useEffect(
-    () => (CATALOG_POINTER_ENABLED && !redesign && root.current ? trackCatalogPointer(root.current) : undefined),
-    [redesign]
-  )
+  const { pageScroller, root } = useCatalogRoot(redesign)
   // A browser that unmounts while its category page is open (a tab/scope switch) must not leave
   // the shell's header hidden.
   useEffect(() => () => onDrilldownChange?.(false), [onDrilldownChange])
@@ -1697,12 +1838,14 @@ export const CatalogBrowser = memo(function CatalogBrowser({
                   entries={filtered}
                   grid={twoRow}
                   grouping={grouping}
+                  groupInstalledBy={groupInstalledBy}
                   kind={kind}
                   limit={limit}
                   onCategory={drill}
                   onClear={clearFilters}
                   onMore={loadMore}
                   onSource={filters.toggleSource}
+                  renderGroupHeader={renderGroupHeader}
                   scrollKey={scrollKey}
                   sourceMore={visibleSourceMore(facets, sourceMore)}
                   sources={sources}
@@ -1728,6 +1871,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
                 details={details}
                 entries={filtered}
                 footer={detailFooter(selected, c.snapshotHint)}
+                groupInstalledBy={groupInstalledBy}
                 isInstalled={isInstalled}
                 kind={kind}
                 limit={limit}
@@ -1739,6 +1883,8 @@ export const CatalogBrowser = memo(function CatalogBrowser({
                 onSearch={searchFor}
                 onTag={filters.toggleTag}
                 pane={renderDetailPane?.(selected)}
+                renderGroupHeader={renderGroupHeader}
+                renderRowAction={groupInstalledBy ? entry => entryAction(entry) : undefined}
                 selectedId={selected.id}
               />
             )}

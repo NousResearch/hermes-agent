@@ -1289,8 +1289,9 @@ export interface SkillInfo extends Partial<CatalogManagedInstallation> {
   /** Total observed activity (use + view + patch). Absent on older backends. */
   usage?: number
   /** 'agent' = learned/local (editable), 'bundled' = ships with Hermes, 'hub' = installed,
-   * 'external' = mounted from skills.external_dirs (externally authored, still editable). */
-  provenance?: 'agent' | 'bundled' | 'external' | 'hub' | 'provider'
+   * 'external' = mounted from skills.external_dirs (externally authored, still editable),
+   * 'plugin' = installed from a plugin's bundled skills. */
+  provenance?: 'agent' | 'bundled' | 'external' | 'hub' | 'plugin' | 'provider'
   /** User lock: the AGENT may not change this skill (the user still can). Absent on older backends. */
   locked?: boolean
   /** Set when the installed skill is on the revocation list and cannot load. */
@@ -1312,6 +1313,7 @@ export interface ToolsetInfo {
   configured: boolean
   description: string
   enabled: boolean
+  group?: string
   label: string
   name: string
   tools: string[]

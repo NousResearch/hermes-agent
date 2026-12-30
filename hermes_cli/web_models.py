@@ -593,6 +593,11 @@ class SkillToggle(BaseModel):
     profile: Optional[str] = None
     path: Optional[str] = None
 
+class SkillCategoryToggle(BaseModel):
+    category: Optional[str] = None  # None = uncategorized skills
+    enabled: bool
+    profile: Optional[str] = None
+
 class SkillLock(BaseModel):
     name: str
     locked: bool
@@ -613,6 +618,14 @@ class SkillContentUpdate(BaseModel):
 
 class ToolsetToggle(BaseModel):
     enabled: bool
+    profile: Optional[str] = None
+
+class ToolsetGroupToggle(BaseModel):
+    group: str
+    enabled: bool
+    # The desktop renders a curated subset of each group; when provided, only
+    # these members are toggled (validated against the group's effective set).
+    names: Optional[list[str]] = None
     profile: Optional[str] = None
 
 class ToolsetProviderSelect(BaseModel):

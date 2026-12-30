@@ -91,6 +91,7 @@ export const arCapabilities = {
     skillDisabled: 'تم تعطيل المهارة',
     toolsetEnabled: 'تم تفعيل مجموعة الأدوات',
     toolsetDisabled: 'تم تعطيل مجموعة الأدوات',
+    toolsetGroupName: key => ({ web: 'الويب والبحث', system: 'النظام والملفات', media: 'الوسائط والصوت', knowledge: 'المعرفة والوكلاء', integrations: 'التكاملات', plugins: 'الإضافات', other: 'أخرى' })[key] ?? key,
     appliesToNewSessions: name => `ينطبق على الجلسات الجديدة في ${name}`,
     failedToUpdate: name => `فشل تحديث ${name}`
   },

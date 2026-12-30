@@ -1,10 +1,17 @@
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { ArchiveSkillConfirmDialog } from '@/app/learning/archive-skill-confirm-dialog'
 import { CodeEditor, type CodeEditorApi } from '@/components/chat/code-editor'
 import { Button } from '@/components/ui/button'
 import { Loader } from '@/components/ui/loader'
-import { editLearningNode, getLearningNode, type ProfileScope, profileScopeKey, setSkillEnabled } from '@/hermes'
+import {
+  editLearningNode,
+  getLearningNode,
+  type ProfileScope,
+  profileScopeKey,
+  setSkillCategoryEnabled,
+  setSkillEnabled
+} from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Lock } from '@/lib/icons'
 import { queryClient } from '@/lib/query-client'
@@ -15,13 +22,15 @@ import { usePortalShell } from '@/store/shell-variant'
 import type { SkillInfo } from '@/types/hermes'
 
 import { DetailPane, ListStripMenu, type ListStripMenuToggle } from '../../master-detail'
+import { prettyName } from '../../settings/helpers'
 import { CatalogAlert } from '../catalog/catalog-alert'
 import { CatalogSwitch } from '../catalog/catalog-switch'
 import { SkillCatalog } from '../catalog/skill-catalog'
 import { UpdateSkillsButton } from '../catalog/update-skills-button'
+import { GroupHeaderRow } from '../primitives'
 
 import { SkillDetail } from './skill-detail'
-import { skillsQueryKey, usageOf } from './skills-data'
+import { categoryFor, skillsQueryKey, usageOf } from './skills-data'
 
 interface SkillsTabProps {
   /** The scope's skill list, straight from the shell's query. */
@@ -154,6 +163,39 @@ function ScopedSkillsTab({
     }
   }
 
+  // Per-category bulk: one backend request per category (a single
+  // skills.disabled write server-side); rows repaint from response names.
+  // Same serialization as applyEnabled — both writes save that one value.
+  async function bulkCategoryApply(category: string, enabled: boolean) {
+    if (mutationBusy.current || installedPending || installedError) {
+      return
+    }
+    mutationBusy.current = true
+    setBusy(true)
+
+    try {
+      const result = await setSkillCategoryEnabled(category === 'general' ? null : category, enabled, profile)
+      const names = new Set(result.names)
+      setSkills(cur => cur?.map(row => (names.has(row.name) ? { ...row, enabled } : row)) ?? cur)
+
+      if (mounted.current) {
+        notify({ kind: 'success', title: t.skills.bulkUpdated(result.names.length), message: '' })
+      }
+    } catch (err) {
+      if (mounted.current) {
+        notifyError(err, t.skills.failedToUpdate(prettyName(category)))
+      }
+    } finally {
+      invalidateSlashCompletions()
+      void queryClient.invalidateQueries({ queryKey: skillsQueryKey(profile), exact: true })
+      mutationBusy.current = false
+
+      if (mounted.current) {
+        setBusy(false)
+      }
+    }
+  }
+
   const controlsDisabled = busy || installedPending || Boolean(installedError)
 
   const enabledSwitch = (skill: SkillInfo) => (
@@ -177,6 +219,52 @@ function ScopedSkillsTab({
         checked,
         true
       )
+  }
+
+  // Per-category menu entries follow the same rule: grouped over the WHOLE
+  // installed list, not the current query's view. Only the entries' data is
+  // memoized: bulkCategoryApply is declared in the component body, so the
+  // handlers are bound per render instead of listed as a dependency.
+  const categoryBulkEntries = useMemo(() => {
+    const byCategory = new Map<string, SkillInfo[]>()
+    for (const row of skills) {
+      const key = categoryFor(row)
+      byCategory.set(key, [...(byCategory.get(key) ?? []), row])
+    }
+
+    return Array.from(byCategory.entries()).map(([category, rows]) => {
+      const anyEnabled = rows.some(row => row.enabled)
+
+      return {
+        category,
+        anyEnabled,
+        disabled: controlsDisabled,
+        label: anyEnabled
+          ? t.skills.categoryDisableAll(prettyName(category), rows.length)
+          : t.skills.categoryEnableAll(prettyName(category), rows.length)
+      }
+    })
+  }, [controlsDisabled, skills, t])
+  const categoryBulkItems = categoryBulkEntries.map(({ anyEnabled, category, ...entry }) => ({
+    ...entry,
+    onSelect: () => void bulkCategoryApply(category, !anyEnabled)
+  }))
+
+  // List-view section header per category. The switch reads and writes the
+  // WHOLE category (any enabled child reads ON; clicking it while on disables
+  // every child) — never the search-filtered rows the browser hands back.
+  function renderGroupHeader(category: string) {
+    const rows = skills.filter(skill => categoryFor(skill) === category)
+
+    return (
+      <GroupHeaderRow
+        busy={controlsDisabled}
+        count={rows.length}
+        enabled={rows.some(skill => skill.enabled)}
+        label={prettyName(category)}
+        onToggle={checked => void bulkCategoryApply(category, checked)}
+      />
+    )
   }
 
   const expandSkillPaneIfCollapsed = () => {
@@ -328,7 +416,8 @@ function ScopedSkillsTab({
                           false,
                           true
                         )
-                    }
+                    },
+                    ...categoryBulkItems
                   ]}
                   label={t.skills.tabSkills}
                   toggle={bulkSwitch}
@@ -339,6 +428,7 @@ function ScopedSkillsTab({
         }
         agentLayout={agentLayout}
         drilldownActive={drilldownActive}
+        groupInstalledBy={categoryFor}
         headerActions={redesign ? <UpdateSkillsButton profile={profile} /> : undefined}
         installedPending={installedPending || Boolean(installedError)}
         notice={notice}
@@ -370,6 +460,7 @@ function ScopedSkillsTab({
             />
           ) : null
         }
+        renderGroupHeader={renderGroupHeader}
         renderInstalledAction={(skill, surface = 'item') => {
           // Inside the detail view the interactive Lock/Locked toggle lives in SkillDetail;
           // never place an inert padlock glyph in the dialog title row beside Close.

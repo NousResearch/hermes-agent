@@ -20,7 +20,7 @@ from hermes_cli.web_read_coalescing import coalesced_read
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_profiles import _hub_action_name, _installed_hub_identifiers
 from hermes_cli.web_models import (
-    SkillContentUpdate, SkillCreate, SkillInstallRequest, SkillLock, SkillToggle,
+    SkillCategoryToggle, SkillContentUpdate, SkillCreate, SkillInstallRequest, SkillLock, SkillToggle,
     SkillUninstallRequest, SkillsUpdateRequest)
 from hermes_cli.web_routers._common import (
     config_scoped_to_thread, config_write_scope, http_failure, log as _log,
@@ -390,6 +390,7 @@ async def scan_skill_hub(identifier: str = "", profile: Optional[str] = None):
 
 @router.get("/api/skills")
 async def get_skills(profile: Optional[str] = None):
+    from tools.skills_tool import _find_all_skills
     from hermes_cli.skills_config import get_disabled_skills
     from tools.skill_usage import (
         _external_skill_names, _read_bundled_names, _read_hub_installed_names, activity_count, load_usage,
@@ -399,7 +400,16 @@ async def get_skills(profile: Optional[str] = None):
         with _config_profile_scope(profile), SAVE_GATE.read():
             config = load_config()
             disabled = get_disabled_skills(config)
-            catalog = _catalog_entries()
+            # include_gated + include_plugin: this listing is the config surface
+            # the Capabilities tab renders its sections from — the
+            # platform/environment/app gates are offer-time filters for the
+            # agent, not reasons to hide a category the user can still toggle,
+            # and plugin-registered skills are toggleable config too. On-disk
+            # rows come from the catalog (path, revoked, managed installs); the
+            # config rows add what the catalog does not hold.
+            catalog = _catalog_entries(include_hidden=True)
+            config_rows = _find_all_skills(
+                skip_disabled=True, include_gated=True, include_plugin=True)
             usage = load_usage()
             # Set-based provenance (same classification as skill_usage.provenance,
             # without a per-skill manifest read): hub > bundled > external > agent.
@@ -420,7 +430,8 @@ async def get_skills(profile: Optional[str] = None):
             row = {
                 "name": name,
                 "description": revoked or entry["description"],
-                "category": entry["category"],
+                # A declared frontmatter category wins over the path-derived fallback.
+                "category": entry.get("declared_category") or entry["category"],
                 "path": str(skill_dir),
                 "locked": skill_dir.name in locked_dirs,
                 "enabled": name not in disabled and not revoked,
@@ -434,6 +445,24 @@ async def get_skills(profile: Optional[str] = None):
             if revoked:
                 row["revoked"] = revoked
             skills.append(row)
+        listed = {row["name"] for row in skills}
+        for s in config_rows:
+            if s["name"] in listed:
+                continue
+            # Plugin rows arrive pre-tagged (no on-disk SKILL.md to edit).
+            skills.append({
+                "name": s["name"],
+                "description": s["description"],
+                "category": s["category"],
+                "locked": False,
+                "enabled": s["name"] not in disabled,
+                "usage": activity_count(usage.get(s["name"], {})),
+                "provenance": s.get("provenance") or (
+                    "hub" if s["name"] in hub_names
+                    else "bundled" if s["name"] in bundled_names
+                    else "external" if s["name"] in external_names
+                    else "agent"),
+            })
         from hermes_cli.skill_catalog.http import _lookup
         from hermes_cli.skill_catalog.installed import extend_installed_rows
         # A managed row first runs the hub routes' scoped plugin lookup, so a cold process loads its
@@ -455,12 +484,13 @@ def _folder_key(skill_dir: Path) -> object:
     return os.path.normcase(os.path.realpath(skill_dir))
 
 
-def _catalog_entries() -> list[dict]:
+def _catalog_entries(*, include_hidden: bool = False) -> list[dict]:
     from tools.skills_tool import _skill_catalog
 
     seen: set[object] = set()
     entries: list[dict] = []
-    for entry in _skill_catalog(skip_disabled=True, include_hidden_revoked=True):
+    for entry in _skill_catalog(
+            skip_disabled=True, include_hidden=include_hidden, include_hidden_revoked=True):
         if not entry.get("load_name"):
             continue
         key = (entry["load_name"], _folder_key(entry["path"].parent))
@@ -605,6 +635,52 @@ async def toggle_skill(body: SkillToggle, profile: Optional[str] = None):
                 disabled.add(target_name)
             save_disabled_skills(config, disabled)
         return {"ok": True, "name": body.name, "enabled": body.enabled}
+
+    return await asyncio.to_thread(_run)
+
+
+@router.put("/api/skills/toggle-category")
+async def toggle_skill_category(body: SkillCategoryToggle, profile: Optional[str] = None):
+    """Enable/disable every skill in a category (``None`` = uncategorized).
+
+    One read-modify-write of ``skills.disabled`` per call, mirroring
+    ``PUT /api/skills/toggle``. Returns 400 if the category has no skills.
+    """
+    from tools.skills_tool import _find_all_skills
+    from hermes_cli.skills_config import get_disabled_skills, save_disabled_skills
+
+    scope_profile = body.profile or profile
+
+    def _run():
+        with _config_profile_scope(scope_profile):
+            # include_gated + include_plugin: membership mirrors the listing
+            # above — independent of the platform/environment/app gates (a
+            # Kanban-environment skill stays toggleable when Kanban is inactive)
+            # and inclusive of plugin-registered rows the tab renders. The
+            # General bucket (null) mirrors the client's display rule exactly —
+            # falsy and literal-"general" categories render as one section, so
+            # they toggle as one — else a rendered header under-toggles or
+            # dead-ends in 400.
+            def _in_bucket(skill_category: object) -> bool:
+                if body.category is None:
+                    return not skill_category or skill_category == "general"
+                return skill_category == body.category
+
+            names = sorted(
+                s["name"] for s in _find_all_skills(
+                    skip_disabled=True, include_gated=True, include_plugin=True)
+                if _in_bucket(s.get("category")))
+        if not names:
+            raise HTTPException(status_code=400, detail=f"Unknown skill category: {body.category}")
+        with config_write_scope(scope_profile):
+            config = load_config()
+            disabled = get_disabled_skills(config)
+            if body.enabled:
+                disabled -= set(names)
+            else:
+                disabled |= set(names)
+            save_disabled_skills(config, disabled)
+        return {"ok": True, "category": body.category, "enabled": body.enabled, "names": names}
 
     return await asyncio.to_thread(_run)
 

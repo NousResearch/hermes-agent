@@ -45,6 +45,11 @@ interface SkillCatalogProps {
   /** The agent's on/off switch for a source-managed install. Enabling is an agent preference,
    *  not a source action, so it sits beside the reviewed actions; no other local action does. */
   renderManagedToggle?: (skill: SkillInfo) => ReactNode
+  /** Grouping for installed rows, keyed off the skill (e.g. its category).
+   *  Rows with no skill behind them — the public feed — stay flat. */
+  groupInstalledBy?: (skill: SkillInfo) => string | null
+  /** Rendered above each group's rows in the browser's views. */
+  renderGroupHeader?: (group: string) => ReactNode
 }
 
 /** The profile's installed skills as catalog rows, with the lookups the browser matches the public
@@ -149,7 +154,9 @@ function ScopedSkillCatalog({
   onDetailExit,
   renderInstalledDetail,
   renderInstalledAction,
-  renderManagedToggle
+  renderManagedToggle,
+  groupInstalledBy,
+  renderGroupHeader
 }: SkillCatalogProps) {
   const { t } = useI18n()
   const h = t.skills.hub
@@ -277,6 +284,15 @@ function ScopedSkillCatalog({
       agentLayout={agentLayout}
       detailSuppressed={!!providerAction.state}
       drilldownActive={drilldownActive}
+      groupInstalledBy={
+        groupInstalledBy
+          ? entry => {
+              const skill = catalog.skillsById.get(entry.id)
+
+              return skill ? groupInstalledBy(skill) : null
+            }
+          : undefined
+      }
       headerActions={headerActions}
       installedEntries={supplementalEntries(catalog, ...providers.entries)}
       installedPending={installedPending || identityPending}
@@ -325,6 +341,7 @@ function ScopedSkillCatalog({
 
         return skill && renderDetailPane ? renderDetailPane(skill) : null
       }}
+      renderGroupHeader={renderGroupHeader}
       renderInstalledAction={(entry, surface) => {
         const skill = catalog.skillsById.get(entry.id)
 

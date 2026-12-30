@@ -22,7 +22,8 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from agent.proxy_bypass import is_loopback_host
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
-from gateway.session import SessionSource
+from gateway.platforms.helpers import tag_safe_display_name
+from gateway.session import SessionSource, neutralize_untrusted_inline_text
 from gateway.relay.descriptor import CapabilityDescriptor
 from gateway.relay.redial_backoff import DEFAULT_FIRST_WINDOW_S, DEFAULT_MAX_WINDOW_S, RedialBackoff
 from gateway.relay.transport import InboundHandler, RelayCredentialsMissing
@@ -157,8 +158,12 @@ def _render_relay_context(context: Any) -> Optional[str]:
         if not text:
             continue
         src = item.get("source") or {}
-        author = (src.get("user_name") or src.get("user_id") or "") if isinstance(src, dict) else ""
-        lines.append(f"{author}: {text}" if author else str(text))
+        src = src if isinstance(src, dict) else {}
+        # Other participants set both fields: each message stays on one line that opens with its author, so
+        # none can start a line that reads as a heading, another author or the "[New message]" marker.
+        author = (tag_safe_display_name(src.get("user_name") or "")
+                  or tag_safe_display_name(src.get("user_id") or "") or "unknown")
+        lines.append(f"{author}: {neutralize_untrusted_inline_text(text, max_chars=0)}")
     if not lines:
         return None
     return "[Recent channel messages]\n" + "\n".join(lines)
@@ -1225,14 +1230,28 @@ class WebSocketRelayTransport:
             )
         self._wake_progress.set()
 
+    def _refuses_platform(self, platform: str) -> bool:
+        """Whether a connector frame names a platform this connection never announced. Session keys are
+        built from the frame's own platform and chat id, so such a frame would act on the session a
+        native adapter (or another connection) keeps for that chat. ``relay`` names no platform.
+        Letter case is ignored: the announced name is the operator's spelling, a frame's is canonical."""
+        return platform != "relay" and platform.lower() not in {name.lower() for name, _ in self._identities}
+
     async def _on_inbound(self, frame: dict[str, Any]) -> None:
         if self._inbound is None:
             return
         from gateway.session_ingress_context import relay_callback
         event = _event_from_wire(frame.get("event", {}))
+        platform = event.source.platform.value
         try:
-            with relay_callback(self, event):
-                admitting = await self._inbound(event)
+            if self._refuses_platform(platform):
+                # Acknowledged below: a redelivery would be refused again.
+                logger.warning("relay inbound refused (permission_denied) for %s: this connection never "
+                               "announced that platform; acknowledged, not replayed", platform)
+                admitting = None
+            else:
+                with relay_callback(self, event):
+                    admitting = await self._inbound(event)
         except Exception:
             # A handler failure is not a socket failure: keep this reader, withhold the
             # ACK so the connector redelivers the buffered frame later.
@@ -1279,6 +1298,12 @@ class WebSocketRelayTransport:
         if self._passthrough_handler is not None:
             from gateway.session_ingress_context import relay_callback
             fwd = _passthrough_from_wire(frame.get("forward", {}))
+            if self._refuses_platform(fwd.platform):
+                logger.warning("relay passthrough refused (permission_denied) for %r: this connection never "
+                               "announced that platform", fwd.platform)
+                if buffer_id := frame.get("bufferId"):
+                    await self._send_inbound_ack(str(buffer_id))
+                return
             # Same authenticated-reader proof as _on_inbound, bound to the forward; the
             # adapter moves it onto the event it decodes from this forward.
             with relay_callback(self, fwd):

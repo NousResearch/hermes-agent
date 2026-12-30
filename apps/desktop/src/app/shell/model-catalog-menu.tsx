@@ -181,6 +181,8 @@ export interface ModelChoice {
   serviceTier?: string
   model: string
   provider: string
+  /** A fallback is answering in place of this choice, so picking it again is a real switch back. */
+  standIn?: boolean
 }
 
 /**
@@ -204,7 +206,9 @@ export interface ModelMenuController {
   applyPreset: (
     preset: { effort?: string; fast?: boolean; serviceTier?: string },
     row: { model: string; provider: string },
-    pickToken?: number
+    pickToken?: number,
+    /** The effort or speed is a default, not one remembered for this model. */
+    options?: { inheritEffort: boolean; inheritSpeed: boolean }
   ) => void
   /** Allocate an ownership token for a model pick so its trailing applyPreset
    *  can verify no newer pick started on the same surface while it was in flight. */
@@ -608,7 +612,8 @@ export function ModelCatalogMenu({
       return
     }
 
-    if (!rowIsCurrent(row)) {
+    // Typed or arrowed to = a pick; Enter on a menu just opened only closes it.
+    if (!rowIsCurrent(row) || (current.standIn && overrideIndex >= 0)) {
       void selectFamily(row.family, row.provider)
     }
 
@@ -1158,7 +1163,7 @@ function ModelFamilyRow({
   // that submenu — without it the row's effort badge reads as a fixed
   // model+effort combo rather than an editable setting (#86966).
   const activate = () => {
-    if (!isCurrent) {
+    if (!isCurrent || current.standIn) {
       void onSelect(family, provider)
     }
 

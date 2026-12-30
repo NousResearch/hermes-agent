@@ -13,6 +13,7 @@ import shutil
 import sys
 import threading
 from pathlib import Path
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, NoReturn, Optional
 
 if TYPE_CHECKING:
@@ -21,6 +22,7 @@ if TYPE_CHECKING:
 from hermes_constants import get_hermes_home, hermes_home_key, mkdir_under_hermes_home
 from plugins.context_engine import normalize_engine_name
 from hermes_cli.config import cfg_get
+from hermes_cli.config_store import managed_key_refusal
 from hermes_cli.plugin_capabilities import _child_dict
 from hermes_cli.plugins_manifest import package_manifest_version
 # Tests patch these two on the facade; the install/remove siblings read them through it.
@@ -45,7 +47,7 @@ from hermes_cli.plugins_cmd_install import (
     _read_manifest_for_install, cmd_install, dashboard_install_plugin,
 )
 from hermes_cli.plugins_cmd_listing import (
-    _filter_plugin_entries, _literal, cmd_list, cmd_show,
+    _entry_status, _filter_plugin_entries, _literal, cmd_list, cmd_show,
 )
 from hermes_cli.plugins_cmd_remove import (
     _marker_names, _remove_plugin_core, cmd_remove, dashboard_remove_user_plugin,
@@ -554,6 +556,15 @@ def _unknown_plugin_message(name: str, *, downloaded_only: bool = False, entries
     scope = (" This command only works on downloaded plugins; bundled ones can only be enabled or disabled."
              if downloaded_only else " Bundled plugins can only be enabled or disabled.")
     message = _literal(f"No plugin named '{name}'.", "red")
+    if project := [row for row in _project_plugins() if _answers_to(row, name)]:
+        for row in project:
+            if owner := next((other for other in entries if _names_plugin(other, row[5])), None):
+                return message.append(f" In this folder it names the project plugin {row[5]} ({row[4]}), but its key also "
+                                      f"names the installed plugin {owner[5]} ({owner[4]}), so switching it would switch "
+                                      "that one. Rename the project plugin to switch it on its own.")
+        listing = ", ".join(f"{row[5]} ({row[4]})" for row in project)
+        return message.append(f" In this folder it names a project plugin: {listing}. Only `hermes plugins list`, "
+                              "`show`, `enable` and `disable` work on project plugins, by their full key.")
     if moved := moved_plugin_hint(name):
         return message.append(f" {moved}")
     return message.append(" Run `hermes plugins list` to see the exact names "
@@ -652,29 +663,78 @@ def _plugin_aliases(key: str, entries: Optional[list] = None) -> set:
     return names
 
 
-def _activate_key(key: str, *, enable: bool, console=None, force: bool = False) -> bool:
+def _project_aliases(project: tuple, entries: _PluginInventory, disabled: set) -> tuple[set, str]:
+    """``(aliases, blocked)`` for switching the *project* row: the config entries by which the loader knows it and
+    no other plugin, and why it stays off when an entry of *disabled* it shares with another plugin must stay."""
+    from hermes_cli.plugin_identity import keyed_identity, plugin_identity
+    key = project[5]
+    siblings = _project_plugins()
+    others = [row for row in (*entries, *siblings) if row[5] != key]
+    broken = {**entries.errors, **siblings.errors}  # the loader reads no key from these
+    own = keyed_identity(key, project[0], {row[5] for row in others if row[4] not in broken})
+    aliases = {key, *own.difference(*(plugin_identity(row[5], row[0]) for row in others))}
+    shared = min((own - aliases) & disabled, default=None)
+    if shared is None:
+        return aliases, ""
+    owners = [row[5] for row in others if _names_plugin(row, shared)]
+    listing = ", ".join(f"'{owner}'" for owner in owners)
+    remedy = (f"Rename one of them to enable only '{key}'." if shared in owners else
+              f"To enable only '{key}', replace '{shared}' with {listing} in plugins.disabled in config.yaml, then retry.")
+    return aliases, f"'{shared}' in plugins.disabled turns off both '{key}' and {listing}. {remedy}"
+
+
+def _activate_key(key: str, *, enable: bool, console=None, force: bool = False,
+                  project: Optional[tuple] = None) -> bool:
     """Transactionally persist canonical *key*, purging aliases from the opposing list.
 
     False when the lists already say so (nothing written). PM owns the selection and dependency
     publication together, so every CLI/dashboard activation surface goes through the same admission
     transaction instead of writing ``config.yaml`` directly. A disable also drops the plugin's toolset from
     the saved lists, and raises :class:`PluginRunsProfile` while the plugin runs a profile elsewhere, unless
-    *force*."""
+    *force*. *project* is the row of a project plugin: the folder chose its names, so an entry that names
+    another plugin is never purged as one of them (:class:`PluginOperationError` when such an entry keeps it
+    disabled), and no saved toolset list changes (sessions never load it)."""
     enabled, disabled = _get_enabled_set(), _get_disabled_set()
     entries = _discover_all_plugins()
-    aliases = _plugin_aliases(key, entries)
+    aliases, blocked = _project_aliases(project, entries, disabled) if project else (_plugin_aliases(key, entries), "")
+    if enable and blocked:
+        raise PluginOperationError(blocked)
     target, other = (enabled, disabled) if enable else (disabled, enabled)
     # A plugin an update disabled is retried by later updates; disabling it yourself stops that.
     if key in target and not (aliases & other) and not (not enable and _disabled_by_update(key, aliases)):
         return False
+    after_enabled, after_disabled = set(enabled), set(disabled)
+    _apply_activation(after_enabled, after_disabled, key, aliases, enable=enable, exact=project is not None)
+    _refuse_pinned_selection([(project or _find_plugin_entry(key, entries=entries), enable)], after_enabled, after_disabled,
+                             {row[5] for row in (*entries, *(_project_plugins() if project else ()))})
     if not enable and not force:
         _refuse_while_running_profiles(key, _marker_names(key, entries), action="disable")
     # Loads the plugin, whose registration may write config: after the refusal, while it still loads.
-    toolset_key = None if enable else _saved_list_toolset_key(key)
-    _set_plugin_enabled(key, enable=enable, aliases=aliases, console=console)
-    if not enable:
+    toolset_key = None if enable or project else _saved_list_toolset_key(key)
+    _set_plugin_enabled(key, enable=enable, aliases=aliases, console=console, exact=project is not None)
+    if not enable and not project:
         _toggle_plugin_toolset(key, enable=False, toolset_key=toolset_key)
     return True
+
+
+def _refuse_pinned_selection(changes, enabled: set, disabled: set, keys: set) -> None:
+    """:class:`PluginOperationError` when a list the administrator's managed config pins outranks one of
+    *changes* (``(entry, enable)`` pairs): saving would report success and change nothing. *enabled* and
+    *disabled* are the lists about to be saved, *keys* every discovered plugin key (:func:`_plugin_status`).
+    A plugin that needs no list entry can still be switched through the list that is not pinned."""
+    pinned_enabled, pinned_disabled = (managed_key_refusal(f"plugins.{name}", "change") for name in ("enabled", "disabled"))
+    if not (pinned_enabled or pinned_disabled):
+        return
+    enabled = _get_enabled_set() if pinned_enabled else enabled
+    disabled = _get_disabled_set() if pinned_disabled else disabled
+    active = _category_active_names()
+    for entry, enable in changes:
+        if entry is None or ((status := _entry_status(entry, enabled, disabled, active, keys)) == "enabled") == enable:
+            continue
+        # The disabled list wins at load, so only a plugin no list turns off is held by the enabled list.
+        refusal = pinned_enabled if status == "not enabled" else pinned_disabled
+        raise PluginOperationError(f"Plugin '{entry[5]}' stays {'off' if enable else 'on'}. "
+                                   f"{refusal or pinned_enabled or pinned_disabled}")
 
 
 def _disabled_by_update(key: str, aliases) -> bool:
@@ -740,7 +800,45 @@ def _selection_lock() -> threading.Lock:
 _INSTALLER_PASS_WAIT = 120.0  # seconds a selection write waits for another process's default-plugins pass
 
 
-def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None, unless_disabled: bool = False) -> bool:
+def _enable_together(name: str, aliases, arrived: Callable[[], None]) -> None:
+    """Enable *name* with every other plugin this process has waiting on a rebuild for the same home, in one
+    selection, so N installs rebuild the environment once. A refused group is retried one plugin at a time: each gets
+    its own answer, and one that conflicts does not take the others down."""
+    from hermes_cli.plugins_admission import AdmissionRefused, enable_queue
+
+    queue = enable_queue()
+    with queue.waiting(name, aliases, arrived) as own, _selection_lock():
+        if own.published:
+            return
+        group = queue.take(own)
+        if len(group) > 1:
+            try:
+                _publish_enabled(group)
+                for entry in group:
+                    entry.published = True
+                return
+            except AdmissionRefused:
+                logger.info("enabling %s together was refused; enabling them one at a time",
+                            ", ".join(entry.name for entry in group), exc_info=True)
+        _publish_enabled([own])
+
+
+def _publish_enabled(group: list) -> None:
+    """Submit one selection that enables every plugin in *group*. The caller holds the selection lock."""
+    from pm.plugins_state import read_home_selection
+
+    expected_config = _plugin_selection_version()
+    plugins = (read_home_selection(get_hermes_home()) or {}).get("plugins") or {}
+    enabled, disabled = set(plugins.get("enabled") or ()), set(plugins.get("disabled") or ())
+    for entry in group:
+        _apply_activation(enabled, disabled, entry.name, entry.aliases, enable=True)
+    _admit_and_save_plugin_sets(enabled, disabled, expected_config=expected_config,
+                               plugin=group[0].name if len(group) == 1 else None,
+                               settled=[key for entry in group for key in (entry.name, *entry.aliases)])
+
+
+def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None, unless_disabled: bool = False,
+                        together: Optional[Callable[[], None]] = None, exact: bool = False) -> bool:
     """Submit the command's delta with the version of the selection it read. Enabling a non-bundled plugin
     on the kill list raises :class:`PluginOperationError`; the `hermes plugins` picker checks it itself.
     *unless_disabled* (an unattended install) writes nothing and returns False when ``plugins.disabled``
@@ -749,7 +847,11 @@ def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None, un
 
     An unattended installer pass another process runs (the default-plugins child a fresh home starts) is
     waited out first, bounded: its enables would otherwise land between this read and the write. Another
-    user command is never waited on, so the stale one of two concurrent commands is still refused."""
+    user command is never waited on, so the stale one of two concurrent commands is still refused.
+
+    *together* (an Install click whose plugin brings Python packages) shares one selection, and so one
+    environment rebuild, with the other such installs of this process (:func:`_enable_together`). It is the
+    callable that ends this install's ``EnableQueue.arriving``."""
     from hermes_cli.default_plugins import wait_out_other_pass
     from pm.plugins_state import read_home_selection
 
@@ -757,6 +859,9 @@ def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None, un
         _refuse_recalled_entry(_find_plugin_entry(name))
     wait_out_other_pass(_INSTALLER_PASS_WAIT, on_wait=lambda: console is None or console.print(
         "[dim]Waiting for the default plugin install to finish…[/dim]"))
+    if enable and together is not None and not unless_disabled:
+        _enable_together(name, aliases, together)
+        return True
     with _selection_lock():
         expected_config = _plugin_selection_version()
         config = read_home_selection(get_hermes_home()) or {}
@@ -765,7 +870,7 @@ def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None, un
         disabled = set(plugins.get("disabled") or ())
         if unless_disabled and disabled & {*_plugin_aliases(name), *aliases}:
             return False
-        _apply_activation(enabled, disabled, name, aliases, enable=enable)
+        _apply_activation(enabled, disabled, name, aliases, enable=enable, exact=exact)
         _admit_and_save_plugin_sets(enabled, disabled, console=console,
                                    action=f"{'Enable' if enable else 'Disable'} '{name}'",
                                    expected_config=expected_config, plugin=name if enable else None,
@@ -780,13 +885,16 @@ def _refuse_recalled_entry(entry: Optional[tuple]) -> None:
     ``obs/x`` beside a top-level ``x``)."""
     if entry is not None and entry[3] != "bundled":
         from hermes_cli.plugins_cmd_catalog import refuse_if_installed_removed
-        refuse_if_installed_removed(entry[0], entry[4])
+        remedy = f"It is a project plugin: delete {entry[4]} to remove it." if entry[3] == "project" else ""
+        refuse_if_installed_removed(entry[0], entry[4], remedy=remedy)
 
 
-def _apply_activation(enabled: set, disabled: set, key: str, aliases, *, enable: bool) -> None:
-    """Add canonical *key* to the target list and purge it, its bare leaf and *aliases* from the other."""
+def _apply_activation(enabled: set, disabled: set, key: str, aliases, *, enable: bool, exact: bool = False) -> None:
+    """Add canonical *key* to the target list and purge it, its bare leaf and *aliases* from the other.
+    *exact* purges *aliases* only: the loader never reads the bare leaf as this plugin."""
     removed = disabled if enable else enabled
-    _discard_key_and_leaf(removed, key)
+    if not exact:
+        _discard_key_and_leaf(removed, key)
     removed.difference_update(aliases)
     (enabled if enable else disabled).add(key)
 
@@ -893,6 +1001,9 @@ def cmd_enable(name: str, allow_tool_override: Optional[bool] = None) -> None:
 
     _refuse_legacy_relay(name)
     resolved = _resolve_plugin_key_and_source(name)
+    project = _switchable_project_entry(name) if resolved is None else None
+    if project is not None:
+        resolved = project[5], project[3]
     if resolved is None:
         _fail(console, _unknown_plugin_message(name))
     key, source = resolved
@@ -900,31 +1011,39 @@ def cmd_enable(name: str, allow_tool_override: Optional[bool] = None) -> None:
     if source != "bundled":
         # Activating recalled code is the same act as installing it (`plugins/AGENTS.md`: kill list).
         try:
-            _refuse_recalled_entry(_find_plugin_entry(key))
+            _refuse_recalled_entry(project or _find_plugin_entry(key))
         except PluginOperationError as exc:
             _fail(console, _literal("Error:", "red").append(f" {exc}"))
 
-    changed = _activate_key(key, enable=True, console=console)
+    try:
+        changed = _activate_key(key, enable=True, console=console, project=project)
+    except PluginOperationError as exc:
+        _fail(console, _literal("Error:", "red").append(f" {exc}"))
     if changed:
         from hermes_cli.plugins_activation import report_activation
         console.print("[green]✓[/green] Plugin", _literal(key, "bold"), "enabled.")
-        report_activation(console, key)
+        if project:
+            console.print("[dim]This is a project plugin: `hermes` commands load it in any folder whose "
+                          ".hermes/plugins has one of this name. Sessions never load it.[/dim]")
+        else:
+            report_activation(console, key)
     else:
         console.print(_literal(f"Plugin '{key}' is already enabled.", "dim"))
     if source != "bundled":
-        _enable_consent(console, key, allow_tool_override)
-    if changed:  # after consent: register() sees the grants; same saved-list edit as the Desktop toggle
+        _enable_consent(console, key, allow_tool_override, project=project)
+    if changed and not project:  # after consent: register() sees the grants; same saved-list edit as the Desktop toggle
         _toggle_plugin_toolset(key, enable=True)
 
 
-def _enable_consent(console, key: str, allow_tool_override: Optional[bool]) -> None:
+def _enable_consent(console, key: str, allow_tool_override: Optional[bool], *, project: Optional[tuple] = None) -> None:
     """Capability consent and the legacy tool-override grant for a non-bundled plugin's enable."""
     # When the manifest declares capabilities the consent screen is the canonical grant path
     # (it covers tools.override too); the legacy prompt then only runs on an explicit flag.
     # See #64228.
-    declared_caps = _declared_capabilities_for_key(key)
+    declared_caps = (_declared_capabilities_from_manifest(_read_manifest(Path(project[4])), project[0]) if project
+                     else _declared_capabilities_for_key(key))
     if declared_caps:
-        _run_capability_consent(console, key, declared_caps, context="enable")
+        _run_capability_consent(console, key, declared_caps, context="enable", project=project is not None)
     # Enabling a plugin is not a request for undeclared privileges. Keep existing
     # grants unchanged unless the operator explicitly grants or revokes one.
     if allow_tool_override is not None:
@@ -936,17 +1055,22 @@ def cmd_disable(name: str, *, force: bool = False) -> None:
     it runs a profile elsewhere."""
     console = _console()
     key = _resolve_plugin_key(name)
+    project = _switchable_project_entry(name) if key is None else None
+    if project is not None:
+        key = project[5]
     if key is None:
         _fail(console, _unknown_plugin_message(name))
     try:
-        changed = _activate_key(key, enable=False, console=console, force=force)
-    except PluginRunsProfile as exc:
+        changed = _activate_key(key, enable=False, console=console, force=force, project=project)
+    except PluginOperationError as exc:
         _fail(console, _literal("Error:", "red").append(f" {exc}"))
     if not changed:
         console.print(_literal(f"Plugin '{key}' is already disabled.", "dim"))
         return
     from hermes_cli.plugins_activation import gateway_reload_hint, reload_running_gateway
     console.print("[yellow]⊘[/yellow] Plugin", _literal(key, "bold"), "disabled.")
+    if project:
+        return  # no gateway loaded it
     console.print(_literal(gateway_reload_hint(reload_running_gateway(), key), "dim"))
 
 
@@ -1042,6 +1166,7 @@ def _default_on(dir_path, source: str) -> bool:
 def _scan_level(base: Path, source: str, skip_names: set, prefix: str, depth: int, seen: dict, broken: dict,
                 errors: dict) -> None:
     """Recursive directory scan matching PluginManager._scan_directory_level."""
+    from hermes_cli.plugin_identity import is_skipped_plugin_dir
     if not base.is_dir():
         return
     try:
@@ -1050,6 +1175,8 @@ def _scan_level(base: Path, source: str, skip_names: set, prefix: str, depth: in
         logger.warning("Skipping unreadable plugin directory %s: %s", base, exc)
         return
     for d in children:
+        if source == "project" and is_skipped_plugin_dir(d.name):
+            continue
         try:
             if not d.is_dir() or (depth == 0 and skip_names and d.name in skip_names):
                 continue
@@ -1121,6 +1248,60 @@ def _discover_all_plugins(*, for_maintenance: bool = False) -> _PluginInventory:
         seen.setdefault(m.name, (m.name, m.version, m.description, "entrypoint", m.path, m.name))
     inventory.extend(_with_diagnostics(seen, broken, for_maintenance=for_maintenance))
     return inventory
+
+
+def _project_plugins() -> _PluginInventory:
+    """Rows of the project plugins the loader reads in this folder. Kept out of :func:`_discover_all_plugins`:
+    nothing installed them and sessions never load them, so only list, show, enable and disable may see them;
+    every other verb and the dashboard / TUI act on installs."""
+    from hermes_cli.plugins_discovery import collect_directory_manifests, project_plugins_dir, resolve_manifest_winners
+    from hermes_cli.plugins_manifest import manifest_key
+    inventory = _PluginInventory()
+    try:
+        root = project_plugins_dir()
+        if root is None or not root.is_dir() or root.samefile(_plugins_dir()):  # the folder that holds the Hermes home
+            return inventory
+        broken: dict = {}
+        _scan_level(root, "project", set(), "", 0, {}, broken, inventory.errors)
+        seen: dict = {}
+        for m in resolve_manifest_winners(collect_directory_manifests()).values():
+            if m.source == "project" and m.path:
+                key = manifest_key(m)
+                # A name that is not text names nothing (``plugin_identity``): the key stands in for it.
+                name = m.name if isinstance(m.name, str) else key
+                seen[key] = (name, m.version, m.description, "project", Path(m.path), key)
+        inventory.extend(_with_diagnostics(seen, broken, for_maintenance=False))
+    except (OSError, TypeError) as exc:  # a deleted current folder, an unreadable .hermes, ``name: [x]`` as a key
+        logger.warning("Skipping this folder's project plugins: %s", exc)
+        return _PluginInventory()
+    return inventory
+
+
+def _answers_to(row: tuple, name: str) -> bool:
+    return name in (row[0], row[5], str(row[5]).rsplit("/", 1)[-1])
+
+
+def _find_project_entry(name: str, entries=None, project=None) -> Optional[tuple]:
+    """The project plugin *name* names, unless an installed plugin answers to it: a folder's plugin never takes
+    a name from an installed one."""
+    if any(_answers_to(row, name) for row in (_discover_all_plugins() if entries is None else entries)):
+        return None
+    project = _project_plugins() if project is None else project
+    # The exact key first: the resolver reads a key core once used as its catalog plugin's name.
+    return next((row for row in project if row[5] == name), None) or _find_plugin_entry(name, entries=project)
+
+
+def _names_plugin(row: tuple, entry: str) -> bool:
+    """Whether the config list entry *entry* names the plugin of *row*, by the loader's rule."""
+    from hermes_cli.plugin_identity import plugin_identity
+    return entry in plugin_identity(row[5], row[0])
+
+
+def _switchable_project_entry(name: str) -> Optional[tuple]:
+    """:func:`_find_project_entry`, unless the key a switch would write also names an installed plugin."""
+    entries = _discover_all_plugins()
+    row = _find_project_entry(name, entries)
+    return None if row is None or any(_names_plugin(other, row[5]) for other in entries) else row
 
 
 def _category_active_names() -> set:

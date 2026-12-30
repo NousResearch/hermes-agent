@@ -1,5 +1,5 @@
 import type { ModelOptionsResult } from '@hermes/shared'
-import { type QueryClient } from '@tanstack/react-query'
+import { type QueryClient, type QueryKey } from '@tanstack/react-query'
 import { useCallback, useRef } from 'react'
 
 import type { ModelSelection } from '@/app/shell/model-menu-panel'
@@ -9,6 +9,7 @@ import { isBusySessionModelSwitch } from '@/lib/gateway-rpc'
 import { surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
 import {
   customDefaultSupersedesPick,
+  findCatalogProvider,
   markCatalogPending,
   moaPickRemoved,
   modelOptionsQueryKey,
@@ -20,6 +21,8 @@ import {
 import { notifyModelSwitchError } from '@/lib/model-switch-error'
 import { isTimeoutError } from '@/lib/with-timeout'
 import { noteQueuedLaunchPick } from '@/store/composer-queued-pick'
+import { setComposerReasoningEffort } from '@/store/composer-reasoning-effort'
+import { composerSpeed } from '@/store/composer-speed'
 import { notify } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
@@ -27,6 +30,7 @@ import {
   $currentModel,
   $currentProvider,
   $currentReasoningEffortWire,
+  $freshDraftKey,
   getComposerModelSelection,
   getComposerSelectionGeneration,
   getComposerSelectionScope,
@@ -260,6 +264,51 @@ function shouldDiscardModelRefresh(opts: {
   )
 }
 
+/**
+ * Store a pick for a chat that does not exist yet. A pick the backend flags (a tier that trains on
+ * user data) is stored only after the confirm an existing chat's switch shows; until then Send keeps
+ * the previous pick. An older backend lists no warnings and behaves as before. A newer pick, another
+ * chat (also another new one) or a sent message moves the composer on, and a late answer then changes
+ * nothing.
+ */
+function storeDraftPick(
+  queryClient: QueryClient,
+  catalogKey: QueryKey,
+  selection: { model: string; provider: string },
+  failureMessage: string,
+  draftRuntimeId: null | string,
+  storePick: () => void
+): boolean | Promise<boolean> {
+  const providers = queryClient.getQueryData<ModelOptionsResult>(catalogKey)?.providers ?? []
+  const warning = findCatalogProvider(providers, selection.provider)?.selection_warnings?.[selection.model]
+
+  if (!warning) {
+    storePick()
+
+    return true
+  }
+
+  const scope = getComposerSelectionScope()
+  const generation = getComposerSelectionGeneration()
+  const draftKey = $freshDraftKey.get()
+
+  return surfaceModelSwitchConfirm({
+    confirmMessage: warning,
+    failureMessage,
+    isStale: () =>
+      getComposerSelectionScope() !== scope ||
+      getComposerSelectionGeneration() !== generation ||
+      $freshDraftKey.get() !== draftKey ||
+      $activeSessionId.get() !== draftRuntimeId,
+    model: selection.model,
+    requestConfirmed: async () => {
+      storePick()
+
+      return undefined
+    }
+  })
+}
+
 export function useModelControls({
   cacheOwnerConnectionId,
   cacheProfile,
@@ -295,7 +344,7 @@ export function useModelControls({
             ? [{ models: [model], name: provider, slug: provider }]
             : []
 
-        return { ...prev, provider, model, providers }
+        return { ...prev, provider, model, providers, serving_fallback: undefined }
       }
 
       queryClient.setQueryData<ModelOptionsResult>(modelOptionsQueryKey(profile, sessionId, ownerConnectionId), patch)
@@ -432,6 +481,9 @@ export function useModelControls({
   // without making the user re-apply the default they already have (#107410).
   const followDefaultModel = useCallback(() => {
     setCurrentModelSource('default')
+    // Effort and speed too: a saved pick would otherwise outlive this with no way back to Settings.
+    setComposerReasoningEffort('')
+    composerSpeed.set('')
     void refreshCurrentModel()
   }, [refreshCurrentModel])
 
@@ -549,16 +601,26 @@ export function useModelControls({
         }
       }
 
-      paintSelection()
-      cacheSelection(selection.provider, selection.model)
-
-      // No live session yet: session.create snapshots the persisted composer pick
-      // (not the runtime display) and applies it as that session's override.
+      // No live session yet: session.create (Send, Open in split) snapshots the persisted composer
+      // pick (not the runtime display) and applies it as that session's override, asking nothing.
       if (!liveSessionId) {
         bumpModelPickEpoch(modelPickKey('draft', cacheOwnerConnectionId, liveGatewayProfile))
 
-        return true
+        return storeDraftPick(
+          queryClient,
+          catalog.queryKey,
+          selection,
+          copy.modelSwitchFailed,
+          primaryRuntimeId,
+          () => {
+            paintSelection()
+            cacheSelection(selection.provider, selection.model)
+          }
+        )
       }
+
+      paintSelection()
+      cacheSelection(selection.provider, selection.model)
 
       // Per owner: another owner can hold a session with the same id (imports).
       const pickKey = modelPickKey(liveSessionId, cacheOwnerConnectionId, liveGatewayProfile)

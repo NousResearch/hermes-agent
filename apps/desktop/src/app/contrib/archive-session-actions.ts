@@ -1,8 +1,8 @@
 import { type ArchiveRestore, undoLastArchive } from '@/store/archive-undo'
-import { $selectedStoredSessionId } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 
 /**
- * The two archive chords share one source: archive the SELECTED chat, or put
+ * The two archive chords share one source: archive the chat in FRONT, or put
  * the newest archived chat back through the ordinary unarchive path (⌘Z outside
  * text fields). Kept out of the wiring factory so its size stays readable.
  */
@@ -12,7 +12,7 @@ export function archiveSessionActions(
 ) {
   return {
     archiveSelectedSession: () => {
-      const sessionId = $selectedStoredSessionId.get()
+      const sessionId = $focusedStoredSessionId.get()
 
       if (sessionId) {
         void archiveSession(sessionId)

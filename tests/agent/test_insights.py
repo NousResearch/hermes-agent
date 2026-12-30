@@ -409,19 +409,19 @@ class TestInsightsPopulated:
 
 class TestTerminalFormatting:
 
-    def test_terminal_format_unknown_bucket_for_custom_models(self, db):
-        """Custom models with no pricing surface as the Unknown bucket (#77223)."""
-        seed_session(db, session_id="s1", source="cli", model="my-custom-model")
-        seed_usage(db, "s1", input_tokens=1000, output_tokens=500)
-
+    def test_reports_show_tokens_and_no_dollar_total(self, db):
+        """Neither text report prints a cost, whatever mix of priced, subscription and unpriced usage it covers."""
+        for sid, model, provider, cost, status in (("est", "model-a", "custom", 1.5, "estimated"),
+                                                   ("inc", "gpt-5.4-mini", "openai-codex", 0.0, "included"),
+                                                   ("unk", "my-custom-model", "custom", None, "unknown")):
+            seed_session(db, session_id=sid, source="cli", model=model)
+            seed_usage(db, sid, input_tokens=1000, output_tokens=500, model=model, billing_provider=provider,
+                       estimated_cost_usd=cost, cost_status=status, cost_source="provider", api_call_count=1)
         engine = InsightsEngine(db, persistence=db)
         report = engine.generate(days=30)
-        text = engine.format_terminal(report)
-
-        # Cost section surfaces unknown-cost sessions (#77223) instead of
-        # hiding them — a custom model with no pricing data shows in the
-        # Unknown bucket rather than silently reporting $0.
-        assert "Unknown" in text
+        for text in (engine.format_terminal(report), engine.format_gateway(report)):
+            assert "4,500" in text
+            assert "$" not in text and "cost" not in text.lower()
 
 
 # =========================================================================
@@ -482,59 +482,6 @@ class TestEdgeCases:
         report = engine.generate(days=30)
         assert len(report["platforms"]) == 1
         assert report["platforms"][0]["platform"] == "cli"
-
-    def test_cost_buckets_displayed_in_terminal_format(self, db):
-        """#77223: included/estimated/unknown cost buckets surface in terminal."""
-        # Estimated cost session
-        seed_session(db, session_id="est", source="cli", model="model-a")
-        seed_usage(db,
-            "est", input_tokens=100, model="model-a",
-            billing_provider="custom",
-            estimated_cost_usd=1.50, actual_cost_usd=1.0,
-            cost_status="estimated", cost_source="provider", api_call_count=1,
-        )
-        # Included cost session (subscription)
-        seed_session(db, session_id="inc", source="cli", model="gpt-5.4-mini")
-        seed_usage(db,
-            "inc", input_tokens=200, model="gpt-5.4-mini",
-            billing_provider="openai-codex",
-            estimated_cost_usd=0.0, actual_cost_usd=0.0,
-            cost_status="included", cost_source="none", api_call_count=1,
-        )
-
-        engine = InsightsEngine(db, persistence=db)
-        report = engine.generate(days=30)
-        text = engine.format_terminal(report)
-
-        # The cost section should appear with the buckets this DB has
-        # (estimated + included; no unknown-cost session is created here)
-        assert "~$1.50" in text  # estimated
-        assert "included" in text.lower()
-        assert "subscription" in text.lower()
-
-    def test_sub_cent_aggregate_estimated_cost_not_zero(self, db):
-        """A sub-cent aggregate must not render 'Estimated: ~$0.00' (#79220).
-
-        The insights formatters share format_cost_label with per-response
-        labels; a cheap-model period totaling $0.0046 shows 4dp, not $0.00.
-        """
-        seed_session(db, session_id="est", source="cli", model="model-a")
-        seed_usage(db,
-            "est", input_tokens=100, model="model-a",
-            billing_provider="custom",
-            estimated_cost_usd=0.0046, actual_cost_usd=0.0,
-            cost_status="estimated", cost_source="provider", api_call_count=1,
-        )
-
-        engine = InsightsEngine(db, persistence=db)
-        report = engine.generate(days=30)
-        terminal_text = engine.format_terminal(report)
-        gateway_text = engine.format_gateway(report)
-
-        assert "~$0.00\n" not in terminal_text
-        assert "~$0.0046" in terminal_text
-        assert "~$0.00 estimated" not in gateway_text
-        assert "~$0.0046 estimated" in gateway_text
 
 
 def _label(db, session_id, source, created_source):

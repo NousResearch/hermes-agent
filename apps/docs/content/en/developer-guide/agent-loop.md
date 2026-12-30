@@ -255,7 +255,7 @@ After each turn:
 | `agent/tool_executor.py` | Tool-call execution and agent-level tool interception |
 | `agent/prompt_builder.py` | System prompt assembly from memory, skills, context files, personality |
 | `agent/context_engine.py` | ContextEngine ABC — pluggable context management |
-| `agent/context_compressor.py` | Default engine — lossy summarization algorithm |
+| `agent/compaction/context_compressor.py` | Default engine — lossy summarization algorithm |
 | `agent/prompt_caching.py` | Anthropic prompt caching markers and cache metrics |
 | `agent/auxiliary_client.py` | Auxiliary LLM client for side tasks (vision, summarization) |
 | `tools/schemas.py`, `tools/calls.py` | Tool schema collection, `handle_function_call()` dispatch |

@@ -36,6 +36,16 @@ def store(tmp_path):
         handle.close()
 
 
+@pytest.fixture(autouse=True)
+def deadline_clock(monkeypatch):
+    """The process-local deadline clock, frozen unless a case advances it: store cases pass the wall clock as ``now``."""
+    import hermes_time
+
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(hermes_time, "deadline_clock", lambda: clock.now)
+    return clock
+
+
 def _charge(meta, route=ROUTE, *, total, now) -> OutageCharge:
     charged = budget.charge(meta, route, total=total, now=now)
     assert charged is not None
@@ -163,6 +173,171 @@ def test_an_unreadable_or_foreign_record_is_replaced_not_trusted(store):
         assert _charge(meta, ROUTE, total=5, now=now).record.first_outage_at == now
 
 
+# ── a host clock that ran fast, then was corrected ───────────────────────────────
+
+FAST = 86400.0
+
+
+def test_a_give_up_stamped_by_a_fast_clock_refuses_for_one_window_after_the_correction(store):
+    for _ in range(2):
+        given_up = _charge(store().state_meta, total=1, now=T0 + FAST)
+    assert given_up.verdict == "exhausted"
+    # Corrected: the give-up still refuses (a clock step is no refill), and the bound it now has is saved, so the
+    # refusals of later boots do not push it further out.
+    for later in (0, 1, OUTAGE_DEADLINE_S / 2, OUTAGE_DEADLINE_S - 1):
+        refused = _charge(store().state_meta, total=1, now=T0 + later)
+        assert refused.verdict == "exhausted"
+        assert _stored(store())["closed_at"] == T0
+    reopened = _charge(store().state_meta, total=1, now=T0 + OUTAGE_DEADLINE_S)
+    assert reopened.allowed and reopened.record.first_outage_at == T0 + OUTAGE_DEADLINE_S
+
+
+def test_an_open_outage_stamped_by_a_fast_clock_keeps_its_spent_time_and_attempts(store):
+    _charge(store().state_meta, total=5, now=T0 + FAST)
+    waiting = _charge(store().state_meta, total=5, now=T0 + FAST + 600)
+    # The correction lands during the wait: the wait stays inside the window and the retry goes ahead.
+    assert waiting.capped_wait(10 * FAST, now=T0) <= OUTAGE_DEADLINE_S
+    assert budget.recheck(store().state_meta, waiting, now=T0) is None
+    # The next boot continues the same outage: ten minutes and two attempts were already spent.
+    third = _charge(store().state_meta, total=5, now=T0)
+    assert third.allowed and third.record.remaining_attempts == 2
+    assert third.record.deadline_at == T0 + OUTAGE_DEADLINE_S - 600
+    assert _charge(store().state_meta, total=5, now=T0 + OUTAGE_DEADLINE_S - 601).allowed
+    expired = _charge(store().state_meta, total=5, now=T0 + OUTAGE_DEADLINE_S - 600)
+    assert expired.verdict == "expired"
+
+
+def test_a_spent_outage_stamped_by_a_fast_clock_is_given_up_on_the_corrected_clock(store):
+    _charge(store().state_meta, total=1, now=T0 + FAST)
+    spent = budget.close_spent(store().state_meta, ROUTE, now=T0)
+    assert spent is not None and spent.verdict == "exhausted"
+    stored = _stored(store())
+    assert max(stored["first_outage_at"], stored["last_attempt_at"], stored["closed_at"]) == T0
+    assert _charge(store().state_meta, total=1, now=T0 + OUTAGE_DEADLINE_S - 1).verdict == "exhausted"
+    assert _charge(store().state_meta, total=1, now=T0 + OUTAGE_DEADLINE_S).allowed
+
+
+def test_an_outage_charged_on_both_sides_of_a_correction_keeps_its_attempts(store):
+    """Records written before stamps were rebased can hold a fast opening stamp and a corrected charge stamp."""
+    persistence = store()
+    _charge(persistence.state_meta, total=5, now=T0 + FAST)
+    mixed = _stored(persistence) | {"last_attempt_at": T0, "remaining_attempts": 3}
+    persistence.state_meta.set(ROUTE.key, json.dumps(mixed))
+    charged = _charge(store().state_meta, total=5, now=T0 + 60)
+    assert charged.allowed and charged.record.remaining_attempts == 2
+    assert charged.record.deadline_at == T0 + 60 + OUTAGE_DEADLINE_S
+
+
+def test_a_refusal_whose_corrected_stamp_loses_the_write_race_reads_the_winner(store):
+    meta = store().state_meta
+    for _ in range(2):
+        _charge(meta, total=1, now=T0 + FAST)
+
+    class _AnsweredFirst(_CountingMeta):
+        def replace(self, key, expected, value):
+            if self.reads == 1:
+                budget.close(self.inner, ROUTE, "recovered", now=T0)
+            return self.inner.replace(key, expected, value)
+
+    assert _charge(_AnsweredFirst(meta), total=1, now=T0).allowed
+
+
+def test_a_fast_charge_between_correct_ones_keeps_the_opening_and_deadline(store):
+    """Only a later stamp ran fast: the outage opened on the correct clock keeps its hour."""
+    _charge(store().state_meta, total=5, now=T0)
+    _charge(store().state_meta, total=5, now=T0 + 3560)  # the clock ran fast for this charge
+    third = _charge(store().state_meta, total=5, now=T0 + 120)
+    assert third.allowed and third.record.remaining_attempts == 2
+    assert (third.record.first_outage_at, third.record.deadline_at) == (T0, T0 + OUTAGE_DEADLINE_S)
+    assert third.capped_wait(60.0, now=T0 + 120) == 60.0
+    assert budget.recheck(store().state_meta, third, now=T0 + 180) is None
+
+
+def test_a_wait_capped_right_after_a_correction_keeps_its_retry_after(store):
+    charged = _charge(store().state_meta, total=5, now=T0 + 3500)
+    assert charged.capped_wait(90.0, now=T0) == 90.0  # corrected by 3500 s right after the charge
+
+
+def test_a_give_up_whose_only_future_stamp_is_a_charge_keeps_its_opening(store):
+    _charge(store().state_meta, total=2, now=T0)
+    _charge(store().state_meta, total=2, now=T0 + 600)  # fast
+    spent = budget.close_spent(store().state_meta, ROUTE, now=T0 + 60)
+    assert spent is not None and spent.verdict == "exhausted"
+    assert spent.record.first_outage_at == T0 and _stored(store())["first_outage_at"] == T0
+    assert _stored(store())["last_attempt_at"] == T0 + 60
+
+
+def test_a_replayed_refusal_whose_only_future_stamp_is_the_give_up_keeps_its_opening(store):
+    _charge(store().state_meta, total=1, now=T0)
+    assert budget.close_spent(store().state_meta, ROUTE, now=T0 + 600).verdict == "exhausted"  # fast give-up
+    refused = _charge(store().state_meta, total=1, now=T0 + 60)
+    assert refused.verdict == "exhausted" and refused.record.first_outage_at == T0
+    assert (_stored(store())["first_outage_at"], _stored(store())["closed_at"]) == (T0, T0 + 60)
+
+
+def test_recheck_honors_a_give_up_whose_opening_another_process_moved_back(store):
+    charged = _charge(store().state_meta, total=1, now=T0)
+    spent = budget.close_spent(store().state_meta, ROUTE, now=T0 - 5)  # the clock stepped back during the wait
+    assert spent is not None and spent.record.first_outage_at == T0 - 5
+    refused = budget.recheck(store().state_meta, charged, now=T0 - 4)
+    assert refused is not None and refused.verdict == "exhausted"
+
+
+def test_recheck_honors_a_stop_after_another_process_moved_the_opening_back(store):
+    charged = _charge(store().state_meta, total=5, now=T0)
+    assert _charge(store().state_meta, total=5, now=T0 - 5).record.first_outage_at == T0 - 5
+    assert budget.close(store().state_meta, ROUTE, "stopped", now=T0 - 5)
+    refused = budget.recheck(store().state_meta, charged, now=T0 - 4)
+    assert refused is not None and refused.verdict == "stopped"
+
+
+def test_recheck_ignores_a_new_outage_opened_after_a_backward_step(store):
+    """An earlier opening is not proof of the same outage: a newer one opened after the clock stepped back."""
+    charged = _charge(store().state_meta, total=5, now=T0)
+    assert budget.close(store().state_meta, ROUTE, "recovered", now=T0 - 10)
+    newer = _charge(store().state_meta, total=5, now=T0 - 10)
+    assert newer.record.first_outage_at == T0 - 10 and newer.record.outage_id != charged.record.outage_id
+    assert budget.close(store().state_meta, ROUTE, "stopped", now=T0 - 9)
+    assert budget.recheck(store().state_meta, charged, now=T0 - 8) is None
+
+
+def test_an_outage_opened_before_outages_were_named_is_named_by_its_next_charge(store):
+    persistence = store()
+    _charge(persistence.state_meta, total=5, now=T0)
+    legacy = _stored(persistence)
+    del legacy["outage_id"]
+    persistence.state_meta.set(ROUTE.key, json.dumps(legacy))
+    charged = _charge(store().state_meta, total=5, now=T0 + 10)
+    assert charged.record.first_outage_at == T0 and charged.record.outage_id
+    assert _stored(store())["outage_id"] == charged.record.outage_id
+    assert budget.close(store().state_meta, ROUTE, "stopped", now=T0 + 11)
+    assert budget.recheck(store().state_meta, charged, now=T0 + 12).verdict == "stopped"
+
+
+@pytest.mark.parametrize("readable", [True, False], ids=["store", "unreadable-store"])
+def test_a_backward_step_and_a_late_wakeup_do_not_carry_the_retry_past_the_charge(store, deadline_clock, readable):
+    """Ten seconds were left at the charge; the clock steps back 1000 s and the host sleeps 20 s: the retry is late."""
+    _charge(store().state_meta, total=5, now=T0)
+    charged = _charge(store().state_meta, total=5, now=T0 + OUTAGE_DEADLINE_S - 10)
+    assert charged.capped_wait(60.0, now=T0 + OUTAGE_DEADLINE_S - 1010) == pytest.approx(9.0)
+    deadline_clock.now += 20
+
+    class _Unreadable:
+        def get(self, key):
+            raise OSError("store unavailable")
+
+    meta = store().state_meta if readable else _Unreadable()
+    refused = budget.recheck(meta, charged, now=T0 + OUTAGE_DEADLINE_S - 990)
+    assert refused is not None and refused.verdict == "expired"
+
+
+def test_an_answer_after_the_correction_clears_a_fast_stamped_give_up_at_once(store):
+    for _ in range(2):
+        _charge(store().state_meta, total=1, now=T0 + FAST)
+    assert budget.close(store().state_meta, ROUTE, "recovered", now=T0)
+    assert _charge(store().state_meta, total=1, now=T0 + 1).allowed
+
+
 # ── the agent seam ───────────────────────────────────────────────────────────────
 
 
@@ -175,6 +350,10 @@ class _CountingMeta:
     def get(self, key):
         self.reads += 1
         return self.inner.get(key)
+
+    def get_many(self, keys):
+        self.reads += 1
+        return self.inner.get_many(keys)
 
     def set(self, key, value):
         self.inner.set(key, value)

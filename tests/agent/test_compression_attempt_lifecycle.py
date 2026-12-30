@@ -25,9 +25,9 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
-import agent.conversation_compression as cc
+import agent.compaction.conversation_compression as cc
 
-from agent.conversation_compression import (
+from agent.compaction.conversation_compression import (
     CompressionCommitFence,
     compress_context,
     compression_blocked_transiently,
@@ -210,7 +210,7 @@ class TestDurableAttemptBackoff:
         """The ladder's first rung (60s) undercut a 120s idle stall window, so the next oversized turn
         re-entered the same silent route ~1 min after burning the whole window (#112420). The recorded
         cooldown must cover at least one idle window; a window below the rung leaves the ladder as is."""
-        import agent.conversation_compression as cc
+        import agent.compaction.conversation_compression as cc
 
         db, agent = _build_agent(tmp_path, "BACKOFF_FLOOR")
         compressor = agent.context_compressor
@@ -283,7 +283,7 @@ class TestProviderOverflowBypassesCooldown:
             {"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i} " * 400}
             for i in range(20)
         ]
-        with patch("agent.context_compressor.call_llm", fake_call_llm):
+        with patch("agent.compaction.context_compressor.call_llm", fake_call_llm):
             out, _ = compress_context(
                 agent, live, "sys", approx_tokens=500_000, bypass_cooldown=True
             )
@@ -304,7 +304,7 @@ class TestProviderOverflowBypassesCooldown:
 
         live = _messages()
         before = copy.deepcopy(live)
-        with patch("agent.context_compressor.call_llm", fake_call_llm):
+        with patch("agent.compaction.context_compressor.call_llm", fake_call_llm):
             out, _ = compress_context(agent, live, "sys", approx_tokens=500_000)
         assert calls == [] and out == before
         assert compression_blocked_transiently(agent) is True, (

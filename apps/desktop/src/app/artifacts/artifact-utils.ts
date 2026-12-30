@@ -458,8 +458,23 @@ function structuredToolPayload(message: SessionMessage): null | unknown {
   return content
 }
 
+/** Compaction hand-offs quote earlier tool output and assistant text. Those paths and links were
+ *  indexed when the turns were live; re-scanning the summary re-files old artifacts under the
+ *  current chat, and they never clear when compaction rewrites history. */
+const REFERENCE_ONLY_MARKERS = ['[PRIOR CONTEXT', '[CONTEXT COMPACTION', '[CONTEXT SUMMARY]', '[END OF PRIOR CONTEXT']
+
+function isReferenceOnlyText(text: string): boolean {
+  const head = text.trimStart()
+
+  return REFERENCE_ONLY_MARKERS.some(marker => head.startsWith(marker))
+}
+
 function collectArtifactsFromMessage(message: SessionMessage, pushValue: PushValue): void {
   const text = messageText(message)
+
+  if (isReferenceOnlyText(text)) {
+    return
+  }
 
   if (message.role === 'assistant' && text) {
     collectArtifactsFromText(text, pushValue)

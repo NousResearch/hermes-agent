@@ -350,6 +350,31 @@ it('closes a preview whose image went away, and opens the next image on the stag
   expect(screen.queryByRole('dialog')).toBeNull()
 })
 
+it('keeps a filtered source’s own older mention of a repeated image previewable', async () => {
+  listAllProfileSessions.mockResolvedValue({
+    sessions: [
+      { id: 'art', title: 'Newer', profile: 'design', connection_id: 'local', last_active: 20, message_count: 1 },
+      { id: 'old', title: 'Older', profile: 'design', connection_id: 'local', last_active: 10, message_count: 1 }
+    ]
+  })
+  getSessionMessages.mockImplementation(async (id: string) => ({
+    session_id: id,
+    messages: [{ role: 'assistant', timestamp: id === 'art' ? 2000 : 1000, content: 'MEDIA:/out/shared.png' }]
+  }))
+  Element.prototype.scrollIntoView ??= () => undefined
+  mount('/?tab=image')
+  await screen.findByRole('button', { name: /^shared\.png/ })
+
+  // The index keeps only the newest mention of the shared image; this source lists its own older one.
+  fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
+  fireEvent.keyDown(screen.getByRole('combobox', { name: 'All chats' }), { key: 'ArrowDown' })
+  fireEvent.click(await screen.findByRole('option', { name: 'Older' }))
+  fireEvent.click(await screen.findByRole('button', { name: /^shared\.png/ }))
+
+  expect(await screen.findByRole('heading', { name: 'shared.png' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Open full size' })).toBeTruthy()
+})
+
 it('previews markdown files inline in Library with Rendered/Source toggle and Escape back to the list (HADESK-96)', async () => {
   const { container } = mount('/?tab=file')
   const file = await screen.findByRole('button', { name: 'brief.md' })

@@ -337,9 +337,12 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   )
 
   // The previewed item left the Library (a refresh dropped its chat): close it here, so neither view
-  // reopens by itself should the item come back. The shown list cannot tell: a cleared search or a
-  // new tab can leave it behind for a render.
-  if (preview !== null && !items.some(item => item.id === preview)) {
+  // reopens by itself should the item come back. Ask the chats, not `items`: that list keeps only the
+  // newest mention of a repeated file, while a filtered source lists its own older mention.
+  const stillIndexed =
+    preview === null || Object.values(chats).some(chat => chat.items.some(item => item.id === preview))
+
+  if (!stillIndexed) {
     closePreview()
   }
 

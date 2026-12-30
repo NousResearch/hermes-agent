@@ -244,9 +244,12 @@ terminal is not closing it; closing its tab ends the shell. A second browser tab
 terminal takes over the connection.
 
 Detached shells are kept for **15 minutes** while the gateway runs, up to **16 host terminals**
-including detached ones. A shell with a program still running in its foreground is kept for
-**24 hours** (Linux and macOS hosts), so closing the app does not end a build or an agent. A gateway restart or update ends them. Reconnecting replays up to **1 MiB** of
-recent output; full-screen programs may need their own redraw command.
+including detached ones. On Linux and macOS hosts, a shell is kept for **up to
+24 hours** while a program is running in its foreground, so closing the app does not end a build or
+an agent. If that program finishes after the first 15 minutes, the shell can end right away. Terminals
+opened on a saved SSH machine always keep the 15 minutes. A gateway restart or update ends all of
+them. Reconnecting replays up to **1 MiB** of recent output; full-screen programs may need their own
+redraw command.
 
 A terminal opened on a saved SSH machine runs a login shell over that connection's SSH
 transport, like the native app. The serving Webapp retains the SSH terminal across browser

@@ -650,7 +650,8 @@ def test_route_lost_initial_delivery_detaches_and_expires(host_app, fake_bridges
         assert not registry._sessions and fake_bridges[0].closed.is_set()
 
 
-def test_a_detached_shell_outlives_the_retention_while_its_program_runs(host_app, fake_bridges):
+@pytest.mark.parametrize("ends_by", ["program finished", "hard cap"])
+def test_a_detached_shell_outlives_the_retention_while_its_program_runs(host_app, fake_bridges, ends_by):
     from hermes_cli.web_host_terminal_sessions import BUSY_RETENTION_SECONDS
     with TestClient(host_app) as client:
         with client.websocket_connect(url()) as ws:
@@ -665,7 +666,11 @@ def test_a_detached_shell_outlives_the_retention_while_its_program_runs(host_app
         client.portal.call(registry.reap_idle, past_retention)
         assert registry._sessions and not fake_bridges[0].closed.is_set()
 
-        client.portal.call(registry.reap_idle, session.last_detached_at + BUSY_RETENTION_SECONDS + 1)
+        if ends_by == "program finished":
+            fake_bridges[0].runs_program = lambda: False
+            client.portal.call(registry.reap_idle, past_retention + 1)
+        else:
+            client.portal.call(registry.reap_idle, session.last_detached_at + BUSY_RETENTION_SECONDS + 1)
         assert not registry._sessions and fake_bridges[0].closed.is_set()
 
 

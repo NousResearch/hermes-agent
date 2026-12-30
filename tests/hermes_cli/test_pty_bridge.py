@@ -439,7 +439,7 @@ class TestPtyBridgeEnv:
             bridge.close()
 
 
-@skip_on_windows
+@pytest.mark.platforms("posix")
 def test_runs_program_follows_the_terminal_foreground():
     bridge = PtyBridge.spawn(["/bin/sh", "-i"])
     try:

@@ -50,21 +50,17 @@ export function editorStart({ current }: PlaceRef): LinePlace | null {
   return current && { line: current.line, top: current.rendered ? 0 : current.top }
 }
 
-/** Mounts the row of `line` in a windowed view. Removed lines in a diff push it further down than its number says. */
+/** Mounts the row of `line` in a windowed view, or of the last line when the file has become shorter. */
 function revealLine({ element, source }: FoundVirtualSource, line: number): HTMLElement | undefined {
-  const last = source.rows.length - 1
-  let index = Math.min(line - 1, last)
+  const row = source.rowOfLine?.(line) ?? Math.min(line, source.rows.length) - 1
 
-  for (;;) {
-    source.revealRow(index)
-    const row = [...element.querySelectorAll<HTMLElement>(ROWS)].findLast(el => lineOf(el) <= line)
-
-    if (!row || lineOf(row) === line || index === last) {
-      return row
-    }
-
-    index = Math.min(index + line - lineOf(row), last)
+  if (row < 0) {
+    return undefined
   }
+
+  source.revealRow(row)
+
+  return [...element.querySelectorAll<HTMLElement>(ROWS)].findLast(el => lineOf(el) <= line)
 }
 
 function showPlace(root: HTMLElement, { line, rendered, top }: ReadingPlace): void {

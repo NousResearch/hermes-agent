@@ -10,6 +10,8 @@ https://developers.openai.com/api/docs/guides/fast-mode#is-fast-mode-compatible-
 
 from typing import Optional
 
+from hermes_cli.models_catalog_static import _OPENAI_ULTRAFAST_MODELS
+
 # Host -> documented Fast models; None = every model the global endpoint accepts.
 _FAST_REGION_MODELS: dict[str, Optional[frozenset[str]]] = {
     "us.api.openai.com": None,
@@ -49,3 +51,12 @@ def openai_fast_region_allows(base_url: Optional[str], model_id: Optional[str], 
     if host == "eu.api.openai.com" and tier == "ultrafast" and base in {"gpt-6.2-astra", "gpt-6.2-sol"}:
         return False
     return models is None or base in models
+
+
+def model_supports_ultrafast(model_id: Optional[str]) -> bool:
+    """OpenAI Ultrafast (``service_tier: "ultrafast"``) is published per model, not per family."""
+    from agent.model_metadata import strip_codex_context_variant_suffix
+    from hermes_cli.models import _strip_vendor_prefix
+
+    base = _strip_vendor_prefix(strip_codex_context_variant_suffix(str(model_id or ""))).split(":")[0]
+    return base in _OPENAI_ULTRAFAST_MODELS

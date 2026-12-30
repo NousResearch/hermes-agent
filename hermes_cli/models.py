@@ -29,6 +29,8 @@ if TYPE_CHECKING:
 
 from agent.proxy_bypass import is_loopback_host
 from agent.bedrock_service_tiers import BEDROCK_ULTRAFAST_ROUTES, bedrock_fast_mode_overrides
+from hermes_cli.config_providers import get_custom_provider_service_tiers
+from hermes_cli.models_fast_regions import model_supports_ultrafast
 from hermes_cli.models_process_fingerprint import drop_outdated_catalog_memo, plugin_settings_identity, process_catalog_identity
 from hermes_cli.route_identity import normalize_route_base_url
 from hermes_cli.urllib_security import open_credentialed_url
@@ -45,7 +47,6 @@ from hermes_cli.models_catalog_static import (
     _LIVE_FIRST_PICKER_PROVIDERS,
     _MODELS_DEV_PREFERRED,
     _OPENAI_FAST_MODE_PREFIXES,
-    _OPENAI_ULTRAFAST_MODELS,
     _PROVIDER_ALIASES,
     _PROVIDER_LABELS,
     _PROVIDER_MODELS,
@@ -1218,7 +1219,8 @@ def model_supports_fast_mode(model_id: Optional[str], *, provider: Optional[str]
     return (
         _is_anthropic_fast_model(model_id)
         or _is_openai_fast_model(model_id)
-        or is_grok_46_family(str(model_id or "")))
+        or is_grok_46_family(str(model_id or ""))
+        or bool(get_custom_provider_service_tiers(model_id, base_url, provider)))
 
 
 def _is_anthropic_fast_model(model_id: Optional[str]) -> bool:
@@ -1250,22 +1252,18 @@ def _fast_mode_route_supported(
     return not host or host in allowed.values()
 
 
-def model_supports_ultrafast(model_id: Optional[str]) -> bool:
-    """OpenAI Ultrafast (``service_tier: "ultrafast"``) is published per model, not per family."""
-    from agent.model_metadata import strip_codex_context_variant_suffix
-
-    base = _strip_vendor_prefix(strip_codex_context_variant_suffix(str(model_id or ""))).split(":")[0]
-    return base in _OPENAI_ULTRAFAST_MODELS
-
-
 def resolve_fast_mode_overrides(
     model_id: Optional[str], *, provider: Optional[str] = None, base_url: Optional[str] = None,
-    tier: Optional[str] = None,
+    tier: Optional[str] = None, custom_providers: Optional[list[dict[str, Any]]] = None,
 ) -> dict[str, Any] | None:
     """Route/model-gated fast overrides for /fast and bounded windows; None if unsupported.
-    Ultrafast never silently downgrades to Priority. Bedrock has its own capability matrix."""
+    Ultrafast never silently downgrades to Priority. Bedrock has its own capability matrix; a custom
+    endpoint is offered what its config declares (*custom_providers*: those entries, already read)."""
     if normalize_provider(provider) == "bedrock":
         return bedrock_fast_mode_overrides(model_id, base_url, tier)
+    wire = "ultrafast" if tier == "ultrafast" else "priority"
+    if wire in get_custom_provider_service_tiers(model_id, base_url, provider, custom_providers):
+        return {"service_tier": wire}
     if not model_supports_fast_mode(model_id):
         return None
     if (provider or base_url) and not _fast_mode_route_supported(model_id, provider, base_url, tier):

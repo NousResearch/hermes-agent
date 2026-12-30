@@ -95,6 +95,29 @@ describe('what the user is looking at', () => {
     expect(place(text).selected_text).toBeUndefined()
   })
 
+  it('does not call text on screen that the component around it clips away', () => {
+    layOut('<p data-y="0">Around</p><x-box><p data-y="40">Clipped</p></x-box><p data-y="80">Below</p>')
+    document.querySelector('x-box')!.attachShadow({ mode: 'open' }).innerHTML =
+      '<div style="overflow-x:hidden;overflow-y:hidden"><slot></slot></div>'
+
+    expect(look().shown.pieces.join()).not.toContain('Clipped')
+  })
+
+  it('still says what is on screen when the selection is inside a component', () => {
+    layOut('<p data-y="0">Around</p><x-box></x-box><p data-y="5000">Below</p>')
+    const root = document.querySelector('x-box')!.attachShadow({ mode: 'open' })
+    root.innerHTML = '<p>Inner words</p>'
+    const range = document.createRange()
+    range.selectNodeContents(root.firstChild!)
+    vi.spyOn(window, 'getSelection').mockReturnValue({
+      getRangeAt: () => range,
+      isCollapsed: false,
+      rangeCount: 1
+    } as unknown as Selection)
+
+    expect(place('Around\n\nBelow')).toMatchObject({ visible_text: 'Around' })
+  })
+
   it('still places the visible part when the page text leaves some of it out', () => {
     layOut('<p data-y="0">First line</p><p data-y="40" data-secret>s3cret</p><p data-y="80">Last line</p>')
 

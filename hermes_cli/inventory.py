@@ -970,7 +970,11 @@ def _append_unconfigured_rows(
         if current_only and entry.slug.lower() != cur:
             continue
         if entry.slug.lower() == cur:
-            saved_model = "" if _model_requires_account_discovery(entry.slug, cur_model) else cur_model
+            from hermes_cli.model_switch_providers import _entry_base_url
+
+            named = (ctx.user_providers or {}).get(entry.slug)
+            route = ctx.current_base_url or (_entry_base_url(named) if isinstance(named, dict) else "")
+            saved_model = "" if _model_requires_account_discovery(entry.slug, cur_model, route) else cur_model
             auth_type, key_env = _provider_auth_hint(entry.slug)
             tail = (
                 "Astra requires successful account-scoped model discovery."

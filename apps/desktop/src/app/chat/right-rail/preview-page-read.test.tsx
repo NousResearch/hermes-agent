@@ -42,7 +42,7 @@ describe('reading a page whose view is slow or late', () => {
         endPreviewGuestActivity: async () => {},
         executePreviewGuestScript: async (_token: number, code: string) => {
           if (!code.includes('getSelection')) {
-            return 'A content'
+            return { page: 'a', parts: ['A content'] }
           }
 
           if (how === 'never answers') {

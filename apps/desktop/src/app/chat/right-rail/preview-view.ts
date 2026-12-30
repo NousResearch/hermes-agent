@@ -12,6 +12,8 @@
  * over everything scrolled past.
  */
 
+import { type SecretKit, secretKit } from '@/lib/preview-secret'
+
 import { type PreviewDriveGuest, runPreviewGuestScript, withPreviewDeadline } from './preview-drive-channels'
 import { previewDocumentOf } from './preview-script-runner'
 
@@ -42,7 +44,7 @@ const VISIBLE_TEXT_MAX = 2_000
 const ANCHOR = 200
 
 // Both functions below are self-contained: stringified into the guest page, one
-// by one, so neither may name anything outside itself.
+// by one, so neither may name anything outside itself. Helpers come by argument.
 
 /** The selected page text. What is selected inside a form field is not text of
  *  the page: it is in no text node that is laid out. */
@@ -56,6 +58,12 @@ export function selectedInPage(doc: Document): PreviewView['selected'] {
   }
 
   const range = selection.getRangeAt(0)
+
+  // Inside a component: its text cannot be compared with the page's own.
+  if (range.commonAncestorContainer.getRootNode() !== doc) {
+    return null
+  }
+
   const probe = doc.createRange()
   const walker = doc.createTreeWalker(doc.body, 4)
   const found = { after: '', before: '', text: '' }
@@ -94,7 +102,7 @@ export function selectedInPage(doc: Document): PreviewView['selected'] {
 }
 
 /** The longest stretch of text on screen, and how far into the page it is. */
-export function shownInPage(doc: Document): PreviewView['shown'] {
+export function shownInPage(doc: Document, secrets: SecretKit): PreviewView['shown'] {
   const maxNodes = 30_000
   const win = doc.defaultView
 
@@ -120,11 +128,13 @@ export function shownInPage(doc: Document): PreviewView['shown'] {
       return known
     }
 
-    const up = el === doc.body || el === doc.documentElement ? null : el.parentElement
+    const up = el === doc.body || el === doc.documentElement ? null : secrets.above(el)
     let frame: Box | null = { bottom: win.innerHeight, left: 0, right: win.innerWidth, top: 0 }
     const style = win.getComputedStyle(el)
+    // Without a box, as a slot is, it neither clips nor stays put.
+    const open = style.display === 'contents'
 
-    if (up && style.position !== 'fixed') {
+    if (up && (open || style.position !== 'fixed')) {
       frame = frameOf(up)
     }
 
@@ -132,7 +142,7 @@ export function shownInPage(doc: Document): PreviewView['shown'] {
       frame = null
     }
 
-    if (frame && up && (style.overflowX !== 'visible' || style.overflowY !== 'visible')) {
+    if (frame && up && !open && (style.overflowX !== 'visible' || style.overflowY !== 'visible')) {
       const box = el.getBoundingClientRect()
 
       frame =
@@ -149,6 +159,34 @@ export function shownInPage(doc: Document): PreviewView['shown'] {
     frames.set(el, frame)
 
     return frame
+  }
+
+  /** `outer.contains(el)` that also follows slots and components. */
+  const holds = (outer: Element, el: Element): boolean => {
+    for (let at: Element | null = el; at; at = secrets.above(at)) {
+      if (at === outer) {
+        return true
+      }
+    }
+
+    return false
+  }
+
+  /** What is drawn on top at a point, inside components too. */
+  const topAt = (x: number, y: number): Element | null => {
+    let hit = doc.elementFromPoint ? doc.elementFromPoint(x, y) : null
+
+    for (let root = hit && hit.shadowRoot; hit && root && root.nodeType === 11; root = hit.shadowRoot) {
+      const inner = root.elementFromPoint(x, y)
+
+      if (!inner || inner.getRootNode() !== root) {
+        break
+      }
+
+      hit = inner
+    }
+
+    return hit
   }
 
   const range = doc.createRange()
@@ -197,9 +235,9 @@ export function shownInPage(doc: Document): PreviewView['shown'] {
       return null
     }
 
-    const over = doc.elementFromPoint ? doc.elementFromPoint((left + right) / 2, (top + bottom) / 2) : null
+    const over = topAt((left + right) / 2, (top + bottom) / 2)
 
-    if (over && !over.contains(parent) && !parent.contains(over)) {
+    if (over && !holds(over, parent) && !holds(parent, over)) {
       return null
     }
 
@@ -227,7 +265,7 @@ export function shownInPage(doc: Document): PreviewView['shown'] {
 
   for (let n = 0, node = walker.nextNode(); node && n < maxNodes; n++, node = walker.nextNode()) {
     const text = node.nodeValue || ''
-    const parent = node.parentElement
+    const parent = secrets.above(node)
     const frame = parent && text.trim() ? frameOf(parent) : null
 
     if (!parent || !frame || win.getComputedStyle(parent).visibility !== 'visible') {
@@ -261,7 +299,7 @@ export function shownInPage(doc: Document): PreviewView['shown'] {
 export const previewViewScript = () => `(function () {
   return {
     selected: (${selectedInPage.toString()})(document),
-    shown: (${shownInPage.toString()})(document)
+    shown: (${shownInPage.toString()})(document, (${secretKit.toString()})())
   };
 })()`
 

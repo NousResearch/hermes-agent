@@ -347,7 +347,7 @@ describe('elements tied to a password field by markup', () => {
 
     show('<label id="target" for="pw" aria-label="@">Password</label><input id="pw" type="password" />', held)
 
-    expect(inventory({}).elements?.map(e => e.ref)).toEqual(['el-password', 'inp-filled'])
+    expect(inventory({}).elements?.map(e => e.ref)).toEqual(['el-password', 'inp-password'])
   })
 
   // The other fields followed: a credential autocomplete, `data-secret`, and a
@@ -377,7 +377,7 @@ describe('elements tied to a password field by markup', () => {
       '1'
     )
 
-    expect(inventory({}).elements?.map(e => e.ref)).toEqual(['el-password', 'inp-filled', 'btn-step-1-of-2'])
+    expect(inventory({}).elements?.map(e => e.ref)).toEqual(['el-password', 'inp-password', 'btn-step-1-of-2'])
   })
 
   // A hidden input, or a field that only has a secret-sounding name, often
@@ -435,7 +435,7 @@ describe('elements tied to a password field by markup', () => {
       { label: 'Home', ref: 'lnk-home', role: 'a', selector: '#home' },
       { label: 'Docs', ref: 'lnk-docs', role: 'a' },
       { label: 'Query', ref: 'el-query', role: 'label' },
-      { label: 'cats', ref: 'inp-cats', role: 'input:text', selector: '#q', value: 'cats' },
+      { label: 'Query', ref: 'inp-query', role: 'input:text', selector: '#q', value: 'cats' },
       { label: 's', ref: 'rdo-s', role: 'input:radio', value: 'checked' },
       { label: 'All', options: ['All'], ref: 'sel-all', role: 'select', value: 'All' },
       { label: 'Go', ref: 'btn-go', role: 'button' },
@@ -452,17 +452,11 @@ describe('elements tied to a password field by markup', () => {
 
     expect(injected()(document, {}, { kind: 'elements' }).elements).toEqual([
       { label: 'Email', ref: 'el-email', role: 'label' },
-      {
-        label: 'a@example.test',
-        ref: 'inp-a-example-test',
-        role: 'input:email',
-        selector: '#user',
-        value: 'a@example.test'
-      },
+      { label: 'Email', ref: 'inp-email', role: 'input:email', selector: '#user', value: 'a@example.test' },
       { label: 'Password', ref: 'el-password', role: 'label' },
-      { label: '', ref: 'inp-filled', role: 'input:password', selector: '#pw', value: 'filled' },
+      { label: 'Password', ref: 'inp-password', role: 'input:password', selector: '#pw', value: 'filled' },
       { label: 'At least 8 characters', ref: 'el-at-least-8-characters', role: 'p', selector: '#rule' },
-      { label: '', ref: 'chk-checked', role: 'input:checkbox', value: 'checked' },
+      { label: 'Remember me', ref: 'chk-remember-me', role: 'input:checkbox', value: 'checked' },
       { label: 'Sign in', ref: 'btn-sign-in', role: 'button' }
     ])
   })
@@ -924,6 +918,37 @@ describe('click', () => {
     expect(clicked).toHaveBeenCalledOnce()
   })
 
+  it('takes the first VISIBLE match of a raw selector, not the first DOM match', () => {
+    // jsdom lays nothing out and only reads an element's OWN display, so the
+    // hiding sits on the button itself rather than on a wrapper.
+    const holder = page(
+      '<button class="pick" id="hidden" style="display: none">Hidden</button>' +
+        '<button class="pick" id="shown">Shown</button>'
+    )
+    const hidden = vi.fn()
+    const shown = vi.fn()
+
+    document.getElementById('hidden')!.addEventListener('click', hidden)
+    document.getElementById('shown')!.addEventListener('click', shown)
+
+    expect(actInPage(document, holder, { kind: 'click', selector: '.pick' }).success).toBe(true)
+    expect(shown).toHaveBeenCalledOnce()
+    expect(hidden).not.toHaveBeenCalled()
+  })
+
+  it('names a selector whose every match is hidden instead of acting on one', () => {
+    const holder = page('<button class="pick" id="hidden" style="display: none">Hidden</button>')
+    const hidden = vi.fn()
+
+    document.getElementById('hidden')!.addEventListener('click', hidden)
+
+    const result = actInPage(document, holder, { kind: 'click', selector: '.pick' })
+
+    expect(result.success).toBe(false)
+    expect(result.error).toContain('Only hidden elements match .pick')
+    expect(hidden).not.toHaveBeenCalled()
+  })
+
   it('refuses a disabled control instead of silently doing nothing', () => {
     const holder = page('<button id="save" disabled>Save</button>')
     const result = actInPage(document, holder, { kind: 'click', ref: firstRef(holder) })
@@ -1374,4 +1399,490 @@ describe('scroll', () => {
       expect(dispatched[0].which).toBe(13)
     })
   })
+})
+
+describe('open shadow roots', () => {
+  const embed = (inner: string) => {
+    const holder = page('<shop-form></shop-form>')
+    const root = document.querySelector('shop-form')!.attachShadow({ mode: 'open' })
+    root.innerHTML = inner
+
+    return { holder, root }
+  }
+
+  it('lists controls inside an open shadow root and acts on them by ref and selector', () => {
+    const { holder, root } = embed('<input id="mail" type="email" aria-label="Email" />')
+    const [entry] = inventory(holder).elements!
+    const heard = vi.fn()
+    document.querySelector('shop-form')!.addEventListener('input', heard)
+
+    expect(entry.label).toBe('Email')
+    expect(actInPage(document, holder, { kind: 'type', ref: entry.ref, text: 'a@b.test' }).success).toBe(true)
+    expect(root.querySelector('input')!.value).toBe('a@b.test')
+    expect(heard).toHaveBeenCalled()
+    expect(actInPage(document, holder, { kind: 'click', selector: '#mail' }).success).toBe(true)
+  })
+
+  it('does not name a shadow element after what a password field beside it holds', () => {
+    const { holder } = embed(
+      '<input id="pw" type="password" aria-label="Password" aria-describedby="hint" />' +
+        '<button id="hint">Sample-Value-42</button>'
+    )
+
+    document.querySelector('shop-form')!.shadowRoot!.querySelector('input')!.value = 'Sample-Value-42'
+
+    const seen = inventory(holder)
+
+    expect(seen.elements!.map(entry => entry.label)).toContain('Password')
+    expect(JSON.stringify(seen)).not.toContain('Sample-Value-42')
+  })
+
+  it.for(['data-secret', 'type="password"', 'autocomplete="current-password"'])(
+    'reports a control under a host marked %s as filled, never as its contents',
+    mark => {
+      const holder = page(`<shop-field ${mark}></shop-field>`)
+      const root = document.querySelector('shop-field')!.attachShadow({ mode: 'open' })
+      root.innerHTML = '<input aria-label="Code" />'
+      root.querySelector('input')!.value = 'Sample-Value-42'
+      const seen = inventory(holder)
+
+      expect(seen.elements!.map(entry => entry.value)).toEqual(['filled'])
+      expect(JSON.stringify(seen)).not.toContain('Sample-Value-42')
+    }
+  )
+
+  it('keeps a shadow control that the hit test answers with its host or slotted content', () => {
+    const { root } = embed('<button id="send" aria-label="Send"><slot></slot></button>')
+    const host = document.querySelector('shop-form')!
+    host.innerHTML = '<span>Go</span>'
+    const scope = root as unknown as { elementFromPoint: () => Element | null }
+
+    for (const hit of [host, host.firstElementChild]) {
+      scope.elementFromPoint = () => hit
+
+      expect(inventory({}).elements!.map(entry => entry.label)).toContain('Send')
+    }
+  })
+
+  it('does not move a handle to another field that repeats its shadow id', () => {
+    const { holder, root } = embed('<input id="input" placeholder="Email" />')
+    const [email] = inventory(holder).elements!
+
+    root.innerHTML = '<input id="input" placeholder="Phone" />'
+    inventory(holder)
+
+    expect(actInPage(document, holder, { kind: 'type', ref: email.ref, text: 'a@b.test' }).success).toBe(false)
+    expect(root.querySelector('input')!.value).toBe('')
+  })
+
+  it('still answers a click that removed a control named by aria-labelledby', () => {
+    const holder = page('<span id="t">Dismiss</span><button id="x" aria-labelledby="t"></button>')
+    const button = document.getElementById('x')!
+    button.addEventListener('click', () => button.remove())
+
+    expect(actInPage(document, holder, { kind: 'click', selector: '#x' }).success).toBe(true)
+  })
+})
+
+/** Put a same-origin frame in `parent`, its document laid out at `at`. */
+function frameIn(parent: Element, html: string, at: { left?: number; top?: number } = {}) {
+  const frame = parent.appendChild(parent.ownerDocument.createElement('iframe'))
+  const inner = frame.contentDocument!
+  const realm = frame.contentWindow as unknown as { Element: typeof Element }
+
+  const box = { height: 40, left: at.left || 0, top: at.top || 0, width: 40 }
+
+  realm.Element.prototype.getBoundingClientRect = () =>
+    ({ ...box, bottom: box.top + 40, right: box.left + 40, x: box.left, y: box.top }) as DOMRect
+  realm.Element.prototype.scrollIntoView = vi.fn()
+  inner.body.innerHTML = html
+
+  return { frame, inner }
+}
+
+describe('same-origin frames', () => {
+  it('never reports what a protected field inside a frame holds', () => {
+    const holder = page('<div data-secret id="guarded"></div><div id="open"></div>')
+
+    frameIn(
+      document.getElementById('open')!,
+      '<label for="pw">hunter2</label><input id="pw" type="password" aria-label="hunter2" value="hunter2">' +
+        '<input name="api_key" placeholder="Key" value="sk-1">'
+    )
+    frameIn(document.getElementById('guarded')!, '<input placeholder="Plain" value="inherited">')
+
+    const out = JSON.stringify(inventory(holder))
+
+    expect(out).toContain('"value":"filled"')
+    expect(out).toContain('Plain')
+    expect(out).not.toMatch(/hunter2|sk-1|inherited/)
+  })
+
+  it('lists and acts on controls in nested frames, by ref and by selector', () => {
+    const holder = page('<button>Outside</button><div id="slot"></div>')
+    const outer = frameIn(document.getElementById('slot')!, '<label for="n">Full name</label><input id="n"><div></div>')
+    const { inner } = frameIn(outer.inner.querySelector('div')!, '<button id="go">Send it</button>')
+    const clicked = vi.fn()
+
+    inner.getElementById('go')!.addEventListener('click', clicked)
+
+    const seen = inventory(holder).elements!
+
+    expect(seen.map(entry => entry.label)).toEqual(['Outside', 'Full name', 'Full name', 'Send it'])
+    expect(actInPage(document, holder, { kind: 'click', ref: seen[3].ref }).success).toBe(true)
+    expect(actInPage(document, holder, { kind: 'type', selector: '#n', text: 'Ada' }).success).toBe(true)
+    expect(clicked).toHaveBeenCalledOnce()
+    expect((outer.inner.getElementById('n') as HTMLInputElement).value).toBe('Ada')
+  })
+
+  it('aims at the top page, adding every frame around the target', () => {
+    const holder = page('<div id="slot" ></div>')
+    const outer = frameIn(document.getElementById('slot')!, '<div></div>', { left: 100, top: 200 })
+    const { frame } = frameIn(outer.inner.querySelector('div')!, '<button id="go">Go</button>', { left: 10, top: 20 })
+
+    Object.defineProperty(outer.frame, 'clientLeft', { value: 5 })
+    frame.style.paddingTop = '7px'
+
+    // Button 10,20 in the inner frame, that frame 100,200 (+7 padding) in the
+    // outer one, which sits at 0,0 (+5 border); plus half of its 40px box.
+    expect(actInPage(document, holder, { kind: 'locate', selector: '#go' }).point).toEqual({ x: 135, y: 247 })
+  })
+
+  it('says what covers a frame in the page around it, and aims past it where it can', () => {
+    const holder = page('<div id="slot"></div><div id="notice">Cookie notice</div>')
+    const { frame, inner } = frameIn(document.getElementById('slot')!, '<button id="go">Go</button>')
+    const [go, notice] = [inner.getElementById('go')!, document.getElementById('notice')!]
+    const locate = () => actInPage(document, holder, { kind: 'locate', selector: '#go' })
+    inner.elementFromPoint = () => go
+    document.elementFromPoint = () => notice
+
+    expect(locate().blocked).toBe('is covered by div "Cookie notice" (selector to click it: #notice)')
+
+    document.elementFromPoint = (x: number) => (x < 15 ? frame : notice)
+    expect(locate().blocked).toBeUndefined()
+    expect(locate().point!.x).toBeLessThan(15)
+  })
+
+  it('tells the selector of a cover inside a frame only when it leads to that cover', () => {
+    const holder = page('<div id="slot"></div>')
+
+    const { frame, inner } = frameIn(
+      document.getElementById('slot')!,
+      '<button id="go">Go</button><div id="veil">Notice</div>'
+    )
+
+    const told = () => {
+      const { blocked } = actInPage(document, holder, { kind: 'locate', selector: '#go' })
+
+      expect(blocked).toContain('is covered by div "Notice"')
+
+      return /selector to click it: (.+)\)$/.exec(blocked!)?.[1]
+    }
+
+    inner.elementFromPoint = () => inner.getElementById('veil')
+    document.elementFromPoint = () => frame
+    expect(told()).toBe('#veil')
+
+    // The same id in the page around it: `#veil` could mean that one.
+    document.body.insertAdjacentHTML('afterbegin', '<div id="veil">Menu</div>')
+    const selector = told()
+
+    expect(selector).not.toBe('#veil')
+    expect(!selector || actInPage(document, holder, { kind: 'locate', selector }).acted?.includes('Notice')).toBe(true)
+  })
+
+  it('retires a ref once its frame shows another document', () => {
+    const holder = page('<div id="slot"></div>')
+    const { frame } = frameIn(document.getElementById('slot')!, '<button>Pay</button>')
+    const { ref } = inventory(holder).elements![0]
+
+    frame.remove()
+
+    expect(actInPage(document, holder, { kind: 'click', ref }).error).toContain('has been removed')
+  })
+
+  it('names the site of a frame it cannot enter, without its path', () => {
+    const holder = page('<iframe src="https://pay.example/form?token=abc"></iframe>')
+
+    Object.defineProperty(document.querySelector('iframe')!, 'contentDocument', { value: null })
+
+    const { note } = inventory(holder)
+
+    expect(note).toContain('embedded from https://pay.example.')
+    expect(note).not.toContain('token')
+  })
+})
+
+describe('click-only controls', () => {
+  const hand = 'style="cursor: pointer"'
+
+  it('lists the outermost hand-cursor element once, and nothing that only wraps a listed control', () => {
+    const holder = page(
+      `<div ${hand}><span ${hand}>Yes</span></div><label class="active" ${hand}>No</label><div ${hand}></div>` +
+        `<div ${hand}><button>Save</button></div><label ${hand}><input type="checkbox"> Remember</label>` +
+        `<button><span ${hand}>Inner</span></button><div ${hand} hidden>Gone</div>`
+    )
+
+    const seen = inventory(holder).elements!
+
+    expect(seen.map(entry => [entry.role, entry.label, entry.value])).toEqual([
+      ['button', 'Save', undefined],
+      ['input:checkbox', 'Remember', 'unchecked'],
+      ['button', 'Inner', undefined],
+      ['div', 'Yes', undefined],
+      ['label', 'No', 'selected']
+    ])
+  })
+
+  it('says nothing about a page that puts the hand on everything', () => {
+    const holder = page('<p>One</p><p>Two</p>')
+
+    document.body.style.cursor = 'pointer'
+
+    try {
+      expect(inventory(holder).elements).toEqual([])
+    } finally {
+      document.body.style.cursor = ''
+    }
+  })
+})
+
+it('reports toggle state and aria-disabled', () => {
+  const holder = page(
+    '<button aria-pressed="true">Bold</button><button aria-pressed="false">Italic</button>' +
+      '<div role="tab" aria-selected="true">One</div><div role="menuitemcheckbox" tabindex="0" aria-checked="true">Wrap</div>' +
+      '<button aria-disabled="true">Send</button>'
+  )
+
+  const seen = inventory(holder).elements!
+
+  expect(seen.map(entry => entry.value)).toEqual(['pressed', 'not pressed', 'selected', 'checked', undefined])
+  expect(seen[4].disabled).toBe(true)
+})
+
+describe('a field and its own label', () => {
+  it('names empty, wrapped and tickable fields by what their label says', () => {
+    const holder = page(
+      '<label for="a">Full name</label><input id="a"><label>Country <select><option>Peru</option><option>Chile</option></select></label>' +
+        '<label>About you <textarea>typed before</textarea></label><label><input type="checkbox"> Send me news</label>' +
+        '<label for="b"></label><input id="b" placeholder="City"><label for="c">No</label><input id="c" aria-label="Yes">'
+    )
+
+    const fields = inventory(holder).elements!.filter(entry => entry.role !== 'label')
+
+    expect(fields.map(entry => [entry.ref, entry.label])).toEqual([
+      ['inp-full-name', 'Full name'],
+      ['sel-country', 'Country'],
+      ['txt-about-you', 'About you'],
+      ['chk-send-me-news', 'Send me news'],
+      ['inp-city', 'City'],
+      ['inp-yes', 'Yes']
+    ])
+  })
+
+  const typed = 'tr0ub4dor&3'
+
+  it.each([
+    ['for=', `<label for="pw">Password ${typed}</label><input id="pw" type="password">`],
+    ['wrapped', `<label>Password ${typed}<input id="pw" type="password"></label>`],
+    ['split over elements', '<label>Password <b>tr0u</b><i>b4dor&amp;3</i><input id="pw" type="password"></label>'],
+    ['in other case and spacing', `<label for="pw">Password\n ${typed.toUpperCase()} </label><input id="pw" type="password">`],
+    ['a second label', `<label for="pw">Password</label><label for="pw">${typed}</label><input id="pw" type="password">`],
+    ['cut short', `<label for="pw">${'<i></i>'.repeat(1990)}${typed.slice(0, 6)}<b>${typed.slice(6)}</b></label><input id="pw" type="password">`],
+    ['a neighbour in the same label', `<label>${typed}<input id="next"><input id="pw" type="password"></label>`]
+  ])('never takes a typed password copied into the label: %s', (_kind, html) => {
+    for (const engine of [actInPage, new Function('return ' + actEngineSource())() as typeof actInPage]) {
+      const holder = page(html)
+      const field = document.getElementById('pw') as HTMLInputElement
+
+      field.value = typed
+
+      const told = [engine(document, holder, { kind: 'elements' }), engine(document, holder, { kind: 'locate', selector: '#pw' })]
+
+      // Shown as plain text by the page's own toggle, it is still a password.
+      field.type = 'text'
+      told.push(engine(document, holder, { full: true, kind: 'elements' }))
+
+      expect(JSON.stringify(told)).toContain('filled')
+      expect(JSON.stringify(told).toLowerCase()).not.toMatch(/tr0u|b4dor/)
+    }
+  })
+})
+
+describe('scrolled controls', () => {
+  /** Lay elements out by `data-top` on the page, scrolled down by `by`. */
+  function scrolledTo(by: number) {
+    vi.stubGlobal('scrollY', by)
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const box = this.closest('[data-box]')
+      const own = Number(this.getAttribute('data-top') || 0)
+      const top = own + (box && box !== this ? 100 - box.scrollTop : 0) - by
+      const height = this === box ? 100 : 40
+
+      return { bottom: top + height, height, left: 0, right: 40, top, width: 40 } as DOMRect
+    })
+  }
+
+  it('keeps what was scrolled past, and still leaves out what is parked off the page', () => {
+    const holder = page('<a href="#m" data-top="-9999">Skip</a><button data-top="10">First</button><button data-top="3000">Last</button>')
+
+    scrolledTo(0)
+    const { ref } = inventory(holder).elements![0]
+
+    scrolledTo(2900)
+    const after = inventory(holder)
+
+    expect(after.delta).toEqual({ same: 2 })
+    expect(actInPage(document, holder, { kind: 'locate', ref }).success).toBe(true)
+    expect(inventory({}).elements!.map(entry => entry.label)).toEqual(['First', 'Last'])
+    vi.unstubAllGlobals()
+  })
+
+  it('keeps what a scrolling box has moved out of its own view, either way', () => {
+    const holder = page(
+      '<div data-box data-top="100" style="overflow-x: auto; overflow-y: auto"><button data-top="0">Top row</button><button data-top="50">Middle</button>' +
+        '<button data-top="400">End row</button><button data-top="-9999">Parked</button></div><p id="rest"></p>'
+    )
+    const box = document.querySelector('[data-box]')!
+
+    scrolledTo(0)
+    ;(document as unknown as { elementFromPoint: unknown }).elementFromPoint = (_x: number, y: number) =>
+      (y >= 100 && y < 200 && Array.from(box.children).find(el => Math.abs(el.getBoundingClientRect().top + 20 - y) < 20)) ||
+      (y >= 100 && y < 200 ? box : document.getElementById('rest'))
+
+    expect(inventory(holder).elements!.map(entry => entry.label)).toEqual(['Top row', 'Middle', 'End row'])
+    box.scrollTop = 390
+    expect(inventory(holder).delta).toEqual({ same: 3 })
+    // Kept, but nothing is drawn where the box has clipped it away.
+    expect(holder.field!.map(el => el.textContent)).toEqual(['End row'])
+  })
+
+  it('gives the room to what is in view when more was scrolled past than fits', () => {
+    page(Array.from({ length: 200 }, (_, n) => `<button data-top="${n * 50}">Row ${n}</button>`).join(''))
+    scrolledTo(9000)
+
+    const labels = inventory({}).elements!.map(entry => entry.label)
+
+    expect(labels).toHaveLength(120)
+    expect(labels.slice(-20)).toEqual(Array.from({ length: 20 }, (_, n) => `Row ${180 + n}`))
+    vi.unstubAllGlobals()
+  })
+})
+
+/** Two components of one kind, each with the same field inside, told apart by its label. */
+function twins(field: (name: string) => string) {
+  const holder = page('<shop-card></shop-card><shop-card></shop-card>')
+
+  document.querySelectorAll('shop-card').forEach((host, n) => {
+    host.attachShadow({ mode: 'open' }).innerHTML = field(['Billing', 'Shipping'][n])
+  })
+
+  return holder
+}
+
+describe('one control per handle, across components and frames', () => {
+  it.each(['id', 'name', 'data-testid', 'aria-label'])('never leads to the twin that repeats the %s', attr => {
+    const holder = twins(name => `<label for="email">${name}</label><input ${attr}="email" id="email">`)
+    const [billing, shipping] = inventory(holder).elements!.filter(entry => entry.role === 'input:text')
+    const fields = () =>
+      Array.from(document.querySelectorAll('shop-card'), host => host.shadowRoot!.querySelector('input')!)
+
+    // Both answer to `#email`, so neither is told it.
+    expect([billing.selector, shipping.selector]).toEqual([undefined, undefined])
+    expect(actInPage(document, holder, { kind: 'type', ref: shipping.ref, text: 'Ada' }).success).toBe(true)
+    expect(fields().map(field => field.value)).toEqual(['', 'Ada'])
+
+    // Billing goes and Shipping is built again: neither old ref may land there.
+    const cards = document.querySelectorAll('shop-card')
+    const again = document.createElement('shop-card')
+
+    again.attachShadow({ mode: 'open' }).innerHTML = `<label for="email">Shipping</label><input ${attr}="email" id="email">`
+    cards[0].remove()
+    cards[1].replaceWith(again)
+    inventory(holder)
+
+    expect(actInPage(document, holder, { kind: 'type', ref: billing.ref, text: 'Oops' }).success).toBe(false)
+    expect(fields().map(field => field.value)).toEqual([''])
+  })
+
+  it('tells a selector only when it leads to that very control', () => {
+    const holder = page('<button id="go" style="display: none">Old</button><button id="go">New</button><button id="one">One</button><div id="slot"></div>')
+
+    frameIn(document.getElementById('slot')!, '<button id="one">Framed</button><button data-testid="only">Only</button>')
+
+    expect(inventory(holder).elements!.map(entry => [entry.label, entry.selector])).toEqual([
+      ['New', '#go'],
+      ['One', undefined],
+      ['Framed', undefined],
+      ['Only', '[data-testid="only"]']
+    ])
+  })
+
+  it.each([false, true])('does not follow a told selector into another component (listed again: %s)', again => {
+    const holder = page('<shop-card></shop-card>')
+    const build = (host: Element, label: string) =>
+      (host.attachShadow({ mode: 'open' }).innerHTML = `<input id="email" aria-label="${label}">`)
+
+    build(document.querySelector('shop-card')!, 'Billing')
+    expect(inventory(holder).elements![0].selector).toBe('#email')
+
+    const other = document.createElement('shop-card')
+
+    build(other, 'Shipping')
+    document.querySelector('shop-card')!.before(other)
+
+    // Both answer to it now, so this list names it for neither.
+    if (again) {
+      inventory(holder)
+    }
+
+    expect(actInPage(document, holder, { kind: 'type', selector: '#email', text: 'Ada' }).acted).toContain('Billing')
+
+    document.querySelectorAll('shop-card')[1].remove()
+    expect(actInPage(document, holder, { kind: 'type', selector: '#email', text: 'Oops' }).error).toContain('another part')
+    expect(other.shadowRoot!.querySelector('input')!.value).toBe('')
+  })
+
+  it.each([['Item', 'Item', 'Item 1'], ['Item 1', 'Item', 'Item']])('gives %s, %s and %s a ref each', (...labels) => {
+    const refs = inventory(page(labels.map(label => `<button>${label}</button>`).join(''))).elements!.map(entry => entry.ref)
+
+    expect(new Set(refs).size).toBe(3)
+  })
+})
+
+it.each(['tabindex="0"', 'onclick="1"'])('lists the options in a box with %s one by one', attr => {
+  const hand = 'style="cursor: pointer"'
+  const holder = page(`<div ${attr}><span ${hand}>Yes</span><span ${hand}>No</span></div><button><i ${hand}>Save</i></button>`)
+
+  expect(inventory(holder).elements!.map(entry => entry.label)).toEqual(['YesNo', 'Save', 'Yes', 'No'])
+})
+
+it.each([
+  ['opacity: 0', '', false],
+  ['', 'inert', false],
+  ['', 'aria-hidden="true"', false],
+  ['opacity: 0', 'type="file"', true]
+])('a selector with only a %s %s match: acted on is %s', (style, attr, ok) => {
+  const holder = page(`<input id="x" aria-label="X" style="${style}" ${attr}>`)
+
+  expect(actInPage(document, holder, { kind: 'locate', selector: '#x' }).success).toBe(ok)
+})
+
+it('keeps a control on screen in the list when a component further down fills it', () => {
+  const holder = page('<shop-list></shop-list><button data-on>Save</button>')
+
+  document.querySelector('shop-list')!.attachShadow({ mode: 'open' }).innerHTML = Array.from(
+    { length: 150 },
+    (_, n) => `<button>Row ${n}</button>`
+  ).join('')
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    const top = this.hasAttribute('data-on') ? 10 : 5000
+
+    return { bottom: top + 40, height: 40, left: 0, right: 40, top, width: 40 } as DOMRect
+  })
+
+  const labels = inventory(holder).elements!.map(entry => entry.label)
+
+  expect(labels).toHaveLength(120)
+  expect(labels).toContain('Save')
 })

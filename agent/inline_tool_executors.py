@@ -178,6 +178,15 @@ def _session_search(agent, args: dict, ctx: InlineToolContext) -> Any:
     )
 
 
+def _review_seen_memory(agent, ctx: InlineToolContext) -> Optional[dict[str, list[str]]]:
+    """The saved entries a background review was shown, which are all it may change; None for a normal turn."""
+    prompt = getattr(agent, "_cached_system_prompt", None)
+    if getattr(agent, "_memory_write_origin", None) != "background_review" or not prompt:
+        return None
+    from agent.memory_delta import _known_entries  # health: allow PLC0415 -- only a review fork needs it
+    return _known_entries(prompt, ctx.messages or [])
+
+
 def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
     from tools.memory_tool_store import (
         consume_last_committed_scope_version,
@@ -191,7 +200,7 @@ def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
             ("action", "action"), ("target", "target"), ("content", "content"),
             ("old_text", "old_text"), ("new_text", "new_text"), ("operations", "operations"),
         ),
-        store=agent._memory_store,
+        store=agent._memory_store, seen=_review_seen_memory(agent, ctx),
     )
     captured_version = consume_last_committed_scope_version()
     # Mirror built-in memory writes to external providers; gating lives in

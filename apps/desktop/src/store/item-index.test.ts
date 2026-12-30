@@ -2,7 +2,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ARTIFACT_MESSAGE_PAGE_SIZE } from '@/app/artifacts/artifact-utils'
-import { chatKey, decodeSnapshot, encodeSnapshot, ITEM_INDEX_VERSION } from '@/app/artifacts/item-index-snapshot'
+import {
+  chatKey,
+  decodeSnapshot,
+  encodeSnapshot,
+  ITEM_INDEX_VERSION,
+  MAX_ITEMS_PER_CHAT
+} from '@/app/artifacts/item-index-snapshot'
 import type { HermesConnection } from '@/global'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -642,6 +648,95 @@ describe('item index', () => {
     await ensureChatIndexed(row('reopen-chat', 500, { message_count: total + 2 }), 'local')
     expect(getSessionMessages.mock.calls.map(call => call[2]?.offset)).toEqual([0, page])
     expect(values()).toEqual(['/work/confirmed.md', '/work/appended.md', '/work/history.md'])
+  })
+
+  it('reconciles in-session live turns incrementally from lastRowId while still dropping unconfirmed provisional items', async () => {
+    const page = ARTIFACT_MESSAGE_PAGE_SIZE
+    const total = page + 20
+    const transcript = Array.from({ length: total }, (_, idx) => ({
+      id: idx + 1,
+      role: 'assistant',
+      timestamp: 100 + idx,
+      content: idx === 0 ? 'MEDIA:/work/history.md' : `msg-${idx}`
+    }))
+    getSessionMessages.mockImplementation(
+      async (id: string, _scope: unknown, opts?: { limit?: number; offset?: number }) => {
+        const offset = opts?.offset ?? 0
+        const limit = opts?.limit ?? page
+        const slice = transcript.slice(offset, offset + limit)
+        return {
+          messages: slice,
+          pagination: { total: transcript.length, limit, offset, has_more: offset + slice.length < transcript.length },
+          session_id: id
+        }
+      }
+    )
+
+    await ensureChatIndexed(row('live-inc', 100, { message_count: total }), 'local')
+    recordChatMessages(
+      { connectionId: 'local', profile: 'default', sessionId: 'live-inc' },
+      [{ role: 'assistant', timestamp: 250, content: 'MEDIA:/work/unconfirmed-live.md' }]
+    )
+    expect(values()).toContain('/work/unconfirmed-live.md')
+
+    transcript.push({ id: total + 1, role: 'assistant', timestamp: 300, content: 'MEDIA:/work/committed.md' })
+    getSessionMessages.mockClear()
+    await ensureChatIndexed(row('live-inc', 300, { message_count: total + 1 }), 'local')
+    expect(getSessionMessages.mock.calls.map(call => call[2]?.offset)).toEqual([total - 1])
+    expect(values()).toEqual(['/work/committed.md', '/work/history.md'])
+  })
+
+  it('reads appends incrementally under the item cap and matches a full read once a chat is at it', async () => {
+    const page = ARTIFACT_MESSAGE_PAGE_SIZE
+    const total = page + 10
+    const transcripts: Record<string, Array<{ content: string; id: number; role: string; timestamp: number }>> = {
+      'under-cap': Array.from({ length: total }, (_, idx) => ({
+        id: idx + 1,
+        role: 'assistant',
+        timestamp: 100 + idx,
+        content: idx < 390 ? `MEDIA:/work/small-${idx}.md` : 'ok'
+      })),
+      'at-cap': Array.from({ length: total }, (_, idx) => ({
+        id: idx + 1,
+        role: 'assistant',
+        timestamp: 100 + idx,
+        content: idx < 410 ? `MEDIA:/work/file-${idx}.md` : 'ok'
+      }))
+    }
+    getSessionMessages.mockImplementation(
+      async (id: string, _scope: unknown, opts?: { limit?: number; offset?: number }) => {
+        const transcript = transcripts[id]!
+        const offset = opts?.offset ?? 0
+        const limit = opts?.limit ?? page
+        const slice = transcript.slice(offset, offset + limit)
+        return {
+          messages: slice,
+          pagination: { total: transcript.length, limit, offset, has_more: offset + slice.length < transcript.length },
+          session_id: id
+        }
+      }
+    )
+    // Under the cap an appended artifact is picked up from one overlapping tail page.
+    await ensureChatIndexed(row('under-cap', 100, { message_count: total }), 'local')
+    expect(Object.values(ownerIndex('local').snapshot.chats).find(chat => chat.sessionId === 'under-cap')!.items).toHaveLength(390)
+    transcripts['under-cap']!.push({ content: 'MEDIA:/work/small-new.md', id: total + 1, role: 'assistant', timestamp: 900 })
+    getSessionMessages.mockClear()
+    await ensureChatIndexed(row('under-cap', 200, { message_count: total + 1 }), 'local')
+    expect(getSessionMessages.mock.calls.map(call => call[2]?.offset)).toEqual([total - 1])
+    expect(Object.values(ownerIndex('local').snapshot.chats).find(chat => chat.sessionId === 'under-cap')!.items.map(item => item.value)).toContain('/work/small-new.md')
+
+    // At the cap a tail merge would take a repeated, already discarded path as new and evict one
+    // the full scan keeps, so the chat is read from offset 0 and matches the full scan exactly.
+    await ensureChatIndexed(row('at-cap', 100, { message_count: total }), 'local')
+    const capped = Object.values(ownerIndex('local').snapshot.chats).find(chat => chat.sessionId === 'at-cap')!
+    expect(capped.items).toHaveLength(MAX_ITEMS_PER_CHAT)
+    const before = capped.items.map(item => item.value).sort()
+
+    transcripts['at-cap']!.push({ content: 'MEDIA:/work/file-0.md', id: total + 1, role: 'assistant', timestamp: 900 })
+    getSessionMessages.mockClear()
+    await ensureChatIndexed(row('at-cap', 200, { message_count: total + 1 }), 'local')
+    expect(getSessionMessages.mock.calls.map(call => call[2]?.offset)).toEqual([0, page])
+    expect(Object.values(ownerIndex('local').snapshot.chats).find(chat => chat.sessionId === 'at-cap')!.items.map(item => item.value).sort()).toEqual(before)
   })
 
   it('reconciles a quiet long chat from offset 0 on Library refresh after an earlier edit and single append across reopen (#173596)', async () => {

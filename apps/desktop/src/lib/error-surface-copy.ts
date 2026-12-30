@@ -74,6 +74,19 @@ export function errorCardText(
   thread: Translations['assistant']['thread'],
   surface: ErrorSurface | null | undefined
 ): ErrorCardText {
+  const card = failureCardText(thread, surface)
+
+  // The backend's way forward for this limit (models with room, a higher limit) follows
+  // whichever body the reset time picked, so losing that time after a tool ran keeps it.
+  return surface?.code === 'rate_limit' && surface.message
+    ? { ...card, body: `${card.body}\n\n${surface.message}` }
+    : card
+}
+
+function failureCardText(
+  thread: Translations['assistant']['thread'],
+  surface: ErrorSurface | null | undefined
+): ErrorCardText {
   const provider = errorProviderName(thread, surface)
   const model = errorModelName(surface)
 

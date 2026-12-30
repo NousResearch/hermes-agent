@@ -177,6 +177,14 @@ class TestRefusalCopy:
         assert anon_auth.parse_welcome_refusal({"reason": "nope"}) is None
         assert anon_auth.parse_welcome_refusal("not a dict") is None
 
+    @pytest.mark.parametrize("hint,seconds", [
+        (158, 158), ("158", 158), (158.9, 158), (30 * 86400, 30 * 86400), (-5, 0), (None, 0), ("soon", 0),
+        (float("inf"), 0), (float("nan"), 0), ("1e999", 0), (10**400, 0), (1e300, 0), ({"Retry-After": "835"}, 0)])
+    def test_an_unusable_wait_leaves_the_rest_of_the_refusal(self, hint, seconds):
+        assert anon_auth.parse_welcome_refusal(
+            {"reason": "rate_limited", "retry_after": hint, "alternates": ["a/one:free"], "upgrade_url": "https://u"}
+        ) == {"reason": "rate_limited", "retry_after": seconds, "alternates": ["a/one:free"], "upgrade_url": "https://u"}
+
     def test_copy_names_the_served_model_and_the_sign_in(self):
         refusal = anon_auth.parse_welcome_refusal({"reason": "model_not_free", "alternates": ["nous/welcome"]})
         chat = anon_auth.welcome_refusal_copy(refusal, model="gpt-5", in_chat=True)

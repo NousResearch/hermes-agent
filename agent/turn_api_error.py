@@ -26,7 +26,7 @@ from agent.turn_overflow import recover_from_overflow
 from agent.turn_failure_copy import _NONRETRYABLE_LABELS
 from agent.turn_interrupt_exit import end_turn_on_interrupt, interruptible_backoff_sleep, is_interrupt_requested
 from agent.turn_recovery import (
-    compute_error_backoff, free_tier_cooldown_ends_turn,
+    compute_error_backoff, long_cooldown_ends_turn,
     log_api_error_attempt,
     max_retries_exhausted_result, nonretryable_client_error_result, recover_after_classification,
     recover_before_classification, route_classified_error, settle_delivered_partial,
@@ -364,6 +364,7 @@ def settle_unrecovered_error(
         and getattr(_retry, "reasoning_mandatory_retry_visit", None) == route_visit(agent)
     )
     _hook_declines_fallback = bool((getattr(classified, "error_context", None) or {}).get("hook_declines_fallback"))
+    reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
     is_client_error = (
         is_local_validation_error
         or shrink_spent
@@ -412,7 +413,6 @@ def settle_unrecovered_error(
             if agent._has_pending_fallback():
                 _label = _NONRETRYABLE_LABELS.get(classified.reason, f"Non-retryable error (HTTP {status_code})")
                 agent._buffer_diagnostic_status(f"⚠️ {_label} — trying fallback...")
-            reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
             if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
                 # Direct ``return _verdict("break")`` is load-bearing: the restart handler
                 # re-runs the pre-API preflight against the fallback's context window.
@@ -428,11 +428,23 @@ def settle_unrecovered_error(
             base_url=_base, model=_model, delivered=_delivered, current_turn_user_idx=current_turn_user_idx,
         ))
 
-    # An attended session on the free model does not sit through a long cooldown: end the attempt
+    # An attended session does not sit through a long free-model or fair-share cooldown: end the attempt
     # cycle now (fallback, else the reset time and the ways forward); the copy counts attempts made.
     attempts_made = min(retry_count, max_retries)
-    if is_rate_limited and retry_count < max_retries and free_tier_cooldown_ends_turn(agent, api_error, _base):
-        logger.info("%sFree-tier cooldown outlasts the attended wait — ending retries after attempt %s",
+    if is_rate_limited and retry_count < max_retries and long_cooldown_ends_turn(
+        agent, api_error, _base, reason=classified.reason, reset_at=reset_at,
+    ):
+        # Ending the cycle skips the wait and its interrupt check; a Stop or correction still wins over
+        # the failed result and the fallback.
+        if is_interrupt_requested(agent):
+            stopped = end_turn_on_interrupt(
+                agent, _retry, messages=messages, conversation_history=conversation_history,
+                api_call_count=api_call_count,
+                abort_message="Interrupt detected before ending retries, aborting.",
+                interrupt_text=f"Operation interrupted: rate limited (attempt {retry_count}/{max_retries}).",
+            )
+            return _verdict("break") if stopped is None else _verdict("return", stopped)
+        logger.info("%sCooldown outlasts the attended wait — ending retries after attempt %s",
                     agent.log_prefix, retry_count)
         retry_count = max_retries
     if retry_count >= max_retries:
@@ -446,7 +458,6 @@ def settle_unrecovered_error(
         if not _hook_declines_fallback:
             if agent._has_pending_fallback():
                 agent._buffer_diagnostic_status(f"⚠️ Max retries ({max_retries}) exhausted — trying fallback...")
-            reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
             if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
                 # Direct ``return _verdict("break")`` is load-bearing: the restart handler
                 # re-runs the pre-API preflight against the fallback's context window.

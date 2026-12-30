@@ -710,6 +710,25 @@ describe('error card layout (Error System Overhaul)', () => {
   })
 })
 
+describe('rate-limit guidance', () => {
+  it('names the models with room and links to the higher limit', async () => {
+    const upgrade = 'https://portal.example/upgrade'
+    const message = `Available now with /model: a/one:free, b/two:free.\n\nFor a higher limit: ${upgrade}`
+
+    render(
+      <Harness
+        assistant={failedMessage({ code: 'rate_limit', layer: 'provider', message, provider: 'nous', retryable: true })}
+      />
+    )
+
+    const card = await screen.findByRole('alert')
+
+    expect(card.textContent).toContain('a/one:free, b/two:free')
+    expect(screen.getByRole('link', { name: upgrade }).getAttribute('href')).toBe(upgrade)
+    expect(screen.getByRole('button', { name: en.assistant.thread.errorRetry })).toBeTruthy()
+  })
+})
+
 describe('scheduled retry at the usage-limit reset (#98852)', () => {
   const rateLimited = (resetsAt: number) =>
     failedMessage(

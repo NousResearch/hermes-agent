@@ -118,7 +118,8 @@ export interface ErrorSurface {
    *  new key. Absent from older backends. */
   providerMissing?: boolean
   /** Free-tier codes: the backend's own plain sentence for this failure (it
-   *  names the wait, the model, the way forward). Shown as the card body. */
+   *  names the wait, the model, the way forward). Shown as the card body.
+   *  rate_limit: the way forward only, shown after the card's own body. */
   message?: string
   /** Epoch seconds when the provider said its limit lifts (Retry-After header /
    *  `resets_at` body field on a 429). Rendered as "Limit resets at HH:mm" next

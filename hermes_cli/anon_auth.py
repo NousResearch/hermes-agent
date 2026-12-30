@@ -817,6 +817,7 @@ MODEL_SWITCH_HEADER = "x-nous-model-switch"
 WELCOME_REFUSAL_REASONS = frozenset(
     {"model_not_free", "feature_not_free", "at_capacity", "admission_closed", "rate_limited",
      "free_trial_used"})
+_MAX_REFUSAL_WAIT_S = 366 * 86400  # a longer ``retry_after`` is malformed, not a wait
 # Reasons that mean "not on this tier, ever": no retry helps, only a sign-in or another provider.
 WELCOME_TIER_GATE_REASONS = frozenset({"model_not_free", "feature_not_free"})
 # Gateway messages (lowercased substrings) for a request on the wrong host or a dark tier.
@@ -857,18 +858,18 @@ def parse_welcome_refusal(body: Any) -> Optional[dict[str, Any]]:
     """The structured welcome-tier refusal in a gateway 429 body, or None for any other shape.
 
     Returns ``{"reason", "retry_after", "alternates", "upgrade_url"}`` with ``retry_after`` an int
-    of whole seconds (0 when the gateway sent none) and ``alternates`` a list of model ids.
+    of whole seconds (0 when the gateway sent none or a malformed one) and ``alternates`` a list of model ids.
     """
     if not isinstance(body, dict):
         return None
     reason = body.get("reason")
     if not isinstance(reason, str) or reason not in WELCOME_REFUSAL_REASONS:
         return None
-    raw_retry = body.get("retry_after")
-    try:
-        retry_after = max(0, int(float(raw_retry))) if raw_retry not in (None, "") else 0
-    except (TypeError, ValueError):
-        retry_after = 0
+    try:  # a number only: the ``Retry-After`` header grammar (mapping, HTTP date) would outrank the real header
+        wait = float(body.get("retry_after"))
+    except (TypeError, ValueError, OverflowError):
+        wait = 0.0
+    retry_after = int(wait) if 0 < wait <= _MAX_REFUSAL_WAIT_S else 0
     raw_alternates = body.get("alternates")
     alternates = [str(a) for a in raw_alternates if isinstance(a, str) and a] if isinstance(raw_alternates, list) else []
     upgrade_url = body.get("upgrade_url")

@@ -193,6 +193,9 @@ def _with_limit_details(surface: dict, result: dict) -> dict:
         surface.update(code="free_plan_limit", org_id=plan.get("org_id"), billing_url=plan.get("billing_url"))
     if isinstance(resets_at := result.get("failure_resets_at"), (int, float)) and not isinstance(resets_at, bool):
         surface["resets_at"] = float(resets_at)
+    if surface["code"] == "rate_limit" and (guidance := str(result.get("failure_guidance") or "")):
+        # What works now and how to raise the limit: true whether or not the reset time survives.
+        surface["message"] = guidance
     return surface
 
 

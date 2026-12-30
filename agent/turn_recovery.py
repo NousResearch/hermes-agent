@@ -27,7 +27,7 @@ from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
 from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
 from agent.compaction.modes.native import is_native_compaction_rejection, native_compaction_enabled
 from agent.retry_utils import is_zai_coding_overload_error, zai_coding_overload_retry_ceiling
-from agent.error_classifier import CONTEXT_PRESSURE_REASONS, FailoverReason, _extract_status_code, classify_api_error
+from agent.error_classifier import CONTEXT_PRESSURE_REASONS, FailoverReason, _extract_error_body, _extract_status_code, classify_api_error
 from agent.error_surface import auth_kind
 from agent.message_sanitization import (
     _looks_like_corrupt_image_rejection, _looks_like_image_content_rejection, _messages_carry_images,
@@ -1311,7 +1311,7 @@ def max_retries_exhausted_result(
     agent._persist_session(messages, conversation_history)
     _billing_block = None
     _billing_unverified = False
-    _free_tier_kind = ""
+    _free_tier_kind = _guidance = ""
     if _is_billing:
         _billing_unverified = classified.billing_unverified
         _final_response = _billing_terminal_label(_final_summary, _billing_unverified)
@@ -1334,6 +1334,9 @@ def max_retries_exhausted_result(
             _free_tier_kind = _welcome_surface_kind(classified)
         elif _outage := _welcome_outage_copy(agent, base_url, classified):
             _final_response, _free_tier_kind = _outage, "outage"
+        else:
+            _guidance = _fair_share_copy(provider, api_error)
+            _final_response += _guidance
     if _is_thinking_timeout:
         # Thinking-timeout guidance overrides stream-drop guidance, which would wrongly
         # suggest splitting large file writes.
@@ -1355,6 +1358,8 @@ def max_retries_exhausted_result(
         "billing_unverified": _billing_unverified,
         # Present only for billing walls: (provider, billing_url, is_nous, message).
         "billing_block": _billing_block,
+        # The way forward on its own, for an error card that does not show ``final_response``.
+        "failure_guidance": _guidance.strip(),
     })
     # Retry-exhaustion after partial delivery (#119001): the text was already
     # shown, so keep it as the reply (marked failed) instead of an error-only
@@ -1535,20 +1540,45 @@ def compute_error_backoff(
     return wait_time
 
 
-def free_tier_cooldown_ends_turn(agent: Any, api_error: Exception, base_url: Any) -> bool:
-    """True when an attended session on the free model meets a cooldown longer than a person
-    sits through. The free tier's pause is service-wide: a 600 s retry met a second 429 while its
-    1069 s window ran, so the caller ends the attempt cycle now (fallback, or the reset time and
-    the sign-in / model doors). Every other provider, and every unattended run (cron, messaging,
-    ``hermes chat -q``), waits out its ``Retry-After``: a paid bucket reopens on time, and
-    ``fallback.min_switch_reset_seconds`` relies on that wait."""
+def long_cooldown_ends_turn(
+    agent: Any, api_error: Exception, base_url: Any, *,
+    reason: Optional[FailoverReason] = None, reset_at: Optional[float] = None,
+) -> bool:
+    """True when an attended session on the free model, or on a Nous model at its fair-share limit, meets
+    a cooldown longer than a person sits through: a 600 s retry met a second 429 while its 1069 s window
+    ran, so the caller ends the attempt cycle now (fallback, or the reset time and the ways forward).
+    Every other provider, and every unattended run (cron, messaging, ``hermes chat -q``), waits out its
+    ``Retry-After``: a paid bucket reopens on time, and ``fallback.min_switch_reset_seconds`` relies on
+    that wait, so it keeps a fair-share limit waiting too."""
+    from agent.fallback_cooldown import switch_deferred_by_reset
     from agent.retry_utils import LIVE_RETRY_WAIT_CAP_S, provider_retry_after_seconds
     from agent.session_source import is_attended
     from hermes_cli.anon_auth import on_free_model
-    if not (on_free_model(agent, base_url) and is_attended(agent)):
-        return False
     cooldown = provider_retry_after_seconds(api_error)
-    return cooldown is not None and cooldown > LIVE_RETRY_WAIT_CAP_S
+    if cooldown is None or cooldown <= LIVE_RETRY_WAIT_CAP_S or not is_attended(agent):
+        return False
+    return on_free_model(agent, base_url) or (
+        _fair_share_refusal(agent.provider, api_error) is not None
+        and not switch_deferred_by_reset(agent, reason, reset_at))
+
+
+def _fair_share_refusal(provider: Any, api_error: Exception) -> Optional[dict[str, Any]]:
+    """The Nous gateway's structured refusal: one model is at its limit, the account's others are not."""
+    from hermes_cli.anon_auth import parse_welcome_refusal
+    nous = provider in {"nous", "nous-portal", "nousresearch"}
+    refusal = parse_welcome_refusal(_extract_error_body(api_error)) if nous else None
+    return refusal if refusal and refusal["reason"] == "rate_limited" else None
+
+
+def _fair_share_copy(provider: Any, api_error: Exception) -> str:
+    """The models with room right now and the way to a higher limit, as the refusal named them."""
+    refusal = _fair_share_refusal(provider, api_error) or {}
+    lines = []
+    if alternates := refusal.get("alternates"):
+        lines.append(f"Available now with /model: {', '.join(alternates)}.")
+    if upgrade_url := refusal.get("upgrade_url"):
+        lines.append(f"For a higher limit: {upgrade_url}")
+    return "".join(f"\n\n{line}" for line in lines)
 
 
 def validate_response_shape(agent: Any, response: Any) -> tuple[bool, list[str]]:

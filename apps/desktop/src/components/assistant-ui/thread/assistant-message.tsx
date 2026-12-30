@@ -77,7 +77,7 @@ import {
   type UsageLimitSuggestion
 } from '@/lib/error-surface'
 import { errorCardText, errorProviderName } from '@/lib/error-surface-copy'
-import { openExternalLink } from '@/lib/external-link'
+import { LinkifiedText, openExternalLink } from '@/lib/external-link'
 import { triggerHaptic } from '@/lib/haptics'
 import {
   AudioLines,
@@ -1147,7 +1147,9 @@ const TurnErrorCard: FC<{ onDismiss?: () => void; surface?: ErrorSurface }> = ({
         <SquareAlertIcon className="aui-error-card-icon" />
         <div className="aui-error-card-text">
           <div className="aui-error-card-title">{title}</div>
-          <div className="aui-error-card-body">{body}</div>
+          <div className="aui-error-card-body">
+            <LinkifiedText className="whitespace-pre-line" explicitOnly pretty={false} text={body} />
+          </div>
         </div>
       </div>
       <div className="aui-error-card-row">

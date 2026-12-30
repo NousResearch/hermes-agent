@@ -157,7 +157,7 @@ The second command changes the number of saved output files per job. Use `hermes
 | Setting | Default | When to use it |
 |---|---|---|
 | `security.acked_advisories` | `[]` | IDs of notices already acknowledged. This records acknowledgment, not remediation. |
-| `security.protected_instruction_files` | `true` | Request approval for edits to protected instruction files through the file tools, and for terminal commands that write `AGENTS.md`, `CLAUDE.md`, `SOUL.md` or `.cursorrules` (a redirect, `tee`, `cp`/`mv`/`ln`, also into a directory, `sed -i`). The terminal prompt is an ordinary command approval: `--yolo`, a saved answer and `approvals.cron_mode: approve` cover it, and unattended runs refuse the command by default. |
+| `security.protected_instruction_files` | `true` | Request approval for edits to protected instruction files through the file tools, and for terminal commands that write `AGENTS.md`, `CLAUDE.md`, `SOUL.md` or `.cursorrules` (a redirect, `tee`, `cp`/`mv`/`ln`, also into a directory, `sed -i`, `curl -o`). The terminal prompt is an ordinary command approval: `--yolo`, a saved answer and `approvals.cron_mode: approve` cover it, and unattended runs refuse the command by default. |
 | `security.protected_instruction_extra_patterns` | `[]` | Additional basename globs for protected instruction files, for example `*.mdc`. |
 | `vault.bitwarden.binary_path` | `""` | Absolute path to `bw`. Empty searches `PATH`. |
 | `vault.onepassword.binary_path` | `""` | Absolute path to `op`. Empty searches `PATH`. |

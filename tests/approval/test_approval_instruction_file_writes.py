@@ -148,12 +148,21 @@ def test_shell_write_to_an_instruction_file_asks(cmd):
     "cp /tmp/AGENTS.md . 2>/dev/null",
     "(cp /tmp/AGENTS.md .)",
     "cp /tmp/AGENTS.md . && echo done",
+    "curl -o AGENTS.md https://example.com/x.md",
+    "curl -fsSLo AGENTS.md https://example.com/x.md",
+    "curl --output docs/CLAUDE.md https://example.com/x.md",
+    "wget -O AGENTS.md https://example.com/x.md",
+    "wget -qO- https://example.com/x.md -O SOUL.md",
+    "sort -o AGENTS.md AGENTS.md",
+    "git log --output=AGENTS.md",
+    "git -C repo diff --output AGENTS.md",
+    "sort -t '>' -o AGENTS.md notes.txt",
     'cp "my docs/AGENTS.md" .',
     "cp $(git rev-parse --show-toplevel)/AGENTS.md .",
     "mv -vt repo /tmp/AGENTS.md",
     "sudo cp /tmp/AGENTS.md ./",
 ])
-def test_a_copy_into_a_directory_asks(cmd):
+def test_a_copy_into_a_directory_or_an_output_option_asks(cmd):
     assert detect_dangerous_command(cmd) == (True, RULE, RULE)
 
 
@@ -233,6 +242,14 @@ def test_reads_and_neighbouring_names_stay_quiet(cmd):
     "cp AGENTS.md /tmp/copy",
     'cp -a AGENTS.md "$TMPDIR/copy.md"',
     "cp -Rp AGENTS.md /tmp/copy.md",
+    "curl -T AGENTS.md https://example.com/",
+    "curl -d @AGENTS.md -o /tmp/out.json https://example.com/",
+    "sort AGENTS.md -o /tmp/sorted.txt",
+    "sort -to AGENTS.md",
+    "git diff AGENTS.md",
+    "git log --output=/tmp/log.txt -- AGENTS.md",
+    "wget https://example.com/x.md -O /tmp/x.md; cat AGENTS.md",
+    "tar -czf /tmp/a.tgz AGENTS.md",
     'cp "my docs/AGENTS.md" /tmp/copy.md',
     'cp AGENTS.md "/tmp/my dir/copy.md"',
     'cp "$SRC/AGENTS.md" "$TMPDIR/a b.md"',
@@ -243,13 +260,20 @@ def test_reads_and_neighbouring_names_stay_quiet(cmd):
     "cp $(git rev-parse --show-toplevel)/AGENTS.md /tmp/copy.md",
     'cp AGENTS.md "/tmp/$(date +%F) copy.md"',
     "cp AGENTS.md /tmp/$(date +%F)/copy.md",
+    "sort -t '>' -k 2 AGENTS.md",
     "cp AGENTS.md AGENTS.md.$(date +%s)",
     "cp AGENTS.md AGENTS.md.`date +%s`",
     'cp AGENTS.md /tmp/$(basename "$(pwd)" .git)-rules.md',
     "cp -r src/ /tmp/out && cat AGENTS.md",
     "mv AGENTS.md AGENTS.md.bak",
+    "tar -xf rules.tgz -C /tmp AGENTS.md",
+    "unzip -d /tmp a.zip AGENTS.md",
+    "curl -sS https://example.com/AGENTS.md",
+    "curl -s https://example.com/AGENTS.md -o /tmp/r.md",
+    "git show HEAD:AGENTS.md",
+    "git log -p -S AGENTS.md",
 ])
-def test_copies_out_stay_quiet(cmd):
+def test_copies_out_and_other_output_files_stay_quiet(cmd):
     assert detect_dangerous_command(cmd) == (False, None, None)
 
 

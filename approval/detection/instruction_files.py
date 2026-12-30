@@ -2,9 +2,9 @@
 .cursorrules, in any directory).
 
 ``write_file`` and ``patch`` ask a person before changing one of these, because their text steers later
-sessions. A redirect, ``tee``, ``cp``/``mv``/``install``/``ln`` or an in-place ``sed``/``perl``/``ruby``
-edit reaches the same file from the terminal, so those spellings ask like a write to ``~/.bashrc``: an
-ordinary approval rule that ``--yolo``, a saved "always" answer and ``approvals.cron_mode: approve``
+sessions. A redirect, ``tee``, ``cp``/``mv``/``install``/``ln``, an in-place ``sed``/``perl``/``ruby`` edit or
+an output option (``curl -o``) reaches the same file from the terminal, so those spellings ask like a
+write to ``~/.bashrc``: an ordinary approval rule that ``--yolo``, a saved "always" answer and ``approvals.cron_mode: approve``
 cover. ``security.protected_instruction_files: false`` turns it off together with the file-tool gate.
 
 This is heuristic hardening of the in-process approval gate, not a security boundary.
@@ -13,6 +13,7 @@ import os
 import re
 from bisect import bisect_left
 
+from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operands
 from approval.detection.parser_budget import _scan_shell, charge
 from approval.detection.patterns import (
     INSTRUCTION_FILE_WRITE_DESCRIPTION, _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans, _shell_command_segment,
@@ -39,7 +40,7 @@ _DIRECTORY_RE = re.compile(
     r'(?:.*/)?\.{0,2}|(?:~[^/]*|\$\{?HOME\}?)(?:/\.hermes(?:/profiles/[^/]+)?)?'
     r'|\$\{?HERMES_HOME\}?(?:/profiles/[^/]+)?|\$\{?PWD\}?|\$\(pwd\)|`pwd`', re.IGNORECASE | re.DOTALL)
 _IN_PLACE_EDITORS = frozenset({"sed", "perl", "ruby"})
-_PROGRAMS = _COPY_TOOLS.keys() | _IN_PLACE_EDITORS | {"tee"}
+_PROGRAMS = _COPY_TOOLS.keys() | _IN_PLACE_EDITORS | OUTPUT_OPTION_TOOLS | {"tee"}
 # `-i`, `-i.bak`, `-pi`, `-ni`, `--in-place[=SUFFIX]`. Before the `i` only letters that take no value in
 # sed or perl, so `-Mstrict` and `-e'...i...'` are not in-place flags; `-I dir` differs by case.
 _IN_PLACE_FLAG_RE = re.compile(r'-[acdlnprsStTuUwWXzE0-9]*i|--in-place\b')
@@ -132,6 +133,8 @@ def _copy_targets(name: str, words: list[str]) -> list[str]:
 
 def _program_writes(name: str, args: list[str]) -> bool:
     """Whether program ``name`` writes an instruction file named in its own arguments."""
+    if name in OUTPUT_OPTION_TOOLS:  # redirections stay in: a quoted `sort -t '>'` separator looks the same here
+        return any(_is_instruction_file(path) for path, _ in output_operands(name, args))
     words = _without_redirections(args)
     if name in _COPY_TOOLS:
         return any(map(_is_instruction_file, _copy_targets(name, words)))

@@ -17,9 +17,11 @@ from __future__ import annotations
 
 import threading
 import time
+import types
 
 import pytest
 
+from agent.interrupt_scope import InterruptScope
 from hermes_cli import backend_retirement
 from tui_gateway import server
 
@@ -270,3 +272,124 @@ def test_stop_and_successor_claim_before_token_use_never_adopts_successor_token(
         assert session["inflight_turn"]["user"] == "second"
     finally:
         server._sessions.pop(sid, None)
+
+
+def test_stale_stop_cleanup_cannot_clear_successor_that_reaches_the_runner(monkeypatch):
+    """YANS311: A's Stop paused before its stale cleanup, B acquires, then A resumes.
+
+    The cleanup must be conditioned on A's own token/claim so it cannot clear B's
+    ``running``/``inflight_turn`` while leaving B's token behind; B's worker then reaches
+    the prompt runner normally.
+    """
+    sid = "stale-stop-cleanup"
+    token_a, claim_a = object(), InterruptScope()
+    token_b, claim_b = object(), InterruptScope()
+    inflight_a = {"assistant": "", "user": "first", "streaming": True, "started_at": 1.0, "updated_at": 1.0}
+    inflight_b = {"assistant": "", "user": "second", "streaming": True, "started_at": 2.0, "updated_at": 2.0}
+    session = _stop_session(
+        sid, running=True, _turn_token=token_a, _turn_claim=claim_a, inflight_turn=inflight_a,
+        _turn_cancel_requested=False, agent=types.SimpleNamespace())
+    monkeypatch.setattr(server, "_session_uses_compute_host", lambda *a: False)
+    monkeypatch.setattr(server, "_clear_pending", lambda *a: None)
+    stop_entered, stop_release = threading.Event(), threading.Event()
+
+    def blocking_hook(name, **_kwargs):
+        if name == "agent_loop_stopped":
+            stop_entered.set()
+            assert stop_release.wait(10)
+
+    import hermes_cli.plugins as plugins
+    monkeypatch.setattr(plugins, "invoke_hook", blocking_hook)
+    stop_thread = threading.Thread(
+        target=lambda: server._interrupt_session_turn(sid, session), daemon=True)
+    try:
+        stop_thread.start()
+        assert stop_entered.wait(10)  # A's Stop is latched and about to run its cleanup
+        # Turn B acquires the session while A's Stop cleanup is paused.
+        with session["history_lock"]:
+            session.update(
+                running=True, _turn_token=token_b, _turn_claim=claim_b,
+                inflight_turn=inflight_b, _turn_cancel_requested=False,
+            )
+        stop_release.set()
+        stop_thread.join(10)
+        assert not stop_thread.is_alive()
+
+        # A's stale cleanup left B's ownership and state intact.
+        assert session["running"] is True
+        assert session["_turn_token"] is token_b
+        assert session["_turn_claim"] is claim_b
+        assert session["inflight_turn"] is inflight_b
+
+        # B's worker passes the post-build gate and reaches the prompt runner.
+        runners = []
+        monkeypatch.setattr(server, "_wait_agent_for_prompt", lambda *a, **k: None)
+        monkeypatch.setattr(server, "_run_prompt_submit",
+                            lambda rid, sid_, sess, text, **kwargs: runners.append(text))
+        server._run_after_agent_ready("r-b", sid, session, "second", None, None, None, turn_token=token_b)
+        assert runners == ["second"]
+        assert session["running"] is True and session["inflight_turn"] is inflight_b
+    finally:
+        stop_release.set()
+        server._sessions.pop(sid, None)
+
+
+def _error_path_session(token, claim, inflight, **extra):
+    session = {
+        "history_lock": threading.Lock(), "running": True, "history": [], "session_key": "s",
+        "agent": types.SimpleNamespace(), "agent_error": None, "cols": 80,
+        "_turn_token": token, "_turn_claim": claim, "inflight_turn": inflight,
+        "_turn_cancel_requested": False, "last_active": 0.0,
+    }
+    session.update(extra)
+    return session
+
+
+@pytest.mark.parametrize("path", ["build-failure", "timeout"])
+def test_worker_error_path_does_not_overwrite_successor_claiming_before_terminal_write(monkeypatch, path):
+    """YANS311: the build-failure and timeout terminal paths validate ownership and mutate
+    running/in-flight in one critical section.
+
+    A successor claims in the gap between the wait returning and the terminal write: the old
+    code passed the separate token check and then overwrote B's running/in-flight. Here the
+    terminator validates the token again inside its locked transition and writes nothing.
+    """
+    token_a, token_b = object(), object()
+    claim_a, claim_b = InterruptScope(), InterruptScope()
+    inflight_a = {"assistant": "", "user": "first", "streaming": True, "started_at": 1.0, "updated_at": 1.0}
+    inflight_b = {"assistant": "", "user": "second", "streaming": True, "started_at": 2.0, "updated_at": 2.0}
+    ready = threading.Event()
+
+    if path == "build-failure":
+        session = _error_path_session(
+            token_a, claim_a, inflight_a, agent_ready=ready, agent_error="agent build died")
+        session["_agent_build_thread"] = types.SimpleNamespace(is_alive=lambda: False)
+    else:
+        session = _error_path_session(token_a, claim_a, inflight_a, agent_ready=ready)
+        monkeypatch.setattr(server, "_agent_build_wait_cap", lambda: 0.01)
+    monkeypatch.setattr(server, "_AGENT_BUILD_WAIT_SLICE", 0.01)
+
+    emitted = []
+    real_terminal = server._emit_terminal_turn_error
+
+    def claim_b_then_terminal(*args, **kwargs):
+        # B claims after the pre-check and before the terminal state transition.
+        with session["history_lock"]:
+            session.update(
+                running=True, _turn_token=token_b, _turn_claim=claim_b,
+                inflight_turn=inflight_b, _turn_cancel_requested=False,
+            )
+        return real_terminal(*args, **kwargs)
+
+    monkeypatch.setattr(server, "_emit", lambda *a, **k: emitted.append(a))
+    monkeypatch.setattr(server, "_emit_terminal_turn_error", claim_b_then_terminal)
+    try:
+        server._run_after_agent_ready("r", "s", session, "first", None, None, None, turn_token=token_a)
+        assert emitted == []
+        assert session["running"] is True
+        assert session["_turn_token"] is token_b
+        assert session["_turn_claim"] is claim_b
+        assert session["inflight_turn"] is inflight_b
+        assert "error" not in session["inflight_turn"]
+    finally:
+        ready.set()

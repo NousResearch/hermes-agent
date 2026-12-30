@@ -411,3 +411,91 @@ def test_host_builds_the_session_agent_with_the_frame_login(monkeypatch):
     assert captured["auth_user_id"] == "basic:alice"
     assert session["auth_user_id"] == "basic:alice"
     assert server._session_auth_user_id(session) == "basic:alice"
+
+
+def test_isolated_stop_after_frame_before_dispatch_cancels_without_submitting(turn_env, monkeypatch):
+    """andrexibiza P2: a Stop after the turn frame is built but before dispatch commits wins.
+
+    The admission is released locally and the fake supervisor never sees submit_turn.
+    """
+    sid = "iso-stop-frame"
+    session = _session(None)
+    monkeypatch.setitem(server._sessions, sid, session)
+    calls = []
+
+    class _Supervisor:
+        def submit_turn(self, frame, *, on_complete=None):
+            calls.append(("submit", frame["request_id"]))
+            return frame["request_id"]
+
+        def interrupt(self, sid_, *, request_id=None):
+            calls.append(("interrupt", sid_, request_id))
+
+    fake = _Supervisor()
+    real_build = server._compute_host_turn_frame
+    stop_result = {}
+
+    def build_then_stop(*args, **kwargs):
+        frame = real_build(*args, **kwargs)
+        stop_result["response"] = server._methods["session.interrupt"]("stop-frame", {"session_id": sid})
+        return frame
+
+    monkeypatch.setattr(server, "_session_uses_compute_host", lambda *a: True)
+    monkeypatch.setattr(server, "_get_compute_host_supervisor", lambda cfg=None: fake)
+    monkeypatch.setattr(server, "_compute_host_turn_frame", build_then_stop)
+    monkeypatch.setattr(server, "_persist_session_row_for_submit", lambda *a: pytest.fail("ran inline"))
+    try:
+        response = server._methods["prompt.submit"]("p", {"session_id": sid, "text": "hi"})
+        assert stop_result["response"]["result"]["status"] == "interrupted"
+        assert calls == []  # Stop won before dispatch: no submission and no child interrupt
+        assert response["result"]["status"] == "cancelled"
+        assert session["running"] is False
+        assert session.get("inflight_turn") is None
+        assert not session.get("_compute_host_turn_id")
+        assert "_turn_claim" not in session and "_turn_token" not in session
+    finally:
+        server._sessions.pop(sid, None)
+
+
+def test_isolated_stop_after_dispatch_token_orders_interrupt_after_submission(turn_env, monkeypatch):
+    """andrexibiza P2: a Stop after the dispatch token is installed is ordered after the
+    supervisor submission, so the child observes turn.start and then the interrupt."""
+    sid = "iso-stop-token"
+    session = _session(None)
+    monkeypatch.setitem(server._sessions, sid, session)
+    events = []
+
+    class _Supervisor:
+        def submit_turn(self, frame, *, on_complete=None):
+            events.append(("submit", frame["request_id"]))
+            return frame["request_id"]
+
+        def interrupt(self, sid_, *, request_id=None):
+            events.append(("interrupt", sid_, request_id))
+
+    fake = _Supervisor()
+    stop_result = {}
+
+    def supervisor_after_stop(cfg=None):
+        # Runs after _submit_prompt_to_compute_host installed the dispatch token and before
+        # supervisor.submit_turn sees the frame.
+        if "response" not in stop_result:
+            stop_result["response"] = server._methods["session.interrupt"]("stop-token", {"session_id": sid})
+        return fake
+
+    monkeypatch.setattr(server, "_session_uses_compute_host", lambda *a: True)
+    monkeypatch.setattr(server, "_get_compute_host_supervisor", supervisor_after_stop)
+    monkeypatch.setattr(server, "_persist_session_row_for_submit", lambda *a: pytest.fail("ran inline"))
+    try:
+        response = server._methods["prompt.submit"]("p", {"session_id": sid, "text": "hi"})
+        assert stop_result["response"]["result"] == {"status": "interrupted", "turn_isolation": True}
+        assert [kind for kind, *_ in events] == ["submit", "interrupt"]
+        assert events[0][1] == session["_compute_host_turn_id"]
+        assert events[1] == ("interrupt", sid, "interrupt-stop-token")
+        assert response["result"] == {"status": "streaming", "turn_isolation": True}
+        assert session["running"] is True
+        assert session["inflight_turn"]["user"] == "hi"
+        assert session.get("_compute_host_dispatch_pending") is None
+        assert session.get("_compute_host_pending_interrupt") is None
+    finally:
+        server._sessions.pop(sid, None)

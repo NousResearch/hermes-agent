@@ -344,7 +344,8 @@ def _on_compute_host_turn_done(rid: str, sid: str, session: dict, frame: dict, *
 def _submit_prompt_to_compute_host(
     rid: str, sid: str, session: dict, text: Any, image_paths: list[str] | None = None,
     queued_prompt_generation: int | None = None, display_kind: str | None = None,
-    display_metadata: dict | None = None, goal_reply=None, queued_batch: list[dict] | None = None) -> dict:
+    display_metadata: dict | None = None, goal_reply=None, queued_batch: list[dict] | None = None,
+    turn_token: Any = None, turn_claim: Any = None) -> dict:
     cfg = _load_dashboard_process_isolation_config()
     frame = _compute_host_turn_frame(rid, sid, session, text, image_paths=image_paths,
                                      queued_prompt_generation=queued_prompt_generation,
@@ -355,6 +356,7 @@ def _submit_prompt_to_compute_host(
     # dispatch lifetime token, installed before a fast child can send activity.
     turn_id = frame["turn_id"] = frame["request_id"] = uuid.uuid4().hex
     staged = {key: frame[key] for key in ("attached_images", "attached_media")} if image_paths is None else {}
+    cancelled = False
     with session["history_lock"]:
         # Pair the turn claim with _pop_session_by_id's close flag. Once claimed, close
         # sees the token and holds the lease through settlement.
@@ -363,12 +365,39 @@ def _submit_prompt_to_compute_host(
                 session["running"] = False
                 _clear_inflight_turn(session)  # ty: ignore[unresolved-reference]  # server globals
                 return _err(rid, 4001, "session closed")  # ty: ignore[unresolved-reference]  # server globals
-            session["_compute_host_turn_id"] = turn_id
-        session.pop("_compute_host_activity_ns", None)
-        # A fast rejection can re-drain the queue before submit_turn returns.
-        for key, paths in staged.items():
-            sent = set(paths)
-            session[key] = [p for p in session.get(key) or () if p not in sent]
+            if turn_token is not None and session.get("_turn_token") is not turn_token:
+                # A successor owns the session now: never submit this stale frame over its turn.
+                return _ok(rid, {"status": "cancelled"})  # ty: ignore[unresolved-reference]  # server globals
+            if turn_claim is not None and session.get("_turn_claim") is not turn_claim:
+                return _ok(rid, {"status": "cancelled"})  # ty: ignore[unresolved-reference]  # server globals
+            owner_claim = turn_claim if turn_claim is not None else session.get("_turn_claim")
+            stopped = bool(session.get("_turn_cancel_requested")) or (
+                owner_claim is not None and getattr(owner_claim, "reason", None) is not None)
+            if stopped:
+                # This is the ordering point: Stop landed before dispatch committed, so it wins —
+                # cancel the admission here without submitting anything to the supervisor.
+                session["running"] = False
+                session["last_active"] = time.time()
+                if owner_claim is not None and session.get("_turn_claim") is owner_claim:
+                    session.pop("_turn_claim", None)
+                if turn_token is not None and session.get("_turn_token") is turn_token:
+                    session.pop("_turn_token", None)
+                _clear_inflight_turn(session)  # ty: ignore[unresolved-reference]  # server globals
+                cancelled = True
+            else:
+                session["_compute_host_turn_id"] = turn_id
+                # Committed dispatch marker: a Stop arriving before submit_turn() returns defers its
+                # interrupt (session_lifecycle._interrupt_session_turn) so the child sees turn.start
+                # first and then observes the interrupt.
+                session["_compute_host_dispatch_pending"] = turn_id
+        if not cancelled:
+            session.pop("_compute_host_activity_ns", None)
+            # A fast rejection can re-drain the queue before submit_turn returns.
+            for key, paths in staged.items():
+                sent = set(paths)
+                session[key] = [p for p in session.get(key) or () if p not in sent]
+    if cancelled:
+        return _ok(rid, {"status": "cancelled"})  # ty: ignore[unresolved-reference]  # server globals
 
     def _complete(done: dict) -> None:
         # submit_turn reports a synchronous pipe failure via the callback before re-raising;
@@ -381,8 +410,9 @@ def _submit_prompt_to_compute_host(
                 session.pop("_compute_host_activity_ns", None)
             _on_compute_host_turn_done(rid, sid, session, done, sent_switch=frame["pending_model_switch"],
                                        queued_batch=queued_batch, staged=staged)
+    supervisor = _get_compute_host_supervisor(cfg)
     try:
-        _get_compute_host_supervisor(cfg).submit_turn(frame, on_complete=_complete)
+        supervisor.submit_turn(frame, on_complete=_complete)
     except Exception as exc:
         with session["history_lock"]:
             if session.get("_compute_host_turn_id") == turn_id:
@@ -390,7 +420,25 @@ def _submit_prompt_to_compute_host(
                 session.pop("_compute_host_activity_ns", None)
                 for key, paths in staged.items():
                     session[key] = paths + list(session.get(key) or ())
+            if session.get("_compute_host_dispatch_pending") == turn_id:
+                session.pop("_compute_host_dispatch_pending", None)
+            pending = session.get("_compute_host_pending_interrupt")
+            if isinstance(pending, dict) and pending.get("turn_id") == turn_id:
+                session.pop("_compute_host_pending_interrupt", None)
         return _err(rid, 5019, f"compute-host dispatch failed: {exc}")
+    with session["history_lock"]:
+        if session.get("_compute_host_dispatch_pending") == turn_id:
+            session.pop("_compute_host_dispatch_pending", None)
+        pending = session.get("_compute_host_pending_interrupt")
+        deferred_request_id = None
+        if isinstance(pending, dict) and pending.get("turn_id") == turn_id:
+            session.pop("_compute_host_pending_interrupt", None)
+            deferred_request_id = pending.get("request_id")
+    if deferred_request_id is not None:
+        # Stop committed after the dispatch token but before submit_turn returned; the turn.start
+        # frame is already on the pipe, so this interrupt follows it and the child observes both.
+        with contextlib.suppress(Exception):
+            supervisor.interrupt(sid, request_id=deferred_request_id or None)
     with session["history_lock"]:
         closed_during_dispatch = session.get("_closing") and not session.get("_compute_host_active")
         session["_compute_host_active"] = True

@@ -749,10 +749,15 @@ def _inflight_snapshot(session: dict) -> dict | None:
 
 
 def _emit_terminal_turn_error(
-    sid: str, session: dict, error: Any, error_surface: Optional[dict] = None, *, retire_marker: bool = True) -> None:
+    sid: str, session: dict, error: Any, error_surface: Optional[dict] = None, *, retire_marker: bool = True,
+    turn_token: Any = None, clear_running: bool = False) -> bool:
     """Close a failed turn with the same ``status: "error"`` ``message.complete`` frame as the returned-error path,
     retaining the turn so a client that missed the frame recovers it from ``session.resume``'s ``inflight``.
-    ``error_surface`` ({layer, code, retryable}) is classified from an exception if absent."""
+    ``error_surface`` ({layer, code, retryable}) is classified from an exception if absent.
+
+    ``turn_token``/``clear_running``: when given, the ownership check and the whole failed-turn transition
+    (retained snapshot + clearing ``running``) happen in one ``history_lock`` critical section; a successor
+    that claimed the session returns False and is never written over."""
     agent = session.get("agent")
     if error_surface is None and isinstance(error, BaseException):
         with contextlib.suppress(Exception):
@@ -761,7 +766,14 @@ def _emit_terminal_turn_error(
                 error, provider=str(getattr(agent, "provider", "") or ""), model=str(getattr(agent, "model", "") or ""),
                 api_key=getattr(agent, "api_key", None))
     with session["history_lock"]:
+        if turn_token is not None and session.get("_turn_token") is not turn_token:
+            return False
         _fail_inflight_turn(session, error, error_surface=error_surface)
+        if clear_running:
+            session["running"] = False
+            session["last_active"] = time.time()
+        if retire_marker:
+            _retire_turn_marker(session)
         turn = session.get("inflight_turn") or {}
         message, partial = str(turn.get("error") or "turn failed"), str(turn.get("assistant") or "")
         cols = int(session.get("cols", 80))
@@ -772,9 +784,8 @@ def _emit_terminal_turn_error(
     payload = {"text": text, "usage": _get_usage(agent) if agent is not None else {}, "status": "error",
                "error": message, "recoverable": True, **({"error_surface": error_surface} if error_surface else {}),
                **({"partial": True} if partial else {}), **({"rendered": rendered} if rendered else {})}
-    if retire_marker:
-        _retire_turn_marker(session)
     _emit("message.complete", sid, payload)
+    return True
 
 
 def _restore_agent_history_after_turn_error(session: dict, agent) -> bool:

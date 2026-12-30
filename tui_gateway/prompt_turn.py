@@ -1466,16 +1466,20 @@ def _run_prompt_submit(
                 # A stale interim closure must not fire during a later turn.
                 st.agent.interim_assistant_callback = None
                 with session["history_lock"]:
-                    session["running"] = False
-                    if claim is not None and session.get("_turn_claim") is claim:
-                        session.pop("_turn_claim")
-                    session["last_active"] = time.time()
-                    session.pop("_turn_user_input", None)  # per turn: never leaks into the next one
-                    if not st.error_retained:
-                        _clear_inflight_turn(session)
-                    _release_hosted_room_turn_slot(session)
-                    if session.get(SESSION_KEY) is segments:
-                        session.pop(SESSION_KEY)
+                    # A stopped turn's worker can finish after a successor claimed the session;
+                    # only the claim that still owns it may release running/in-flight/state.
+                    owns_turn = claim is None or session.get("_turn_claim") is claim
+                    if owns_turn:
+                        session["running"] = False
+                        if claim is not None and session.get("_turn_claim") is claim:
+                            session.pop("_turn_claim")
+                        session["last_active"] = time.time()
+                        session.pop("_turn_user_input", None)  # per turn: never leaks into the next one
+                        if not st.error_retained:
+                            _clear_inflight_turn(session)
+                        _release_hosted_room_turn_slot(session)
+                        if session.get(SESSION_KEY) is segments:
+                            session.pop(SESSION_KEY)
                 # Closing bookend of "tui prompt accepted" — exactly one per accepted prompt.
                 # agent.session_id is re-read because compression may have rotated it (an
                 # accepted/finished pair whose id changed IS a rotation trace).
@@ -1490,14 +1494,15 @@ def _run_prompt_submit(
                     status, st.error_retained, time.monotonic() - _turn_started_monotonic,
                     st.error_detail)
                 # Backstop for turns that never reached a terminal frame.
-                if st.receipt_committed:
+                if st.receipt_committed and owns_turn:
                     _retire_turn_marker(session, st.marker_key)
                     with session["history_lock"]:
                         if session.get("_active_turn_marker_key") == st.marker_key:
                             session.pop("_active_turn_marker_key", None)
                         session.pop("_hosted_room_task", None)
-                session.pop("_auto_continue_scheduled", None)
-                _emit_settled_session_info(sid, session, st.agent)
+                if owns_turn:
+                    session.pop("_auto_continue_scheduled", None)
+                    _emit_settled_session_info(sid, session, st.agent)
             finally:
                 _post_turn_housekeeping(sid, session, st)
         return st.result, goal_followup

@@ -922,13 +922,29 @@ def _interrupt_session_turn(
         # `_compute_host_active`: HostSupervisor.interrupt() calls start(), so a lazy session would spawn a child to interrupt.
         if should_interrupt or session.get("_compute_host_active"):
             # A generation refusal can race the pipe write. Don't replay the stopped batch in its callback.
+            send_interrupt = False
             with session["history_lock"]:
                 session["_turn_cancel_requested"] = True
-            _get_compute_host_supervisor().interrupt(sid, request_id=request_id)
+                pending_turn_id = session.get("_compute_host_dispatch_pending")
+                has_committed_turn = bool(session.get("_compute_host_turn_id"))
+                admission_only = session.get("_turn_token") is not None and not has_committed_turn
+                if pending_turn_id is not None:
+                    # Dispatch committed (token installed) but the supervisor call has not returned yet:
+                    # defer the interrupt so _submit_prompt_to_compute_host sends it AFTER turn.start and
+                    # the child observes it, instead of racing ahead of the submission.
+                    session["_compute_host_pending_interrupt"] = {
+                        "turn_id": pending_turn_id, "request_id": request_id}
+                elif not admission_only and (session.get("_compute_host_active") or has_committed_turn):
+                    # The child owns (or last owned) a turn; forward the interrupt as before.
+                    send_interrupt = True
+                # Otherwise this is an admission Stop before dispatch committed: _submit_prompt_to_compute_host
+                # sees the cancelled claim/flag and drops the admission without submitting or spawning a host.
+            if send_interrupt:
+                _get_compute_host_supervisor().interrupt(sid, request_id=request_id)
     else:
         run_thread_alive = (rt := session.get("_run_thread")) is not None and rt.is_alive()
     with _turn_stop_latch(session) as claim:
-        pass
+        stopped_token = session.get("_turn_token")
     if should_interrupt:
         # Sibling of gateway/run_agent_cache.py::_interrupt_and_clear_session: a user-initiated stop of a
         # live TUI/desktop turn is the same "loop is gone" event for plugins holding per-turn external
@@ -951,9 +967,17 @@ def _interrupt_session_turn(
             request_hard_interrupt(session.get("agent"))
         if not run_thread_alive and not compressing:
             with session["history_lock"]:
-                # Only a stuck flag is freed: a held claim token means its claimant is still on the way to
-                # its gate (a synthesized turn registers no run thread before its worker), and it releases.
-                if session.get("running") and session.get("_turn_claim") is None:
+                # Free only a stuck flag that still belongs to the turn this Stop observed. A held claim
+                # without a submit token (a synthesized turn) releases itself at its gate; a prompt.submit
+                # claim carries a token and can be freed before publication. Token+claim conditioning means
+                # a stale Stop resumed after a successor claimed cannot touch the successor's state.
+                same_turn = (
+                    session.get("running")
+                    and session.get("_turn_claim") is claim
+                    and session.get("_turn_token") is stopped_token
+                    and (claim is None or stopped_token is not None)
+                )
+                if same_turn:
                     session["running"] = False
                     _clear_inflight_turn(session)
     # Sibling of the #102895 finalize-path fix above: an explicit /stop (or the WS-orphan reaper's

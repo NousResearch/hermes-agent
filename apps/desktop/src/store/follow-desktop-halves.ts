@@ -1,6 +1,7 @@
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import { $pluginRecords } from '@/contrib/plugins-store'
+import { refreshPluginPages } from '@/contrib/refresh-plugin-pages'
 import { translateNow } from '@/i18n'
 import type { AgentPluginRow, GatewayRequest } from '@/store/agent-plugins'
 import { notify } from '@/store/notifications'
@@ -95,9 +96,6 @@ export async function followDesktopHalves(
   }
 
   if (updated) {
-    // Loaded on use: the loader's module graph is the app's plugin host, not this list's.
-    const { resyncDiskPlugins } = await import('@/contrib/runtime-loader')
-
-    await resyncDiskPlugins()
+    await refreshPluginPages()
   }
 }

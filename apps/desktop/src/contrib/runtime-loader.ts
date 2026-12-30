@@ -67,6 +67,7 @@ import {
   savedPluginChoice,
   savePluginChoice
 } from './plugins-store'
+import { hasDraft, untilNoDraft } from './refresh-plugin-pages'
 import { staticPluginId } from './static-plugin-id'
 
 interface LoadOptions {
@@ -1461,7 +1462,7 @@ export async function resyncDiskPlugins(): Promise<void> {
   const touched = new Set((await desktop.reconcileDesktopPlugins().catch(() => [])) ?? [])
 
   for (const record of disk.values()) {
-    if (!touched.has(parentDir(record.file)) && !(await hasNewCopy(desktop, record))) {
+    if (!record.unsettled && !touched.has(parentDir(record.file)) && !(await hasNewCopy(desktop, record))) {
       continue
     }
 
@@ -1870,11 +1871,15 @@ export function watchRuntimePlugins(): void {
       }
 
       if (record.watchId === id) {
-        void loadDiskPlugin(record).then(readable => {
-          if (!readable) {
+        const load = async () => {
+          if (!(await loadDiskPlugin(record))) {
             void scanDiskPlugins()
           }
-        })
+        }
+
+        // An installed package's copy changes by an update, maybe one another window took over: this window's
+        // drafts come first. Whoever saves a file of their own sees it at once.
+        void (record.packageName && !record.sourceFile && hasDraft() ? untilNoDraft().then(load) : load())
 
         return
       }

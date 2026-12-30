@@ -3,12 +3,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { $pluginRecords, setPluginEnabled } from './plugins-store'
 import { refreshPluginPages } from './refresh-plugin-pages'
-import { discoverRuntimePlugins } from './runtime-loader'
+import { discoverRuntimePlugins, watchRuntimePlugins } from './runtime-loader'
 import { routeBlobImportsToDataUrls } from './runtime-loader.test-helpers'
 
 const root = '/local/.hermes/desktop-plugins'
 const loads: string[] = []
 const reconcile = vi.fn<() => Promise<string[]>>()
+let fileChanged: (change: { id: string }) => void
 let disk: Record<string, Record<string, string>>
 let restore: () => void
 
@@ -25,7 +26,7 @@ beforeEach(async () => {
   $pluginRecords.set({})
   ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
     desktopPluginsRoot: async () => root,
-    onPreviewFileChanged: vi.fn(),
+    onPreviewFileChanged: (listener: typeof fileChanged) => (fileChanged = listener),
     readDir: async (dir: string) => ({
       entries: (dir === root ? Object.keys(disk) : Object.keys(disk[dir.split('/').at(-1)!] ?? {})).map(name => ({
         isDirectory: dir === root,
@@ -36,8 +37,10 @@ beforeEach(async () => {
     readFileText: async (file: string) => ({ text: disk[file.split('/').at(-2)!][file.split('/').at(-1)!] }),
     reconcileDesktopPlugins: reconcile,
     stopPreviewFileWatch: async () => true,
-    watchPreviewFile: async () => ({ id: 'w' })
+    watchDirectory: async () => ({ id: 'root' }),
+    watchPreviewFile: async (file: string) => ({ id: file })
   }
+  watchRuntimePlugins()
   await discoverRuntimePlugins()
   await setPluginEnabled('board', true)
   await setPluginEnabled('other', true)
@@ -68,18 +71,32 @@ it('takes over the updated page only, also when another window made the copy', a
   expect(loads).toEqual(['board 2', 'board 3'])
 })
 
-it('waits while somebody has text in a plugin page', async () => {
+it('waits for a draft wherever it is, also when another window already made the copy', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout'] })
-  document.body.innerHTML = '<div data-plugin-page><textarea>half a sentence</textarea></div>'
+  // A plugin's dialog: drawn outside its page, and the person has clicked elsewhere since.
+  document.body.innerHTML = '<div role="dialog"><textarea></textarea></div>'
+  const field = document.querySelector('textarea')!
+  field.value = 'half a sentence'
+  field.dispatchEvent(new Event('input', { bubbles: true }))
   disk.board = copy('board', 2)
-  reconcile.mockClear()
+  reconcile.mockReset()
   reconcile.mockResolvedValue([])
+  fileChanged({ id: `${root}/board/plugin.js` })
   const done = refreshPluginPages()
   await vi.advanceTimersByTimeAsync(60_000)
   expect(reconcile).not.toHaveBeenCalled()
+  expect(loads).toEqual([])
 
-  document.querySelector('textarea')!.value = ''
+  field.value = ''
   await vi.advanceTimersByTimeAsync(2_000)
   await done
+  expect(loads).toEqual(['board 2'])
+})
+
+it('does not wait for text nobody typed', async () => {
+  document.body.innerHTML = '<div data-plugin-page><textarea>saved settings</textarea></div>'
+  disk.board = copy('board', 2)
+  reconcile.mockResolvedValue([])
+  await refreshPluginPages()
   expect(loads).toEqual(['board 2'])
 })

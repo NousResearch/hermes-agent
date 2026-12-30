@@ -21,6 +21,8 @@ def _enabled(monkeypatch):
     f"HTTP_AUTHORIZATION='Basic {SECRET}'",
     f"see authorization = Token {SECRET} in the log",
     "authorization=Basic " + "dXNlcjpw" + "YXNz",
+    f"authorization=Bot 8172635495:{SECRET}AbCdEfGhIjKlMnOp",
+    f"see token=Bot 8172635495:{SECRET}AbCdEfGhIjKlMnOp here",
     f"API_TOKEN=Bearer {SECRET}",
     f'api_token="Bearer {SECRET}"',
 ])
@@ -44,6 +46,9 @@ def test_an_authorization_assignment_keeps_its_scheme_word():
     'Authorization = "Bearer ..."',
     "the authorization = basic or digest",
     "authorization = basic authentication",
+    "authorization = Basic Authentication",
+    "authorization=Bearer accessToken",
+    "auth = basic myAccessTokenName",
     "auth = OAuth 2.0 flow",
     "token = token + char",
     "const isAuth = token === expected;",

@@ -223,6 +223,13 @@ def kimi_supported_efforts(model: Optional[str]) -> tuple[str, ...]:
     return KIMI_K3_EFFORTS if _KIMI_K3_SLUG_RE.search(m) else KIMI_K2_EFFORTS
 
 
+def grok_accepts_disable(model: Optional[str]) -> bool:
+    """Grok 4.3 is the only Grok family that accepts ``none``; it reasons by default when the field is omitted.
+    Shared by the main Responses transport and auxiliary calls."""
+    bare = (model or "").strip().lower().rsplit("/", 1)[-1]
+    return bare == "grok-4.3" or bare.startswith("grok-4.3-")
+
+
 def clamp_effort(
     effort: Optional[str], supported: Optional[Sequence[str]], overrides: Optional[dict[str, str]] = None,
 ) -> Optional[str]:

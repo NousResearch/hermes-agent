@@ -1322,7 +1322,7 @@ def _responses_fields_from_extra_body(extra_body: Any, model: str, host: str, ro
     if isinstance(reasoning_cfg, dict):
         # Shared per-model vocabulary with the main transport ("minimal"/"ultra" clamp to a listed level; ``()`` = no
         # ``reasoning`` field at all, #76255); ``enabled: False`` is ``effort: none`` where listed (#75227).
-        from agent.reasoning_effort import clamp_effort
+        from agent.reasoning_effort import clamp_effort, grok_accepts_disable
         from agent.transports.codex import _codex_efforts_for_route
         supported = _codex_efforts_for_route(model, host, is_codex_backend=route.is_codex_backend)
         if supported and reasoning_cfg.get("enabled") is not False:
@@ -1330,7 +1330,7 @@ def _responses_fields_from_extra_body(extra_body: Any, model: str, host: str, ro
             effort = clamp_effort(reasoning_cfg.get("effort") or "medium", supported)
             fields["reasoning"] = {"effort": effort, "summary": "auto"}
             fields["include"] = ["reasoning.encrypted_content"]
-        elif "none" in supported and not is_xai:
+        elif grok_accepts_disable(model) if is_xai else "none" in supported:
             fields["reasoning"] = {"effort": "none"}
     return fields
 

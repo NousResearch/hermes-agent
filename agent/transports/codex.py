@@ -17,7 +17,7 @@ from agent.reasoning_effort import (
     is_gpt63_astra_model, route_supports_persistent_reasoning,
     # Same declared vocabulary + shared clamp as the main Codex transport (agent.reasoning_effort):
     # per-model — "max" availability varies; "minimal"/"ultra" clamp to a listed level.
-    codex_supported_efforts,
+    codex_supported_efforts, grok_accepts_disable,
 )
 from agent.message_metadata import data_use_requirement
 from agent.transports.base import ProviderTransport
@@ -402,6 +402,11 @@ def _resolve_reasoning(model: str, params: dict[str, Any]) -> tuple[Any, bool]:
             model, base_url, is_codex_backend=is_codex_backend)
         if not supported:
             return None, False
+    if params.get("is_xai_responses", False):
+        # A bare ``{"effort": "none"}`` (batch_runner) is a disable too, never a request for ``low``.
+        reasoning_enabled = reasoning_enabled and reasoning_effort != "none"
+        if grok_accepts_disable(model):
+            supported = ("none", *supported)
     if not reasoning_enabled:
         has_none = any(str(level).strip().lower() == "none" for level in supported)
         if not has_none and model not in _UNPROJECTABLE_DISABLE_WARNED:
@@ -814,8 +819,9 @@ def _reasoning_fields(
         else:
             fields["reasoning"] = {"effort": effort, "summary": "auto", **({"context": "all_turns"} if all_turns else {})}
             fields["include"] = include
-    elif not profile_reasoning and not is_xai_responses:
-        fields["include"] = []
+    elif not profile_reasoning:
+        if not is_xai_responses:
+            fields["include"] = []
         if effort == "none":
             fields["reasoning"] = {"effort": "none"}
     return fields

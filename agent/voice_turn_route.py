@@ -282,6 +282,9 @@ def _lowest_effort(agent: Any) -> Optional[str]:
         from agent.codex_responses_adapter import classify_responses_route
         from agent.transports.codex import _resolve_reasoning
         route = classify_responses_route(agent)
+        if route.is_xai_responses:  # there ``_resolve_reasoning`` reads the probe below as a disable
+            from agent.reasoning_effort import XAI_LEGACY_EFFORTS, grok_accepts_disable
+            return None if grok_accepts_disable(agent.model) else XAI_LEGACY_EFFORTS[0]
         # An enabled "none" clamps to "none" where the route has it, else to its weakest level
         # (None: the route takes no reasoning field at all).
         effort, _ = _resolve_reasoning(agent.model, {

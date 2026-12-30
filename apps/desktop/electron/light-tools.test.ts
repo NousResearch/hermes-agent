@@ -339,6 +339,29 @@ it('announces its unpacked Git at once, and holds no agent for the download that
   expect((await retry).status).toBe('installed')
 })
 
+it('counts its Git as packed until it is announced, however slow the cleanup after it', async () => {
+  const packed = tar({ 'bin/bash.exe': 'bash', 'cmd/git.exe': 'git' })
+  const shipped = path.join(path.dirname(root), 'portable-git.sfx')
+  writeFileSync(shipped, packed)
+  const light = tools({ git: { ...pin(packed, 'https://example.test/git.tar.gz'), bundled: shipped } })
+  const cleaning = Promise.withResolvers<void>()
+  const cleaned = Promise.withResolvers<void>()
+  disk.hold = () => (existsSync(path.join(root, 'git-2.0.0')) ? (cleaning.resolve(), cleaned.promise) : undefined)
+
+  const unpacking = light.unpackBundled()
+  await cleaning.promise
+  // In place, but nobody was told: an agent granted now would find no shell.
+  expect(changed).not.toHaveBeenCalled()
+  expect(light.packedGit()).toMatchObject({ gaveUp: false })
+  const waiting = light.unpackBundled()
+
+  cleaned.resolve()
+  expect(await unpacking).toBe(true)
+  expect(await waiting).toBe(true)
+  expect(changed).toHaveBeenCalledOnce()
+  expect(light.packedGit()).toBeNull()
+})
+
 it('offers another try only once the last one has cleaned up, so the click counts', async () => {
   const light = tools()
   const cleaning = Promise.withResolvers<void>()

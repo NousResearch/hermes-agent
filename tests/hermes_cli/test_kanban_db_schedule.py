@@ -307,6 +307,11 @@ def test_require_offset_rejects_naive_midnight(kanban_home):
     with pytest.raises(ValueError, match="naive.*offset"):
         kbs.resolve_deadline(None, "2026-12-30T00:00:00", require_offset=True)
     assert kbs.resolve_deadline(None, "2026-12-30", require_offset=True) is not None
+    # Codex round 2: lowercase t, basic format and hour-only forms also parse
+    # as datetimes — all are time-bearing and must be rejected too.
+    for form in ("2026-12-30t02:06:00", "20261230T000000", "2026-12-30T02"):
+        with pytest.raises(ValueError, match="naive.*offset"):
+            kbs.resolve_deadline(None, form, require_offset=True)
 
 
 def test_require_offset_rejects_naive_reason_marker(kanban_home):

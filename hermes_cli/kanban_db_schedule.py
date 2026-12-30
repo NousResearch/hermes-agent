@@ -50,11 +50,15 @@ def parse_until_iso(text: str) -> Optional[int]:
         return None
 
 
+_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
 def _stamp_has_time(stamp_text: str) -> bool:
-    # Textual, not value-based: a written T00:00:00 is a time-of-day exactly
-    # like 02:06 — midnight is the one value a UTC wall-clock most plausibly
-    # carries when the offset is dropped.
-    return bool(re.search(r"[T ]\d{2}:\d{2}", stamp_text))
+    # Date-only inputs carry no time-of-day ambiguity; every other written
+    # form (lowercase t, basic 20261230T000000, hour-only T02) is a
+    # time-bearing stamp. Decided on the text, not the parsed value:
+    # midnight is a time-of-day exactly like 02:06.
+    return not _DATE_ONLY_RE.match(stamp_text.strip())
 
 
 def _require_offset_error(raw: str, what: str) -> ValueError:
